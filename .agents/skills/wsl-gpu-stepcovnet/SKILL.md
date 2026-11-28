@@ -87,7 +87,7 @@ python scripts/<script>.py <args> 2>&1 | tee logs/<topic>_<run>.log
 ```
 
   In PowerShell, never combine `1> logs/out.json 2>&1 | Tee-Object ...` (file binds stdout before Tee and starves the terminal). If a tool backgrounds a job after timeout, keep the tee pipeline attached. Note that `exit_code: 1` from WSL stderr warnings is not failure by itself — read terminal or `logs/` output.
-- **TensorBoard with local training:** Start TensorBoard in a separate terminal before or with the train command, pointing `--logdir` at the **stage** tree (never a single run folder), and tell the user the local URL (`http://localhost:6006/` by default):
+- **TensorBoard (only on request):** Don't start TensorBoard by default — report progress from the tee'd console/log epoch lines. If the user asks for curves, start it in a separate terminal pointing `--logdir` at the **stage** tree (never a single run folder) and tell the user the local URL (`http://localhost:6006/` by default):
 
 | Stage | `callback_root_dir` | `--logdir` |
 | ----- | ------------------- | ---------- |

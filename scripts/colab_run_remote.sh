@@ -12,7 +12,7 @@
 #     [--extra-args "--epochs=2 --steps_per_epoch=10"] \
 #     [--eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_dir={RUN_DIR}"] \
 #     [--archive-models best|all|none] \
-#     [--provision-timeout SEC] [--standard-mem] [--reuse-session] [--keep] [--download-all]
+#     [--provision-timeout SEC] [--standard-mem] [--live-tb] [--reuse-session] [--keep] [--download-all]
 #
 # Notes:
 #   - Code (~1 MB) is uploaded directly from the local working tree via `colab upload` (zero GitHub).
@@ -66,6 +66,7 @@ KEEP_SESSION="0"
 DOWNLOAD_ALL="0"
 ARCHIVE_MODELS="best"
 HIGH_MEM="${COLAB_HIGH_MEM:-1}"
+LIVE_TB="${COLAB_LIVE_TB:-0}"
 COLAB_STATE_CONFIG=""
 POLL_INTERVAL="20"
 ATTACH_ONLY="0"
@@ -79,6 +80,7 @@ while [[ $# -gt 0 ]]; do
     --gpu) GPU="$2"; shift 2 ;;
     --high-mem) HIGH_MEM="1"; shift ;;
     --standard-mem) HIGH_MEM="0"; shift ;;
+    --live-tb) LIVE_TB="1"; shift ;;
     --run-name) RUN_NAME="$2"; shift 2 ;;
     --script) TRAIN_SCRIPT="$2"; shift 2 ;;
     --config) CONFIG_PATH="$2"; shift 2 ;;
@@ -503,8 +505,8 @@ else
   REMOTE_RUNNING="1"
 fi
 
-# Poll remote detached process, streaming concise epoch/eval lines (filtering \r progress-bar spam)
-# and periodically syncing TensorBoard tfevents locally into experiments/colab/<RUN_NAME>/tb/.
+# Poll remote detached process, streaming concise epoch/eval lines (filtering \r progress-bar spam).
+# TensorBoard tfevents sync to experiments/colab/<RUN_NAME>/tb/ (+ MyDrive live_tb/) only with --live-tb; final tfevents are always pulled once at completion.
 cat > "$TMPD/poll_train.py" <<'PYEOF'
 import glob, json, os, pathlib, re, tarfile
 
@@ -587,7 +589,7 @@ while true; do
   sleep "$POLL_INTERVAL"
   POLL_TICK=$((POLL_TICK + 1))
   DO_TB="0"
-  if (( POLL_TICK == 1 || POLL_TICK % 3 == 0 )); then
+  if [[ "$LIVE_TB" == "1" ]] && (( POLL_TICK == 1 || POLL_TICK % 3 == 0 )); then
     DO_TB="1"
   fi
   POLL_OUT=""
@@ -637,10 +639,12 @@ with tarfile.open(tar_path, "r:gz") as tf:
                 out.truncate(len(data))
 PYEOF
           rm -f "$TMPD/_tb_sync.tar.gz"
-          if timeout 25 "$RCLONE" copy "$TB_LOCAL_DIR" "${REMOTE}:${DRIVE_ROOT}/live_tb/${RUN_NAME}" >/dev/null 2>&1; then
-            if [[ "$TB_DRIVE_ANNOUNCED" == "0" ]]; then
-              echo "[colab-remote] Live TensorBoard syncing -> MyDrive/${DRIVE_ROOT}/live_tb/${RUN_NAME}/"
-              TB_DRIVE_ANNOUNCED="1"
+          if [[ "$LIVE_TB" == "1" ]]; then
+            if timeout 25 "$RCLONE" copy "$TB_LOCAL_DIR" "${REMOTE}:${DRIVE_ROOT}/live_tb/${RUN_NAME}" >/dev/null 2>&1; then
+              if [[ "$TB_DRIVE_ANNOUNCED" == "0" ]]; then
+                echo "[colab-remote] Live TensorBoard syncing -> MyDrive/${DRIVE_ROOT}/live_tb/${RUN_NAME}/"
+                TB_DRIVE_ANNOUNCED="1"
+              fi
             fi
           fi
         fi

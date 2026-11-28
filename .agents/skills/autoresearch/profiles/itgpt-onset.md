@@ -122,7 +122,7 @@ bash scripts/colab_run_remote.sh \
 - Single `--eval-cmd` with `--diagnose_grounding --error_breakdown` reuses the uncorrupted forward pass for both grounding and `eval_val_breakdown.json` (zero redundant inference) and auto-downloads both JSONs to `experiments/colab/<run_name>/`.
 - Re-attach with `--attach` when exit code `75` fires.
 - Stage-2 transfer datasets: `--datasets final_data__meta,final_data_300t_50v__mert_l2_6_10_16`.
-- Live TensorBoard: cloud VMs auto-mirror to `MyDrive/StepCOVNet/live_tb/<run_name>/`; on local WSL, serve `experiments/colab/` on port `6008+`.
+- Live TensorBoard: off by default; pass `--live-tb` (or serve `experiments/colab/` locally) only if requested.
 
 ### Local WSL GPU (`RTX 2080`, third parallel lane)
 

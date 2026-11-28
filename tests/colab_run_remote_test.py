@@ -269,3 +269,10 @@ class ColabRunRemoteTests(unittest.TestCase):
             self.assertNotIn(
                 "--high-mem", args_file.read_text(encoding="utf-8").splitlines()
             )
+
+    def test_live_tensorboard_sync_is_opt_in(self) -> None:
+        """Verify live TensorBoard syncing defaults off and is gated by --live-tb."""
+        text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn('LIVE_TB="${COLAB_LIVE_TB:-0}"', text)
+        self.assertIn('--live-tb) LIVE_TB="1"; shift ;;', text)
+        self.assertGreaterEqual(text.count('if [[ "$LIVE_TB" == "1" ]]'), 2)

@@ -185,7 +185,7 @@ Do **not** stop because a pre-seeded experiment list finished while `now < deadl
 | **Finite queue / early exit**           | Pre-written N experiments finish early; agent declares “session done” with budget left      | [Budget discipline](#budget-discipline): replan when buffer empty; only stop at deadline or goal       |
 | **Long agent session**                  | Context fills after many iterations; agent may stop early                                   | User says _continue autoresearch_ with **remaining** budget; summarize state first                     |
 | **Uncommitted outputs vs disk**         | `experiments/colab/` / `logs/` ahead of git                                                 | Check disk outputs and scoreboard before concluding a run is missing                                   |
-| **Background train**                    | Long remote run returns poll timeout                                                      | Re-attach (`--attach`) or inspect live logs / TensorBoard                                              |
+| **Background train**                    | Long remote run returns poll timeout                                                      | Re-attach (`--attach`) or inspect live logs                                              |
 | **Committing `logs/`**                  | Huge artifacts, machine paths in PR                                                         | Never commit `logs/`; research logs in `docs/research/` only                                           |
 | **Bare `python`**                       | Wrong env on Windows/WSL                                                                    | Project venv `python` from repo root; WSL per [wsl-gpu-stepcovnet](../wsl-gpu-stepcovnet/SKILL.md)     |
 

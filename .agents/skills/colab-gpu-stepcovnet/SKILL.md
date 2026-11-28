@@ -1,6 +1,6 @@
 ---
 name: colab-gpu-stepcovnet
-description: Launches and manages StepCOVNet GPU training runs on Google Colab (strict GPU priority L4 → T4 → local RTX 2080 → A100) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, live Drive TensorBoard sync (never localhost on remote VMs), VM cleanup, and parallel worktrees.
+description: Launches and manages StepCOVNet GPU training runs on Google Colab (strict GPU priority L4 → T4 → local RTX 2080 → A100) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
 ---
 
 # Colab GPU (StepCOVNet)
@@ -16,7 +16,7 @@ Run StepCOVNet training and eval directly on Google Colab GPUs (`T4`, `L4`, `A10
 - **Keep credentials local:** `rclone`'s `client_secret` and `refresh_token` stay in `~/.config/rclone/rclone.conf` (`chmod 600`); `colab_run_remote.sh` only passes a short-lived `access_token` in memory during dataset streaming and immediately drops it.
 - **Always stop idle VMs & use `--max-poll-seconds 420`:** For long runs, pass `--max-poll-seconds 420` and re-attach with `--attach`; `colab_run_remote.sh` stops the Colab session automatically on exit unless `--keep` is passed. Verify no leaked sessions with `~/.local/bin/colab --auth=oauth2 sessions` (0 active VMs on exit) and check quota with `~/.local/bin/colab usage`.
 - **MERT cache dtype:** Keep MERT caches saved as `float32` (never `float16`).
-- **Low-verbosity logs & live TensorBoard:** `colab_run_remote.sh` filters per-step progress-bar spam (keeping only epoch summaries, checkpoint/eval lines, and errors) and syncs TensorBoard `events.out.tfevents.*` every ~60 s (plus at completion) both locally into `experiments/colab/<run_name>/tb/` and privately to **`MyDrive/StepCOVNet/live_tb/<run_name>/`** so Google Drive for Desktop feeds the user's PC TensorBoard live even for remote cloud-VM launches. On **local WSL**, start a local TensorBoard daemon on a free port (`6008+`) comparing `experiments/colab/<run_name>/tb/` against the baseline run. On **remote cloud VMs**, never link `http://localhost:6006`/`6008` (unreachable from the user's browser), never use `cloudflared`, and never tell the user to run Colab cells.
+- **Low-verbosity logs; TensorBoard off by default:** `colab_run_remote.sh` filters per-step progress-bar spam (keeping only epoch summaries, checkpoint/eval lines, and errors) — report progress from those epoch lines and the final `eval_val_*.json` files. Final `events.out.tfevents.*` are pulled once at completion into `experiments/colab/<run_name>/tb/`. Pass `--live-tb` only when the user explicitly asks for live curves (syncs every ~60 s to `experiments/colab/<run_name>/tb/` and `MyDrive/StepCOVNet/live_tb/<run_name>/`). Do not start local TensorBoard daemons unless asked. On remote cloud VMs, never link `http://localhost:6006`/`6008`, never use `cloudflared`, and never tell the user to run Colab cells.
 
 ## Prerequisites (already installed in WSL)
 
@@ -76,6 +76,7 @@ Useful flags:
 - `--gpu <L4|T4|A100>` — accelerator tier (default `L4`; follow `L4 → T4 → local → A100` priority).
 - `--standard-mem` — opt out of the default `--high-mem` VM shape (never use for `T4` >12 GB datasets; `--high-mem` is enabled by default and ignored on `L4`).
 - `--provision-timeout <SEC>` — timeout for `colab new` provisioning (default `240`; prints redacted `colab.log` diagnostics on failure).
+- `--live-tb` — opt-in live TensorBoard sync to `MyDrive/StepCOVNet/live_tb/<run_name>/` (off by default).
 - `--extra-args "..."` — forwarded verbatim to the training script (e.g. `"--epochs=2 --steps_per_epoch=10"`).
 - `--archive-models <best|all|none>` — archives outputs directly from Colab to `MyDrive/StepCOVNet/runs/<run_name>/` before VM shutdown (default: `best`, saving `best*.pt` + all logs/JSONs; pull any good model down to `experiments/colab/<run_name>/` later via `bash scripts/colab_sync.sh pull-runs <run_name>`).
 - `--download-all` — also download model checkpoints directly to `experiments/colab/<run_name>/` immediately (default downloads only lightweight `*.log`, `*.txt`, `*.json`, `*.csv`, `*.md` locally while keeping checkpoints in Drive).
