@@ -12,7 +12,7 @@
 #     [--extra-args "--epochs=2 --steps_per_epoch=10"] \
 #     [--eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_dir={RUN_DIR}"] \
 #     [--archive-models best|all|none] \
-#     [--provision-timeout SEC] [--reuse-session] [--keep] [--download-all]
+#     [--provision-timeout SEC] [--standard-mem] [--reuse-session] [--keep] [--download-all]
 #
 # Notes:
 #   - Code (~1 MB) is uploaded directly from the local working tree via `colab upload` (zero GitHub).
@@ -65,7 +65,7 @@ REUSE_SESSION="0"
 KEEP_SESSION="0"
 DOWNLOAD_ALL="0"
 ARCHIVE_MODELS="best"
-HIGH_MEM="0"
+HIGH_MEM="${COLAB_HIGH_MEM:-1}"
 COLAB_STATE_CONFIG=""
 POLL_INTERVAL="20"
 ATTACH_ONLY="0"
@@ -78,6 +78,7 @@ while [[ $# -gt 0 ]]; do
     --session|-s) SESSION="$2"; shift 2 ;;
     --gpu) GPU="$2"; shift 2 ;;
     --high-mem) HIGH_MEM="1"; shift ;;
+    --standard-mem) HIGH_MEM="0"; shift ;;
     --run-name) RUN_NAME="$2"; shift 2 ;;
     --script) TRAIN_SCRIPT="$2"; shift 2 ;;
     --config) CONFIG_PATH="$2"; shift 2 ;;

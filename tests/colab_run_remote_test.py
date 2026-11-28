@@ -32,11 +32,15 @@ def _write_executable(path: Path, content: str) -> None:
 class ColabRunRemoteTests(unittest.TestCase):
     """Tests for provisioning timeout and colab.log diagnostic output."""
 
-    def test_script_sets_default_provision_timeout_and_redacts_tokens(self) -> None:
-        """Verify 240s default provisioning timeout, flag, and redaction."""
+    def test_script_sets_default_provision_timeout_high_mem_and_redacts_tokens(
+        self,
+    ) -> None:
+        """Verify 240s timeout, --high-mem default, flags, and token redaction."""
         text = _SCRIPT_PATH.read_text(encoding="utf-8")
         self.assertIn('PROVISION_TIMEOUT="${COLAB_PROVISION_TIMEOUT:-240}"', text)
         self.assertIn('--provision-timeout) PROVISION_TIMEOUT="$2"; shift 2 ;;', text)
+        self.assertIn('HIGH_MEM="${COLAB_HIGH_MEM:-1}"', text)
+        self.assertIn('--standard-mem) HIGH_MEM="0"; shift ;;', text)
         self.assertIn("Bearer REDACTED", text)
         self.assertIn("token=REDACTED", text)
 
@@ -183,3 +187,85 @@ class ColabRunRemoteTests(unittest.TestCase):
             self.assertIn("Quota exceeded", proc.stderr)
             self.assertNotIn("timed out", proc.stderr)
             self.assertNotIn("stale old line", proc.stderr)
+
+    @unittest.skipIf(
+        sys.platform == "win32"
+        or shutil.which("bash") is None
+        or shutil.which("timeout") is None,
+        "POSIX bash and timeout required",
+    )
+    def test_high_mem_default_and_standard_mem_opt_out(self) -> None:
+        """Pass --high-mem by default to colab new unless --standard-mem is set."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            args_file = tmp / "new_args.txt"
+            log_file = tmp / "colab.log"
+            log_file.write_text("", encoding="utf-8")
+
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'cmd="${1:-}"\n'
+                'case "$cmd" in\n'
+                '  status) echo "not found"; exit 1 ;;\n'
+                "  stop) exit 0 ;;\n"
+                "  new)\n"
+                '    printf "%s\\n" "$@" > "$COLAB_NEW_ARGS_FILE"\n'
+                "    exit 2\n"
+                "    ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["COLAB_LOG_FILE"] = str(log_file)
+            env["COLAB_NEW_ARGS_FILE"] = str(args_file)
+
+            base_cmd = [
+                "bash",
+                str(_SCRIPT_PATH),
+                "--session",
+                "test-s",
+                "--gpu",
+                "T4",
+                "--run-name",
+                "test-r",
+                "--config",
+                _SAMPLE_CONFIG,
+            ]
+
+            proc_default = subprocess.run(
+                base_cmd,
+                cwd=_REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_default.returncode, 2, msg=proc_default.stderr)
+            self.assertIn(
+                "--high-mem", args_file.read_text(encoding="utf-8").splitlines()
+            )
+
+            proc_std = subprocess.run(
+                [*base_cmd, "--standard-mem"],
+                cwd=_REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_std.returncode, 2, msg=proc_std.stderr)
+            self.assertNotIn(
+                "--high-mem", args_file.read_text(encoding="utf-8").splitlines()
+            )

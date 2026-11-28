@@ -10,6 +10,7 @@ Run StepCOVNet training and eval directly on Google Colab GPUs (`T4`, `L4`, `A10
 ## Policies
 
 - **GPU selection order (strict default):** **`L4 → T4 → local (RTX 2080) → A100`**. Prefer Colab `L4` first (then `T4`) so the user's local RTX 2080 stays free for other work. Only fall back to local GPU when both Colab `L4` and `T4` slots are occupied or unavailable, or when the user explicitly requests local; reserve `A100` for heavy runs that exceed `L4` speed/VRAM.
+- **High-RAM default (`--high-mem`):** `scripts/colab_run_remote.sh` requests `--high-mem` by default (pass `--standard-mem` only to opt out; `colab-cli` safely ignores `--high-mem` on single-shape accelerators like `L4`). Always keep high-RAM enabled on `T4` for >12 GB datasets (such as `300t/50v` at 16.5 GB) so features stay in RAM (~`21.5–22.0 s/ep` vs ~`71–75 s/ep` with lazy disk caching — ~3.3× faster) instead of adding `lazy_mert_cache_size` workarounds.
 - **Launch autonomously (do not hand commands back):** Whenever `colab` (`~/.local/bin/colab`) and `rclone` (`~/.local/bin/rclone`) are present in the environment, sync datasets/code and launch Colab jobs directly yourself via `scripts/colab_run_remote.sh` without waiting to be asked or asking the user to run the command.
 - **Never push WIP code to GitHub for Colab.** Code is uploaded directly from the local working tree via `colab upload` (or mirrored privately to `gdrive:StepCOVNet/code/code.tar.gz`).
 - **Keep credentials local:** `rclone`'s `client_secret` and `refresh_token` stay in `~/.config/rclone/rclone.conf` (`chmod 600`); `colab_run_remote.sh` only passes a short-lived `access_token` in memory during dataset streaming and immediately drops it.
@@ -73,6 +74,8 @@ bash scripts/colab_run_remote.sh \
 
 Useful flags:
 - `--gpu <L4|T4|A100>` — accelerator tier (default `L4`; follow `L4 → T4 → local → A100` priority).
+- `--standard-mem` — opt out of the default `--high-mem` VM shape (never use for `T4` >12 GB datasets; `--high-mem` is enabled by default and ignored on `L4`).
+- `--provision-timeout <SEC>` — timeout for `colab new` provisioning (default `240`; prints redacted `colab.log` diagnostics on failure).
 - `--extra-args "..."` — forwarded verbatim to the training script (e.g. `"--epochs=2 --steps_per_epoch=10"`).
 - `--archive-models <best|all|none>` — archives outputs directly from Colab to `MyDrive/StepCOVNet/runs/<run_name>/` before VM shutdown (default: `best`, saving `best*.pt` + all logs/JSONs; pull any good model down to `experiments/colab/<run_name>/` later via `bash scripts/colab_sync.sh pull-runs <run_name>`).
 - `--download-all` — also download model checkpoints directly to `experiments/colab/<run_name>/` immediately (default downloads only lightweight `*.log`, `*.txt`, `*.json`, `*.csv`, `*.md` locally while keeping checkpoints in Drive).
