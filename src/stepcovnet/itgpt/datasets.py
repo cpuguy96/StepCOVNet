@@ -85,6 +85,12 @@ def pack_chart(
         "difficulty": np.array([[difficulty]], dtype=np.float32),
         "song_progress": song_progress,
     }
+    if chart.beat_activations is not None:
+        n_act_frames = int(chart.beat_activations.shape[1])
+        act_dim = int(chart.beat_activations.shape[2])
+        beat_act = np.zeros((1, padded, n_act_frames, act_dim), dtype=np.float32)
+        beat_act[0, :usable] = chart.beat_activations[:usable]
+        inputs["beat_act"] = beat_act
     return inputs, slots, mask
 
 
@@ -114,6 +120,8 @@ def load_split_charts(
         n_frames_per_beat=dataset_config.n_frames_per_beat,
         mert_cache_suffix=dataset_config.mert_cache_suffix,
         lazy_mert_cache_size=dataset_config.lazy_mert_cache_size,
+        use_beat_this_activations=dataset_config.use_beat_this_activations,
+        beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
     )
     return ddcl_datasets.load_split_charts(ddcl_dataset, split)
 

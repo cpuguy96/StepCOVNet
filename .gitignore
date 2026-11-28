@@ -138,8 +138,9 @@ dmypy.json
 
 **/*data/
 
-# Precomputed MERT features (local cache; regenerate with extract_mert_features.py)
+# Precomputed MERT and Beat This! features (local cache; regenerate with extract scripts)
 *.mert.npy
+*.beat_this_act.npy
 data/mert/
 e2e_mert/
 
@@ -190,6 +191,7 @@ scripts/*
 !scripts/eval_onset_event_f1.py
 !scripts/eval_raw_audio_onset.py
 !scripts/eval_spectral_flux_onset.py
+!scripts/extract_beat_this_features.py
 !scripts/extract_mert_features.py
 !scripts/generate.py
 !scripts/generate_ui.py

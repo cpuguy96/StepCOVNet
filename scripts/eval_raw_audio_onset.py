@@ -146,6 +146,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Compute device ('auto', 'cuda', 'mps', 'cpu').",
     )
     parser.add_argument(
+        "--exclude_normalized_ids",
+        nargs="*",
+        default=[],
+        help="Normalized song IDs to exclude from evaluation (space- or comma-separated).",
+    )
+    parser.add_argument(
         "--output",
         default="",
         help="Optional path to save the full JSON evaluation report.",
@@ -153,16 +159,30 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _parse_excluded_ids(raw_values: list[str] | None) -> set[str]:
+    """Parse space- and comma-separated normalized ID exclusions."""
+    excluded: set[str] = set()
+    for item in raw_values or []:
+        for part in str(item).split(","):
+            slug = part.strip()
+            if slug:
+                excluded.add(slug)
+    return excluded
+
+
 def _load_song_groups(
     training_index_path: str | pathlib.Path,
     *,
     split: training_index.SplitName,
+    exclude_normalized_ids: set[str] | None = None,
 ) -> list[SongEvalGroup]:
     """Load and group ground-truth charts by song from a training manifest."""
     idx_path = pathlib.Path(training_index_path)
     idx = training_index.load_training_index(idx_path)
     root = training_index.resolve_output_dir(idx, idx_path)
     rows = training_index.rows_from_index(idx, root, split=split)
+    if exclude_normalized_ids:
+        rows = [r for r in rows if r.normalized_id not in exclude_normalized_ids]
 
     by_song: dict[str, list[Any]] = collections.defaultdict(list)
     for row in rows:
@@ -532,7 +552,11 @@ def main(argv: list[str] | None = None) -> int:
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
     model = itgpt_trainers.load_placement_model(args.model_path, device=device)
-    groups = _load_song_groups(args.training_index_path, split=args.split)
+    groups = _load_song_groups(
+        args.training_index_path,
+        split=args.split,
+        exclude_normalized_ids=_parse_excluded_ids(args.exclude_normalized_ids),
+    )
     allowed = beat_tracking.SLOTS_16TH_24TH if args.allowed_slots == "musical" else None
     report = evaluate_raw_audio_modes(
         groups,

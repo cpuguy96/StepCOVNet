@@ -71,6 +71,10 @@ class DdclDatasetConfig(_DictSerializableMixin):
         lazy_mert_cache_size: Optional bounded per-split LRU song cache size for
             on-demand MERT loading (0 = eager preload in RAM; >0 loads per-song
             MERT tensors lazily from disk on first access).
+        use_beat_this_activations: If True, load companion Beat This! 50 Hz
+            frame activations and resample per beat.
+        beat_this_cache_suffix: Sibling filename suffix for cached Beat This!
+            activation arrays (default ``.beat_this_act.npy``).
     """
 
     training_index_path: str
@@ -85,14 +89,17 @@ class DdclDatasetConfig(_DictSerializableMixin):
     n_frames_per_beat: int = constants.N_FRAMES_PER_BEAT
     mert_cache_suffix: str = constants.MERT_CACHE_SUFFIX
     lazy_mert_cache_size: int = 0
+    use_beat_this_activations: bool = False
+    beat_this_cache_suffix: str = constants.BEAT_THIS_ACT_CACHE_SUFFIX
 
     def __post_init__(self) -> None:
         """Validate dataset hyperparameters.
 
         Raises:
             ValueError: If ``batch_size``, ``memlen``, ``n_frames_per_beat``,
-                ``audio_feature_type``, ``mert_cache_suffix``, or
-                ``lazy_mert_cache_size`` is invalid.
+                ``audio_feature_type``, ``mert_cache_suffix``,
+                ``beat_this_cache_suffix``, or ``lazy_mert_cache_size`` is
+                invalid.
         """
         if self.batch_size < 1:
             raise ValueError(f"batch_size must be at least 1, got {self.batch_size}")
@@ -113,6 +120,13 @@ class DdclDatasetConfig(_DictSerializableMixin):
             raise ValueError(
                 "mert_cache_suffix must start with '.' and end with '.npy', "
                 f"got {self.mert_cache_suffix!r}"
+            )
+        if not self.beat_this_cache_suffix.startswith(
+            "."
+        ) or not self.beat_this_cache_suffix.endswith(".npy"):
+            raise ValueError(
+                "beat_this_cache_suffix must start with '.' and end with '.npy', "
+                f"got {self.beat_this_cache_suffix!r}"
             )
         if self.lazy_mert_cache_size < 0:
             raise ValueError(

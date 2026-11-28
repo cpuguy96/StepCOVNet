@@ -374,4 +374,124 @@ def beats_to_mert_tensor(
     return np.stack(stacked, axis=0).astype(out_dtype)
 
 
+def load_beat_this_activations(
+    audio_path: str | pathlib.Path,
+    *,
+    cache_suffix: str = constants.BEAT_THIS_ACT_CACHE_SUFFIX,
+) -> np.ndarray:
+    """Load precomputed 50 Hz Beat This! activations beside ``audio_path``.
+
+    Args:
+        audio_path: Path to the song audio file; resolves sibling cache file.
+        cache_suffix: Sibling filename suffix (default ``.beat_this_act.npy``).
+
+    Returns:
+        Float32 array of shape ``(time_50hz, 2)``.
+
+    Raises:
+        FileNotFoundError: If the sibling activation cache file is missing.
+        ValueError: If the loaded array does not have shape ``(time, 2)``.
+    """
+    act_path = pathlib.Path(audio_path).with_suffix(cache_suffix)
+    if not act_path.is_file():
+        raise FileNotFoundError(f"missing cached Beat This! activations: {act_path}")
+    raw = np.load(act_path)
+    if raw.ndim != 2 or raw.shape[1] != constants.BEAT_THIS_ACT_DIM:
+        raise ValueError(
+            "expected 2D array with "
+            f"{constants.BEAT_THIS_ACT_DIM} channels in {act_path}, got {raw.shape}"
+        )
+    return np.asarray(raw, dtype=np.float32)
+
+
+def resample_beat_activations(
+    activations: np.ndarray,
+    start_sec: float,
+    end_sec: float,
+    *,
+    n_frames: int = constants.MERT_FRAMES_PER_BEAT,
+    frame_rate: int = constants.BEAT_THIS_ACT_FRAME_RATE,
+) -> np.ndarray:
+    """Linearly interpolate ``n_frames`` activation frames across ``[start_sec, end_sec)``.
+
+    Args:
+        activations: Precomputed activations of shape ``(time, channels)``.
+        start_sec: Beat start time in seconds.
+        end_sec: Beat end time in seconds (exclusive).
+        n_frames: Number of sub-beat frames to sample.
+        frame_rate: Activation sampling rate in Hz (default 50).
+
+    Returns:
+        Float32 array of shape ``(n_frames, channels)`` with out-of-range
+        timestamps zero-filled.
+
+    Raises:
+        ValueError: If ``activations`` is not rank-2, ``n_frames < 1``, or
+            ``frame_rate < 1``.
+    """
+    if activations.ndim != 2:
+        raise ValueError(f"activations must have rank 2, got shape {activations.shape}")
+    if n_frames < 1:
+        raise ValueError(f"n_frames must be at least 1, got {n_frames}")
+    if frame_rate < 1:
+        raise ValueError(f"frame_rate must be at least 1, got {frame_rate}")
+    n_channels = int(activations.shape[1])
+    if activations.shape[0] < 1:
+        return np.zeros((n_frames, n_channels), dtype=np.float32)
+    src_times = np.arange(activations.shape[0], dtype=np.float64) / float(frame_rate)
+    t0 = float(start_sec)
+    t1 = float(end_sec)
+    if t1 <= t0:
+        t1 = t0 + 1.0 / float(frame_rate)
+    query_times = np.linspace(t0, t1, num=n_frames, endpoint=False)
+    out = np.empty((n_frames, n_channels), dtype=np.float32)
+    for ch in range(n_channels):
+        out[:, ch] = np.interp(
+            query_times,
+            src_times,
+            activations[:, ch].astype(np.float64),
+            left=0.0,
+            right=0.0,
+        ).astype(np.float32)
+    return out
+
+
+def beats_to_beat_activations_tensor(
+    activations: np.ndarray,
+    beat_times: np.ndarray,
+    *,
+    n_frames: int = constants.MERT_FRAMES_PER_BEAT,
+    frame_rate: int = constants.BEAT_THIS_ACT_FRAME_RATE,
+) -> np.ndarray:
+    """Stack per-beat activation tensors for ``n_beats = len(beat_times) - 1``.
+
+    Args:
+        activations: Precomputed activations of shape ``(time, channels)``.
+        beat_times: Start times for beats ``0..n_beats`` (length ``n_beats + 1``).
+        n_frames: Sub-beat frames per beat.
+        frame_rate: Activation sampling rate in Hz (default 50).
+
+    Returns:
+        Float32 array of shape ``(n_beats, n_frames, channels)``.
+
+    Raises:
+        ValueError: If ``beat_times`` has fewer than two entries.
+    """
+    times = np.asarray(beat_times, dtype=np.float64).reshape(-1)
+    if times.size < 2:
+        raise ValueError("beat_times must include an exclusive end time")
+    n_beats = times.size - 1
+    stacked = [
+        resample_beat_activations(
+            activations,
+            float(times[i]),
+            float(times[i + 1]),
+            n_frames=n_frames,
+            frame_rate=frame_rate,
+        )
+        for i in range(n_beats)
+    ]
+    return np.stack(stacked, axis=0).astype(np.float32)
+
+
 load_or_compute_logmel = ddc_features.load_or_compute_ddc_logmel

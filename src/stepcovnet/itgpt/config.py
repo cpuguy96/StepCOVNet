@@ -73,6 +73,13 @@ class ItgptDatasetConfig(_DictSerializableMixin):
         lazy_mert_cache_size: Optional bounded per-split LRU song cache size for
             on-demand MERT loading (0 = eager preload in RAM; >0 loads per-song
             MERT tensors lazily from disk on first access).
+        use_beat_this_activations: If True, load companion Beat This! 50 Hz
+            frame activations and add them into the beat representation.
+        beat_this_cache_suffix: Sibling filename suffix for cached Beat This!
+            activation arrays (default ``.beat_this_act.npy``).
+        beat_this_channels: Which Beat This! activation channels to project into
+            the beat encoder when ``use_beat_this_activations`` is True
+            (``"both"``, ``"beat"``, or ``"downbeat"``).
     """
 
     training_index_path: str
@@ -88,12 +95,16 @@ class ItgptDatasetConfig(_DictSerializableMixin):
     mert_cache_suffix: str = ddcl_constants.MERT_CACHE_SUFFIX
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER
     lazy_mert_cache_size: int = 0
+    use_beat_this_activations: bool = False
+    beat_this_cache_suffix: str = ddcl_constants.BEAT_THIS_ACT_CACHE_SUFFIX
+    beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH
 
     def __post_init__(self) -> None:
         """Validate dataset hyperparameters.
 
         Raises:
             ValueError: If sizes, ``audio_feature_type``, ``mert_cache_suffix``,
+                ``beat_this_cache_suffix``, ``beat_this_channels``,
                 ``difficulty_source``, or ``lazy_mert_cache_size`` are invalid.
         """
         if self.batch_size < 1:
@@ -125,6 +136,18 @@ class ItgptDatasetConfig(_DictSerializableMixin):
             raise ValueError(
                 "mert_cache_suffix must start with '.' and end with '.npy', "
                 f"got {self.mert_cache_suffix!r}"
+            )
+        if not self.beat_this_cache_suffix.startswith(
+            "."
+        ) or not self.beat_this_cache_suffix.endswith(".npy"):
+            raise ValueError(
+                "beat_this_cache_suffix must start with '.' and end with '.npy', "
+                f"got {self.beat_this_cache_suffix!r}"
+            )
+        if self.beat_this_channels not in constants.BEAT_THIS_CHANNEL_MODES:
+            raise ValueError(
+                "beat_this_channels must be one of "
+                f"{constants.BEAT_THIS_CHANNEL_MODES}, got {self.beat_this_channels!r}"
             )
         if self.difficulty_source not in constants.DIFFICULTY_SOURCES:
             raise ValueError(

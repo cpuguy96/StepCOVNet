@@ -275,17 +275,25 @@ def _apply_silence_negative_aug(
         return inputs, slots
     audio = inputs["audio"].clone()
     new_slots = slots.clone()
+    beat_act = inputs["beat_act"].clone() if "beat_act" in inputs else None
     n_real = int(mask[0].sum().item())
     if n_real < 4 or rng.random() < 0.5:
         audio.zero_()
         new_slots.zero_()
+        if beat_act is not None:
+            beat_act.zero_()
     else:
         max_span = min(32, max(4, n_real // 3))
         span_len = rng.randint(4, max_span)
         start = 0 if rng.random() < 0.5 else rng.randint(0, n_real - span_len)
         audio[:, start : start + span_len].zero_()
         new_slots[:, start : start + span_len].zero_()
-    return {**inputs, "audio": audio}, new_slots
+        if beat_act is not None:
+            beat_act[:, start : start + span_len].zero_()
+    updated = {**inputs, "audio": audio}
+    if beat_act is not None:
+        updated["beat_act"] = beat_act
+    return updated, new_slots
 
 
 def _write_eval_report(
@@ -340,6 +348,8 @@ def build_model(
         beat_aux_head=experiment.model.beat_aux_head,
         difficulty_source=experiment.dataset.difficulty_source,
         use_song_progress=experiment.model.use_song_progress,
+        use_beat_this_activations=experiment.dataset.use_beat_this_activations,
+        beat_this_channels=experiment.dataset.beat_this_channels,
     )
 
 

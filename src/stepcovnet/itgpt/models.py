@@ -90,6 +90,12 @@ class ItgptPlacementModel(nn.Module):
         use_song_progress: If True, add a zero-initialized projection of
             normalized per-beat song progress ``[t/(T-1), 1-t/(T-1)]`` into
             ``level6``.
+        use_beat_this_activations: If True, add a zero-initialized projection of
+            per-frame Beat This! activations ``(2,)`` or selected single channel
+            into the encoded beat frame representation.
+        beat_this_channels: Which Beat This! activation channels to project
+            when ``use_beat_this_activations`` is True (``"both"``, ``"beat"``,
+            or ``"downbeat"``).
 
     Raises:
         ValueError: If frontend or width arguments are invalid.
@@ -114,6 +120,8 @@ class ItgptPlacementModel(nn.Module):
         beat_aux_head: bool = False,
         difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
         use_song_progress: bool = False,
+        use_beat_this_activations: bool = False,
+        beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -151,6 +159,11 @@ class ItgptPlacementModel(nn.Module):
                 "difficulty_source must be one of "
                 f"{constants.DIFFICULTY_SOURCES}, got {difficulty_source!r}"
             )
+        if beat_this_channels not in constants.BEAT_THIS_CHANNEL_MODES:
+            raise ValueError(
+                "beat_this_channels must be one of "
+                f"{constants.BEAT_THIS_CHANNEL_MODES}, got {beat_this_channels!r}"
+            )
 
         self.d_model = int(d_model)
         self.n_heads = int(n_heads)
@@ -168,6 +181,8 @@ class ItgptPlacementModel(nn.Module):
         self.beat_aux_head = bool(beat_aux_head)
         self.difficulty_source = str(difficulty_source)
         self.use_song_progress = bool(use_song_progress)
+        self.use_beat_this_activations = bool(use_beat_this_activations)
+        self.beat_this_channels = str(beat_this_channels)
 
         self.beat_cnn: ItgptBeatCNNEncoder | None = None
         self.beat_mert: ItgptBeatMertEncoder | None = None
@@ -183,6 +198,17 @@ class ItgptPlacementModel(nn.Module):
             )
         else:
             self.beat_cnn = ItgptBeatCNNEncoder(self.d_model, self.cnn_hidden)
+
+        self.beat_act_proj: nn.Linear | None = None
+        if self.use_beat_this_activations:
+            act_in_dim = (
+                ddcl_constants.BEAT_THIS_ACT_DIM
+                if self.beat_this_channels == constants.BEAT_THIS_CHANNELS_BOTH
+                else 1
+            )
+            self.beat_act_proj = nn.Linear(act_in_dim, self.d_model)
+            nn.init.zeros_(self.beat_act_proj.weight)
+            nn.init.zeros_(self.beat_act_proj.bias)
 
         diff_min, diff_max = (
             (constants.MIN_DENSITY, constants.MAX_DENSITY)
@@ -303,6 +329,20 @@ class ItgptPlacementModel(nn.Module):
             )
             hidden = self.beat_cnn(conv_in)
 
+        if self.beat_act_proj is not None and "beat_act" in inputs:
+            raw_act = inputs["beat_act"]
+            if raw_act.shape[-1] == ddcl_constants.BEAT_THIS_ACT_DIM:
+                if self.beat_this_channels == constants.BEAT_THIS_CHANNELS_BEAT:
+                    raw_act = raw_act[..., 0:1]
+                elif self.beat_this_channels == constants.BEAT_THIS_CHANNELS_DOWNBEAT:
+                    raw_act = raw_act[..., 1:2]
+            beat_act = raw_act.reshape(
+                n_beat_rows,
+                constants.CNN_FRAMES_OUT,
+                self.beat_act_proj.in_features,
+            )
+            hidden = hidden + self.beat_act_proj(beat_act.to(hidden.dtype))
+
         hidden = self.level1(hidden, batch_size=batch_size, n_beats=n_beats)
         hidden = self.level2(hidden, batch_size=batch_size, n_beats=n_beats)
         hidden = self.level3(hidden, batch_size=batch_size, n_beats=n_beats)
@@ -399,6 +439,8 @@ class ItgptPlacementModel(nn.Module):
             "beat_aux_head": self.beat_aux_head,
             "difficulty_source": self.difficulty_source,
             "use_song_progress": self.use_song_progress,
+            "use_beat_this_activations": self.use_beat_this_activations,
+            "beat_this_channels": self.beat_this_channels,
         }
 
 
@@ -420,6 +462,8 @@ def build_itgpt_placement_model(
     beat_aux_head: bool = False,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     use_song_progress: bool = False,
+    use_beat_this_activations: bool = False,
+    beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
 ) -> ItgptPlacementModel:
     """Build the PyTorch ITGPT placement network.
 
@@ -448,6 +492,12 @@ def build_itgpt_placement_model(
         use_song_progress: If True, add a zero-initialized projection of
             normalized per-beat song progress ``[t/(T-1), 1-t/(T-1)]`` into
             ``level6``.
+        use_beat_this_activations: If True, add a zero-initialized projection of
+            per-frame Beat This! activations ``(2,)`` or selected single channel
+            into the encoded beat frame representation.
+        beat_this_channels: Which Beat This! activation channels to project
+            when ``use_beat_this_activations`` is True (``"both"``, ``"beat"``,
+            or ``"downbeat"``).
 
     Returns:
         Instantiated :class:`ItgptPlacementModel`.
@@ -469,4 +519,6 @@ def build_itgpt_placement_model(
         beat_aux_head=beat_aux_head,
         difficulty_source=difficulty_source,
         use_song_progress=use_song_progress,
+        use_beat_this_activations=use_beat_this_activations,
+        beat_this_channels=beat_this_channels,
     )

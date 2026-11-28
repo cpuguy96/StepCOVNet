@@ -289,13 +289,17 @@ def corrupt_chart_audio(
 ) -> ddcl_datasets.DdclChart:
     """Return a chart copy with ``beat_audio`` corrupted and metadata intact.
 
+    When ``chart.beat_activations`` is present, zeros or beat-permutes it in
+    lockstep with ``beat_audio``.
+
     Args:
         chart: Source beat-grid chart.
         corruption: One of :data:`CORRUPTION_KINDS` (``none``, ``shuffle``, ``zeros``).
         seed: RNG seed used when ``corruption == "shuffle"``.
 
     Returns:
-        Chart with modified ``beat_audio`` and identical metadata/targets.
+        Chart with modified ``beat_audio`` (and ``beat_activations`` if
+        present) and identical metadata/targets.
 
     Raises:
         ValueError: If ``corruption`` is not supported.
@@ -303,16 +307,28 @@ def corrupt_chart_audio(
     if corruption == "none":
         return chart
     if corruption == "zeros":
+        zeroed_act = (
+            np.zeros_like(chart.beat_activations)
+            if chart.beat_activations is not None
+            else None
+        )
         return dataclasses.replace(
             chart,
             beat_audio=np.zeros_like(chart.beat_audio),
+            beat_activations=zeroed_act,
         )
     if corruption == "shuffle":
         rng = np.random.default_rng(seed)
         order = rng.permutation(chart.beat_audio.shape[0])
+        shuffled_act = (
+            chart.beat_activations[order].copy()
+            if chart.beat_activations is not None
+            else None
+        )
         return dataclasses.replace(
             chart,
             beat_audio=chart.beat_audio[order].copy(),
+            beat_activations=shuffled_act,
         )
     raise ValueError(f"unsupported corruption kind: {corruption!r}")
 

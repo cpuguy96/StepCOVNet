@@ -1112,16 +1112,15 @@ def load_beat_this_model(
     return model
 
 
-def predict_beats_from_waveform(
+def _predict_logits_from_waveform(
     waveform: np.ndarray,
     sr: int,
     *,
     checkpoint_path: str = DEFAULT_CHECKPOINT,
     device: str | torch.device = "cpu",
     float16: bool = False,
-    sub_frame: bool = True,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Predict beat and downbeat timestamps from an in-memory audio waveform.
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run Beat This! chunked inference on an audio waveform and return 50 Hz logits.
 
     Args:
         waveform: 1D mono or 2D ``(samples, channels)`` audio array.
@@ -1129,10 +1128,9 @@ def predict_beats_from_waveform(
         checkpoint_path: Beat This! checkpoint name, URL, or local file path.
         device: Target compute device (``"cpu"``, ``"cuda"``, etc.).
         float16: Enable fp16 autocast during transformer inference.
-        sub_frame: Enable 3-point parabolic sub-frame peak refinement.
 
     Returns:
-        Tuple ``(beat_times_sec, downbeat_times_sec)`` as 1D float64 arrays.
+        Tuple ``(beat_logits, downbeat_logits)`` of 1D float tensors at 50 FPS.
 
     Raises:
         ValueError: If ``waveform`` is not 1D or 2D.
@@ -1163,15 +1161,108 @@ def predict_beats_from_waveform(
             else contextlib.nullcontext()
         )
         with ctx:
-            beat_logits, downbeat_logits = split_predict_aggregate(
+            return split_predict_aggregate(
                 spect,
                 model,
                 chunk_size=DEFAULT_CHUNK_SIZE,
                 border_size=DEFAULT_BORDER_SIZE,
                 overlap_mode="keep_first",
             )
+
+
+def predict_beats_from_waveform(
+    waveform: np.ndarray,
+    sr: int,
+    *,
+    checkpoint_path: str = DEFAULT_CHECKPOINT,
+    device: str | torch.device = "cpu",
+    float16: bool = False,
+    sub_frame: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Predict beat and downbeat timestamps from an in-memory audio waveform.
+
+    Args:
+        waveform: 1D mono or 2D ``(samples, channels)`` audio array.
+        sr: Sample rate of ``waveform`` in Hz.
+        checkpoint_path: Beat This! checkpoint name, URL, or local file path.
+        device: Target compute device (``"cpu"``, ``"cuda"``, etc.).
+        float16: Enable fp16 autocast during transformer inference.
+        sub_frame: Enable 3-point parabolic sub-frame peak refinement.
+
+    Returns:
+        Tuple ``(beat_times_sec, downbeat_times_sec)`` as 1D float64 arrays.
+    """
+    beat_logits, downbeat_logits = _predict_logits_from_waveform(
+        waveform,
+        sr,
+        checkpoint_path=checkpoint_path,
+        device=device,
+        float16=float16,
+    )
     return postprocess_minimal(
         beat_logits, downbeat_logits, fps=BEAT_THIS_FPS, sub_frame=sub_frame
+    )
+
+
+def predict_frame_activations_from_waveform(
+    waveform: np.ndarray,
+    sr: int,
+    *,
+    checkpoint_path: str = DEFAULT_CHECKPOINT,
+    device: str | torch.device = "cpu",
+    float16: bool = False,
+) -> np.ndarray:
+    """Predict 50 Hz ``[beat_prob, downbeat_prob]`` frame activations from waveform.
+
+    Args:
+        waveform: 1D mono or 2D ``(samples, channels)`` audio array.
+        sr: Sample rate of ``waveform`` in Hz.
+        checkpoint_path: Beat This! checkpoint name, URL, or local file path.
+        device: Target compute device (``"cpu"``, ``"cuda"``, etc.).
+        float16: Enable fp16 autocast during transformer inference.
+
+    Returns:
+        Float32 array of shape ``(time_50hz, 2)`` in ``[0, 1]`` where column 0
+        is beat probability and column 1 is downbeat probability.
+    """
+    beat_logits, downbeat_logits = _predict_logits_from_waveform(
+        waveform,
+        sr,
+        checkpoint_path=checkpoint_path,
+        device=device,
+        float16=float16,
+    )
+    probs = torch.sigmoid(
+        torch.stack([beat_logits.float(), downbeat_logits.float()], dim=-1)
+    )
+    return probs.detach().cpu().numpy().astype(np.float32)
+
+
+def predict_frame_activations_from_audio(
+    audio_path: str,
+    *,
+    checkpoint_path: str = DEFAULT_CHECKPOINT,
+    device: str | torch.device = "cpu",
+    float16: bool = False,
+) -> np.ndarray:
+    """Load an audio file and predict 50 Hz ``[beat_prob, downbeat_prob]`` activations.
+
+    Args:
+        audio_path: Path to the input audio file (OGG, MP3, WAV, FLAC, etc.).
+        checkpoint_path: Beat This! checkpoint name, URL, or local file path.
+        device: Target compute device (``"cpu"``, ``"cuda"``, etc.).
+        float16: Enable fp16 autocast during transformer inference.
+
+    Returns:
+        Float32 array of shape ``(time_50hz, 2)`` in ``[0, 1]``.
+    """
+    waveform, sr = librosa.load(audio_path, sr=BEAT_THIS_SR, mono=True)
+    return predict_frame_activations_from_waveform(
+        waveform,
+        int(sr),
+        checkpoint_path=checkpoint_path,
+        device=device,
+        float16=float16,
     )
 
 
