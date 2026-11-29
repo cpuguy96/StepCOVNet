@@ -218,6 +218,7 @@ scripts/*
 !scripts/eval_itgpt_placement.py
 !scripts/diagnose_zero_training.py
 !scripts/itgpt_scoreboard.py
+!scripts/selection_scoreboard.py
 !scripts/train_itgpt_placement.py
 !scripts/eval_selection.py
 !scripts/train_selection.py

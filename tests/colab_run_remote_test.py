@@ -276,3 +276,130 @@ class ColabRunRemoteTests(unittest.TestCase):
         self.assertIn('LIVE_TB="${COLAB_LIVE_TB:-0}"', text)
         self.assertIn('--live-tb) LIVE_TB="1"; shift ;;', text)
         self.assertGreaterEqual(text.count('if [[ "$LIVE_TB" == "1" ]]'), 2)
+
+    @unittest.skipIf(
+        sys.platform == "win32"
+        or shutil.which("bash") is None
+        or shutil.which("timeout") is None,
+        "POSIX bash and timeout required",
+    )
+    def test_fallback_standard_mem_retries_same_gpu_on_503_only_when_opted_in(
+        self,
+    ) -> None:
+        """Retry same GPU without --high-mem on 503 only when --fallback-standard-mem is set."""
+        text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn('FALLBACK_STANDARD_MEM="${COLAB_FALLBACK_STANDARD_MEM:-0}"', text)
+        self.assertIn(
+            '--fallback-standard-mem) FALLBACK_STANDARD_MEM="1"; shift ;;', text
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            calls_file = tmp / "new_calls.txt"
+            log_file = tmp / "colab.log"
+            log_file.write_text("", encoding="utf-8")
+
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'cmd="${1:-}"\n'
+                "shift || true\n"
+                'case "$cmd" in\n'
+                '  status) echo "not found"; exit 1 ;;\n'
+                "  stop) exit 0 ;;\n"
+                "  new)\n"
+                '    printf "%s\\n" "$*" >> "$COLAB_NEW_CALLS_FILE"\n'
+                '    if [[ "${COLAB_FAIL_MODE:-503}" == "quota" ]]; then\n'
+                '      echo "2026-11-29 colab_cli - ERROR - Quota exceeded" >> "$COLAB_LOG_FILE"\n'
+                "      exit 2\n"
+                "    fi\n"
+                '    if [[ "$*" == *"--high-mem"* ]]; then\n'
+                '      echo "2026-11-29 colab_cli - DEBUG - Response: 503 Service Unavailable" >> "$COLAB_LOG_FILE"\n'
+                "      exit 2\n"
+                "    fi\n"
+                "    exit 0\n"
+                "    ;;\n"
+                "  upload)\n"
+                "    exit 9\n"
+                "    ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["COLAB_LOG_FILE"] = str(log_file)
+            env["COLAB_NEW_CALLS_FILE"] = str(calls_file)
+
+            base_cmd = [
+                "bash",
+                str(_SCRIPT_PATH),
+                "--session",
+                "test-s",
+                "--gpu",
+                "L4",
+                "--run-name",
+                "test-r",
+                "--config",
+                _SAMPLE_CONFIG,
+                "--provision-timeout",
+                "5",
+            ]
+
+            # 1) Default (flag off): fails once on 503 without retrying standard-mem.
+            calls_file.write_text("", encoding="utf-8")
+            proc_off = subprocess.run(
+                base_cmd,
+                cwd=_REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_off.returncode, 2, msg=proc_off.stderr)
+            off_calls = calls_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(off_calls), 1)
+            self.assertIn("--high-mem", off_calls[0])
+
+            # 2) Opt-in flag on + 503: retries same GPU without --high-mem and proceeds to upload (rc 9).
+            calls_file.write_text("", encoding="utf-8")
+            proc_on = subprocess.run(
+                [*base_cmd, "--fallback-standard-mem"],
+                cwd=_REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_on.returncode, 9, msg=proc_on.stderr)
+            self.assertIn("retrying with --standard-mem", proc_on.stderr)
+            on_calls = calls_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(on_calls), 2)
+            self.assertIn("--gpu L4 --high-mem", on_calls[0])
+            self.assertIn("--gpu L4", on_calls[1])
+            self.assertNotIn("--high-mem", on_calls[1])
+
+            # 3) Opt-in flag on + non-503 failure: does NOT retry.
+            calls_file.write_text("", encoding="utf-8")
+            env_quota = env.copy()
+            env_quota["COLAB_FAIL_MODE"] = "quota"
+            proc_quota = subprocess.run(
+                [*base_cmd, "--fallback-standard-mem"],
+                cwd=_REPO_ROOT,
+                env=env_quota,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_quota.returncode, 2, msg=proc_quota.stderr)
+            quota_calls = calls_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(quota_calls), 1)

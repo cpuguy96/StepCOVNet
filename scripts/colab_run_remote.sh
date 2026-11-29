@@ -12,7 +12,7 @@
 #     [--extra-args "--epochs=2 --steps_per_epoch=10"] \
 #     [--eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_dir={RUN_DIR}"] \
 #     [--archive-models best|all|none] \
-#     [--provision-timeout SEC] [--standard-mem] [--live-tb] [--reuse-session] [--keep] [--download-all]
+#     [--provision-timeout SEC] [--standard-mem] [--fallback-standard-mem] [--live-tb] [--reuse-session] [--keep] [--download-all]
 #
 # Notes:
 #   - Code (~1 MB) is uploaded directly from the local working tree via `colab upload` (zero GitHub).
@@ -66,6 +66,7 @@ KEEP_SESSION="0"
 DOWNLOAD_ALL="0"
 ARCHIVE_MODELS="best"
 HIGH_MEM="${COLAB_HIGH_MEM:-1}"
+FALLBACK_STANDARD_MEM="${COLAB_FALLBACK_STANDARD_MEM:-0}"
 LIVE_TB="${COLAB_LIVE_TB:-0}"
 COLAB_STATE_CONFIG=""
 POLL_INTERVAL="20"
@@ -80,6 +81,7 @@ while [[ $# -gt 0 ]]; do
     --gpu) GPU="$2"; shift 2 ;;
     --high-mem) HIGH_MEM="1"; shift ;;
     --standard-mem) HIGH_MEM="0"; shift ;;
+    --fallback-standard-mem) FALLBACK_STANDARD_MEM="1"; shift ;;
     --live-tb) LIVE_TB="1"; shift ;;
     --run-name) RUN_NAME="$2"; shift 2 ;;
     --script) TRAIN_SCRIPT="$2"; shift 2 ;;
@@ -238,17 +240,47 @@ else
   if [[ -n "$STATUS_OUT" && "$STATUS_OUT" != *"not found"* && "$STATUS_OUT" != *"No active sessions"* && "$STATUS_OUT" == *"$SESSION"* ]]; then
     echo "[colab-remote] Found active session '$SESSION'; auto-reusing it (will still stop on exit unless --keep is passed)..."
   else
-    NEW_ARGS=(new -s "$SESSION" --gpu "$GPU")
-    if [[ "$HIGH_MEM" == "1" ]]; then
-      NEW_ARGS+=(--high-mem)
-    fi
-    echo "[colab-remote] Provisioning session '$SESSION' (GPU=$GPU)..."
+    local prov_out="$TMPD/provision_stdout.log"
+    local prov_err="$TMPD/provision_stderr.log"
     local log_start_line=0
-    if [[ -f "$COLAB_LOG_FILE" ]]; then
-      log_start_line="$(wc -l < "$COLAB_LOG_FILE" 2>/dev/null || echo 0)"
-    fi
     local prov_rc=0
-    timeout "$PROVISION_TIMEOUT" "$COLAB" "${COLAB_GLOBAL[@]}" "${NEW_ARGS[@]}" || prov_rc=$?
+
+    run_provision_attempt() {
+      local use_high_mem="$1"
+      local -a new_args=(new -s "$SESSION" --gpu "$GPU")
+      local mem_label="standard-mem"
+      if [[ "$use_high_mem" == "1" ]]; then
+        new_args+=(--high-mem)
+        mem_label="high-mem"
+      fi
+      echo "[colab-remote] Provisioning session '$SESSION' (GPU=$GPU, mem=${mem_label})..."
+      log_start_line=0
+      if [[ -f "$COLAB_LOG_FILE" ]]; then
+        log_start_line="$(wc -l < "$COLAB_LOG_FILE" 2>/dev/null || echo 0)"
+      fi
+      : > "$prov_out"
+      : > "$prov_err"
+      prov_rc=0
+      timeout "$PROVISION_TIMEOUT" "$COLAB" "${COLAB_GLOBAL[@]}" "${new_args[@]}" >"$prov_out" 2>"$prov_err" || prov_rc=$?
+      cat "$prov_out"
+      cat "$prov_err" >&2
+    }
+
+    run_provision_attempt "$HIGH_MEM"
+    if [[ "$prov_rc" -ne 0 && "$HIGH_MEM" == "1" && "$FALLBACK_STANDARD_MEM" == "1" ]]; then
+      local has_503="0"
+      if [[ -f "$COLAB_LOG_FILE" ]] && tail -n +"$((log_start_line + 1))" "$COLAB_LOG_FILE" | grep -Eq "503 Service Unavailable|Response: 503|HTTP[^0-9]*503"; then
+        has_503="1"
+      elif grep -Eq "503 Service Unavailable|Response: 503|HTTP[^0-9]*503" "$prov_out" "$prov_err" 2>/dev/null; then
+        has_503="1"
+      fi
+      if [[ "$has_503" == "1" ]]; then
+        echo "[colab-remote] WARNING: Provisioning session '$SESSION' (GPU=$GPU) with --high-mem hit HTTP 503; retrying with --standard-mem..." >&2
+        HIGH_MEM="0"
+        run_provision_attempt "0"
+      fi
+    fi
+
     if [[ "$prov_rc" -ne 0 ]]; then
       if [[ "$prov_rc" -eq 124 ]]; then
         echo "[colab-remote] ERROR: Provisioning session '$SESSION' (GPU=$GPU) timed out after ${PROVISION_TIMEOUT}s." >&2

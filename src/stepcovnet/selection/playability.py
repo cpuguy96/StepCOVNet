@@ -1,0 +1,610 @@
+"""Standalone 2-foot DDR/ITG choreography, hold-duration, and confusion analyzer."""
+
+from __future__ import annotations
+
+import typing
+
+import numpy as np
+
+from stepcovnet.selection import constants
+
+_PANEL_X: tuple[int, ...] = (-1, 0, 0, 1)  # Left=-1, Down=0, Up=0, Right=+1
+_CANDLE_TRIPLES: frozenset[tuple[int, int, int]] = frozenset(
+    {
+        (0, 1, 3),
+        (0, 2, 3),
+        (3, 1, 0),
+        (3, 2, 0),
+    }
+)
+_FAST_JACK_MAX_BEATS = 0.25 + 1e-6
+_FAST_JACK_MAX_SEC = 0.15 + 1e-6
+
+
+def _as_valid_codes(arrow_codes: typing.Sequence[int] | np.ndarray) -> np.ndarray:
+    """Validate and coerce 1D arrow codes to an int64 array in ``0..255``.
+
+    Args:
+        arrow_codes: 1D sequence or array of integer arrow class codes.
+
+    Returns:
+        1D int64 NumPy array of arrow codes.
+
+    Raises:
+        ValueError: If any code is outside ``0..255``.
+    """
+    arr = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
+    if arr.size > 0 and (
+        int(arr.min()) < 0 or int(arr.max()) >= constants.N_ARROW_CLASSES
+    ):
+        raise ValueError(
+            f"arrow_codes must lie in [0, {constants.N_ARROW_CLASSES - 1}]"
+        )
+    return arr
+
+
+def _as_optional_1d_float(
+    values: typing.Sequence[float] | np.ndarray | None,
+    *,
+    expected_len: int,
+    name: str,
+) -> np.ndarray | None:
+    """Validate an optional 1D float vector matching ``expected_len``.
+
+    Args:
+        values: Optional 1D beat or timestamp sequence.
+        expected_len: Expected length matching ``arrow_codes``.
+        name: Argument name used in error messages.
+
+    Returns:
+        Float64 array of shape ``(expected_len,)`` or ``None``.
+
+    Raises:
+        ValueError: If length does not match ``expected_len``.
+    """
+    if values is None:
+        return None
+    arr = np.asarray(values, dtype=np.float64).reshape(-1)
+    if int(arr.shape[0]) != expected_len:
+        raise ValueError(
+            f"{name} length ({int(arr.shape[0])}) must match arrow_codes ({expected_len})"
+        )
+    return arr
+
+
+def _step_gap(
+    idx: int,
+    prev_idx: int | None,
+    beats: np.ndarray | None,
+    times: np.ndarray | None,
+) -> tuple[float | None, float | None]:
+    """Compute beat and time deltas between ``prev_idx`` and ``idx``.
+
+    Args:
+        idx: Current step index.
+        prev_idx: Previous step index, or ``None``.
+        beats: Optional beat position array.
+        times: Optional timestamp array in seconds.
+
+    Returns:
+        Tuple ``(delta_beats, delta_times)``.
+    """
+    if prev_idx is None:
+        return None, None
+    db = float(beats[idx] - beats[prev_idx]) if beats is not None else None
+    dt = float(times[idx] - times[prev_idx]) if times is not None else None
+    return db, dt
+
+
+def _is_fast_jack_repeat(
+    panel: int,
+    delta_beats: float | None,
+    delta_times: float | None,
+) -> bool:
+    """Return True when a same-panel repeat should stay on the same foot as a jack.
+
+    Outer panels (Left/Right) always stay on the same foot; center panels
+    (Down/Up) stay on the same foot when repeated rapidly (``<= 0.25`` beats or
+    ``<= 0.15`` seconds when beats are absent), and otherwise alternate as a
+    footswitch.
+
+    Args:
+        panel: Panel index in ``0..3``.
+        delta_beats: Beat gap since the previous single step, or ``None``.
+        delta_times: Time gap in seconds since the previous single step, or ``None``.
+
+    Returns:
+        True for same-foot jack, False for alternating footswitch.
+    """
+    if panel in (0, 3):
+        return True
+    if delta_beats is not None:
+        return delta_beats <= _FAST_JACK_MAX_BEATS
+    if delta_times is not None:
+        return delta_times <= _FAST_JACK_MAX_SEC
+    return False
+
+
+def _choose_single_foot(
+    panel: int,
+    *,
+    last_foot: str | None,
+    prev_panel: int | None,
+    held_owner: dict[int, str],
+    delta_beats: float | None,
+    delta_times: float | None,
+) -> str:
+    """Assign ``"L"`` or ``"R"`` to a single-panel press under greedy alternation.
+
+    Args:
+        panel: Pressed panel index in ``0..3``.
+        last_foot: Foot used on the immediately preceding single step, or ``None``.
+        prev_panel: Panel pressed on the preceding single step, or ``None``.
+        held_owner: Mapping from active held panel index to holding foot.
+        delta_beats: Beat gap since the preceding single step.
+        delta_times: Time gap in seconds since the preceding single step.
+
+    Returns:
+        Chosen foot label (``"L"`` or ``"R"``).
+    """
+    pinned = {owner for p_held, owner in held_owner.items() if p_held != panel}
+    if "L" in pinned and "R" not in pinned:
+        return "R"
+    if "R" in pinned and "L" not in pinned:
+        return "L"
+    if last_foot is None:
+        return "L" if panel in (0, 1) else "R"
+
+    alt_foot = "R" if last_foot == "L" else "L"
+    if (
+        prev_panel is not None
+        and panel == prev_panel
+        and _is_fast_jack_repeat(panel, delta_beats, delta_times)
+    ):
+        return last_foot
+    return alt_foot
+
+
+def _apply_releases(digits_row: np.ndarray, held_owner: dict[int, str]) -> None:
+    """Release any panels marked ``3`` in ``digits_row`` from ``held_owner``.
+
+    Args:
+        digits_row: Length-4 panel state array for the current step.
+        held_owner: Mutable map from held panel index to owning foot.
+    """
+    for panel in range(constants.N_PANELS):
+        if int(digits_row[panel]) == 3:
+            held_owner.pop(panel, None)
+
+
+def _is_crossed_stance(foot_panel: dict[str, int | None]) -> bool:
+    """Return True when the left foot rests strictly right of the right foot.
+
+    Args:
+        foot_panel: Current panel indices for ``"L"`` and ``"R"``.
+
+    Returns:
+        True if both feet have known panels and ``x(L) > x(R)``.
+    """
+    left_p = foot_panel["L"]
+    right_p = foot_panel["R"]
+    if left_p is None or right_p is None:
+        return False
+    return _PANEL_X[left_p] > _PANEL_X[right_p]
+
+
+def analyze_choreography(
+    arrow_codes: typing.Sequence[int] | np.ndarray,
+    beats: typing.Sequence[float] | np.ndarray | None = None,
+    times: typing.Sequence[float] | np.ndarray | None = None,
+) -> dict[str, float | int]:
+    """Analyze 2-foot DDR/ITG playability under greedy L/R alternation.
+
+    Args:
+        arrow_codes: 1D sequence of StepMania arrow class codes ``0..255``.
+        beats: Optional 1D sequence of beat positions matching ``arrow_codes``.
+        times: Optional 1D sequence of timestamps in seconds matching ``arrow_codes``.
+
+    Returns:
+        Dictionary with step counts and rates for doublesteps, footswitches,
+        jacks, crossovers, candles, jumps, and hands.
+    """
+    codes = _as_valid_codes(arrow_codes)
+    n_steps = int(codes.shape[0])
+    beat_arr = _as_optional_1d_float(beats, expected_len=n_steps, name="beats")
+    time_arr = _as_optional_1d_float(times, expected_len=n_steps, name="times")
+
+    if n_steps == 0:
+        return {
+            "n_steps": 0,
+            "n_active_steps": 0,
+            "n_single_steps": 0,
+            "n_single_transitions": 0,
+            "n_single_triples": 0,
+            "n_doublesteps": 0,
+            "n_footswitches": 0,
+            "n_jacks": 0,
+            "n_crossovers": 0,
+            "n_candles": 0,
+            "n_jumps": 0,
+            "n_hands": 0,
+            "doublestep_rate": 0.0,
+            "footswitch_rate": 0.0,
+            "jack_rate": 0.0,
+            "crossover_rate": 0.0,
+            "candle_rate": 0.0,
+            "jump_rate": 0.0,
+            "hand_rate": 0.0,
+        }
+
+    digits = constants.ARROW_TO_DIGITS[codes]
+    held_owner: dict[int, str] = {}
+    foot_panel: dict[str, int | None] = {"L": None, "R": None}
+    last_foot: str | None = None
+    prev_panel: int | None = None
+    prev_single_idx: int | None = None
+    single_chain: list[int] = []
+
+    n_active_steps = 0
+    n_single_steps = 0
+    n_single_transitions = 0
+    n_single_triples = 0
+    n_doublesteps = 0
+    n_footswitches = 0
+    n_jacks = 0
+    n_crossovers = 0
+    n_candles = 0
+    n_jumps = 0
+    n_hands = 0
+
+    for t_idx in range(n_steps):
+        row = digits[t_idx]
+        _apply_releases(row, held_owner)
+        pressed = [p for p in range(constants.N_PANELS) if int(row[p]) in (1, 2)]
+        if not pressed:
+            continue
+        n_active_steps += 1
+
+        if len(pressed) + len(held_owner) >= 3:
+            n_hands += 1
+
+        if len(pressed) >= 2:
+            n_jumps += 1
+            foot_panel["L"] = pressed[0]
+            foot_panel["R"] = pressed[-1]
+            if int(row[pressed[0]]) == 2:
+                held_owner[pressed[0]] = "L"
+            if int(row[pressed[-1]]) == 2:
+                held_owner[pressed[-1]] = "R"
+            for p_extra in pressed[1:-1]:
+                if int(row[p_extra]) == 2:
+                    held_owner[p_extra] = "L" if p_extra <= 1 else "R"
+            last_foot = None
+            prev_panel = None
+            prev_single_idx = None
+            single_chain.clear()
+            continue
+
+        panel = pressed[0]
+        n_single_steps += 1
+        delta_beats, delta_times = _step_gap(t_idx, prev_single_idx, beat_arr, time_arr)
+        chosen = _choose_single_foot(
+            panel,
+            last_foot=last_foot,
+            prev_panel=prev_panel,
+            held_owner=held_owner,
+            delta_beats=delta_beats,
+            delta_times=delta_times,
+        )
+        if last_foot is not None and prev_panel is not None:
+            n_single_transitions += 1
+            if chosen == last_foot:
+                if panel == prev_panel:
+                    n_jacks += 1
+                else:
+                    n_doublesteps += 1
+            elif panel == prev_panel:
+                n_footswitches += 1
+
+        foot_panel[chosen] = panel
+        if _is_crossed_stance(foot_panel):
+            n_crossovers += 1
+        if int(row[panel]) == 2:
+            held_owner[panel] = chosen
+
+        single_chain.append(panel)
+        if len(single_chain) >= 3:
+            n_single_triples += 1
+            triple = (single_chain[-3], single_chain[-2], single_chain[-1])
+            if triple in _CANDLE_TRIPLES:
+                n_candles += 1
+
+        last_foot = chosen
+        prev_panel = panel
+        prev_single_idx = t_idx
+
+    return {
+        "n_steps": n_steps,
+        "n_active_steps": n_active_steps,
+        "n_single_steps": n_single_steps,
+        "n_single_transitions": n_single_transitions,
+        "n_single_triples": n_single_triples,
+        "n_doublesteps": n_doublesteps,
+        "n_footswitches": n_footswitches,
+        "n_jacks": n_jacks,
+        "n_crossovers": n_crossovers,
+        "n_candles": n_candles,
+        "n_jumps": n_jumps,
+        "n_hands": n_hands,
+        "doublestep_rate": float(n_doublesteps / n_single_transitions)
+        if n_single_transitions > 0
+        else 0.0,
+        "footswitch_rate": float(n_footswitches / n_single_transitions)
+        if n_single_transitions > 0
+        else 0.0,
+        "jack_rate": float(n_jacks / n_single_transitions)
+        if n_single_transitions > 0
+        else 0.0,
+        "crossover_rate": float(n_crossovers / n_single_steps)
+        if n_single_steps > 0
+        else 0.0,
+        "candle_rate": float(n_candles / n_single_triples)
+        if n_single_triples > 0
+        else 0.0,
+        "jump_rate": float(n_jumps / n_steps),
+        "hand_rate": float(n_hands / n_steps),
+    }
+
+
+def _summarize_durations(
+    values: list[float],
+    edges: tuple[tuple[str, float], ...],
+    overflow_label: str,
+) -> dict[str, typing.Any]:
+    """Summarize numeric hold durations into percentiles and bucket counts.
+
+    Args:
+        values: Non-empty or empty list of hold durations.
+        edges: Ordered ``(label, upper_bound)`` pairs for histogram buckets.
+        overflow_label: Label for values exceeding the final upper bound.
+
+    Returns:
+        Dictionary containing ``count``, summary quantiles, and ``buckets``.
+    """
+    buckets: dict[str, int] = {label: 0 for label, _ in edges}
+    buckets[overflow_label] = 0
+    if not values:
+        return {
+            "count": 0,
+            "min": 0.0,
+            "max": 0.0,
+            "mean": 0.0,
+            "median": 0.0,
+            "p90": 0.0,
+            "buckets": buckets,
+        }
+    arr = np.asarray(values, dtype=np.float64)
+    for val in values:
+        placed = False
+        for label, upper in edges:
+            if val <= upper:
+                buckets[label] += 1
+                placed = True
+                break
+        if not placed:
+            buckets[overflow_label] += 1
+    return {
+        "count": int(arr.size),
+        "min": float(np.min(arr)),
+        "max": float(np.max(arr)),
+        "mean": float(np.mean(arr)),
+        "median": float(np.median(arr)),
+        "p90": float(np.percentile(arr, 90.0)),
+        "buckets": buckets,
+    }
+
+
+def compute_hold_duration_distribution(
+    arrow_codes: typing.Sequence[int] | np.ndarray,
+    beats: typing.Sequence[float] | np.ndarray | None = None,
+    times: typing.Sequence[float] | np.ndarray | None = None,
+) -> dict[str, typing.Any]:
+    """Compute completed hold duration statistics in steps, beats, and seconds.
+
+    Args:
+        arrow_codes: 1D sequence of arrow class codes ``0..255``.
+        beats: Optional 1D sequence of beat positions matching ``arrow_codes``.
+        times: Optional 1D sequence of timestamps in seconds matching ``arrow_codes``.
+
+    Returns:
+        Dictionary with completed/unterminated/unmatched counts and duration
+        summaries for ``steps``, plus ``beats`` and ``seconds`` when provided.
+    """
+    codes = _as_valid_codes(arrow_codes)
+    n_steps = int(codes.shape[0])
+    beat_arr = _as_optional_1d_float(beats, expected_len=n_steps, name="beats")
+    time_arr = _as_optional_1d_float(times, expected_len=n_steps, name="times")
+
+    digits = constants.ARROW_TO_DIGITS[codes]
+    open_holds: dict[int, int] = {}
+    step_durs: list[float] = []
+    beat_durs: list[float] = []
+    sec_durs: list[float] = []
+    nested_holds = 0
+    unmatched_releases = 0
+
+    for t_idx in range(n_steps):
+        row = digits[t_idx]
+        for panel in range(constants.N_PANELS):
+            state = int(row[panel])
+            if state == 2:
+                if panel in open_holds:
+                    nested_holds += 1
+                else:
+                    open_holds[panel] = t_idx
+            elif state == 3:
+                start_idx = open_holds.pop(panel, None)
+                if start_idx is None:
+                    unmatched_releases += 1
+                else:
+                    step_durs.append(float(t_idx - start_idx))
+                    if beat_arr is not None:
+                        beat_durs.append(float(beat_arr[t_idx] - beat_arr[start_idx]))
+                    if time_arr is not None:
+                        sec_durs.append(float(time_arr[t_idx] - time_arr[start_idx]))
+
+    return {
+        "n_completed_holds": len(step_durs),
+        "n_unterminated_holds": len(open_holds),
+        "n_nested_holds": nested_holds,
+        "n_unmatched_releases": unmatched_releases,
+        "steps": _summarize_durations(
+            step_durs,
+            (("1", 1.0), ("2-4", 4.0), ("5-8", 8.0), ("9-16", 16.0)),
+            ">16",
+        ),
+        "beats": (
+            _summarize_durations(
+                beat_durs,
+                (("<=0.5", 0.5), ("0.5-1.0", 1.0), ("1.0-2.0", 2.0), ("2.0-4.0", 4.0)),
+                ">4.0",
+            )
+            if beat_arr is not None
+            else None
+        ),
+        "seconds": (
+            _summarize_durations(
+                sec_durs,
+                (
+                    ("<=0.25", 0.25),
+                    ("0.25-0.5", 0.5),
+                    ("0.5-1.0", 1.0),
+                    ("1.0-2.0", 2.0),
+                ),
+                ">2.0",
+            )
+            if time_arr is not None
+            else None
+        ),
+    }
+
+
+def _confusion_3x3(
+    gt_labels: np.ndarray,
+    pred_labels: np.ndarray,
+    names: tuple[str, str, str],
+) -> dict[str, int]:
+    """Build exact 3x3 confusion counts keyed as ``gt_<g>_pred_<p>``.
+
+    Args:
+        gt_labels: Integer category array in ``{0, 1, 2}`` for ground truth.
+        pred_labels: Integer category array in ``{0, 1, 2}`` for predictions.
+        names: Category names corresponding to labels ``0``, ``1``, ``2``.
+
+    Returns:
+        Dictionary of 9 confusion cell counts.
+    """
+    counts: dict[str, int] = {}
+    for g_idx, g_name in enumerate(names):
+        g_mask = gt_labels == g_idx
+        for p_idx, p_name in enumerate(names):
+            counts[f"gt_{g_name}_pred_{p_name}"] = int(
+                np.sum(g_mask & (pred_labels == p_idx))
+            )
+    return counts
+
+
+def compute_note_confusion(
+    pred_codes: typing.Sequence[int] | np.ndarray,
+    gt_codes: typing.Sequence[int] | np.ndarray,
+) -> dict[str, typing.Any]:
+    """Compute ``hold_start``-vs-``tap`` and ``jump``-vs-``single`` confusions.
+
+    Args:
+        pred_codes: Predicted 1D arrow codes ``0..255``.
+        gt_codes: Ground-truth 1D arrow codes ``0..255``.
+
+    Returns:
+        Dictionary with ``n_steps``, ``exact_match``, ``hold_start_vs_tap``,
+        and ``jump_vs_single`` 3x3 count dicts.
+
+    Raises:
+        ValueError: If ``pred_codes`` and ``gt_codes`` differ in length.
+    """
+    pred = _as_valid_codes(pred_codes)
+    gt = _as_valid_codes(gt_codes)
+    if int(pred.shape[0]) != int(gt.shape[0]):
+        raise ValueError(
+            f"pred_codes ({int(pred.shape[0])}) and gt_codes ({int(gt.shape[0])}) "
+            "must have equal length"
+        )
+
+    n_steps = int(gt.shape[0])
+    digits = constants.ARROW_TO_DIGITS
+    has_hold_start = np.any(digits == 2, axis=-1)
+    has_hold_end = np.any(digits == 3, axis=-1)
+    n_taps = np.sum(digits == 1, axis=-1)
+    is_tap_only = (~has_hold_start) & (~has_hold_end) & (n_taps >= 1)
+
+    # 0 = hold_start, 1 = tap, 2 = other
+    hs_tap_lut = np.full((constants.N_ARROW_CLASSES,), 2, dtype=np.int64)
+    hs_tap_lut[is_tap_only] = 1
+    hs_tap_lut[has_hold_start] = 0
+
+    # 0 = jump (>=2 pressed), 1 = single (1 pressed), 2 = other (0 pressed)
+    n_pressed = np.sum((digits == 1) | (digits == 2), axis=-1)
+    jump_single_lut = np.full((constants.N_ARROW_CLASSES,), 2, dtype=np.int64)
+    jump_single_lut[n_pressed == 1] = 1
+    jump_single_lut[n_pressed >= 2] = 0
+
+    return {
+        "n_steps": n_steps,
+        "exact_match": int(np.sum(pred == gt)),
+        "hold_start_vs_tap": _confusion_3x3(
+            hs_tap_lut[gt],
+            hs_tap_lut[pred],
+            ("hold_start", "tap", "other"),
+        ),
+        "jump_vs_single": _confusion_3x3(
+            jump_single_lut[gt],
+            jump_single_lut[pred],
+            ("jump", "single", "other"),
+        ),
+    }
+
+
+def analyze_playability(
+    pred_codes: typing.Sequence[int] | np.ndarray,
+    gt_codes: typing.Sequence[int] | np.ndarray | None = None,
+    *,
+    beats: typing.Sequence[float] | np.ndarray | None = None,
+    times: typing.Sequence[float] | np.ndarray | None = None,
+) -> dict[str, typing.Any]:
+    """Run full 2-foot choreography, hold-duration, and optional GT confusion analysis.
+
+    Args:
+        pred_codes: Predicted 1D arrow class codes ``0..255``.
+        gt_codes: Optional ground-truth 1D arrow codes matching ``pred_codes``.
+        beats: Optional beat positions matching ``pred_codes``.
+        times: Optional timestamps in seconds matching ``pred_codes``.
+
+    Returns:
+        Combined dictionary with ``choreography``, ``hold_durations``, and when
+        ``gt_codes`` is provided, ``gt_choreography``, ``gt_hold_durations``,
+        and ``confusion``.
+    """
+    report: dict[str, typing.Any] = {
+        "choreography": analyze_choreography(pred_codes, beats=beats, times=times),
+        "hold_durations": compute_hold_duration_distribution(
+            pred_codes, beats=beats, times=times
+        ),
+    }
+    if gt_codes is not None:
+        report["gt_choreography"] = analyze_choreography(
+            gt_codes, beats=beats, times=times
+        )
+        report["gt_hold_durations"] = compute_hold_duration_distribution(
+            gt_codes, beats=beats, times=times
+        )
+        report["confusion"] = compute_note_confusion(pred_codes, gt_codes)
+    return report
