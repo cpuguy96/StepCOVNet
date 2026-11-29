@@ -106,6 +106,7 @@ class ItgptDatasetsTest(unittest.TestCase):
             exclude_normalized_ids=["bad_song"],
             audio_feature_type="mert",
             n_frames_per_beat=24,
+            mert_cache_dtype=ddcl_constants.MERT_CACHE_DTYPE_FLOAT16,
         )
         with mock.patch(
             "stepcovnet.ddcl.datasets.load_split_charts",
@@ -120,6 +121,31 @@ class ItgptDatasetsTest(unittest.TestCase):
         self.assertEqual(ddcl_cfg.exclude_normalized_ids, ["bad_song"])
         self.assertEqual(ddcl_cfg.audio_feature_type, "mert")
         self.assertEqual(ddcl_cfg.n_frames_per_beat, 24)
+        self.assertEqual(
+            ddcl_cfg.mert_cache_dtype, ddcl_constants.MERT_CACHE_DTYPE_FLOAT16
+        )
+
+        with self.assertRaises(ValueError):
+            config.ItgptDatasetConfig(
+                training_index_path="missing.json",
+                mert_cache_dtype="bfloat16",
+            )
+
+        # pack_chart_tensors upgrades float16 host-cached MERT to float32 model input.
+        mert_fp16 = ddcl_datasets.DdclChart(
+            song_key="bundle/fp16",
+            difficulty="hard",
+            meter=9,
+            beat_audio=np.full((6, 24, 16), 0.75, dtype=np.float16),
+            stream=np.zeros((6, ddcl_constants.STREAM_DIM), dtype=np.float32),
+            slots=np.zeros((6, constants.N_SLOTS), dtype=np.float32),
+            memlen=0,
+        )
+        t_in, _, _ = datasets.pack_chart_tensors(
+            mert_fp16, max_beats=constants.CHUNK_ALIGN
+        )
+        self.assertEqual(str(t_in["audio"].dtype), "torch.float32")
+        self.assertAlmostEqual(float(t_in["audio"][0, 0, 0, 0].item()), 0.75, places=2)
 
     def test_build_dataloader_yields_variable_beat_lengths(self):
         short_chart = _chart(n_beats=6)

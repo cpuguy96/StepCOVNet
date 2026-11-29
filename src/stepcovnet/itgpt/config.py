@@ -73,6 +73,8 @@ class ItgptDatasetConfig(_DictSerializableMixin):
         lazy_mert_cache_size: Optional bounded per-split LRU song cache size for
             on-demand MERT loading (0 = eager preload in RAM; >0 loads per-song
             MERT tensors lazily from disk on first access).
+        mert_cache_dtype: Host-RAM dtype for beat-aligned MERT arrays
+            (``"float32"`` or ``"float16"`` to halve host memory footprint).
         use_beat_this_activations: If True, load companion Beat This! 50 Hz
             frame activations and add them into the beat representation.
         beat_this_cache_suffix: Sibling filename suffix for cached Beat This!
@@ -95,6 +97,7 @@ class ItgptDatasetConfig(_DictSerializableMixin):
     mert_cache_suffix: str = ddcl_constants.MERT_CACHE_SUFFIX
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER
     lazy_mert_cache_size: int = 0
+    mert_cache_dtype: str = ddcl_constants.MERT_CACHE_DTYPE_FLOAT32
     use_beat_this_activations: bool = False
     beat_this_cache_suffix: str = ddcl_constants.BEAT_THIS_ACT_CACHE_SUFFIX
     beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH
@@ -104,8 +107,9 @@ class ItgptDatasetConfig(_DictSerializableMixin):
 
         Raises:
             ValueError: If sizes, ``audio_feature_type``, ``mert_cache_suffix``,
-                ``beat_this_cache_suffix``, ``beat_this_channels``,
-                ``difficulty_source``, or ``lazy_mert_cache_size`` are invalid.
+                ``mert_cache_dtype``, ``beat_this_cache_suffix``,
+                ``beat_this_channels``, ``difficulty_source``, or
+                ``lazy_mert_cache_size`` are invalid.
         """
         if self.batch_size < 1:
             raise ValueError(f"batch_size must be at least 1, got {self.batch_size}")
@@ -136,6 +140,11 @@ class ItgptDatasetConfig(_DictSerializableMixin):
             raise ValueError(
                 "mert_cache_suffix must start with '.' and end with '.npy', "
                 f"got {self.mert_cache_suffix!r}"
+            )
+        if self.mert_cache_dtype not in ddcl_constants.MERT_CACHE_DTYPES:
+            raise ValueError(
+                f"mert_cache_dtype must be one of {ddcl_constants.MERT_CACHE_DTYPES}, "
+                f"got {self.mert_cache_dtype!r}"
             )
         if not self.beat_this_cache_suffix.startswith(
             "."

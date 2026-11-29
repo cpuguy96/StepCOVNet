@@ -235,6 +235,7 @@ def _make_lazy_song_loader(
     beat_times: np.ndarray,
     n_frames: int,
     mert_cache_suffix: str,
+    mert_cache_dtype: str = constants.MERT_CACHE_DTYPE_FLOAT32,
 ) -> Callable[[int], np.ndarray]:
     """Build a per-song lazy MERT loader backed by ``cache``.
 
@@ -245,6 +246,7 @@ def _make_lazy_song_loader(
         beat_times: Beat boundary times in seconds.
         n_frames: Sub-beat frames resampled per beat.
         mert_cache_suffix: Sibling filename suffix for cached MERT arrays.
+        mert_cache_dtype: Target host-RAM dtype (``"float32"`` or ``"float16"``).
 
     Returns:
         Callable mapping ``n_beats`` to a sliced beat-aligned MERT tensor.
@@ -256,11 +258,14 @@ def _make_lazy_song_loader(
             cache_suffix=mert_cache_suffix,
             mmap=True,
         )
-        return features.beats_to_mert_tensor(
+        tensor = features.beats_to_mert_tensor(
             spec,
             beat_times,
             n_frames=n_frames,
         )
+        if mert_cache_dtype == constants.MERT_CACHE_DTYPE_FLOAT16:
+            tensor = tensor.astype(np.float16, copy=False)
+        return tensor
 
     def _load_prefix(n_beats: int) -> np.ndarray:
         return cache.get_or_load(song_key, _load_full_song)[:n_beats]
@@ -516,6 +521,7 @@ def load_split_charts(
                         beat_times=song_beat_times,
                         n_frames=dataset_config.n_frames_per_beat,
                         mert_cache_suffix=dataset_config.mert_cache_suffix,
+                        mert_cache_dtype=dataset_config.mert_cache_dtype,
                     )
             else:
                 spec = features.load_mert_features(
@@ -527,6 +533,13 @@ def load_split_charts(
                         song_beat_times,
                         n_frames=dataset_config.n_frames_per_beat,
                     )
+                    if (
+                        dataset_config.mert_cache_dtype
+                        == constants.MERT_CACHE_DTYPE_FLOAT16
+                    ):
+                        shared_beat_audio = shared_beat_audio.astype(
+                            np.float16, copy=False
+                        )
                     shared_beat_audio.setflags(write=False)
         else:
             spec = features.load_or_compute_logmel(

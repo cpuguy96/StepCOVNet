@@ -291,11 +291,36 @@ class DdclDatasetsTest(unittest.TestCase):
                 ],
             )
             self.assertEqual(cache.cached_song_count, 1)
-            # Negative cache size is rejected.
+            # Negative cache size and invalid mert_cache_dtype are rejected.
             with self.assertRaises(ValueError):
                 config.DdclDatasetConfig(
                     training_index_path=str(idx_path),
                     lazy_mert_cache_size=-1,
+                )
+            with self.assertRaises(ValueError):
+                config.DdclDatasetConfig(
+                    training_index_path=str(idx_path),
+                    mert_cache_dtype="bfloat16",
+                )
+
+            # float16 MERT host caching works for both eager and lazy loading.
+            for lazy_size in (0, 2):
+                cfg_fp16 = config.DdclDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    n_frames_per_beat=8,
+                    memlen=0,
+                    lazy_mert_cache_size=lazy_size,
+                    mert_cache_dtype=constants.MERT_CACHE_DTYPE_FLOAT16,
+                )
+                fp16_charts = datasets.load_split_charts(cfg_fp16, "train")
+                self.assertEqual(fp16_charts[0].beat_audio.dtype, np.float16)
+                np.testing.assert_allclose(
+                    fp16_charts[0].beat_audio.astype(np.float32),
+                    loaded[0].beat_audio,
+                    atol=1e-2,
+                    rtol=1e-2,
                 )
 
 

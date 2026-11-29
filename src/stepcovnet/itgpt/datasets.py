@@ -120,6 +120,7 @@ def load_split_charts(
         n_frames_per_beat=dataset_config.n_frames_per_beat,
         mert_cache_suffix=dataset_config.mert_cache_suffix,
         lazy_mert_cache_size=dataset_config.lazy_mert_cache_size,
+        mert_cache_dtype=dataset_config.mert_cache_dtype,
         use_beat_this_activations=dataset_config.use_beat_this_activations,
         beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
     )

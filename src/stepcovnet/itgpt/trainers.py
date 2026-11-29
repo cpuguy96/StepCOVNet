@@ -365,11 +365,14 @@ def compile_placement_blocks(model: models.ItgptPlacementModel) -> None:
     Args:
         model: Placement model whose submodules will be compiled in-place.
     """
-    # Five hierarchical levels x {train, eval} need 10 cache entries (default=8).
+    # Five hierarchical levels x {train, eval} share forward across distinct
+    # ``pos_emb`` lengths; allow multiple parameter shapes and >16 specializations.
     torch._dynamo.config.cache_size_limit = max(
         int(torch._dynamo.config.cache_size_limit),
-        16,
+        64,
     )
+    if hasattr(torch._dynamo.config, "force_parameter_static_shapes"):
+        torch._dynamo.config.force_parameter_static_shapes = False
     if model.beat_mert is not None:
         model.beat_mert.compile(dynamic=True)
     if model.beat_cnn is not None:

@@ -12,6 +12,7 @@ from stepcovnet import wsl_gpu
 wsl_gpu.bootstrap_gpu_script("scripts/eval_itgpt_placement.py")
 
 from stepcovnet.dataset_prep import training_index
+from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import config, datasets, diagnostics, evaluation, trainers
 
 
@@ -125,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     experiment = config.ItgptExperimentConfig.from_json(args.config)
+    experiment.dataset.mert_cache_dtype = ddcl_constants.MERT_CACHE_DTYPE_FLOAT32
     model_path = _resolve_model_path(experiment, args.model_path)
     model = trainers.load_placement_model(model_path)
     charts = datasets.load_split_charts(experiment.dataset, args.split)
