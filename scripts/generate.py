@@ -13,7 +13,7 @@ from stepcovnet import wsl_gpu
 
 wsl_gpu.bootstrap_gpu_script("scripts/generate.py")
 
-from stepcovnet import beat_tracking, generator, pretrained, runtime, trainers
+from stepcovnet import beat_tracking, generator, pretrained, runtime
 
 PARSER = argparse.ArgumentParser(description="Generate step chart from audio.")
 PARSER.add_argument(
@@ -142,6 +142,36 @@ PARSER.add_argument(
     default="auto",
     help="Target compute device ('auto', 'cuda', 'mps', 'cpu').",
 )
+PARSER.add_argument(
+    "--selection_greedy",
+    action="store_true",
+    default=False,
+    help="Use greedy argmax decoding for Stage-2 selection checkpoints.",
+)
+PARSER.add_argument(
+    "--selection_temperature",
+    type=float,
+    default=1.0,
+    help="Sampling temperature for Stage-2 selection models.",
+)
+PARSER.add_argument(
+    "--selection_top_p",
+    type=float,
+    default=0.9,
+    help="Nucleus sampling top-p for Stage-2 selection models.",
+)
+PARSER.add_argument(
+    "--selection_rep_penalty",
+    type=float,
+    default=1.07,
+    help="ITGPT n-gram repetition penalty base for Stage-2 selection (1.0 disables).",
+)
+PARSER.add_argument(
+    "--seed",
+    type=int,
+    default=42,
+    help="Random seed for Stage-2 selection decoding.",
+)
 
 
 def _is_itgpt_checkpoint(path: str) -> bool:
@@ -164,7 +194,7 @@ def main(argv: list[str] | None = None) -> None:
     onset_path = pretrained.resolve_onset_model_path(args.onset_model_path)
     arrow_path = pretrained.resolve_arrow_model_path(args.arrow_model_path)
     onset_model = _load_onset_model_auto(onset_path, device=device)
-    arrow_model = trainers.load_arrow_model(arrow_path, device=device)
+    arrow_model = generator.load_arrow_model_auto(arrow_path, device=device)
 
     output_data = generator.generate_output_data(
         audio_path=args.audio_path,
@@ -180,6 +210,11 @@ def main(argv: list[str] | None = None) -> None:
         threshold=args.threshold,
         all_difficulties=args.all_difficulties,
         use_mert_cache=args.mert_cache,
+        selection_greedy=args.selection_greedy,
+        selection_temperature=args.selection_temperature,
+        selection_top_p=args.selection_top_p,
+        selection_rep_penalty=args.selection_rep_penalty,
+        seed=args.seed,
     )
 
     if args.output_file:

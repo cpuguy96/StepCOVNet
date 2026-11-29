@@ -11,6 +11,7 @@ import unittest
 import numpy as np
 import torch
 
+from scripts import eval_selection_ensemble
 from stepcovnet import metrics
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
@@ -1432,6 +1433,122 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
             summary = trainers.train_selection(exp, device="cpu", precision="fp32")
             self.assertTrue(np.isfinite(summary["best_val_loss"]))
             self.assertTrue((out_dir / "best.pt").is_file())
+
+    def test_eval_selection_ensemble_heterogeneous_ddcl_and_itgpt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            index_path = _write_synthetic_selection_dataset(
+                root, with_mel=True, with_mert=True
+            )
+            ddcl_dir = root / "ens_ddcl"
+            ddcl_exp = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(index_path),
+                    data_root=str(root),
+                    audio_feature_type="mel",
+                    audio_radius=7,
+                    context_len=16,
+                    ddcl_audio_steps=4,
+                    batch_size=4,
+                    use_hold_state_input=True,
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDCL,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    convlstm_filters=(4, 8),
+                    fc_dims=(32, 16),
+                    use_ddcl_future_rhythm=True,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    model_output_dir=str(ddcl_dir),
+                ),
+            )
+            trainers.train_selection(ddcl_exp, device="cpu", precision="fp32")
+
+            itgpt_dir = root / "ens_itgpt"
+            itgpt_exp = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(index_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=4,
+                    context_len=16,
+                    batch_size=2,
+                    use_hold_state_input=True,
+                    use_panel_recency_input=True,
+                    use_density_input=True,
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_ITGPT,
+                    d_model=32,
+                    n_heads=4,
+                    n_audio_layers=1,
+                    n_pre_cross_layers=1,
+                    n_cross_layers=1,
+                    n_post_cross_layers=1,
+                    dropout_rate=0.0,
+                    use_mert_attack_sustain=True,
+                    use_abs_pos=False,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    model_output_dir=str(itgpt_dir),
+                ),
+            )
+            trainers.train_selection(itgpt_exp, device="cpu", precision="fp32")
+
+            out_probs = root / "ens_probs.json"
+            rc_probs = eval_selection_ensemble.main(
+                [
+                    "--checkpoints",
+                    str(ddcl_dir / "best.pt"),
+                    str(itgpt_dir / "best.pt"),
+                    "--weights",
+                    "0.4",
+                    "0.6",
+                    "--blend_mode",
+                    "probs",
+                    "--split",
+                    "val",
+                    "--device",
+                    "cpu",
+                    "--freerun_greedy",
+                    "--output_json",
+                    str(out_probs),
+                ]
+            )
+            self.assertEqual(rc_probs, 0)
+            rep = json.loads(out_probs.read_text(encoding="utf-8"))
+            self.assertEqual(
+                rep["model_types"],
+                [constants.MODEL_TYPE_DDCL, constants.MODEL_TYPE_ITGPT],
+            )
+            self.assertEqual(rep["eval"]["micro"]["n_steps"], 24)
+            self.assertEqual(rep["freerun_constrained"]["hard_validity"], 1.0)
+            self.assertEqual(rep["freerun_constrained"]["n_violations"], 0.0)
+            self.assertIn("playability", rep["freerun_constrained"])
+            self.assertIn(
+                "pred_doublestep_rate", rep["freerun_constrained"]["playability"]
+            )
+            self.assertIn("hold_durations", rep["freerun_constrained"]["playability"])
+
+            rep_logits = eval_selection_ensemble.evaluate_selection_ensemble(
+                [ddcl_dir / "best.pt", itgpt_dir / "best.pt"],
+                blend_mode="logits",
+                split="val",
+                device="cpu",
+                include_freerun=False,
+            )
+            self.assertEqual(rep_logits["blend_mode"], "logits")
+            self.assertNotIn("freerun_constrained", rep_logits)
 
 
 if __name__ == "__main__":

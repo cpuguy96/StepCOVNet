@@ -1743,6 +1743,24 @@ def save_selection_checkpoint(
     torch.save(payload, out)
 
 
+def is_selection_checkpoint(path: str | pathlib.Path) -> bool:
+    """Check whether ``path`` holds a saved ``stepcovnet_selection_v1`` checkpoint.
+
+    Args:
+        path: Path to a ``.pt`` checkpoint file.
+
+    Returns:
+        True when the checkpoint payload uses ``stepcovnet_selection_v1``.
+    """
+    try:
+        payload = torch.load(pathlib.Path(path), map_location="cpu", weights_only=False)
+    except Exception:  # noqa: BLE001
+        return False
+    return (
+        isinstance(payload, dict) and payload.get("format") == "stepcovnet_selection_v1"
+    )
+
+
 def load_selection_checkpoint(
     path: str | pathlib.Path,
     *,

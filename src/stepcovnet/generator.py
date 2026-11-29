@@ -16,6 +16,13 @@ import scipy.signal
 import torch
 
 from stepcovnet import audio_metadata, beat_tracking, constants, datasets
+from stepcovnet.core import trainers as core_trainers
+from stepcovnet.ddc import features as ddc_features
+from stepcovnet.selection import config as selection_config
+from stepcovnet.selection import constants as selection_constants
+from stepcovnet.selection import datasets as selection_datasets
+from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.selection import models as selection_models
 
 _SM_TICKS_PER_MEASURE = 192
 _SM_MEASURE_DIVISORS = (4, 8, 12, 16, 24, 32, 48, 64, 192)
@@ -483,6 +490,71 @@ def _estimate_bpm_from_audio(
     return max(1, min(9999, int(round(tempo_f))))
 
 
+@dataclasses.dataclass(frozen=True)
+class SelectionArrowModelWrapper:
+    """Loaded Stage-2 selection model paired with its experiment configuration.
+
+    Attributes:
+        model: Loaded PyTorch Stage-2 selection model in eval mode.
+        experiment: Matching :class:`SelectionExperimentConfig` describing
+            audio representation, radius, context length, and auxiliary flags.
+    """
+
+    model: torch.nn.Module
+    experiment: selection_config.SelectionExperimentConfig
+
+
+def load_arrow_model_auto(
+    path: str | pathlib.Path,
+    *,
+    device: str | torch.device | None = None,
+) -> Any:
+    """Load either a Stage-2 selection checkpoint or a legacy arrow sequence model.
+
+    Args:
+        path: Path to a saved ``.pt`` arrow/selection checkpoint.
+        device: Optional compute device override.
+
+    Returns:
+        :class:`SelectionArrowModelWrapper` for ``stepcovnet_selection_v1``
+        checkpoints, or a legacy ``ArrowSequenceModel``.
+    """
+    if selection_models.is_selection_checkpoint(path):
+        target = device if device is not None else "auto"
+        if isinstance(target, str):
+            from stepcovnet import runtime  # noqa: PLC0415
+
+            target = runtime.resolve_device(target)
+        model, experiment, _extra = selection_models.load_selection_checkpoint(
+            path, device=target
+        )
+        return SelectionArrowModelWrapper(model=model, experiment=experiment)
+    return core_trainers.load_arrow_model(path, device=device)
+
+
+def _unpack_selection_arrow_model(
+    arrow_model: Any,
+) -> tuple[torch.nn.Module, selection_config.SelectionExperimentConfig] | None:
+    """Extract ``(model, selection_config)`` if ``arrow_model`` is Stage-2 selection.
+
+    Args:
+        arrow_model: Candidate arrow model, wrapper, or ``(model, config)`` pair.
+
+    Returns:
+        Tuple ``(model, selection_config)`` for Stage-2 selection models, else ``None``.
+    """
+    if isinstance(arrow_model, SelectionArrowModelWrapper):
+        return arrow_model.model, arrow_model.experiment
+    if (
+        isinstance(arrow_model, tuple)
+        and len(arrow_model) == 2
+        and isinstance(arrow_model[0], torch.nn.Module)
+        and isinstance(arrow_model[1], selection_config.SelectionExperimentConfig)
+    ):
+        return arrow_model[0], arrow_model[1]
+    return None
+
+
 def _is_itgpt_placement_model(model: Any) -> bool:
     """Return True if ``model`` is a beat-slot ITGPT placement model."""
     return (
@@ -493,8 +565,10 @@ def _is_itgpt_placement_model(model: Any) -> bool:
 
 
 def _model_device(model: Any) -> torch.device:
-    if isinstance(model, torch.nn.Module):
-        param = next(model.parameters(), None)
+    sel_pair = _unpack_selection_arrow_model(model)
+    target_model = sel_pair[0] if sel_pair is not None else model
+    if isinstance(target_model, torch.nn.Module):
+        param = next(target_model.parameters(), None)
         if param is not None:
             return param.device
     return torch.device("cpu")
@@ -600,6 +674,190 @@ def _predict_arrows_for_onsets(
     return _create_txt_mapping(onsets=list(onsets), arrows=list(arrows))
 
 
+def _load_selection_song_audio(
+    audio_path: str,
+    selection_exp: selection_config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    use_mert_cache: bool,
+) -> np.ndarray | None:
+    """Load or extract 100 Hz song audio matching ``selection_exp.dataset``.
+
+    Args:
+        audio_path: Path to the source audio file.
+        selection_exp: Stage-2 selection experiment config.
+        device: Target compute device for optional MERT extraction.
+        use_mert_cache: Whether to read/write the shared MERT feature cache.
+
+    Returns:
+        100 Hz feature array, or ``None`` when ``audio_feature_type == 'none'``.
+
+    Raises:
+        ValueError: If ``audio_feature_type`` is unsupported.
+    """
+    audio_type = selection_exp.dataset.audio_feature_type
+    if audio_type == selection_constants.AUDIO_TYPE_NONE:
+        return None
+    if audio_type == selection_constants.AUDIO_TYPE_MEL:
+        cache_path = ddc_features.feature_cache_path(audio_path)
+        if cache_path.is_file():
+            return np.asarray(np.load(cache_path), dtype=np.float32)
+        return ddc_features.load_or_compute_ddc_logmel(audio_path, cache=False)
+    if audio_type == selection_constants.AUDIO_TYPE_MERT:
+        suffix = (
+            selection_exp.dataset.mert_file_suffix
+            or beat_tracking.DEFAULT_MERT_CACHE_SUFFIX
+        )
+        mert_arr = beat_tracking._load_or_extract_mert_for_audio(
+            audio_path,
+            mert_cache_suffix=suffix,
+            device="cuda" if device.type == "cuda" else "cpu",
+            use_mert_cache=use_mert_cache,
+        )
+        arr = np.asarray(mert_arr, dtype=np.float32)
+        if arr.ndim == 3:
+            arr = arr.mean(axis=1)
+        return arr
+    raise ValueError(f"Unsupported selection audio_feature_type: {audio_type!r}")
+
+
+def _build_selection_chart_for_onsets(
+    onsets: np.ndarray,
+    *,
+    audio_path: str,
+    bpm: int,
+    beat_grid: beat_tracking.BeatGrid | None,
+    difficulty: str,
+    meter: int,
+    target_density: float,
+    song_audio: np.ndarray | None,
+) -> selection_datasets.SelectionChart:
+    """Construct a :class:`SelectionChart` from placed onset timestamps.
+
+    Args:
+        onsets: 1D array of onset timestamps in seconds.
+        audio_path: Path to the source audio file.
+        bpm: Fallback song BPM when ``beat_grid`` is ``None``.
+        beat_grid: Optional tracked :class:`beat_tracking.BeatGrid`.
+        difficulty: Lowercase difficulty label.
+        meter: StepMania numeric chart meter.
+        target_density: Fallback chart density when ``onsets`` is empty.
+        song_audio: Optional preloaded 100 Hz song audio feature array.
+
+    Returns:
+        Populated :class:`selection_datasets.SelectionChart` ready for decoding.
+    """
+    times_sec = np.sort(np.asarray(onsets, dtype=np.float64).reshape(-1))
+    n = int(times_sec.shape[0])
+    bpm_f = max(float(beat_grid.bpm) if beat_grid is not None else float(bpm), 1.0)
+    beats = (
+        beat_grid.times_to_beats(times_sec)
+        if beat_grid is not None
+        else times_sec * (bpm_f / 60.0)
+    )
+    delta_prev = np.zeros((n,), dtype=np.float32)
+    delta_next = np.zeros((n,), dtype=np.float32)
+    if n > 1:
+        diffs = np.clip(
+            np.diff(beats), 0.0, selection_constants.MAX_DELTA_BEATS
+        ).astype(np.float32)
+        delta_prev[1:] = diffs
+        delta_next[:-1] = diffs
+    beat_phase = np.mod(beats, 1.0).astype(np.float32)
+    span_beats = max(1.0, float(beats[-1] - beats[0])) if n > 1 else 1.0
+    chart_density = float(n) / span_beats if n > 0 else float(target_density)
+    return selection_datasets.SelectionChart(
+        song_key=pathlib.Path(audio_path).stem or "generated",
+        difficulty=str(difficulty).strip().lower(),
+        meter=int(meter),
+        bpm=bpm_f,
+        density=chart_density,
+        times_sec=times_sec,
+        beats=beats,
+        arrow_codes=np.zeros((n,), dtype=np.int64),
+        delta_beat_prev=delta_prev,
+        delta_beat_next=delta_next,
+        beat_phase=beat_phase,
+        hold_states=np.zeros((n, selection_constants.N_PANELS), dtype=np.float32),
+        audio_path=str(audio_path),
+        panel_recency=np.ones((n, selection_constants.N_PANELS), dtype=np.float32),
+        _song_audio_loader=(lambda: song_audio) if song_audio is not None else None,
+    )
+
+
+def _predict_selection_arrows_for_onsets(
+    onsets: np.ndarray,
+    *,
+    selection_model: torch.nn.Module,
+    selection_exp: selection_config.SelectionExperimentConfig,
+    audio_path: str,
+    bpm: int,
+    beat_grid: beat_tracking.BeatGrid | None,
+    difficulty: str,
+    meter: int,
+    target_density: float,
+    song_audio: np.ndarray | None,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    repetition_penalty_base: float,
+    seed: int,
+) -> list[tuple[str, str]]:
+    """Run constrained Stage-2 autoregressive decoding and format note rows.
+
+    Args:
+        onsets: 1D array of onset timestamps in seconds.
+        selection_model: Loaded Stage-2 selection model.
+        selection_exp: Matching :class:`SelectionExperimentConfig`.
+        audio_path: Path to the source audio file.
+        bpm: Fallback song BPM when ``beat_grid`` is ``None``.
+        beat_grid: Optional tracked :class:`beat_tracking.BeatGrid`.
+        difficulty: Difficulty label for chart conditioning.
+        meter: Numeric StepMania chart meter.
+        target_density: Target steps per beat.
+        song_audio: Optional preloaded 100 Hz song audio feature array.
+        greedy: Argmax when True; nucleus sampling otherwise.
+        temperature: Sampling temperature when ``greedy=False``.
+        top_p: Nucleus threshold when ``greedy=False``.
+        repetition_penalty_base: N-gram repetition penalty base.
+        seed: Sampling RNG seed.
+
+    Returns:
+        List of ``(timestamp_str, base4_arrow_str)`` note tuples.
+    """
+    chart = _build_selection_chart_for_onsets(
+        onsets,
+        audio_path=audio_path,
+        bpm=bpm,
+        beat_grid=beat_grid,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        song_audio=song_audio,
+    )
+    codes = selection_eval.generate_chart_autoregressive(
+        selection_model,
+        chart,
+        selection_exp,
+        device=_model_device(selection_model),
+        greedy=greedy,
+        temperature=temperature,
+        top_p=top_p,
+        enforce_validity=True,
+        repetition_penalty_base=repetition_penalty_base,
+        seed=seed,
+    )
+    note_rows: list[tuple[str, str]] = []
+    for onset, code in zip(chart.times_sec, codes, strict=True):
+        code_i = int(code)
+        if code_i == 0:
+            continue
+        note_rows.append(
+            (str(float(onset)), _int_to_base4_string(code_i, min_digits=4))
+        )
+    return note_rows
+
+
 def _decode_dense_onsets_for_preset(
     probs_1d: np.ndarray,
     preset: beat_tracking.DifficultyPreset,
@@ -675,6 +933,11 @@ def generate_output_data(
     difficulties: collections.abc.Sequence[beat_tracking.DifficultyPreset]
     | None = None,
     use_mert_cache: bool = True,
+    selection_greedy: bool = False,
+    selection_temperature: float = 1.0,
+    selection_top_p: float = 0.9,
+    selection_rep_penalty: float = 1.07,
+    seed: int = 42,
 ) -> OutputData:
     """Generate step chart data for an audio file using PyTorch models.
 
@@ -705,6 +968,15 @@ def generate_output_data(
             multi-difficulty pack generation).
         use_mert_cache: Cache extracted MERT audio features by audio SHA-256 hash
             so subsequent runs on the same song skip MERT inference.
+        selection_greedy: Use greedy argmax instead of nucleus sampling for
+            Stage-2 selection models.
+        selection_temperature: Softmax temperature for Stage-2 selection
+            sampling when ``selection_greedy=False``.
+        selection_top_p: Nucleus probability threshold for Stage-2 selection
+            sampling when ``selection_greedy=False``.
+        selection_rep_penalty: N-gram repetition penalty base for Stage-2
+            selection decoding (``1.0`` disables).
+        seed: Sampling seed for Stage-2 selection decoding.
 
     Returns:
         Populated :class:`OutputData`.
@@ -713,7 +985,8 @@ def generate_output_data(
         ValueError: If no onsets are predicted, ``difficulties`` is empty, or BPM
             cannot be estimated.
     """
-    required_arrow = _required_arrow_inputs(arrow_model)
+    sel_pair = _unpack_selection_arrow_model(arrow_model)
+    required_arrow = [] if sel_pair is not None else _required_arrow_inputs(arrow_model)
     normalized_spec: np.ndarray | None = None
     beat_grid: beat_tracking.BeatGrid | None = None
     pack_mode = bool(all_difficulties or difficulties is not None)
@@ -744,7 +1017,7 @@ def generate_output_data(
             )
             if bpm is None:
                 bpm = max(1, min(9999, int(round(beat_grid.bpm))))
-            if "snippet_input" in required_arrow:
+            if sel_pair is None and "snippet_input" in required_arrow:
                 spec = datasets.audio_to_spectrogram(audio_path).T
                 normalized_spec = datasets.normalize_onset_spectrogram(spec)
         else:
@@ -775,19 +1048,48 @@ def generate_output_data(
                 for preset in presets
             }
 
+        selection_song_audio = (
+            _load_selection_song_audio(
+                audio_path,
+                sel_pair[1],
+                device=_model_device(sel_pair[0]),
+                use_mert_cache=use_mert_cache,
+            )
+            if sel_pair is not None
+            else None
+        )
         notes_by_diff: dict[str, list[tuple[str, str]]] = {}
-        for preset in presets:
+        for p_idx, preset in enumerate(presets):
             diff_onsets = onsets_by_diff[preset.name]
             if not diff_onsets.shape[0]:
                 raise ValueError("Failed to predict any onsets for the audio file.")
-            notes_by_diff[preset.name] = _predict_arrows_for_onsets(
-                diff_onsets,
-                arrow_model=arrow_model,
-                required_arrow=required_arrow,
-                bpm=int(bpm),
-                beat_grid=beat_grid,
-                normalized_spec=normalized_spec,
-            )
+            if sel_pair is not None:
+                notes_by_diff[preset.name] = _predict_selection_arrows_for_onsets(
+                    diff_onsets,
+                    selection_model=sel_pair[0],
+                    selection_exp=sel_pair[1],
+                    audio_path=audio_path,
+                    bpm=int(bpm),
+                    beat_grid=beat_grid,
+                    difficulty=preset.name,
+                    meter=int(preset.meter),
+                    target_density=preset.resolve_target_density(float(bpm)),
+                    song_audio=selection_song_audio,
+                    greedy=selection_greedy,
+                    temperature=selection_temperature,
+                    top_p=selection_top_p,
+                    repetition_penalty_base=selection_rep_penalty,
+                    seed=int(seed) + p_idx,
+                )
+            else:
+                notes_by_diff[preset.name] = _predict_arrows_for_onsets(
+                    diff_onsets,
+                    arrow_model=arrow_model,
+                    required_arrow=required_arrow,
+                    bpm=int(bpm),
+                    beat_grid=beat_grid,
+                    normalized_spec=normalized_spec,
+                )
 
         sample_start, sample_length = _safe_estimate_sample_preview(
             audio_path, beat_grid
@@ -822,7 +1124,7 @@ def generate_output_data(
         )
         if bpm is None:
             bpm = max(1, min(9999, int(round(beat_grid.bpm))))
-        if "snippet_input" in required_arrow:
+        if sel_pair is None and "snippet_input" in required_arrow:
             spec = datasets.audio_to_spectrogram(audio_path).T
             normalized_spec = datasets.normalize_onset_spectrogram(spec)
     else:
@@ -849,20 +1151,45 @@ def generate_output_data(
     if not onsets.shape[0]:
         raise ValueError("Failed to predict any onsets for the audio file.")
 
+    if sel_pair is not None:
+        selection_song_audio = _load_selection_song_audio(
+            audio_path,
+            sel_pair[1],
+            device=_model_device(sel_pair[0]),
+            use_mert_cache=use_mert_cache,
+        )
+        challenge_notes = _predict_selection_arrows_for_onsets(
+            onsets,
+            selection_model=sel_pair[0],
+            selection_exp=sel_pair[1],
+            audio_path=audio_path,
+            bpm=int(bpm),
+            beat_grid=beat_grid,
+            difficulty="challenge",
+            meter=int(meter),
+            target_density=float(target_density),
+            song_audio=selection_song_audio,
+            greedy=selection_greedy,
+            temperature=selection_temperature,
+            top_p=selection_top_p,
+            repetition_penalty_base=selection_rep_penalty,
+            seed=int(seed),
+        )
+    else:
+        challenge_notes = _predict_arrows_for_onsets(
+            onsets,
+            arrow_model=arrow_model,
+            required_arrow=required_arrow,
+            bpm=int(bpm),
+            beat_grid=beat_grid,
+            normalized_spec=normalized_spec,
+        )
+
     sample_start, sample_length = _safe_estimate_sample_preview(audio_path, beat_grid)
     return OutputData(
         title=resolved_title,
         bpm=int(bpm),
-        notes={
-            "Challenge": _predict_arrows_for_onsets(
-                onsets,
-                arrow_model=arrow_model,
-                required_arrow=required_arrow,
-                bpm=int(bpm),
-                beat_grid=beat_grid,
-                normalized_spec=normalized_spec,
-            ),
-        },
+        notes={"Challenge": challenge_notes},
         offset=beat_grid.sm_offset_sec if beat_grid is not None else 0.0,
         beat_grid=beat_grid,
         sample_start=sample_start,
@@ -877,6 +1204,7 @@ def generate_output_data(
 
 __all__ = [
     "OutputData",
+    "SelectionArrowModelWrapper",
     "StepManiaFolderExport",
     "_create_txt_mapping",
     "_estimate_bpm_from_audio",
@@ -884,5 +1212,6 @@ __all__ = [
     "_post_process_predictions",
     "export_stepmania_song_folder",
     "generate_output_data",
+    "load_arrow_model_auto",
     "sanitize_song_folder_name",
 ]

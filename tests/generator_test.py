@@ -1,11 +1,16 @@
 import pathlib
+import tempfile
 import unittest
 from unittest import mock
 
 import numpy as np
 import torch
 
-from stepcovnet import config, constants, generator, models
+from scripts import generate as generate_script
+from stepcovnet import config, constants, generator, metrics, models
+from stepcovnet.selection import config as sel_config
+from stepcovnet.selection import constants as sel_constants
+from stepcovnet.selection import models as sel_models
 
 TEST_DATA_DIR = pathlib.Path(__file__).resolve().parent / "testdata"
 
@@ -143,6 +148,177 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 onset_model=onset_model,
                 arrow_model=arrow_model,
             )
+
+    def test_stage2_selection_checkpoint_generate_single_pack_and_sm_valid(self):
+        onset_model = _StubOnsetModel(fill_value=0.9)
+        fake_spec = np.random.randn(constants.N_MELS, 160).astype(np.float32)
+        fake_mert = np.random.randn(400, sel_constants.MERT_DIM).astype(np.float32)
+        fake_mel = np.random.randn(400, 80, 3).astype(np.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # MERT ITGPT selection checkpoint with hold state + panel recency + density
+            mert_exp = sel_config.SelectionExperimentConfig(
+                dataset=sel_config.SelectionDatasetConfig(
+                    training_index_path="dummy.json",
+                    audio_feature_type="mert",
+                    audio_radius=2,
+                    context_len=16,
+                    use_beat_phase=True,
+                    use_hold_state_input=True,
+                    use_panel_recency_input=True,
+                    use_density_input=True,
+                ),
+                model=sel_config.SelectionModelConfig(
+                    model_type=sel_constants.MODEL_TYPE_ITGPT,
+                    d_model=32,
+                    n_heads=4,
+                    n_audio_layers=1,
+                    n_pre_cross_layers=1,
+                    n_cross_layers=1,
+                    n_post_cross_layers=1,
+                    dropout_rate=0.0,
+                    use_mert_attack_sustain=True,
+                    use_abs_pos=False,
+                ),
+                run=sel_config.SelectionRunConfig(),
+            )
+            mert_model = sel_models.build_selection_model(mert_exp)
+            mert_ckpt = root / "itgpt_sel.pt"
+            sel_models.save_selection_checkpoint(mert_model, mert_exp, mert_ckpt)
+
+            self.assertTrue(sel_models.is_selection_checkpoint(mert_ckpt))
+            legacy_ckpt = root / "legacy.pt"
+            torch.save({"model_config": {"model_type": "transformer"}}, legacy_ckpt)
+            self.assertFalse(sel_models.is_selection_checkpoint(legacy_ckpt))
+
+            wrapper = generator.load_arrow_model_auto(mert_ckpt, device="cpu")
+            self.assertIsInstance(wrapper, generator.SelectionArrowModelWrapper)
+
+            with (
+                mock.patch.object(
+                    generator.datasets,
+                    "audio_to_spectrogram",
+                    return_value=fake_spec,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator.beat_tracking,
+                    "_load_or_extract_mert_for_audio",
+                    return_value=fake_mert,
+                    autospec=True,
+                ) as mock_mert,
+            ):
+                # Single-difficulty generation -> .sm + 0 hold-state violations
+                out_single = generator.generate_output_data(
+                    audio_path="dummy.ogg",
+                    song_title="Stage2 Song",
+                    bpm=120,
+                    onset_model=onset_model,
+                    arrow_model=wrapper,
+                    use_post_processing=True,
+                    selection_greedy=True,
+                )
+                self.assertIn("Challenge", out_single.notes)
+                codes_single = np.array(
+                    [int(arrow, 4) for _, arrow in out_single.notes["Challenge"]],
+                    dtype=np.int64,
+                )
+                self.assertGreater(codes_single.size, 0)
+                viol, _, _ = metrics.compute_chart_validity_violations(codes_single)
+                self.assertEqual(viol, 0)
+                sm_text = out_single.generate_sm_output(music_filename="dummy.ogg")
+                self.assertIn("#NOTES:", sm_text)
+                self.assertEqual(mock_mert.call_count, 1)
+
+                # Pack mode (all_difficulties=True) with (model, cfg) tuple loads MERT once
+                mock_mert.reset_mock()
+                out_pack = generator.generate_output_data(
+                    audio_path="dummy.ogg",
+                    song_title="Stage2 Pack",
+                    bpm=128,
+                    onset_model=onset_model,
+                    arrow_model=(wrapper.model, wrapper.experiment),
+                    use_post_processing=True,
+                    all_difficulties=True,
+                    selection_greedy=False,
+                    seed=7,
+                )
+                self.assertEqual(mock_mert.call_count, 1)
+                self.assertEqual(len(out_pack.notes), 5)
+                for diff_name, rows in out_pack.notes.items():
+                    self.assertGreater(len(rows), 0, msg=diff_name)
+                    codes = np.array(
+                        [int(arrow, 4) for _, arrow in rows], dtype=np.int64
+                    )
+                    d_viol, _, _ = metrics.compute_chart_validity_violations(codes)
+                    self.assertEqual(d_viol, 0, msg=diff_name)
+
+            # Log-mel DDCL selection checkpoint path
+            mel_exp = sel_config.SelectionExperimentConfig(
+                dataset=sel_config.SelectionDatasetConfig(
+                    training_index_path="dummy.json",
+                    audio_feature_type="mel",
+                    audio_radius=7,
+                    context_len=16,
+                    ddcl_audio_steps=4,
+                    use_hold_state_input=True,
+                ),
+                model=sel_config.SelectionModelConfig(
+                    model_type=sel_constants.MODEL_TYPE_DDCL,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    convlstm_filters=(4, 8),
+                    fc_dims=(32, 16),
+                    use_ddcl_future_rhythm=True,
+                ),
+                run=sel_config.SelectionRunConfig(),
+            )
+            mel_model = sel_models.build_selection_model(mel_exp)
+            with (
+                mock.patch.object(
+                    generator.datasets,
+                    "audio_to_spectrogram",
+                    return_value=fake_spec,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator.ddc_features,
+                    "load_or_compute_ddc_logmel",
+                    return_value=fake_mel,
+                    autospec=True,
+                ),
+            ):
+                out_mel = generator.generate_output_data(
+                    audio_path="dummy.ogg",
+                    song_title="DDCL Mel",
+                    bpm=130,
+                    onset_model=onset_model,
+                    arrow_model=(mel_model, mel_exp),
+                    use_post_processing=True,
+                    selection_greedy=True,
+                )
+                codes_mel = np.array(
+                    [int(arrow, 4) for _, arrow in out_mel.notes["Challenge"]],
+                    dtype=np.int64,
+                )
+                mel_viol, _, _ = metrics.compute_chart_validity_violations(codes_mel)
+                self.assertEqual(mel_viol, 0)
+
+        # CLI parser accepts new selection flags without breaking existing callers
+        parsed = generate_script.PARSER.parse_args(
+            [
+                "--audio_path",
+                "a.ogg",
+                "--output_file",
+                "out.sm",
+                "--selection_greedy",
+                "--selection_rep_penalty",
+                "1.05",
+            ]
+        )
+        self.assertTrue(parsed.selection_greedy)
+        self.assertAlmostEqual(parsed.selection_rep_penalty, 1.05)
 
 
 if __name__ == "__main__":
