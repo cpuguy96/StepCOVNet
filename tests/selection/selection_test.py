@@ -1827,6 +1827,147 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
         assert logits_a.grad is not None
         self.assertTrue(torch.isfinite(logits_a.grad).all())
 
+    def test_tpu_eval_static_shapes_itgpt_mask_and_ddcl_tail_pad(self) -> None:
+        """TPU eval always passes fixed valid_mask for ITGPT and pads DDCL tail batches."""
+        import contextlib  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+
+        torch.manual_seed(21)
+        exp_itgpt = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="unused.json",
+                audio_feature_type="none",
+                context_len=8,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_ITGPT,
+                d_model=32,
+                n_heads=4,
+                n_audio_layers=1,
+                n_pre_cross_layers=1,
+                n_cross_layers=1,
+                n_post_cross_layers=1,
+                dropout_rate=0.0,
+                audio_dropout=0.0,
+                use_abs_pos=False,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        base_itgpt = models.build_selection_model(exp_itgpt)
+        base_itgpt.eval()
+        seen_masks: list[tuple[torch.Tensor | None, tuple[int, ...]]] = []
+
+        class _MaskSpy(torch.nn.Module):
+            def __init__(self, inner: torch.nn.Module) -> None:
+                super().__init__()
+                self.inner = inner
+
+            def forward(self, prev_tokens, aux, valid_mask=None, **kwargs):
+                seen_masks.append((valid_mask, tuple(prev_tokens.shape)))
+                return self.inner(prev_tokens, aux, valid_mask=valid_mask, **kwargs)
+
+        spy = _MaskSpy(base_itgpt)
+        spy.eval()
+        for win_len in (5, 8):
+            prev = np.full((win_len,), constants.START_TOKEN_ID, dtype=np.int64)
+            aux = np.zeros((win_len, exp_itgpt.dataset.aux_dim), dtype=np.float32)
+            with torch.no_grad():
+                evaluation._run_itgpt_window(
+                    spy,
+                    prev,
+                    aux,
+                    None,
+                    ctx=8,
+                    device=torch.device("cpu"),
+                    pad_to_ctx=True,
+                    amp_dtype=None,
+                )
+        self.assertEqual(len(seen_masks), 2)
+        mask_short, shape_short = seen_masks[0]
+        mask_full, shape_full = seen_masks[1]
+        assert mask_short is not None and mask_full is not None
+        self.assertEqual(shape_short, (1, 8))
+        self.assertEqual(shape_full, (1, 8))
+        self.assertEqual(tuple(mask_short.shape), (1, 8))
+        self.assertEqual(tuple(mask_full.shape), (1, 8))
+        self.assertTrue(
+            bool(mask_short[0, :5].all()) and not bool(mask_short[0, 5:].any())
+        )
+        self.assertTrue(bool(mask_full.all()))
+
+        exp_ddcl = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="unused.json",
+                audio_feature_type="none",
+                context_len=8,
+                ddcl_audio_steps=4,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDCL,
+                lstm_units=16,
+                lstm_layers=1,
+                convlstm_filters=(4, 8),
+                fc_dims=(32, 16),
+                fc_dropout=0.0,
+                lstm_dropout=0.0,
+                use_ddcl_future_rhythm=True,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        ddcl_base = models.build_selection_model(exp_ddcl)
+        ddcl_base.eval()
+        codes = np.array([1, 2, 4, 8, 1, 2, 4, 8, 3, 12], dtype=np.int64)
+        beats = np.arange(codes.size, dtype=np.float64) * 0.5
+        chart = datasets.SelectionChart(
+            song_key="pack/ddcl_tpu_pad",
+            difficulty="challenge",
+            meter=10,
+            bpm=120.0,
+            density=2.0,
+            times_sec=beats * 0.5,
+            beats=beats,
+            arrow_codes=codes,
+            delta_beat_prev=np.ones(codes.size, dtype=np.float32) * 0.5,
+            delta_beat_next=np.ones(codes.size, dtype=np.float32) * 0.5,
+            beat_phase=np.zeros(codes.size, dtype=np.float32),
+            hold_states=hold_state.compute_causal_hold_states(codes),
+            audio_path="",
+        )
+        ref_logits = evaluation.predict_chart_logits(
+            ddcl_base, chart, exp_ddcl, device=torch.device("cpu"), ddcl_batch_size=4
+        )
+        seen_batch_sizes: list[int] = []
+
+        class _DdclSpy(torch.nn.Module):
+            def __init__(self, inner: torch.nn.Module) -> None:
+                super().__init__()
+                self.inner = inner
+
+            def forward(self, prev_tokens, aux, **kwargs):
+                seen_batch_sizes.append(int(prev_tokens.shape[0]))
+                return self.inner(prev_tokens, aux, **kwargs)
+
+        ddcl_spy = _DdclSpy(ddcl_base)
+        ddcl_spy.eval()
+        with (
+            mock.patch(
+                "stepcovnet.selection.evaluation.runtime.is_tpu_device",
+                return_value=True,
+            ),
+            mock.patch(
+                "stepcovnet.selection.evaluation.runtime.autocast_context",
+                side_effect=lambda *_args, **_kwargs: contextlib.nullcontext(),
+            ),
+        ):
+            tpu_logits = evaluation.predict_chart_logits(
+                ddcl_spy, chart, exp_ddcl, device=torch.device("cpu"), ddcl_batch_size=4
+            )
+        self.assertEqual(seen_batch_sizes, [4, 4, 4])
+        self.assertEqual(tpu_logits.shape, ref_logits.shape)
+        np.testing.assert_allclose(tpu_logits, ref_logits, atol=1e-5, rtol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

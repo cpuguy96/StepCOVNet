@@ -157,6 +157,27 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(out["pair"][1][1], 42)
         self.assertFalse(out["pair"][0].requires_grad)
 
+    def test_mark_step_and_optimizer_step_synchronize_native_tpu(self) -> None:
+        """Verify mark_step and barrier=True optimizer_step synchronize native TPU."""
+        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu.type = "tpu"
+        opt = mock.Mock(spec=torch.optim.Optimizer)
+
+        with mock.patch.object(runtime, "synchronize") as mock_sync:
+            runtime.mark_step(fake_tpu)
+            mock_sync.assert_called_once_with(fake_tpu)
+
+            mock_sync.reset_mock()
+            runtime.optimizer_step(opt, fake_tpu, barrier=True)
+            opt.step.assert_called_once_with()
+            mock_sync.assert_called_once_with(fake_tpu)
+
+            mock_sync.reset_mock()
+            opt.step.reset_mock()
+            runtime.optimizer_step(opt, fake_tpu, barrier=False)
+            opt.step.assert_called_once_with()
+            mock_sync.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

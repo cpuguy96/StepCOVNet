@@ -136,22 +136,29 @@ def _run_itgpt_window(
     """
     win_len = int(prev_win.shape[0])
     valid_t: torch.Tensor | None = None
-    if pad_to_ctx and win_len < ctx:
-        pad = ctx - win_len
-        prev_arr = np.pad(prev_win, (0, pad), constant_values=constants.START_TOKEN_ID)
-        aux_arr = np.pad(aux_win, ((0, pad), (0, 0)), constant_values=0.0)
-        aud_arr = (
-            np.pad(
-                aud_win,
-                ((0, pad),) + ((0, 0),) * (aud_win.ndim - 1),
-                constant_values=0.0,
-            )
-            if aud_win is not None
-            else None
-        )
+    if pad_to_ctx:
         mask_arr = np.zeros((1, ctx), dtype=bool)
         mask_arr[0, :win_len] = True
         valid_t = torch.from_numpy(mask_arr).to(device)
+        if win_len < ctx:
+            pad = ctx - win_len
+            prev_arr = np.pad(
+                prev_win, (0, pad), constant_values=constants.START_TOKEN_ID
+            )
+            aux_arr = np.pad(aux_win, ((0, pad), (0, 0)), constant_values=0.0)
+            aud_arr = (
+                np.pad(
+                    aud_win,
+                    ((0, pad),) + ((0, 0),) * (aud_win.ndim - 1),
+                    constant_values=0.0,
+                )
+                if aud_win is not None
+                else None
+            )
+        else:
+            prev_arr = prev_win
+            aux_arr = aux_win
+            aud_arr = aud_win
     else:
         prev_arr = prev_win
         aux_arr = aux_win
@@ -159,11 +166,12 @@ def _run_itgpt_window(
 
     prev_t = torch.from_numpy(prev_arr[np.newaxis, :]).to(device)
     aux_t = torch.from_numpy(aux_arr[np.newaxis, :, :]).to(device)
-    aud_t = (
-        torch.from_numpy(aud_arr[np.newaxis]).to(device)
-        if aud_arr is not None
-        else None
-    )
+    aud_t: torch.Tensor | None = None
+    if aud_arr is not None:
+        aud_cpu = torch.from_numpy(aud_arr[np.newaxis])
+        if amp_dtype == torch.bfloat16 and runtime.is_tpu_device(device):
+            aud_cpu = aud_cpu.to(dtype=torch.bfloat16)
+        aud_t = aud_cpu.to(device)
     with runtime.autocast_context(device, amp_dtype):
         out = model(
             prev_t,
@@ -207,13 +215,21 @@ def predict_chart_logits(
     if n == 0:
         return np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
 
+    use_tpu = runtime.is_tpu_device(device)
+    eval_amp = torch.bfloat16 if use_tpu else None
+
     if mc.model_type == constants.MODEL_TYPE_DDCL:
         all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
-        for start in range(0, n, int(ddcl_batch_size)):
-            end = min(n, start + int(ddcl_batch_size))
+        bs = int(ddcl_batch_size)
+        for start in range(0, n, bs):
+            end = min(n, start + bs)
+            actual_len = end - start
+            step_idx = np.arange(start, end, dtype=np.int64)
+            if use_tpu and actual_len < bs:
+                step_idx = np.pad(step_idx, (0, bs - actual_len), mode="edge")
             batch = datasets.build_ddcl_step_examples(
                 chart,
-                np.arange(start, end, dtype=np.int64),
+                step_idx,
                 ds,
                 mirror_mode=0,
                 audio_corruption=audio_corruption,
@@ -224,16 +240,22 @@ def predict_chart_logits(
             aux_t = torch.from_numpy(batch["aux"]).to(device)
             kwargs: dict[str, Any] = {}
             if "past_audio" in batch:
-                kwargs["past_audio"] = torch.from_numpy(batch["past_audio"]).to(device)
-                kwargs["future_audio"] = torch.from_numpy(batch["future_audio"]).to(
-                    device
-                )
+                past_cpu = torch.from_numpy(batch["past_audio"])
+                fut_cpu = torch.from_numpy(batch["future_audio"])
+                if eval_amp == torch.bfloat16:
+                    past_cpu = past_cpu.to(dtype=torch.bfloat16)
+                    fut_cpu = fut_cpu.to(dtype=torch.bfloat16)
+                kwargs["past_audio"] = past_cpu.to(device)
+                kwargs["future_audio"] = fut_cpu.to(device)
             if "future_rhythm" in batch:
                 kwargs["future_rhythm"] = torch.from_numpy(batch["future_rhythm"]).to(
                     device
                 )
-            out = model(prev_t, aux_t, **kwargs)
-            all_logits[start:end] = out["logits"].detach().cpu().numpy()
+            with runtime.autocast_context(device, eval_amp):
+                out = model(prev_t, aux_t, **kwargs)
+            all_logits[start:end] = (
+                out["logits"][:actual_len].float().detach().cpu().numpy()
+            )
         return all_logits
 
     prev_seq = np.empty((n,), dtype=np.int64)
@@ -260,9 +282,6 @@ def predict_chart_logits(
         step_audio_full = datasets.corrupt_step_audio(
             step_audio_full, audio_corruption, seed=corruption_seed
         )
-
-    use_tpu = runtime.is_tpu_device(device)
-    eval_amp = torch.bfloat16 if use_tpu else None
 
     ctx = int(ds.context_len)
     if n <= ctx:
@@ -448,9 +467,18 @@ def evaluate_selection_charts(
     dist_metric = metrics.ArrowDistributionMatchMetric(ignore_class=-1)
     kind_metric = metrics.ArrowNoteKindDistributionMetric(ignore_class=-1)
 
+    eval_model = model
+    if (
+        runtime.is_tpu_device(device)
+        and experiment.model.model_type
+        in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_DDCL)
+        and not hasattr(model, "_orig_mod")
+    ):
+        eval_model = runtime.compile_for_device(model, device)
+
     for c_idx, chart in enumerate(charts):
         logits = predict_chart_logits(
-            model,
+            eval_model,
             chart,
             experiment,
             device=device,

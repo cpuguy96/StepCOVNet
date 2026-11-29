@@ -370,6 +370,12 @@ def train_selection(
     train_model = runtime.compile_for_device(
         model, target_device, enable=bool(compile_model)
     )
+    eval_model = (
+        runtime.compile_for_device(model, target_device)
+        if is_tpu
+        and mc_cfg.model_type in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_DDCL)
+        else model
+    )
 
     ema = (
         runtime.ModelEMA(model, momentum=run_cfg.ema_momentum)
@@ -582,6 +588,16 @@ def train_selection(
                 tr_total_acc = tr_total_acc + total_loss.detach().float()
                 tr_ce_acc = tr_ce_acc + step0_loss.detach().float()
                 global_step += 1
+                if is_tpu:
+                    del (
+                        prev_t,
+                        aux_t,
+                        step_aux_t,
+                        targets_t,
+                        ddcl_kwargs,
+                        valid_t,
+                        aud_t,
+                    )
 
             if is_tpu:
                 runtime.synchronize(target_device)
@@ -606,7 +622,7 @@ def train_selection(
                 if is_tpu:
                     runtime.synchronize(target_device)
                 val_report = evaluation.evaluate_selection_charts(
-                    model,
+                    eval_model,
                     val_charts,
                     experiment,
                     device=target_device,

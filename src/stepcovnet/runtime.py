@@ -299,11 +299,17 @@ def autocast_context(
 
 
 def mark_step(device: torch.device) -> None:
-    """Flush pending lazy graph execution on XLA devices (no-op otherwise).
+    """Flush pending lazy/async graph execution on XLA or native TPU devices.
+
+    Synchronizing once per step on native ``tpu`` prevents host prefetch queues
+    from racing ahead of ``MaterializationWorker`` and exhausting TPU HBM.
 
     Args:
         device: Target compute device.
     """
+    if device.type == "tpu":
+        synchronize(device)
+        return
     if not is_xla_device(device):
         return
     import torch_xla  # type: ignore[import-not-found]  # noqa: PLC0415
@@ -327,7 +333,8 @@ def optimizer_step(
     Args:
         optimizer: Optimizer instance.
         device: Target compute device.
-        barrier: Passed to ``xm.optimizer_step`` on XLA devices.
+        barrier: Synchronize after the step on ``xla`` and native ``tpu``
+            devices (set ``False`` when EMA update runs immediately afterward).
     """
     if is_xla_device(device):
         import torch_xla.core.xla_model as xm  # type: ignore[import-not-found]  # noqa: PLC0415
@@ -335,6 +342,8 @@ def optimizer_step(
         xm.optimizer_step(optimizer, barrier=barrier)
         return
     optimizer.step()
+    if device.type == "tpu" and barrier:
+        synchronize(device)
 
 
 def synchronize(device: torch.device) -> None:
