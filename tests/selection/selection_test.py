@@ -1721,6 +1721,77 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
             charts_cap = datasets.load_selection_split(ds_cap, split="train")
             self.assertEqual(len(charts_cap), 2)
 
+    def test_itgpt_padded_eval_window_matches_unpadded_logits(self) -> None:
+        """Right-padding an ITGPT eval window to static ctx preserves valid logits."""
+        torch.manual_seed(7)
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="unused.json",
+                audio_feature_type="mert",
+                audio_radius=2,
+                context_len=16,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_ITGPT,
+                d_model=32,
+                n_heads=4,
+                n_audio_layers=1,
+                n_pre_cross_layers=1,
+                n_cross_layers=1,
+                n_post_cross_layers=1,
+                dropout_rate=0.0,
+                audio_dropout=0.0,
+                use_aligned_audio_fusion=True,
+                use_factored_step_input=True,
+                use_mert_attack_sustain=False,
+                use_abs_pos=False,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        model = models.build_selection_model(exp)
+        model.eval()
+        win_len = 7
+        prev = np.array([constants.START_TOKEN_ID, 1, 2, 4, 8, 3, 12], dtype=np.int64)
+        aux = (
+            np.random.default_rng(11)
+            .normal(size=(win_len, exp.dataset.aux_dim))
+            .astype(np.float32)
+        )
+        aud = (
+            np.random.default_rng(12)
+            .normal(
+                size=(win_len, 2 * exp.dataset.audio_radius + 1, constants.MERT_DIM)
+            )
+            .astype(np.float32)
+        )
+
+        with torch.no_grad():
+            unpadded = evaluation._run_itgpt_window(
+                model,
+                prev,
+                aux,
+                aud,
+                ctx=16,
+                device=torch.device("cpu"),
+                pad_to_ctx=False,
+                amp_dtype=None,
+            )
+            padded = evaluation._run_itgpt_window(
+                model,
+                prev,
+                aux,
+                aud,
+                ctx=16,
+                device=torch.device("cpu"),
+                pad_to_ctx=True,
+                amp_dtype=None,
+            )
+        self.assertEqual(unpadded.shape, (win_len, constants.N_ARROW_CLASSES))
+        self.assertEqual(padded.shape, (win_len, constants.N_ARROW_CLASSES))
+        np.testing.assert_allclose(padded, unpadded, atol=1e-4, rtol=1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()

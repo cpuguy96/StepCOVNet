@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import math
+import os
 import pathlib
 import random
 from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -15,6 +17,14 @@ from torch import nn
 
 if TYPE_CHECKING:
     from torch.utils.tensorboard import SummaryWriter
+
+_XLA_ENV_MARKERS = (
+    "PJRT_DEVICE",
+    "TPU_NAME",
+    "COLAB_TPU_ADDR",
+    "XRT_TPU_CONFIG",
+    "TPU_ACCELERATOR_TYPE",
+)
 
 
 def create_summary_writer(log_dir: str | pathlib.Path) -> SummaryWriter:
@@ -34,31 +44,153 @@ def create_summary_writer(log_dir: str | pathlib.Path) -> SummaryWriter:
     return SummaryWriter(log_dir=str(log_dir))
 
 
+def is_xla_device(device: torch.device) -> bool:
+    """Return whether ``device`` is a PyTorch/XLA (``xla``) device.
+
+    Args:
+        device: Target compute device.
+
+    Returns:
+        ``True`` when ``device.type == "xla"``.
+    """
+    return device.type == "xla"
+
+
+def is_tpu_device(device: torch.device) -> bool:
+    """Return whether ``device`` targets a TPU backend (native ``tpu`` or ``xla``).
+
+    Args:
+        device: Target compute device.
+
+    Returns:
+        ``True`` when ``device.type`` is ``"tpu"`` or ``"xla"``.
+    """
+    return device.type in ("tpu", "xla")
+
+
+def is_native_tpu_available() -> bool:
+    """Return whether PyTorch's native ``torch_tpu`` (``tpu``) backend is ready.
+
+    Lazily imports ``torch_tpu`` when installed so ``torch.tpu`` is registered
+    before checking availability via ``torch.accelerator`` (falling back to
+    ``torch.tpu.is_available()`` on older PyTorch builds).
+
+    Returns:
+        ``True`` if the native ``tpu`` backend is available.
+    """
+    if not hasattr(torch, "tpu") and importlib.util.find_spec("torch_tpu") is not None:
+        try:
+            __import__("torch_tpu")
+        except Exception:  # noqa: BLE001
+            return False
+    tpu_mod = getattr(torch, "tpu", None)
+    if tpu_mod is None:
+        return False
+    acc = getattr(torch, "accelerator", None)
+    if acc is not None and hasattr(acc, "is_available"):
+        try:
+            if not acc.is_available():
+                return False
+            if hasattr(acc, "current_accelerator"):
+                cur = acc.current_accelerator()
+                if cur is not None:
+                    return cur.type == "tpu"
+        except Exception:  # noqa: BLE001
+            return False
+    if hasattr(tpu_mod, "is_available"):
+        try:
+            return bool(tpu_mod.is_available())
+        except Exception:  # noqa: BLE001
+            return False
+    return False
+
+
+def is_xla_available() -> bool:
+    """Return whether ``torch_xla`` is installed in an active XLA/TPU runtime.
+
+    Requires an explicit XLA/TPU environment marker so a CPU-only ``torch_xla``
+    package does not hijack ``"auto"`` device resolution on CPU hosts.
+
+    Returns:
+        ``True`` when ``torch_xla`` is importable and XLA env vars are set.
+    """
+    if importlib.util.find_spec("torch_xla") is None:
+        return False
+    return any(os.environ.get(name, "").strip() for name in _XLA_ENV_MARKERS)
+
+
+def _get_xla_device() -> torch.device:
+    """Resolve the active PyTorch/XLA device.
+
+    Returns:
+        Active XLA :class:`torch.device`.
+
+    Raises:
+        RuntimeError: If ``torch_xla`` is not installed or initialization fails.
+    """
+    if importlib.util.find_spec("torch_xla") is None:
+        raise RuntimeError(
+            "XLA device requested, but torch_xla is not installed in this environment."
+        )
+    import torch_xla  # type: ignore[import-not-found]  # noqa: PLC0415
+
+    if hasattr(torch_xla, "device"):
+        return torch_xla.device()
+    import torch_xla.core.xla_model as xm  # type: ignore[import-not-found]  # noqa: PLC0415
+
+    return xm.xla_device()
+
+
 def resolve_device(device: str | torch.device | None = None) -> torch.device:
     """Resolve the target compute device.
 
-    Prefers CUDA, then Apple MPS, then CPU when ``device`` is ``None`` or
-    ``"auto"``.
+    Prefers CUDA, then TPU (native ``torch_tpu`` or ``torch_xla``), then Apple
+    MPS, then CPU when ``device`` is ``None`` or ``"auto"``.
 
     Args:
         device: Explicit device string/object or ``None`` / ``"auto"``.
 
     Returns:
         Resolved :class:`torch.device`.
+
+    Raises:
+        RuntimeError: If ``"tpu"`` or ``"xla"`` is requested when unavailable.
     """
     if isinstance(device, torch.device):
         return device
     if device is not None and str(device).strip().lower() not in ("", "auto"):
-        return torch.device(str(device).strip())
+        raw = str(device).strip()
+        norm = raw.lower()
+        if norm == "tpu" or norm.startswith("tpu:"):
+            if is_native_tpu_available():
+                return torch.device(raw)
+            if importlib.util.find_spec("torch_xla") is not None:
+                return _get_xla_device()
+            raise RuntimeError(
+                "TPU requested, but neither torch_tpu nor torch_xla is available."
+            )
+        if norm == "xla" or norm.startswith("xla:"):
+            if importlib.util.find_spec("torch_xla") is not None:
+                return _get_xla_device()
+            if is_native_tpu_available():
+                return torch.device("tpu")
+            raise RuntimeError(
+                "XLA requested, but neither torch_xla nor torch_tpu is available."
+            )
+        return torch.device(raw)
     if torch.cuda.is_available():
         return torch.device("cuda")
+    if is_native_tpu_available():
+        return torch.device("tpu")
+    if is_xla_available():
+        return _get_xla_device()
     if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
 
 
 def set_seed(seed: int) -> None:
-    """Seed Python, NumPy, and PyTorch RNGs.
+    """Seed Python, NumPy, PyTorch, CUDA, and TPU/XLA RNGs.
 
     Args:
         seed: Reproducibility seed.
@@ -68,6 +200,16 @@ def set_seed(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+    if is_native_tpu_available():
+        tpu_mod = getattr(torch, "tpu", None)
+        if tpu_mod is not None and hasattr(tpu_mod, "manual_seed_all"):
+            with contextlib.suppress(Exception):
+                tpu_mod.manual_seed_all(seed)
+    elif is_xla_available():
+        with contextlib.suppress(Exception):
+            import torch_xla.core.xla_model as xm  # type: ignore[import-not-found]  # noqa: PLC0415
+
+            xm.set_rng_state(int(seed))
 
 
 def resolve_amp_dtype(
@@ -94,6 +236,12 @@ def resolve_amp_dtype(
         )
     if mode == "fp32":
         return None
+    if is_xla_device(device):
+        return torch.bfloat16
+    if device.type == "tpu":
+        # torch_tpu 0.2.0 autocast("tpu", bfloat16) triggers a LayerNorm StableHLO
+        # element-type mismatch against fp32 params; only opt in on explicit bf16.
+        return torch.bfloat16 if mode == "bf16" else None
     if device.type == "cuda":
         major, _ = torch.cuda.get_device_capability(device)
         native_bf16 = major >= 8 and torch.cuda.is_bf16_supported()
@@ -149,9 +297,91 @@ def autocast_context(
     if amp_dtype is None:
         yield
         return
-    device_type = device.type if device.type in ("cuda", "cpu") else "cpu"
+    device_type = device.type if device.type in ("cuda", "cpu", "tpu", "xla") else "cpu"
     with torch.amp.autocast(device_type=device_type, dtype=amp_dtype):  # type: ignore[attr-defined]
         yield
+
+
+def mark_step(device: torch.device) -> None:
+    """Flush pending lazy graph execution on XLA devices (no-op otherwise).
+
+    Args:
+        device: Target compute device.
+    """
+    if not is_xla_device(device):
+        return
+    import torch_xla  # type: ignore[import-not-found]  # noqa: PLC0415
+
+    if hasattr(torch_xla, "sync"):
+        torch_xla.sync()
+        return
+    import torch_xla.core.xla_model as xm  # type: ignore[import-not-found]  # noqa: PLC0415
+
+    xm.mark_step()
+
+
+def optimizer_step(
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+    *,
+    barrier: bool = True,
+) -> None:
+    """Run an optimizer step cleanly across CUDA, CPU, native TPU, and XLA.
+
+    Args:
+        optimizer: Optimizer instance.
+        device: Target compute device.
+        barrier: Passed to ``xm.optimizer_step`` on XLA devices.
+    """
+    if is_xla_device(device):
+        import torch_xla.core.xla_model as xm  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        xm.optimizer_step(optimizer, barrier=barrier)
+        return
+    optimizer.step()
+
+
+def synchronize(device: torch.device) -> None:
+    """Synchronize pending asynchronous device execution when supported.
+
+    Args:
+        device: Target compute device.
+    """
+    if device.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.synchronize(device)
+    elif device.type == "tpu":
+        acc = getattr(torch, "accelerator", None)
+        if acc is not None and hasattr(acc, "synchronize"):
+            acc.synchronize()
+        else:
+            tpu_mod = getattr(torch, "tpu", None)
+            if tpu_mod is not None and hasattr(tpu_mod, "synchronize"):
+                tpu_mod.synchronize()
+    elif is_xla_device(device):
+        mark_step(device)
+
+
+def to_cpu_state(obj: Any) -> Any:
+    """Recursively detach and move tensor leaves in ``obj`` to CPU.
+
+    Ensures saved checkpoints and resume states do not retain TPU/XLA or CUDA
+    device storage bindings.
+
+    Args:
+        obj: Arbitrary state container (dict, list, tuple, tensor, or scalar).
+
+    Returns:
+        Structure matching ``obj`` with all :class:`torch.Tensor` leaves on CPU.
+    """
+    if isinstance(obj, torch.Tensor):
+        return obj.detach().cpu()
+    if isinstance(obj, dict):
+        return {k: to_cpu_state(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [to_cpu_state(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(to_cpu_state(v) for v in obj)
+    return obj
 
 
 class ModelEMA:

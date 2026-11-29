@@ -22,7 +22,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--device",
         type=str,
         default="auto",
-        help="Target device ('auto', 'cuda', 'cuda:0', 'mps', 'cpu').",
+        help="Target device ('auto', 'cuda', 'tpu', 'xla', 'mps', 'cpu').",
     )
     parser.add_argument(
         "--precision",

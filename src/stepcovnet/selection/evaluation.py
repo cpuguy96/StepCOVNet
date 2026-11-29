@@ -11,7 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import metrics
+from stepcovnet import metrics, runtime
 from stepcovnet.selection import config, constants, datasets, hold_state, models
 
 
@@ -108,6 +108,73 @@ def _sample_from_logits(
     return int(rng.choice(probs.shape[0], p=probs))
 
 
+def _run_itgpt_window(
+    model: nn.Module,
+    prev_win: np.ndarray,
+    aux_win: np.ndarray,
+    aud_win: np.ndarray | None,
+    *,
+    ctx: int,
+    device: torch.device,
+    pad_to_ctx: bool,
+    amp_dtype: torch.dtype | None,
+) -> np.ndarray:
+    """Run one ITGPT forward window, optionally right-padding to static ``ctx``.
+
+    Args:
+        model: Selection ITGPT model in eval mode.
+        prev_win: Token array ``(win_len,)``.
+        aux_win: Auxiliary feature array ``(win_len, aux_dim)``.
+        aud_win: Optional step audio array ``(win_len, ...)``.
+        ctx: Static context window length for TPU compilation reuse.
+        device: Target compute device.
+        pad_to_ctx: Right-pad shorter windows to ``ctx`` with ``valid_mask``.
+        amp_dtype: Optional autocast dtype for inference.
+
+    Returns:
+        Float32 array of logits ``(win_len, 256)``.
+    """
+    win_len = int(prev_win.shape[0])
+    valid_t: torch.Tensor | None = None
+    if pad_to_ctx and win_len < ctx:
+        pad = ctx - win_len
+        prev_arr = np.pad(prev_win, (0, pad), constant_values=constants.START_TOKEN_ID)
+        aux_arr = np.pad(aux_win, ((0, pad), (0, 0)), constant_values=0.0)
+        aud_arr = (
+            np.pad(
+                aud_win,
+                ((0, pad),) + ((0, 0),) * (aud_win.ndim - 1),
+                constant_values=0.0,
+            )
+            if aud_win is not None
+            else None
+        )
+        mask_arr = np.zeros((1, ctx), dtype=bool)
+        mask_arr[0, :win_len] = True
+        valid_t = torch.from_numpy(mask_arr).to(device)
+    else:
+        prev_arr = prev_win
+        aux_arr = aux_win
+        aud_arr = aud_win
+
+    prev_t = torch.from_numpy(prev_arr[np.newaxis, :]).to(device)
+    aux_t = torch.from_numpy(aux_arr[np.newaxis, :, :]).to(device)
+    aud_t = (
+        torch.from_numpy(aud_arr[np.newaxis]).to(device)
+        if aud_arr is not None
+        else None
+    )
+    with runtime.autocast_context(device, amp_dtype):
+        out = model(
+            prev_t,
+            aux_t,
+            step_audio=aud_t,
+            valid_mask=valid_t,
+            return_future=False,
+        )
+    return out["logits"][0, :win_len].float().detach().cpu().numpy()
+
+
 @torch.no_grad()
 def predict_chart_logits(
     model: nn.Module,
@@ -194,17 +261,21 @@ def predict_chart_logits(
             step_audio_full, audio_corruption, seed=corruption_seed
         )
 
+    use_tpu = runtime.is_tpu_device(device)
+    eval_amp = torch.bfloat16 if runtime.is_xla_device(device) else None
+
     ctx = int(ds.context_len)
     if n <= ctx:
-        prev_t = torch.from_numpy(prev_seq[np.newaxis, :]).to(device)
-        aux_t = torch.from_numpy(aux_seq[np.newaxis, :, :]).to(device)
-        aud_t = (
-            torch.from_numpy(step_audio_full[np.newaxis]).to(device)
-            if step_audio_full is not None
-            else None
+        return _run_itgpt_window(
+            model,
+            prev_seq,
+            aux_seq,
+            step_audio_full,
+            ctx=ctx,
+            device=device,
+            pad_to_ctx=use_tpu,
+            amp_dtype=eval_amp,
         )
-        out = model(prev_t, aux_t, step_audio=aud_t, return_future=False)
-        return out["logits"][0].detach().cpu().numpy()
 
     all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
     stride = max(1, ctx // 2)
@@ -212,15 +283,16 @@ def predict_chart_logits(
     while pos < n:
         end = min(n, pos + ctx)
         start = max(0, end - ctx)
-        prev_t = torch.from_numpy(prev_seq[start:end][np.newaxis, :]).to(device)
-        aux_t = torch.from_numpy(aux_seq[start:end][np.newaxis, :, :]).to(device)
-        aud_t = (
-            torch.from_numpy(step_audio_full[start:end][np.newaxis]).to(device)
-            if step_audio_full is not None
-            else None
+        chunk_logits = _run_itgpt_window(
+            model,
+            prev_seq[start:end],
+            aux_seq[start:end],
+            step_audio_full[start:end] if step_audio_full is not None else None,
+            ctx=ctx,
+            device=device,
+            pad_to_ctx=use_tpu,
+            amp_dtype=eval_amp,
         )
-        out = model(prev_t, aux_t, step_audio=aud_t, return_future=False)
-        chunk_logits = out["logits"][0].detach().cpu().numpy()
         write_from = 0 if pos == 0 else (pos - start)
         all_logits[start + write_from : end] = chunk_logits[write_from:]
         if end == n:
@@ -767,38 +839,53 @@ def evaluate_freerun_charts(
     pred_erg_list: list[dict[str, float]] = []
     gt_erg_list: list[dict[str, float]] = []
 
-    for c_idx, chart in enumerate(charts):
-        pred_codes = generate_chart_autoregressive(
-            model,
-            chart,
-            experiment,
-            device=device,
-            greedy=greedy,
-            temperature=temperature,
-            top_p=top_p,
-            enforce_validity=enforce_validity,
-            repetition_penalty_base=repetition_penalty_base,
-            seed=int(seed) + c_idx,
+    eval_device = device
+    moved_for_freerun = runtime.is_tpu_device(device)
+    if moved_for_freerun:
+        print(
+            "[selection eval] Running autoregressive free-run decoding on CPU "
+            f"(avoiding step-by-step overhead on {device}).",
+            flush=True,
         )
-        if pred_codes.size == 0:
-            continue
-        one_hot = np.zeros(
-            (1, pred_codes.size, constants.N_ARROW_CLASSES), dtype=np.float32
-        )
-        one_hot[0, np.arange(pred_codes.size), pred_codes] = 1.0
-        dist_metric.update_state(chart.arrow_codes[np.newaxis, :], one_hot)
-        kind_metric.update_state(chart.arrow_codes[np.newaxis, :], one_hot)
+        eval_device = torch.device("cpu")
+        model.to(eval_device)
 
-        pred_erg = hold_state.compute_sequence_ergonomics(
-            pred_codes, chart.delta_beat_prev
-        )
-        gt_erg = hold_state.compute_sequence_ergonomics(
-            chart.arrow_codes, chart.delta_beat_prev
-        )
-        total_steps += pred_erg["n_steps"]
-        total_violations += pred_erg["n_violations"]
-        pred_erg_list.append(pred_erg)
-        gt_erg_list.append(gt_erg)
+    try:
+        for c_idx, chart in enumerate(charts):
+            pred_codes = generate_chart_autoregressive(
+                model,
+                chart,
+                experiment,
+                device=eval_device,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=repetition_penalty_base,
+                seed=int(seed) + c_idx,
+            )
+            if pred_codes.size == 0:
+                continue
+            one_hot = np.zeros(
+                (1, pred_codes.size, constants.N_ARROW_CLASSES), dtype=np.float32
+            )
+            one_hot[0, np.arange(pred_codes.size), pred_codes] = 1.0
+            dist_metric.update_state(chart.arrow_codes[np.newaxis, :], one_hot)
+            kind_metric.update_state(chart.arrow_codes[np.newaxis, :], one_hot)
+
+            pred_erg = hold_state.compute_sequence_ergonomics(
+                pred_codes, chart.delta_beat_prev
+            )
+            gt_erg = hold_state.compute_sequence_ergonomics(
+                chart.arrow_codes, chart.delta_beat_prev
+            )
+            total_steps += pred_erg["n_steps"]
+            total_violations += pred_erg["n_violations"]
+            pred_erg_list.append(pred_erg)
+            gt_erg_list.append(gt_erg)
+    finally:
+        if moved_for_freerun:
+            model.to(device)
 
     def _mean(items: list[dict[str, float]], key: str) -> float:
         return float(np.mean([d[key] for d in items])) if items else 0.0

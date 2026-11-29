@@ -403,3 +403,73 @@ class ColabRunRemoteTests(unittest.TestCase):
             self.assertEqual(proc_quota.returncode, 2, msg=proc_quota.stderr)
             quota_calls = calls_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(quota_calls), 1)
+
+    @unittest.skipIf(
+        sys.platform == "win32"
+        or shutil.which("bash") is None
+        or shutil.which("timeout") is None,
+        "POSIX bash and timeout required",
+    )
+    def test_tpu_flag_passes_tpu_and_omits_gpu_and_high_mem(self) -> None:
+        """Verify --tpu passes --tpu <VARIANT> without --gpu or --high-mem."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            calls_file = tmp / "new_calls.txt"
+
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'cmd="${1:-}"\n'
+                "shift || true\n"
+                'case "$cmd" in\n'
+                '  status) echo "not found"; exit 1 ;;\n'
+                "  stop) exit 0 ;;\n"
+                "  new)\n"
+                '    printf "%s\\n" "$*" >> "$COLAB_NEW_CALLS_FILE"\n'
+                "    exit 0\n"
+                "    ;;\n"
+                "  upload) exit 9 ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["COLAB_NEW_CALLS_FILE"] = str(calls_file)
+
+            proc = subprocess.run(
+                [
+                    "bash",
+                    str(_SCRIPT_PATH),
+                    "--session",
+                    "test-tpu",
+                    "--tpu",
+                    "V5E1",
+                    "--run-name",
+                    "test-r",
+                    "--config",
+                    _SAMPLE_CONFIG,
+                    "--provision-timeout",
+                    "5",
+                ],
+                cwd=_REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 9, msg=proc.stderr)
+            calls = calls_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--tpu V5E1", calls[0])
+            self.assertNotIn("--gpu", calls[0])
+            self.assertNotIn("--high-mem", calls[0])

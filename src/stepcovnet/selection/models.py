@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import runtime
 from stepcovnet.ddcl import models as ddcl_models
 from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import config, constants
@@ -1736,7 +1737,7 @@ def save_selection_checkpoint(
     payload: dict[str, Any] = {
         "format": "stepcovnet_selection_v1",
         "experiment": experiment.as_dict(),
-        "state_dict": raw_model.state_dict(),
+        "state_dict": runtime.to_cpu_state(raw_model.state_dict()),
     }
     if extra:
         payload["extra"] = dict(extra)
@@ -1778,7 +1779,7 @@ def load_selection_checkpoint(
     Raises:
         ValueError: If the checkpoint format is invalid.
     """
-    payload = torch.load(pathlib.Path(path), map_location=device, weights_only=False)
+    payload = torch.load(pathlib.Path(path), map_location="cpu", weights_only=False)
     if (
         not isinstance(payload, dict)
         or payload.get("format") != "stepcovnet_selection_v1"

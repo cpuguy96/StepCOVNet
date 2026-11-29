@@ -1,0 +1,139 @@
+"""Tests for shared runtime device, AMP, XLA/TPU helpers, and state utils."""
+
+from __future__ import annotations
+
+import os
+import sys
+import types
+import unittest
+from unittest import mock
+
+import torch
+
+from stepcovnet import runtime
+
+
+class RuntimeTests(unittest.TestCase):
+    """Tests for PyTorch/XLA, native torch_tpu, AMP, and CPU state helpers."""
+
+    def test_is_tpu_and_xla_device(self) -> None:
+        """Identify TPU and XLA devices accurately."""
+        cpu = torch.device("cpu")
+        cuda = torch.device("cuda")
+        self.assertFalse(runtime.is_xla_device(cpu))
+        self.assertFalse(runtime.is_tpu_device(cpu))
+        self.assertFalse(runtime.is_tpu_device(cuda))
+
+        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu.type = "tpu"
+        fake_xla = mock.Mock(spec=torch.device)
+        fake_xla.type = "xla"
+        self.assertTrue(runtime.is_tpu_device(fake_tpu))
+        self.assertFalse(runtime.is_xla_device(fake_tpu))
+        self.assertTrue(runtime.is_tpu_device(fake_xla))
+        self.assertTrue(runtime.is_xla_device(fake_xla))
+
+    def test_is_native_tpu_available_and_synchronize_use_torch_accelerator(
+        self,
+    ) -> None:
+        """Native TPU availability and sync use torch.accelerator instead of internal tpu API."""
+        fake_tpu_mod = mock.Mock()
+        fake_tpu_mod.is_available.side_effect = RuntimeError("internal only")
+        fake_tpu_mod.synchronize.side_effect = RuntimeError("internal only")
+        fake_acc = mock.Mock()
+        fake_acc.is_available.return_value = True
+        fake_acc.current_accelerator.return_value = types.SimpleNamespace(type="tpu")
+        fake_tpu_dev = mock.Mock(spec=torch.device)
+        fake_tpu_dev.type = "tpu"
+        with (
+            mock.patch.object(torch, "tpu", fake_tpu_mod, create=True),
+            mock.patch.object(torch, "accelerator", fake_acc, create=True),
+        ):
+            self.assertTrue(runtime.is_native_tpu_available())
+            fake_tpu_mod.is_available.assert_not_called()
+            runtime.synchronize(fake_tpu_dev)
+            fake_acc.synchronize.assert_called_once_with()
+            fake_tpu_mod.synchronize.assert_not_called()
+
+    def test_resolve_amp_dtype_tpu_and_xla(self) -> None:
+        """XLA defaults to bfloat16; native torch_tpu only uses bfloat16 when explicit."""
+        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu.type = "tpu"
+        fake_xla = mock.Mock(spec=torch.device)
+        fake_xla.type = "xla"
+        for mode in ("auto", "bf16", "fp16"):
+            self.assertEqual(runtime.resolve_amp_dtype(mode, fake_xla), torch.bfloat16)
+        self.assertIsNone(runtime.resolve_amp_dtype("fp32", fake_xla))
+
+        self.assertEqual(runtime.resolve_amp_dtype("bf16", fake_tpu), torch.bfloat16)
+        for mode in ("auto", "fp16", "fp32"):
+            self.assertIsNone(runtime.resolve_amp_dtype(mode, fake_tpu))
+
+    def test_resolve_device_xla_and_tpu_with_mocked_torch_xla(self) -> None:
+        """Resolve explicit xla/tpu strings via mocked torch_xla module."""
+        fake_xla = mock.Mock(spec=torch.device)
+        fake_xla.type = "xla"
+        fake_xla_mod = types.ModuleType("torch_xla")
+        fake_xla_mod.device = mock.Mock(return_value=fake_xla)  # type: ignore[attr-defined]
+        fake_xla_mod.sync = mock.Mock()  # type: ignore[attr-defined]
+        fake_core_mod = types.ModuleType("torch_xla.core")
+        fake_xm_mod = types.ModuleType("torch_xla.core.xla_model")
+        fake_xm_mod.optimizer_step = mock.Mock()  # type: ignore[attr-defined]
+
+        with (
+            mock.patch.object(runtime, "is_native_tpu_available", return_value=False),
+            mock.patch.object(
+                runtime.importlib.util,
+                "find_spec",
+                side_effect=lambda name: object() if name == "torch_xla" else None,
+            ),
+            mock.patch.dict(
+                sys.modules,
+                {
+                    "torch_xla": fake_xla_mod,
+                    "torch_xla.core": fake_core_mod,
+                    "torch_xla.core.xla_model": fake_xm_mod,
+                },
+            ),
+            mock.patch.dict(os.environ, {"PJRT_DEVICE": "TPU"}, clear=False),
+        ):
+            self.assertIs(runtime.resolve_device("xla"), fake_xla)
+            self.assertIs(runtime.resolve_device("tpu"), fake_xla)
+            self.assertTrue(runtime.is_xla_available())
+
+            opt = mock.Mock(spec=torch.optim.Optimizer)
+            runtime.optimizer_step(opt, fake_xla, barrier=False)
+            fake_xm_mod.optimizer_step.assert_called_once_with(opt, barrier=False)
+
+            runtime.mark_step(fake_xla)
+            fake_xla_mod.sync.assert_called_once()
+
+    def test_autocast_context_passes_tpu_and_xla_device_type(self) -> None:
+        """Verify autocast_context forwards tpu/xla device_type cleanly."""
+        fake_xla = mock.Mock(spec=torch.device)
+        fake_xla.type = "xla"
+        with mock.patch("torch.amp.autocast") as mock_ac:
+            with runtime.autocast_context(fake_xla, torch.bfloat16):
+                pass
+            mock_ac.assert_called_once_with(device_type="xla", dtype=torch.bfloat16)
+
+        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu.type = "tpu"
+        with mock.patch("torch.amp.autocast") as mock_ac:
+            with runtime.autocast_context(fake_tpu, torch.bfloat16):
+                pass
+            mock_ac.assert_called_once_with(device_type="tpu", dtype=torch.bfloat16)
+
+    def test_to_cpu_state_detaches_nested_tensors(self) -> None:
+        """Convert nested tensor containers to detached CPU copies."""
+        t = torch.nn.Parameter(torch.ones((2, 3), dtype=torch.bfloat16))
+        out = runtime.to_cpu_state({"w": t, "pair": (t, [t, 42]), "scalar": "ok"})
+        self.assertEqual(out["scalar"], "ok")
+        self.assertIsInstance(out["w"], torch.Tensor)
+        self.assertFalse(out["w"].requires_grad)
+        self.assertEqual(out["pair"][1][1], 42)
+        self.assertFalse(out["pair"][0].requires_grad)
+
+
+if __name__ == "__main__":
+    unittest.main()

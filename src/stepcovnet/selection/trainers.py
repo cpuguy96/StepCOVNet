@@ -335,6 +335,8 @@ def train_selection(
 
     runtime.set_seed(run_cfg.seed)
     target_device = runtime.resolve_device(device)
+    is_tpu = runtime.is_tpu_device(target_device)
+    is_xla = runtime.is_xla_device(target_device)
     runtime.configure_cuda_performance(target_device)
 
     eff_precision = (
@@ -366,7 +368,7 @@ def train_selection(
     model.to(target_device)
 
     train_model: nn.Module = model
-    if compile_model and hasattr(torch, "compile"):
+    if compile_model and not is_xla and hasattr(torch, "compile"):
         train_model = torch.compile(model)  # type: ignore[assignment]
 
     ema = (
@@ -396,11 +398,15 @@ def train_selection(
     best_report: dict[str, Any] = {}
 
     if will_resume:
-        state = torch.load(resume_path, map_location=target_device, weights_only=False)
+        state = torch.load(
+            resume_path,
+            map_location="cpu" if is_tpu else target_device,
+            weights_only=False,
+        )
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
         if ema is not None and "ema" in state:
-            ema.load_state_dict(state["ema"])
+            ema.load_state_dict(state["ema"], device=target_device)
         start_epoch = int(state.get("epoch", 0))
         global_step = int(state.get("global_step", 0))
         best_val_loss = float(state.get("best_val_loss", float("inf")))
@@ -437,8 +443,8 @@ def train_selection(
                     pg["lr"] = lr_now
 
             train_model.train()
-            tr_total_sum = 0.0
-            tr_ce_sum = 0.0
+            tr_total_acc = torch.zeros((), dtype=torch.float32, device=target_device)
+            tr_ce_acc = torch.zeros((), dtype=torch.float32, device=target_device)
 
             batch_iter = _iter_prefetched_batches(
                 train_charts,
@@ -561,17 +567,24 @@ def train_selection(
                     total_loss.backward()
                     if run_cfg.clipnorm > 0.0:
                         nn.utils.clip_grad_norm_(model.parameters(), run_cfg.clipnorm)
-                    optimizer.step()
+                    runtime.optimizer_step(
+                        optimizer, target_device, barrier=(ema is None)
+                    )
 
                 if ema is not None:
                     ema.update(model)
+                    runtime.mark_step(target_device)
 
-                tr_total_sum += float(total_loss.detach().cpu().item())
-                tr_ce_sum += float(step0_loss.detach().cpu().item())
+                tr_total_acc = tr_total_acc + total_loss.detach().float()
+                tr_ce_acc = tr_ce_acc + step0_loss.detach().float()
                 global_step += 1
 
-            tr_total = tr_total_sum / float(steps_per_epoch)
-            tr_ce = tr_ce_sum / float(steps_per_epoch)
+            if is_tpu:
+                runtime.synchronize(target_device)
+            tr_total = float(tr_total_acc.detach().cpu().item()) / float(
+                steps_per_epoch
+            )
+            tr_ce = float(tr_ce_acc.detach().cpu().item()) / float(steps_per_epoch)
             cur_lr = float(optimizer.param_groups[0]["lr"])
             writer.add_scalar("train/total_loss", tr_total, epoch + 1)
             writer.add_scalar("train/step0_ce", tr_ce, epoch + 1)
@@ -586,6 +599,8 @@ def train_selection(
             if should_eval:
                 if ema is not None:
                     ema.apply_shadow(model)
+                if is_tpu:
+                    runtime.synchronize(target_device)
                 val_report = evaluation.evaluate_selection_charts(
                     model,
                     val_charts,
@@ -671,11 +686,17 @@ def train_selection(
                     flush=True,
                 )
 
+            if is_tpu:
+                runtime.synchronize(target_device)
             resume_payload: dict[str, Any] = {
                 "epoch": epoch + 1,
                 "global_step": global_step,
-                "model": model.state_dict(),
-                "optimizer": optimizer.state_dict(),
+                "model": runtime.to_cpu_state(model.state_dict())
+                if is_tpu
+                else model.state_dict(),
+                "optimizer": runtime.to_cpu_state(optimizer.state_dict())
+                if is_tpu
+                else optimizer.state_dict(),
                 "best_val_loss": best_val_loss,
                 "best_val_acc": best_val_acc,
                 "plateau_bad_evals": plateau_bad_evals,

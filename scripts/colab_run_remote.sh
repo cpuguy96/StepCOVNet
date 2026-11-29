@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# End-to-end automated Google Colab GPU runner using google-colab-cli + private Drive datasets.
+# End-to-end automated Google Colab GPU/TPU runner using google-colab-cli + private Drive datasets.
 #
 # Usage:
 #   bash scripts/colab_run_remote.sh \
 #     --session exp1 \
-#     --gpu L4 \
+#     [--gpu L4 | --tpu V5E1] \
 #     --run-name my_exp \
 #     --script scripts/train_itgpt_placement.py \
 #     --config configs/ddc/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json \
@@ -55,6 +55,7 @@ SCRIPT_START_TS="$(date +%s)"
 
 SESSION=""
 GPU="L4"
+TPU=""
 RUN_NAME=""
 TRAIN_SCRIPT="scripts/train_itgpt_placement.py"
 CONFIG_PATH=""
@@ -78,7 +79,8 @@ COLAB_LOG_FILE="${COLAB_LOG_FILE:-$HOME/.config/colab-cli/colab.log}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --session|-s) SESSION="$2"; shift 2 ;;
-    --gpu) GPU="$2"; shift 2 ;;
+    --gpu) GPU="$2"; TPU=""; shift 2 ;;
+    --tpu) TPU="$2"; shift 2 ;;
     --high-mem) HIGH_MEM="1"; shift ;;
     --standard-mem) HIGH_MEM="0"; shift ;;
     --fallback-standard-mem) FALLBACK_STANDARD_MEM="1"; shift ;;
@@ -244,16 +246,26 @@ else
     local prov_err="$TMPD/provision_stderr.log"
     local log_start_line=0
     local prov_rc=0
+    local target_label="GPU=$GPU"
+    if [[ -n "$TPU" ]]; then
+      target_label="TPU=$TPU"
+    fi
 
     run_provision_attempt() {
       local use_high_mem="$1"
-      local -a new_args=(new -s "$SESSION" --gpu "$GPU")
-      local mem_label="standard-mem"
-      if [[ "$use_high_mem" == "1" ]]; then
-        new_args+=(--high-mem)
-        mem_label="high-mem"
+      local -a new_args=(new -s "$SESSION")
+      if [[ -n "$TPU" ]]; then
+        new_args+=(--tpu "$TPU")
+        echo "[colab-remote] Provisioning session '$SESSION' (TPU=$TPU)..."
+      else
+        new_args+=(--gpu "$GPU")
+        local mem_label="standard-mem"
+        if [[ "$use_high_mem" == "1" ]]; then
+          new_args+=(--high-mem)
+          mem_label="high-mem"
+        fi
+        echo "[colab-remote] Provisioning session '$SESSION' (GPU=$GPU, mem=${mem_label})..."
       fi
-      echo "[colab-remote] Provisioning session '$SESSION' (GPU=$GPU, mem=${mem_label})..."
       log_start_line=0
       if [[ -f "$COLAB_LOG_FILE" ]]; then
         log_start_line="$(wc -l < "$COLAB_LOG_FILE" 2>/dev/null || echo 0)"
@@ -267,7 +279,7 @@ else
     }
 
     run_provision_attempt "$HIGH_MEM"
-    if [[ "$prov_rc" -ne 0 && "$HIGH_MEM" == "1" && "$FALLBACK_STANDARD_MEM" == "1" ]]; then
+    if [[ -z "$TPU" && "$prov_rc" -ne 0 && "$HIGH_MEM" == "1" && "$FALLBACK_STANDARD_MEM" == "1" ]]; then
       local has_503="0"
       if [[ -f "$COLAB_LOG_FILE" ]] && tail -n +"$((log_start_line + 1))" "$COLAB_LOG_FILE" | grep -Eq "503 Service Unavailable|Response: 503|HTTP[^0-9]*503"; then
         has_503="1"
@@ -283,9 +295,9 @@ else
 
     if [[ "$prov_rc" -ne 0 ]]; then
       if [[ "$prov_rc" -eq 124 ]]; then
-        echo "[colab-remote] ERROR: Provisioning session '$SESSION' (GPU=$GPU) timed out after ${PROVISION_TIMEOUT}s." >&2
+        echo "[colab-remote] ERROR: Provisioning session '$SESSION' (${target_label}) timed out after ${PROVISION_TIMEOUT}s." >&2
       else
-        echo "[colab-remote] ERROR: Provisioning session '$SESSION' (GPU=$GPU) failed (exit ${prov_rc})." >&2
+        echo "[colab-remote] ERROR: Provisioning session '$SESSION' (${target_label}) failed (exit ${prov_rc})." >&2
       fi
       if [[ -f "$COLAB_LOG_FILE" ]]; then
         local diag
@@ -328,11 +340,20 @@ for sub in ("src", "scripts", "configs"):
         shutil.rmtree(p)
 subprocess.run(["tar", "-xzf", "/content/code.tar.gz", "-C", str(work)], check=True)
 subprocess.run(["pip", "install", "-q", "-e", str(work), "--no-deps"], check=True)
-gpu = subprocess.check_output(
-    ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-    text=True,
-).strip()
-print(f"[remote] Code ready in {work} | GPU: {gpu}", flush=True)
+accel = ""
+try:
+    accel = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+        text=True,
+    ).strip()
+except (FileNotFoundError, subprocess.CalledProcessError):
+    tpu_type = os.environ.get("TPU_ACCELERATOR_TYPE", "").strip()
+    pjrt = os.environ.get("PJRT_DEVICE", "").strip()
+    if tpu_type or pjrt == "TPU":
+        accel = f"TPU ({tpu_type or pjrt})"
+    else:
+        accel = "CPU (no GPU/TPU detected)"
+print(f"[remote] Code ready in {work} | Accelerator: {accel}", flush=True)
 PYEOF
 colab_exec_retry 3 240 --timeout 180 -f "$TMPD/setup_code.py"
 
@@ -435,10 +456,19 @@ cmd = [
 if extra_args.strip():
     cmd.extend(shlex.split(extra_args))
 
-gpu = subprocess.check_output(
-    ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-    text=True,
-).strip()
+gpu = ""
+try:
+    gpu = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+        text=True,
+    ).strip()
+except (FileNotFoundError, subprocess.CalledProcessError):
+    tpu_type = os.environ.get("TPU_ACCELERATOR_TYPE", "").strip()
+    pjrt = os.environ.get("PJRT_DEVICE", "").strip()
+    if tpu_type or pjrt == "TPU":
+        gpu = f"TPU ({tpu_type or pjrt})"
+    else:
+        gpu = "CPU"
 
 meta = {
     "run_name": run_name,
