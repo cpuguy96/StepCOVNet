@@ -59,14 +59,16 @@ def selection_cross_entropy(
     n_classes = int(logits.shape[-1])
     flat_logits = logits.float().reshape(-1, n_classes)
     flat_targets = targets.to(torch.long).reshape(-1)
-    if not torch.any(flat_targets != ignore_index):
-        return flat_logits.sum() * 0.0
-    return nn_func.cross_entropy(
+    valid = flat_targets != ignore_index
+    valid_f = valid.float()
+    safe_targets = torch.where(valid, flat_targets, torch.zeros_like(flat_targets))
+    per_step = nn_func.cross_entropy(
         flat_logits,
-        flat_targets,
-        ignore_index=ignore_index,
+        safe_targets,
+        reduction="none",
         label_smoothing=float(label_smoothing),
     )
+    return (per_step * valid_f).sum() / valid_f.sum().clamp(min=1.0)
 
 
 def compute_selection_loss(
@@ -159,18 +161,16 @@ def selection_rdrop_kl(
     z1 = logits1.float().reshape(-1, n_classes)
     z2 = logits2.float().reshape(-1, n_classes)
     flat_targets = targets.to(torch.long).reshape(-1)
-    valid = flat_targets != ignore_index
-    if not torch.any(valid):
-        return (z1.sum() + z2.sum()) * 0.0
-    z1_v = z1[valid]
-    z2_v = z2[valid]
-    log_p1 = nn_func.log_softmax(z1_v, dim=-1)
-    log_p2 = nn_func.log_softmax(z2_v, dim=-1)
+    valid_f = (flat_targets != ignore_index).float()
+    log_p1 = nn_func.log_softmax(z1, dim=-1)
+    log_p2 = nn_func.log_softmax(z2, dim=-1)
     p1 = log_p1.exp()
     p2 = log_p2.exp()
-    kl_12 = torch.sum(p1 * (log_p1 - log_p2), dim=-1)
-    kl_21 = torch.sum(p2 * (log_p2 - log_p1), dim=-1)
-    return 0.5 * (kl_12 + kl_21).mean()
+    kl = 0.5 * (
+        torch.sum(p1 * (log_p1 - log_p2), dim=-1)
+        + torch.sum(p2 * (log_p2 - log_p1), dim=-1)
+    )
+    return (kl * valid_f).sum() / valid_f.sum().clamp(min=1.0)
 
 
 def selection_panel_marginal_ce(
@@ -199,24 +199,27 @@ def selection_panel_marginal_ce(
     flat_logits = logits.float().reshape(-1, n_classes)
     flat_targets = targets.to(torch.long).reshape(-1)
     valid = flat_targets != ignore_index
-    if not torch.any(valid):
-        return flat_logits.sum() * 0.0
-    t_valid = flat_targets[valid]
-    log_probs_4d = nn_func.log_softmax(flat_logits[valid], dim=-1).reshape(
-        -1, 4, 4, 4, 4
-    )
+    valid_f = valid.float()
+    safe_t = torch.where(valid, flat_targets, torch.zeros_like(flat_targets))
+    log_probs_4d = nn_func.log_softmax(flat_logits, dim=-1).reshape(-1, 4, 4, 4, 4)
     panel_targets = (
-        torch.div(t_valid, 64, rounding_mode="floor") % 4,
-        torch.div(t_valid, 16, rounding_mode="floor") % 4,
-        torch.div(t_valid, 4, rounding_mode="floor") % 4,
-        t_valid % 4,
+        torch.div(safe_t, 64, rounding_mode="floor") % 4,
+        torch.div(safe_t, 16, rounding_mode="floor") % 4,
+        torch.div(safe_t, 4, rounding_mode="floor") % 4,
+        safe_t % 4,
     )
     other_dims = ((2, 3, 4), (1, 3, 4), (1, 2, 4), (1, 2, 3))
+    denom = valid_f.sum().clamp(min=1.0)
     panel_losses = [
-        nn_func.nll_loss(
-            torch.logsumexp(log_probs_4d, dim=dims),
-            p_target,
-        )
+        (
+            nn_func.nll_loss(
+                torch.logsumexp(log_probs_4d, dim=dims),
+                p_target,
+                reduction="none",
+            )
+            * valid_f
+        ).sum()
+        / denom
         for dims, p_target in zip(other_dims, panel_targets, strict=True)
     ]
     return torch.stack(panel_losses).mean()

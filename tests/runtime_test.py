@@ -56,18 +56,41 @@ class RuntimeTests(unittest.TestCase):
             fake_tpu_mod.synchronize.assert_not_called()
 
     def test_resolve_amp_dtype_tpu_and_xla(self) -> None:
-        """XLA defaults to bfloat16; native torch_tpu only uses bfloat16 when explicit."""
+        """Both native TPU and XLA default to bfloat16 unless precision is fp32."""
         fake_tpu = mock.Mock(spec=torch.device)
         fake_tpu.type = "tpu"
         fake_xla = mock.Mock(spec=torch.device)
         fake_xla.type = "xla"
-        for mode in ("auto", "bf16", "fp16"):
-            self.assertEqual(runtime.resolve_amp_dtype(mode, fake_xla), torch.bfloat16)
-        self.assertIsNone(runtime.resolve_amp_dtype("fp32", fake_xla))
+        for dev in (fake_tpu, fake_xla):
+            for mode in ("auto", "bf16", "fp16"):
+                self.assertEqual(runtime.resolve_amp_dtype(mode, dev), torch.bfloat16)
+            self.assertIsNone(runtime.resolve_amp_dtype("fp32", dev))
 
-        self.assertEqual(runtime.resolve_amp_dtype("bf16", fake_tpu), torch.bfloat16)
-        for mode in ("auto", "fp16", "fp32"):
-            self.assertIsNone(runtime.resolve_amp_dtype(mode, fake_tpu))
+    def test_prepare_model_for_tpu_wraps_layernorm_without_changing_state_dict(
+        self,
+    ) -> None:
+        """TPU LayerNorm wrapper preserves state_dict keys and runs bf16 cleanly."""
+        net = torch.nn.Sequential(
+            torch.nn.Linear(8, 8),
+            torch.nn.LayerNorm(8),
+        )
+        orig_keys = list(net.state_dict().keys())
+        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu.type = "tpu"
+
+        runtime.prepare_model_for_tpu(net, fake_tpu)
+        runtime.prepare_model_for_tpu(net, fake_tpu)  # idempotent
+        self.assertEqual(list(net.state_dict().keys()), orig_keys)
+
+        ln = net[1]
+        assert isinstance(ln, torch.nn.LayerNorm)
+        x_bf16 = torch.randn((2, 4, 8), dtype=torch.bfloat16)
+        out = ln(x_bf16)
+        self.assertEqual(out.dtype, torch.bfloat16)
+        expected = torch.nn.functional.layer_norm(
+            x_bf16.float(), ln.normalized_shape, ln.weight, ln.bias, ln.eps
+        ).to(torch.bfloat16)
+        torch.testing.assert_close(out, expected)
 
     def test_resolve_device_xla_and_tpu_with_mocked_torch_xla(self) -> None:
         """Resolve explicit xla/tpu strings via mocked torch_xla module."""

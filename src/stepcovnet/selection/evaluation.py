@@ -262,7 +262,7 @@ def predict_chart_logits(
         )
 
     use_tpu = runtime.is_tpu_device(device)
-    eval_amp = torch.bfloat16 if runtime.is_xla_device(device) else None
+    eval_amp = torch.bfloat16 if use_tpu else None
 
     ctx = int(ds.context_len)
     if n <= ctx:

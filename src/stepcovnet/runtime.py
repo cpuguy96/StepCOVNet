@@ -236,12 +236,8 @@ def resolve_amp_dtype(
         )
     if mode == "fp32":
         return None
-    if is_xla_device(device):
+    if is_tpu_device(device):
         return torch.bfloat16
-    if device.type == "tpu":
-        # torch_tpu 0.2.0 autocast("tpu", bfloat16) triggers a LayerNorm StableHLO
-        # element-type mismatch against fp32 params; only opt in on explicit bf16.
-        return torch.bfloat16 if mode == "bf16" else None
     if device.type == "cuda":
         major, _ = torch.cuda.get_device_capability(device)
         native_bf16 = major >= 8 and torch.cuda.is_bf16_supported()
@@ -359,6 +355,73 @@ def synchronize(device: torch.device) -> None:
                 tpu_mod.synchronize()
     elif is_xla_device(device):
         mark_step(device)
+
+
+def prepare_model_for_tpu(model: nn.Module, device: torch.device) -> nn.Module:
+    """Wrap ``nn.LayerNorm`` layers for BF16 autocast stability on native TPU.
+
+    ``torch_tpu 0.2.0`` can emit a StableHLO ``layer_norm`` operand dtype
+    mismatch when ``float32`` LayerNorm parameters receive ``bfloat16`` inputs
+    under autocast. Casting LayerNorm inputs to ``float32`` and outputs back
+    to input dtype avoids the lowering error while preserving exact
+    ``state_dict`` parameter names.
+
+    Args:
+        model: Target PyTorch module.
+        device: Target compute device.
+
+    Returns:
+        The (optionally adapted) ``model`` instance.
+    """
+    if device.type != "tpu":
+        return model
+    for mod in model.modules():
+        if isinstance(mod, nn.LayerNorm) and not getattr(
+            mod, "_stepcovnet_tpu_ln_wrapped", False
+        ):
+            orig_forward = mod.forward
+
+            def _fp32_ln_forward(
+                x: torch.Tensor,
+                _orig: Any = orig_forward,
+            ) -> torch.Tensor:
+                dt = x.dtype
+                if dt in (torch.bfloat16, torch.float16):
+                    return _orig(x.float()).to(dt)
+                return _orig(x)
+
+            mod.forward = _fp32_ln_forward  # type: ignore[method-assign]
+            mod._stepcovnet_tpu_ln_wrapped = True  # type: ignore[attr-defined]
+    return model
+
+
+def compile_for_device(
+    model: nn.Module,
+    device: torch.device,
+    *,
+    enable: bool = False,
+) -> nn.Module:
+    """Apply graph compilation matched to ``device``.
+
+    Uses ``torch.compile(model, backend="tpu")`` automatically on native
+    ``torch_tpu`` devices, skips compilation on legacy ``xla`` devices, and
+    respects ``enable`` elsewhere.
+
+    Args:
+        model: Target PyTorch module.
+        device: Target compute device.
+        enable: Explicit ``torch.compile`` request for non-TPU backends.
+
+    Returns:
+        Compiled module (or original ``model`` when compilation is skipped).
+    """
+    if is_xla_device(device) or not hasattr(torch, "compile"):
+        return model
+    if device.type == "tpu":
+        return torch.compile(model, backend="tpu")  # type: ignore[return-value]
+    if enable:
+        return torch.compile(model)  # type: ignore[return-value]
+    return model
 
 
 def to_cpu_state(obj: Any) -> Any:

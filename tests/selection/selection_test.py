@@ -1792,6 +1792,41 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
         self.assertEqual(padded.shape, (win_len, constants.N_ARROW_CLASSES))
         np.testing.assert_allclose(padded, unpadded, atol=1e-4, rtol=1e-4)
 
+    def test_tpu_explicit_attention_and_static_losses_match_standard_paths(self):
+        """TPU explicit attention matches SDPA and masked static losses handle all-ignore."""
+        from unittest import mock  # noqa: PLC0415
+
+        from torch.nn import functional as nn_func  # noqa: PLC0415
+
+        torch.manual_seed(13)
+        q = torch.randn((2, 4, 12, 16))
+        k = torch.randn((2, 4, 12, 16))
+        v = torch.randn((2, 4, 12, 16))
+        bias = torch.randn((1, 4, 12, 12))
+        ref = nn_func.scaled_dot_product_attention(
+            q, k, v, attn_mask=bias, dropout_p=0.0, is_causal=False
+        )
+        with mock.patch(
+            "stepcovnet.selection.models.runtime.is_tpu_device", return_value=True
+        ):
+            tpu_out = models._tpu_or_sdpa_attention(
+                q, k, v, attn_mask=bias, dropout_p=0.0, training=False
+            )
+        torch.testing.assert_close(tpu_out, ref, atol=1e-5, rtol=1e-5)
+
+        logits_a = torch.randn((2, 5, constants.N_ARROW_CLASSES), requires_grad=True)
+        logits_b = torch.randn((2, 5, constants.N_ARROW_CLASSES), requires_grad=True)
+        all_ignored = torch.full((2, 5), -100, dtype=torch.long)
+        ce_ign = losses.selection_cross_entropy(logits_a, all_ignored)
+        kl_ign = losses.selection_rdrop_kl(logits_a, logits_b, all_ignored)
+        paux_ign = losses.selection_panel_marginal_ce(logits_a, all_ignored)
+        self.assertEqual(float(ce_ign.item()), 0.0)
+        self.assertEqual(float(kl_ign.item()), 0.0)
+        self.assertEqual(float(paux_ign.item()), 0.0)
+        (ce_ign + kl_ign + paux_ign).backward()
+        assert logits_a.grad is not None
+        self.assertTrue(torch.isfinite(logits_a.grad).all())
+
 
 if __name__ == "__main__":
     unittest.main()

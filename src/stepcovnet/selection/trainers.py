@@ -336,7 +336,6 @@ def train_selection(
     runtime.set_seed(run_cfg.seed)
     target_device = runtime.resolve_device(device)
     is_tpu = runtime.is_tpu_device(target_device)
-    is_xla = runtime.is_xla_device(target_device)
     runtime.configure_cuda_performance(target_device)
 
     eff_precision = (
@@ -365,11 +364,12 @@ def train_selection(
     model = models.build_selection_model(experiment)
     if run_cfg.init_weights_path and not will_resume:
         _load_init_weights(model, run_cfg.init_weights_path)
+    runtime.prepare_model_for_tpu(model, target_device)
     model.to(target_device)
 
-    train_model: nn.Module = model
-    if compile_model and not is_xla and hasattr(torch, "compile"):
-        train_model = torch.compile(model)  # type: ignore[assignment]
+    train_model = runtime.compile_for_device(
+        model, target_device, enable=bool(compile_model)
+    )
 
     ema = (
         runtime.ModelEMA(model, momentum=run_cfg.ema_momentum)
@@ -418,7 +418,7 @@ def train_selection(
         f"[selection] model={mc_cfg.model_type} audio={ds_cfg.audio_feature_type} "
         f"params={n_params:,} train_charts={len(train_charts)} "
         f"val_charts={len(val_charts)} steps/ep={steps_per_epoch} "
-        f"device={target_device} amp={amp_dtype} compile={bool(compile_model)}",
+        f"device={target_device} amp={amp_dtype} compile={train_model is not model}",
         flush=True,
     )
 
@@ -495,7 +495,11 @@ def train_selection(
                     else None
                 )
                 aud_t = (
-                    batch["step_audio"].to(target_device, non_blocking=True)
+                    (
+                        batch["step_audio"].to(dtype=torch.bfloat16)
+                        if is_tpu and amp_dtype == torch.bfloat16
+                        else batch["step_audio"]
+                    ).to(target_device, non_blocking=True)
                     if is_itgpt and "step_audio" in batch
                     else None
                 )

@@ -983,6 +983,9 @@ class _FiLMTransformerBlock(nn.Module):
         self.drop1 = nn.Dropout(self.dropout)
         self.norm2 = nn.LayerNorm(self.d_model)
         self.ffn = itgpt_tx.ItgptFFN(self.d_model, self.dropout)
+        self._pos_cache: dict[
+            tuple[int, str], tuple[torch.Tensor, torch.Tensor | None]
+        ] = {}
         for layer in (self.q_proj, self.k_proj, self.v_proj, self.out_proj):
             _init_module(layer)
 
@@ -1036,31 +1039,43 @@ class _FiLMTransformerBlock(nn.Module):
         k = self.k_proj(h).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(h).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
 
-        pos = torch.arange(seq_len, device=x.device)
-        rel_pos = pos[None, :] - pos[:, None]
-        buckets = self._relative_position_bucket(rel_pos)
+        pos_len = int(seq_len)
+        cache_key = (pos_len, str(x.device))
+        cached = (
+            None if torch.compiler.is_compiling() else self._pos_cache.get(cache_key)
+        )
+        if cached is None:
+            pos = torch.arange(pos_len, device=x.device)
+            rel_pos = pos[None, :] - pos[:, None]
+            buckets = self._relative_position_bucket(rel_pos)
+            causal_mask: torch.Tensor | None = None
+            if self.is_causal:
+                causal_mask = torch.triu(
+                    torch.ones((pos_len, pos_len), device=x.device, dtype=torch.bool),
+                    diagonal=1,
+                ).view(1, 1, pos_len, pos_len)
+            if not torch.compiler.is_compiling():
+                self._pos_cache[cache_key] = (buckets, causal_mask)
+        else:
+            buckets, causal_mask = cached
         # (1, n_heads, L, L) additive relative bias in query dtype.
         attn_bias = self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
 
-        if self.is_causal:
-            causal = torch.triu(
-                torch.ones((seq_len, seq_len), device=x.device, dtype=torch.bool),
-                diagonal=1,
-            )
-            attn_bias = attn_bias.masked_fill(causal.view(1, 1, seq_len, seq_len), -1e4)
+        if causal_mask is not None:
+            attn_bias = attn_bias.masked_fill(causal_mask, -1e4)
 
         if valid_mask is not None:
             pad_mask = ~valid_mask.to(torch.bool)
             attn_bias = attn_bias.masked_fill(pad_mask[:, None, None, :], -1e4)
 
         drop_p = self.dropout if self.training else 0.0
-        attn_out = nn_func.scaled_dot_product_attention(
+        attn_out = _tpu_or_sdpa_attention(
             q,
             k,
             v,
             attn_mask=attn_bias,
             dropout_p=drop_p,
-            is_causal=False,
+            training=self.training,
         )
         merged = attn_out.transpose(1, 2).contiguous().view(b, seq_len, self.d_model)
         x = x + self.drop1(self.out_proj(merged))
@@ -1068,6 +1083,51 @@ class _FiLMTransformerBlock(nn.Module):
             self.film2(x, cond) if (self.film2 is not None and cond is not None) else x
         )
         return x + self.ffn(self.norm2(h_ff))
+
+
+def _tpu_or_sdpa_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    attn_mask: torch.Tensor | None,
+    dropout_p: float,
+    training: bool,
+) -> torch.Tensor:
+    """Compute scaled dot-product attention with a TPU-friendly matmul path.
+
+    Args:
+        q: Query tensor ``(B, H, S, D)``.
+        k: Key tensor ``(B, H, T, D)``.
+        v: Value tensor ``(B, H, T, D)``.
+        attn_mask: Optional boolean keep-mask or additive float bias.
+        dropout_p: Attention dropout probability when ``training`` is True.
+        training: Whether the module is in training mode.
+
+    Returns:
+        Attention output tensor ``(B, H, S, D)``.
+    """
+    eff_drop = float(dropout_p) if training else 0.0
+    if not runtime.is_tpu_device(q.device):
+        return nn_func.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=eff_drop,
+            is_causal=False,
+        )
+    scale = 1.0 / math.sqrt(float(q.shape[-1]))
+    scores = torch.matmul(q, k.transpose(-2, -1)) * scale
+    if attn_mask is not None:
+        if attn_mask.dtype == torch.bool:
+            scores = scores.masked_fill(~attn_mask, -1e4)
+        else:
+            scores = scores + attn_mask.to(scores.dtype)
+    probs = nn_func.softmax(scores.float(), dim=-1).to(q.dtype)
+    if eff_drop > 0.0:
+        probs = nn_func.dropout(probs, p=eff_drop, training=True)
+    return torch.matmul(probs, v)
 
 
 def _t5_relative_position_bucket(
@@ -1148,6 +1208,7 @@ class _CrossAttentionBlock(nn.Module):
         self.drop = nn.Dropout(self.dropout)
         self.norm_ffn = nn.LayerNorm(self.d_model)
         self.ffn = itgpt_tx.ItgptFFN(self.d_model, self.dropout)
+        self._pos_cache: dict[tuple[int, int, str], torch.Tensor] = {}
         for layer in (self.q_proj, self.k_proj, self.v_proj, self.out_proj):
             _init_module(layer)
 
@@ -1187,14 +1248,23 @@ class _CrossAttentionBlock(nn.Module):
 
         attn_mask: torch.Tensor | None = memory_mask
         if self.rel_pos_bias is not None:
-            q_pos = torch.arange(q_len, device=queries.device)
-            k_pos = torch.arange(kv_len, device=memory.device)
-            rel_pos = k_pos[None, :] - q_pos[:, None]
-            buckets = _t5_relative_position_bucket(
-                rel_pos,
-                num_buckets=self.num_buckets,
-                max_distance=self.max_distance,
+            cache_key = (int(q_len), int(kv_len), str(queries.device))
+            buckets = (
+                None
+                if torch.compiler.is_compiling()
+                else self._pos_cache.get(cache_key)
             )
+            if buckets is None:
+                q_pos = torch.arange(q_len, device=queries.device)
+                k_pos = torch.arange(kv_len, device=memory.device)
+                rel_pos = k_pos[None, :] - q_pos[:, None]
+                buckets = _t5_relative_position_bucket(
+                    rel_pos,
+                    num_buckets=self.num_buckets,
+                    max_distance=self.max_distance,
+                )
+                if not torch.compiler.is_compiling():
+                    self._pos_cache[cache_key] = buckets
             bias = self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
             if memory_mask is not None:
                 pad_mask = ~memory_mask.to(torch.bool)
@@ -1202,8 +1272,13 @@ class _CrossAttentionBlock(nn.Module):
             attn_mask = bias
 
         drop_p = self.dropout if self.training else 0.0
-        attn_out = nn_func.scaled_dot_product_attention(
-            q, k, v, attn_mask=attn_mask, dropout_p=drop_p, is_causal=False
+        attn_out = _tpu_or_sdpa_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=drop_p,
+            training=self.training,
         )
         merged = attn_out.transpose(1, 2).contiguous().view(b, q_len, self.d_model)
         x = queries + self.drop(self.out_proj(merged))
@@ -1788,6 +1863,8 @@ def load_selection_checkpoint(
     experiment = config.SelectionExperimentConfig.from_dict(payload["experiment"])
     model = build_selection_model(experiment)
     model.load_state_dict(payload["state_dict"], strict=True)
-    model.to(device)
+    target_device = runtime.resolve_device(device)
+    runtime.prepare_model_for_tpu(model, target_device)
+    model.to(target_device)
     model.eval()
     return model, experiment, dict(payload.get("extra", {}))
