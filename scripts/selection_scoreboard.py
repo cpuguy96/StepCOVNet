@@ -13,6 +13,7 @@ import dataclasses
 import json
 import math
 import pathlib
+import sys
 import typing
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -685,6 +686,9 @@ def main(argv: list[str] | None = None) -> int:
             plateau_window=args.plateau_window,
         )
 
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
+        reconfigure(encoding="utf-8", errors="replace")
     print(text)
     if args.output:
         out_path = pathlib.Path(args.output)

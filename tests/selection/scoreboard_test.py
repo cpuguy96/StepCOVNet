@@ -321,6 +321,29 @@ class SelectionScoreboardTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             selection_scoreboard.rank_rows([], sort_by="invalid_key")
 
+    def test_main_reconfigures_stdout_for_utf8_markdown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_selection_run(
+                root / "experiments" / "colab",
+                "run_utf8",
+                micro_top1=0.55,
+                started_utc="2026-11-29T01:00:00+00:00",
+            )
+            raw_bytes = io.BytesIO()
+            cp1252_stream = io.TextIOWrapper(
+                raw_bytes, encoding="cp1252", errors="strict"
+            )
+            with (
+                mock.patch.object(selection_scoreboard, "REPO", root),
+                redirect_stdout(cp1252_stream),
+            ):
+                rc = selection_scoreboard.main(["--format", "markdown"])
+                cp1252_stream.flush()
+            self.assertEqual(rc, 0)
+            decoded = raw_bytes.getvalue().decode("utf-8")
+            self.assertIn("Δshuf", decoded)
+
 
 if __name__ == "__main__":
     unittest.main()
