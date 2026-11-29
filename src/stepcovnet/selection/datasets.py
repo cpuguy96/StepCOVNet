@@ -133,32 +133,66 @@ class SelectionChart:
 
 
 def _limit_songs(
-    entries: list[training_index.TrainingIndexEntry],
+    items: list[tuple[pathlib.Path, training_index.TrainingIndexEntry]],
     max_songs: int,
-) -> list[training_index.TrainingIndexEntry]:
-    """Keep entries belonging to the first ``max_songs`` unique songs.
+) -> list[tuple[pathlib.Path, training_index.TrainingIndexEntry]]:
+    """Keep entries belonging to the first ``max_songs`` unique ``(root, song)`` keys.
 
     Args:
-        entries: Split-filtered manifest rows.
+        items: Split-filtered ``(data_root, entry)`` pairs.
         max_songs: Maximum unique songs (``< 0`` keeps all).
+
+    Returns:
+        Filtered list of ``(data_root, entry)`` pairs.
+    """
+    if max_songs < 0:
+        return list(items)
+    seen_set: set[tuple[str, str]] = set()
+    kept: list[tuple[pathlib.Path, training_index.TrainingIndexEntry]] = []
+    for src_root, entry in items:
+        key = (
+            str(src_root),
+            training_index.song_key(entry.normalized_bundle, entry.normalized_id),
+        )
+        if key not in seen_set:
+            if len(seen_set) >= max_songs:
+                continue
+            seen_set.add(key)
+        kept.append((src_root, entry))
+    return kept
+
+
+def _filter_index_entries(
+    index: training_index.TrainingIndex,
+    split: str,
+    dataset_config: config.SelectionDatasetConfig,
+) -> list[training_index.TrainingIndexEntry]:
+    """Filter manifest entries by split, bundle, difficulty, and song ID.
+
+    Args:
+        index: Loaded training index manifest.
+        split: Split name (``"train"`` or ``"val"``).
+        dataset_config: Dataset config providing optional include/exclude rules.
 
     Returns:
         Filtered list of manifest entries.
     """
-    if max_songs < 0:
-        return list(entries)
-    seen: list[str] = []
-    seen_set: set[str] = set()
-    kept: list[training_index.TrainingIndexEntry] = []
-    for entry in entries:
-        key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
-        if key not in seen_set:
-            if len(seen) >= max_songs:
-                continue
-            seen.append(key)
-            seen_set.add(key)
-        kept.append(entry)
-    return kept
+    entries = [e for e in index.entries if e.split == split]
+    if dataset_config.include_bundles:
+        include_set = set(dataset_config.include_bundles)
+        entries = [e for e in entries if e.normalized_bundle in include_set]
+    if dataset_config.exclude_bundles:
+        exclude_set = set(dataset_config.exclude_bundles)
+        entries = [e for e in entries if e.normalized_bundle not in exclude_set]
+    if dataset_config.exclude_difficulties:
+        exclude_diffs = set(dataset_config.exclude_difficulties)
+        entries = [
+            e for e in entries if str(e.difficulty).strip().lower() not in exclude_diffs
+        ]
+    if dataset_config.exclude_normalized_ids:
+        exclude_ids = set(dataset_config.exclude_normalized_ids)
+        entries = [e for e in entries if e.normalized_id not in exclude_ids]
+    return entries
 
 
 def _compute_chart_beats(
@@ -383,51 +417,59 @@ def load_selection_split(
     Raises:
         ValueError: If no valid charts are found for ``split``.
     """
-    index_path = pathlib.Path(dataset_config.training_index_path)
-    index = training_index.load_training_index(index_path)
-    data_root = (
+    primary_index_path = pathlib.Path(dataset_config.training_index_path)
+    primary_index = training_index.load_training_index(primary_index_path)
+    primary_root = (
         pathlib.Path(dataset_config.data_root)
         if dataset_config.data_root
-        else training_index.resolve_output_dir(index, index_path)
+        else training_index.resolve_output_dir(primary_index, primary_index_path)
     )
-    entries = [e for e in index.entries if e.split == split]
-    if dataset_config.include_bundles:
-        include_set = set(dataset_config.include_bundles)
-        entries = [e for e in entries if e.normalized_bundle in include_set]
-    if dataset_config.exclude_bundles:
-        exclude_set = set(dataset_config.exclude_bundles)
-        entries = [e for e in entries if e.normalized_bundle not in exclude_set]
-    if dataset_config.exclude_difficulties:
-        exclude_diffs = set(dataset_config.exclude_difficulties)
-        entries = [
-            e for e in entries if str(e.difficulty).strip().lower() not in exclude_diffs
-        ]
-    if dataset_config.exclude_normalized_ids:
-        exclude_ids = set(dataset_config.exclude_normalized_ids)
-        entries = [e for e in entries if e.normalized_id not in exclude_ids]
+    source_specs: list[
+        tuple[pathlib.Path, pathlib.Path, training_index.TrainingIndex | None]
+    ] = [
+        (primary_index_path, primary_root, primary_index),
+        *(
+            (pathlib.Path(idx_p), pathlib.Path(root_p), None)
+            for idx_p, root_p in dataset_config.extra_sources
+        ),
+    ]
+
+    merged_items: list[tuple[pathlib.Path, training_index.TrainingIndexEntry]] = []
+    for src_index_path, src_root, preloaded_index in source_specs:
+        src_index = (
+            preloaded_index
+            if preloaded_index is not None
+            else training_index.load_training_index(src_index_path)
+        )
+        for entry in _filter_index_entries(src_index, split, dataset_config):
+            merged_items.append((src_root, entry))
+
     max_songs = (
         dataset_config.max_train_songs
         if split == "train"
         else dataset_config.max_val_songs
     )
-    entries = _limit_songs(entries, max_songs)
-    if not entries:
-        raise ValueError(f"no selection entries for split={split!r} in {index_path}")
+    merged_items = _limit_songs(merged_items, max_songs)
+    if not merged_items:
+        raise ValueError(
+            f"no selection entries for split={split!r} in {primary_index_path}"
+        )
 
     cache = _SongAudioCache(max_songs=max(1, dataset_config.lazy_audio_cache_size))
-    pack_cache: dict[str, prep_models.ParsedSongPack] = {}
-    loader_cache: dict[str, Callable[[], np.ndarray] | None] = {}
+    pack_cache: dict[tuple[str, str], prep_models.ParsedSongPack] = {}
+    loader_cache: dict[tuple[str, str], Callable[[], np.ndarray] | None] = {}
     charts: list[SelectionChart] = []
 
-    for entry in entries:
+    for src_root, entry in merged_items:
         key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
-        if key not in pack_cache:
-            pack_cache[key] = prep_models.load_parsed_song(
-                data_root,
+        cache_key = (str(src_root), key)
+        if cache_key not in pack_cache:
+            pack_cache[cache_key] = prep_models.load_parsed_song(
+                src_root,
                 entry.normalized_bundle,
                 entry.normalized_id,
             )
-        pack = pack_cache[key]
+        pack = pack_cache[cache_key]
         parsed_chart = pack.charts[entry.chart_index]
         times_sec = np.asarray(parsed_chart.times_sec, dtype=np.float64)
         codes = np.asarray(parsed_chart.column_codes, dtype=np.int64)
@@ -465,21 +507,18 @@ def load_selection_split(
         span_beats = max(1.0, float(beats[-1] - beats[0])) if beats.size > 1 else 1.0
         density = float(codes.size) / span_beats
         audio_path = (
-            data_root
-            / pack.normalized_bundle
-            / pack.normalized_id
-            / pack.audio_filename
+            src_root / pack.normalized_bundle / pack.normalized_id / pack.audio_filename
         )
 
-        if key not in loader_cache:
+        if cache_key not in loader_cache:
             if dataset_config.audio_feature_type == constants.AUDIO_TYPE_NONE:
-                loader_cache[key] = None
+                loader_cache[cache_key] = None
             else:
-                loader_cache[key] = _make_song_audio_loader(
+                loader_cache[cache_key] = _make_song_audio_loader(
                     audio_path=audio_path,
-                    song_key=key,
+                    song_key=f"{src_root}::{key}",
                     dataset_config=dataset_config,
-                    data_root=data_root,
+                    data_root=src_root,
                     cache=cache,
                 )
 
@@ -499,12 +538,14 @@ def load_selection_split(
                 hold_states=hold_states,
                 audio_path=str(audio_path),
                 panel_recency=panel_recency,
-                _song_audio_loader=loader_cache[key],
+                _song_audio_loader=loader_cache[cache_key],
             )
         )
 
     if not charts:
-        raise ValueError(f"all charts were empty for split={split!r} in {index_path}")
+        raise ValueError(
+            f"all charts were empty for split={split!r} in {primary_index_path}"
+        )
     return charts
 
 

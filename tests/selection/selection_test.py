@@ -1550,6 +1550,177 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
             self.assertEqual(rep_logits["blend_mode"], "logits")
             self.assertNotIn("freerun_constrained", rep_logits)
 
+    def test_extra_sources_merges_multiple_roots_without_collision_and_filters(self):
+        with self.assertRaises(ValueError):
+            config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                extra_sources=(("only_one",),),  # type: ignore[arg-type]
+            )
+        with self.assertRaises(ValueError):
+            config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                extra_sources=(("idx2.json", "   "),),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            root_a = root / "corpus_a"
+            root_b = root / "corpus_b"
+            rows = ["1000", "0100", "0010", "0001"] * 3
+            times = [0.5 * (i + 1) for i in range(len(rows))]
+            codes = [_arrow_code(r) for r in rows]
+
+            def _build_corpus(
+                c_root: pathlib.Path,
+                specs: list[tuple[str, str, str, float, float]],
+            ) -> pathlib.Path:
+                entries: list[training_index.TrainingIndexEntry] = []
+                for bundle, song_id, diff, bpm_val, mert_fill in specs:
+                    song_dir = c_root / bundle / song_id
+                    song_dir.mkdir(parents=True, exist_ok=True)
+                    (song_dir / f"{song_id}.ogg").write_bytes(b"")
+                    chart = prep_models.ParsedChart(
+                        summary=prep_models.ChartSummary(
+                            stepstype="dance-single",
+                            difficulty=diff,
+                            difficulty_kind="standard",
+                            meter=10,
+                            chart_name="",
+                            credit="",
+                            num_steps=len(rows),
+                        ),
+                        times_sec=times,
+                        arrow_rows=rows,
+                        column_codes=codes,
+                    )
+                    pack = prep_models.ParsedSongPack(
+                        schema_version=prep_constants.SCHEMA_VERSION,
+                        normalized_bundle=bundle,
+                        normalized_id=song_id,
+                        source_pack_relpath=f"{bundle}/{song_id}",
+                        source_simfile=f"{song_id}.sm",
+                        metadata=prep_models.SimfileMetadata(
+                            title=song_id,
+                            artist="test",
+                            subtitle="",
+                            music_filename=f"{song_id}.ogg",
+                            offset_sec=0.0,
+                            initial_bpm=bpm_val,
+                            bpm_segments=[
+                                prep_models.BpmSegment(start_beat=0.0, bpm=bpm_val)
+                            ],
+                            selectable=True,
+                        ),
+                        charts=[chart],
+                        default_chart_index=0,
+                        available_charts=[],
+                        audio_filename=f"{song_id}.ogg",
+                        audio_source="music_tag",
+                        audio_resolved_relpath=f"{bundle}/{song_id}/{song_id}.ogg",
+                        warnings=[],
+                    )
+                    with (song_dir / f"{song_id}.chart.json").open(
+                        "w", encoding="utf-8"
+                    ) as fh:
+                        json.dump(pack.as_dict(), fh)
+                    mert = np.full(
+                        (1000, constants.MERT_DIM), mert_fill, dtype=np.float32
+                    )
+                    np.save(song_dir / f"{song_id}.mert.npy", mert)
+                    entries.append(
+                        training_index.TrainingIndexEntry(
+                            split="train",
+                            normalized_bundle=bundle,
+                            normalized_id=song_id,
+                            chart_index=0,
+                            output_relpath=f"{bundle}/{song_id}",
+                            chart_relpath=f"{bundle}/{song_id}/{song_id}.chart.json",
+                            audio_relpath=f"{bundle}/{song_id}/{song_id}.ogg",
+                            difficulty=diff,
+                            meter=10,
+                            num_steps=len(rows),
+                        )
+                    )
+                idx = training_index.TrainingIndex(
+                    schema_version=prep_constants.SCHEMA_VERSION,
+                    output_dir=str(c_root),
+                    split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+                    split_seed=42,
+                    val_fraction=0.2,
+                    created_at="2026-11-29T00:00:00Z",
+                    counts=training_index.TrainingIndexCounts(
+                        songs={"train": len(specs)},
+                        rows={"train": len(specs)},
+                    ),
+                    entries=entries,
+                )
+                idx_path = c_root / "training_index_standard.json"
+                with idx_path.open("w", encoding="utf-8") as fh:
+                    json.dump(dataclasses.asdict(idx), fh)
+                return idx_path
+
+            # Intentionally collide ("pack", "shared_song") across root_a and root_b!
+            idx_a = _build_corpus(
+                root_a,
+                [
+                    ("pack", "shared_song", "hard", 120.0, 1.0),
+                    ("pack", "only_a", "challenge", 140.0, 2.0),
+                ],
+            )
+            idx_b = _build_corpus(
+                root_b,
+                [
+                    ("pack", "shared_song", "hard", 180.0, 3.0),
+                    ("mizuki_s_simfiles", "kb_song", "hard", 150.0, 4.0),
+                    ("itl_online_2026", "pad_edit", "edit", 160.0, 5.0),
+                ],
+            )
+
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_a),
+                data_root=str(root_a),
+                extra_sources=((str(idx_b), str(root_b)),),
+                audio_feature_type="mert",
+                exclude_bundles=("mizuki_s_simfiles",),
+                exclude_difficulties=("edit",),
+            )
+            # JSON & dict roundtrip preserves extra_sources
+            cfg_json = root / "multi_src.json"
+            exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=config.SelectionModelConfig(),
+                run=config.SelectionRunConfig(),
+            )
+            exp.to_json(cfg_json)
+            reloaded = config.SelectionExperimentConfig.from_json(cfg_json)
+            self.assertEqual(reloaded.as_dict(), exp.as_dict())
+            self.assertEqual(
+                reloaded.dataset.extra_sources, ((str(idx_b), str(root_b)),)
+            )
+
+            charts = datasets.load_selection_split(reloaded.dataset, split="train")
+            self.assertEqual(len(charts), 3)
+            self.assertEqual(
+                [(c.song_key, c.bpm) for c in charts],
+                [
+                    ("pack/shared_song", 120.0),
+                    ("pack/only_a", 140.0),
+                    ("pack/shared_song", 180.0),
+                ],
+            )
+            self.assertTrue(charts[0].audio_path.startswith(str(root_a)))
+            self.assertTrue(charts[2].audio_path.startswith(str(root_b)))
+            aud0 = charts[0].load_song_audio()
+            aud2 = charts[2].load_song_audio()
+            assert aud0 is not None and aud2 is not None
+            self.assertAlmostEqual(float(aud0[0, 0]), 1.0, places=3)
+            self.assertAlmostEqual(float(aud2[0, 0]), 3.0, places=3)
+
+            # max_train_songs caps across merged (root, song) entries
+            ds_cap = dataclasses.replace(reloaded.dataset, max_train_songs=2)
+            charts_cap = datasets.load_selection_split(ds_cap, split="train")
+            self.assertEqual(len(charts_cap), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

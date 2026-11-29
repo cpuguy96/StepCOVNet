@@ -18,6 +18,9 @@ class SelectionDatasetConfig:
     Attributes:
         training_index_path: Path to ``training_index_standard.json``.
         data_root: Optional override for the dataset root directory.
+        extra_sources: Optional sequence of additional
+            ``(training_index_path, data_root)`` pairs merged alongside the
+            primary source.
         audio_feature_type: Step audio source (``none``, ``mel``, ``mert``).
         mert_features_dir: Optional directory for cached ``.mert.npy`` files.
         mert_file_suffix: Filename suffix for MERT caches (default ``.mert.npy``).
@@ -50,6 +53,7 @@ class SelectionDatasetConfig:
 
     training_index_path: str
     data_root: str = ""
+    extra_sources: tuple[tuple[str, str], ...] = ()
     audio_feature_type: str = constants.AUDIO_TYPE_NONE
     mert_features_dir: str = ""
     mert_file_suffix: str = ".mert.npy"
@@ -74,6 +78,21 @@ class SelectionDatasetConfig:
     audio_cache_dtype: str = "float16"
 
     def __post_init__(self) -> None:
+        coerced_sources: list[tuple[str, str]] = []
+        for item in self.extra_sources:
+            if isinstance(item, str) or len(item) != 2:
+                raise ValueError(
+                    "each extra_sources item must be a (training_index_path, "
+                    f"data_root) pair, got {item!r}"
+                )
+            idx_p, root_p = str(item[0]).strip(), str(item[1]).strip()
+            if not idx_p or not root_p:
+                raise ValueError(
+                    "extra_sources pairs must contain two non-empty strings, "
+                    f"got {item!r}"
+                )
+            coerced_sources.append((idx_p, root_p))
+        self.extra_sources = tuple(coerced_sources)
         self.audio_feature_type = str(self.audio_feature_type).strip().lower()
         if self.audio_feature_type not in constants.VALID_AUDIO_TYPES:
             raise ValueError(
@@ -171,6 +190,7 @@ class SelectionDatasetConfig:
             Serialized dataset configuration mapping.
         """
         data = dataclasses.asdict(self)
+        data["extra_sources"] = [list(pair) for pair in self.extra_sources]
         data["mirror_modes"] = list(self.mirror_modes)
         data["include_bundles"] = list(self.include_bundles)
         data["exclude_bundles"] = list(self.exclude_bundles)
@@ -187,8 +207,22 @@ class SelectionDatasetConfig:
 
         Returns:
             Validated :class:`SelectionDatasetConfig`.
+
+        Raises:
+            ValueError: If ``extra_sources`` contains a malformed pair or an
+                invalid config field value is provided.
         """
         payload = dict(data)
+        if "extra_sources" in payload:
+            coerced_sources: list[tuple[str, str]] = []
+            for item in payload["extra_sources"]:
+                if isinstance(item, str) or len(item) != 2:
+                    raise ValueError(
+                        "each extra_sources item must be a (training_index_path, "
+                        f"data_root) pair, got {item!r}"
+                    )
+                coerced_sources.append((str(item[0]), str(item[1])))
+            payload["extra_sources"] = tuple(coerced_sources)
         if "mirror_modes" in payload:
             payload["mirror_modes"] = tuple(int(m) for m in payload["mirror_modes"])
         if "include_bundles" in payload:
