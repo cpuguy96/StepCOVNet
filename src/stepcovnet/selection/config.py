@@ -26,9 +26,18 @@ class SelectionDatasetConfig:
         context_len: Step sequence window length (``64`` DDC/DDCL, ``500`` ITGPT).
         mirror_augment: Apply 4-way panel mirror augmentation during training.
         mirror_modes: Allowed mirror symmetry IDs during training.
+        include_bundles: Optional whitelist of ``normalized_bundle`` slugs.
+        exclude_bundles: Optional blacklist of ``normalized_bundle`` slugs.
+        exclude_difficulties: Optional blacklist of lowercase chart difficulties
+            (e.g. ``("edit",)``).
+        exclude_normalized_ids: Optional blacklist of ``normalized_id`` song
+            slugs.
         use_beat_phase: Include real-valued beat phase ``beat % 1.0`` feature.
         use_hold_state_input: Include causal 4-panel ``FREE/HOLDING`` input state.
+        use_panel_recency_input: Include causal 4-panel normalized
+            ``log1p(beats_since_last_active)`` input state.
         use_difficulty_input: Include chart meter and BPM conditioning features.
+        use_density_input: Include normalized chart step density aux feature.
         ddcl_audio_steps: Past and future step counts for DDCL ConvLSTM branches.
         max_train_songs: Cap unique training songs (``-1`` keeps all).
         max_val_songs: Cap unique validation songs (``-1`` keeps all).
@@ -48,9 +57,15 @@ class SelectionDatasetConfig:
     context_len: int = constants.DDC_CONTEXT_LEN
     mirror_augment: bool = True
     mirror_modes: tuple[int, ...] = constants.MIRROR_MODES
+    include_bundles: tuple[str, ...] = ()
+    exclude_bundles: tuple[str, ...] = ()
+    exclude_difficulties: tuple[str, ...] = ()
+    exclude_normalized_ids: tuple[str, ...] = ()
     use_beat_phase: bool = True
     use_hold_state_input: bool = False
+    use_panel_recency_input: bool = False
     use_difficulty_input: bool = False
+    use_density_input: bool = False
     ddcl_audio_steps: int = constants.DDCL_AUDIO_STEPS
     max_train_songs: int = -1
     max_val_songs: int = -1
@@ -79,6 +94,18 @@ class SelectionDatasetConfig:
                 f"mirror_modes must be non-empty subset of {constants.MIRROR_MODES}, "
                 f"got {self.mirror_modes!r}"
             )
+        self.include_bundles = tuple(
+            str(b).strip() for b in self.include_bundles if str(b).strip()
+        )
+        self.exclude_bundles = tuple(
+            str(b).strip() for b in self.exclude_bundles if str(b).strip()
+        )
+        self.exclude_difficulties = tuple(
+            str(d).strip().lower() for d in self.exclude_difficulties if str(d).strip()
+        )
+        self.exclude_normalized_ids = tuple(
+            str(i).strip() for i in self.exclude_normalized_ids if str(i).strip()
+        )
         self.ddcl_audio_steps = int(self.ddcl_audio_steps)
         if self.ddcl_audio_steps < 1:
             raise ValueError(
@@ -102,8 +129,12 @@ class SelectionDatasetConfig:
             dim += 1
         if self.use_hold_state_input:
             dim += constants.N_PANELS
+        if self.use_panel_recency_input:
+            dim += constants.N_PANELS
         if self.use_difficulty_input:
             dim += 2  # normalized meter, normalized bpm
+        if self.use_density_input:
+            dim += 1  # normalized chart step density
         return dim
 
     @property
@@ -115,12 +146,23 @@ class SelectionDatasetConfig:
         return (offset, offset + constants.N_PANELS)
 
     @property
+    def panel_recency_slice(self) -> tuple[int, int] | None:
+        """Column slice ``(start, end)`` of causal panel-recency aux features, or ``None``."""
+        if not self.use_panel_recency_input:
+            return None
+        offset = 2 + (1 if self.use_beat_phase else 0)
+        if self.use_hold_state_input:
+            offset += constants.N_PANELS
+        return (offset, offset + constants.N_PANELS)
+
+    @property
     def audio_aux_indices(self) -> tuple[int, ...]:
         """Non-autoregressive aux column indices safe for bidirectional audio encoding."""
-        hs = self.hold_state_slice
-        if hs is None:
-            return tuple(range(self.aux_dim))
-        return tuple(i for i in range(self.aux_dim) if not (hs[0] <= i < hs[1]))
+        excluded: set[int] = set()
+        for sl in (self.hold_state_slice, self.panel_recency_slice):
+            if sl is not None:
+                excluded.update(range(sl[0], sl[1]))
+        return tuple(i for i in range(self.aux_dim) if i not in excluded)
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize dataset settings to a JSON-compatible dict.
@@ -130,6 +172,10 @@ class SelectionDatasetConfig:
         """
         data = dataclasses.asdict(self)
         data["mirror_modes"] = list(self.mirror_modes)
+        data["include_bundles"] = list(self.include_bundles)
+        data["exclude_bundles"] = list(self.exclude_bundles)
+        data["exclude_difficulties"] = list(self.exclude_difficulties)
+        data["exclude_normalized_ids"] = list(self.exclude_normalized_ids)
         return data
 
     @classmethod
@@ -145,6 +191,22 @@ class SelectionDatasetConfig:
         payload = dict(data)
         if "mirror_modes" in payload:
             payload["mirror_modes"] = tuple(int(m) for m in payload["mirror_modes"])
+        if "include_bundles" in payload:
+            payload["include_bundles"] = tuple(
+                str(b) for b in payload["include_bundles"]
+            )
+        if "exclude_bundles" in payload:
+            payload["exclude_bundles"] = tuple(
+                str(b) for b in payload["exclude_bundles"]
+            )
+        if "exclude_difficulties" in payload:
+            payload["exclude_difficulties"] = tuple(
+                str(d) for d in payload["exclude_difficulties"]
+            )
+        if "exclude_normalized_ids" in payload:
+            payload["exclude_normalized_ids"] = tuple(
+                str(i) for i in payload["exclude_normalized_ids"]
+            )
         return cls(**payload)
 
 
@@ -166,6 +228,9 @@ class SelectionModelConfig:
         lstm_dropout: Dropout after DDCL LSTM layers (``0.2``).
         use_cnn_audio: Replace DDCL ConvLSTM branches with center-step CNN
             (recreates the ``DDC + CNN`` ablation from DDCL Table 2).
+        use_ddcl_future_rhythm: Fuse future placement-known rhythm scalars
+            (``delta_beat_prev``, ``delta_beat_next``, ``beat_phase``) over
+            ``ddcl_audio_steps`` future steps in DDCL.
         d_model: Transformer width for ITGPT (``256``).
         n_heads: Attention head count for ITGPT (``8``).
         n_audio_layers: Self-attention layers over per-step encoded audio (``2``).
@@ -180,6 +245,11 @@ class SelectionModelConfig:
         rvq_commitment_weight: Commitment loss weight (``0.25``).
         use_small_audio_encoder: Use ``ITGPTs`` convolutional downsampler
             instead of RVQ + local Transformer encoder.
+        use_mert_attack_sustain: Use pre/post onset attack-sustain mean pool
+            for ITGPT MERT audio inputs instead of conv + attention pooling.
+        use_abs_pos: Add learned absolute ``step_pos`` / ``audio_pos``
+            embeddings in ITGPT (set ``False`` for strict T5 relative-bias
+            translation invariance).
         use_aligned_audio_fusion: Inject step-aligned ``audio_ctx[t]`` directly
             into decoder state ``h[t]`` and add T5 relative position bias to
             cross-attention blocks (StepCOVNet upgrade; default ``False`` for
@@ -207,6 +277,7 @@ class SelectionModelConfig:
     fc_dropout: float = 0.5
     lstm_dropout: float = 0.2
     use_cnn_audio: bool = False
+    use_ddcl_future_rhythm: bool = False
     d_model: int = 256
     n_heads: int = 8
     n_audio_layers: int = 2
@@ -219,6 +290,8 @@ class SelectionModelConfig:
     rvq_codebook_size: int = 256
     rvq_commitment_weight: float = 0.25
     use_small_audio_encoder: bool = False
+    use_mert_attack_sustain: bool = False
+    use_abs_pos: bool = True
     use_aligned_audio_fusion: bool = False
     use_factored_step_input: bool = False
     audio_dropout: float = 0.0
@@ -299,6 +372,10 @@ class SelectionRunConfig:
         warmup_epochs: Linear LR warmup epochs for ``cosine`` schedule.
         clipnorm: Gradient L2 norm clip (``<= 0`` disables).
         label_smoothing: Optional cross-entropy label smoothing in ``[0, 1)``.
+        rdrop_kl_weight: Non-negative weight on R-Drop symmetric KL divergence
+            between two stochastic forward passes during training.
+        panel_aux_loss_weight: Non-negative weight on auxiliary marginal 4-panel
+            quaternary cross-entropy derived from step-0 ``log_softmax(logits)``.
         use_ema: Maintain EMA weights during training.
         ema_momentum: EMA decay momentum.
         mixed_precision: Use CUDA autocast (``bf16`` on Ampere+, ``fp16`` on T4).
@@ -321,6 +398,8 @@ class SelectionRunConfig:
     warmup_epochs: int = 2
     clipnorm: float = 5.0
     label_smoothing: float = 0.0
+    rdrop_kl_weight: float = 0.0
+    panel_aux_loss_weight: float = 0.0
     use_ema: bool = False
     ema_momentum: float = 0.995
     mixed_precision: bool = True
@@ -347,6 +426,14 @@ class SelectionRunConfig:
         if not 0.0 <= self.label_smoothing < 1.0:
             raise ValueError(
                 f"label_smoothing must be in [0, 1), got {self.label_smoothing}"
+            )
+        if self.rdrop_kl_weight < 0.0:
+            raise ValueError(
+                f"rdrop_kl_weight must be >= 0, got {self.rdrop_kl_weight}"
+            )
+        if self.panel_aux_loss_weight < 0.0:
+            raise ValueError(
+                f"panel_aux_loss_weight must be >= 0, got {self.panel_aux_loss_weight}"
             )
 
     def as_dict(self) -> dict[str, Any]:

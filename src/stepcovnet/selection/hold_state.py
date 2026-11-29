@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from stepcovnet import metrics
@@ -36,6 +38,30 @@ def mirror_arrow_codes(codes: np.ndarray, mode: int) -> np.ndarray:
     valid = (arr >= 0) & (arr < constants.N_ARROW_CLASSES)
     out[valid] = constants.MIRROR_TABLES[mode_i, arr[valid]]
     return out
+
+
+def mirror_panel_features(features: np.ndarray, mode: int) -> np.ndarray:
+    """Apply 4-panel mirror permutation to ``(..., 4)`` per-panel features.
+
+    Args:
+        features: Array whose final axis has length 4 (L, D, U, R).
+        mode: Symmetry id in ``{0, 1, 2, 3}``.
+
+    Returns:
+        Mirrored array with the same shape and dtype as ``features``.
+
+    Raises:
+        ValueError: If ``mode`` is not in ``MIRROR_MODES``.
+    """
+    mode_i = int(mode)
+    if mode_i not in constants.MIRROR_MODES:
+        raise ValueError(
+            f"mirror mode must be in {constants.MIRROR_MODES}, got {mode_i}"
+        )
+    if mode_i == 0:
+        return features
+    perm = constants.MIRROR_PANEL_PERMS[mode_i]
+    return features[..., perm]
 
 
 def compute_causal_hold_states(codes: np.ndarray) -> np.ndarray:
@@ -139,6 +165,109 @@ def update_hold_state(holding: np.ndarray, arrow_code: int) -> np.ndarray:
             elif d == 3:
                 nxt[col] = 0.0
     return nxt
+
+
+def panel_recency_features(
+    last_active_beat: np.ndarray,
+    has_active: np.ndarray,
+    current_beat: float,
+    *,
+    max_beats: float = constants.MAX_DELTA_BEATS,
+) -> np.ndarray:
+    """Compute normalized ``log1p(beats_since_last_active)`` 4-panel features.
+
+    Panels that have never been active prior to ``current_beat`` saturate at
+    ``1.0``.
+
+    Args:
+        last_active_beat: Float64 length-4 beat timestamps of each panel's last
+            active press (tap or hold start).
+        has_active: Boolean length-4 mask indicating which panels have been
+            active at least once.
+        current_beat: Beat position of the current step.
+        max_beats: Saturation horizon in beats (default ``16.0``).
+
+    Returns:
+        Float32 array of shape ``(4,)`` in ``[0.0, 1.0]``.
+    """
+    denom = math.log1p(float(max_beats))
+    out = np.ones((constants.N_PANELS,), dtype=np.float32)
+    active = np.asarray(has_active, dtype=bool).reshape(constants.N_PANELS)
+    if np.any(active):
+        last_b = np.asarray(last_active_beat, dtype=np.float64).reshape(
+            constants.N_PANELS
+        )
+        delta = np.clip(float(current_beat) - last_b[active], 0.0, float(max_beats))
+        out[active] = (np.log1p(delta) / denom).astype(np.float32)
+    return out
+
+
+def update_panel_recency_state(
+    last_active_beat: np.ndarray,
+    has_active: np.ndarray,
+    arrow_code: int,
+    step_beat: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Advance panel-recency tracking state by one emitted arrow class.
+
+    Args:
+        last_active_beat: Float64 length-4 beat timestamps before ``arrow_code``.
+        has_active: Boolean length-4 mask of panels active before ``arrow_code``.
+        arrow_code: Emitted arrow class in ``0..255``.
+        step_beat: Beat position of the emitted step.
+
+    Returns:
+        Updated ``(last_active_beat, has_active)`` tuple.
+    """
+    nxt_beat = np.asarray(last_active_beat, dtype=np.float64).copy()
+    nxt_active = np.asarray(has_active, dtype=bool).copy()
+    code = int(arrow_code)
+    if 0 <= code < constants.N_ARROW_CLASSES:
+        digits = constants.ARROW_TO_DIGITS[code]
+        for col in range(constants.N_PANELS):
+            d = int(digits[col])
+            if d in (1, 2):
+                nxt_active[col] = True
+                nxt_beat[col] = float(step_beat)
+    return nxt_beat, nxt_active
+
+
+def compute_causal_panel_recency(
+    codes: np.ndarray,
+    beats: np.ndarray,
+    *,
+    max_beats: float = constants.MAX_DELTA_BEATS,
+) -> np.ndarray:
+    """Compute strictly causal 4-panel recency features prior to each step.
+
+    ``recency[t, c]`` equals
+    ``log1p(beats_since_last_active) / log1p(max_beats)`` computed solely from
+    steps ``< t`` where panel ``c`` had a tap (``1``) or hold start (``2``).
+    Before a panel's first active step, its value saturates at ``1.0``.
+
+    Args:
+        codes: 1D integer array of chart arrow codes ``(N,)`` in ``0..255``.
+        beats: 1D float array of step beat positions ``(N,)``.
+        max_beats: Saturation horizon in beats (default ``16.0``).
+
+    Returns:
+        Float32 array of shape ``(N, 4)`` in ``[0.0, 1.0]``.
+    """
+    arr = np.asarray(codes, dtype=np.int64).reshape(-1)
+    beat_arr = np.asarray(beats, dtype=np.float64).reshape(-1)
+    n_steps = int(arr.shape[0])
+    recency = np.ones((n_steps, constants.N_PANELS), dtype=np.float32)
+    last_active = np.zeros((constants.N_PANELS,), dtype=np.float64)
+    has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+    for t_idx in range(n_steps):
+        cur_beat = float(beat_arr[t_idx])
+        recency[t_idx] = panel_recency_features(
+            last_active, has_active, cur_beat, max_beats=max_beats
+        )
+        last_active, has_active = update_panel_recency_state(
+            last_active, has_active, int(arr[t_idx]), cur_beat
+        )
+    return recency
 
 
 def compute_sequence_ergonomics(

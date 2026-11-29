@@ -240,6 +240,47 @@ class _DdclStepMertBranch(nn.Module):
         return self.out_drop(out[:, -1, :])
 
 
+class _DdclFutureRhythmBranch(nn.Module):
+    """LSTM encoder over ``K`` future placement rhythm steps ``[t+K-1 .. t]``.
+
+    Args:
+        in_dim: Number of rhythm scalar features per future step (``3``).
+        hidden_dim: Hidden width of the future-rhythm branch.
+        dropout: Dropout rate on projected features and LSTM output.
+    """
+
+    def __init__(
+        self,
+        in_dim: int = constants.DDCL_FUTURE_RHYTHM_DIM,
+        hidden_dim: int = 64,
+        dropout: float = 0.2,
+    ) -> None:
+        super().__init__()
+        self.proj = nn.Linear(int(in_dim), int(hidden_dim))
+        self.in_drop = nn.Dropout(float(dropout))
+        self.lstm = nn.LSTM(
+            int(hidden_dim),
+            int(hidden_dim),
+            num_layers=1,
+            batch_first=True,
+        )
+        self.out_drop = nn.Dropout(float(dropout))
+        _init_module(self.proj)
+
+    def forward(self, future_rhythm: torch.Tensor) -> torch.Tensor:
+        """Encode ``(B, K, 3)`` future rhythm scalars into ``(B, hidden_dim)``.
+
+        Args:
+            future_rhythm: Future rhythm sequence ``(B, K, 3)`` ending at step ``t``.
+
+        Returns:
+            Final LSTM hidden state ``(B, hidden_dim)``.
+        """
+        x = self.in_drop(nn_func.gelu(self.proj(future_rhythm.float())))
+        out, _ = self.lstm(x)
+        return self.out_drop(out[:, -1, :])
+
+
 class DdclSelectionModel(nn.Module):
     """Paper-faithful DDCL step selector (`omalley2025ddcl` §5.3).
 
@@ -263,6 +304,8 @@ class DdclSelectionModel(nn.Module):
         fc_dropout: Fusion MLP dropout (paper: ``0.5``).
         use_bag_of_arrows: Use 17-dim bag-of-arrows token encoding.
         use_cnn_audio: Use center-step CNN instead of branched ConvLSTM.
+        use_future_rhythm: Fuse a dedicated future-rhythm branch over ``K``
+            future placement steps.
     """
 
     bag_table: torch.Tensor
@@ -281,6 +324,7 @@ class DdclSelectionModel(nn.Module):
         fc_dropout: float = 0.5,
         use_bag_of_arrows: bool = True,
         use_cnn_audio: bool = False,
+        use_future_rhythm: bool = False,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -289,6 +333,7 @@ class DdclSelectionModel(nn.Module):
         self.lstm_units = int(lstm_units)
         self.use_bag_of_arrows = bool(use_bag_of_arrows)
         self.use_cnn_audio = bool(use_cnn_audio)
+        self.use_future_rhythm = bool(use_future_rhythm)
 
         if self.use_bag_of_arrows:
             self.register_buffer(
@@ -338,8 +383,18 @@ class DdclSelectionModel(nn.Module):
         else:
             audio_flat_dim = 0
 
+        self.future_rhythm_branch: _DdclFutureRhythmBranch | None = None
+        future_rhythm_dim = 0
+        if self.use_future_rhythm:
+            self.future_rhythm_branch = _DdclFutureRhythmBranch(
+                constants.DDCL_FUTURE_RHYTHM_DIM,
+                hidden_dim=64,
+                dropout=float(lstm_dropout),
+            )
+            future_rhythm_dim = 64
+
         fc0, fc1 = int(fc_dims[0]), int(fc_dims[1])
-        self.fc0 = nn.Linear(self.lstm_units + audio_flat_dim, fc0)
+        self.fc0 = nn.Linear(self.lstm_units + audio_flat_dim + future_rhythm_dim, fc0)
         self.drop0 = nn.Dropout(float(fc_dropout))
         self.fc1 = nn.Linear(fc0, fc1)
         self.drop1 = nn.Dropout(float(fc_dropout))
@@ -361,6 +416,7 @@ class DdclSelectionModel(nn.Module):
         *,
         past_audio: torch.Tensor | None = None,
         future_audio: torch.Tensor | None = None,
+        future_rhythm: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         """Predict 256-class logits for a batch of target steps.
 
@@ -369,6 +425,8 @@ class DdclSelectionModel(nn.Module):
             aux: History rhythm features ``(B, ctx, aux_dim)``.
             past_audio: Optional ``(B, K, win, ...)`` ending at target step ``t``.
             future_audio: Optional ``(B, K, win, ...)`` reversed ending at ``t``.
+            future_rhythm: Optional ``(B, K, 3)`` future rhythm scalars when
+                ``use_future_rhythm=True``.
 
         Returns:
             Dict containing ``logits`` of shape ``(B, 256)``.
@@ -386,6 +444,9 @@ class DdclSelectionModel(nn.Module):
             assert past_audio is not None and future_audio is not None
             parts.append(self.past_branch(past_audio))
             parts.append(self.future_branch(future_audio))
+        if self.future_rhythm_branch is not None:
+            assert future_rhythm is not None
+            parts.append(self.future_rhythm_branch(future_rhythm))
 
         fused = torch.cat(parts, dim=-1)
         h = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
@@ -517,6 +578,8 @@ class ItgptSelectionAudioEncoder(nn.Module):
         rvq_codebook_size: Entries per codebook.
         rvq_commitment_weight: Commitment loss weight.
         use_small_audio_encoder: Use ``ITGPTs`` ``(13, 3)`` conv compression.
+        use_mert_attack_sustain: Split MERT windows into pre/post onset halves
+            with mean pooling before linear projection to ``d_model``.
     """
 
     def __init__(
@@ -534,12 +597,14 @@ class ItgptSelectionAudioEncoder(nn.Module):
         rvq_codebook_size: int = 256,
         rvq_commitment_weight: float = 0.25,
         use_small_audio_encoder: bool = False,
+        use_mert_attack_sustain: bool = False,
     ) -> None:
         super().__init__()
         self.audio_feature_type = str(audio_feature_type)
         self.d_model = int(d_model)
         self.audio_radius = int(audio_radius)
         self.use_small_audio_encoder = bool(use_small_audio_encoder)
+        self.use_mert_attack_sustain = bool(use_mert_attack_sustain)
         self.half_dim = self.d_model // 2
         eff_audio_drop = (
             float(audio_dropout) if float(audio_dropout) > 0.0 else float(dropout)
@@ -638,15 +703,20 @@ class ItgptSelectionAudioEncoder(nn.Module):
         elif self.audio_feature_type == constants.AUDIO_TYPE_MERT:
             self.mert_norm = itgpt_tx.ItgptRmsNorm(constants.MERT_DIM)
             self.mert_in_drop = nn.Dropout(eff_audio_drop)
-            self.mert_proj = nn.Linear(constants.MERT_DIM, self.d_model)
-            self.mert_conv = nn.Conv1d(
-                self.d_model, self.d_model, kernel_size=3, padding=1
-            )
             self.mert_drop = nn.Dropout(eff_audio_drop)
-            self.attn_pool = _AttentionPool(self.d_model, self.d_model)
             self.out_proj = nn.Linear(self.d_model, self.d_model)
-            for layer in (self.mert_proj, self.mert_conv, self.out_proj):
-                _init_module(layer)
+            if self.use_mert_attack_sustain:
+                self.mert_proj = nn.Linear(constants.MERT_DIM * 2, self.d_model)
+                for layer in (self.mert_proj, self.out_proj):
+                    _init_module(layer)
+            else:
+                self.mert_proj = nn.Linear(constants.MERT_DIM, self.d_model)
+                self.mert_conv = nn.Conv1d(
+                    self.d_model, self.d_model, kernel_size=3, padding=1
+                )
+                self.attn_pool = _AttentionPool(self.d_model, self.d_model)
+                for layer in (self.mert_proj, self.mert_conv, self.out_proj):
+                    _init_module(layer)
         else:
             self.out_proj = nn.Linear(1, self.d_model)
             _init_module(self.out_proj)
@@ -669,11 +739,22 @@ class ItgptSelectionAudioEncoder(nn.Module):
                 self.mert_norm is not None
                 and self.mert_in_drop is not None
                 and self.mert_proj is not None
-                and self.mert_conv is not None
                 and self.mert_drop is not None
-                and self.attn_pool is not None
             )
             flat = step_audio.reshape(b * seq_len, int(step_audio.shape[2]), -1)
+            if self.use_mert_attack_sustain:
+                win_len = int(flat.shape[1])
+                mid = win_len // 2
+                pre_mean = flat[:, : mid + 1, :].mean(dim=1)
+                post_mean = flat[:, mid:, :].mean(dim=1)
+                pooled = torch.cat(
+                    [self.mert_norm(pre_mean), self.mert_norm(post_mean)], dim=-1
+                )
+                h = self.mert_drop(
+                    nn_func.gelu(self.mert_proj(self.mert_in_drop(pooled)))
+                )
+                return self.out_proj(h).reshape(b, seq_len, self.d_model), zero_vq
+            assert self.mert_conv is not None and self.attn_pool is not None
             h_in = self.mert_in_drop(self.mert_norm(flat))
             h = self.mert_drop(nn_func.gelu(self.mert_proj(h_in)))
             h = h + self.mert_drop(
@@ -1171,6 +1252,9 @@ class ItgptSelectionModel(nn.Module):
         rvq_codebook_size: Entries per codebook (reference: ``512``).
         rvq_commitment_weight: Commitment loss weight.
         use_small_audio_encoder: Use ``ITGPTs`` small audio encoder.
+        use_mert_attack_sustain: Use pre/post onset attack-sustain mean pool
+            for MERT windows.
+        use_abs_pos: Add learned ``step_pos`` and ``audio_pos`` embeddings.
         use_aligned_audio_fusion: Inject step-aligned ``audio_ctx[t]`` directly
             into ``h[t]`` via a learnable gate and enable T5 relative bias in
             cross-attention blocks.
@@ -1206,6 +1290,8 @@ class ItgptSelectionModel(nn.Module):
         rvq_codebook_size: int = 512,
         rvq_commitment_weight: float = 0.25,
         use_small_audio_encoder: bool = False,
+        use_mert_attack_sustain: bool = False,
+        use_abs_pos: bool = True,
         use_aligned_audio_fusion: bool = False,
         use_factored_step_input: bool = False,
         audio_aux_indices: tuple[int, ...] | None = None,
@@ -1221,6 +1307,7 @@ class ItgptSelectionModel(nn.Module):
         while self.d_pre % self.pre_heads != 0:
             self.pre_heads -= 1
         self.prophetnet_horizons = int(prophetnet_horizons)
+        self.use_abs_pos = bool(use_abs_pos)
         self.use_aligned_audio_fusion = bool(use_aligned_audio_fusion)
         self.use_factored_step_input = bool(use_factored_step_input)
         eff_audio_drop = (
@@ -1252,8 +1339,13 @@ class ItgptSelectionModel(nn.Module):
         )
         if self.bag_proj is not None:
             _init_module(self.bag_proj)
-        self.step_pos = nn.Parameter(torch.zeros(1, self.context_len, self.d_pre))
-        nn.init.normal_(self.step_pos, std=0.02)
+        self.step_pos: nn.Parameter | None = (
+            nn.Parameter(torch.zeros(1, self.context_len, self.d_pre))
+            if self.use_abs_pos
+            else None
+        )
+        if self.step_pos is not None:
+            nn.init.normal_(self.step_pos, std=0.02)
         self.tok_ln = nn.LayerNorm(self.d_pre)
         self.tok_drop = nn.Dropout(float(dropout))
         self.step_aux_enc = _BucketedAuxEncoder(self.aux_dim, self.d_pre, dropout)
@@ -1288,12 +1380,16 @@ class ItgptSelectionModel(nn.Module):
                     rvq_codebook_size=rvq_codebook_size,
                     rvq_commitment_weight=rvq_commitment_weight,
                     use_small_audio_encoder=use_small_audio_encoder,
+                    use_mert_attack_sustain=use_mert_attack_sustain,
                 )
             )
-            self.audio_pos: nn.Parameter | None = nn.Parameter(
-                torch.zeros(1, self.context_len, self.d_model)
+            self.audio_pos: nn.Parameter | None = (
+                nn.Parameter(torch.zeros(1, self.context_len, self.d_model))
+                if self.use_abs_pos
+                else None
             )
-            nn.init.normal_(self.audio_pos, std=0.02)
+            if self.audio_pos is not None:
+                nn.init.normal_(self.audio_pos, std=0.02)
             self.audio_drop: nn.Dropout | None = nn.Dropout(eff_audio_drop)
             self.kv_ln: nn.LayerNorm | None = nn.LayerNorm(self.d_model)
             self.kv_drop: nn.Dropout | None = nn.Dropout(eff_audio_drop)
@@ -1425,7 +1521,6 @@ class ItgptSelectionModel(nn.Module):
         """
         assert (
             self.audio_encoder is not None
-            and self.audio_pos is not None
             and self.audio_drop is not None
             and self.kv_ln is not None
             and self.kv_drop is not None
@@ -1436,7 +1531,9 @@ class ItgptSelectionModel(nn.Module):
             aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
         )
         audio_aux = self.audio_aux_enc(aux_for_audio)
-        h = audio_feat + self._slice_pos(self.audio_pos, seq_len).to(audio_feat.dtype)
+        h = audio_feat
+        if self.audio_pos is not None:
+            h = h + self._slice_pos(self.audio_pos, seq_len).to(audio_feat.dtype)
         h = self.kv_drop(self.kv_ln(self.audio_drop(h)))
 
         for block in self.audio_layers:
@@ -1498,7 +1595,9 @@ class ItgptSelectionModel(nn.Module):
         if self.bag_proj is not None:
             bag_feat = nn_func.embedding(toks, self.bag_table).to(tok_emb.dtype)
             tok_emb = tok_emb + self.bag_proj(bag_feat)
-        h = tok_emb + self._slice_pos(self.step_pos, seq_len).to(tok_emb.dtype)
+        h = tok_emb
+        if self.step_pos is not None:
+            h = h + self._slice_pos(self.step_pos, seq_len).to(tok_emb.dtype)
         h = self.tok_drop(self.tok_ln(h))
 
         for block in self.pre_cross_layers:
@@ -1584,6 +1683,7 @@ def build_selection_model(
             fc_dropout=mc.fc_dropout,
             use_bag_of_arrows=mc.use_bag_of_arrows,
             use_cnn_audio=mc.use_cnn_audio,
+            use_future_rhythm=mc.use_ddcl_future_rhythm,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
         return ItgptSelectionModel(
@@ -1605,6 +1705,8 @@ def build_selection_model(
             rvq_codebook_size=mc.rvq_codebook_size,
             rvq_commitment_weight=mc.rvq_commitment_weight,
             use_small_audio_encoder=mc.use_small_audio_encoder,
+            use_mert_attack_sustain=mc.use_mert_attack_sustain,
+            use_abs_pos=mc.use_abs_pos,
             use_aligned_audio_fusion=mc.use_aligned_audio_fusion,
             use_factored_step_input=mc.use_factored_step_input,
             audio_aux_indices=ds.audio_aux_indices,

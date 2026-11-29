@@ -41,6 +41,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Ignore resume_state.pt and start from epoch 0.",
     )
+    parser.add_argument(
+        "--init_weights",
+        type=str,
+        default=None,
+        help="Optional pretrained checkpoint path for transfer initialization.",
+    )
     return parser
 
 
@@ -65,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
         experiment.run.model_output_dir = args.model_output_dir
     if args.fresh:
         experiment.run.resume = False
+    if args.init_weights:
+        experiment.run.init_weights_path = args.init_weights
     trainers.train_selection(
         experiment,
         device=args.device,

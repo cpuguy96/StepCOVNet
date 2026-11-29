@@ -34,6 +34,7 @@ def _iter_prefetched_batches(
     *,
     steps_per_epoch: int,
     is_ddcl: bool,
+    include_future_rhythm: bool = False,
     pin_memory: bool,
     prefetch_size: int = 4,
 ) -> Iterator[dict[str, torch.Tensor]]:
@@ -50,6 +51,7 @@ def _iter_prefetched_batches(
         train_weights: Step-count-proportional sampling probabilities.
         steps_per_epoch: Number of batches to yield for the epoch.
         is_ddcl: Use ``sample_ddcl_batch`` when True, else ``sample_sequence_batch``.
+        include_future_rhythm: Include ``future_rhythm`` features for DDCL.
         pin_memory: Pin host tensors for faster async H2D copies on CUDA.
         prefetch_size: Maximum queued batches ahead of the GPU loop.
 
@@ -71,7 +73,11 @@ def _iter_prefetched_batches(
                     break
                 raw = (
                     datasets.sample_ddcl_batch(
-                        train_charts, ds_cfg, rng, chart_weights=train_weights
+                        train_charts,
+                        ds_cfg,
+                        rng,
+                        chart_weights=train_weights,
+                        include_future_rhythm=include_future_rhythm,
                     )
                     if is_ddcl
                     else datasets.sample_sequence_batch(
@@ -162,6 +168,148 @@ def _cosine_lr(
     return min_lr + 0.5 * (base_lr - min_lr) * (1.0 + math.cos(math.pi * progress))
 
 
+def _load_init_weights(model: nn.Module, init_weights_path: str) -> None:
+    """Load pretrained checkpoint weights into ``model`` for fine-tuning/transfer.
+
+    Loads exact weights when all keys and tensor shapes match; otherwise loads
+    all shape-compatible tensors with ``strict=False`` so aux/projection
+    dimension changes across transfer configs initialize cleanly.
+
+    Args:
+        model: Target selection model before device move, compile, or EMA.
+        init_weights_path: Path to a saved ``stepcovnet_selection_v1`` checkpoint.
+
+    Raises:
+        FileNotFoundError: If ``init_weights_path`` does not exist.
+        ValueError: If zero compatible parameters match ``model``.
+    """
+    init_path = pathlib.Path(init_weights_path)
+    if not init_path.is_file():
+        raise FileNotFoundError(f"init_weights_path checkpoint not found: {init_path}")
+    loaded_m, _loaded_cfg, _extra = models.load_selection_checkpoint(
+        init_path, device="cpu"
+    )
+    src_state = loaded_m.state_dict()
+    target_state = model.state_dict()
+    if src_state.keys() == target_state.keys() and all(
+        src_state[k].shape == target_state[k].shape for k in target_state
+    ):
+        model.load_state_dict(src_state, strict=True)
+        print(
+            f"[selection] init_weights exact load from {init_path} "
+            f"({len(src_state)} tensors)",
+            flush=True,
+        )
+        return
+
+    compatible: dict[str, torch.Tensor] = {}
+    skipped_shape: list[str] = []
+    skipped_extra: list[str] = []
+    for key, val in src_state.items():
+        if key not in target_state:
+            skipped_extra.append(key)
+        elif target_state[key].shape != val.shape:
+            skipped_shape.append(key)
+        else:
+            compatible[key] = val
+    if not compatible:
+        raise ValueError(
+            f"No compatible tensors found in init_weights checkpoint: {init_path}"
+        )
+    missing_keys = [k for k in target_state if k not in compatible]
+    model.load_state_dict(compatible, strict=False)
+    print(
+        f"[selection] init_weights partial load from {init_path}: "
+        f"loaded={len(compatible)}/{len(target_state)} "
+        f"shape_mismatch={len(skipped_shape)} "
+        f"extra_ckpt={len(skipped_extra)} "
+        f"uninitialized={len(missing_keys)}",
+        flush=True,
+    )
+
+
+def _forward_step_loss(
+    train_model: nn.Module,
+    *,
+    is_ddcl: bool,
+    is_itgpt: bool,
+    prev_t: torch.Tensor,
+    aux_t: torch.Tensor,
+    step_aux_t: torch.Tensor,
+    targets_t: torch.Tensor,
+    ddcl_kwargs: dict[str, Any],
+    valid_t: torch.Tensor | None,
+    aud_t: torch.Tensor | None,
+    mc_cfg: config.SelectionModelConfig,
+    run_cfg: config.SelectionRunConfig,
+    global_step: int,
+    total_opt_steps: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Run one forward pass and compute selection loss + step-0 CE.
+
+    Args:
+        train_model: Active (optionally compiled) selection model.
+        is_ddcl: True when training a DDCL model.
+        is_itgpt: True when training an ITGPT model.
+        prev_t: Previous-step token IDs on target device.
+        aux_t: Auxiliary feature tensor on target device.
+        step_aux_t: Decoder step-stream auxiliary tensor (with history dropout).
+        targets_t: Ground-truth target class indices on target device.
+        ddcl_kwargs: Optional DDCL audio/future-rhythm keyword tensors.
+        valid_t: Optional ITGPT validity mask on target device.
+        aud_t: Optional ITGPT step audio tensor on target device.
+        mc_cfg: Model configuration.
+        run_cfg: Run configuration.
+        global_step: Current global optimizer step.
+        total_opt_steps: Total planned optimizer steps.
+
+    Returns:
+        Tuple ``(logits, total_loss, step0_loss)``.
+    """
+    panel_aux_w = float(run_cfg.panel_aux_loss_weight)
+    if is_ddcl:
+        out = train_model(prev_t, aux_t, **ddcl_kwargs)
+        t_loss, s0_loss = losses.compute_selection_loss(
+            out["logits"],
+            targets_t,
+            label_smoothing=run_cfg.label_smoothing,
+        )
+    elif is_itgpt:
+        out = train_model(
+            prev_t,
+            aux_t,
+            step_aux=step_aux_t,
+            step_audio=aud_t,
+            valid_mask=valid_t,
+            return_future=(mc_cfg.prophetnet_horizons > 1),
+        )
+        h_weights = losses.prophetnet_horizon_weights(
+            global_step,
+            total_opt_steps,
+            mc_cfg.prophetnet_horizons,
+        )
+        t_loss, s0_loss = losses.compute_selection_loss(
+            out["logits"],
+            targets_t,
+            future_logits=out.get("future_logits"),
+            horizon_weights=h_weights,
+            vq_loss=out.get("vq_loss"),
+            label_smoothing=run_cfg.label_smoothing,
+        )
+    else:
+        out = train_model(prev_t, aux_t)
+        t_loss, s0_loss = losses.compute_selection_loss(
+            out["logits"],
+            targets_t,
+            label_smoothing=run_cfg.label_smoothing,
+        )
+    if panel_aux_w > 0.0:
+        t_loss = t_loss + panel_aux_w * losses.selection_panel_marginal_ce(
+            out["logits"], targets_t
+        )
+    return out["logits"], t_loss, s0_loss
+
+
 def train_selection(
     experiment: config.SelectionExperimentConfig,
     *,
@@ -202,12 +350,19 @@ def train_selection(
     val_charts = datasets.load_selection_split(ds_cfg, split="val")
     train_weights = datasets.chart_sampling_weights(train_charts)
 
+    out_dir = (
+        pathlib.Path(run_cfg.model_output_dir)
+        if run_cfg.model_output_dir
+        else pathlib.Path("_tmp/selection_run")
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    experiment.to_json(out_dir / "config.json")
+    resume_path = out_dir / "resume_state.pt"
+    will_resume = bool(run_cfg.resume and resume_path.is_file())
+
     model = models.build_selection_model(experiment)
-    if run_cfg.init_weights_path:
-        loaded_m, _loaded_cfg, _extra = models.load_selection_checkpoint(
-            run_cfg.init_weights_path, device="cpu"
-        )
-        model.load_state_dict(loaded_m.state_dict(), strict=True)
+    if run_cfg.init_weights_path and not will_resume:
+        _load_init_weights(model, run_cfg.init_weights_path)
     model.to(target_device)
 
     train_model: nn.Module = model
@@ -227,14 +382,6 @@ def train_selection(
         optimizer_kwargs["fused"] = True
     optimizer = torch.optim.AdamW(model.parameters(), **optimizer_kwargs)
 
-    out_dir = (
-        pathlib.Path(run_cfg.model_output_dir)
-        if run_cfg.model_output_dir
-        else pathlib.Path("_tmp/selection_run")
-    )
-    out_dir.mkdir(parents=True, exist_ok=True)
-    experiment.to_json(out_dir / "config.json")
-
     log_dir = pathlib.Path(run_cfg.log_dir) if run_cfg.log_dir else out_dir / "tb"
     writer = runtime.create_summary_writer(log_dir)
 
@@ -247,9 +394,8 @@ def train_selection(
     best_val_acc = -1.0
     plateau_bad_evals = 0
     best_report: dict[str, Any] = {}
-    resume_path = out_dir / "resume_state.pt"
 
-    if run_cfg.resume and resume_path.is_file():
+    if will_resume:
         state = torch.load(resume_path, map_location=target_device, weights_only=False)
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
@@ -274,6 +420,7 @@ def train_selection(
     is_ddcl = mc_cfg.model_type == constants.MODEL_TYPE_DDCL
     is_itgpt = mc_cfg.model_type == constants.MODEL_TYPE_ITGPT
     pin_mem = target_device.type == "cuda"
+    rdrop_w = float(run_cfg.rdrop_kl_weight)
 
     try:
         for epoch in range(start_epoch, int(run_cfg.epoch)):
@@ -300,6 +447,7 @@ def train_selection(
                 train_weights,
                 steps_per_epoch=steps_per_epoch,
                 is_ddcl=is_ddcl,
+                include_future_rhythm=mc_cfg.use_ddcl_future_rhythm,
                 pin_memory=pin_mem,
             )
             for batch in batch_iter:
@@ -322,59 +470,84 @@ def train_selection(
                         prev_t = prev_t.masked_fill(drop_mask, constants.START_TOKEN_ID)
                         step_aux_t = aux_t.masked_fill(drop_mask.unsqueeze(-1), 0.0)
 
-                optimizer.zero_grad(set_to_none=True)
-                with runtime.autocast_context(target_device, amp_dtype):
-                    if is_ddcl:
-                        kwargs: dict[str, Any] = {}
-                        if "past_audio" in batch:
-                            kwargs["past_audio"] = batch["past_audio"].to(
-                                target_device, non_blocking=True
-                            )
-                            kwargs["future_audio"] = batch["future_audio"].to(
-                                target_device, non_blocking=True
-                            )
-                        out = train_model(prev_t, aux_t, **kwargs)
-                        total_loss, step0_loss = losses.compute_selection_loss(
-                            out["logits"],
-                            targets_t,
-                            label_smoothing=run_cfg.label_smoothing,
-                        )
-                    elif is_itgpt:
-                        valid_t = batch["valid_mask"].to(
+                ddcl_kwargs: dict[str, Any] = {}
+                if is_ddcl:
+                    if "past_audio" in batch:
+                        ddcl_kwargs["past_audio"] = batch["past_audio"].to(
                             target_device, non_blocking=True
                         )
-                        aud_t = (
-                            batch["step_audio"].to(target_device, non_blocking=True)
-                            if "step_audio" in batch
-                            else None
+                        ddcl_kwargs["future_audio"] = batch["future_audio"].to(
+                            target_device, non_blocking=True
                         )
-                        out = train_model(
-                            prev_t,
-                            aux_t,
-                            step_aux=step_aux_t,
-                            step_audio=aud_t,
-                            valid_mask=valid_t,
-                            return_future=(mc_cfg.prophetnet_horizons > 1),
+                    if "future_rhythm" in batch:
+                        ddcl_kwargs["future_rhythm"] = batch["future_rhythm"].to(
+                            target_device, non_blocking=True
                         )
-                        h_weights = losses.prophetnet_horizon_weights(
-                            global_step,
-                            total_opt_steps,
-                            mc_cfg.prophetnet_horizons,
+                valid_t = (
+                    batch["valid_mask"].to(target_device, non_blocking=True)
+                    if is_itgpt
+                    else None
+                )
+                aud_t = (
+                    batch["step_audio"].to(target_device, non_blocking=True)
+                    if is_itgpt and "step_audio" in batch
+                    else None
+                )
+
+                optimizer.zero_grad(set_to_none=True)
+                with runtime.autocast_context(target_device, amp_dtype):
+                    if rdrop_w > 0.0:
+                        logits1, loss1, ce1 = _forward_step_loss(
+                            train_model,
+                            is_ddcl=is_ddcl,
+                            is_itgpt=is_itgpt,
+                            prev_t=prev_t,
+                            aux_t=aux_t,
+                            step_aux_t=step_aux_t,
+                            targets_t=targets_t,
+                            ddcl_kwargs=ddcl_kwargs,
+                            valid_t=valid_t,
+                            aud_t=aud_t,
+                            mc_cfg=mc_cfg,
+                            run_cfg=run_cfg,
+                            global_step=global_step,
+                            total_opt_steps=total_opt_steps,
                         )
-                        total_loss, step0_loss = losses.compute_selection_loss(
-                            out["logits"],
-                            targets_t,
-                            future_logits=out.get("future_logits"),
-                            horizon_weights=h_weights,
-                            vq_loss=out.get("vq_loss"),
-                            label_smoothing=run_cfg.label_smoothing,
+                        logits2, loss2, ce2 = _forward_step_loss(
+                            train_model,
+                            is_ddcl=is_ddcl,
+                            is_itgpt=is_itgpt,
+                            prev_t=prev_t,
+                            aux_t=aux_t,
+                            step_aux_t=step_aux_t,
+                            targets_t=targets_t,
+                            ddcl_kwargs=ddcl_kwargs,
+                            valid_t=valid_t,
+                            aud_t=aud_t,
+                            mc_cfg=mc_cfg,
+                            run_cfg=run_cfg,
+                            global_step=global_step,
+                            total_opt_steps=total_opt_steps,
                         )
+                        kl_loss = losses.selection_rdrop_kl(logits1, logits2, targets_t)
+                        total_loss = 0.5 * (loss1 + loss2) + rdrop_w * kl_loss
+                        step0_loss = 0.5 * (ce1 + ce2)
                     else:
-                        out = train_model(prev_t, aux_t)
-                        total_loss, step0_loss = losses.compute_selection_loss(
-                            out["logits"],
-                            targets_t,
-                            label_smoothing=run_cfg.label_smoothing,
+                        _logits, total_loss, step0_loss = _forward_step_loss(
+                            train_model,
+                            is_ddcl=is_ddcl,
+                            is_itgpt=is_itgpt,
+                            prev_t=prev_t,
+                            aux_t=aux_t,
+                            step_aux_t=step_aux_t,
+                            targets_t=targets_t,
+                            ddcl_kwargs=ddcl_kwargs,
+                            valid_t=valid_t,
+                            aud_t=aud_t,
+                            mc_cfg=mc_cfg,
+                            run_cfg=run_cfg,
+                            global_step=global_step,
+                            total_opt_steps=total_opt_steps,
                         )
 
                 if use_scaler:

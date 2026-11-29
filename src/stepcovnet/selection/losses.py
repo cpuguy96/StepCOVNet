@@ -134,3 +134,89 @@ def compute_selection_loss(
         total = total + vq_loss.float()
 
     return total, step0_loss
+
+
+def selection_rdrop_kl(
+    logits1: torch.Tensor,
+    logits2: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """Compute masked symmetric KL divergence over 256-class R-Drop passes.
+
+    Args:
+        logits1: First stochastic pass logits ``(..., 256)``.
+        logits2: Second stochastic pass logits ``(..., 256)``.
+        targets: Int64 class targets matching ``logits1.shape[:-1]`` with
+            ``ignore_index`` marking padded positions.
+        ignore_index: Target index excluded from the KL average.
+
+    Returns:
+        Scalar float32 symmetric KL divergence tensor.
+    """
+    n_classes = int(logits1.shape[-1])
+    z1 = logits1.float().reshape(-1, n_classes)
+    z2 = logits2.float().reshape(-1, n_classes)
+    flat_targets = targets.to(torch.long).reshape(-1)
+    valid = flat_targets != ignore_index
+    if not torch.any(valid):
+        return (z1.sum() + z2.sum()) * 0.0
+    z1_v = z1[valid]
+    z2_v = z2[valid]
+    log_p1 = nn_func.log_softmax(z1_v, dim=-1)
+    log_p2 = nn_func.log_softmax(z2_v, dim=-1)
+    p1 = log_p1.exp()
+    p2 = log_p2.exp()
+    kl_12 = torch.sum(p1 * (log_p1 - log_p2), dim=-1)
+    kl_21 = torch.sum(p2 * (log_p2 - log_p1), dim=-1)
+    return 0.5 * (kl_12 + kl_21).mean()
+
+
+def selection_panel_marginal_ce(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """Compute marginal 4-panel quaternary CE directly from step-0 256-way logits.
+
+    Reshapes ``log_softmax(logits, dim=-1)`` to ``(..., 4, 4, 4, 4)``,
+    marginalizes over the other 3 panels via ``torch.logsumexp`` for each panel
+    ``p in 0..3``, and averages masked NLL against the 4 quaternary panel
+    targets ``(0=empty, 1=tap, 2=hold, 3=release)``.
+
+    Args:
+        logits: Step-0 logits of shape ``(..., 256)``.
+        targets: Int64 class targets matching ``logits.shape[:-1]`` with
+            ``ignore_index`` marking padded positions.
+        ignore_index: Target index excluded from the loss.
+
+    Returns:
+        Scalar float32 marginal 4-panel cross-entropy tensor.
+    """
+    n_classes = int(logits.shape[-1])
+    flat_logits = logits.float().reshape(-1, n_classes)
+    flat_targets = targets.to(torch.long).reshape(-1)
+    valid = flat_targets != ignore_index
+    if not torch.any(valid):
+        return flat_logits.sum() * 0.0
+    t_valid = flat_targets[valid]
+    log_probs_4d = nn_func.log_softmax(flat_logits[valid], dim=-1).reshape(
+        -1, 4, 4, 4, 4
+    )
+    panel_targets = (
+        torch.div(t_valid, 64, rounding_mode="floor") % 4,
+        torch.div(t_valid, 16, rounding_mode="floor") % 4,
+        torch.div(t_valid, 4, rounding_mode="floor") % 4,
+        t_valid % 4,
+    )
+    other_dims = ((2, 3, 4), (1, 3, 4), (1, 2, 4), (1, 2, 3))
+    panel_losses = [
+        nn_func.nll_loss(
+            torch.logsumexp(log_probs_4d, dim=dims),
+            p_target,
+        )
+        for dims, p_target in zip(other_dims, panel_targets, strict=True)
+    ]
+    return torch.stack(panel_losses).mean()

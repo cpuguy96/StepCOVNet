@@ -93,6 +93,7 @@ class SelectionChart:
         beat_phase: Fractional beat position ``beats % 1.0``, shape ``(N,)``.
         hold_states: Causal 4-panel hold state prior to each step ``(N, 4)``.
         audio_path: Resolved path to song audio file.
+        panel_recency: Optional causal 4-panel recency prior to each step ``(N, 4)``.
     """
 
     song_key: str
@@ -108,6 +109,7 @@ class SelectionChart:
     beat_phase: np.ndarray
     hold_states: np.ndarray
     audio_path: str
+    panel_recency: np.ndarray | None = None
     _song_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,
@@ -196,8 +198,8 @@ def build_aux_features(
     Args:
         chart: Loaded :class:`SelectionChart`.
         dataset_config: Feature flags controlling included columns.
-        mirror_mode: Optional mirror symmetry applied to ``hold_states`` when
-            ``use_hold_state_input`` is enabled.
+        mirror_mode: Optional mirror symmetry applied to ``hold_states`` and
+            ``panel_recency`` when enabled.
 
     Returns:
         Float32 array of shape ``(N, dataset_config.aux_dim)``.
@@ -210,16 +212,16 @@ def build_aux_features(
     if dataset_config.use_beat_phase:
         cols.append(chart.beat_phase[:, np.newaxis])
     if dataset_config.use_hold_state_input:
-        hs = chart.hold_states
-        if mirror_mode != 0:
-            perm = (
-                (0, 1, 2, 3),
-                (3, 1, 2, 0),
-                (0, 2, 1, 3),
-                (3, 2, 1, 0),
-            )[mirror_mode]
-            hs = hs[:, perm]
+        hs = hold_state.mirror_panel_features(chart.hold_states, mirror_mode)
         cols.append(hs.astype(np.float32, copy=False))
+    if dataset_config.use_panel_recency_input:
+        pr = (
+            chart.panel_recency
+            if chart.panel_recency is not None
+            else hold_state.compute_causal_panel_recency(chart.arrow_codes, chart.beats)
+        )
+        pr = hold_state.mirror_panel_features(pr, mirror_mode)
+        cols.append(pr.astype(np.float32, copy=False))
     if dataset_config.use_difficulty_input:
         meter_col = np.full(
             (n, 1), min(float(chart.meter), 30.0) / 30.0, dtype=np.float32
@@ -228,6 +230,11 @@ def build_aux_features(
             (n, 1), min(float(chart.bpm), 400.0) / 400.0, dtype=np.float32
         )
         cols.extend([meter_col, bpm_col])
+    if dataset_config.use_density_input:
+        density_col = np.full(
+            (n, 1), min(float(chart.density), 8.0) / 8.0, dtype=np.float32
+        )
+        cols.append(density_col)
     return np.concatenate(cols, axis=-1).astype(np.float32, copy=False)
 
 
@@ -384,6 +391,20 @@ def load_selection_split(
         else training_index.resolve_output_dir(index, index_path)
     )
     entries = [e for e in index.entries if e.split == split]
+    if dataset_config.include_bundles:
+        include_set = set(dataset_config.include_bundles)
+        entries = [e for e in entries if e.normalized_bundle in include_set]
+    if dataset_config.exclude_bundles:
+        exclude_set = set(dataset_config.exclude_bundles)
+        entries = [e for e in entries if e.normalized_bundle not in exclude_set]
+    if dataset_config.exclude_difficulties:
+        exclude_diffs = set(dataset_config.exclude_difficulties)
+        entries = [
+            e for e in entries if str(e.difficulty).strip().lower() not in exclude_diffs
+        ]
+    if dataset_config.exclude_normalized_ids:
+        exclude_ids = set(dataset_config.exclude_normalized_ids)
+        entries = [e for e in entries if e.normalized_id not in exclude_ids]
     max_songs = (
         dataset_config.max_train_songs
         if split == "train"
@@ -439,6 +460,7 @@ def load_selection_split(
             delta_next[:-1] = diffs
         beat_phase = np.mod(beats, 1.0).astype(np.float32)
         hold_states = hold_state.compute_causal_hold_states(codes)
+        panel_recency = hold_state.compute_causal_panel_recency(codes, beats)
 
         span_beats = max(1.0, float(beats[-1] - beats[0])) if beats.size > 1 else 1.0
         density = float(codes.size) / span_beats
@@ -476,6 +498,7 @@ def load_selection_split(
                 beat_phase=beat_phase,
                 hold_states=hold_states,
                 audio_path=str(audio_path),
+                panel_recency=panel_recency,
                 _song_audio_loader=loader_cache[key],
             )
         )
@@ -578,6 +601,44 @@ def sample_sequence_batch(
     return batch
 
 
+def build_ddcl_future_rhythm(
+    chart: SelectionChart,
+    step_indices: np.ndarray,
+    k_steps: int,
+) -> np.ndarray:
+    """Build ``(M, K, 3)`` future placement-known rhythm scalars for DDCL.
+
+    For each target step ``t`` in ``step_indices``, populates ``K`` steps
+    ``[t + K - 1 .. t]`` (reverse order so index ``-1`` aligns with step ``t``,
+    matching ``future_audio``) with ``[delta_beat_prev, delta_beat_next,
+    beat_phase]`` and zero-padding past the chart end.
+
+    Args:
+        chart: Source chart.
+        step_indices: 1D array of target step positions ``t`` in ``[0, N)``.
+        k_steps: Number of future lookahead steps ``K``.
+
+    Returns:
+        Float32 array of shape ``(len(step_indices), k_steps, 3)``.
+    """
+    idx_arr = np.asarray(step_indices, dtype=np.int64).reshape(-1)
+    m = int(idx_arr.shape[0])
+    k = int(k_steps)
+    n = chart.n_steps
+    all_rhythm = np.stack(
+        [chart.delta_beat_prev, chart.delta_beat_next, chart.beat_phase],
+        axis=-1,
+    ).astype(np.float32, copy=False)
+    out = np.zeros((m, k, constants.DDCL_FUTURE_RHYTHM_DIM), dtype=np.float32)
+    for row_i, t_pos in enumerate(idx_arr):
+        t = int(t_pos)
+        f_end = min(n - 1, t + k - 1)
+        f_len = f_end - t + 1
+        if f_len > 0:
+            out[row_i, k - f_len :] = all_rhythm[t : f_end + 1][::-1]
+    return out
+
+
 def build_ddcl_step_examples(
     chart: SelectionChart,
     step_indices: np.ndarray,
@@ -586,6 +647,7 @@ def build_ddcl_step_examples(
     mirror_mode: int = 0,
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
+    include_future_rhythm: bool = False,
 ) -> dict[str, np.ndarray]:
     """Build DDCL single-step examples for specified ``step_indices`` in one chart.
 
@@ -600,6 +662,9 @@ def build_ddcl_step_examples(
       - ``future_audio`` ``(M, K, win, ...)``: ``K`` (8) step audio windows in
         reverse order ending at step ``t`` (``[t + K - 1 .. t]``), zero-padded
         past the end of the chart.
+      - ``future_rhythm`` ``(M, K, 3)`` (when ``include_future_rhythm=True``):
+        future placement-known rhythm scalars ``[delta_beat_prev,
+        delta_beat_next, beat_phase]`` for ``[t + K - 1 .. t]``.
       - ``targets`` ``(M,)``: target arrow classes at ``step_indices``.
 
     Args:
@@ -609,6 +674,7 @@ def build_ddcl_step_examples(
         mirror_mode: Optional mirror symmetry applied to arrows and hold states.
         audio_corruption: Grounding corruption mode for chart step audio.
         corruption_seed: Seed for ``"shuffle"`` corruption.
+        include_future_rhythm: Include ``future_rhythm`` ``(M, K, 3)`` tensor.
 
     Returns:
         Dictionary of NumPy arrays ready for :class:`DdclSelectionModel`.
@@ -702,6 +768,9 @@ def build_ddcl_step_examples(
         out["past_audio"] = past_audio
         out["future_audio"] = future_audio
 
+    if include_future_rhythm:
+        out["future_rhythm"] = build_ddcl_future_rhythm(chart, idx_arr, k_steps)
+
     return out
 
 
@@ -712,6 +781,7 @@ def sample_ddcl_batch(
     *,
     batch_size: int | None = None,
     chart_weights: np.ndarray | None = None,
+    include_future_rhythm: bool = False,
 ) -> dict[str, np.ndarray]:
     """Sample a mini-batch of DDCL step-selection training targets across charts.
 
@@ -721,6 +791,7 @@ def sample_ddcl_batch(
         rng: NumPy random generator.
         batch_size: Number of target steps per batch.
         chart_weights: Optional sampling probabilities over ``charts``.
+        include_future_rhythm: Include ``future_rhythm`` ``(B, K, 3)`` tensor.
 
     Returns:
         Concatenated batch dictionary for :class:`DdclSelectionModel`.
@@ -748,6 +819,7 @@ def sample_ddcl_batch(
                 np.asarray(steps, dtype=np.int64),
                 dataset_config,
                 mirror_mode=mode,
+                include_future_rhythm=include_future_rhythm,
             )
         )
 

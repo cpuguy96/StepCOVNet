@@ -58,6 +58,12 @@ VALID_LR_SCHEDULES = (
 # Mirror symmetries preserving 4-panel DDR/ITG technical patterns.
 # 0: identity, 1: L<->R (0<->3), 2: D<->U (1<->2), 3: both (180-deg rotation).
 MIRROR_MODES = (0, 1, 2, 3)
+MIRROR_PANEL_PERMS: tuple[tuple[int, int, int, int], ...] = (
+    (0, 1, 2, 3),
+    (3, 1, 2, 0),
+    (0, 2, 1, 3),
+    (3, 2, 1, 0),
+)
 
 # Audio window & context defaults from DDC / DDCL / ITGPT papers.
 MEL_N_MELS = 80
@@ -68,6 +74,7 @@ DDC_CONTEXT_LEN = 64
 DDCL_CONTEXT_LEN = 64
 DDCL_AUDIO_RADIUS = 7  # 15 frames (140 ms) centered on each step
 DDCL_AUDIO_STEPS = 8  # 8 past + 8 future step windows in ConvLSTM branches
+DDCL_FUTURE_RHYTHM_DIM = 3  # delta_beat_prev, delta_beat_next, beat_phase
 ITGPT_CONTEXT_LEN = 500
 ITGPT_AUDIO_RADIUS = 10  # 21 frames (200 ms) centered on each step (ITGPT §5.4)
 ITGPT_PROPHETNET_HORIZONS = 4  # t, t+1, t+2, t+3
@@ -104,15 +111,9 @@ def _build_mirror_tables(digits: np.ndarray) -> np.ndarray:
         Integer permutation table ``(4, 256)`` mapping class index under each
         mirror mode ``(0=id, 1=L<->R, 2=D<->U, 3=both)``.
     """
-    perms = (
-        (0, 1, 2, 3),
-        (3, 1, 2, 0),
-        (0, 2, 1, 3),
-        (3, 2, 1, 0),
-    )
     weights = np.array([64, 16, 4, 1], dtype=np.int64)
-    tables = np.zeros((len(perms), N_ARROW_CLASSES), dtype=np.int64)
-    for mode_idx, col_order in enumerate(perms):
+    tables = np.zeros((len(MIRROR_PANEL_PERMS), N_ARROW_CLASSES), dtype=np.int64)
+    for mode_idx, col_order in enumerate(MIRROR_PANEL_PERMS):
         reordered = digits[:, col_order]
         tables[mode_idx] = (reordered * weights[np.newaxis, :]).sum(axis=-1)
     return tables

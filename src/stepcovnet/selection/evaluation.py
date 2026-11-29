@@ -151,6 +151,7 @@ def predict_chart_logits(
                 mirror_mode=0,
                 audio_corruption=audio_corruption,
                 corruption_seed=corruption_seed,
+                include_future_rhythm=mc.use_ddcl_future_rhythm,
             )
             prev_t = torch.from_numpy(batch["prev_tokens"]).to(device)
             aux_t = torch.from_numpy(batch["aux"]).to(device)
@@ -158,6 +159,10 @@ def predict_chart_logits(
             if "past_audio" in batch:
                 kwargs["past_audio"] = torch.from_numpy(batch["past_audio"]).to(device)
                 kwargs["future_audio"] = torch.from_numpy(batch["future_audio"]).to(
+                    device
+                )
+            if "future_rhythm" in batch:
+                kwargs["future_rhythm"] = torch.from_numpy(batch["future_rhythm"]).to(
                     device
                 )
             out = model(prev_t, aux_t, **kwargs)
@@ -597,13 +602,28 @@ def generate_chart_autoregressive(
 
     generated: list[int] = []
     holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+    last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
+    has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+    hold_sl = ds.hold_state_slice
+    recency_sl = ds.panel_recency_slice
 
     def _aux_row(t_idx: int) -> np.ndarray:
         row = aux_base[t_idx].copy()
-        if ds.use_hold_state_input:
-            offset = 2 + (1 if ds.use_beat_phase else 0)
-            row[offset : offset + constants.N_PANELS] = holding
+        if hold_sl is not None:
+            row[hold_sl[0] : hold_sl[1]] = holding
+        if recency_sl is not None:
+            row[recency_sl[0] : recency_sl[1]] = hold_state.panel_recency_features(
+                last_active_beat, has_active, float(chart.beats[t_idx])
+            )
         return row
+
+    def _advance_state(code: int, t_idx: int) -> None:
+        nonlocal holding, last_active_beat, has_active
+        generated.append(code)
+        holding = hold_state.update_hold_state(holding, code)
+        last_active_beat, has_active = hold_state.update_panel_recency_state(
+            last_active_beat, has_active, code, float(chart.beats[t_idx])
+        )
 
     def _pick(raw_logits: np.ndarray, t_idx: int) -> int:
         logits_v = _apply_itgpt_repetition_penalty(
@@ -625,8 +645,7 @@ def generate_chart_autoregressive(
             out = model(prev_t, aux_t, hidden=hidden)
             hidden = out["hidden"]
             code = _pick(out["logits"][0, 0].detach().cpu().numpy(), t)
-            generated.append(code)
-            holding = hold_state.update_hold_state(holding, code)
+            _advance_state(code, t)
             prev_tok = code
         return np.asarray(generated, dtype=np.int64)
 
@@ -656,14 +675,18 @@ def generate_chart_autoregressive(
                 fut_a[0, k_steps - f_len :] = step_audio_full[t : f_end + 1][::-1]
                 kwargs["past_audio"] = torch.from_numpy(past_a).to(device)
                 kwargs["future_audio"] = torch.from_numpy(fut_a).to(device)
+            if mc.use_ddcl_future_rhythm:
+                fut_r = datasets.build_ddcl_future_rhythm(
+                    chart, np.array([t], dtype=np.int64), k_steps
+                )
+                kwargs["future_rhythm"] = torch.from_numpy(fut_r).to(device)
             out = model(
                 torch.from_numpy(prev_win).to(device),
                 torch.from_numpy(aux_win).to(device),
                 **kwargs,
             )
             code = _pick(out["logits"][0].detach().cpu().numpy(), t)
-            generated.append(code)
-            holding = hold_state.update_hold_state(holding, code)
+            _advance_state(code, t)
         return np.asarray(generated, dtype=np.int64)
 
     # ITGPT Transformer: pre-encode full song audio once when n <= ctx.
@@ -703,8 +726,7 @@ def generate_chart_autoregressive(
             )
             out = model(prev_t, aux_t, step_audio=aud_t, return_future=False)
         code = _pick(out["logits"][0, -1].detach().cpu().numpy(), t)
-        generated.append(code)
-        holding = hold_state.update_hold_state(holding, code)
+        _advance_state(code, t)
     return np.asarray(generated, dtype=np.int64)
 
 
