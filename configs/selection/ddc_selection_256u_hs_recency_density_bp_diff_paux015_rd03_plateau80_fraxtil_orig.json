@@ -1,0 +1,44 @@
+{
+  "dataset": {
+    "training_index_path": "data/literature_fraxtil_orig/training_index_standard.json",
+    "data_root": "data/literature_fraxtil_orig",
+    "audio_feature_type": "none",
+    "context_len": 64,
+    "mirror_augment": true,
+    "mirror_modes": [0, 1, 2, 3],
+    "use_beat_phase": true,
+    "use_hold_state_input": true,
+    "use_difficulty_input": true,
+    "use_panel_recency_input": true,
+    "use_density_input": true,
+    "batch_size": 64
+  },
+  "model": {
+    "model_type": "ddc_lstm",
+    "lstm_units": 256,
+    "lstm_layers": 2,
+    "dropout_rate": 0.5,
+    "use_bag_of_arrows": true
+  },
+  "run": {
+    "epoch": 80,
+    "steps_per_epoch": 200,
+    "learning_rate": 0.0015,
+    "weight_decay": 0.0001,
+    "lr_schedule": "plateau",
+    "plateau_factor": 0.5,
+    "plateau_patience": 6,
+    "warmup_epochs": 4,
+    "min_lr": 1e-05,
+    "clipnorm": 5.0,
+    "label_smoothing": 0.0,
+    "rdrop_kl_weight": 0.3,
+    "panel_aux_loss_weight": 0.15,
+    "use_ema": false,
+    "ema_momentum": 0.995,
+    "mixed_precision": true,
+    "seed": 42,
+    "eval_every_epochs": 2,
+    "model_output_dir": "models/selection/ddc_selection_256u_hs_recency_density_bp_diff_paux015_rd03_plateau80_fraxtil"
+  }
+}
