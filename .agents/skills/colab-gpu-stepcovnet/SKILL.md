@@ -1,15 +1,18 @@
 ---
 name: colab-gpu-stepcovnet
-description: Launches and manages StepCOVNet GPU training runs on Google Colab (strict GPU priority L4 → T4 → local RTX 2080 → A100) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
+description: Launches and manages StepCOVNet accelerated training runs on Google Colab GPUs and TPUs (GPUs L4 → T4 → local RTX 2080 → A100, plus TPU V5E1/V6E1 for Transformer runs) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
 ---
 
-# Colab GPU (StepCOVNet)
+# Colab GPU / TPU (StepCOVNet)
 
-Run StepCOVNet training and eval directly on Google Colab GPUs (`T4`, `L4`, `A100`, `H100`) from WSL via `google-colab-cli` (`~/.local/bin/colab`) + private Google Drive (`~/.local/bin/rclone`, remote `gdrive:StepCOVNet`).
+Run StepCOVNet training and eval directly on Google Colab GPUs (`T4`, `L4`, `A100`, `H100`) and TPUs (`V5E1`, `V6E1` via `torch_tpu` / `torch_xla`) from WSL via `google-colab-cli` (`~/.local/bin/colab`) + private Google Drive (`~/.local/bin/rclone`, remote `gdrive:StepCOVNet`).
 
 ## Policies
 
-- **GPU selection order (strict default):** **`L4 → T4 → local (RTX 2080) → A100`**. Prefer Colab `L4` first (then `T4`) so the user's local RTX 2080 stays free for other work. Only fall back to local GPU when both Colab `L4` and `T4` slots are occupied or unavailable, or when the user explicitly requests local; reserve `A100` for heavy runs that exceed `L4` speed/VRAM.
+- **Accelerator selection & workload fit:**
+  - **GPU priority (default):** **`L4 → T4 → local (RTX 2080) → A100`**. Prefer Colab `L4` first (then `T4`) so the user's local RTX 2080 stays free for other work; reserve `A100` for heavy runs that exceed `L4` speed/VRAM.
+  - **TPU lane (`--tpu V5E1` / `--tpu V6E1`):** Stack as a dedicated parallel accelerator for **dense Transformer workloads** (`itgpt_transformer` in Stage-1 / Stage-2), where `--extra-args "--device tpu"` triggers native `torch_tpu` `bfloat16` (`fp32` LayerNorm wrapper + `torch.compile(backend="tpu")`, ~`8.5s` steady state per 20-step `bs=16` R-Drop epoch on `V5E1` with `47 GiB` host RAM). Keep sequential LSTM models (`ddc_lstm`, `ddcl_convlstm`) on GPUs.
+  - **Exclusive TPU device lock:** Never run interactive PyTorch TPU code in the Jupyter kernel on a Colab TPU session if reusing that session for detached training — `colab_run_remote.sh` spawns a detached worker process that fails with `/dev/accel0` busy if Jupyter holds PJRT open.
 - **High-RAM default (`--high-mem`):** `scripts/colab_run_remote.sh` requests `--high-mem` by default (pass `--standard-mem` only to opt out; `colab-cli` safely ignores `--high-mem` on single-shape accelerators like `L4`). Always keep high-RAM enabled on `T4` for >12 GB datasets (such as `300t/50v` at 16.5 GB) so features stay in RAM (~`21.5–22.0 s/ep` vs ~`71–75 s/ep` with lazy disk caching — ~3.3× faster) instead of adding `lazy_mert_cache_size` workarounds.
 - **Launch autonomously (do not hand commands back):** Whenever `colab` (`~/.local/bin/colab`) and `rclone` (`~/.local/bin/rclone`) are present in the environment, sync datasets/code and launch Colab jobs directly yourself via `scripts/colab_run_remote.sh` without waiting to be asked or asking the user to run the command.
 - **Never push WIP code to GitHub for Colab.** Code is uploaded directly from the local working tree via `colab upload` (or mirrored privately to `gdrive:StepCOVNet/code/code.tar.gz`).
@@ -59,7 +62,7 @@ bash scripts/colab_sync.sh push-data-glob \
   '*.mert_l2_6_10_16.npy'
 ```
 
-## Launching a Colab GPU run (automated, no browser needed)
+## Launching a Colab GPU / TPU run (automated, no browser needed)
 
 ```bash
 bash scripts/colab_run_remote.sh \
@@ -70,10 +73,21 @@ bash scripts/colab_run_remote.sh \
   --config configs/ddc/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
   --eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_path={RUN_DIR}/best.pt --diagnose_grounding --output={RUN_DIR}/eval_val_grounding_best.json"
+
+# Or target Colab TPU (Transformers / itgpt_transformer):
+bash scripts/colab_run_remote.sh \
+  --session exp-tpu \
+  --tpu V5E1 \
+  --run-name itgpt_mert_tpu \
+  --script scripts/train_selection.py \
+  --config configs/selection/itgpt_mert_pad_ft_fraxtil_orig.json \
+  --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
+  --extra-args "--device tpu"
 ```
 
 Useful flags:
-- `--gpu <L4|T4|A100>` — accelerator tier (default `L4`; follow `L4 → T4 → local → A100` priority).
+- `--gpu <L4|T4|A100>` — GPU accelerator tier (default `L4`; follow `L4 → T4 → local → A100` priority).
+- `--tpu <V5E1|V6E1>` — TPU accelerator tier for Transformer runs (overrides `--gpu`, omits `--high-mem`, pair with `--extra-args "--device tpu"`).
 - `--standard-mem` — opt out of the default `--high-mem` VM shape (never use for `T4` >12 GB datasets; `--high-mem` is enabled by default and ignored on `L4`).
 - `--provision-timeout <SEC>` — timeout for `colab new` provisioning (default `240`; prints redacted `colab.log` diagnostics on failure).
 - `--live-tb` — opt-in live TensorBoard sync to `MyDrive/StepCOVNet/live_tb/<run_name>/` (off by default).
@@ -82,14 +96,15 @@ Useful flags:
 - `--download-all` — also download model checkpoints directly to `experiments/colab/<run_name>/` immediately (default downloads only lightweight `*.log`, `*.txt`, `*.json`, `*.csv`, `*.md` locally while keeping checkpoints in Drive).
 - `--keep` / `--reuse-session` — keep a VM alive across back-to-back runs on the same unpacked dataset (`colab_run_remote.sh` also auto-reuses an already-active session with the same `--session` name, while still stopping on exit unless `--keep` is passed; always stop manually with `~/.local/bin/colab stop -s <session>` after `--keep` chains).
 
-## Parallel multi-GPU code chains (Priority: L4 → T4 → Local → A100)
+## Parallel multi-accelerator code chains (L4, T4, TPU, Local, A100)
 
-- **Verified concurrency limits on this account:** Colab caps at **1 concurrent session per GPU type** (a 2nd `T4` or 2nd `L4` is refused with `precondition failed`), **but different GPU types stack concurrently**:
-  - **Priority 1 (Colab):** `--gpu L4` (24 GiB, `2.33 CU/hr`, native `bf16`)
-  - **Priority 2 (Colab):** `--gpu T4` (15 GiB, `1.24 CU/hr`, `fp16`)
-  - **Priority 3 (local):** WSL RTX 2080 (8 GiB, free — leave free for user unless `L4` + `T4` are both busy or local is requested)
-  - **Priority 4 (Colab):** `--gpu A100` (for heavy runs exceeding `L4`; `H100` is not entitled on this account)
-  - Total parallel chains: up to **3 concurrent chains** (`L4 + T4` = `3.57 CU/hr`, plus local RTX 2080 only when needed).
+- **Verified concurrency limits on this account:** Colab caps at **1 concurrent session per accelerator type** (a 2nd `T4` or 2nd `L4` is refused with `precondition failed`), **but different accelerator types stack concurrently**:
+  - **Priority 1 (Colab GPU):** `--gpu L4` (24 GiB, `2.33 CU/hr`, native `bf16`)
+  - **Priority 2 (Colab GPU):** `--gpu T4` (15 GiB, `1.24 CU/hr`, `fp16`)
+  - **Priority 3 (Colab TPU — Transformers):** `--tpu V5E1` (`47 GiB` host RAM, `bf16` + `compile`) / `--tpu V6E1`
+  - **Priority 4 (local GPU):** WSL RTX 2080 (8 GiB, free — leave free for user unless Colab lanes are busy or local is requested)
+  - **Priority 5 (Colab GPU):** `--gpu A100` (40 GiB VRAM, `83 GiB` host RAM for heavy runs; `H100` is not entitled on this account)
+  - Separate accelerator types stack cleanly across isolated `--session`, `--run-name`, and `--state-config /tmp/colab_exp_<name>.json` paths.
 - For **parallel code-changing chains**, isolate each branch in its own `git worktree` (never let two sessions edit the same working directory):
   ```bash
   bash scripts/colab_worktree.sh create <name>        # creates ../StepCOVNet-exp-<name> on exp/<name>

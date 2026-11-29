@@ -1,6 +1,6 @@
 # Profile: step-selection
 
-Autonomous hill-climbing loop for **PyTorch Stage-2 step selection** (`DDC` LSTM, `DDCL` ConvLSTM / MERT, and `ITGPT` Transformer in `src/stepcovnet/selection/`) across Colab GPUs (`L4`, `T4`) and local WSL (`RTX 2080`).
+Autonomous hill-climbing loop for **PyTorch Stage-2 step selection** (`DDC` LSTM, `DDCL` ConvLSTM / MERT, and `ITGPT` Transformer in `src/stepcovnet/selection/`) across Colab GPUs/TPUs (`L4`, `T4`, `V5E1`, `V6E1`, `A100`) and local WSL (`RTX 2080`).
 
 Use when improving 4-panel StepMania arrow sequence modeling (placement-conditioned pattern choice, hold-note starts/ends, jump/step coherence, MERT audio conditioning, causal hold validity, `final_data` scaling, or Stage-1 + Stage-2 `generator.py` wiring) via config tweaks (Tier A), schema/architecture changes (Tier B), or new code/losses/decoding (Tier C).
 
@@ -53,8 +53,27 @@ bash scripts/colab_run_remote.sh \
 
 - Pass `--extra-args "--compile"` for `itgpt_transformer` runs (`L4` `bf16` + `torch.compile`).
 - Scale-up datasets: `--datasets final_data__meta,final_data__mert_l2_6_10_16` (apply pad-pack filtering or explicit style/pack conditioning per the play-style hygiene gate above).
-- Add `--checkpoint {RUN_DIR}/last.pt` eval when tracking late-epoch convergence/overfitting; re-attach with `--attach` when exit code `75` fires.
+- Pass `--checkpoint {RUN_DIR}/last.pt` eval when tracking late-epoch convergence/overfitting; re-attach with `--attach` when exit code `75` fires.
 - Live TensorBoard: off by default; pass `--live-tb` only if requested.
+
+### Colab TPU (`V5E1` / `V6E1` — `ITGPT` Transformer lane)
+
+Use `--tpu V5E1` (or `V6E1`) with `--extra-args "--device tpu"` for `itgpt_transformer` runs (`torch_tpu` `bfloat16`, BF16-safe LayerNorm, `torch.compile(backend="tpu")`, static-shape losses, and CPU free-run fallback apply automatically; keep `ddc_lstm` and `ddcl_convlstm` on GPUs):
+
+```bash
+bash scripts/colab_run_remote.sh \
+  --tpu V5E1 \
+  --session exp-<idea> \
+  --state-config /tmp/colab_exp_<idea>.json \
+  --run-name <run_name> \
+  --script scripts/train_selection.py \
+  --config configs/selection/<itgpt_config>.json \
+  --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
+  --extra-args "--device tpu" \
+  --eval-cmd "python scripts/eval_selection.py --checkpoint {RUN_DIR}/best.pt --device tpu --diagnose_grounding --diagnose_freerun --output_json {RUN_DIR}/eval_val_best.json" \
+  --max-poll-seconds 420 \
+  --keep
+```
 
 ### Local WSL GPU (`RTX 2080`, third parallel lane)
 

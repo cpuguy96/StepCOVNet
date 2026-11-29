@@ -11,7 +11,7 @@ Open **one** relevant doc or skill below per task. Do not load multiple index fi
 | **DDC / DDCL / ITGPT placement** | [placement_fraxtil.json](configs/ddc/placement_fraxtil.json) · [ddcl_placement_fraxtil.json](configs/ddc/ddcl_placement_fraxtil.json) · [itgpt_placement_fraxtil_orig_128ep.json](configs/ddc/itgpt_placement_fraxtil_orig_128ep.json) |
 | **Onset evaluation & metrics** | [onset-evaluation](.agents/skills/onset-evaluation/SKILL.md) · [ONSET_METRICS.md](docs/research/ONSET_METRICS.md) |
 | **Dataset prep / recreating training data** | [DATASET_PREP_PIPELINE.md](docs/research/DATASET_PREP_PIPELINE.md) · [TRAINING_DATA_SETUP.md](docs/research/TRAINING_DATA_SETUP.md) |
-| **GPU training — Colab (preferred) or WSL** | [colab-gpu-stepcovnet](.agents/skills/colab-gpu-stepcovnet/SKILL.md) · [wsl-gpu-stepcovnet](.agents/skills/wsl-gpu-stepcovnet/SKILL.md) |
+| **GPU / TPU training — Colab (preferred) or WSL** | [colab-gpu-stepcovnet](.agents/skills/colab-gpu-stepcovnet/SKILL.md) · [wsl-gpu-stepcovnet](.agents/skills/wsl-gpu-stepcovnet/SKILL.md) |
 | **Repo layout** (`src/`, `scripts/`, `configs/`, data) | [project-layout.md](docs/agents/project-layout.md) |
 | **Git, commits, CI & PR hygiene** | [git-and-ci.md](.agents/rules/git-and-ci.md) |
 | **Python env, style & tests** | [python-env.md](.agents/rules/python-env.md) · [python-style.md](.agents/rules/python-style.md) · [python-tests.md](.agents/rules/python-tests.md) |
