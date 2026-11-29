@@ -684,19 +684,21 @@ class ItgptSelectionAudioEncoder(nn.Module):
                 )
                 self.attn_pool = _AttentionPool(self.half_dim, self.half_dim)
                 # Reference sym_encoders.py: regularized CNN mean-pool bypass + gate.
-                self.cnn_ff = nn.Sequential(
+                cnn_ff = nn.Sequential(
                     nn.Linear(self.half_dim, self.d_model),
                     nn.GELU(),
                     nn.Dropout(dropout),
                     nn.Linear(self.d_model, self.half_dim),
                     nn.Dropout(min(0.5, dropout + 0.05)),
                 )
-                self.bypass_gate = nn.Sequential(
+                bypass_gate = nn.Sequential(
                     nn.Linear(self.half_dim * 2, self.half_dim),
                     nn.GELU(),
                     nn.Linear(self.half_dim, self.half_dim),
                 )
-                for seq in (self.cnn_ff, self.bypass_gate):
+                self.cnn_ff = cnn_ff
+                self.bypass_gate = bypass_gate
+                for seq in (cnn_ff, bypass_gate):
                     for layer in seq:
                         _init_module(layer)
                 self.out_proj = nn.Linear(self.half_dim, self.d_model)
