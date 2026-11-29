@@ -463,6 +463,107 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                 self.assertEqual(fr["hard_validity"], 1.0)
                 self.assertEqual(fr["n_violations"], 0.0)
 
+    def test_dataset_config_audio_aux_indices(self):
+        ds0 = config.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            use_beat_phase=False,
+            use_hold_state_input=False,
+            use_difficulty_input=False,
+        )
+        self.assertIsNone(ds0.hold_state_slice)
+        self.assertEqual(ds0.audio_aux_indices, (0, 1))
+
+        ds1 = config.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            use_beat_phase=False,
+            use_hold_state_input=True,
+            use_difficulty_input=False,
+        )
+        self.assertEqual(ds1.hold_state_slice, (2, 6))
+        self.assertEqual(ds1.audio_aux_indices, (0, 1))
+
+        ds2 = config.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            use_beat_phase=True,
+            use_hold_state_input=True,
+            use_difficulty_input=True,
+        )
+        self.assertEqual(ds2.hold_state_slice, (3, 7))
+        self.assertEqual(ds2.audio_aux_indices, (0, 1, 2, 7, 8))
+
+    def test_itgpt_aligned_fusion_hold_state_causality_and_prefix_parity(self):
+        torch.manual_seed(0)
+        ds = config.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type="mert",
+            audio_radius=3,
+            context_len=16,
+            use_beat_phase=False,
+            use_hold_state_input=True,
+            use_difficulty_input=False,
+        )
+        mc = config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_ITGPT,
+            d_model=64,
+            n_heads=4,
+            n_audio_layers=1,
+            n_pre_cross_layers=2,
+            n_cross_layers=1,
+            n_post_cross_layers=2,
+            dropout_rate=0.0,
+            use_rvq=False,
+            use_aligned_audio_fusion=True,
+            use_factored_step_input=True,
+            prophetnet_horizons=4,
+        )
+        exp = config.SelectionExperimentConfig(
+            dataset=ds, model=mc, run=config.SelectionRunConfig()
+        )
+        model = models.build_selection_model(exp)
+        assert isinstance(model, models.ItgptSelectionModel)
+        model.eval()
+
+        seq_len = 10
+        prev_tokens = torch.randint(0, 64, (2, seq_len))
+        aux_a = torch.zeros((2, seq_len, ds.aux_dim), dtype=torch.float32)
+        aux_a[..., 0] = 0.5
+        aux_a[..., 1] = 0.5
+        aux_a[:, 3, 2:6] = 1.0  # hold state at step 3
+        step_audio = torch.randn((2, seq_len, 2 * ds.audio_radius + 1, 1024))
+
+        # Mutate hold states strictly AFTER step 4 (steps 5..9): must NOT leak to <=4!
+        aux_b = aux_a.clone()
+        aux_b[:, 5:, 2:6] = 1.0 - aux_b[:, 5:, 2:6]
+        prev_b = prev_tokens.clone()
+        prev_b[:, 5:] = (prev_b[:, 5:] + 7) % 64
+
+        with torch.no_grad():
+            ctx_a, _ = model.encode_audio_context(step_audio, aux_a)
+            ctx_b, _ = model.encode_audio_context(step_audio, aux_b)
+            # Bidirectional audio context must be 100% invariant to hold-state columns.
+            self.assertTrue(torch.allclose(ctx_a, ctx_b, atol=1e-6))
+
+            out_a = model(
+                prev_tokens, aux_a, step_audio=step_audio, return_future=False
+            )
+            out_b = model(prev_b, aux_b, step_audio=step_audio, return_future=False)
+            self.assertTrue(
+                torch.allclose(
+                    out_a["logits"][:, :5], out_b["logits"][:, :5], atol=1e-5
+                )
+            )
+
+            # Prefix decoding with pre-encoded full audio_ctx must match full forward!
+            out_prefix = model(
+                prev_tokens[:, :5],
+                aux_a[:, :5],
+                audio_ctx=ctx_a,
+                return_future=False,
+            )
+            self.assertTrue(
+                torch.allclose(out_prefix["logits"], out_a["logits"][:, :5], atol=1e-5)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

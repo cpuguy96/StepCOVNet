@@ -192,26 +192,37 @@ class _DdclStepCnnEncoder(nn.Module):
 class _DdclStepMertBranch(nn.Module):
     """Branched LSTM encoder over ``K`` step-aligned MERT windows ``(B, K, W, D)``.
 
+    Splits each step's window into pre-onset and post-onset halves to preserve
+    attack-vs-sustain cues critical for hold notes before running a 2-layer LSTM.
+
     Args:
         feature_dim: Per-frame MERT embedding dimension.
         hidden_dim: Hidden size of the branch LSTM.
+        dropout: Dropout rate on projected MERT features and LSTM outputs.
     """
 
-    def __init__(self, feature_dim: int, hidden_dim: int = 256) -> None:
+    def __init__(
+        self,
+        feature_dim: int,
+        hidden_dim: int = 256,
+        dropout: float = 0.2,
+    ) -> None:
         super().__init__()
         self.norm = itgpt_tx.ItgptRmsNorm(feature_dim)
-        self.proj = nn.Linear(feature_dim, hidden_dim)
+        self.proj = nn.Linear(feature_dim * 2, hidden_dim)
+        self.in_drop = nn.Dropout(float(dropout))
         self.lstm = nn.LSTM(
             hidden_dim,
             hidden_dim,
             num_layers=2,
             batch_first=True,
-            dropout=0.2,
+            dropout=float(dropout),
         )
+        self.out_drop = nn.Dropout(float(dropout))
         _init_module(self.proj)
 
     def forward(self, audio_seq: torch.Tensor) -> torch.Tensor:
-        """Pool each step's MERT window and run a 2-layer LSTM over ``K`` steps.
+        """Pool pre/post halves of each step's MERT window and run a 2-layer LSTM.
 
         Args:
             audio_seq: Step-aligned MERT windows ``(B, K, W, D)``.
@@ -219,10 +230,14 @@ class _DdclStepMertBranch(nn.Module):
         Returns:
             Final LSTM hidden state ``(B, hidden_dim)``.
         """
-        pooled = audio_seq.mean(dim=2)  # (B, K, D)
-        x = nn_func.gelu(self.proj(self.norm(pooled)))
+        win_len = int(audio_seq.shape[2])
+        mid = win_len // 2
+        pre_mean = audio_seq[:, :, : mid + 1, :].mean(dim=2)
+        post_mean = audio_seq[:, :, mid:, :].mean(dim=2)
+        pooled = torch.cat([self.norm(pre_mean), self.norm(post_mean)], dim=-1)
+        x = self.in_drop(nn_func.gelu(self.proj(pooled)))
         out, _ = self.lstm(x)
-        return out[:, -1, :]
+        return self.out_drop(out[:, -1, :])
 
 
 class DdclSelectionModel(nn.Module):
@@ -313,8 +328,12 @@ class DdclSelectionModel(nn.Module):
                 self.future_branch = _DdclStepMelBranch(convlstm_filters)
                 audio_flat_dim = 2 * int(convlstm_filters[1]) * h_after * w_after
         elif self.audio_feature_type == constants.AUDIO_TYPE_MERT:
-            self.past_branch = _DdclStepMertBranch(constants.MERT_DIM, hidden_dim=256)
-            self.future_branch = _DdclStepMertBranch(constants.MERT_DIM, hidden_dim=256)
+            self.past_branch = _DdclStepMertBranch(
+                constants.MERT_DIM, hidden_dim=256, dropout=float(lstm_dropout)
+            )
+            self.future_branch = _DdclStepMertBranch(
+                constants.MERT_DIM, hidden_dim=256, dropout=float(lstm_dropout)
+            )
             audio_flat_dim = 512
         else:
             audio_flat_dim = 0
@@ -491,6 +510,8 @@ class ItgptSelectionAudioEncoder(nn.Module):
         cnn_hidden: Base conv channel count (``32`` -> ``4 * 32 = 128 = d_model // 2``).
         n_heads: Attention heads in the local audio Transformer layer.
         dropout: Dropout rate.
+        audio_dropout: Extra dropout applied to MERT input features (``0.0``
+            falls back to ``dropout``).
         use_rvq: Apply 4-codebook cosine RVQ.
         rvq_num_quantizers: Residual codebook count.
         rvq_codebook_size: Entries per codebook.
@@ -507,6 +528,7 @@ class ItgptSelectionAudioEncoder(nn.Module):
         cnn_hidden: int = 32,
         n_heads: int = 8,
         dropout: float = 0.1,
+        audio_dropout: float = 0.0,
         use_rvq: bool = True,
         rvq_num_quantizers: int = 4,
         rvq_codebook_size: int = 256,
@@ -519,6 +541,9 @@ class ItgptSelectionAudioEncoder(nn.Module):
         self.audio_radius = int(audio_radius)
         self.use_small_audio_encoder = bool(use_small_audio_encoder)
         self.half_dim = self.d_model // 2
+        eff_audio_drop = (
+            float(audio_dropout) if float(audio_dropout) > 0.0 else float(dropout)
+        )
 
         win_len = 2 * self.audio_radius + 1
         self.conv0: nn.Conv2d | None = None
@@ -535,8 +560,10 @@ class ItgptSelectionAudioEncoder(nn.Module):
         self.cnn_ff: nn.Sequential | None = None
         self.bypass_gate: nn.Sequential | None = None
         self.mert_norm: itgpt_tx.ItgptRmsNorm | None = None
+        self.mert_in_drop: nn.Dropout | None = None
         self.mert_proj: nn.Linear | None = None
         self.mert_conv: nn.Conv1d | None = None
+        self.mert_drop: nn.Dropout | None = None
         self.out_proj: nn.Linear
 
         if self.audio_feature_type == constants.AUDIO_TYPE_MEL:
@@ -610,10 +637,12 @@ class ItgptSelectionAudioEncoder(nn.Module):
                 _init_module(self.out_proj)
         elif self.audio_feature_type == constants.AUDIO_TYPE_MERT:
             self.mert_norm = itgpt_tx.ItgptRmsNorm(constants.MERT_DIM)
+            self.mert_in_drop = nn.Dropout(eff_audio_drop)
             self.mert_proj = nn.Linear(constants.MERT_DIM, self.d_model)
             self.mert_conv = nn.Conv1d(
                 self.d_model, self.d_model, kernel_size=3, padding=1
             )
+            self.mert_drop = nn.Dropout(eff_audio_drop)
             self.attn_pool = _AttentionPool(self.d_model, self.d_model)
             self.out_proj = nn.Linear(self.d_model, self.d_model)
             for layer in (self.mert_proj, self.mert_conv, self.out_proj):
@@ -638,13 +667,18 @@ class ItgptSelectionAudioEncoder(nn.Module):
         if self.audio_feature_type == constants.AUDIO_TYPE_MERT:
             assert (
                 self.mert_norm is not None
+                and self.mert_in_drop is not None
                 and self.mert_proj is not None
                 and self.mert_conv is not None
+                and self.mert_drop is not None
                 and self.attn_pool is not None
             )
             flat = step_audio.reshape(b * seq_len, int(step_audio.shape[2]), -1)
-            h = nn_func.gelu(self.mert_proj(self.mert_norm(flat)))
-            h = h + nn_func.gelu(self.mert_conv(h.transpose(1, 2)).transpose(1, 2))
+            h_in = self.mert_in_drop(self.mert_norm(flat))
+            h = self.mert_drop(nn_func.gelu(self.mert_proj(h_in)))
+            h = h + self.mert_drop(
+                nn_func.gelu(self.mert_conv(h.transpose(1, 2)).transpose(1, 2))
+            )
             pooled = self.out_proj(nn_func.gelu(self.attn_pool(h)))
             return pooled.reshape(b, seq_len, self.d_model), zero_vq
 
@@ -954,6 +988,37 @@ class _FiLMTransformerBlock(nn.Module):
         return x + self.ffn(self.norm2(h_ff))
 
 
+def _t5_relative_position_bucket(
+    rel_pos: torch.Tensor,
+    *,
+    num_buckets: int,
+    max_distance: int,
+) -> torch.Tensor:
+    """Map signed relative offsets ``j - i`` to T5 logarithmic bucket IDs.
+
+    Args:
+        rel_pos: Integer offset matrix ``(S, T)``.
+        num_buckets: Number of unsigned distance buckets.
+        max_distance: Maximum distance for logarithmic scaling.
+
+    Returns:
+        Bucket index matrix ``(S, T)`` in ``[0, 2 * num_buckets)``.
+    """
+    sign = (rel_pos < 0).to(torch.long)
+    n = torch.abs(rel_pos)
+    max_exact = num_buckets // 2
+    is_small = n < max_exact
+    log_denom = math.log(max(2.0, float(max_distance) / float(max_exact)))
+    n_clamped = torch.clamp(n.float(), min=1.0)
+    val_if_large = max_exact + (
+        (torch.log(n_clamped / float(max_exact)) / log_denom)
+        * float(num_buckets - max_exact)
+    ).to(torch.long)
+    val_if_large = torch.clamp(val_if_large, max=num_buckets - 1)
+    buckets = torch.where(is_small, n, val_if_large)
+    return buckets * 2 + sign
+
+
 class _CrossAttentionBlock(nn.Module):
     """Pre-norm multi-head cross-attention block (step queries -> audio K/V).
 
@@ -961,14 +1026,31 @@ class _CrossAttentionBlock(nn.Module):
         d_model: Model hidden dimension.
         n_heads: Number of attention heads.
         dropout: Attention and residual dropout probability.
+        use_rel_pos_bias: When True, add T5 relative position bias ``j - i`` so
+            step ``t`` has an explicit inductive bias toward ``audio_ctx[t]``
+            and nearby steps.
+        max_len: Maximum relative distance for T5 bucket scaling.
+        num_buckets: Number of unsigned relative distance buckets (``32``).
     """
 
-    def __init__(self, d_model: int, n_heads: int, dropout: float) -> None:
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        dropout: float,
+        *,
+        use_rel_pos_bias: bool = False,
+        max_len: int = 2048,
+        num_buckets: int = 32,
+    ) -> None:
         super().__init__()
         self.d_model = int(d_model)
         self.n_heads = int(n_heads)
         self.head_dim = self.d_model // self.n_heads
         self.dropout = float(dropout)
+        self.use_rel_pos_bias = bool(use_rel_pos_bias)
+        self.max_distance = int(max_len)
+        self.num_buckets = int(num_buckets)
 
         self.norm_q = nn.LayerNorm(self.d_model)
         self.norm_kv = nn.LayerNorm(self.d_model)
@@ -976,6 +1058,11 @@ class _CrossAttentionBlock(nn.Module):
         self.k_proj = nn.Linear(self.d_model, self.d_model)
         self.v_proj = nn.Linear(self.d_model, self.d_model)
         self.out_proj = nn.Linear(self.d_model, self.d_model)
+        self.rel_pos_bias: nn.Embedding | None = (
+            nn.Embedding(2 * self.num_buckets, self.n_heads)
+            if self.use_rel_pos_bias
+            else None
+        )
         self.drop = nn.Dropout(self.dropout)
         self.norm_ffn = nn.LayerNorm(self.d_model)
         self.ffn = itgpt_tx.ItgptFFN(self.d_model, self.dropout)
@@ -994,7 +1081,8 @@ class _CrossAttentionBlock(nn.Module):
         Args:
             queries: Decoder query sequence ``(B, S, D)``.
             memory: Encoded audio key/value sequence ``(B, T, D)``.
-            memory_mask: Optional attention mask over ``memory`` positions.
+            memory_mask: Optional boolean attention mask ``(B, 1, 1, T)`` where
+                ``True`` marks valid (non-padded) memory positions.
 
         Returns:
             Updated decoder sequence ``(B, S, D)``.
@@ -1014,9 +1102,26 @@ class _CrossAttentionBlock(nn.Module):
             .view(b, kv_len, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
+
+        attn_mask: torch.Tensor | None = memory_mask
+        if self.rel_pos_bias is not None:
+            q_pos = torch.arange(q_len, device=queries.device)
+            k_pos = torch.arange(kv_len, device=memory.device)
+            rel_pos = k_pos[None, :] - q_pos[:, None]
+            buckets = _t5_relative_position_bucket(
+                rel_pos,
+                num_buckets=self.num_buckets,
+                max_distance=self.max_distance,
+            )
+            bias = self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
+            if memory_mask is not None:
+                pad_mask = ~memory_mask.to(torch.bool)
+                bias = bias.masked_fill(pad_mask, -1e4)
+            attn_mask = bias
+
         drop_p = self.dropout if self.training else 0.0
         attn_out = nn_func.scaled_dot_product_attention(
-            q, k, v, attn_mask=memory_mask, dropout_p=drop_p, is_causal=False
+            q, k, v, attn_mask=attn_mask, dropout_p=drop_p, is_causal=False
         )
         merged = attn_out.transpose(1, 2).contiguous().view(b, q_len, self.d_model)
         x = queries + self.drop(self.out_proj(merged))
@@ -1031,12 +1136,20 @@ class ItgptSelectionModel(nn.Module):
          + 2D pos emb + local Transformer + attention pooling + CNN bypass
          gate; or ``ITGPTs`` conv downsampler; or MERT encoder).
       2. Discrete musical-rhythm ``_BucketedAuxEncoder`` for ``[Δprev, Δnext]``.
-      3. Audio context path: 2 FiLM + T5 relative-bias self-attention blocks.
+      3. Audio context path: 2 FiLM + T5 relative-bias self-attention blocks
+         conditioned strictly on non-autoregressive aux columns.
       4. Causal step decoder: ``d_pre = d_model // 2`` token embedding +
          6 FiLM + T5-bias causal self-attention blocks -> ``proj_up`` to
-         ``d_model`` -> 2 interleaved (cross-attention + causal self-attention)
-         blocks -> 6 T5-bias causal self-attention blocks -> ProphetNet
-         4-horizon heads.
+         ``d_model`` -> optional StepCOVNet step-aligned audio residual ->
+         2 interleaved (cross-attention + causal self-attention) blocks ->
+         6 T5-bias causal self-attention blocks -> ProphetNet 4-horizon heads.
+
+    Attributes:
+        audio_aux_idx: Non-persistent buffer of non-autoregressive aux column
+            indices passed to ``audio_aux_enc`` so bidirectional audio layers
+            never observe causal hold states.
+        bag_table: Non-persistent buffer holding the ``(258, 17)`` 4-panel
+            bag-of-arrows lookup table.
 
     Args:
         aux_dim: Per-step rhythm/side scalar feature dimension.
@@ -1051,13 +1164,26 @@ class ItgptSelectionModel(nn.Module):
         n_post_cross_layers: Causal layers after cross-attention (paper: ``6``).
         cnn_hidden: Base CNN channel width (``32``).
         dropout: Transformer dropout rate (``0.1``).
+        audio_dropout: Extra dropout for audio encoder and aligned fusion
+            (``0.0`` falls back to ``dropout``).
         use_rvq: Enable 4-codebook cosine RVQ in log-mel encoder.
         rvq_num_quantizers: Residual codebook count.
         rvq_codebook_size: Entries per codebook (reference: ``512``).
         rvq_commitment_weight: Commitment loss weight.
         use_small_audio_encoder: Use ``ITGPTs`` small audio encoder.
+        use_aligned_audio_fusion: Inject step-aligned ``audio_ctx[t]`` directly
+            into ``h[t]`` via a learnable gate and enable T5 relative bias in
+            cross-attention blocks.
+        use_factored_step_input: Add 17-dim 4-panel bag-of-arrows projection
+            onto step token embeddings and project ``step_aux`` into post-cross
+            FiLM layers.
+        audio_aux_indices: Optional subset of ``aux`` column indices safe for
+            the bidirectional audio encoder (excludes causal hold states).
         prophetnet_horizons: Multi-step training heads (paper: ``4``).
     """
+
+    audio_aux_idx: torch.Tensor
+    bag_table: torch.Tensor
 
     def __init__(
         self,
@@ -1074,11 +1200,15 @@ class ItgptSelectionModel(nn.Module):
         n_post_cross_layers: int = 6,
         cnn_hidden: int = 32,
         dropout: float = 0.1,
+        audio_dropout: float = 0.0,
         use_rvq: bool = True,
         rvq_num_quantizers: int = 4,
         rvq_codebook_size: int = 512,
         rvq_commitment_weight: float = 0.25,
         use_small_audio_encoder: bool = False,
+        use_aligned_audio_fusion: bool = False,
+        use_factored_step_input: bool = False,
+        audio_aux_indices: tuple[int, ...] | None = None,
         prophetnet_horizons: int = constants.ITGPT_PROPHETNET_HORIZONS,
     ) -> None:
         super().__init__()
@@ -1091,16 +1221,58 @@ class ItgptSelectionModel(nn.Module):
         while self.d_pre % self.pre_heads != 0:
             self.pre_heads -= 1
         self.prophetnet_horizons = int(prophetnet_horizons)
+        self.use_aligned_audio_fusion = bool(use_aligned_audio_fusion)
+        self.use_factored_step_input = bool(use_factored_step_input)
+        eff_audio_drop = (
+            float(audio_dropout) if float(audio_dropout) > 0.0 else float(dropout)
+        )
+
+        resolved_audio_aux = (
+            tuple(int(i) for i in audio_aux_indices)
+            if audio_aux_indices is not None
+            else tuple(range(self.aux_dim))
+        )
+        self._slice_audio_aux = resolved_audio_aux != tuple(range(self.aux_dim))
+        self.register_buffer(
+            "audio_aux_idx",
+            torch.tensor(resolved_audio_aux, dtype=torch.long),
+            persistent=False,
+        )
+        self.register_buffer(
+            "bag_table",
+            torch.from_numpy(constants.BAG_OF_ARROWS_TABLE.copy()),
+            persistent=False,
+        )
 
         self.step_emb = nn.Embedding(constants.VOCAB_SIZE, self.d_pre)
+        self.bag_proj: nn.Linear | None = (
+            nn.Linear(constants.BAG_OF_ARROWS_DIM, self.d_pre)
+            if self.use_factored_step_input
+            else None
+        )
+        if self.bag_proj is not None:
+            _init_module(self.bag_proj)
         self.step_pos = nn.Parameter(torch.zeros(1, self.context_len, self.d_pre))
         nn.init.normal_(self.step_pos, std=0.02)
         self.tok_ln = nn.LayerNorm(self.d_pre)
         self.tok_drop = nn.Dropout(float(dropout))
         self.step_aux_enc = _BucketedAuxEncoder(self.aux_dim, self.d_pre, dropout)
-        self.audio_aux_enc = _BucketedAuxEncoder(self.aux_dim, self.d_model, dropout)
+        self.post_aux_proj: nn.Linear | None = (
+            nn.Linear(self.d_pre, self.d_model)
+            if self.use_factored_step_input
+            else None
+        )
+        if self.post_aux_proj is not None:
+            _init_module(self.post_aux_proj)
+        self.audio_aux_enc = _BucketedAuxEncoder(
+            len(resolved_audio_aux), self.d_model, dropout
+        )
 
         self.has_audio = self.audio_feature_type != constants.AUDIO_TYPE_NONE
+        self.aligned_audio_norm: nn.LayerNorm | None = None
+        self.aligned_audio_proj: nn.Linear | None = None
+        self.aligned_audio_gate: nn.Parameter | None = None
+        self.aligned_audio_drop: nn.Dropout | None = None
         if self.has_audio:
             self.audio_encoder: ItgptSelectionAudioEncoder | None = (
                 ItgptSelectionAudioEncoder(
@@ -1110,6 +1282,7 @@ class ItgptSelectionModel(nn.Module):
                     cnn_hidden=cnn_hidden,
                     n_heads=n_heads,
                     dropout=dropout,
+                    audio_dropout=eff_audio_drop,
                     use_rvq=use_rvq,
                     rvq_num_quantizers=rvq_num_quantizers,
                     rvq_codebook_size=rvq_codebook_size,
@@ -1121,9 +1294,9 @@ class ItgptSelectionModel(nn.Module):
                 torch.zeros(1, self.context_len, self.d_model)
             )
             nn.init.normal_(self.audio_pos, std=0.02)
-            self.audio_drop: nn.Dropout | None = nn.Dropout(float(dropout))
+            self.audio_drop: nn.Dropout | None = nn.Dropout(eff_audio_drop)
             self.kv_ln: nn.LayerNorm | None = nn.LayerNorm(self.d_model)
-            self.kv_drop: nn.Dropout | None = nn.Dropout(float(dropout))
+            self.kv_drop: nn.Dropout | None = nn.Dropout(eff_audio_drop)
             self.audio_layers = nn.ModuleList(
                 [
                     _FiLMTransformerBlock(
@@ -1137,9 +1310,21 @@ class ItgptSelectionModel(nn.Module):
                     for _ in range(int(n_audio_layers))
                 ]
             )
+            if self.use_aligned_audio_fusion:
+                self.aligned_audio_norm = nn.LayerNorm(self.d_model)
+                self.aligned_audio_proj = nn.Linear(self.d_model, self.d_model)
+                self.aligned_audio_gate = nn.Parameter(torch.full((self.d_model,), 0.1))
+                self.aligned_audio_drop = nn.Dropout(eff_audio_drop)
+                _init_module(self.aligned_audio_proj)
             self.cross_layers = nn.ModuleList(
                 [
-                    _CrossAttentionBlock(self.d_model, n_heads, dropout)
+                    _CrossAttentionBlock(
+                        self.d_model,
+                        n_heads,
+                        dropout,
+                        use_rel_pos_bias=self.use_aligned_audio_fusion,
+                        max_len=max(2048, self.context_len),
+                    )
                     for _ in range(int(n_cross_layers))
                 ]
             )
@@ -1150,7 +1335,7 @@ class ItgptSelectionModel(nn.Module):
                         n_heads,
                         dropout,
                         is_causal=True,
-                        use_film=False,
+                        use_film=self.use_factored_step_input,
                         max_len=max(2048, self.context_len),
                     )
                     for _ in range(int(n_cross_layers))
@@ -1188,7 +1373,7 @@ class ItgptSelectionModel(nn.Module):
                     n_heads,
                     dropout,
                     is_causal=True,
-                    use_film=False,
+                    use_film=self.use_factored_step_input,
                     max_len=max(2048, self.context_len),
                 )
                 for _ in range(int(n_post_cross_layers))
@@ -1225,9 +1410,12 @@ class ItgptSelectionModel(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Encode full-window audio once for training or fast AR generation.
 
+        Automatically strips causal hold-state columns from ``aux`` before
+        conditioning the bidirectional audio layers.
+
         Args:
             step_audio: Per-step audio tensor ``(B, L, win, ...)``.
-            aux: Per-step rhythm aux ``(B, L, aux_dim)``.
+            aux: Per-step rhythm/side aux ``(B, L, aux_dim)``.
             valid_mask: Optional boolean mask ``(B, L)`` where ``True`` marks
                 valid (non-padded) steps.
 
@@ -1244,7 +1432,10 @@ class ItgptSelectionModel(nn.Module):
         )
         seq_len = int(step_audio.shape[1])
         audio_feat, vq_loss = self.audio_encoder(step_audio)
-        audio_aux = self.audio_aux_enc(aux)
+        aux_for_audio = (
+            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        )
+        audio_aux = self.audio_aux_enc(aux_for_audio)
         h = audio_feat + self._slice_pos(self.audio_pos, seq_len).to(audio_feat.dtype)
         h = self.kv_drop(self.kv_ln(self.audio_drop(h)))
 
@@ -1303,15 +1494,33 @@ class ItgptSelectionModel(nn.Module):
             aux_tok = aux_tok.masked_fill(drop_mask.unsqueeze(-1), 0.0)
 
         step_aux_emb = self.step_aux_enc(aux_tok)
-        h = self.step_emb(toks) + self._slice_pos(self.step_pos, seq_len).to(aux.dtype)
+        tok_emb = self.step_emb(toks)
+        if self.bag_proj is not None:
+            bag_feat = nn_func.embedding(toks, self.bag_table).to(tok_emb.dtype)
+            tok_emb = tok_emb + self.bag_proj(bag_feat)
+        h = tok_emb + self._slice_pos(self.step_pos, seq_len).to(tok_emb.dtype)
         h = self.tok_drop(self.tok_ln(h))
 
         for block in self.pre_cross_layers:
             h = block(h, step_aux_emb, valid_mask=valid_mask)
 
         h = self.proj_up(h)
+        post_aux_emb: torch.Tensor | None = (
+            self.post_aux_proj(step_aux_emb) if self.post_aux_proj is not None else None
+        )
 
         if self.has_audio and audio_ctx is not None:
+            if (
+                self.aligned_audio_norm is not None
+                and self.aligned_audio_proj is not None
+                and self.aligned_audio_gate is not None
+                and self.aligned_audio_drop is not None
+            ):
+                aligned_ctx = audio_ctx[:, :seq_len, :].to(h.dtype)
+                gate = self.aligned_audio_gate.to(h.dtype)
+                h = h + self.aligned_audio_drop(
+                    gate * self.aligned_audio_proj(self.aligned_audio_norm(aligned_ctx))
+                )
             mem_mask: torch.Tensor | None = None
             if valid_mask is not None:
                 mem_mask = valid_mask[:, None, None, :].to(torch.bool)
@@ -1319,10 +1528,10 @@ class ItgptSelectionModel(nn.Module):
                 self.cross_layers, self.cross_interleaved_self, strict=True
             ):
                 h = cross(h, audio_ctx, memory_mask=mem_mask)
-                h = self_blk(h, None, valid_mask=valid_mask)
+                h = self_blk(h, post_aux_emb, valid_mask=valid_mask)
 
         for block in self.post_cross_layers:
-            h = block(h, None, valid_mask=valid_mask)
+            h = block(h, post_aux_emb, valid_mask=valid_mask)
 
         h = self.final_norm(h)
         logits = self.heads[0](h).float()
@@ -1390,11 +1599,15 @@ def build_selection_model(
             n_post_cross_layers=mc.n_post_cross_layers,
             cnn_hidden=mc.cnn_hidden,
             dropout=mc.dropout_rate,
+            audio_dropout=mc.audio_dropout,
             use_rvq=mc.use_rvq,
             rvq_num_quantizers=mc.rvq_num_quantizers,
             rvq_codebook_size=mc.rvq_codebook_size,
             rvq_commitment_weight=mc.rvq_commitment_weight,
             use_small_audio_encoder=mc.use_small_audio_encoder,
+            use_aligned_audio_fusion=mc.use_aligned_audio_fusion,
+            use_factored_step_input=mc.use_factored_step_input,
+            audio_aux_indices=ds.audio_aux_indices,
             prophetnet_horizons=mc.prophetnet_horizons,
         )
     raise ValueError(f"Unsupported selection model_type: {mc.model_type!r}")

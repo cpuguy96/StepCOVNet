@@ -106,6 +106,22 @@ class SelectionDatasetConfig:
             dim += 2  # normalized meter, normalized bpm
         return dim
 
+    @property
+    def hold_state_slice(self) -> tuple[int, int] | None:
+        """Column slice ``(start, end)`` of causal hold-state aux features, or ``None``."""
+        if not self.use_hold_state_input:
+            return None
+        offset = 2 + (1 if self.use_beat_phase else 0)
+        return (offset, offset + constants.N_PANELS)
+
+    @property
+    def audio_aux_indices(self) -> tuple[int, ...]:
+        """Non-autoregressive aux column indices safe for bidirectional audio encoding."""
+        hs = self.hold_state_slice
+        if hs is None:
+            return tuple(range(self.aux_dim))
+        return tuple(i for i in range(self.aux_dim) if not (hs[0] <= i < hs[1]))
+
     def as_dict(self) -> dict[str, Any]:
         """Serialize dataset settings to a JSON-compatible dict.
 
@@ -164,6 +180,15 @@ class SelectionModelConfig:
         rvq_commitment_weight: Commitment loss weight (``0.25``).
         use_small_audio_encoder: Use ``ITGPTs`` convolutional downsampler
             instead of RVQ + local Transformer encoder.
+        use_aligned_audio_fusion: Inject step-aligned ``audio_ctx[t]`` directly
+            into decoder state ``h[t]`` and add T5 relative position bias to
+            cross-attention blocks (StepCOVNet upgrade; default ``False`` for
+            paper-faithful ITGPT).
+        use_factored_step_input: Add 17-dim 4-panel bag-of-arrows projection
+            onto ITGPT step token embeddings and carry ``step_aux`` FiLM into
+            post-cross layers (StepCOVNet upgrade; default ``False``).
+        audio_dropout: Extra dropout applied to audio encoder inputs and aligned
+            audio fusion (``0.0`` falls back to ``dropout_rate``).
         prophetnet_horizons: Number of multi-step prediction heads during
             training (ITGPT: ``4``; ``1`` disables ProphetNet curriculum).
         history_dropout_max: Maximum fraction of step history blanked during
@@ -194,6 +219,9 @@ class SelectionModelConfig:
     rvq_codebook_size: int = 256
     rvq_commitment_weight: float = 0.25
     use_small_audio_encoder: bool = False
+    use_aligned_audio_fusion: bool = False
+    use_factored_step_input: bool = False
+    audio_dropout: float = 0.0
     prophetnet_horizons: int = constants.ITGPT_PROPHETNET_HORIZONS
     history_dropout_max: float = 0.2
     history_dropout_warmup_steps: int = 2000

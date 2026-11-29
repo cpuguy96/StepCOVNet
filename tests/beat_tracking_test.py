@@ -762,6 +762,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             bpm=120.0,
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
+        torch.manual_seed(0)
         itgpt_model = itgpt_models.build_itgpt_placement_model(
             d_model=32,
             n_heads=4,

@@ -672,7 +672,6 @@ def generate_chart_autoregressive(
         use_audio
         and step_audio_full is not None
         and n <= ctx
-        and not ds.use_hold_state_input
         and isinstance(model, models.ItgptSelectionModel)
     ):
         pre_audio_ctx, _ = model.encode_audio_context(
