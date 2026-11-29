@@ -1,10 +1,10 @@
 ---
 name: autoresearch
 description: >-
-  One-prompt agent autoresearch loop for StepCOVNet: goal + time budget → orient,
-  hypothesize, run, log, repeat until success or deadline. Use when the user says
-  "run autoresearch", gives a research goal with a budget, or names a profile
-  (e.g. itgpt-onset).
+  One-prompt and swarm agent autoresearch loop for StepCOVNet: goal + time budget →
+  orient, hypothesize, run, log, repeat until success or deadline. Use when the
+  user says "run autoresearch", "run a swarm to do autoresearch", gives a research
+  goal with a budget, or names a profile (e.g. itgpt-onset, step-selection).
 ---
 
 # Autoresearch (agent loop)
@@ -68,6 +68,7 @@ Go.
 | Profile            | Use when                                                                                 | Detail                                                    |
 | ------------------ | ---------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | **itgpt-onset**    | PyTorch ITGPT-MERT onset placement hill-climbing (multi-GPU Colab + WSL, diagnostics)    | [profiles/itgpt-onset.md](profiles/itgpt-onset.md)        |
+| **step-selection** | PyTorch Stage-2 step selection hill-climbing (`DDC`, `DDCL`, `ITGPT` in `src/stepcovnet/selection/`) across Colab + WSL GPUs | [profiles/step-selection.md](profiles/step-selection.md) |
 | **raw-audio-onset** | Fast CPU/local-GPU end-to-end raw-audio beat tracking & onset decoding (`eval_raw_audio_onset.py`) | [profiles/raw-audio-onset.md](profiles/raw-audio-onset.md) |
 | **experiment-log** | General research; log `EXP-…` in EXPERIMENT_LOG                                          | [profiles/experiment-log.md](profiles/experiment-log.md)  |
 | **custom**         | User defines metric + run command in the goal                                            | You define orient/run/log for that session; still follow tiers + anti-spam |
@@ -104,6 +105,18 @@ When running multiple lanes concurrently, assign explicit **portfolio roles** in
 | **CPU / Zero-GPU (concurrent)** | **Diagnostics & Prep** | `eval_raw_audio_onset.py`, `--diagnose_decoding`, model soups, worst-song error audits, Wave N+1 Tier-C coding/tests |
 
 - **Fail-fast early abort:** Inspect mid-run validation checkpoints; abort clearly dominated runs early instead of burning remaining epochs.
+
+## Swarm mode (multi-agent autoresearch)
+
+When the user asks to run a swarm for autoresearch (e.g. *"run a swarm to do autoresearch"*) or invokes `/swarm` with autoresearch, invoke the `swarm` tool (`title`, `add`, `status`, `post_message`, `read_board`, `swarm_wait`, `kill`) to coordinate workers around the active profile (`itgpt-onset`, `step-selection`, `raw-audio-onset`, etc.). If `Goal` or `Budget` is omitted when requesting a swarm autoresearch run, infer the profile when clear and ask **once** for goal + budget (default **3 hours**) before spawning workers.
+
+Do **not** lock into a fixed org chart — enforce **strict 1:1 GPU ownership** and scale non-GPU roles dynamically around the active bottleneck:
+
+1. **Coordinator owns truth (`master` repo):** The coordinator sets the swarm `title` and wall-clock deadline (`now + budget`), owns hypothesis routing, scoreboard/eval synthesis, cherry-picks/merges onto `master`, `docs/research/EXPERIMENT_LOG.md` / `DISCUSSION_NOTES.md`, wave meta-loop reflections (every 3–5 runs), and the final Handoff Packet. Workers never push to `master` or edit `EXPERIMENT_LOG.md`.
+2. **Strict 1:1 GPU-to-runner ownership (`workspace:"share"`):** Assign one dedicated worker per active GPU target (`lane-l4`, `lane-t4`, `lane-local`) with a unique `--session exp-<lane> --state-config /tmp/colab_<lane>.json --run-name <run>`. Never run two training jobs on the same GPU; use `--keep` on run 1 and `--reuse-session` on runs `2..N` of a sequential Colab lane to preserve the streamed data cache (~2 min saved per run).
+3. **Adaptive bottleneck scaling (spawn on demand, `kill` when cleared):** Spawn non-GPU helpers only when a queue forms — `coder` (`workspace:"share"`) for Wave `N+1` Tier-C code/tests, read-only `analyst` / `researcher` (`workspace:"inherit"`) for error audits / pre-GPU mechanism proofs / literature checks, and `verifier` / `eval` for offline evals, soups, or cross-corpus checks.
+4. **Structured board reporting:** Every finished run posts the active profile's primary + guardrail metrics, artifact dir (`experiments/colab/<run_name>/`), and branch/commit hash to the board so other lanes cross-pollinate immediately.
+5. **Remote Colab VM cleanup before worker `kill`:** Killing a swarm worker deletes its local workspace, **not** its remote Colab VM — every Colab lane must drop `--keep` on its final run or explicitly run `colab --auth=oauth2 --config /tmp/colab_<lane>.json stop -s exp-<lane>` before finishing, and the coordinator must verify `colab --auth=oauth2 sessions` reports **0 active VMs** before ending the swarm.
 
 ## Outer meta-loop (Wave reflection every 3–5 runs)
 

@@ -71,21 +71,12 @@ Assign concurrent compute as an **Explore / Exploit / CPU portfolio** so GPUs ne
 4. **Serialized integration onto `master` (coordinator only):**
    - The coordinator collects results into `scripts/itgpt_scoreboard.py`, picks winners, and merges/cherry-picks **one** promoted branch onto `master` at a time, re-running `pre_submit.py --fast` + unit tests + updating `EXPERIMENT_LOG.md`.
 
-### Swarm mode (`/swarm` — optional, for 3+ hour multi-wave sessions)
+### Swarm mode (`itgpt-onset`)
 
-When the user explicitly launches `/swarm` for onset hill-climbing, do **not** lock into a fixed org chart — enforce **strict 1:1 GPU ownership** and scale non-GPU roles dynamically around whatever stage is currently the bottleneck:
+Follow the shared multi-agent protocol and all 5 hard invariants in [SKILL.md § Swarm mode](../SKILL.md#swarm-mode-multi-agent-autoresearch).
 
-**Hard invariants (always):**
-- **Strict 1:1 GPU-to-runner ownership (`workspace:"share"`):** Assign one dedicated runner per active GPU target (e.g. `lane-l4`, `lane-t4`, `lane-local`) with a unique `--session exp-<lane> --state-config /tmp/colab_<lane>.json`. Never run two jobs on the same GPU, and avoid overloading an active GPU runner with non-GPU coding/research that leaves its GPU idle.
-- **Serialized coordination (`master` repo):** The coordinator owns hypothesis routing, `scripts/itgpt_scoreboard.py`, cherry-picks/merges onto `master`, and `EXPERIMENT_LOG.md`. Workers never push to `master` or edit `EXPERIMENT_LOG.md`.
-- **Board reporting:** Every run posts `F1@0.5`, `F1_max`, `±20ms`, `Δshuf`, `Δzero`, key breakdown slices (`16th_off`, `24th`, `intro`, `errors`), and branch/commit hash to the board so other lanes cross-pollinate immediately.
-- **Colab VM cleanup before worker shutdown:** Killing a swarm worker deletes its local workspace but **not** its remote Colab VM — each lane must drop `--keep` on its final run or explicitly `colab --auth=oauth2 --config /tmp/colab_<lane>.json stop -s exp-<lane>` before finishing (without touching untracked external runtimes).
-
-**Adaptive bottleneck scaling (spawn on demand, kill when cleared):**
-- **GPU idle waiting on Tier-C code/tests:** Spawn or dedicate a `coder` (`workspace:"share"`) to implement Wave N+1 features, unit tests, lint/type checks, and `torch.compile` smokes in parallel while GPU runners train.
-- **Hypothesis quality / assumption blind spots:** Spawn a read-only `analyst` / `researcher` (`workspace:"inherit"`) while GPUs train to inspect worst-10 charts and `eval_val_breakdown.json`, verify codebase/cache/data-shape assumptions before GPU launch, search literature, or track multi-seed variance.
-- **Offline eval or landing backlog:** Spawn an `eval` / `verifier` worker for zero-shot cross-dataset evals, `--diagnose_decoding` sweeps, checkpoint-soup checks, or pre-push verification.
-- Keep worker count lean once a backlog clears so coding/research doesn't outrun GPU feedback on stale hypotheses.
+- **Coordinator role (`itgpt-onset`):** Owns `scripts/itgpt_scoreboard.py`, cherry-picks/merges onto `master`, and updates `EXPERIMENT_LOG.md`.
+- **Mandatory board report fields per finished run:** `F1@0.5`, `F1_max`, `±20ms`, `Δshuf`, `Δzero`, key breakdown slices (`16th_off`, `24th`, `intro`, `errors`), artifact dir, and branch/commit hash so other lanes cross-pollinate immediately.
 
 ## Orient
 
