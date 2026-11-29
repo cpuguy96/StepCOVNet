@@ -4,70 +4,54 @@
 
 ![StepCOVNet Header](resources/header_example.gif)
 
-**Audio to StepMania Note Generator using Deep Learning**
+**Deep-learning StepMania / ITGmania chart generation from raw audio.**
 
 [![Pre-submit](https://github.com/cpuguy96/StepCOVNet/actions/workflows/pre-submit.yml/badge.svg)](https://github.com/cpuguy96/StepCOVNet/actions/workflows/pre-submit.yml)
-[![Codacy Badge](https://app.codacy.com/project/badge/Coverage/f9f66f23071c45f194cd6b429f2bb508)](https://app.codacy.com/gh/cpuguy96/StepCOVNet/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_coverage)
-[![Codacy Badge](https://app.codacy.com/project/badge/Grade/f9f66f23071c45f194cd6b429f2bb508)](https://app.codacy.com/gh/cpuguy96/StepCOVNet/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
-[![Python](https://img.shields.io/badge/python-3.13+-blue.svg)](https://www.python.org/downloads/)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Codacy Coverage](https://app.codacy.com/project/badge/Coverage/f9f66f23071c45f194cd6b429f2bb508)](https://app.codacy.com/gh/cpuguy96/StepCOVNet/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_coverage)
+[![Codacy Grade](https://app.codacy.com/project/badge/Grade/f9f66f23071c45f194cd6b429f2bb508)](https://app.codacy.com/gh/cpuguy96/StepCOVNet/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
+[![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-blue.svg)](https://www.python.org/downloads/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg)](https://pytorch.org/)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+
+[Quick Start](#quick-start) · [Architecture](#architecture) · [Training & Evaluation](#training--evaluation) · [Project Layout](#project-layout) · [Contributing](#contributing)
 
 </div>
 
 ---
 
-## 📖 About
+## Highlights
 
-**StepCOVNet** is a deep learning project designed to automatically generate StepMania charts from audio files. It
-utilizes Convolutional Neural Networks (CNNs) and Transformers to detect note onsets and predict arrow patterns,
-allowing rhythm game enthusiasts to create charts for their favorite songs instantly.
+- **Drop-in playable `.sm` song packs** — exports downbeat-aligned StepMania simfiles with copied audio, embedded `#JACKET` art, chorus `#SAMPLESTART` previews, metadata tags, and optional 5-difficulty packs (`Beginner`–`Challenge`) in a single pass.
+- **Built-in neural beat tracking** — self-contained pure-PyTorch **Beat This!** (ISMIR 2024) tracker with attack-transient beat snapping, bar-phase alignment, and automatic offline `librosa` fallback.
+- **Two-stage MERT-grounded pipeline** — Stage-1 48-slot placement (`0.8204` ±20 ms `evF1`, `101%` of oracle `.sm` beats on Fraxtil) paired with Stage-2 step selection (`DDCL` / `ITGPT` / `DDC`) enforcing causal 4-panel hold validity (`0` hold violations, `0` doublesteps).
+- **CLI, Desktop GUI & Cloud Accelerators** — runs locally on CUDA, Apple MPS, CPU, or remotely on Google Colab GPUs and TPUs (`torch_tpu` & `torch_xla`).
 
-## 📑 Table of Contents
+## Architecture
 
-- [Installation](#-installation)
-- [Usage](#-usage)
-  - [Generating Charts](#generating-charts)
-  - [Training Models](#training-models)
-    - [Data Preparation](#data-preparation)
-    - [Training Onset Model](#training-onset-model)
-    - [Training Arrow Model](#training-arrow-model)
-- [Project Structure](#-project-structure)
-- [Contributing](#-contributing)
-- [Credits](#-credits)
-- [License](#-license)
+```mermaid
+flowchart LR
+    A["Raw Audio (.mp3 / .ogg / .flac / .wav)"] --> B["Beat This! + Transient Snap"]
+    B --> C["MERT-v1-95M Cache (SHA-256)"]
+    C --> D["Stage-1 Placement (48-slot ITGPT / DDCL)"]
+    D --> E["Stage-2 Selection (DDCL / ITGPT / DDC + Hold Mask)"]
+    E --> F["Playable .sm Song Folder"]
+```
 
-## 💻 Installation
+## Quick Start
 
-1. **Clone the repository**
+### 1. Install
 
-   ```bash
-   git clone https://github.com/cpuguy96/StepCOVNet.git
-   cd StepCOVNet
-   ```
+```bash
+git clone https://github.com/cpuguy96/StepCOVNet.git
+cd StepCOVNet
+python -m venv venv
+source venv/bin/activate  # Windows: venv\Scripts\activate
+pip install .             # Development extras: pip install .[dev]
+```
 
-2. **Set up a virtual environment (Recommended)**
+### 2. Generate Charts
 
-   ```bash
-   python -m venv venv
-   source venv/bin/activate  # Windows: `venv\Scripts\activate` (after `python -m venv venv`)
-   ```
-
-3. **Install dependencies**
-   ```bash
-   pip install .
-   # For development dependencies
-   pip install .[dev]
-   ```
-
-## 🚀 Usage
-
-### Generating Charts
-
-Generate a StepMania chart (`.sm` or `.txt` format) from an audio file using pre-trained models. If you do not have onset or arrow models yet, omit their paths and they will be downloaded automatically from Google Drive and cached locally.
-
-- **Direct `.sm` & playable song-folder export:** Pass an `--output_file` ending in `.sm` to write a playable StepMania simfile with downbeat-aligned `#OFFSET`, `#BPMS` (single constant BPM for steady tracks, piecewise-constant plateaus for variable-tempo tracks), `#DISPLAYBPM`, automatic chorus `#SAMPLESTART` preview, and auto-read audio metadata (`#TITLE`, `#SUBTITLE`, `#ARTIST`, `#GENRE` from MP3/FLAC/OGG/M4A/WAV tags) directly—or pass `--output_dir` to create a ready-to-play `<output_dir>/<song_title>/` folder containing `<song_title>.sm`, a copy of the audio file, and extracted embedded album art (`#JACKET`) ready to drop straight into `StepMania/Songs/<Pack>/`. `.txt` output remains supported for [`SMDataTools`](https://github.com/jhaco/SMDataTools).
-- **Built-in neural beat tracking (`Beat This!`):** StepCOVNet includes a self-contained pure-PyTorch implementation of Beat This! (ISMIR 2024) with sub-frame parabolic peak refinement (`stepcovnet.beat_this_model`) and an automatic offline fallback to `librosa`. No extra packages are required; pretrained beat-tracker weights (`final0.ckpt`, 77 MB) download and cache automatically on first use.
-- **ITGPT-MERT checkpoints + automatic MERT cache:** Passing an ITGPT-MERT `.pt` checkpoint to `--onset_model_path` automatically runs Beat This! + MERT + 48-slot ITGPT placement end-to-end on raw audio, caching extracted `float32` MERT features by audio SHA-256 hash so regenerating with different difficulty/threshold settings skips MERT extraction.
+**CLI (recommended — exports a ready-to-play song pack folder):**
 
 ```bash
 python scripts/generate.py \
@@ -76,240 +60,159 @@ python scripts/generate.py \
   --output_dir "output/StepMania_Songs"
 ```
 
-| Argument                | Description                                                                                            |
-| :---------------------- | :----------------------------------------------------------------------------------------------------- |
-| `--audio_path`          | Path to the input audio file (`.mp3`, `.wav`, `.ogg`, `.flac`)                                         |
-| `--song_title`          | Title of the song (optional; auto-reads embedded audio title tag or falls back to filename)            |
-| `--bpm`                 | Beats per minute (optional; estimated from audio when omitted)                                         |
-| `--onset_model_path`    | Path to a dense onset or ITGPT-MERT model (`.pt`); optional—omit to download and cache                 |
-| `--arrow_model_path`    | Path to the arrow prediction model (`.pt`); optional—omit to download and cache                        |
-| `--output_file`         | Output path (`.sm` writes a downbeat-aligned StepMania simfile; `.txt` writes plain-text format)       |
-| `--output_dir`          | Export a playable StepMania song folder (`<output_dir>/<song_title>/` with `.sm` + copied audio)       |
-| `--beat_tracker`        | Beat tracker backend: `auto` (built-in `beat_this` with offline `librosa` fallback), `beat_this`, `librosa` |
-| `--snap_beats`          | Align tracked beats to audio attack transients via a constant song-level shift (default ON; `--no-snap_beats` to disable) |
-| `--mert_cache`          | Cache extracted MERT features by audio SHA-256 hash for fast re-runs (default ON; `--no-mert_cache` to disable) |
-| `--target_density`      | Target average steps/beat for density-conditioned ITGPT-MERT models (default `2.0`)                    |
-| `--meter`               | Difficulty meter for meter-conditioned ITGPT checkpoints / `.sm` header (default `10`)                 |
-| `--threshold`           | Onset probability threshold (default `0.5`)                                                            |
-| `--all_difficulties`    | Generate a BPM-adaptive 5-difficulty pack (`Beginner`–`Challenge`) in a single Beat This! + MERT pass  |
-| `--use_post_processing` | Refine legacy dense onset timings with peak-picking                                                    |
-| `--device`              | Compute device (`auto`, `cuda`, `mps`, `cpu`)                                                          |
+Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a standalone file instead of a song folder. Pretrained checkpoints and **Beat This!** weights (`77 MB`) download and cache automatically when omitted, and MERT features are cached by audio SHA-256 hash so re-runs with new difficulty or threshold settings are instant.
 
-#### Generator UI
-
-A simple desktop UI is available to run the generator without the command line: select an input audio file, optionally choose onset (dense or ITGPT-MERT `.pt`) and arrow models—or leave those fields blank to download default models—configure beat tracker (`auto` / `beat_this` / `librosa`), ITGPT target density, onset threshold, transient beat snapping, full 5-difficulty pack generation (`Beginner`–`Challenge`), playable StepMania song-folder export (copies audio + `.sm`), and save as `.sm` or `.txt`. Launch it with:
+**Desktop GUI / Windows Executable:**
 
 ```bash
 python scripts/generate_ui.py
 ```
 
-Onset and arrow model paths are optional; leave them blank to use auto-downloaded default models (same behavior as the CLI). The UI uses the project venv when run from the repo.
+Or download the pre-built standalone Windows bundle: [generate_ui.zip (Google Drive)](https://drive.google.com/file/d/1BmvUCW4fvW8ERkW7_AseaDYq5AhKEF6e/view?usp=drive_link). Leave the model fields blank to auto-download default checkpoints.
 
-**Download**: A pre-built Windows executable is available: [generate_ui.zip (Google Drive)](https://drive.google.com/file/d/1BmvUCW4fvW8ERkW7_AseaDYq5AhKEF6e/view?usp=drive_link). Extract and run; leave the onset/arrow model fields blank to have default models downloaded automatically.
+<details>
+<summary>Full CLI reference (<code>scripts/generate.py</code>)</summary>
 
-#### Building the standalone app
+| Argument | Description |
+| :--- | :--- |
+| `--audio_path` | Input audio file (`.mp3`, `.wav`, `.ogg`, `.flac`) *(required)* |
+| `--output_dir` | Export playable StepMania folder (`<output_dir>/<song_title>/`) with `.sm`, audio, and `#JACKET` |
+| `--output_file` | Write a single chart file (`.sm` or `.txt`); required unless `--output_dir` is set |
+| `--song_title` | Override song title (defaults to embedded audio title tag or filename) |
+| `--bpm` | Override song BPM (estimated automatically when omitted) |
+| `--onset_model_path` | Path to a Stage-1 ITGPT-MERT 48-slot or legacy dense onset `.pt` checkpoint |
+| `--arrow_model_path` | Path to a Stage-2 selection (`DDCL`/`ITGPT`/`DDC`) or legacy arrow `.pt` checkpoint |
+| `--all_difficulties` | Generate a BPM-adaptive 5-difficulty pack (`Beginner`–`Challenge`) in one pass |
+| `--target_density` | Target average steps/beat for density-conditioned Stage-1 checkpoints (default `2.0`) |
+| `--meter` | Difficulty meter for meter-conditioned checkpoints and `.sm` headers (default `10`) |
+| `--threshold` | Onset probability threshold (default `0.5`) |
+| `--beat_tracker` | Beat tracker backend: `auto` (`beat_this` + `librosa` fallback), `beat_this`, `librosa` |
+| `--snap_beats` / `--no-snap_beats` | Align tracked beats to attack transients via constant song offset (default on) |
+| `--mert_cache` / `--no-mert_cache` | Cache extracted MERT features by audio SHA-256 hash (default on) |
+| `--use_post_processing` | Peak-picking post-processing for legacy dense onset models (default `False`) |
+| `--selection_greedy` | Use greedy argmax decoding for Stage-2 selection (default nucleus sampling) |
+| `--selection_temperature` | Sampling temperature for Stage-2 selection (default `1.0`) |
+| `--selection_top_p` | Nucleus sampling `top_p` for Stage-2 selection (default `0.9`) |
+| `--selection_rep_penalty` | ITGPT n-gram repetition penalty base for Stage-2 selection (default `1.07`) |
+| `--seed` | Random seed for Stage-2 selection decoding (default `42`) |
+| `--device` | Compute device (`auto`, `cuda`, `tpu`, `xla`, `mps`, `cpu`) |
 
-You can build a single executable (e.g. `generate_ui.exe` on Windows) so others can run the Generator UI without installing Python or stepcovnet:
+</details>
 
-1. Install the project (editable or from wheel) and the build optional dependency:
-   ```bash
-   pip install -e .
-   pip install .[build]
-   ```
-2. From the **project root**, run PyInstaller with the provided spec:
-   ```bash
-   pyinstaller scripts/generate_ui.spec
-   ```
-   Or run the helper script (from project root or anywhere):
-   ```bash
-   python scripts/build_generate_ui_binary.py
-   ```
-3. The executable will be created under `dist/` (e.g. `dist/generate_ui.exe`). The bundle includes PyTorch, so the file is large and startup may take a few seconds.
-
-### Training Models
-
-Train your own models using the provided scripts.
-
-#### Data Preparation
-
-**Legacy layout (`data/v2`):** Download pre-converted training data from
-[Google Drive](https://drive.google.com/file/d/1YszVRR82hH3nRpp5zAeLrApjiWSxtxvD/view?usp=drive_link)
-(audio + `.txt` charts in `train/` / `val/`).
-
-**Prepared corpus (`data/final_data`):** Raw StepMania packs under `data/raw_data/` can be
-preprocessed into nested `{bundle}/{song}/` directories with audio + `.chart.json`
-(multi-difficulty charts in one JSON). See [DATASET_PREP_PIPELINE.md](docs/research/DATASET_PREP_PIPELINE.md)
-(local doc; `docs/` may be gitignored).
+<details>
+<summary>Building the standalone Windows executable</summary>
 
 ```bash
-# From repository root (activate your project virtual environment first):
 pip install -e .
-python scripts/preprocess_dataset.py \
-  --input-dir data/raw_data \
-  --output-dir data/final_data \
-  --workers 8
-
-python scripts/build_training_index.py \
-  --output-dir data/final_data \
-  --overwrite
+pip install .[build]
+python scripts/build_generate_ui_binary.py  # or: pyinstaller scripts/generate_ui.spec
 ```
 
-Training loaders discover samples via `pairing.list_training_samples(...)` —
-one row per `(audio, chart.json, chart_index)`. For `final_data`, pass
-`training_index.json` (train/val split) to training scripts:
+Outputs a self-contained binary under `dist/` (e.g., `dist/generate_ui.exe`).
+
+</details>
+
+## Training & Evaluation
+
+### 1. Prepare a Dataset
+
+Preprocess raw StepMania packs under `data/raw_data/` into nested `{bundle}/{song}/` directories and build `training_index.json` (see [DATASET_PREP_PIPELINE.md](docs/research/DATASET_PREP_PIPELINE.md)):
 
 ```bash
-python scripts/train_onset.py \
-  --config configs/dense/baseline.json \
-  --training_index_path data/final_data/training_index.json \
-  --model_output_dir models/dense_final_data
+pip install -e .
+python scripts/preprocess_dataset.py --input-dir data/raw_data --output-dir data/final_data --workers 8
+python scripts/build_training_index.py --output-dir data/final_data --overwrite
 ```
 
-Legacy `.txt` pairing still works for `data/v2` (`--train_data_dir` / `--val_data_dir`).
-
-**Manual `.sm` conversion (legacy):** Use [`SMDataTools`](https://github.com/jhaco/SMDataTools)
-to convert `.sm` files into `.txt` if not using the prep pipeline.
-
-#### Training Onset Model
-
-Train the model responsible for detecting when a note should occur. Spectrogram
-normalization is always applied so that training matches the inference pipeline.
-
-**`final_data` (recommended):** use a config + manifest:
+### 2. Extract MERT Features
 
 ```bash
-python scripts/train_onset.py \
-  --config configs/dense/baseline.json \
-  --training_index_path data/final_data/training_index.json \
-  --model_output_dir models/onset
+python scripts/extract_mert_features.py --data_root data/final_data --device cuda
 ```
 
-**Legacy `data/v2` layout:**
+### 3. Train & Evaluate Stage-1 / Stage-2 Models
 
 ```bash
-python scripts/train_onset.py \
-  --train_data_dir data/v2/train \
-  --val_data_dir data/v2/val \
-  --model_output_dir models/onset \
-  --epochs 20
+# Stage-1: 48-slot ITGPT-MERT step placement
+python scripts/train_itgpt_placement.py \
+  --config configs/ddc/itgpt_mert_placement_final_full_cosine32_l2_6_10_16_ema_density_specaug_keep0_beataux015_finedice003_pw115_silneg002.json
+
+# Stage-2: Step selection (DDCL-MERT / ITGPT-MERT / DDC-LSTM)
+python scripts/train_selection.py --config configs/selection/ddc_selection_256u_allpad_plateau80.json
+python scripts/eval_selection.py --checkpoint models/selection/.../best.pt --diagnose_grounding --diagnose_freerun
 ```
 
-On Windows, GPU training auto-dispatches to WSL when scripts use the GPU dispatch helper — see [docs/agents/project-layout.md](docs/agents/project-layout.md).
-
-| Argument                 | Description                              | Default        |
-| :----------------------- | :--------------------------------------- | :------------- |
-| `--config`               | JSON config path (dense baseline)        | Optional       |
-| `--training_index_path`  | `training_index.json` for train/val      | Optional       |
-| `--train_data_dir`       | Training data directory (legacy)         | Required\*     |
-| `--val_data_dir`         | Validation data directory (legacy)       | Required\*     |
-| `--model_output_dir`     | Directory to save the trained model      | Required       |
-| `--epochs`               | Number of training epochs                | From config / `10` |
-| `--callback_root_dir`    | Root directory for logs and checkpoints  | `""`           |
-| `--take_count`           | Number of batches to use (for debugging) | `1`            |
-| `--model_name`           | Custom name for the model                | Auto-generated |
-
-\*Required when not using `--training_index_path` or `--config` dataset paths.
-
-#### Training Arrow Model
-
-Train the model responsible for predicting the arrow pattern (Left, Down, Up, Right) for a given onset.
+### 4. Remote Training on Google Colab (GPU / TPU)
 
 ```bash
-python scripts/train_arrow.py \
-  --train_data_dir data/v2/train \
-  --val_data_dir data/v2/val \
-  --model_output_dir models/arrow \
-  --epochs 20
+# GPU (L4, T4, A100) or TPU (V5E1, V6E1)
+bash scripts/colab_run_remote.sh \
+  --session exp1 --tpu V5E1 --run-name itgpt_tpu \
+  --script scripts/train_selection.py \
+  --config configs/selection/itgpt_mert_pad_ft_fraxtil_orig.json \
+  --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
+  --extra-args "--device tpu"
 ```
 
-| Argument              | Description                              | Default        |
-| :-------------------- | :--------------------------------------- | :------------- |
-| `--train_data_dir`    | Directory containing training data       | Required       |
-| `--val_data_dir`      | Directory containing validation data     | Required       |
-| `--model_output_dir`  | Directory to save the trained model      | Required       |
-| `--epochs`            | Number of training epochs                | `10`           |
-| `--callback_root_dir` | Root directory for logs and checkpoints  | `""`           |
-| `--take_count`        | Number of batches to use (for debugging) | `1`            |
-| `--model_name`        | Custom name for the model                | Auto-generated |
+On Windows, scripts using the GPU dispatch helper automatically forward CUDA workloads to WSL (`bash scripts/wsl_ensure_env.sh` to set up — see [project-layout.md](docs/agents/project-layout.md)).
 
-## 📂 Project Structure
+<details>
+<summary>Legacy <code>data/v2</code> layout & dense frame baselines</summary>
 
-What you get from `git clone` (tracked paths):
+Pre-converted legacy audio + `.txt` charts (`train/` / `val/`) are archived on [Google Drive](https://drive.google.com/file/d/1YszVRR82hH3nRpp5zAeLrApjiWSxtxvD/view?usp=drive_link), or can be converted manually with [`SMDataTools`](https://github.com/jhaco/SMDataTools).
+
+```bash
+python scripts/train_onset.py --train_data_dir data/v2/train --val_data_dir data/v2/val --model_output_dir models/onset --epochs 20
+python scripts/train_arrow.py --train_data_dir data/v2/train --val_data_dir data/v2/val --model_output_dir models/arrow --epochs 20
+```
+
+</details>
+
+## Project Layout
 
 ```text
-stepcovnet/
-├── AGENTS.md
-├── LICENSE
+StepCOVNet/
+├── AGENTS.md                  # Agent documentation map
+├── LICENSE                    # Apache 2.0 license
 ├── README.md
-├── configs/                # JSON experiment configs — see configs/README.md
-├── docs/                   # Research notes + docs/agents/ layout
-├── notebooks/
-├── pre_submit.py           # Local CI mirror (ruff, pyright, tests, notebooks)
-├── resources/              # Images, etc. (e.g. README header GIF)
-├── scripts/                # CLI entry points (28 scripts)
-│   ├── generate.py / generate_ui.py
-│   ├── preprocess_dataset.py / build_training_index.py
-│   ├── train_onset.py / train_onset_event.py / train_arrow.py
-│   ├── eval_dense_onset.py / eval_onset_event_f1.py / eval_spectral_flux_onset.py
-│   ├── extract_mert_features.py / sweep_val_*.py
-│   └── wsl_*.sh            # WSL GPU environment helpers
-├── src/
-│   └── stepcovnet/
-│       ├── dataset_prep/   # Raw simfile → final_data (PRE)
-│       ├── onset_events/   # Event-based onset pipeline
-│       ├── config.py, datasets.py, models.py, trainers.py
-│       ├── pairing.py, generator.py, mel_onset.py, wsl_gpu.py
-│       └── …               # losses, metrics, ssl_features, dense_overfit_eval, …
-├── tests/                  # Unit tests + tests/fixtures/dataset_prep/
-└── pyproject.toml
+├── pre_submit.py              # Local CI mirror (ruff, pyright, pytest, notebooks)
+├── configs/                   # JSON experiment configs (ddc/, selection/, dense/, event/, ...)
+├── docs/                      # Research notes, metrics specs & architecture docs
+├── resources/                 # Demo assets (README header GIF)
+├── scripts/                   # CLI entry points (generate, preprocess, train, eval, colab)
+├── src/stepcovnet/
+│   ├── beat_this_model.py     # Pure-PyTorch Beat This! tracker
+│   ├── beat_tracking.py       # BeatGrid, transient snapping & raw-audio inference
+│   ├── generator.py           # End-to-end .sm / folder / .txt chart export
+│   ├── runtime.py             # Shared CUDA / TPU (torch_tpu & XLA) / MPS / CPU utilities
+│   ├── dataset_prep/          # Raw simfile packs → final_data manifests
+│   ├── ddc/, ddcl/, itgpt/    # Stage-1 placement architectures & evaluators
+│   ├── selection/             # Stage-2 step selection (DDC, DDCL, ITGPT, playability)
+│   └── core/                  # Legacy dense onset, arrow & ONNX export modules
+└── tests/                     # Unit & integration test suite
 ```
 
-**Not in git** (`.gitignore` — you create these locally when training or prepping data):
+*Gitignored local workspace directories created during training/data prep: `data/`, `models/`, `models_wsl/`, `callbacks/`, `experiments/`.*
 
-```text
-data/v2/          # Legacy train/val/test (download or symlink)
-data/raw_data/    # Downloaded simfile packs
-data/final_data/  # Preprocess output (.chart.json, training_index.json)
-models/           # Saved checkpoints
-models_wsl/       # WSL-trained checkpoints
-callbacks/        # TensorBoard / training callbacks
-```
+## Contributing
 
-See [docs/agents/project-layout.md](docs/agents/project-layout.md) for a fuller map of modules and scripts.
-
-## 🤝 Contributing
-
-Contributions are welcome! Please follow these steps:
-
-1. Fork the repository.
-2. Create a new branch (`git checkout -b feature/YourFeature`).
-3. Commit your changes (`git commit -m 'Add some feature'`).
-4. Push to the branch (`git push origin feature/YourFeature`).
-5. Open a Pull Request.
-
-Please ensure your code passes existing tests and linting standards.
-
-Before opening a PR, run the same checks as CI from **repository root**:
+Contributions are welcome! Fork the repo, branch from `master`, and run the local CI gate before opening a PR:
 
 ```bash
-# Quick (ruff + pyright, ~seconds):
-python pre_submit.py --fast
-
-# Full CI mirror before push (~2–4 min):
-python pre_submit.py --skip-install
+python pre_submit.py --fast          # Quick static checks (ruff + pyright)
+python pre_submit.py --skip-install  # Full CI mirror before push
 ```
 
-Optional: `pre-commit install --install-hooks --hook-type pre-commit` runs ruff on commit only (no full test suite on push).
+Optional commit hook: `pre-commit install --install-hooks --hook-type pre-commit`.
+WSL GPU setup (Windows): `bash scripts/wsl_ensure_env.sh && source scripts/wsl_gpu_env.sh`.
 
-**WSL GPU setup** (any clone): `bash scripts/wsl_ensure_env.sh` then `source scripts/wsl_gpu_env.sh` — see `scripts/wsl_*.sh`.
+## Credits
 
-## 🌟 Credits
+- **Core Research & Architectures:** [Dance Dance Convolution](https://arxiv.org/pdf/1703.06891.pdf), [DDCL](https://arxiv.org/abs/2507.01644), and [ITGPT](https://arxiv.org/abs/2607.14148)
+- **Neural Beat Tracking:** Adapted from [Beat This!](https://github.com/CPJKU/beat_this) (Foscarin, Schlüter, & Widmer, ISMIR 2024; MIT License)
+- **Legacy Onset Foundation:** Derived from [musical-onset-efficient](https://github.com/ronggong/musical-onset-efficient)
+- **Collaboration:** Special thanks to [Jhaco](https://github.com/jhaco) for support and collaboration
 
-- **Inspiration**: [Dance Dance Convolution](https://arxiv.org/pdf/1703.06891.pdf), [DDCL](https://arxiv.org/abs/2507.01644), and [ITGPT](https://arxiv.org/abs/2607.14148)
-- **Neural Beat Tracking**: Pure-PyTorch inference module adapted from [Beat This!](https://github.com/CPJKU/beat_this) (Foscarin, Schlüter, & Widmer, ISMIR 2024; MIT License)
-- **Base Code**: Derived from [musical-onset-efficient](https://github.com/ronggong/musical-onset-efficient)
-- **Collaboration**: Special thanks to [Jhaco](https://github.com/jhaco) for support and collaboration.
+## License
 
-## 📄 License
-
-This project is licensed under the Apache 2.0 License - see the [LICENSE](LICENSE) file for details.
+Licensed under the [Apache 2.0 License](LICENSE).
