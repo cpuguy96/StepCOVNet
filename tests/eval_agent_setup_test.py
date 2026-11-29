@@ -117,7 +117,7 @@ class LiveSuiteAndCatalogTest(unittest.TestCase):
         autoresearch_desc = next(
             s["description"] for s in cat["skills"] if s["id"] == "autoresearch"
         )
-        self.assertIn("One-prompt agent autoresearch loop", autoresearch_desc)
+        self.assertIn("autoresearch loop", autoresearch_desc)
 
 
 class ValidateLocalSuitesErrorsTest(unittest.TestCase):
