@@ -1,0 +1,536 @@
+"""PyTorch training loop for Stage-2 step selection (DDC, DDCL, ITGPT)."""
+
+from __future__ import annotations
+
+import json
+import math
+import pathlib
+import queue
+import threading
+import time
+from collections.abc import Iterator
+from typing import Any
+
+import numpy as np
+import torch
+from torch import nn
+
+from stepcovnet import runtime
+from stepcovnet.selection import (
+    config,
+    constants,
+    datasets,
+    evaluation,
+    losses,
+    models,
+)
+
+
+def _iter_prefetched_batches(
+    train_charts: list[datasets.SelectionChart],
+    ds_cfg: config.SelectionDatasetConfig,
+    rng: np.random.Generator,
+    train_weights: np.ndarray,
+    *,
+    steps_per_epoch: int,
+    is_ddcl: bool,
+    pin_memory: bool,
+    prefetch_size: int = 4,
+) -> Iterator[dict[str, torch.Tensor]]:
+    """Prefetch deterministic CPU batches on a background thread.
+
+    Uses a single producer thread driving ``rng`` sequentially so batch order
+    and random draws remain 100% identical to synchronous sampling while
+    overlapping CPU window extraction with GPU forward/backward compute.
+
+    Args:
+        train_charts: Training charts.
+        ds_cfg: Selection dataset configuration.
+        rng: NumPy random generator advanced sequentially by the producer.
+        train_weights: Step-count-proportional sampling probabilities.
+        steps_per_epoch: Number of batches to yield for the epoch.
+        is_ddcl: Use ``sample_ddcl_batch`` when True, else ``sample_sequence_batch``.
+        pin_memory: Pin host tensors for faster async H2D copies on CUDA.
+        prefetch_size: Maximum queued batches ahead of the GPU loop.
+
+    Yields:
+        dict[str, torch.Tensor]: Batch dictionaries mapping tensor names to host tensors.
+
+    Raises:
+        RuntimeError: If the background prefetch thread fails.
+    """
+    buf: queue.Queue[dict[str, torch.Tensor] | BaseException | None] = queue.Queue(
+        maxsize=max(1, int(prefetch_size))
+    )
+    stop_event = threading.Event()
+
+    def _producer() -> None:
+        try:
+            for _ in range(int(steps_per_epoch)):
+                if stop_event.is_set():
+                    break
+                raw = (
+                    datasets.sample_ddcl_batch(
+                        train_charts, ds_cfg, rng, chart_weights=train_weights
+                    )
+                    if is_ddcl
+                    else datasets.sample_sequence_batch(
+                        train_charts, ds_cfg, rng, chart_weights=train_weights
+                    )
+                )
+                tensors = {
+                    k: (
+                        torch.from_numpy(v).pin_memory()
+                        if pin_memory
+                        else torch.from_numpy(v)
+                    )
+                    for k, v in raw.items()
+                }
+                buf.put(tensors)
+        except BaseException as exc:  # pragma: no cover - propagated to caller
+            buf.put(exc)
+        finally:
+            buf.put(None)
+
+    worker = threading.Thread(target=_producer, daemon=True)
+    worker.start()
+    try:
+        while True:
+            item = buf.get()
+            if item is None:
+                break
+            if isinstance(item, BaseException):
+                raise RuntimeError("Batch prefetch worker failed") from item
+            yield item
+    finally:
+        stop_event.set()
+        while not buf.empty():
+            try:
+                buf.get_nowait()
+            except queue.Empty:
+                break
+        worker.join(timeout=5.0)
+
+
+def _resolve_steps_per_epoch(
+    train_charts: list[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+) -> int:
+    """Determine optimizer steps per epoch when ``steps_per_epoch == 0``.
+
+    Args:
+        train_charts: Loaded training charts.
+        experiment: Full selection experiment configuration.
+
+    Returns:
+        Positive integer number of optimizer steps per epoch.
+    """
+    if experiment.run.steps_per_epoch > 0:
+        return int(experiment.run.steps_per_epoch)
+    total_steps = sum(c.n_steps for c in train_charts)
+    bs = int(experiment.dataset.batch_size)
+    if experiment.model.model_type == constants.MODEL_TYPE_DDCL:
+        return max(1, min(400, math.ceil(total_steps / max(1, bs))))
+    ctx = int(experiment.dataset.context_len)
+    est_windows = max(len(train_charts), math.ceil(total_steps / max(1, ctx)))
+    return max(1, math.ceil(est_windows / max(1, bs)))
+
+
+def _cosine_lr(
+    epoch: int,
+    total_epochs: int,
+    base_lr: float,
+    min_lr: float,
+    warmup_epochs: int,
+) -> float:
+    """Compute warmup + cosine LR for 0-based ``epoch``.
+
+    Args:
+        epoch: Zero-based epoch index.
+        total_epochs: Total scheduled training epochs.
+        base_lr: Peak learning rate after warmup.
+        min_lr: Minimum learning rate at the end of cosine decay.
+        warmup_epochs: Number of linear warmup epochs.
+
+    Returns:
+        Learning rate for ``epoch``.
+    """
+    if warmup_epochs > 0 and epoch < warmup_epochs:
+        return base_lr * float(epoch + 1) / float(warmup_epochs)
+    span = max(1, total_epochs - warmup_epochs)
+    progress = min(1.0, max(0.0, float(epoch - warmup_epochs) / float(span)))
+    return min_lr + 0.5 * (base_lr - min_lr) * (1.0 + math.cos(math.pi * progress))
+
+
+def train_selection(
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: str | torch.device | None = None,
+    precision: str | None = None,
+    compile_model: bool = False,
+) -> dict[str, Any]:
+    """Train a Stage-2 step selection model and save checkpoints + val metrics.
+
+    Args:
+        experiment: Full selection experiment configuration.
+        device: Target device (``"auto"``, ``"cuda"``, ``"cpu"``, ...).
+        precision: Optional precision override (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
+        compile_model: Enable ``torch.compile`` on the training model.
+
+    Returns:
+        Summary dictionary with best validation metrics and checkpoint paths.
+    """
+    run_cfg = experiment.run
+    ds_cfg = experiment.dataset
+    mc_cfg = experiment.model
+
+    runtime.set_seed(run_cfg.seed)
+    target_device = runtime.resolve_device(device)
+    runtime.configure_cuda_performance(target_device)
+
+    eff_precision = (
+        precision
+        if precision is not None
+        else ("auto" if run_cfg.mixed_precision else "fp32")
+    )
+    amp_dtype = runtime.resolve_amp_dtype(eff_precision, target_device)
+    use_scaler = amp_dtype == torch.float16 and target_device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+
+    train_charts = datasets.load_selection_split(ds_cfg, split="train")
+    val_charts = datasets.load_selection_split(ds_cfg, split="val")
+    train_weights = datasets.chart_sampling_weights(train_charts)
+
+    model = models.build_selection_model(experiment)
+    if run_cfg.init_weights_path:
+        loaded_m, _loaded_cfg, _extra = models.load_selection_checkpoint(
+            run_cfg.init_weights_path, device="cpu"
+        )
+        model.load_state_dict(loaded_m.state_dict(), strict=True)
+    model.to(target_device)
+
+    train_model: nn.Module = model
+    if compile_model and hasattr(torch, "compile"):
+        train_model = torch.compile(model)  # type: ignore[assignment]
+
+    ema = (
+        runtime.ModelEMA(model, momentum=run_cfg.ema_momentum)
+        if run_cfg.use_ema
+        else None
+    )
+    optimizer_kwargs: dict[str, Any] = {
+        "lr": float(run_cfg.learning_rate),
+        "weight_decay": float(run_cfg.weight_decay),
+    }
+    if target_device.type == "cuda":
+        optimizer_kwargs["fused"] = True
+    optimizer = torch.optim.AdamW(model.parameters(), **optimizer_kwargs)
+
+    out_dir = (
+        pathlib.Path(run_cfg.model_output_dir)
+        if run_cfg.model_output_dir
+        else pathlib.Path("_tmp/selection_run")
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    experiment.to_json(out_dir / "config.json")
+
+    log_dir = pathlib.Path(run_cfg.log_dir) if run_cfg.log_dir else out_dir / "tb"
+    writer = runtime.create_summary_writer(log_dir)
+
+    steps_per_epoch = _resolve_steps_per_epoch(train_charts, experiment)
+    total_opt_steps = int(run_cfg.epoch) * steps_per_epoch
+
+    start_epoch = 0
+    global_step = 0
+    best_val_loss = float("inf")
+    best_val_acc = -1.0
+    plateau_bad_evals = 0
+    best_report: dict[str, Any] = {}
+    resume_path = out_dir / "resume_state.pt"
+
+    if run_cfg.resume and resume_path.is_file():
+        state = torch.load(resume_path, map_location=target_device, weights_only=False)
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        if ema is not None and "ema" in state:
+            ema.load_state_dict(state["ema"])
+        start_epoch = int(state.get("epoch", 0))
+        global_step = int(state.get("global_step", 0))
+        best_val_loss = float(state.get("best_val_loss", float("inf")))
+        best_val_acc = float(state.get("best_val_acc", -1.0))
+        plateau_bad_evals = int(state.get("plateau_bad_evals", 0))
+
+    n_params = sum(p.numel() for p in model.parameters())
+    print(
+        f"[selection] model={mc_cfg.model_type} audio={ds_cfg.audio_feature_type} "
+        f"params={n_params:,} train_charts={len(train_charts)} "
+        f"val_charts={len(val_charts)} steps/ep={steps_per_epoch} "
+        f"device={target_device} amp={amp_dtype} compile={bool(compile_model)}",
+        flush=True,
+    )
+
+    rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
+    is_ddcl = mc_cfg.model_type == constants.MODEL_TYPE_DDCL
+    is_itgpt = mc_cfg.model_type == constants.MODEL_TYPE_ITGPT
+    pin_mem = target_device.type == "cuda"
+
+    try:
+        for epoch in range(start_epoch, int(run_cfg.epoch)):
+            t0 = time.perf_counter()
+            if run_cfg.lr_schedule == constants.LR_SCHEDULE_COSINE:
+                lr_now = _cosine_lr(
+                    epoch,
+                    int(run_cfg.epoch),
+                    float(run_cfg.learning_rate),
+                    float(run_cfg.min_lr),
+                    int(run_cfg.warmup_epochs),
+                )
+                for pg in optimizer.param_groups:
+                    pg["lr"] = lr_now
+
+            train_model.train()
+            tr_total_sum = 0.0
+            tr_ce_sum = 0.0
+
+            batch_iter = _iter_prefetched_batches(
+                train_charts,
+                ds_cfg,
+                rng,
+                train_weights,
+                steps_per_epoch=steps_per_epoch,
+                is_ddcl=is_ddcl,
+                pin_memory=pin_mem,
+            )
+            for batch in batch_iter:
+                prev_t = batch["prev_tokens"].to(target_device, non_blocking=True)
+                aux_t = batch["aux"].to(target_device, non_blocking=True)
+                targets_t = batch["targets"].to(target_device, non_blocking=True)
+
+                step_aux_t = aux_t
+                if is_itgpt and mc_cfg.history_dropout_max > 0.0:
+                    warm = max(1, int(mc_cfg.history_dropout_warmup_steps))
+                    drop_p = float(mc_cfg.history_dropout_max) * min(
+                        1.0, float(global_step) / float(warm)
+                    )
+                    if drop_p > 0.0 and int(prev_t.shape[1]) > 1:
+                        drop_mask = (
+                            torch.rand(prev_t.shape, device=target_device) < drop_p
+                        )
+                        drop_mask[:, 0] = False
+                        drop_mask = drop_mask & (prev_t != constants.START_TOKEN_ID)
+                        prev_t = prev_t.masked_fill(drop_mask, constants.START_TOKEN_ID)
+                        step_aux_t = aux_t.masked_fill(drop_mask.unsqueeze(-1), 0.0)
+
+                optimizer.zero_grad(set_to_none=True)
+                with runtime.autocast_context(target_device, amp_dtype):
+                    if is_ddcl:
+                        kwargs: dict[str, Any] = {}
+                        if "past_audio" in batch:
+                            kwargs["past_audio"] = batch["past_audio"].to(
+                                target_device, non_blocking=True
+                            )
+                            kwargs["future_audio"] = batch["future_audio"].to(
+                                target_device, non_blocking=True
+                            )
+                        out = train_model(prev_t, aux_t, **kwargs)
+                        total_loss, step0_loss = losses.compute_selection_loss(
+                            out["logits"],
+                            targets_t,
+                            label_smoothing=run_cfg.label_smoothing,
+                        )
+                    elif is_itgpt:
+                        valid_t = batch["valid_mask"].to(
+                            target_device, non_blocking=True
+                        )
+                        aud_t = (
+                            batch["step_audio"].to(target_device, non_blocking=True)
+                            if "step_audio" in batch
+                            else None
+                        )
+                        out = train_model(
+                            prev_t,
+                            aux_t,
+                            step_aux=step_aux_t,
+                            step_audio=aud_t,
+                            valid_mask=valid_t,
+                            return_future=(mc_cfg.prophetnet_horizons > 1),
+                        )
+                        h_weights = losses.prophetnet_horizon_weights(
+                            global_step,
+                            total_opt_steps,
+                            mc_cfg.prophetnet_horizons,
+                        )
+                        total_loss, step0_loss = losses.compute_selection_loss(
+                            out["logits"],
+                            targets_t,
+                            future_logits=out.get("future_logits"),
+                            horizon_weights=h_weights,
+                            vq_loss=out.get("vq_loss"),
+                            label_smoothing=run_cfg.label_smoothing,
+                        )
+                    else:
+                        out = train_model(prev_t, aux_t)
+                        total_loss, step0_loss = losses.compute_selection_loss(
+                            out["logits"],
+                            targets_t,
+                            label_smoothing=run_cfg.label_smoothing,
+                        )
+
+                if use_scaler:
+                    scaler.scale(total_loss).backward()
+                    scaler.unscale_(optimizer)
+                    if run_cfg.clipnorm > 0.0:
+                        nn.utils.clip_grad_norm_(model.parameters(), run_cfg.clipnorm)
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    total_loss.backward()
+                    if run_cfg.clipnorm > 0.0:
+                        nn.utils.clip_grad_norm_(model.parameters(), run_cfg.clipnorm)
+                    optimizer.step()
+
+                if ema is not None:
+                    ema.update(model)
+
+                tr_total_sum += float(total_loss.detach().cpu().item())
+                tr_ce_sum += float(step0_loss.detach().cpu().item())
+                global_step += 1
+
+            tr_total = tr_total_sum / float(steps_per_epoch)
+            tr_ce = tr_ce_sum / float(steps_per_epoch)
+            cur_lr = float(optimizer.param_groups[0]["lr"])
+            writer.add_scalar("train/total_loss", tr_total, epoch + 1)
+            writer.add_scalar("train/step0_ce", tr_ce, epoch + 1)
+            writer.add_scalar("train/lr", cur_lr, epoch + 1)
+
+            should_eval = (
+                ((epoch + 1) % max(1, int(run_cfg.eval_every_epochs)) == 0)
+                or (epoch + 1 == int(run_cfg.epoch))
+                or (epoch == 0)
+            )
+            elapsed = time.perf_counter() - t0
+            if should_eval:
+                if ema is not None:
+                    ema.apply_shadow(model)
+                val_report = evaluation.evaluate_selection_charts(
+                    model,
+                    val_charts,
+                    experiment,
+                    device=target_device,
+                    audio_corruption=constants.GROUNDING_NONE,
+                    seed=run_cfg.seed,
+                )
+                micro = val_report["micro"]
+                macro = val_report["macro"]
+                v_loss = float(micro["loss"])
+                v_acc = float(micro["top1_acc"])
+                v_hold = float(micro["hold_acc"])
+
+                writer.add_scalar("val/loss", v_loss, epoch + 1)
+                writer.add_scalar("val/ppl", float(micro["ppl"]), epoch + 1)
+                writer.add_scalar("val/top1_acc", v_acc, epoch + 1)
+                writer.add_scalar("val/top2_acc", float(micro["top2_acc"]), epoch + 1)
+                writer.add_scalar("val/hold_acc", v_hold, epoch + 1)
+                writer.add_scalar("val/step_acc", float(micro["step_acc"]), epoch + 1)
+                writer.add_scalar(
+                    "val/macro_top1_acc", float(macro["top1_acc"]), epoch + 1
+                )
+
+                improved_loss = v_loss < best_val_loss - 1e-6
+                if improved_loss:
+                    best_val_loss = v_loss
+                    plateau_bad_evals = 0
+                    models.save_selection_checkpoint(
+                        model,
+                        experiment,
+                        out_dir / "best.pt",
+                        extra={
+                            "epoch": epoch + 1,
+                            "val_micro": micro,
+                            "val_macro": macro,
+                        },
+                    )
+                else:
+                    plateau_bad_evals += 1
+                    if (
+                        run_cfg.lr_schedule == constants.LR_SCHEDULE_PLATEAU
+                        and plateau_bad_evals >= int(run_cfg.plateau_patience)
+                    ):
+                        plateau_bad_evals = 0
+                        for pg in optimizer.param_groups:
+                            pg["lr"] = max(
+                                float(run_cfg.min_lr),
+                                float(pg["lr"]) * float(run_cfg.plateau_factor),
+                            )
+
+                if v_acc > best_val_acc:
+                    best_val_acc = v_acc
+                    best_report = val_report
+                    models.save_selection_checkpoint(
+                        model,
+                        experiment,
+                        out_dir / "best_acc.pt",
+                        extra={
+                            "epoch": epoch + 1,
+                            "val_micro": micro,
+                            "val_macro": macro,
+                        },
+                    )
+
+                if ema is not None:
+                    ema.restore(model)
+
+                print(
+                    f"[ep {epoch + 1:03d}/{run_cfg.epoch:03d}] "
+                    f"tr_ce={tr_ce:.4f} val_loss={v_loss:.4f} ppl={micro['ppl']:.3f} "
+                    f"acc={v_acc:.4f} top2={micro['top2_acc']:.4f} "
+                    f"hold={v_hold:.4f} step={micro['step_acc']:.4f} "
+                    f"macro_acc={macro['top1_acc']:.4f} lr={cur_lr:.2e} "
+                    f"({elapsed:.1f}s)",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[ep {epoch + 1:03d}/{run_cfg.epoch:03d}] "
+                    f"tr_loss={tr_total:.4f} tr_ce={tr_ce:.4f} lr={cur_lr:.2e} "
+                    f"({elapsed:.1f}s)",
+                    flush=True,
+                )
+
+            resume_payload: dict[str, Any] = {
+                "epoch": epoch + 1,
+                "global_step": global_step,
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "best_val_loss": best_val_loss,
+                "best_val_acc": best_val_acc,
+                "plateau_bad_evals": plateau_bad_evals,
+            }
+            if ema is not None:
+                resume_payload["ema"] = ema.state_dict()
+            torch.save(resume_payload, resume_path)
+
+        if ema is not None:
+            ema.apply_shadow(model)
+        models.save_selection_checkpoint(
+            model,
+            experiment,
+            out_dir / "last.pt",
+            extra={"epoch": int(run_cfg.epoch)},
+        )
+        if ema is not None:
+            ema.restore(model)
+
+        summary = {
+            "best_val_loss": best_val_loss,
+            "best_val_acc": best_val_acc,
+            "best_report": best_report,
+            "output_dir": str(out_dir),
+        }
+        with (out_dir / "val_metrics.json").open("w", encoding="utf-8") as handle:
+            json.dump(summary, handle, indent=2)
+            handle.write("\n")
+        return summary
+    finally:
+        writer.close()

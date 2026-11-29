@@ -1,0 +1,410 @@
+"""JSON-serializable experiment configuration for Stage-2 step selection."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import pathlib
+from typing import Any
+
+from stepcovnet.selection import constants
+
+
+@dataclasses.dataclass
+class SelectionDatasetConfig:
+    """Dataset and feature settings for step selection training and eval.
+
+    Attributes:
+        training_index_path: Path to ``training_index_standard.json``.
+        data_root: Optional override for the dataset root directory.
+        audio_feature_type: Step audio source (``none``, ``mel``, ``mert``).
+        mert_features_dir: Optional directory for cached ``.mert.npy`` files.
+        mert_file_suffix: Filename suffix for MERT caches (default ``.mert.npy``).
+        audio_radius: Past/future frames around each placed step
+            (``2*radius + 1`` frames; ``10`` for ITGPT 21-frame, ``7`` for DDCL).
+        context_len: Step sequence window length (``64`` DDC/DDCL, ``500`` ITGPT).
+        mirror_augment: Apply 4-way panel mirror augmentation during training.
+        mirror_modes: Allowed mirror symmetry IDs during training.
+        use_beat_phase: Include real-valued beat phase ``beat % 1.0`` feature.
+        use_hold_state_input: Include causal 4-panel ``FREE/HOLDING`` input state.
+        use_difficulty_input: Include chart meter and BPM conditioning features.
+        ddcl_audio_steps: Past and future step counts for DDCL ConvLSTM branches.
+        max_train_songs: Cap unique training songs (``-1`` keeps all).
+        max_val_songs: Cap unique validation songs (``-1`` keeps all).
+        batch_size: Mini-batch size (windows per batch for DDC/ITGPT, target
+            steps per batch for DDCL).
+        lazy_audio_cache_size: Max songs cached in host RAM for audio gathering.
+        audio_cache_dtype: Host RAM dtype for cached song audio (``float16`` or
+            ``float32``).
+    """
+
+    training_index_path: str
+    data_root: str = ""
+    audio_feature_type: str = constants.AUDIO_TYPE_NONE
+    mert_features_dir: str = ""
+    mert_file_suffix: str = ".mert.npy"
+    audio_radius: int = constants.ITGPT_AUDIO_RADIUS
+    context_len: int = constants.DDC_CONTEXT_LEN
+    mirror_augment: bool = True
+    mirror_modes: tuple[int, ...] = constants.MIRROR_MODES
+    use_beat_phase: bool = True
+    use_hold_state_input: bool = False
+    use_difficulty_input: bool = False
+    ddcl_audio_steps: int = constants.DDCL_AUDIO_STEPS
+    max_train_songs: int = -1
+    max_val_songs: int = -1
+    batch_size: int = 64
+    lazy_audio_cache_size: int = 128
+    audio_cache_dtype: str = "float16"
+
+    def __post_init__(self) -> None:
+        self.audio_feature_type = str(self.audio_feature_type).strip().lower()
+        if self.audio_feature_type not in constants.VALID_AUDIO_TYPES:
+            raise ValueError(
+                f"audio_feature_type must be in {constants.VALID_AUDIO_TYPES}, "
+                f"got {self.audio_feature_type!r}"
+            )
+        self.audio_radius = int(self.audio_radius)
+        if self.audio_radius < 0:
+            raise ValueError(f"audio_radius must be >= 0, got {self.audio_radius}")
+        self.context_len = int(self.context_len)
+        if self.context_len < 1:
+            raise ValueError(f"context_len must be >= 1, got {self.context_len}")
+        self.mirror_modes = tuple(int(m) for m in self.mirror_modes)
+        if not self.mirror_modes or any(
+            m not in constants.MIRROR_MODES for m in self.mirror_modes
+        ):
+            raise ValueError(
+                f"mirror_modes must be non-empty subset of {constants.MIRROR_MODES}, "
+                f"got {self.mirror_modes!r}"
+            )
+        self.ddcl_audio_steps = int(self.ddcl_audio_steps)
+        if self.ddcl_audio_steps < 1:
+            raise ValueError(
+                f"ddcl_audio_steps must be >= 1, got {self.ddcl_audio_steps}"
+            )
+        self.batch_size = int(self.batch_size)
+        if self.batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {self.batch_size}")
+        self.audio_cache_dtype = str(self.audio_cache_dtype).strip().lower()
+        if self.audio_cache_dtype not in ("float16", "float32"):
+            raise ValueError(
+                f"audio_cache_dtype must be 'float16' or 'float32', "
+                f"got {self.audio_cache_dtype!r}"
+            )
+
+    @property
+    def aux_dim(self) -> int:
+        """Return per-step auxiliary scalar feature dimension."""
+        dim = 2  # delta_beat_prev, delta_beat_next
+        if self.use_beat_phase:
+            dim += 1
+        if self.use_hold_state_input:
+            dim += constants.N_PANELS
+        if self.use_difficulty_input:
+            dim += 2  # normalized meter, normalized bpm
+        return dim
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialize dataset settings to a JSON-compatible dict.
+
+        Returns:
+            Serialized dataset configuration mapping.
+        """
+        data = dataclasses.asdict(self)
+        data["mirror_modes"] = list(self.mirror_modes)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SelectionDatasetConfig:
+        """Deserialize dataset settings from a dictionary.
+
+        Args:
+            data: Raw configuration dictionary.
+
+        Returns:
+            Validated :class:`SelectionDatasetConfig`.
+        """
+        payload = dict(data)
+        if "mirror_modes" in payload:
+            payload["mirror_modes"] = tuple(int(m) for m in payload["mirror_modes"])
+        return cls(**payload)
+
+
+@dataclasses.dataclass
+class SelectionModelConfig:
+    """Architecture hyperparameters for DDC, DDCL, and ITGPT step selection.
+
+    Attributes:
+        model_type: Backbone family (``ddc_lstm``, ``ddcl_convlstm``,
+            ``itgpt_transformer``).
+        lstm_units: LSTM hidden size for DDC (``128``) and DDCL (``256``).
+        lstm_layers: Number of stacked LSTM layers (paper: ``2``).
+        dropout_rate: Primary dropout rate (DDC: ``0.5``, ITGPT: ``0.1``).
+        use_bag_of_arrows: Use 17-dim DDC bag-of-arrows input instead of a
+            learned token embedding for LSTM models.
+        convlstm_filters: Two-layer ConvLSTM filter counts for DDCL (``8, 16``).
+        fc_dims: Post-concatenation MLP hidden dims for DDCL (``512, 256``).
+        fc_dropout: Dropout after each DDCL FC layer (``0.5``).
+        lstm_dropout: Dropout after DDCL LSTM layers (``0.2``).
+        use_cnn_audio: Replace DDCL ConvLSTM branches with center-step CNN
+            (recreates the ``DDC + CNN`` ablation from DDCL Table 2).
+        d_model: Transformer width for ITGPT (``256``).
+        n_heads: Attention head count for ITGPT (``8``).
+        n_audio_layers: Self-attention layers over per-step encoded audio (``2``).
+        n_pre_cross_layers: Causal self-attention layers before cross-attn (``6``).
+        n_cross_layers: Step-to-audio cross-attention layers (``2``).
+        n_post_cross_layers: Causal self-attention layers after cross-attn (``6``).
+        cnn_hidden: Base CNN channels for ITGPT log-mel encoder (``32``; final
+            conv produces ``4 * cnn_hidden = d_model // 2``).
+        use_rvq: Enable 4-codebook SoundStream-style RVQ in ITGPT audio encoder.
+        rvq_num_quantizers: Number of residual codebooks (ITGPT: ``4``).
+        rvq_codebook_size: Entries per codebook (``256``).
+        rvq_commitment_weight: Commitment loss weight (``0.25``).
+        use_small_audio_encoder: Use ``ITGPTs`` convolutional downsampler
+            instead of RVQ + local Transformer encoder.
+        prophetnet_horizons: Number of multi-step prediction heads during
+            training (ITGPT: ``4``; ``1`` disables ProphetNet curriculum).
+        history_dropout_max: Maximum fraction of step history blanked during
+            training (ITGPT: ``0.2``).
+        history_dropout_warmup_steps: Optimizer steps to linearly ramp step
+            history dropout from ``0`` to ``history_dropout_max``.
+    """
+
+    model_type: str = constants.MODEL_TYPE_DDC
+    lstm_units: int = 128
+    lstm_layers: int = 2
+    dropout_rate: float = 0.5
+    use_bag_of_arrows: bool = True
+    convlstm_filters: tuple[int, int] = (8, 16)
+    fc_dims: tuple[int, int] = (512, 256)
+    fc_dropout: float = 0.5
+    lstm_dropout: float = 0.2
+    use_cnn_audio: bool = False
+    d_model: int = 256
+    n_heads: int = 8
+    n_audio_layers: int = 2
+    n_pre_cross_layers: int = 6
+    n_cross_layers: int = 2
+    n_post_cross_layers: int = 6
+    cnn_hidden: int = 32
+    use_rvq: bool = True
+    rvq_num_quantizers: int = 4
+    rvq_codebook_size: int = 256
+    rvq_commitment_weight: float = 0.25
+    use_small_audio_encoder: bool = False
+    prophetnet_horizons: int = constants.ITGPT_PROPHETNET_HORIZONS
+    history_dropout_max: float = 0.2
+    history_dropout_warmup_steps: int = 2000
+
+    def __post_init__(self) -> None:
+        self.model_type = str(self.model_type).strip().lower()
+        if self.model_type not in constants.VALID_MODEL_TYPES:
+            raise ValueError(
+                f"model_type must be in {constants.VALID_MODEL_TYPES}, "
+                f"got {self.model_type!r}"
+            )
+        self.convlstm_filters = (
+            int(self.convlstm_filters[0]),
+            int(self.convlstm_filters[1]),
+        )
+        self.fc_dims = (int(self.fc_dims[0]), int(self.fc_dims[1]))
+        if self.d_model % self.n_heads != 0:
+            raise ValueError(
+                f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})"
+            )
+        if self.prophetnet_horizons < 1:
+            raise ValueError(
+                f"prophetnet_horizons must be >= 1, got {self.prophetnet_horizons}"
+            )
+        if not 0.0 <= self.history_dropout_max < 1.0:
+            raise ValueError(
+                f"history_dropout_max must be in [0, 1), got {self.history_dropout_max}"
+            )
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialize model settings to a JSON-compatible dict.
+
+        Returns:
+            Serialized model configuration mapping.
+        """
+        data = dataclasses.asdict(self)
+        data["convlstm_filters"] = list(self.convlstm_filters)
+        data["fc_dims"] = list(self.fc_dims)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SelectionModelConfig:
+        """Deserialize model settings from a dictionary.
+
+        Args:
+            data: Raw configuration dictionary.
+
+        Returns:
+            Validated :class:`SelectionModelConfig`.
+        """
+        payload = dict(data)
+        if "convlstm_filters" in payload:
+            vals = payload["convlstm_filters"]
+            payload["convlstm_filters"] = (int(vals[0]), int(vals[1]))
+        if "fc_dims" in payload:
+            vals = payload["fc_dims"]
+            payload["fc_dims"] = (int(vals[0]), int(vals[1]))
+        return cls(**payload)
+
+
+@dataclasses.dataclass
+class SelectionRunConfig:
+    """Training loop, optimizer, scheduling, and checkpoint settings.
+
+    Attributes:
+        epoch: Total training epochs.
+        steps_per_epoch: Optimizer steps per epoch (``0`` = one full pass over
+            chart windows; DDCL uses ``400``).
+        learning_rate: Initial learning rate.
+        weight_decay: AdamW decoupled weight decay.
+        lr_schedule: LR scheduler (``plateau``, ``cosine``, ``constant``).
+        plateau_factor: Multiplicative decay factor for ``plateau`` schedule.
+        plateau_patience: Validation eval patience for ``plateau`` schedule.
+        min_lr: Lower bound on learning rate.
+        warmup_epochs: Linear LR warmup epochs for ``cosine`` schedule.
+        clipnorm: Gradient L2 norm clip (``<= 0`` disables).
+        label_smoothing: Optional cross-entropy label smoothing in ``[0, 1)``.
+        use_ema: Maintain EMA weights during training.
+        ema_momentum: EMA decay momentum.
+        mixed_precision: Use CUDA autocast (``bf16`` on Ampere+, ``fp16`` on T4).
+        seed: Reproducibility seed.
+        eval_every_epochs: Run full validation evaluation every N epochs.
+        model_output_dir: Directory for saved checkpoints and metrics JSON.
+        log_dir: Optional TensorBoard log directory.
+        resume: Resume from ``resume_state.pt`` when present.
+        init_weights_path: Optional pretrained checkpoint path for transfer.
+    """
+
+    epoch: int = 64
+    steps_per_epoch: int = 0
+    learning_rate: float = 1e-3
+    weight_decay: float = 1e-4
+    lr_schedule: str = constants.LR_SCHEDULE_PLATEAU
+    plateau_factor: float = 0.5
+    plateau_patience: int = 5
+    min_lr: float = 1e-6
+    warmup_epochs: int = 2
+    clipnorm: float = 5.0
+    label_smoothing: float = 0.0
+    use_ema: bool = False
+    ema_momentum: float = 0.995
+    mixed_precision: bool = True
+    seed: int = 42
+    eval_every_epochs: int = 2
+    model_output_dir: str = ""
+    log_dir: str = ""
+    resume: bool = True
+    init_weights_path: str = ""
+
+    def __post_init__(self) -> None:
+        self.lr_schedule = str(self.lr_schedule).strip().lower()
+        if self.lr_schedule not in constants.VALID_LR_SCHEDULES:
+            raise ValueError(
+                f"lr_schedule must be in {constants.VALID_LR_SCHEDULES}, "
+                f"got {self.lr_schedule!r}"
+            )
+        if self.epoch < 1:
+            raise ValueError(f"epoch must be >= 1, got {self.epoch}")
+        if self.steps_per_epoch < 0:
+            raise ValueError(
+                f"steps_per_epoch must be >= 0, got {self.steps_per_epoch}"
+            )
+        if not 0.0 <= self.label_smoothing < 1.0:
+            raise ValueError(
+                f"label_smoothing must be in [0, 1), got {self.label_smoothing}"
+            )
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialize run settings to a JSON-compatible dict.
+
+        Returns:
+            Serialized run configuration mapping.
+        """
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SelectionRunConfig:
+        """Deserialize run settings from a dictionary.
+
+        Args:
+            data: Raw configuration dictionary.
+
+        Returns:
+            Validated :class:`SelectionRunConfig`.
+        """
+        return cls(**data)
+
+
+@dataclasses.dataclass
+class SelectionExperimentConfig:
+    """Top-level configuration bundle for a Stage-2 step selection run.
+
+    Attributes:
+        dataset: Dataset and audio feature configuration.
+        model: Model family and architecture hyperparameters.
+        run: Optimizer, schedule, and output directory settings.
+    """
+
+    dataset: SelectionDatasetConfig
+    model: SelectionModelConfig
+    run: SelectionRunConfig
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialize the full experiment config to a nested dictionary.
+
+        Returns:
+            Nested configuration dictionary.
+        """
+        return {
+            "dataset": self.dataset.as_dict(),
+            "model": self.model.as_dict(),
+            "run": self.run.as_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SelectionExperimentConfig:
+        """Deserialize an experiment config from a nested dictionary.
+
+        Args:
+            data: Mapping containing ``dataset``, ``model``, and ``run`` dicts.
+
+        Returns:
+            Validated :class:`SelectionExperimentConfig`.
+        """
+        return cls(
+            dataset=SelectionDatasetConfig.from_dict(data["dataset"]),
+            model=SelectionModelConfig.from_dict(data.get("model", {})),
+            run=SelectionRunConfig.from_dict(data.get("run", {})),
+        )
+
+    @classmethod
+    def from_json(cls, path: str | os.PathLike[str]) -> SelectionExperimentConfig:
+        """Load an experiment config from a JSON file.
+
+        Args:
+            path: Path to a JSON config file.
+
+        Returns:
+            Validated :class:`SelectionExperimentConfig`.
+        """
+        with pathlib.Path(path).open(encoding="utf-8") as handle:
+            return cls.from_dict(json.load(handle))
+
+    def to_json(self, path: str | os.PathLike[str]) -> None:
+        """Write this experiment config to disk as formatted JSON.
+
+        Args:
+            path: Destination JSON file path.
+        """
+        out = pathlib.Path(path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("w", encoding="utf-8") as handle:
+            json.dump(self.as_dict(), handle, indent=2)
+            handle.write("\n")

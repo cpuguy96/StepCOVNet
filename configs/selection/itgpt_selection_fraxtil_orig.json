@@ -1,0 +1,53 @@
+{
+  "dataset": {
+    "training_index_path": "data/literature_fraxtil_orig/training_index_standard.json",
+    "data_root": "data/literature_fraxtil_orig",
+    "audio_feature_type": "mel",
+    "audio_radius": 10,
+    "context_len": 500,
+    "mirror_augment": true,
+    "mirror_modes": [0, 1, 2, 3],
+    "use_beat_phase": false,
+    "use_hold_state_input": false,
+    "use_difficulty_input": false,
+    "batch_size": 4,
+    "lazy_audio_cache_size": 128,
+    "audio_cache_dtype": "float16"
+  },
+  "model": {
+    "model_type": "itgpt_transformer",
+    "d_model": 256,
+    "n_heads": 8,
+    "n_audio_layers": 2,
+    "n_pre_cross_layers": 6,
+    "n_cross_layers": 2,
+    "n_post_cross_layers": 6,
+    "cnn_hidden": 32,
+    "dropout_rate": 0.1,
+    "use_rvq": true,
+    "rvq_num_quantizers": 4,
+    "rvq_codebook_size": 512,
+    "rvq_commitment_weight": 0.25,
+    "use_small_audio_encoder": false,
+    "prophetnet_horizons": 4,
+    "history_dropout_max": 0.2,
+    "history_dropout_warmup_steps": 6000
+  },
+  "run": {
+    "epoch": 64,
+    "steps_per_epoch": 200,
+    "learning_rate": 0.0003,
+    "weight_decay": 0.01,
+    "lr_schedule": "plateau",
+    "plateau_factor": 0.5,
+    "plateau_patience": 5,
+    "min_lr": 1e-06,
+    "clipnorm": 1.0,
+    "label_smoothing": 0.0,
+    "use_ema": false,
+    "mixed_precision": true,
+    "seed": 42,
+    "eval_every_epochs": 2,
+    "model_output_dir": "models/selection/itgpt_fraxtil_orig"
+  }
+}

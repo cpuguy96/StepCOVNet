@@ -1,0 +1,156 @@
+"""Constants and lookup tables for Stage-2 autoregressive step selection."""
+
+from __future__ import annotations
+
+import numpy as np
+
+# 4 panels (Left, Down, Up, Right), 4 states each (0=empty, 1=tap, 2=hold, 3=release).
+N_PANELS = 4
+N_PANEL_STATES = 4
+N_ARROW_CLASSES = N_PANEL_STATES**N_PANELS  # 256
+
+# Special history tokens for autoregressive decoders.
+START_TOKEN_ID = N_ARROW_CLASSES  # 256: start-of-chart token
+BLANK_TOKEN_ID = N_ARROW_CLASSES + 1  # 257: masked/dropped history token
+VOCAB_SIZE = N_ARROW_CLASSES + 2  # 258
+BAG_OF_ARROWS_DIM = N_PANELS * N_PANEL_STATES + 1  # 17 (DDC §4.4: 16 + start flag)
+
+# Supported model families.
+MODEL_TYPE_DDC = "ddc_lstm"
+MODEL_TYPE_DDCL = "ddcl_convlstm"
+MODEL_TYPE_ITGPT = "itgpt_transformer"
+VALID_MODEL_TYPES = (
+    MODEL_TYPE_DDC,
+    MODEL_TYPE_DDCL,
+    MODEL_TYPE_ITGPT,
+)
+
+# Supported audio representations.
+AUDIO_TYPE_NONE = "none"
+AUDIO_TYPE_MEL = "mel"
+AUDIO_TYPE_MERT = "mert"
+VALID_AUDIO_TYPES = (
+    AUDIO_TYPE_NONE,
+    AUDIO_TYPE_MEL,
+    AUDIO_TYPE_MERT,
+)
+
+# Grounding corruption modes (mirroring Stage-1 M-grounding).
+GROUNDING_NONE = "none"
+GROUNDING_SHUFFLE = "shuffle"
+GROUNDING_ZEROS = "zeros"
+VALID_GROUNDING_MODES = (
+    GROUNDING_NONE,
+    GROUNDING_SHUFFLE,
+    GROUNDING_ZEROS,
+)
+
+# Supported LR schedules.
+LR_SCHEDULE_PLATEAU = "plateau"
+LR_SCHEDULE_COSINE = "cosine"
+LR_SCHEDULE_CONSTANT = "constant"
+VALID_LR_SCHEDULES = (
+    LR_SCHEDULE_PLATEAU,
+    LR_SCHEDULE_COSINE,
+    LR_SCHEDULE_CONSTANT,
+)
+
+# Mirror symmetries preserving 4-panel DDR/ITG technical patterns.
+# 0: identity, 1: L<->R (0<->3), 2: D<->U (1<->2), 3: both (180-deg rotation).
+MIRROR_MODES = (0, 1, 2, 3)
+
+# Audio window & context defaults from DDC / DDCL / ITGPT papers.
+MEL_N_MELS = 80
+MEL_N_CHANNELS = 3
+MEL_HOP_SEC = 0.01
+MERT_DIM = 1024
+DDC_CONTEXT_LEN = 64
+DDCL_CONTEXT_LEN = 64
+DDCL_AUDIO_RADIUS = 7  # 15 frames (140 ms) centered on each step
+DDCL_AUDIO_STEPS = 8  # 8 past + 8 future step windows in ConvLSTM branches
+ITGPT_CONTEXT_LEN = 500
+ITGPT_AUDIO_RADIUS = 10  # 21 frames (200 ms) centered on each step (ITGPT §5.4)
+ITGPT_PROPHETNET_HORIZONS = 4  # t, t+1, t+2, t+3
+MAX_DELTA_BEATS = 16.0
+DIFFICULTY_LABELS = ("beginner", "easy", "medium", "hard", "challenge")
+
+
+def _build_arrow_digits_table() -> np.ndarray:
+    """Build ``(256, 4)`` int64 base-4 digit table for arrow codes ``0..255``.
+
+    Returns:
+        Integer array of shape ``(256, 4)``.
+    """
+    codes = np.arange(N_ARROW_CLASSES, dtype=np.int64)
+    digits = np.stack(
+        [
+            (codes // 64) % 4,
+            (codes // 16) % 4,
+            (codes // 4) % 4,
+            codes % 4,
+        ],
+        axis=-1,
+    )
+    return digits
+
+
+def _build_mirror_tables(digits: np.ndarray) -> np.ndarray:
+    """Build ``(4, 256)`` permutation lookup table for all 4 mirror symmetries.
+
+    Args:
+        digits: Base-4 digit table of shape ``(256, 4)``.
+
+    Returns:
+        Integer permutation table ``(4, 256)`` mapping class index under each
+        mirror mode ``(0=id, 1=L<->R, 2=D<->U, 3=both)``.
+    """
+    perms = (
+        (0, 1, 2, 3),
+        (3, 1, 2, 0),
+        (0, 2, 1, 3),
+        (3, 2, 1, 0),
+    )
+    weights = np.array([64, 16, 4, 1], dtype=np.int64)
+    tables = np.zeros((len(perms), N_ARROW_CLASSES), dtype=np.int64)
+    for mode_idx, col_order in enumerate(perms):
+        reordered = digits[:, col_order]
+        tables[mode_idx] = (reordered * weights[np.newaxis, :]).sum(axis=-1)
+    return tables
+
+
+def _build_bag_of_arrows_table(digits: np.ndarray) -> np.ndarray:
+    """Build ``(258, 17)`` float32 DDC bag-of-arrows lookup table.
+
+    Codes ``0..255`` map to 16 one-hot panel-state features plus ``0.0`` start
+    flag; ``START_TOKEN_ID`` maps to all zeros plus ``1.0`` start flag;
+    ``BLANK_TOKEN_ID`` maps to all zeros.
+
+    Args:
+        digits: Base-4 digit table of shape ``(256, 4)``.
+
+    Returns:
+        Float32 lookup matrix of shape ``(258, 17)``.
+    """
+    table = np.zeros((VOCAB_SIZE, BAG_OF_ARROWS_DIM), dtype=np.float32)
+    for code in range(N_ARROW_CLASSES):
+        for panel in range(N_PANELS):
+            state = int(digits[code, panel])
+            table[code, panel * N_PANEL_STATES + state] = 1.0
+    table[START_TOKEN_ID, -1] = 1.0
+    return table
+
+
+ARROW_TO_DIGITS: np.ndarray = _build_arrow_digits_table()
+MIRROR_TABLES: np.ndarray = _build_mirror_tables(ARROW_TO_DIGITS)
+BAG_OF_ARROWS_TABLE: np.ndarray = _build_bag_of_arrows_table(ARROW_TO_DIGITS)
+
+IS_HOLD_START_CLASS: np.ndarray = np.any(ARROW_TO_DIGITS == 2, axis=-1)
+IS_HOLD_END_CLASS: np.ndarray = np.any(ARROW_TO_DIGITS == 3, axis=-1)
+IS_HOLD_CLASS: np.ndarray = IS_HOLD_START_CLASS | IS_HOLD_END_CLASS
+IS_STEP_CLASS: np.ndarray = ~IS_HOLD_CLASS
+IS_SINGLE_TAP_CLASS: np.ndarray = IS_STEP_CLASS & (
+    np.sum(ARROW_TO_DIGITS == 1, axis=-1) == 1
+)
+IS_JUMP_CLASS: np.ndarray = (
+    np.sum((ARROW_TO_DIGITS == 1) | (ARROW_TO_DIGITS == 2), axis=-1) >= 2
+)

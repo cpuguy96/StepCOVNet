@@ -7,6 +7,7 @@ import argparse
 import gc
 import json
 import pathlib
+import typing
 from collections.abc import Sequence
 
 from stepcovnet import wsl_gpu
@@ -183,7 +184,7 @@ def _score_candidate(
         list(charts), loso_sm_bins, subdiv_slots
     )
 
-    overall = dict(fixed_res["overall"])  # type: ignore[arg-type]
+    overall: dict[str, typing.Any] = dict(fixed_res["overall"])  # type: ignore[arg-type]
     return {
         "f1_at_05": float(overall["f1"]),
         "f1_max": float(best_f1),

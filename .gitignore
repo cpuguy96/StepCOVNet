@@ -176,6 +176,7 @@ configs/**
 !configs/**/
 !configs/README.md
 !configs/ddc/**
+!configs/selection/**
 !configs/dense/**
 !configs/event/**
 !configs/arrow/**
@@ -218,6 +219,8 @@ scripts/*
 !scripts/diagnose_zero_training.py
 !scripts/itgpt_scoreboard.py
 !scripts/train_itgpt_placement.py
+!scripts/eval_selection.py
+!scripts/train_selection.py
 !scripts/audio_ablation_ar_onset.py
 !scripts/graduate_ar_tide_overfit.py
 !scripts/ar_tide_iter/

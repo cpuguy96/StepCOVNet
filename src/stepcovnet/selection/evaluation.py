@@ -1,0 +1,805 @@
+"""Unified evaluation, audio-grounding, and autoregressive decoding for selection."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as nn_func
+
+from stepcovnet import metrics
+from stepcovnet.selection import config, constants, datasets, hold_state, models
+
+
+def _apply_itgpt_repetition_penalty(
+    logits: np.ndarray,
+    history: list[int],
+    *,
+    base: float = 1.07,
+    window: int = 20,
+    min_ngram: int = 4,
+    max_ngram: int = 8,
+) -> np.ndarray:
+    """Apply ITGPT §5.1 scaling n-gram repetition penalty over recent history.
+
+    If emitting token ``c`` would repeat an n-gram of length ``l in [4, 8]``
+    within the last ``window`` steps, penalizes logit ``c`` by
+    ``base ** (l - 3)`` (dividing positive logits and multiplying negative
+    logits, matching standard NLP repetition penalty).
+
+    Args:
+        logits: 1D float32 array of shape ``(256,)``.
+        history: Previously emitted arrow codes.
+        base: Repetition penalty base (ITGPT: ``1.07``; ``<= 1.0`` disables).
+        window: Number of recent steps inspected (ITGPT: ``20``).
+        min_ngram: Shortest n-gram length penalized (ITGPT: ``4``).
+        max_ngram: Longest n-gram length penalized (ITGPT: ``8``).
+
+    Returns:
+        Penalized copy of ``logits``.
+    """
+    if base <= 1.0 or len(history) < min_ngram:
+        return logits
+    recent = history[-int(window) :]
+    penalized = logits.copy()
+    max_scale: dict[int, float] = {}
+    for length in range(int(min_ngram), min(int(max_ngram), len(recent)) + 1):
+        prefix = recent[-(length - 1) :]
+        for start in range(0, len(recent) - length + 1):
+            if recent[start : start + length - 1] == prefix:
+                offending = recent[start + length - 1]
+                scale = float(base ** (length - 3))
+                prev = max_scale.get(offending, 1.0)
+                if scale > prev:
+                    max_scale[offending] = scale
+    for token_id, scale in max_scale.items():
+        if 0 <= token_id < penalized.shape[0]:
+            if penalized[token_id] > 0.0:
+                penalized[token_id] /= scale
+            else:
+                penalized[token_id] *= scale
+    return penalized
+
+
+def _sample_from_logits(
+    logits: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    greedy: bool = True,
+    temperature: float = 1.0,
+    top_p: float = 0.9,
+) -> int:
+    """Select one arrow class from ``(256,)`` logits via argmax or nucleus sampling.
+
+    Args:
+        logits: Unnormalized class scores of shape ``(256,)``.
+        rng: NumPy random generator used when sampling stochastically.
+        greedy: When True, return ``argmax(logits)``.
+        temperature: Softmax sampling temperature (``<= 0`` falls back to greedy).
+        top_p: Cumulative probability mass kept for nucleus sampling.
+
+    Returns:
+        Sampled arrow class integer in ``0..255``.
+    """
+    if greedy or temperature <= 0.0:
+        return int(np.argmax(logits))
+    scaled = logits.astype(np.float64) / float(temperature)
+    scaled -= float(np.max(scaled))
+    probs = np.exp(scaled)
+    total = float(probs.sum())
+    if not np.isfinite(total) or total <= 0.0:
+        return int(np.argmax(logits))
+    probs /= total
+
+    if 0.0 < top_p < 1.0:
+        order = np.argsort(probs)[::-1]
+        sorted_probs = probs[order]
+        cum = np.cumsum(sorted_probs)
+        cutoff = int(np.searchsorted(cum, top_p, side="left")) + 1
+        cutoff = max(1, min(cutoff, probs.shape[0]))
+        kept_idx = order[:cutoff]
+        kept_probs = sorted_probs[:cutoff]
+        kept_probs = kept_probs / float(kept_probs.sum())
+        return int(rng.choice(kept_idx, p=kept_probs))
+    return int(rng.choice(probs.shape[0], p=probs))
+
+
+@torch.no_grad()
+def predict_chart_logits(
+    model: nn.Module,
+    chart: datasets.SelectionChart,
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
+    ddcl_batch_size: int = 128,
+) -> np.ndarray:
+    """Run teacher-forced inference on one chart, returning ``(N, 256)`` float32 logits.
+
+    Args:
+        model: Selection model in eval mode.
+        chart: Target chart.
+        experiment: Matching experiment configuration.
+        device: Compute device.
+        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
+        ddcl_batch_size: Step batch size for DDCL per-step evaluation.
+
+    Returns:
+        Float32 array of shape ``(chart.n_steps, 256)``.
+    """
+    model.eval()
+    ds = experiment.dataset
+    mc = experiment.model
+    n = chart.n_steps
+    if n == 0:
+        return np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+
+    if mc.model_type == constants.MODEL_TYPE_DDCL:
+        all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
+        for start in range(0, n, int(ddcl_batch_size)):
+            end = min(n, start + int(ddcl_batch_size))
+            batch = datasets.build_ddcl_step_examples(
+                chart,
+                np.arange(start, end, dtype=np.int64),
+                ds,
+                mirror_mode=0,
+                audio_corruption=audio_corruption,
+                corruption_seed=corruption_seed,
+            )
+            prev_t = torch.from_numpy(batch["prev_tokens"]).to(device)
+            aux_t = torch.from_numpy(batch["aux"]).to(device)
+            kwargs: dict[str, Any] = {}
+            if "past_audio" in batch:
+                kwargs["past_audio"] = torch.from_numpy(batch["past_audio"]).to(device)
+                kwargs["future_audio"] = torch.from_numpy(batch["future_audio"]).to(
+                    device
+                )
+            out = model(prev_t, aux_t, **kwargs)
+            all_logits[start:end] = out["logits"].detach().cpu().numpy()
+        return all_logits
+
+    prev_seq = np.empty((n,), dtype=np.int64)
+    prev_seq[0] = constants.START_TOKEN_ID
+    if n > 1:
+        prev_seq[1:] = chart.arrow_codes[:-1]
+    aux_seq = datasets.build_aux_features(chart, ds, mirror_mode=0)
+
+    if mc.model_type == constants.MODEL_TYPE_DDC:
+        prev_t = torch.from_numpy(prev_seq[np.newaxis, :]).to(device)
+        aux_t = torch.from_numpy(aux_seq[np.newaxis, :, :]).to(device)
+        out = model(prev_t, aux_t)
+        return out["logits"][0].detach().cpu().numpy()
+
+    # ITGPT Transformer: full pass if n <= ctx, else strided causal sliding windows.
+    use_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE
+    step_audio_full: np.ndarray | None = None
+    if use_audio:
+        song_audio = chart.load_song_audio()
+        assert song_audio is not None
+        step_audio_full = datasets.gather_step_audio_windows(
+            song_audio, chart.times_sec, radius=ds.audio_radius
+        )
+        step_audio_full = datasets.corrupt_step_audio(
+            step_audio_full, audio_corruption, seed=corruption_seed
+        )
+
+    ctx = int(ds.context_len)
+    if n <= ctx:
+        prev_t = torch.from_numpy(prev_seq[np.newaxis, :]).to(device)
+        aux_t = torch.from_numpy(aux_seq[np.newaxis, :, :]).to(device)
+        aud_t = (
+            torch.from_numpy(step_audio_full[np.newaxis]).to(device)
+            if step_audio_full is not None
+            else None
+        )
+        out = model(prev_t, aux_t, step_audio=aud_t, return_future=False)
+        return out["logits"][0].detach().cpu().numpy()
+
+    all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
+    stride = max(1, ctx // 2)
+    pos = 0
+    while pos < n:
+        end = min(n, pos + ctx)
+        start = max(0, end - ctx)
+        prev_t = torch.from_numpy(prev_seq[start:end][np.newaxis, :]).to(device)
+        aux_t = torch.from_numpy(aux_seq[start:end][np.newaxis, :, :]).to(device)
+        aud_t = (
+            torch.from_numpy(step_audio_full[start:end][np.newaxis]).to(device)
+            if step_audio_full is not None
+            else None
+        )
+        out = model(prev_t, aux_t, step_audio=aud_t, return_future=False)
+        chunk_logits = out["logits"][0].detach().cpu().numpy()
+        write_from = 0 if pos == 0 else (pos - start)
+        all_logits[start + write_from : end] = chunk_logits[write_from:]
+        if end == n:
+            break
+        pos = start + stride
+        if pos <= start:
+            pos = end
+    return all_logits
+
+
+def score_chart_logits(
+    logits: np.ndarray,
+    targets: np.ndarray,
+) -> dict[str, float]:
+    """Compute teacher-forced selection metrics on one chart's ``(N, 256)`` logits.
+
+    Args:
+        logits: Predicted float32 logits ``(N, 256)``.
+        targets: Ground-truth int64 arrow codes ``(N,)`` in ``0..255``.
+
+    Returns:
+        Dictionary with loss, top-1/2/3/5 accuracy, step/hold/hold-start/
+        hold-end/single/jump accuracy, counts, and teacher-forced hard validity.
+    """
+    n = int(targets.shape[0])
+    if n == 0:
+        return {"n_steps": 0.0}
+
+    logits_t = torch.from_numpy(np.asarray(logits, dtype=np.float32))
+    targets_t = torch.from_numpy(np.asarray(targets, dtype=np.int64))
+    per_step_ce = nn_func.cross_entropy(logits_t, targets_t, reduction="none").numpy()
+    loss_sum = float(per_step_ce.sum())
+
+    topk_vals = torch.topk(logits_t, k=5, dim=-1).indices.numpy()  # (N, 5)
+    t_col = targets[:, np.newaxis]
+    top1_hits = topk_vals[:, 0] == targets
+    top2_hits = np.any(topk_vals[:, :2] == t_col, axis=-1)
+    top3_hits = np.any(topk_vals[:, :3] == t_col, axis=-1)
+    top5_hits = np.any(topk_vals[:, :5] == t_col, axis=-1)
+
+    hold_mask = constants.IS_HOLD_CLASS[targets]
+    step_mask = constants.IS_STEP_CLASS[targets]
+    hold_start_mask = constants.IS_HOLD_START_CLASS[targets]
+    hold_end_mask = constants.IS_HOLD_END_CLASS[targets]
+    single_mask = constants.IS_SINGLE_TAP_CLASS[targets]
+    jump_mask = constants.IS_JUMP_CLASS[targets]
+
+    pred_codes = topk_vals[:, 0]
+    violations, _hold_ends, _examples = metrics.compute_chart_validity_violations(
+        pred_codes
+    )
+
+    return {
+        "n_steps": float(n),
+        "loss_sum": loss_sum,
+        "loss": loss_sum / float(n),
+        "top1_hits": float(top1_hits.sum()),
+        "top2_hits": float(top2_hits.sum()),
+        "top3_hits": float(top3_hits.sum()),
+        "top5_hits": float(top5_hits.sum()),
+        "top1_acc": float(top1_hits.mean()),
+        "top2_acc": float(top2_hits.mean()),
+        "top3_acc": float(top3_hits.mean()),
+        "top5_acc": float(top5_hits.mean()),
+        "n_hold": float(hold_mask.sum()),
+        "hold_hits": float(top1_hits[hold_mask].sum()),
+        "hold_acc": float(top1_hits[hold_mask].mean())
+        if np.any(hold_mask)
+        else float("nan"),
+        "n_step": float(step_mask.sum()),
+        "step_hits": float(top1_hits[step_mask].sum()),
+        "step_acc": float(top1_hits[step_mask].mean())
+        if np.any(step_mask)
+        else float("nan"),
+        "n_hold_start": float(hold_start_mask.sum()),
+        "hold_start_hits": float(top1_hits[hold_start_mask].sum()),
+        "n_hold_end": float(hold_end_mask.sum()),
+        "hold_end_hits": float(top1_hits[hold_end_mask].sum()),
+        "n_single": float(single_mask.sum()),
+        "single_hits": float(top1_hits[single_mask].sum()),
+        "n_jump": float(jump_mask.sum()),
+        "jump_hits": float(top1_hits[jump_mask].sum()),
+        "tf_violations": float(violations),
+        "tf_hard_validity": float(
+            np.clip(1.0 - violations / max(1.0, 4.0 * n), 0.0, 1.0)
+        ),
+    }
+
+
+def _safe_ratio(num: float, denom: float) -> float:
+    return float(num / denom) if denom > 0.0 else 0.0
+
+
+def evaluate_selection_charts(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Evaluate a step selection model across ``charts`` on ``M-sel-acc`` + validity.
+
+    Reports both **micro** (step-pooled) and **macro** (chart-averaged) metrics
+    matching DDCL Table 2 and ITGPT Table 4, plus hold-start/hold-end splits,
+    per-difficulty breakdowns, distribution JSD match, and teacher-forced hard
+    validity.
+
+    Args:
+        model: Selection model to evaluate.
+        charts: Validation charts.
+        experiment: Experiment config matching ``model``.
+        device: Compute device.
+        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        seed: Base seed for deterministic per-chart ``"shuffle"``.
+
+    Returns:
+        Nested evaluation report dictionary.
+    """
+    totals = {
+        "n_steps": 0.0,
+        "loss_sum": 0.0,
+        "top1_hits": 0.0,
+        "top2_hits": 0.0,
+        "top3_hits": 0.0,
+        "top5_hits": 0.0,
+        "n_hold": 0.0,
+        "hold_hits": 0.0,
+        "n_step": 0.0,
+        "step_hits": 0.0,
+        "n_hold_start": 0.0,
+        "hold_start_hits": 0.0,
+        "n_hold_end": 0.0,
+        "hold_end_hits": 0.0,
+        "n_single": 0.0,
+        "single_hits": 0.0,
+        "n_jump": 0.0,
+        "jump_hits": 0.0,
+        "tf_violations": 0.0,
+    }
+    macro_lists: dict[str, list[float]] = {
+        "loss": [],
+        "top1_acc": [],
+        "top2_acc": [],
+        "top3_acc": [],
+        "top5_acc": [],
+        "hold_acc": [],
+        "step_acc": [],
+        "tf_hard_validity": [],
+    }
+    by_diff: dict[str, dict[str, float]] = {}
+    dist_metric = metrics.ArrowDistributionMatchMetric(ignore_class=-1)
+    kind_metric = metrics.ArrowNoteKindDistributionMetric(ignore_class=-1)
+
+    for c_idx, chart in enumerate(charts):
+        logits = predict_chart_logits(
+            model,
+            chart,
+            experiment,
+            device=device,
+            audio_corruption=audio_corruption,
+            corruption_seed=int(seed) + c_idx,
+        )
+        scores = score_chart_logits(logits, chart.arrow_codes)
+        if scores["n_steps"] <= 0.0:
+            continue
+
+        for k in totals:
+            totals[k] += scores[k]
+        for k in macro_lists:
+            val = scores[k]
+            if not math.isnan(val):
+                macro_lists[k].append(val)
+
+        diff = chart.difficulty
+        d_acc = by_diff.setdefault(
+            diff,
+            {
+                "n_charts": 0.0,
+                "n_steps": 0.0,
+                "loss_sum": 0.0,
+                "top1_hits": 0.0,
+                "n_hold": 0.0,
+                "hold_hits": 0.0,
+            },
+        )
+        d_acc["n_charts"] += 1.0
+        d_acc["n_steps"] += scores["n_steps"]
+        d_acc["loss_sum"] += scores["loss_sum"]
+        d_acc["top1_hits"] += scores["top1_hits"]
+        d_acc["n_hold"] += scores["n_hold"]
+        d_acc["hold_hits"] += scores["hold_hits"]
+
+        yt = chart.arrow_codes[np.newaxis, :]
+        yp = logits[np.newaxis, :, :]
+        dist_metric.update_state(yt, yp)
+        kind_metric.update_state(yt, yp)
+
+    micro_loss = _safe_ratio(totals["loss_sum"], totals["n_steps"])
+    macro_loss = float(np.mean(macro_lists["loss"])) if macro_lists["loss"] else 0.0
+
+    micro = {
+        "n_charts": len(charts),
+        "n_steps": int(totals["n_steps"]),
+        "loss": micro_loss,
+        "ppl": float(math.exp(min(micro_loss, 20.0))),
+        "top1_acc": _safe_ratio(totals["top1_hits"], totals["n_steps"]),
+        "top2_acc": _safe_ratio(totals["top2_hits"], totals["n_steps"]),
+        "top3_acc": _safe_ratio(totals["top3_hits"], totals["n_steps"]),
+        "top5_acc": _safe_ratio(totals["top5_hits"], totals["n_steps"]),
+        "step_acc": _safe_ratio(totals["step_hits"], totals["n_step"]),
+        "hold_acc": _safe_ratio(totals["hold_hits"], totals["n_hold"]),
+        "hold_start_acc": _safe_ratio(
+            totals["hold_start_hits"], totals["n_hold_start"]
+        ),
+        "hold_end_acc": _safe_ratio(totals["hold_end_hits"], totals["n_hold_end"]),
+        "single_acc": _safe_ratio(totals["single_hits"], totals["n_single"]),
+        "jump_acc": _safe_ratio(totals["jump_hits"], totals["n_jump"]),
+        "n_hold": int(totals["n_hold"]),
+        "n_hold_start": int(totals["n_hold_start"]),
+        "n_hold_end": int(totals["n_hold_end"]),
+        "n_step": int(totals["n_step"]),
+        "n_jump": int(totals["n_jump"]),
+        "tf_violations": int(totals["tf_violations"]),
+        "tf_hard_validity": float(
+            np.clip(
+                1.0 - totals["tf_violations"] / max(1.0, 4.0 * totals["n_steps"]),
+                0.0,
+                1.0,
+            )
+        ),
+        "arrow_dist_match": dist_metric.result(),
+        "note_kind_dist_match": kind_metric.result(),
+    }
+    macro = {
+        "loss": macro_loss,
+        "ppl": float(math.exp(min(macro_loss, 20.0))),
+        "top1_acc": float(np.mean(macro_lists["top1_acc"]))
+        if macro_lists["top1_acc"]
+        else 0.0,
+        "top2_acc": float(np.mean(macro_lists["top2_acc"]))
+        if macro_lists["top2_acc"]
+        else 0.0,
+        "top3_acc": float(np.mean(macro_lists["top3_acc"]))
+        if macro_lists["top3_acc"]
+        else 0.0,
+        "top5_acc": float(np.mean(macro_lists["top5_acc"]))
+        if macro_lists["top5_acc"]
+        else 0.0,
+        "step_acc": float(np.mean(macro_lists["step_acc"]))
+        if macro_lists["step_acc"]
+        else 0.0,
+        "hold_acc": float(np.mean(macro_lists["hold_acc"]))
+        if macro_lists["hold_acc"]
+        else 0.0,
+        "tf_hard_validity": float(np.mean(macro_lists["tf_hard_validity"]))
+        if macro_lists["tf_hard_validity"]
+        else 1.0,
+    }
+    diff_summary: dict[str, dict[str, float]] = {}
+    for diff_name, vals in sorted(by_diff.items()):
+        diff_summary[diff_name] = {
+            "n_charts": int(vals["n_charts"]),
+            "n_steps": int(vals["n_steps"]),
+            "loss": _safe_ratio(vals["loss_sum"], vals["n_steps"]),
+            "top1_acc": _safe_ratio(vals["top1_hits"], vals["n_steps"]),
+            "hold_acc": _safe_ratio(vals["hold_hits"], vals["n_hold"]),
+        }
+
+    return {
+        "audio_corruption": audio_corruption,
+        "micro": micro,
+        "macro": macro,
+        "by_difficulty": diff_summary,
+    }
+
+
+def diagnose_selection_grounding(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Run ``M-grounding`` (``none``, ``shuffle``, ``zeros``) on step selection.
+
+    Args:
+        model: Selection model to diagnose.
+        charts: Evaluation charts.
+        experiment: Matching experiment config.
+        device: Compute device.
+        seed: Deterministic seed for ``"shuffle"``.
+
+    Returns:
+        Dictionary containing full reports for each mode plus ``none - corrupt``
+        accuracy drops and loss increases.
+    """
+    reports = {
+        mode: evaluate_selection_charts(
+            model,
+            charts,
+            experiment,
+            device=device,
+            audio_corruption=mode,
+            seed=seed,
+        )
+        for mode in constants.VALID_GROUNDING_MODES
+    }
+    base = reports[constants.GROUNDING_NONE]["micro"]
+    shuf = reports[constants.GROUNDING_SHUFFLE]["micro"]
+    zeros = reports[constants.GROUNDING_ZEROS]["micro"]
+    return {
+        "modes": reports,
+        "deltas": {
+            "top1_drop_shuffle": shuf["top1_acc"] - base["top1_acc"],
+            "hold_acc_drop_shuffle": shuf["hold_acc"] - base["hold_acc"],
+            "step_acc_drop_shuffle": shuf["step_acc"] - base["step_acc"],
+            "loss_delta_shuffle": shuf["loss"] - base["loss"],
+            "top1_drop_zeros": zeros["top1_acc"] - base["top1_acc"],
+            "hold_acc_drop_zeros": zeros["hold_acc"] - base["hold_acc"],
+            "step_acc_drop_zeros": zeros["step_acc"] - base["step_acc"],
+            "loss_delta_zeros": zeros["loss"] - base["loss"],
+        },
+    }
+
+
+@torch.no_grad()
+def generate_chart_autoregressive(
+    model: nn.Module,
+    chart: datasets.SelectionChart,
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    greedy: bool = True,
+    temperature: float = 1.0,
+    top_p: float = 0.9,
+    enforce_validity: bool = True,
+    repetition_penalty_base: float = 1.0,
+    seed: int = 42,
+) -> np.ndarray:
+    """Autoregressively generate a full arrow sequence for ``chart`` timings.
+
+    Args:
+        model: Trained selection model.
+        chart: Chart providing step timings, beat intervals, and optional audio.
+        experiment: Matching experiment config.
+        device: Compute device.
+        greedy: When True, choose argmax at each step; otherwise nucleus sample.
+        temperature: Sampling temperature when ``greedy=False``.
+        top_p: Nucleus probability threshold when ``greedy=False``.
+        enforce_validity: Mask illegal actions using exact 4-panel hold state so
+            generated charts achieve 100% hard StepMania validity.
+        repetition_penalty_base: ITGPT n-gram repetition penalty base
+            (``1.07`` in ITGPT §5.1; ``1.0`` disables).
+        seed: Sampling RNG seed.
+
+    Returns:
+        Generated int64 arrow codes of shape ``(chart.n_steps,)``.
+    """
+    model.eval()
+    ds = experiment.dataset
+    mc = experiment.model
+    n = chart.n_steps
+    if n == 0:
+        return np.zeros(0, dtype=np.int64)
+
+    rng = np.random.default_rng(int(seed))
+    aux_base = datasets.build_aux_features(chart, ds, mirror_mode=0)
+    use_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE
+    step_audio_full: np.ndarray | None = None
+    if use_audio:
+        song_audio = chart.load_song_audio()
+        assert song_audio is not None
+        step_audio_full = datasets.gather_step_audio_windows(
+            song_audio, chart.times_sec, radius=ds.audio_radius
+        )
+
+    generated: list[int] = []
+    holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+
+    def _aux_row(t_idx: int) -> np.ndarray:
+        row = aux_base[t_idx].copy()
+        if ds.use_hold_state_input:
+            offset = 2 + (1 if ds.use_beat_phase else 0)
+            row[offset : offset + constants.N_PANELS] = holding
+        return row
+
+    def _pick(raw_logits: np.ndarray, t_idx: int) -> int:
+        logits_v = _apply_itgpt_repetition_penalty(
+            raw_logits, generated, base=repetition_penalty_base
+        )
+        if enforce_validity:
+            legal = hold_state.valid_action_mask(holding, is_last_step=(t_idx == n - 1))
+            logits_v = np.where(legal, logits_v, -1e9)
+        return _sample_from_logits(
+            logits_v, rng, greedy=greedy, temperature=temperature, top_p=top_p
+        )
+
+    if mc.model_type == constants.MODEL_TYPE_DDC:
+        hidden: tuple[torch.Tensor, torch.Tensor] | None = None
+        prev_tok = constants.START_TOKEN_ID
+        for t in range(n):
+            prev_t = torch.tensor([[prev_tok]], dtype=torch.long, device=device)
+            aux_t = torch.from_numpy(_aux_row(t)[np.newaxis, np.newaxis, :]).to(device)
+            out = model(prev_t, aux_t, hidden=hidden)
+            hidden = out["hidden"]
+            code = _pick(out["logits"][0, 0].detach().cpu().numpy(), t)
+            generated.append(code)
+            holding = hold_state.update_hold_state(holding, code)
+            prev_tok = code
+        return np.asarray(generated, dtype=np.int64)
+
+    ctx = int(ds.context_len)
+    if mc.model_type == constants.MODEL_TYPE_DDCL:
+        k_steps = int(ds.ddcl_audio_steps)
+        aux_hist = np.zeros((n, ds.aux_dim), dtype=np.float32)
+        for t in range(n):
+            aux_hist[t] = _aux_row(t)
+            prev_win = np.full((1, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
+            aux_win = np.zeros((1, ctx, ds.aux_dim), dtype=np.float32)
+            seq_in = [constants.START_TOKEN_ID, *generated]
+            src_start = max(0, t - ctx + 1)
+            length = t - src_start + 1
+            prev_win[0, ctx - length :] = seq_in[src_start : t + 1]
+            aux_win[0, ctx - length :] = aux_hist[src_start : t + 1]
+            kwargs: dict[str, Any] = {}
+            if step_audio_full is not None:
+                tail_shape = step_audio_full.shape[1:]
+                past_a = np.zeros((1, k_steps, *tail_shape), dtype=np.float32)
+                fut_a = np.zeros((1, k_steps, *tail_shape), dtype=np.float32)
+                p_start = max(0, t - k_steps + 1)
+                p_len = t - p_start + 1
+                past_a[0, k_steps - p_len :] = step_audio_full[p_start : t + 1]
+                f_end = min(n - 1, t + k_steps - 1)
+                f_len = f_end - t + 1
+                fut_a[0, k_steps - f_len :] = step_audio_full[t : f_end + 1][::-1]
+                kwargs["past_audio"] = torch.from_numpy(past_a).to(device)
+                kwargs["future_audio"] = torch.from_numpy(fut_a).to(device)
+            out = model(
+                torch.from_numpy(prev_win).to(device),
+                torch.from_numpy(aux_win).to(device),
+                **kwargs,
+            )
+            code = _pick(out["logits"][0].detach().cpu().numpy(), t)
+            generated.append(code)
+            holding = hold_state.update_hold_state(holding, code)
+        return np.asarray(generated, dtype=np.int64)
+
+    # ITGPT Transformer: pre-encode full song audio once when n <= ctx.
+    pre_audio_ctx: torch.Tensor | None = None
+    if (
+        use_audio
+        and step_audio_full is not None
+        and n <= ctx
+        and not ds.use_hold_state_input
+        and isinstance(model, models.ItgptSelectionModel)
+    ):
+        pre_audio_ctx, _ = model.encode_audio_context(
+            torch.from_numpy(step_audio_full[np.newaxis]).to(device),
+            torch.from_numpy(aux_base[np.newaxis]).to(device),
+        )
+
+    aux_hist = np.zeros((n, ds.aux_dim), dtype=np.float32)
+    for t in range(n):
+        aux_hist[t] = _aux_row(t)
+        start = max(0, t - ctx + 1)
+        seq_in = [constants.START_TOKEN_ID, *generated]
+        prev_slice = np.asarray(seq_in[start : t + 1], dtype=np.int64)[np.newaxis, :]
+        aux_slice = aux_hist[start : t + 1][np.newaxis, :, :]
+        prev_t = torch.from_numpy(prev_slice).to(device)
+        aux_t = torch.from_numpy(aux_slice).to(device)
+        if pre_audio_ctx is not None:
+            out = model(
+                prev_t,
+                aux_t,
+                audio_ctx=pre_audio_ctx,
+                return_future=False,
+            )
+        else:
+            aud_t = (
+                torch.from_numpy(step_audio_full[start : t + 1][np.newaxis]).to(device)
+                if step_audio_full is not None
+                else None
+            )
+            out = model(prev_t, aux_t, step_audio=aud_t, return_future=False)
+        code = _pick(out["logits"][0, -1].detach().cpu().numpy(), t)
+        generated.append(code)
+        holding = hold_state.update_hold_state(holding, code)
+    return np.asarray(generated, dtype=np.int64)
+
+
+def evaluate_freerun_charts(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    greedy: bool = True,
+    temperature: float = 1.0,
+    top_p: float = 0.9,
+    enforce_validity: bool = False,
+    repetition_penalty_base: float = 1.0,
+    seed: int = 42,
+) -> dict[str, float]:
+    """Evaluate free-running autoregressive generation validity and ergonomics.
+
+    Args:
+        model: Trained selection model.
+        charts: Evaluation charts.
+        experiment: Experiment config.
+        device: Compute device.
+        greedy: Argmax vs nucleus sampling.
+        temperature: Sampling temperature.
+        top_p: Nucleus threshold.
+        enforce_validity: Apply hard 4-panel hold-state mask during decoding.
+        repetition_penalty_base: ITGPT n-gram repetition penalty base.
+        seed: Sampling seed.
+
+    Returns:
+        Pooled free-run validity, distribution JSD match, and ergonomics stats.
+    """
+    dist_metric = metrics.ArrowDistributionMatchMetric(ignore_class=-1)
+    kind_metric = metrics.ArrowNoteKindDistributionMetric(ignore_class=-1)
+    total_steps = 0.0
+    total_violations = 0.0
+    pred_erg_list: list[dict[str, float]] = []
+    gt_erg_list: list[dict[str, float]] = []
+
+    for c_idx, chart in enumerate(charts):
+        pred_codes = generate_chart_autoregressive(
+            model,
+            chart,
+            experiment,
+            device=device,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
+            seed=int(seed) + c_idx,
+        )
+        if pred_codes.size == 0:
+            continue
+        one_hot = np.zeros(
+            (1, pred_codes.size, constants.N_ARROW_CLASSES), dtype=np.float32
+        )
+        one_hot[0, np.arange(pred_codes.size), pred_codes] = 1.0
+        dist_metric.update_state(chart.arrow_codes[np.newaxis, :], one_hot)
+        kind_metric.update_state(chart.arrow_codes[np.newaxis, :], one_hot)
+
+        pred_erg = hold_state.compute_sequence_ergonomics(
+            pred_codes, chart.delta_beat_prev
+        )
+        gt_erg = hold_state.compute_sequence_ergonomics(
+            chart.arrow_codes, chart.delta_beat_prev
+        )
+        total_steps += pred_erg["n_steps"]
+        total_violations += pred_erg["n_violations"]
+        pred_erg_list.append(pred_erg)
+        gt_erg_list.append(gt_erg)
+
+    def _mean(items: list[dict[str, float]], key: str) -> float:
+        return float(np.mean([d[key] for d in items])) if items else 0.0
+
+    return {
+        "n_charts": float(len(pred_erg_list)),
+        "n_steps": total_steps,
+        "enforce_validity": float(enforce_validity),
+        "hard_validity": float(
+            np.clip(1.0 - total_violations / max(1.0, 4.0 * total_steps), 0.0, 1.0)
+        ),
+        "n_violations": total_violations,
+        "arrow_dist_match": dist_metric.result(),
+        "note_kind_dist_match": kind_metric.result(),
+        "pred_hold_start_rate": _mean(pred_erg_list, "hold_start_rate"),
+        "gt_hold_start_rate": _mean(gt_erg_list, "hold_start_rate"),
+        "pred_jump_rate": _mean(pred_erg_list, "jump_rate"),
+        "gt_jump_rate": _mean(gt_erg_list, "jump_rate"),
+        "pred_repeat_rate": _mean(pred_erg_list, "same_panel_repeat_rate"),
+        "gt_repeat_rate": _mean(gt_erg_list, "same_panel_repeat_rate"),
+        "pred_fast_jack_rate": _mean(pred_erg_list, "fast_jack_rate"),
+        "gt_fast_jack_rate": _mean(gt_erg_list, "fast_jack_rate"),
+        "pred_panel_entropy": _mean(pred_erg_list, "panel_entropy"),
+        "gt_panel_entropy": _mean(gt_erg_list, "panel_entropy"),
+    }

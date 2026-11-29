@@ -1,0 +1,770 @@
+"""Dataset loading, step-audio gathering, and batch samplers for step selection."""
+
+from __future__ import annotations
+
+import collections
+import dataclasses
+import pathlib
+import threading
+from collections.abc import Callable, Sequence
+
+import numpy as np
+
+from stepcovnet import ssl_features
+from stepcovnet.dataset_prep import models as prep_models
+from stepcovnet.dataset_prep import training_index
+from stepcovnet.ddc import features as ddc_features
+from stepcovnet.ddcl import slots as ddcl_slots
+from stepcovnet.selection import config, constants, hold_state
+
+
+class _SongAudioCache:
+    """Thread-safe bounded LRU cache of song-level 100 Hz feature arrays.
+
+    Args:
+        max_songs: Maximum number of songs retained in memory (``>= 1``).
+
+    Raises:
+        ValueError: If ``max_songs < 1``.
+    """
+
+    def __init__(self, max_songs: int) -> None:
+        if max_songs < 1:
+            raise ValueError(f"max_songs must be >= 1, got {max_songs}")
+        self._max_songs = int(max_songs)
+        self._lock = threading.Lock()
+        self._cache: collections.OrderedDict[str, np.ndarray] = (
+            collections.OrderedDict()
+        )
+
+    @property
+    def cached_song_count(self) -> int:
+        """Number of songs currently resident in the cache."""
+        with self._lock:
+            return len(self._cache)
+
+    def get_or_load(
+        self,
+        song_key: str,
+        loader: Callable[[], np.ndarray],
+    ) -> np.ndarray:
+        """Return cached song feature array or invoke ``loader`` and cache it.
+
+        Args:
+            song_key: Unique ``bundle/id`` song identifier.
+            loader: Zero-argument callable returning the song feature array.
+
+        Returns:
+            Read-only song feature array.
+        """
+        with self._lock:
+            cached = self._cache.get(song_key)
+            if cached is not None:
+                self._cache.move_to_end(song_key)
+                return cached
+        loaded = loader()
+        loaded.setflags(write=False)
+        with self._lock:
+            existing = self._cache.get(song_key)
+            if existing is not None:
+                self._cache.move_to_end(song_key)
+                return existing
+            self._cache[song_key] = loaded
+            while len(self._cache) > self._max_songs:
+                self._cache.popitem(last=False)
+            return loaded
+
+
+@dataclasses.dataclass
+class SelectionChart:
+    """One dance-single chart represented as a sequence of placed steps.
+
+    Attributes:
+        song_key: ``bundle/id`` identifier.
+        difficulty: Lowercase DDR difficulty label.
+        meter: Chart ``#METER``.
+        bpm: Initial chart BPM.
+        density: Average steps per beat across the chart.
+        times_sec: Step timestamps in seconds, shape ``(N,)``.
+        beats: Step beat positions via ``#OFFSET``/``#BPMS``, shape ``(N,)``.
+        arrow_codes: Target arrow classes in ``0..255``, shape ``(N,)``.
+        delta_beat_prev: Beat gap since previous step, clipped, shape ``(N,)``.
+        delta_beat_next: Beat gap until next step, clipped, shape ``(N,)``.
+        beat_phase: Fractional beat position ``beats % 1.0``, shape ``(N,)``.
+        hold_states: Causal 4-panel hold state prior to each step ``(N, 4)``.
+        audio_path: Resolved path to song audio file.
+    """
+
+    song_key: str
+    difficulty: str
+    meter: int
+    bpm: float
+    density: float
+    times_sec: np.ndarray
+    beats: np.ndarray
+    arrow_codes: np.ndarray
+    delta_beat_prev: np.ndarray
+    delta_beat_next: np.ndarray
+    beat_phase: np.ndarray
+    hold_states: np.ndarray
+    audio_path: str
+    _song_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+
+    @property
+    def n_steps(self) -> int:
+        """Number of placed steps in this chart."""
+        return int(self.arrow_codes.shape[0])
+
+    def load_song_audio(self) -> np.ndarray | None:
+        """Load the full-song 100 Hz audio array.
+
+        Returns:
+            Full-song 100 Hz feature array, or ``None`` if audio is disabled.
+        """
+        if self._song_audio_loader is None:
+            return None
+        return self._song_audio_loader()
+
+
+def _limit_songs(
+    entries: list[training_index.TrainingIndexEntry],
+    max_songs: int,
+) -> list[training_index.TrainingIndexEntry]:
+    """Keep entries belonging to the first ``max_songs`` unique songs.
+
+    Args:
+        entries: Split-filtered manifest rows.
+        max_songs: Maximum unique songs (``< 0`` keeps all).
+
+    Returns:
+        Filtered list of manifest entries.
+    """
+    if max_songs < 0:
+        return list(entries)
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    kept: list[training_index.TrainingIndexEntry] = []
+    for entry in entries:
+        key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
+        if key not in seen_set:
+            if len(seen) >= max_songs:
+                continue
+            seen.append(key)
+            seen_set.add(key)
+        kept.append(entry)
+    return kept
+
+
+def _compute_chart_beats(
+    times_sec: np.ndarray,
+    offset_sec: float,
+    bpm_segments: Sequence[prep_models.BpmSegment],
+) -> np.ndarray:
+    """Convert sorted step timestamps to beat positions using SM timing.
+
+    Args:
+        times_sec: 1D step timestamps in seconds.
+        offset_sec: Simfile ``#OFFSET``.
+        bpm_segments: Non-empty ``#BPMS`` ladder.
+
+    Returns:
+        Float64 array of beat positions ``(N,)``.
+    """
+    if times_sec.size == 0:
+        return np.zeros(0, dtype=np.float64)
+    return np.asarray(
+        [
+            ddcl_slots.time_to_beat(float(t), offset_sec, bpm_segments)
+            for t in times_sec
+        ],
+        dtype=np.float64,
+    )
+
+
+def build_aux_features(
+    chart: SelectionChart,
+    dataset_config: config.SelectionDatasetConfig,
+    *,
+    mirror_mode: int = 0,
+) -> np.ndarray:
+    """Build per-step auxiliary scalar feature matrix ``(N, aux_dim)``.
+
+    Args:
+        chart: Loaded :class:`SelectionChart`.
+        dataset_config: Feature flags controlling included columns.
+        mirror_mode: Optional mirror symmetry applied to ``hold_states`` when
+            ``use_hold_state_input`` is enabled.
+
+    Returns:
+        Float32 array of shape ``(N, dataset_config.aux_dim)``.
+    """
+    n = chart.n_steps
+    cols: list[np.ndarray] = [
+        chart.delta_beat_prev[:, np.newaxis],
+        chart.delta_beat_next[:, np.newaxis],
+    ]
+    if dataset_config.use_beat_phase:
+        cols.append(chart.beat_phase[:, np.newaxis])
+    if dataset_config.use_hold_state_input:
+        hs = chart.hold_states
+        if mirror_mode != 0:
+            perm = (
+                (0, 1, 2, 3),
+                (3, 1, 2, 0),
+                (0, 2, 1, 3),
+                (3, 2, 1, 0),
+            )[mirror_mode]
+            hs = hs[:, perm]
+        cols.append(hs.astype(np.float32, copy=False))
+    if dataset_config.use_difficulty_input:
+        meter_col = np.full(
+            (n, 1), min(float(chart.meter), 30.0) / 30.0, dtype=np.float32
+        )
+        bpm_col = np.full(
+            (n, 1), min(float(chart.bpm), 400.0) / 400.0, dtype=np.float32
+        )
+        cols.extend([meter_col, bpm_col])
+    return np.concatenate(cols, axis=-1).astype(np.float32, copy=False)
+
+
+def gather_step_audio_windows(
+    song_audio: np.ndarray,
+    times_sec: np.ndarray,
+    *,
+    radius: int,
+    hop_sec: float = constants.MEL_HOP_SEC,
+) -> np.ndarray:
+    """Extract ``(N, 2*radius+1, ...)`` audio slices centered on ``times_sec``.
+
+    Out-of-bounds frames before track start or past track end are zero-padded.
+
+    Args:
+        song_audio: 100 Hz song feature array with time on axis 0, shape
+            ``(F, 80, 3)`` for log-mel or ``(F, D)`` for MERT.
+        times_sec: Step timestamps in seconds, shape ``(N,)``.
+        radius: Number of past and future frames around each step frame.
+        hop_sec: Frame hop in seconds (default ``0.01`` = 100 Hz).
+
+    Returns:
+        Float32 array of shape ``(N, 2*radius+1, *song_audio.shape[1:])``.
+    """
+    n_steps = int(times_sec.shape[0])
+    win_len = 2 * int(radius) + 1
+    tail_shape = song_audio.shape[1:]
+    if n_steps == 0:
+        return np.zeros((0, win_len, *tail_shape), dtype=np.float32)
+
+    n_frames = int(song_audio.shape[0])
+    center_idx = np.rint(
+        np.asarray(times_sec, dtype=np.float64) / float(hop_sec)
+    ).astype(np.int64)
+    offsets = np.arange(-int(radius), int(radius) + 1, dtype=np.int64)
+    grid = center_idx[:, np.newaxis] + offsets[np.newaxis, :]  # (N, win_len)
+    valid = (grid >= 0) & (grid < n_frames)
+    clipped = np.clip(grid, 0, max(0, n_frames - 1))
+
+    out = song_audio[clipped].astype(np.float32, copy=True)
+    if not np.all(valid):
+        mask_shape = valid.shape + (1,) * len(tail_shape)
+        out *= valid.reshape(mask_shape).astype(np.float32)
+    return out
+
+
+def corrupt_step_audio(
+    step_audio: np.ndarray,
+    mode: str,
+    *,
+    seed: int = 0,
+) -> np.ndarray:
+    """Apply Stage-2 audio-grounding corruption to per-step audio tensors.
+
+    Args:
+        step_audio: Per-step audio tensor ``(N, win_len, ...)``.
+        mode: One of ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        seed: Deterministic RNG seed for ``"shuffle"``.
+
+    Returns:
+        Corrupted float32 array with the same shape as ``step_audio``.
+
+    Raises:
+        ValueError: If ``mode`` is not in ``VALID_GROUNDING_MODES``.
+    """
+    mode_norm = str(mode).strip().lower()
+    if mode_norm not in constants.VALID_GROUNDING_MODES:
+        raise ValueError(
+            f"corruption mode must be in {constants.VALID_GROUNDING_MODES}, "
+            f"got {mode!r}"
+        )
+    if mode_norm == constants.GROUNDING_NONE:
+        return step_audio
+    if mode_norm == constants.GROUNDING_ZEROS:
+        return np.zeros_like(step_audio, dtype=np.float32)
+    n_steps = int(step_audio.shape[0])
+    if n_steps <= 1:
+        return step_audio.copy()
+    rng = np.random.default_rng(int(seed))
+    perm = rng.permutation(n_steps)
+    return step_audio[perm].copy()
+
+
+def _make_song_audio_loader(
+    audio_path: pathlib.Path,
+    song_key: str,
+    dataset_config: config.SelectionDatasetConfig,
+    data_root: pathlib.Path,
+    cache: _SongAudioCache,
+) -> Callable[[], np.ndarray]:
+    """Build a lazy cached loader for a song's 100 Hz mel or MERT array.
+
+    Args:
+        audio_path: Resolved path to the song's audio file.
+        song_key: Unique ``bundle/id`` song identifier.
+        dataset_config: Dataset configuration selecting audio feature type.
+        data_root: Dataset root directory for resolving sidecar feature paths.
+        cache: Bounded song-level audio LRU cache.
+
+    Returns:
+        Zero-argument callable returning the cached song feature array.
+    """
+    cache_dtype = (
+        np.float16 if dataset_config.audio_cache_dtype == "float16" else np.float32
+    )
+
+    def _load() -> np.ndarray:
+        if dataset_config.audio_feature_type == constants.AUDIO_TYPE_MEL:
+            arr = ddc_features.load_or_compute_ddc_logmel(audio_path, cache=True)
+            return arr.astype(cache_dtype, copy=False)
+        if dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT:
+            npy_path = ssl_features.mert_npy_path(
+                str(audio_path),
+                features_dir=dataset_config.mert_features_dir,
+                data_root=str(data_root),
+                suffix=dataset_config.mert_file_suffix,
+            )
+            loaded = np.load(npy_path)
+            arr = np.asarray(loaded, dtype=np.float32)
+            if arr.ndim == 3:
+                arr = arr.mean(axis=1)
+            return arr.astype(cache_dtype, copy=False)
+        raise ValueError(
+            f"Unsupported audio_feature_type: {dataset_config.audio_feature_type!r}"
+        )
+
+    def _cached() -> np.ndarray:
+        return cache.get_or_load(song_key, _load)
+
+    return _cached
+
+
+def load_selection_split(
+    dataset_config: config.SelectionDatasetConfig,
+    split: str,
+) -> list[SelectionChart]:
+    """Load all charts for ``split`` (``train`` or ``val``) from the manifest.
+
+    Args:
+        dataset_config: Selection dataset configuration.
+        split: Manifest split name (``"train"`` or ``"val"``).
+
+    Returns:
+        List of :class:`SelectionChart` instances sorted deterministically.
+
+    Raises:
+        ValueError: If no valid charts are found for ``split``.
+    """
+    index_path = pathlib.Path(dataset_config.training_index_path)
+    index = training_index.load_training_index(index_path)
+    data_root = (
+        pathlib.Path(dataset_config.data_root)
+        if dataset_config.data_root
+        else training_index.resolve_output_dir(index, index_path)
+    )
+    entries = [e for e in index.entries if e.split == split]
+    max_songs = (
+        dataset_config.max_train_songs
+        if split == "train"
+        else dataset_config.max_val_songs
+    )
+    entries = _limit_songs(entries, max_songs)
+    if not entries:
+        raise ValueError(f"no selection entries for split={split!r} in {index_path}")
+
+    cache = _SongAudioCache(max_songs=max(1, dataset_config.lazy_audio_cache_size))
+    pack_cache: dict[str, prep_models.ParsedSongPack] = {}
+    loader_cache: dict[str, Callable[[], np.ndarray] | None] = {}
+    charts: list[SelectionChart] = []
+
+    for entry in entries:
+        key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
+        if key not in pack_cache:
+            pack_cache[key] = prep_models.load_parsed_song(
+                data_root,
+                entry.normalized_bundle,
+                entry.normalized_id,
+            )
+        pack = pack_cache[key]
+        parsed_chart = pack.charts[entry.chart_index]
+        times_sec = np.asarray(parsed_chart.times_sec, dtype=np.float64)
+        codes = np.asarray(parsed_chart.column_codes, dtype=np.int64)
+        if codes.size == 0:
+            continue
+
+        bpm_segments = tuple(pack.metadata.bpm_segments)
+        if not bpm_segments:
+            bpm_segments = (
+                prep_models.BpmSegment(
+                    start_beat=0.0,
+                    bpm=max(1.0, float(pack.metadata.initial_bpm)),
+                ),
+            )
+        beats = _compute_chart_beats(
+            times_sec,
+            float(pack.metadata.offset_sec),
+            bpm_segments,
+        )
+
+        delta_prev = np.zeros((codes.size,), dtype=np.float32)
+        delta_next = np.zeros((codes.size,), dtype=np.float32)
+        if codes.size > 1:
+            diffs = np.clip(
+                np.diff(beats),
+                0.0,
+                constants.MAX_DELTA_BEATS,
+            ).astype(np.float32)
+            delta_prev[1:] = diffs
+            delta_next[:-1] = diffs
+        beat_phase = np.mod(beats, 1.0).astype(np.float32)
+        hold_states = hold_state.compute_causal_hold_states(codes)
+
+        span_beats = max(1.0, float(beats[-1] - beats[0])) if beats.size > 1 else 1.0
+        density = float(codes.size) / span_beats
+        audio_path = (
+            data_root
+            / pack.normalized_bundle
+            / pack.normalized_id
+            / pack.audio_filename
+        )
+
+        if key not in loader_cache:
+            if dataset_config.audio_feature_type == constants.AUDIO_TYPE_NONE:
+                loader_cache[key] = None
+            else:
+                loader_cache[key] = _make_song_audio_loader(
+                    audio_path=audio_path,
+                    song_key=key,
+                    dataset_config=dataset_config,
+                    data_root=data_root,
+                    cache=cache,
+                )
+
+        charts.append(
+            SelectionChart(
+                song_key=key,
+                difficulty=str(parsed_chart.summary.difficulty).strip().lower(),
+                meter=int(parsed_chart.summary.meter),
+                bpm=float(pack.metadata.initial_bpm),
+                density=density,
+                times_sec=times_sec,
+                beats=beats,
+                arrow_codes=codes,
+                delta_beat_prev=delta_prev,
+                delta_beat_next=delta_next,
+                beat_phase=beat_phase,
+                hold_states=hold_states,
+                audio_path=str(audio_path),
+                _song_audio_loader=loader_cache[key],
+            )
+        )
+
+    if not charts:
+        raise ValueError(f"all charts were empty for split={split!r} in {index_path}")
+    return charts
+
+
+def sample_sequence_batch(
+    charts: Sequence[SelectionChart],
+    dataset_config: config.SelectionDatasetConfig,
+    rng: np.random.Generator,
+    *,
+    batch_size: int | None = None,
+    chart_weights: np.ndarray | None = None,
+) -> dict[str, np.ndarray]:
+    """Sample a causal sequence mini-batch for DDC LSTM or ITGPT Transformer.
+
+    Each sampled window covers up to ``context_len`` contiguous placed steps
+    from a chart, with optional 4-way panel mirror augmentation applied
+    consistently to previous tokens, targets, and hold-state aux features.
+
+    Args:
+        charts: Training charts.
+        dataset_config: Dataset config specifying ``context_len`` and audio.
+        rng: NumPy random generator.
+        batch_size: Optional override for ``dataset_config.batch_size``.
+        chart_weights: Optional sampling probabilities over ``charts``.
+
+    Returns:
+        Dictionary with ``prev_tokens`` ``(B, L)``, ``aux`` ``(B, L, A)``,
+        ``targets`` ``(B, L)``, ``valid_mask`` ``(B, L)``, and optional
+        ``step_audio`` ``(B, L, W, ...)``.
+    """
+    bs = int(batch_size or dataset_config.batch_size)
+    ctx = int(dataset_config.context_len)
+    n_charts = len(charts)
+    indices = rng.choice(n_charts, size=bs, replace=True, p=chart_weights)
+
+    prev_tokens = np.full((bs, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
+    targets = np.full((bs, ctx), -100, dtype=np.int64)
+    aux = np.zeros((bs, ctx, dataset_config.aux_dim), dtype=np.float32)
+    valid_mask = np.zeros((bs, ctx), dtype=np.bool_)
+
+    use_audio = dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
+    audio_list: list[np.ndarray] = []
+
+    for b_idx, c_idx in enumerate(indices):
+        chart = charts[int(c_idx)]
+        n = chart.n_steps
+        mode = (
+            int(rng.choice(dataset_config.mirror_modes))
+            if dataset_config.mirror_augment
+            else 0
+        )
+        codes = hold_state.mirror_arrow_codes(chart.arrow_codes, mode)
+        chart_aux = build_aux_features(chart, dataset_config, mirror_mode=mode)
+
+        if n <= ctx:
+            start = 0
+            length = n
+        else:
+            start = int(rng.integers(0, n - ctx + 1))
+            length = ctx
+
+        end = start + length
+        targets[b_idx, :length] = codes[start:end]
+        if start == 0:
+            prev_tokens[b_idx, 0] = constants.START_TOKEN_ID
+            if length > 1:
+                prev_tokens[b_idx, 1:length] = codes[0 : length - 1]
+        else:
+            prev_tokens[b_idx, :length] = codes[start - 1 : end - 1]
+
+        aux[b_idx, :length] = chart_aux[start:end]
+        valid_mask[b_idx, :length] = True
+
+        if use_audio:
+            song_audio = chart.load_song_audio()
+            assert song_audio is not None
+            step_aud = gather_step_audio_windows(
+                song_audio,
+                chart.times_sec[start:end],
+                radius=dataset_config.audio_radius,
+            )
+            if length < ctx:
+                pad_width = [(0, ctx - length)] + [(0, 0)] * (step_aud.ndim - 1)
+                step_aud = np.pad(step_aud, pad_width, mode="constant")
+            audio_list.append(step_aud)
+
+    batch: dict[str, np.ndarray] = {
+        "prev_tokens": prev_tokens,
+        "aux": aux,
+        "targets": targets,
+        "valid_mask": valid_mask,
+    }
+    if use_audio:
+        batch["step_audio"] = np.stack(audio_list, axis=0)
+    return batch
+
+
+def build_ddcl_step_examples(
+    chart: SelectionChart,
+    step_indices: np.ndarray,
+    dataset_config: config.SelectionDatasetConfig,
+    *,
+    mirror_mode: int = 0,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
+) -> dict[str, np.ndarray]:
+    """Build DDCL single-step examples for specified ``step_indices`` in one chart.
+
+    Each target step ``t`` receives:
+      - ``prev_tokens`` ``(M, ctx)``: last ``ctx`` (64) placed steps ending at
+        ``t - 1``, left-padded with ``BLANK_TOKEN_ID`` and ``START_TOKEN_ID``
+        just before step 0.
+      - ``aux`` ``(M, ctx, aux_dim)``: matching per-step aux aligned with each
+        history position's predicted step ``t - ctx + 1 .. t``.
+      - ``past_audio`` ``(M, K, win, ...)``: ``K`` (8) step audio windows ending
+        at step ``t`` (``[t - K + 1 .. t]``), zero-padded before step 0.
+      - ``future_audio`` ``(M, K, win, ...)``: ``K`` (8) step audio windows in
+        reverse order ending at step ``t`` (``[t + K - 1 .. t]``), zero-padded
+        past the end of the chart.
+      - ``targets`` ``(M,)``: target arrow classes at ``step_indices``.
+
+    Args:
+        chart: Source chart.
+        step_indices: 1D array of target step positions ``t`` in ``[0, N)``.
+        dataset_config: Dataset config.
+        mirror_mode: Optional mirror symmetry applied to arrows and hold states.
+        audio_corruption: Grounding corruption mode for chart step audio.
+        corruption_seed: Seed for ``"shuffle"`` corruption.
+
+    Returns:
+        Dictionary of NumPy arrays ready for :class:`DdclSelectionModel`.
+    """
+    idx_arr = np.asarray(step_indices, dtype=np.int64).reshape(-1)
+    m = int(idx_arr.shape[0])
+    ctx = int(dataset_config.context_len)
+    k_steps = int(dataset_config.ddcl_audio_steps)
+    n = chart.n_steps
+
+    codes = hold_state.mirror_arrow_codes(chart.arrow_codes, mirror_mode)
+    chart_aux = build_aux_features(chart, dataset_config, mirror_mode=mirror_mode)
+
+    # Full shifted previous-token sequence: prev_seq[t] is input token for step t.
+    prev_seq = np.empty((n,), dtype=np.int64)
+    prev_seq[0] = constants.START_TOKEN_ID
+    if n > 1:
+        prev_seq[1:] = codes[:-1]
+
+    prev_tokens = np.full((m, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
+    aux_out = np.zeros((m, ctx, dataset_config.aux_dim), dtype=np.float32)
+    targets = codes[idx_arr]
+
+    for row_i, t_pos in enumerate(idx_arr):
+        t = int(t_pos)
+        src_start = max(0, t - ctx + 1)
+        length = t - src_start + 1
+        dst_start = ctx - length
+        prev_tokens[row_i, dst_start:] = prev_seq[src_start : t + 1]
+        aux_out[row_i, dst_start:] = chart_aux[src_start : t + 1]
+
+    out: dict[str, np.ndarray] = {
+        "prev_tokens": prev_tokens,
+        "aux": aux_out,
+        "targets": targets,
+    }
+
+    if dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE:
+        song_audio = chart.load_song_audio()
+        assert song_audio is not None
+        if audio_corruption == constants.GROUNDING_NONE:
+            needed_set: set[int] = set()
+            for t_pos in idx_arr:
+                t = int(t_pos)
+                lo = max(0, t - k_steps + 1)
+                hi = min(n - 1, t + k_steps - 1)
+                needed_set.update(range(lo, hi + 1))
+            needed_sorted = np.asarray(sorted(needed_set), dtype=np.int64)
+            gathered = gather_step_audio_windows(
+                song_audio,
+                chart.times_sec[needed_sorted],
+                radius=dataset_config.audio_radius,
+            )
+            pos_map = {int(s): i for i, s in enumerate(needed_sorted)}
+            tail_shape = gathered.shape[1:]
+            past_audio = np.zeros((m, k_steps, *tail_shape), dtype=np.float32)
+            future_audio = np.zeros((m, k_steps, *tail_shape), dtype=np.float32)
+            for row_i, t_pos in enumerate(idx_arr):
+                t = int(t_pos)
+                p_start = max(0, t - k_steps + 1)
+                p_len = t - p_start + 1
+                p_idx = [pos_map[s] for s in range(p_start, t + 1)]
+                past_audio[row_i, k_steps - p_len :] = gathered[p_idx]
+
+                f_end = min(n - 1, t + k_steps - 1)
+                f_len = f_end - t + 1
+                f_idx = [pos_map[s] for s in range(f_end, t - 1, -1)]
+                future_audio[row_i, k_steps - f_len :] = gathered[f_idx]
+        else:
+            all_step_audio = gather_step_audio_windows(
+                song_audio,
+                chart.times_sec,
+                radius=dataset_config.audio_radius,
+            )
+            all_step_audio = corrupt_step_audio(
+                all_step_audio, audio_corruption, seed=corruption_seed
+            )
+            tail_shape = all_step_audio.shape[1:]
+            past_audio = np.zeros((m, k_steps, *tail_shape), dtype=np.float32)
+            future_audio = np.zeros((m, k_steps, *tail_shape), dtype=np.float32)
+            for row_i, t_pos in enumerate(idx_arr):
+                t = int(t_pos)
+                p_start = max(0, t - k_steps + 1)
+                p_len = t - p_start + 1
+                past_audio[row_i, k_steps - p_len :] = all_step_audio[p_start : t + 1]
+                f_end = min(n - 1, t + k_steps - 1)
+                f_len = f_end - t + 1
+                future_audio[row_i, k_steps - f_len :] = all_step_audio[t : f_end + 1][
+                    ::-1
+                ]
+        out["past_audio"] = past_audio
+        out["future_audio"] = future_audio
+
+    return out
+
+
+def sample_ddcl_batch(
+    charts: Sequence[SelectionChart],
+    dataset_config: config.SelectionDatasetConfig,
+    rng: np.random.Generator,
+    *,
+    batch_size: int | None = None,
+    chart_weights: np.ndarray | None = None,
+) -> dict[str, np.ndarray]:
+    """Sample a mini-batch of DDCL step-selection training targets across charts.
+
+    Args:
+        charts: Training charts.
+        dataset_config: Dataset config.
+        rng: NumPy random generator.
+        batch_size: Number of target steps per batch.
+        chart_weights: Optional sampling probabilities over ``charts``.
+
+    Returns:
+        Concatenated batch dictionary for :class:`DdclSelectionModel`.
+    """
+    bs = int(batch_size or dataset_config.batch_size)
+    chart_ids = rng.choice(len(charts), size=bs, replace=True, p=chart_weights)
+
+    # Group sampled steps by chart so each chart's audio is gathered at most once.
+    grouped: dict[int, list[int]] = {}
+    for cid in chart_ids:
+        cid_i = int(cid)
+        t = int(rng.integers(0, charts[cid_i].n_steps))
+        grouped.setdefault(cid_i, []).append(t)
+
+    parts: list[dict[str, np.ndarray]] = []
+    for cid_i, steps in grouped.items():
+        mode = (
+            int(rng.choice(dataset_config.mirror_modes))
+            if dataset_config.mirror_augment
+            else 0
+        )
+        parts.append(
+            build_ddcl_step_examples(
+                charts[cid_i],
+                np.asarray(steps, dtype=np.int64),
+                dataset_config,
+                mirror_mode=mode,
+            )
+        )
+
+    merged: dict[str, np.ndarray] = {}
+    for key in parts[0]:
+        merged[key] = np.concatenate([p[key] for p in parts], axis=0)
+    return merged
+
+
+def chart_sampling_weights(charts: Sequence[SelectionChart]) -> np.ndarray:
+    """Compute step-count-proportional sampling probabilities over ``charts``.
+
+    Args:
+        charts: Sequence of loaded selection charts.
+
+    Returns:
+        1D float64 probability vector summing to 1.0.
+    """
+    counts = np.asarray([max(1, c.n_steps) for c in charts], dtype=np.float64)
+    return counts / counts.sum()
