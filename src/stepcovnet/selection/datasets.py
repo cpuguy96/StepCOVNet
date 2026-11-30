@@ -810,6 +810,7 @@ def sample_sequence_batch(
     *,
     batch_size: int | None = None,
     chart_weights: np.ndarray | None = None,
+    include_step_audio: bool = True,
 ) -> dict[str, np.ndarray]:
     """Sample a causal sequence mini-batch for DDC LSTM or ITGPT Transformer.
 
@@ -823,6 +824,9 @@ def sample_sequence_batch(
         rng: NumPy random generator.
         batch_size: Optional override for ``dataset_config.batch_size``.
         chart_weights: Optional sampling probabilities over ``charts``.
+        include_step_audio: When False, skip gathering raw per-step audio
+            windows (used by ``ddc_lstm``, which only consumes ``aux`` even when
+            MERT is loaded to compute motif/accent aux features).
 
     Returns:
         Dictionary with ``prev_tokens`` ``(B, L)``, ``aux`` ``(B, L, A)``,
@@ -839,7 +843,9 @@ def sample_sequence_batch(
     aux = np.zeros((bs, ctx, dataset_config.aux_dim), dtype=np.float32)
     valid_mask = np.zeros((bs, ctx), dtype=np.bool_)
 
-    use_audio = dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
+    use_audio = bool(include_step_audio) and (
+        dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
+    )
     audio_list: list[np.ndarray] = []
 
     for b_idx, c_idx in enumerate(indices):

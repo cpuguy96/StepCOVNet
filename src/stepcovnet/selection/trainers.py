@@ -35,6 +35,7 @@ def _iter_prefetched_batches(
     steps_per_epoch: int,
     is_ddcl: bool,
     include_future_rhythm: bool = False,
+    include_step_audio: bool = True,
     pin_memory: bool,
     prefetch_size: int = 4,
 ) -> Iterator[dict[str, torch.Tensor]]:
@@ -52,6 +53,8 @@ def _iter_prefetched_batches(
         steps_per_epoch: Number of batches to yield for the epoch.
         is_ddcl: Use ``sample_ddcl_batch`` when True, else ``sample_sequence_batch``.
         include_future_rhythm: Include ``future_rhythm`` features for DDCL.
+        include_step_audio: Include per-step raw audio windows in sequence
+            batches (disabled for ``ddc_lstm``, which only consumes ``aux``).
         pin_memory: Pin host tensors for faster async H2D copies on CUDA.
         prefetch_size: Maximum queued batches ahead of the GPU loop.
 
@@ -81,7 +84,11 @@ def _iter_prefetched_batches(
                     )
                     if is_ddcl
                     else datasets.sample_sequence_batch(
-                        train_charts, ds_cfg, rng, chart_weights=train_weights
+                        train_charts,
+                        ds_cfg,
+                        rng,
+                        chart_weights=train_weights,
+                        include_step_audio=include_step_audio,
                     )
                 )
                 tensors = {
@@ -467,6 +474,7 @@ def train_selection(
                 steps_per_epoch=steps_per_epoch,
                 is_ddcl=is_ddcl,
                 include_future_rhythm=mc_cfg.use_ddcl_future_rhythm,
+                include_step_audio=is_itgpt,
                 pin_memory=pin_mem,
             )
             for batch in batch_iter:

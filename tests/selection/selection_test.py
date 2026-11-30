@@ -2769,6 +2769,100 @@ class MotifAccentIntegrationTest(unittest.TestCase):
                 else:
                     os.environ["STEPCOVNET_MERT_MIRROR_DIR"] = old_env
 
+    def test_ddc_motif_v2_aux_head_skip_causal_and_skip_step_audio(self) -> None:
+        """Verify DDC aux-head skip causality, incremental parity, and no step_audio."""
+        with tempfile.TemporaryDirectory() as tmp:
+            idx_path = _write_synthetic_selection_dataset(
+                pathlib.Path(tmp), with_mert=True
+            )
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=tmp,
+                audio_feature_type=constants.AUDIO_TYPE_MERT,
+                audio_radius=2,
+                context_len=16,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+                use_mert_accent_input=True,
+                use_motif_input=True,
+                motif_version=2,
+                motif_top_k=3,
+                motif_fallback_min_lag_beats=2.0,
+                batch_size=2,
+            )
+            mc_cfg = config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDC,
+                lstm_units=32,
+                lstm_layers=2,
+                dropout_rate=0.0,
+                use_bag_of_arrows=True,
+                use_ddc_aux_head_skip=True,
+                ddc_aux_head_skip_dim=24,
+            )
+            exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=mc_cfg,
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    model_output_dir=str(pathlib.Path(tmp) / "out_ddc_v2"),
+                ),
+            )
+            charts = datasets.load_selection_split(ds_cfg, split="train")
+            rng = np.random.default_rng(7)
+            batch_no_aud = datasets.sample_sequence_batch(
+                charts, ds_cfg, rng, batch_size=2, include_step_audio=False
+            )
+            self.assertNotIn("step_audio", batch_no_aud)
+
+            model = models.build_selection_model(exp)
+            self.assertIsNotNone(model.aux_head_skip)
+            model.eval()
+
+            prev_t = torch.from_numpy(batch_no_aud["prev_tokens"][:1, :10])
+            aux_t = torch.from_numpy(batch_no_aud["aux"][:1, :10])
+            with torch.no_grad():
+                full_logits = model(prev_t, aux_t)["logits"]
+
+                # Strict causality: perturbing t=5..9 must not alter t=0..4
+                aux_pert = aux_t.clone()
+                aux_pert[:, 5:, :] = aux_pert[:, 5:, :] + 3.5
+                prev_pert = prev_t.clone()
+                prev_pert[:, 5:] = 7
+                pert_logits = model(prev_pert, aux_pert)["logits"]
+                self.assertTrue(
+                    torch.allclose(full_logits[:, :5], pert_logits[:, :5], atol=1e-5)
+                )
+
+                # Incremental hidden-state parity step-by-step
+                hidden = None
+                inc_steps = []
+                for t in range(10):
+                    out_t = model(
+                        prev_t[:, t : t + 1], aux_t[:, t : t + 1], hidden=hidden
+                    )
+                    hidden = out_t["hidden"]
+                    inc_steps.append(out_t["logits"])
+                inc_logits = torch.cat(inc_steps, dim=1)
+                self.assertTrue(torch.allclose(full_logits, inc_logits, atol=1e-5))
+
+            # Full train + free-run smoke test
+            trainers.train_selection(exp, device=torch.device("cpu"))
+            gen = evaluation.generate_chart_autoregressive(
+                model,
+                charts[0],
+                exp,
+                device=torch.device("cpu"),
+                greedy=True,
+                enforce_validity=True,
+            )
+            self.assertEqual(gen.shape, (charts[0].n_steps,))
+
 
 if __name__ == "__main__":
     unittest.main()

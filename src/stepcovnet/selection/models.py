@@ -45,6 +45,9 @@ class DdcSelectionModel(nn.Module):
         lstm_layers: Number of stacked LSTM layers (paper: ``2``).
         dropout_rate: Input-to-output dropout after LSTM layers (paper: ``0.5``).
         use_bag_of_arrows: When True, use fixed 17-dim DDC bag-of-arrows lookup.
+        use_aux_head_skip: When True, add a per-step causal residual MLP
+            projecting ``aux`` directly into ``lstm_units`` before ``head``.
+        aux_head_skip_dim: Hidden width of the optional ``aux_head_skip`` MLP.
     """
 
     bag_table: torch.Tensor
@@ -57,6 +60,8 @@ class DdcSelectionModel(nn.Module):
         lstm_layers: int = 2,
         dropout_rate: float = 0.5,
         use_bag_of_arrows: bool = True,
+        use_aux_head_skip: bool = False,
+        aux_head_skip_dim: int = 128,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -64,6 +69,8 @@ class DdcSelectionModel(nn.Module):
         self.lstm_layers = int(lstm_layers)
         self.dropout_rate = float(dropout_rate)
         self.use_bag_of_arrows = bool(use_bag_of_arrows)
+        self.use_aux_head_skip = bool(use_aux_head_skip)
+        self.aux_head_skip_dim = int(aux_head_skip_dim)
 
         if self.use_bag_of_arrows:
             self.register_buffer(
@@ -86,6 +93,19 @@ class DdcSelectionModel(nn.Module):
             dropout=self.dropout_rate if self.lstm_layers > 1 else 0.0,
         )
         self.out_drop = nn.Dropout(self.dropout_rate)
+        self.aux_head_skip: nn.Sequential | None
+        if self.use_aux_head_skip:
+            skip_w = max(1, int(self.aux_head_skip_dim))
+            self.aux_head_skip = nn.Sequential(
+                nn.Linear(self.aux_dim, skip_w),
+                nn.GELU(),
+                nn.Dropout(self.dropout_rate),
+                nn.Linear(skip_w, self.lstm_units),
+                nn.LayerNorm(self.lstm_units),
+            )
+            self.aux_head_skip.apply(_init_module)
+        else:
+            self.aux_head_skip = None
         self.head = nn.Linear(self.lstm_units, constants.N_ARROW_CLASSES)
         _init_module(self.head)
 
@@ -116,7 +136,10 @@ class DdcSelectionModel(nn.Module):
         tok_feat = self._embed_tokens(prev_tokens).to(aux.dtype)
         x = torch.cat([tok_feat, aux], dim=-1)
         out, next_hidden = self.lstm(x, hidden)
-        logits = self.head(self.out_drop(out)).float()
+        h = self.out_drop(out)
+        if self.aux_head_skip is not None:
+            h = h + self.aux_head_skip(aux.to(h.dtype))
+        logits = self.head(h).float()
         return {"logits": logits, "hidden": next_hidden}
 
 
@@ -1819,6 +1842,8 @@ def build_selection_model(
             lstm_layers=mc.lstm_layers,
             dropout_rate=mc.dropout_rate,
             use_bag_of_arrows=mc.use_bag_of_arrows,
+            use_aux_head_skip=mc.use_ddc_aux_head_skip,
+            aux_head_skip_dim=mc.ddc_aux_head_skip_dim,
         )
     if mc.model_type == constants.MODEL_TYPE_DDCL:
         return DdclSelectionModel(

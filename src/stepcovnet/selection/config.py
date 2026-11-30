@@ -369,6 +369,12 @@ class SelectionModelConfig:
         dropout_rate: Primary dropout rate (DDC: ``0.5``, ITGPT: ``0.1``).
         use_bag_of_arrows: Use 17-dim DDC bag-of-arrows input instead of a
             learned token embedding for LSTM models.
+        use_ddc_aux_head_skip: Project per-step causal ``aux`` through a direct
+            residual MLP into DDC's LSTM output before the classification head
+            so motif, accent, and hold-state cues bypass LSTM bottlenecking
+            (default ``False``).
+        ddc_aux_head_skip_dim: Hidden width of the DDC aux-head skip
+            projection (default ``128``).
         convlstm_filters: Two-layer ConvLSTM filter counts for DDCL (``8, 16``).
         fc_dims: Post-concatenation MLP hidden dims for DDCL (``512, 256``).
         fc_dropout: Dropout after each DDCL FC layer (``0.5``).
@@ -430,6 +436,8 @@ class SelectionModelConfig:
     lstm_layers: int = 2
     dropout_rate: float = 0.5
     use_bag_of_arrows: bool = True
+    use_ddc_aux_head_skip: bool = False
+    ddc_aux_head_skip_dim: int = 128
     convlstm_filters: tuple[int, int] = (8, 16)
     fc_dims: tuple[int, int] = (512, 256)
     fc_dropout: float = 0.5
@@ -473,6 +481,11 @@ class SelectionModelConfig:
             int(self.convlstm_filters[1]),
         )
         self.fc_dims = (int(self.fc_dims[0]), int(self.fc_dims[1]))
+        self.ddc_aux_head_skip_dim = int(self.ddc_aux_head_skip_dim)
+        if self.ddc_aux_head_skip_dim < 1:
+            raise ValueError(
+                f"ddc_aux_head_skip_dim must be >= 1, got {self.ddc_aux_head_skip_dim}"
+            )
         self.ddcl_target_aux_skip_dim = int(self.ddcl_target_aux_skip_dim)
         if self.ddcl_target_aux_skip_dim < 1:
             raise ValueError(
