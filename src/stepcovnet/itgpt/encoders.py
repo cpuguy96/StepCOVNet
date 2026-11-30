@@ -314,3 +314,86 @@ class ItgptBeatAuxHead(nn.Module):
             self.gate_proj.bias.float() if self.gate_proj.bias is not None else None,
         )
         return aux[..., 0], aux[..., 1], slot_delta
+
+
+class ItgptHoldEventHead(nn.Module):
+    """Auxiliary 48-slot hold-start and hold-end head with zero-init residual.
+
+    Predicts per-slot ``hold_start`` (``2``) and ``hold_end`` (``3``) logits
+    from post-``conv_head`` beat representations while adding a
+    zero-initialized residual logit modulation into the main 48-slot logits so
+    step-0 output matches checkpoints without this head exactly.
+
+    Args:
+        d_model: Incoming beat feature width.
+        n_slots: Number of intra-beat slots (default 48).
+        hidden_dim: Optional hidden width (defaults to ``max(32, d_model // 2)``).
+
+    Raises:
+        ValueError: If dimensions are non-positive.
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        n_slots: int = constants.N_SLOTS,
+        *,
+        hidden_dim: int | None = None,
+    ) -> None:
+        super().__init__()
+        if d_model < 1:
+            raise ValueError(f"d_model must be positive, got {d_model}")
+        if n_slots < 1:
+            raise ValueError(f"n_slots must be positive, got {n_slots}")
+        resolved_hidden = (
+            max(32, int(d_model) // 2) if hidden_dim is None else int(hidden_dim)
+        )
+        if resolved_hidden < 1:
+            raise ValueError(f"hidden_dim must be positive, got {resolved_hidden}")
+        self.d_model = int(d_model)
+        self.n_slots = int(n_slots)
+        self.hidden_dim = resolved_hidden
+        self.norm = ItgptRmsNorm(self.d_model)
+        self.proj = nn.Linear(self.d_model, self.hidden_dim)
+        self.hold_start_head = nn.Linear(self.hidden_dim, self.n_slots)
+        self.hold_end_head = nn.Linear(self.hidden_dim, self.n_slots)
+        self.slot_mod = nn.Linear(self.hidden_dim, self.n_slots)
+        _init_linear_or_conv(self.proj)
+        _init_linear_or_conv(self.hold_start_head)
+        _init_linear_or_conv(self.hold_end_head)
+        nn.init.zeros_(self.slot_mod.weight)
+        nn.init.zeros_(self.slot_mod.bias)
+
+    def forward(
+        self, global_h: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute hold-start/hold-end slot logits and zero-init residual.
+
+        Args:
+            global_h: Post-``conv_head`` beat features ``(B, T, d_model)``.
+
+        Returns:
+            Tuple ``(hold_start_logits, hold_end_logits, slot_delta)`` in
+            float32 with shape ``(B, T, n_slots)``.
+        """
+        feat_fp32 = nn_func.gelu(self.proj(self.norm(global_h))).float()
+        hs_logits = nn_func.linear(
+            feat_fp32,
+            self.hold_start_head.weight.float(),
+            self.hold_start_head.bias.float()
+            if self.hold_start_head.bias is not None
+            else None,
+        )
+        he_logits = nn_func.linear(
+            feat_fp32,
+            self.hold_end_head.weight.float(),
+            self.hold_end_head.bias.float()
+            if self.hold_end_head.bias is not None
+            else None,
+        )
+        slot_delta = nn_func.linear(
+            feat_fp32,
+            self.slot_mod.weight.float(),
+            self.slot_mod.bias.float() if self.slot_mod.bias is not None else None,
+        )
+        return hs_logits, he_logits, slot_delta

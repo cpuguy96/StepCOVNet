@@ -323,6 +323,148 @@ class DdclDatasetsTest(unittest.TestCase):
                     rtol=1e-2,
                 )
 
+    def test_event_times_extra_sources_bundle_diff_filters_and_hold_slots(self) -> None:
+        from stepcovnet.ddcl import slots
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            segs = [prep_models.BpmSegment(start_beat=0.0, bpm=120.0)]
+            empty = slots.event_times_to_slot_matrix(
+                np.zeros(0, dtype=np.float64), 0.0, segs, n_beats=4
+            )
+            self.assertEqual(empty.shape, (4, constants.N_SLOTS))
+            self.assertEqual(float(empty.sum()), 0.0)
+
+            hs_mat = slots.event_times_to_slot_matrix(
+                np.array([0.5], dtype=np.float64), 0.0, segs, n_beats=4
+            )
+            self.assertEqual(hs_mat.shape, (4, constants.N_SLOTS))
+            self.assertEqual(float(hs_mat.sum()), 1.0)
+            self.assertEqual(float(hs_mat[1, 0]), 1.0)
+
+            def _make_source(
+                src_name: str, entries_spec: list[tuple[str, str, str, list[str]]]
+            ) -> tuple[pathlib.Path, pathlib.Path]:
+                src_root = root / src_name
+                idx_entries: list[training_index.TrainingIndexEntry] = []
+                for bundle, sid, diff, arrows in entries_spec:
+                    sdir = src_root / bundle / sid
+                    sdir.mkdir(parents=True, exist_ok=True)
+                    np.save(
+                        sdir / f"{sid}.mert_l2_6_10_16.npy",
+                        np.ones((600, 1024), dtype=np.float32),
+                    )
+                    (sdir / f"{sid}.ogg").write_bytes(b"fake-ogg")
+                    times = [0.5 * i for i in range(len(arrows))]
+                    pack = prep_models.ParsedSongPack(
+                        schema_version=prep_constants.SCHEMA_VERSION,
+                        normalized_bundle=bundle,
+                        normalized_id=sid,
+                        source_pack_relpath=bundle,
+                        source_simfile=f"{sid}.sm",
+                        metadata=prep_models.SimfileMetadata(
+                            title=sid,
+                            artist="Artist",
+                            subtitle="",
+                            music_filename=f"{sid}.ogg",
+                            offset_sec=0.0,
+                            initial_bpm=120.0,
+                            bpm_segments=segs,
+                            selectable=True,
+                        ),
+                        charts=[
+                            prep_models.ParsedChart(
+                                summary=prep_models.ChartSummary(
+                                    stepstype="dance-single",
+                                    difficulty=diff,
+                                    difficulty_kind="standard",
+                                    meter=8,
+                                    chart_name="",
+                                    credit="",
+                                    num_steps=len(arrows),
+                                ),
+                                times_sec=times,
+                                arrow_rows=arrows,
+                                column_codes=[64] * len(arrows),
+                            )
+                        ],
+                        default_chart_index=0,
+                        available_charts=[],
+                        audio_filename=f"{sid}.ogg",
+                        audio_source="music_tag",
+                        audio_resolved_relpath=f"{sid}.ogg",
+                        warnings=[],
+                    )
+                    (sdir / f"{sid}.chart.json").write_text(
+                        json.dumps(pack.as_dict()), encoding="utf-8"
+                    )
+                    idx_entries.append(
+                        training_index.TrainingIndexEntry(
+                            split="train",
+                            normalized_bundle=bundle,
+                            normalized_id=sid,
+                            chart_index=0,
+                            output_relpath=f"{bundle}/{sid}",
+                            difficulty=diff,
+                            meter=8,
+                            num_steps=len(arrows),
+                            audio_relpath=f"{bundle}/{sid}/{sid}.ogg",
+                            chart_relpath=f"{bundle}/{sid}/{sid}.chart.json",
+                        )
+                    )
+                idx = training_index.TrainingIndex(
+                    schema_version=prep_constants.SCHEMA_VERSION,
+                    output_dir=str(src_root),
+                    split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+                    split_seed=42,
+                    val_fraction=0.0,
+                    created_at="2026-11-29T00:00:00Z",
+                    counts=training_index._counts_from_entries(idx_entries),
+                    entries=idx_entries,
+                )
+                idx_path = src_root / "training_index.json"
+                training_index.save_training_index(idx, idx_path)
+                return idx_path, src_root
+
+            p_idx, p_root = _make_source(
+                "primary",
+                [
+                    ("itl_online_2026", "pad_a", "challenge", ["2000", "0100", "3000"]),
+                    ("mizuki_s_simfiles", "kb_song", "challenge", ["1000", "0001"]),
+                ],
+            )
+            e_idx, e_root = _make_source(
+                "extra",
+                [
+                    ("fraxtil_orig", "pad_b", "hard", ["1000", "0200", "0300"]),
+                    ("fraxtil_orig", "edit_song", "edit", ["1000", "0010"]),
+                ],
+            )
+            cfg = config.DdclDatasetConfig(
+                training_index_path=str(p_idx),
+                data_root=str(p_root),
+                extra_sources=[[str(e_idx), str(e_root)]],
+                exclude_bundles=["mizuki_s_simfiles"],
+                exclude_difficulties=["edit"],
+                audio_feature_type="mert",
+                mert_cache_suffix=".mert_l2_6_10_16.npy",
+                n_frames_per_beat=8,
+                memlen=0,
+            )
+            sources = datasets.list_split_sources(cfg, "train")
+            self.assertEqual(len(sources), 2)
+            charts = datasets.load_split_charts(cfg, "train")
+            self.assertEqual(
+                [ch.song_key for ch in charts],
+                ["itl_online_2026/pad_a", "fraxtil_orig/pad_b"],
+            )
+            assert charts[0].hold_start_slots is not None
+            assert charts[0].hold_end_slots is not None
+            self.assertEqual(float(charts[0].hold_start_slots.sum()), 1.0)
+            self.assertEqual(float(charts[0].hold_end_slots.sum()), 1.0)
+            self.assertEqual(float(charts[0].hold_start_slots[0, 0]), 1.0)
+            self.assertEqual(float(charts[0].hold_end_slots[2, 0]), 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

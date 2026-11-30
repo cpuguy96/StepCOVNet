@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 import numpy as np
 import torch
@@ -37,7 +38,8 @@ def pack_chart(
     *,
     max_beats: int,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
-) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    include_hold_targets: bool = False,
+) -> tuple[Any, ...]:
     """Pad one chart to a 64-beat multiple.
 
     Args:
@@ -45,9 +47,13 @@ def pack_chart(
         max_beats: Length cap.
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"`` for mean steps per beat).
+        include_hold_targets: When True, append a ``(1, padded, 48, 2)``
+            binary tensor containing ``[hold_start_slots, hold_end_slots]``.
 
     Returns:
-        ``(inputs, slots, beat_mask)`` with a leading batch axis of 1.
+        ``(inputs, slots, beat_mask)`` (or ``(inputs, slots, beat_mask,
+        hold_slots)`` when ``include_hold_targets=True``) with a leading batch
+        axis of 1.
 
     Raises:
         ValueError: If ``difficulty_source`` is unsupported.
@@ -91,6 +97,14 @@ def pack_chart(
         beat_act = np.zeros((1, padded, n_act_frames, act_dim), dtype=np.float32)
         beat_act[0, :usable] = chart.beat_activations[:usable]
         inputs["beat_act"] = beat_act
+    if include_hold_targets:
+        hold_slots = np.zeros((1, padded, constants.N_SLOTS, 2), dtype=np.float32)
+        if usable > 0:
+            if chart.hold_start_slots is not None:
+                hold_slots[0, :usable, :, 0] = chart.hold_start_slots[:usable]
+            if chart.hold_end_slots is not None:
+                hold_slots[0, :usable, :, 1] = chart.hold_end_slots[:usable]
+        return inputs, slots, mask, hold_slots
     return inputs, slots, mask
 
 
@@ -110,6 +124,10 @@ def load_split_charts(
     ddcl_dataset = ddcl_config.DdclDatasetConfig(
         training_index_path=dataset_config.training_index_path,
         data_root=dataset_config.data_root,
+        extra_sources=[list(pair) for pair in dataset_config.extra_sources],
+        include_bundles=list(dataset_config.include_bundles),
+        exclude_bundles=list(dataset_config.exclude_bundles),
+        exclude_difficulties=list(dataset_config.exclude_difficulties),
         batch_size=1,
         memlen=0,
         max_train_songs=dataset_config.max_train_songs,
@@ -151,7 +169,8 @@ def pack_chart_tensors(
     *,
     max_beats: int,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
-) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor]:
+    include_hold_targets: bool = False,
+) -> tuple[Any, ...]:
     """Pack one chart into float32 PyTorch tensors with leading batch axis 1.
 
     Args:
@@ -159,22 +178,31 @@ def pack_chart_tensors(
         max_beats: Length cap.
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
+        include_hold_targets: When True, include ``hold_slots`` as 4th element.
 
     Returns:
-        ``(inputs, slots, beat_mask)`` as float32 :class:`torch.Tensor` objects.
+        ``(inputs, slots, beat_mask)`` (or 4-tuple with ``hold_slots``) as
+        float32 :class:`torch.Tensor` objects.
     """
-    inputs_np, slots_np, mask_np = pack_chart(
+    packed = pack_chart(
         chart,
         max_beats=max_beats,
         difficulty_source=difficulty_source,
+        include_hold_targets=include_hold_targets,
     )
+    inputs_np = packed[0]
     inputs_t = {key: torch.from_numpy(val) for key, val in inputs_np.items()}
-    return inputs_t, torch.from_numpy(slots_np), torch.from_numpy(mask_np)
+    if include_hold_targets:
+        return (
+            inputs_t,
+            torch.from_numpy(packed[1]),
+            torch.from_numpy(packed[2]),
+            torch.from_numpy(packed[3]),
+        )
+    return inputs_t, torch.from_numpy(packed[1]), torch.from_numpy(packed[2])
 
 
-class ItgptRandomChartDataset(
-    IterableDataset[tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor]]
-):
+class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
     """Infinite PyTorch iterable dataset sampling one padded chart per step.
 
     Matches :func:`stepcovnet.itgpt.datasets.batch_generator` so each step
@@ -186,6 +214,7 @@ class ItgptRandomChartDataset(
         seed: Base NumPy RNG seed.
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
+        include_hold_targets: Include ``hold_slots`` 4th tensor per batch.
 
     Raises:
         ValueError: If ``charts`` is empty or ``difficulty_source`` is invalid.
@@ -198,6 +227,7 @@ class ItgptRandomChartDataset(
         max_beats: int,
         seed: int,
         difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
+        include_hold_targets: bool = False,
     ) -> None:
         super().__init__()
         if not charts:
@@ -211,15 +241,13 @@ class ItgptRandomChartDataset(
         self.max_beats = int(max_beats)
         self.seed = int(seed)
         self.difficulty_source = str(difficulty_source)
+        self.include_hold_targets = bool(include_hold_targets)
 
-    def __iter__(
-        self,
-    ) -> Iterator[tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor]]:
-        """Yield ``(inputs, slots, beat_mask)`` batches indefinitely.
+    def __iter__(self) -> Iterator[tuple[Any, ...]]:
+        """Yield packed chart batches indefinitely.
 
         Yields:
-            tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor]:
-                Packed ``(inputs_dict, slots_tensor, beat_mask_tensor)``.
+            Packed ``(inputs_dict, slots_tensor, beat_mask_tensor[, hold_slots])``.
         """
         worker_info = torch.utils.data.get_worker_info()
         worker_offset = 0 if worker_info is None else int(worker_info.id) + 1
@@ -231,6 +259,7 @@ class ItgptRandomChartDataset(
                 chart,
                 max_beats=self.max_beats,
                 difficulty_source=self.difficulty_source,
+                include_hold_targets=self.include_hold_targets,
             )
 
 
@@ -242,6 +271,7 @@ def build_dataloader(
     pin_memory: bool = False,
     num_workers: int = 0,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
+    include_hold_targets: bool = False,
 ) -> DataLoader:
     """Build a PyTorch :class:`DataLoader` yielding pre-batched chart tuples.
 
@@ -253,6 +283,7 @@ def build_dataloader(
         num_workers: Subprocess worker count (``0`` loads on the main process).
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
+        include_hold_targets: When True, include ``hold_slots`` targets.
 
     Returns:
         Configured :class:`DataLoader` (``batch_size=None`` because charts are
@@ -269,6 +300,7 @@ def build_dataloader(
         max_beats=max_beats,
         seed=seed,
         difficulty_source=difficulty_source,
+        include_hold_targets=include_hold_targets,
     )
     if workers > 0:
         return DataLoader(

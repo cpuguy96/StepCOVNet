@@ -110,6 +110,8 @@ class DdclChart:
         default_factory=lambda: np.zeros(0, dtype=np.float64)
     )
     beat_activations: np.ndarray | None = None
+    hold_start_slots: np.ndarray | None = None
+    hold_end_slots: np.ndarray | None = None
     _beat_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,
@@ -161,6 +163,51 @@ def _limit_songs(
     return kept
 
 
+def _filter_source_entries(
+    index: training_index.TrainingIndex,
+    split: str,
+    dataset_config: config.DdclDatasetConfig,
+) -> list[training_index.TrainingIndexEntry]:
+    """Filter one manifest to a split, obeying bundle/difficulty/ID filters."""
+    entries = [entry for entry in index.entries if entry.split == split]
+    if dataset_config.include_bundles:
+        include_set = set(dataset_config.include_bundles)
+        entries = [entry for entry in entries if entry.normalized_bundle in include_set]
+    if dataset_config.exclude_bundles:
+        exclude_set = set(dataset_config.exclude_bundles)
+        entries = [
+            entry for entry in entries if entry.normalized_bundle not in exclude_set
+        ]
+    if dataset_config.exclude_difficulties:
+        exclude_diffs = {d.strip().lower() for d in dataset_config.exclude_difficulties}
+        entries = [
+            entry
+            for entry in entries
+            if str(entry.difficulty).strip().lower() not in exclude_diffs
+        ]
+    entries.sort(
+        key=lambda entry: (
+            entry.split,
+            entry.normalized_bundle,
+            entry.normalized_id,
+            entry.chart_index,
+        )
+    )
+    excluded = set(prep_constants.PERMANENT_HOLDOUT_NORMALIZED_IDS) | {
+        song_id.strip()
+        for song_id in dataset_config.exclude_normalized_ids
+        if str(song_id).strip()
+    }
+    if excluded:
+        before = len(entries)
+        entries = [entry for entry in entries if entry.normalized_id not in excluded]
+        print(
+            f"excluded {before - len(entries)} {split} rows ({sorted(excluded)})",
+            flush=True,
+        )
+    return entries
+
+
 def list_split_entries(
     dataset_config: config.DdclDatasetConfig,
     split: str,
@@ -179,36 +226,86 @@ def list_split_entries(
     """
     index_path = dataset_config.training_index_path
     index = training_index.load_training_index(index_path)
-    entries = [entry for entry in index.entries if entry.split == split]
-    entries.sort(
-        key=lambda entry: (
-            entry.split,
-            entry.normalized_bundle,
-            entry.normalized_id,
-            entry.chart_index,
-        )
-    )
+    entries = _filter_source_entries(index, split, dataset_config)
     cap = (
         dataset_config.max_train_songs
         if split == training_index.SPLIT_TRAIN
         else dataset_config.max_val_songs
     )
     entries = _limit_songs(entries, cap)
-    excluded = set(prep_constants.PERMANENT_HOLDOUT_NORMALIZED_IDS) | {
-        song_id.strip()
-        for song_id in dataset_config.exclude_normalized_ids
-        if str(song_id).strip()
-    }
-    if excluded:
-        before = len(entries)
-        entries = [entry for entry in entries if entry.normalized_id not in excluded]
-        print(
-            f"excluded {before - len(entries)} {split} rows ({sorted(excluded)})",
-            flush=True,
-        )
     if not entries:
         raise ValueError(f"no {split} rows in {index_path}")
     return entries
+
+
+def list_split_sources(
+    dataset_config: config.DdclDatasetConfig,
+    split: str,
+) -> list[tuple[str, list[training_index.TrainingIndexEntry]]]:
+    """Return ``(data_root, entries)`` pairs across primary and ``extra_sources``.
+
+    Args:
+        dataset_config: Dataset config.
+        split: ``train`` or ``val``.
+
+    Returns:
+        Non-empty list of ``(data_root, entries)`` pairs in source order,
+        obeying bundle/difficulty/ID exclusions and ``max_train_songs`` /
+        ``max_val_songs`` across the combined sources.
+
+    Raises:
+        ValueError: If no rows remain for ``split``.
+    """
+    primary_root = resolve_data_root(dataset_config)
+    primary_index = training_index.load_training_index(
+        dataset_config.training_index_path
+    )
+    raw_sources: list[tuple[str, list[training_index.TrainingIndexEntry]]] = [
+        (primary_root, _filter_source_entries(primary_index, split, dataset_config))
+    ]
+    for src_index_path, src_root in dataset_config.extra_sources:
+        src_index = training_index.load_training_index(src_index_path)
+        resolved_src_root = src_root.strip() or str(
+            training_index.resolve_output_dir(src_index, src_index_path)
+        )
+        raw_sources.append(
+            (
+                resolved_src_root,
+                _filter_source_entries(src_index, split, dataset_config),
+            )
+        )
+
+    cap = (
+        dataset_config.max_train_songs
+        if split == training_index.SPLIT_TRAIN
+        else dataset_config.max_val_songs
+    )
+    remaining_songs = cap if cap >= 0 else -1
+    results: list[tuple[str, list[training_index.TrainingIndexEntry]]] = []
+    for root, entries in raw_sources:
+        if not entries:
+            continue
+        if remaining_songs == 0:
+            break
+        if remaining_songs > 0:
+            entries = _limit_songs(entries, remaining_songs)
+            unique_songs = {
+                training_index.song_key(e.normalized_bundle, e.normalized_id)
+                for e in entries
+            }
+            remaining_songs = max(0, remaining_songs - len(unique_songs))
+        if entries:
+            results.append((root, entries))
+    if not results:
+        raise ValueError(
+            f"no {split} rows in {dataset_config.training_index_path}"
+            + (
+                f" (+ {len(dataset_config.extra_sources)} extra_sources)"
+                if dataset_config.extra_sources
+                else ""
+            )
+        )
+    return results
 
 
 def resolve_data_root(dataset_config: config.DdclDatasetConfig) -> str:
@@ -417,6 +514,32 @@ def load_ddcl_chart(
         int(chart_block.summary.meter),
         pack.metadata.bpm_segments,
     )
+    hold_start_slots: np.ndarray | None = None
+    hold_end_slots: np.ndarray | None = None
+    arrow_rows = getattr(chart_block, "arrow_rows", ())
+    if len(arrow_rows) == times.size and times.size > 0:
+        hs_mask = np.fromiter(
+            ("2" in str(row) for row in arrow_rows),
+            dtype=bool,
+            count=times.size,
+        )
+        he_mask = np.fromiter(
+            ("3" in str(row) for row in arrow_rows),
+            dtype=bool,
+            count=times.size,
+        )
+        hold_start_slots = slots.event_times_to_slot_matrix(
+            times[hs_mask],
+            pack.metadata.offset_sec,
+            pack.metadata.bpm_segments,
+            n_beats=n_beats,
+        )
+        hold_end_slots = slots.event_times_to_slot_matrix(
+            times[he_mask],
+            pack.metadata.offset_sec,
+            pack.metadata.bpm_segments,
+            n_beats=n_beats,
+        )
     return DdclChart(
         song_key=training_index.song_key(
             entry.normalized_bundle,
@@ -432,6 +555,8 @@ def load_ddcl_chart(
         bpm_segments=tuple(pack.metadata.bpm_segments),
         gt_times_sec=np.sort(times),
         beat_activations=beat_activations,
+        hold_start_slots=hold_start_slots,
+        hold_end_slots=hold_end_slots,
         _beat_audio_loader=beat_audio_loader,
     )
 
@@ -449,16 +574,7 @@ def load_split_charts(
     Returns:
         Loaded charts.
     """
-    data_root = resolve_data_root(dataset_config)
-    entries = list_split_entries(dataset_config, split)
-    grouped: dict[str, list[training_index.TrainingIndexEntry]] = {}
-    song_order: list[str] = []
-    for entry in entries:
-        key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
-        if key not in grouped:
-            grouped[key] = []
-            song_order.append(key)
-        grouped[key].append(entry)
+    sources = list_split_sources(dataset_config, split)
     use_lazy_mert = (
         dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT
         and dataset_config.lazy_mert_cache_size > 0
@@ -469,126 +585,151 @@ def load_split_charts(
         else None
     )
     charts: list[DdclChart] = []
-    verbose_songs = len(song_order) <= 100
-    for song_idx, song_key in enumerate(song_order, start=1):
-        group = grouped[song_key]
-        audio_key = str(pathlib.Path(data_root) / group[0].audio_relpath)
-        pack = prep_models.load_parsed_song(
-            data_root,
-            group[0].normalized_bundle,
-            group[0].normalized_id,
+    total_songs_est = sum(
+        len(
+            {
+                training_index.song_key(e.normalized_bundle, e.normalized_id)
+                for e in ents
+            }
         )
-        max_n_beats = 0
-        if (
-            dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT
-            or dataset_config.use_beat_this_activations
-        ):
-            for entry in group:
-                if 0 <= entry.chart_index < len(pack.charts):
-                    chart_times = np.asarray(
-                        pack.charts[entry.chart_index].times_sec,
-                        dtype=np.float64,
-                    )
-                    if chart_times.size > 0:
-                        n_beats_i = slots.times_to_slot_matrix(
-                            chart_times,
-                            pack.metadata.offset_sec,
-                            pack.metadata.bpm_segments,
-                        ).shape[0]
-                        max_n_beats = max(max_n_beats, n_beats_i)
-        song_beat_times = (
-            slots.beat_times_sec(
-                max_n_beats,
-                pack.metadata.offset_sec,
-                pack.metadata.bpm_segments,
+        for _, ents in sources
+    )
+    verbose_songs = total_songs_est <= 100
+    global_song_idx = 0
+    for src_idx, (data_root, entries) in enumerate(sources):
+        grouped: dict[str, list[training_index.TrainingIndexEntry]] = {}
+        song_order: list[str] = []
+        for entry in entries:
+            key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
+            if key not in grouped:
+                grouped[key] = []
+                song_order.append(key)
+            grouped[key].append(entry)
+        for song_key in song_order:
+            global_song_idx += 1
+            group = grouped[song_key]
+            audio_key = str(pathlib.Path(data_root) / group[0].audio_relpath)
+            pack = prep_models.load_parsed_song(
+                data_root,
+                group[0].normalized_bundle,
+                group[0].normalized_id,
             )
-            if max_n_beats > 0
-            else None
-        )
-        spec: np.ndarray | None = None
-        shared_beat_audio: np.ndarray | None = None
-        lazy_loader: Callable[[int], np.ndarray] | None = None
-        shared_beat_activations: np.ndarray | None = None
-        if dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT:
-            if lazy_cache is not None:
-                features.validate_mert_features(
-                    audio_key, cache_suffix=dataset_config.mert_cache_suffix
-                )
-                if song_beat_times is not None:
-                    lazy_loader = _make_lazy_song_loader(
-                        cache=lazy_cache,
-                        song_key=song_key,
-                        audio_key=audio_key,
-                        beat_times=song_beat_times,
-                        n_frames=dataset_config.n_frames_per_beat,
-                        mert_cache_suffix=dataset_config.mert_cache_suffix,
-                        mert_cache_dtype=dataset_config.mert_cache_dtype,
-                    )
-            else:
-                spec = features.load_mert_features(
-                    audio_key, cache_suffix=dataset_config.mert_cache_suffix
-                )
-                if song_beat_times is not None:
-                    shared_beat_audio = features.beats_to_mert_tensor(
-                        spec,
-                        song_beat_times,
-                        n_frames=dataset_config.n_frames_per_beat,
-                    )
-                    if (
-                        dataset_config.mert_cache_dtype
-                        == constants.MERT_CACHE_DTYPE_FLOAT16
-                    ):
-                        shared_beat_audio = shared_beat_audio.astype(
-                            np.float16, copy=False
+            max_n_beats = 0
+            if (
+                dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT
+                or dataset_config.use_beat_this_activations
+            ):
+                for entry in group:
+                    if 0 <= entry.chart_index < len(pack.charts):
+                        chart_times = np.asarray(
+                            pack.charts[entry.chart_index].times_sec,
+                            dtype=np.float64,
                         )
-                    shared_beat_audio.setflags(write=False)
-        else:
-            spec = features.load_or_compute_logmel(
-                audio_key,
-                cache=dataset_config.cache_features,
-            )
-
-        if dataset_config.use_beat_this_activations and song_beat_times is not None:
-            act_spec = features.load_beat_this_activations(
-                audio_key,
-                cache_suffix=dataset_config.beat_this_cache_suffix,
-            )
-            shared_beat_activations = features.beats_to_beat_activations_tensor(
-                act_spec,
-                song_beat_times,
-                n_frames=dataset_config.n_frames_per_beat,
-            )
-            shared_beat_activations.setflags(write=False)
-
-        for entry in group:
-            charts.append(
-                load_ddcl_chart(
-                    entry,
-                    data_root,
-                    memlen=dataset_config.memlen,
-                    cache_features=dataset_config.cache_features,
-                    spec=spec,
-                    shared_beat_audio=shared_beat_audio,
-                    lazy_beat_audio_loader=lazy_loader,
-                    shared_beat_activations=shared_beat_activations,
-                    pack=pack,
-                    audio_feature_type=dataset_config.audio_feature_type,
-                    n_frames_per_beat=dataset_config.n_frames_per_beat,
-                    mert_cache_suffix=dataset_config.mert_cache_suffix,
-                    use_beat_this_activations=dataset_config.use_beat_this_activations,
-                    beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
+                        if chart_times.size > 0:
+                            n_beats_i = slots.times_to_slot_matrix(
+                                chart_times,
+                                pack.metadata.offset_sec,
+                                pack.metadata.bpm_segments,
+                            ).shape[0]
+                            max_n_beats = max(max_n_beats, n_beats_i)
+            song_beat_times = (
+                slots.beat_times_sec(
+                    max_n_beats,
+                    pack.metadata.offset_sec,
+                    pack.metadata.bpm_segments,
                 )
+                if max_n_beats > 0
+                else None
             )
-        del spec
-        if verbose_songs or song_idx % 100 == 0 or song_idx == len(song_order):
-            mode_tag = " [lazy]" if lazy_cache is not None else ""
-            print(
-                f"loaded {split} {song_idx}/{len(song_order)} {song_key}: "
-                f"{len(group)} charts, {charts[-1].n_beats} beats{mode_tag}",
-                flush=True,
-            )
+            spec: np.ndarray | None = None
+            shared_beat_audio: np.ndarray | None = None
+            lazy_loader: Callable[[int], np.ndarray] | None = None
+            shared_beat_activations: np.ndarray | None = None
+            if dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT:
+                if lazy_cache is not None:
+                    features.validate_mert_features(
+                        audio_key, cache_suffix=dataset_config.mert_cache_suffix
+                    )
+                    if song_beat_times is not None:
+                        lazy_loader = _make_lazy_song_loader(
+                            cache=lazy_cache,
+                            song_key=f"{src_idx}:{song_key}",
+                            audio_key=audio_key,
+                            beat_times=song_beat_times,
+                            n_frames=dataset_config.n_frames_per_beat,
+                            mert_cache_suffix=dataset_config.mert_cache_suffix,
+                            mert_cache_dtype=dataset_config.mert_cache_dtype,
+                        )
+                else:
+                    spec = features.load_mert_features(
+                        audio_key, cache_suffix=dataset_config.mert_cache_suffix
+                    )
+                    if song_beat_times is not None:
+                        shared_beat_audio = features.beats_to_mert_tensor(
+                            spec,
+                            song_beat_times,
+                            n_frames=dataset_config.n_frames_per_beat,
+                        )
+                        if (
+                            dataset_config.mert_cache_dtype
+                            == constants.MERT_CACHE_DTYPE_FLOAT16
+                        ):
+                            shared_beat_audio = shared_beat_audio.astype(
+                                np.float16, copy=False
+                            )
+                        shared_beat_audio.setflags(write=False)
+            else:
+                spec = features.load_or_compute_logmel(
+                    audio_key,
+                    cache=dataset_config.cache_features,
+                )
+
+            if dataset_config.use_beat_this_activations and song_beat_times is not None:
+                act_spec = features.load_beat_this_activations(
+                    audio_key,
+                    cache_suffix=dataset_config.beat_this_cache_suffix,
+                )
+                shared_beat_activations = features.beats_to_beat_activations_tensor(
+                    act_spec,
+                    song_beat_times,
+                    n_frames=dataset_config.n_frames_per_beat,
+                )
+                shared_beat_activations.setflags(write=False)
+
+            for entry in group:
+                charts.append(
+                    load_ddcl_chart(
+                        entry,
+                        data_root,
+                        memlen=dataset_config.memlen,
+                        cache_features=dataset_config.cache_features,
+                        spec=spec,
+                        shared_beat_audio=shared_beat_audio,
+                        lazy_beat_audio_loader=lazy_loader,
+                        shared_beat_activations=shared_beat_activations,
+                        pack=pack,
+                        audio_feature_type=dataset_config.audio_feature_type,
+                        n_frames_per_beat=dataset_config.n_frames_per_beat,
+                        mert_cache_suffix=dataset_config.mert_cache_suffix,
+                        use_beat_this_activations=dataset_config.use_beat_this_activations,
+                        beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
+                    )
+                )
+            del spec
+            if (
+                verbose_songs
+                or global_song_idx % 100 == 0
+                or global_song_idx == total_songs_est
+            ):
+                mode_tag = " [lazy]" if lazy_cache is not None else ""
+                print(
+                    f"loaded {split} {global_song_idx}/{total_songs_est} "
+                    f"{song_key}: {len(group)} charts, {charts[-1].n_beats} "
+                    f"beats{mode_tag}",
+                    flush=True,
+                )
     print(
-        f"loaded {len(charts)} {split} charts from {len(song_order)} songs",
+        f"loaded {len(charts)} {split} charts from {total_songs_est} songs",
         flush=True,
     )
     return charts

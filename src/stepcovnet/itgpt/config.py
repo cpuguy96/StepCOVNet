@@ -57,6 +57,14 @@ class ItgptDatasetConfig(_DictSerializableMixin):
     Attributes:
         training_index_path: Manifest of standard-difficulty charts.
         data_root: Prepared output root; inferred from the manifest when empty.
+        extra_sources: Optional list of ``[training_index_path, data_root]``
+            additional manifest sources merged into the split (for joint
+            All-PAD training).
+        include_bundles: Optional list of bundle slugs to keep.
+        exclude_bundles: Optional list of bundle slugs to drop (e.g.
+            ``["mizuki_s_simfiles"]``).
+        exclude_difficulties: Optional list of lowercase difficulty labels to
+            drop (e.g. ``["edit"]``).
         batch_size: Charts per step (upstream generator is 1).
         max_train_songs: Cap unique train songs (-1 for all).
         max_val_songs: Cap unique val songs (-1 for all).
@@ -86,6 +94,10 @@ class ItgptDatasetConfig(_DictSerializableMixin):
 
     training_index_path: str
     data_root: str = ""
+    extra_sources: list[list[str]] = dataclasses.field(default_factory=list)
+    include_bundles: list[str] = dataclasses.field(default_factory=list)
+    exclude_bundles: list[str] = dataclasses.field(default_factory=list)
+    exclude_difficulties: list[str] = dataclasses.field(default_factory=list)
     batch_size: int = 1
     max_train_songs: int = -1
     max_val_songs: int = -1
@@ -167,6 +179,30 @@ class ItgptDatasetConfig(_DictSerializableMixin):
             raise ValueError(
                 f"lazy_mert_cache_size must be >= 0, got {self.lazy_mert_cache_size}"
             )
+        normalized_sources: list[list[str]] = []
+        for item in self.extra_sources:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                raise ValueError(
+                    "each extra_sources item must be [training_index_path, data_root], "
+                    f"got {item!r}"
+                )
+            idx_path = str(item[0]).strip()
+            root_path = str(item[1]).strip()
+            if not idx_path:
+                raise ValueError(
+                    f"extra_sources index path must be non-empty, got {item!r}"
+                )
+            normalized_sources.append([idx_path, root_path])
+        self.extra_sources = normalized_sources
+        self.include_bundles = [
+            str(b).strip() for b in self.include_bundles if str(b).strip()
+        ]
+        self.exclude_bundles = [
+            str(b).strip() for b in self.exclude_bundles if str(b).strip()
+        ]
+        self.exclude_difficulties = [
+            str(d).strip().lower() for d in self.exclude_difficulties if str(d).strip()
+        ]
 
 
 @dataclasses.dataclass
@@ -193,6 +229,9 @@ class ItgptModelConfig(_DictSerializableMixin):
         use_song_progress: If True, add a zero-initialized projection of
             normalized per-beat song progress ``[t/(T-1), 1-t/(T-1)]``
             (zeroed on padded beats) into ``level6``.
+        hold_event_head: If True, add auxiliary 48-slot heads predicting
+            ``hold_start`` (``2``) and ``hold_end`` (``3``) alongside a
+            zero-initialized residual slot modulation into ``any_event`` logits.
     """
 
     d_model: int = constants.D_MODEL
@@ -205,6 +244,7 @@ class ItgptModelConfig(_DictSerializableMixin):
     mert_time_mask_preserve_downbeat: bool = False
     beat_aux_head: bool = False
     use_song_progress: bool = False
+    hold_event_head: bool = False
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
@@ -281,6 +321,11 @@ class ItgptRunConfig(_DictSerializableMixin):
         beat_aux_loss_weight: Weight on the masked per-beat activity BCE +
             log-count SmoothL1 auxiliary loss when ``model.beat_aux_head`` is
             True (``0.0`` disables).
+        hold_event_loss_weight: Weight on the auxiliary 48-slot
+            ``hold_start`` + ``hold_end`` BCE loss when
+            ``model.hold_event_head`` is True (``0.0`` disables).
+        hold_event_pos_weight: Positive class weight applied to
+            ``hold_start`` / ``hold_end`` slot BCE (``> 0.0``; default ``3.0``).
         rdrop_kl_weight: Non-negative weight on the bidirectional Bernoulli
             R-Drop KL consistency loss between two stochastic forward passes
             during training (``0.0`` disables).
@@ -321,6 +366,8 @@ class ItgptRunConfig(_DictSerializableMixin):
     use_ema: bool = False
     ema_momentum: float = 0.99
     beat_aux_loss_weight: float = 0.0
+    hold_event_loss_weight: float = 0.0
+    hold_event_pos_weight: float = 3.0
     rdrop_kl_weight: float = 0.0
     silence_negative_prob: float = 0.0
     init_weights_path: str = ""
@@ -394,6 +441,16 @@ class ItgptRunConfig(_DictSerializableMixin):
         if self.beat_aux_loss_weight < 0.0:
             raise ValueError(
                 f"beat_aux_loss_weight must be >= 0, got {self.beat_aux_loss_weight}"
+            )
+        if self.hold_event_loss_weight < 0.0:
+            raise ValueError(
+                "hold_event_loss_weight must be >= 0, "
+                f"got {self.hold_event_loss_weight}"
+            )
+        if self.hold_event_pos_weight <= 0.0:
+            raise ValueError(
+                "hold_event_pos_weight must be positive, "
+                f"got {self.hold_event_pos_weight}"
             )
         if self.rdrop_kl_weight < 0.0:
             raise ValueError(

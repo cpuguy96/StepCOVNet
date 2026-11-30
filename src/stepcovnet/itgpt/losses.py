@@ -253,3 +253,66 @@ def compute_bernoulli_rdrop_kl(
         denom = torch.clamp(beat_mask.float().sum(), min=1.0)
         return masked.sum() / denom
     return masked.mean()
+
+
+def compute_hold_event_loss(
+    hold_start_logits: torch.Tensor,
+    hold_end_logits: torch.Tensor,
+    hold_targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    grid_weights: torch.Tensor | None = None,
+    pos_weight: float = 3.0,
+    normalize_by_valid_beats: bool = False,
+) -> torch.Tensor:
+    """Compute masked grid-weighted BCE for 48-slot hold-start and hold-end heads.
+
+    Args:
+        hold_start_logits: Raw logits ``(B, T, 48)`` for hold-start slots (``2``).
+        hold_end_logits: Raw logits ``(B, T, 48)`` for hold-end slots (``3``).
+        hold_targets: Binary targets ``(B, T, 48, 2)`` where channel ``0`` is
+            ``hold_start`` and channel ``1`` is ``hold_end``.
+        beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+        grid_weights: Optional per-slot importance weights ``(48,)``. Defaults
+            to :func:`grid_importance_weights` on ``hold_start_logits``'s device.
+        pos_weight: Positive class weight for both hold BCE channels.
+        normalize_by_valid_beats: If True, average over valid beats
+            (``beat_mask.sum()``); otherwise average over all padded beats.
+
+    Returns:
+        Scalar float32 mean loss ``0.5 * (hs_loss + he_loss)``.
+    """
+    hs_z = hold_start_logits.float()
+    he_z = hold_end_logits.float()
+    tgt = hold_targets.float()
+    mask_fp32 = beat_mask.float()
+    weights = (
+        grid_importance_weights(device=hs_z.device)
+        if grid_weights is None
+        else grid_weights.to(device=hs_z.device, dtype=torch.float32)
+    )
+    pw_tensor = (
+        torch.tensor(float(pos_weight), dtype=torch.float32, device=hs_z.device)
+        if float(pos_weight) != 1.0
+        else None
+    )
+
+    def _masked_slot_bce(
+        logits_fp32: torch.Tensor, target_fp32: torch.Tensor
+    ) -> torch.Tensor:
+        per_slot = nn_func.binary_cross_entropy_with_logits(
+            logits_fp32,
+            target_fp32,
+            pos_weight=pw_tensor,
+            reduction="none",
+        )
+        per_beat = torch.mean(per_slot * weights, dim=-1)
+        masked = per_beat * mask_fp32
+        if normalize_by_valid_beats:
+            denom = torch.clamp(mask_fp32.sum(), min=1.0)
+            return masked.sum() / denom
+        return masked.mean()
+
+    hs_loss = _masked_slot_bce(hs_z, tgt[..., 0])
+    he_loss = _masked_slot_bce(he_z, tgt[..., 1])
+    return 0.5 * (hs_loss + he_loss)

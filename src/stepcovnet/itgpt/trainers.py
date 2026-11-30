@@ -222,20 +222,23 @@ def tensorboard_run_log_dir(callback_root_dir: str, model_name: str) -> pathlib.
 
 
 def _move_batch(
-    batch: tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor],
+    batch: tuple[Any, ...],
     device: torch.device,
-) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor]:
+) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """Move a packed chart batch onto ``device``.
 
     Args:
-        batch: ``(inputs, slots, mask)`` CPU tensors.
+        batch: ``(inputs, slots, mask[, hold_slots])`` CPU tensors.
         device: Target compute device.
 
     Returns:
-        Same structure on ``device``.
+        ``(inputs_dev, slots_dev, mask_dev, hold_slots_dev)`` on ``device``.
     """
     non_blocking = device.type == "cuda"
-    inputs, slots, mask = batch
+    inputs = batch[0]
+    slots = batch[1]
+    mask = batch[2]
+    hold_slots = batch[3] if len(batch) > 3 else None
     inputs_dev = {
         key: tensor.to(device, non_blocking=non_blocking)
         for key, tensor in inputs.items()
@@ -244,7 +247,49 @@ def _move_batch(
         inputs_dev,
         slots.to(device, non_blocking=non_blocking),
         mask.to(device, non_blocking=non_blocking),
+        hold_slots.to(device, non_blocking=non_blocking)
+        if hold_slots is not None
+        else None,
     )
+
+
+def _apply_silence_negative_aug_with_holds(
+    inputs: dict[str, torch.Tensor],
+    slots: torch.Tensor,
+    hold_slots: torch.Tensor | None,
+    mask: torch.Tensor,
+    rng: random.Random,
+    prob: float,
+) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor | None]:
+    """Apply silence-negative augmentation and mirror zeroed beats to ``hold_slots``."""
+    if prob <= 0.0 or rng.random() >= prob:
+        return inputs, slots, hold_slots
+    audio = inputs["audio"].clone()
+    new_slots = slots.clone()
+    new_hold = hold_slots.clone() if hold_slots is not None else None
+    beat_act = inputs["beat_act"].clone() if "beat_act" in inputs else None
+    n_real = int(mask[0].sum().item())
+    if n_real < 4 or rng.random() < 0.5:
+        audio.zero_()
+        new_slots.zero_()
+        if new_hold is not None:
+            new_hold.zero_()
+        if beat_act is not None:
+            beat_act.zero_()
+    else:
+        max_span = min(32, max(4, n_real // 3))
+        span_len = rng.randint(4, max_span)
+        start = 0 if rng.random() < 0.5 else rng.randint(0, n_real - span_len)
+        audio[:, start : start + span_len].zero_()
+        new_slots[:, start : start + span_len].zero_()
+        if new_hold is not None:
+            new_hold[:, start : start + span_len].zero_()
+        if beat_act is not None:
+            beat_act[:, start : start + span_len].zero_()
+    updated = {**inputs, "audio": audio}
+    if beat_act is not None:
+        updated["beat_act"] = beat_act
+    return updated, new_slots, new_hold
 
 
 def _apply_silence_negative_aug(
@@ -271,28 +316,9 @@ def _apply_silence_negative_aug(
         Tuple of ``(inputs, slots)`` with cloned, zeroed audio and slot tensors
         when sampled, or the original inputs and slots unchanged otherwise.
     """
-    if prob <= 0.0 or rng.random() >= prob:
-        return inputs, slots
-    audio = inputs["audio"].clone()
-    new_slots = slots.clone()
-    beat_act = inputs["beat_act"].clone() if "beat_act" in inputs else None
-    n_real = int(mask[0].sum().item())
-    if n_real < 4 or rng.random() < 0.5:
-        audio.zero_()
-        new_slots.zero_()
-        if beat_act is not None:
-            beat_act.zero_()
-    else:
-        max_span = min(32, max(4, n_real // 3))
-        span_len = rng.randint(4, max_span)
-        start = 0 if rng.random() < 0.5 else rng.randint(0, n_real - span_len)
-        audio[:, start : start + span_len].zero_()
-        new_slots[:, start : start + span_len].zero_()
-        if beat_act is not None:
-            beat_act[:, start : start + span_len].zero_()
-    updated = {**inputs, "audio": audio}
-    if beat_act is not None:
-        updated["beat_act"] = beat_act
+    updated, new_slots, _ = _apply_silence_negative_aug_with_holds(
+        inputs, slots, None, mask, rng, prob
+    )
     return updated, new_slots
 
 
@@ -350,7 +376,57 @@ def build_model(
         use_song_progress=experiment.model.use_song_progress,
         use_beat_this_activations=experiment.dataset.use_beat_this_activations,
         beat_this_channels=experiment.dataset.beat_this_channels,
+        hold_event_head=experiment.model.hold_event_head,
     )
+
+
+_OPTIONAL_WARMSTART_PREFIXES = (
+    "hold_event.",
+    "beat_aux.",
+    "song_progress_proj.",
+    "beat_act_proj.",
+)
+
+
+def _load_init_weights(
+    raw_model: models.ItgptPlacementModel,
+    init_path: pathlib.Path,
+) -> int | None:
+    """Load pretrained weights, allowing newly enabled optional heads to start fresh."""
+    init_payload = torch.load(init_path, map_location="cpu", weights_only=False)
+    raw_state = (
+        init_payload["state_dict"]
+        if isinstance(init_payload, dict) and "state_dict" in init_payload
+        else init_payload
+    )
+    cleaned_state = {
+        (key[10:] if key.startswith("_orig_mod.") else key): value
+        for key, value in raw_state.items()
+    }
+    incompatible = raw_model.load_state_dict(cleaned_state, strict=False)
+    if incompatible.unexpected_keys:
+        raise RuntimeError(
+            f"Unexpected keys in init_weights_path {init_path}: "
+            f"{incompatible.unexpected_keys[:10]}"
+        )
+    disallowed_missing = [
+        key
+        for key in incompatible.missing_keys
+        if not key.startswith(_OPTIONAL_WARMSTART_PREFIXES)
+    ]
+    if disallowed_missing:
+        raise RuntimeError(
+            f"Missing non-optional keys in init_weights_path {init_path}: "
+            f"{disallowed_missing[:10]}"
+        )
+    init_epoch = init_payload.get("epoch") if isinstance(init_payload, dict) else None
+    print(
+        f"Initialized model weights from {init_path} "
+        f"(checkpoint_epoch={init_epoch}, loaded={len(cleaned_state)}, "
+        f"new_optional_keys={len(incompatible.missing_keys)})",
+        flush=True,
+    )
+    return int(init_epoch) if init_epoch is not None else None
 
 
 def compile_placement_blocks(model: models.ItgptPlacementModel) -> None:
@@ -499,25 +575,7 @@ def train_placement(
             raise FileNotFoundError(
                 f"init_weights_path checkpoint not found: {init_path}"
             )
-        init_payload = torch.load(init_path, map_location="cpu", weights_only=False)
-        raw_state = (
-            init_payload["state_dict"]
-            if isinstance(init_payload, dict) and "state_dict" in init_payload
-            else init_payload
-        )
-        cleaned_state = {
-            (key[10:] if key.startswith("_orig_mod.") else key): value
-            for key, value in raw_state.items()
-        }
-        raw_model.load_state_dict(cleaned_state, strict=True)
-        init_epoch = (
-            init_payload.get("epoch") if isinstance(init_payload, dict) else None
-        )
-        print(
-            f"Initialized model weights from {init_path} "
-            f"(checkpoint_epoch={init_epoch})",
-            flush=True,
-        )
+        _load_init_weights(raw_model, init_path)
 
     if jit_enabled:
         compile_placement_blocks(raw_model)
@@ -583,6 +641,12 @@ def train_placement(
         experiment.dataset.lazy_mert_cache_size,
     )
 
+    beat_aux_weight = float(experiment.run.beat_aux_loss_weight)
+    use_beat_aux = bool(experiment.model.beat_aux_head and beat_aux_weight > 0.0)
+    hold_event_weight = float(experiment.run.hold_event_loss_weight)
+    hold_event_pos_weight = float(experiment.run.hold_event_pos_weight)
+    use_hold_event = bool(experiment.model.hold_event_head and hold_event_weight > 0.0)
+
     train_iter = iter(
         datasets.build_dataloader(
             train_charts,
@@ -591,6 +655,7 @@ def train_placement(
             pin_memory=pin_memory,
             num_workers=train_workers,
             difficulty_source=experiment.dataset.difficulty_source,
+            include_hold_targets=use_hold_event,
         )
     )
     val_loader = datasets.build_dataloader(
@@ -601,26 +666,47 @@ def train_placement(
         difficulty_source=experiment.dataset.difficulty_source,
     )
 
-    beat_aux_weight = float(experiment.run.beat_aux_loss_weight)
-    use_beat_aux = bool(experiment.model.beat_aux_head and beat_aux_weight > 0.0)
     rdrop_kl_weight = float(experiment.run.rdrop_kl_weight)
     silence_neg_prob = float(experiment.run.silence_negative_prob)
     silence_rng = random.Random(experiment.run.seed + 7919)
+    use_aux_forward = use_beat_aux or use_hold_event
 
     def _loss_from_outputs(
         logits_x: torch.Tensor,
-        act_x: torch.Tensor | None,
-        cnt_x: torch.Tensor | None,
+        aux_x: dict[str, torch.Tensor] | None,
         batch_slots: torch.Tensor,
         batch_mask: torch.Tensor,
+        batch_hold_slots: torch.Tensor | None,
     ) -> torch.Tensor:
         step_loss = criterion(logits_x, batch_slots, batch_mask)
-        if act_x is not None and cnt_x is not None:
+        if (
+            use_beat_aux
+            and aux_x is not None
+            and "beat_active_logit" in aux_x
+            and "beat_count_pred" in aux_x
+        ):
             step_loss = step_loss + beat_aux_weight * models.compute_beat_aux_loss(
-                act_x,
-                cnt_x,
+                aux_x["beat_active_logit"],
+                aux_x["beat_count_pred"],
                 batch_slots,
                 batch_mask,
+            )
+        if (
+            use_hold_event
+            and aux_x is not None
+            and "hold_start_logits" in aux_x
+            and "hold_end_logits" in aux_x
+            and batch_hold_slots is not None
+        ):
+            grid_w: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
+            step_loss = step_loss + hold_event_weight * models.compute_hold_event_loss(
+                aux_x["hold_start_logits"],
+                aux_x["hold_end_logits"],
+                batch_hold_slots,
+                batch_mask,
+                grid_weights=grid_w,
+                pos_weight=hold_event_pos_weight,
+                normalize_by_valid_beats=criterion.normalize_by_valid_beats,
             )
         return step_loss
 
@@ -638,10 +724,12 @@ def train_placement(
             for step_in_epoch in range(steps_per_epoch):
                 current_lr = learning_rate_for_step(experiment.run, global_step)
                 _set_optimizer_lr(optimizer, current_lr)
-                inputs, slots, mask = _move_batch(next(train_iter), target_device)
+                inputs, slots, mask, hold_slots = _move_batch(
+                    next(train_iter), target_device
+                )
                 if silence_neg_prob > 0.0:
-                    inputs, slots = _apply_silence_negative_aug(
-                        inputs, slots, mask, silence_rng, silence_neg_prob
+                    inputs, slots, hold_slots = _apply_silence_negative_aug_with_holds(
+                        inputs, slots, hold_slots, mask, silence_rng, silence_neg_prob
                     )
 
                 with runtime.autocast_context(target_device, amp_dtype):
@@ -650,44 +738,45 @@ def train_placement(
                             key: torch.cat([val, val], dim=0)
                             for key, val in inputs.items()
                         }
-                        if use_beat_aux:
+                        if use_aux_forward:
                             logits_pair, aux_pair = raw_model.forward_with_aux(
                                 inputs_pair
                             )
                             logits1, logits2 = logits_pair.chunk(2, dim=0)
-                            act1, act2 = (
-                                aux_pair["beat_active_logit"].chunk(2, dim=0)
-                                if aux_pair is not None
-                                else (None, None)
-                            )
-                            cnt1, cnt2 = (
-                                aux_pair["beat_count_pred"].chunk(2, dim=0)
-                                if aux_pair is not None
-                                else (None, None)
-                            )
+                            if aux_pair is not None:
+                                aux1_map: dict[str, torch.Tensor] = {}
+                                aux2_map: dict[str, torch.Tensor] = {}
+                                for k_aux, v_aux in aux_pair.items():
+                                    a1, a2 = v_aux.chunk(2, dim=0)
+                                    aux1_map[k_aux] = a1
+                                    aux2_map[k_aux] = a2
+                                aux1_d: dict[str, torch.Tensor] | None = aux1_map
+                                aux2_d: dict[str, torch.Tensor] | None = aux2_map
+                            else:
+                                aux1_d = aux2_d = None
                         else:
                             logits_pair = forward_logits_fn(inputs_pair)
                             logits1, logits2 = logits_pair.chunk(2, dim=0)
-                            act1 = act2 = cnt1 = cnt2 = None
-                        loss1 = _loss_from_outputs(logits1, act1, cnt1, slots, mask)
-                        loss2 = _loss_from_outputs(logits2, act2, cnt2, slots, mask)
-                        grid_w: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
+                            aux1_d = aux2_d = None
+                        loss1 = _loss_from_outputs(
+                            logits1, aux1_d, slots, mask, hold_slots
+                        )
+                        loss2 = _loss_from_outputs(
+                            logits2, aux2_d, slots, mask, hold_slots
+                        )
+                        grid_w_kl: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
                         kl_loss = models.compute_bernoulli_rdrop_kl(
                             logits1,
                             logits2,
                             mask,
-                            grid_weights=grid_w,
+                            grid_weights=grid_w_kl,
                             normalize_by_valid_beats=criterion.normalize_by_valid_beats,
                         )
                         loss = 0.5 * (loss1 + loss2) + rdrop_kl_weight * kl_loss
-                    elif use_beat_aux:
+                    elif use_aux_forward:
                         logits1, aux1 = raw_model.forward_with_aux(inputs)
                         loss = _loss_from_outputs(
-                            logits1,
-                            aux1["beat_active_logit"] if aux1 is not None else None,
-                            aux1["beat_count_pred"] if aux1 is not None else None,
-                            slots,
-                            mask,
+                            logits1, aux1, slots, mask, hold_slots
                         )
                     else:
                         logits1 = forward_logits_fn(inputs)
@@ -726,7 +815,7 @@ def train_placement(
                 val_iter = iter(val_loader)
                 with torch.no_grad():
                     for _ in range(validation_steps):
-                        val_inputs, val_slots, val_mask = _move_batch(
+                        val_inputs, val_slots, val_mask, _ = _move_batch(
                             next(val_iter), target_device
                         )
                         with runtime.autocast_context(target_device, amp_dtype):
@@ -784,6 +873,23 @@ def train_placement(
                         max_beats=experiment.dataset.max_beats,
                         device=target_device,
                     )
+                    hold_metrics = (
+                        evaluation.evaluate_hold_event_slots(
+                            raw_model,
+                            val_charts,
+                            max_beats=experiment.dataset.max_beats,
+                            difficulty_source=experiment.dataset.difficulty_source,
+                            device=target_device,
+                        )
+                        if experiment.model.hold_event_head
+                        else {}
+                    )
+                    hold_msg = (
+                        f" hs_f1={hold_metrics['hold_start_f1']:.4f}"
+                        f" he_f1={hold_metrics['hold_end_f1']:.4f}"
+                        if hold_metrics
+                        else ""
+                    )
                     if writer is not None:
                         writer.add_scalar(
                             "val_slot_f1_at_05",
@@ -795,6 +901,17 @@ def train_placement(
                             float(slot_report.f1_max),
                             epoch_num,
                         )
+                        if hold_metrics:
+                            writer.add_scalar(
+                                "val_hold_start_f1",
+                                float(hold_metrics["hold_start_f1"]),
+                                epoch_num,
+                            )
+                            writer.add_scalar(
+                                "val_hold_end_f1",
+                                float(hold_metrics["hold_end_f1"]),
+                                epoch_num,
+                            )
                         writer.flush()
                     if best_slot_f1 is None or slot_report.f1_at_05 > best_slot_f1:
                         prev_f1 = (
@@ -802,20 +919,23 @@ def train_placement(
                         )
                         best_slot_f1 = float(slot_report.f1_at_05)
                         best_slot_f1_epoch = epoch_num
+                        f1_extra: dict[str, Any] = {
+                            "epoch": epoch_num,
+                            "val_slot_f1_at_05": best_slot_f1,
+                            "val_slot_f1_max": float(slot_report.f1_max),
+                        }
+                        if hold_metrics:
+                            f1_extra["hold_event_metrics"] = hold_metrics
                         save_checkpoint(
                             raw_model,
                             best_slot_f1_path,
-                            extra={
-                                "epoch": epoch_num,
-                                "val_slot_f1_at_05": best_slot_f1,
-                                "val_slot_f1_max": float(slot_report.f1_max),
-                            },
+                            extra=f1_extra,
                         )
                         print(
                             f"Epoch {epoch_num}: val_slot_f1_at_05 improved from "
                             f"{prev_f1} to {slot_report.f1_at_05:.5f} "
                             f"(f1_max={slot_report.f1_max:.5f} @ "
-                            f"{slot_report.best_threshold:.2f}), saving model to "
+                            f"{slot_report.best_threshold:.2f}{hold_msg}), saving model to "
                             f"{best_slot_f1_path}",
                             flush=True,
                         )
@@ -823,7 +943,7 @@ def train_placement(
                         print(
                             f"Epoch {epoch_num}: "
                             f"val_slot_f1_at_05={slot_report.f1_at_05:.5f} "
-                            f"(f1_max={slot_report.f1_max:.5f}; "
+                            f"(f1_max={slot_report.f1_max:.5f}{hold_msg}; "
                             f"best={best_slot_f1:.5f} @ ep {best_slot_f1_epoch})",
                             flush=True,
                         )

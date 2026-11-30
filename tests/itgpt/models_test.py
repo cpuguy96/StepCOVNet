@@ -739,6 +739,104 @@ class ItgptModelsTest(unittest.TestCase):
                 reloaded_logits = reloaded.forward_logits(inputs).numpy()
         np.testing.assert_allclose(logits_fwd, reloaded_logits, atol=1e-5)
 
+    def test_hold_event_head_zero_init_loss_and_roundtrip(self) -> None:
+        n_beats = constants.CHUNK_ALIGN
+        feature_dim = 16
+        runtime.set_seed(0)
+        base_model = models.build_itgpt_placement_model(
+            d_model=32,
+            n_heads=4,
+            n_enc_layers=1,
+            dropout_rate=0.0,
+            max_beats=n_beats,
+            audio_feature_type=ddcl_constants.AUDIO_FEATURE_MERT,
+            n_frames_per_beat=constants.CNN_FRAMES_OUT,
+            feature_dim=feature_dim,
+            hold_event_head=False,
+        )
+        runtime.set_seed(0)
+        hold_model = models.build_itgpt_placement_model(
+            d_model=32,
+            n_heads=4,
+            n_enc_layers=1,
+            dropout_rate=0.0,
+            max_beats=n_beats,
+            audio_feature_type=ddcl_constants.AUDIO_FEATURE_MERT,
+            n_frames_per_beat=constants.CNN_FRAMES_OUT,
+            feature_dim=feature_dim,
+            hold_event_head=True,
+        )
+        state = hold_model.state_dict()
+        for key, value in base_model.state_dict().items():
+            state[key] = value.clone()
+        hold_model.load_state_dict(state)
+
+        rng = np.random.default_rng(19)
+        inputs = {
+            "audio": torch.as_tensor(
+                rng.standard_normal(
+                    (1, n_beats, constants.CNN_FRAMES_OUT, feature_dim)
+                ).astype(np.float32)
+            ),
+            "bpm": torch.tensor([[135.0]], dtype=torch.float32),
+            "difficulty": torch.tensor([[2.0]], dtype=torch.float32),
+        }
+        base_model.eval()
+        hold_model.eval()
+        with torch.no_grad():
+            base_logits = base_model.forward_logits(inputs).numpy()
+            hold_logits, aux = hold_model.forward_with_aux(inputs)
+            p_any, p_hs, p_he = hold_model.forward_with_hold_probs(inputs)
+        np.testing.assert_allclose(hold_logits.numpy(), base_logits, atol=1e-6)
+        assert aux is not None
+        self.assertEqual(tuple(aux["hold_start_logits"].shape), (1, n_beats, 48))
+        self.assertEqual(tuple(aux["hold_end_logits"].shape), (1, n_beats, 48))
+        assert p_hs is not None and p_he is not None
+        self.assertEqual(tuple(p_any.shape), (1, n_beats, 48))
+        self.assertTrue(bool((p_hs >= 0.0).all() and (p_hs <= 1.0).all()))
+        self.assertTrue(bool((p_he >= 0.0).all() and (p_he <= 1.0).all()))
+
+        hold_targets = torch.zeros(
+            (1, n_beats, constants.N_SLOTS, 2), dtype=torch.float32
+        )
+        hold_targets[0, 1, 0, 0] = 1.0
+        hold_targets[0, 3, 0, 1] = 1.0
+        mask = torch.ones((1, n_beats), dtype=torch.float32)
+        mask[0, -8:] = 0.0
+        hold_model.train()
+        hold_model.zero_grad()
+        _, aux_tr = hold_model.forward_with_aux(inputs)
+        assert aux_tr is not None
+        loss = models.compute_hold_event_loss(
+            aux_tr["hold_start_logits"],
+            aux_tr["hold_end_logits"],
+            hold_targets,
+            mask,
+            pos_weight=3.0,
+        )
+        self.assertTrue(np.isfinite(float(loss.detach().item())))
+        self.assertGreater(float(loss.detach().item()), 0.0)
+        loss.backward()
+        assert hold_model.hold_event is not None
+        assert hold_model.hold_event.hold_start_head.weight.grad is not None
+        assert hold_model.hold_event.hold_end_head.weight.grad is not None
+        self.assertGreater(
+            float(hold_model.hold_event.hold_start_head.weight.grad.abs().max().item()),
+            0.0,
+        )
+        self.assertGreater(
+            float(hold_model.hold_event.hold_end_head.weight.grad.abs().max().item()),
+            0.0,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ckpt = trainers.save_checkpoint(
+                hold_model, pathlib.Path(tmpdir) / "hold_event.pt"
+            )
+            reloaded = trainers.load_placement_model(ckpt, device="cpu")
+            self.assertTrue(reloaded.hold_event_head)
+            self.assertIsNotNone(reloaded.hold_event)
+
 
 if __name__ == "__main__":
     unittest.main()

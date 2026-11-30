@@ -20,11 +20,13 @@ from stepcovnet.itgpt.encoders import (
     ItgptBeatMertEncoder,
     ItgptConditionProj,
     ItgptConvHead,
+    ItgptHoldEventHead,
 )
 from stepcovnet.itgpt.losses import (
     ItgptPlacementLoss,
     compute_beat_aux_loss,
     compute_bernoulli_rdrop_kl,
+    compute_hold_event_loss,
     grid_importance_weights,
 )
 from stepcovnet.itgpt.transformer import (
@@ -48,6 +50,7 @@ __all__ = [
     "ItgptFFN",
     "ItgptGatedCompression",
     "ItgptHierarchicalAttnBlock",
+    "ItgptHoldEventHead",
     "ItgptMultiHeadSelfAttention",
     "ItgptNormlessEncoderBlock",
     "ItgptPlacementLoss",
@@ -56,6 +59,7 @@ __all__ = [
     "build_itgpt_placement_model",
     "compute_beat_aux_loss",
     "compute_bernoulli_rdrop_kl",
+    "compute_hold_event_loss",
     "grid_importance_weights",
 ]
 
@@ -96,6 +100,9 @@ class ItgptPlacementModel(nn.Module):
         beat_this_channels: Which Beat This! activation channels to project
             when ``use_beat_this_activations`` is True (``"both"``, ``"beat"``,
             or ``"downbeat"``).
+        hold_event_head: If True, add an auxiliary 48-slot head predicting
+            ``hold_start`` and ``hold_end`` logits with a zero-initialized
+            residual slot modulation into main ``onset_head`` logits.
 
     Raises:
         ValueError: If frontend or width arguments are invalid.
@@ -122,6 +129,7 @@ class ItgptPlacementModel(nn.Module):
         use_song_progress: bool = False,
         use_beat_this_activations: bool = False,
         beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
+        hold_event_head: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -183,6 +191,7 @@ class ItgptPlacementModel(nn.Module):
         self.use_song_progress = bool(use_song_progress)
         self.use_beat_this_activations = bool(use_beat_this_activations)
         self.beat_this_channels = str(beat_this_channels)
+        self.hold_event_head = bool(hold_event_head)
 
         self.beat_cnn: ItgptBeatCNNEncoder | None = None
         self.beat_mert: ItgptBeatMertEncoder | None = None
@@ -283,6 +292,11 @@ class ItgptPlacementModel(nn.Module):
         self.beat_aux: ItgptBeatAuxHead | None = (
             ItgptBeatAuxHead(self.d_model, constants.N_SLOTS)
             if self.beat_aux_head
+            else None
+        )
+        self.hold_event: ItgptHoldEventHead | None = (
+            ItgptHoldEventHead(self.d_model, constants.N_SLOTS)
+            if self.hold_event_head
             else None
         )
 
@@ -391,7 +405,37 @@ class ItgptPlacementModel(nn.Module):
                 "beat_active_logit": beat_active_logit,
                 "beat_count_pred": beat_count_pred,
             }
+        if self.hold_event is not None:
+            hs_logits, he_logits, hold_slot_delta = self.hold_event(global_h)
+            logits = logits + hold_slot_delta
+            if aux is None:
+                aux = {}
+            aux["hold_start_logits"] = hs_logits
+            aux["hold_end_logits"] = he_logits
         return logits, aux
+
+    def forward_with_hold_probs(
+        self, inputs: dict[str, torch.Tensor]
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """Run encoder and return ``(any_probs, hold_start_probs, hold_end_probs)``.
+
+        Args:
+            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
+
+        Returns:
+            Tuple ``(probs, hold_start_probs, hold_end_probs)`` in float32,
+            where hold probability tensors are ``None`` when
+            ``hold_event_head=False``.
+        """
+        logits, aux = self.forward_with_aux(inputs)
+        probs = torch.sigmoid(logits)
+        if aux is None or "hold_start_logits" not in aux:
+            return probs, None, None
+        return (
+            probs,
+            torch.sigmoid(aux["hold_start_logits"]),
+            torch.sigmoid(aux["hold_end_logits"]),
+        )
 
     def forward_logits(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
         """Run the hierarchical encoder and return float32 slot logits.
@@ -441,6 +485,7 @@ class ItgptPlacementModel(nn.Module):
             "use_song_progress": self.use_song_progress,
             "use_beat_this_activations": self.use_beat_this_activations,
             "beat_this_channels": self.beat_this_channels,
+            "hold_event_head": self.hold_event_head,
         }
 
 
@@ -464,6 +509,7 @@ def build_itgpt_placement_model(
     use_song_progress: bool = False,
     use_beat_this_activations: bool = False,
     beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
+    hold_event_head: bool = False,
 ) -> ItgptPlacementModel:
     """Build the PyTorch ITGPT placement network.
 
@@ -498,6 +544,9 @@ def build_itgpt_placement_model(
         beat_this_channels: Which Beat This! activation channels to project
             when ``use_beat_this_activations`` is True (``"both"``, ``"beat"``,
             or ``"downbeat"``).
+        hold_event_head: If True, add an auxiliary 48-slot head predicting
+            ``hold_start`` and ``hold_end`` logits with a zero-initialized
+            residual slot modulation into main ``onset_head`` logits.
 
     Returns:
         Instantiated :class:`ItgptPlacementModel`.
@@ -521,4 +570,5 @@ def build_itgpt_placement_model(
         use_song_progress=use_song_progress,
         use_beat_this_activations=use_beat_this_activations,
         beat_this_channels=beat_this_channels,
+        hold_event_head=hold_event_head,
     )

@@ -312,6 +312,116 @@ def evaluate_slot48(
     )
 
 
+def evaluate_hold_event_slots(
+    model: nn.Module,
+    charts: list[ddcl_datasets.DdclChart],
+    *,
+    max_beats: int = constants.MAX_BEATS,
+    difficulty_source: str | None = None,
+    device: torch.device | None = None,
+    threshold: float = constants.THRESHOLD_05,
+) -> dict[str, float]:
+    """Evaluate 48-slot precision/recall/F1 for ``hold_start`` and ``hold_end``.
+
+    Args:
+        model: Placement model (returns ``{}`` if ``hold_event_head`` is False).
+        charts: Evaluation charts.
+        max_beats: Pad cap used at train time.
+        difficulty_source: Optional override for chart difficulty conditioning.
+        device: Inference device override.
+        threshold: Probability cutoff (default ``0.5``).
+
+    Returns:
+        Dictionary with ``hold_start_{f1,precision,recall,tp,fp,fn}`` and
+        ``hold_end_{f1,precision,recall,tp,fp,fn}``, or ``{}`` when disabled.
+    """
+    unwrapped = getattr(model, "_orig_mod", model)
+    if not charts or not bool(getattr(unwrapped, "hold_event_head", False)):
+        return {}
+    diff_src = (
+        str(difficulty_source)
+        if difficulty_source is not None
+        else _difficulty_source(model)
+    )
+    target_device = (
+        runtime.resolve_device(device)
+        if device is not None
+        else next(model.parameters()).device
+    )
+    was_training = model.training
+    model.eval()
+    hs_preds: list[np.ndarray] = []
+    he_preds: list[np.ndarray] = []
+    hs_tgts: list[np.ndarray] = []
+    he_tgts: list[np.ndarray] = []
+    try:
+        with torch.no_grad():
+            for chart in charts:
+                inputs_np, _, mask_np = datasets.pack_chart(
+                    chart, max_beats=max_beats, difficulty_source=diff_src
+                )
+                tensor_inputs = {
+                    k: torch.from_numpy(v).to(target_device)
+                    for k, v in inputs_np.items()
+                }
+                _, hs_probs, he_probs = unwrapped.forward_with_hold_probs(tensor_inputs)
+                if hs_probs is None or he_probs is None:
+                    return {}
+                n_beats = int(mask_np[0].sum())
+                hs_preds.append(hs_probs[0, :n_beats].detach().float().cpu().numpy())
+                he_preds.append(he_probs[0, :n_beats].detach().float().cpu().numpy())
+                hs_tgts.append(
+                    chart.hold_start_slots[:n_beats]
+                    if chart.hold_start_slots is not None
+                    else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+                )
+                he_tgts.append(
+                    chart.hold_end_slots[:n_beats]
+                    if chart.hold_end_slots is not None
+                    else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+                )
+    finally:
+        if was_training:
+            model.train()
+
+    hs_counts = counts_at_threshold(
+        np.concatenate(hs_preds, axis=0),
+        np.concatenate(hs_tgts, axis=0),
+        threshold,
+    )
+    he_counts = counts_at_threshold(
+        np.concatenate(he_preds, axis=0),
+        np.concatenate(he_tgts, axis=0),
+        threshold,
+    )
+    hs_pred = hs_counts.true_positives + hs_counts.false_positives
+    hs_ref = hs_counts.true_positives + hs_counts.false_negatives
+    he_pred = he_counts.true_positives + he_counts.false_positives
+    he_ref = he_counts.true_positives + he_counts.false_negatives
+    return {
+        "hold_start_f1": hs_counts.f_score,
+        "hold_start_precision": (
+            float(hs_counts.true_positives) / float(hs_pred) if hs_pred > 0 else 0.0
+        ),
+        "hold_start_recall": (
+            float(hs_counts.true_positives) / float(hs_ref) if hs_ref > 0 else 0.0
+        ),
+        "hold_start_tp": float(hs_counts.true_positives),
+        "hold_start_fp": float(hs_counts.false_positives),
+        "hold_start_fn": float(hs_counts.false_negatives),
+        "hold_end_f1": he_counts.f_score,
+        "hold_end_precision": (
+            float(he_counts.true_positives) / float(he_pred) if he_pred > 0 else 0.0
+        ),
+        "hold_end_recall": (
+            float(he_counts.true_positives) / float(he_ref) if he_ref > 0 else 0.0
+        ),
+        "hold_end_tp": float(he_counts.true_positives),
+        "hold_end_fp": float(he_counts.false_positives),
+        "hold_end_fn": float(he_counts.false_negatives),
+    }
+
+
 def report_as_dict(report: Slot48EvalReport, *, weights: str) -> dict[str, object]:
     """Serialize a report with ITGPT Table 2 citations.
 

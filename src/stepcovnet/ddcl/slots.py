@@ -246,6 +246,44 @@ def times_to_slot_matrix(
     return slots
 
 
+def event_times_to_slot_matrix(
+    times_sec: np.ndarray,
+    offset_sec: float,
+    segments: Sequence[prep_models.BpmSegment],
+    *,
+    n_beats: int,
+    n_slots: int = constants.N_SLOTS,
+) -> np.ndarray:
+    """Build a ``(n_beats, n_slots)`` binary grid for an optional event subset.
+
+    Unlike :func:`times_to_slot_matrix`, returns an all-zero matrix when
+    ``times_sec`` is empty so auxiliary channels (e.g. ``hold_start`` /
+    ``hold_end``) align exactly to a chart's existing beat count.
+
+    Args:
+        times_sec: Event times in seconds (possibly empty).
+        offset_sec: Simfile ``#OFFSET``.
+        segments: BPM ladder.
+        n_beats: Target integer beat count for the enclosing chart.
+        n_slots: Slots per beat.
+
+    Returns:
+        Float32 matrix of shape ``(max(0, n_beats), n_slots)``.
+    """
+    beats_count = max(0, int(n_beats))
+    grid = np.zeros((beats_count, n_slots), dtype=np.float32)
+    times = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    if beats_count == 0 or times.size == 0:
+        return grid
+    for time in times:
+        beat = time_to_beat(float(time), offset_sec, segments)
+        beat_idx = int(np.floor(beat + 1e-9))
+        if beat_idx < 0 or beat_idx >= beats_count:
+            continue
+        grid[beat_idx, slot_index(beat, n_slots=n_slots)] = 1.0
+    return grid
+
+
 def occupied_center_times(
     matrix: np.ndarray,
     offset_sec: float,
