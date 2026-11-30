@@ -40,6 +40,9 @@ VALID_TRACKERS = (TRACKER_AUTO, TRACKER_BEAT_THIS, TRACKER_LIBROSA)
 
 DEFAULT_MERT_LAYERS: tuple[int, ...] = (2, 6, 10, 16)
 DEFAULT_MERT_CACHE_SUFFIX = ".mert_l2_6_10_16.npy"
+DEFAULT_SILENCE_REL_DB: float = -40.0
+DEFAULT_SILENCE_ABS_DB: float = -50.0
+DEFAULT_SILENCE_WINDOW_SEC: float = 0.15
 
 
 @dataclasses.dataclass(frozen=True)
@@ -608,6 +611,130 @@ def _segment_beats_by_tempo(
         if e_excl > s:
             sections.append((s, e_excl))
     return sections if sections else [(0, n)]
+
+
+def _load_audio_rms_envelope(
+    audio_path: str,
+    *,
+    sr: int = 22050,
+    frame_length: int = 2048,
+    hop_length: int = 512,
+) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Compute mono RMS energy envelope and 95th-percentile reference level.
+
+    Args:
+        audio_path: Audio file path (returns ``None`` when absent on disk).
+        sr: Target analysis sample rate in Hz.
+        frame_length: STFT/RMS window size in samples.
+        hop_length: RMS hop size in samples.
+
+    Returns:
+        Tuple ``(rms, times_sec, ref_rms)`` or ``None`` if unavailable/empty.
+    """
+    if not audio_path or not pathlib.Path(audio_path).is_file():
+        return None
+    try:
+        y, loaded_sr = librosa.load(audio_path, sr=int(sr), mono=True)
+    except Exception:  # noqa: BLE001
+        return None
+    y_arr = np.asarray(y, dtype=np.float32).reshape(-1)
+    if y_arr.size == 0 or not np.any(np.abs(y_arr) > 0.0):
+        return None
+    rms = librosa.feature.rms(
+        y=y_arr, frame_length=int(frame_length), hop_length=int(hop_length)
+    )[0].astype(np.float64)
+    if rms.size == 0:
+        return None
+    t_rms = librosa.frames_to_time(
+        np.arange(rms.size), sr=int(loaded_sr), hop_length=int(hop_length)
+    ).astype(np.float64)
+    ref_rms = float(np.percentile(rms, 95))
+    return rms, t_rms, ref_rms
+
+
+def _audible_mask_for_times(
+    times_sec: np.ndarray,
+    rms_env: tuple[np.ndarray, np.ndarray, float],
+    *,
+    half_window_sec: float = DEFAULT_SILENCE_WINDOW_SEC,
+    min_rel_db: float = DEFAULT_SILENCE_REL_DB,
+    min_abs_db: float = DEFAULT_SILENCE_ABS_DB,
+) -> np.ndarray:
+    """Return boolean mask marking timestamps inside audible music regions.
+
+    A timestamp is marked silent only when its local peak RMS (within
+    ``±half_window_sec``) falls below **both** ``min_rel_db`` relative to the
+    song's 95th-percentile RMS and ``min_abs_db`` dBFS.
+
+    Args:
+        times_sec: 1D array of query timestamps in seconds.
+        rms_env: Output tuple ``(rms, t_rms, ref_rms)`` from
+            :func:`_load_audio_rms_envelope`.
+        half_window_sec: Half-width of local energy window around each timestamp.
+        min_rel_db: Relative loudness floor in dB below 95th-percentile RMS.
+        min_abs_db: Absolute loudness floor in dBFS.
+
+    Returns:
+        Boolean array matching ``times_sec.shape`` (``True`` = audible).
+    """
+    t_arr = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    if t_arr.size == 0:
+        return np.zeros(0, dtype=bool)
+    rms, t_rms, ref_rms = rms_env
+    if rms.size == 0 or t_rms.size == 0:
+        return np.ones(t_arr.shape, dtype=bool)
+    half_w = max(0.0, float(half_window_sec))
+    lo_idx = np.searchsorted(t_rms, t_arr - half_w, side="left")
+    hi_idx = np.searchsorted(t_rms, t_arr + half_w, side="right")
+    local_max = np.zeros(t_arr.shape, dtype=np.float64)
+    for i, (lo, hi) in enumerate(zip(lo_idx, hi_idx, strict=True)):
+        if hi > lo:
+            local_max[i] = float(np.max(rms[int(lo) : int(hi)]))
+    rel_db = 20.0 * np.log10((local_max + 1e-12) / (float(ref_rms) + 1e-12))
+    abs_db = 20.0 * np.log10(local_max + 1e-12)
+    return (rel_db >= float(min_rel_db)) | (abs_db >= float(min_abs_db))
+
+
+def filter_silent_onsets(
+    onset_times: np.ndarray,
+    audio_path: str,
+    *,
+    rms_env: tuple[np.ndarray, np.ndarray, float] | None = None,
+    half_window_sec: float = DEFAULT_SILENCE_WINDOW_SEC,
+    min_rel_db: float = DEFAULT_SILENCE_REL_DB,
+    min_abs_db: float = DEFAULT_SILENCE_ABS_DB,
+) -> np.ndarray:
+    """Drop decoded onsets falling inside extended digital silence.
+
+    Args:
+        onset_times: Sorted 1D float64 array of predicted onset timestamps.
+        audio_path: Path to source audio file (no-op if file is absent).
+        rms_env: Optional precomputed RMS envelope tuple.
+        half_window_sec: Local energy window half-width in seconds.
+        min_rel_db: Relative loudness threshold below track 95th percentile.
+        min_abs_db: Absolute loudness threshold in dBFS.
+
+    Returns:
+        Filtered float64 onset timestamps (or ``onset_times`` unchanged if
+        filtering would remove every onset or audio cannot be inspected).
+    """
+    times = np.asarray(onset_times, dtype=np.float64).reshape(-1)
+    if times.size == 0:
+        return times
+    env = rms_env if rms_env is not None else _load_audio_rms_envelope(audio_path)
+    if env is None:
+        return times
+    audible = _audible_mask_for_times(
+        times,
+        env,
+        half_window_sec=half_window_sec,
+        min_rel_db=min_rel_db,
+        min_abs_db=min_abs_db,
+    )
+    if np.all(audible):
+        return times
+    kept = times[audible]
+    return kept if kept.size > 0 else times
 
 
 def _optimal_attack_shift_sec(
@@ -1941,6 +2068,7 @@ def predict_itgpt_onsets_from_audio(
     use_mert_cache: bool = True,
     device: str | torch.device | None = None,
     allowed_slots: collections.abc.Collection[int] | None = SLOTS_16TH_24TH,
+    filter_silence: bool = True,
 ) -> tuple[np.ndarray, BeatGrid]:
     """Run Beat This! + MERT + ITGPT-MERT onset placement on raw audio.
 
@@ -1962,6 +2090,8 @@ def predict_itgpt_onsets_from_audio(
         device: Optional compute device override.
         allowed_slots: Optional valid 48-slot beat subdivisions (defaults to
             :data:`SLOTS_16TH_24TH` to avoid stray 192-row StepMania measures).
+        filter_silence: Suppress phantom onsets inside extended digital silence
+            at the beginning/end of an audio track.
 
     Returns:
         Tuple ``(onset_times_sec, beat_grid)``.
@@ -1990,6 +2120,7 @@ def predict_itgpt_onsets_from_audio(
         device="cuda" if target_device.type == "cuda" else "cpu",
         use_mert_cache=use_mert_cache,
     )
+    rms_env = _load_audio_rms_envelope(audio_path) if filter_silence else None
     n_frames = int(getattr(itgpt_model, "n_frames_per_beat", 24))
     beat_mert = ddcl_features.beats_to_mert_tensor(
         mert_100hz, grid.beat_times_with_end, n_frames=n_frames
@@ -2008,6 +2139,8 @@ def predict_itgpt_onsets_from_audio(
         device=target_device,
         allowed_slots=allowed_slots,
     )
+    if filter_silence:
+        onset_times = filter_silent_onsets(onset_times, audio_path, rms_env=rms_env)
     return onset_times, grid
 
 
@@ -2025,6 +2158,7 @@ def predict_itgpt_pack_from_audio(
     mert_cache_suffix: str = DEFAULT_MERT_CACHE_SUFFIX,
     use_mert_cache: bool = True,
     device: str | torch.device | None = None,
+    filter_silence: bool = True,
 ) -> tuple[dict[str, np.ndarray], BeatGrid]:
     """Run Beat This! and MERT once and decode onsets for a full difficulty pack.
 
@@ -2042,6 +2176,8 @@ def predict_itgpt_pack_from_audio(
         mert_cache_suffix: Sibling MERT cache suffix checked before extraction.
         use_mert_cache: Cache extracted MERT features by audio SHA-256 hash.
         device: Optional compute device override.
+        filter_silence: Suppress phantom onsets inside extended digital silence
+            at the beginning/end of an audio track.
 
     Returns:
         Tuple ``(onsets_by_difficulty, beat_grid)`` where keys follow the
@@ -2071,6 +2207,7 @@ def predict_itgpt_pack_from_audio(
         device="cuda" if target_device.type == "cuda" else "cpu",
         use_mert_cache=use_mert_cache,
     )
+    rms_env = _load_audio_rms_envelope(audio_path) if filter_silence else None
     n_frames = int(getattr(itgpt_model, "n_frames_per_beat", 24))
     beat_mert = ddcl_features.beats_to_mert_tensor(
         mert_100hz, grid.beat_times_with_end, n_frames=n_frames
@@ -2080,7 +2217,7 @@ def predict_itgpt_pack_from_audio(
     onsets_by_difficulty: dict[str, np.ndarray] = {}
     for preset in difficulties:
         eff_density = preset.resolve_target_density(grid.bpm)
-        onsets_by_difficulty[preset.name] = _predict_itgpt_onsets_for_mert(
+        onsets = _predict_itgpt_onsets_for_mert(
             song_key,
             beat_mert,
             grid,
@@ -2094,4 +2231,7 @@ def predict_itgpt_pack_from_audio(
             fallback_top_k=True,
             allowed_slots=preset.allowed_slots,
         )
+        if filter_silence:
+            onsets = filter_silent_onsets(onsets, audio_path, rms_env=rms_env)
+        onsets_by_difficulty[preset.name] = onsets
     return onsets_by_difficulty, grid

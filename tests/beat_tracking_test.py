@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+import wave
 from unittest import mock
 
 import numpy as np
@@ -1582,6 +1583,82 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
         self.assertIsNotNone(p_min_t)
         db0_new_idx = int(np.argmin(np.abs(p_grid.beat_times - bt16[5])))
         self.assertEqual(db0_new_idx % 4, 0)
+
+    def test_silence_gating_drops_phantom_trailing_and_leading_onsets(self) -> None:
+        sr = 22050
+        dur = 8.0
+        t = np.arange(int(dur * sr), dtype=np.float64) / sr
+        samples = np.zeros_like(t)
+        # Musical 440 Hz tone strictly on [0.5s, 4.0s]; 0.0-0.5s and 4.0-8.0s silent.
+        audible_band = (t >= 0.5) & (t <= 4.0)
+        samples[audible_band] = 0.4 * np.sin(2.0 * np.pi * 440.0 * t[audible_band])
+        pcm = (samples * 32767.0).astype(np.int16)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = pathlib.Path(tmp) / "lead_trail_silence.wav"
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm.tobytes())
+
+            raw_onsets = np.array([0.05, 0.6, 2.0, 3.9, 5.0, 7.5], dtype=np.float64)
+            filtered = beat_tracking.filter_silent_onsets(raw_onsets, str(wav_path))
+            np.testing.assert_allclose(filtered, [0.6, 2.0, 3.9])
+
+            # Non-existent audio path is a safe no-op.
+            np.testing.assert_allclose(
+                beat_tracking.filter_silent_onsets(
+                    raw_onsets, str(wav_path) + ".missing"
+                ),
+                raw_onsets,
+            )
+
+            # End-to-end predict_itgpt_pack_from_audio suppresses silent tail beats.
+            grid = beat_tracking.BeatGrid(
+                beat_times=np.arange(0.5, 8.0, 0.5, dtype=np.float64),  # 15 beats
+                downbeat_times=np.arange(0.5, 8.0, 2.0, dtype=np.float64),
+                bpm=120.0,
+                tracker=beat_tracking.TRACKER_BEAT_THIS,
+            )
+            dummy_model = mock.Mock(n_frames_per_beat=24, max_beats=64)
+
+            def _fake_slots(_model, synth_chart, **_kwargs):
+                n_b = synth_chart.n_beats
+                probs = np.zeros((n_b, 48), dtype=np.float32)
+                # Fire on beats inside tone (t=1.0, 2.0) AND deep inside silence (t=7.0, 7.5).
+                probs[1, 0] = 0.95
+                probs[3, 0] = 0.95
+                probs[-2, 0] = 0.95
+                probs[-1, 0] = 0.95
+                return probs
+
+            with (
+                mock.patch.object(beat_tracking, "estimate_beats", return_value=grid),
+                mock.patch.object(
+                    beat_tracking,
+                    "_load_or_extract_mert_for_audio",
+                    return_value=np.ones((900, 16), dtype=np.float32),
+                ),
+                mock.patch.object(
+                    beat_tracking.itgpt_eval,
+                    "predict_chart_slots",
+                    side_effect=_fake_slots,
+                ),
+            ):
+                gated, _ = beat_tracking.predict_itgpt_pack_from_audio(
+                    str(wav_path), dummy_model, device="cpu", filter_silence=True
+                )
+                ungated, _ = beat_tracking.predict_itgpt_pack_from_audio(
+                    str(wav_path), dummy_model, device="cpu", filter_silence=False
+                )
+
+            for diff_name, ons in gated.items():
+                self.assertTrue(
+                    np.all(ons <= 4.15),
+                    msg=f"{diff_name} leaked trailing silence: {ons}",
+                )
+            self.assertGreater(float(ungated["Challenge"][-1]), 6.5)
 
 
 if __name__ == "__main__":
