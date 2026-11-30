@@ -336,7 +336,12 @@ def evaluate_hold_event_slots(
         ``hold_end_{f1,precision,recall,tp,fp,fn}``, or ``{}`` when disabled.
     """
     unwrapped = getattr(model, "_orig_mod", model)
-    if not charts or not bool(getattr(unwrapped, "hold_event_head", False)):
+    forward_fn = getattr(unwrapped, "forward_with_hold_probs", None)
+    if (
+        not charts
+        or not bool(getattr(unwrapped, "hold_event_head", False))
+        or not callable(forward_fn)
+    ):
         return {}
     diff_src = (
         str(difficulty_source)
@@ -364,7 +369,10 @@ def evaluate_hold_event_slots(
                     k: torch.from_numpy(v).to(target_device)
                     for k, v in inputs_np.items()
                 }
-                _, hs_probs, he_probs = unwrapped.forward_with_hold_probs(tensor_inputs)
+                _, hs_probs, he_probs = typing.cast(
+                    tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None],
+                    forward_fn(tensor_inputs),
+                )
                 if hs_probs is None or he_probs is None:
                     return {}
                 n_beats = int(mask_np[0].sum())
