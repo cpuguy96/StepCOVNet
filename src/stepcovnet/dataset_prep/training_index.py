@@ -186,6 +186,8 @@ def rows_from_index(
     index: TrainingIndex,
     output_dir: pathlib.Path,
     split: SplitName | None = None,
+    *,
+    include_holdouts: bool = False,
 ) -> list[training_loader.TrainingChartRow]:
     """Materialize chart rows from a loaded manifest.
 
@@ -193,6 +195,8 @@ def rows_from_index(
         index: Loaded training manifest.
         output_dir: Preprocess output root for resolving relative paths.
         split: When set, keep only rows assigned to this split.
+        include_holdouts: When True, keep songs listed in
+            ``constants.PERMANENT_HOLDOUT_NORMALIZED_IDS``.
 
     Returns:
         Sorted chart rows with absolute audio and chart JSON paths.
@@ -201,6 +205,11 @@ def rows_from_index(
     rows: list[training_loader.TrainingChartRow] = []
     for entry in index.entries:
         if split is not None and entry.split != split:
+            continue
+        if (
+            not include_holdouts
+            and entry.normalized_id in constants.PERMANENT_HOLDOUT_NORMALIZED_IDS
+        ):
             continue
         audio_path = (root / entry.audio_relpath).resolve()
         chart_path = (root / entry.chart_relpath).resolve()
@@ -359,6 +368,7 @@ def build_training_index(
     val_fraction: float = 0.1,
     seed: int = 42,
     only_exported: bool = True,
+    include_holdouts: bool = False,
 ) -> TrainingIndex:
     """Build a stratified song-level train/val manifest from prepared output.
 
@@ -367,6 +377,8 @@ def build_training_index(
         val_fraction: Fraction of songs per bundle assigned to validation.
         seed: Reproducibility seed for per-bundle shuffles.
         only_exported: When True, only include exported packs from ``name_map.json``.
+        include_holdouts: When True, keep songs listed in
+            ``constants.PERMANENT_HOLDOUT_NORMALIZED_IDS``.
 
     Returns:
         In-memory manifest ready to validate and save.
@@ -376,8 +388,16 @@ def build_training_index(
     """
     root = pathlib.Path(output_dir)
     rows = training_loader.discover_training_rows(
-        str(root.resolve()), only_exported=only_exported
+        str(root.resolve()),
+        only_exported=only_exported,
+        include_holdouts=include_holdouts,
     )
+    if not include_holdouts:
+        rows = [
+            row
+            for row in rows
+            if row.normalized_id not in constants.PERMANENT_HOLDOUT_NORMALIZED_IDS
+        ]
     if not rows:
         raise ValueError(f"No training rows found under {root}")
 
@@ -568,11 +588,20 @@ def save_training_index(
     return target
 
 
-def load_training_index(path: str | os.PathLike[str]) -> TrainingIndex:
+def load_training_index(
+    path: str | os.PathLike[str],
+    *,
+    include_holdouts: bool = False,
+) -> TrainingIndex:
     """Load and parse ``training_index.json``.
+
+    Permanent holdouts (``constants.PERMANENT_HOLDOUT_NORMALIZED_IDS``) are
+    stripped from both splits and recomputed counts unless
+    ``include_holdouts=True``.
 
     Args:
         path: Path to a training manifest JSON file.
+        include_holdouts: When True, keep permanent holdout songs if present.
 
     Returns:
         Validated in-memory manifest.
@@ -587,6 +616,18 @@ def load_training_index(path: str | os.PathLike[str]) -> TrainingIndex:
     errors = validate_training_index(index)
     if errors:
         raise ValueError(f"invalid training index {target}: " + "; ".join(errors))
+    if not include_holdouts:
+        filtered = [
+            entry
+            for entry in index.entries
+            if entry.normalized_id not in constants.PERMANENT_HOLDOUT_NORMALIZED_IDS
+        ]
+        if len(filtered) != len(index.entries):
+            index = dataclasses.replace(
+                index,
+                entries=filtered,
+                counts=_counts_from_entries(filtered),
+            )
     return index
 
 

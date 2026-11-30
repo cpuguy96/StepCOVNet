@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator
 
 import numpy as np
 
+from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config, constants, features, slots
@@ -193,7 +194,7 @@ def list_split_entries(
         else dataset_config.max_val_songs
     )
     entries = _limit_songs(entries, cap)
-    excluded = {
+    excluded = set(prep_constants.PERMANENT_HOLDOUT_NORMALIZED_IDS) | {
         song_id.strip()
         for song_id in dataset_config.exclude_normalized_ids
         if str(song_id).strip()

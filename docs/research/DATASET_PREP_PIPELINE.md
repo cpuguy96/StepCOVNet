@@ -60,6 +60,9 @@ Out of scope for `preprocess_dataset.py`: MERT extraction, train/val split (see 
 output root. The manifest's ``output_dir`` plus relative ``audio_relpath`` /
 ``chart_relpath`` entries tell loaders where files live.
 
+> [!NOTE]
+> **Permanent holdouts (`PERMANENT_HOLDOUT_NORMALIZED_IDS` in `src/stepcovnet/dataset_prep/constants.py`):** Currently contains `zombie_maker`. It is excluded by default across `discover_training_rows`, `build_training_index`, `load_training_index`, `rows_from_index`, `ddcl.datasets.list_split_entries`, and `selection.datasets._filter_index_entries` (pass `include_holdouts=True` only for explicit holdout inspection).
+
 ```bash
 python scripts/build_training_index.py --output-dir data/final_data --overwrite
 ```

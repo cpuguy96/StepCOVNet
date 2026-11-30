@@ -42,6 +42,17 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261129-04: Permanently hold out zombie_maker from all train and val data
+
+| Field            | Value |
+| ---------------- | ----- |
+| **Timestamp**    | 2026-11-29 21:33:19 |
+| **Category**     | convention |
+| **Summary**      | User requested that `zombie_maker` never appear in training or validation data and always remain a held-out evaluation song (`data/final_data/training_index.json` previously placed it in `train`). |
+| **Artifact**     | `src/stepcovnet/dataset_prep/constants.py`, `src/stepcovnet/dataset_prep/training_loader.py`, `src/stepcovnet/dataset_prep/training_index.py`, `src/stepcovnet/ddcl/datasets.py`, `src/stepcovnet/selection/datasets.py`, `tests/dataset_prep/training_index_test.py`, `tests/dataset_prep/training_loader_test.py`, `docs/research/DATASET_PREP_PIPELINE.md` (`Code / tests` enforcement layer) |
+| **Action taken** | Defined `PERMANENT_HOLDOUT_NORMALIZED_IDS = frozenset({"zombie_maker"})` and filtered it by default across `discover_training_rows`, `build_training_index`, `load_training_index`, `rows_from_index`, `ddcl.datasets.list_split_entries`, and `selection.datasets._filter_index_entries`; stripped `zombie_maker` in-place from local `data/final_data/training_index.json` without reshuffling other splits. |
+| **Related**      | `DATASET_PREP_PIPELINE.md` |
+
 ### JRN-20261129-03: Shard monolithic log files into hot indexes + per-entry files with size guardrails
 
 | Field            | Value |

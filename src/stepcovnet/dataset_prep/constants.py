@@ -47,3 +47,6 @@ WINDOWS_RESERVED_SLUGS = frozenset(
         *{f"lpt{i}" for i in range(1, 10)},
     }
 )
+
+# Songs permanently held out from all training and validation manifests/loaders.
+PERMANENT_HOLDOUT_NORMALIZED_IDS = frozenset({"zombie_maker"})

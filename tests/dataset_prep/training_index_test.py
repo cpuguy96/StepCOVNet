@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import json
 import pathlib
 import tempfile
@@ -16,6 +17,7 @@ from stepcovnet.dataset_prep import (
     training_index,
     training_loader,
 )
+from stepcovnet.selection import config as selection_config
 
 _FIXTURES_ROOT = (
     pathlib.Path(__file__).resolve().parent.parent / "fixtures" / "dataset_prep"
@@ -391,6 +393,140 @@ class TrainingIndexStandardFilterTest(unittest.TestCase):
                     source,
                     keep_difficulties={"medium"},
                 )
+
+
+class PermanentHoldoutTest(unittest.TestCase):
+    @staticmethod
+    def _entry(
+        split: str,
+        song: str,
+        chart_index: int = 0,
+        bundle: str = "vocaloid_project_pad_pack_4th",
+    ):
+        return training_index.TrainingIndexEntry(
+            split=split,
+            normalized_bundle=bundle,
+            normalized_id=song,
+            chart_index=chart_index,
+            output_relpath=f"{bundle}/{song}",
+            difficulty="challenge",
+            meter=11,
+            num_steps=10,
+            audio_relpath=f"{bundle}/{song}/{song}.ogg",
+            chart_relpath=f"{bundle}/{song}/{song}.chart.json",
+        )
+
+    def _make_index(self, tmpdir: str) -> training_index.TrainingIndex:
+        entries = [
+            self._entry("train", "song_a", 0, bundle="bundle_train"),
+            self._entry("train", "zombie_maker", 0, bundle="bundle_train"),
+            self._entry("val", "song_b", 0, bundle="bundle_val"),
+            self._entry("val", "zombie_maker", 1, bundle="bundle_val"),
+        ]
+        return training_index.TrainingIndex(
+            schema_version=constants.SCHEMA_VERSION,
+            output_dir=tmpdir,
+            split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+            split_seed=42,
+            val_fraction=0.5,
+            created_at="2026-01-01T00:00:00Z",
+            counts=training_index._counts_from_entries(entries),
+            entries=entries,
+        )
+
+    def test_load_training_index_strips_permanent_holdouts_from_train_and_val(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = training_index.save_training_index(
+                self._make_index(tmpdir),
+                pathlib.Path(tmpdir) / "training_index.json",
+            )
+            loaded = training_index.load_training_index(path)
+            self.assertEqual(
+                {entry.normalized_id for entry in loaded.entries},
+                {"song_a", "song_b"},
+            )
+            self.assertEqual(loaded.counts.songs, {"train": 1, "val": 1})
+            self.assertEqual(loaded.counts.rows, {"train": 1, "val": 1})
+
+            with_holdouts = training_index.load_training_index(
+                path, include_holdouts=True
+            )
+            self.assertEqual(len(with_holdouts.entries), 4)
+            self.assertIn(
+                "zombie_maker",
+                {entry.normalized_id for entry in with_holdouts.entries},
+            )
+
+    def test_rows_from_index_excludes_permanent_holdouts_by_default(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            index = self._make_index(tmpdir)
+            root = pathlib.Path(tmpdir)
+            default_rows = training_index.rows_from_index(index, root)
+            self.assertEqual(
+                {row.normalized_id for row in default_rows},
+                {"song_a", "song_b"},
+            )
+            kept_rows = training_index.rows_from_index(
+                index, root, include_holdouts=True
+            )
+            self.assertEqual(len(kept_rows), 4)
+
+    def test_build_training_index_excludes_permanent_holdouts(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_song = _FIXTURES_ROOT / "itl_challenge_ssc" / "[01] Golden Song"
+            in_dir = pathlib.Path(tmpdir) / "in" / "pack"
+            out_dir = pathlib.Path(tmpdir) / "out"
+            in_dir.mkdir(parents=True)
+            import shutil
+
+            for song_name, title in (
+                ("normal_song", "Normal Song"),
+                ("Zombie Maker", "Zombie Maker"),
+            ):
+                dst = in_dir / song_name
+                shutil.copytree(src_song, dst)
+                ssc = dst / "chart.ssc"
+                ssc.write_text(
+                    ssc.read_text(encoding="utf-8").replace(
+                        "#TITLE:Golden Song;", f"#TITLE:{title};"
+                    ),
+                    encoding="utf-8",
+                )
+
+            prep = config.PrepConfig(
+                input_dir=str(pathlib.Path(tmpdir) / "in"),
+                output_dir=str(out_dir),
+                overwrite=True,
+            )
+            pipeline.run_preprocess(prep)
+
+            index = training_index.build_training_index(
+                out_dir, val_fraction=0.0, seed=1
+            )
+            ids = {entry.normalized_id for entry in index.entries}
+            self.assertEqual(ids, {"normal_song"})
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("torch") is not None,
+        "torch required for stepcovnet.selection.datasets",
+    )
+    def test_selection_filter_index_entries_excludes_permanent_holdouts(self):
+        from stepcovnet.selection import datasets as selection_datasets
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            index = self._make_index(tmpdir)
+            ds_cfg = selection_config.SelectionDatasetConfig(
+                training_index_path="unused",
+                exclude_normalized_ids=(),
+            )
+            train_entries = selection_datasets._filter_index_entries(
+                index, "train", ds_cfg
+            )
+            val_entries = selection_datasets._filter_index_entries(index, "val", ds_cfg)
+            self.assertEqual(
+                [entry.normalized_id for entry in train_entries], ["song_a"]
+            )
+            self.assertEqual([entry.normalized_id for entry in val_entries], ["song_b"])
 
 
 if __name__ == "__main__":

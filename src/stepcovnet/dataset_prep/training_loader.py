@@ -165,6 +165,7 @@ def discover_training_rows(
     output_dir: str | os.PathLike[str],
     *,
     only_exported: bool = True,
+    include_holdouts: bool = False,
 ) -> list[TrainingChartRow]:
     """List one row per ``(bundle, song, chart_index)`` under a preprocess output root.
 
@@ -174,6 +175,8 @@ def discover_training_rows(
     Args:
         output_dir: Preprocess output root (e.g. ``data/final_data``).
         only_exported: When True, skip non-exported name-map rows.
+        include_holdouts: When True, keep songs listed in
+            ``constants.PERMANENT_HOLDOUT_NORMALIZED_IDS``.
 
     Returns:
         Sorted training rows. Empty when no prepared layout is found.
@@ -184,11 +187,19 @@ def discover_training_rows(
 
     name_map_path = normalize.name_map_path(root)
     if name_map_path.is_file():
-        return _discover_from_name_map(root, only_exported=only_exported)
-
-    if not any(root.rglob("*.chart.json")):
+        rows = _discover_from_name_map(root, only_exported=only_exported)
+    elif any(root.rglob("*.chart.json")):
+        rows = _discover_from_filesystem(root)
+    else:
         return []
-    return _discover_from_filesystem(root)
+
+    if not include_holdouts:
+        rows = [
+            row
+            for row in rows
+            if row.normalized_id not in constants.PERMANENT_HOLDOUT_NORMALIZED_IDS
+        ]
+    return rows
 
 
 def filter_rows_by_step_cap(

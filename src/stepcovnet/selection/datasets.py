@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 import numpy as np
 
 from stepcovnet import ssl_features
+from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddc import features as ddc_features
@@ -189,9 +190,10 @@ def _filter_index_entries(
         entries = [
             e for e in entries if str(e.difficulty).strip().lower() not in exclude_diffs
         ]
-    if dataset_config.exclude_normalized_ids:
-        exclude_ids = set(dataset_config.exclude_normalized_ids)
-        entries = [e for e in entries if e.normalized_id not in exclude_ids]
+    exclude_ids = set(prep_constants.PERMANENT_HOLDOUT_NORMALIZED_IDS) | set(
+        dataset_config.exclude_normalized_ids
+    )
+    entries = [e for e in entries if e.normalized_id not in exclude_ids]
     return entries
 
 

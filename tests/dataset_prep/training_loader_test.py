@@ -145,6 +145,39 @@ class TrainingLoaderTest(unittest.TestCase):
             self.assertEqual(targets.shape[2], 1)
             self.assertEqual(features.shape[1], targets.shape[1])
 
+    def test_discover_training_rows_excludes_permanent_holdouts_by_default(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            in_dir = pathlib.Path(tmpdir) / "in" / "pack"
+            out_dir = pathlib.Path(tmpdir) / "out"
+            in_dir.mkdir(parents=True)
+            dst = in_dir / "Zombie Maker"
+            shutil.copytree(
+                _FIXTURES_ROOT / "itl_challenge_ssc" / "[01] Golden Song",
+                dst,
+            )
+            ssc = dst / "chart.ssc"
+            ssc.write_text(
+                ssc.read_text(encoding="utf-8").replace(
+                    "#TITLE:Golden Song;", "#TITLE:Zombie Maker;"
+                ),
+                encoding="utf-8",
+            )
+            prep = config.PrepConfig(
+                input_dir=str(pathlib.Path(tmpdir) / "in"),
+                output_dir=str(out_dir),
+                overwrite=True,
+            )
+            pipeline.run_preprocess(prep)
+
+            self.assertEqual(training_loader.discover_training_rows(out_dir), [])
+            kept = training_loader.discover_training_rows(
+                out_dir, include_holdouts=True
+            )
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0].normalized_id, "zombie_maker")
+
 
 if __name__ == "__main__":
     unittest.main()
