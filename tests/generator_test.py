@@ -313,12 +313,23 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 "--output_file",
                 "out.sm",
                 "--selection_greedy",
+                "--no-selection_kind_preserving_top_p",
+                "--selection_hold_bias",
+                "0.75",
                 "--selection_rep_penalty",
                 "1.05",
             ]
         )
         self.assertTrue(parsed.selection_greedy)
+        self.assertFalse(parsed.selection_kind_preserving_top_p)
+        self.assertAlmostEqual(parsed.selection_hold_bias, 0.75)
         self.assertAlmostEqual(parsed.selection_rep_penalty, 1.05)
+
+        parsed_defaults = generate_script.PARSER.parse_args(
+            ["--audio_path", "a.ogg", "--output_file", "out.sm"]
+        )
+        self.assertTrue(parsed_defaults.selection_kind_preserving_top_p)
+        self.assertAlmostEqual(parsed_defaults.selection_hold_bias, 0.0)
 
 
 if __name__ == "__main__":

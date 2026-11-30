@@ -161,6 +161,24 @@ PARSER.add_argument(
     help="Nucleus sampling top-p for Stage-2 selection models.",
 )
 PARSER.add_argument(
+    "--selection_kind_preserving_top_p",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help=(
+        "Sample note kind (tap/jump/hold-start/hold-end) from unclipped "
+        "marginals before applying --selection_top_p within each kind."
+    ),
+)
+PARSER.add_argument(
+    "--selection_hold_bias",
+    type=float,
+    default=0.0,
+    help=(
+        "Additive logit bias on legal hold-start classes during Stage-2 "
+        "selection decoding (e.g. 0.5-1.0 to boost hold frequency)."
+    ),
+)
+PARSER.add_argument(
     "--selection_rep_penalty",
     type=float,
     default=1.07,
@@ -213,6 +231,8 @@ def main(argv: list[str] | None = None) -> None:
         selection_greedy=args.selection_greedy,
         selection_temperature=args.selection_temperature,
         selection_top_p=args.selection_top_p,
+        selection_kind_preserving_top_p=args.selection_kind_preserving_top_p,
+        selection_hold_bias=args.selection_hold_bias,
         selection_rep_penalty=args.selection_rep_penalty,
         seed=args.seed,
     )

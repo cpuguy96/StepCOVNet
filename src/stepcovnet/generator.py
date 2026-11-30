@@ -800,6 +800,8 @@ def _predict_selection_arrows_for_onsets(
     greedy: bool,
     temperature: float,
     top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
     repetition_penalty_base: float,
     seed: int,
 ) -> list[tuple[str, str]]:
@@ -819,6 +821,9 @@ def _predict_selection_arrows_for_onsets(
         greedy: Argmax when True; nucleus sampling otherwise.
         temperature: Sampling temperature when ``greedy=False``.
         top_p: Nucleus threshold when ``greedy=False``.
+        kind_preserving_top_p: Preserve note-kind marginals before within-kind
+            ``top_p`` truncation during stochastic sampling.
+        hold_start_bias: Additive logit bias applied to legal hold-start classes.
         repetition_penalty_base: N-gram repetition penalty base.
         seed: Sampling RNG seed.
 
@@ -843,6 +848,8 @@ def _predict_selection_arrows_for_onsets(
         greedy=greedy,
         temperature=temperature,
         top_p=top_p,
+        kind_preserving_top_p=kind_preserving_top_p,
+        hold_start_bias=hold_start_bias,
         enforce_validity=True,
         repetition_penalty_base=repetition_penalty_base,
         seed=seed,
@@ -936,6 +943,8 @@ def generate_output_data(
     selection_greedy: bool = False,
     selection_temperature: float = 1.0,
     selection_top_p: float = 0.9,
+    selection_kind_preserving_top_p: bool = True,
+    selection_hold_bias: float = 0.0,
     selection_rep_penalty: float = 1.07,
     seed: int = 42,
 ) -> OutputData:
@@ -974,6 +983,10 @@ def generate_output_data(
             sampling when ``selection_greedy=False``.
         selection_top_p: Nucleus probability threshold for Stage-2 selection
             sampling when ``selection_greedy=False``.
+        selection_kind_preserving_top_p: Preserve unclipped note-kind marginals
+            before applying ``selection_top_p`` within each note kind.
+        selection_hold_bias: Additive logit bias applied to legal hold-start
+            classes during Stage-2 selection decoding.
         selection_rep_penalty: N-gram repetition penalty base for Stage-2
             selection decoding (``1.0`` disables).
         seed: Sampling seed for Stage-2 selection decoding.
@@ -1078,6 +1091,8 @@ def generate_output_data(
                     greedy=selection_greedy,
                     temperature=selection_temperature,
                     top_p=selection_top_p,
+                    kind_preserving_top_p=selection_kind_preserving_top_p,
+                    hold_start_bias=selection_hold_bias,
                     repetition_penalty_base=selection_rep_penalty,
                     seed=int(seed) + p_idx,
                 )
@@ -1172,6 +1187,8 @@ def generate_output_data(
             greedy=selection_greedy,
             temperature=selection_temperature,
             top_p=selection_top_p,
+            kind_preserving_top_p=selection_kind_preserving_top_p,
+            hold_start_bias=selection_hold_bias,
             repetition_penalty_base=selection_rep_penalty,
             seed=int(seed),
         )

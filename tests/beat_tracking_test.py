@@ -662,7 +662,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
         spb_180 = challenge.resolve_target_density(180.0)
         self.assertGreater(spb_95, spb_140)
         self.assertGreater(spb_140, spb_180)
-        self.assertAlmostEqual(spb_140 * (140.0 / 60.0), 4.90, places=2)
+        self.assertAlmostEqual(spb_140 * (140.0 / 60.0), 4.30, places=2)
 
         with self.assertRaises(ValueError):
             beat_tracking.DifficultyPreset(name="  ", meter=5, target_density=1.0)

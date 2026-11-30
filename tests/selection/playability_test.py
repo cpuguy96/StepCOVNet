@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import importlib.util
 import unittest
 
+import numpy as np
+
+from stepcovnet.selection import constants as sel_constants
 from stepcovnet.selection import playability
 
 
@@ -158,6 +162,133 @@ class PlayabilityTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             playability.analyze_choreography([256])
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("torch") is not None,
+        "torch required for stepcovnet.selection.evaluation",
+    )
+    def test_kind_preserving_top_p_retains_hold_start_tail_and_respects_masks(
+        self,
+    ) -> None:
+        from stepcovnet.selection import evaluation
+
+        logits = np.full((sel_constants.N_ARROW_CLASSES,), -1e9, dtype=np.float32)
+        tap_codes = [64, 16, 4, 1]
+        hold_codes = [128, 32, 8, 2]
+        for code in tap_codes:
+            logits[code] = float(np.log(0.225))
+        for code in hold_codes:
+            logits[code] = float(np.log(0.025))
+        legal_set = set(tap_codes) | set(hold_codes)
+
+        rng_flat = np.random.default_rng(0)
+        flat_draws = [
+            evaluation._sample_from_logits(
+                logits,
+                rng_flat,
+                greedy=False,
+                temperature=1.0,
+                top_p=0.9,
+                kind_preserving_top_p=False,
+            )
+            for _ in range(2000)
+        ]
+        self.assertTrue(all(c in legal_set for c in flat_draws))
+        self.assertEqual(
+            sum(1 for c in flat_draws if sel_constants.IS_HOLD_START_CLASS[c]), 0
+        )
+
+        rng_kind = np.random.default_rng(0)
+        kind_draws = [
+            evaluation._sample_from_logits(
+                logits,
+                rng_kind,
+                greedy=False,
+                temperature=1.0,
+                top_p=0.9,
+                kind_preserving_top_p=True,
+            )
+            for _ in range(2000)
+        ]
+        self.assertTrue(all(c in legal_set for c in kind_draws))
+        hs_frac = sum(
+            1 for c in kind_draws if sel_constants.IS_HOLD_START_CLASS[c]
+        ) / len(kind_draws)
+        self.assertGreaterEqual(hs_frac, 0.06)
+        self.assertLessEqual(hs_frac, 0.14)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("torch") is not None,
+        "torch required for stepcovnet.selection.evaluation",
+    )
+    def test_hold_start_bias_emits_holds_with_zero_validity_violations(self) -> None:
+        import torch
+
+        from stepcovnet import metrics
+        from stepcovnet.selection import config as sel_config
+        from stepcovnet.selection import datasets as sel_datasets
+        from stepcovnet.selection import evaluation
+
+        class _DummyDdcModel(torch.nn.Module):
+            def forward(self, prev_t, aux_t, hidden=None):  # noqa: ARG002
+                logits = torch.zeros(
+                    (prev_t.shape[0], prev_t.shape[1], sel_constants.N_ARROW_CLASSES),
+                    dtype=torch.float32,
+                    device=prev_t.device,
+                )
+                return {"logits": logits, "hidden": None}
+
+        n_steps = 40
+        times = np.arange(n_steps, dtype=np.float64) * 0.5
+        beats = np.arange(n_steps, dtype=np.float64)
+        chart = sel_datasets.SelectionChart(
+            song_key="dummy",
+            difficulty="challenge",
+            meter=10,
+            bpm=120.0,
+            density=1.0,
+            times_sec=times,
+            beats=beats,
+            arrow_codes=np.zeros((n_steps,), dtype=np.int64),
+            delta_beat_prev=np.ones((n_steps,), dtype=np.float32),
+            delta_beat_next=np.ones((n_steps,), dtype=np.float32),
+            beat_phase=np.zeros((n_steps,), dtype=np.float32),
+            hold_states=np.zeros((n_steps, sel_constants.N_PANELS), dtype=np.float32),
+            audio_path="",
+            panel_recency=np.ones((n_steps, sel_constants.N_PANELS), dtype=np.float32),
+        )
+        exp = sel_config.SelectionExperimentConfig(
+            dataset=sel_config.SelectionDatasetConfig(
+                training_index_path="unused",
+                audio_feature_type=sel_constants.AUDIO_TYPE_NONE,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+            ),
+            model=sel_config.SelectionModelConfig(
+                model_type=sel_constants.MODEL_TYPE_DDC
+            ),
+            run=sel_config.SelectionRunConfig(),
+        )
+        codes = evaluation.generate_chart_autoregressive(
+            _DummyDdcModel(),
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=False,
+            temperature=1.0,
+            top_p=0.9,
+            kind_preserving_top_p=True,
+            hold_start_bias=5.0,
+            enforce_validity=True,
+            seed=7,
+        )
+        hold_starts = int(np.sum(sel_constants.ARROW_TO_DIGITS[codes] == 2))
+        violations, hold_ends, _ = metrics.compute_chart_validity_violations(codes)
+        self.assertGreater(hold_starts, 0)
+        self.assertEqual(hold_starts, hold_ends)
+        self.assertEqual(violations, 0)
         with self.assertRaises(ValueError):
             playability.analyze_choreography([1, 2], beats=[0.0])
         with self.assertRaises(ValueError):

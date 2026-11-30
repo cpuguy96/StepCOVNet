@@ -72,6 +72,7 @@ def _sample_from_logits(
     greedy: bool = True,
     temperature: float = 1.0,
     top_p: float = 0.9,
+    kind_preserving_top_p: bool = False,
 ) -> int:
     """Select one arrow class from ``(256,)`` logits via argmax or nucleus sampling.
 
@@ -81,6 +82,12 @@ def _sample_from_logits(
         greedy: When True, return ``argmax(logits)``.
         temperature: Softmax sampling temperature (``<= 0`` falls back to greedy).
         top_p: Cumulative probability mass kept for nucleus sampling.
+        kind_preserving_top_p: When True and ``0 < top_p < 1``, first sample
+            note kind (``single_tap``, ``jump_or_hand``, ``hold_start``,
+            ``hold_end``, ``empty``) from its unclipped marginal distribution,
+            then apply ``top_p`` nucleus truncation within that note kind.
+            Prevents ``top_p`` from clipping hold-start and jump tails under
+            sharp single-tap peaks.
 
     Returns:
         Sampled arrow class integer in ``0..255``.
@@ -90,10 +97,40 @@ def _sample_from_logits(
     scaled = logits.astype(np.float64) / float(temperature)
     scaled -= float(np.max(scaled))
     probs = np.exp(scaled)
+    probs[~np.isfinite(probs) | (logits <= -1e8)] = 0.0
     total = float(probs.sum())
     if not np.isfinite(total) or total <= 0.0:
         return int(np.argmax(logits))
     probs /= total
+
+    if kind_preserving_top_p and 0.0 < top_p < 1.0:
+        kind_probs = np.array(
+            [
+                float(probs[list(idx)].sum())
+                for idx in constants.NOTE_KIND_CLASS_INDICES
+            ],
+            dtype=np.float64,
+        )
+        kind_total = float(kind_probs.sum())
+        if np.isfinite(kind_total) and kind_total > 0.0:
+            kind_probs /= kind_total
+            chosen_kind = int(rng.choice(len(kind_probs), p=kind_probs))
+            class_idx = np.asarray(
+                constants.NOTE_KIND_CLASS_INDICES[chosen_kind], dtype=np.int64
+            )
+            sub_probs = probs[class_idx]
+            sub_total = float(sub_probs.sum())
+            if np.isfinite(sub_total) and sub_total > 0.0:
+                sub_probs = sub_probs / sub_total
+                order = np.argsort(sub_probs)[::-1]
+                sorted_sub = sub_probs[order]
+                cum = np.cumsum(sorted_sub)
+                cutoff = int(np.searchsorted(cum, top_p, side="left")) + 1
+                cutoff = max(1, min(cutoff, class_idx.shape[0]))
+                kept_idx = class_idx[order[:cutoff]]
+                kept_probs = sorted_sub[:cutoff]
+                kept_probs = kept_probs / float(kept_probs.sum())
+                return int(rng.choice(kept_idx, p=kept_probs))
 
     if 0.0 < top_p < 1.0:
         order = np.argsort(probs)[::-1]
@@ -667,6 +704,8 @@ def generate_chart_autoregressive(
     greedy: bool = True,
     temperature: float = 1.0,
     top_p: float = 0.9,
+    kind_preserving_top_p: bool = True,
+    hold_start_bias: float = 0.0,
     enforce_validity: bool = True,
     repetition_penalty_base: float = 1.0,
     seed: int = 42,
@@ -681,6 +720,10 @@ def generate_chart_autoregressive(
         greedy: When True, choose argmax at each step; otherwise nucleus sample.
         temperature: Sampling temperature when ``greedy=False``.
         top_p: Nucleus probability threshold when ``greedy=False``.
+        kind_preserving_top_p: Preserve unclipped note-kind marginals before
+            applying ``top_p`` within each kind during stochastic sampling.
+        hold_start_bias: Additive logit bias applied to hold-start classes prior
+            to validity masking (e.g. ``0.5``–``1.0`` to counter hold under-prediction).
         enforce_validity: Mask illegal actions using exact 4-panel hold state so
             generated charts achieve 100% hard StepMania validity.
         repetition_penalty_base: ITGPT n-gram repetition penalty base
@@ -737,11 +780,19 @@ def generate_chart_autoregressive(
         logits_v = _apply_itgpt_repetition_penalty(
             raw_logits, generated, base=repetition_penalty_base
         )
+        if hold_start_bias != 0.0:
+            logits_v = logits_v.copy()
+            logits_v[constants.IS_HOLD_START_CLASS] += float(hold_start_bias)
         if enforce_validity:
             legal = hold_state.valid_action_mask(holding, is_last_step=(t_idx == n - 1))
             logits_v = np.where(legal, logits_v, -1e9)
         return _sample_from_logits(
-            logits_v, rng, greedy=greedy, temperature=temperature, top_p=top_p
+            logits_v,
+            rng,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
         )
 
     if mc.model_type == constants.MODEL_TYPE_DDC:
@@ -851,6 +902,8 @@ def evaluate_freerun_charts(
     greedy: bool = True,
     temperature: float = 1.0,
     top_p: float = 0.9,
+    kind_preserving_top_p: bool = True,
+    hold_start_bias: float = 0.0,
     enforce_validity: bool = False,
     repetition_penalty_base: float = 1.0,
     seed: int = 42,
@@ -865,6 +918,9 @@ def evaluate_freerun_charts(
         greedy: Argmax vs nucleus sampling.
         temperature: Sampling temperature.
         top_p: Nucleus threshold.
+        kind_preserving_top_p: Preserve note-kind marginals before within-kind
+            ``top_p`` truncation during stochastic sampling.
+        hold_start_bias: Additive logit bias applied to legal hold-start classes.
         enforce_validity: Apply hard 4-panel hold-state mask during decoding.
         repetition_penalty_base: ITGPT n-gram repetition penalty base.
         seed: Sampling seed.
@@ -900,6 +956,8 @@ def evaluate_freerun_charts(
                 greedy=greedy,
                 temperature=temperature,
                 top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias,
                 enforce_validity=enforce_validity,
                 repetition_penalty_base=repetition_penalty_base,
                 seed=int(seed) + c_idx,
