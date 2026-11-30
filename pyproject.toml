@@ -71,6 +71,7 @@ namespaces = false
 [tool.pytest.ini_options]
 minversion = "7.0"
 addopts = "--cov -v --tb=short --import-mode=importlib"
+pythonpath = ["."]
 testpaths = ["tests"]
 python_files = ["*_test.py"]
 filterwarnings = [
