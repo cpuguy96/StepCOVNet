@@ -392,22 +392,34 @@ def evaluate_hold_event_slots(
         if was_training:
             model.train()
 
-    hs_counts = counts_at_threshold(
-        np.concatenate(hs_preds, axis=0),
-        np.concatenate(hs_tgts, axis=0),
-        threshold,
-    )
-    he_counts = counts_at_threshold(
-        np.concatenate(he_preds, axis=0),
-        np.concatenate(he_tgts, axis=0),
-        threshold,
-    )
+    hs_arr = np.concatenate(hs_preds, axis=0)
+    hs_tgt_arr = np.concatenate(hs_tgts, axis=0)
+    he_arr = np.concatenate(he_preds, axis=0)
+    he_tgt_arr = np.concatenate(he_tgts, axis=0)
+    hs_counts = counts_at_threshold(hs_arr, hs_tgt_arr, threshold)
+    he_counts = counts_at_threshold(he_arr, he_tgt_arr, threshold)
+
+    def _best_f1(preds: np.ndarray, targets: np.ndarray) -> tuple[float, float]:
+        best_f1 = -1.0
+        best_th = float(threshold)
+        for th in DEFAULT_THRESHOLDS:
+            th_f = float(th)
+            f1 = counts_at_threshold(preds, targets, th_f).f_score
+            if f1 > best_f1:
+                best_f1 = f1
+                best_th = th_f
+        return max(best_f1, 0.0), best_th
+
+    hs_f1_max, hs_best_th = _best_f1(hs_arr, hs_tgt_arr)
+    he_f1_max, he_best_th = _best_f1(he_arr, he_tgt_arr)
     hs_pred = hs_counts.true_positives + hs_counts.false_positives
     hs_ref = hs_counts.true_positives + hs_counts.false_negatives
     he_pred = he_counts.true_positives + he_counts.false_positives
     he_ref = he_counts.true_positives + he_counts.false_negatives
     return {
         "hold_start_f1": hs_counts.f_score,
+        "hold_start_f1_max": hs_f1_max,
+        "hold_start_best_threshold": hs_best_th,
         "hold_start_precision": (
             float(hs_counts.true_positives) / float(hs_pred) if hs_pred > 0 else 0.0
         ),
@@ -418,6 +430,8 @@ def evaluate_hold_event_slots(
         "hold_start_fp": float(hs_counts.false_positives),
         "hold_start_fn": float(hs_counts.false_negatives),
         "hold_end_f1": he_counts.f_score,
+        "hold_end_f1_max": he_f1_max,
+        "hold_end_best_threshold": he_best_th,
         "hold_end_precision": (
             float(he_counts.true_positives) / float(he_pred) if he_pred > 0 else 0.0
         ),

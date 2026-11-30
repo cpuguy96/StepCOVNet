@@ -1083,12 +1083,40 @@ class ItgptTrainersTest(unittest.TestCase):
                 device=torch.device("cpu"),
             )
             self.assertIn("hold_start_f1", hold_eval)
+            self.assertIn("hold_start_f1_max", hold_eval)
+            self.assertIn("hold_start_best_threshold", hold_eval)
             self.assertIn("hold_end_f1", hold_eval)
+            self.assertIn("hold_end_f1_max", hold_eval)
+            self.assertIn("hold_end_best_threshold", hold_eval)
+
+        v2_model = models.build_itgpt_placement_model(
+            d_model=32,
+            n_heads=4,
+            n_enc_layers=1,
+            cnn_hidden=8,
+            dropout_rate=0.0,
+            max_beats=constants.CHUNK_ALIGN,
+            hold_event_head=True,
+            hold_event_temporal_conv=True,
+        )
+        v2_run = config.ItgptRunConfig(
+            learning_rate=1e-4,
+            hold_event_lr_mult=3.0,
+            hold_event_dice_weight=0.25,
+        )
+        opt = trainers.build_optimizer(v2_model, v2_run)
+        self.assertEqual(len(opt.param_groups), 2)
+        self.assertAlmostEqual(float(opt.param_groups[0]["lr"]), 1e-4)
+        self.assertAlmostEqual(float(opt.param_groups[1]["lr"]), 3e-4)
+        trainers._set_optimizer_lr(opt, 5e-5)
+        self.assertAlmostEqual(float(opt.param_groups[0]["lr"]), 5e-5)
+        self.assertAlmostEqual(float(opt.param_groups[1]["lr"]), 1.5e-4)
 
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         for cfg_name in (
             "itgpt_mert_placement_allpad_cos40_silneg002_holdhead.json",
             "itgpt_mert_placement_allpad_ft_cos24_silneg002_holdhead.json",
+            "itgpt_mert_placement_allpad_cos24_rdrop2_silneg002_holdv2.json",
         ):
             cfg = config.ItgptExperimentConfig.from_json(
                 repo_root / "configs" / "ddc" / cfg_name
@@ -1096,6 +1124,15 @@ class ItgptTrainersTest(unittest.TestCase):
             self.assertEqual(cfg.dataset.exclude_bundles, ["mizuki_s_simfiles"])
             self.assertTrue(cfg.model.hold_event_head)
             self.assertGreater(cfg.run.hold_event_loss_weight, 0.0)
+        v2_cfg = config.ItgptExperimentConfig.from_json(
+            repo_root
+            / "configs"
+            / "ddc"
+            / "itgpt_mert_placement_allpad_cos24_rdrop2_silneg002_holdv2.json"
+        )
+        self.assertTrue(v2_cfg.model.hold_event_temporal_conv)
+        self.assertAlmostEqual(v2_cfg.run.hold_event_dice_weight, 0.25)
+        self.assertAlmostEqual(v2_cfg.run.hold_event_lr_mult, 3.0)
 
 
 if __name__ == "__main__":

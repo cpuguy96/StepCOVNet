@@ -130,6 +130,7 @@ class ItgptPlacementModel(nn.Module):
         use_beat_this_activations: bool = False,
         beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
         hold_event_head: bool = False,
+        hold_event_temporal_conv: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -192,6 +193,7 @@ class ItgptPlacementModel(nn.Module):
         self.use_beat_this_activations = bool(use_beat_this_activations)
         self.beat_this_channels = str(beat_this_channels)
         self.hold_event_head = bool(hold_event_head)
+        self.hold_event_temporal_conv = bool(hold_event_temporal_conv)
 
         self.beat_cnn: ItgptBeatCNNEncoder | None = None
         self.beat_mert: ItgptBeatMertEncoder | None = None
@@ -295,7 +297,11 @@ class ItgptPlacementModel(nn.Module):
             else None
         )
         self.hold_event: ItgptHoldEventHead | None = (
-            ItgptHoldEventHead(self.d_model, constants.N_SLOTS)
+            ItgptHoldEventHead(
+                self.d_model,
+                constants.N_SLOTS,
+                temporal_conv=self.hold_event_temporal_conv,
+            )
             if self.hold_event_head
             else None
         )
@@ -486,6 +492,7 @@ class ItgptPlacementModel(nn.Module):
             "use_beat_this_activations": self.use_beat_this_activations,
             "beat_this_channels": self.beat_this_channels,
             "hold_event_head": self.hold_event_head,
+            "hold_event_temporal_conv": self.hold_event_temporal_conv,
         }
 
 
@@ -510,6 +517,7 @@ def build_itgpt_placement_model(
     use_beat_this_activations: bool = False,
     beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
     hold_event_head: bool = False,
+    hold_event_temporal_conv: bool = False,
 ) -> ItgptPlacementModel:
     """Build the PyTorch ITGPT placement network.
 
@@ -547,6 +555,8 @@ def build_itgpt_placement_model(
         hold_event_head: If True, add an auxiliary 48-slot head predicting
             ``hold_start`` and ``hold_end`` logits with a zero-initialized
             residual slot modulation into main ``onset_head`` logits.
+        hold_event_temporal_conv: If True (and ``hold_event_head=True``), add
+            a cross-beat depthwise temporal conv inside ``ItgptHoldEventHead``.
 
     Returns:
         Instantiated :class:`ItgptPlacementModel`.
@@ -571,4 +581,5 @@ def build_itgpt_placement_model(
         use_beat_this_activations=use_beat_this_activations,
         beat_this_channels=beat_this_channels,
         hold_event_head=hold_event_head,
+        hold_event_temporal_conv=hold_event_temporal_conv,
     )

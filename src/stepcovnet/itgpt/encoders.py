@@ -339,6 +339,8 @@ class ItgptHoldEventHead(nn.Module):
         n_slots: int = constants.N_SLOTS,
         *,
         hidden_dim: int | None = None,
+        temporal_conv: bool = False,
+        prior_bias: float = -4.5,
     ) -> None:
         super().__init__()
         if d_model < 1:
@@ -353,14 +355,35 @@ class ItgptHoldEventHead(nn.Module):
         self.d_model = int(d_model)
         self.n_slots = int(n_slots)
         self.hidden_dim = resolved_hidden
+        self.temporal_conv_enabled = bool(temporal_conv)
         self.norm = ItgptRmsNorm(self.d_model)
         self.proj = nn.Linear(self.d_model, self.hidden_dim)
+        self.temporal_conv: nn.Conv1d | None = (
+            nn.Conv1d(
+                self.hidden_dim,
+                self.hidden_dim,
+                kernel_size=7,
+                padding=3,
+                groups=self.hidden_dim,
+            )
+            if self.temporal_conv_enabled
+            else None
+        )
+        self.temporal_norm: ItgptRmsNorm | None = (
+            ItgptRmsNorm(self.hidden_dim) if self.temporal_conv_enabled else None
+        )
         self.hold_start_head = nn.Linear(self.hidden_dim, self.n_slots)
         self.hold_end_head = nn.Linear(self.hidden_dim, self.n_slots)
         self.slot_mod = nn.Linear(self.hidden_dim, self.n_slots)
         _init_linear_or_conv(self.proj)
+        if self.temporal_conv is not None:
+            _init_linear_or_conv(self.temporal_conv)
         _init_linear_or_conv(self.hold_start_head)
         _init_linear_or_conv(self.hold_end_head)
+        if self.hold_start_head.bias is not None:
+            nn.init.constant_(self.hold_start_head.bias, float(prior_bias))
+        if self.hold_end_head.bias is not None:
+            nn.init.constant_(self.hold_end_head.bias, float(prior_bias))
         nn.init.zeros_(self.slot_mod.weight)
         nn.init.zeros_(self.slot_mod.bias)
 
@@ -376,7 +399,11 @@ class ItgptHoldEventHead(nn.Module):
             Tuple ``(hold_start_logits, hold_end_logits, slot_delta)`` in
             float32 with shape ``(B, T, n_slots)``.
         """
-        feat_fp32 = nn_func.gelu(self.proj(self.norm(global_h))).float()
+        feat = nn_func.gelu(self.proj(self.norm(global_h)))
+        if self.temporal_conv is not None and self.temporal_norm is not None:
+            conv_out = self.temporal_conv(feat.transpose(1, 2)).transpose(1, 2)
+            feat = feat + nn_func.gelu(self.temporal_norm(conv_out))
+        feat_fp32 = feat.float()
         hs_logits = nn_func.linear(
             feat_fp32,
             self.hold_start_head.weight.float(),

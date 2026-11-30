@@ -232,6 +232,9 @@ class ItgptModelConfig(_DictSerializableMixin):
         hold_event_head: If True, add auxiliary 48-slot heads predicting
             ``hold_start`` (``2``) and ``hold_end`` (``3``) alongside a
             zero-initialized residual slot modulation into ``any_event`` logits.
+        hold_event_temporal_conv: If True (and ``hold_event_head=True``), add
+            a cross-beat depthwise temporal conv inside ``ItgptHoldEventHead``
+            so ``hold_end`` can condition on neighboring beats.
     """
 
     d_model: int = constants.D_MODEL
@@ -245,6 +248,7 @@ class ItgptModelConfig(_DictSerializableMixin):
     beat_aux_head: bool = False
     use_song_progress: bool = False
     hold_event_head: bool = False
+    hold_event_temporal_conv: bool = False
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
@@ -326,6 +330,11 @@ class ItgptRunConfig(_DictSerializableMixin):
             ``model.hold_event_head`` is True (``0.0`` disables).
         hold_event_pos_weight: Positive class weight applied to
             ``hold_start`` / ``hold_end`` slot BCE (``> 0.0``; default ``3.0``).
+        hold_event_dice_weight: Non-negative weight on a soft-Dice term
+            inside ``compute_hold_event_loss`` (``0.0`` disables).
+        hold_event_lr_mult: Positive learning-rate multiplier applied to
+            ``hold_event.`` parameters relative to the base LR (default
+            ``1.0``).
         rdrop_kl_weight: Non-negative weight on the bidirectional Bernoulli
             R-Drop KL consistency loss between two stochastic forward passes
             during training (``0.0`` disables).
@@ -368,6 +377,8 @@ class ItgptRunConfig(_DictSerializableMixin):
     beat_aux_loss_weight: float = 0.0
     hold_event_loss_weight: float = 0.0
     hold_event_pos_weight: float = 3.0
+    hold_event_dice_weight: float = 0.0
+    hold_event_lr_mult: float = 1.0
     rdrop_kl_weight: float = 0.0
     silence_negative_prob: float = 0.0
     init_weights_path: str = ""
@@ -451,6 +462,15 @@ class ItgptRunConfig(_DictSerializableMixin):
             raise ValueError(
                 "hold_event_pos_weight must be positive, "
                 f"got {self.hold_event_pos_weight}"
+            )
+        if self.hold_event_dice_weight < 0.0:
+            raise ValueError(
+                "hold_event_dice_weight must be >= 0, "
+                f"got {self.hold_event_dice_weight}"
+            )
+        if self.hold_event_lr_mult <= 0.0:
+            raise ValueError(
+                f"hold_event_lr_mult must be positive, got {self.hold_event_lr_mult}"
             )
         if self.rdrop_kl_weight < 0.0:
             raise ValueError(

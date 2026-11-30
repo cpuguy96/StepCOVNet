@@ -263,9 +263,10 @@ def compute_hold_event_loss(
     *,
     grid_weights: torch.Tensor | None = None,
     pos_weight: float = 3.0,
+    dice_weight: float = 0.0,
     normalize_by_valid_beats: bool = False,
 ) -> torch.Tensor:
-    """Compute masked grid-weighted BCE for 48-slot hold-start and hold-end heads.
+    """Compute masked grid-weighted BCE (+ optional soft Dice) for hold heads.
 
     Args:
         hold_start_logits: Raw logits ``(B, T, 48)`` for hold-start slots (``2``).
@@ -276,11 +277,13 @@ def compute_hold_event_loss(
         grid_weights: Optional per-slot importance weights ``(48,)``. Defaults
             to :func:`grid_importance_weights` on ``hold_start_logits``'s device.
         pos_weight: Positive class weight for both hold BCE channels.
+        dice_weight: Non-negative weight on an additive per-channel masked soft
+            Dice term for sparse hold events (``0.0`` disables).
         normalize_by_valid_beats: If True, average over valid beats
             (``beat_mask.sum()``); otherwise average over all padded beats.
 
     Returns:
-        Scalar float32 mean loss ``0.5 * (hs_loss + he_loss)``.
+        Scalar float32 mean loss.
     """
     hs_z = hold_start_logits.float()
     he_z = hold_end_logits.float()
@@ -315,4 +318,24 @@ def compute_hold_event_loss(
 
     hs_loss = _masked_slot_bce(hs_z, tgt[..., 0])
     he_loss = _masked_slot_bce(he_z, tgt[..., 1])
-    return 0.5 * (hs_loss + he_loss)
+    total = 0.5 * (hs_loss + he_loss)
+    dice_w = float(dice_weight)
+    if dice_w > 0.0:
+        slot_mask = mask_fp32.unsqueeze(-1)
+
+        def _masked_soft_dice(
+            logits_fp32: torch.Tensor, target_fp32: torch.Tensor
+        ) -> torch.Tensor:
+            probs = torch.sigmoid(logits_fp32) * slot_mask
+            targets = target_fp32 * slot_mask
+            target_sum = torch.sum(targets)
+            smooth = 1.0
+            intersection = torch.sum(probs * targets)
+            denom = torch.sum(probs) + target_sum + smooth
+            raw_dice = 1.0 - (2.0 * intersection + smooth) / denom
+            return torch.where(target_sum > 0.0, raw_dice, torch.zeros_like(raw_dice))
+
+        hs_dice = _masked_soft_dice(hs_z, tgt[..., 0])
+        he_dice = _masked_soft_dice(he_z, tgt[..., 1])
+        total = total + dice_w * 0.5 * (hs_dice + he_dice)
+    return total

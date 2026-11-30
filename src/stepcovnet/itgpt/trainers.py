@@ -150,16 +150,41 @@ def build_optimizer(
         else float(run_config.learning_rate)
     )
     fused = runtime.supports_fused_adam(params)
+    lr_mult = float(run_config.hold_event_lr_mult)
+    param_groups: list[dict[str, Any]] | list[torch.nn.Parameter]
+    if lr_mult != 1.0:
+        hold_params: list[torch.nn.Parameter] = []
+        base_params: list[torch.nn.Parameter] = []
+        for name, param in model.named_parameters():
+            if not param.requires_grad:
+                continue
+            if "hold_event." in name:
+                hold_params.append(param)
+            else:
+                base_params.append(param)
+        if hold_params and base_params:
+            param_groups = [
+                {"params": base_params, "lr": initial_lr, "lr_mult": 1.0},
+                {
+                    "params": hold_params,
+                    "lr": initial_lr * lr_mult,
+                    "lr_mult": lr_mult,
+                },
+            ]
+        else:
+            param_groups = params
+    else:
+        param_groups = params
     if run_config.weight_decay > 0.0:
         return torch.optim.AdamW(
-            params,
+            param_groups,
             lr=initial_lr,
             weight_decay=float(run_config.weight_decay),
             eps=1e-7,
             fused=fused,
         )
     return torch.optim.Adam(
-        params,
+        param_groups,
         lr=initial_lr,
         eps=1e-7,
         fused=fused,
@@ -198,10 +223,11 @@ def _set_optimizer_lr(optimizer: torch.optim.Optimizer, lr: float) -> None:
 
     Args:
         optimizer: PyTorch optimizer.
-        lr: New scalar learning rate.
+        lr: New base scalar learning rate.
     """
+    base_lr = float(lr)
     for group in optimizer.param_groups:
-        group["lr"] = float(lr)
+        group["lr"] = base_lr * float(group.get("lr_mult", 1.0))
 
 
 def tensorboard_run_log_dir(callback_root_dir: str, model_name: str) -> pathlib.Path:
@@ -377,6 +403,7 @@ def build_model(
         use_beat_this_activations=experiment.dataset.use_beat_this_activations,
         beat_this_channels=experiment.dataset.beat_this_channels,
         hold_event_head=experiment.model.hold_event_head,
+        hold_event_temporal_conv=experiment.model.hold_event_temporal_conv,
     )
 
 
@@ -645,6 +672,7 @@ def train_placement(
     use_beat_aux = bool(experiment.model.beat_aux_head and beat_aux_weight > 0.0)
     hold_event_weight = float(experiment.run.hold_event_loss_weight)
     hold_event_pos_weight = float(experiment.run.hold_event_pos_weight)
+    hold_event_dice_weight = float(experiment.run.hold_event_dice_weight)
     use_hold_event = bool(experiment.model.hold_event_head and hold_event_weight > 0.0)
 
     train_iter = iter(
@@ -706,6 +734,7 @@ def train_placement(
                 batch_mask,
                 grid_weights=grid_w,
                 pos_weight=hold_event_pos_weight,
+                dice_weight=hold_event_dice_weight,
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
             )
         return step_loss
@@ -886,7 +915,9 @@ def train_placement(
                     )
                     hold_msg = (
                         f" hs_f1={hold_metrics['hold_start_f1']:.4f}"
+                        f"({hold_metrics['hold_start_f1_max']:.4f})"
                         f" he_f1={hold_metrics['hold_end_f1']:.4f}"
+                        f"({hold_metrics['hold_end_f1_max']:.4f})"
                         if hold_metrics
                         else ""
                     )
@@ -908,8 +939,18 @@ def train_placement(
                                 epoch_num,
                             )
                             writer.add_scalar(
+                                "val_hold_start_f1_max",
+                                float(hold_metrics["hold_start_f1_max"]),
+                                epoch_num,
+                            )
+                            writer.add_scalar(
                                 "val_hold_end_f1",
                                 float(hold_metrics["hold_end_f1"]),
+                                epoch_num,
+                            )
+                            writer.add_scalar(
+                                "val_hold_end_f1_max",
+                                float(hold_metrics["hold_end_f1_max"]),
                                 epoch_num,
                             )
                         writer.flush()
