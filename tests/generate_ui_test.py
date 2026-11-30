@@ -1,3 +1,5 @@
+import atexit
+import contextlib
 import io
 import os
 import pathlib
@@ -47,15 +49,39 @@ def _win32_user32_stub():
     return mock.Mock(spec=["MessageBoxW"])
 
 
+_SHARED_TK_ROOT: tk.Tk | None = None
+
+
+def _destroy_shared_tk_root() -> None:
+    global _SHARED_TK_ROOT
+    if _SHARED_TK_ROOT is not None:
+        with contextlib.suppress(tk.TclError):
+            _SHARED_TK_ROOT.destroy()
+        _SHARED_TK_ROOT = None
+
+
+atexit.register(_destroy_shared_tk_root)
+
+
 def _make_app():
-    """Create a Tk root and _GeneratorApp; returns (root, app). Caller must root.destroy()."""
+    """Create a fresh Toplevel window on a shared hidden Tk root and _GeneratorApp."""
+    global _SHARED_TK_ROOT
     try:
-        root = tk.Tk()
+        if _SHARED_TK_ROOT is not None:
+            try:
+                if not _SHARED_TK_ROOT.winfo_exists():
+                    _SHARED_TK_ROOT = None
+            except tk.TclError:
+                _SHARED_TK_ROOT = None
+        if _SHARED_TK_ROOT is None:
+            _SHARED_TK_ROOT = tk.Tk()
+            _SHARED_TK_ROOT.withdraw()
+        win = tk.Toplevel(_SHARED_TK_ROOT)
     except tk.TclError as e:
         raise unittest.SkipTest(f"Tk unavailable: {e}") from e
-    root.withdraw()
-    app = generate_ui._GeneratorApp(root)
-    return root, app
+    win.withdraw()
+    app = generate_ui._GeneratorApp(win)
+    return win, app
 
 
 class ValidateInputsTest(unittest.TestCase):

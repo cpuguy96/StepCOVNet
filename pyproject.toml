@@ -43,6 +43,7 @@ build = ["pyinstaller"]
 dev = [
     "pytest",
     "pytest-cov",
+    "pytest-xdist",
     "ruff",
     "pydoclint",
     "pyright",

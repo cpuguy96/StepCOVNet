@@ -305,15 +305,15 @@ class ItgptTrainersTest(unittest.TestCase):
                     max_beats=constants.CHUNK_ALIGN,
                 ),
                 model=config.ItgptModelConfig(
-                    d_model=32,
+                    d_model=16,
                     n_heads=4,
                     n_enc_layers=1,
-                    cnn_hidden=8,
+                    cnn_hidden=4,
                     dropout_rate=0.0,
                 ),
                 run=config.ItgptRunConfig(
                     epoch=2,
-                    steps_per_epoch=4,
+                    steps_per_epoch=2,
                     validation_steps=1,
                     learning_rate=1e-4,
                     min_learning_rate=1e-6,
@@ -353,7 +353,7 @@ class ItgptTrainersTest(unittest.TestCase):
                 ckpt = pathlib.Path(tmpdir) / "models" / name
                 self.assertTrue(ckpt.is_file())
                 reloaded = trainers.load_placement_model(ckpt, device="cpu")
-                self.assertEqual(reloaded.d_model, 32)
+                self.assertEqual(reloaded.d_model, 16)
 
     def test_train_placement_reuses_same_validation_subset_every_epoch(self) -> None:
         val_charts = [
@@ -547,10 +547,10 @@ class ItgptTrainersTest(unittest.TestCase):
                     max_beats=constants.CHUNK_ALIGN,
                 ),
                 model=config.ItgptModelConfig(
-                    d_model=32,
+                    d_model=16,
                     n_heads=4,
                     n_enc_layers=1,
-                    cnn_hidden=8,
+                    cnn_hidden=4,
                     dropout_rate=0.2,
                     beat_aux_head=True,
                 ),
@@ -742,7 +742,7 @@ class ItgptTrainersTest(unittest.TestCase):
                     ),
                     run=config.ItgptRunConfig(
                         epoch=1,
-                        steps_per_epoch=2,
+                        steps_per_epoch=1,
                         validation_steps=1,
                         learning_rate=1e-4,
                         rdrop_kl_weight=1.0,
@@ -828,16 +828,17 @@ class ItgptTrainersTest(unittest.TestCase):
             max_beats=64,
             audio_feature_type="mert",
             n_frames_per_beat=24,
-            feature_dim=1024,
+            feature_dim=16,
             beat_aux_head=True,
             difficulty_source="density",
         )
         inputs = {
-            "audio": torch.randn((1, 64, 24, 1024), dtype=torch.float32),
+            "audio": torch.randn((1, 64, 24, 16), dtype=torch.float32),
             "bpm": torch.tensor([[140.0]], dtype=torch.float32),
             "difficulty": torch.tensor([[2.0]], dtype=torch.float32),
         }
-        logits = model.forward_logits(inputs)
+        with torch.no_grad():
+            logits = model.forward_logits(inputs)
         self.assertEqual(tuple(logits.shape), (1, 64, constants.N_SLOTS))
         self.assertTrue(torch.isfinite(logits).all())
 

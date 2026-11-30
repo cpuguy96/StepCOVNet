@@ -429,6 +429,10 @@ class SelectionModelConfig:
             training (ITGPT: ``0.2``).
         history_dropout_warmup_steps: Optimizer steps to linearly ramp step
             history dropout from ``0`` to ``history_dropout_max``.
+        mert_dim: Feature width for MERT audio embeddings (default
+            ``constants.MERT_DIM`` = ``1024``).
+        ddcl_mert_hidden_dim: Hidden width for each DDCL MERT bidirectional
+            LSTM branch (default ``256``).
     """
 
     model_type: str = constants.MODEL_TYPE_DDC
@@ -468,6 +472,8 @@ class SelectionModelConfig:
     prophetnet_horizons: int = constants.ITGPT_PROPHETNET_HORIZONS
     history_dropout_max: float = 0.2
     history_dropout_warmup_steps: int = 2000
+    mert_dim: int = constants.MERT_DIM
+    ddcl_mert_hidden_dim: int = 256
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
@@ -509,6 +515,12 @@ class SelectionModelConfig:
         if not 0.0 <= self.history_dropout_max < 1.0:
             raise ValueError(
                 f"history_dropout_max must be in [0, 1), got {self.history_dropout_max}"
+            )
+        if self.mert_dim < 1:
+            raise ValueError(f"mert_dim must be >= 1, got {self.mert_dim}")
+        if self.ddcl_mert_hidden_dim < 1:
+            raise ValueError(
+                f"ddcl_mert_hidden_dim must be >= 1, got {self.ddcl_mert_hidden_dim}"
             )
 
     def as_dict(self) -> dict[str, Any]:

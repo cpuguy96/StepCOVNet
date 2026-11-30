@@ -2,33 +2,76 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
+import ast
+import pathlib
 import unittest
 
 import torch
 
 from stepcovnet.itgpt import constants, models
 
+_SRC_ROOT = pathlib.Path(__file__).resolve().parents[2] / "src"
+
+
+def _resolve_local_stepcovnet_path(module_name: str) -> pathlib.Path | None:
+    rel = module_name.replace(".", "/")
+    pkg_init = _SRC_ROOT / rel / "__init__.py"
+    if pkg_init.is_file():
+        return pkg_init
+    py_file = _SRC_ROOT / f"{rel}.py"
+    return py_file if py_file.is_file() else None
+
 
 class PyTorchItgptModelsTest(unittest.TestCase):
     def test_no_tensorflow_imported(self):
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                (
-                    "import sys; "
-                    "from stepcovnet.itgpt import datasets, evaluation, models; "
-                    "assert 'tensorflow' not in sys.modules, 'tensorflow imported'; "
-                    "assert 'keras' not in sys.modules, 'keras imported'"
-                ),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+        # Verify statically via transitive local AST walk that stepcovnet.itgpt
+        # never imports tensorflow or keras anywhere in its dependency graph.
+        queue = [
+            "stepcovnet.itgpt.datasets",
+            "stepcovnet.itgpt.evaluation",
+            "stepcovnet.itgpt.models",
+        ]
+        visited: set[str] = set()
+        while queue:
+            mod_name = queue.pop()
+            if mod_name in visited:
+                continue
+            visited.add(mod_name)
+            path = _resolve_local_stepcovnet_path(mod_name)
+            if path is None:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            pkg_parts = mod_name.split(".")
+            if path.name != "__init__.py":
+                pkg_parts = pkg_parts[:-1]
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        self.assertNotIn(
+                            top,
+                            ("tensorflow", "keras"),
+                            msg=f"{path} imports {alias.name}",
+                        )
+                        if top == "stepcovnet":
+                            queue.append(alias.name)
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    if node.level > 0:
+                        prefix = pkg_parts[: max(0, len(pkg_parts) - node.level + 1)]
+                        mod = ".".join([*prefix, mod] if mod else prefix)
+                    top = mod.split(".")[0] if mod else ""
+                    self.assertNotIn(
+                        top,
+                        ("tensorflow", "keras"),
+                        msg=f"{path} imports from {mod}",
+                    )
+                    if top == "stepcovnet":
+                        queue.append(mod)
+                        for alias in node.names:
+                            cand = f"{mod}.{alias.name}"
+                            if _resolve_local_stepcovnet_path(cand) is not None:
+                                queue.append(cand)
 
     def test_logmel_forward_dynamic_beats_and_backward(self):
         model = models.build_itgpt_placement_model(

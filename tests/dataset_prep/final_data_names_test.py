@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -130,6 +131,10 @@ class FinalDataNamesTest(unittest.TestCase):
             missing = [item for item in misaligned if item[0] == "missing_audio"]
             self.assertEqual(len(missing), 1)
 
+    @unittest.skipUnless(
+        os.environ.get("STEPCOVNET_AUDIT_LOCAL_DATA") == "1",
+        "Set STEPCOVNET_AUDIT_LOCAL_DATA=1 to scan full local data/final_data tree",
+    )
     def test_data_final_data_tree_if_present(self):
         root = pathlib.Path("data/final_data")
         if not root.is_dir():

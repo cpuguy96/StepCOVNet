@@ -39,11 +39,16 @@ def _arrow_code(row: str) -> int:
     return int(row, 4)
 
 
+_SMALL_MERT_DIM = 16
+_SMALL_DDCL_MERT_HIDDEN = 16
+
+
 def _write_synthetic_selection_dataset(
     root: pathlib.Path,
     *,
     with_mel: bool = True,
     with_mert: bool = False,
+    mert_dim: int = constants.MERT_DIM,
 ) -> pathlib.Path:
     """Create a tiny 2-song (1 train, 1 val) manifest + chart JSON + audio caches."""
     entries: list[training_index.TrainingIndexEntry] = []
@@ -110,7 +115,7 @@ def _write_synthetic_selection_dataset(
             np.save(song_dir / f"{song_id}.ddc_mel.npy", mel)
         if with_mert:
             rng = np.random.default_rng(200 + song_idx)
-            mert = rng.normal(size=(1500, constants.MERT_DIM)).astype(np.float32)
+            mert = rng.normal(size=(1500, mert_dim)).astype(np.float32)
             np.save(song_dir / f"{song_id}.mert.npy", mert)
 
         entries.append(
@@ -235,6 +240,10 @@ class SelectionConfigAndLossesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.SelectionModelConfig(model_type="bad_arch")
         with self.assertRaises(ValueError):
+            config.SelectionModelConfig(mert_dim=0)
+        with self.assertRaises(ValueError):
+            config.SelectionModelConfig(ddcl_mert_hidden_dim=0)
+        with self.assertRaises(ValueError):
             config.SelectionRunConfig(lr_schedule="invalid")
 
     def test_prophetnet_curriculum_weights_and_loss(self):
@@ -329,7 +338,7 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             index_path = _write_synthetic_selection_dataset(
-                root, with_mel=True, with_mert=True
+                root, with_mel=True, with_mert=True, mert_dim=_SMALL_MERT_DIM
             )
             for audio_type, use_cnn in (("mel", False), ("mel", True), ("mert", False)):
                 out_dir = root / f"out_ddcl_{audio_type}_{int(use_cnn)}"
@@ -350,6 +359,8 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                         convlstm_filters=(4, 8),
                         fc_dims=(64, 32),
                         use_cnn_audio=use_cnn,
+                        mert_dim=_SMALL_MERT_DIM,
+                        ddcl_mert_hidden_dim=_SMALL_DDCL_MERT_HIDDEN,
                     ),
                     run=config.SelectionRunConfig(
                         epoch=1,
@@ -384,7 +395,7 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             index_path = _write_synthetic_selection_dataset(
-                root, with_mel=True, with_mert=True
+                root, with_mel=True, with_mert=True, mert_dim=_SMALL_MERT_DIM
             )
             for audio_type, use_small in (
                 ("mel", False),
@@ -418,6 +429,7 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                         prophetnet_horizons=4,
                         history_dropout_max=0.2,
                         history_dropout_warmup_steps=2,
+                        mert_dim=_SMALL_MERT_DIM,
                     ),
                     run=config.SelectionRunConfig(
                         epoch=1,
@@ -1439,7 +1451,7 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             index_path = _write_synthetic_selection_dataset(
-                root, with_mel=True, with_mert=True
+                root, with_mel=True, with_mert=True, mert_dim=_SMALL_MERT_DIM
             )
             ddcl_dir = root / "ens_ddcl"
             ddcl_exp = config.SelectionExperimentConfig(
@@ -1495,6 +1507,7 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                     dropout_rate=0.0,
                     use_mert_attack_sustain=True,
                     use_abs_pos=False,
+                    mert_dim=_SMALL_MERT_DIM,
                 ),
                 run=config.SelectionRunConfig(
                     epoch=1,
@@ -2112,7 +2125,7 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             index_path = _write_synthetic_selection_dataset(
-                root, with_mel=False, with_mert=True
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
             )
             # Check DDCL & ITGPT with float16 MERT cache -> float16 batches -> clean fp32 train/eval/gen.
             for model_type, out_name, extra_mc in (
@@ -2126,6 +2139,8 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                         "fc_dims": (16, 16),
                         "fc_dropout": 0.0,
                         "lstm_dropout": 0.0,
+                        "mert_dim": _SMALL_MERT_DIM,
+                        "ddcl_mert_hidden_dim": _SMALL_DDCL_MERT_HIDDEN,
                     },
                 ),
                 (
@@ -2142,6 +2157,7 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                         "audio_dropout": 0.0,
                         "use_aligned_audio_fusion": True,
                         "use_abs_pos": False,
+                        "mert_dim": _SMALL_MERT_DIM,
                     },
                 ),
             ):
@@ -2305,7 +2321,7 @@ class MotifAccentIntegrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             index_path = _write_synthetic_selection_dataset(
-                root, with_mel=False, with_mert=True
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
             )
             out_dir = root / "ddcl_motif_accent"
             exp = config.SelectionExperimentConfig(
@@ -2339,6 +2355,8 @@ class MotifAccentIntegrationTest(unittest.TestCase):
                     lstm_dropout=0.0,
                     use_ddcl_future_rhythm=True,
                     use_ddcl_target_aux_skip=True,
+                    mert_dim=_SMALL_MERT_DIM,
+                    ddcl_mert_hidden_dim=_SMALL_DDCL_MERT_HIDDEN,
                 ),
                 run=config.SelectionRunConfig(
                     epoch=1,
@@ -2453,7 +2471,7 @@ class MotifAccentIntegrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             index_path = _write_synthetic_selection_dataset(
-                root, with_mel=False, with_mert=True
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
             )
             out_dir = root / "ddcl_motif_v2"
             exp = config.SelectionExperimentConfig(
@@ -2491,6 +2509,8 @@ class MotifAccentIntegrationTest(unittest.TestCase):
                     use_ddcl_future_rhythm=True,
                     use_ddcl_target_aux_skip=True,
                     ddcl_target_aux_skip_dim=128,
+                    mert_dim=_SMALL_MERT_DIM,
+                    ddcl_mert_hidden_dim=_SMALL_DDCL_MERT_HIDDEN,
                 ),
                 run=config.SelectionRunConfig(
                     epoch=1,
@@ -2562,7 +2582,7 @@ class MotifAccentIntegrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             idx_path = _write_synthetic_selection_dataset(
-                root, with_mel=False, with_mert=True
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
             )
             out_dir = root / "itgpt_v2_out"
             exp = config.SelectionExperimentConfig(
@@ -2605,6 +2625,7 @@ class MotifAccentIntegrationTest(unittest.TestCase):
                     prophetnet_horizons=1,
                     history_dropout_max=0.0,
                     history_dropout_warmup_steps=1,
+                    mert_dim=_SMALL_MERT_DIM,
                 ),
                 run=config.SelectionRunConfig(
                     epoch=1,
@@ -2657,7 +2678,7 @@ class MotifAccentIntegrationTest(unittest.TestCase):
             ):
                 assert sl is not None
                 aux_b[:, :, sl[0] : sl[1]] += 7.5
-            step_aud = torch.randn((1, 12, 5, constants.MERT_DIM), dtype=torch.float32)
+            step_aud = torch.randn((1, 12, 5, _SMALL_MERT_DIM), dtype=torch.float32)
             valid_m = torch.ones((1, 12), dtype=torch.bool)
             with torch.no_grad():
                 ctx_a, _ = trained.encode_audio_context(
@@ -2773,7 +2794,7 @@ class MotifAccentIntegrationTest(unittest.TestCase):
         """Verify DDC aux-head skip causality, incremental parity, and no step_audio."""
         with tempfile.TemporaryDirectory() as tmp:
             idx_path = _write_synthetic_selection_dataset(
-                pathlib.Path(tmp), with_mert=True
+                pathlib.Path(tmp), with_mert=True, mert_dim=_SMALL_MERT_DIM
             )
             ds_cfg = config.SelectionDatasetConfig(
                 training_index_path=str(idx_path),

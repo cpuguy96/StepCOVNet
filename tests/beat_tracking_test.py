@@ -6,6 +6,7 @@ import pathlib
 import queue
 import sys
 import tempfile
+import types
 import unittest
 import warnings
 import wave
@@ -237,10 +238,15 @@ class BeatTrackerBackendsTest(unittest.TestCase):
                 "load",
                 return_value=(np.zeros(44100, dtype=np.float32), constants.TARGET_SR),
             ),
-            mock.patch.object(
-                beat_tracking.librosa.beat,
-                "beat_track",
-                return_value=(np.array([150.0]), fake_beats),
+            mock.patch.dict(
+                beat_tracking.librosa.__dict__,
+                {
+                    "beat": types.SimpleNamespace(
+                        beat_track=mock.Mock(
+                            return_value=(np.array([150.0]), fake_beats)
+                        )
+                    )
+                },
             ),
             mock.patch.object(beat_tracking, "beat_this_available", return_value=False),
         ):
@@ -436,10 +442,15 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                 "load",
                 return_value=(np.zeros(44100, dtype=np.float32), constants.TARGET_SR),
             ),
-            mock.patch.object(
-                beat_tracking.librosa.beat,
-                "beat_track",
-                return_value=(np.array([120.0]), fake_beats),
+            mock.patch.dict(
+                beat_tracking.librosa.__dict__,
+                {
+                    "beat": types.SimpleNamespace(
+                        beat_track=mock.Mock(
+                            return_value=(np.array([120.0]), fake_beats)
+                        )
+                    )
+                },
             ),
             warnings.catch_warnings(record=True) as caught,
         ):

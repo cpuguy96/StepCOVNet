@@ -78,7 +78,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                 "2026-11-28 colab_cli.client - WARNING - Assignment request failed; retrying in 10s\n"
                 "2026-11-28 colab_cli.client - ERROR - authorization: Bearer super-secret-tok\n"
                 "EOF\n"
-                "    sleep 5\n"
+                "    sleep 0.3\n"
                 "    ;;\n"
                 "  *) exit 0 ;;\n"
                 "esac\n",
@@ -102,7 +102,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                     "--config",
                     _SAMPLE_CONFIG,
                     "--provision-timeout",
-                    "1",
+                    "0.1",
                 ],
                 cwd=_REPO_ROOT,
                 env=env,
@@ -112,7 +112,7 @@ class ColabRunRemoteTests(unittest.TestCase):
             )
 
             self.assertEqual(proc.returncode, 124, msg=proc.stderr)
-            self.assertIn("timed out after 1s", proc.stderr)
+            self.assertIn("timed out after 0.1s", proc.stderr)
             self.assertIn("503 Service Unavailable", proc.stderr)
             self.assertIn("Assignment request failed", proc.stderr)
             self.assertIn("Bearer REDACTED", proc.stderr)

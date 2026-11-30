@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import subprocess
 import sys
@@ -197,16 +198,13 @@ def main(argv: list[str] | None = None) -> None:
         )
 
     if not args.skip_tests:
+        pytest_cmd = [str(python), "-m", "pytest"]
+        if importlib.util.find_spec("xdist") is not None:
+            pytest_cmd.extend(["-n", "auto"])
+        pytest_cmd.extend(["tests/", "--cov-report=term", "--cov-report=xml"])
         _run_step(
             "Unit tests (pytest tests/ --cov-report=term --cov-report=xml)",
-            [
-                str(python),
-                "-m",
-                "pytest",
-                "tests/",
-                "--cov-report=term",
-                "--cov-report=xml",
-            ],
+            pytest_cmd,
             cwd=root,
         )
 

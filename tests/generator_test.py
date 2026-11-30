@@ -1,5 +1,6 @@
 import pathlib
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -77,11 +78,15 @@ class GeneratorHelpersTest(unittest.TestCase):
                 return_value=(np.zeros(22050, dtype=np.float32), constants.TARGET_SR),
                 autospec=True,
             ),
-            mock.patch.object(
-                generator.librosa.beat,
-                "beat_track",
-                return_value=(np.array([0.0]), np.array([])),
-                autospec=True,
+            mock.patch.dict(
+                generator.librosa.__dict__,
+                {
+                    "beat": types.SimpleNamespace(
+                        beat_track=mock.Mock(
+                            return_value=(np.array([0.0]), np.array([]))
+                        )
+                    )
+                },
             ),
             self.assertRaises(ValueError),
         ):
@@ -152,7 +157,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
     def test_stage2_selection_checkpoint_generate_single_pack_and_sm_valid(self):
         onset_model = _StubOnsetModel(fill_value=0.9)
         fake_spec = np.random.randn(constants.N_MELS, 160).astype(np.float32)
-        fake_mert = np.random.randn(400, sel_constants.MERT_DIM).astype(np.float32)
+        fake_mert = np.random.randn(400, 16).astype(np.float32)
         fake_mel = np.random.randn(400, 80, 3).astype(np.float32)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,6 +185,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     dropout_rate=0.0,
                     use_mert_attack_sustain=True,
                     use_abs_pos=False,
+                    mert_dim=16,
                 ),
                 run=sel_config.SelectionRunConfig(),
             )
@@ -334,7 +340,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
     def test_stage2_3family_motif_v2_ensemble_generate_and_cli(self):
         onset_model = _StubOnsetModel(fill_value=0.9)
         fake_spec = np.random.randn(constants.N_MELS, 160).astype(np.float32)
-        fake_mert = np.random.randn(400, sel_constants.MERT_DIM).astype(np.float32)
+        fake_mert = np.random.randn(400, 16).astype(np.float32)
 
         def _base_ds(context_len: int = 16) -> sel_config.SelectionDatasetConfig:
             return sel_config.SelectionDatasetConfig(
@@ -363,6 +369,8 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     convlstm_filters=(4, 8),
                     fc_dims=(32, 16),
                     use_ddcl_future_rhythm=True,
+                    mert_dim=16,
+                    ddcl_mert_hidden_dim=16,
                 ),
                 run=sel_config.SelectionRunConfig(),
             )
@@ -374,6 +382,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     lstm_layers=1,
                     use_ddc_aux_head_skip=True,
                     ddc_aux_head_skip_dim=16,
+                    mert_dim=16,
                 ),
                 run=sel_config.SelectionRunConfig(),
             )
@@ -392,6 +401,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     use_abs_pos=False,
                     use_itgpt_aux_head_skip=True,
                     itgpt_aux_head_skip_dim=16,
+                    mert_dim=16,
                 ),
                 run=sel_config.SelectionRunConfig(),
             )

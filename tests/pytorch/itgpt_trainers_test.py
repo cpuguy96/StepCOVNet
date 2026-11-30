@@ -135,7 +135,7 @@ class PyTorchItgptTrainersTest(unittest.TestCase):
                     n_frames_per_beat=24,
                 ),
                 model=config.ItgptModelConfig(
-                    d_model=32,
+                    d_model=16,
                     n_heads=4,
                     n_enc_layers=1,
                     dropout_rate=0.1,

@@ -376,6 +376,8 @@ class DdclSelectionModel(nn.Module):
         use_future_rhythm: bool = False,
         use_target_aux_skip: bool = False,
         target_aux_skip_dim: int = 64,
+        mert_dim: int = constants.MERT_DIM,
+        mert_hidden_dim: int = 256,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -426,13 +428,15 @@ class DdclSelectionModel(nn.Module):
                 self.future_branch = _DdclStepMelBranch(convlstm_filters)
                 audio_flat_dim = 2 * int(convlstm_filters[1]) * h_after * w_after
         elif self.audio_feature_type == constants.AUDIO_TYPE_MERT:
+            eff_mert_dim = int(mert_dim)
+            eff_mert_hidden = int(mert_hidden_dim)
             self.past_branch = _DdclStepMertBranch(
-                constants.MERT_DIM, hidden_dim=256, dropout=float(lstm_dropout)
+                eff_mert_dim, hidden_dim=eff_mert_hidden, dropout=float(lstm_dropout)
             )
             self.future_branch = _DdclStepMertBranch(
-                constants.MERT_DIM, hidden_dim=256, dropout=float(lstm_dropout)
+                eff_mert_dim, hidden_dim=eff_mert_hidden, dropout=float(lstm_dropout)
             )
-            audio_flat_dim = 512
+            audio_flat_dim = 2 * eff_mert_hidden
         else:
             audio_flat_dim = 0
 
@@ -671,6 +675,7 @@ class ItgptSelectionAudioEncoder(nn.Module):
         rvq_commitment_weight: float = 0.25,
         use_small_audio_encoder: bool = False,
         use_mert_attack_sustain: bool = False,
+        mert_dim: int = constants.MERT_DIM,
     ) -> None:
         super().__init__()
         self.audio_feature_type = str(audio_feature_type)
@@ -776,16 +781,17 @@ class ItgptSelectionAudioEncoder(nn.Module):
                 self.out_proj = nn.Linear(self.half_dim, self.d_model)
                 _init_module(self.out_proj)
         elif self.audio_feature_type == constants.AUDIO_TYPE_MERT:
-            self.mert_norm = itgpt_tx.ItgptRmsNorm(constants.MERT_DIM)
+            eff_mert_dim = int(mert_dim)
+            self.mert_norm = itgpt_tx.ItgptRmsNorm(eff_mert_dim)
             self.mert_in_drop = nn.Dropout(eff_audio_drop)
             self.mert_drop = nn.Dropout(eff_audio_drop)
             self.out_proj = nn.Linear(self.d_model, self.d_model)
             if self.use_mert_attack_sustain:
-                self.mert_proj = nn.Linear(constants.MERT_DIM * 2, self.d_model)
+                self.mert_proj = nn.Linear(eff_mert_dim * 2, self.d_model)
                 for layer in (self.mert_proj, self.out_proj):
                     _init_module(layer)
             else:
-                self.mert_proj = nn.Linear(constants.MERT_DIM, self.d_model)
+                self.mert_proj = nn.Linear(eff_mert_dim, self.d_model)
                 self.mert_conv = nn.Conv1d(
                     self.d_model, self.d_model, kernel_size=3, padding=1
                 )
@@ -1451,6 +1457,7 @@ class ItgptSelectionModel(nn.Module):
         aux_head_skip_dim: int = 128,
         audio_aux_indices: tuple[int, ...] | None = None,
         prophetnet_horizons: int = constants.ITGPT_PROPHETNET_HORIZONS,
+        mert_dim: int = constants.MERT_DIM,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -1536,6 +1543,7 @@ class ItgptSelectionModel(nn.Module):
                     rvq_commitment_weight=rvq_commitment_weight,
                     use_small_audio_encoder=use_small_audio_encoder,
                     use_mert_attack_sustain=use_mert_attack_sustain,
+                    mert_dim=mert_dim,
                 )
             )
             self.audio_pos: nn.Parameter | None = (
@@ -1861,6 +1869,8 @@ def build_selection_model(
             use_future_rhythm=mc.use_ddcl_future_rhythm,
             use_target_aux_skip=mc.use_ddcl_target_aux_skip,
             target_aux_skip_dim=mc.ddcl_target_aux_skip_dim,
+            mert_dim=mc.mert_dim,
+            mert_hidden_dim=mc.ddcl_mert_hidden_dim,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
         return ItgptSelectionModel(
@@ -1890,6 +1900,7 @@ def build_selection_model(
             aux_head_skip_dim=mc.itgpt_aux_head_skip_dim,
             audio_aux_indices=ds.audio_aux_indices,
             prophetnet_horizons=mc.prophetnet_horizons,
+            mert_dim=mc.mert_dim,
         )
     raise ValueError(f"Unsupported selection model_type: {mc.model_type!r}")
 
