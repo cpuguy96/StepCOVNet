@@ -409,6 +409,12 @@ class SelectionModelConfig:
         use_factored_step_input: Add 17-dim 4-panel bag-of-arrows projection
             onto ITGPT step token embeddings and carry ``step_aux`` FiLM into
             post-cross layers (StepCOVNet upgrade; default ``False``).
+        use_itgpt_aux_head_skip: Project causal decoder ``step_aux`` through a
+            direct residual MLP into ITGPT's final ``d_model`` representation
+            before the classification heads so motif, accent, and hold-state
+            cues bypass deep-layer attenuation (default ``False``).
+        itgpt_aux_head_skip_dim: Hidden width of the ITGPT aux-head skip
+            projection (default ``128``).
         audio_dropout: Extra dropout applied to audio encoder inputs and aligned
             audio fusion (``0.0`` falls back to ``dropout_rate``).
         prophetnet_horizons: Number of multi-step prediction heads during
@@ -448,6 +454,8 @@ class SelectionModelConfig:
     use_abs_pos: bool = True
     use_aligned_audio_fusion: bool = False
     use_factored_step_input: bool = False
+    use_itgpt_aux_head_skip: bool = False
+    itgpt_aux_head_skip_dim: int = 128
     audio_dropout: float = 0.0
     prophetnet_horizons: int = constants.ITGPT_PROPHETNET_HORIZONS
     history_dropout_max: float = 0.2
@@ -470,6 +478,12 @@ class SelectionModelConfig:
             raise ValueError(
                 "ddcl_target_aux_skip_dim must be >= 1, "
                 f"got {self.ddcl_target_aux_skip_dim}"
+            )
+        self.itgpt_aux_head_skip_dim = int(self.itgpt_aux_head_skip_dim)
+        if self.itgpt_aux_head_skip_dim < 1:
+            raise ValueError(
+                "itgpt_aux_head_skip_dim must be >= 1, "
+                f"got {self.itgpt_aux_head_skip_dim}"
             )
         if self.d_model % self.n_heads != 0:
             raise ValueError(

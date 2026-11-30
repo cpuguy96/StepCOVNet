@@ -1388,6 +1388,9 @@ class ItgptSelectionModel(nn.Module):
         use_factored_step_input: Add 17-dim 4-panel bag-of-arrows projection
             onto step token embeddings and project ``step_aux`` into post-cross
             FiLM layers.
+        use_aux_head_skip: Project causal ``step_aux`` through a direct
+            residual MLP onto ``final_norm(h)`` before classification heads.
+        aux_head_skip_dim: Hidden width of the ``aux_head_skip`` MLP.
         audio_aux_indices: Optional subset of ``aux`` column indices safe for
             the bidirectional audio encoder (excludes causal hold states).
         prophetnet_horizons: Multi-step training heads (paper: ``4``).
@@ -1421,6 +1424,8 @@ class ItgptSelectionModel(nn.Module):
         use_abs_pos: bool = True,
         use_aligned_audio_fusion: bool = False,
         use_factored_step_input: bool = False,
+        use_aux_head_skip: bool = False,
+        aux_head_skip_dim: int = 128,
         audio_aux_indices: tuple[int, ...] | None = None,
         prophetnet_horizons: int = constants.ITGPT_PROPHETNET_HORIZONS,
     ) -> None:
@@ -1603,6 +1608,20 @@ class ItgptSelectionModel(nn.Module):
             ]
         )
         self.final_norm = nn.LayerNorm(self.d_model)
+        self.use_aux_head_skip = bool(use_aux_head_skip)
+        self.aux_head_skip: nn.Sequential | None = None
+        if self.use_aux_head_skip:
+            skip_w = int(aux_head_skip_dim)
+            skip = nn.Sequential(
+                nn.Linear(self.aux_dim, skip_w),
+                nn.GELU(),
+                nn.Dropout(float(dropout)),
+                nn.Linear(skip_w, self.d_model),
+                nn.LayerNorm(self.d_model),
+            )
+            for layer in skip:
+                _init_module(layer)
+            self.aux_head_skip = skip
         self.heads = nn.ModuleList(
             [
                 nn.Linear(self.d_model, constants.N_ARROW_CLASSES)
@@ -1762,6 +1781,8 @@ class ItgptSelectionModel(nn.Module):
             h = block(h, post_aux_emb, valid_mask=valid_mask)
 
         h = self.final_norm(h)
+        if self.aux_head_skip is not None:
+            h = h + self.aux_head_skip(aux_tok.to(h.dtype))
         logits = self.heads[0](h).float()
         future_logits = (
             [head(h).float() for head in self.heads[1:]]
@@ -1840,6 +1861,8 @@ def build_selection_model(
             use_abs_pos=mc.use_abs_pos,
             use_aligned_audio_fusion=mc.use_aligned_audio_fusion,
             use_factored_step_input=mc.use_factored_step_input,
+            use_aux_head_skip=mc.use_itgpt_aux_head_skip,
+            aux_head_skip_dim=mc.itgpt_aux_head_skip_dim,
             audio_aux_indices=ds.audio_aux_indices,
             prophetnet_horizons=mc.prophetnet_horizons,
         )

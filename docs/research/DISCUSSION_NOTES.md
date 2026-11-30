@@ -8,6 +8,7 @@
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261130-04](notes/NOTE-20261130-04.md) | 2026-11-30 12:00:00 | ITGPT-MERT Motif v2 (`+10.06 pp`), True Motif-Native 2-Family Synergy (`0.9445` Loss / `0.6573` `94v` / `0.6707` `Fraxtil 45v`), & Local Ext4 `mmap_mode="r"` `10×` I/O Speedup |
 | [NOTE-20261130-03](notes/NOTE-20261130-03.md) | 2026-11-30 09:45:00 | Motif v2 Breaks Sub-`0.99` Loss Solo (`0.9863 / 0.6480` `94v`, `0.6608` `Fraxtil 45v`) & Per-Mirror Aux Caching Cuts DDCL Training `2.87×` |
 | [NOTE-20261130-02](notes/NOTE-20261130-02.md) | 2026-11-30 02:01:04 | Why Motif v2 (Causal Prev-Aligned Top-K Reranking + Full Klein-4 Symmetry + Prev-2 Alignment) Is the Next High-Leverage Stage-2 Leap, Plus Sub-1.00 Cached Ensemble & `T=0.90` Free-Run Calibration |
 | [NOTE-20261130-01](notes/NOTE-20261130-01.md) | 2026-11-30 01:36:47 | Causal Phrase-MERT Motif Retrieval + MERT-Native Accent Cues Shatter the Stage-2 Ceiling (`+7.64 pp` Top-1, `2×` JumpAcc, `0.6345` Single Model > `0.5760` 8-Model Ensemble) |

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -2553,6 +2554,220 @@ class MotifAccentIntegrationTest(unittest.TestCase):
             )
             self.assertEqual(ens_logits.shape, (constants.N_ARROW_CLASSES,))
             self.assertTrue(np.all(np.isfinite(ens_logits)))
+
+    def test_itgpt_mert_motif_v2_aux_head_skip_causal_no_leak_and_freerun(
+        self,
+    ) -> None:
+        """ITGPT Motif v2 + aux_head_skip is strictly causal and leak-free."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True
+            )
+            out_dir = root / "itgpt_v2_out"
+            exp = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=2,
+                    context_len=16,
+                    batch_size=2,
+                    use_beat_phase=True,
+                    use_hold_state_input=True,
+                    use_panel_recency_input=True,
+                    use_density_input=True,
+                    use_difficulty_input=True,
+                    use_mert_accent_input=True,
+                    use_motif_input=True,
+                    motif_version=2,
+                    motif_top_k=5,
+                    motif_fallback_min_lag_beats=2.0,
+                    motif_dropout_prob=0.25,
+                ),
+                model=config.SelectionModelConfig(
+                    model_type="itgpt_transformer",
+                    d_model=32,
+                    n_heads=4,
+                    n_audio_layers=1,
+                    n_pre_cross_layers=1,
+                    n_cross_layers=1,
+                    n_post_cross_layers=1,
+                    dropout_rate=0.0,
+                    audio_dropout=0.0,
+                    use_rvq=False,
+                    use_mert_attack_sustain=True,
+                    use_abs_pos=False,
+                    use_aligned_audio_fusion=True,
+                    use_factored_step_input=True,
+                    use_itgpt_aux_head_skip=True,
+                    itgpt_aux_head_skip_dim=64,
+                    prophetnet_horizons=1,
+                    history_dropout_max=0.0,
+                    history_dropout_warmup_steps=1,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    rdrop_kl_weight=0.5,
+                    panel_aux_loss_weight=0.15,
+                    note_kind_aux_loss_weight=0.2,
+                    note_kind_class_weights=(1.0, 1.5, 1.5, 1.0, 1.0),
+                    model_output_dir=str(out_dir),
+                ),
+            )
+            summary = trainers.train_selection(exp, device="cpu", precision="fp32")
+            self.assertTrue(np.isfinite(summary["best_val_loss"]))
+
+            trained, loaded_exp, _ = models.load_selection_checkpoint(
+                out_dir / "best.pt", device="cpu"
+            )
+            assert isinstance(trained, models.ItgptSelectionModel)
+            self.assertIsNotNone(trained.aux_head_skip)
+            self.assertEqual(loaded_exp.dataset.aux_dim, 104)
+
+            # Default config keeps aux_head_skip disabled for backward compatibility.
+            default_model = models.ItgptSelectionModel(
+                aux_dim=104,
+                audio_feature_type="mert",
+                context_len=16,
+                audio_radius=2,
+                d_model=32,
+                n_heads=4,
+                n_audio_layers=1,
+                n_pre_cross_layers=1,
+                n_cross_layers=1,
+                n_post_cross_layers=1,
+                use_rvq=False,
+            )
+            self.assertIsNone(default_model.aux_head_skip)
+
+            # Audio encoder must ignore motif, hold_state, and panel_recency slices.
+            trained.eval()
+            torch.manual_seed(0)
+            prev_t = torch.randint(0, constants.VOCAB_SIZE, (1, 12), dtype=torch.long)
+            aux_a = torch.randn((1, 12, 104), dtype=torch.float32)
+            aux_b = aux_a.clone()
+            for sl in (
+                loaded_exp.dataset.hold_state_slice,
+                loaded_exp.dataset.panel_recency_slice,
+                loaded_exp.dataset.motif_slice,
+            ):
+                assert sl is not None
+                aux_b[:, :, sl[0] : sl[1]] += 7.5
+            step_aud = torch.randn((1, 12, 5, constants.MERT_DIM), dtype=torch.float32)
+            valid_m = torch.ones((1, 12), dtype=torch.bool)
+            with torch.no_grad():
+                ctx_a, _ = trained.encode_audio_context(
+                    step_aud, aux_a, valid_mask=valid_m
+                )
+                ctx_b, _ = trained.encode_audio_context(
+                    step_aud, aux_b, valid_mask=valid_m
+                )
+                torch.testing.assert_close(ctx_a, ctx_b, atol=0.0, rtol=0.0)
+
+                # Strict causality: mutating step_aux / prev_tokens after k=5
+                # must leave logits[:, :6] bit-exact identical.
+                prev_fut = prev_t.clone()
+                prev_fut[:, 6:] = (prev_fut[:, 6:] + 13) % constants.VOCAB_SIZE
+                aux_fut = aux_a.clone()
+                aux_fut[:, 6:, :] += 5.0
+                out_a = trained(
+                    prev_t,
+                    aux_a,
+                    step_aux=aux_a,
+                    audio_ctx=ctx_a,
+                    valid_mask=valid_m,
+                )["logits"]
+                out_fut = trained(
+                    prev_fut,
+                    aux_a,
+                    step_aux=aux_fut,
+                    audio_ctx=ctx_a,
+                    valid_mask=valid_m,
+                )["logits"]
+                torch.testing.assert_close(
+                    out_a[:, :6], out_fut[:, :6], atol=1e-6, rtol=1e-6
+                )
+
+            val_charts = datasets.load_selection_split(loaded_exp.dataset, split="val")
+            ch_gt = val_charts[0]
+            ch_zero = dataclasses.replace(
+                ch_gt, arrow_codes=np.zeros_like(ch_gt.arrow_codes)
+            )
+            gen_a = evaluation.generate_chart_autoregressive(
+                trained, ch_gt, loaded_exp, device=torch.device("cpu"), greedy=True
+            )
+            gen_b = evaluation.generate_chart_autoregressive(
+                trained, ch_zero, loaded_exp, device=torch.device("cpu"), greedy=True
+            )
+            np.testing.assert_array_equal(gen_a, gen_b)
+
+            ens_state = eval_selection_ensemble._init_member_state(
+                trained, loaded_exp, ch_zero, device=torch.device("cpu")
+            )
+            ens_logits = eval_selection_ensemble._step_member_logits(
+                ens_state,
+                0,
+                generated=[],
+                holding=np.zeros((constants.N_PANELS,), dtype=np.float32),
+                last_active_beat=np.zeros((constants.N_PANELS,), dtype=np.float64),
+                has_active=np.zeros((constants.N_PANELS,), dtype=bool),
+                device=torch.device("cpu"),
+            )
+            self.assertEqual(ens_logits.shape, (constants.N_ARROW_CLASSES,))
+            self.assertTrue(np.all(np.isfinite(ens_logits)))
+
+    def test_mert_mirror_dir_and_posix_mmap_zero_copy(self) -> None:
+        """STEPCOVNET_MERT_MIRROR_DIR resolves float16 2D MERT via read-only mmap."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "final_data"
+            root.mkdir()
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True
+            )
+            mirror_root = pathlib.Path(tmp) / "ext4_mirror"
+            for src_npy in root.rglob("*.mert.npy"):
+                rel = src_npy.relative_to(root)
+                dst = mirror_root / root.name / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                arr = np.load(src_npy)
+                if arr.ndim == 3:
+                    arr = arr.mean(axis=1)
+                np.save(dst, arr.astype(np.float16))
+
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=2,
+                context_len=16,
+                audio_cache_dtype="float16",
+                lazy_audio_cache_size=8,
+            )
+            old_env = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR")
+            try:
+                os.environ["STEPCOVNET_MERT_MIRROR_DIR"] = str(mirror_root)
+                charts = datasets.load_selection_split(ds_cfg, split="train")
+                aud = charts[0].load_song_audio()
+                assert aud is not None
+                self.assertEqual(aud.dtype, np.float16)
+                self.assertEqual(aud.ndim, 2)
+                self.assertFalse(aud.flags.writeable)
+                if os.name == "posix":
+                    self.assertIsInstance(aud, np.memmap)
+                win = datasets.gather_step_audio_windows(
+                    aud, charts[0].times_sec[:8], radius=2
+                )
+                self.assertEqual(win.dtype, np.float16)
+                self.assertEqual(win.shape, (8, 5, constants.MERT_DIM))
+            finally:
+                if old_env is None:
+                    os.environ.pop("STEPCOVNET_MERT_MIRROR_DIR", None)
+                else:
+                    os.environ["STEPCOVNET_MERT_MIRROR_DIR"] = old_env
 
 
 if __name__ == "__main__":

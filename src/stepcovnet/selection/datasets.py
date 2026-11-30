@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import os
 import pathlib
 import threading
 from collections.abc import Callable, Sequence
@@ -619,8 +620,28 @@ def _make_song_audio_loader(
                 data_root=str(data_root),
                 suffix=dataset_config.mert_file_suffix,
             )
-            loaded = np.load(npy_path)
-            arr = np.asarray(loaded, dtype=np.float32)
+            mirror_root = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR", "").strip()
+            if mirror_root:
+                try:
+                    rel = (
+                        pathlib.Path(npy_path)
+                        .resolve()
+                        .relative_to(pathlib.Path(data_root).resolve())
+                    )
+                    cand = (
+                        pathlib.Path(mirror_root) / pathlib.Path(data_root).name / rel
+                    )
+                    if cand.is_file():
+                        npy_path = str(cand)
+                except ValueError:
+                    pass
+            if os.name == "posix":
+                mmap_arr = np.load(npy_path, mmap_mode="r")
+                if mmap_arr.ndim == 2 and mmap_arr.dtype == cache_dtype:
+                    return mmap_arr
+                arr = np.asarray(mmap_arr, dtype=np.float32)
+            else:
+                arr = np.asarray(np.load(npy_path), dtype=np.float32)
             if arr.ndim == 3:
                 arr = arr.mean(axis=1)
             return arr.astype(cache_dtype, copy=False)
