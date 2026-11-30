@@ -1,0 +1,86 @@
+{
+  "dataset": {
+    "training_index_path": "data/final_data/training_index.json",
+    "data_root": "data/final_data",
+    "extra_sources": [
+      [
+        "data/literature_fraxtil_orig/training_index_standard.json",
+        "data/literature_fraxtil_orig"
+      ]
+    ],
+    "exclude_bundles": [
+      "mizuki_s_simfiles"
+    ],
+    "exclude_difficulties": [
+      "edit"
+    ],
+    "batch_size": 1,
+    "max_train_songs": -1,
+    "max_val_songs": -1,
+    "cache_features": true,
+    "max_beats": 1024,
+    "audio_feature_type": "mert",
+    "n_frames_per_beat": 24,
+    "mert_cache_suffix": ".mert_l2_6_10_16.npy",
+    "difficulty_source": "density",
+    "lazy_mert_cache_size": 450,
+    "mert_cache_dtype": "float16",
+    "exclude_normalized_ids": [
+      "hold_release_rakshasa_and_carcasses",
+      "news_39",
+      "pantomime",
+      "splatter_party",
+      "the_daughter_of_evil",
+      "the_rampage_of_hatsune_miku",
+      "the_servant_of_evil",
+      "toluthin_antenna",
+      "viva_happy",
+      "vrosteroid",
+      "zombie_maker"
+    ]
+  },
+  "model": {
+    "d_model": 256,
+    "n_heads": 8,
+    "n_enc_layers": 8,
+    "cnn_hidden": 32,
+    "dropout_rate": 0.1,
+    "mert_time_mask_max_frames": 4,
+    "mert_channel_dropout": 0.15,
+    "mert_time_mask_preserve_downbeat": true,
+    "beat_aux_head": true,
+    "hold_event_head": true,
+    "hold_event_temporal_conv": false
+  },
+  "run": {
+    "epoch": 20,
+    "steps_per_epoch": 920,
+    "validation_steps": 40,
+    "learning_rate": 0.0001,
+    "min_learning_rate": 1e-06,
+    "lr_schedule": "cosine",
+    "warmup_epochs": 2,
+    "weight_decay": 0.01,
+    "clipnorm": 1.0,
+    "use_ema": true,
+    "ema_momentum": 0.995,
+    "seed": 42,
+    "mixed_precision": true,
+    "jit_compile": true,
+    "eval_slot_f1_every": 2,
+    "beat_aux_loss_weight": 0.15,
+    "hold_event_loss_weight": 0.25,
+    "hold_event_pos_weight": 6.0,
+    "hold_event_dice_weight": 0.25,
+    "hold_event_lr_mult": 3.0,
+    "dice_loss_weight": 0.03,
+    "dice_slot_scope": "fine_subdiv",
+    "bce_pos_weight": 1.0,
+    "rdrop_kl_weight": 0.0,
+    "silence_negative_prob": 0.02,
+    "model_output_dir": "models_wsl/ddc/itgpt_mert_allpad_abl1_holdcal",
+    "callback_root_dir": "callbacks/ddc/itgpt_placement",
+    "model_name": "itgpt_mert_allpad_abl1_holdcal",
+    "resume": false
+  }
+}

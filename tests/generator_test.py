@@ -331,6 +331,217 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertTrue(parsed_defaults.selection_kind_preserving_top_p)
         self.assertAlmostEqual(parsed_defaults.selection_hold_bias, 0.0)
 
+    def test_stage2_3family_motif_v2_ensemble_generate_and_cli(self):
+        onset_model = _StubOnsetModel(fill_value=0.9)
+        fake_spec = np.random.randn(constants.N_MELS, 160).astype(np.float32)
+        fake_mert = np.random.randn(400, sel_constants.MERT_DIM).astype(np.float32)
+
+        def _base_ds(context_len: int = 16) -> sel_config.SelectionDatasetConfig:
+            return sel_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="mert",
+                audio_radius=2,
+                context_len=context_len,
+                ddcl_audio_steps=4,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_density_input=True,
+                use_motif_input=True,
+                motif_version=2,
+                use_mert_accent_input=True,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ddcl_exp = sel_config.SelectionExperimentConfig(
+                dataset=_base_ds(context_len=16),
+                model=sel_config.SelectionModelConfig(
+                    model_type=sel_constants.MODEL_TYPE_DDCL,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    convlstm_filters=(4, 8),
+                    fc_dims=(32, 16),
+                    use_ddcl_future_rhythm=True,
+                ),
+                run=sel_config.SelectionRunConfig(),
+            )
+            ddc_exp = sel_config.SelectionExperimentConfig(
+                dataset=_base_ds(context_len=16),
+                model=sel_config.SelectionModelConfig(
+                    model_type=sel_constants.MODEL_TYPE_DDC,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    use_ddc_aux_head_skip=True,
+                    ddc_aux_head_skip_dim=16,
+                ),
+                run=sel_config.SelectionRunConfig(),
+            )
+            itgpt_exp = sel_config.SelectionExperimentConfig(
+                dataset=_base_ds(context_len=16),
+                model=sel_config.SelectionModelConfig(
+                    model_type=sel_constants.MODEL_TYPE_ITGPT,
+                    d_model=32,
+                    n_heads=4,
+                    n_audio_layers=1,
+                    n_pre_cross_layers=1,
+                    n_cross_layers=1,
+                    n_post_cross_layers=1,
+                    dropout_rate=0.0,
+                    use_mert_attack_sustain=True,
+                    use_abs_pos=False,
+                    use_itgpt_aux_head_skip=True,
+                    itgpt_aux_head_skip_dim=16,
+                ),
+                run=sel_config.SelectionRunConfig(),
+            )
+            paths: list[pathlib.Path] = []
+            for idx, exp in enumerate((ddcl_exp, ddc_exp, itgpt_exp)):
+                mdl = sel_models.build_selection_model(exp)
+                ckpt = root / f"sel_{idx}.pt"
+                sel_models.save_selection_checkpoint(mdl, exp, ckpt)
+                paths.append(ckpt)
+
+            legacy_ckpt = root / "legacy.pt"
+            torch.save({"model_config": {"model_type": "transformer"}}, legacy_ckpt)
+            with self.assertRaises(ValueError):
+                generator.load_arrow_models_auto([paths[0], legacy_ckpt], device="cpu")
+
+            ens = generator.load_arrow_models_auto(
+                paths, weights=[0.5, 0.25, 0.25], blend_mode="probs", device="cpu"
+            )
+            self.assertIsInstance(ens, generator.SelectionEnsembleArrowModelWrapper)
+            self.assertEqual(len(ens.members), 3)
+            self.assertAlmostEqual(sum(ens.weights), 1.0)
+
+            ens_logits = generator.load_arrow_models_auto(
+                paths, weights=[2.0, 1.0, 1.0], blend_mode="logits", device="cpu"
+            )
+            self.assertEqual(ens_logits.blend_mode, "logits")
+
+            with (
+                mock.patch.object(
+                    generator.datasets,
+                    "audio_to_spectrogram",
+                    return_value=fake_spec,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator.beat_tracking,
+                    "_load_or_extract_mert_for_audio",
+                    return_value=fake_mert,
+                    autospec=True,
+                ) as mock_mert,
+            ):
+                # Probs blend single-difficulty generation -> 1 MERT call + 0 viol
+                out_single = generator.generate_output_data(
+                    audio_path="dummy.ogg",
+                    song_title="Ens3Fam",
+                    bpm=128,
+                    onset_model=onset_model,
+                    arrow_model=ens,
+                    use_post_processing=True,
+                    selection_temperature=0.90,
+                    selection_top_p=0.9,
+                    selection_kind_preserving_top_p=True,
+                    selection_hold_bias=0.5,
+                    seed=42,
+                )
+                self.assertEqual(mock_mert.call_count, 1)
+                codes_single = np.array(
+                    [int(arrow, 4) for _, arrow in out_single.notes["Challenge"]],
+                    dtype=np.int64,
+                )
+                self.assertGreater(codes_single.size, 0)
+                viol_s, _, _ = metrics.compute_chart_validity_violations(codes_single)
+                self.assertEqual(viol_s, 0)
+
+                # Logits blend 5-difficulty pack generation -> 1 MERT call + 0 viol
+                mock_mert.reset_mock()
+                out_pack = generator.generate_output_data(
+                    audio_path="dummy.ogg",
+                    song_title="Ens3FamPack",
+                    bpm=128,
+                    onset_model=onset_model,
+                    arrow_model=ens_logits,
+                    use_post_processing=True,
+                    all_difficulties=True,
+                    selection_greedy=True,
+                    seed=9,
+                )
+                self.assertEqual(mock_mert.call_count, 1)
+                self.assertEqual(len(out_pack.notes), 5)
+                for diff_name, rows in out_pack.notes.items():
+                    self.assertGreater(len(rows), 0, msg=diff_name)
+                    codes = np.array(
+                        [int(arrow, 4) for _, arrow in rows], dtype=np.int64
+                    )
+                    viol_p, _, _ = metrics.compute_chart_validity_violations(codes)
+                    self.assertEqual(viol_p, 0, msg=diff_name)
+
+            # CLI dispatch test with --arrow_model_paths / --arrow_weights
+            out_sm = root / "ens.sm"
+            with (
+                mock.patch.object(
+                    generate_script.pretrained,
+                    "resolve_onset_model_path",
+                    return_value=str(root / "onset.pt"),
+                ),
+                mock.patch.object(
+                    generate_script,
+                    "_load_onset_model_auto",
+                    return_value=onset_model,
+                ),
+                mock.patch.object(
+                    generator.datasets,
+                    "audio_to_spectrogram",
+                    return_value=fake_spec,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator.beat_tracking,
+                    "_load_or_extract_mert_for_audio",
+                    return_value=fake_mert,
+                    autospec=True,
+                ),
+            ):
+                generate_script.main(
+                    [
+                        "--audio_path",
+                        "dummy.ogg",
+                        "--bpm",
+                        "128",
+                        "--arrow_model_paths",
+                        *(str(p) for p in paths),
+                        "--arrow_weights",
+                        "0.5",
+                        "0.25",
+                        "0.25",
+                        "--arrow_blend_mode",
+                        "probs",
+                        "--device",
+                        "cpu",
+                        "--output_file",
+                        str(out_sm),
+                    ]
+                )
+            self.assertTrue(out_sm.is_file())
+            self.assertIn("#NOTES:", out_sm.read_text(encoding="utf-8"))
+
+            with self.assertRaises(SystemExit):
+                generate_script.main(
+                    [
+                        "--audio_path",
+                        "dummy.ogg",
+                        "--arrow_model_path",
+                        str(paths[0]),
+                        "--arrow_model_paths",
+                        *(str(p) for p in paths[:2]),
+                        "--output_file",
+                        str(out_sm),
+                    ]
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

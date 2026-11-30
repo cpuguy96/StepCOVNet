@@ -14,6 +14,7 @@ from stepcovnet import wsl_gpu
 wsl_gpu.bootstrap_gpu_script("scripts/generate.py")
 
 from stepcovnet import beat_tracking, generator, pretrained, runtime
+from stepcovnet.selection import evaluation as selection_eval
 
 PARSER = argparse.ArgumentParser(description="Generate step chart from audio.")
 PARSER.add_argument(
@@ -51,6 +52,30 @@ PARSER.add_argument(
     type=str,
     default=None,
     help="Path to the trained PyTorch arrow prediction model (.pt).",
+)
+PARSER.add_argument(
+    "--arrow_model_paths",
+    nargs="+",
+    type=str,
+    default=None,
+    help=(
+        "Two or more Stage-2 selection .pt checkpoints to ensemble during "
+        "arrow decoding (overrides --arrow_model_path)."
+    ),
+)
+PARSER.add_argument(
+    "--arrow_weights",
+    nargs="+",
+    type=float,
+    default=None,
+    help="Optional positive ensemble weights matching --arrow_model_paths.",
+)
+PARSER.add_argument(
+    "--arrow_blend_mode",
+    type=str,
+    choices=list(selection_eval.VALID_ENSEMBLE_BLEND_MODES),
+    default="probs",
+    help="Blend mode for --arrow_model_paths ('probs' or 'logits').",
 )
 PARSER.add_argument(
     "--output_file",
@@ -207,12 +232,23 @@ def main(argv: list[str] | None = None) -> None:
     if not args.output_file and not args.output_dir:
         PARSER.error("Provide --output_file and/or --output_dir.")
 
+    if args.arrow_model_paths and args.arrow_model_path:
+        PARSER.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
+
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
     onset_path = pretrained.resolve_onset_model_path(args.onset_model_path)
-    arrow_path = pretrained.resolve_arrow_model_path(args.arrow_model_path)
     onset_model = _load_onset_model_auto(onset_path, device=device)
-    arrow_model = generator.load_arrow_model_auto(arrow_path, device=device)
+    if args.arrow_model_paths:
+        arrow_model = generator.load_arrow_models_auto(
+            args.arrow_model_paths,
+            weights=args.arrow_weights,
+            blend_mode=args.arrow_blend_mode,
+            device=device,
+        )
+    else:
+        arrow_path = pretrained.resolve_arrow_model_path(args.arrow_model_path)
+        arrow_model = generator.load_arrow_model_auto(arrow_path, device=device)
 
     output_data = generator.generate_output_data(
         audio_path=args.audio_path,

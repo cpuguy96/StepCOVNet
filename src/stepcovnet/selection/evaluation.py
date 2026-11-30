@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 from typing import Any
@@ -700,6 +701,385 @@ def diagnose_selection_grounding(
     }
 
 
+VALID_ENSEMBLE_BLEND_MODES: tuple[str, ...] = ("probs", "logits")
+
+
+def _finalize_step_choice(
+    raw_logits: np.ndarray,
+    *,
+    generated: list[int],
+    holding: np.ndarray,
+    is_last_step: bool,
+    rng: np.random.Generator,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+) -> int:
+    """Apply repetition penalty, hold bias, legality mask, and sample one token."""
+    logits_v = _apply_itgpt_repetition_penalty(
+        raw_logits, generated, base=repetition_penalty_base
+    )
+    if hold_start_bias != 0.0:
+        logits_v = logits_v.copy()
+        logits_v[constants.IS_HOLD_START_CLASS] += float(hold_start_bias)
+    if enforce_validity:
+        legal = hold_state.valid_action_mask(holding, is_last_step=is_last_step)
+        logits_v = np.where(legal, logits_v, -1e9)
+    return _sample_from_logits(
+        logits_v,
+        rng,
+        greedy=greedy,
+        temperature=temperature,
+        top_p=top_p,
+        kind_preserving_top_p=kind_preserving_top_p,
+    )
+
+
+def normalize_ensemble_weights(
+    n_models: int, weights: Sequence[float] | None
+) -> tuple[float, ...]:
+    """Validate and normalize ensemble weights so they sum to 1.0.
+
+    Args:
+        n_models: Number of ensemble members.
+        weights: Optional sequence of non-negative weights.
+
+    Returns:
+        Normalized tuple of floats summing to 1.0.
+
+    Raises:
+        ValueError: If ``n_models < 1``, lengths mismatch, or weights sum ``<= 0``.
+    """
+    if n_models < 1:
+        raise ValueError(f"Expected at least 1 model, got {n_models}")
+    if weights is None:
+        return tuple(1.0 / float(n_models) for _ in range(n_models))
+    if len(weights) != n_models:
+        raise ValueError(
+            f"weights length ({len(weights)}) must match checkpoints ({n_models})"
+        )
+    vals = [float(w) for w in weights]
+    if any(w < 0.0 or not math.isfinite(w) for w in vals):
+        raise ValueError(f"weights must be finite non-negative, got {vals!r}")
+    total = sum(vals)
+    if total <= 0.0:
+        raise ValueError(f"weights must have positive sum, got {vals!r}")
+    return tuple(w / total for w in vals)
+
+
+def blend_selection_logits(
+    logits_list: Sequence[np.ndarray],
+    weights: Sequence[float],
+    *,
+    mode: str = "probs",
+) -> np.ndarray:
+    """Blend ``(..., 256)`` logit arrays across models via probs or logits.
+
+    Args:
+        logits_list: Per-model float32 logit arrays of identical shape.
+        weights: Normalized model weights summing to 1.0.
+        mode: ``"probs"`` (weighted softmax average converted to log-probs) or
+            ``"logits"`` (weighted linear combination of raw logits).
+
+    Returns:
+        Blended float32 logit array matching ``logits_list[0].shape``.
+
+    Raises:
+        ValueError: If ``mode`` is invalid or inputs are empty/mismatched.
+    """
+    if not logits_list or len(logits_list) != len(weights):
+        raise ValueError("logits_list and weights must be non-empty of equal length")
+    if mode not in VALID_ENSEMBLE_BLEND_MODES:
+        raise ValueError(f"mode must be in {VALID_ENSEMBLE_BLEND_MODES}, got {mode!r}")
+
+    if mode == "logits":
+        blended = np.zeros_like(logits_list[0], dtype=np.float64)
+        for arr, w in zip(logits_list, weights, strict=True):
+            blended += float(w) * np.asarray(arr, dtype=np.float64)
+        return blended.astype(np.float32)
+
+    blended_probs = np.zeros_like(logits_list[0], dtype=np.float64)
+    for arr, w in zip(logits_list, weights, strict=True):
+        x = np.asarray(arr, dtype=np.float64)
+        x_max = np.max(x, axis=-1, keepdims=True)
+        exp_x = np.exp(x - x_max)
+        probs = exp_x / np.sum(exp_x, axis=-1, keepdims=True)
+        blended_probs += float(w) * probs
+    return np.log(np.clip(blended_probs, 1e-12, None)).astype(np.float32)
+
+
+@dataclasses.dataclass
+class _EnsembleMemberState:
+    """Per-model decoding state during step-by-step autoregressive ensemble gen."""
+
+    model: nn.Module
+    experiment: config.SelectionExperimentConfig
+    chart: datasets.SelectionChart
+    aux_base: np.ndarray
+    aux_hist: np.ndarray
+    step_audio_full: np.ndarray | None
+    pre_audio_ctx: torch.Tensor | None
+    motif_idx: motif.CausalMotifIndex | None = None
+    ddc_hidden: tuple[torch.Tensor, torch.Tensor] | None = None
+
+
+def _init_ensemble_member_state(
+    model: nn.Module,
+    experiment: config.SelectionExperimentConfig,
+    chart: datasets.SelectionChart,
+    *,
+    device: torch.device,
+) -> _EnsembleMemberState:
+    """Prepare precomputed audio/aux buffers for one ensemble member on ``chart``."""
+    model.eval()
+    ds = experiment.dataset
+    mc = experiment.model
+    n = chart.n_steps
+    aux_base = datasets.build_aux_features(chart, ds, mirror_mode=0)
+    step_audio_full: np.ndarray | None = None
+    if (
+        ds.audio_feature_type != constants.AUDIO_TYPE_NONE
+        and mc.model_type != constants.MODEL_TYPE_DDC
+    ):
+        song_audio = chart.load_song_audio()
+        assert song_audio is not None
+        step_audio_full = datasets.gather_step_audio_windows(
+            song_audio, chart.times_sec, radius=ds.audio_radius
+        )
+    pre_audio_ctx: torch.Tensor | None = None
+    if (
+        mc.model_type == constants.MODEL_TYPE_ITGPT
+        and step_audio_full is not None
+        and n <= int(ds.context_len)
+        and isinstance(model, models.ItgptSelectionModel)
+    ):
+        with torch.no_grad():
+            pre_audio_ctx, _ = model.encode_audio_context(
+                torch.from_numpy(step_audio_full[np.newaxis]).to(device).float(),
+                torch.from_numpy(aux_base[np.newaxis]).to(device),
+            )
+    motif_idx = (
+        chart.get_motif_index(
+            min_lag_beats=ds.motif_min_lag_beats,
+            min_sim=ds.motif_min_sim,
+            top_k=ds.active_motif_top_k,
+            fallback_min_lag_beats=ds.active_motif_fallback_min_lag_beats,
+        )
+        if ds.use_motif_input
+        else None
+    )
+    return _EnsembleMemberState(
+        model=model,
+        experiment=experiment,
+        chart=chart,
+        aux_base=aux_base,
+        aux_hist=np.zeros((n, ds.aux_dim), dtype=np.float32),
+        step_audio_full=step_audio_full,
+        pre_audio_ctx=pre_audio_ctx,
+        motif_idx=motif_idx,
+    )
+
+
+@torch.no_grad()
+def _step_ensemble_member_logits(
+    state: _EnsembleMemberState,
+    t_idx: int,
+    *,
+    generated: Sequence[int],
+    holding: np.ndarray,
+    last_active_beat: np.ndarray,
+    has_active: np.ndarray,
+    device: torch.device,
+) -> np.ndarray:
+    """Run one causal step for an ensemble member and return ``(256,)`` logits."""
+    ds = state.experiment.dataset
+    mc = state.experiment.model
+    n = state.chart.n_steps
+
+    row = state.aux_base[t_idx].copy()
+    if ds.hold_state_slice is not None:
+        h_lo, h_hi = ds.hold_state_slice
+        row[h_lo:h_hi] = holding
+    if ds.panel_recency_slice is not None:
+        r_lo, r_hi = ds.panel_recency_slice
+        row[r_lo:r_hi] = hold_state.panel_recency_features(
+            last_active_beat, has_active, float(state.chart.beats[t_idx])
+        )
+    if ds.motif_slice is not None and state.motif_idx is not None:
+        m_lo, m_hi = ds.motif_slice
+        row[m_lo:m_hi] = motif.motif_features_for_step(
+            t_idx,
+            generated,
+            state.motif_idx,
+            min_sim=ds.motif_min_sim,
+            version=ds.motif_version,
+        )
+    state.aux_hist[t_idx] = row
+
+    if mc.model_type == constants.MODEL_TYPE_DDC:
+        prev_tok = constants.START_TOKEN_ID if t_idx == 0 else int(generated[-1])
+        prev_t = torch.tensor([[prev_tok]], dtype=torch.long, device=device)
+        aux_t = torch.from_numpy(row[np.newaxis, np.newaxis, :]).to(device)
+        out = state.model(prev_t, aux_t, hidden=state.ddc_hidden)
+        state.ddc_hidden = out["hidden"]
+        return out["logits"][0, 0].detach().cpu().numpy()
+
+    ctx = int(ds.context_len)
+    seq_in = [constants.START_TOKEN_ID, *generated]
+    if mc.model_type == constants.MODEL_TYPE_DDCL:
+        k_steps = int(ds.ddcl_audio_steps)
+        prev_win = np.full((1, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
+        aux_win = np.zeros((1, ctx, ds.aux_dim), dtype=np.float32)
+        src_start = max(0, t_idx - ctx + 1)
+        length = t_idx - src_start + 1
+        prev_win[0, ctx - length :] = seq_in[src_start : t_idx + 1]
+        aux_win[0, ctx - length :] = state.aux_hist[src_start : t_idx + 1]
+        kwargs: dict[str, Any] = {}
+        if state.step_audio_full is not None:
+            tail_shape = state.step_audio_full.shape[1:]
+            past_a = np.zeros(
+                (1, k_steps, *tail_shape), dtype=state.step_audio_full.dtype
+            )
+            fut_a = np.zeros(
+                (1, k_steps, *tail_shape), dtype=state.step_audio_full.dtype
+            )
+            p_start = max(0, t_idx - k_steps + 1)
+            p_len = t_idx - p_start + 1
+            past_a[0, k_steps - p_len :] = state.step_audio_full[p_start : t_idx + 1]
+            f_end = min(n - 1, t_idx + k_steps - 1)
+            f_len = f_end - t_idx + 1
+            fut_a[0, k_steps - f_len :] = state.step_audio_full[t_idx : f_end + 1][::-1]
+            kwargs["past_audio"] = torch.from_numpy(past_a).to(device).float()
+            kwargs["future_audio"] = torch.from_numpy(fut_a).to(device).float()
+        if mc.use_ddcl_future_rhythm:
+            fut_r = datasets.build_ddcl_future_rhythm(
+                state.chart, np.array([t_idx], dtype=np.int64), k_steps
+            )
+            kwargs["future_rhythm"] = torch.from_numpy(fut_r).to(device)
+        out = state.model(
+            torch.from_numpy(prev_win).to(device),
+            torch.from_numpy(aux_win).to(device),
+            **kwargs,
+        )
+        return out["logits"][0].detach().cpu().numpy()
+
+    start = max(0, t_idx - ctx + 1)
+    prev_slice = np.asarray(seq_in[start : t_idx + 1], dtype=np.int64)[np.newaxis, :]
+    aux_slice = state.aux_hist[start : t_idx + 1][np.newaxis, :, :]
+    prev_t = torch.from_numpy(prev_slice).to(device)
+    aux_t = torch.from_numpy(aux_slice).to(device)
+    if state.pre_audio_ctx is not None:
+        out = state.model(
+            prev_t,
+            aux_t,
+            audio_ctx=state.pre_audio_ctx,
+            return_future=False,
+        )
+    else:
+        aud_t = (
+            torch.from_numpy(state.step_audio_full[start : t_idx + 1][np.newaxis])
+            .to(device)
+            .float()
+            if state.step_audio_full is not None
+            else None
+        )
+        out = state.model(prev_t, aux_t, step_audio=aud_t, return_future=False)
+    return out["logits"][0, -1].detach().cpu().numpy()
+
+
+@torch.no_grad()
+def generate_chart_ensemble_autoregressive(
+    loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
+    chart_variants: Sequence[datasets.SelectionChart],
+    weights: Sequence[float],
+    *,
+    blend_mode: str = "probs",
+    device: torch.device,
+    greedy: bool = False,
+    temperature: float = 1.0,
+    top_p: float = 0.9,
+    kind_preserving_top_p: bool = True,
+    hold_start_bias: float = 0.0,
+    enforce_validity: bool = True,
+    repetition_penalty_base: float = 1.07,
+    seed: int = 42,
+) -> np.ndarray:
+    """Autoregressively decode one chart with a weighted multi-model ensemble.
+
+    Args:
+        loaded_models: Sequence of ``(model, experiment_config)`` pairs.
+        chart_variants: Aligned :class:`SelectionChart` instances per model.
+        weights: Normalized model weights summing to 1.0.
+        blend_mode: ``"probs"`` or ``"logits"``.
+        device: Compute device.
+        greedy: Argmax when True; nucleus sampling otherwise.
+        temperature: Sampling temperature when ``greedy=False``.
+        top_p: Nucleus threshold when ``greedy=False``.
+        kind_preserving_top_p: Preserve unclipped note-kind marginals before
+            applying ``top_p`` within each kind during stochastic sampling.
+        hold_start_bias: Additive logit bias applied to hold-start classes.
+        enforce_validity: Enforce 4-panel StepMania hold-state validity mask.
+        repetition_penalty_base: N-gram repetition penalty base.
+        seed: Sampling RNG seed.
+
+    Returns:
+        Generated int64 arrow codes of shape ``(N,)``.
+    """
+    ref_chart = chart_variants[0]
+    n = ref_chart.n_steps
+    if n == 0:
+        return np.zeros(0, dtype=np.int64)
+
+    states = [
+        _init_ensemble_member_state(mdl, exp, ch, device=device)
+        for (mdl, exp), ch in zip(loaded_models, chart_variants, strict=True)
+    ]
+    rng = np.random.default_rng(int(seed))
+    generated: list[int] = []
+    holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+    last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
+    has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+
+    for t in range(n):
+        step_logits = [
+            _step_ensemble_member_logits(
+                st,
+                t,
+                generated=generated,
+                holding=holding,
+                last_active_beat=last_active_beat,
+                has_active=has_active,
+                device=device,
+            )
+            for st in states
+        ]
+        ens_logits = blend_selection_logits(step_logits, weights, mode=blend_mode)
+        code = _finalize_step_choice(
+            ens_logits,
+            generated=generated,
+            holding=holding,
+            is_last_step=(t == n - 1),
+            rng=rng,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
+        )
+        generated.append(code)
+        holding = hold_state.update_hold_state(holding, code)
+        last_active_beat, has_active = hold_state.update_panel_recency_state(
+            last_active_beat, has_active, code, float(ref_chart.beats[t])
+        )
+    return np.asarray(generated, dtype=np.int64)
+
+
 @torch.no_grad()
 def generate_chart_autoregressive(
     model: nn.Module,
@@ -748,9 +1128,12 @@ def generate_chart_autoregressive(
 
     rng = np.random.default_rng(int(seed))
     aux_base = datasets.build_aux_features(chart, ds, mirror_mode=0)
-    use_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE
+    use_step_audio = (
+        ds.audio_feature_type != constants.AUDIO_TYPE_NONE
+        and mc.model_type != constants.MODEL_TYPE_DDC
+    )
     step_audio_full: np.ndarray | None = None
-    if use_audio:
+    if use_step_audio:
         song_audio = chart.load_song_audio()
         assert song_audio is not None
         step_audio_full = datasets.gather_step_audio_windows(
@@ -802,22 +1185,19 @@ def generate_chart_autoregressive(
         )
 
     def _pick(raw_logits: np.ndarray, t_idx: int) -> int:
-        logits_v = _apply_itgpt_repetition_penalty(
-            raw_logits, generated, base=repetition_penalty_base
-        )
-        if hold_start_bias != 0.0:
-            logits_v = logits_v.copy()
-            logits_v[constants.IS_HOLD_START_CLASS] += float(hold_start_bias)
-        if enforce_validity:
-            legal = hold_state.valid_action_mask(holding, is_last_step=(t_idx == n - 1))
-            logits_v = np.where(legal, logits_v, -1e9)
-        return _sample_from_logits(
-            logits_v,
-            rng,
+        return _finalize_step_choice(
+            raw_logits,
+            generated=generated,
+            holding=holding,
+            is_last_step=(t_idx == n - 1),
+            rng=rng,
             greedy=greedy,
             temperature=temperature,
             top_p=top_p,
             kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
         )
 
     if mc.model_type == constants.MODEL_TYPE_DDC:
@@ -878,7 +1258,7 @@ def generate_chart_autoregressive(
     # ITGPT Transformer: pre-encode full song audio once when n <= ctx.
     pre_audio_ctx: torch.Tensor | None = None
     if (
-        use_audio
+        use_step_audio
         and step_audio_full is not None
         and n <= ctx
         and isinstance(model, models.ItgptSelectionModel)
