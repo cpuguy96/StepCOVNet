@@ -1,11 +1,12 @@
 # Discussion notes archive
 
-Complete index of all **136** discussion notes stored under `docs/research/notes/`.
+Complete index of all **137** discussion notes stored under `docs/research/notes/`.
 
 Back to [DISCUSSION_NOTES.md](../DISCUSSION_NOTES.md).
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261129-08](NOTE-20261129-08.md) | 2026-11-29 21:02:42 | Unweighted vs. `1.5×` Note-Kind Aux, Live `2.25×` Speedups, & Final Stage-2 All-PAD Ensemble Frontier |
 | [NOTE-20261129-07](NOTE-20261129-07.md) | 2026-11-29 19:22:24 | Fix #1 + Fix #2 Verification — `context_len=128` + Marginal Note-Kind Aux Lifts `HoldAcc` (`+1.37 pp`), `challenge` Hold (`+2.26 pp`), & `itl_online_2026` (`+0.40 pp`), Plus Stage-2 I/O Speedups |
 | [NOTE-20261129-06](NOTE-20261129-06.md) | 2026-11-29 17:00:00 | Real-World Joint All-PAD `94v` Error Audit — Why `itl_online_2026` (`40.2%` of errors) & `challenge` `0.26–1.01` beat-gap holds/jumps drive the remaining headroom |
 | [NOTE-20261129-05](NOTE-20261129-05.md) | 2026-11-29 16:13:00 | Real-World Joint All-PAD (`925t/94v`) beats Dataset-A specialization outright (`0.5714 / 0.5883`, `0` viol across all 94 charts); 3-Family Grand Ensemble hits `0.5750 / 0.5967` (`94v`), `0.5681` (`49v`), `0.5843` (`45v`); Native Colab `torch_tpu` speedups & HBM fixes |
