@@ -1,6 +1,6 @@
 # Discussion notes
 
-**Hot index** (`< 15 KB`). Full notes live one per file in `docs/research/notes/NOTE-YYYYMMDD-NN.md`; complete history (138 notes) is in [notes/INDEX_ARCHIVE.md](notes/INDEX_ARCHIVE.md).
+**Hot index** (`< 15 KB`). Full notes live one per file in `docs/research/notes/NOTE-YYYYMMDD-NN.md`; complete history (139 notes) is in [notes/INDEX_ARCHIVE.md](notes/INDEX_ARCHIVE.md).
 
 **Related:** [experiment log](EXPERIMENT_LOG.md) · [paper ledger](PAPER_LEDGER.md) · [paper outline](PAPER_OUTLINE.md) · [pipeline architecture](PIPELINE_ARCHITECTURE.md) · [AR onset design](AR_ONSET_DESIGN.md) · [decisions checklist](DECISIONS_CHECKLIST.md)
 
@@ -8,6 +8,7 @@
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261130-02](notes/NOTE-20261130-02.md) | 2026-11-30 02:01:04 | Why Motif v2 (Causal Prev-Aligned Top-K Reranking + Full Klein-4 Symmetry + Prev-2 Alignment) Is the Next High-Leverage Stage-2 Leap, Plus Sub-1.00 Cached Ensemble & `T=0.90` Free-Run Calibration |
 | [NOTE-20261130-01](notes/NOTE-20261130-01.md) | 2026-11-30 01:36:47 | Causal Phrase-MERT Motif Retrieval + MERT-Native Accent Cues Shatter the Stage-2 Ceiling (`+7.64 pp` Top-1, `2×` JumpAcc, `0.6345` Single Model > `0.5760` 8-Model Ensemble) |
 | [NOTE-20261129-08](notes/NOTE-20261129-08.md) | 2026-11-29 21:02:42 | Unweighted vs. `1.5×` Note-Kind Aux, Live `2.25×` Speedups, & Final Stage-2 All-PAD Ensemble Frontier |
 | [NOTE-20261129-07](notes/NOTE-20261129-07.md) | 2026-11-29 19:22:24 | Fix #1 + Fix #2 Verification — `context_len=128` + Marginal Note-Kind Aux Lifts `HoldAcc` (`+1.37 pp`), `challenge` Hold (`+2.26 pp`), & `itl_online_2026` (`+0.40 pp`), Plus Stage-2 I/O Speedups |
@@ -27,4 +28,3 @@
 | [NOTE-20261125-06](notes/NOTE-20261125-06.md) | 2026-11-25 14:27:33 | Per-beat `Conv1D` zero-padding acts as a downbeat anchor (`continuous_beat_conv = true` loses **−1.17 pp**) |
 | [NOTE-20261125-05](notes/NOTE-20261125-05.md) | 2026-11-25 10:52:03 | Cyclic measure position (**−0.52 pp**) closes the 6-ablation pre-scaling sweep — locked recipe for full `final_data` |
 | [NOTE-20261125-04](notes/NOTE-20261125-04.md) | 2026-11-25 08:20:14 | `grid_weight_24th = 2.0` overfits triplets (**−1.18 pp**), confirming representation > loss reweighting |
-| [NOTE-20261125-03](notes/NOTE-20261125-03.md) | 2026-11-25 05:55:00 | Multi-layer MERT (`layers 2,6,10`) cuts Dataset A errors **10.4%** to **0.7664** F1 / **0.7697** max-F1 and **5.5×** triplet F1 |
