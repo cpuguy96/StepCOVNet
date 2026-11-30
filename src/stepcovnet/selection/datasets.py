@@ -296,8 +296,11 @@ def gather_step_audio_windows(
     n_steps = int(times_sec.shape[0])
     win_len = 2 * int(radius) + 1
     tail_shape = song_audio.shape[1:]
+    out_dtype = (
+        song_audio.dtype if np.issubdtype(song_audio.dtype, np.floating) else np.float32
+    )
     if n_steps == 0:
-        return np.zeros((0, win_len, *tail_shape), dtype=np.float32)
+        return np.zeros((0, win_len, *tail_shape), dtype=out_dtype)
 
     n_frames = int(song_audio.shape[0])
     center_idx = np.rint(
@@ -308,10 +311,10 @@ def gather_step_audio_windows(
     valid = (grid >= 0) & (grid < n_frames)
     clipped = np.clip(grid, 0, max(0, n_frames - 1))
 
-    out = song_audio[clipped].astype(np.float32, copy=True)
+    out = song_audio[clipped].astype(out_dtype, copy=True)
     if not np.all(valid):
         mask_shape = valid.shape + (1,) * len(tail_shape)
-        out *= valid.reshape(mask_shape).astype(np.float32)
+        out *= valid.reshape(mask_shape).astype(out_dtype)
     return out
 
 
@@ -329,7 +332,7 @@ def corrupt_step_audio(
         seed: Deterministic RNG seed for ``"shuffle"``.
 
     Returns:
-        Corrupted float32 array with the same shape as ``step_audio``.
+        Corrupted float array preserving ``step_audio`` floating dtype.
 
     Raises:
         ValueError: If ``mode`` is not in ``VALID_GROUNDING_MODES``.
@@ -343,7 +346,7 @@ def corrupt_step_audio(
     if mode_norm == constants.GROUNDING_NONE:
         return step_audio
     if mode_norm == constants.GROUNDING_ZEROS:
-        return np.zeros_like(step_audio, dtype=np.float32)
+        return np.zeros_like(step_audio)
     n_steps = int(step_audio.shape[0])
     if n_steps <= 1:
         return step_audio.copy()
@@ -771,8 +774,8 @@ def build_ddcl_step_examples(
             )
             pos_map = {int(s): i for i, s in enumerate(needed_sorted)}
             tail_shape = gathered.shape[1:]
-            past_audio = np.zeros((m, k_steps, *tail_shape), dtype=np.float32)
-            future_audio = np.zeros((m, k_steps, *tail_shape), dtype=np.float32)
+            past_audio = np.zeros((m, k_steps, *tail_shape), dtype=gathered.dtype)
+            future_audio = np.zeros((m, k_steps, *tail_shape), dtype=gathered.dtype)
             for row_i, t_pos in enumerate(idx_arr):
                 t = int(t_pos)
                 p_start = max(0, t - k_steps + 1)
@@ -794,8 +797,10 @@ def build_ddcl_step_examples(
                 all_step_audio, audio_corruption, seed=corruption_seed
             )
             tail_shape = all_step_audio.shape[1:]
-            past_audio = np.zeros((m, k_steps, *tail_shape), dtype=np.float32)
-            future_audio = np.zeros((m, k_steps, *tail_shape), dtype=np.float32)
+            past_audio = np.zeros((m, k_steps, *tail_shape), dtype=all_step_audio.dtype)
+            future_audio = np.zeros(
+                (m, k_steps, *tail_shape), dtype=all_step_audio.dtype
+            )
             for row_i, t_pos in enumerate(idx_arr):
                 t = int(t_pos)
                 p_start = max(0, t - k_steps + 1)

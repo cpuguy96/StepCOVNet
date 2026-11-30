@@ -489,7 +489,7 @@ def _init_member_state(
     ):
         with torch.no_grad():
             pre_audio_ctx, _ = model.encode_audio_context(
-                torch.from_numpy(step_audio_full[np.newaxis]).to(device),
+                torch.from_numpy(step_audio_full[np.newaxis]).to(device).float(),
                 torch.from_numpy(aux_base[np.newaxis]).to(device),
             )
     return _EnsembleMemberState(
@@ -564,16 +564,20 @@ def _step_member_logits(
         kwargs: dict[str, Any] = {}
         if state.step_audio_full is not None:
             tail_shape = state.step_audio_full.shape[1:]
-            past_a = np.zeros((1, k_steps, *tail_shape), dtype=np.float32)
-            fut_a = np.zeros((1, k_steps, *tail_shape), dtype=np.float32)
+            past_a = np.zeros(
+                (1, k_steps, *tail_shape), dtype=state.step_audio_full.dtype
+            )
+            fut_a = np.zeros(
+                (1, k_steps, *tail_shape), dtype=state.step_audio_full.dtype
+            )
             p_start = max(0, t_idx - k_steps + 1)
             p_len = t_idx - p_start + 1
             past_a[0, k_steps - p_len :] = state.step_audio_full[p_start : t_idx + 1]
             f_end = min(n - 1, t_idx + k_steps - 1)
             f_len = f_end - t_idx + 1
             fut_a[0, k_steps - f_len :] = state.step_audio_full[t_idx : f_end + 1][::-1]
-            kwargs["past_audio"] = torch.from_numpy(past_a).to(device)
-            kwargs["future_audio"] = torch.from_numpy(fut_a).to(device)
+            kwargs["past_audio"] = torch.from_numpy(past_a).to(device).float()
+            kwargs["future_audio"] = torch.from_numpy(fut_a).to(device).float()
         if mc.use_ddcl_future_rhythm:
             fut_r = datasets.build_ddcl_future_rhythm(
                 state.chart, np.array([t_idx], dtype=np.int64), k_steps
@@ -600,9 +604,9 @@ def _step_member_logits(
         )
     else:
         aud_t = (
-            torch.from_numpy(state.step_audio_full[start : t_idx + 1][np.newaxis]).to(
-                device
-            )
+            torch.from_numpy(state.step_audio_full[start : t_idx + 1][np.newaxis])
+            .to(device)
+            .float()
             if state.step_audio_full is not None
             else None
         )

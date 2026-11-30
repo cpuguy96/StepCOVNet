@@ -171,7 +171,10 @@ def _run_itgpt_window(
         aud_cpu = torch.from_numpy(aud_arr[np.newaxis])
         if amp_dtype == torch.bfloat16 and runtime.is_tpu_device(device):
             aud_cpu = aud_cpu.to(dtype=torch.bfloat16)
-        aud_t = aud_cpu.to(device)
+        aud_dev = aud_cpu.to(device)
+        if amp_dtype is None:
+            aud_dev = aud_dev.float()
+        aud_t = aud_dev
     with runtime.autocast_context(device, amp_dtype):
         out = model(
             prev_t,
@@ -245,8 +248,13 @@ def predict_chart_logits(
                 if eval_amp == torch.bfloat16:
                     past_cpu = past_cpu.to(dtype=torch.bfloat16)
                     fut_cpu = fut_cpu.to(dtype=torch.bfloat16)
-                kwargs["past_audio"] = past_cpu.to(device)
-                kwargs["future_audio"] = fut_cpu.to(device)
+                past_t = past_cpu.to(device)
+                fut_t = fut_cpu.to(device)
+                if eval_amp is None:
+                    past_t = past_t.float()
+                    fut_t = fut_t.float()
+                kwargs["past_audio"] = past_t
+                kwargs["future_audio"] = fut_t
             if "future_rhythm" in batch:
                 kwargs["future_rhythm"] = torch.from_numpy(batch["future_rhythm"]).to(
                     device
@@ -765,16 +773,18 @@ def generate_chart_autoregressive(
             kwargs: dict[str, Any] = {}
             if step_audio_full is not None:
                 tail_shape = step_audio_full.shape[1:]
-                past_a = np.zeros((1, k_steps, *tail_shape), dtype=np.float32)
-                fut_a = np.zeros((1, k_steps, *tail_shape), dtype=np.float32)
+                past_a = np.zeros(
+                    (1, k_steps, *tail_shape), dtype=step_audio_full.dtype
+                )
+                fut_a = np.zeros((1, k_steps, *tail_shape), dtype=step_audio_full.dtype)
                 p_start = max(0, t - k_steps + 1)
                 p_len = t - p_start + 1
                 past_a[0, k_steps - p_len :] = step_audio_full[p_start : t + 1]
                 f_end = min(n - 1, t + k_steps - 1)
                 f_len = f_end - t + 1
                 fut_a[0, k_steps - f_len :] = step_audio_full[t : f_end + 1][::-1]
-                kwargs["past_audio"] = torch.from_numpy(past_a).to(device)
-                kwargs["future_audio"] = torch.from_numpy(fut_a).to(device)
+                kwargs["past_audio"] = torch.from_numpy(past_a).to(device).float()
+                kwargs["future_audio"] = torch.from_numpy(fut_a).to(device).float()
             if mc.use_ddcl_future_rhythm:
                 fut_r = datasets.build_ddcl_future_rhythm(
                     chart, np.array([t], dtype=np.int64), k_steps
@@ -798,7 +808,7 @@ def generate_chart_autoregressive(
         and isinstance(model, models.ItgptSelectionModel)
     ):
         pre_audio_ctx, _ = model.encode_audio_context(
-            torch.from_numpy(step_audio_full[np.newaxis]).to(device),
+            torch.from_numpy(step_audio_full[np.newaxis]).to(device).float(),
             torch.from_numpy(aux_base[np.newaxis]).to(device),
         )
 
@@ -820,7 +830,9 @@ def generate_chart_autoregressive(
             )
         else:
             aud_t = (
-                torch.from_numpy(step_audio_full[start : t + 1][np.newaxis]).to(device)
+                torch.from_numpy(step_audio_full[start : t + 1][np.newaxis])
+                .to(device)
+                .float()
                 if step_audio_full is not None
                 else None
             )

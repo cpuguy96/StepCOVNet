@@ -410,6 +410,11 @@ class SelectionRunConfig:
             between two stochastic forward passes during training.
         panel_aux_loss_weight: Non-negative weight on auxiliary marginal 4-panel
             quaternary cross-entropy derived from step-0 ``log_softmax(logits)``.
+        note_kind_aux_loss_weight: Non-negative weight on auxiliary marginal
+            5-way note-kind cross-entropy derived from step-0 ``log_softmax(logits)``.
+        note_kind_class_weights: Optional positive per-kind weights of length
+            ``N_NOTE_KINDS`` (``single_tap, jump_or_hand, hold_start, hold_end, empty``)
+            applied to the marginal note-kind auxiliary loss.
         use_ema: Maintain EMA weights during training.
         ema_momentum: EMA decay momentum.
         mixed_precision: Use CUDA autocast (``bf16`` on Ampere+, ``fp16`` on T4).
@@ -434,6 +439,8 @@ class SelectionRunConfig:
     label_smoothing: float = 0.0
     rdrop_kl_weight: float = 0.0
     panel_aux_loss_weight: float = 0.0
+    note_kind_aux_loss_weight: float = 0.0
+    note_kind_class_weights: tuple[float, ...] = ()
     use_ema: bool = False
     ema_momentum: float = 0.995
     mixed_precision: bool = True
@@ -469,6 +476,26 @@ class SelectionRunConfig:
             raise ValueError(
                 f"panel_aux_loss_weight must be >= 0, got {self.panel_aux_loss_weight}"
             )
+        if self.note_kind_aux_loss_weight < 0.0:
+            raise ValueError(
+                "note_kind_aux_loss_weight must be >= 0, got "
+                f"{self.note_kind_aux_loss_weight}"
+            )
+        self.note_kind_class_weights = tuple(
+            float(w) for w in self.note_kind_class_weights
+        )
+        if self.note_kind_class_weights:
+            if len(self.note_kind_class_weights) != constants.N_NOTE_KINDS:
+                raise ValueError(
+                    "note_kind_class_weights must have length "
+                    f"{constants.N_NOTE_KINDS}, got "
+                    f"{len(self.note_kind_class_weights)}"
+                )
+            if any(w <= 0.0 for w in self.note_kind_class_weights):
+                raise ValueError(
+                    "note_kind_class_weights entries must be > 0, got "
+                    f"{self.note_kind_class_weights!r}"
+                )
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize run settings to a JSON-compatible dict.
@@ -476,7 +503,9 @@ class SelectionRunConfig:
         Returns:
             Serialized run configuration mapping.
         """
-        return dataclasses.asdict(self)
+        data = dataclasses.asdict(self)
+        data["note_kind_class_weights"] = list(self.note_kind_class_weights)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SelectionRunConfig:
@@ -488,7 +517,12 @@ class SelectionRunConfig:
         Returns:
             Validated :class:`SelectionRunConfig`.
         """
-        return cls(**data)
+        payload = dict(data)
+        if "note_kind_class_weights" in payload:
+            payload["note_kind_class_weights"] = tuple(
+                float(w) for w in payload["note_kind_class_weights"]
+            )
+        return cls(**payload)
 
 
 @dataclasses.dataclass

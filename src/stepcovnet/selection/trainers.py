@@ -307,6 +307,13 @@ def _forward_step_loss(
         t_loss = t_loss + panel_aux_w * losses.selection_panel_marginal_ce(
             out["logits"], targets_t
         )
+    note_kind_aux_w = float(run_cfg.note_kind_aux_loss_weight)
+    if note_kind_aux_w > 0.0:
+        t_loss = t_loss + note_kind_aux_w * losses.selection_note_kind_marginal_ce(
+            out["logits"],
+            targets_t,
+            class_weights=run_cfg.note_kind_class_weights or None,
+        )
     return out["logits"], t_loss, s0_loss
 
 
@@ -485,12 +492,17 @@ def train_selection(
                 ddcl_kwargs: dict[str, Any] = {}
                 if is_ddcl:
                     if "past_audio" in batch:
-                        ddcl_kwargs["past_audio"] = batch["past_audio"].to(
+                        past_t = batch["past_audio"].to(
                             target_device, non_blocking=True
                         )
-                        ddcl_kwargs["future_audio"] = batch["future_audio"].to(
+                        fut_t = batch["future_audio"].to(
                             target_device, non_blocking=True
                         )
+                        if amp_dtype is None:
+                            past_t = past_t.float()
+                            fut_t = fut_t.float()
+                        ddcl_kwargs["past_audio"] = past_t
+                        ddcl_kwargs["future_audio"] = fut_t
                     if "future_rhythm" in batch:
                         ddcl_kwargs["future_rhythm"] = batch["future_rhythm"].to(
                             target_device, non_blocking=True
@@ -500,15 +512,15 @@ def train_selection(
                     if is_itgpt
                     else None
                 )
-                aud_t = (
-                    (
-                        batch["step_audio"].to(dtype=torch.bfloat16)
-                        if is_tpu and amp_dtype == torch.bfloat16
-                        else batch["step_audio"]
-                    ).to(target_device, non_blocking=True)
-                    if is_itgpt and "step_audio" in batch
-                    else None
-                )
+                aud_t: torch.Tensor | None = None
+                if is_itgpt and "step_audio" in batch:
+                    aud_cpu = batch["step_audio"]
+                    if is_tpu and amp_dtype == torch.bfloat16:
+                        aud_cpu = aud_cpu.to(dtype=torch.bfloat16)
+                    aud_dev = aud_cpu.to(target_device, non_blocking=True)
+                    if amp_dtype is None:
+                        aud_dev = aud_dev.float()
+                    aud_t = aud_dev
 
                 optimizer.zero_grad(set_to_none=True)
                 with runtime.autocast_context(target_device, amp_dtype):

@@ -7,6 +7,30 @@ from collections.abc import Sequence
 import torch
 from torch.nn import functional as nn_func
 
+from stepcovnet.selection import constants
+
+_NOTE_KIND_DEVICE_CACHE: dict[str, tuple[torch.Tensor, tuple[torch.Tensor, ...]]] = {}
+
+
+def _get_note_kind_tables(
+    device: torch.device,
+) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+    """Return cached per-device 256->5 LUT and class index tensors."""
+    key = str(device)
+    cached = _NOTE_KIND_DEVICE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    kind_lut = torch.as_tensor(
+        constants.ARROW_TO_NOTE_KIND, dtype=torch.long, device=device
+    )
+    kind_indices = tuple(
+        torch.as_tensor(idxs, dtype=torch.long, device=device)
+        for idxs in constants.NOTE_KIND_CLASS_INDICES
+    )
+    pair = (kind_lut, kind_indices)
+    _NOTE_KIND_DEVICE_CACHE[key] = pair
+    return pair
+
 
 def prophetnet_horizon_weights(
     step: int,
@@ -223,3 +247,75 @@ def selection_panel_marginal_ce(
         for dims, p_target in zip(other_dims, panel_targets, strict=True)
     ]
     return torch.stack(panel_losses).mean()
+
+
+def selection_note_kind_marginal_ce(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    class_weights: Sequence[float] | None = None,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """Compute marginal 5-way note-kind cross-entropy from step-0 256-way logits.
+
+    Aggregates ``log_softmax(logits, dim=-1)`` over the exhaustive 5-way note-kind
+    partition ``(single_tap, jump_or_hand, hold_start, hold_end, empty)`` via
+    ``torch.logsumexp`` and evaluates masked NLL against each step's note kind.
+
+    Args:
+        logits: Step-0 logits of shape ``(..., 256)``.
+        targets: Int64 class targets matching ``logits.shape[:-1]`` with
+            ``ignore_index`` marking padded positions.
+        class_weights: Optional positive weights of length ``5`` aligned with
+            ``constants.NOTE_KIND_NAMES``.
+        ignore_index: Target index excluded from the loss.
+
+    Returns:
+        Scalar float32 marginal 5-way note-kind cross-entropy tensor.
+
+    Raises:
+        ValueError: If ``class_weights`` has invalid length or non-positive values.
+    """
+    n_classes = int(logits.shape[-1])
+    flat_logits = logits.float().reshape(-1, n_classes)
+    flat_targets = targets.to(torch.long).reshape(-1)
+    valid = flat_targets != ignore_index
+    valid_f = valid.float()
+    safe_t = torch.where(valid, flat_targets, torch.zeros_like(flat_targets))
+
+    kind_lut, kind_indices = _get_note_kind_tables(flat_logits.device)
+    log_probs = nn_func.log_softmax(flat_logits, dim=-1)
+    kind_log_probs = torch.stack(
+        [
+            torch.logsumexp(log_probs.index_select(-1, idx_t), dim=-1)
+            for idx_t in kind_indices
+        ],
+        dim=-1,
+    )
+    kind_targets = kind_lut[safe_t]
+
+    if class_weights is not None and len(class_weights) > 0:
+        if len(class_weights) != constants.N_NOTE_KINDS:
+            raise ValueError(
+                f"class_weights must have length {constants.N_NOTE_KINDS}, "
+                f"got {len(class_weights)}"
+            )
+        w_vals = [float(w) for w in class_weights]
+        if any(w <= 0.0 for w in w_vals):
+            raise ValueError(f"class_weights entries must be > 0, got {w_vals!r}")
+        weight_t = torch.tensor(w_vals, dtype=torch.float32, device=flat_logits.device)
+        per_step = nn_func.nll_loss(
+            kind_log_probs,
+            kind_targets,
+            weight=weight_t,
+            reduction="none",
+        )
+        denom = (weight_t[kind_targets] * valid_f).sum().clamp(min=1.0)
+    else:
+        per_step = nn_func.nll_loss(
+            kind_log_probs,
+            kind_targets,
+            reduction="none",
+        )
+        denom = valid_f.sum().clamp(min=1.0)
+    return (per_step * valid_f).sum() / denom

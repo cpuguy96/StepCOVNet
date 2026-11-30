@@ -145,6 +145,35 @@ ARROW_TO_DIGITS: np.ndarray = _build_arrow_digits_table()
 MIRROR_TABLES: np.ndarray = _build_mirror_tables(ARROW_TO_DIGITS)
 BAG_OF_ARROWS_TABLE: np.ndarray = _build_bag_of_arrows_table(ARROW_TO_DIGITS)
 
+N_NOTE_KINDS = 5
+NOTE_KIND_NAMES: tuple[str, ...] = (
+    "single_tap",
+    "jump_or_hand",
+    "hold_start",
+    "hold_end",
+    "empty",
+)
+
+
+def _build_arrow_note_kind_table(digits: np.ndarray) -> np.ndarray:
+    """Partition all 256 arrow codes into 5 mutually exclusive note kinds."""
+    has_hs = np.any(digits == 2, axis=-1)
+    has_he = np.any(digits == 3, axis=-1)
+    n_tap = np.sum(digits == 1, axis=-1)
+    kind = np.full((N_ARROW_CLASSES,), 4, dtype=np.int64)
+    kind[(~has_hs) & (~has_he) & (n_tap == 1)] = 0
+    kind[(~has_hs) & (~has_he) & (n_tap >= 2)] = 1
+    kind[has_hs] = 2
+    kind[(~has_hs) & has_he] = 3
+    return kind
+
+
+ARROW_TO_NOTE_KIND: np.ndarray = _build_arrow_note_kind_table(ARROW_TO_DIGITS)
+NOTE_KIND_CLASS_INDICES: tuple[tuple[int, ...], ...] = tuple(
+    tuple(int(idx) for idx in np.flatnonzero(np.equal(ARROW_TO_NOTE_KIND, kind_idx)))
+    for kind_idx in range(N_NOTE_KINDS)
+)
+
 IS_HOLD_START_CLASS: np.ndarray = np.any(ARROW_TO_DIGITS == 2, axis=-1)
 IS_HOLD_END_CLASS: np.ndarray = np.any(ARROW_TO_DIGITS == 3, axis=-1)
 IS_HOLD_CLASS: np.ndarray = IS_HOLD_START_CLASS | IS_HOLD_END_CLASS

@@ -282,6 +282,18 @@ class _DdclFutureRhythmBranch(nn.Module):
         return self.out_drop(out[:, -1, :])
 
 
+def _match_audio_dtype(audio: torch.Tensor, target_dtype: torch.dtype) -> torch.Tensor:
+    """Promote mismatched audio tensors outside autocast without breaking fp16 H2D."""
+    dev_type = (
+        audio.device.type
+        if audio.device.type in ("cuda", "cpu", "tpu", "xla")
+        else "cpu"
+    )
+    if audio.dtype == target_dtype or torch.is_autocast_enabled(dev_type):
+        return audio
+    return audio.to(dtype=target_dtype)
+
+
 class DdclSelectionModel(nn.Module):
     """Paper-faithful DDCL step selector (`omalley2025ddcl` §5.3).
 
@@ -440,11 +452,15 @@ class DdclSelectionModel(nn.Module):
         parts = [step_vec]
         if self.cnn_encoder is not None:
             assert past_audio is not None
-            parts.append(self.cnn_encoder(past_audio[:, -1]))
+            parts.append(
+                self.cnn_encoder(_match_audio_dtype(past_audio[:, -1], aux.dtype))
+            )
         elif self.past_branch is not None and self.future_branch is not None:
             assert past_audio is not None and future_audio is not None
-            parts.append(self.past_branch(past_audio))
-            parts.append(self.future_branch(future_audio))
+            parts.append(self.past_branch(_match_audio_dtype(past_audio, aux.dtype)))
+            parts.append(
+                self.future_branch(_match_audio_dtype(future_audio, aux.dtype))
+            )
         if self.future_rhythm_branch is not None:
             assert future_rhythm is not None
             parts.append(self.future_rhythm_branch(future_rhythm))
@@ -1604,7 +1620,9 @@ class ItgptSelectionModel(nn.Module):
             and self.kv_drop is not None
         )
         seq_len = int(step_audio.shape[1])
-        audio_feat, vq_loss = self.audio_encoder(step_audio)
+        audio_feat, vq_loss = self.audio_encoder(
+            _match_audio_dtype(step_audio, aux.dtype)
+        )
         aux_for_audio = (
             aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
         )

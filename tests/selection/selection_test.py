@@ -1968,6 +1968,226 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
         self.assertEqual(tpu_logits.shape, ref_logits.shape)
         np.testing.assert_allclose(tpu_logits, ref_logits, atol=1e-5, rtol=1e-5)
 
+    def test_note_kind_marginal_aux_loss_and_ddcl_ctx128_training(self) -> None:
+        """5-way note-kind LUT, marginal CE math, config validation, and DDCL smoke."""
+        counts = [
+            int(np.sum(np.equal(constants.ARROW_TO_NOTE_KIND, k))) for k in range(5)
+        ]
+        self.assertEqual(counts, [4, 11, 175, 65, 1])
+        self.assertEqual(sum(counts), constants.N_ARROW_CLASSES)
+        self.assertEqual(int(constants.ARROW_TO_NOTE_KIND[_arrow_code("1000")]), 0)
+        self.assertEqual(int(constants.ARROW_TO_NOTE_KIND[_arrow_code("1100")]), 1)
+        self.assertEqual(int(constants.ARROW_TO_NOTE_KIND[_arrow_code("2000")]), 2)
+        self.assertEqual(int(constants.ARROW_TO_NOTE_KIND[_arrow_code("2030")]), 2)
+        self.assertEqual(int(constants.ARROW_TO_NOTE_KIND[_arrow_code("0030")]), 3)
+        self.assertEqual(int(constants.ARROW_TO_NOTE_KIND[_arrow_code("0000")]), 4)
+
+        with self.assertRaises(ValueError):
+            config.SelectionRunConfig(note_kind_aux_loss_weight=-0.1)
+        with self.assertRaises(ValueError):
+            config.SelectionRunConfig(note_kind_class_weights=(1.0, 1.0))
+        with self.assertRaises(ValueError):
+            config.SelectionRunConfig(note_kind_class_weights=(1.0, 0.0, 1.0, 1.0, 1.0))
+
+        # Uniform logits -> loss for target class of kind k is exact -log(count_k / 256).
+        uniform = torch.zeros(1, 5, constants.N_ARROW_CLASSES)
+        kind_targets = torch.tensor(
+            [
+                [
+                    _arrow_code("1000"),
+                    _arrow_code("1100"),
+                    _arrow_code("2000"),
+                    _arrow_code("0030"),
+                    _arrow_code("0000"),
+                ]
+            ],
+            dtype=torch.long,
+        )
+        loss_u = losses.selection_note_kind_marginal_ce(uniform, kind_targets)
+        expected_u = float(np.mean([-np.log(c / 256.0) for c in counts]))
+        self.assertAlmostEqual(float(loss_u.item()), expected_u, places=5)
+
+        # Uniform weight scaling [2,2,2,2,2] equals unweighted loss.
+        loss_u_scaled = losses.selection_note_kind_marginal_ce(
+            uniform, kind_targets, class_weights=(2.0, 2.0, 2.0, 2.0, 2.0)
+        )
+        self.assertAlmostEqual(float(loss_u_scaled.item()), expected_u, places=5)
+
+        # Splitting probability evenly across two jump classes yields ~0 note-kind loss
+        # and ignored (-100) positions receive zero gradient.
+        split_logits = torch.full((1, 2, constants.N_ARROW_CLASSES), -30.0)
+        split_logits[0, 0, _arrow_code("1001")] = 0.0
+        split_logits[0, 0, _arrow_code("0110")] = 0.0
+        split_logits = split_logits.requires_grad_(True)
+        split_targets = torch.tensor([[_arrow_code("1100"), -100]], dtype=torch.long)
+        loss_split = losses.selection_note_kind_marginal_ce(split_logits, split_targets)
+        self.assertLess(float(loss_split.item()), 1e-6)
+        loss_split.backward()
+        assert split_logits.grad is not None
+        self.assertEqual(float(split_logits.grad[0, 1].abs().max().item()), 0.0)
+
+        all_ignored = torch.full((1, 3), -100, dtype=torch.long)
+        loss_empty = losses.selection_note_kind_marginal_ce(
+            uniform[:, :3, :], all_ignored
+        )
+        self.assertEqual(float(loss_empty.item()), 0.0)
+
+        # Config serialization round-trip and checked-in ctx128 configs load cleanly.
+        for cfg_name in (
+            "configs/selection/ddcl_mert_allpad_large_ctx128_nkaux_cos56.json",
+            "configs/selection/ddcl_mert_allpad_large_ctx128_eval_final_pad.json",
+            "configs/selection/ddcl_mert_allpad_large_ctx128_eval_fraxtil.json",
+        ):
+            loaded = config.SelectionExperimentConfig.from_json(cfg_name)
+            self.assertEqual(loaded.dataset.context_len, 128)
+            self.assertAlmostEqual(loaded.run.note_kind_aux_loss_weight, 0.2)
+            self.assertEqual(
+                loaded.run.note_kind_class_weights, (1.0, 1.5, 1.5, 1.0, 1.0)
+            )
+            rt = config.SelectionExperimentConfig.from_dict(loaded.as_dict())
+            self.assertEqual(rt.run.note_kind_class_weights, (1.0, 1.5, 1.5, 1.0, 1.0))
+
+        # End-to-end 1-epoch DDCL smoke with context_len=128 and note-kind aux loss.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            index_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=False
+            )
+            out_dir = root / "ddcl_nkaux_ctx128"
+            exp = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(index_path),
+                    data_root=str(root),
+                    audio_feature_type="none",
+                    context_len=128,
+                    ddcl_audio_steps=4,
+                    batch_size=4,
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDCL,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    convlstm_filters=(4, 8),
+                    fc_dims=(32, 16),
+                    fc_dropout=0.0,
+                    lstm_dropout=0.0,
+                    use_ddcl_future_rhythm=True,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    panel_aux_loss_weight=0.15,
+                    note_kind_aux_loss_weight=0.2,
+                    note_kind_class_weights=(1.0, 1.5, 1.5, 1.0, 1.0),
+                    model_output_dir=str(out_dir),
+                ),
+            )
+            summary = trainers.train_selection(exp, device="cpu", precision="fp32")
+            self.assertTrue(np.isfinite(summary["best_val_loss"]))
+            self.assertTrue((out_dir / "best_acc.pt").is_file())
+
+    def test_audio_cache_dtype_float16_preserved_through_batch_and_train_eval(
+        self,
+    ) -> None:
+        """float16 RAM cache stays float16 through CPU gather and works on fp32 train/eval."""
+        times = np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64)
+        song_fp16 = np.ones((250, 8), dtype=np.float16)
+        song_fp32 = np.ones((250, 8), dtype=np.float32)
+        win16 = datasets.gather_step_audio_windows(song_fp16, times, radius=2)
+        win32 = datasets.gather_step_audio_windows(song_fp32, times, radius=2)
+        self.assertEqual(win16.dtype, np.float16)
+        self.assertEqual(win32.dtype, np.float32)
+        self.assertEqual(
+            datasets.gather_step_audio_windows(song_fp16, times[:0], radius=2).dtype,
+            np.float16,
+        )
+        self.assertEqual(datasets.corrupt_step_audio(win16, "zeros").dtype, np.float16)
+        self.assertEqual(
+            datasets.corrupt_step_audio(win16, "shuffle").dtype, np.float16
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            index_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True
+            )
+            # Check DDCL & ITGPT with float16 MERT cache -> float16 batches -> clean fp32 train/eval/gen.
+            for model_type, out_name, extra_mc in (
+                (
+                    constants.MODEL_TYPE_DDCL,
+                    "ddcl_fp16_cache",
+                    {
+                        "lstm_units": 16,
+                        "lstm_layers": 1,
+                        "convlstm_filters": (4, 8),
+                        "fc_dims": (16, 16),
+                        "fc_dropout": 0.0,
+                        "lstm_dropout": 0.0,
+                    },
+                ),
+                (
+                    constants.MODEL_TYPE_ITGPT,
+                    "itgpt_fp16_cache",
+                    {
+                        "d_model": 32,
+                        "n_heads": 4,
+                        "n_audio_layers": 1,
+                        "n_pre_cross_layers": 1,
+                        "n_cross_layers": 1,
+                        "n_post_cross_layers": 1,
+                        "dropout_rate": 0.0,
+                        "audio_dropout": 0.0,
+                        "use_aligned_audio_fusion": True,
+                        "use_abs_pos": False,
+                    },
+                ),
+            ):
+                out_dir = root / out_name
+                exp = config.SelectionExperimentConfig(
+                    dataset=config.SelectionDatasetConfig(
+                        training_index_path=str(index_path),
+                        data_root=str(root),
+                        audio_feature_type="mert",
+                        audio_radius=3,
+                        context_len=16,
+                        ddcl_audio_steps=4,
+                        batch_size=4,
+                        audio_cache_dtype="float16",
+                    ),
+                    model=config.SelectionModelConfig(
+                        model_type=model_type, **extra_mc
+                    ),
+                    run=config.SelectionRunConfig(
+                        epoch=1,
+                        steps_per_epoch=2,
+                        eval_every_epochs=1,
+                        mixed_precision=False,
+                        model_output_dir=str(out_dir),
+                    ),
+                )
+                val_charts = datasets.load_selection_split(exp.dataset, split="val")
+                if model_type == constants.MODEL_TYPE_DDCL:
+                    batch = datasets.build_ddcl_step_examples(
+                        val_charts[0], np.array([0, 1], dtype=np.int64), exp.dataset
+                    )
+                    self.assertEqual(batch["past_audio"].dtype, np.float16)
+                    self.assertEqual(batch["future_audio"].dtype, np.float16)
+                summary = trainers.train_selection(exp, device="cpu", precision="fp32")
+                self.assertTrue(np.isfinite(summary["best_val_loss"]))
+                trained, _, _ = models.load_selection_checkpoint(
+                    out_dir / "best.pt", device="cpu"
+                )
+                rep = evaluation.evaluate_selection_charts(
+                    trained, val_charts, exp, device=torch.device("cpu")
+                )
+                self.assertTrue(np.isfinite(rep["micro"]["loss"]))
+                gen = evaluation.generate_chart_autoregressive(
+                    trained, val_charts[0], exp, device=torch.device("cpu"), greedy=True
+                )
+                self.assertEqual(gen.shape, (val_charts[0].n_steps,))
+
 
 if __name__ == "__main__":
     unittest.main()

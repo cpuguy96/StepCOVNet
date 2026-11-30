@@ -1,0 +1,78 @@
+{
+  "dataset": {
+    "training_index_path": "data/final_data/training_index.json",
+    "data_root": "data/final_data",
+    "extra_sources": [
+      [
+        "data/literature_fraxtil_orig/training_index_standard.json",
+        "data/literature_fraxtil_orig"
+      ]
+    ],
+    "include_bundles": [],
+    "exclude_bundles": [
+      "mizuki_s_simfiles"
+    ],
+    "exclude_difficulties": [
+      "edit"
+    ],
+    "exclude_normalized_ids": [
+      "hold_release_rakshasa_and_carcasses",
+      "news_39",
+      "pantomime",
+      "splatter_party",
+      "the_daughter_of_evil",
+      "the_rampage_of_hatsune_miku",
+      "the_servant_of_evil",
+      "toluthin_antenna",
+      "viva_happy",
+      "vrosteroid"
+    ],
+    "audio_feature_type": "mert",
+    "mert_file_suffix": ".mert_l2_6_10_16.npy",
+    "audio_radius": 7,
+    "context_len": 128,
+    "ddcl_audio_steps": 8,
+    "mirror_augment": true,
+    "mirror_modes": [0, 1, 2, 3],
+    "use_beat_phase": true,
+    "use_hold_state_input": true,
+    "use_panel_recency_input": true,
+    "use_density_input": true,
+    "use_difficulty_input": true,
+    "batch_size": 64,
+    "lazy_audio_cache_size": 400,
+    "audio_cache_dtype": "float16"
+  },
+  "model": {
+    "model_type": "ddcl_convlstm",
+    "lstm_units": 384,
+    "lstm_layers": 2,
+    "lstm_dropout": 0.25,
+    "convlstm_filters": [16, 32],
+    "fc_dims": [512, 256],
+    "fc_dropout": 0.5,
+    "use_bag_of_arrows": true,
+    "use_cnn_audio": false,
+    "use_ddcl_future_rhythm": true
+  },
+  "run": {
+    "epoch": 56,
+    "steps_per_epoch": 600,
+    "learning_rate": 0.0008,
+    "weight_decay": 0.001,
+    "lr_schedule": "cosine",
+    "warmup_epochs": 4,
+    "min_lr": 1e-05,
+    "clipnorm": 5.0,
+    "label_smoothing": 0.0,
+    "panel_aux_loss_weight": 0.15,
+    "note_kind_aux_loss_weight": 0.2,
+    "note_kind_class_weights": [1.0, 1.5, 1.5, 1.0, 1.0],
+    "use_ema": true,
+    "ema_momentum": 0.995,
+    "mixed_precision": true,
+    "seed": 42,
+    "eval_every_epochs": 2,
+    "model_output_dir": "models/selection/ddcl_mert_allpad_large_ctx128_nkaux_cos56"
+  }
+}

@@ -62,6 +62,8 @@ bash scripts/colab_sync.sh push-data-glob \
   '*.mert_l2_6_10_16.npy'
 ```
 
+- **Stage-2 All-PAD fast stream (`15.29 GiB` vs `59 GB`):** For pure 2-foot dance-pad runs that exclude `mizuki_s_simfiles`, use `--datasets final_data__meta,final_data_pad__mert_l2_6_10_16,literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16` (`316` ITL + Vocaloid `.mert_l2_6_10_16.npy` files, `0` Mizuki — ~3× faster VM boot).
+
 ## Launching a Colab GPU / TPU run (automated, no browser needed)
 
 ```bash
