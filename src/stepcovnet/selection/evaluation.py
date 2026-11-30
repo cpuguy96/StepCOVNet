@@ -768,6 +768,8 @@ def generate_chart_autoregressive(
         chart.get_motif_index(
             min_lag_beats=ds.motif_min_lag_beats,
             min_sim=ds.motif_min_sim,
+            top_k=ds.active_motif_top_k,
+            fallback_min_lag_beats=ds.active_motif_fallback_min_lag_beats,
         )
         if motif_sl is not None
         else None
@@ -787,6 +789,7 @@ def generate_chart_autoregressive(
                 generated,
                 motif_idx,
                 min_sim=ds.motif_min_sim,
+                version=ds.motif_version,
             )
         return row
 

@@ -7,6 +7,7 @@ import dataclasses
 import pathlib
 import threading
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -121,12 +122,19 @@ class SelectionChart:
         repr=False,
         compare=False,
     )
-    _motif_index_cache: tuple[tuple[float, float], motif.CausalMotifIndex] | None = (
-        dataclasses.field(
-            default=None,
-            repr=False,
-            compare=False,
-        )
+    _motif_index_cache: (
+        tuple[tuple[float, float, int, float | None, float], motif.CausalMotifIndex]
+        | None
+    ) = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    _aux_cache: dict[tuple[Any, ...], np.ndarray] = dataclasses.field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
     )
 
     @property
@@ -189,6 +197,9 @@ class SelectionChart:
         *,
         min_lag_beats: float = motif.DEFAULT_MOTIF_MIN_LAG_BEATS,
         min_sim: float = motif.DEFAULT_MOTIF_MIN_SIM,
+        top_k: int = 1,
+        fallback_min_lag_beats: float | None = None,
+        fallback_min_sim: float = motif.DEFAULT_MOTIF_FALLBACK_MIN_SIM,
         audio_corruption: str = constants.GROUNDING_NONE,
         corruption_seed: int = 0,
     ) -> motif.CausalMotifIndex:
@@ -197,6 +208,10 @@ class SelectionChart:
         Args:
             min_lag_beats: Minimum causal lag in beats.
             min_sim: Minimum phrase cosine similarity to accept a match.
+            top_k: Candidate pool size per step (``1`` for v1, ``>= 5`` for v2).
+            fallback_min_lag_beats: Optional shorter causal lag floor for
+                ``no_match`` steps.
+            fallback_min_sim: Minimum similarity for fallback matches.
             audio_corruption: Grounding mode (``"none"``, ``"shuffle"``, ``"zeros"``).
             corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
 
@@ -204,7 +219,18 @@ class SelectionChart:
             :class:`motif.CausalMotifIndex` for this chart.
         """
         mode = str(audio_corruption).strip().lower()
-        key = (float(min_lag_beats), float(min_sim))
+        fb_lag = (
+            float(fallback_min_lag_beats)
+            if fallback_min_lag_beats is not None
+            else None
+        )
+        key = (
+            float(min_lag_beats),
+            float(min_sim),
+            int(top_k),
+            fb_lag,
+            float(fallback_min_sim),
+        )
         if mode == constants.GROUNDING_NONE:
             cached = self._motif_index_cache
             if cached is not None and cached[0] == key:
@@ -219,6 +245,9 @@ class SelectionChart:
                 self.bpm,
                 min_lag_beats=key[0],
                 min_sim=key[1],
+                top_k=key[2],
+                fallback_min_lag_beats=key[3],
+                fallback_min_sim=key[4],
                 audio_corruption=mode,
             )
             self._motif_index_cache = (key, idx)
@@ -233,6 +262,9 @@ class SelectionChart:
             self.bpm,
             min_lag_beats=key[0],
             min_sim=key[1],
+            top_k=key[2],
+            fallback_min_lag_beats=key[3],
+            fallback_min_sim=key[4],
             audio_corruption=mode,
             corruption_seed=corruption_seed,
         )
@@ -328,6 +360,53 @@ def _compute_chart_beats(
     )
 
 
+def _aux_cache_key(
+    dataset_config: config.SelectionDatasetConfig,
+    mirror_mode: int,
+) -> tuple[Any, ...]:
+    """Build hashable cache key for clean per-(chart, mirror_mode) aux features.
+
+    Args:
+        dataset_config: Feature flags controlling included aux columns.
+        mirror_mode: Mirror symmetry index ``0..3``.
+
+    Returns:
+        Hashable tuple uniquely identifying the aux feature specification.
+    """
+    return (
+        int(mirror_mode),
+        bool(dataset_config.use_beat_phase),
+        bool(dataset_config.use_hold_state_input),
+        bool(dataset_config.use_panel_recency_input),
+        bool(dataset_config.use_difficulty_input),
+        bool(dataset_config.use_density_input),
+        bool(dataset_config.use_mert_accent_input),
+        int(dataset_config.audio_radius) if dataset_config.use_mert_accent_input else 0,
+        bool(dataset_config.use_motif_input),
+        int(dataset_config.motif_version) if dataset_config.use_motif_input else 0,
+        (
+            float(dataset_config.motif_min_lag_beats)
+            if dataset_config.use_motif_input
+            else 0.0
+        ),
+        (
+            float(dataset_config.motif_min_sim)
+            if dataset_config.use_motif_input
+            else 0.0
+        ),
+        (
+            int(dataset_config.active_motif_top_k)
+            if dataset_config.use_motif_input
+            else 0
+        ),
+        (
+            dataset_config.active_motif_fallback_min_lag_beats
+            if dataset_config.use_motif_input
+            else None
+        ),
+    )
+
+
 def build_aux_features(
     chart: SelectionChart,
     dataset_config: config.SelectionDatasetConfig,
@@ -337,6 +416,10 @@ def build_aux_features(
     corruption_seed: int = 0,
 ) -> np.ndarray:
     """Build per-step auxiliary scalar feature matrix ``(N, aux_dim)``.
+
+    Clean (``audio_corruption == "none"``) matrices are cached per
+    ``(dataset_config_key, mirror_mode)`` on ``chart`` so training epochs do
+    not recompute full-chart motif/hold features on every sampled step.
 
     Args:
         chart: Loaded :class:`SelectionChart`.
@@ -350,6 +433,14 @@ def build_aux_features(
     Returns:
         Float32 array of shape ``(N, dataset_config.aux_dim)``.
     """
+    mode_corr = str(audio_corruption).strip().lower()
+    cache_key: tuple[Any, ...] | None = None
+    if mode_corr == constants.GROUNDING_NONE:
+        cache_key = _aux_cache_key(dataset_config, mirror_mode)
+        cached = chart._aux_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
     n = chart.n_steps
     cols: list[np.ndarray] = [
         chart.delta_beat_prev[:, np.newaxis],
@@ -384,7 +475,7 @@ def build_aux_features(
     if dataset_config.use_mert_accent_input:
         accent = chart.get_mert_accent_features(
             radius=dataset_config.audio_radius,
-            audio_corruption=audio_corruption,
+            audio_corruption=mode_corr,
             corruption_seed=corruption_seed,
         )
         cols.append(accent)
@@ -392,7 +483,9 @@ def build_aux_features(
         motif_idx = chart.get_motif_index(
             min_lag_beats=dataset_config.motif_min_lag_beats,
             min_sim=dataset_config.motif_min_sim,
-            audio_corruption=audio_corruption,
+            top_k=dataset_config.active_motif_top_k,
+            fallback_min_lag_beats=dataset_config.active_motif_fallback_min_lag_beats,
+            audio_corruption=mode_corr,
             corruption_seed=corruption_seed,
         )
         mirrored_codes = hold_state.mirror_arrow_codes(chart.arrow_codes, mirror_mode)
@@ -400,9 +493,13 @@ def build_aux_features(
             mirrored_codes,
             motif_idx,
             min_sim=dataset_config.motif_min_sim,
+            version=dataset_config.motif_version,
         )
         cols.append(motif_feats)
-    return np.concatenate(cols, axis=-1).astype(np.float32, copy=False)
+    out = np.concatenate(cols, axis=-1).astype(np.float32, copy=False)
+    if cache_key is not None:
+        chart._aux_cache[cache_key] = out
+    return out
 
 
 def gather_step_audio_windows(
@@ -444,7 +541,7 @@ def gather_step_audio_windows(
     valid = (grid >= 0) & (grid < n_frames)
     clipped = np.clip(grid, 0, max(0, n_frames - 1))
 
-    out = song_audio[clipped].astype(out_dtype, copy=True)
+    out = song_audio[clipped].astype(out_dtype, copy=False)
     if not np.all(valid):
         mask_shape = valid.shape + (1,) * len(tail_shape)
         out *= valid.reshape(mask_shape).astype(out_dtype)

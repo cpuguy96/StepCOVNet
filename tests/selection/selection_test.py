@@ -2248,6 +2248,57 @@ class MotifAccentIntegrationTest(unittest.TestCase):
             config.SelectionDatasetConfig(
                 training_index_path="idx.json", motif_dropout_prob=1.5
             )
+        with self.assertRaises(ValueError):
+            config.SelectionDatasetConfig(
+                training_index_path="idx.json", motif_version=3
+            )
+        with self.assertRaises(ValueError):
+            config.SelectionDatasetConfig(training_index_path="idx.json", motif_top_k=0)
+        with self.assertRaises(ValueError):
+            config.SelectionDatasetConfig(
+                training_index_path="idx.json", motif_fallback_min_lag_beats=-1.0
+            )
+        with self.assertRaises(ValueError):
+            config.SelectionModelConfig(ddcl_target_aux_skip_dim=0)
+
+        # Motif v2 config width & JSON roundtrip.
+        ds_v2 = config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            use_beat_phase=True,
+            use_hold_state_input=True,
+            use_panel_recency_input=True,
+            use_difficulty_input=True,
+            use_density_input=True,
+            use_mert_accent_input=True,
+            use_motif_input=True,
+            motif_version=2,
+            motif_top_k=5,
+            motif_fallback_min_lag_beats=2.0,
+        )
+        self.assertEqual(ds_v2.motif_feature_dim, constants.MOTIF_V2_FEATURE_DIM)
+        self.assertEqual(ds_v2.aux_dim, 104)
+        self.assertEqual(ds_v2.motif_slice, (20, 104))
+        self.assertEqual(ds_v2.active_motif_top_k, 5)
+        self.assertAlmostEqual(ds_v2.active_motif_fallback_min_lag_beats or 0.0, 2.0)
+
+        exp_v2 = config.SelectionExperimentConfig(
+            dataset=ds_v2,
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDCL,
+                use_ddcl_future_rhythm=True,
+                use_ddcl_target_aux_skip=True,
+                ddcl_target_aux_skip_dim=128,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "cfg_v2.json"
+            exp_v2.to_json(p)
+            loaded_v2 = config.SelectionExperimentConfig.from_json(p)
+            self.assertEqual(loaded_v2.dataset.motif_version, 2)
+            self.assertEqual(loaded_v2.dataset.motif_top_k, 5)
+            self.assertAlmostEqual(loaded_v2.dataset.motif_fallback_min_lag_beats, 2.0)
+            self.assertEqual(loaded_v2.model.ddcl_target_aux_skip_dim, 128)
 
     def test_ddcl_motif_accent_train_eval_grounding_freerun_and_ensemble(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2385,6 +2436,112 @@ class MotifAccentIntegrationTest(unittest.TestCase):
                 trained, loaded_exp, ch_zero_arrows, device=torch.device("cpu")
             )
             self.assertIsNotNone(ens_state.motif_idx)
+            ens_logits = eval_selection_ensemble._step_member_logits(
+                ens_state,
+                0,
+                generated=[],
+                holding=np.zeros((constants.N_PANELS,), dtype=np.float32),
+                last_active_beat=np.zeros((constants.N_PANELS,), dtype=np.float64),
+                has_active=np.zeros((constants.N_PANELS,), dtype=bool),
+                device=torch.device("cpu"),
+            )
+            self.assertEqual(ens_logits.shape, (constants.N_ARROW_CLASSES,))
+            self.assertTrue(np.all(np.isfinite(ens_logits)))
+
+    def test_ddcl_motif_v2_train_eval_freerun_and_ensemble(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            index_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True
+            )
+            out_dir = root / "ddcl_motif_v2"
+            exp = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(index_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=3,
+                    context_len=16,
+                    ddcl_audio_steps=4,
+                    use_beat_phase=True,
+                    use_hold_state_input=True,
+                    use_panel_recency_input=True,
+                    use_difficulty_input=True,
+                    use_density_input=True,
+                    use_mert_accent_input=True,
+                    use_motif_input=True,
+                    motif_version=2,
+                    motif_min_lag_beats=4.0,
+                    motif_min_sim=0.5,
+                    motif_top_k=5,
+                    motif_fallback_min_lag_beats=2.0,
+                    motif_dropout_prob=0.25,
+                    batch_size=4,
+                    audio_cache_dtype="float16",
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDCL,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    convlstm_filters=(4, 8),
+                    fc_dims=(16, 16),
+                    fc_dropout=0.0,
+                    lstm_dropout=0.0,
+                    use_ddcl_future_rhythm=True,
+                    use_ddcl_target_aux_skip=True,
+                    ddcl_target_aux_skip_dim=128,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    note_kind_aux_loss_weight=0.2,
+                    note_kind_class_weights=(1.0, 1.5, 1.5, 1.0, 1.0),
+                    model_output_dir=str(out_dir),
+                ),
+            )
+            summary = trainers.train_selection(exp, device="cpu", precision="fp32")
+            self.assertTrue(np.isfinite(summary["best_val_loss"]))
+
+            trained, loaded_exp, _ = models.load_selection_checkpoint(
+                out_dir / "best.pt", device="cpu"
+            )
+            assert isinstance(trained, models.DdclSelectionModel)
+            assert trained.target_aux_proj is not None
+            self.assertEqual(trained.target_aux_proj.weight.shape, (128, 104))
+            self.assertEqual(loaded_exp.dataset.motif_version, 2)
+
+            val_charts = datasets.load_selection_split(loaded_exp.dataset, split="val")
+            ch_gt = val_charts[0]
+            aux_v2_a = datasets.build_aux_features(
+                ch_gt, loaded_exp.dataset, mirror_mode=1
+            )
+            aux_v2_b = datasets.build_aux_features(
+                ch_gt, loaded_exp.dataset, mirror_mode=1
+            )
+            self.assertIs(aux_v2_a, aux_v2_b)
+            ch_zero = dataclasses.replace(
+                ch_gt, arrow_codes=np.zeros_like(ch_gt.arrow_codes)
+            )
+            self.assertEqual(len(ch_zero._aux_cache), 0)
+            aux_zero_clean = datasets.build_aux_features(
+                ch_zero, loaded_exp.dataset, mirror_mode=1
+            )
+            self.assertIsNot(aux_v2_a, aux_zero_clean)
+            gen_a = evaluation.generate_chart_autoregressive(
+                trained, ch_gt, loaded_exp, device=torch.device("cpu"), greedy=True
+            )
+            gen_b = evaluation.generate_chart_autoregressive(
+                trained, ch_zero, loaded_exp, device=torch.device("cpu"), greedy=True
+            )
+            np.testing.assert_array_equal(gen_a, gen_b)
+
+            ens_state = eval_selection_ensemble._init_member_state(
+                trained, loaded_exp, ch_zero, device=torch.device("cpu")
+            )
+            assert ens_state.motif_idx is not None
+            self.assertIsNotNone(ens_state.motif_idx.cand_idx)
             ens_logits = eval_selection_ensemble._step_member_logits(
                 ens_state,
                 0,

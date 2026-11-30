@@ -330,6 +330,8 @@ class DdclSelectionModel(nn.Module):
         use_target_aux_skip: Project target-step ``aux[:, -1, :]`` directly
             into the fusion MLP so motif, accent, and hold-state cues bypass
             the LSTM bottleneck.
+        target_aux_skip_dim: Hidden width of the target-aux skip projection
+            (default ``64``).
     """
 
     bag_table: torch.Tensor
@@ -350,6 +352,7 @@ class DdclSelectionModel(nn.Module):
         use_cnn_audio: bool = False,
         use_future_rhythm: bool = False,
         use_target_aux_skip: bool = False,
+        target_aux_skip_dim: int = 64,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -360,6 +363,7 @@ class DdclSelectionModel(nn.Module):
         self.use_cnn_audio = bool(use_cnn_audio)
         self.use_future_rhythm = bool(use_future_rhythm)
         self.use_target_aux_skip = bool(use_target_aux_skip)
+        self.target_aux_skip_dim = int(target_aux_skip_dim)
 
         if self.use_bag_of_arrows:
             self.register_buffer(
@@ -423,7 +427,7 @@ class DdclSelectionModel(nn.Module):
         self.target_aux_drop: nn.Dropout | None = None
         target_aux_dim = 0
         if self.use_target_aux_skip:
-            target_aux_dim = 64
+            target_aux_dim = self.target_aux_skip_dim
             self.target_aux_proj = nn.Linear(self.aux_dim, target_aux_dim)
             self.target_aux_drop = nn.Dropout(float(lstm_dropout))
             _init_module(self.target_aux_proj)
@@ -1810,6 +1814,7 @@ def build_selection_model(
             use_cnn_audio=mc.use_cnn_audio,
             use_future_rhythm=mc.use_ddcl_future_rhythm,
             use_target_aux_skip=mc.use_ddcl_target_aux_skip,
+            target_aux_skip_dim=mc.ddcl_target_aux_skip_dim,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
         return ItgptSelectionModel(

@@ -499,6 +499,8 @@ def _init_member_state(
         chart.get_motif_index(
             min_lag_beats=ds.motif_min_lag_beats,
             min_sim=ds.motif_min_sim,
+            top_k=ds.active_motif_top_k,
+            fallback_min_lag_beats=ds.active_motif_fallback_min_lag_beats,
         )
         if ds.use_motif_input
         else None
@@ -560,6 +562,7 @@ def _step_member_logits(
             generated,
             state.motif_idx,
             min_sim=ds.motif_min_sim,
+            version=ds.motif_version,
         )
     state.aux_hist[t_idx] = row
 

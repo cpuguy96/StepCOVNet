@@ -43,11 +43,18 @@ class SelectionDatasetConfig:
         use_density_input: Include normalized chart step density aux feature.
         use_mert_accent_input: Include 6 MERT-native norm, 2s contrast, attack,
             and sustain aux features preserved prior to RMS normalization.
-        use_motif_input: Include 40 causal phrase-MERT motif retrieval aux
-            features (match metadata, retrieved arrow & L<->R mirror, and
-            previous-step alignment flags).
+        use_motif_input: Include causal phrase-MERT motif retrieval aux features
+            (40 dims for ``motif_version=1``, 84 dims for ``motif_version=2``).
+        motif_version: Motif feature schema version (``1``: single-best audio
+            match; ``2``: top-``K`` prev-aligned reranking + Klein-4 transform
+            + prev-2 alignment + shorter-lag fallback).
         motif_min_lag_beats: Minimum causal lag in beats for motif retrieval.
         motif_min_sim: Minimum phrase cosine similarity to accept a motif match.
+        motif_top_k: Candidate pool size ``K`` for Motif v2 prev-aligned
+            reranking (ignored when ``motif_version=1``).
+        motif_fallback_min_lag_beats: Shorter causal lag floor (e.g. ``2.0``
+            beats) queried by Motif v2 only when a step has no match at
+            ``motif_min_lag_beats`` (``0.0`` disables fallback).
         motif_dropout_prob: Training-only probability of zeroing the motif aux
             slice per example to prevent over-reliance during free-run decoding.
         ddcl_audio_steps: Past and future step counts for DDCL ConvLSTM branches.
@@ -81,8 +88,11 @@ class SelectionDatasetConfig:
     use_density_input: bool = False
     use_mert_accent_input: bool = False
     use_motif_input: bool = False
+    motif_version: int = 1
     motif_min_lag_beats: float = 4.0
     motif_min_sim: float = 0.75
+    motif_top_k: int = constants.DEFAULT_MOTIF_TOP_K
+    motif_fallback_min_lag_beats: float = 2.0
     motif_dropout_prob: float = 0.0
     ddcl_audio_steps: int = constants.DDCL_AUDIO_STEPS
     max_train_songs: int = -1
@@ -153,6 +163,12 @@ class SelectionDatasetConfig:
                 f"audio_cache_dtype must be 'float16' or 'float32', "
                 f"got {self.audio_cache_dtype!r}"
             )
+        self.motif_version = int(self.motif_version)
+        if self.motif_version not in constants.VALID_MOTIF_VERSIONS:
+            raise ValueError(
+                f"motif_version must be in {constants.VALID_MOTIF_VERSIONS}, "
+                f"got {self.motif_version}"
+            )
         self.motif_min_lag_beats = float(self.motif_min_lag_beats)
         if self.motif_min_lag_beats <= 0.0:
             raise ValueError(
@@ -163,11 +179,41 @@ class SelectionDatasetConfig:
             raise ValueError(
                 f"motif_min_sim must be in [0, 1), got {self.motif_min_sim}"
             )
+        self.motif_top_k = int(self.motif_top_k)
+        if self.motif_top_k < 1:
+            raise ValueError(f"motif_top_k must be >= 1, got {self.motif_top_k}")
+        self.motif_fallback_min_lag_beats = float(self.motif_fallback_min_lag_beats)
+        if self.motif_fallback_min_lag_beats < 0.0:
+            raise ValueError(
+                "motif_fallback_min_lag_beats must be >= 0, "
+                f"got {self.motif_fallback_min_lag_beats}"
+            )
         self.motif_dropout_prob = float(self.motif_dropout_prob)
         if not 0.0 <= self.motif_dropout_prob <= 1.0:
             raise ValueError(
                 f"motif_dropout_prob must be in [0, 1], got {self.motif_dropout_prob}"
             )
+
+    @property
+    def motif_feature_dim(self) -> int:
+        """Return active motif feature width for ``motif_version``."""
+        return (
+            constants.MOTIF_V2_FEATURE_DIM
+            if self.motif_version >= 2
+            else constants.MOTIF_FEATURE_DIM
+        )
+
+    @property
+    def active_motif_top_k(self) -> int:
+        """Return candidate count ``K`` used when building ``CausalMotifIndex``."""
+        return self.motif_top_k if self.motif_version >= 2 else 1
+
+    @property
+    def active_motif_fallback_min_lag_beats(self) -> float | None:
+        """Return optional half-bar fallback lag floor for ``CausalMotifIndex``."""
+        if self.motif_version >= 2 and self.motif_fallback_min_lag_beats > 0.0:
+            return self.motif_fallback_min_lag_beats
+        return None
 
     @property
     def aux_dim(self) -> int:
@@ -186,7 +232,7 @@ class SelectionDatasetConfig:
         if self.use_mert_accent_input:
             dim += constants.MERT_ACCENT_DIM
         if self.use_motif_input:
-            dim += constants.MOTIF_FEATURE_DIM
+            dim += self.motif_feature_dim
         return dim
 
     @property
@@ -239,7 +285,7 @@ class SelectionDatasetConfig:
             offset += 1
         if self.use_mert_accent_input:
             offset += constants.MERT_ACCENT_DIM
-        return (offset, offset + constants.MOTIF_FEATURE_DIM)
+        return (offset, offset + self.motif_feature_dim)
 
     @property
     def audio_aux_indices(self) -> tuple[int, ...]:
@@ -335,6 +381,8 @@ class SelectionModelConfig:
         use_ddcl_target_aux_skip: Project target-step ``aux[:, -1, :]`` through
             a direct residual linear branch into DDCL's fusion MLP so motif,
             accent, and hold-state cues bypass the LSTM bottleneck.
+        ddcl_target_aux_skip_dim: Hidden width of the DDCL target-aux skip
+            projection (default ``64``).
         d_model: Transformer width for ITGPT (``256``).
         n_heads: Attention head count for ITGPT (``8``).
         n_audio_layers: Self-attention layers over per-step encoded audio (``2``).
@@ -383,6 +431,7 @@ class SelectionModelConfig:
     use_cnn_audio: bool = False
     use_ddcl_future_rhythm: bool = False
     use_ddcl_target_aux_skip: bool = False
+    ddcl_target_aux_skip_dim: int = 64
     d_model: int = 256
     n_heads: int = 8
     n_audio_layers: int = 2
@@ -416,6 +465,12 @@ class SelectionModelConfig:
             int(self.convlstm_filters[1]),
         )
         self.fc_dims = (int(self.fc_dims[0]), int(self.fc_dims[1]))
+        self.ddcl_target_aux_skip_dim = int(self.ddcl_target_aux_skip_dim)
+        if self.ddcl_target_aux_skip_dim < 1:
+            raise ValueError(
+                "ddcl_target_aux_skip_dim must be >= 1, "
+                f"got {self.ddcl_target_aux_skip_dim}"
+            )
         if self.d_model % self.n_heads != 0:
             raise ValueError(
                 f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})"
