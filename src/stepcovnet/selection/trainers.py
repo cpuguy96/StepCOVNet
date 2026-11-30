@@ -474,6 +474,15 @@ def train_selection(
                 aux_t = batch["aux"].to(target_device, non_blocking=True)
                 targets_t = batch["targets"].to(target_device, non_blocking=True)
 
+                motif_sl = ds_cfg.motif_slice
+                if motif_sl is not None and ds_cfg.motif_dropout_prob > 0.0:
+                    m_keep = (
+                        torch.rand((aux_t.shape[0], 1, 1), device=target_device)
+                        >= float(ds_cfg.motif_dropout_prob)
+                    ).to(aux_t.dtype)
+                    aux_t = aux_t.clone()
+                    aux_t[:, :, motif_sl[0] : motif_sl[1]] *= m_keep
+
                 step_aux_t = aux_t
                 if is_itgpt and mc_cfg.history_dropout_max > 0.0:
                     warm = max(1, int(mc_cfg.history_dropout_warmup_steps))

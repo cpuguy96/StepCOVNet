@@ -12,7 +12,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet import metrics, runtime
-from stepcovnet.selection import config, constants, datasets, hold_state, models
+from stepcovnet.selection import config, constants, datasets, hold_state, models, motif
 
 
 def _apply_itgpt_repetition_penalty(
@@ -307,7 +307,13 @@ def predict_chart_logits(
     prev_seq[0] = constants.START_TOKEN_ID
     if n > 1:
         prev_seq[1:] = chart.arrow_codes[:-1]
-    aux_seq = datasets.build_aux_features(chart, ds, mirror_mode=0)
+    aux_seq = datasets.build_aux_features(
+        chart,
+        ds,
+        mirror_mode=0,
+        audio_corruption=audio_corruption,
+        corruption_seed=corruption_seed,
+    )
 
     if mc.model_type == constants.MODEL_TYPE_DDC:
         prev_t = torch.from_numpy(prev_seq[np.newaxis, :]).to(device)
@@ -757,6 +763,15 @@ def generate_chart_autoregressive(
     has_active = np.zeros((constants.N_PANELS,), dtype=bool)
     hold_sl = ds.hold_state_slice
     recency_sl = ds.panel_recency_slice
+    motif_sl = ds.motif_slice
+    motif_idx = (
+        chart.get_motif_index(
+            min_lag_beats=ds.motif_min_lag_beats,
+            min_sim=ds.motif_min_sim,
+        )
+        if motif_sl is not None
+        else None
+    )
 
     def _aux_row(t_idx: int) -> np.ndarray:
         row = aux_base[t_idx].copy()
@@ -765,6 +780,13 @@ def generate_chart_autoregressive(
         if recency_sl is not None:
             row[recency_sl[0] : recency_sl[1]] = hold_state.panel_recency_features(
                 last_active_beat, has_active, float(chart.beats[t_idx])
+            )
+        if motif_sl is not None and motif_idx is not None:
+            row[motif_sl[0] : motif_sl[1]] = motif.motif_features_for_step(
+                t_idx,
+                generated,
+                motif_idx,
+                min_sim=ds.motif_min_sim,
             )
         return row
 

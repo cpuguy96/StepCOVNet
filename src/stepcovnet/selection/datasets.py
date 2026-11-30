@@ -16,7 +16,7 @@ from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddc import features as ddc_features
 from stepcovnet.ddcl import slots as ddcl_slots
-from stepcovnet.selection import config, constants, hold_state
+from stepcovnet.selection import config, constants, hold_state, motif
 
 
 class _SongAudioCache:
@@ -116,6 +116,18 @@ class SelectionChart:
         repr=False,
         compare=False,
     )
+    _mert_accent_cache: tuple[int, np.ndarray] | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    _motif_index_cache: tuple[tuple[float, float], motif.CausalMotifIndex] | None = (
+        dataclasses.field(
+            default=None,
+            repr=False,
+            compare=False,
+        )
+    )
 
     @property
     def n_steps(self) -> int:
@@ -131,6 +143,99 @@ class SelectionChart:
         if self._song_audio_loader is None:
             return None
         return self._song_audio_loader()
+
+    def get_mert_accent_features(
+        self,
+        *,
+        radius: int = constants.DDCL_AUDIO_RADIUS,
+        audio_corruption: str = constants.GROUNDING_NONE,
+        corruption_seed: int = 0,
+    ) -> np.ndarray:
+        """Return ``(N, 6)`` MERT-native norm/attack/sustain features, cached when clean.
+
+        Args:
+            radius: Frame radius for pre/post attack windows.
+            audio_corruption: Grounding mode (``"none"``, ``"shuffle"``, ``"zeros"``).
+            corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
+
+        Returns:
+            Float32 array of shape ``(N, MERT_ACCENT_DIM)``.
+        """
+        mode = str(audio_corruption).strip().lower()
+        r_key = int(radius)
+        if mode == constants.GROUNDING_NONE:
+            cached = self._mert_accent_cache
+            if cached is not None and cached[0] == r_key:
+                return cached[1]
+            arr = motif.compute_mert_accent_features(
+                self.load_song_audio(),
+                self.times_sec,
+                radius=r_key,
+                audio_corruption=mode,
+            )
+            arr.setflags(write=False)
+            self._mert_accent_cache = (r_key, arr)
+            return arr
+        return motif.compute_mert_accent_features(
+            self.load_song_audio(),
+            self.times_sec,
+            radius=r_key,
+            audio_corruption=mode,
+            corruption_seed=corruption_seed,
+        )
+
+    def get_motif_index(
+        self,
+        *,
+        min_lag_beats: float = motif.DEFAULT_MOTIF_MIN_LAG_BEATS,
+        min_sim: float = motif.DEFAULT_MOTIF_MIN_SIM,
+        audio_corruption: str = constants.GROUNDING_NONE,
+        corruption_seed: int = 0,
+    ) -> motif.CausalMotifIndex:
+        """Return causal phrase-MERT motif pointers for this chart, cached when clean.
+
+        Args:
+            min_lag_beats: Minimum causal lag in beats.
+            min_sim: Minimum phrase cosine similarity to accept a match.
+            audio_corruption: Grounding mode (``"none"``, ``"shuffle"``, ``"zeros"``).
+            corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
+
+        Returns:
+            :class:`motif.CausalMotifIndex` for this chart.
+        """
+        mode = str(audio_corruption).strip().lower()
+        key = (float(min_lag_beats), float(min_sim))
+        if mode == constants.GROUNDING_NONE:
+            cached = self._motif_index_cache
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            idx = motif.compute_causal_motif_index(
+                self.load_song_audio(),
+                self.times_sec,
+                self.beats,
+                self.beat_phase,
+                self.delta_beat_prev,
+                self.delta_beat_next,
+                self.bpm,
+                min_lag_beats=key[0],
+                min_sim=key[1],
+                audio_corruption=mode,
+            )
+            self._motif_index_cache = (key, idx)
+            return idx
+        return motif.compute_causal_motif_index(
+            self.load_song_audio(),
+            self.times_sec,
+            self.beats,
+            self.beat_phase,
+            self.delta_beat_prev,
+            self.delta_beat_next,
+            self.bpm,
+            min_lag_beats=key[0],
+            min_sim=key[1],
+            audio_corruption=mode,
+            corruption_seed=corruption_seed,
+        )
 
 
 def _limit_songs(
@@ -228,14 +333,19 @@ def build_aux_features(
     dataset_config: config.SelectionDatasetConfig,
     *,
     mirror_mode: int = 0,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
 ) -> np.ndarray:
     """Build per-step auxiliary scalar feature matrix ``(N, aux_dim)``.
 
     Args:
         chart: Loaded :class:`SelectionChart`.
         dataset_config: Feature flags controlling included columns.
-        mirror_mode: Optional mirror symmetry applied to ``hold_states`` and
-            ``panel_recency`` when enabled.
+        mirror_mode: Optional mirror symmetry applied to ``hold_states``,
+            ``panel_recency``, and causal ``motif`` features when enabled.
+        audio_corruption: Grounding corruption mode applied to audio-derived
+            ``mert_accent`` and ``motif`` columns.
+        corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
 
     Returns:
         Float32 array of shape ``(N, dataset_config.aux_dim)``.
@@ -271,6 +381,27 @@ def build_aux_features(
             (n, 1), min(float(chart.density), 8.0) / 8.0, dtype=np.float32
         )
         cols.append(density_col)
+    if dataset_config.use_mert_accent_input:
+        accent = chart.get_mert_accent_features(
+            radius=dataset_config.audio_radius,
+            audio_corruption=audio_corruption,
+            corruption_seed=corruption_seed,
+        )
+        cols.append(accent)
+    if dataset_config.use_motif_input:
+        motif_idx = chart.get_motif_index(
+            min_lag_beats=dataset_config.motif_min_lag_beats,
+            min_sim=dataset_config.motif_min_sim,
+            audio_corruption=audio_corruption,
+            corruption_seed=corruption_seed,
+        )
+        mirrored_codes = hold_state.mirror_arrow_codes(chart.arrow_codes, mirror_mode)
+        motif_feats = motif.compute_motif_features_sequence(
+            mirrored_codes,
+            motif_idx,
+            min_sim=dataset_config.motif_min_sim,
+        )
+        cols.append(motif_feats)
     return np.concatenate(cols, axis=-1).astype(np.float32, copy=False)
 
 
@@ -732,7 +863,13 @@ def build_ddcl_step_examples(
     n = chart.n_steps
 
     codes = hold_state.mirror_arrow_codes(chart.arrow_codes, mirror_mode)
-    chart_aux = build_aux_features(chart, dataset_config, mirror_mode=mirror_mode)
+    chart_aux = build_aux_features(
+        chart,
+        dataset_config,
+        mirror_mode=mirror_mode,
+        audio_corruption=audio_corruption,
+        corruption_seed=corruption_seed,
+    )
 
     # Full shifted previous-token sequence: prev_seq[t] is input token for step t.
     prev_seq = np.empty((n,), dtype=np.int64)

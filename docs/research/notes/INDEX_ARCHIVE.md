@@ -1,11 +1,12 @@
 # Discussion notes archive
 
-Complete index of all **137** discussion notes stored under `docs/research/notes/`.
+Complete index of all **138** discussion notes stored under `docs/research/notes/`.
 
 Back to [DISCUSSION_NOTES.md](../DISCUSSION_NOTES.md).
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261130-01](NOTE-20261130-01.md) | 2026-11-30 01:36:47 | Causal Phrase-MERT Motif Retrieval + MERT-Native Accent Cues Shatter the Stage-2 Ceiling (`+7.64 pp` Top-1, `2×` JumpAcc, `0.6345` Single Model > `0.5760` 8-Model Ensemble) |
 | [NOTE-20261129-08](NOTE-20261129-08.md) | 2026-11-29 21:02:42 | Unweighted vs. `1.5×` Note-Kind Aux, Live `2.25×` Speedups, & Final Stage-2 All-PAD Ensemble Frontier |
 | [NOTE-20261129-07](NOTE-20261129-07.md) | 2026-11-29 19:22:24 | Fix #1 + Fix #2 Verification — `context_len=128` + Marginal Note-Kind Aux Lifts `HoldAcc` (`+1.37 pp`), `challenge` Hold (`+2.26 pp`), & `itl_online_2026` (`+0.40 pp`), Plus Stage-2 I/O Speedups |
 | [NOTE-20261129-06](NOTE-20261129-06.md) | 2026-11-29 17:00:00 | Real-World Joint All-PAD `94v` Error Audit — Why `itl_online_2026` (`40.2%` of errors) & `challenge` `0.26–1.01` beat-gap holds/jumps drive the remaining headroom |

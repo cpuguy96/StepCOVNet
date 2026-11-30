@@ -75,6 +75,8 @@ DDCL_CONTEXT_LEN = 64
 DDCL_AUDIO_RADIUS = 7  # 15 frames (140 ms) centered on each step
 DDCL_AUDIO_STEPS = 8  # 8 past + 8 future step windows in ConvLSTM branches
 DDCL_FUTURE_RHYTHM_DIM = 3  # delta_beat_prev, delta_beat_next, beat_phase
+MERT_ACCENT_DIM = 6  # norm, 2s contrast, attack diff/1-cos, sustain norm ratio/cos
+MOTIF_FEATURE_DIM = 40  # 3 meta + 16 exact bag + 16 L<->R bag + 5 prev-step match flags
 ITGPT_CONTEXT_LEN = 500
 ITGPT_AUDIO_RADIUS = 10  # 21 frames (200 ms) centered on each step (ITGPT §5.4)
 ITGPT_PROPHETNET_HORIZONS = 4  # t, t+1, t+2, t+3
@@ -156,7 +158,14 @@ NOTE_KIND_NAMES: tuple[str, ...] = (
 
 
 def _build_arrow_note_kind_table(digits: np.ndarray) -> np.ndarray:
-    """Partition all 256 arrow codes into 5 mutually exclusive note kinds."""
+    """Partition all 256 arrow codes into 5 mutually exclusive note kinds.
+
+    Args:
+        digits: Base-4 digit table of shape ``(256, 4)``.
+
+    Returns:
+        Int64 array of shape ``(256,)`` mapping each arrow code to ``0..4``.
+    """
     has_hs = np.any(digits == 2, axis=-1)
     has_he = np.any(digits == 3, axis=-1)
     n_tap = np.sum(digits == 1, axis=-1)

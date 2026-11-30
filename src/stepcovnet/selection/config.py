@@ -41,6 +41,15 @@ class SelectionDatasetConfig:
             ``log1p(beats_since_last_active)`` input state.
         use_difficulty_input: Include chart meter and BPM conditioning features.
         use_density_input: Include normalized chart step density aux feature.
+        use_mert_accent_input: Include 6 MERT-native norm, 2s contrast, attack,
+            and sustain aux features preserved prior to RMS normalization.
+        use_motif_input: Include 40 causal phrase-MERT motif retrieval aux
+            features (match metadata, retrieved arrow & L<->R mirror, and
+            previous-step alignment flags).
+        motif_min_lag_beats: Minimum causal lag in beats for motif retrieval.
+        motif_min_sim: Minimum phrase cosine similarity to accept a motif match.
+        motif_dropout_prob: Training-only probability of zeroing the motif aux
+            slice per example to prevent over-reliance during free-run decoding.
         ddcl_audio_steps: Past and future step counts for DDCL ConvLSTM branches.
         max_train_songs: Cap unique training songs (``-1`` keeps all).
         max_val_songs: Cap unique validation songs (``-1`` keeps all).
@@ -70,6 +79,11 @@ class SelectionDatasetConfig:
     use_panel_recency_input: bool = False
     use_difficulty_input: bool = False
     use_density_input: bool = False
+    use_mert_accent_input: bool = False
+    use_motif_input: bool = False
+    motif_min_lag_beats: float = 4.0
+    motif_min_sim: float = 0.75
+    motif_dropout_prob: float = 0.0
     ddcl_audio_steps: int = constants.DDCL_AUDIO_STEPS
     max_train_songs: int = -1
     max_val_songs: int = -1
@@ -139,6 +153,21 @@ class SelectionDatasetConfig:
                 f"audio_cache_dtype must be 'float16' or 'float32', "
                 f"got {self.audio_cache_dtype!r}"
             )
+        self.motif_min_lag_beats = float(self.motif_min_lag_beats)
+        if self.motif_min_lag_beats <= 0.0:
+            raise ValueError(
+                f"motif_min_lag_beats must be > 0, got {self.motif_min_lag_beats}"
+            )
+        self.motif_min_sim = float(self.motif_min_sim)
+        if not 0.0 <= self.motif_min_sim < 1.0:
+            raise ValueError(
+                f"motif_min_sim must be in [0, 1), got {self.motif_min_sim}"
+            )
+        self.motif_dropout_prob = float(self.motif_dropout_prob)
+        if not 0.0 <= self.motif_dropout_prob <= 1.0:
+            raise ValueError(
+                f"motif_dropout_prob must be in [0, 1], got {self.motif_dropout_prob}"
+            )
 
     @property
     def aux_dim(self) -> int:
@@ -154,6 +183,10 @@ class SelectionDatasetConfig:
             dim += 2  # normalized meter, normalized bpm
         if self.use_density_input:
             dim += 1  # normalized chart step density
+        if self.use_mert_accent_input:
+            dim += constants.MERT_ACCENT_DIM
+        if self.use_motif_input:
+            dim += constants.MOTIF_FEATURE_DIM
         return dim
 
     @property
@@ -175,10 +208,44 @@ class SelectionDatasetConfig:
         return (offset, offset + constants.N_PANELS)
 
     @property
+    def mert_accent_slice(self) -> tuple[int, int] | None:
+        """Column slice ``(start, end)`` of MERT accent aux features, or ``None``."""
+        if not self.use_mert_accent_input:
+            return None
+        offset = 2 + (1 if self.use_beat_phase else 0)
+        if self.use_hold_state_input:
+            offset += constants.N_PANELS
+        if self.use_panel_recency_input:
+            offset += constants.N_PANELS
+        if self.use_difficulty_input:
+            offset += 2
+        if self.use_density_input:
+            offset += 1
+        return (offset, offset + constants.MERT_ACCENT_DIM)
+
+    @property
+    def motif_slice(self) -> tuple[int, int] | None:
+        """Column slice ``(start, end)`` of causal motif aux features, or ``None``."""
+        if not self.use_motif_input:
+            return None
+        offset = 2 + (1 if self.use_beat_phase else 0)
+        if self.use_hold_state_input:
+            offset += constants.N_PANELS
+        if self.use_panel_recency_input:
+            offset += constants.N_PANELS
+        if self.use_difficulty_input:
+            offset += 2
+        if self.use_density_input:
+            offset += 1
+        if self.use_mert_accent_input:
+            offset += constants.MERT_ACCENT_DIM
+        return (offset, offset + constants.MOTIF_FEATURE_DIM)
+
+    @property
     def audio_aux_indices(self) -> tuple[int, ...]:
         """Non-autoregressive aux column indices safe for bidirectional audio encoding."""
         excluded: set[int] = set()
-        for sl in (self.hold_state_slice, self.panel_recency_slice):
+        for sl in (self.hold_state_slice, self.panel_recency_slice, self.motif_slice):
             if sl is not None:
                 excluded.update(range(sl[0], sl[1]))
         return tuple(i for i in range(self.aux_dim) if i not in excluded)
@@ -265,6 +332,9 @@ class SelectionModelConfig:
         use_ddcl_future_rhythm: Fuse future placement-known rhythm scalars
             (``delta_beat_prev``, ``delta_beat_next``, ``beat_phase``) over
             ``ddcl_audio_steps`` future steps in DDCL.
+        use_ddcl_target_aux_skip: Project target-step ``aux[:, -1, :]`` through
+            a direct residual linear branch into DDCL's fusion MLP so motif,
+            accent, and hold-state cues bypass the LSTM bottleneck.
         d_model: Transformer width for ITGPT (``256``).
         n_heads: Attention head count for ITGPT (``8``).
         n_audio_layers: Self-attention layers over per-step encoded audio (``2``).
@@ -312,6 +382,7 @@ class SelectionModelConfig:
     lstm_dropout: float = 0.2
     use_cnn_audio: bool = False
     use_ddcl_future_rhythm: bool = False
+    use_ddcl_target_aux_skip: bool = False
     d_model: int = 256
     n_heads: int = 8
     n_audio_layers: int = 2

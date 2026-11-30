@@ -2189,5 +2189,214 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                 self.assertEqual(gen.shape, (val_charts[0].n_steps,))
 
 
+class MotifAccentIntegrationTest(unittest.TestCase):
+    def test_config_slices_validation_and_json_roundtrip(self) -> None:
+        ds = config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type="mert",
+            use_beat_phase=True,
+            use_hold_state_input=True,
+            use_panel_recency_input=True,
+            use_difficulty_input=True,
+            use_density_input=True,
+            use_mert_accent_input=True,
+            use_motif_input=True,
+            motif_min_lag_beats=4.0,
+            motif_min_sim=0.80,
+            motif_dropout_prob=0.25,
+        )
+        # 2 + 1 + 4 + 4 + 2 + 1 + 6 + 40 = 60
+        self.assertEqual(ds.aux_dim, 60)
+        self.assertEqual(ds.mert_accent_slice, (14, 20))
+        self.assertEqual(ds.motif_slice, (20, 60))
+        # Bidirectional audio_aux_indices includes mert_accent (non-causal)
+        # and excludes causal hold_state, panel_recency, and motif slices.
+        aud_idx = set(ds.audio_aux_indices)
+        for col in range(14, 20):
+            self.assertIn(col, aud_idx)
+        for col in range(20, 60):
+            self.assertNotIn(col, aud_idx)
+
+        exp = config.SelectionExperimentConfig(
+            dataset=ds,
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDCL,
+                use_ddcl_future_rhythm=True,
+                use_ddcl_target_aux_skip=True,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "cfg.json"
+            exp.to_json(p)
+            loaded = config.SelectionExperimentConfig.from_json(p)
+            self.assertTrue(loaded.dataset.use_mert_accent_input)
+            self.assertTrue(loaded.dataset.use_motif_input)
+            self.assertAlmostEqual(loaded.dataset.motif_min_sim, 0.80)
+            self.assertAlmostEqual(loaded.dataset.motif_dropout_prob, 0.25)
+            self.assertTrue(loaded.model.use_ddcl_target_aux_skip)
+
+        with self.assertRaises(ValueError):
+            config.SelectionDatasetConfig(
+                training_index_path="idx.json", motif_min_lag_beats=0.0
+            )
+        with self.assertRaises(ValueError):
+            config.SelectionDatasetConfig(
+                training_index_path="idx.json", motif_min_sim=1.0
+            )
+        with self.assertRaises(ValueError):
+            config.SelectionDatasetConfig(
+                training_index_path="idx.json", motif_dropout_prob=1.5
+            )
+
+    def test_ddcl_motif_accent_train_eval_grounding_freerun_and_ensemble(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            index_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True
+            )
+            out_dir = root / "ddcl_motif_accent"
+            exp = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(index_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=3,
+                    context_len=16,
+                    ddcl_audio_steps=4,
+                    use_beat_phase=True,
+                    use_hold_state_input=True,
+                    use_panel_recency_input=True,
+                    use_difficulty_input=True,
+                    use_density_input=True,
+                    use_mert_accent_input=True,
+                    use_motif_input=True,
+                    motif_min_lag_beats=2.0,
+                    motif_min_sim=0.5,
+                    motif_dropout_prob=0.5,
+                    batch_size=4,
+                    audio_cache_dtype="float16",
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDCL,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    convlstm_filters=(4, 8),
+                    fc_dims=(16, 16),
+                    fc_dropout=0.0,
+                    lstm_dropout=0.0,
+                    use_ddcl_future_rhythm=True,
+                    use_ddcl_target_aux_skip=True,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    note_kind_aux_loss_weight=0.2,
+                    note_kind_class_weights=(1.0, 1.5, 1.5, 1.0, 1.0),
+                    model_output_dir=str(out_dir),
+                ),
+            )
+            val_charts = datasets.load_selection_split(exp.dataset, split="val")
+            aux_clean = datasets.build_aux_features(val_charts[0], exp.dataset)
+            aux_zeros = datasets.build_aux_features(
+                val_charts[0], exp.dataset, audio_corruption="zeros"
+            )
+            self.assertEqual(aux_clean.shape[1], exp.dataset.aux_dim)
+            acc_sl = exp.dataset.mert_accent_slice
+            mot_sl = exp.dataset.motif_slice
+            assert acc_sl is not None and mot_sl is not None
+            np.testing.assert_array_equal(aux_zeros[:, acc_sl[0] : acc_sl[1]], 0.0)
+            np.testing.assert_array_equal(aux_zeros[:, mot_sl[0] : mot_sl[1]], 0.0)
+
+            # Verify cached clean lookup returns identical object on second call.
+            acc_1 = val_charts[0].get_mert_accent_features(radius=3)
+            acc_2 = val_charts[0].get_mert_accent_features(radius=3)
+            self.assertIs(acc_1, acc_2)
+            idx_1 = val_charts[0].get_motif_index(min_lag_beats=2.0, min_sim=0.5)
+            idx_2 = val_charts[0].get_motif_index(min_lag_beats=2.0, min_sim=0.5)
+            self.assertIs(idx_1, idx_2)
+
+            summary = trainers.train_selection(exp, device="cpu", precision="fp32")
+            self.assertTrue(np.isfinite(summary["best_val_loss"]))
+
+            # Verify motif_dropout_prob=1.0 actually zeroes motif columns during
+            # training so target_aux_proj[:, mot_lo:mot_hi] receives zero gradient.
+            exp_drop0 = config.SelectionExperimentConfig.from_dict(exp.as_dict())
+            exp_drop0.dataset.motif_min_sim = 0.0
+            exp_drop0.dataset.motif_dropout_prob = 0.0
+            exp_drop0.run.weight_decay = 0.0
+            exp_drop0.run.model_output_dir = str(root / "ddcl_md0")
+            exp_drop1 = config.SelectionExperimentConfig.from_dict(exp.as_dict())
+            exp_drop1.dataset.motif_min_sim = 0.0
+            exp_drop1.dataset.motif_dropout_prob = 1.0
+            exp_drop1.run.weight_decay = 0.0
+            exp_drop1.run.model_output_dir = str(root / "ddcl_md1")
+            trainers.train_selection(exp_drop0, device="cpu", precision="fp32")
+            trainers.train_selection(exp_drop1, device="cpu", precision="fp32")
+            m0, _, _ = models.load_selection_checkpoint(
+                root / "ddcl_md0" / "last.pt", device="cpu"
+            )
+            m1, _, _ = models.load_selection_checkpoint(
+                root / "ddcl_md1" / "last.pt", device="cpu"
+            )
+            assert isinstance(m0, models.DdclSelectionModel)
+            assert isinstance(m1, models.DdclSelectionModel)
+            self.assertIsNotNone(m0.target_aux_proj)
+            assert m0.target_aux_proj is not None and m1.target_aux_proj is not None
+            self.assertEqual(m0.target_aux_proj.weight.shape, (64, exp.dataset.aux_dim))
+            self.assertFalse(
+                torch.allclose(
+                    m0.target_aux_proj.weight[:, mot_sl[0] : mot_sl[1]],
+                    m1.target_aux_proj.weight[:, mot_sl[0] : mot_sl[1]],
+                )
+            )
+
+            # Full grounding + free-run generation check.
+            trained, loaded_exp, _ = models.load_selection_checkpoint(
+                out_dir / "best.pt", device="cpu"
+            )
+            g_rep = evaluation.diagnose_selection_grounding(
+                trained, val_charts, loaded_exp, device=torch.device("cpu")
+            )
+            self.assertTrue(np.isfinite(g_rep["modes"]["none"]["micro"]["loss"]))
+            self.assertTrue(np.isfinite(g_rep["modes"]["zeros"]["micro"]["loss"]))
+
+            # Free-run generation must NOT depend on chart.arrow_codes (causal only!).
+            ch_gt = val_charts[0]
+            ch_zero_arrows = dataclasses.replace(
+                ch_gt, arrow_codes=np.zeros_like(ch_gt.arrow_codes)
+            )
+            gen_a = evaluation.generate_chart_autoregressive(
+                trained, ch_gt, loaded_exp, device=torch.device("cpu"), greedy=True
+            )
+            gen_b = evaluation.generate_chart_autoregressive(
+                trained,
+                ch_zero_arrows,
+                loaded_exp,
+                device=torch.device("cpu"),
+                greedy=True,
+            )
+            np.testing.assert_array_equal(gen_a, gen_b)
+
+            # Ensemble free-run with motif-enabled checkpoint runs cleanly.
+            ens_state = eval_selection_ensemble._init_member_state(
+                trained, loaded_exp, ch_zero_arrows, device=torch.device("cpu")
+            )
+            self.assertIsNotNone(ens_state.motif_idx)
+            ens_logits = eval_selection_ensemble._step_member_logits(
+                ens_state,
+                0,
+                generated=[],
+                holding=np.zeros((constants.N_PANELS,), dtype=np.float32),
+                last_active_beat=np.zeros((constants.N_PANELS,), dtype=np.float64),
+                has_active=np.zeros((constants.N_PANELS,), dtype=bool),
+                device=torch.device("cpu"),
+            )
+            self.assertEqual(ens_logits.shape, (constants.N_ARROW_CLASSES,))
+            self.assertTrue(np.all(np.isfinite(ens_logits)))
+
+
 if __name__ == "__main__":
     unittest.main()

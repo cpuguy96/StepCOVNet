@@ -283,7 +283,15 @@ class _DdclFutureRhythmBranch(nn.Module):
 
 
 def _match_audio_dtype(audio: torch.Tensor, target_dtype: torch.dtype) -> torch.Tensor:
-    """Promote mismatched audio tensors outside autocast without breaking fp16 H2D."""
+    """Promote mismatched audio tensors outside autocast without breaking fp16 H2D.
+
+    Args:
+        audio: Input audio tensor.
+        target_dtype: Reference tensor dtype to match outside autocast.
+
+    Returns:
+        Audio tensor with compatible floating dtype.
+    """
     dev_type = (
         audio.device.type
         if audio.device.type in ("cuda", "cpu", "tpu", "xla")
@@ -319,6 +327,9 @@ class DdclSelectionModel(nn.Module):
         use_cnn_audio: Use center-step CNN instead of branched ConvLSTM.
         use_future_rhythm: Fuse a dedicated future-rhythm branch over ``K``
             future placement steps.
+        use_target_aux_skip: Project target-step ``aux[:, -1, :]`` directly
+            into the fusion MLP so motif, accent, and hold-state cues bypass
+            the LSTM bottleneck.
     """
 
     bag_table: torch.Tensor
@@ -338,6 +349,7 @@ class DdclSelectionModel(nn.Module):
         use_bag_of_arrows: bool = True,
         use_cnn_audio: bool = False,
         use_future_rhythm: bool = False,
+        use_target_aux_skip: bool = False,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -347,6 +359,7 @@ class DdclSelectionModel(nn.Module):
         self.use_bag_of_arrows = bool(use_bag_of_arrows)
         self.use_cnn_audio = bool(use_cnn_audio)
         self.use_future_rhythm = bool(use_future_rhythm)
+        self.use_target_aux_skip = bool(use_target_aux_skip)
 
         if self.use_bag_of_arrows:
             self.register_buffer(
@@ -406,8 +419,20 @@ class DdclSelectionModel(nn.Module):
             )
             future_rhythm_dim = 64
 
+        self.target_aux_proj: nn.Linear | None = None
+        self.target_aux_drop: nn.Dropout | None = None
+        target_aux_dim = 0
+        if self.use_target_aux_skip:
+            target_aux_dim = 64
+            self.target_aux_proj = nn.Linear(self.aux_dim, target_aux_dim)
+            self.target_aux_drop = nn.Dropout(float(lstm_dropout))
+            _init_module(self.target_aux_proj)
+
         fc0, fc1 = int(fc_dims[0]), int(fc_dims[1])
-        self.fc0 = nn.Linear(self.lstm_units + audio_flat_dim + future_rhythm_dim, fc0)
+        self.fc0 = nn.Linear(
+            self.lstm_units + audio_flat_dim + future_rhythm_dim + target_aux_dim,
+            fc0,
+        )
         self.drop0 = nn.Dropout(float(fc_dropout))
         self.fc1 = nn.Linear(fc0, fc1)
         self.drop1 = nn.Dropout(float(fc_dropout))
@@ -464,6 +489,10 @@ class DdclSelectionModel(nn.Module):
         if self.future_rhythm_branch is not None:
             assert future_rhythm is not None
             parts.append(self.future_rhythm_branch(future_rhythm))
+        if self.target_aux_proj is not None and self.target_aux_drop is not None:
+            parts.append(
+                self.target_aux_drop(nn_func.gelu(self.target_aux_proj(aux[:, -1, :])))
+            )
 
         fused = torch.cat(parts, dim=-1)
         h = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
@@ -1780,6 +1809,7 @@ def build_selection_model(
             use_bag_of_arrows=mc.use_bag_of_arrows,
             use_cnn_audio=mc.use_cnn_audio,
             use_future_rhythm=mc.use_ddcl_future_rhythm,
+            use_target_aux_skip=mc.use_ddcl_target_aux_skip,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
         return ItgptSelectionModel(

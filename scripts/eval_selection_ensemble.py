@@ -35,6 +35,7 @@ from stepcovnet.selection import (  # noqa: E402
     evaluation,
     hold_state,
     models,
+    motif,
     playability,
 )
 
@@ -437,6 +438,7 @@ class _EnsembleMemberState:
         aux_hist: Causal step-by-step auxiliary matrix ``(N, aux_dim)``.
         step_audio_full: Optional pre-gathered step audio windows.
         pre_audio_ctx: Optional pre-encoded ITGPT audio context tensor.
+        motif_idx: Optional precomputed causal phrase-MERT motif index.
         ddc_hidden: Optional incremental LSTM state for DDC models.
     """
 
@@ -447,6 +449,7 @@ class _EnsembleMemberState:
     aux_hist: np.ndarray
     step_audio_full: np.ndarray | None
     pre_audio_ctx: torch.Tensor | None
+    motif_idx: motif.CausalMotifIndex | None = None
     ddc_hidden: tuple[torch.Tensor, torch.Tensor] | None = None
 
 
@@ -492,6 +495,14 @@ def _init_member_state(
                 torch.from_numpy(step_audio_full[np.newaxis]).to(device).float(),
                 torch.from_numpy(aux_base[np.newaxis]).to(device),
             )
+    motif_idx = (
+        chart.get_motif_index(
+            min_lag_beats=ds.motif_min_lag_beats,
+            min_sim=ds.motif_min_sim,
+        )
+        if ds.use_motif_input
+        else None
+    )
     return _EnsembleMemberState(
         model=model,
         experiment=experiment,
@@ -500,6 +511,7 @@ def _init_member_state(
         aux_hist=np.zeros((n, ds.aux_dim), dtype=np.float32),
         step_audio_full=step_audio_full,
         pre_audio_ctx=pre_audio_ctx,
+        motif_idx=motif_idx,
     )
 
 
@@ -540,6 +552,14 @@ def _step_member_logits(
         r_lo, r_hi = ds.panel_recency_slice
         row[r_lo:r_hi] = hold_state.panel_recency_features(
             last_active_beat, has_active, float(state.chart.beats[t_idx])
+        )
+    if ds.motif_slice is not None and state.motif_idx is not None:
+        m_lo, m_hi = ds.motif_slice
+        row[m_lo:m_hi] = motif.motif_features_for_step(
+            t_idx,
+            generated,
+            state.motif_idx,
+            min_sim=ds.motif_min_sim,
         )
     state.aux_hist[t_idx] = row
 
