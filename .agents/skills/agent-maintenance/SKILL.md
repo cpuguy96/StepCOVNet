@@ -32,7 +32,7 @@ Keep **one** enforcement home (do not duplicate the same rule across `AGENTS.md`
 1. **Red/green eval (Workflow C below):** Add or tighten a failing eval case inside the target's local suite (`.agents/skills/<skill>/evals/suite.json` or `.agents/rules/evals/<rule>.json` — **local-only and gitignored; never commit or force-add prompt suites to git**).
 2. **Implement & dedupe** in the chosen artifact (plus tests/code if applicable).
 3. **Verify:** Run `python scripts/audit_agent_brain.py`, `python scripts/eval_agent_setup.py validate`, and run `python scripts/run_agent_eval.py` (or `eval_agent_setup.py score` with a harness-produced `predictions.json`) against the baseline to confirm `FAIL -> PASS` with zero regressions.
-4. **Prepend receipt** to [self-journal.md](../../../docs/agents/self-journal.md) with `Timestamp` (`YYYY-MM-DD HH:MM:SS` from system clock), `Artifact` path + layer, eval case ID(s), and one-line `Action taken`. Journal-only entries without an artifact are incomplete.
+4. **Prepend receipt** to [self-journal.md](../../../docs/agents/self-journal.md) with `Timestamp` (`YYYY-MM-DD HH:MM:SS` from system clock), `Artifact` path + layer, eval case ID(s), and one-line `Action taken` (keep ~15 entries hot; roll older receipts into `docs/agents/archive/self-journal-2026.md`). Journal-only entries without an artifact are incomplete.
 5. **Confirm in chat**: artifact updated, eval delta, `JRN-…` ID, and layer chosen.
 
 ## B. Brain refresh / audit

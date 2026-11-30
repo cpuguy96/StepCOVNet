@@ -4,7 +4,7 @@
 
 **Related:** [discussion notes](DISCUSSION_NOTES.md) · [experiment log](EXPERIMENT_LOG.md) · [paper outline](PAPER_OUTLINE.md) · [decisions checklist](DECISIONS_CHECKLIST.md) · [AR onset design](AR_ONSET_DESIGN.md) · [planning doc](../onset_output_targets_planning.md) · [tide shape walkthrough](TIDE_SHAPE_WALKTHROUGH.md)
 
-**Origin:** Captured from design discussion [NOTE-20260606-10](DISCUSSION_NOTES.md#note-20260606-10-pipeline--pre-model-post-and-metrics); this file is the **canonical** architecture reference.
+**Origin:** Captured from design discussion [NOTE-20260606-10](notes/NOTE-20260606-10.md); this file is the **canonical** architecture reference.
 
 ---
 

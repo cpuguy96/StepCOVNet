@@ -10,7 +10,7 @@
 | [ONSET_METRICS_TRAINING.md](ONSET_METRICS_TRAINING.md) | Keras logs each epoch (`val_*`, losses, gates) |
 | [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md) | Offline scripts on saved checkpoints |
 
-**Related:** [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md) · [AR_ONSET_DESIGN.md](AR_ONSET_DESIGN.md) · [configs/README.md](../../configs/README.md) · [DISCUSSION_NOTES.md § NOTE-20260628-03](DISCUSSION_NOTES.md#note-20260628-03-tide-overfit-primary-metric--ordered-onset-match)
+**Related:** [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md) · [AR_ONSET_DESIGN.md](AR_ONSET_DESIGN.md) · [configs/README.md](../../configs/README.md) · [DISCUSSION_NOTES.md § NOTE-20260628-03](notes/NOTE-20260628-03.md)
 
 ---
 
@@ -60,7 +60,7 @@ Every track exports a **sorted** list of predicted onset times in seconds (`pred
 | **`target_times`** | `decode_pointer_residual_to_times` on teacher patch+residual | **Primary** — matches training loss and hop-grid output space |
 | **`gt_times` / chart** | Clipped `tide.txt` seconds | **Aux** — annotation fidelity; can differ by up to ~one hop from `target_times` |
 
-Evaluating free-run only against raw chart while training supervises `target_times` creates false failures when residual error is near tolerance ([NOTE-20260630-01](DISCUSSION_NOTES.md#note-20260630-01-ar-free-run-primary-vs-target_times)).
+Evaluating free-run only against raw chart while training supervises `target_times` creates false failures when residual error is near tolerance ([NOTE-20260630-01](notes/NOTE-20260630-01.md)).
 
 ### Micro aggregation (multi-song val)
 
@@ -103,7 +103,7 @@ Order is **enforced at eval** by sorting both sides. AR decode is chronological 
 | **AR**          | `timing_match` | `val_ordered_onset_match` (teacher) | `scripts/eval_ar_onset_offline.py`                  |
 | **AR free-run** | `timing_match` | `val_ar_decode_ordered_onset_match` | same + `--ar_decode` (gate default; `--full-diagnostics` for slow extras) |
 | **Dense**       | `timing_match` | `val_timing_match` (callback)       | `scripts/eval_dense_onset.py` → `micro_timing_match` |
-| **DDC placement** | F-score_c / F-score_m (`M-ddc-20ms`); parallel `timing_match` | offline JSON | `scripts/eval_ddc_placement.py` — 128-ep Dataset A val **0.652** / **0.734**; `timing_match` **0.0024** (matched-count **0.0154** ≈ null **0.0151**) ([EXP-20260815-03](EXPERIMENT_LOG.md#exp-20260815-03-ddc-128-ep-placement-closes-most-of-the-paper-gap), [EXP-20260815-05](EXPERIMENT_LOG.md#exp-20260815-05-accepted-ddc-peaks-have-no-ordered-timing_match-skill), [EXP-20260815-06](EXPERIMENT_LOG.md#exp-20260815-06-matched-count-does-not-recover-ddc-timing_match)) |
+| **DDC placement** | F-score_c / F-score_m (`M-ddc-20ms`); parallel `timing_match` | offline JSON | `scripts/eval_ddc_placement.py` — 128-ep Dataset A val **0.652** / **0.734**; `timing_match` **0.0024** (matched-count **0.0154** ≈ null **0.0151**) ([EXP-20260815-03](experiments/EXP-20260815-03.md), [EXP-20260815-05](experiments/EXP-20260815-05.md), [EXP-20260815-06](experiments/EXP-20260815-06.md)) |
 | **Event**       | `timing_match` | _(diagnostics only today)_          | `scripts/debug_onset_overfit.py`                     |
 
 Backward-compatible JSON keys `ordered_onset_match` still appear in AR debug output alongside `timing_match`.
@@ -140,7 +140,7 @@ Free-run perfect-overfit also requires **`val_ar_decode_ordered_onset_match == 1
 
 **When to use:** multi-song val scoreboard, detection vs timing decomposition (TP/FP/FN), historical EXP comparisons.
 
-**When not to use as primary:** single-song tide overfit — ordered timing match is the pass/fail bar ([NOTE-20260628-03](DISCUSSION_NOTES.md#note-20260628-03-tide-overfit-primary-metric--ordered-onset-match)).
+**When not to use as primary:** single-song tide overfit — ordered timing match is the pass/fail bar ([NOTE-20260628-03](notes/NOTE-20260628-03.md)).
 
 ### Hungarian F1 has a high chance floor — always report it
 
@@ -154,7 +154,7 @@ Hungarian matching is order-free, so a prediction set only has to land *near* so
 | Metronome over GT support | 0.275 | 0.261 | 0.003 |
 | Shuffled GT intervals | 0.336 | 0.313 | 0.013 |
 
-None of these hear the audio. A raw Hungarian F1 below ~0.34 on a dense multi-song val set is therefore **not evidence of skill**, and a change that only moves the predicted onset *count* moves F1 along this curve for free — which is how the AR ladder produced a year of unreadable numbers ([EXP-20260804-03](EXPERIMENT_LOG.md#exp-20260804-03-every-ladder-rung-is-at-or-below-an-audio-blind-baseline--the-metric-not-the-data-is-what-broke)).
+None of these hear the audio. A raw Hungarian F1 below ~0.34 on a dense multi-song val set is therefore **not evidence of skill**, and a change that only moves the predicted onset *count* moves F1 along this curve for free — which is how the AR ladder produced a year of unreadable numbers ([EXP-20260804-03](experiments/EXP-20260804-03.md)).
 
 Ordered `timing_match` has a floor of ≈ 0 because it also requires the *k*-th prediction to align with the *k*-th reference, which is why it is the primary metric.
 
@@ -218,7 +218,7 @@ ref = timing_match.reference_times_from_mask(gt_times[0], gt_mask[0])
 
 | Date       | Change                                                                                                                                                                      |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-08-04 | Added `onset_null_baseline`: Hungarian F1 @ 20 ms has a **0.225–0.336** chance floor on dense charts, so every reported F1 now carries its audio-blind floor and skill ([EXP-20260804-03](EXPERIMENT_LOG.md#exp-20260804-03-every-ladder-rung-is-at-or-below-an-audio-blind-baseline--the-metric-not-the-data-is-what-broke)). `timing_match_teacher` now published on multi-song AR runs |
-| 2026-06-30 | Free-run primary ordered match vs **`target_times`**; raw chart as **`chart_ordered_onset_match`** aux ([NOTE-20260630-01](DISCUSSION_NOTES.md#note-20260630-01-ar-free-run-primary-vs-target_times)) |
-| 2026-06-28 | Primary tide metric switched from Hungarian F1 to ordered match ([NOTE-20260628-03](DISCUSSION_NOTES.md#note-20260628-03-tide-overfit-primary-metric--ordered-onset-match)) |
+| 2026-08-04 | Added `onset_null_baseline`: Hungarian F1 @ 20 ms has a **0.225–0.336** chance floor on dense charts, so every reported F1 now carries its audio-blind floor and skill ([EXP-20260804-03](experiments/EXP-20260804-03.md)). `timing_match_teacher` now published on multi-song AR runs |
+| 2026-06-30 | Free-run primary ordered match vs **`target_times`**; raw chart as **`chart_ordered_onset_match`** aux ([NOTE-20260630-01](notes/NOTE-20260630-01.md)) |
+| 2026-06-28 | Primary tide metric switched from Hungarian F1 to ordered match ([NOTE-20260628-03](notes/NOTE-20260628-03.md)) |
 | 2026-06-28 | Unified `timing_match.py` across AR / dense / event; rate denominator `max(n_pred, n_ref)` penalizes extra predictions                                                      |

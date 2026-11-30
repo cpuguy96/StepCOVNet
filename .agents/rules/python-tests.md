@@ -43,7 +43,7 @@ Agents: do **not** skip script tests for “ops helpers” when they match the f
 - **`patch.dict`:** no autospec (not applicable).
 - **Opaque third-party handles** (torch models, Tk events): `create_autospec` when a real type is available; otherwise `mock.Mock(spec=[...])` or `SimpleNamespace` for attribute bags.
 
-**Schedules and knobs:** test that the knob **changes behavior**, not just that its schedule computes the right number. A ramp helper covered only by arithmetic assertions can be green while the value it produces is ignored at run time — that is how scheduled sampling stayed inert for months ([EXP-20260802-05](../../docs/research/EXPERIMENT_LOG.md#exp-20260802-05-scheduled-sampling-on-r2-is-a-no-op--the-branch-is-compiled-out-of-train_step)).
+**Schedules and knobs:** test that the knob **changes behavior**, not just that its schedule computes the right number. A ramp helper covered only by arithmetic assertions can be green while the value it produces is ignored at run time — that is how scheduled sampling stayed inert for months ([EXP-20260802-05](../../docs/research/experiments/EXP-20260802-05.md)).
 
 **Values mutated mid-training:** when schedules or callbacks mutate training state (e.g., scheduled sampling `p`, loss weights, EMA shadow parameters), assert that the compiled or eager training step actually observes the updated value by running one step first, changing the state, and verifying the next step's output changes.
 

@@ -20,6 +20,14 @@ AGENTS_MD = REPO / "AGENTS.md"
 CLAUDE_MD = REPO / "CLAUDE.md"
 PROJECT_LAYOUT = REPO / "docs" / "agents" / "project-layout.md"
 
+HOT_LOG_REL_PATHS: tuple[pathlib.Path, ...] = (
+    pathlib.Path("docs/research/EXPERIMENT_LOG.md"),
+    pathlib.Path("docs/research/DISCUSSION_NOTES.md"),
+    pathlib.Path("docs/agents/self-journal.md"),
+)
+MAX_HOT_LOG_BYTES = 45_000
+MAX_CURRENT_PHASE_LINES = 80
+
 VALID_RULE_TRIGGERS = {"always_on", "glob", "model_decision"}
 
 FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---", re.DOTALL)
@@ -301,6 +309,44 @@ def format_disk_inventory(
     return "\n".join(lines)
 
 
+def _validate_hot_log_sizes(repo_root: pathlib.Path) -> list[str]:
+    """Ensure hot index logs stay compact instead of growing into monoliths.
+
+    Args:
+        repo_root: Repository root boundary for reporting relative paths.
+
+    Returns:
+        Human-readable validation error strings.
+    """
+    errors: list[str] = []
+    for rel_path in HOT_LOG_REL_PATHS:
+        path = repo_root / rel_path
+        if not path.is_file():
+            continue
+        raw_bytes = path.read_bytes()
+        rel = rel_path.as_posix()
+        if len(raw_bytes) > MAX_HOT_LOG_BYTES:
+            errors.append(
+                f"{rel}: hot log exceeds {MAX_HOT_LOG_BYTES} bytes "
+                f"({len(raw_bytes)} bytes) — shard older entries into archive"
+            )
+        text = raw_bytes.decode("utf-8")
+        for href in _broken_relative_links(path, text, repo_root):
+            errors.append(f"{rel}: broken relative link ({href})")
+        if rel == "docs/research/EXPERIMENT_LOG.md":
+            start = text.find("## Current phase")
+            if start >= 0:
+                end = text.find("\n---", start)
+                block = text[start:end] if end >= 0 else text[start:]
+                n_lines = len(block.splitlines())
+                if n_lines > MAX_CURRENT_PHASE_LINES:
+                    errors.append(
+                        f"{rel}: § Current phase exceeds {MAX_CURRENT_PHASE_LINES} "
+                        f"lines ({n_lines} lines)"
+                    )
+    return errors
+
+
 def audit() -> int:
     """Print inventory and validation errors for the agent setup.
 
@@ -312,6 +358,7 @@ def audit() -> int:
     errors: list[str] = []
     errors.extend(_validate_rules(rules))
     errors.extend(_validate_skills(skills))
+    errors.extend(_validate_hot_log_sizes(REPO))
 
     repo_resolved = REPO.resolve()
     for path in _active_markdown_files():

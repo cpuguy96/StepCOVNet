@@ -30,7 +30,7 @@ PHASE_FIELD_RE = re.compile(
     re.MULTILINE,
 )
 EXP_INDEX_RE = re.compile(
-    r"^\| (EXP-\d{8}-\d{2}) \|",
+    r"^\| (?:\[)?(EXP-\d{8}-\d{2})(?:\]\([^)]+\))? \|",
     re.MULTILINE,
 )
 LADDER_CONFIGS = (

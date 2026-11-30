@@ -259,6 +259,37 @@ class AuditFixtureTest(unittest.TestCase):
             self.assertIn("missing frontmatter description", out.getvalue())
             self.assertIn("empty-dir: missing SKILL.md", out.getvalue())
 
+    def test_audit_enforces_hot_log_size_and_current_phase_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._write_minimal_repo(root)
+            research = root / "docs" / "research"
+            research.mkdir(parents=True)
+            exp_log = research / "EXPERIMENT_LOG.md"
+            disc_log = research / "DISCUSSION_NOTES.md"
+            jrn_log = root / "docs" / "agents" / "self-journal.md"
+            exp_log.write_text("# Exp\n## Current phase\n- ok\n---\n", encoding="utf-8")
+            disc_log.write_text("# Notes\n", encoding="utf-8")
+            jrn_log.write_text("# Journal\n", encoding="utf-8")
+
+            with self._patch_repo(root):
+                self.assertEqual(brain._validate_hot_log_sizes(root), [])
+
+                exp_log.write_text(
+                    "# Exp\n## Current phase\n"
+                    + "\n".join(f"- line {i}" for i in range(90))
+                    + "\n---\n",
+                    encoding="utf-8",
+                )
+                errs_lines = brain._validate_hot_log_sizes(root)
+                self.assertTrue(any("Current phase exceeds" in e for e in errs_lines))
+
+                disc_log.write_text(
+                    "x" * (brain.MAX_HOT_LOG_BYTES + 1), encoding="utf-8"
+                )
+                errs_bytes = brain._validate_hot_log_sizes(root)
+                self.assertTrue(any("hot log exceeds" in e for e in errs_bytes))
+
     def test_audit_fails_on_broken_link_and_hygiene_violation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

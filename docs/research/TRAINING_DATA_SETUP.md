@@ -67,7 +67,7 @@ venv\Scripts\python.exe scripts/build_training_index_standard.py `
 
 That writes `data/literature_fraxtil_orig/training_index_standard.json`: **81 / 9** songs, **405 / 45** standard charts (`stratified_song_v1+standard_v1`).
 
-**Measured 2026-08-15** ([EXP-20260815-01](EXPERIMENT_LOG.md#exp-20260815-01-original-fraxtil-dataset-a-ingested-90-songs)): **90** songs, **463** chart rows (**450** standard + **13** edit); train/val **81 / 9** songs, **417 / 46** rows. Record stays in [PAPER_LEDGER.md](PAPER_LEDGER.md) D-frax-orig.
+**Measured 2026-08-15** ([EXP-20260815-01](experiments/EXP-20260815-01.md)): **90** songs, **463** chart rows (**450** standard + **13** edit); train/val **81 / 9** songs, **417 / 46** rows. Record stays in [PAPER_LEDGER.md](PAPER_LEDGER.md) D-frax-orig.
 
 ---
 
@@ -126,7 +126,7 @@ venv\Scripts\python.exe scripts/build_training_index_standard.py `
 
 That writes `data/literature_fraxtil_exp/training_index_standard.json` (`stratified_song_v1+standard_v1`, seed 42). Documented in-repo 90/10, not ITGPT’s unpublished split.
 
-**Measured 2026-08-18** ([EXP-20260818-01](EXPERIMENT_LOG.md#exp-20260818-01-expanded-fraxtil-dataset-b-ingested)): **232** raw song folders, **222** exported songs / **747** chart rows (**722** standard + **25** edit); train/val **201 / 21** songs, **653 / 69** standard charts. Ten SAHS songs skipped (no `dance-single` or no exportable charts). Short of ITGPT **253 / 952** mainly from missing Vol. 4.
+**Measured 2026-08-18** ([EXP-20260818-01](experiments/EXP-20260818-01.md)): **232** raw song folders, **222** exported songs / **747** chart rows (**722** standard + **25** edit); train/val **201 / 21** songs, **653 / 69** standard charts. Ten SAHS songs skipped (no `dance-single` or no exportable charts). Short of ITGPT **253 / 952** mainly from missing Vol. 4.
 
 ---
 

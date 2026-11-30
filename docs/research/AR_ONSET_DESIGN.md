@@ -16,7 +16,7 @@ Chart player-step times are an **ordered sparse list** in seconds. Three MODEL f
 | ------------------------ | ------------------------------------------------------- | ---------------------------------------------------------------- | -------------- |
 | **Dense frames**         | Per-hop onset probability on MERT grid                  | Micro event F1 **0.686** @ thr=0.30 (`data/v2`, EXP-20260610-03) | ~98% event F1  |
 | **K-query event**        | K parallel `(time, confidence)` slots + Hungarian train | ~**0.30** F1 plateau; oracle ~**0.31** (EXP-20260606-11)         | ~28–30%        |
-| **AR tokens** (this doc) | Causal decoder emits ordered time tokens until EOS      | _Not run on val_                                                 | Tide **634/634** teacher + free-run vs `target_times` ([EXP-20260630-01](EXPERIMENT_LOG.md#exp-20260630-01-ar-tide-scratch-perfect-overfit-iter175--v8-champion)) |
+| **AR tokens** (this doc) | Causal decoder emits ordered time tokens until EOS      | _Not run on val_                                                 | Tide **634/634** teacher + free-run vs `target_times` ([EXP-20260630-01](experiments/EXP-20260630-01.md)) |
 
 **Why consider AR**
 
@@ -501,13 +501,13 @@ python scripts/eval_ar_onset_offline.py \
 
 ### 10.5 `gate-tide-overfit` notes (2026-06-27)
 
-**Status:** **PASS** ([EXP-20260627-04](EXPERIMENT_LOG.md#exp-20260627-04-ar-gate-tide-overfit-pass-wsl-300ep)). Teacher-fed `val_event_onset_f1` **1.0** on tide (634/634 within 20 ms). Checkpoint: `models_wsl/ar/gate_tide_overfit/ar_onset_model.keras` (informal alias **`gate_v5`**); log `logs/ar_tide_overfit_gate_v5.log`.
+**Status:** **PASS** ([EXP-20260627-04](experiments/EXP-20260627-04.md)). Teacher-fed `val_event_onset_f1` **1.0** on tide (634/634 within 20 ms). Checkpoint: `models_wsl/ar/gate_tide_overfit/ar_onset_model.keras` (informal alias **`gate_v5`**); log `logs/ar_tide_overfit_gate_v5.log`.
 
 **Tide batch:** 634 onsets, 1607 encoder patches, vocab **339**, decoder length **635**. Tests: `tests/onset_ar/`; diagnose: `scripts/eval_ar_onset_offline.py`.
 
 #### Failure history (EXP-20260627-02)
 
-First 300-ep run (`gate_v2`, pre-fix) failed: `val_token_accuracy` stuck **0.4803** (= majority token 83 frequency **305/635**), pointer near uniform, F1 peaked **~0.14** then **0.0**. Root causes: inverted attention masks (fixed `be08a5d`), majority-class token collapse, soft expected-patch F1/time path, `lambda_time=1.0` from step 0 without residual supervision. See [NOTE-20260627-01](DISCUSSION_NOTES.md#note-20260627-01-gate-tide-overfit-plateau-and-open-hypotheses).
+First 300-ep run (`gate_v2`, pre-fix) failed: `val_token_accuracy` stuck **0.4803** (= majority token 83 frequency **305/635**), pointer near uniform, F1 peaked **~0.14** then **0.0**. Root causes: inverted attention masks (fixed `be08a5d`), majority-class token collapse, soft expected-patch F1/time path, `lambda_time=1.0` from step 0 without residual supervision. See [NOTE-20260627-01](notes/NOTE-20260627-01.md).
 
 #### Winning training recipe (EXP-20260627-03 → 04)
 
@@ -521,13 +521,13 @@ First 300-ep run (`gate_v2`, pre-fix) failed: `val_token_accuracy` stuck **0.480
 
 Intermediate: `gate_v4` reached F1 **~0.83** with ramp only — debug showed **0 patch errors**, **103 residual errors** (`n_patch_ok_timing_wrong`). Residual MSE closed the gap to **1.0**.
 
-**Next gate:** **`gate-10song-smoke`** — `training_index_10songs.json`; batches build, loss decreases, no all-EOS collapse. Tide perfect overfit **closed** ([EXP-20260630-01](EXPERIMENT_LOG.md#exp-20260630-01-ar-tide-scratch-perfect-overfit-iter175--v8-champion)).
+**Next gate:** **`gate-10song-smoke`** — `training_index_10songs.json`; batches build, loss decreases, no all-EOS collapse. Tide perfect overfit **closed** ([EXP-20260630-01](experiments/EXP-20260630-01.md)).
 
 ### 10.6 `gate-ar-decode` notes (2026-06-28 → 2026-06-30)
 
-**Status:** **PASS** on tide ([EXP-20260630-01](EXPERIMENT_LOG.md#exp-20260630-01-ar-tide-scratch-perfect-overfit-iter175--v8-champion)). Scratch **iter175** (`d_model=384`, `lambda_residual=30`, `lr=1e-4`, 400 ep, no SS) → champion **v8** [`configs/ar/tide_overfit.json`](../../configs/ar/tide_overfit.json). Offline: teacher + free-run **634/634** @ 20 ms vs **`target_times`**.
+**Status:** **PASS** on tide ([EXP-20260630-01](experiments/EXP-20260630-01.md)). Scratch **iter175** (`d_model=384`, `lambda_residual=30`, `lr=1e-4`, 400 ep, no SS) → champion **v8** [`configs/ar/tide_overfit.json`](../../configs/ar/tide_overfit.json). Offline: teacher + free-run **634/634** @ 20 ms vs **`target_times`**.
 
-**Historical (warm-start SS path):** [EXP-20260628-01](EXPERIMENT_LOG.md#exp-20260628-01-ar-gate-ar-decode-v2-wsl-150ep-warm-start-gate_v5) — warm-start from **`gate-tide-overfit`**; free-running `val_ar_decode_event_f1` peaked **~0.50**; did not pass tide bar without scratch memorization.
+**Historical (warm-start SS path):** [EXP-20260628-01](experiments/EXP-20260628-01.md) — warm-start from **`gate-tide-overfit`**; free-running `val_ar_decode_event_f1` peaked **~0.50**; did not pass tide bar without scratch memorization.
 
 **Config:** `configs/ar/decode/v2.json` · checkpoint `models_wsl/ar/gate_ar_decode/v2/` · log `logs/ar_tide_overfit_gate_decode_v2.log`.
 
@@ -559,7 +559,7 @@ Or `scripts/benchmark_ar_kv_decode.py` for timing-only comparison.
 
 **Run 1 observations:** Ep 1–6 early-EOS (`decode_length` **13** via offline `--ar_decode`); ep 7+ full chart (**633–635**). Token-only loss (v2 run 1) let teacher-fed `val_event_onset_f1` fall **1.0 → ~0.51** — recipe now restores full pointer/time/residual loss from `gate-tide-overfit`.
 
-**Pass criteria:** teacher-fed and free-run **timing_match rate 1.0** @ 20 ms on tide vs **`target_times`** (offline `--ar_decode`, two-pass; **634/634** when `n_pred == n_ref == 634`). Raw chart `gt_times` and Hungarian F1 are **aux** ([NOTE-20260630-01](DISCUSSION_NOTES.md#note-20260630-01-ar-free-run-primary-vs-target_times)). Spec: [ONSET_METRICS.md](ONSET_METRICS.md). A relaxed **0.95** bar was rejected — single-chart overfit must reproduce training labels exactly ([NOTE-20260628-02](DISCUSSION_NOTES.md#note-20260628-02-tide-overfit-free-run-bar-10)).
+**Pass criteria:** teacher-fed and free-run **timing_match rate 1.0** @ 20 ms on tide vs **`target_times`** (offline `--ar_decode`, two-pass; **634/634** when `n_pred == n_ref == 634`). Raw chart `gt_times` and Hungarian F1 are **aux** ([NOTE-20260630-01](notes/NOTE-20260630-01.md)). Spec: [ONSET_METRICS.md](ONSET_METRICS.md). A relaxed **0.95** bar was rejected — single-chart overfit must reproduce training labels exactly ([NOTE-20260628-02](notes/NOTE-20260628-02.md)).
 
 #### Perfect overfit metrics (`EXP-20260628-02`)
 
@@ -602,7 +602,7 @@ Configs: `ar/overfit_perfect/base.json` (run 1, phase A: SS=0) · `ar/overfit_pe
 | `train-scheduled-sampling` | Exposure bias        | ramp p vs fixed p vs off until gate fails | **decided** | ramp p → ~0.5               |
 | `train-aux-time-loss`      | λ_time on \|t̂−t\|    | ramp vs fixed vs off                      | **decided** | **1.0**, linear ramp **100 ep** from 0 (`lambda_time_ramp_epochs`) |
 | `train-aux-residual-loss`  | λ_residual MSE on residual head | off vs 1–5                         | **decided** | **5.0** on tide overfit (EXP-20260627-04) |
-| `token-class-weight`       | Token CE class weights | none vs inverse_freq vs inverse_sqrt_freq | **open** (champion) | **`none`** on champion v8; `inverse_freq` helped **gate-tide** only with co-tuned λ ([NOTE-20260703-01](DISCUSSION_NOTES.md#note-20260703-01-class-weights-need-co-tuned-loss-recipe-deferred)) |
+| `token-class-weight`       | Token CE class weights | none vs inverse_freq vs inverse_sqrt_freq | **open** (champion) | **`none`** on champion v8; `inverse_freq` helped **gate-tide** only with co-tuned λ ([NOTE-20260703-01](notes/NOTE-20260703-01.md)) |
 | `decode-pointer`           | F1 / time loss decode  | soft expected patch vs argmax          | **decided** | **argmax** (`use_soft_pointer_time: false`) |
 | `eval-min-gap`             | 50 ms POST before F1 | off primary vs report both vs on primary  | **decided** | off for primary metric      |
 | `overfit-free-run-f1`      | Tide single-chart free-run gate | 0.95 vs **1.0**                  | **decided** | **1.0** — must match all onsets (NOTE-20260628-02) |
@@ -651,7 +651,7 @@ Do not block onset AR on joint modeling — time-only F1 is the gate.
 ## 13. Implementation notes
 
 - Reuse PRE: `ssl_features.load_mert_features`, `resample_features_to_hop_grid`, `pairing` / `training_index` rows.
-- **MERT input:** **raw** hidden states by default (`dataset.normalize_mert_features: false`). Per-song z-score rejected for AR ([EXP-20260630-03](EXPERIMENT_LOG.md#exp-20260630-03-ar-tide-mert-normalization-ab)); dense uses `normalize_onset_spectrogram` on its own path.
+- **MERT input:** **raw** hidden states by default (`dataset.normalize_mert_features: false`). Per-song z-score rejected for AR ([EXP-20260630-03](experiments/EXP-20260630-03.md)); dense uses `normalize_onset_spectrogram` on its own path.
 - Reuse GT loaders: `dataset_prep/training_loader.load_chart_times_sec` (`.chart.json`); `onset_events/charts.py` for legacy `.txt`/`.sm` and tide overfit paths.
 - **Tide MERT cache:** `data/v2/test/tide.mert.npy` (or beside-audio `.mert.npy`) for `gate-tide-overfit`.
 - **`final_data` MERT:** wire nested extract before `gate-val-vs-dense` on full corpus (`final-data-mert`); not required for tide gates.
