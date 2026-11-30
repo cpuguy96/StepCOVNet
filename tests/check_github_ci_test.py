@@ -1,0 +1,374 @@
+import contextlib
+import io
+import json
+import unittest
+import urllib.error
+from unittest import mock
+
+from scripts import check_github_ci
+
+
+class ParseRemoteAndResolveTest(unittest.TestCase):
+    def test_parse_github_repo_from_remote_variants(self):
+        cases = (
+            ("https://github.com/cpuguy96/StepCOVNet.git", "cpuguy96/StepCOVNet"),
+            ("https://github.com/cpuguy96/StepCOVNet", "cpuguy96/StepCOVNet"),
+            ("https://user@github.com/owner/repo.git/", "owner/repo"),
+            ("git@github.com:owner/repo.git", "owner/repo"),
+            ("ssh://git@github.com/owner/repo.git", "owner/repo"),
+        )
+        for url, expected in cases:
+            with self.subTest(url=url):
+                self.assertEqual(
+                    check_github_ci.parse_github_repo_from_remote(url),
+                    expected,
+                )
+
+        with self.assertRaises(ValueError):
+            check_github_ci.parse_github_repo_from_remote(
+                "https://gitlab.com/owner/repo.git"
+            )
+
+    def test_resolve_repo_and_sha_falls_back_to_git(self):
+        with mock.patch.object(
+            check_github_ci,
+            "_run_git",
+            side_effect=["git@github.com:o/r.git", "abcdef1234567890"],
+        ):
+            repo, sha = check_github_ci.resolve_repo_and_sha(None, None)
+        self.assertEqual(repo, "o/r")
+        self.assertEqual(sha, "abcdef1234567890")
+
+
+class InspectCiStatusTest(unittest.TestCase):
+    def _make_fetcher(self, responses: dict[str, dict]):
+        def _fake_fetch(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            if url not in responses:
+                raise AssertionError(f"Unexpected URL fetched: {url}")
+            return responses[url]
+
+        return _fake_fetch
+
+    def test_all_green_dedupes_rerun_and_uses_prefix_match(self):
+        sha_full = "016d0e3" + "0" * 33
+        runs_url = "https://api.github.com/repos/o/r/actions/runs?per_page=20"
+        jobs_old = "https://api.github.com/repos/o/r/actions/runs/100/jobs"
+        jobs_new = "https://api.github.com/repos/o/r/actions/runs/101/jobs"
+        fetcher = self._make_fetcher(
+            {
+                runs_url: {
+                    "workflow_runs": [
+                        {
+                            "id": 100,
+                            "run_number": 10,
+                            "name": "Pre-Submit Checks",
+                            "head_sha": sha_full,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "html_url": "https://github.com/o/r/actions/runs/100",
+                            "jobs_url": jobs_old,
+                        },
+                        {
+                            "id": 101,
+                            "run_number": 11,
+                            "name": "Pre-Submit Checks",
+                            "head_sha": sha_full,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "html_url": "https://github.com/o/r/actions/runs/101",
+                            "jobs_url": jobs_new,
+                        },
+                        {
+                            "id": 102,
+                            "run_number": 5,
+                            "name": "CodeQL Advanced",
+                            "head_sha": sha_full,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "html_url": "https://github.com/o/r/actions/runs/102",
+                            "jobs_url": "https://api.github.com/repos/o/r/actions/runs/102/jobs",
+                        },
+                    ]
+                },
+                jobs_new: {
+                    "jobs": [
+                        {
+                            "name": "validation (3.13)",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "steps": [
+                                {"name": "Run Unit Tests", "conclusion": "success"}
+                            ],
+                        },
+                        {
+                            "name": "validation (3.14)",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "steps": [],
+                        },
+                    ]
+                },
+            }
+        )
+        rep = check_github_ci.inspect_ci_status(
+            repo="o/r", sha="016d0e3", fetcher=fetcher
+        )
+        self.assertEqual(rep["exit_code"], check_github_ci.EXIT_SUCCESS)
+        self.assertEqual(rep["state"], "success")
+        self.assertEqual(len(rep["runs"]), 1)
+        self.assertEqual(rep["runs"][0]["id"], 101)
+        text = check_github_ci.format_status_report(rep)
+        self.assertIn("validation (3.13): completed/success", text)
+
+    def test_failed_job_and_failed_step_reported(self):
+        sha_full = "a" * 40
+        runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        jobs_url = "https://api.github.com/repos/o/r/actions/runs/200/jobs"
+        fetcher = self._make_fetcher(
+            {
+                runs_url: {
+                    "workflow_runs": [
+                        {
+                            "id": 200,
+                            "run_number": 20,
+                            "name": "Pre-Submit Checks",
+                            "head_sha": sha_full,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "html_url": "https://github.com/o/r/actions/runs/200",
+                            "jobs_url": jobs_url,
+                        }
+                    ]
+                },
+                jobs_url: {
+                    "jobs": [
+                        {
+                            "name": "validation (3.13)",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "steps": [
+                                {"name": "Ruff check", "conclusion": "success"},
+                                {"name": "Run Unit Tests", "conclusion": "failure"},
+                            ],
+                        },
+                        {
+                            "name": "validation (3.14)",
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "steps": [],
+                        },
+                    ]
+                },
+            }
+        )
+        rep = check_github_ci.inspect_ci_status(
+            repo="o/r", sha=sha_full, fetcher=fetcher
+        )
+        self.assertEqual(rep["exit_code"], check_github_ci.EXIT_FAILURE)
+        self.assertEqual(rep["state"], "failure")
+        self.assertEqual(rep["runs"][0]["jobs"][0]["failed_steps"], ["Run Unit Tests"])
+        self.assertIn("Run Unit Tests", check_github_ci.format_status_report(rep))
+
+    def test_no_runs_yet_returns_pending(self):
+        sha_full = "b" * 40
+        runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        rep = check_github_ci.inspect_ci_status(
+            repo="o/r",
+            sha=sha_full,
+            fetcher=self._make_fetcher({runs_url: {"workflow_runs": []}}),
+        )
+        self.assertEqual(rep["exit_code"], check_github_ci.EXIT_PENDING)
+        self.assertEqual(rep["state"], "pending")
+
+
+class RunCheckWaitAndCliTest(unittest.TestCase):
+    def test_wait_transitions_pending_to_success_deterministically(self):
+        sha_full = "c" * 40
+        runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        jobs_url = "https://api.github.com/repos/o/r/actions/runs/300/jobs"
+        poll_count = {"n": 0}
+        now = {"t": 0.0}
+        sleeps: list[float] = []
+
+        def _fake_fetch(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            if url == runs_url:
+                poll_count["n"] += 1
+                is_done = poll_count["n"] >= 3
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 300,
+                            "run_number": 30,
+                            "name": "Pre-Submit Checks",
+                            "head_sha": sha_full,
+                            "status": "completed" if is_done else "in_progress",
+                            "conclusion": "success" if is_done else None,
+                            "html_url": "https://github.com/o/r/actions/runs/300",
+                            "jobs_url": jobs_url,
+                        }
+                    ]
+                }
+            is_done = poll_count["n"] >= 3
+            return {
+                "jobs": [
+                    {
+                        "name": "validation (3.13)",
+                        "status": "completed" if is_done else "in_progress",
+                        "conclusion": "success" if is_done else None,
+                        "steps": [],
+                    }
+                ]
+            }
+
+        def _fake_sleep(dt: float) -> None:
+            sleeps.append(dt)
+            now["t"] += dt
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = check_github_ci.run_check(
+                [
+                    "--repo",
+                    "o/r",
+                    "--sha",
+                    sha_full,
+                    "--wait",
+                    "--poll-interval",
+                    "10",
+                    "--timeout",
+                    "100",
+                ],
+                fetcher=_fake_fetch,
+                sleep_fn=_fake_sleep,
+                clock_fn=lambda: now["t"],
+            )
+        self.assertEqual(code, check_github_ci.EXIT_SUCCESS)
+        self.assertEqual(len(sleeps), 2)
+        self.assertIn("state=success (exit=0)", buf.getvalue())
+
+    def test_wait_timeout_returns_pending_and_json_mode(self):
+        sha_full = "d" * 40
+        now = {"t": 0.0}
+
+        def _fake_fetch(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            self.assertIn(sha_full, url)
+            return {"workflow_runs": []}
+
+        def _fake_sleep(dt: float) -> None:
+            now["t"] += dt
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = check_github_ci.run_check(
+                [
+                    "--repo",
+                    "o/r",
+                    "--sha",
+                    sha_full,
+                    "--wait",
+                    "--poll-interval",
+                    "5",
+                    "--timeout",
+                    "10",
+                    "--json",
+                ],
+                fetcher=_fake_fetch,
+                sleep_fn=_fake_sleep,
+                clock_fn=lambda: now["t"],
+            )
+        self.assertEqual(code, check_github_ci.EXIT_PENDING)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["state"], "pending")
+
+    def test_network_error_returns_exit_error(self):
+        def _boom(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del url, timeout, token
+            raise urllib.error.URLError("offline")
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = check_github_ci.run_check(
+                ["--repo", "o/r", "--sha", "e" * 40],
+                fetcher=_boom,
+            )
+        self.assertEqual(code, check_github_ci.EXIT_ERROR)
+        self.assertIn("offline", err.getvalue())
+
+    def test_wait_transitions_pending_to_failure_returns_one(self):
+        sha_full = "f" * 40
+        runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        jobs_url = "https://api.github.com/repos/o/r/actions/runs/400/jobs"
+        poll_count = {"n": 0}
+        now = {"t": 0.0}
+
+        def _fake_fetch(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            if url == runs_url:
+                poll_count["n"] += 1
+                done = poll_count["n"] >= 2
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 400,
+                            "run_number": 40,
+                            "name": "Pre-Submit Checks",
+                            "head_sha": sha_full,
+                            "status": "completed" if done else "queued",
+                            "conclusion": "failure" if done else None,
+                            "html_url": "https://github.com/o/r/actions/runs/400",
+                            "jobs_url": jobs_url,
+                        }
+                    ]
+                }
+            done = poll_count["n"] >= 2
+            return {
+                "jobs": [
+                    {
+                        "name": "validation (3.14)",
+                        "status": "completed" if done else "queued",
+                        "conclusion": "failure" if done else None,
+                        "steps": (
+                            [{"name": "Pyright type check", "conclusion": "failure"}]
+                            if done
+                            else []
+                        ),
+                    }
+                ]
+            }
+
+        def _fake_sleep(dt: float) -> None:
+            now["t"] += dt
+
+        buf = io.StringIO()
+        with (
+            mock.patch.object(
+                check_github_ci, "fetch_github_json", side_effect=_fake_fetch
+            ),
+            mock.patch.object(check_github_ci.time, "sleep", side_effect=_fake_sleep),
+            mock.patch.object(
+                check_github_ci.time, "monotonic", side_effect=lambda: now["t"]
+            ),
+            contextlib.redirect_stdout(buf),
+        ):
+            code = check_github_ci.main(
+                [
+                    "--repo",
+                    "o/r",
+                    "--sha",
+                    sha_full,
+                    "--wait",
+                    "--poll-interval",
+                    "5",
+                    "--timeout",
+                    "60",
+                ]
+            )
+        self.assertEqual(code, check_github_ci.EXIT_FAILURE)
+        self.assertIn("Pyright type check", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
