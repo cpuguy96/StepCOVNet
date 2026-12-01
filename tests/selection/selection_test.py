@@ -8452,6 +8452,218 @@ class DdcBottleneckMertAndBatchedEvalTest(unittest.TestCase):
                                         rep_bat[sec][key], ref_val, delta=1e-5
                                     )
 
+    def test_causal_song_memory_bmm_scatter_parity_and_bf16_autocast(self) -> None:
+        """Verify bmm matches scatter_add within 1e-6 and runs under CPU bf16 autocast."""
+        import unittest.mock as _mock
+
+        torch.manual_seed(123)
+        mem = models.FullSongCausalMemoryHead(
+            hidden_dim=32, audio_rhythm_dim=12, mem_dim=16, n_heads=4, dropout=0.0
+        )
+        mem.eval()
+        # Include repeated arrow IDs, boundary 0/255, and START_TOKEN_ID in batch.
+        prev_toks = torch.tensor(
+            [
+                [constants.START_TOKEN_ID, 5, 5, 17, 255, 5, 0, 17],
+                [constants.START_TOKEN_ID, 12, 12, 12, 4, 200, 12, 4],
+            ],
+            dtype=torch.long,
+        )
+        h_seq = torch.randn(2, 8, 32)
+        aud_seq = torch.randn(2, 8, 12)
+        valid_m = torch.tensor(
+            [[True] * 8, [True, True, True, True, True, True, False, False]]
+        )
+
+        # Capture real (p_copy, arrow_one_hot) tensors passed to torch.bmm in L=8 & L=1.
+        bmm_calls: list[tuple[torch.Tensor, torch.Tensor]] = []
+        orig_bmm = torch.bmm
+
+        def _spy_bmm(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+            bmm_calls.append((a.detach().clone(), b.detach().clone()))
+            return orig_bmm(a, b)
+
+        with _mock.patch.object(models.torch, "bmm", side_effect=_spy_bmm):
+            _h_out, delta_full, _ = mem(h_seq, aud_seq, prev_toks, valid_mask=valid_m)
+            # Incremental L=1 steps (t=0, t=1, t=2).
+            _, _, st0 = mem(h_seq[:, 0:1], aud_seq[:, 0:1], prev_toks[:, 0:1])
+            _, _, st1 = mem(
+                h_seq[:, 1:2], aud_seq[:, 1:2], prev_toks[:, 1:2], memory_state=st0
+            )
+            _, _, _ = mem(
+                h_seq[:, 2:3], aud_seq[:, 2:3], prev_toks[:, 2:3], memory_state=st1
+            )
+
+        self.assertEqual(delta_full.dtype, torch.float32)
+        self.assertGreaterEqual(len(bmm_calls), 3)
+        # Verify exact <= 1e-6 equivalence vs reference scatter_add for full + L=1 calls.
+        expected_past = [
+            prev_toks[:, 1:],
+            prev_toks[:, 1:2],
+            prev_toks[:, 1:3],
+        ]
+        for (p_copy, one_hot), past_arr in zip(bmm_calls, expected_past, strict=True):
+            safe_arr = past_arr.clamp(0, constants.N_ARROW_CLASSES - 1)
+            ref_scatter = p_copy.new_zeros(
+                (p_copy.shape[0], p_copy.shape[1], constants.N_ARROW_CLASSES)
+            ).scatter_add(
+                -1,
+                safe_arr.unsqueeze(1).expand(-1, p_copy.shape[1], -1),
+                p_copy,
+            )
+            actual_bmm = orig_bmm(p_copy, one_hot)
+            torch.testing.assert_close(actual_bmm, ref_scatter, atol=1e-6, rtol=1e-6)
+
+        # Verify CPU bfloat16 autocast end-to-end (train, k4_tta=False eval, L=1 free-run).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds_base = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=3,
+                context_len=16,
+                batch_size=4,
+                use_motif_input=True,
+                motif_version=3,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+                motif_top_k=4,
+                motif_fallback_min_lag_beats=0.5,
+                use_motif_v3_rhythm_context=True,
+                use_foot_stance_input=True,
+                use_sustain_to_next_input=True,
+                use_future_rhythm_lookahead=True,
+            )
+            bf16_specs = [
+                (
+                    "ddc_mem_bf16",
+                    ds_base,
+                    config.SelectionModelConfig(
+                        model_type=constants.MODEL_TYPE_DDC,
+                        lstm_units=32,
+                        lstm_layers=1,
+                        dropout_rate=0.0,
+                        use_motif_v3_attention=True,
+                        use_motif_v3_pointer_copy=True,
+                        motif_v3_dim=16,
+                        use_biaudio_encoder=True,
+                        biaudio_layers=1,
+                        use_ddc_step_mert=True,
+                        mert_dim=_SMALL_MERT_DIM,
+                        ddc_step_mert_bottleneck_dim=16,
+                        use_causal_song_memory=True,
+                        causal_song_memory_dim=16,
+                    ),
+                ),
+                (
+                    "itgpt_mem_bf16",
+                    dataclasses.replace(ds_base, use_motif_v3_prev_cont=True),
+                    config.SelectionModelConfig(
+                        model_type=constants.MODEL_TYPE_ITGPT,
+                        d_model=32,
+                        n_heads=4,
+                        n_audio_layers=1,
+                        n_pre_cross_layers=1,
+                        n_cross_layers=1,
+                        n_post_cross_layers=1,
+                        dropout_rate=0.0,
+                        audio_dropout=0.0,
+                        use_rvq=False,
+                        use_abs_pos=False,
+                        use_aligned_audio_fusion=True,
+                        use_factored_step_input=True,
+                        prophetnet_horizons=1,
+                        history_dropout_max=0.0,
+                        history_dropout_warmup_steps=1,
+                        mert_dim=_SMALL_MERT_DIM,
+                        use_motif_v3_attention=True,
+                        use_motif_v3_pointer_copy=True,
+                        motif_v3_dim=16,
+                        use_biaudio_encoder=True,
+                        biaudio_layers=1,
+                        use_causal_song_memory=True,
+                        causal_song_memory_dim=16,
+                    ),
+                ),
+            ]
+            dev = torch.device("cpu")
+            for name, ds_cfg, mc_cfg in bf16_specs:
+                with self.subTest(model=name):
+                    exp = config.SelectionExperimentConfig(
+                        dataset=ds_cfg, model=mc_cfg, run=config.SelectionRunConfig()
+                    )
+                    m_bf16 = models.build_selection_model(exp)
+                    m_bf16.train()
+                    val_ch = datasets.load_selection_split(ds_cfg, split="val")[0]
+                    n = val_ch.n_steps
+                    codes0 = val_ch.get_mirrored_arrow_codes(0)
+                    prev0 = np.empty((1, n), dtype=np.int64)
+                    prev0[0, 0] = constants.START_TOKEN_ID
+                    prev0[0, 1:] = codes0[:-1]
+                    aux0 = datasets.build_aux_features(val_ch, ds_cfg, mirror_mode=0)[
+                        np.newaxis
+                    ]
+                    cf0, ct0, cv0 = val_ch.get_motif_v3_candidates(
+                        ds_cfg,
+                        mirror_mode=0,
+                        top_k=config.effective_motif_top_k(ds_cfg, mc_cfg),
+                    )
+                    if mc_cfg.model_type == constants.MODEL_TYPE_DDC:
+                        aud_t = torch.from_numpy(
+                            val_ch.get_ddcl_mert_pooled(radius=ds_cfg.audio_radius)[
+                                np.newaxis
+                            ]
+                        )
+                    else:
+                        aud_t = torch.from_numpy(
+                            datasets.gather_step_audio_windows(
+                                val_ch.load_song_audio(),
+                                val_ch.times_sec,
+                                radius=ds_cfg.audio_radius,
+                            )[np.newaxis]
+                        )
+                    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+                        out_tr = m_bf16(
+                            torch.from_numpy(prev0),
+                            torch.from_numpy(aux0),
+                            step_audio=aud_t,
+                            motif_cand_feats=torch.from_numpy(cf0[np.newaxis]),
+                            motif_cand_targets=torch.from_numpy(ct0[np.newaxis]),
+                            motif_cand_valid=torch.from_numpy(cv0[np.newaxis]),
+                        )
+                        loss_tr = out_tr["logits"].sum()
+                    loss_tr.backward()
+                    self.assertEqual(out_tr["logits"].dtype, torch.float32)
+                    self.assertTrue(torch.isfinite(out_tr["logits"]).all())
+
+                    m_bf16.eval()
+                    rep_bf16 = evaluation.evaluate_selection_charts(
+                        m_bf16,
+                        [val_ch],
+                        exp,
+                        device=dev,
+                        k4_tta=False,
+                        precision="bf16",
+                    )
+                    self.assertTrue(np.isfinite(rep_bf16["micro"]["loss"]))
+
+                    if mc_cfg.model_type == constants.MODEL_TYPE_DDC:
+                        # Explicit L=1 free-run decoding under CPU bfloat16 autocast.
+                        fr_seq = evaluation.generate_chart_autoregressive(
+                            m_bf16,
+                            val_ch,
+                            exp,
+                            device=dev,
+                            greedy=True,
+                            enforce_validity=True,
+                            precision="bf16",
+                        )
+                        self.assertEqual(fr_seq.shape, (n,))
+
 
 if __name__ == "__main__":
     unittest.main()

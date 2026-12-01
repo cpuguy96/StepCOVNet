@@ -249,8 +249,9 @@ class FullSongCausalMemoryHead(nn.Module):
 
     Arrow embeddings map 256 arrow classes through their Klein-4 orbit
     representative so keys, values, and attention scores are Klein-4 invariant,
-    while ``scatter_add`` scatters pointer-copy weights onto ``arrow_j`` for
-    exact Klein-4 equivariance. Supports both full-sequence training/eval and
+    while batched dense ``bmm`` with one-hot ``arrow_j`` projects pointer-copy
+    weights onto ``256`` classes cleanly for XLA/TPU and ``torch.compile``
+    without scatter atomics. Supports both full-sequence training/eval and
     incremental ``L=1`` KV-cache decoding for recurrent models (DDC).
 
     Attributes:
@@ -474,10 +475,10 @@ class FullSongCausalMemoryHead(nn.Module):
             )
             p_copy = p_copy * is_arrow.unsqueeze(1).float()
             safe_arrows = past_arrows_for_copy.clamp(0, constants.N_ARROW_CLASSES - 1)
-            copy_dist = p_copy.new_zeros((b, seq_len, constants.N_ARROW_CLASSES))
-            copy_dist = copy_dist.scatter_add(
-                -1, safe_arrows.unsqueeze(1).expand(-1, seq_len, -1), p_copy
+            arrow_one_hot = nn_func.one_hot(safe_arrows, constants.N_ARROW_CLASSES).to(
+                p_copy.dtype
             )
+            copy_dist = torch.bmm(p_copy, arrow_one_hot).float()
             beta = nn_func.softplus(self.copy_scale.float()) * torch.sigmoid(
                 self.copy_gate_proj(h_out).float()
             )
@@ -1151,7 +1152,11 @@ def _match_audio_dtype(audio: torch.Tensor, target_dtype: torch.dtype) -> torch.
         if audio.device.type in ("cuda", "cpu", "tpu", "xla")
         else "cpu"
     )
-    if audio.dtype == target_dtype or torch.is_autocast_enabled(dev_type):
+    if torch.is_autocast_enabled(dev_type):
+        if dev_type != "cuda" and audio.dtype == torch.float16:
+            return audio.to(dtype=torch.get_autocast_dtype(dev_type))
+        return audio
+    if audio.dtype == target_dtype:
         return audio
     return audio.to(dtype=target_dtype)
 
