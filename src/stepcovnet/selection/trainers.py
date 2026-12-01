@@ -505,10 +505,15 @@ def train_selection(
         else model
     )
 
+    use_dual_ema = float(run_cfg.ema_decay) > 0.0
     ema = (
-        runtime.ModelEMA(model, momentum=run_cfg.ema_momentum)
-        if run_cfg.use_ema
-        else None
+        runtime.ModelEMA(model, momentum=float(run_cfg.ema_decay))
+        if use_dual_ema
+        else (
+            runtime.ModelEMA(model, momentum=float(run_cfg.ema_momentum))
+            if run_cfg.use_ema
+            else None
+        )
     )
     optimizer = _build_adamw_optimizer(model, run_cfg, target_device)
 
@@ -522,6 +527,8 @@ def train_selection(
     global_step = 0
     best_val_loss = float("inf")
     best_val_acc = -1.0
+    best_ema_val_loss = float("inf")
+    best_ema_val_acc = -1.0
     plateau_bad_evals = 0
     best_report: dict[str, Any] = {}
 
@@ -539,6 +546,8 @@ def train_selection(
         global_step = int(state.get("global_step", 0))
         best_val_loss = float(state.get("best_val_loss", float("inf")))
         best_val_acc = float(state.get("best_val_acc", -1.0))
+        best_ema_val_loss = float(state.get("best_ema_val_loss", float("inf")))
+        best_ema_val_acc = float(state.get("best_ema_val_acc", -1.0))
         plateau_bad_evals = int(state.get("plateau_bad_evals", 0))
 
     n_params = sum(p.numel() for p in model.parameters())
@@ -803,7 +812,7 @@ def train_selection(
             )
             elapsed = time.perf_counter() - t0
             if should_eval:
-                if ema is not None:
+                if ema is not None and not use_dual_ema:
                     ema.apply_shadow(model)
                 if is_tpu:
                     runtime.synchronize(target_device)
@@ -834,7 +843,6 @@ def train_selection(
                 improved_loss = v_loss < best_val_loss - 1e-6
                 if improved_loss:
                     best_val_loss = v_loss
-                    plateau_bad_evals = 0
                     models.save_selection_checkpoint(
                         model,
                         experiment,
@@ -845,19 +853,6 @@ def train_selection(
                             "val_macro": macro,
                         },
                     )
-                else:
-                    plateau_bad_evals += 1
-                    if (
-                        run_cfg.lr_schedule == constants.LR_SCHEDULE_PLATEAU
-                        and plateau_bad_evals >= int(run_cfg.plateau_patience)
-                    ):
-                        plateau_bad_evals = 0
-                        for pg in optimizer.param_groups:
-                            pg["lr"] = max(
-                                float(run_cfg.min_lr),
-                                float(pg["lr"]) * float(run_cfg.plateau_factor),
-                            )
-
                 if v_acc > best_val_acc:
                     best_val_acc = v_acc
                     best_report = val_report
@@ -871,16 +866,87 @@ def train_selection(
                             "val_macro": macro,
                         },
                     )
-
-                if ema is not None:
+                if ema is not None and not use_dual_ema:
                     ema.restore(model)
+
+                ema_log_str = ""
+                if ema is not None and use_dual_ema:
+                    with ema.average_parameters(model):
+                        if is_tpu:
+                            runtime.synchronize(target_device)
+                        ema_report = evaluation.evaluate_selection_charts(
+                            eval_model,
+                            val_charts,
+                            experiment,
+                            device=target_device,
+                            audio_corruption=constants.GROUNDING_NONE,
+                            seed=run_cfg.seed,
+                        )
+                        ema_micro = ema_report["micro"]
+                        ema_macro = ema_report["macro"]
+                        ema_v_loss = float(ema_micro["loss"])
+                        ema_v_acc = float(ema_micro["top1_acc"])
+                        writer.add_scalar("val/ema_loss", ema_v_loss, epoch + 1)
+                        writer.add_scalar("val/ema_top1_acc", ema_v_acc, epoch + 1)
+                        ema_extra = {
+                            "epoch": epoch + 1,
+                            "ema": True,
+                            "val_micro": ema_micro,
+                            "val_macro": ema_macro,
+                        }
+                        if ema_v_loss < best_ema_val_loss - 1e-6:
+                            best_ema_val_loss = ema_v_loss
+                            models.save_selection_checkpoint(
+                                model,
+                                experiment,
+                                out_dir / "best_ema.pt",
+                                extra=ema_extra,
+                            )
+                        if ema_v_acc > best_ema_val_acc:
+                            best_ema_val_acc = ema_v_acc
+                        if ema_v_loss < best_val_loss - 1e-6:
+                            best_val_loss = ema_v_loss
+                            improved_loss = True
+                            models.save_selection_checkpoint(
+                                model,
+                                experiment,
+                                out_dir / "best.pt",
+                                extra=ema_extra,
+                            )
+                        if ema_v_acc > best_val_acc:
+                            best_val_acc = ema_v_acc
+                            best_report = ema_report
+                            models.save_selection_checkpoint(
+                                model,
+                                experiment,
+                                out_dir / "best_acc.pt",
+                                extra=ema_extra,
+                            )
+                    ema_log_str = (
+                        f" ema_val_loss={ema_v_loss:.4f} ema_acc={ema_v_acc:.4f}"
+                    )
+
+                if improved_loss:
+                    plateau_bad_evals = 0
+                else:
+                    plateau_bad_evals += 1
+                    if (
+                        run_cfg.lr_schedule == constants.LR_SCHEDULE_PLATEAU
+                        and plateau_bad_evals >= int(run_cfg.plateau_patience)
+                    ):
+                        plateau_bad_evals = 0
+                        for pg in optimizer.param_groups:
+                            pg["lr"] = max(
+                                float(run_cfg.min_lr),
+                                float(pg["lr"]) * float(run_cfg.plateau_factor),
+                            )
 
                 print(
                     f"[ep {epoch + 1:03d}/{run_cfg.epoch:03d}] "
                     f"tr_ce={tr_ce:.4f} val_loss={v_loss:.4f} ppl={micro['ppl']:.3f} "
                     f"acc={v_acc:.4f} top2={micro['top2_acc']:.4f} "
                     f"hold={v_hold:.4f} step={micro['step_acc']:.4f} "
-                    f"macro_acc={macro['top1_acc']:.4f} lr={cur_lr:.2e} "
+                    f"macro_acc={macro['top1_acc']:.4f}{ema_log_str} lr={cur_lr:.2e} "
                     f"({elapsed:.1f}s)",
                     flush=True,
                 )
@@ -909,9 +975,12 @@ def train_selection(
             }
             if ema is not None:
                 resume_payload["ema"] = ema.state_dict()
+                if use_dual_ema:
+                    resume_payload["best_ema_val_loss"] = best_ema_val_loss
+                    resume_payload["best_ema_val_acc"] = best_ema_val_acc
             torch.save(resume_payload, resume_path)
 
-        if ema is not None:
+        if ema is not None and not use_dual_ema:
             ema.apply_shadow(model)
         models.save_selection_checkpoint(
             model,
@@ -919,15 +988,26 @@ def train_selection(
             out_dir / "last.pt",
             extra={"epoch": int(run_cfg.epoch)},
         )
-        if ema is not None:
+        if ema is not None and not use_dual_ema:
             ema.restore(model)
+        if ema is not None and use_dual_ema:
+            with ema.average_parameters(model):
+                models.save_selection_checkpoint(
+                    model,
+                    experiment,
+                    out_dir / "last_ema.pt",
+                    extra={"epoch": int(run_cfg.epoch), "ema": True},
+                )
 
-        summary = {
+        summary: dict[str, Any] = {
             "best_val_loss": best_val_loss,
             "best_val_acc": best_val_acc,
             "best_report": best_report,
             "output_dir": str(out_dir),
         }
+        if use_dual_ema:
+            summary["best_ema_val_loss"] = best_ema_val_loss
+            summary["best_ema_val_acc"] = best_ema_val_acc
         with (out_dir / "val_metrics.json").open("w", encoding="utf-8") as handle:
             json.dump(summary, handle, indent=2)
             handle.write("\n")

@@ -109,6 +109,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Also evaluate 4-way Klein-4 equivariant TTA averaging across ensemble members.",
     )
     parser.add_argument(
+        "--k4_tta_keep_step0",
+        action="store_true",
+        default=False,
+        help="Preserve canonical m=0 identity logits at step t=0 when --k4_tta is set.",
+    )
+    parser.add_argument(
         "--oof_meta_router",
         action="store_true",
         default=False,
@@ -146,6 +152,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Fit per-model scalar temperatures 1/T_m strictly inside each train "
             "fold before blending in --oof_meta_router."
+        ),
+    )
+    parser.add_argument(
+        "--meta_router_hybrid",
+        action="store_true",
+        default=False,
+        help=(
+            "Blend uncalibrated prob + calibrated logp scalar meta-routers via "
+            "inner song-grouped CV (alpha_logp, T_ens) inside each outer fold."
         ),
     )
     parser.add_argument(
@@ -502,7 +517,7 @@ def _build_rich_meta_router_cols(
     eff_ds = (
         dataset_config
         if dataset_config is not None
-        else config.SelectionDatasetConfig()
+        else config.SelectionDatasetConfig(training_index_path="")
     )
     eff_radius = int(eff_ds.audio_radius)
     accent = chart.get_mert_accent_features(radius=eff_radius)
@@ -663,6 +678,254 @@ def _fit_fold_logp_linear_meta_router(
     return w.detach().numpy(), b.detach().numpy()
 
 
+def _predict_gate_weights(
+    x_mat: np.ndarray, w_np: np.ndarray, b_np: np.ndarray
+) -> np.ndarray:
+    """Evaluate per-step softmax gate weights ``softmax(x @ W + b)``."""
+    logits_g = x_mat @ w_np + b_np
+    logits_g -= np.max(logits_g, axis=-1, keepdims=True)
+    exp_g = np.exp(logits_g)
+    return (exp_g / np.sum(exp_g, axis=-1, keepdims=True)).astype(np.float32)
+
+
+def _fit_fold_temperatures(
+    ref_charts: Sequence[datasets.SelectionChart],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    tr_idx: Sequence[int],
+    n_models: int,
+) -> list[float]:
+    """Fit per-model scalar temperatures strictly on ``tr_idx`` steps."""
+    tr_targets = np.concatenate([ref_charts[i].arrow_codes for i in tr_idx], axis=0)
+    return [
+        _fit_temperature_scalar(
+            np.concatenate([per_chart_model_logits[i][m_i] for i in tr_idx], axis=0),
+            tr_targets,
+        )
+        for m_i in range(n_models)
+    ]
+
+
+def _collect_fold_prob_targets(
+    ref_charts: Sequence[datasets.SelectionChart],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    chart_uncal_probs: Sequence[Sequence[np.ndarray]],
+    tr_idx: Sequence[int],
+    temps: Sequence[float] | None,
+) -> np.ndarray:
+    """Collect target-class model probabilities ``(N_tr, M)`` across ``tr_idx``."""
+    rows: list[np.ndarray] = []
+    for i in tr_idx:
+        step_idx = np.arange(ref_charts[i].n_steps, dtype=np.int64)
+        codes = ref_charts[i].arrow_codes
+        p_chart = (
+            [
+                _logits_to_probs(per_chart_model_logits[i][m_i] / temps[m_i])
+                for m_i in range(len(temps))
+            ]
+            if temps is not None
+            else chart_uncal_probs[i]
+        )
+        rows.append(
+            np.stack([p[step_idx, codes] for p in p_chart], axis=-1).astype(np.float32)
+        )
+    return np.concatenate(rows, axis=0)
+
+
+def _collect_fold_logp_inputs(
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    tr_idx: Sequence[int],
+    temps: Sequence[float],
+) -> np.ndarray:
+    """Collect temperature-scaled log-probs ``(N_tr, M, 256)`` across ``tr_idx``."""
+    return np.concatenate(
+        [
+            np.stack(
+                [
+                    _logits_to_log_probs(per_chart_model_logits[i][m_i] / temps[m_i])
+                    for m_i in range(len(temps))
+                ],
+                axis=1,
+            )
+            for i in tr_idx
+        ],
+        axis=0,
+    )
+
+
+def _fit_hybrid_alpha_t(
+    p_prob_tr: np.ndarray,
+    p_logp_tr: np.ndarray,
+    y_tr: np.ndarray,
+) -> tuple[float, float]:
+    """Grid-search ``(alpha_logp in [0, 1], T_ens in [0.85, 1.15])`` on NLL."""
+    lp1 = torch.from_numpy(np.log(np.clip(p_prob_tr, 1e-12, 1.0)).astype(np.float32))
+    lp2 = torch.from_numpy(np.log(np.clip(p_logp_tr, 1e-12, 1.0)).astype(np.float32))
+    yt = torch.from_numpy(y_tr.astype(np.int64))
+    best_nll = float("inf")
+    best_a, best_t = 0.0, 1.0
+    with torch.no_grad():
+        for a in np.linspace(0.0, 1.0, 11):
+            a_f = float(a)
+            mix_lp = lp1 if a_f == 0.0 else (1.0 - a_f) * lp1 + a_f * lp2
+            for t in np.linspace(0.86, 1.14, 15):
+                t_f = float(t)
+                nll = float(torch.nn.functional.cross_entropy(mix_lp / t_f, yt).item())
+                if nll < best_nll:
+                    best_nll = nll
+                    best_a, best_t = a_f, t_f
+        fine_a = np.clip(np.linspace(best_a - 0.1, best_a + 0.1, 9), 0.0, 1.0)
+        fine_t = np.clip(np.linspace(best_t - 0.02, best_t + 0.02, 9), 0.85, 1.15)
+        for a in fine_a:
+            a_f = float(a)
+            mix_lp = lp1 if a_f == 0.0 else (1.0 - a_f) * lp1 + a_f * lp2
+            for t in fine_t:
+                t_f = float(t)
+                nll = float(torch.nn.functional.cross_entropy(mix_lp / t_f, yt).item())
+                if nll < best_nll:
+                    best_nll = nll
+                    best_a, best_t = a_f, t_f
+    return best_a, best_t
+
+
+def _eval_hybrid_meta_router_fold(
+    ref_charts: Sequence[datasets.SelectionChart],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    chart_uncal_probs: Sequence[Sequence[np.ndarray]],
+    chart_feats: Sequence[np.ndarray],
+    tr_idx: Sequence[int],
+    va_idx: Sequence[int],
+    prior_bias: torch.Tensor,
+    l2_reg: float,
+    rich_features: bool,
+) -> tuple[dict[int, np.ndarray], list[float], dict[str, float]]:
+    """Run one outer fold of Hybrid Prob + Calibrated-LogP + inner-CV T_ens."""
+    n_models = int(prior_bias.shape[0])
+    temps = _fit_fold_temperatures(ref_charts, per_chart_model_logits, tr_idx, n_models)
+
+    x_tr_np = np.concatenate([chart_feats[i] for i in tr_idx], axis=0)
+    mean = x_tr_np.mean(axis=0, keepdims=True)
+    std = np.maximum(x_tr_np.std(axis=0, keepdims=True), 1e-6)
+    x_tr_scaled = (x_tr_np - mean) / std
+    tr_targets = np.concatenate([ref_charts[i].arrow_codes for i in tr_idx], axis=0)
+
+    y_tr_prob = _collect_fold_prob_targets(
+        ref_charts, per_chart_model_logits, chart_uncal_probs, tr_idx, None
+    )
+    w_p, b_p = _fit_fold_linear_meta_router(
+        x_tr_scaled, y_tr_prob, prior_bias, l2_reg, use_sum_l2=bool(rich_features)
+    )
+    tr_logp = _collect_fold_logp_inputs(per_chart_model_logits, tr_idx, temps)
+    w_l, b_l = _fit_fold_logp_linear_meta_router(
+        x_tr_scaled, tr_logp, tr_targets, prior_bias, l2_reg
+    )
+
+    tr_songs = sorted({ref_charts[i].song_key for i in tr_idx})
+    in_prob_by_chart: dict[int, np.ndarray] = {}
+    in_logp_by_chart: dict[int, np.ndarray] = {}
+    if len(tr_songs) >= 2:
+        in_folds = min(4, len(tr_songs))
+        in_song_to_fold = {sk: idx % in_folds for idx, sk in enumerate(tr_songs)}
+        for in_f in range(in_folds):
+            in_tr = [
+                i for i in tr_idx if in_song_to_fold[ref_charts[i].song_key] != in_f
+            ]
+            in_va = [
+                i for i in tr_idx if in_song_to_fold[ref_charts[i].song_key] == in_f
+            ]
+            in_temps = _fit_fold_temperatures(
+                ref_charts, per_chart_model_logits, in_tr, n_models
+            )
+            in_x = np.concatenate([chart_feats[i] for i in in_tr], axis=0)
+            in_mean = in_x.mean(axis=0, keepdims=True)
+            in_std = np.maximum(in_x.std(axis=0, keepdims=True), 1e-6)
+            in_x_scaled = (in_x - in_mean) / in_std
+            in_targets = np.concatenate(
+                [ref_charts[i].arrow_codes for i in in_tr], axis=0
+            )
+            in_y_prob = _collect_fold_prob_targets(
+                ref_charts, per_chart_model_logits, chart_uncal_probs, in_tr, None
+            )
+            in_wp, in_bp = _fit_fold_linear_meta_router(
+                in_x_scaled,
+                in_y_prob,
+                prior_bias,
+                l2_reg,
+                use_sum_l2=bool(rich_features),
+            )
+            in_logp = _collect_fold_logp_inputs(per_chart_model_logits, in_tr, in_temps)
+            in_wl, in_bl = _fit_fold_logp_linear_meta_router(
+                in_x_scaled, in_logp, in_targets, prior_bias, l2_reg
+            )
+            for ci in in_va:
+                xv = (chart_feats[ci] - in_mean) / in_std
+                gp = _predict_gate_weights(xv, in_wp, in_bp)
+                gl = _predict_gate_weights(xv, in_wl, in_bl)
+                sp = np.stack(chart_uncal_probs[ci], axis=1)
+                sl = np.stack(
+                    [
+                        _logits_to_log_probs(
+                            per_chart_model_logits[ci][m_i] / in_temps[m_i]
+                        )
+                        for m_i in range(n_models)
+                    ],
+                    axis=1,
+                )
+                in_prob_by_chart[ci] = np.sum(gp[:, :, np.newaxis] * sp, axis=1)
+                in_logp_by_chart[ci] = _logits_to_probs(
+                    np.sum(gl[:, :, np.newaxis] * sl, axis=1)
+                )
+    else:
+        for ci in tr_idx:
+            xv = (chart_feats[ci] - mean) / std
+            gp = _predict_gate_weights(xv, w_p, b_p)
+            gl = _predict_gate_weights(xv, w_l, b_l)
+            sp = np.stack(chart_uncal_probs[ci], axis=1)
+            sl = np.stack(
+                [
+                    _logits_to_log_probs(per_chart_model_logits[ci][m_i] / temps[m_i])
+                    for m_i in range(n_models)
+                ],
+                axis=1,
+            )
+            in_prob_by_chart[ci] = np.sum(gp[:, :, np.newaxis] * sp, axis=1)
+            in_logp_by_chart[ci] = _logits_to_probs(
+                np.sum(gl[:, :, np.newaxis] * sl, axis=1)
+            )
+
+    in_prob_all = np.concatenate([in_prob_by_chart[i] for i in tr_idx], axis=0)
+    in_logp_all = np.concatenate([in_logp_by_chart[i] for i in tr_idx], axis=0)
+    alpha_logp, t_ens = _fit_hybrid_alpha_t(in_prob_all, in_logp_all, tr_targets)
+
+    va_out: dict[int, np.ndarray] = {}
+    for ci in va_idx:
+        x_va = (chart_feats[ci] - mean) / std
+        gate_p = _predict_gate_weights(x_va, w_p, b_p)
+        gate_l = _predict_gate_weights(x_va, w_l, b_l)
+        stacked_p = np.stack(chart_uncal_probs[ci], axis=1)
+        p_prob = np.sum(gate_p[:, :, np.newaxis] * stacked_p, axis=1)
+        lp_p = np.log(np.clip(p_prob, 1e-12, 1.0))
+
+        stacked_l = np.stack(
+            [
+                _logits_to_log_probs(per_chart_model_logits[ci][m_i] / temps[m_i])
+                for m_i in range(n_models)
+            ],
+            axis=1,
+        )
+        lp_l = _logits_to_log_probs(
+            np.sum(gate_l[:, :, np.newaxis] * stacked_l, axis=1)
+        )
+        va_out[ci] = (((1.0 - alpha_logp) * lp_p + alpha_logp * lp_l) / t_ens).astype(
+            np.float32
+        )
+
+    return (
+        va_out,
+        [round(t_val, 4) for t_val in temps],
+        {"alpha_logp": round(alpha_logp, 4), "t_ens": round(t_ens, 4)},
+    )
+
+
 def evaluate_oof_meta_router(
     ref_charts: Sequence[datasets.SelectionChart],
     per_chart_model_logits: Sequence[Sequence[np.ndarray]],
@@ -673,6 +936,7 @@ def evaluate_oof_meta_router(
     blend_mode: str = "probs",
     rich_features: bool = False,
     temp_scale: bool = False,
+    hybrid: bool = False,
     feature_charts: Sequence[datasets.SelectionChart] | None = None,
     dataset_config: config.SelectionDatasetConfig | None = None,
 ) -> dict[str, Any]:
@@ -682,7 +946,9 @@ def evaluate_oof_meta_router(
     train and validation folds, standardizes features on train-fold statistics
     only, optionally fits per-model scalar temperatures ``1/T_m`` on train-fold
     logits only, and fits a regularized softmax linear gate initialized at
-    ``log(prior_weights)``.
+    ``log(prior_weights)``. When ``hybrid=True``, combines the uncalibrated
+    ``probs`` router and calibrated ``logp`` router with inner song-grouped CV
+    tuning of ``(alpha_logp, T_ens)``.
 
     Args:
         ref_charts: Reference charts aligned with ``per_chart_model_logits``.
@@ -695,6 +961,8 @@ def evaluate_oof_meta_router(
         rich_features: Use extended causal Klein-4 invariant step features.
         temp_scale: Fit per-model temperature scalars ``T_m`` strictly inside
             each training fold before computing blended probs/log-probs.
+        hybrid: Blend uncalibrated ``probs`` + calibrated ``logp`` routers via
+            inner song-grouped CV ``(alpha_logp, T_ens)``.
         feature_charts: Optional aligned charts carrying cached audio/motif
             data when computing ``rich_features``.
         dataset_config: Optional dataset config for ``rich_features`` radii and
@@ -703,7 +971,8 @@ def evaluate_oof_meta_router(
     Returns:
         Report dict with ``micro``, ``macro``, ``by_difficulty``, ``n_folds``,
         ``n_songs``, ``l2_reg``, ``blend_mode``, ``rich_features``,
-        ``temp_scale``, and (when ``temp_scale=True``) ``fold_temperatures``.
+        ``temp_scale``, ``hybrid``, and when enabled ``fold_temperatures`` and
+        ``hybrid_inner_cv_params``.
 
     Raises:
         ValueError: If fewer than 2 unique songs exist, ``blend_mode`` is
@@ -755,6 +1024,7 @@ def evaluate_oof_meta_router(
         for ch in ref_charts
     ]
     fold_temps: list[list[float]] = []
+    hybrid_params: list[dict[str, float]] = []
     for fold_idx in range(eff_folds):
         tr_idx = [
             i
@@ -766,19 +1036,28 @@ def evaluate_oof_meta_router(
             for i, ch in enumerate(ref_charts)
             if ch.n_steps > 0 and song_to_fold[ch.song_key] == fold_idx
         ]
-        if temp_scale:
-            tr_targets = np.concatenate(
-                [ref_charts[i].arrow_codes for i in tr_idx], axis=0
+        if hybrid:
+            va_out, f_temps, h_par = _eval_hybrid_meta_router_fold(
+                ref_charts,
+                per_chart_model_logits,
+                chart_uncal_probs,
+                chart_feats,
+                tr_idx,
+                va_idx,
+                prior_bias,
+                l2_reg,
+                rich_features,
             )
-            temps = [
-                _fit_temperature_scalar(
-                    np.concatenate(
-                        [per_chart_model_logits[i][m_i] for i in tr_idx], axis=0
-                    ),
-                    tr_targets,
-                )
-                for m_i in range(n_models)
-            ]
+            fold_temps.append(f_temps)
+            hybrid_params.append(h_par)
+            for ci, ci_logits in va_out.items():
+                oof_logits[ci] = ci_logits
+            continue
+
+        if temp_scale:
+            temps = _fit_fold_temperatures(
+                ref_charts, per_chart_model_logits, tr_idx, n_models
+            )
             fold_temps.append([round(t_val, 4) for t_val in temps])
         else:
             temps = [1.0] * n_models
@@ -789,19 +1068,9 @@ def evaluate_oof_meta_router(
         x_tr_scaled = (x_tr_np - mean) / std
 
         if blend_mode == "logits":
-            tr_logp_list = [
-                np.stack(
-                    [
-                        _logits_to_log_probs(
-                            per_chart_model_logits[i][m_i] / temps[m_i]
-                        )
-                        for m_i in range(n_models)
-                    ],
-                    axis=1,
-                )
-                for i in tr_idx
-            ]
-            tr_logp_np = np.concatenate(tr_logp_list, axis=0)
+            tr_logp_np = _collect_fold_logp_inputs(
+                per_chart_model_logits, tr_idx, temps
+            )
             tr_targets = np.concatenate(
                 [ref_charts[i].arrow_codes for i in tr_idx], axis=0
             )
@@ -809,23 +1078,13 @@ def evaluate_oof_meta_router(
                 x_tr_scaled, tr_logp_np, tr_targets, prior_bias, l2_reg
             )
         else:
-            tr_tgt_rows = []
-            for i in tr_idx:
-                step_idx = np.arange(ref_charts[i].n_steps, dtype=np.int64)
-                codes = ref_charts[i].arrow_codes
-                if temp_scale:
-                    p_chart = [
-                        _logits_to_probs(per_chart_model_logits[i][m_i] / temps[m_i])
-                        for m_i in range(n_models)
-                    ]
-                else:
-                    p_chart = chart_uncal_probs[i]
-                tr_tgt_rows.append(
-                    np.stack([p[step_idx, codes] for p in p_chart], axis=-1).astype(
-                        np.float32
-                    )
-                )
-            y_tr_np = np.concatenate(tr_tgt_rows, axis=0)
+            y_tr_np = _collect_fold_prob_targets(
+                ref_charts,
+                per_chart_model_logits,
+                chart_uncal_probs,
+                tr_idx,
+                temps if temp_scale else None,
+            )
             w_np, b_np = _fit_fold_linear_meta_router(
                 x_tr_scaled,
                 y_tr_np,
@@ -835,11 +1094,7 @@ def evaluate_oof_meta_router(
             )
 
         for ci in va_idx:
-            x_va = (chart_feats[ci] - mean) / std
-            logits_g = x_va @ w_np + b_np
-            logits_g -= np.max(logits_g, axis=-1, keepdims=True)
-            exp_g = np.exp(logits_g)
-            gate_va = exp_g / np.sum(exp_g, axis=-1, keepdims=True)
+            gate_va = _predict_gate_weights((chart_feats[ci] - mean) / std, w_np, b_np)
             if blend_mode == "logits":
                 stacked_l = np.stack(
                     [
@@ -854,13 +1109,14 @@ def evaluate_oof_meta_router(
                     gate_va[:, :, np.newaxis] * stacked_l, axis=1
                 ).astype(np.float32)
             else:
-                if temp_scale:
-                    va_probs = [
+                va_probs = (
+                    [
                         _logits_to_probs(per_chart_model_logits[ci][m_i] / temps[m_i])
                         for m_i in range(n_models)
                     ]
-                else:
-                    va_probs = chart_uncal_probs[ci]
+                    if temp_scale
+                    else chart_uncal_probs[ci]
+                )
                 stacked_p = np.stack(va_probs, axis=1)  # (N, M, 256)
                 blended_p = np.sum(gate_va[:, :, np.newaxis] * stacked_p, axis=1)
                 oof_logits[ci] = np.log(np.clip(blended_p, 1e-12, None)).astype(
@@ -871,11 +1127,14 @@ def evaluate_oof_meta_router(
     report["n_folds"] = eff_folds
     report["n_songs"] = len(unique_songs)
     report["l2_reg"] = float(l2_reg)
-    report["blend_mode"] = blend_mode
+    report["blend_mode"] = "hybrid" if hybrid else blend_mode
     report["rich_features"] = bool(rich_features)
     report["temp_scale"] = bool(temp_scale)
-    if temp_scale:
+    report["hybrid"] = bool(hybrid)
+    if temp_scale or hybrid:
         report["fold_temperatures"] = fold_temps
+    if hybrid:
+        report["hybrid_inner_cv_params"] = hybrid_params
     return report
 
 
@@ -906,6 +1165,7 @@ def _collect_ensemble_chart_logits(
     blend_mode: str,
     device: torch.device,
     k4_tta: bool = False,
+    k4_tta_keep_step0: bool = False,
 ) -> list[list[np.ndarray]]:
     """Run per-chart inference across all ensemble members."""
     ref_charts = charts_by_model[0]
@@ -923,6 +1183,7 @@ def _collect_ensemble_chart_logits(
                         exp,
                         device=device,
                         blend_mode=blend_mode,
+                        keep_step0=k4_tta_keep_step0,
                     )
                     if k4_tta
                     else evaluation.predict_chart_logits(
@@ -946,6 +1207,7 @@ def evaluate_teacher_forced_ensemble(
     blend_mode: str = "probs",
     device: torch.device,
     k4_tta: bool = False,
+    k4_tta_keep_step0: bool = False,
 ) -> dict[str, Any]:
     """Evaluate weighted teacher-forced ensemble predictions across charts.
 
@@ -957,6 +1219,8 @@ def evaluate_teacher_forced_ensemble(
         device: Compute device.
         k4_tta: When True, apply 4-way Klein-4 equivariant TTA averaging per
             member via :func:`evaluation.predict_chart_logits_k4_tta`.
+        k4_tta_keep_step0: Preserve canonical ``m=0`` logits at ``t=0`` when
+            ``k4_tta=True``.
 
     Returns:
         Dictionary with ``micro``, ``macro``, and ``by_difficulty`` metrics.
@@ -968,6 +1232,7 @@ def evaluate_teacher_forced_ensemble(
         blend_mode=blend_mode,
         device=device,
         k4_tta=k4_tta,
+        k4_tta_keep_step0=k4_tta_keep_step0,
     )
     blended = [
         (
@@ -1139,11 +1404,13 @@ def evaluate_selection_ensemble(
     freerun_greedy: bool = False,
     freerun_rep_penalty: float = 1.07,
     k4_tta: bool = False,
+    k4_tta_keep_step0: bool = False,
     oof_meta_router: bool = False,
     meta_router_folds: int = 5,
     meta_router_l2: float = 0.01,
     meta_router_rich_features: bool = False,
     meta_router_temp_scale: bool = False,
+    meta_router_hybrid: bool = False,
 ) -> dict[str, Any]:
     """Load checkpoints and run teacher-forced + free-run ensemble evaluation.
 
@@ -1160,6 +1427,8 @@ def evaluate_selection_ensemble(
         freerun_rep_penalty: ITGPT repetition penalty base during free-run.
         k4_tta: When True, also compute 4-way Klein-4 equivariant TTA ensemble
             metrics under ``report["k4_tta"]``.
+        k4_tta_keep_step0: Preserve canonical ``m=0`` logits at ``t=0`` when
+            ``k4_tta=True``.
         oof_meta_router: When True, also evaluate a song-grouped OOF linear
             soft meta-router under ``report["oof_meta_router"]`` (and
             ``report["k4_tta_oof_meta_router"]`` when ``k4_tta=True``).
@@ -1169,6 +1438,8 @@ def evaluate_selection_ensemble(
             features in OOF meta-router.
         meta_router_temp_scale: Fit per-model temperature scalars ``1/T_m``
             inside each train fold before OOF meta-router blending.
+        meta_router_hybrid: Blend uncalibrated ``probs`` and calibrated ``logp``
+            meta-routers with inner song-grouped CV ``(alpha_logp, T_ens)``.
 
     Returns:
         Nested evaluation report dictionary.
@@ -1237,6 +1508,7 @@ def evaluate_selection_ensemble(
             blend_mode=blend_mode,
             rich_features=meta_router_rich_features,
             temp_scale=meta_router_temp_scale,
+            hybrid=meta_router_hybrid,
             feature_charts=feature_charts,
             dataset_config=feature_ds_cfg,
         )
@@ -1248,6 +1520,7 @@ def evaluate_selection_ensemble(
                 blend_mode=blend_mode,
                 device=target_device,
                 k4_tta=True,
+                k4_tta_keep_step0=k4_tta_keep_step0,
             )
             blended_k4 = [
                 (
@@ -1267,6 +1540,7 @@ def evaluate_selection_ensemble(
                 blend_mode=blend_mode,
                 rich_features=meta_router_rich_features,
                 temp_scale=meta_router_temp_scale,
+                hybrid=meta_router_hybrid,
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
             )
@@ -1278,6 +1552,7 @@ def evaluate_selection_ensemble(
                 blend_mode=blend_mode,
                 device=target_device,
                 k4_tta=True,
+                k4_tta_keep_step0=k4_tta_keep_step0,
             )
     if include_freerun:
         report["freerun_constrained"] = evaluate_freerun_ensemble(
@@ -1316,11 +1591,13 @@ def main(argv: list[str] | None = None) -> int:
         freerun_greedy=args.freerun_greedy,
         freerun_rep_penalty=args.freerun_rep_penalty,
         k4_tta=bool(args.k4_tta),
+        k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
         oof_meta_router=bool(args.oof_meta_router),
         meta_router_folds=args.meta_router_folds,
         meta_router_l2=args.meta_router_l2,
         meta_router_rich_features=bool(args.meta_router_rich_features),
         meta_router_temp_scale=bool(args.meta_router_temp_scale),
+        meta_router_hybrid=bool(args.meta_router_hybrid),
     )
     micro = report["eval"]["micro"]
     macro = report["eval"]["macro"]
@@ -1363,7 +1640,9 @@ def main(argv: list[str] | None = None) -> int:
             tags = []
             if report[key].get("rich_features"):
                 tags.append("rich")
-            if report[key].get("temp_scale"):
+            if report[key].get("hybrid"):
+                tags.append("hybrid")
+            elif report[key].get("temp_scale"):
                 tags.append("T")
             tag_str = f" [{'+'.join(tags)}]" if tags else ""
             print(

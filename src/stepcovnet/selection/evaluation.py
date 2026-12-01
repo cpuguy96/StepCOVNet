@@ -488,6 +488,7 @@ def predict_chart_logits_k4_tta(
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
     ddcl_batch_size: int = 128,
+    keep_step0: bool = False,
 ) -> np.ndarray:
     """Run 4-way Klein-4 equivariant TTA averaging on one chart.
 
@@ -506,6 +507,9 @@ def predict_chart_logits_k4_tta(
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
         ddcl_batch_size: Step batch size for DDCL per-step evaluation.
+        keep_step0: When True, preserve the canonical ``m=0`` identity logits at
+            step ``t=0`` instead of averaging across K4 symmetries (retains the
+            unmirrored opening-arrow prior).
 
     Returns:
         Canonical float32 array of shape ``(chart.n_steps, 256)``.
@@ -537,7 +541,12 @@ def predict_chart_logits_k4_tta(
     if len(unmirrored) == 1:
         return unmirrored[0]
     weights = normalize_ensemble_weights(len(unmirrored), None)
-    return blend_selection_logits(unmirrored, weights, mode=blend_mode)
+    blended = blend_selection_logits(unmirrored, weights, mode=blend_mode)
+    if keep_step0 and blended.shape[0] > 0:
+        id_idx = modes.index(0) if 0 in modes else 0
+        blended = blended.copy()
+        blended[0] = unmirrored[id_idx][0]
+    return blended
 
 
 def score_chart_logits(
@@ -633,6 +642,7 @@ def evaluate_selection_charts(
     seed: int = 42,
     k4_tta: bool = False,
     k4_tta_blend_mode: str = "probs",
+    k4_tta_keep_step0: bool = False,
 ) -> dict[str, Any]:
     """Evaluate a step selection model across ``charts`` on ``M-sel-acc`` + validity.
 
@@ -652,6 +662,8 @@ def evaluate_selection_charts(
             symmetries via :func:`predict_chart_logits_k4_tta`.
         k4_tta_blend_mode: Blend mode (``"probs"`` or ``"logits"``) used when
             ``k4_tta=True``.
+        k4_tta_keep_step0: When True, keep canonical ``m=0`` logits at ``t=0``
+            when ``k4_tta=True``.
 
     Returns:
         Nested evaluation report dictionary.
@@ -710,6 +722,7 @@ def evaluate_selection_charts(
                 blend_mode=k4_tta_blend_mode,
                 audio_corruption=audio_corruption,
                 corruption_seed=int(seed) + c_idx,
+                keep_step0=k4_tta_keep_step0,
             )
         else:
             logits = predict_chart_logits(

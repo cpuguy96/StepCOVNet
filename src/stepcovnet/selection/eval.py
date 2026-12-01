@@ -64,6 +64,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Blend mode across the 4 Klein-4 views when --k4_tta is set.",
     )
     parser.add_argument(
+        "--k4_tta_keep_step0",
+        action="store_true",
+        default=False,
+        help="Preserve canonical m=0 logits at step t=0 when --k4_tta is set.",
+    )
+    parser.add_argument(
         "--output_json", default="", help="Optional path to save report."
     )
     return parser
@@ -118,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             k4_tta=True,
             k4_tta_blend_mode=args.k4_tta_blend_mode,
+            k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
         )
 
     if args.diagnose_freerun:
