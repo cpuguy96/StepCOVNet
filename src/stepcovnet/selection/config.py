@@ -77,6 +77,10 @@ class SelectionDatasetConfig:
         ddcl_steps_per_chart: Target steps drawn per sampled chart in
             ``sample_ddcl_batch`` (default ``1`` preserves legacy single-step
             draws; ``> 1`` groups steps per chart for 4-8x faster batching).
+        ddcl_target_steps: Trailing causal target steps supervised per sampled
+            DDCL history sequence (default ``1`` preserves legacy single-target
+            supervision; ``K > 1`` shares step_lstm/BiAudio/CausalMemory across
+            ``K`` trailing steps for 5-8x DDCL training speedup).
         max_train_songs: Cap unique training songs (``-1`` keeps all).
         max_val_songs: Cap unique validation songs (``-1`` keeps all).
         batch_size: Mini-batch size (windows per batch for DDC/ITGPT, target
@@ -120,6 +124,7 @@ class SelectionDatasetConfig:
     use_future_rhythm_lookahead: bool = False
     ddcl_audio_steps: int = constants.DDCL_AUDIO_STEPS
     ddcl_steps_per_chart: int = 1
+    ddcl_target_steps: int = 1
     max_train_songs: int = -1
     max_val_songs: int = -1
     batch_size: int = 64
@@ -183,6 +188,11 @@ class SelectionDatasetConfig:
         if self.ddcl_steps_per_chart < 1:
             raise ValueError(
                 f"ddcl_steps_per_chart must be >= 1, got {self.ddcl_steps_per_chart}"
+            )
+        self.ddcl_target_steps = int(self.ddcl_target_steps)
+        if self.ddcl_target_steps < 1:
+            raise ValueError(
+                f"ddcl_target_steps must be >= 1, got {self.ddcl_target_steps}"
             )
         self.batch_size = int(self.batch_size)
         if self.batch_size < 1:

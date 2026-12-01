@@ -208,7 +208,30 @@ def compute_selection_loss(
     w0 = float(horizon_weights[0]) if horizon_weights else 1.0
     total = step0_sup * w0
 
-    if future_logits and logits.ndim == 3:
+    if future_logits and future_targets is not None:
+        n_fut_targets = int(future_targets.shape[-1])
+        for offset_idx, fut_logits in enumerate(future_logits, start=1):
+            if offset_idx - 1 >= n_fut_targets:
+                continue
+            w_k = (
+                float(horizon_weights[offset_idx])
+                if horizon_weights and offset_idx < len(horizon_weights)
+                else 1.0
+            )
+            if w_k <= 0.0:
+                continue
+            sup_fut = (
+                fut_logits.float() + bias_dev if bias_dev is not None else fut_logits
+            )
+            fut_ce = selection_cross_entropy(
+                sup_fut,
+                future_targets[..., offset_idx - 1],
+                label_smoothing=label_smoothing,
+                polyloss_eps=eps,
+                ignore_index=ignore_index,
+            )
+            total = total + w_k * fut_ce
+    elif future_logits and logits.ndim == 3:
         seq_len = int(targets.shape[1])
         for offset_idx, fut_logits in enumerate(future_logits, start=1):
             if offset_idx >= seq_len:
@@ -227,29 +250,6 @@ def compute_selection_loss(
             fut_ce = selection_cross_entropy(
                 shifted_logits,
                 shifted_targets,
-                label_smoothing=label_smoothing,
-                polyloss_eps=eps,
-                ignore_index=ignore_index,
-            )
-            total = total + w_k * fut_ce
-    elif future_logits and logits.ndim == 2 and future_targets is not None:
-        n_fut_targets = int(future_targets.shape[1])
-        for offset_idx, fut_logits in enumerate(future_logits, start=1):
-            if offset_idx - 1 >= n_fut_targets:
-                continue
-            w_k = (
-                float(horizon_weights[offset_idx])
-                if horizon_weights and offset_idx < len(horizon_weights)
-                else 1.0
-            )
-            if w_k <= 0.0:
-                continue
-            sup_fut = (
-                fut_logits.float() + bias_dev if bias_dev is not None else fut_logits
-            )
-            fut_ce = selection_cross_entropy(
-                sup_fut,
-                future_targets[:, offset_idx - 1],
                 label_smoothing=label_smoothing,
                 polyloss_eps=eps,
                 ignore_index=ignore_index,

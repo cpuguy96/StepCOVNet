@@ -546,6 +546,8 @@ def _forward_step_loss(
         ddcl_call_kw: dict[str, Any] = {**ddcl_kwargs, **cand_kw}
         if mc_cfg.mtp_horizons > 0:
             ddcl_call_kw["return_future"] = True
+        if targets_t.ndim == 2:
+            ddcl_call_kw["target_steps"] = int(targets_t.shape[1])
         out = train_model(prev_t, aux_t, **ddcl_call_kw)
         fut_logits = out.get("future_logits")
         fut_targets_arg = future_targets_t
@@ -1053,7 +1055,12 @@ def train_selection(
                                 motif_cand_kwargs, m_rdrop
                             )
                             start_mask = (
-                                (prev_t[:, -1] == constants.START_TOKEN_ID)
+                                (
+                                    prev_t[:, -int(targets_t.shape[1]) :]
+                                    == constants.START_TOKEN_ID
+                                    if targets_t.ndim == 2
+                                    else prev_t[:, -1] == constants.START_TOKEN_ID
+                                )
                                 if is_ddcl
                                 else (prev_t == constants.START_TOKEN_ID)
                             )

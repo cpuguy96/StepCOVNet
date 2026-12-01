@@ -1761,6 +1761,199 @@ def build_ddcl_future_rhythm(
     return out
 
 
+def _resolve_ddcl_v3_meta(
+    dataset_config: config.SelectionDatasetConfig,
+    include_motif_v3: bool | None,
+    motif_v3_top_k: int | None,
+) -> tuple[bool, int, int, int]:
+    """Return ``(use_v3, eff_v3_k, cand_slots, cand_dim)`` for DDCL batches."""
+    use_v3 = (
+        bool(dataset_config.use_motif_input and dataset_config.motif_version >= 3)
+        if include_motif_v3 is None
+        else bool(include_motif_v3 and dataset_config.use_motif_input)
+    )
+    eff_v3_k = (
+        int(motif_v3_top_k)
+        if motif_v3_top_k is not None
+        else int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
+    )
+    cand_slots = (
+        eff_v3_k
+        + (
+            constants.MOTIF_V3_PREV_CONT_SLOTS
+            if dataset_config.use_motif_v3_prev_cont
+            else 0
+        )
+        if use_v3
+        else 0
+    )
+    cand_dim = (
+        config.effective_motif_v3_cand_dim(dataset_config)
+        if use_v3
+        else constants.MOTIF_V3_CAND_DIM
+    )
+    return use_v3, eff_v3_k, cand_slots, cand_dim
+
+
+def _sample_ddcl_grouped_indices(
+    charts: Sequence[SelectionChart],
+    batch_size: int,
+    steps_per_chart: int,
+    rng: np.random.Generator,
+    chart_weights: np.ndarray | None,
+) -> dict[int, list[int]]:
+    """Sample target step anchors grouped by chart index."""
+    bs = int(batch_size)
+    k_per = max(1, int(steps_per_chart))
+    grouped: dict[int, list[int]] = {}
+    if k_per == 1:
+        chart_ids = rng.choice(len(charts), size=bs, replace=True, p=chart_weights)
+        for cid in chart_ids:
+            cid_i = int(cid)
+            t = int(rng.integers(0, charts[cid_i].n_steps))
+            grouped.setdefault(cid_i, []).append(t)
+        return grouped
+    n_draws = (bs + k_per - 1) // k_per
+    chart_ids = rng.choice(len(charts), size=n_draws, replace=True, p=chart_weights)
+    rem = bs
+    for cid in chart_ids:
+        cid_i = int(cid)
+        take = min(k_per, rem)
+        steps_arr = rng.integers(0, charts[cid_i].n_steps, size=take)
+        grouped.setdefault(cid_i, []).extend(int(s) for s in steps_arr)
+        rem -= take
+    return grouped
+
+
+def _fill_ddcl_history_ctx(
+    chart: SelectionChart,
+    idx_arr: np.ndarray,
+    dataset_config: config.SelectionDatasetConfig,
+    prev_dst: np.ndarray,
+    aux_dst: np.ndarray,
+    *,
+    mirror_mode: int,
+    audio_corruption: str,
+    corruption_seed: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Populate ``(M, ctx)`` ``prev_dst`` and ``(M, ctx, aux_dim)`` ``aux_dst``."""
+    m = int(idx_arr.shape[0])
+    ctx = int(dataset_config.context_len)
+    codes = chart.get_mirrored_arrow_codes(mirror_mode)
+    chart_aux = build_aux_features(
+        chart,
+        dataset_config,
+        mirror_mode=mirror_mode,
+        audio_corruption=audio_corruption,
+        corruption_seed=corruption_seed,
+    )
+    if m == 0:
+        return codes, chart_aux
+    if m == 1:
+        t = int(idx_arr[0])
+        src_start = max(0, t - ctx + 1)
+        length = t - src_start + 1
+        dst_start = ctx - length
+        if dst_start > 0:
+            prev_dst[0, :dst_start] = constants.BLANK_TOKEN_ID
+            aux_dst[0, :dst_start] = 0.0
+        if src_start == 0:
+            prev_dst[0, dst_start] = constants.START_TOKEN_ID
+            if length > 1:
+                prev_dst[0, dst_start + 1 :] = codes[0:t]
+        else:
+            prev_dst[0, dst_start:] = codes[src_start - 1 : t]
+        aux_dst[0, dst_start:] = chart_aux[src_start : t + 1]
+    else:
+        prev_seq = chart.get_mirrored_prev_tokens(mirror_mode)
+        h_offsets = np.arange(-ctx + 1, 1, dtype=np.int64)[np.newaxis, :]
+        h_grid = idx_arr[:, np.newaxis] + h_offsets
+        if int(idx_arr.min()) >= ctx - 1:
+            np.take(prev_seq, h_grid, axis=0, out=prev_dst)
+            np.take(chart_aux, h_grid, axis=0, out=aux_dst)
+        else:
+            h_valid = h_grid >= 0
+            h_clipped = np.maximum(h_grid, 0)
+            np.take(prev_seq, h_clipped, axis=0, out=prev_dst)
+            np.take(chart_aux, h_clipped, axis=0, out=aux_dst)
+            if not np.all(h_valid):
+                prev_dst[~h_valid] = constants.BLANK_TOKEN_ID
+                aux_dst[~h_valid] = 0.0
+    return codes, chart_aux
+
+
+def _prepare_ddcl_chart_audio(
+    chart: SelectionChart,
+    idx_arr: np.ndarray,
+    dataset_config: config.SelectionDatasetConfig,
+    k_steps: int,
+    *,
+    pool_ddcl_mert: bool,
+    audio_corruption: str,
+    corruption_seed: int,
+    extra_past_steps: int = 0,
+) -> tuple[
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    tuple[int, ...],
+    np.dtype[Any],
+]:
+    """Load chart step audio (full array or sparse needed slice) for DDCL fill."""
+    m = int(idx_arr.shape[0])
+    n = chart.n_steps
+    use_pooled_mert = bool(
+        pool_ddcl_mert
+        and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
+    )
+    if use_pooled_mert:
+        all_step_audio = chart.get_ddcl_mert_pooled(
+            radius=dataset_config.audio_radius,
+            audio_corruption=audio_corruption,
+            corruption_seed=corruption_seed,
+        )
+        return (
+            all_step_audio,
+            None,
+            None,
+            all_step_audio.shape[1:],
+            all_step_audio.dtype,
+        )
+    song_audio = chart.load_song_audio()
+    assert song_audio is not None
+    if audio_corruption == constants.GROUNDING_NONE:
+        if m == 0:
+            needed_sorted = np.empty((0,), dtype=np.int64)
+        elif m == 1:
+            t = int(idx_arr[0])
+            lo = max(0, t - k_steps + 1 - extra_past_steps)
+            hi = min(n - 1, t + k_steps - 1)
+            needed_sorted = np.arange(lo, hi + 1, dtype=np.int64)
+        else:
+            needed_set: set[int] = set()
+            for t_pos in idx_arr:
+                t = int(t_pos)
+                lo = max(0, t - k_steps + 1 - extra_past_steps)
+                hi = min(n - 1, t + k_steps - 1)
+                needed_set.update(range(lo, hi + 1))
+            needed_sorted = np.asarray(sorted(needed_set), dtype=np.int64)
+        gathered = gather_step_audio_windows(
+            song_audio,
+            chart.times_sec[needed_sorted],
+            radius=dataset_config.audio_radius,
+        )
+        return None, needed_sorted, gathered, gathered.shape[1:], gathered.dtype
+    all_step_audio = gather_step_audio_windows(
+        song_audio,
+        chart.times_sec,
+        radius=dataset_config.audio_radius,
+    )
+    all_step_audio = corrupt_step_audio(
+        all_step_audio, audio_corruption, seed=corruption_seed
+    )
+    return all_step_audio, None, None, all_step_audio.shape[1:], all_step_audio.dtype
+
+
 def _fill_ddcl_step_examples(
     chart: SelectionChart,
     idx_arr: np.ndarray,
@@ -1803,15 +1996,17 @@ def _fill_ddcl_step_examples(
     aux_dst = out_bufs["aux"][offset:row_end]
     targets_dst = out_bufs["targets"][offset:row_end]
 
+    codes, _ = _fill_ddcl_history_ctx(
+        chart,
+        idx_arr,
+        dataset_config,
+        prev_dst,
+        aux_dst,
+        mirror_mode=mirror_mode,
+        audio_corruption=audio_corruption,
+        corruption_seed=corruption_seed,
+    )
     if m > 0:
-        codes = chart.get_mirrored_arrow_codes(mirror_mode)
-        chart_aux = build_aux_features(
-            chart,
-            dataset_config,
-            mirror_mode=mirror_mode,
-            audio_corruption=audio_corruption,
-            corruption_seed=corruption_seed,
-        )
         targets_dst[:] = codes[idx_arr]
         if eff_mtp > 0:
             ft_dst = out_bufs["future_targets"][offset:row_end]
@@ -1822,88 +2017,18 @@ def _fill_ddcl_step_examples(
                     pos < n, codes[np.minimum(pos, last_idx)], -100
                 )
 
-        if m == 1:
-            t = int(idx_arr[0])
-            src_start = max(0, t - ctx + 1)
-            length = t - src_start + 1
-            dst_start = ctx - length
-            if dst_start > 0:
-                prev_dst[0, :dst_start] = constants.BLANK_TOKEN_ID
-                aux_dst[0, :dst_start] = 0.0
-            if src_start == 0:
-                prev_dst[0, dst_start] = constants.START_TOKEN_ID
-                if length > 1:
-                    prev_dst[0, dst_start + 1 :] = codes[0:t]
-            else:
-                prev_dst[0, dst_start:] = codes[src_start - 1 : t]
-            aux_dst[0, dst_start:] = chart_aux[src_start : t + 1]
-        else:
-            prev_seq = chart.get_mirrored_prev_tokens(mirror_mode)
-            h_offsets = np.arange(-ctx + 1, 1, dtype=np.int64)[np.newaxis, :]
-            h_grid = idx_arr[:, np.newaxis] + h_offsets
-            if int(idx_arr.min()) >= ctx - 1:
-                np.take(prev_seq, h_grid, axis=0, out=prev_dst)
-                np.take(chart_aux, h_grid, axis=0, out=aux_dst)
-            else:
-                h_valid = h_grid >= 0
-                h_clipped = np.maximum(h_grid, 0)
-                np.take(prev_seq, h_clipped, axis=0, out=prev_dst)
-                np.take(chart_aux, h_clipped, axis=0, out=aux_dst)
-                if not np.all(h_valid):
-                    prev_dst[~h_valid] = constants.BLANK_TOKEN_ID
-                    aux_dst[~h_valid] = 0.0
-
     if dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE:
-        use_pooled_mert = bool(
-            pool_ddcl_mert
-            and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
-        )
-        if use_pooled_mert:
-            all_step_audio = chart.get_ddcl_mert_pooled(
-                radius=dataset_config.audio_radius,
+        all_step_audio, needed_sorted, gathered, tail_shape, aud_dtype = (
+            _prepare_ddcl_chart_audio(
+                chart,
+                idx_arr,
+                dataset_config,
+                k_steps,
+                pool_ddcl_mert=pool_ddcl_mert,
                 audio_corruption=audio_corruption,
                 corruption_seed=corruption_seed,
             )
-            tail_shape = all_step_audio.shape[1:]
-            aud_dtype = all_step_audio.dtype
-        elif audio_corruption == constants.GROUNDING_NONE:
-            song_audio = chart.load_song_audio()
-            assert song_audio is not None
-            if m == 0:
-                needed_sorted = np.empty((0,), dtype=np.int64)
-            elif m == 1:
-                t = int(idx_arr[0])
-                lo = max(0, t - k_steps + 1)
-                hi = min(n - 1, t + k_steps - 1)
-                needed_sorted = np.arange(lo, hi + 1, dtype=np.int64)
-            else:
-                needed_set: set[int] = set()
-                for t_pos in idx_arr:
-                    t = int(t_pos)
-                    lo = max(0, t - k_steps + 1)
-                    hi = min(n - 1, t + k_steps - 1)
-                    needed_set.update(range(lo, hi + 1))
-                needed_sorted = np.asarray(sorted(needed_set), dtype=np.int64)
-            gathered = gather_step_audio_windows(
-                song_audio,
-                chart.times_sec[needed_sorted],
-                radius=dataset_config.audio_radius,
-            )
-            tail_shape = gathered.shape[1:]
-            aud_dtype = gathered.dtype
-        else:
-            song_audio = chart.load_song_audio()
-            assert song_audio is not None
-            all_step_audio = gather_step_audio_windows(
-                song_audio,
-                chart.times_sec,
-                radius=dataset_config.audio_radius,
-            )
-            all_step_audio = corrupt_step_audio(
-                all_step_audio, audio_corruption, seed=corruption_seed
-            )
-            tail_shape = all_step_audio.shape[1:]
-            aud_dtype = all_step_audio.dtype
+        )
 
         if "past_audio" not in out_bufs:
             out_bufs["past_audio"] = np.empty(
@@ -1916,7 +2041,7 @@ def _fill_ddcl_step_examples(
         future_dst = out_bufs["future_audio"][offset:row_end]
 
         if m > 0:
-            if use_pooled_mert or audio_corruption != constants.GROUNDING_NONE:
+            if all_step_audio is not None:
                 if m == 1:
                     t = int(idx_arr[0])
                     p_start = max(0, t - k_steps + 1)
@@ -1959,6 +2084,7 @@ def _fill_ddcl_step_examples(
                         if not np.all(f_valid):
                             future_dst[~f_valid] = 0
             elif m == 1:
+                assert gathered is not None
                 t = int(idx_arr[0])
                 p_start = max(0, t - k_steps + 1)
                 p_len = t - p_start + 1
@@ -1975,6 +2101,7 @@ def _fill_ddcl_step_examples(
                 rel_t = t - p_start
                 future_dst[0, f_dst:] = gathered[rel_t : rel_t + f_len][::-1]
             else:
+                assert gathered is not None and needed_sorted is not None
                 past_dst.fill(0)
                 future_dst.fill(0)
                 pos_map = {int(s): i for i, s in enumerate(needed_sorted)}
@@ -2048,6 +2175,209 @@ def _fill_ddcl_step_examples(
                 np.take(cv, idx_arr, axis=0, out=cv_dst)
 
 
+def _fill_ddcl_multi_target_examples(
+    chart: SelectionChart,
+    idx_arr: np.ndarray,
+    dataset_config: config.SelectionDatasetConfig,
+    *,
+    out_bufs: dict[str, np.ndarray],
+    offset: int,
+    total_rows: int,
+    k_tgt: int,
+    mirror_mode: int = 0,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
+    include_future_rhythm: bool = False,
+    teacher_bundle: TeacherKdBundle | None = None,
+    use_v3: bool = False,
+    eff_v3_k: int = constants.DEFAULT_MOTIF_V3_TOP_K,
+    cand_slots: int = 0,
+    cand_dim: int = constants.MOTIF_V3_CAND_DIM,
+    pool_ddcl_mert: bool = True,
+    mtp_horizons: int = 0,
+) -> None:
+    """Populate trailing-``K`` multi-target DDCL tensors into ``out_bufs[offset:offset+M]``."""
+    m = int(idx_arr.shape[0])
+    ctx = int(dataset_config.context_len)
+    k_steps = int(dataset_config.ddcl_audio_steps)
+    n = chart.n_steps
+    row_end = offset + m
+    eff_mtp = max(0, int(mtp_horizons))
+
+    if "prev_tokens" not in out_bufs:
+        out_bufs["prev_tokens"] = np.empty((total_rows, ctx), dtype=np.int64)
+        out_bufs["aux"] = np.empty(
+            (total_rows, ctx, dataset_config.aux_dim), dtype=np.float32
+        )
+        out_bufs["targets"] = np.full((total_rows, k_tgt), -100, dtype=np.int64)
+    if eff_mtp > 0 and "future_targets" not in out_bufs:
+        out_bufs["future_targets"] = np.full(
+            (total_rows, k_tgt, eff_mtp), -100, dtype=np.int64
+        )
+    prev_dst = out_bufs["prev_tokens"][offset:row_end]
+    aux_dst = out_bufs["aux"][offset:row_end]
+    targets_dst = out_bufs["targets"][offset:row_end]
+
+    codes, _ = _fill_ddcl_history_ctx(
+        chart,
+        idx_arr,
+        dataset_config,
+        prev_dst,
+        aux_dst,
+        mirror_mode=mirror_mode,
+        audio_corruption=audio_corruption,
+        corruption_seed=corruption_seed,
+    )
+    t_grid = (
+        idx_arr[:, np.newaxis] + np.arange(-k_tgt + 1, 1, dtype=np.int64)[np.newaxis, :]
+    )
+    t_valid = t_grid >= 0
+    t_clipped = np.clip(t_grid, 0, max(0, n - 1))
+    all_t_valid = bool(m == 0 or np.all(t_valid))
+
+    if m > 0:
+        targets_dst[:] = np.where(t_valid, codes[t_clipped], -100)
+        if eff_mtp > 0:
+            ft_dst = out_bufs["future_targets"][offset:row_end]
+            last_idx = max(0, n - 1)
+            for k_off in range(1, eff_mtp + 1):
+                pos = t_grid + k_off
+                ft_dst[:, :, k_off - 1] = np.where(
+                    t_valid & (pos < n),
+                    codes[np.clip(pos, 0, last_idx)],
+                    -100,
+                )
+
+    if dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE:
+        all_step_audio, needed_sorted, gathered, tail_shape, aud_dtype = (
+            _prepare_ddcl_chart_audio(
+                chart,
+                idx_arr,
+                dataset_config,
+                k_steps,
+                pool_ddcl_mert=pool_ddcl_mert,
+                audio_corruption=audio_corruption,
+                corruption_seed=corruption_seed,
+                extra_past_steps=max(0, k_tgt - 1),
+            )
+        )
+        if "past_audio" not in out_bufs:
+            out_bufs["past_audio"] = np.empty(
+                (total_rows, k_tgt, k_steps, *tail_shape), dtype=aud_dtype
+            )
+            out_bufs["future_audio"] = np.empty(
+                (total_rows, k_tgt, k_steps, *tail_shape), dtype=aud_dtype
+            )
+        past_dst = out_bufs["past_audio"][offset:row_end]
+        future_dst = out_bufs["future_audio"][offset:row_end]
+
+        if m > 0:
+            p_grid = (
+                t_grid[:, :, np.newaxis]
+                + np.arange(-k_steps + 1, 1, dtype=np.int64)[np.newaxis, np.newaxis, :]
+            )
+            f_grid = (
+                t_grid[:, :, np.newaxis]
+                + np.arange(k_steps - 1, -1, -1, dtype=np.int64)[
+                    np.newaxis, np.newaxis, :
+                ]
+            )
+            p_valid = t_valid[:, :, np.newaxis] & (p_grid >= 0) & (p_grid < n)
+            f_valid = t_valid[:, :, np.newaxis] & (f_grid >= 0) & (f_grid < n)
+            if all_step_audio is not None:
+                np.take(
+                    all_step_audio,
+                    np.clip(p_grid, 0, max(0, n - 1)),
+                    axis=0,
+                    out=past_dst,
+                )
+                np.take(
+                    all_step_audio,
+                    np.clip(f_grid, 0, max(0, n - 1)),
+                    axis=0,
+                    out=future_dst,
+                )
+            else:
+                assert gathered is not None and needed_sorted is not None
+                fallback_idx = int(needed_sorted[0])
+                p_gidx = np.searchsorted(
+                    needed_sorted, np.where(p_valid, p_grid, fallback_idx)
+                )
+                f_gidx = np.searchsorted(
+                    needed_sorted, np.where(f_valid, f_grid, fallback_idx)
+                )
+                np.take(gathered, p_gidx, axis=0, out=past_dst)
+                np.take(gathered, f_gidx, axis=0, out=future_dst)
+            if not np.all(p_valid):
+                past_dst[~p_valid] = 0
+            if not np.all(f_valid):
+                future_dst[~f_valid] = 0
+
+    if include_future_rhythm:
+        if "future_rhythm" not in out_bufs:
+            out_bufs["future_rhythm"] = np.empty(
+                (total_rows, k_tgt, k_steps, constants.DDCL_FUTURE_RHYTHM_DIM),
+                dtype=np.float32,
+            )
+        fr_dst = out_bufs["future_rhythm"][offset:row_end]
+        if m > 0:
+            _fill_ddcl_future_rhythm(
+                chart,
+                t_clipped.reshape(-1),
+                k_steps,
+                fr_dst.reshape(m * k_tgt, k_steps, constants.DDCL_FUTURE_RHYTHM_DIM),
+            )
+            if not all_t_valid:
+                fr_dst[~t_valid] = 0.0
+
+    if teacher_bundle is not None:
+        if "teacher_probs" not in out_bufs:
+            out_bufs["teacher_probs"] = np.empty(
+                (total_rows, k_tgt, constants.N_ARROW_CLASSES), dtype=np.float32
+            )
+        tp_dst = out_bufs["teacher_probs"][offset:row_end]
+        if m > 0:
+            kd_entry = teacher_bundle.get(chart.song_key, chart.difficulty)
+            if kd_entry is not None:
+                tp_dst[:] = gather_teacher_probs(
+                    kd_entry, t_clipped.reshape(-1), mirror_mode=mirror_mode
+                ).reshape(m, k_tgt, constants.N_ARROW_CLASSES)
+                if not all_t_valid:
+                    tp_dst[~t_valid] = 0.0
+            else:
+                tp_dst.fill(0.0)
+
+    if use_v3:
+        if "motif_cand_feats" not in out_bufs:
+            out_bufs["motif_cand_feats"] = np.empty(
+                (total_rows, k_tgt, cand_slots, cand_dim), dtype=np.float32
+            )
+            out_bufs["motif_cand_targets"] = np.empty(
+                (total_rows, k_tgt, cand_slots, 4), dtype=np.int64
+            )
+            out_bufs["motif_cand_valid"] = np.empty(
+                (total_rows, k_tgt, cand_slots), dtype=np.bool_
+            )
+        if m > 0:
+            cf, ct, cv = chart.get_motif_v3_candidates(
+                dataset_config,
+                mirror_mode=mirror_mode,
+                top_k=eff_v3_k,
+                audio_corruption=audio_corruption,
+                corruption_seed=corruption_seed,
+            )
+            cf_dst = out_bufs["motif_cand_feats"][offset:row_end]
+            ct_dst = out_bufs["motif_cand_targets"][offset:row_end]
+            cv_dst = out_bufs["motif_cand_valid"][offset:row_end]
+            np.take(cf, t_clipped, axis=0, out=cf_dst)
+            np.take(ct, t_clipped, axis=0, out=ct_dst)
+            np.take(cv, t_clipped, axis=0, out=cv_dst)
+            if not all_t_valid:
+                cf_dst[~t_valid] = 0.0
+                ct_dst[~t_valid] = 0
+                cv_dst[~t_valid] = False
+
+
 def build_ddcl_step_examples(
     chart: SelectionChart,
     step_indices: np.ndarray,
@@ -2108,30 +2438,8 @@ def build_ddcl_step_examples(
     """
     idx_arr = np.asarray(step_indices, dtype=np.int64).reshape(-1)
     m = int(idx_arr.shape[0])
-    use_v3 = (
-        bool(dataset_config.use_motif_input and dataset_config.motif_version >= 3)
-        if include_motif_v3 is None
-        else bool(include_motif_v3 and dataset_config.use_motif_input)
-    )
-    eff_v3_k = (
-        int(motif_v3_top_k)
-        if motif_v3_top_k is not None
-        else int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
-    )
-    cand_slots = (
-        eff_v3_k
-        + (
-            constants.MOTIF_V3_PREV_CONT_SLOTS
-            if dataset_config.use_motif_v3_prev_cont
-            else 0
-        )
-        if use_v3
-        else 0
-    )
-    cand_dim = (
-        config.effective_motif_v3_cand_dim(dataset_config)
-        if use_v3
-        else constants.MOTIF_V3_CAND_DIM
+    use_v3, eff_v3_k, cand_slots, cand_dim = _resolve_ddcl_v3_meta(
+        dataset_config, include_motif_v3, motif_v3_top_k
     )
     out: dict[str, np.ndarray] = {}
     _fill_ddcl_step_examples(
@@ -2156,6 +2464,126 @@ def build_ddcl_step_examples(
     return out
 
 
+def sample_ddcl_multi_target_batch(
+    charts: Sequence[SelectionChart],
+    dataset_config: config.SelectionDatasetConfig,
+    rng: np.random.Generator,
+    *,
+    batch_size: int | None = None,
+    chart_weights: np.ndarray | None = None,
+    include_future_rhythm: bool = False,
+    teacher_bundle: TeacherKdBundle | None = None,
+    include_motif_v3: bool | None = None,
+    motif_v3_top_k: int | None = None,
+    pool_ddcl_mert: bool = True,
+    mtp_horizons: int = 0,
+    target_steps: int | None = None,
+) -> dict[str, np.ndarray]:
+    """Sample a trailing-``K`` multi-target DDCL mini-batch across charts.
+
+    Draws ``B`` anchor steps ``t_end`` (optionally grouped by chart via
+    ``ddcl_steps_per_chart``) and emits trailing target slices
+    ``[t_end - K + 1 .. t_end]`` alongside the shared ``(B, ctx)`` causal
+    history ending at ``t_end``. Slots with ``t_j < 0`` are masked with
+    ``targets == -100`` (and ``future_targets == -100``) plus zeroed audio/aux/
+    teacher/candidate tensors.
+
+    Args:
+        charts: Training charts.
+        dataset_config: Dataset config.
+        rng: NumPy random generator.
+        batch_size: Number of sequence rows ``B`` per batch.
+        chart_weights: Optional sampling probabilities over ``charts``.
+        include_future_rhythm: Include ``future_rhythm`` ``(B, K, s, 3)``.
+        teacher_bundle: Optional offline teacher KD bundle for distillation.
+        include_motif_v3: Include Motif v3 candidate tensors.
+        motif_v3_top_k: Optional override for Motif v3 candidate pool size.
+        pool_ddcl_mert: Pre-pool MERT windows to ``(2, D)`` when True.
+        mtp_horizons: Multi-token future target horizons per step.
+        target_steps: Trailing target count ``K`` (defaults to
+            ``min(context_len, ddcl_target_steps)``).
+
+    Returns:
+        Batch dictionary with leading target axis ``(B, K, ...)`` for
+        :class:`DdclSelectionModel`.
+    """
+    bs = int(batch_size or dataset_config.batch_size)
+    ctx = int(dataset_config.context_len)
+    k_tgt = max(
+        1,
+        min(
+            ctx,
+            int(
+                target_steps
+                if target_steps is not None
+                else dataset_config.ddcl_target_steps
+            ),
+        ),
+    )
+    grouped = _sample_ddcl_grouped_indices(
+        charts, bs, int(dataset_config.ddcl_steps_per_chart), rng, chart_weights
+    )
+    k_steps = int(dataset_config.ddcl_audio_steps)
+    use_v3, eff_v3_k, cand_slots, cand_dim = _resolve_ddcl_v3_meta(
+        dataset_config, include_motif_v3, motif_v3_top_k
+    )
+    eff_mtp = max(0, int(mtp_horizons))
+    merged: dict[str, np.ndarray] = {
+        "prev_tokens": np.empty((bs, ctx), dtype=np.int64),
+        "aux": np.empty((bs, ctx, dataset_config.aux_dim), dtype=np.float32),
+        "targets": np.full((bs, k_tgt), -100, dtype=np.int64),
+    }
+    if eff_mtp > 0:
+        merged["future_targets"] = np.full((bs, k_tgt, eff_mtp), -100, dtype=np.int64)
+    if include_future_rhythm:
+        merged["future_rhythm"] = np.empty(
+            (bs, k_tgt, k_steps, constants.DDCL_FUTURE_RHYTHM_DIM),
+            dtype=np.float32,
+        )
+    if teacher_bundle is not None:
+        merged["teacher_probs"] = np.empty(
+            (bs, k_tgt, constants.N_ARROW_CLASSES), dtype=np.float32
+        )
+    if use_v3:
+        merged["motif_cand_feats"] = np.empty(
+            (bs, k_tgt, cand_slots, cand_dim), dtype=np.float32
+        )
+        merged["motif_cand_targets"] = np.empty(
+            (bs, k_tgt, cand_slots, 4), dtype=np.int64
+        )
+        merged["motif_cand_valid"] = np.empty((bs, k_tgt, cand_slots), dtype=np.bool_)
+
+    offset = 0
+    for cid_i, steps in grouped.items():
+        mode = (
+            int(rng.choice(dataset_config.mirror_modes))
+            if dataset_config.mirror_augment
+            else 0
+        )
+        idx_arr = np.asarray(steps, dtype=np.int64)
+        _fill_ddcl_multi_target_examples(
+            charts[cid_i],
+            idx_arr,
+            dataset_config,
+            out_bufs=merged,
+            offset=offset,
+            total_rows=bs,
+            k_tgt=k_tgt,
+            mirror_mode=mode,
+            include_future_rhythm=include_future_rhythm,
+            teacher_bundle=teacher_bundle,
+            use_v3=use_v3,
+            eff_v3_k=eff_v3_k,
+            cand_slots=cand_slots,
+            cand_dim=cand_dim,
+            pool_ddcl_mert=pool_ddcl_mert,
+            mtp_horizons=eff_mtp,
+        )
+        offset += int(idx_arr.shape[0])
+
+    return merged
+
+
 def sample_ddcl_batch(
     charts: Sequence[SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
@@ -2172,6 +2600,9 @@ def sample_ddcl_batch(
 ) -> dict[str, np.ndarray]:
     """Sample a mini-batch of DDCL step-selection training targets across charts.
 
+    Dispatches to :func:`sample_ddcl_multi_target_batch` when
+    ``dataset_config.ddcl_target_steps > 1`` and ``context_len > 1``.
+
     Args:
         charts: Training charts.
         dataset_config: Dataset config.
@@ -2183,57 +2614,35 @@ def sample_ddcl_batch(
         include_motif_v3: Include Motif v3 candidate tensors.
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
         pool_ddcl_mert: Pre-pool MERT windows to ``(2, D)`` when True.
+        mtp_horizons: Multi-token future target horizons per step.
 
     Returns:
         Batch dictionary for :class:`DdclSelectionModel`.
     """
-    bs = int(batch_size or dataset_config.batch_size)
-    k_per = max(1, int(dataset_config.ddcl_steps_per_chart))
-    grouped: dict[int, list[int]] = {}
-    if k_per == 1:
-        chart_ids = rng.choice(len(charts), size=bs, replace=True, p=chart_weights)
-        # Group sampled steps by chart so each chart's audio is gathered at most once.
-        for cid in chart_ids:
-            cid_i = int(cid)
-            t = int(rng.integers(0, charts[cid_i].n_steps))
-            grouped.setdefault(cid_i, []).append(t)
-    else:
-        n_draws = (bs + k_per - 1) // k_per
-        chart_ids = rng.choice(len(charts), size=n_draws, replace=True, p=chart_weights)
-        rem = bs
-        for cid in chart_ids:
-            cid_i = int(cid)
-            take = min(k_per, rem)
-            steps_arr = rng.integers(0, charts[cid_i].n_steps, size=take)
-            grouped.setdefault(cid_i, []).extend(int(s) for s in steps_arr)
-            rem -= take
-
     ctx = int(dataset_config.context_len)
-    k_steps = int(dataset_config.ddcl_audio_steps)
-    use_v3 = (
-        bool(dataset_config.use_motif_input and dataset_config.motif_version >= 3)
-        if include_motif_v3 is None
-        else bool(include_motif_v3 and dataset_config.use_motif_input)
-    )
-    eff_v3_k = (
-        int(motif_v3_top_k)
-        if motif_v3_top_k is not None
-        else int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
-    )
-    cand_slots = (
-        eff_v3_k
-        + (
-            constants.MOTIF_V3_PREV_CONT_SLOTS
-            if dataset_config.use_motif_v3_prev_cont
-            else 0
+    if min(ctx, int(dataset_config.ddcl_target_steps)) > 1:
+        return sample_ddcl_multi_target_batch(
+            charts,
+            dataset_config,
+            rng,
+            batch_size=batch_size,
+            chart_weights=chart_weights,
+            include_future_rhythm=include_future_rhythm,
+            teacher_bundle=teacher_bundle,
+            include_motif_v3=include_motif_v3,
+            motif_v3_top_k=motif_v3_top_k,
+            pool_ddcl_mert=pool_ddcl_mert,
+            mtp_horizons=mtp_horizons,
         )
-        if use_v3
-        else 0
+
+    bs = int(batch_size or dataset_config.batch_size)
+    grouped = _sample_ddcl_grouped_indices(
+        charts, bs, int(dataset_config.ddcl_steps_per_chart), rng, chart_weights
     )
-    cand_dim = (
-        config.effective_motif_v3_cand_dim(dataset_config)
-        if use_v3
-        else constants.MOTIF_V3_CAND_DIM
+
+    k_steps = int(dataset_config.ddcl_audio_steps)
+    use_v3, eff_v3_k, cand_slots, cand_dim = _resolve_ddcl_v3_meta(
+        dataset_config, include_motif_v3, motif_v3_top_k
     )
 
     merged: dict[str, np.ndarray] = {

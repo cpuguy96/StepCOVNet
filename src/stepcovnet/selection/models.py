@@ -391,6 +391,8 @@ class FullSongCausalMemoryHead(nn.Module):
         valid_mask: torch.Tensor | None = None,
         memory_state: tuple[torch.Tensor, ...] | None = None,
         query_last_only: bool = False,
+        query_last_n: int | None = None,
+        query_h: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, tuple[torch.Tensor, ...]]:
         """Attend causally over past song steps and emit K4 pointer-copy logit bias.
 
@@ -409,22 +411,50 @@ class FullSongCausalMemoryHead(nn.Module):
                 outputs strictly for the final step ``L - 1`` against keys/values
                 from ``0 .. L - 2`` (avoids ``O(L^2)`` attention for step-window
                 models such as DDCL).
+            query_last_n: Optional trailing query step count ``K >= 1``; when
+                set, computes strictly causal outputs for the trailing ``K``
+                steps ``L - K .. L - 1`` in ``O(K * L)`` attention.
+            query_h: Optional query hidden states ``(B, L_q, hidden_dim)`` to
+                use in place of ``h[:, -L_q:, :]`` while keeping ``h[:, :-1]``
+                as the historical key/value sequence.
 
         Returns:
             Tuple ``(h_out, copy_logit_delta, next_memory_state)`` with shapes
             ``(B, L_q, hidden_dim)``, ``(B, L_q, 256)``, and cache tuple, where
-            ``L_q == 1`` if ``query_last_only=True`` else ``L``.
+            ``L_q == 1`` if ``query_last_only=True``, ``min(L, query_last_n)`` if
+            ``query_last_n`` is set, else ``L``.
         """
-        if query_last_only and memory_state is not None:
+        if query_last_n is not None and int(query_last_n) < 1:
+            raise ValueError(f"query_last_n must be >= 1, got {query_last_n}")
+        if query_last_only and query_last_n is not None and int(query_last_n) != 1:
+            raise ValueError("query_last_only=True conflicts with query_last_n != 1")
+        eff_q_n = (
+            1
+            if query_last_only
+            else (int(query_last_n) if query_last_n is not None else None)
+        )
+        if eff_q_n is not None and memory_state is not None:
             raise ValueError(
-                "query_last_only=True cannot be combined with memory_state"
+                "query_last_only/query_last_n cannot be combined with memory_state"
             )
         b, seq_len, _ = h.shape
         dtype = h.dtype
-        use_last_q = bool(query_last_only and seq_len > 1)
-        h_q = h[:, -1:, :] if use_last_q else h
-        aud_q = aud_rhy[:, -1:, :] if use_last_q else aud_rhy
-        q_len = int(h_q.shape[1])
+        if query_h is not None:
+            q_len = int(query_h.shape[1])
+            if eff_q_n is not None and q_len != min(seq_len, eff_q_n):
+                raise ValueError(
+                    f"query_h length {q_len} != expected {min(seq_len, eff_q_n)}"
+                )
+            h_q = query_h
+            aud_q = aud_rhy[:, -q_len:, :]
+        elif eff_q_n is not None and eff_q_n < seq_len:
+            q_len = eff_q_n
+            h_q = h[:, -q_len:, :]
+            aud_q = aud_rhy[:, -q_len:, :]
+        else:
+            q_len = seq_len
+            h_q = h
+            aud_q = aud_rhy
         q_in = self.q_norm(torch.cat([h_q, aud_q.to(dtype)], dim=-1))
         q = (
             self.q_proj(q_in)
@@ -480,12 +510,12 @@ class FullSongCausalMemoryHead(nn.Module):
                 [self.null_v.to(dtype).expand(b, -1, -1, -1), v_hist], dim=2
             )
             scores = torch.matmul(q, k_full.transpose(-2, -1)).float() * scale
-            if use_last_q:
+            if q_len == 1 and seq_len > 1:
                 keep = torch.ones((1, 1, 1, seq_len), device=h.device, dtype=torch.bool)
             else:
                 keep = torch.tril(
                     torch.ones((seq_len, seq_len), device=h.device, dtype=torch.bool)
-                ).view(1, 1, seq_len, seq_len)
+                )[-q_len:, :].view(1, 1, q_len, seq_len)
             if valid_mask is not None:
                 key_keep = torch.cat(
                     [
@@ -1522,6 +1552,157 @@ class DdclSelectionModel(nn.Module):
         )
         return self.biaudio_encoder(aux_for_audio, valid_mask=valid_mask)
 
+    def _resolve_target_steps(
+        self,
+        *,
+        past_audio: torch.Tensor | None,
+        future_rhythm: torch.Tensor | None,
+        motif_cand_feats: torch.Tensor | None,
+        target_steps: int | None,
+    ) -> int:
+        if target_steps is not None:
+            k_tgt = int(target_steps)
+            if k_tgt < 1:
+                raise ValueError(f"target_steps must be >= 1, got {k_tgt}")
+            return k_tgt
+        if past_audio is not None:
+            single_ndim = (
+                5 if self.audio_feature_type == constants.AUDIO_TYPE_MEL else 4
+            )
+            if past_audio.ndim > single_ndim:
+                return int(past_audio.shape[1])
+        if future_rhythm is not None and future_rhythm.ndim >= 4:
+            return int(future_rhythm.shape[1])
+        if motif_cand_feats is not None and motif_cand_feats.ndim >= 4:
+            return int(motif_cand_feats.shape[1])
+        return 1
+
+    def _causal_memory_audio_rhythm(
+        self, aux: torch.Tensor, bi_ctx: torch.Tensor | None
+    ) -> torch.Tensor:
+        aux_for_mem = (
+            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        )
+        return (
+            torch.cat([aux_for_mem, bi_ctx.to(aux_for_mem.dtype)], dim=-1)
+            if bi_ctx is not None
+            else aux_for_mem
+        )
+
+    def _forward_multi_target(
+        self,
+        *,
+        prev_tokens: torch.Tensor,
+        aux: torch.Tensor,
+        step_out: torch.Tensor,
+        bi_ctx: torch.Tensor | None,
+        valid_m: torch.Tensor | None,
+        k_tgt: int,
+        past_audio: torch.Tensor | None,
+        future_audio: torch.Tensor | None,
+        future_rhythm: torch.Tensor | None,
+        motif_cand_feats: torch.Tensor | None,
+        motif_cand_targets: torch.Tensor | None,
+        motif_cand_valid: torch.Tensor | None,
+        return_future: bool,
+    ) -> dict[str, Any]:
+        b = int(prev_tokens.shape[0])
+        bk = b * k_tgt
+        step_vec = self.step_drop(step_out[:, -k_tgt:, :]).reshape(bk, -1)
+        parts = [step_vec]
+        if self.cnn_encoder is not None:
+            assert past_audio is not None
+            center = past_audio[:, :, -1].reshape(bk, *past_audio.shape[3:])
+            parts.append(self.cnn_encoder(_match_audio_dtype(center, aux.dtype)))
+        elif self.past_branch is not None and self.future_branch is not None:
+            assert past_audio is not None and future_audio is not None
+            parts.append(
+                self.past_branch(
+                    _match_audio_dtype(
+                        past_audio.reshape(bk, *past_audio.shape[2:]), aux.dtype
+                    )
+                )
+            )
+            parts.append(
+                self.future_branch(
+                    _match_audio_dtype(
+                        future_audio.reshape(bk, *future_audio.shape[2:]), aux.dtype
+                    )
+                )
+            )
+        if self.future_rhythm_branch is not None:
+            assert future_rhythm is not None
+            parts.append(
+                self.future_rhythm_branch(
+                    future_rhythm.reshape(bk, *future_rhythm.shape[2:])
+                )
+            )
+        if self.target_aux_proj is not None and self.target_aux_drop is not None:
+            parts.append(
+                self.target_aux_drop(
+                    nn_func.gelu(
+                        self.target_aux_proj(aux[:, -k_tgt:, :].reshape(bk, -1))
+                    )
+                )
+            )
+        if bi_ctx is not None and self.biaudio_drop is not None:
+            parts.append(
+                self.biaudio_drop(
+                    bi_ctx[:, -k_tgt:, :].reshape(bk, -1).to(step_vec.dtype)
+                )
+            )
+
+        fused = torch.cat(parts, dim=-1)
+        h_flat = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
+        h_flat = self.drop1(nn_func.leaky_relu(self.fc1(h_flat), negative_slope=0.3))
+        h_k = h_flat.view(b, k_tgt, -1)
+        future_logits = (
+            [m_head(h_k).float() for m_head in self.mtp_heads]
+            if (return_future and self.mtp_heads is not None)
+            else []
+        )
+        copy_delta: torch.Tensor | None = None
+        if self.motif_v3_head is not None and motif_cand_feats is not None:
+            h_k, copy_delta = self.motif_v3_head(
+                h_k,
+                motif_cand_feats,
+                motif_cand_targets,
+                motif_cand_valid,
+            )
+        if (
+            self.causal_song_memory_head is not None
+            and self.causal_song_memory_proj is not None
+        ):
+            if valid_m is None:
+                valid_m = prev_tokens != constants.BLANK_TOKEN_ID
+            past_mem_h = self.drop1(
+                nn_func.leaky_relu(
+                    self.causal_song_memory_proj(self.step_drop(step_out[:, :-1, :])),
+                    negative_slope=0.3,
+                )
+            )
+            h_seq = torch.cat([past_mem_h, h_k[:, -1:, :]], dim=1)
+            aud_for_mem = self._causal_memory_audio_rhythm(aux, bi_ctx)
+            h_mem, mem_copy_delta, _ = self.causal_song_memory_head(
+                h_seq,
+                aud_for_mem,
+                prev_tokens,
+                valid_mask=valid_m,
+                query_last_n=k_tgt,
+                query_h=h_k,
+            )
+            h_k = h_mem
+            copy_delta = (
+                mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)
+            )
+        logits = self.head(h_k).float()
+        if copy_delta is not None:
+            logits = logits + copy_delta
+        res: dict[str, Any] = {"logits": logits}
+        if return_future and self.mtp_heads is not None:
+            res["future_logits"] = future_logits
+        return res
+
     def forward(
         self,
         prev_tokens: torch.Tensor,
@@ -1534,26 +1715,70 @@ class DdclSelectionModel(nn.Module):
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
         return_future: bool = False,
+        target_steps: int | None = None,
     ) -> dict[str, Any]:
-        """Predict 256-class logits for a batch of target steps.
+        """Predict 256-class logits for single-step or trailing-``K`` DDCL batches.
 
         Args:
             prev_tokens: Step history tokens ``(B, ctx)``.
             aux: History rhythm features ``(B, ctx, aux_dim)``.
-            past_audio: Optional ``(B, K, win, ...)`` ending at target step ``t``.
-            future_audio: Optional ``(B, K, win, ...)`` reversed ending at ``t``.
-            future_rhythm: Optional ``(B, K, 3)`` future rhythm scalars when
-                ``use_future_rhythm=True``.
-            motif_cand_feats: Optional Motif v3 candidate tensor ``(B, K_m, 55)``.
-            motif_cand_targets: Optional Motif v3 K4 target tensor ``(B, K_m, 4)``.
-            motif_cand_valid: Optional Motif v3 candidate mask ``(B, K_m)``.
+            past_audio: Optional ``(B, s, win, ...)`` (or ``(B, K, s, win, ...)``
+                for ``K > 1``) ending at target step(s).
+            future_audio: Optional ``(B, s, win, ...)`` (or ``(B, K, s, win, ...)``)
+                reversed ending at target step(s).
+            future_rhythm: Optional ``(B, s, 3)`` (or ``(B, K, s, 3)``) future
+                rhythm scalars when ``use_future_rhythm=True``.
+            motif_cand_feats: Optional Motif v3 candidate tensor ``(B, K_m, 55)``
+                (or ``(B, K, K_m, 55)``).
+            motif_cand_targets: Optional Motif v3 K4 target tensor
+                ``(B, K_m, 4)`` (or ``(B, K, K_m, 4)``).
+            motif_cand_valid: Optional Motif v3 candidate mask ``(B, K_m)``
+                (or ``(B, K, K_m)``).
+            return_future: Include ``future_logits`` list when ``mtp_horizons > 0``.
+            target_steps: Optional explicit trailing target count ``K``.
 
         Returns:
-            Dict containing ``logits`` of shape ``(B, 256)``.
+            Dict containing ``logits`` of shape ``(B, 256)`` when ``K == 1`` or
+            ``(B, K, 256)`` when ``K > 1``.
         """
+        k_tgt = self._resolve_target_steps(
+            past_audio=past_audio,
+            future_rhythm=future_rhythm,
+            motif_cand_feats=motif_cand_feats,
+            target_steps=target_steps,
+        )
+        if k_tgt > int(prev_tokens.shape[1]):
+            raise ValueError(
+                f"target_steps ({k_tgt}) cannot exceed context length {prev_tokens.shape[1]}"
+            )
+
         tok_feat = self._embed_tokens(prev_tokens).to(aux.dtype)
         step_in = torch.cat([tok_feat, aux], dim=-1)
         step_out, _ = self.step_lstm(step_in)
+
+        bi_ctx: torch.Tensor | None = None
+        valid_m: torch.Tensor | None = None
+        if self.biaudio_encoder is not None and self.biaudio_drop is not None:
+            valid_m = prev_tokens != constants.BLANK_TOKEN_ID
+            bi_ctx = self.encode_biaudio_context(aux, valid_mask=valid_m)
+
+        if k_tgt > 1:
+            return self._forward_multi_target(
+                prev_tokens=prev_tokens,
+                aux=aux,
+                step_out=step_out,
+                bi_ctx=bi_ctx,
+                valid_m=valid_m,
+                k_tgt=k_tgt,
+                past_audio=past_audio,
+                future_audio=future_audio,
+                future_rhythm=future_rhythm,
+                motif_cand_feats=motif_cand_feats,
+                motif_cand_targets=motif_cand_targets,
+                motif_cand_valid=motif_cand_valid,
+                return_future=return_future,
+            )
+
         step_vec = self.step_drop(step_out[:, -1, :])
 
         parts = [step_vec]
@@ -1575,13 +1800,8 @@ class DdclSelectionModel(nn.Module):
             parts.append(
                 self.target_aux_drop(nn_func.gelu(self.target_aux_proj(aux[:, -1, :])))
             )
-        bi_ctx: torch.Tensor | None = None
-        valid_m: torch.Tensor | None = None
-        if self.biaudio_encoder is not None and self.biaudio_drop is not None:
-            valid_m = prev_tokens != constants.BLANK_TOKEN_ID
-            bi_ctx_val = self.encode_biaudio_context(aux, valid_mask=valid_m)
-            bi_ctx = bi_ctx_val
-            parts.append(self.biaudio_drop(bi_ctx_val[:, -1, :].to(step_vec.dtype)))
+        if bi_ctx is not None and self.biaudio_drop is not None:
+            parts.append(self.biaudio_drop(bi_ctx[:, -1, :].to(step_vec.dtype)))
 
         fused = torch.cat(parts, dim=-1)
         h = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
@@ -1616,16 +1836,7 @@ class DdclSelectionModel(nn.Module):
                 )
             )
             h_seq = torch.cat([past_mem_h, h.unsqueeze(1)], dim=1)
-            aux_for_mem = (
-                aux.index_select(-1, self.audio_aux_idx)
-                if self._slice_audio_aux
-                else aux
-            )
-            aud_for_mem = (
-                torch.cat([aux_for_mem, bi_ctx.to(aux_for_mem.dtype)], dim=-1)
-                if bi_ctx is not None
-                else aux_for_mem
-            )
+            aud_for_mem = self._causal_memory_audio_rhythm(aux, bi_ctx)
             h_mem, mem_copy_delta, _ = self.causal_song_memory_head(
                 h_seq,
                 aud_for_mem,
