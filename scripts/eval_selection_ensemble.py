@@ -229,6 +229,64 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Dropout probability inside the residual MLP meta-router branch.",
     )
     parser.add_argument(
+        "--meta_router_note_kind",
+        action="store_true",
+        default=False,
+        help=(
+            "Fit a 5-way Note-Kind-Factored gate (single_tap, jump_or_hand, "
+            "hold_start, hold_end, empty) in --oof_meta_router."
+        ),
+    )
+    parser.add_argument(
+        "--apply_valid_action_mask",
+        action="store_true",
+        default=False,
+        help=(
+            "Mask StepMania hold-illegal arrow classes to zero mass via causal "
+            "hold_state.valid_action_mask on ensemble outputs."
+        ),
+    )
+    parser.add_argument(
+        "--knn_cache_lam",
+        type=float,
+        default=0.0,
+        help=(
+            "Causal within-song continuous kNN-LM interpolation weight in [0, 1] "
+            "over earlier steps j < t (0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--knn_k",
+        type=int,
+        default=16,
+        help="Number of top causal neighbors retrieved when --knn_cache_lam > 0.",
+    )
+    parser.add_argument(
+        "--knn_temp",
+        type=float,
+        default=0.05,
+        help="Cosine similarity softmax temperature for causal kNN retrieval.",
+    )
+    parser.add_argument(
+        "--oof_temperature",
+        action="store_true",
+        default=False,
+        help=(
+            "Apply song-grouped OOF scalar logit temperature scaling (fitted "
+            "strictly on OOF training folds) to ensemble predictions."
+        ),
+    )
+    parser.add_argument(
+        "--top16_cand_stacker",
+        default="none",
+        choices=("none", "lin", "mlp", "blend"),
+        help=(
+            "Optional Stage-2 OOF Top-16 candidate-space residual stacker "
+            "('none', 'lin', 'mlp', or 'blend' = 0.35*lin + 0.65*3-seed mlp) "
+            "over X_cand_v2 trained strictly within song folds."
+        ),
+    )
+    parser.add_argument(
         "--output_json",
         default="",
         help="Optional path to write the ensemble report JSON.",
@@ -788,38 +846,882 @@ class _ResidualMlpMetaRouter(nn.Module):
 
 @dataclasses.dataclass
 class _FoldGateModel:
-    """Linear + optional zero-init residual MLP meta-router for one fold."""
+    """Linear + optional residual MLP (+ note-kind) meta-router for one fold."""
 
     w: np.ndarray
     b: np.ndarray
     mlp: _ResidualMlpMetaRouter | None = None
     residual_scale: float = 0.0
+    theta_nk: np.ndarray | None = None
+    nk_bias: np.ndarray | None = None
 
 
 _MLP_RESIDUAL_SCALES: tuple[float, ...] = (0.0, 0.25, 0.5, 1.0)
+
+
+def _softmax_np(logits_g: np.ndarray) -> np.ndarray:
+    """Numerically stable softmax along the last axis returning float32."""
+    shifted = logits_g - np.max(logits_g, axis=-1, keepdims=True)
+    exp_g = np.exp(shifted)
+    return (exp_g / np.sum(exp_g, axis=-1, keepdims=True)).astype(np.float32)
 
 
 def _predict_gate_weights(
     x_mat: np.ndarray, w_np: np.ndarray, b_np: np.ndarray
 ) -> np.ndarray:
     """Evaluate per-step softmax gate weights ``softmax(x @ W + b)``."""
-    logits_g = x_mat @ w_np + b_np
-    logits_g -= np.max(logits_g, axis=-1, keepdims=True)
-    exp_g = np.exp(logits_g)
-    return (exp_g / np.sum(exp_g, axis=-1, keepdims=True)).astype(np.float32)
+    return _softmax_np(x_mat @ w_np + b_np)
+
+
+def _predict_fold_gate_logits(
+    x_mat: np.ndarray, gate_model: _FoldGateModel
+) -> np.ndarray:
+    """Evaluate raw per-step gate logits ``W * x + b (+ s * MLP(x))``."""
+    if gate_model.mlp is None or gate_model.residual_scale == 0.0:
+        return (x_mat @ gate_model.w + gate_model.b).astype(np.float32)
+    gate_model.mlp.eval()
+    with torch.no_grad():
+        x_t = torch.from_numpy(np.asarray(x_mat, dtype=np.float32))
+        return (
+            gate_model.mlp(x_t, residual_scale=gate_model.residual_scale)
+            .numpy()
+            .astype(np.float32)
+        )
 
 
 def _predict_fold_gate_weights(
     x_mat: np.ndarray, gate_model: _FoldGateModel
 ) -> np.ndarray:
     """Evaluate per-step softmax gate weights for linear or residual-MLP gate."""
-    if gate_model.mlp is None or gate_model.residual_scale == 0.0:
-        return _predict_gate_weights(x_mat, gate_model.w, gate_model.b)
-    gate_model.mlp.eval()
-    with torch.no_grad():
-        x_t = torch.from_numpy(np.asarray(x_mat, dtype=np.float32))
-        logits_g = gate_model.mlp(x_t, residual_scale=gate_model.residual_scale)
-        return torch.softmax(logits_g, dim=-1).numpy().astype(np.float32)
+    return _softmax_np(_predict_fold_gate_logits(x_mat, gate_model))
+
+
+def _collect_fold_note_kind_prob_stats(
+    ref_charts: Sequence[datasets.SelectionChart],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    chart_uncal_probs: Sequence[Sequence[np.ndarray]],
+    tr_idx: Sequence[int],
+    temps: Sequence[float] | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Gather ``(y_prob[N,M], y_kind[N], kind_mass[N,M,5])`` across training charts."""
+    y_prob_parts: list[np.ndarray] = []
+    y_kind_parts: list[np.ndarray] = []
+    kind_mass_parts: list[np.ndarray] = []
+    for ci in tr_idx:
+        ch = ref_charts[ci]
+        n = ch.n_steps
+        probs_list = (
+            [
+                _logits_to_probs(logits / t_val)
+                for logits, t_val in zip(per_chart_model_logits[ci], temps, strict=True)
+            ]
+            if temps is not None
+            else chart_uncal_probs[ci]
+        )
+        m_cnt = len(probs_list)
+        y_cls = ch.arrow_codes
+        y_kind = constants.ARROW_TO_NOTE_KIND[y_cls]
+        y_prob_c = np.empty((n, m_cnt), dtype=np.float32)
+        kind_mass_c = np.empty((n, m_cnt, constants.N_NOTE_KINDS), dtype=np.float32)
+        step_idx = np.arange(n)
+        for m_i, p_m in enumerate(probs_list):
+            y_prob_c[:, m_i] = p_m[step_idx, y_cls]
+            for k_i, cls_tup in enumerate(constants.NOTE_KIND_CLASS_INDICES):
+                kind_mass_c[:, m_i, k_i] = p_m[:, cls_tup].sum(axis=-1)
+        y_prob_parts.append(y_prob_c)
+        y_kind_parts.append(y_kind.astype(np.int64))
+        kind_mass_parts.append(kind_mass_c)
+    return (
+        np.concatenate(y_prob_parts, axis=0),
+        np.concatenate(y_kind_parts, axis=0),
+        np.concatenate(kind_mass_parts, axis=0),
+    )
+
+
+def _fit_fold_prob_note_kind_meta_router(
+    x_tr_np: np.ndarray,
+    y_tr_np: np.ndarray,
+    y_kind_np: np.ndarray,
+    kind_mass_np: np.ndarray,
+    prior_bias: torch.Tensor,
+    l2_reg: float,
+    *,
+    use_sum_l2: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fit 5-way soft Note-Kind-Factored prob-mixture softmax gate via L-BFGS."""
+    _ = y_kind_np
+    x_tr = torch.from_numpy(x_tr_np)
+    y_tr = torch.from_numpy(y_tr_np).clamp(min=1e-12)
+    q_nk = torch.from_numpy(kind_mass_np.mean(axis=1)).clamp(min=0.0)
+    q_nk = q_nk / q_nk.sum(dim=-1, keepdim=True).clamp(min=1e-12)
+    n_models = int(y_tr.shape[1])
+    w = torch.zeros((x_tr.shape[1], n_models), dtype=torch.float32, requires_grad=True)
+    b = prior_bias.clone().detach().requires_grad_(True)
+    theta_nk = torch.zeros(
+        (constants.N_NOTE_KINDS, n_models), dtype=torch.float32, requires_grad=True
+    )
+    opt = torch.optim.LBFGS(
+        [w, b, theta_nk], lr=1.0, max_iter=80, line_search_fn="strong_wolfe"
+    )
+    l2_val = float(l2_reg)
+
+    def _closure() -> torch.Tensor:
+        opt.zero_grad()
+        gate_km = torch.softmax(
+            (x_tr @ w + b).unsqueeze(1) + theta_nk.unsqueeze(0), dim=-1
+        )
+        gate_t = torch.sum(q_nk.unsqueeze(-1) * gate_km, dim=1)
+        mix = torch.sum(gate_t * y_tr, dim=-1).clamp(min=1e-12)
+        nll = -torch.log(mix).mean()
+        reg_w = torch.sum(w * w) if use_sum_l2 else torch.mean(w * w)
+        reg_nk = 0.05 * torch.mean(theta_nk * theta_nk)
+        loss = nll + l2_val * (reg_w + reg_nk)
+        loss.backward()
+        return loss
+
+    opt.step(_closure)
+    return w.detach().numpy(), b.detach().numpy(), theta_nk.detach().numpy()
+
+
+def _fit_fold_logp_note_kind_meta_router(
+    x_tr_np: np.ndarray,
+    logp_tr_np: np.ndarray,
+    targets_np: np.ndarray,
+    prior_bias: torch.Tensor,
+    l2_reg: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Fit 5-way Note-Kind-Factored log-prob softmax gate + kind bias via L-BFGS."""
+    x_tr = torch.from_numpy(x_tr_np)
+    lt = torch.from_numpy(logp_tr_np)
+    yt = torch.from_numpy(targets_np).to(torch.long)
+    n_rows, n_models = int(lt.shape[0]), int(lt.shape[1])
+    w = torch.zeros((x_tr.shape[1], n_models), dtype=torch.float32, requires_grad=True)
+    b = prior_bias.clone().detach().requires_grad_(True)
+    theta_nk = torch.zeros(
+        (constants.N_NOTE_KINDS, n_models), dtype=torch.float32, requires_grad=True
+    )
+    nk_bias = torch.zeros(
+        (constants.N_NOTE_KINDS,), dtype=torch.float32, requires_grad=True
+    )
+    kind_cols = [
+        torch.tensor(cls_tup, dtype=torch.long)
+        for cls_tup in constants.NOTE_KIND_CLASS_INDICES
+    ]
+    opt = torch.optim.LBFGS(
+        [w, b, theta_nk, nk_bias], lr=1.0, max_iter=80, line_search_fn="strong_wolfe"
+    )
+    l2_val = float(l2_reg)
+
+    def _closure() -> torch.Tensor:
+        opt.zero_grad()
+        gate_km = torch.softmax(
+            (x_tr @ w + b).unsqueeze(1) + theta_nk.unsqueeze(0), dim=-1
+        )
+        parts: list[tuple[torch.Tensor, torch.Tensor]] = []
+        for k_i, cls_idx in enumerate(kind_cols):
+            part = torch.bmm(
+                gate_km[:, k_i, :].unsqueeze(1), lt[:, :, cls_idx]
+            ).squeeze(1)
+            parts.append((cls_idx, part + nk_bias[k_i]))
+        mixed_logits = lt.new_empty((n_rows, constants.N_ARROW_CLASSES))
+        for cls_idx, part in parts:
+            mixed_logits[:, cls_idx] = part
+        nll = torch.nn.functional.cross_entropy(mixed_logits, yt)
+        reg = (
+            torch.sum(w * w)
+            + 0.1 * torch.mean(theta_nk * theta_nk)
+            + 0.05 * torch.mean(nk_bias * nk_bias)
+        )
+        loss = nll + l2_val * reg
+        loss.backward()
+        return loss
+
+    opt.step(_closure)
+    return (
+        w.detach().numpy(),
+        b.detach().numpy(),
+        theta_nk.detach().numpy(),
+        nk_bias.detach().numpy(),
+    )
+
+
+def _apply_fold_gate_to_chart(
+    x_va: np.ndarray,
+    gate_model: _FoldGateModel,
+    model_logits: Sequence[np.ndarray],
+    uncal_probs: Sequence[np.ndarray],
+    *,
+    blend_mode: str,
+    temps: Sequence[float] | None,
+) -> np.ndarray:
+    """Evaluate ``_FoldGateModel`` (scalar or 5-way note-kind) on one chart."""
+    n_models = len(model_logits)
+    eff_temps = temps if temps is not None else [1.0] * n_models
+    if gate_model.theta_nk is None:
+        gate_va = _predict_fold_gate_weights(x_va, gate_model)
+        if blend_mode == "logits":
+            stacked_l = np.stack(
+                [
+                    _logits_to_log_probs(model_logits[m_i] / eff_temps[m_i])
+                    for m_i in range(n_models)
+                ],
+                axis=1,
+            )
+            return np.sum(gate_va[:, :, np.newaxis] * stacked_l, axis=1).astype(
+                np.float32
+            )
+        va_probs = (
+            [
+                _logits_to_probs(model_logits[m_i] / eff_temps[m_i])
+                for m_i in range(n_models)
+            ]
+            if temps is not None
+            else uncal_probs
+        )
+        stacked_p = np.stack(va_probs, axis=1)
+        blended_p = np.sum(gate_va[:, :, np.newaxis] * stacked_p, axis=1)
+        return np.log(np.clip(blended_p, 1e-12, None)).astype(np.float32)
+
+    base_logits = _predict_fold_gate_logits(x_va, gate_model)
+    gate_km = _softmax_np(
+        base_logits[:, np.newaxis, :] + gate_model.theta_nk[np.newaxis, :, :]
+    )
+    if blend_mode == "logits":
+        stacked_l = np.stack(
+            [
+                _logits_to_log_probs(model_logits[m_i] / eff_temps[m_i])
+                for m_i in range(n_models)
+            ],
+            axis=1,
+        )
+        out = np.empty((x_va.shape[0], constants.N_ARROW_CLASSES), dtype=np.float32)
+        for k_i, cls_tup in enumerate(constants.NOTE_KIND_CLASS_INDICES):
+            cls_idx = np.asarray(cls_tup, dtype=np.int64)
+            mix_k = np.sum(
+                gate_km[:, k_i, :, np.newaxis] * stacked_l[:, :, cls_idx], axis=1
+            )
+            if gate_model.nk_bias is not None:
+                mix_k = mix_k + float(gate_model.nk_bias[k_i])
+            out[:, cls_idx] = mix_k
+        return out
+
+    va_probs = (
+        [
+            _logits_to_probs(model_logits[m_i] / eff_temps[m_i])
+            for m_i in range(n_models)
+        ]
+        if temps is not None
+        else uncal_probs
+    )
+    stacked_p = np.stack(va_probs, axis=1)
+    mean_p = np.mean(stacked_p, axis=1)
+    q_nk = np.empty((x_va.shape[0], constants.N_NOTE_KINDS), dtype=np.float32)
+    for k_i, cls_tup in enumerate(constants.NOTE_KIND_CLASS_INDICES):
+        q_nk[:, k_i] = mean_p[:, cls_tup].sum(axis=-1)
+    q_nk /= np.maximum(q_nk.sum(axis=-1, keepdims=True), 1e-12)
+    gate_va = np.sum(q_nk[:, :, np.newaxis] * gate_km, axis=1)
+    blended_p = np.sum(gate_va[:, :, np.newaxis] * stacked_p, axis=1)
+    return np.log(np.clip(blended_p, 1e-12, None)).astype(np.float32)
+
+
+def _apply_chart_valid_action_mask(
+    chart: datasets.SelectionChart, probs: np.ndarray
+) -> np.ndarray:
+    """Zero illegal hold-state transitions via ``hold_state.valid_action_mask``."""
+    n = chart.n_steps
+    if n == 0:
+        return probs
+    legal = np.empty((n, constants.N_ARROW_CLASSES), dtype=bool)
+    for t in range(n):
+        legal[t] = hold_state.valid_action_mask(
+            chart.hold_states[t], is_last_step=(t == n - 1)
+        )
+    masked = np.where(legal, probs, 0.0).astype(np.float32)
+    row_sums = masked.sum(axis=-1, keepdims=True)
+    safe_probs = np.where(
+        row_sums > 1e-12,
+        masked / np.maximum(row_sums, 1e-12),
+        probs,
+    )
+    return safe_probs.astype(np.float32)
+
+
+def _compute_chart_causal_knn_probs(
+    chart: datasets.SelectionChart,
+    feature_chart: datasets.SelectionChart,
+    base_probs: np.ndarray,
+    *,
+    dataset_config: config.SelectionDatasetConfig | None = None,
+    knn_k: int = 16,
+    knn_temp: float = 0.05,
+) -> np.ndarray:
+    """Compute strictly causal within-song kNN arrow distribution over ``j < t``."""
+    n = chart.n_steps
+    if n <= 1:
+        return base_probs.copy()
+    eff_ds = (
+        dataset_config
+        if dataset_config is not None
+        else config.SelectionDatasetConfig(training_index_path="")
+    )
+    eff_radius = int(eff_ds.audio_radius)
+    acc = feature_chart.get_mert_accent_features(radius=eff_radius).astype(np.float32)
+    s2n = feature_chart.get_sustain_to_next_features(radius=eff_radius).astype(
+        np.float32
+    )
+    phase = 2.0 * np.pi * feature_chart.beat_phase.astype(np.float32)
+    rhy = np.stack(
+        [
+            np.log1p(np.maximum(0.0, feature_chart.delta_beat_prev)),
+            np.log1p(np.maximum(0.0, feature_chart.delta_beat_next)),
+            np.sin(phase),
+            np.cos(phase),
+        ],
+        axis=-1,
+    ).astype(np.float32)
+    hs = chart.hold_states.astype(np.float32)
+    fs = (
+        chart.foot_stance
+        if chart.foot_stance is not None
+        else hold_state.compute_causal_foot_stance(
+            chart.arrow_codes, chart.beats, chart.times_sec
+        )
+    ).astype(np.float32)
+    keys = np.concatenate([0.5 * acc, 0.5 * s2n, rhy, hs, fs], axis=-1)
+    keys_n = keys / (np.linalg.norm(keys, axis=-1, keepdims=True) + 1e-6)
+    sim = keys_n @ keys_n.T  # (N, N)
+
+    k_max = max(1, int(knn_k))
+    temp_val = max(1e-4, float(knn_temp))
+    p_knn = np.empty_like(base_probs)
+    p_knn[0] = base_probs[0]
+    for t in range(1, n):
+        row_s = sim[t, :t]
+        if t > k_max:
+            top_j = np.argpartition(-row_s, k_max - 1)[:k_max]
+        else:
+            top_j = np.arange(t)
+        scaled = row_s[top_j] / temp_val
+        w_top = np.exp(scaled - float(np.max(scaled)))
+        w_top /= float(np.sum(w_top))
+        dist = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+        np.add.at(dist, chart.arrow_codes[top_j], w_top)
+        p_knn[t] = dist
+    return p_knn
+
+
+def _postproc_chart_logits_sequence(
+    ref_charts: Sequence[datasets.SelectionChart],
+    logits_seq: Sequence[np.ndarray],
+    *,
+    apply_valid_action_mask: bool = False,
+    knn_cache_lam: float = 0.0,
+    knn_k: int = 16,
+    knn_temp: float = 0.05,
+    feature_charts: Sequence[datasets.SelectionChart] | None = None,
+    dataset_config: config.SelectionDatasetConfig | None = None,
+) -> list[np.ndarray]:
+    """Apply optional causal kNN-LM blending and/or valid-action hold masking."""
+    lam = float(knn_cache_lam)
+    if not apply_valid_action_mask and lam <= 0.0:
+        return list(logits_seq)
+    f_charts = ref_charts if feature_charts is None else feature_charts
+    out: list[np.ndarray] = []
+    for ch, f_ch, logits in zip(ref_charts, f_charts, logits_seq, strict=True):
+        if ch.n_steps == 0:
+            out.append(logits)
+            continue
+        p = _logits_to_probs(logits)
+        if lam > 0.0:
+            p_knn = _compute_chart_causal_knn_probs(
+                ch,
+                f_ch,
+                p,
+                dataset_config=dataset_config,
+                knn_k=knn_k,
+                knn_temp=knn_temp,
+            )
+            if ch.n_steps > 1:
+                p_mix = p.copy()
+                p_mix[1:] = (1.0 - lam) * p[1:] + lam * p_knn[1:]
+                p = p_mix
+        if apply_valid_action_mask:
+            p = _apply_chart_valid_action_mask(ch, p)
+        out.append(np.log(np.clip(p, 1e-12, 1.0)).astype(np.float32))
+    return out
+
+
+def _apply_oof_temperature_scaling(
+    ref_charts: Sequence[datasets.SelectionChart],
+    chart_logits: Sequence[np.ndarray],
+    *,
+    n_folds: int = 5,
+) -> tuple[list[np.ndarray], list[float]]:
+    """Scale chart logits by song-grouped OOF temperatures fitted on train folds."""
+    unique_songs = sorted({c.song_key for c in ref_charts if c.n_steps > 0})
+    if len(unique_songs) < 2:
+        raise ValueError(
+            f"oof_temperature requires >= 2 unique songs, got {len(unique_songs)}"
+        )
+    eff_folds = max(2, min(int(n_folds), len(unique_songs)))
+    song_to_fold = {sk: idx % eff_folds for idx, sk in enumerate(unique_songs)}
+    scaled: list[np.ndarray] = [
+        np.zeros((ch.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
+        for ch in ref_charts
+    ]
+    fold_temps: list[float] = []
+    for fold_idx in range(eff_folds):
+        tr_idx = [
+            i
+            for i, ch in enumerate(ref_charts)
+            if ch.n_steps > 0 and song_to_fold[ch.song_key] != fold_idx
+        ]
+        va_idx = [
+            i
+            for i, ch in enumerate(ref_charts)
+            if ch.n_steps > 0 and song_to_fold[ch.song_key] == fold_idx
+        ]
+        tr_logits = np.concatenate([chart_logits[i] for i in tr_idx], axis=0)
+        tr_targets = np.concatenate([ref_charts[i].arrow_codes for i in tr_idx], axis=0)
+        t_val = _fit_temperature_scalar(tr_logits, tr_targets)
+        fold_temps.append(round(t_val, 4))
+        for ci in va_idx:
+            scaled[ci] = (chart_logits[ci] / t_val).astype(np.float32)
+    return scaled, fold_temps
+
+
+VALID_CAND_STACKER_MODES: tuple[str, ...] = ("none", "lin", "mlp", "blend")
+
+
+class _CandTopKStacker(nn.Module):
+    """Zero-init candidate-space residual scorer ``alpha * base_lp + delta(xf)``."""
+
+    def __init__(self, feat_dim: int, *, use_mlp: bool = False) -> None:
+        super().__init__()
+        self.alpha = nn.Parameter(torch.ones(1, dtype=torch.float32))
+        self.lin = nn.Linear(int(feat_dim), 1, bias=False)
+        nn.init.zeros_(self.lin.weight)
+        self.mlp: nn.Sequential | None = None
+        if use_mlp:
+            mlp = nn.Sequential(
+                nn.Linear(int(feat_dim), 32),
+                nn.GELU(),
+                nn.Dropout(0.25),
+                nn.Linear(32, 1),
+            )
+            nn.init.zeros_(mlp[-1].weight)
+            nn.init.zeros_(mlp[-1].bias)
+            self.mlp = mlp
+
+    def residual_delta(self, xf: torch.Tensor) -> torch.Tensor:
+        """Compute residual score delta ``(B, K)`` excluding ``alpha * base_lp``."""
+        delta = self.lin(xf).squeeze(-1)
+        if self.mlp is not None:
+            delta = delta + 0.5 * self.mlp(xf).squeeze(-1)
+        return delta
+
+    def forward(self, base_lp: torch.Tensor, xf: torch.Tensor) -> torch.Tensor:
+        """Score Top-K candidates ``alpha * base_lp + residual_delta(xf)``."""
+        return self.alpha * base_lp + self.residual_delta(xf)
+
+
+def _build_top16_cand_features(
+    ref_charts: Sequence[datasets.SelectionChart],
+    base_logits_list: Sequence[np.ndarray],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    *,
+    feature_charts: Sequence[datasets.SelectionChart] | None = None,
+    dataset_config: config.SelectionDatasetConfig | None = None,
+    top_k: int = 16,
+    knn_k: int = 16,
+    knn_temp: float = 0.05,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Build strictly causal ``(N_total, K, F)`` Top-K v2 candidate stacker features."""
+    k_val = max(2, min(int(top_k), constants.N_ARROW_CLASSES))
+    kind_of_cls = np.asarray(constants.ARROW_TO_NOTE_KIND, dtype=np.int64)
+    k4_tbl = constants.MIRROR_TABLES
+    f_charts = ref_charts if feature_charts is None else feature_charts
+    eff_ds = (
+        dataset_config
+        if dataset_config is not None
+        else config.SelectionDatasetConfig(
+            training_index_path="",
+            use_motif_v3_prev_cont=True,
+        )
+    )
+    eff_radius = int(eff_ds.audio_radius)
+    eff_fb_lag = (
+        float(eff_ds.motif_fallback_min_lag_beats)
+        if eff_ds.motif_fallback_min_lag_beats > 0.0
+        else None
+    )
+
+    feat_parts: list[np.ndarray] = []
+    idx_parts: list[np.ndarray] = []
+    base_lp_parts: list[np.ndarray] = []
+    gt_k_parts: list[np.ndarray] = []
+    has_gt_parts: list[np.ndarray] = []
+
+    for ch, f_ch, base_l, m_logits in zip(
+        ref_charts, f_charts, base_logits_list, per_chart_model_logits, strict=True
+    ):
+        n = ch.n_steps
+        if n == 0:
+            continue
+        base_probs_all = _logits_to_probs(base_l)
+        base_lp_all = np.log(np.clip(base_probs_all, 1e-9, 1.0)).astype(np.float32)
+        top_idx = np.argpartition(-base_lp_all, k_val, axis=-1)[:, :k_val]
+        row_idx = np.arange(n)[:, None]
+        top_lp_raw = base_lp_all[row_idx, top_idx]
+        ord_k = np.argsort(-top_lp_raw, axis=-1)
+        top_idx = top_idx[row_idx, ord_k].astype(np.int64)
+        top_lp_base = top_lp_raw[row_idx, ord_k].astype(np.float32)
+
+        in_topk = top_idx == ch.arrow_codes[:, None]
+        has_gt = in_topk.any(axis=-1)
+        gt_k = np.argmax(in_topk, axis=-1).astype(np.int64)
+
+        m_cnt = len(m_logits)
+        top_m_logp = np.empty((n, k_val, m_cnt), dtype=np.float32)
+        top_m_prob = np.empty((n, k_val, m_cnt), dtype=np.float32)
+        for m_i, arr_m in enumerate(m_logits):
+            pm = _logits_to_probs(arr_m)
+            lpm = np.log(np.clip(pm, 1e-9, 1.0))
+            top_m_prob[:, :, m_i] = pm[row_idx, top_idx]
+            top_m_logp[:, :, m_i] = lpm[row_idx, top_idx]
+
+        m_argmax_k = np.argmax(top_m_logp, axis=1)  # (N, M)
+        frac_top1 = np.mean(
+            m_argmax_k[:, None, :] == np.arange(k_val)[None, :, None],
+            axis=-1,
+            keepdims=True,
+        ).astype(np.float32)
+
+        cand_nk = kind_of_cls[top_idx]
+        t1_cls = top_idx[:, 0:1]
+        prev_tok = np.zeros((n,), dtype=np.int64)
+        is_first = np.zeros((n,), dtype=np.float32)
+        is_first[0] = 1.0
+        if n > 1:
+            prev_tok[1:] = ch.arrow_codes[:-1]
+        not_first = is_first[:, None] < 0.5
+        prev_lr = ((prev_tok == 64) | (prev_tok == 1))[:, None] & not_first
+        prev_du = ((prev_tok == 16) | (prev_tok == 4))[:, None] & not_first
+        cand_l = top_idx == 64
+        cand_d = top_idx == 16
+        cand_u = top_idx == 4
+        cand_r = top_idx == 1
+        cand_lr = cand_l | cand_r
+        cand_du = cand_d | cand_u
+        dt_prev = np.log1p(np.maximum(0.0, ch.delta_beat_prev)).astype(np.float32)
+        dt_next = np.log1p(np.maximum(0.0, ch.delta_beat_next)).astype(np.float32)
+
+        fs = (
+            ch.foot_stance
+            if ch.foot_stance is not None
+            else hold_state.compute_causal_foot_stance(
+                ch.arrow_codes, ch.beats, ch.times_sec
+            )
+        ).astype(np.float32)
+        acc = f_ch.get_mert_accent_features(radius=eff_radius).astype(np.float32)
+        s2n = f_ch.get_sustain_to_next_features(radius=eff_radius).astype(np.float32)
+
+        m_idx = f_ch.get_motif_index(
+            min_lag_beats=eff_ds.motif_min_lag_beats,
+            min_sim=eff_ds.motif_min_sim,
+            top_k=eff_ds.active_motif_top_k,
+            fallback_min_lag_beats=eff_fb_lag,
+        )
+        no_motif_match = (m_idx.match_idx < 0) | (
+            m_idx.match_sim < float(eff_ds.motif_min_sim)
+        )
+
+        cf, ct, cv = f_ch.get_motif_v3_candidates(eff_ds, mirror_mode=0)
+        cand_in_mv3 = np.zeros((n, k_val), dtype=np.float32)
+        cand_mv3_sim = np.zeros((n, k_val), dtype=np.float32)
+        cand_in_mv3_k0 = np.zeros((n, k_val), dtype=np.float32)
+        cand_in_mv3_cont = np.zeros((n, k_val), dtype=np.float32)
+        if ct.shape[1] > 0:
+            match_4d = (top_idx[:, :, None, None] == ct[:, None, :, :]) & cv[
+                :, None, :, None
+            ]
+            cand_in_mv3 = match_4d.any(axis=(2, 3)).astype(np.float32)
+            sims_km = np.where(cv, cf[:, :, 1], 0.0)
+            cand_mv3_sim = (
+                np.where(match_4d.any(axis=3), sims_km[:, None, :], 0.0)
+                .max(axis=2)
+                .astype(np.float32)
+            )
+            cand_in_mv3_k0 = match_4d[:, :, 0, :].any(axis=-1).astype(np.float32)
+            if ct.shape[1] > 2:
+                cand_in_mv3_cont = (
+                    match_4d[:, :, -2:, :].any(axis=(2, 3)).astype(np.float32)
+                )
+
+        p_knn_c = _compute_chart_causal_knn_probs(
+            ch,
+            f_ch,
+            base_probs_all,
+            dataset_config=eff_ds,
+            knn_k=knn_k,
+            knn_temp=knn_temp,
+        )
+        p_knn_c = _apply_chart_valid_action_mask(ch, p_knn_c)
+        knn_cand_p = p_knn_c[row_idx, top_idx]
+
+        digits_cand = constants.ARROW_TO_DIGITS[top_idx]  # (N, K, 4)
+        cand_active = (digits_cand == 1) | (digits_cand == 2)  # (N, K, 4)
+        same_l_panel = (
+            (cand_active & (fs[:, None, 3:7] > 0.5)).any(axis=-1).astype(np.float32)
+        )
+        same_r_panel = (
+            (cand_active & (fs[:, None, 7:11] > 0.5)).any(axis=-1).astype(np.float32)
+        )
+        last_l = fs[:, 0:1]
+        last_r = fs[:, 1:2]
+
+        cols = [
+            top_lp_base[:, :, None],
+            top_m_logp - top_lp_base[:, :, None],
+            top_m_prob,
+            top_m_logp.std(axis=-1, keepdims=True),
+            top_m_logp.max(axis=-1, keepdims=True) - top_lp_base[:, :, None],
+            frac_top1,
+            *[(cand_nk == ki).astype(np.float32)[:, :, None] for ki in range(4)],
+            *[
+                (k4_tbl[m, t1_cls] == top_idx).astype(np.float32)[:, :, None]
+                for m in (1, 2, 3)
+            ],
+            (prev_lr & cand_du).astype(np.float32)[:, :, None],
+            (prev_du & cand_lr).astype(np.float32)[:, :, None],
+            ((top_idx == prev_tok[:, None]) & not_first).astype(np.float32)[:, :, None],
+            ((cand_nk == 1) * dt_prev[:, None]).astype(np.float32)[:, :, None],
+            ((cand_nk == 2) * dt_next[:, None]).astype(np.float32)[:, :, None],
+            # v2 candidate features (+22 columns): MotifV3+, foot_stance, s2n/accent, kNN.
+            cand_in_mv3[:, :, None],
+            cand_mv3_sim[:, :, None],
+            cand_in_mv3_k0[:, :, None],
+            cand_in_mv3_cont[:, :, None],
+            (last_l * cand_l.astype(np.float32))[:, :, None],
+            (last_r * cand_r.astype(np.float32))[:, :, None],
+            (last_l * cand_r.astype(np.float32))[:, :, None],
+            (last_r * cand_l.astype(np.float32))[:, :, None],
+            same_l_panel[:, :, None],
+            same_r_panel[:, :, None],
+            (last_l * same_l_panel)[:, :, None],
+            (last_r * same_r_panel)[:, :, None],
+            (cand_du.astype(np.float32) * fs[:, 12:13])[:, :, None],
+            ((cand_nk == 1).astype(np.float32) * fs[:, 13:14])[:, :, None],
+            ((cand_nk == 2).astype(np.float32) * fs[:, 14:15])[:, :, None],
+            ((cand_nk == 2).astype(np.float32) * s2n[:, 0:1])[:, :, None],
+            ((cand_nk == 2).astype(np.float32) * s2n[:, 1:2])[:, :, None],
+            ((cand_nk == 2).astype(np.float32) * s2n[:, 5:6])[:, :, None],
+            ((cand_nk == 2).astype(np.float32) * acc[:, 2:3])[:, :, None],
+            ((cand_nk == 1).astype(np.float32) * s2n[:, 0:1])[:, :, None],
+            np.log1p(knn_cand_p * 10.0)[:, :, None],
+            (no_motif_match[:, None] * knn_cand_p)[:, :, None],
+        ]
+        feat_parts.append(np.concatenate(cols, axis=-1).astype(np.float32))
+        idx_parts.append(top_idx)
+        base_lp_parts.append(base_lp_all)
+        gt_k_parts.append(gt_k)
+        has_gt_parts.append(has_gt)
+
+    return (
+        np.concatenate(feat_parts, axis=0),
+        np.concatenate(idx_parts, axis=0),
+        np.concatenate(base_lp_parts, axis=0),
+        np.concatenate(gt_k_parts, axis=0),
+        np.concatenate(has_gt_parts, axis=0),
+    )
+
+
+def _score_cand_stacker_variant_oof(
+    x_cand: np.ndarray,
+    top_idx: np.ndarray,
+    base_lp_all: np.ndarray,
+    gt_k: np.ndarray,
+    has_gt: np.ndarray,
+    fold_of_step: np.ndarray,
+    eff_folds: int,
+    *,
+    use_mlp: bool,
+    seeds: Sequence[int],
+) -> np.ndarray:
+    """Train song-grouped OOF Top-K candidate stacker (optionally multi-seed)."""
+    n_tot, k_val, f_dim = x_cand.shape
+    out_lp_all = base_lp_all.copy()
+
+    for fold_idx in range(eff_folds):
+        tr_idx = np.flatnonzero((fold_of_step != fold_idx) & has_gt)
+        va_idx = np.flatnonzero(fold_of_step == fold_idx)
+        if len(tr_idx) == 0 or len(va_idx) == 0:
+            continue
+        mu = x_cand[tr_idx, :, 1:].mean(axis=(0, 1), keepdims=True)
+        sd = np.maximum(x_cand[tr_idx, :, 1:].std(axis=(0, 1), keepdims=True), 1e-5)
+
+        delta_sum = np.zeros((len(va_idx), k_val), dtype=np.float32)
+        alpha_sum = 0.0
+        xf_va = torch.from_numpy(((x_cand[va_idx, :, 1:] - mu) / sd).astype(np.float32))
+
+        for sd_i in seeds:
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(int(sd_i) + fold_idx * 50)
+                mdl = _CandTopKStacker(f_dim - 1, use_mlp=use_mlp)
+                opt = torch.optim.AdamW(mdl.parameters(), lr=3e-3, weight_decay=1e-2)
+                mdl.train()
+                for ep in range(12):
+                    perm = np.random.default_rng(
+                        int(sd_i) + fold_idx * 50 + ep
+                    ).permutation(tr_idx)
+                    for s in range(0, len(perm), 2048):
+                        bi = perm[s : s + 2048]
+                        b_lp = torch.from_numpy(x_cand[bi, :, 0])
+                        xf = torch.from_numpy(
+                            ((x_cand[bi, :, 1:] - mu) / sd).astype(np.float32)
+                        )
+                        yb = torch.from_numpy(gt_k[bi])
+                        opt.zero_grad()
+                        loss = torch.nn.functional.cross_entropy(mdl(b_lp, xf), yb)
+                        loss.backward()
+                        opt.step()
+
+                mdl.eval()
+                with torch.no_grad():
+                    delta_sum += mdl.residual_delta(xf_va).numpy()
+                    alpha_sum += float(mdl.alpha.item())
+
+        delta_va = delta_sum / float(len(seeds))
+        alpha_f = alpha_sum / float(len(seeds))
+        lp_t = torch.from_numpy((base_lp_all[va_idx] * alpha_f).copy())
+        lp_t.scatter_add_(
+            1, torch.from_numpy(top_idx[va_idx]), torch.from_numpy(delta_va)
+        )
+        out_lp_all[va_idx] = lp_t.numpy()
+
+    assert out_lp_all.shape[0] == n_tot
+    return out_lp_all
+
+
+def _apply_oof_top16_cand_stacker(
+    ref_charts: Sequence[datasets.SelectionChart],
+    base_logits_list: Sequence[np.ndarray],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    *,
+    mode: str = "lin",
+    n_folds: int = 5,
+    top_k: int = 16,
+    apply_valid_action_mask: bool = False,
+    seed: int = 42,
+    feature_charts: Sequence[datasets.SelectionChart] | None = None,
+    dataset_config: config.SelectionDatasetConfig | None = None,
+) -> list[np.ndarray]:
+    """Fit and apply song-grouped OOF Top-16 candidate-space residual stacker."""
+    eff_mode = str(mode).strip().lower()
+    if eff_mode == "none":
+        return list(base_logits_list)
+    if eff_mode not in VALID_CAND_STACKER_MODES:
+        raise ValueError(
+            f"top16_cand_stacker must be in {VALID_CAND_STACKER_MODES}, got {mode!r}"
+        )
+    unique_songs = sorted({c.song_key for c in ref_charts if c.n_steps > 0})
+    if len(unique_songs) < 2:
+        raise ValueError(
+            f"top16_cand_stacker requires >= 2 unique songs, got {len(unique_songs)}"
+        )
+
+    eff_folds = max(2, min(int(n_folds), len(unique_songs)))
+    song_to_fold = {sk: idx % eff_folds for idx, sk in enumerate(unique_songs)}
+    chart_steps = [c.n_steps for c in ref_charts]
+    if sum(chart_steps) == 0:
+        return list(base_logits_list)
+
+    fold_of_step = np.concatenate(
+        [
+            np.full(c.n_steps, song_to_fold[c.song_key], dtype=np.int64)
+            for c in ref_charts
+            if c.n_steps > 0
+        ]
+    )
+    x_cand, top_idx, base_lp_all, gt_k, has_gt = _build_top16_cand_features(
+        ref_charts,
+        base_logits_list,
+        per_chart_model_logits,
+        feature_charts=feature_charts,
+        dataset_config=dataset_config,
+        top_k=top_k,
+    )
+    n_tot = int(x_cand.shape[0])
+    base_seed = int(seed)
+    mlp_seeds = (base_seed, base_seed + 24, base_seed + 125)
+
+    if eff_mode == "lin":
+        out_lp_all = _score_cand_stacker_variant_oof(
+            x_cand,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            eff_folds,
+            use_mlp=False,
+            seeds=(base_seed,),
+        )
+    elif eff_mode == "mlp":
+        out_lp_all = _score_cand_stacker_variant_oof(
+            x_cand,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            eff_folds,
+            use_mlp=True,
+            seeds=mlp_seeds,
+        )
+    else:
+        lp_lin = _score_cand_stacker_variant_oof(
+            x_cand,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            eff_folds,
+            use_mlp=False,
+            seeds=(base_seed,),
+        )
+        lp_mlp = _score_cand_stacker_variant_oof(
+            x_cand,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            eff_folds,
+            use_mlp=True,
+            seeds=mlp_seeds,
+        )
+        p_blend = 0.35 * _logits_to_probs(lp_lin) + 0.65 * _logits_to_probs(lp_mlp)
+        out_lp_all = np.log(np.clip(p_blend, 1e-12, 1.0)).astype(np.float32)
+
+    out_charts: list[np.ndarray] = []
+    off = 0
+    for ch in ref_charts:
+        n = ch.n_steps
+        if n == 0:
+            out_charts.append(
+                np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+            )
+            continue
+        logits_c = out_lp_all[off : off + n]
+        if apply_valid_action_mask:
+            p_c = _apply_chart_valid_action_mask(ch, _logits_to_probs(logits_c))
+            logits_c = np.log(np.clip(p_c, 1e-12, 1.0)).astype(np.float32)
+        out_charts.append(logits_c)
+        off += n
+    assert off == n_tot
+    return out_charts
 
 
 def _fit_residual_mlp_module(
@@ -1148,11 +2050,14 @@ def _fit_fold_gate_model(
     mlp_dropout: float = 0.25,
     mlp_residual_scale: float | None = None,
     seed: int = 42,
+    note_kind: bool = False,
     tr_targets: np.ndarray | None = None,
     y_tr_prob: np.ndarray | None = None,
     tr_logp: np.ndarray | None = None,
 ) -> _FoldGateModel:
     """Fit one fold's linear or zero-init residual-MLP meta-router gate."""
+    theta_nk: np.ndarray | None = None
+    nk_bias: np.ndarray | None = None
     if blend_mode == "logits":
         logp_arr = (
             _collect_fold_logp_inputs(per_chart_model_logits, tr_idx, temps)
@@ -1164,9 +2069,14 @@ def _fit_fold_gate_model(
             if tr_targets is None
             else tr_targets
         )
-        w_np, b_np = _fit_fold_logp_linear_meta_router(
-            x_tr_scaled, logp_arr, tgt_arr, prior_bias, l2_reg
-        )
+        if note_kind:
+            w_np, b_np, theta_nk, nk_bias = _fit_fold_logp_note_kind_meta_router(
+                x_tr_scaled, logp_arr, tgt_arr, prior_bias, l2_reg
+            )
+        else:
+            w_np, b_np = _fit_fold_logp_linear_meta_router(
+                x_tr_scaled, logp_arr, tgt_arr, prior_bias, l2_reg
+            )
         y_arr: np.ndarray | None = None
     else:
         y_arr = (
@@ -1180,18 +2090,43 @@ def _fit_fold_gate_model(
             if y_tr_prob is None
             else y_tr_prob
         )
-        w_np, b_np = _fit_fold_linear_meta_router(
-            x_tr_scaled,
-            y_arr,
-            prior_bias,
-            l2_reg,
-            use_sum_l2=use_sum_l2,
-        )
+        if note_kind:
+            _, y_kind_arr, kind_mass_arr = _collect_fold_note_kind_prob_stats(
+                ref_charts,
+                per_chart_model_logits,
+                chart_uncal_probs,
+                tr_idx,
+                temps if temp_scale else None,
+            )
+            w_np, b_np, theta_nk = _fit_fold_prob_note_kind_meta_router(
+                x_tr_scaled,
+                y_arr,
+                y_kind_arr,
+                kind_mass_arr,
+                prior_bias,
+                l2_reg,
+                use_sum_l2=use_sum_l2,
+            )
+        else:
+            w_np, b_np = _fit_fold_linear_meta_router(
+                x_tr_scaled,
+                y_arr,
+                prior_bias,
+                l2_reg,
+                use_sum_l2=use_sum_l2,
+            )
         logp_arr = None
         tgt_arr = None
 
     if not use_mlp:
-        return _FoldGateModel(w=w_np, b=b_np, mlp=None, residual_scale=0.0)
+        return _FoldGateModel(
+            w=w_np,
+            b=b_np,
+            mlp=None,
+            residual_scale=0.0,
+            theta_nk=theta_nk,
+            nk_bias=nk_bias,
+        )
 
     res_scale = (
         float(mlp_residual_scale)
@@ -1213,7 +2148,14 @@ def _fit_fold_gate_model(
         )
     )
     if res_scale == 0.0:
-        return _FoldGateModel(w=w_np, b=b_np, mlp=None, residual_scale=0.0)
+        return _FoldGateModel(
+            w=w_np,
+            b=b_np,
+            mlp=None,
+            residual_scale=0.0,
+            theta_nk=theta_nk,
+            nk_bias=nk_bias,
+        )
 
     mlp = _fit_residual_mlp_module(
         x_tr_scaled,
@@ -1228,7 +2170,14 @@ def _fit_fold_gate_model(
         epochs=60,
         seed=seed,
     )
-    return _FoldGateModel(w=w_np, b=b_np, mlp=mlp, residual_scale=res_scale)
+    return _FoldGateModel(
+        w=w_np,
+        b=b_np,
+        mlp=mlp,
+        residual_scale=res_scale,
+        theta_nk=theta_nk,
+        nk_bias=nk_bias,
+    )
 
 
 def _eval_hybrid_meta_router_fold(
@@ -1247,6 +2196,7 @@ def _eval_hybrid_meta_router_fold(
     mlp_dropout: float = 0.25,
     mlp_residual_scale: float | None = None,
     seed: int = 42,
+    note_kind: bool = False,
 ) -> tuple[dict[int, np.ndarray], list[float], dict[str, float]]:
     """Run one outer fold of Hybrid Prob + Calibrated-LogP + inner-CV T_ens."""
     n_models = int(prior_bias.shape[0])
@@ -1279,6 +2229,7 @@ def _eval_hybrid_meta_router_fold(
         mlp_dropout=mlp_dropout,
         mlp_residual_scale=mlp_residual_scale,
         seed=seed,
+        note_kind=note_kind,
         y_tr_prob=y_tr_prob,
     )
     tr_logp = _collect_fold_logp_inputs(per_chart_model_logits, tr_idx, temps)
@@ -1300,6 +2251,7 @@ def _eval_hybrid_meta_router_fold(
         mlp_dropout=mlp_dropout,
         mlp_residual_scale=mlp_residual_scale,
         seed=seed + 100,
+        note_kind=note_kind,
         tr_targets=tr_targets,
         tr_logp=tr_logp,
     )
@@ -1352,6 +2304,7 @@ def _eval_hybrid_meta_router_fold(
                     else mlp_residual_scale
                 ),
                 seed=seed + in_f + 1,
+                note_kind=note_kind,
                 y_tr_prob=in_y_prob,
             )
             in_logp = _collect_fold_logp_inputs(per_chart_model_logits, in_tr, in_temps)
@@ -1377,44 +2330,51 @@ def _eval_hybrid_meta_router_fold(
                     else mlp_residual_scale
                 ),
                 seed=seed + in_f + 101,
+                note_kind=note_kind,
                 tr_targets=in_targets,
                 tr_logp=in_logp,
             )
             for ci in in_va:
                 xv = (chart_feats[ci] - in_mean) / in_std
-                gp = _predict_fold_gate_weights(xv, in_gate_p)
-                gl = _predict_fold_gate_weights(xv, in_gate_l)
-                sp = np.stack(chart_uncal_probs[ci], axis=1)
-                sl = np.stack(
-                    [
-                        _logits_to_log_probs(
-                            per_chart_model_logits[ci][m_i] / in_temps[m_i]
-                        )
-                        for m_i in range(n_models)
-                    ],
-                    axis=1,
+                lp_p_c = _apply_fold_gate_to_chart(
+                    xv,
+                    in_gate_p,
+                    per_chart_model_logits[ci],
+                    chart_uncal_probs[ci],
+                    blend_mode="probs",
+                    temps=None,
                 )
-                in_prob_by_chart[ci] = np.sum(gp[:, :, np.newaxis] * sp, axis=1)
-                in_logp_by_chart[ci] = _logits_to_probs(
-                    np.sum(gl[:, :, np.newaxis] * sl, axis=1)
+                lp_l_c = _apply_fold_gate_to_chart(
+                    xv,
+                    in_gate_l,
+                    per_chart_model_logits[ci],
+                    chart_uncal_probs[ci],
+                    blend_mode="logits",
+                    temps=in_temps,
                 )
+                in_prob_by_chart[ci] = _logits_to_probs(lp_p_c)
+                in_logp_by_chart[ci] = _logits_to_probs(lp_l_c)
     else:
         for ci in tr_idx:
             xv = (chart_feats[ci] - mean) / std
-            gp = _predict_fold_gate_weights(xv, gate_model_p)
-            gl = _predict_fold_gate_weights(xv, gate_model_l)
-            sp = np.stack(chart_uncal_probs[ci], axis=1)
-            sl = np.stack(
-                [
-                    _logits_to_log_probs(per_chart_model_logits[ci][m_i] / temps[m_i])
-                    for m_i in range(n_models)
-                ],
-                axis=1,
+            lp_p_c = _apply_fold_gate_to_chart(
+                xv,
+                gate_model_p,
+                per_chart_model_logits[ci],
+                chart_uncal_probs[ci],
+                blend_mode="probs",
+                temps=None,
             )
-            in_prob_by_chart[ci] = np.sum(gp[:, :, np.newaxis] * sp, axis=1)
-            in_logp_by_chart[ci] = _logits_to_probs(
-                np.sum(gl[:, :, np.newaxis] * sl, axis=1)
+            lp_l_c = _apply_fold_gate_to_chart(
+                xv,
+                gate_model_l,
+                per_chart_model_logits[ci],
+                chart_uncal_probs[ci],
+                blend_mode="logits",
+                temps=temps,
             )
+            in_prob_by_chart[ci] = _logits_to_probs(lp_p_c)
+            in_logp_by_chart[ci] = _logits_to_probs(lp_l_c)
 
     in_prob_all = np.concatenate([in_prob_by_chart[i] for i in tr_idx], axis=0)
     in_logp_all = np.concatenate([in_logp_by_chart[i] for i in tr_idx], axis=0)
@@ -1423,21 +2383,23 @@ def _eval_hybrid_meta_router_fold(
     va_out: dict[int, np.ndarray] = {}
     for ci in va_idx:
         x_va = (chart_feats[ci] - mean) / std
-        gate_p = _predict_fold_gate_weights(x_va, gate_model_p)
-        gate_l = _predict_fold_gate_weights(x_va, gate_model_l)
-        stacked_p = np.stack(chart_uncal_probs[ci], axis=1)
-        p_prob = np.sum(gate_p[:, :, np.newaxis] * stacked_p, axis=1)
-        lp_p = np.log(np.clip(p_prob, 1e-12, 1.0))
-
-        stacked_l = np.stack(
-            [
-                _logits_to_log_probs(per_chart_model_logits[ci][m_i] / temps[m_i])
-                for m_i in range(n_models)
-            ],
-            axis=1,
+        lp_p = _apply_fold_gate_to_chart(
+            x_va,
+            gate_model_p,
+            per_chart_model_logits[ci],
+            chart_uncal_probs[ci],
+            blend_mode="probs",
+            temps=None,
         )
         lp_l = _logits_to_log_probs(
-            np.sum(gate_l[:, :, np.newaxis] * stacked_l, axis=1)
+            _apply_fold_gate_to_chart(
+                x_va,
+                gate_model_l,
+                per_chart_model_logits[ci],
+                chart_uncal_probs[ci],
+                blend_mode="logits",
+                temps=temps,
+            )
         )
         va_out[ci] = (((1.0 - alpha_logp) * lp_p + alpha_logp * lp_l) / t_ens).astype(
             np.float32
@@ -1475,6 +2437,13 @@ def evaluate_oof_meta_router(
     seed: int = 42,
     feature_charts: Sequence[datasets.SelectionChart] | None = None,
     dataset_config: config.SelectionDatasetConfig | None = None,
+    note_kind: bool = False,
+    apply_valid_action_mask: bool = False,
+    knn_cache_lam: float = 0.0,
+    knn_k: int = 16,
+    knn_temp: float = 0.05,
+    oof_temperature: bool = False,
+    top16_cand_stacker: str = "none",
 ) -> dict[str, Any]:
     """Evaluate a song-grouped OOF soft meta-router over model logits.
 
@@ -1570,6 +2539,7 @@ def evaluate_oof_meta_router(
     fold_temps: list[list[float]] = []
     hybrid_params: list[dict[str, float]] = []
     fold_mlp_scales: list[float] = []
+    fold_oof_temps: list[float] = []
     for fold_idx in range(eff_folds):
         tr_idx = [
             i
@@ -1597,6 +2567,7 @@ def evaluate_oof_meta_router(
                 mlp_dropout=mlp_dropout,
                 mlp_residual_scale=mlp_residual_scale,
                 seed=int(seed) + fold_idx * 17,
+                note_kind=note_kind,
             )
             fold_temps.append(f_temps)
             hybrid_params.append(h_par)
@@ -1635,42 +2606,69 @@ def evaluate_oof_meta_router(
             mlp_dropout=mlp_dropout,
             mlp_residual_scale=mlp_residual_scale,
             seed=int(seed) + fold_idx * 17,
+            note_kind=note_kind,
         )
         if mlp:
             fold_mlp_scales.append(round(gate_model.residual_scale, 4))
 
-        for ci in va_idx:
-            gate_va = _predict_fold_gate_weights(
-                (chart_feats[ci] - mean) / std, gate_model
+        eff_gate_temps = temps if (temp_scale or blend_mode == "logits") else None
+        t_out = 1.0
+        if oof_temperature:
+            tr_raw_logits = np.concatenate(
+                [
+                    _apply_fold_gate_to_chart(
+                        (chart_feats[ci] - mean) / std,
+                        gate_model,
+                        per_chart_model_logits[ci],
+                        chart_uncal_probs[ci],
+                        blend_mode=blend_mode,
+                        temps=eff_gate_temps,
+                    )
+                    for ci in tr_idx
+                ],
+                axis=0,
             )
-            if blend_mode == "logits":
-                stacked_l = np.stack(
-                    [
-                        _logits_to_log_probs(
-                            per_chart_model_logits[ci][m_i] / temps[m_i]
-                        )
-                        for m_i in range(n_models)
-                    ],
-                    axis=1,
-                )
-                oof_logits[ci] = np.sum(
-                    gate_va[:, :, np.newaxis] * stacked_l, axis=1
-                ).astype(np.float32)
-            else:
-                va_probs = (
-                    [
-                        _logits_to_probs(per_chart_model_logits[ci][m_i] / temps[m_i])
-                        for m_i in range(n_models)
-                    ]
-                    if temp_scale
-                    else chart_uncal_probs[ci]
-                )
-                stacked_p = np.stack(va_probs, axis=1)  # (N, M, 256)
-                blended_p = np.sum(gate_va[:, :, np.newaxis] * stacked_p, axis=1)
-                oof_logits[ci] = np.log(np.clip(blended_p, 1e-12, None)).astype(
-                    np.float32
-                )
+            tr_targets_arr = np.concatenate(
+                [ref_charts[ci].arrow_codes for ci in tr_idx], axis=0
+            )
+            t_out = _fit_temperature_scalar(tr_raw_logits, tr_targets_arr)
+            fold_oof_temps.append(round(t_out, 4))
 
+        for ci in va_idx:
+            ci_logits = _apply_fold_gate_to_chart(
+                (chart_feats[ci] - mean) / std,
+                gate_model,
+                per_chart_model_logits[ci],
+                chart_uncal_probs[ci],
+                blend_mode=blend_mode,
+                temps=eff_gate_temps,
+            )
+            oof_logits[ci] = (
+                (ci_logits / t_out).astype(np.float32) if oof_temperature else ci_logits
+            )
+
+    oof_logits = _postproc_chart_logits_sequence(
+        ref_charts,
+        oof_logits,
+        apply_valid_action_mask=apply_valid_action_mask,
+        knn_cache_lam=knn_cache_lam,
+        knn_k=knn_k,
+        knn_temp=knn_temp,
+        feature_charts=f_charts,
+        dataset_config=dataset_config,
+    )
+    if str(top16_cand_stacker).strip().lower() != "none":
+        oof_logits = _apply_oof_top16_cand_stacker(
+            ref_charts,
+            oof_logits,
+            per_chart_model_logits,
+            mode=top16_cand_stacker,
+            n_folds=eff_folds,
+            apply_valid_action_mask=apply_valid_action_mask,
+            seed=int(seed) + 77,
+            feature_charts=f_charts,
+            dataset_config=dataset_config,
+        )
     report = _score_chart_logits_sequence(ref_charts, oof_logits)
     report["n_folds"] = eff_folds
     report["n_songs"] = len(unique_songs)
@@ -1680,6 +2678,10 @@ def evaluate_oof_meta_router(
     report["temp_scale"] = bool(temp_scale)
     report["hybrid"] = bool(hybrid)
     report["mlp"] = bool(mlp)
+    report["note_kind"] = bool(note_kind)
+    report["top16_cand_stacker"] = str(top16_cand_stacker).strip().lower()
+    if oof_temperature and not hybrid:
+        report["fold_oof_temperatures"] = fold_oof_temps
     if mlp:
         report["mlp_hidden_dim"] = int(mlp_hidden_dim)
         report["mlp_dropout"] = float(mlp_dropout)
@@ -2135,6 +3137,13 @@ def evaluate_selection_ensemble(
     meta_router_mlp_hidden: int = 32,
     meta_router_mlp_dropout: float = 0.25,
     meta_router_mlp_residual_scale: float | None = None,
+    meta_router_note_kind: bool = False,
+    apply_valid_action_mask: bool = False,
+    knn_cache_lam: float = 0.0,
+    knn_k: int = 16,
+    knn_temp: float = 0.05,
+    oof_temperature: bool = False,
+    top16_cand_stacker: str = "none",
     eval_chart_batch_size: int = 16,
     ddcl_batch_size: int = 512,
 ) -> dict[str, Any]:
@@ -2196,6 +3205,18 @@ def evaluate_selection_ensemble(
     )
     if cache_logits_only and cache_root is None:
         raise ValueError("cache_logits_only requires non-empty logits_cache_dir")
+    if not 0.0 <= float(knn_cache_lam) <= 1.0:
+        raise ValueError(f"knn_cache_lam must be in [0, 1], got {knn_cache_lam}")
+    if int(knn_k) < 1:
+        raise ValueError(f"knn_k must be >= 1, got {knn_k}")
+    if float(knn_temp) <= 0.0:
+        raise ValueError(f"knn_temp must be > 0, got {knn_temp}")
+    eff_cand_stacker = str(top16_cand_stacker).strip().lower()
+    if eff_cand_stacker not in VALID_CAND_STACKER_MODES:
+        raise ValueError(
+            f"top16_cand_stacker must be in {VALID_CAND_STACKER_MODES}, "
+            f"got {top16_cand_stacker!r}"
+        )
 
     norm_weights = _normalize_weights(len(checkpoint_paths), weights)
     target_device = (
@@ -2221,7 +3242,11 @@ def evaluate_selection_ensemble(
     n_charts = len(ref_charts)
     feature_charts: Sequence[datasets.SelectionChart] | None = None
     feature_ds_cfg: config.SelectionDatasetConfig | None = None
-    if (not cache_logits_only) and oof_meta_router and meta_router_rich_features:
+    if (not cache_logits_only) and (
+        (oof_meta_router and meta_router_rich_features)
+        or float(knn_cache_lam) > 0.0
+        or eff_cand_stacker != "none"
+    ):
         feature_charts, feature_ds_cfg = _pick_rich_feature_source(
             experiments, charts_by_model
         )
@@ -2353,7 +3378,37 @@ def evaluate_selection_ensemble(
             )
             for m_logits in raw_logits
         ]
+        if oof_temperature:
+            blended_static, static_oof_temps = _apply_oof_temperature_scaling(
+                ref_charts, blended_static, n_folds=meta_router_folds
+            )
+        else:
+            static_oof_temps = []
+        blended_static = _postproc_chart_logits_sequence(
+            ref_charts,
+            blended_static,
+            apply_valid_action_mask=apply_valid_action_mask,
+            knn_cache_lam=knn_cache_lam,
+            knn_k=knn_k,
+            knn_temp=knn_temp,
+            feature_charts=feature_charts,
+            dataset_config=feature_ds_cfg,
+        )
+        if eff_cand_stacker != "none":
+            blended_static = _apply_oof_top16_cand_stacker(
+                ref_charts,
+                blended_static,
+                raw_logits,
+                mode=eff_cand_stacker,
+                n_folds=meta_router_folds,
+                apply_valid_action_mask=apply_valid_action_mask,
+                seed=seed,
+                feature_charts=feature_charts,
+                dataset_config=feature_ds_cfg,
+            )
         report["eval"] = _score_chart_logits_sequence(ref_charts, blended_static)
+        if oof_temperature:
+            report["eval"]["fold_oof_temperatures"] = static_oof_temps
         if oof_meta_router:
             report["oof_meta_router"] = evaluate_oof_meta_router(
                 ref_charts,
@@ -2372,6 +3427,13 @@ def evaluate_selection_ensemble(
                 seed=seed,
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
+                note_kind=meta_router_note_kind,
+                apply_valid_action_mask=apply_valid_action_mask,
+                knn_cache_lam=knn_cache_lam,
+                knn_k=knn_k,
+                knn_temp=knn_temp,
+                oof_temperature=oof_temperature,
+                top16_cand_stacker=eff_cand_stacker,
             )
 
     if need_k4:
@@ -2384,7 +3446,37 @@ def evaluate_selection_ensemble(
             )
             for m_logits in k4_raw_logits
         ]
+        if oof_temperature:
+            blended_k4, k4_oof_temps = _apply_oof_temperature_scaling(
+                ref_charts, blended_k4, n_folds=meta_router_folds
+            )
+        else:
+            k4_oof_temps = []
+        blended_k4 = _postproc_chart_logits_sequence(
+            ref_charts,
+            blended_k4,
+            apply_valid_action_mask=apply_valid_action_mask,
+            knn_cache_lam=knn_cache_lam,
+            knn_k=knn_k,
+            knn_temp=knn_temp,
+            feature_charts=feature_charts,
+            dataset_config=feature_ds_cfg,
+        )
+        if eff_cand_stacker != "none":
+            blended_k4 = _apply_oof_top16_cand_stacker(
+                ref_charts,
+                blended_k4,
+                k4_raw_logits,
+                mode=eff_cand_stacker,
+                n_folds=meta_router_folds,
+                apply_valid_action_mask=apply_valid_action_mask,
+                seed=seed,
+                feature_charts=feature_charts,
+                dataset_config=feature_ds_cfg,
+            )
         report["k4_tta"] = _score_chart_logits_sequence(ref_charts, blended_k4)
+        if oof_temperature:
+            report["k4_tta"]["fold_oof_temperatures"] = k4_oof_temps
         if oof_meta_router:
             report["k4_tta_oof_meta_router"] = evaluate_oof_meta_router(
                 ref_charts,
@@ -2403,6 +3495,13 @@ def evaluate_selection_ensemble(
                 seed=seed,
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
+                note_kind=meta_router_note_kind,
+                apply_valid_action_mask=apply_valid_action_mask,
+                knn_cache_lam=knn_cache_lam,
+                knn_k=knn_k,
+                knn_temp=knn_temp,
+                oof_temperature=oof_temperature,
+                top16_cand_stacker=eff_cand_stacker,
             )
 
     if eff_freerun:
@@ -2458,6 +3557,13 @@ def main(argv: list[str] | None = None) -> int:
         meta_router_mlp=bool(args.meta_router_mlp),
         meta_router_mlp_hidden=args.meta_router_mlp_hidden,
         meta_router_mlp_dropout=args.meta_router_mlp_dropout,
+        meta_router_note_kind=bool(args.meta_router_note_kind),
+        apply_valid_action_mask=bool(args.apply_valid_action_mask),
+        knn_cache_lam=args.knn_cache_lam,
+        knn_k=args.knn_k,
+        knn_temp=args.knn_temp,
+        oof_temperature=bool(args.oof_temperature),
+        top16_cand_stacker=args.top16_cand_stacker,
         eval_chart_batch_size=args.batch_size,
         ddcl_batch_size=args.ddcl_batch_size,
     )
