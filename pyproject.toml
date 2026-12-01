@@ -105,8 +105,6 @@ exclude_lines = [
 # Type checkers: resolve script imports from tests (e.g. import generate_ui → scripts/generate_ui.py)
 [tool.pyright]
 pythonVersion = "3.13"
-venvPath = "."
-venv = "venv"
 include = ["src/stepcovnet", "scripts"]
 extraPaths = ["scripts", "src"]
 typeCheckingMode = "basic"
