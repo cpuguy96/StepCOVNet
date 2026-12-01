@@ -2335,6 +2335,7 @@ def _fit_single_cal_hgb_oof(
     l2_regularization: float,
     max_features: float,
     seed: int,
+    max_iter: int = 45,
 ) -> np.ndarray:
     """Fit one fast unweighted HGB variant with 2-fold inner (alpha, beta) cal."""
     n_tot = int(x_cand.shape[0])
@@ -2361,7 +2362,7 @@ def _fit_single_cal_hgb_oof(
                     "target_mode": target_mode,
                     "n_rounds": n_rounds,
                     "step_lr": step_lr,
-                    "max_iter": 45,
+                    "max_iter": int(max_iter),
                     "learning_rate": 0.08,
                     "max_leaf_nodes": 31,
                     "min_samples_leaf": 200,
@@ -2398,7 +2399,7 @@ def _fit_single_cal_hgb_oof(
             target_mode=target_mode,
             n_rounds=n_rounds,
             step_lr=step_lr,
-            max_iter=45,
+            max_iter=int(max_iter),
             learning_rate=0.08,
             max_leaf_nodes=31,
             min_samples_leaf=200,
@@ -2432,6 +2433,8 @@ def _score_cand_stacker_hgb_cal_oof(
     *,
     hgb_mode: str = "sqrth_cal",
     seed: int = 42,
+    n_rounds: int = 5,
+    max_iter: int = 45,
 ) -> np.ndarray:
     """Train fast unweighted calibrated HGB Top-K residual stacker inside folds."""
     if HistGradientBoostingRegressor is None:
@@ -2457,11 +2460,12 @@ def _score_cand_stacker_hgb_cal_oof(
             song_of_step,
             eff_folds,
             target_mode="sqrth_012",
-            n_rounds=5,
+            n_rounds=int(n_rounds),
             step_lr=0.45,
             l2_regularization=40.0,
             max_features=0.65,
             seed=seed,
+            max_iter=int(max_iter),
         )
 
     def _run_gr() -> np.ndarray:
@@ -2475,11 +2479,12 @@ def _score_cand_stacker_hgb_cal_oof(
             song_of_step,
             eff_folds,
             target_mode="grad",
-            n_rounds=5,
+            n_rounds=int(n_rounds),
             step_lr=0.80,
             l2_regularization=25.0,
             max_features=1.0,
             seed=seed,
+            max_iter=int(max_iter),
         )
 
     if eff_mode == "sqrth_cal":
@@ -2512,6 +2517,8 @@ def _apply_oof_top16_cand_stacker(
     cand_hgb_mode: str = "newton_raw",
     cand_hgb_weight: float = 0.20,
     cand_hgb_geo: bool = False,
+    cand_hgb_n_rounds: int | None = None,
+    cand_hgb_max_iter: int | None = None,
 ) -> list[np.ndarray]:
     """Fit and apply song-grouped OOF Top-16 candidate-space residual stacker."""
     eff_mode = str(mode).strip().lower()
@@ -2600,6 +2607,8 @@ def _apply_oof_top16_cand_stacker(
                 fold_of_step,
                 eff_folds,
                 seed=base_seed,
+                n_rounds=4 if cand_hgb_n_rounds is None else int(cand_hgb_n_rounds),
+                max_iter=45 if cand_hgb_max_iter is None else int(cand_hgb_max_iter),
             )
         return _score_cand_stacker_hgb_cal_oof(
             x_cand,
@@ -2612,6 +2621,8 @@ def _apply_oof_top16_cand_stacker(
             eff_folds,
             hgb_mode=eff_hgb_mode,
             seed=base_seed,
+            n_rounds=5 if cand_hgb_n_rounds is None else int(cand_hgb_n_rounds),
+            max_iter=45 if cand_hgb_max_iter is None else int(cand_hgb_max_iter),
         )
 
     if eff_mode == "lin":

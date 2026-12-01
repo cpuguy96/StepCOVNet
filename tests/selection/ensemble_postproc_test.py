@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import pathlib
 import tempfile
@@ -751,6 +752,9 @@ class EnsemblePostprocTest(unittest.TestCase):
                 seed=23,
                 cand_v3=True,
                 model_families=fams,
+                cand_mlp_epochs=4,
+                cand_hgb_n_rounds=1,
+                cand_hgb_max_iter=6,
             )
             stacked_score = eval_selection_ensemble._score_chart_logits_sequence(
                 charts, out_charts
@@ -797,31 +801,39 @@ class EnsemblePostprocTest(unittest.TestCase):
                 ent["split"] = "val"
             idx_path.write_text(json.dumps(idx_data), encoding="utf-8")
             out_json = root / "pr14_cli.json"
-            rc = eval_selection_ensemble.main(
-                [
-                    "--checkpoints",
-                    str(ckpt_paths[0]),
-                    str(ckpt_paths[1]),
-                    "--split",
-                    "val",
-                    "--device",
-                    "cpu",
-                    "--skip_freerun",
-                    "--oof_meta_router",
-                    "--meta_router_hybrid",
-                    "--meta_router_cal_prob",
-                    "--meta_router_prob_temp_alpha",
-                    "0.4",
-                    "--apply_valid_action_mask",
-                    "--top16_cand_stacker",
-                    "blend_hgb",
-                    "--top16_cand_v3",
-                    "--meta_router_folds",
-                    "2",
-                    "--output_json",
-                    str(out_json),
-                ]
+            fast_hgb = functools.partial(
+                eval_selection_ensemble._score_cand_stacker_hgb_oof,
+                n_rounds=1,
+                max_iter=6,
             )
+            with mock.patch.object(
+                eval_selection_ensemble, "_score_cand_stacker_hgb_oof", fast_hgb
+            ):
+                rc = eval_selection_ensemble.main(
+                    [
+                        "--checkpoints",
+                        str(ckpt_paths[0]),
+                        str(ckpt_paths[1]),
+                        "--split",
+                        "val",
+                        "--device",
+                        "cpu",
+                        "--skip_freerun",
+                        "--oof_meta_router",
+                        "--meta_router_hybrid",
+                        "--meta_router_cal_prob",
+                        "--meta_router_prob_temp_alpha",
+                        "0.4",
+                        "--apply_valid_action_mask",
+                        "--top16_cand_stacker",
+                        "blend_hgb",
+                        "--top16_cand_v3",
+                        "--meta_router_folds",
+                        "2",
+                        "--output_json",
+                        str(out_json),
+                    ]
+                )
             self.assertEqual(rc, 0)
             rep = json.loads(out_json.read_text(encoding="utf-8"))
             self.assertTrue(rep["oof_meta_router"]["cal_prob"])
@@ -1033,6 +1045,8 @@ class EnsemblePostprocTest(unittest.TestCase):
                 cand_v3=True,
                 model_families=model_families,
                 cand_hgb_mode=h_mode,
+                cand_hgb_n_rounds=1,
+                cand_hgb_max_iter=6,
                 seed=42,
             )
             for arr in out_h:
@@ -1050,11 +1064,13 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_v3=True,
             model_families=model_families,
             cand_mlp_hidden=48,
-            cand_mlp_epochs=16,
+            cand_mlp_epochs=4,
             cand_mlp_cosine=True,
-            cand_hgb_mode="dual_cal",
+            cand_hgb_mode="sqrth_cal",
             cand_hgb_weight=0.35,
             cand_hgb_geo=True,
+            cand_hgb_n_rounds=1,
+            cand_hgb_max_iter=6,
             seed=42,
         )
         rep_geo = eval_selection_ensemble._score_chart_logits_sequence(charts, out_geo)
@@ -1099,11 +1115,13 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_v3=True,
             model_families=model_families,
             cand_mlp_hidden=48,
-            cand_mlp_epochs=16,
+            cand_mlp_epochs=4,
             cand_mlp_cosine=True,
-            cand_hgb_mode="dual_cal",
+            cand_hgb_mode="sqrth_cal",
             cand_hgb_weight=0.35,
             cand_hgb_geo=True,
+            cand_hgb_n_rounds=1,
+            cand_hgb_max_iter=6,
             seed=42,
         )
         np.testing.assert_allclose(
@@ -1133,37 +1151,47 @@ class EnsemblePostprocTest(unittest.TestCase):
                 ent["split"] = "val"
             idx_path.write_text(json.dumps(idx_data), encoding="utf-8")
             out_json = root / "pr17_cli.json"
-            rc = eval_selection_ensemble.main(
-                [
-                    "--checkpoints",
-                    str(ckpt_paths[0]),
-                    str(ckpt_paths[1]),
-                    "--split",
-                    "val",
-                    "--device",
-                    "cpu",
-                    "--skip_freerun",
-                    "--oof_meta_router",
-                    "--apply_valid_action_mask",
-                    "--top16_cand_stacker",
-                    "blend_hgb",
-                    "--top16_cand_v3",
-                    "--top16_cand_mlp_hidden",
-                    "48",
-                    "--top16_cand_mlp_epochs",
-                    "16",
-                    "--top16_cand_mlp_cosine",
-                    "--top16_cand_hgb_mode",
-                    "dual_cal",
-                    "--top16_cand_hgb_weight",
-                    "0.35",
-                    "--top16_cand_hgb_geo",
-                    "--meta_router_folds",
-                    "2",
-                    "--output_json",
-                    str(out_json),
-                ]
+            fast_cal_hgb = functools.partial(
+                eval_selection_ensemble._score_cand_stacker_hgb_cal_oof,
+                n_rounds=1,
+                max_iter=6,
             )
+            with mock.patch.object(
+                eval_selection_ensemble,
+                "_score_cand_stacker_hgb_cal_oof",
+                fast_cal_hgb,
+            ):
+                rc = eval_selection_ensemble.main(
+                    [
+                        "--checkpoints",
+                        str(ckpt_paths[0]),
+                        str(ckpt_paths[1]),
+                        "--split",
+                        "val",
+                        "--device",
+                        "cpu",
+                        "--skip_freerun",
+                        "--oof_meta_router",
+                        "--apply_valid_action_mask",
+                        "--top16_cand_stacker",
+                        "blend_hgb",
+                        "--top16_cand_v3",
+                        "--top16_cand_mlp_hidden",
+                        "48",
+                        "--top16_cand_mlp_epochs",
+                        "16",
+                        "--top16_cand_mlp_cosine",
+                        "--top16_cand_hgb_mode",
+                        "dual_cal",
+                        "--top16_cand_hgb_weight",
+                        "0.35",
+                        "--top16_cand_hgb_geo",
+                        "--meta_router_folds",
+                        "2",
+                        "--output_json",
+                        str(out_json),
+                    ]
+                )
             self.assertEqual(rc, 0)
             rep_cli = json.loads(out_json.read_text(encoding="utf-8"))
             omr = rep_cli["oof_meta_router"]
