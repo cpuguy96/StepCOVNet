@@ -184,7 +184,9 @@ from stepcovnet.dataset_prep import constants, simfile_adapter, simfile_parser
 
 sim = simfile_adapter.open_simfile("pack/sm.ssc")  # retries constants.ENCODING_RETRIES
 chart = sim.charts[0]  # selected ParsedChartBlock
-timed = simfile_parser.time_chart_notes(sim, chart)  # uses TimingData(sim, chart) (SSC split timing)
+timed = simfile_parser.time_chart_notes(
+    sim, chart
+)  # uses TimingData(sim, chart) (SSC split timing)
 ```
 
 - Beat-grouped arrow rows are built in `arrow_rows.py` from the `TimedNote` stream (notes arrive per column and are grouped by beat into 4-column `0100` strings).
