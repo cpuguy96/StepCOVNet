@@ -99,6 +99,21 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--device", default="auto")
     parser.add_argument(
+        "--batch_size",
+        type=int,
+        default=16,
+        help=(
+            "Maximum chart/view sequences batched per forward pass for DDC and "
+            "ITGPT inference (1 disables multi-chart batching)."
+        ),
+    )
+    parser.add_argument(
+        "--ddcl_batch_size",
+        type=int,
+        default=512,
+        help="Step-row batch size for flattened DDCL inference (default 512).",
+    )
+    parser.add_argument(
         "--no_amp",
         action="store_true",
         default=False,
@@ -279,12 +294,15 @@ def cache_selection_teacher_logits(
     device: str | torch.device = "auto",
     max_charts: int | None = None,
     use_amp: bool = True,
+    batch_size: int = 16,
+    ddcl_batch_size: int = 512,
 ) -> dict[str, Any]:
     """Evaluate teacher checkpoints one at a time (model-major) and write KD bundle.
 
     Streams one checkpoint onto ``device`` at a time, accumulates weighted
-    float32 probabilities (or logits) across charts, and frees model memory
-    before loading the next checkpoint to avoid multi-model OOM.
+    float32 probabilities (or logits) across charts using batched multi-chart /
+    step-row inference, and frees model memory before loading the next
+    checkpoint to avoid multi-model OOM.
 
     Args:
         checkpoint_paths: One or more Stage-2 selection ``.pt`` checkpoints.
@@ -300,6 +318,10 @@ def cache_selection_teacher_logits(
         max_charts: Optional cap on evaluated charts.
         use_amp: Enable CUDA autocast (``bf16``/``fp16``) during inference;
             set False for exact fp32 parity.
+        batch_size: Chart/view batch budget for batched DDC/ITGPT inference
+            (default ``16``; ``1`` disables multi-chart batching).
+        ddcl_batch_size: Step-row batch budget for flattened DDCL inference
+            (default ``512``).
 
     Returns:
         Summary dictionary with bundle path, size, chart/step counts, and
@@ -331,6 +353,9 @@ def cache_selection_teacher_logits(
         runtime.resolve_amp_dtype("auto", target_device)
         if (use_amp and target_device.type == "cuda")
         else None
+    )
+    eval_precision = (
+        "fp32" if not use_amp else ("auto" if target_device.type == "cuda" else None)
     )
     override_ds: config.SelectionDatasetConfig | None = None
     if str(dataset_config_path).strip():
@@ -375,32 +400,26 @@ def cache_selection_teacher_logits(
             _validate_aligned_charts(ref_charts, m_charts, m_idx)
 
         weight_m = float(norm_weights[m_idx])
-        with torch.inference_mode(), runtime.autocast_context(target_device, amp_dtype):
-            for c_idx, ch in enumerate(m_charts):
-                if ch.n_steps == 0:
-                    continue
-                if k4_tta:
-                    logits_m = evaluation.predict_chart_logits_k4_tta(
-                        mdl,
-                        ch,
-                        exp,
-                        device=target_device,
-                        blend_mode=blend_mode,
-                    )
-                else:
-                    logits_m = evaluation.predict_chart_logits(
-                        mdl,
-                        ch,
-                        exp,
-                        device=target_device,
-                        mirror_mode=0,
-                    )
-                if blend_mode == "probs":
-                    accum[c_idx] += weight_m * _logits_to_probs(
-                        logits_m, temperature=1.0
-                    )
-                else:
-                    accum[c_idx] += weight_m * logits_m.astype(np.float32, copy=False)
+        per_chart_logits = evaluation.predict_charts_logits_batched(
+            mdl,
+            m_charts,
+            exp,
+            device=target_device,
+            k4_tta=k4_tta,
+            blend_mode=blend_mode,
+            eval_chart_batch_size=max(1, int(batch_size)),
+            ddcl_batch_size=max(1, int(ddcl_batch_size)),
+            precision=eval_precision,
+        )
+        for c_idx, (ch, logits_m) in enumerate(
+            zip(m_charts, per_chart_logits, strict=True)
+        ):
+            if ch.n_steps == 0:
+                continue
+            if blend_mode == "probs":
+                accum[c_idx] += weight_m * _logits_to_probs(logits_m, temperature=1.0)
+            else:
+                accum[c_idx] += weight_m * logits_m.astype(np.float32, copy=False)
 
         del mdl
         gc.collect()
@@ -453,6 +472,8 @@ def cache_selection_teacher_logits(
         "blend_mode": blend_mode,
         "k4_tta": bool(k4_tta),
         "amp": str(amp_dtype) if amp_dtype is not None else "fp32",
+        "batch_size": max(1, int(batch_size)),
+        "ddcl_batch_size": max(1, int(ddcl_batch_size)),
         "split": split,
         "top_k": k_val,
         "temperature": temp,
@@ -491,6 +512,8 @@ def main(argv: list[str] | None = None) -> int:
         device=args.device,
         max_charts=args.max_charts,
         use_amp=not bool(args.no_amp),
+        batch_size=args.batch_size,
+        ddcl_batch_size=args.ddcl_batch_size,
     )
     tm = report["teacher_micro"]
     mb = report["bytes"] / (1024.0 * 1024.0)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -717,8 +717,7 @@ def predict_chart_logits(
     )[0]
 
 
-@torch.inference_mode()
-def predict_chart_logits_k4_tta(
+def _predict_chart_logits_k4_with_m0(
     model: nn.Module,
     chart: datasets.SelectionChart,
     experiment: config.SelectionExperimentConfig,
@@ -733,40 +732,8 @@ def predict_chart_logits_k4_tta(
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
     tpu_itgpt_window_batch_size: int = 8,
-) -> np.ndarray:
-    """Run 4-way Klein-4 equivariant TTA averaging on one chart.
-
-    Evaluates ``predict_chart_logits`` across each mirror mode ``m``, maps the
-    predicted class axis back to canonical orientation via
-    :func:`hold_state.mirror_class_distribution`, and averages across modes via
-    :func:`blend_selection_logits`.
-
-    Args:
-        model: Selection model in eval mode.
-        chart: Target chart.
-        experiment: Matching experiment configuration.
-        device: Compute device.
-        blend_mode: ``"probs"`` (default) or ``"logits"``.
-        mirror_modes: Klein-4 symmetry modes averaged (default ``(0, 1, 2, 3)``).
-        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
-        corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
-        ddcl_batch_size: Step batch size for DDCL per-step evaluation
-            (``None`` resolves to ``512`` on CUDA, ``128`` on TPU/CPU).
-        keep_step0: When True, preserve the canonical ``m=0`` identity logits at
-            step ``t=0`` instead of averaging across K4 symmetries (retains the
-            unmirrored opening-arrow prior).
-        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
-            ``"fp16"``, ``"auto"``).
-        itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
-        tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size
-            (default ``8``).
-
-    Returns:
-        Canonical float32 array of shape ``(chart.n_steps, 256)``.
-
-    Raises:
-        ValueError: If ``mirror_modes`` is empty or contains invalid modes.
-    """
+) -> tuple[np.ndarray, np.ndarray]:
+    """Run K4-TTA on one chart and return ``(blended_logits, canonical_m0_logits)``."""
     modes = tuple(int(m) for m in mirror_modes)
     if not modes:
         raise ValueError("mirror_modes must be non-empty")
@@ -776,7 +743,8 @@ def predict_chart_logits_k4_tta(
                 f"mirror_mode must be in {constants.MIRROR_MODES}, got {m}"
             )
     if chart.n_steps == 0:
-        return np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+        empty = np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+        return empty, empty.copy()
 
     use_tpu = runtime.is_tpu_device(device)
     resolved_ddcl_bs = max(
@@ -938,14 +906,83 @@ def predict_chart_logits_k4_tta(
             for i, m in enumerate(modes)
         ]
 
+    id_idx = modes.index(0) if 0 in modes else 0
+    m0_logits = unmirrored[id_idx]
     if len(unmirrored) == 1:
-        return unmirrored[0]
+        return m0_logits, m0_logits
     weights = normalize_ensemble_weights(len(unmirrored), None)
     blended = blend_selection_logits(unmirrored, weights, mode=blend_mode)
     if keep_step0 and blended.shape[0] > 0:
-        id_idx = modes.index(0) if 0 in modes else 0
         blended = blended.copy()
-        blended[0] = unmirrored[id_idx][0]
+        blended[0] = m0_logits[0]
+    return blended, m0_logits
+
+
+@torch.inference_mode()
+def predict_chart_logits_k4_tta(
+    model: nn.Module,
+    chart: datasets.SelectionChart,
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    blend_mode: str = "probs",
+    mirror_modes: Sequence[int] = constants.MIRROR_MODES,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
+    ddcl_batch_size: int | None = None,
+    keep_step0: bool = False,
+    precision: str | None = None,
+    itgpt_window_batch_size: int = 16,
+    tpu_itgpt_window_batch_size: int = 8,
+) -> np.ndarray:
+    """Run 4-way Klein-4 equivariant TTA averaging on one chart.
+
+    Evaluates ``predict_chart_logits`` across each mirror mode ``m``, maps the
+    predicted class axis back to canonical orientation via
+    :func:`hold_state.mirror_class_distribution`, and averages across modes via
+    :func:`blend_selection_logits`.
+
+    Args:
+        model: Selection model in eval mode.
+        chart: Target chart.
+        experiment: Matching experiment configuration.
+        device: Compute device.
+        blend_mode: ``"probs"`` (default) or ``"logits"``.
+        mirror_modes: Klein-4 symmetry modes averaged (default ``(0, 1, 2, 3)``).
+        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
+        ddcl_batch_size: Step batch size for DDCL per-step evaluation
+            (``None`` resolves to ``512`` on CUDA, ``128`` on TPU/CPU).
+        keep_step0: When True, preserve the canonical ``m=0`` identity logits at
+            step ``t=0`` instead of averaging across K4 symmetries (retains the
+            unmirrored opening-arrow prior).
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
+        itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
+        tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size
+            (default ``8``).
+
+    Returns:
+        Canonical float32 array of shape ``(chart.n_steps, 256)``.
+
+    Raises:
+        ValueError: If ``mirror_modes`` is empty or contains invalid modes.
+    """
+    blended, _ = _predict_chart_logits_k4_with_m0(
+        model,
+        chart,
+        experiment,
+        device=device,
+        blend_mode=blend_mode,
+        mirror_modes=mirror_modes,
+        audio_corruption=audio_corruption,
+        corruption_seed=corruption_seed,
+        ddcl_batch_size=ddcl_batch_size,
+        keep_step0=keep_step0,
+        precision=precision,
+        itgpt_window_batch_size=itgpt_window_batch_size,
+        tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+    )
     return blended
 
 
@@ -1044,8 +1081,11 @@ def _predict_selection_chart_batch(
     k4_tta_blend_mode: str,
     k4_tta_keep_step0: bool,
     eval_amp: torch.dtype | None,
-) -> list[tuple[datasets.SelectionChart, np.ndarray]]:
-    """Run right-padded batched teacher-forced inference on DDC or short ITGPT charts."""
+) -> list[tuple[int, datasets.SelectionChart, np.ndarray, np.ndarray]]:
+    """Run right-padded batched teacher-forced inference on DDC or short ITGPT charts.
+
+    Returns ``(orig_idx, chart, final_logits, canonical_m0_logits)`` per chunk item.
+    """
     modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
     m_cnt = len(modes)
     ds = experiment.dataset
@@ -1144,31 +1184,24 @@ def _predict_selection_chart_batch(
         out = eval_model(prev_t, aux_t, **extra_kw)
     all_logits = out["logits"].float().detach().cpu().numpy()
 
-    results: list[tuple[datasets.SelectionChart, np.ndarray]] = []
-    for c_i, (_, chart) in enumerate(chunk):
+    results: list[tuple[int, datasets.SelectionChart, np.ndarray, np.ndarray]] = []
+    for c_i, (orig_idx, chart) in enumerate(chunk):
         n = int(chart.n_steps)
-        if not k4_tta:
-            results.append((chart, all_logits[c_i, :n]))
-            continue
-        unmirrored = [
-            hold_state.mirror_class_distribution(
-                all_logits[c_i * m_cnt + m_i, :n], mode_m
-            )
-            for m_i, mode_m in enumerate(modes)
-        ]
-        weights = normalize_ensemble_weights(len(unmirrored), None)
-        blended = blend_selection_logits(unmirrored, weights, mode=k4_tta_blend_mode)
-        if k4_tta_keep_step0 and blended.shape[0] > 0:
-            id_idx = modes.index(0) if 0 in modes else 0
-            blended = blended.copy()
-            blended[0] = unmirrored[id_idx][0]
-        results.append((chart, blended))
+        mode_arr = all_logits[c_i * m_cnt : (c_i + 1) * m_cnt, :n]
+        final_logits = _finalize_mode_logits(
+            mode_arr,
+            modes,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+        )
+        results.append((orig_idx, chart, final_logits, mode_arr[0]))
     return results
 
 
-def _evaluate_ddcl_charts_flattened(
+def _dispatch_ddcl_charts_flattened(
     eval_model: nn.Module,
-    charts: Sequence[datasets.SelectionChart],
+    non_empty: Sequence[tuple[int, datasets.SelectionChart]],
     experiment: config.SelectionExperimentConfig,
     *,
     device: torch.device,
@@ -1179,16 +1212,12 @@ def _evaluate_ddcl_charts_flattened(
     k4_tta_keep_step0: bool,
     eval_amp: torch.dtype | None,
     use_tpu: bool,
-    totals: dict[str, float],
-    macro_lists: dict[str, list[float]],
-    by_diff: dict[str, dict[str, float]],
-    dist_metric: metrics.ArrowDistributionMatchMetric,
-    kind_metric: metrics.ArrowNoteKindDistributionMetric,
+    ddcl_batch_size: int | None,
+    on_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ],
 ) -> None:
-    """Pack DDCL val steps across charts into flat ``1024`` (CUDA) / ``128`` (TPU/CPU) chunks."""
-    non_empty = [
-        (c_idx, chart) for c_idx, chart in enumerate(charts) if int(chart.n_steps) > 0
-    ]
+    """Pack DDCL steps across charts into flat step-row batches and emit logits."""
     if not non_empty:
         return
 
@@ -1198,7 +1227,10 @@ def _evaluate_ddcl_charts_flattened(
     motif_v3_k = config.effective_motif_top_k(ds, mc)
     modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
     m_cnt = len(modes)
-    chunk_rows = 1024 if device.type == "cuda" else 128
+    default_rows = 1024 if device.type == "cuda" else 128
+    chunk_rows = (
+        max(1, int(ddcl_batch_size)) if ddcl_batch_size is not None else default_rows
+    )
     step_bs = max(1, chunk_rows // m_cnt)
     target_rows = m_cnt * step_bs
 
@@ -1273,7 +1305,7 @@ def _evaluate_ddcl_charts_flattened(
         )
 
         step_off = 0
-        for chart_pos, _, chart, s0, s1 in chunk_segs:
+        for chart_pos, c_idx, chart, s0, s1 in chunk_segs:
             seg_len = s1 - s0
             n = int(chart.n_steps)
             buf = active_logits.get(chart_pos)
@@ -1291,15 +1323,7 @@ def _evaluate_ddcl_charts_flattened(
                     k4_tta_blend_mode=k4_tta_blend_mode,
                     k4_tta_keep_step0=k4_tta_keep_step0,
                 )
-                _accumulate_chart_eval_metrics(
-                    chart,
-                    final_logits,
-                    totals,
-                    macro_lists,
-                    by_diff,
-                    dist_metric,
-                    kind_metric,
-                )
+                on_chart_logits(c_idx, chart, final_logits, mode_arr[0])
 
 
 def _finalize_mode_logits(
@@ -1326,9 +1350,9 @@ def _finalize_mode_logits(
     return final_logits
 
 
-def _evaluate_itgpt_charts_tpu_batched(
+def _dispatch_itgpt_charts_window_batched(
     eval_model: nn.Module,
-    charts: Sequence[datasets.SelectionChart],
+    non_empty: Sequence[tuple[int, datasets.SelectionChart]],
     experiment: config.SelectionExperimentConfig,
     *,
     device: torch.device,
@@ -1338,39 +1362,35 @@ def _evaluate_itgpt_charts_tpu_batched(
     k4_tta_blend_mode: str,
     k4_tta_keep_step0: bool,
     eval_amp: torch.dtype | None,
-    tpu_window_batch_size: int,
-    totals: dict[str, float],
-    macro_lists: dict[str, list[float]],
-    by_diff: dict[str, dict[str, float]],
-    dist_metric: metrics.ArrowDistributionMatchMetric,
-    kind_metric: metrics.ArrowNoteKindDistributionMetric,
+    window_batch_size: int,
+    pad_to_ctx: bool,
+    on_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ],
 ) -> None:
-    """Pack ITGPT sliding windows across all charts into static ``(tpu_bs, ctx)`` passes."""
-    non_empty = [
-        (c_idx, chart) for c_idx, chart in enumerate(charts) if int(chart.n_steps) > 0
-    ]
+    """Pack ITGPT sliding windows across charts into ``(win_bs, ctx)`` batches."""
     if not non_empty:
         return
 
     ds = experiment.dataset
     mc = experiment.model
     ctx = int(ds.context_len)
-    tpu_bs = max(1, int(tpu_window_batch_size))
+    win_bs = max(1, int(window_batch_size))
     include_motif_v3 = config.uses_motif_v3(ds, mc)
     motif_v3_k = config.effective_motif_top_k(ds, mc)
     modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
     m_cnt = len(modes)
 
-    prev_buf = np.empty((tpu_bs, ctx), dtype=np.int64)
-    aux_buf = np.empty((tpu_bs, ctx, ds.aux_dim), dtype=np.float32)
-    valid_buf = np.empty((tpu_bs, ctx), dtype=bool)
+    prev_buf = np.empty((win_bs, ctx), dtype=np.int64)
+    aux_buf = np.empty((win_bs, ctx, ds.aux_dim), dtype=np.float32)
+    valid_buf = np.empty((win_bs, ctx), dtype=bool)
     aud_buf: np.ndarray | None = None
     cf_buf: np.ndarray | None = None
     ct_buf: np.ndarray | None = None
     cv_buf: np.ndarray | None = None
 
     pending_meta: list[tuple[int, int, int, int, int, int]] = []
-    active_logits: dict[int, tuple[datasets.SelectionChart, np.ndarray]] = {}
+    active_logits: dict[int, tuple[int, datasets.SelectionChart, np.ndarray]] = {}
     rem_windows: dict[int, int] = {}
     next_finalize_pos = 0
 
@@ -1379,7 +1399,7 @@ def _evaluate_itgpt_charts_tpu_batched(
         cnt = len(pending_meta)
         if cnt == 0:
             return
-        if cnt < tpu_bs:
+        if pad_to_ctx and cnt < win_bs:
             prev_buf[cnt:] = constants.START_TOKEN_ID
             aux_buf[cnt:] = 0.0
             valid_buf[cnt:] = False
@@ -1389,24 +1409,31 @@ def _evaluate_itgpt_charts_tpu_batched(
                 cf_buf[cnt:] = 0.0
                 ct_buf[cnt:] = 0
                 cv_buf[cnt:] = False
+        batch_slice = slice(None) if pad_to_ctx else slice(0, cnt)
+        eff_pass_bs = win_bs if pad_to_ctx else cnt
+        pass_valid = (
+            None
+            if (not pad_to_ctx and bool(np.all(valid_buf[:cnt])))
+            else valid_buf[batch_slice]
+        )
         win_logits = _run_itgpt_windows_batched(
             eval_model,
-            prev_buf,
-            aux_buf,
-            aud_buf,
+            prev_buf[batch_slice],
+            aux_buf[batch_slice],
+            aud_buf[batch_slice] if aud_buf is not None else None,
             ctx=ctx,
             device=device,
-            pad_to_ctx=True,
+            pad_to_ctx=pad_to_ctx,
             amp_dtype=eval_amp,
-            cand_feats_wins=cf_buf,
-            cand_targets_wins=ct_buf,
-            cand_valid_wins=cv_buf,
-            batch_size=tpu_bs,
-            tpu_window_batch_size=tpu_bs,
-            valid_wins=valid_buf,
+            cand_feats_wins=cf_buf[batch_slice] if cf_buf is not None else None,
+            cand_targets_wins=ct_buf[batch_slice] if ct_buf is not None else None,
+            cand_valid_wins=cv_buf[batch_slice] if cv_buf is not None else None,
+            batch_size=eff_pass_bs,
+            tpu_window_batch_size=eff_pass_bs,
+            valid_wins=pass_valid,
         )
         for slot, (c_pos, m_i, s0, s1, write_from, win_len) in enumerate(pending_meta):
-            _, mode_arr = active_logits[c_pos]
+            _, _, mode_arr = active_logits[c_pos]
             mode_arr[m_i, s0 + write_from : s1] = win_logits[slot, write_from:win_len]
             rem_windows[c_pos] -= 1
         pending_meta.clear()
@@ -1414,7 +1441,7 @@ def _evaluate_itgpt_charts_tpu_batched(
         while (
             next_finalize_pos in active_logits and rem_windows[next_finalize_pos] == 0
         ):
-            chart_fin, mode_arr = active_logits.pop(next_finalize_pos)
+            orig_idx_fin, chart_fin, mode_arr = active_logits.pop(next_finalize_pos)
             rem_windows.pop(next_finalize_pos)
             final_logits = _finalize_mode_logits(
                 mode_arr,
@@ -1423,15 +1450,7 @@ def _evaluate_itgpt_charts_tpu_batched(
                 k4_tta_blend_mode=k4_tta_blend_mode,
                 k4_tta_keep_step0=k4_tta_keep_step0,
             )
-            _accumulate_chart_eval_metrics(
-                chart_fin,
-                final_logits,
-                totals,
-                macro_lists,
-                by_diff,
-                dist_metric,
-                kind_metric,
-            )
+            on_chart_logits(orig_idx_fin, chart_fin, final_logits, mode_arr[0])
             next_finalize_pos += 1
 
     eval_model.eval()
@@ -1440,6 +1459,7 @@ def _evaluate_itgpt_charts_tpu_batched(
         c_seed = int(seed) + int(c_idx)
         windows = _compute_itgpt_sliding_windows(n, ctx)
         active_logits[c_pos] = (
+            c_idx,
             chart,
             np.empty((m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32),
         )
@@ -1452,7 +1472,7 @@ def _evaluate_itgpt_charts_tpu_batched(
         )
         if step_audio_full is not None and aud_buf is None:
             aud_buf = np.empty(
-                (tpu_bs, ctx, *step_audio_full.shape[1:]), dtype=step_audio_full.dtype
+                (win_bs, ctx, *step_audio_full.shape[1:]), dtype=step_audio_full.dtype
             )
         for m_i, mode_m in enumerate(modes):
             codes_m = chart.get_mirrored_arrow_codes(mode_m)
@@ -1483,12 +1503,12 @@ def _evaluate_itgpt_charts_tpu_batched(
                 )
                 if cf_buf is None:
                     cf_buf = np.empty(
-                        (tpu_bs, ctx, *cf_full.shape[1:]), dtype=cf_full.dtype
+                        (win_bs, ctx, *cf_full.shape[1:]), dtype=cf_full.dtype
                     )
                     ct_buf = np.empty(
-                        (tpu_bs, ctx, *ct_full.shape[1:]), dtype=ct_full.dtype
+                        (win_bs, ctx, *ct_full.shape[1:]), dtype=ct_full.dtype
                     )
-                    cv_buf = np.empty((tpu_bs, ctx, *cv_full.shape[1:]), dtype=bool)
+                    cv_buf = np.empty((win_bs, ctx, *cv_full.shape[1:]), dtype=bool)
 
             for s0, s1, write_from in windows:
                 slot = len(pending_meta)
@@ -1520,7 +1540,7 @@ def _evaluate_itgpt_charts_tpu_batched(
                         ct_buf[slot, win_len:] = 0
                         cv_buf[slot, win_len:] = False
                 pending_meta.append((c_pos, m_i, s0, s1, write_from, win_len))
-                if len(pending_meta) == tpu_bs:
+                if len(pending_meta) == win_bs:
                     _flush_pending()
 
     _flush_pending()
@@ -1568,6 +1588,302 @@ def _accumulate_chart_eval_metrics(
     yp = logits[np.newaxis, :, :]
     dist_metric.update_state(yt, yp)
     kind_metric.update_state(yt, yp)
+
+
+def _dispatch_charts_logits_batched(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str,
+    seed: int,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+    precision: str | None,
+    eval_chart_batch_size: int,
+    ddcl_batch_size: int | None,
+    tpu_itgpt_window_batch_size: int,
+    on_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ],
+) -> None:
+    """Evaluate ``charts`` in batches and stream ``(idx, chart, final, m0)`` logits."""
+    if not charts:
+        return
+    if k4_tta and k4_tta_blend_mode not in VALID_ENSEMBLE_BLEND_MODES:
+        raise ValueError(
+            f"blend_mode must be in {VALID_ENSEMBLE_BLEND_MODES}, "
+            f"got {k4_tta_blend_mode!r}"
+        )
+
+    eval_model = model
+    use_tpu = runtime.is_tpu_device(device)
+    if (
+        use_tpu
+        and experiment.model.model_type
+        in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_DDCL)
+        and not hasattr(model, "_orig_mod")
+    ):
+        eval_model = runtime.compile_for_device(model, device)
+
+    mc = experiment.model
+    ds = experiment.dataset
+    ctx = int(ds.context_len)
+    eff_bs = max(1, int(eval_chart_batch_size))
+    eval_amp = _resolve_eval_amp_dtype(device, precision)
+
+    non_empty: list[tuple[int, datasets.SelectionChart]] = []
+    for c_idx, chart in enumerate(charts):
+        if int(chart.n_steps) == 0:
+            empty = np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+            on_chart_logits(c_idx, chart, empty, empty.copy())
+        else:
+            non_empty.append((c_idx, chart))
+    if not non_empty:
+        return
+
+    if mc.model_type == constants.MODEL_TYPE_DDCL and eff_bs > 1:
+        _dispatch_ddcl_charts_flattened(
+            eval_model,
+            non_empty,
+            experiment,
+            device=device,
+            audio_corruption=audio_corruption,
+            seed=seed,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+            eval_amp=eval_amp,
+            use_tpu=use_tpu,
+            ddcl_batch_size=ddcl_batch_size,
+            on_chart_logits=on_chart_logits,
+        )
+        return
+
+    if use_tpu and mc.model_type == constants.MODEL_TYPE_ITGPT and eff_bs > 1:
+        _dispatch_itgpt_charts_window_batched(
+            eval_model,
+            non_empty,
+            experiment,
+            device=device,
+            audio_corruption=audio_corruption,
+            seed=seed,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+            eval_amp=eval_amp,
+            window_batch_size=tpu_itgpt_window_batch_size,
+            pad_to_ctx=True,
+            on_chart_logits=on_chart_logits,
+        )
+        return
+
+    can_batch = (
+        (not use_tpu)
+        and eff_bs > 1
+        and mc.model_type in (constants.MODEL_TYPE_DDC, constants.MODEL_TYPE_ITGPT)
+    )
+    batched_pairs: list[tuple[int, datasets.SelectionChart]] = []
+    single_pairs: list[tuple[int, datasets.SelectionChart]] = []
+    for c_idx, chart in non_empty:
+        n = int(chart.n_steps)
+        if can_batch and (mc.model_type == constants.MODEL_TYPE_DDC or n <= ctx):
+            batched_pairs.append((c_idx, chart))
+        else:
+            single_pairs.append((c_idx, chart))
+
+    if batched_pairs:
+        m_cnt = len(constants.MIRROR_MODES) if k4_tta else 1
+        chunk_bs = max(1, eff_bs // m_cnt)
+        batched_pairs.sort(key=lambda item: (int(item[1].n_steps), item[0]))
+        for start in range(0, len(batched_pairs), chunk_bs):
+            chunk = batched_pairs[start : start + chunk_bs]
+            for (
+                orig_idx,
+                chart,
+                final_logits,
+                m0_logits,
+            ) in _predict_selection_chart_batch(
+                eval_model,
+                chunk,
+                experiment,
+                device=device,
+                audio_corruption=audio_corruption,
+                seed=seed,
+                k4_tta=k4_tta,
+                k4_tta_blend_mode=k4_tta_blend_mode,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+                eval_amp=eval_amp,
+            ):
+                on_chart_logits(orig_idx, chart, final_logits, m0_logits)
+
+    for c_idx, chart in single_pairs:
+        if k4_tta:
+            final_logits, m0_logits = _predict_chart_logits_k4_with_m0(
+                eval_model,
+                chart,
+                experiment,
+                device=device,
+                blend_mode=k4_tta_blend_mode,
+                audio_corruption=audio_corruption,
+                corruption_seed=int(seed) + c_idx,
+                ddcl_batch_size=ddcl_batch_size,
+                keep_step0=k4_tta_keep_step0,
+                precision=precision,
+                tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+            )
+            on_chart_logits(c_idx, chart, final_logits, m0_logits)
+        else:
+            logits = predict_chart_logits(
+                eval_model,
+                chart,
+                experiment,
+                device=device,
+                audio_corruption=audio_corruption,
+                corruption_seed=int(seed) + c_idx,
+                ddcl_batch_size=ddcl_batch_size,
+                precision=precision,
+                tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+            )
+            on_chart_logits(c_idx, chart, logits, logits)
+
+
+@torch.inference_mode()
+def predict_charts_logits_batched(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    k4_tta: bool = False,
+    blend_mode: str = "probs",
+    k4_tta_keep_step0: bool = False,
+    eval_chart_batch_size: int = 16,
+    ddcl_batch_size: int = 512,
+    precision: str | None = None,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    seed: int = 42,
+    tpu_itgpt_window_batch_size: int = 8,
+) -> list[np.ndarray]:
+    """Run batched teacher-forced inference across ``charts`` returning ordered logits.
+
+    Uses the unified batched engines: right-padded multi-chart batches for
+    ``DDC`` and short ``ITGPT`` charts, flattened step-row batches for
+    ``DDCL``, and multi-chart sliding-window batches for long ``ITGPT`` charts
+    (and static TPU windows). Restores exact original ``charts`` ordering.
+
+    Args:
+        model: Selection model in eval mode.
+        charts: Sequence of charts to score.
+        experiment: Matching experiment configuration.
+        device: Compute device.
+        k4_tta: Enable 4-way Klein-4 equivariant TTA averaging per chart.
+        blend_mode: ``"probs"`` (default) or ``"logits"`` for K4-TTA blending.
+        k4_tta_keep_step0: Preserve canonical ``m=0`` logits at step ``t=0``.
+        eval_chart_batch_size: Chart/view batch budget for DDC/ITGPT
+            (``1`` disables multi-chart batching).
+        ddcl_batch_size: Step-row batch budget for flattened DDCL inference.
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
+        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        seed: Base seed for deterministic per-chart ``"shuffle"``.
+        tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size.
+
+    Returns:
+        List of float32 arrays, one ``(chart.n_steps, 256)`` array per chart
+        in ``charts``.
+    """
+    outputs: list[np.ndarray | None] = [None] * len(charts)
+
+    def _collect(
+        c_idx: int,
+        _chart: datasets.SelectionChart,
+        final_logits: np.ndarray,
+        _m0_logits: np.ndarray,
+    ) -> None:
+        outputs[c_idx] = final_logits
+
+    _dispatch_charts_logits_batched(
+        model,
+        charts,
+        experiment,
+        device=device,
+        audio_corruption=audio_corruption,
+        seed=seed,
+        k4_tta=k4_tta,
+        k4_tta_blend_mode=blend_mode,
+        k4_tta_keep_step0=k4_tta_keep_step0,
+        precision=precision,
+        eval_chart_batch_size=eval_chart_batch_size,
+        ddcl_batch_size=ddcl_batch_size,
+        tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+        on_chart_logits=_collect,
+    )
+    resolved: list[np.ndarray] = []
+    for arr in outputs:
+        assert arr is not None
+        resolved.append(arr)
+    return resolved
+
+
+@torch.inference_mode()
+def predict_charts_logits_single_and_k4_batched(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    blend_mode: str = "probs",
+    k4_tta_keep_step0: bool = False,
+    eval_chart_batch_size: int = 16,
+    ddcl_batch_size: int = 512,
+    precision: str | None = None,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    seed: int = 42,
+    tpu_itgpt_window_batch_size: int = 8,
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Return both canonical ``m=0`` and K4-TTA logits in one batched pass.
+
+    Reuses the ``m=0`` view evaluated during K4-TTA inference so callers needing
+    both single-view and K4-TTA logits avoid running ``m=0`` twice.
+    """
+    single_out: list[np.ndarray | None] = [None] * len(charts)
+    k4_out: list[np.ndarray | None] = [None] * len(charts)
+
+    def _collect(
+        c_idx: int,
+        _chart: datasets.SelectionChart,
+        final_logits: np.ndarray,
+        m0_logits: np.ndarray,
+    ) -> None:
+        k4_out[c_idx] = final_logits
+        single_out[c_idx] = m0_logits
+
+    _dispatch_charts_logits_batched(
+        model,
+        charts,
+        experiment,
+        device=device,
+        audio_corruption=audio_corruption,
+        seed=seed,
+        k4_tta=True,
+        k4_tta_blend_mode=blend_mode,
+        k4_tta_keep_step0=k4_tta_keep_step0,
+        precision=precision,
+        eval_chart_batch_size=eval_chart_batch_size,
+        ddcl_batch_size=ddcl_batch_size,
+        tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+        on_chart_logits=_collect,
+    )
+    resolved_single: list[np.ndarray] = []
+    resolved_k4: list[np.ndarray] = []
+    for s_arr, k_arr in zip(single_out, k4_out, strict=True):
+        assert s_arr is not None and k_arr is not None
+        resolved_single.append(s_arr)
+        resolved_k4.append(k_arr)
+    return resolved_single, resolved_k4
 
 
 @torch.inference_mode()
@@ -1656,134 +1972,38 @@ def evaluate_selection_charts(
     dist_metric = metrics.ArrowDistributionMatchMetric(ignore_class=-1)
     kind_metric = metrics.ArrowNoteKindDistributionMetric(ignore_class=-1)
 
-    eval_model = model
-    use_tpu = runtime.is_tpu_device(device)
-    if (
-        use_tpu
-        and experiment.model.model_type
-        in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_DDCL)
-        and not hasattr(model, "_orig_mod")
-    ):
-        eval_model = runtime.compile_for_device(model, device)
-
-    mc = experiment.model
-    ds = experiment.dataset
-    ctx = int(ds.context_len)
-    eff_bs = max(1, int(eval_chart_batch_size))
-    if mc.model_type == constants.MODEL_TYPE_DDCL and eff_bs > 1:
-        _evaluate_ddcl_charts_flattened(
-            eval_model,
-            charts,
-            experiment,
-            device=device,
-            audio_corruption=audio_corruption,
-            seed=seed,
-            k4_tta=k4_tta,
-            k4_tta_blend_mode=k4_tta_blend_mode,
-            k4_tta_keep_step0=k4_tta_keep_step0,
-            eval_amp=_resolve_eval_amp_dtype(device, precision),
-            use_tpu=use_tpu,
-            totals=totals,
-            macro_lists=macro_lists,
-            by_diff=by_diff,
-            dist_metric=dist_metric,
-            kind_metric=kind_metric,
+    def _accumulate(
+        _c_idx: int,
+        chart: datasets.SelectionChart,
+        final_logits: np.ndarray,
+        _m0_logits: np.ndarray,
+    ) -> None:
+        _accumulate_chart_eval_metrics(
+            chart,
+            final_logits,
+            totals,
+            macro_lists,
+            by_diff,
+            dist_metric,
+            kind_metric,
         )
-    elif use_tpu and mc.model_type == constants.MODEL_TYPE_ITGPT and eff_bs > 1:
-        _evaluate_itgpt_charts_tpu_batched(
-            eval_model,
-            charts,
-            experiment,
-            device=device,
-            audio_corruption=audio_corruption,
-            seed=seed,
-            k4_tta=k4_tta,
-            k4_tta_blend_mode=k4_tta_blend_mode,
-            k4_tta_keep_step0=k4_tta_keep_step0,
-            eval_amp=_resolve_eval_amp_dtype(device, precision),
-            tpu_window_batch_size=tpu_itgpt_window_batch_size,
-            totals=totals,
-            macro_lists=macro_lists,
-            by_diff=by_diff,
-            dist_metric=dist_metric,
-            kind_metric=kind_metric,
-        )
-    else:
-        can_batch = (
-            (not use_tpu)
-            and eff_bs > 1
-            and mc.model_type in (constants.MODEL_TYPE_DDC, constants.MODEL_TYPE_ITGPT)
-        )
-        batched_pairs: list[tuple[int, datasets.SelectionChart]] = []
-        single_pairs: list[tuple[int, datasets.SelectionChart]] = []
-        for c_idx, chart in enumerate(charts):
-            n = int(chart.n_steps)
-            if (
-                can_batch
-                and n > 0
-                and (mc.model_type == constants.MODEL_TYPE_DDC or n <= ctx)
-            ):
-                batched_pairs.append((c_idx, chart))
-            else:
-                single_pairs.append((c_idx, chart))
 
-        if batched_pairs:
-            eval_amp = _resolve_eval_amp_dtype(device, precision)
-            m_cnt = len(constants.MIRROR_MODES) if k4_tta else 1
-            chunk_bs = max(1, eff_bs // m_cnt)
-            batched_pairs.sort(key=lambda item: (int(item[1].n_steps), item[0]))
-            for start in range(0, len(batched_pairs), chunk_bs):
-                chunk = batched_pairs[start : start + chunk_bs]
-                for chart, logits in _predict_selection_chart_batch(
-                    eval_model,
-                    chunk,
-                    experiment,
-                    device=device,
-                    audio_corruption=audio_corruption,
-                    seed=seed,
-                    k4_tta=k4_tta,
-                    k4_tta_blend_mode=k4_tta_blend_mode,
-                    k4_tta_keep_step0=k4_tta_keep_step0,
-                    eval_amp=eval_amp,
-                ):
-                    _accumulate_chart_eval_metrics(
-                        chart,
-                        logits,
-                        totals,
-                        macro_lists,
-                        by_diff,
-                        dist_metric,
-                        kind_metric,
-                    )
-
-        for c_idx, chart in single_pairs:
-            if k4_tta:
-                logits = predict_chart_logits_k4_tta(
-                    eval_model,
-                    chart,
-                    experiment,
-                    device=device,
-                    blend_mode=k4_tta_blend_mode,
-                    audio_corruption=audio_corruption,
-                    corruption_seed=int(seed) + c_idx,
-                    keep_step0=k4_tta_keep_step0,
-                    precision=precision,
-                    tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
-                )
-            else:
-                logits = predict_chart_logits(
-                    eval_model,
-                    chart,
-                    experiment,
-                    device=device,
-                    audio_corruption=audio_corruption,
-                    corruption_seed=int(seed) + c_idx,
-                    precision=precision,
-                    tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
-                )
-            _accumulate_chart_eval_metrics(
-                chart, logits, totals, macro_lists, by_diff, dist_metric, kind_metric
-            )
+    _dispatch_charts_logits_batched(
+        model,
+        charts,
+        experiment,
+        device=device,
+        audio_corruption=audio_corruption,
+        seed=seed,
+        k4_tta=k4_tta,
+        k4_tta_blend_mode=k4_tta_blend_mode,
+        k4_tta_keep_step0=k4_tta_keep_step0,
+        precision=precision,
+        eval_chart_batch_size=eval_chart_batch_size,
+        ddcl_batch_size=None,
+        tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+        on_chart_logits=_accumulate,
+    )
 
     micro_loss = _safe_ratio(totals["loss_sum"], totals["n_steps"])
     macro_loss = float(np.mean(macro_lists["loss"])) if macro_lists["loss"] else 0.0

@@ -79,6 +79,21 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--split", default="val", choices=("train", "val"))
     parser.add_argument("--device", default="auto")
+    parser.add_argument(
+        "--batch_size",
+        type=int,
+        default=16,
+        help=(
+            "Maximum chart/view sequences batched per forward pass for DDC and "
+            "ITGPT teacher-forced / logit-caching inference (1 disables batching)."
+        ),
+    )
+    parser.add_argument(
+        "--ddcl_batch_size",
+        type=int,
+        default=512,
+        help="Step-row batch size for flattened DDCL inference (default 512).",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--max_charts",
@@ -1788,61 +1803,56 @@ def _collect_single_model_chart_logits(
     k4_tta: bool = False,
     k4_tta_keep_step0: bool = False,
     return_single_view: bool = False,
+    eval_chart_batch_size: int = 16,
+    ddcl_batch_size: int = 512,
 ) -> tuple[list[np.ndarray] | None, list[np.ndarray] | None]:
-    """Evaluate one model across ``charts``, reusing ``m=0`` inside K4-TTA."""
+    """Evaluate one model across ``charts`` using batched inference, reusing ``m=0`` in K4-TTA."""
     params = list(mdl.parameters())
     orig_device = params[0].device if params else device
     moved = orig_device != device
     if moved:
         mdl.to(device)
 
-    single_out: list[np.ndarray] | None = (
-        [] if (return_single_view or not k4_tta) else None
-    )
-    k4_out: list[np.ndarray] | None = [] if k4_tta else None
-    tta_weights = evaluation.normalize_ensemble_weights(
-        len(constants.MIRROR_MODES), None
-    )
+    single_out: list[np.ndarray] | None = None
+    k4_out: list[np.ndarray] | None = None
 
     try:
         with torch.inference_mode():
-            for ch in charts:
-                if ch.n_steps == 0:
-                    empty = np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
-                    if single_out is not None:
-                        single_out.append(empty)
-                    if k4_out is not None:
-                        k4_out.append(empty.copy())
-                    continue
-
-                logits_m0 = evaluation.predict_chart_logits(
+            if k4_tta and return_single_view:
+                single_out, k4_out = (
+                    evaluation.predict_charts_logits_single_and_k4_batched(
+                        mdl,
+                        charts,
+                        exp,
+                        device=device,
+                        blend_mode=blend_mode,
+                        k4_tta_keep_step0=k4_tta_keep_step0,
+                        eval_chart_batch_size=eval_chart_batch_size,
+                        ddcl_batch_size=ddcl_batch_size,
+                    )
+                )
+            elif k4_tta:
+                k4_out = evaluation.predict_charts_logits_batched(
                     mdl,
-                    ch,
+                    charts,
                     exp,
                     device=device,
-                    mirror_mode=0,
+                    k4_tta=True,
+                    blend_mode=blend_mode,
+                    k4_tta_keep_step0=k4_tta_keep_step0,
+                    eval_chart_batch_size=eval_chart_batch_size,
+                    ddcl_batch_size=ddcl_batch_size,
                 )
-                if single_out is not None:
-                    single_out.append(logits_m0)
-
-                if k4_out is not None:
-                    views = [logits_m0]
-                    for mode_m in constants.MIRROR_MODES[1:]:
-                        logits_m = evaluation.predict_chart_logits(
-                            mdl,
-                            ch,
-                            exp,
-                            device=device,
-                            mirror_mode=mode_m,
-                        )
-                        views.append(
-                            hold_state.mirror_class_distribution(logits_m, mode_m)
-                        )
-                    blended_k4 = blend_logits(views, tta_weights, mode=blend_mode)
-                    if k4_tta_keep_step0 and blended_k4.shape[0] > 0:
-                        blended_k4 = blended_k4.copy()
-                        blended_k4[0] = logits_m0[0]
-                    k4_out.append(blended_k4)
+            else:
+                single_out = evaluation.predict_charts_logits_batched(
+                    mdl,
+                    charts,
+                    exp,
+                    device=device,
+                    k4_tta=False,
+                    eval_chart_batch_size=eval_chart_batch_size,
+                    ddcl_batch_size=ddcl_batch_size,
+                )
     finally:
         if moved:
             mdl.to(orig_device)
@@ -1875,6 +1885,8 @@ def _collect_ensemble_chart_logits(
     device: torch.device,
     k4_tta: bool = False,
     k4_tta_keep_step0: bool = False,
+    eval_chart_batch_size: int = 16,
+    ddcl_batch_size: int = 512,
 ) -> list[list[np.ndarray]]:
     """Run model-major per-chart inference across all ensemble members."""
     n_charts = len(charts_by_model[0])
@@ -1889,6 +1901,8 @@ def _collect_ensemble_chart_logits(
             k4_tta=k4_tta,
             k4_tta_keep_step0=k4_tta_keep_step0,
             return_single_view=not k4_tta,
+            eval_chart_batch_size=eval_chart_batch_size,
+            ddcl_batch_size=ddcl_batch_size,
         )
         selected = k4_out if k4_tta else single_out
         assert selected is not None
@@ -1905,6 +1919,8 @@ def evaluate_teacher_forced_ensemble(
     device: torch.device,
     k4_tta: bool = False,
     k4_tta_keep_step0: bool = False,
+    eval_chart_batch_size: int = 16,
+    ddcl_batch_size: int = 512,
 ) -> dict[str, Any]:
     """Evaluate weighted teacher-forced ensemble predictions across charts.
 
@@ -1915,9 +1931,11 @@ def evaluate_teacher_forced_ensemble(
         blend_mode: ``"probs"`` or ``"logits"``.
         device: Compute device.
         k4_tta: When True, apply 4-way Klein-4 equivariant TTA averaging per
-            member via :func:`evaluation.predict_chart_logits_k4_tta`.
+            member via batched inference.
         k4_tta_keep_step0: Preserve canonical ``m=0`` logits at ``t=0`` when
             ``k4_tta=True``.
+        eval_chart_batch_size: Chart/view batch size for batched DDC/ITGPT inference.
+        ddcl_batch_size: Step-row batch size for flattened DDCL inference.
 
     Returns:
         Dictionary with ``micro``, ``macro``, and ``by_difficulty`` metrics.
@@ -1930,6 +1948,8 @@ def evaluate_teacher_forced_ensemble(
         device=device,
         k4_tta=k4_tta,
         k4_tta_keep_step0=k4_tta_keep_step0,
+        eval_chart_batch_size=eval_chart_batch_size,
+        ddcl_batch_size=ddcl_batch_size,
     )
     blended = [
         (
@@ -2115,6 +2135,8 @@ def evaluate_selection_ensemble(
     meta_router_mlp_hidden: int = 32,
     meta_router_mlp_dropout: float = 0.25,
     meta_router_mlp_residual_scale: float | None = None,
+    eval_chart_batch_size: int = 16,
+    ddcl_batch_size: int = 512,
 ) -> dict[str, Any]:
     """Load checkpoints and run teacher-forced + free-run ensemble evaluation.
 
@@ -2276,6 +2298,8 @@ def evaluate_selection_ensemble(
                 k4_tta=miss_k4,
                 k4_tta_keep_step0=k4_tta_keep_step0,
                 return_single_view=miss_single,
+                eval_chart_batch_size=eval_chart_batch_size,
+                ddcl_batch_size=ddcl_batch_size,
             )
             if loaded is None:
                 del mdl_m
@@ -2434,6 +2458,8 @@ def main(argv: list[str] | None = None) -> int:
         meta_router_mlp=bool(args.meta_router_mlp),
         meta_router_mlp_hidden=args.meta_router_mlp_hidden,
         meta_router_mlp_dropout=args.meta_router_mlp_dropout,
+        eval_chart_batch_size=args.batch_size,
+        ddcl_batch_size=args.ddcl_batch_size,
     )
     if report.get("cache_logits_only"):
         print(
