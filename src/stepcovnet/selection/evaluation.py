@@ -194,6 +194,17 @@ def _gather_itgpt_step_audio(
     )
 
 
+def _pad_batch_axis(
+    arr: np.ndarray,
+    pad_rows: int,
+    *,
+    constant_values: int | float | bool = 0,
+) -> np.ndarray:
+    """Right-pad axis 0 of ``arr`` by ``pad_rows`` using ``constant_values``."""
+    pad_spec = ((0, pad_rows),) + ((0, 0),) * (arr.ndim - 1)
+    return np.pad(arr, pad_spec, constant_values=constant_values)
+
+
 def _run_itgpt_windows_batched(
     model: nn.Module,
     prev_wins: np.ndarray,
@@ -208,13 +219,17 @@ def _run_itgpt_windows_batched(
     cand_targets_wins: np.ndarray | None = None,
     cand_valid_wins: np.ndarray | None = None,
     batch_size: int = 16,
+    tpu_window_batch_size: int = 8,
+    valid_wins: np.ndarray | None = None,
 ) -> np.ndarray:
     """Run a batch of ITGPT forward windows ``(W, win_len, ...)``."""
     n_wins, win_len = int(prev_wins.shape[0]), int(prev_wins.shape[1])
     if n_wins == 0 or win_len == 0:
         return np.zeros((n_wins, win_len, constants.N_ARROW_CLASSES), dtype=np.float32)
 
-    valid_np: np.ndarray | None = None
+    valid_np: np.ndarray | None = (
+        np.asarray(valid_wins, dtype=bool) if valid_wins is not None else None
+    )
     prev_arr = prev_wins
     aux_arr = aux_wins
     aud_arr = aud_wins
@@ -222,9 +237,10 @@ def _run_itgpt_windows_batched(
     ct_arr = cand_targets_wins
     cv_arr = cand_valid_wins
     if pad_to_ctx:
-        mask_arr = np.zeros((n_wins, ctx), dtype=bool)
-        mask_arr[:, :win_len] = True
-        valid_np = mask_arr
+        if valid_np is None:
+            mask_arr = np.zeros((n_wins, ctx), dtype=bool)
+            mask_arr[:, :win_len] = True
+            valid_np = mask_arr
         if win_len < ctx:
             pad = ctx - win_len
             prev_arr = np.pad(
@@ -255,34 +271,63 @@ def _run_itgpt_windows_batched(
                     cv_arr, ((0, 0), (0, pad), (0, 0)), constant_values=False
                 )
 
-    eff_bs = 1 if pad_to_ctx else max(1, int(batch_size))
+    eff_bs = (
+        max(1, int(tpu_window_batch_size)) if pad_to_ctx else max(1, int(batch_size))
+    )
     out_logits = np.zeros(
         (n_wins, win_len, constants.N_ARROW_CLASSES), dtype=np.float32
     )
     for start in range(0, n_wins, eff_bs):
         end = min(n_wins, start + eff_bs)
-        prev_t = torch.from_numpy(np.ascontiguousarray(prev_arr[start:end])).to(device)
-        aux_t = torch.from_numpy(np.ascontiguousarray(aux_arr[start:end])).to(device)
+        actual = end - start
+        pad_b = (eff_bs - actual) if (pad_to_ctx and actual < eff_bs) else 0
+
+        prev_chunk = prev_arr[start:end]
+        aux_chunk = aux_arr[start:end]
+        valid_chunk = valid_np[start:end] if valid_np is not None else None
+        aud_chunk = aud_arr[start:end] if aud_arr is not None else None
+        cf_chunk = cf_arr[start:end] if cf_arr is not None else None
+        ct_chunk = ct_arr[start:end] if ct_arr is not None else None
+        cv_chunk = cv_arr[start:end] if cv_arr is not None else None
+
+        if pad_b > 0:
+            prev_chunk = _pad_batch_axis(
+                prev_chunk, pad_b, constant_values=constants.START_TOKEN_ID
+            )
+            aux_chunk = _pad_batch_axis(aux_chunk, pad_b, constant_values=0.0)
+            if valid_chunk is not None:
+                valid_chunk = _pad_batch_axis(valid_chunk, pad_b, constant_values=False)
+            if aud_chunk is not None:
+                aud_chunk = _pad_batch_axis(aud_chunk, pad_b, constant_values=0.0)
+            if cf_chunk is not None:
+                cf_chunk = _pad_batch_axis(cf_chunk, pad_b, constant_values=0.0)
+            if ct_chunk is not None:
+                ct_chunk = _pad_batch_axis(ct_chunk, pad_b, constant_values=0)
+            if cv_chunk is not None:
+                cv_chunk = _pad_batch_axis(cv_chunk, pad_b, constant_values=False)
+
+        prev_t = torch.from_numpy(np.ascontiguousarray(prev_chunk)).to(device)
+        aux_t = torch.from_numpy(np.ascontiguousarray(aux_chunk)).to(device)
         valid_t = (
-            torch.from_numpy(valid_np[start:end]).to(device)
-            if valid_np is not None
+            torch.from_numpy(np.ascontiguousarray(valid_chunk)).to(device)
+            if valid_chunk is not None
             else None
         )
         aud_t = (
-            _to_audio_tensor(aud_arr[start:end], device, amp_dtype)
-            if aud_arr is not None
+            _to_audio_tensor(aud_chunk, device, amp_dtype)
+            if aud_chunk is not None
             else None
         )
         cand_kw: dict[str, torch.Tensor] = {}
-        if cf_arr is not None and ct_arr is not None and cv_arr is not None:
+        if cf_chunk is not None and ct_chunk is not None and cv_chunk is not None:
             cand_kw["motif_cand_feats"] = torch.from_numpy(
-                np.ascontiguousarray(cf_arr[start:end])
+                np.ascontiguousarray(cf_chunk)
             ).to(device)
             cand_kw["motif_cand_targets"] = torch.from_numpy(
-                np.ascontiguousarray(ct_arr[start:end])
+                np.ascontiguousarray(ct_chunk)
             ).to(device)
             cand_kw["motif_cand_valid"] = torch.from_numpy(
-                np.ascontiguousarray(cv_arr[start:end])
+                np.ascontiguousarray(cv_chunk)
             ).to(device)
         with runtime.autocast_context(device, amp_dtype):
             out = model(
@@ -290,11 +335,12 @@ def _run_itgpt_windows_batched(
                 aux_t,
                 step_audio=aud_t,
                 valid_mask=valid_t,
+                audio_valid_mask=valid_t,
                 return_future=False,
                 **cand_kw,
             )
         out_logits[start:end] = (
-            out["logits"][:, :win_len].float().detach().cpu().numpy()
+            out["logits"][:actual, :win_len].float().detach().cpu().numpy()
         )
     return out_logits
 
@@ -350,6 +396,7 @@ def _run_itgpt_window(
             cand_valid_win[np.newaxis] if cand_valid_win is not None else None
         ),
         batch_size=1,
+        tpu_window_batch_size=1,
     )[0]
 
 
@@ -367,6 +414,7 @@ def _predict_itgpt_chart_batch(
     cand_targets_seqs: np.ndarray | None = None,
     cand_valid_seqs: np.ndarray | None = None,
     window_batch_size: int = 16,
+    tpu_window_batch_size: int = 8,
 ) -> np.ndarray:
     """Run teacher-forced ITGPT inference on ``B`` aligned chart views ``(B, N, ...)``."""
     b_cnt, n_steps = int(prev_seqs.shape[0]), int(prev_seqs.shape[1])
@@ -389,22 +437,10 @@ def _predict_itgpt_chart_batch(
             cand_targets_wins=cand_targets_seqs,
             cand_valid_wins=cand_valid_seqs,
             batch_size=max(b_cnt, int(window_batch_size)),
+            tpu_window_batch_size=tpu_window_batch_size,
         )
 
-    windows: list[tuple[int, int, int]] = []
-    stride = max(1, ctx // 2)
-    pos = 0
-    while pos < n_steps:
-        end = min(n_steps, pos + ctx)
-        start = max(0, end - ctx)
-        write_from = 0 if pos == 0 else (pos - start)
-        windows.append((start, end, write_from))
-        if end == n_steps:
-            break
-        pos = start + stride
-        if pos <= start:
-            pos = end
-
+    windows = _compute_itgpt_sliding_windows(n_steps, ctx)
     prev_wins = np.concatenate([prev_seqs[:, s:e] for s, e, _ in windows], axis=0)
     aux_wins = np.concatenate([aux_seqs[:, s:e] for s, e, _ in windows], axis=0)
     aud_wins = (
@@ -440,6 +476,7 @@ def _predict_itgpt_chart_batch(
         cand_targets_wins=ct_wins,
         cand_valid_wins=cv_wins,
         batch_size=window_batch_size,
+        tpu_window_batch_size=tpu_window_batch_size,
     )
     all_logits = np.zeros((b_cnt, n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
     for w_idx, (start, end, write_from) in enumerate(windows):
@@ -449,6 +486,28 @@ def _predict_itgpt_chart_batch(
             sl_start:sl_end, write_from:
         ]
     return all_logits
+
+
+def _compute_itgpt_sliding_windows(
+    n_steps: int, ctx: int
+) -> list[tuple[int, int, int]]:
+    """Return overlapping ``(start, end, write_from)`` sliding windows for ``n_steps``."""
+    if n_steps <= ctx:
+        return [(0, n_steps, 0)] if n_steps > 0 else []
+    windows: list[tuple[int, int, int]] = []
+    stride = max(1, ctx // 2)
+    pos = 0
+    while pos < n_steps:
+        end = min(n_steps, pos + ctx)
+        start = max(0, end - ctx)
+        write_from = 0 if pos == 0 else (pos - start)
+        windows.append((start, end, write_from))
+        if end == n_steps:
+            break
+        pos = start + stride
+        if pos <= start:
+            pos = end
+    return windows
 
 
 def _run_ddcl_step_batch(
@@ -496,6 +555,7 @@ def predict_chart_logits(
     ddcl_batch_size: int | None = None,
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
+    tpu_itgpt_window_batch_size: int = 8,
 ) -> np.ndarray:
     """Run teacher-forced inference on one chart, returning ``(N, 256)`` float32 logits.
 
@@ -515,6 +575,8 @@ def predict_chart_logits(
             ``"fp16"``, ``"auto"``). ``None`` defaults to ``bf16`` on TPU and
             ``fp32`` elsewhere.
         itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
+        tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size
+            (default ``8``).
 
     Returns:
         Float32 array of shape ``(chart.n_steps, 256)``.
@@ -651,6 +713,7 @@ def predict_chart_logits(
             cand_valid_full[np.newaxis] if cand_valid_full is not None else None
         ),
         window_batch_size=itgpt_window_batch_size,
+        tpu_window_batch_size=tpu_itgpt_window_batch_size,
     )[0]
 
 
@@ -669,6 +732,7 @@ def predict_chart_logits_k4_tta(
     keep_step0: bool = False,
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
+    tpu_itgpt_window_batch_size: int = 8,
 ) -> np.ndarray:
     """Run 4-way Klein-4 equivariant TTA averaging on one chart.
 
@@ -694,6 +758,8 @@ def predict_chart_logits_k4_tta(
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
         itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
+        tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size
+            (default ``8``).
 
     Returns:
         Canonical float32 array of shape ``(chart.n_steps, 256)``.
@@ -719,7 +785,9 @@ def predict_chart_logits_k4_tta(
         if ddcl_batch_size is not None
         else (512 if device.type == "cuda" else 128),
     )
-    if len(modes) == 1 or use_tpu:
+    if len(modes) == 1 or (
+        use_tpu and experiment.model.model_type != constants.MODEL_TYPE_ITGPT
+    ):
         unmirrored = [
             hold_state.mirror_class_distribution(
                 predict_chart_logits(
@@ -733,6 +801,7 @@ def predict_chart_logits_k4_tta(
                     ddcl_batch_size=resolved_ddcl_bs,
                     precision=precision,
                     itgpt_window_batch_size=itgpt_window_batch_size,
+                    tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
                 ),
                 m,
             )
@@ -855,12 +924,13 @@ def predict_chart_logits_k4_tta(
                     step_audio_full,
                     ctx=int(ds.context_len),
                     device=device,
-                    pad_to_ctx=False,
+                    pad_to_ctx=use_tpu,
                     amp_dtype=eval_amp,
                     cand_feats_seqs=cf_seqs,
                     cand_targets_seqs=ct_seqs,
                     cand_valid_seqs=cv_seqs,
                     window_batch_size=itgpt_window_batch_size,
+                    tpu_window_batch_size=tpu_itgpt_window_batch_size,
                 )
 
         unmirrored = [
@@ -1214,21 +1284,13 @@ def _evaluate_ddcl_charts_flattened(
             step_off += seg_len
             if s1 == n:
                 mode_arr = active_logits.pop(chart_pos)
-                if not k4_tta:
-                    final_logits = mode_arr[0]
-                else:
-                    unmirrored = [
-                        hold_state.mirror_class_distribution(mode_arr[m_i], mode_m)
-                        for m_i, mode_m in enumerate(modes)
-                    ]
-                    weights = normalize_ensemble_weights(len(unmirrored), None)
-                    final_logits = blend_selection_logits(
-                        unmirrored, weights, mode=k4_tta_blend_mode
-                    )
-                    if k4_tta_keep_step0 and final_logits.shape[0] > 0:
-                        id_idx = modes.index(0) if 0 in modes else 0
-                        final_logits = final_logits.copy()
-                        final_logits[0] = unmirrored[id_idx][0]
+                final_logits = _finalize_mode_logits(
+                    mode_arr,
+                    modes,
+                    k4_tta=k4_tta,
+                    k4_tta_blend_mode=k4_tta_blend_mode,
+                    k4_tta_keep_step0=k4_tta_keep_step0,
+                )
                 _accumulate_chart_eval_metrics(
                     chart,
                     final_logits,
@@ -1238,6 +1300,230 @@ def _evaluate_ddcl_charts_flattened(
                     dist_metric,
                     kind_metric,
                 )
+
+
+def _finalize_mode_logits(
+    mode_arr: np.ndarray,
+    modes: tuple[int, ...],
+    *,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+) -> np.ndarray:
+    """Unmirror and blend ``(M, N, 256)`` logits back into canonical orientation."""
+    if not k4_tta:
+        return mode_arr[0]
+    unmirrored = [
+        hold_state.mirror_class_distribution(mode_arr[m_i], mode_m)
+        for m_i, mode_m in enumerate(modes)
+    ]
+    weights = normalize_ensemble_weights(len(unmirrored), None)
+    final_logits = blend_selection_logits(unmirrored, weights, mode=k4_tta_blend_mode)
+    if k4_tta_keep_step0 and final_logits.shape[0] > 0:
+        id_idx = modes.index(0) if 0 in modes else 0
+        final_logits = final_logits.copy()
+        final_logits[0] = unmirrored[id_idx][0]
+    return final_logits
+
+
+def _evaluate_itgpt_charts_tpu_batched(
+    eval_model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str,
+    seed: int,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+    eval_amp: torch.dtype | None,
+    tpu_window_batch_size: int,
+    totals: dict[str, float],
+    macro_lists: dict[str, list[float]],
+    by_diff: dict[str, dict[str, float]],
+    dist_metric: metrics.ArrowDistributionMatchMetric,
+    kind_metric: metrics.ArrowNoteKindDistributionMetric,
+) -> None:
+    """Pack ITGPT sliding windows across all charts into static ``(tpu_bs, ctx)`` passes."""
+    non_empty = [
+        (c_idx, chart) for c_idx, chart in enumerate(charts) if int(chart.n_steps) > 0
+    ]
+    if not non_empty:
+        return
+
+    ds = experiment.dataset
+    mc = experiment.model
+    ctx = int(ds.context_len)
+    tpu_bs = max(1, int(tpu_window_batch_size))
+    include_motif_v3 = config.uses_motif_v3(ds, mc)
+    motif_v3_k = config.effective_motif_top_k(ds, mc)
+    modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
+    m_cnt = len(modes)
+
+    prev_buf = np.empty((tpu_bs, ctx), dtype=np.int64)
+    aux_buf = np.empty((tpu_bs, ctx, ds.aux_dim), dtype=np.float32)
+    valid_buf = np.empty((tpu_bs, ctx), dtype=bool)
+    aud_buf: np.ndarray | None = None
+    cf_buf: np.ndarray | None = None
+    ct_buf: np.ndarray | None = None
+    cv_buf: np.ndarray | None = None
+
+    pending_meta: list[tuple[int, int, int, int, int, int]] = []
+    active_logits: dict[int, tuple[datasets.SelectionChart, np.ndarray]] = {}
+    rem_windows: dict[int, int] = {}
+    next_finalize_pos = 0
+
+    def _flush_pending() -> None:
+        nonlocal next_finalize_pos
+        cnt = len(pending_meta)
+        if cnt == 0:
+            return
+        if cnt < tpu_bs:
+            prev_buf[cnt:] = constants.START_TOKEN_ID
+            aux_buf[cnt:] = 0.0
+            valid_buf[cnt:] = False
+            if aud_buf is not None:
+                aud_buf[cnt:] = 0.0
+            if cf_buf is not None and ct_buf is not None and cv_buf is not None:
+                cf_buf[cnt:] = 0.0
+                ct_buf[cnt:] = 0
+                cv_buf[cnt:] = False
+        win_logits = _run_itgpt_windows_batched(
+            eval_model,
+            prev_buf,
+            aux_buf,
+            aud_buf,
+            ctx=ctx,
+            device=device,
+            pad_to_ctx=True,
+            amp_dtype=eval_amp,
+            cand_feats_wins=cf_buf,
+            cand_targets_wins=ct_buf,
+            cand_valid_wins=cv_buf,
+            batch_size=tpu_bs,
+            tpu_window_batch_size=tpu_bs,
+            valid_wins=valid_buf,
+        )
+        for slot, (c_pos, m_i, s0, s1, write_from, win_len) in enumerate(pending_meta):
+            _, mode_arr = active_logits[c_pos]
+            mode_arr[m_i, s0 + write_from : s1] = win_logits[slot, write_from:win_len]
+            rem_windows[c_pos] -= 1
+        pending_meta.clear()
+
+        while (
+            next_finalize_pos in active_logits and rem_windows[next_finalize_pos] == 0
+        ):
+            chart_fin, mode_arr = active_logits.pop(next_finalize_pos)
+            rem_windows.pop(next_finalize_pos)
+            final_logits = _finalize_mode_logits(
+                mode_arr,
+                modes,
+                k4_tta=k4_tta,
+                k4_tta_blend_mode=k4_tta_blend_mode,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+            )
+            _accumulate_chart_eval_metrics(
+                chart_fin,
+                final_logits,
+                totals,
+                macro_lists,
+                by_diff,
+                dist_metric,
+                kind_metric,
+            )
+            next_finalize_pos += 1
+
+    eval_model.eval()
+    for c_pos, (c_idx, chart) in enumerate(non_empty):
+        n = int(chart.n_steps)
+        c_seed = int(seed) + int(c_idx)
+        windows = _compute_itgpt_sliding_windows(n, ctx)
+        active_logits[c_pos] = (
+            chart,
+            np.empty((m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32),
+        )
+        rem_windows[c_pos] = m_cnt * len(windows)
+        step_audio_full = _gather_itgpt_step_audio(
+            chart,
+            ds,
+            audio_corruption=audio_corruption,
+            corruption_seed=c_seed,
+        )
+        if step_audio_full is not None and aud_buf is None:
+            aud_buf = np.empty(
+                (tpu_bs, ctx, *step_audio_full.shape[1:]), dtype=step_audio_full.dtype
+            )
+        for m_i, mode_m in enumerate(modes):
+            codes_m = chart.get_mirrored_arrow_codes(mode_m)
+            prev_seq = np.empty((n,), dtype=np.int64)
+            prev_seq[0] = constants.START_TOKEN_ID
+            if n > 1:
+                prev_seq[1:] = codes_m[:-1]
+            aux_seq = datasets.build_aux_features(
+                chart,
+                ds,
+                mirror_mode=mode_m,
+                audio_corruption=audio_corruption,
+                corruption_seed=c_seed,
+            )
+            cf_full: np.ndarray | None = None
+            ct_full: np.ndarray | None = None
+            cv_full: np.ndarray | None = None
+            if include_motif_v3:
+                cf_full, ct_full, cv_full = chart.get_motif_v3_candidates(
+                    ds,
+                    mirror_mode=mode_m,
+                    top_k=motif_v3_k,
+                    audio_corruption=audio_corruption,
+                    corruption_seed=c_seed,
+                )
+                assert (
+                    cf_full is not None and ct_full is not None and cv_full is not None
+                )
+                if cf_buf is None:
+                    cf_buf = np.empty(
+                        (tpu_bs, ctx, *cf_full.shape[1:]), dtype=cf_full.dtype
+                    )
+                    ct_buf = np.empty(
+                        (tpu_bs, ctx, *ct_full.shape[1:]), dtype=ct_full.dtype
+                    )
+                    cv_buf = np.empty((tpu_bs, ctx, *cv_full.shape[1:]), dtype=bool)
+
+            for s0, s1, write_from in windows:
+                slot = len(pending_meta)
+                win_len = s1 - s0
+                prev_buf[slot, :win_len] = prev_seq[s0:s1]
+                aux_buf[slot, :win_len] = aux_seq[s0:s1]
+                valid_buf[slot, :win_len] = True
+                if win_len < ctx:
+                    prev_buf[slot, win_len:] = constants.START_TOKEN_ID
+                    aux_buf[slot, win_len:] = 0.0
+                    valid_buf[slot, win_len:] = False
+                if step_audio_full is not None and aud_buf is not None:
+                    aud_buf[slot, :win_len] = step_audio_full[s0:s1]
+                    if win_len < ctx:
+                        aud_buf[slot, win_len:] = 0.0
+                if (
+                    cf_full is not None
+                    and ct_full is not None
+                    and cv_full is not None
+                    and cf_buf is not None
+                    and ct_buf is not None
+                    and cv_buf is not None
+                ):
+                    cf_buf[slot, :win_len] = cf_full[s0:s1]
+                    ct_buf[slot, :win_len] = ct_full[s0:s1]
+                    cv_buf[slot, :win_len] = cv_full[s0:s1]
+                    if win_len < ctx:
+                        cf_buf[slot, win_len:] = 0.0
+                        ct_buf[slot, win_len:] = 0
+                        cv_buf[slot, win_len:] = False
+                pending_meta.append((c_pos, m_i, s0, s1, write_from, win_len))
+                if len(pending_meta) == tpu_bs:
+                    _flush_pending()
+
+    _flush_pending()
 
 
 def _accumulate_chart_eval_metrics(
@@ -1298,6 +1584,7 @@ def evaluate_selection_charts(
     k4_tta_keep_step0: bool = False,
     precision: str | None = None,
     eval_chart_batch_size: int = 16,
+    tpu_itgpt_window_batch_size: int = 8,
 ) -> dict[str, Any]:
     """Evaluate a step selection model across ``charts`` on ``M-sel-acc`` + validity.
 
@@ -1323,9 +1610,13 @@ def evaluate_selection_charts(
             ``"fp16"``, ``"auto"``).
         eval_chart_batch_size: Maximum chart/view sequences batched per forward
             pass on CUDA/CPU for ``DDC`` and short ``ITGPT`` (``<= context_len``)
-            charts (``1`` disables multi-chart batching; TPU stays ``1``). For
-            ``DDCL``, values ``> 1`` pack steps across non-empty charts into flat
-            ``1024``-step chunks on CUDA (``128`` on TPU/CPU).
+            charts (``1`` disables multi-chart batching). On TPU for ``ITGPT``,
+            values ``> 1`` pack sliding windows across charts into static
+            ``(tpu_itgpt_window_batch_size, context_len)`` passes; for ``DDCL``,
+            values ``> 1`` pack steps into flat ``1024``-step chunks on CUDA
+            (``128`` on TPU/CPU).
+        tpu_itgpt_window_batch_size: Static TPU batch size for batched ITGPT
+            sliding-window evaluation (default ``8``).
 
     Returns:
         Nested evaluation report dictionary.
@@ -1398,6 +1689,25 @@ def evaluate_selection_charts(
             dist_metric=dist_metric,
             kind_metric=kind_metric,
         )
+    elif use_tpu and mc.model_type == constants.MODEL_TYPE_ITGPT and eff_bs > 1:
+        _evaluate_itgpt_charts_tpu_batched(
+            eval_model,
+            charts,
+            experiment,
+            device=device,
+            audio_corruption=audio_corruption,
+            seed=seed,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+            eval_amp=_resolve_eval_amp_dtype(device, precision),
+            tpu_window_batch_size=tpu_itgpt_window_batch_size,
+            totals=totals,
+            macro_lists=macro_lists,
+            by_diff=by_diff,
+            dist_metric=dist_metric,
+            kind_metric=kind_metric,
+        )
     else:
         can_batch = (
             (not use_tpu)
@@ -1458,6 +1768,7 @@ def evaluate_selection_charts(
                     corruption_seed=int(seed) + c_idx,
                     keep_step0=k4_tta_keep_step0,
                     precision=precision,
+                    tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
                 )
             else:
                 logits = predict_chart_logits(
@@ -1468,6 +1779,7 @@ def evaluate_selection_charts(
                     audio_corruption=audio_corruption,
                     corruption_seed=int(seed) + c_idx,
                     precision=precision,
+                    tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
                 )
             _accumulate_chart_eval_metrics(
                 chart, logits, totals, macro_lists, by_diff, dist_metric, kind_metric
