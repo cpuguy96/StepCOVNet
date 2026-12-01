@@ -58,6 +58,9 @@ class SelectionDatasetConfig:
             ``motif_min_lag_beats`` (``0.0`` disables fallback).
         motif_dropout_prob: Training-only probability of zeroing the motif aux
             slice per example to prevent over-reliance during free-run decoding.
+        use_motif_v3_prev_cont: Append top-2 causal sequential continuation
+            candidates (``j_{t-1} + 1`` Klein-4 aligned by step ``t-1``'s
+            ``m_star``) to Motif v3 candidate tensors.
         use_foot_stance_input: Include 15-dim causal 2-foot stance aux features
             (``last_foot``, ``foot_L_panel``, ``foot_R_panel``, ``crossed``,
             ``consec_DU_count``, ``steps_since_jump``, ``steps_since_hold_end``).
@@ -101,6 +104,7 @@ class SelectionDatasetConfig:
     motif_top_k: int | None = None
     motif_fallback_min_lag_beats: float = 2.0
     motif_dropout_prob: float = 0.0
+    use_motif_v3_prev_cont: bool = False
     use_foot_stance_input: bool = False
     use_sustain_to_next_input: bool = False
     ddcl_audio_steps: int = constants.DDCL_AUDIO_STEPS
@@ -908,3 +912,24 @@ def effective_motif_top_k(
     if uses_motif_v3(dataset_config, model_config):
         return int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
     return dataset_config.active_motif_top_k
+
+
+def effective_motif_v3_num_candidates(
+    dataset_config: SelectionDatasetConfig,
+    model_config: SelectionModelConfig,
+) -> int:
+    """Return total Motif v3 candidate rows per step including ``prev_cont`` slots.
+
+    Args:
+        dataset_config: Dataset feature configuration.
+        model_config: Model architecture configuration.
+
+    Returns:
+        Positive number of Motif v3 candidate rows per step.
+    """
+    base_k = effective_motif_top_k(dataset_config, model_config)
+    if uses_motif_v3(dataset_config, model_config) and (
+        dataset_config.use_motif_v3_prev_cont
+    ):
+        return base_k + constants.MOTIF_V3_PREV_CONT_SLOTS
+    return base_k

@@ -365,6 +365,7 @@ class SelectionChart:
         top_k: int | None = None,
         audio_corruption: str = constants.GROUNDING_NONE,
         corruption_seed: int = 0,
+        include_prev_cont: bool | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return Motif v3 all-``K`` candidate features, K4 targets, and valid mask.
 
@@ -374,13 +375,20 @@ class SelectionChart:
             top_k: Optional override for candidate count ``K``.
             audio_corruption: Grounding mode (``"none"``, ``"shuffle"``, ``"zeros"``).
             corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
+            include_prev_cont: Append top-2 ``j_{t-1}+1`` continuation rows
+                (defaults to ``dataset_config.use_motif_v3_prev_cont`` when ``None``).
 
         Returns:
             Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
-            ``(N, K, 55)``, ``(N, K, 4)``, and ``(N, K)``.
+            ``(N, K_tot, 55)``, ``(N, K_tot, 4)``, and ``(N, K_tot)``.
         """
         mode_corr = str(audio_corruption).strip().lower()
         eff_k = int(top_k) if top_k is not None else dataset_config.active_motif_top_k
+        use_prev_cont = (
+            bool(dataset_config.use_motif_v3_prev_cont)
+            if include_prev_cont is None
+            else bool(include_prev_cont)
+        )
         fb_lag = (
             float(dataset_config.motif_fallback_min_lag_beats)
             if dataset_config.motif_fallback_min_lag_beats > 0.0
@@ -392,6 +400,7 @@ class SelectionChart:
             float(dataset_config.motif_min_lag_beats),
             float(dataset_config.motif_min_sim),
             fb_lag,
+            use_prev_cont,
         )
         if mode_corr == constants.GROUNDING_NONE:
             cached = self._motif_v3_cand_cache.get(key)
@@ -410,6 +419,7 @@ class SelectionChart:
             mirrored_codes,
             motif_idx,
             min_sim=dataset_config.motif_min_sim,
+            include_prev_cont=use_prev_cont,
         )
         if mode_corr == constants.GROUNDING_NONE:
             self._motif_v3_cand_cache[key] = result
@@ -1337,15 +1347,22 @@ def sample_sequence_batch(
         if motif_v3_top_k is not None
         else int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
     )
+    cand_slots = eff_v3_k + (
+        constants.MOTIF_V3_PREV_CONT_SLOTS
+        if (use_v3 and dataset_config.use_motif_v3_prev_cont)
+        else 0
+    )
     cand_feats_batch = (
-        np.zeros((bs, ctx, eff_v3_k, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
+        np.zeros((bs, ctx, cand_slots, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
         if use_v3
         else None
     )
     cand_targets_batch = (
-        np.zeros((bs, ctx, eff_v3_k, 4), dtype=np.int64) if use_v3 else None
+        np.zeros((bs, ctx, cand_slots, 4), dtype=np.int64) if use_v3 else None
     )
-    cand_valid_batch = np.zeros((bs, ctx, eff_v3_k), dtype=np.bool_) if use_v3 else None
+    cand_valid_batch = (
+        np.zeros((bs, ctx, cand_slots), dtype=np.bool_) if use_v3 else None
+    )
 
     use_audio = bool(include_step_audio) and (
         dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE

@@ -1114,6 +1114,7 @@ def _init_ensemble_member_state(
     )
     include_motif_v3 = config.uses_motif_v3(ds, mc)
     motif_v3_k = config.effective_motif_top_k(ds, mc)
+    cand_slots = config.effective_motif_v3_num_candidates(ds, mc)
     motif_idx = (
         chart.get_motif_index(
             min_lag_beats=ds.motif_min_lag_beats,
@@ -1125,15 +1126,15 @@ def _init_ensemble_member_state(
         else None
     )
     cand_feats_hist = (
-        np.zeros((n, motif_v3_k, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
+        np.zeros((n, cand_slots, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
         if include_motif_v3
         else None
     )
     cand_targets_hist = (
-        np.zeros((n, motif_v3_k, 4), dtype=np.int64) if include_motif_v3 else None
+        np.zeros((n, cand_slots, 4), dtype=np.int64) if include_motif_v3 else None
     )
     cand_valid_hist = (
-        np.zeros((n, motif_v3_k), dtype=bool) if include_motif_v3 else None
+        np.zeros((n, cand_slots), dtype=bool) if include_motif_v3 else None
     )
     return _EnsembleMemberState(
         model=model,
@@ -1219,6 +1220,7 @@ def _step_ensemble_member_logits(
             generated,
             state.motif_idx,
             min_sim=ds.motif_min_sim,
+            include_prev_cont=ds.use_motif_v3_prev_cont,
         )
         state.cand_feats_hist[t_idx] = cf_step
         state.cand_targets_hist[t_idx] = ct_step
@@ -1511,6 +1513,7 @@ def generate_chart_autoregressive(
     foot_sl = ds.foot_stance_slice
     include_motif_v3 = config.uses_motif_v3(ds, mc)
     motif_v3_k = config.effective_motif_top_k(ds, mc)
+    cand_slots = config.effective_motif_v3_num_candidates(ds, mc)
     motif_idx = (
         chart.get_motif_index(
             min_lag_beats=ds.motif_min_lag_beats,
@@ -1522,15 +1525,15 @@ def generate_chart_autoregressive(
         else None
     )
     cand_feats_hist = (
-        np.zeros((n, motif_v3_k, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
+        np.zeros((n, cand_slots, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
         if include_motif_v3
         else None
     )
     cand_targets_hist = (
-        np.zeros((n, motif_v3_k, 4), dtype=np.int64) if include_motif_v3 else None
+        np.zeros((n, cand_slots, 4), dtype=np.int64) if include_motif_v3 else None
     )
     cand_valid_hist = (
-        np.zeros((n, motif_v3_k), dtype=bool) if include_motif_v3 else None
+        np.zeros((n, cand_slots), dtype=bool) if include_motif_v3 else None
     )
 
     def _aux_row(t_idx: int) -> np.ndarray:
@@ -1566,6 +1569,7 @@ def generate_chart_autoregressive(
                 generated,
                 motif_idx,
                 min_sim=ds.motif_min_sim,
+                include_prev_cont=ds.use_motif_v3_prev_cont,
             )
             cand_feats_hist[t_idx] = cf_s
             cand_targets_hist[t_idx] = ct_s

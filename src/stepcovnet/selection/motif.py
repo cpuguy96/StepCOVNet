@@ -1071,148 +1071,214 @@ def compute_sustain_to_next_features(
     return out
 
 
-def motif_v3_candidates_for_step(
-    t_idx: int,
+def _resolve_m_star_step(
     past_arrow_codes: np.ndarray | Sequence[int],
-    motif_index: CausalMotifIndex,
-    *,
-    min_sim: float = DEFAULT_MOTIF_MIN_SIM,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Build all-``K`` causal Motif v3 candidate features and K4 copy targets.
-
-    Features per candidate ``k in 0..K-1`` (``MOTIF_V3_CAND_DIM = 55``):
-      - ``[0]``: ``cand_valid`` (``1.0`` iff ``0 <= j < t_idx``)
-      - ``[1]``: ``sim_scaled``
-      - ``[2]``: ``lag_scaled``
-      - ``[3]``: ``rank_score = 1.0 - k / K``
-      - ``[4:7]``: ``[has_prev1, has_prev2, has_prev3]``
-      - ``[7:11]``: ``prev1`` Klein-4 alignment masks for ``m in 0..3``
-      - ``[11:15]``: ``prev2`` Klein-4 alignment masks for ``m in 0..3``
-      - ``[15:19]``: ``prev3`` Klein-4 alignment masks for ``m in 0..3``
-      - ``[19:22]``: ``[prev1_same_kind, prev2_same_kind, prev3_same_kind]``
-      - ``[22:38]``: 16-dim bag-of-arrows for ``arrow[j]``
-      - ``[38]``: ``has_next`` (``1.0`` iff ``j + 1 < t_idx`` — strictly causal!)
-      - ``[39:55]``: 16-dim bag-of-arrows for ``arrow[j + 1]`` when ``j + 1 < t_idx``
+    t_prev: int,
+    j_prev: int,
+) -> int:
+    """Resolve Klein-4 symmetry ``m_star`` aligning step ``j_prev`` to ``t_prev``.
 
     Args:
+        past_arrow_codes: Causal arrow code sequence up to ``t_prev``.
+        t_prev: Anchor step index ``t - 1``.
+        j_prev: Matched motif index for step ``t - 1``.
+
+    Returns:
+        Klein-4 mirror mode ``m_star`` in ``0..3`` (``0`` if no exact K4 match).
+    """
+    pt1 = int(past_arrow_codes[t_prev])
+    pj1 = int(past_arrow_codes[j_prev])
+    if t_prev >= 1 and j_prev >= 1:
+        pt2 = int(past_arrow_codes[t_prev - 1])
+        pj2 = int(past_arrow_codes[j_prev - 1])
+        for m in range(4):
+            if pt1 == int(constants.MIRROR_TABLES[m, pj1]) and pt2 == int(
+                constants.MIRROR_TABLES[m, pj2]
+            ):
+                return m
+    for m in range(4):
+        if pt1 == int(constants.MIRROR_TABLES[m, pj1]):
+            return m
+    return 0
+
+
+def _resolve_m_star_seq(
+    codes: np.ndarray,
+    t_prev: np.ndarray,
+    j_prev: np.ndarray,
+    valid: np.ndarray,
+) -> np.ndarray:
+    """Vectorized Klein-4 alignment ``m_star`` for continuation pairs.
+
+    Matches :func:`_resolve_m_star_step` bit-for-bit over ``(N, S)``.
+
+    Args:
+        codes: Int64 chart arrow codes ``(N,)``.
+        t_prev: Safe anchor indices ``t - 1`` broadcastable to ``valid``.
+        j_prev: Safe matched motif indices ``(N, S)``.
+        valid: Boolean validity mask ``(N, S)``.
+
+    Returns:
+        Int64 array of ``m_star`` values in ``0..3`` of shape ``valid.shape``.
+    """
+    m_star = np.zeros(valid.shape, dtype=np.int64)
+    matched = np.zeros(valid.shape, dtype=bool)
+    both_prev = valid & (t_prev >= 1) & (j_prev >= 1)
+    safe_tp = np.where(valid, t_prev, 0)
+    safe_jp = np.where(valid, j_prev, 0)
+    pt1 = codes[safe_tp]
+    pj1 = codes[safe_jp]
+
+    if np.any(both_prev):
+        safe_tp2 = np.where(both_prev, t_prev - 1, 0)
+        safe_jp2 = np.where(both_prev, j_prev - 1, 0)
+        pt2 = codes[safe_tp2]
+        pj2 = codes[safe_jp2]
+        for m in (3, 2, 1, 0):
+            hit = (
+                both_prev
+                & (pt1 == constants.MIRROR_TABLES[m, pj1])
+                & (pt2 == constants.MIRROR_TABLES[m, pj2])
+            )
+            m_star = np.where(hit, m, m_star)
+            matched = matched | hit
+
+    rem = valid & (~matched)
+    if np.any(rem):
+        for m in (3, 2, 1, 0):
+            hit = rem & (pt1 == constants.MIRROR_TABLES[m, pj1])
+            m_star = np.where(hit, m, m_star)
+    return m_star
+
+
+def _fill_v3_candidate_row(
+    cand_feats: np.ndarray,
+    cand_targets: np.ndarray,
+    cand_valid: np.ndarray,
+    slot: int,
+    *,
+    t_idx: int,
+    j_cand: int,
+    sim_val: float,
+    lag_val: float,
+    rank_val: float,
+    past_arrow_codes: np.ndarray | Sequence[int],
+    n_past: int,
+    min_sim: float,
+    align_m: int = 0,
+) -> None:
+    """Populate one Motif v3 candidate slot for step ``t_idx``.
+
+    Args:
+        cand_feats: Target feature matrix ``(K_tot, 55)`` modified in place.
+        cand_targets: Target K4 matrix ``(K_tot, 4)`` modified in place.
+        cand_valid: Target boolean mask ``(K_tot,)`` modified in place.
+        slot: Candidate row index to write.
         t_idx: Current step index ``t``.
-        past_arrow_codes: Previously placed/generated arrow codes covering
-            ``[0 .. t_idx - 1]``.
-        motif_index: Precomputed :class:`CausalMotifIndex` for this chart.
+        j_cand: Strictly causal candidate index ``< min(t_idx, n_past)``.
+        sim_val: Raw motif cosine similarity.
+        lag_val: Beat lag scalar.
+        rank_val: Normalized candidate rank feature.
+        past_arrow_codes: Causal arrow sequence covering ``[0 .. t_idx - 1]``.
+        n_past: Length of ``past_arrow_codes``.
         min_sim: Similarity floor used to normalize ``sim_scaled``.
-
-    Returns:
-        Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
-        ``(K, 55)`` float32, ``(K, 4)`` int64, and ``(K,)`` bool.
+        align_m: Klein-4 alignment transform applied to candidate arrows.
     """
-    cand_idx_all, cand_sim_all, cand_lag_all = _candidate_tables(motif_index)
-    k_cap = int(cand_idx_all.shape[1])
-    cand_feats = np.zeros((k_cap, MOTIF_V3_CAND_DIM), dtype=np.float32)
-    cand_targets = np.zeros((k_cap, 4), dtype=np.int64)
-    cand_valid = np.zeros((k_cap,), dtype=bool)
-    n_past = len(past_arrow_codes)
-    if t_idx <= 0 or n_past <= 0:
-        return cand_feats, cand_targets, cand_valid
-
-    for k in range(k_cap):
-        jk = int(cand_idx_all[t_idx, k])
-        if jk < 0 or jk >= t_idx or jk >= n_past:
-            continue
-        cand_valid[k] = True
-        code_j = int(past_arrow_codes[jk])
-        cand_targets[k] = constants.MIRROR_TABLES[:, code_j]
-        cand_feats[k, 0] = 1.0
-        cand_feats[k, 1] = _scale_sim(float(cand_sim_all[t_idx, k]), min_sim)
-        cand_feats[k, 2] = _scale_lag(float(cand_lag_all[t_idx, k]))
-        cand_feats[k, 3] = 1.0 - float(k) / float(max(1, k_cap))
-
-        for off_idx, offset in enumerate((1, 2, 3)):
-            if t_idx >= offset and jk >= offset and (t_idx - offset) < n_past:
-                pt = int(past_arrow_codes[t_idx - offset])
-                pj = int(past_arrow_codes[jk - offset])
-                cand_feats[k, 4 + off_idx] = 1.0
-                base = 7 + off_idx * 4
-                for m in range(4):
-                    if pt == int(constants.MIRROR_TABLES[m, pj]):
-                        cand_feats[k, base + m] = 1.0
-                if int(constants.ARROW_TO_NOTE_KIND[pt]) == int(
-                    constants.ARROW_TO_NOTE_KIND[pj]
-                ):
-                    cand_feats[k, 19 + off_idx] = 1.0
-
-        cand_feats[k, 22:38] = constants.BAG_OF_ARROWS_TABLE[code_j, :16]
-        if (jk + 1) < t_idx and (jk + 1) < n_past:
-            code_j_next = int(past_arrow_codes[jk + 1])
-            cand_feats[k, 38] = 1.0
-            cand_feats[k, 39:55] = constants.BAG_OF_ARROWS_TABLE[code_j_next, :16]
-    return cand_feats, cand_targets, cand_valid
-
-
-def compute_motif_v3_candidates_sequence(
-    arrow_codes: np.ndarray,
-    motif_index: CausalMotifIndex,
-    *,
-    min_sim: float = DEFAULT_MOTIF_MIN_SIM,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Vectorized all-``K`` causal Motif v3 candidate features and K4 targets.
-
-    Produces bit-exact outputs to calling :func:`motif_v3_candidates_for_step`
-    across ``t = 0 .. N - 1``.
-
-    Args:
-        arrow_codes: Int64 chart arrow sequence of shape ``(N,)`` (already
-            mirrored if training with mirror augmentation).
-        motif_index: Precomputed :class:`CausalMotifIndex` for this chart.
-        min_sim: Similarity floor used to normalize ``sim_scaled``.
-
-    Returns:
-        Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
-        ``(N, K, 55)`` float32, ``(N, K, 4)`` int64, and ``(N, K)`` bool.
-    """
-    codes = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
-    n_steps = int(codes.shape[0])
-    c_idx, c_sim, c_lag = _candidate_tables(motif_index)
-    k_cap = int(c_idx.shape[1])
-
-    cand_feats = np.zeros((n_steps, k_cap, MOTIF_V3_CAND_DIM), dtype=np.float32)
-    cand_targets = np.zeros((n_steps, k_cap, 4), dtype=np.int64)
-    cand_valid = np.zeros((n_steps, k_cap), dtype=bool)
-    if n_steps <= 1:
-        return cand_feats, cand_targets, cand_valid
-
-    idx = np.arange(n_steps, dtype=np.int64)[:, np.newaxis]
-    valid = (c_idx >= 0) & (c_idx < idx)
-    if not np.any(valid):
-        return cand_feats, cand_targets, cand_valid
-
-    cand_valid[:] = valid
-    safe_j = np.where(valid, c_idx, 0)
-    code_j = codes[safe_j]
-    k4_targets = constants.MIRROR_TABLES[:, code_j].transpose(1, 2, 0)
-    cand_targets[:] = np.where(valid[..., np.newaxis], k4_targets, 0)
-
-    denom = max(1.0 - float(min_sim), 1e-6)
-    sim_scaled = np.clip((c_sim - float(min_sim)) / denom, 0.0, 1.0).astype(np.float32)
-    lag_scaled = np.clip(
-        np.log1p(np.maximum(0.0, c_lag)) / np.log1p(256.0), 0.0, 1.0
-    ).astype(np.float32)
-    rank_vals = (1.0 - np.arange(k_cap, dtype=np.float32) / float(max(1, k_cap)))[
-        np.newaxis, :
-    ]
-
-    cand_feats[..., 0] = valid.astype(np.float32)
-    cand_feats[..., 1] = np.where(valid, sim_scaled, 0.0)
-    cand_feats[..., 2] = np.where(valid, lag_scaled, 0.0)
-    cand_feats[..., 3] = np.where(valid, rank_vals, 0.0)
+    cand_valid[slot] = True
+    code_j = int(constants.MIRROR_TABLES[align_m, int(past_arrow_codes[j_cand])])
+    cand_targets[slot] = constants.MIRROR_TABLES[:, code_j]
+    cand_feats[slot, 0] = 1.0
+    cand_feats[slot, 1] = _scale_sim(sim_val, min_sim)
+    cand_feats[slot, 2] = _scale_lag(lag_val)
+    cand_feats[slot, 3] = rank_val
 
     for off_idx, offset in enumerate((1, 2, 3)):
-        can_po = valid & (idx >= offset) & (c_idx >= offset)
+        if t_idx >= offset and j_cand >= offset and (t_idx - offset) < n_past:
+            pt = int(past_arrow_codes[t_idx - offset])
+            pj = int(
+                constants.MIRROR_TABLES[align_m, int(past_arrow_codes[j_cand - offset])]
+            )
+            cand_feats[slot, 4 + off_idx] = 1.0
+            base = 7 + off_idx * 4
+            for m in range(4):
+                if pt == int(constants.MIRROR_TABLES[m, pj]):
+                    cand_feats[slot, base + m] = 1.0
+            if int(constants.ARROW_TO_NOTE_KIND[pt]) == int(
+                constants.ARROW_TO_NOTE_KIND[pj]
+            ):
+                cand_feats[slot, 19 + off_idx] = 1.0
+
+    cand_feats[slot, 22:38] = constants.BAG_OF_ARROWS_TABLE[code_j, :16]
+    if (j_cand + 1) < t_idx and (j_cand + 1) < n_past:
+        code_j_next = int(
+            constants.MIRROR_TABLES[align_m, int(past_arrow_codes[j_cand + 1])]
+        )
+        cand_feats[slot, 38] = 1.0
+        cand_feats[slot, 39:55] = constants.BAG_OF_ARROWS_TABLE[code_j_next, :16]
+
+
+def _fill_v3_candidates_vectorized(
+    codes: np.ndarray,
+    idx: np.ndarray,
+    j_mat: np.ndarray,
+    sim_mat: np.ndarray,
+    lag_mat: np.ndarray,
+    valid_mat: np.ndarray,
+    rank_vals: np.ndarray,
+    *,
+    min_sim: float,
+    align_m: int | np.ndarray = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build ``(N, M, 55)`` Motif v3 candidate features and K4 targets.
+
+    Args:
+        codes: Int64 chart arrow codes ``(N,)``.
+        idx: Column vector ``arange(N)[:, None]``.
+        j_mat: Candidate step indices ``(N, M)``.
+        sim_mat: Raw candidate cosine similarities ``(N, M)``.
+        lag_mat: Candidate beat lags ``(N, M)``.
+        valid_mat: Strictly causal candidate validity mask ``(N, M)``.
+        rank_vals: Broadcastable rank feature array ``(1, M)``.
+        min_sim: Similarity floor used to normalize ``sim_scaled``.
+        align_m: Scalar ``0`` or ``(N, M)`` Klein-4 alignment mode array.
+
+    Returns:
+        Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
+        ``(N, M, 55)``, ``(N, M, 4)``, and ``(N, M)``.
+    """
+    n_steps, m_slots = j_mat.shape
+    cand_feats = np.zeros((n_steps, m_slots, MOTIF_V3_CAND_DIM), dtype=np.float32)
+    cand_targets = np.zeros((n_steps, m_slots, 4), dtype=np.int64)
+    cand_valid = valid_mat.copy()
+    if not np.any(valid_mat):
+        return cand_feats, cand_targets, cand_valid
+
+    safe_j = np.where(valid_mat, j_mat, 0)
+    code_j = constants.MIRROR_TABLES[align_m, codes[safe_j]]
+    k4_targets = constants.MIRROR_TABLES[:, code_j].transpose(1, 2, 0)
+    cand_targets[:] = np.where(valid_mat[..., np.newaxis], k4_targets, 0)
+
+    denom = max(1.0 - float(min_sim), 1e-6)
+    sim_scaled = np.clip((sim_mat - float(min_sim)) / denom, 0.0, 1.0).astype(
+        np.float32
+    )
+    lag_scaled = np.clip(
+        np.log1p(np.maximum(0.0, lag_mat)) / np.log1p(256.0), 0.0, 1.0
+    ).astype(np.float32)
+
+    cand_feats[..., 0] = valid_mat.astype(np.float32)
+    cand_feats[..., 1] = np.where(valid_mat, sim_scaled, 0.0)
+    cand_feats[..., 2] = np.where(valid_mat, lag_scaled, 0.0)
+    cand_feats[..., 3] = np.where(valid_mat, rank_vals, 0.0)
+
+    for off_idx, offset in enumerate((1, 2, 3)):
+        can_po = valid_mat & (idx >= offset) & (j_mat >= offset)
         if not np.any(can_po):
             continue
         safe_t = np.maximum(idx - offset, 0)
-        safe_jp = np.maximum(c_idx - offset, 0)
+        safe_jp = np.where(can_po, j_mat - offset, 0)
         pt = codes[safe_t]
-        pj = codes[safe_jp]
+        pj = constants.MIRROR_TABLES[align_m, codes[safe_jp]]
         cand_feats[..., 4 + off_idx] = can_po.astype(np.float32)
         base = 7 + off_idx * 4
         for m in range(4):
@@ -1224,13 +1290,206 @@ def compute_motif_v3_candidates_sequence(
         cand_feats[..., 19 + off_idx] = same_k.astype(np.float32)
 
     bag_j = constants.BAG_OF_ARROWS_TABLE[code_j, :16]
-    cand_feats[..., 22:38] = np.where(valid[..., np.newaxis], bag_j, 0.0)
+    cand_feats[..., 22:38] = np.where(valid_mat[..., np.newaxis], bag_j, 0.0)
 
-    has_next = valid & ((c_idx + 1) < idx)
+    has_next = valid_mat & ((j_mat + 1) < idx)
     if np.any(has_next):
-        safe_j_next = np.where(has_next, c_idx + 1, 0)
-        bag_j_next = constants.BAG_OF_ARROWS_TABLE[codes[safe_j_next], :16]
+        safe_j_next = np.where(has_next, j_mat + 1, 0)
+        code_j_next = constants.MIRROR_TABLES[align_m, codes[safe_j_next]]
+        bag_j_next = constants.BAG_OF_ARROWS_TABLE[code_j_next, :16]
         cand_feats[..., 38] = has_next.astype(np.float32)
         cand_feats[..., 39:55] = np.where(has_next[..., np.newaxis], bag_j_next, 0.0)
+
+    return cand_feats, cand_targets, cand_valid
+
+
+def motif_v3_candidates_for_step(
+    t_idx: int,
+    past_arrow_codes: np.ndarray | Sequence[int],
+    motif_index: CausalMotifIndex,
+    *,
+    min_sim: float = DEFAULT_MOTIF_MIN_SIM,
+    include_prev_cont: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build all-``K`` causal Motif v3 candidate features and K4 copy targets.
+
+    Features per candidate ``k in 0..K_tot-1`` (``MOTIF_V3_CAND_DIM = 55``):
+      - ``[0]``: ``cand_valid`` (``1.0`` iff strictly causal)
+      - ``[1]``: ``sim_scaled``
+      - ``[2]``: ``lag_scaled``
+      - ``[3]``: ``rank_score = 1.0 - k / K`` (or ``-0.5 * (r + 1)`` for ``prev_cont``)
+      - ``[4:7]``: ``[has_prev1, has_prev2, has_prev3]``
+      - ``[7:11]``: ``prev1`` Klein-4 alignment masks for ``m in 0..3``
+      - ``[11:15]``: ``prev2`` Klein-4 alignment masks for ``m in 0..3``
+      - ``[15:19]``: ``prev3`` Klein-4 alignment masks for ``m in 0..3``
+      - ``[19:22]``: ``[prev1_same_kind, prev2_same_kind, prev3_same_kind]``
+      - ``[22:38]``: 16-dim bag-of-arrows for candidate arrow (``m_star``-aligned
+        for ``prev_cont`` slots)
+      - ``[38]``: ``has_next`` (``1.0`` iff ``j + 1 < t_idx`` — strictly causal!)
+      - ``[39:55]``: 16-dim bag-of-arrows for ``arrow[j + 1]`` when ``j + 1 < t_idx``
+
+    When ``include_prev_cont=True``, appends ``MOTIF_V3_PREV_CONT_SLOTS`` (2)
+    sequential continuation rows ``j_{t-1} + 1`` from step ``t - 1``'s top-2
+    candidates, Klein-4 aligned by ``t - 1``'s ``m_star`` and strictly masked
+    unless ``t >= 2`` and ``0 <= j_prev < t - 1`` (so ``j_prev + 1 < t``).
+
+    Args:
+        t_idx: Current step index ``t``.
+        past_arrow_codes: Previously placed/generated arrow codes covering
+            ``[0 .. t_idx - 1]``.
+        motif_index: Precomputed :class:`CausalMotifIndex` for this chart.
+        min_sim: Similarity floor used to normalize ``sim_scaled``.
+        include_prev_cont: Append top-2 ``j_{t-1} + 1`` continuation rows.
+
+    Returns:
+        Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
+        ``(K_tot, 55)`` float32, ``(K_tot, 4)`` int64, and ``(K_tot,)`` bool.
+    """
+    cand_idx_all, cand_sim_all, cand_lag_all = _candidate_tables(motif_index)
+    k_cap = int(cand_idx_all.shape[1])
+    n_cont = constants.MOTIF_V3_PREV_CONT_SLOTS if include_prev_cont else 0
+    total_k = k_cap + n_cont
+    cand_feats = np.zeros((total_k, MOTIF_V3_CAND_DIM), dtype=np.float32)
+    cand_targets = np.zeros((total_k, 4), dtype=np.int64)
+    cand_valid = np.zeros((total_k,), dtype=bool)
+    n_past = len(past_arrow_codes)
+    if t_idx <= 0 or n_past <= 0:
+        return cand_feats, cand_targets, cand_valid
+
+    for k in range(k_cap):
+        jk = int(cand_idx_all[t_idx, k])
+        if jk < 0 or jk >= t_idx or jk >= n_past:
+            continue
+        _fill_v3_candidate_row(
+            cand_feats,
+            cand_targets,
+            cand_valid,
+            k,
+            t_idx=t_idx,
+            j_cand=jk,
+            sim_val=float(cand_sim_all[t_idx, k]),
+            lag_val=float(cand_lag_all[t_idx, k]),
+            rank_val=1.0 - float(k) / float(max(1, k_cap)),
+            past_arrow_codes=past_arrow_codes,
+            n_past=n_past,
+            min_sim=min_sim,
+            align_m=0,
+        )
+
+    if include_prev_cont and t_idx >= 2 and (t_idx - 1) < n_past:
+        slots = min(constants.MOTIF_V3_PREV_CONT_SLOTS, k_cap)
+        for r in range(slots):
+            j_prev = int(cand_idx_all[t_idx - 1, r])
+            if j_prev < 0 or j_prev >= (t_idx - 1) or (j_prev + 1) >= n_past:
+                continue
+            m_star = _resolve_m_star_step(past_arrow_codes, t_idx - 1, j_prev)
+            _fill_v3_candidate_row(
+                cand_feats,
+                cand_targets,
+                cand_valid,
+                k_cap + r,
+                t_idx=t_idx,
+                j_cand=j_prev + 1,
+                sim_val=float(cand_sim_all[t_idx - 1, r]),
+                lag_val=float(cand_lag_all[t_idx - 1, r]),
+                rank_val=-0.5 * float(r + 1),
+                past_arrow_codes=past_arrow_codes,
+                n_past=n_past,
+                min_sim=min_sim,
+                align_m=m_star,
+            )
+
+    return cand_feats, cand_targets, cand_valid
+
+
+def compute_motif_v3_candidates_sequence(
+    arrow_codes: np.ndarray,
+    motif_index: CausalMotifIndex,
+    *,
+    min_sim: float = DEFAULT_MOTIF_MIN_SIM,
+    include_prev_cont: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized all-``K`` causal Motif v3 candidate features and K4 targets.
+
+    Produces bit-exact outputs to calling :func:`motif_v3_candidates_for_step`
+    across ``t = 0 .. N - 1``.
+
+    Args:
+        arrow_codes: Int64 chart arrow sequence of shape ``(N,)`` (already
+            mirrored if training with mirror augmentation).
+        motif_index: Precomputed :class:`CausalMotifIndex` for this chart.
+        min_sim: Similarity floor used to normalize ``sim_scaled``.
+        include_prev_cont: Append top-2 ``j_{t-1} + 1`` continuation rows.
+
+    Returns:
+        Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
+        ``(N, K_tot, 55)`` float32, ``(N, K_tot, 4)`` int64, and ``(N, K_tot)`` bool.
+    """
+    codes = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
+    n_steps = int(codes.shape[0])
+    c_idx, c_sim, c_lag = _candidate_tables(motif_index)
+    k_cap = int(c_idx.shape[1])
+    n_cont = constants.MOTIF_V3_PREV_CONT_SLOTS if include_prev_cont else 0
+    total_k = k_cap + n_cont
+
+    if n_steps <= 1:
+        return (
+            np.zeros((n_steps, total_k, MOTIF_V3_CAND_DIM), dtype=np.float32),
+            np.zeros((n_steps, total_k, 4), dtype=np.int64),
+            np.zeros((n_steps, total_k), dtype=bool),
+        )
+
+    idx = np.arange(n_steps, dtype=np.int64)[:, np.newaxis]
+    valid = (c_idx >= 0) & (c_idx < idx)
+    rank_vals = (1.0 - np.arange(k_cap, dtype=np.float32) / float(max(1, k_cap)))[
+        np.newaxis, :
+    ]
+    base_feats, base_targets, base_valid = _fill_v3_candidates_vectorized(
+        codes,
+        idx,
+        c_idx,
+        c_sim,
+        c_lag,
+        valid,
+        rank_vals,
+        min_sim=min_sim,
+        align_m=0,
+    )
+    if not include_prev_cont:
+        return base_feats, base_targets, base_valid
+
+    cand_feats = np.zeros((n_steps, total_k, MOTIF_V3_CAND_DIM), dtype=np.float32)
+    cand_targets = np.zeros((n_steps, total_k, 4), dtype=np.int64)
+    cand_valid = np.zeros((n_steps, total_k), dtype=bool)
+    cand_feats[:, :k_cap] = base_feats
+    cand_targets[:, :k_cap] = base_targets
+    cand_valid[:, :k_cap] = base_valid
+
+    slots = min(constants.MOTIF_V3_PREV_CONT_SLOTS, k_cap)
+    if n_steps > 2 and slots > 0:
+        prev_t = np.maximum(idx - 1, 0)
+        j_prev = np.where(idx >= 2, c_idx[prev_t[:, 0], :slots], -1)
+        s_prev = np.where(idx >= 2, c_sim[prev_t[:, 0], :slots], 0.0)
+        l_prev = np.where(idx >= 2, c_lag[prev_t[:, 0], :slots], 0.0)
+        cont_valid = (idx >= 2) & (j_prev >= 0) & (j_prev < (idx - 1))
+        if np.any(cont_valid):
+            m_star = _resolve_m_star_seq(codes, prev_t, j_prev, cont_valid)
+            cont_ranks = (-0.5 * (np.arange(slots, dtype=np.float32) + 1.0))[
+                np.newaxis, :
+            ]
+            c_feats, c_targets, c_valid_out = _fill_v3_candidates_vectorized(
+                codes,
+                idx,
+                j_prev + 1,
+                s_prev,
+                l_prev,
+                cont_valid,
+                cont_ranks,
+                min_sim=min_sim,
+                align_m=m_star,
+            )
+            cand_feats[:, k_cap : k_cap + slots] = c_feats
+            cand_targets[:, k_cap : k_cap + slots] = c_targets
+            cand_valid[:, k_cap : k_cap + slots] = c_valid_out
 
     return cand_feats, cand_targets, cand_valid

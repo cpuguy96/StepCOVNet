@@ -2894,6 +2894,7 @@ class MotifAccentIntegrationTest(unittest.TestCase):
         self.assertEqual(ds_def.motif_top_k, 5)
         self.assertFalse(ds_def.use_foot_stance_input)
         self.assertFalse(ds_def.use_sustain_to_next_input)
+        self.assertFalse(ds_def.use_motif_v3_prev_cont)
         self.assertFalse(mc_def.use_motif_v3_attention)
         self.assertFalse(mc_def.use_motif_v3_pointer_copy)
         self.assertFalse(mc_def.use_biaudio_encoder)
@@ -2941,15 +2942,22 @@ class MotifAccentIntegrationTest(unittest.TestCase):
             use_biaudio_encoder=True,
             biaudio_layers=2,
         )
-        exp_v3 = config.SelectionExperimentConfig(
-            dataset=ds_v3, model=mc_v3, run=config.SelectionRunConfig()
+        self.assertEqual(config.effective_motif_top_k(ds_v3, mc_v3), 8)
+        self.assertEqual(config.effective_motif_v3_num_candidates(ds_v3, mc_v3), 8)
+        ds_prev_cont = dataclasses.replace(ds_v3, use_motif_v3_prev_cont=True)
+        self.assertEqual(config.effective_motif_top_k(ds_prev_cont, mc_v3), 8)
+        self.assertEqual(
+            config.effective_motif_v3_num_candidates(ds_prev_cont, mc_v3), 10
         )
         with tempfile.TemporaryDirectory() as tmp:
             p = pathlib.Path(tmp) / "tier_c.json"
-            exp_v3.to_json(p)
+            config.SelectionExperimentConfig(
+                dataset=ds_prev_cont, model=mc_v3, run=config.SelectionRunConfig()
+            ).to_json(p)
             loaded = config.SelectionExperimentConfig.from_json(p)
             self.assertEqual(loaded.dataset.motif_version, 3)
             self.assertEqual(loaded.dataset.motif_top_k, 8)
+            self.assertTrue(loaded.dataset.use_motif_v3_prev_cont)
             self.assertTrue(loaded.dataset.use_foot_stance_input)
             self.assertTrue(loaded.dataset.use_sustain_to_next_input)
             self.assertTrue(loaded.model.use_motif_v3_attention)
@@ -3125,6 +3133,11 @@ class MotifAccentIntegrationTest(unittest.TestCase):
         # At t=5: cand 0 is j=4 (j+1 == 5 -> MUST NOT read arrow[5]!), cand 1 is j=1 (j+1=2 < 5)
         cand_idx[5, 0], cand_sim[5, 0], cand_lag[5, 0] = 4, 0.95, 1.0
         cand_idx[5, 1], cand_sim[5, 1], cand_lag[5, 1] = 1, 0.90, 4.0
+        # At t=4: cand 0 is j=0 (exact m_star=0), cand 1 is j=3 (L<->R m_star=1, j+1=4 -> at t=5, j_cont+1 == 5!)
+        cand_idx[4, 0], cand_sim[4, 0], cand_lag[4, 0] = 0, 0.92, 4.0
+        cand_idx[4, 1], cand_sim[4, 1], cand_lag[4, 1] = 3, 0.88, 1.0
+        # At t=5: put a non-causal j=5 in slot 0? Actually cand_idx[5,0]=4 == (t=6)-2 is causal for t=6;
+        # set cand_idx[5, 2]=5 (wait slots=2) -> test t=6 step-by-step causality with codes[:6]!
         m_idx = motif.CausalMotifIndex(
             match_idx=cand_idx[:, 0].copy(),
             match_sim=cand_sim[:, 0].copy(),
@@ -3177,6 +3190,49 @@ class MotifAccentIntegrationTest(unittest.TestCase):
             )
             np.testing.assert_array_equal(ct_m, expected_ct)
             np.testing.assert_array_equal(cv_m, cv_seq)
+
+        # include_prev_cont=True appends 2 causal continuation rows (j_{t-1}+1 aligned by t-1's m_star).
+        cf_pc, ct_pc, cv_pc = motif.compute_motif_v3_candidates_sequence(
+            codes, m_idx, min_sim=0.75, include_prev_cont=True
+        )
+        self.assertEqual(cf_pc.shape, (n, 5, constants.MOTIF_V3_CAND_DIM))
+        self.assertEqual(ct_pc.shape, (n, 5, 4))
+        self.assertEqual(cv_pc.shape, (n, 5))
+        np.testing.assert_allclose(cf_pc[:, :3], cf_seq, atol=1e-6)
+        # Step-by-step bit-exact parity across all t.
+        for t in range(n):
+            cf_s, ct_s, cv_s = motif.motif_v3_candidates_for_step(
+                t, codes[:t], m_idx, min_sim=0.75, include_prev_cont=True
+            )
+            np.testing.assert_allclose(cf_pc[t], cf_s, atol=1e-6)
+            np.testing.assert_array_equal(ct_pc[t], ct_s)
+            np.testing.assert_array_equal(cv_pc[t], cv_s)
+        # At t=5: slot 3 (r=0, j_prev=0, m_star=0 -> j_cont=1, has_next=1) & slot 4 (r=1, j_prev=3, m_star=1 -> j_cont=4, has_next=0).
+        self.assertTrue(bool(cv_pc[5, 3]))
+        self.assertEqual(int(ct_pc[5, 3, 0]), int(codes[1]))
+        self.assertAlmostEqual(float(cf_pc[5, 3, 38]), 1.0, places=6)
+        self.assertTrue(bool(cv_pc[5, 4]))
+        self.assertEqual(int(ct_pc[5, 4, 0]), int(constants.MIRROR_TABLES[1, codes[4]]))
+        self.assertAlmostEqual(float(cf_pc[5, 4, 38]), 0.0, places=6)
+        np.testing.assert_allclose(cf_pc[5, 4, 39:55], 0.0, atol=1e-6)
+        # Future mutation causality <= 1e-6 and Klein-4 equivariance for prev_cont.
+        cf_pc_mut, ct_pc_mut, cv_pc_mut = motif.compute_motif_v3_candidates_sequence(
+            codes_mut, m_idx, min_sim=0.75, include_prev_cont=True
+        )
+        np.testing.assert_allclose(cf_pc[:6], cf_pc_mut[:6], atol=1e-6)
+        np.testing.assert_array_equal(ct_pc[:6], ct_pc_mut[:6])
+        np.testing.assert_array_equal(cv_pc[:6], cv_pc_mut[:6])
+        for mode in constants.MIRROR_MODES:
+            mir = hold_state.mirror_arrow_codes(codes, mode)
+            cf_m, ct_m, cv_m = motif.compute_motif_v3_candidates_sequence(
+                mir, m_idx, min_sim=0.75, include_prev_cont=True
+            )
+            np.testing.assert_allclose(cf_m[..., 7:19], cf_pc[..., 7:19], atol=1e-6)
+            expected_ct = np.where(
+                cv_pc[..., np.newaxis], constants.MIRROR_TABLES[mode, ct_pc], 0
+            )
+            np.testing.assert_array_equal(ct_m, expected_ct)
+            np.testing.assert_array_equal(cv_m, cv_pc)
 
     def test_tier_c_itgpt_causality_freerun_parity_and_train_eval(self) -> None:
         """Full Tier-C ITGPT: train/eval, label-free biaudio, causality <=1e-6, parity <=1e-5."""
@@ -3659,6 +3715,203 @@ class MotifAccentIntegrationTest(unittest.TestCase):
                 enforce_validity=True,
             )
             self.assertEqual(ens_gen.shape, (n,))
+
+    def test_motif_v3_prev_cont_train_causality_parity_and_k4_tta(self) -> None:
+        """Verify use_motif_v3_prev_cont end-to-end: (B,L,K+2,55), causality <=1e-6, parity <=1e-5."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=2,
+                context_len=32,
+                batch_size=2,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+                use_motif_input=True,
+                motif_version=3,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+                motif_top_k=4,
+                motif_fallback_min_lag_beats=0.5,
+                use_motif_v3_prev_cont=True,
+                use_foot_stance_input=True,
+                use_sustain_to_next_input=True,
+            )
+            exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_ITGPT,
+                    d_model=32,
+                    n_heads=4,
+                    n_audio_layers=1,
+                    n_pre_cross_layers=1,
+                    n_cross_layers=1,
+                    n_post_cross_layers=1,
+                    dropout_rate=0.0,
+                    audio_dropout=0.0,
+                    use_rvq=False,
+                    use_abs_pos=False,
+                    use_aligned_audio_fusion=True,
+                    use_factored_step_input=True,
+                    prophetnet_horizons=1,
+                    history_dropout_max=0.0,
+                    history_dropout_warmup_steps=1,
+                    mert_dim=_SMALL_MERT_DIM,
+                    use_motif_v3_attention=True,
+                    use_motif_v3_pointer_copy=True,
+                    motif_v3_dim=24,
+                    use_biaudio_encoder=True,
+                    biaudio_layers=2,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    model_output_dir=str(root / "itgpt_prev_cont"),
+                ),
+            )
+            summary = trainers.train_selection(exp, device="cpu", precision="fp32")
+            self.assertTrue(np.isfinite(summary["best_val_loss"]))
+            trained, loaded_exp, _ = models.load_selection_checkpoint(
+                root / "itgpt_prev_cont" / "best.pt", device="cpu"
+            )
+            trained.eval()
+            val_charts = datasets.load_selection_split(loaded_exp.dataset, split="val")
+            ch_gt = val_charts[0]
+            n = ch_gt.n_steps
+
+            rng = np.random.default_rng(123)
+            seq_b = datasets.sample_sequence_batch(
+                val_charts, loaded_exp.dataset, rng, batch_size=2
+            )
+            self.assertEqual(
+                seq_b["motif_cand_feats"].shape,
+                (2, 32, 6, constants.MOTIF_V3_CAND_DIM),
+            )
+            ddcl_b = datasets.sample_ddcl_batch(
+                val_charts, loaded_exp.dataset, rng, batch_size=3
+            )
+            self.assertEqual(
+                ddcl_b["motif_cand_feats"].shape, (3, 6, constants.MOTIF_V3_CAND_DIM)
+            )
+
+            # Autoregressive causality <= 1e-6 when mutating future steps >= k.
+            k = min(8, n // 2)
+            prev_t = torch.from_numpy(seq_b["prev_tokens"])
+            aux_t = torch.from_numpy(seq_b["aux"])
+            aud_t = torch.from_numpy(seq_b["step_audio"])
+            valid_m = torch.from_numpy(seq_b["valid_mask"])
+            cf_t = torch.from_numpy(seq_b["motif_cand_feats"])
+            ct_t = torch.from_numpy(seq_b["motif_cand_targets"])
+            cv_t = torch.from_numpy(seq_b["motif_cand_valid"])
+            prev_fut = prev_t.clone()
+            prev_fut[:, k:] = (prev_fut[:, k:] + 7) % constants.N_ARROW_CLASSES
+            cf_fut = cf_t.clone()
+            cf_fut[:, k:, :, :] += 1.5
+            with torch.no_grad():
+                out_a = trained(
+                    prev_t,
+                    aux_t,
+                    step_audio=aud_t,
+                    valid_mask=valid_m,
+                    motif_cand_feats=cf_t,
+                    motif_cand_targets=ct_t,
+                    motif_cand_valid=cv_t,
+                    return_future=False,
+                )["logits"]
+                out_b = trained(
+                    prev_fut,
+                    aux_t,
+                    step_audio=aud_t,
+                    valid_mask=valid_m,
+                    motif_cand_feats=cf_fut,
+                    motif_cand_targets=ct_t,
+                    motif_cand_valid=cv_t,
+                    return_future=False,
+                )["logits"]
+                torch.testing.assert_close(
+                    out_a[:, :k], out_b[:, :k], atol=1e-6, rtol=1e-6
+                )
+
+            # Teacher-forced vs incremental step-by-step logit parity <= 1e-5.
+            tf_logits = evaluation.predict_chart_logits(
+                trained, ch_gt, loaded_exp, device=torch.device("cpu")
+            )
+            state = evaluation._init_ensemble_member_state(
+                trained, loaded_exp, ch_gt, device=torch.device("cpu")
+            )
+            holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+            last_active = np.zeros((constants.N_PANELS,), dtype=np.float64)
+            has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+            foot_st = hold_state.FootStanceState()
+            inc_logits = np.zeros_like(tf_logits)
+            for t in range(n):
+                inc_logits[t] = evaluation._step_ensemble_member_logits(
+                    state,
+                    t,
+                    generated=ch_gt.arrow_codes[:t],
+                    holding=holding,
+                    last_active_beat=last_active,
+                    has_active=has_active,
+                    device=torch.device("cpu"),
+                    foot_state=foot_st,
+                )
+                code_t = int(ch_gt.arrow_codes[t])
+                holding = hold_state.update_hold_state(holding, code_t)
+                last_active, has_active = hold_state.update_panel_recency_state(
+                    last_active, has_active, code_t, float(ch_gt.beats[t])
+                )
+                foot_st = hold_state.update_foot_stance_state(
+                    foot_st, code_t, float(ch_gt.beats[t]), float(ch_gt.times_sec[t])
+                )
+            np.testing.assert_allclose(tf_logits, inc_logits, atol=1e-5, rtol=1e-5)
+
+            # Free-run independence + K4-TTA equivariance.
+            ch_zero = dataclasses.replace(
+                ch_gt, arrow_codes=np.zeros_like(ch_gt.arrow_codes)
+            )
+            np.testing.assert_array_equal(
+                evaluation.generate_chart_autoregressive(
+                    trained, ch_gt, loaded_exp, device=torch.device("cpu"), greedy=True
+                ),
+                evaluation.generate_chart_autoregressive(
+                    trained,
+                    ch_zero,
+                    loaded_exp,
+                    device=torch.device("cpu"),
+                    greedy=True,
+                ),
+            )
+            ch_gt_lr = dataclasses.replace(
+                ch_gt,
+                arrow_codes=hold_state.mirror_arrow_codes(ch_gt.arrow_codes, 1),
+                hold_states=hold_state.mirror_panel_features(ch_gt.hold_states, 1),
+                panel_recency=(
+                    hold_state.mirror_panel_features(ch_gt.panel_recency, 1)
+                    if ch_gt.panel_recency is not None
+                    else None
+                ),
+                foot_stance=(
+                    hold_state.mirror_foot_stance_features(ch_gt.foot_stance, 1)
+                    if ch_gt.foot_stance is not None
+                    else None
+                ),
+            )
+            k4_orig = evaluation.predict_chart_logits_k4_tta(
+                trained, ch_gt, loaded_exp, device=torch.device("cpu")
+            )
+            k4_lr = evaluation.predict_chart_logits_k4_tta(
+                trained, ch_gt_lr, loaded_exp, device=torch.device("cpu")
+            )
+            np.testing.assert_allclose(
+                k4_orig, hold_state.mirror_class_distribution(k4_lr, 1), atol=1e-4
+            )
 
 
 class OfflineKdAndSpeedupsTest(unittest.TestCase):

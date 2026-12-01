@@ -87,6 +87,7 @@ MOTIF_V2_FEATURE_DIM = (
 MOTIF_V3_CAND_DIM = (
     55  # v3 per-cand: meta(4) + prev123 K4 masks/kind(18) + arrow[j](16) + next(17)
 )
+MOTIF_V3_PREV_CONT_SLOTS = 2  # appended top-2 j_{t-1}+1 continuation candidate rows
 DEFAULT_MOTIF_TOP_K = 5
 DEFAULT_MOTIF_V3_TOP_K = 8
 VALID_MOTIF_VERSIONS = (1, 2, 3)
