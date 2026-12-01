@@ -1,5 +1,7 @@
 import builtins
 import concurrent.futures
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -42,15 +44,15 @@ def _minimal_inline_experiment_config(
             "model_type": "transformer",
             "transformer": {
                 "num_layers": 1,
-                "d_model": 128,
-                "num_heads": 4,
-                "ff_dim": 512,
+                "d_model": 16,
+                "num_heads": 2,
+                "ff_dim": 32,
                 "dropout_rate": 0.0,
             },
         },
         "run": {
-            "epoch": 2,
-            "take_count": 2,
+            "epoch": 1,
+            "take_count": 1,
             "model_output_dir": model_output_dir,
             "callback_root_dir": callback_root_dir,
             "model_name": "arrow_test_model",
@@ -82,13 +84,61 @@ def _write_json(path, data):
         json.dump(data, f, default=str)
 
 
+class _InProcessExecutor:
+    """Run ProcessPoolExecutor tasks synchronously to avoid cold worker forks."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def submit(self, fn, *args, **kwargs):
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+        try:
+            result = fn(*args, **kwargs)
+        except Exception as exc:
+            fut.set_exception(exc)
+        else:
+            fut.set_result(result)
+        return fut
+
+
 def _run_sweep_script(*args):
-    """Run the sweep script as a subprocess. Returns the completed process."""
-    return subprocess.run(
-        [sys.executable, _SCRIPT_PATH] + list(args),
-        cwd=_PROJECT_ROOT,
-        capture_output=True,
-        text=True,
+    """Run the sweep entrypoint in-process and return a CompletedProcess."""
+    argv = ["hyperparameter_search_arrow", *[str(a) for a in args]]
+    stdout_buf = io.StringIO()
+    stderr_buf = io.StringIO()
+    rc = 0
+    with (
+        mock.patch.object(sys, "argv", argv),
+        mock.patch.object(hyperparameter_search_arrow.wsl_gpu, "guard_pytorch_gpu_job"),
+        mock.patch.object(
+            hyperparameter_search_arrow.futures,
+            "ProcessPoolExecutor",
+            _InProcessExecutor,
+        ),
+        contextlib.redirect_stdout(stdout_buf),
+        contextlib.redirect_stderr(stderr_buf),
+    ):
+        try:
+            rc = int(hyperparameter_search_arrow.main())
+        except SystemExit as exc:
+            if exc.code is None:
+                rc = 0
+            elif isinstance(exc.code, int):
+                rc = exc.code
+            else:
+                stderr_buf.write(f"{exc.code}\n")
+                rc = 1
+    return subprocess.CompletedProcess(
+        [str(_SCRIPT_PATH), *args],
+        rc,
+        stdout_buf.getvalue(),
+        stderr_buf.getvalue(),
     )
 
 

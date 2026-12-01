@@ -49,8 +49,13 @@ jobs:
 
       - name: Run Unit Tests
         run: |
-          # Run full test suite in parallel across workers (including slow tests)
-          pytest -n auto tests/ --cov-report=term --cov-report=xml
+          # Run full test suite in parallel across workers (including slow tests);
+          # only Python 3.13 uploads coverage.xml to Codacy, so skip coverage on 3.14.
+          if [[ "${{ matrix.python-version }}" == "3.13" ]]; then
+            pytest -n auto tests/ --cov-report=term --cov-report=xml
+          else
+            pytest -n auto --no-cov tests/
+          fi
 
       - name: Test Jupyter Notebooks
         run: |

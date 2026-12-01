@@ -444,8 +444,8 @@ class ItgptTrainersTest(unittest.TestCase):
         self,
     ) -> None:
         model = models.build_itgpt_placement_model(
-            d_model=32,
-            n_heads=4,
+            d_model=16,
+            n_heads=2,
             n_enc_layers=2,
             dropout_rate=0.0,
             max_beats=constants.CHUNK_ALIGN,
@@ -720,7 +720,20 @@ class ItgptTrainersTest(unittest.TestCase):
                 trainers.load_placement_model(ckpt_true, device="cpu")
 
     def test_train_placement_batched_rdrop_with_and_without_beat_aux(self) -> None:
-        chart = _synthetic_chart()
+        n_beats = 6
+        slots = np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+        slots[0, 0] = 1.0
+        stream = np.zeros((n_beats, ddcl_constants.STREAM_DIM), dtype=np.float32)
+        stream[:, 1] = 140.0
+        chart = ddcl_datasets.DdclChart(
+            song_key="bundle/rdrop_mert",
+            difficulty="easy",
+            meter=5,
+            beat_audio=np.zeros((n_beats, 24, 16), dtype=np.float32),
+            stream=stream,
+            slots=slots,
+            memlen=0,
+        )
         report = _mock_report(0.4, 0.45)
         for use_aux in (False, True):
             with (
@@ -731,12 +744,13 @@ class ItgptTrainersTest(unittest.TestCase):
                     dataset=config.ItgptDatasetConfig(
                         training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
                         max_beats=constants.CHUNK_ALIGN,
+                        audio_feature_type="mert",
+                        n_frames_per_beat=24,
                     ),
                     model=config.ItgptModelConfig(
                         d_model=16,
                         n_heads=4,
                         n_enc_layers=1,
-                        cnn_hidden=4,
                         dropout_rate=0.1,
                         beat_aux_head=use_aux,
                     ),

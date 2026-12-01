@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import pathlib
-import subprocess
-import sys
 
 import numpy as np
 import pytest
@@ -20,6 +18,7 @@ from stepcovnet.ddcl import evaluation as ddcl_eval
 from stepcovnet.ddcl import models as ddcl_models
 from stepcovnet.ddcl import train as ddcl_train_cli
 from stepcovnet.ddcl import trainers as ddcl_trainers
+from tests import no_tensorflow_guard_test
 
 
 def _make_synthetic_ddcl_chart(
@@ -340,17 +339,6 @@ def test_ddcl_cli_parsers() -> None:
 
 def test_ddcl_no_tensorflow_imported() -> None:
     """Importing stepcovnet.ddcl modules never imports TensorFlow or Keras."""
-    code = (
-        "import sys; "
-        "import stepcovnet.ddcl.models; "
-        "import stepcovnet.ddcl.evaluation; "
-        "assert 'tensorflow' not in sys.modules; "
-        "assert 'keras' not in sys.modules"
+    no_tensorflow_guard_test.assert_no_forbidden_transitive_imports(
+        ["stepcovnet.ddcl.models", "stepcovnet.ddcl.evaluation"]
     )
-    proc = subprocess.run(
-        [sys.executable, "-c", code],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert proc.returncode == 0, proc.stderr

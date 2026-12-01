@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
-import subprocess
-import sys
 
 import numpy as np
 import pytest
@@ -21,6 +19,7 @@ from stepcovnet.core import (
     onset_models,
     trainers,
 )
+from tests import no_tensorflow_guard_test
 
 
 @pytest.mark.parametrize(
@@ -339,16 +338,4 @@ def test_onnx_export_if_available(tmp_path: pathlib.Path) -> None:
 
 def test_core_no_tensorflow_imported() -> None:
     """Importing stepcovnet.core never imports TensorFlow or Keras."""
-    code = (
-        "import sys; "
-        "import stepcovnet.core; "
-        "assert 'tensorflow' not in sys.modules; "
-        "assert 'keras' not in sys.modules"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", code],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert proc.returncode == 0, proc.stderr
+    no_tensorflow_guard_test.assert_no_forbidden_transitive_imports(["stepcovnet.core"])
