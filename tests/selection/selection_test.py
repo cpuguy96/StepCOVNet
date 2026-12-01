@@ -8338,6 +8338,120 @@ class DdcBottleneckMertAndBatchedEvalTest(unittest.TestCase):
                                         rep_bat[sec][key], ref_val, delta=1e-5
                                     )
 
+    def test_causal_song_memory_with_k4_rdrop_and_batched_eval_parity(self) -> None:
+        """Verify FullSongCausalMemoryHead + bottleneck MERT + k4_rdrop + batched eval."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=3,
+                context_len=16,
+                batch_size=4,
+                use_motif_input=True,
+                motif_version=3,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+                motif_top_k=4,
+                motif_fallback_min_lag_beats=0.5,
+                use_motif_v3_rhythm_context=True,
+                use_foot_stance_input=True,
+                use_sustain_to_next_input=True,
+                use_future_rhythm_lookahead=True,
+            )
+            for use_biaudio in (False, True):
+                with self.subTest(use_biaudio=use_biaudio):
+                    out_dir = root / f"ddc_mem_bi{int(use_biaudio)}"
+                    mc_cfg = config.SelectionModelConfig(
+                        model_type=constants.MODEL_TYPE_DDC,
+                        lstm_units=32,
+                        lstm_layers=1,
+                        dropout_rate=0.1,
+                        use_motif_v3_attention=True,
+                        use_motif_v3_pointer_copy=True,
+                        motif_v3_dim=16,
+                        use_biaudio_encoder=use_biaudio,
+                        biaudio_layers=1,
+                        use_ddc_step_mert=True,
+                        mert_dim=_SMALL_MERT_DIM,
+                        ddc_step_mert_bottleneck_dim=16,
+                        ddc_step_mert_dropout=0.2,
+                        use_causal_song_memory=True,
+                        causal_song_memory_dim=16,
+                    )
+                    summary = trainers.train_selection(
+                        config.SelectionExperimentConfig(
+                            dataset=ds_cfg,
+                            model=mc_cfg,
+                            run=config.SelectionRunConfig(
+                                epoch=2,
+                                steps_per_epoch=2,
+                                eval_every_epochs=1,
+                                mixed_precision=False,
+                                rdrop_kl_weight=0.5,
+                                k4_rdrop=True,
+                                ema_decay=0.9,
+                                eval_ema_from_epoch=2,
+                                save_resume_every_epochs=2,
+                                model_output_dir=str(out_dir),
+                                seed=99,
+                            ),
+                        ),
+                        device="cpu",
+                        precision="fp32",
+                    )
+                    self.assertTrue(np.isfinite(summary["best_val_loss"]))
+                    self.assertTrue(np.isfinite(summary["best_ema_val_loss"]))
+
+                    m_eval, exp_eval, _ = models.load_selection_checkpoint(
+                        out_dir / "best.pt", device="cpu"
+                    )
+                    m_eval.eval()
+                    val_ch = datasets.load_selection_split(
+                        exp_eval.dataset, split="val"
+                    )[0]
+                    mixed_charts = [
+                        _slice_selection_chart(val_ch, 15),
+                        _slice_selection_chart(val_ch, 24),
+                        _slice_selection_chart(val_ch, 0),
+                        _slice_selection_chart(val_ch, 9),
+                        _slice_selection_chart(val_ch, 21),
+                    ]
+                    dev = torch.device("cpu")
+                    for use_k4 in (False, True):
+                        rep_ref = evaluation.evaluate_selection_charts(
+                            m_eval,
+                            mixed_charts,
+                            exp_eval,
+                            device=dev,
+                            k4_tta=use_k4,
+                            k4_tta_keep_step0=use_k4,
+                            precision="fp32",
+                            eval_chart_batch_size=1,
+                        )
+                        rep_bat = evaluation.evaluate_selection_charts(
+                            m_eval,
+                            mixed_charts,
+                            exp_eval,
+                            device=dev,
+                            k4_tta=use_k4,
+                            k4_tta_keep_step0=use_k4,
+                            precision="fp32",
+                            eval_chart_batch_size=8,
+                        )
+                        for sec in ("micro", "macro"):
+                            for key, ref_val in rep_ref[sec].items():
+                                if isinstance(ref_val, int):
+                                    self.assertEqual(rep_bat[sec][key], ref_val)
+                                else:
+                                    self.assertAlmostEqual(
+                                        rep_bat[sec][key], ref_val, delta=1e-5
+                                    )
+
 
 if __name__ == "__main__":
     unittest.main()

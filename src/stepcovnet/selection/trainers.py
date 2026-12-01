@@ -460,7 +460,9 @@ def _forward_step_loss(
         )
     else:
         ddc_kw: dict[str, Any] = dict(cand_kw)
-        if mc_cfg.use_biaudio_encoder and valid_t is not None:
+        if (
+            mc_cfg.use_biaudio_encoder or mc_cfg.use_causal_song_memory
+        ) and valid_t is not None:
             ddc_kw["valid_mask"] = valid_t
         if mc_cfg.use_ddc_step_mert and aud_t is not None:
             ddc_kw["step_audio"] = aud_t
@@ -798,7 +800,16 @@ def train_selection(
                         )
                 valid_t = (
                     batch["valid_mask"].to(target_device, non_blocking=True)
-                    if (is_itgpt or (not is_ddcl and mc_cfg.use_biaudio_encoder))
+                    if (
+                        is_itgpt
+                        or (
+                            not is_ddcl
+                            and (
+                                mc_cfg.use_biaudio_encoder
+                                or mc_cfg.use_causal_song_memory
+                            )
+                        )
+                    )
                     else None
                 )
                 aud_t: torch.Tensor | None = None
