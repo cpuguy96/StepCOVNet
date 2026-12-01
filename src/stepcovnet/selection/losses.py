@@ -319,3 +319,59 @@ def selection_note_kind_marginal_ce(
         )
         denom = valid_f.sum().clamp(min=1.0)
     return (per_step * valid_f).sum() / denom
+
+
+def selection_kd_kl(
+    student_logits: torch.Tensor,
+    teacher_probs: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    temperature: float = 1.5,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """Compute temperature-scaled masked KL divergence ``KL(p_teacher_T || p_student_T) * T^2``.
+
+    Padded steps (``targets == ignore_index``) and rows with zero teacher mass
+    (e.g. charts omitted from a partial teacher bundle) are masked out cleanly
+    so they contribute zero loss and zero gradient.
+
+    Args:
+        student_logits: Student logits ``(..., 256)``.
+        teacher_probs: Canonical/mirrored teacher probability distributions at
+            ``T=1``, matching ``student_logits.shape``.
+        targets: Int64 class targets matching ``student_logits.shape[:-1]``
+            with ``ignore_index`` marking padded positions.
+        temperature: Positive distillation softmax temperature ``T``.
+        ignore_index: Target index excluded from the KL average.
+
+    Returns:
+        Scalar float32 temperature-scaled KL divergence tensor.
+
+    Raises:
+        ValueError: If ``temperature <= 0``.
+    """
+    temp = float(temperature)
+    if temp <= 0.0:
+        raise ValueError(f"temperature must be > 0, got {temperature}")
+    n_classes = int(student_logits.shape[-1])
+    z_s = student_logits.float().reshape(-1, n_classes)
+    p_t = teacher_probs.float().reshape(-1, n_classes).clamp(min=0.0)
+    flat_targets = targets.to(torch.long).reshape(-1)
+    teacher_sum = p_t.sum(dim=-1)
+    valid_f = ((flat_targets != ignore_index) & (teacher_sum > 0.0)).float()
+
+    log_q_t = nn_func.log_softmax(z_s / temp, dim=-1)
+    if temp == 1.0:
+        p_t_scaled = p_t / teacher_sum.clamp(min=1e-12).unsqueeze(-1)
+    else:
+        powered = p_t.pow(1.0 / temp)
+        p_t_scaled = powered / powered.sum(dim=-1, keepdim=True).clamp(min=1e-12)
+
+    log_p_t = torch.log(p_t_scaled.clamp(min=1e-12))
+    kl_elem = torch.where(
+        p_t_scaled > 0.0,
+        p_t_scaled * (log_p_t - log_q_t),
+        torch.zeros_like(p_t_scaled),
+    )
+    per_step = kl_elem.sum(dim=-1) * (temp * temp)
+    return (per_step * valid_f).sum() / valid_f.sum().clamp(min=1.0)

@@ -580,6 +580,11 @@ class SelectionRunConfig:
         note_kind_class_weights: Optional positive per-kind weights of length
             ``N_NOTE_KINDS`` (``single_tap, jump_or_hand, hold_start, hold_end, empty``)
             applied to the marginal note-kind auxiliary loss.
+        kd_teacher_logits_path: Optional path to a cached offline teacher
+            logits/probs bundle (``.npz`` or ``.pt``) for knowledge distillation.
+        kd_kl_weight: Non-negative weight on ``KL(p_teacher_T || p_student_T) * T^2``
+            knowledge distillation loss (``0.0`` disables KD).
+        kd_temperature: Softmax temperature ``T > 0`` used for KD KL divergence.
         use_ema: Maintain EMA weights during training.
         ema_momentum: EMA decay momentum.
         mixed_precision: Use CUDA autocast (``bf16`` on Ampere+, ``fp16`` on T4).
@@ -606,6 +611,9 @@ class SelectionRunConfig:
     panel_aux_loss_weight: float = 0.0
     note_kind_aux_loss_weight: float = 0.0
     note_kind_class_weights: tuple[float, ...] = ()
+    kd_teacher_logits_path: str = ""
+    kd_kl_weight: float = 0.0
+    kd_temperature: float = 1.5
     use_ema: bool = False
     ema_momentum: float = 0.995
     mixed_precision: bool = True
@@ -661,6 +669,13 @@ class SelectionRunConfig:
                     "note_kind_class_weights entries must be > 0, got "
                     f"{self.note_kind_class_weights!r}"
                 )
+        self.kd_teacher_logits_path = str(self.kd_teacher_logits_path).strip()
+        self.kd_kl_weight = float(self.kd_kl_weight)
+        if self.kd_kl_weight < 0.0:
+            raise ValueError(f"kd_kl_weight must be >= 0, got {self.kd_kl_weight}")
+        self.kd_temperature = float(self.kd_temperature)
+        if self.kd_temperature <= 0.0:
+            raise ValueError(f"kd_temperature must be > 0, got {self.kd_temperature}")
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize run settings to a JSON-compatible dict.

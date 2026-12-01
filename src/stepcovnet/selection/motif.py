@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Sequence
 
 import numpy as np
@@ -23,6 +24,10 @@ _MOTIF_V2_NEAR_BEST_MARGIN = 0.05
 _MOTIF_V2_NEAR_BEST_MIN_SIM = 0.80
 _MOTIF_BEAT_OFFSETS = (-2.0, -1.0, 0.0, 1.0, 2.0)
 _ACCENT_Z_CLIP = 4.0
+_INV_LOG1P_256 = 1.0 / math.log1p(256.0)
+_BAG_OF_ARROWS_16: np.ndarray = np.ascontiguousarray(
+    constants.BAG_OF_ARROWS_TABLE[:, :16]
+)
 
 
 def motif_feature_dim(version: int = 1) -> int:
@@ -177,10 +182,7 @@ def compute_mert_accent_features(
     ):
         return np.zeros((n_steps, MERT_ACCENT_DIM), dtype=np.float32)
 
-    sa = np.asarray(song_audio, dtype=np.float32)
-    n_frames = int(sa.shape[0])
-    flat_frames = sa.reshape(n_frames, -1)
-    frame_norms = np.linalg.norm(flat_frames, axis=-1)
+    n_frames = int(song_audio.shape[0])
 
     center_idx = np.clip(
         np.rint(times / float(hop_sec)).astype(np.int64),
@@ -192,7 +194,10 @@ def compute_mert_accent_features(
     win_grid = np.clip(
         center_idx[:, np.newaxis] + offsets[np.newaxis, :], 0, n_frames - 1
     )
-    wins = flat_frames[win_grid]  # (N, 2*r+1, D_flat)
+    # Gather only the frames needed for steps rather than casting the full song.
+    wins = np.asarray(song_audio[win_grid], dtype=np.float32).reshape(
+        n_steps, 2 * r + 1, -1
+    )
 
     pre = wins[:, : r + 1, :].mean(axis=1)
     post = wins[:, r:, :].mean(axis=1)
@@ -210,14 +215,25 @@ def compute_mert_accent_features(
     pre2s_grid = np.clip(
         center_idx[:, np.newaxis] + pre2s_off[np.newaxis, :], 0, n_frames - 1
     )
-    norm_contrast_2s = norm_mid - frame_norms[pre2s_grid].mean(axis=1)
+    u_pre2s, inv_pre2s = np.unique(pre2s_grid, return_inverse=True)
+    u_pre2s_flat = np.asarray(song_audio[u_pre2s], dtype=np.float32).reshape(
+        int(u_pre2s.shape[0]), -1
+    )
+    u_pre2s_norms = np.linalg.norm(u_pre2s_flat, axis=-1)
+    norm_contrast_2s = norm_mid - u_pre2s_norms[inv_pre2s].reshape(
+        n_steps, len(pre2s_off)
+    ).mean(axis=1)
 
     # Post-onset sustain window (+150..+350 ms, sampled every 40 ms).
     sus_off = np.arange(15, 36, 4, dtype=np.int64)
     sus_grid = np.clip(
         center_idx[:, np.newaxis] + sus_off[np.newaxis, :], 0, n_frames - 1
     )
-    sus = flat_frames[sus_grid].mean(axis=1)
+    sus = (
+        np.asarray(song_audio[sus_grid], dtype=np.float32)
+        .reshape(n_steps, len(sus_off), -1)
+        .mean(axis=1)
+    )
     norm_sus = np.linalg.norm(sus, axis=-1)
     sustain_norm_ratio = norm_sus / np.maximum(norm_post, 1e-6)
     sustain_cos = np.sum(post * sus, axis=-1) / np.maximum(norm_post * norm_sus, 1e-6)
@@ -364,32 +380,36 @@ def compute_causal_motif_index(
     ):
         return empty
 
-    sa = np.asarray(song_audio, dtype=np.float32)
-    n_frames = int(sa.shape[0])
+    n_frames = int(song_audio.shape[0])
     sec_per_beat = 60.0 / max(float(bpm), 1.0)
     win_offs = np.arange(-5, 6, dtype=np.int64)
 
-    sim_acc = np.zeros((n_steps, n_steps), dtype=np.float32)
     perm: np.ndarray | None = None
     if mode == constants.GROUNDING_SHUFFLE:
         perm = np.random.default_rng(int(corruption_seed)).permutation(n_steps)
 
-    for beat_off in _MOTIF_BEAT_OFFSETS:
-        query_sec = times + float(beat_off) * sec_per_beat
-        center = np.clip(
-            np.rint(query_sec / float(hop_sec)).astype(np.int64),
-            0,
-            n_frames - 1,
-        )
-        grid = np.clip(center[:, np.newaxis] + win_offs[np.newaxis, :], 0, n_frames - 1)
-        chunk = sa[grid].mean(axis=1)  # (N, D) or (N, L, D)
-        if chunk.ndim == 3:
-            chunk = _l2_normalize_rows(chunk).reshape(n_steps, -1)
-        emb = _l2_normalize_rows(chunk)
-        if perm is not None:
-            emb = emb[perm]
-        sim_acc += emb @ emb.T
-    sim_mat = sim_acc / float(len(_MOTIF_BEAT_OFFSETS))
+    # Deduplicate frame centers across the 5 beat offsets before gathering/normalizing.
+    beat_secs = np.asarray(_MOTIF_BEAT_OFFSETS, dtype=np.float64) * sec_per_beat
+    centers = np.clip(
+        np.rint(
+            (times[np.newaxis, :] + beat_secs[:, np.newaxis]) / float(hop_sec)
+        ).astype(np.int64),
+        0,
+        n_frames - 1,
+    )
+    u_centers, inv_c = np.unique(centers, return_inverse=True)
+    u_grid = np.clip(
+        u_centers[:, np.newaxis] + win_offs[np.newaxis, :], 0, n_frames - 1
+    )
+    u_chunk = song_audio[u_grid].mean(axis=1, dtype=np.float32)
+    if u_chunk.ndim == 3:
+        u_chunk = _l2_normalize_rows(u_chunk).reshape(int(u_centers.shape[0]), -1)
+    u_emb = _l2_normalize_rows(u_chunk)
+    embs = u_emb[inv_c].reshape(len(_MOTIF_BEAT_OFFSETS), n_steps, -1)
+    stacked = np.transpose(embs, (1, 0, 2)).reshape(n_steps, -1)
+    if perm is not None:
+        stacked = stacked[perm]
+    sim_mat = (stacked @ stacked.T) / float(len(_MOTIF_BEAT_OFFSETS))
 
     beats_arr = np.asarray(beats, dtype=np.float64).reshape(-1)
     bp = np.asarray(beat_phase, dtype=np.float32).reshape(-1)
@@ -586,103 +606,161 @@ def motif_features_for_step(
         return out
 
     code_j = int(past_arrow_codes[j_audio])
-    lr_code_j = int(constants.MIRROR_TABLES[1, code_j])
+    mirror_tbl = constants.MIRROR_TABLES
+    note_kind_tbl = constants.ARROW_TO_NOTE_KIND
+    lr_code_j = int(mirror_tbl[1, code_j])
     sim_audio = float(motif_index.match_sim[t_idx])
+    lag_audio = float(motif_index.match_beat_lag[t_idx])
+    min_sim_f = float(min_sim)
+    denom = max(1.0 - min_sim_f, 1e-6)
 
+    s_scaled = (sim_audio - min_sim_f) / denom
     out[0] = 1.0
-    out[1] = _scale_sim(sim_audio, min_sim)
-    out[2] = _scale_lag(float(motif_index.match_beat_lag[t_idx]))
-    out[3:19] = constants.BAG_OF_ARROWS_TABLE[code_j, :16]
-    out[19:35] = constants.BAG_OF_ARROWS_TABLE[lr_code_j, :16]
+    out[1] = 0.0 if s_scaled <= 0.0 else (1.0 if s_scaled >= 1.0 else s_scaled)
+    out[2] = (
+        0.0 if lag_audio <= 0.0 else min(1.0, math.log1p(lag_audio) * _INV_LOG1P_256)
+    )
+    out[3:19] = _BAG_OF_ARROWS_16[code_j]
+    out[19:35] = _BAG_OF_ARROWS_16[lr_code_j]
 
-    p1_flags = (False, False, False, False)
-    if t_idx >= 1 and j_audio >= 1 and (t_idx - 1) < n_past:
-        prev1_t = int(past_arrow_codes[t_idx - 1])
+    p1_0 = p1_1 = p1_2 = p1_3 = False
+    has_t1 = t_idx >= 1 and (t_idx - 1) < n_past
+    prev1_t = int(past_arrow_codes[t_idx - 1]) if has_t1 else -1
+    if has_t1 and j_audio >= 1:
         prev1_j = int(past_arrow_codes[j_audio - 1])
-        p1_flags = (
-            prev1_t == prev1_j,
-            prev1_t == int(constants.MIRROR_TABLES[1, prev1_j]),
-            prev1_t == int(constants.MIRROR_TABLES[2, prev1_j]),
-            prev1_t == int(constants.MIRROR_TABLES[3, prev1_j]),
-        )
-        out[35] = 1.0 if p1_flags[0] else 0.0
-        out[36] = 1.0 if p1_flags[1] else 0.0
-        out[37] = 1.0 if p1_flags[2] else 0.0
-        out[38] = 1.0 if p1_flags[3] else 0.0
-        out[39] = (
-            1.0
-            if int(constants.ARROW_TO_NOTE_KIND[prev1_t])
-            == int(constants.ARROW_TO_NOTE_KIND[prev1_j])
-            else 0.0
-        )
+        p1_0 = prev1_t == prev1_j
+        p1_1 = prev1_t == int(mirror_tbl[1, prev1_j])
+        p1_2 = prev1_t == int(mirror_tbl[2, prev1_j])
+        p1_3 = prev1_t == int(mirror_tbl[3, prev1_j])
+        if p1_0:
+            out[35] = 1.0
+        if p1_1:
+            out[36] = 1.0
+        if p1_2:
+            out[37] = 1.0
+        if p1_3:
+            out[38] = 1.0
+        if int(note_kind_tbl[prev1_t]) == int(note_kind_tbl[prev1_j]):
+            out[39] = 1.0
 
     if ver == 1:
         return out
 
     # Block 1 extension: prev-2 alignment flags on j_audio.
-    if t_idx >= 2 and j_audio >= 2 and (t_idx - 1) < n_past:
-        prev2_t = int(past_arrow_codes[t_idx - 2])
+    has_t2 = t_idx >= 2 and (t_idx - 1) < n_past
+    prev2_t = int(past_arrow_codes[t_idx - 2]) if has_t2 else -1
+    if has_t2 and j_audio >= 2:
         prev2_j = int(past_arrow_codes[j_audio - 2])
         p2_0 = prev2_t == prev2_j
-        p2_1 = prev2_t == int(constants.MIRROR_TABLES[1, prev2_j])
-        p2_2 = prev2_t == int(constants.MIRROR_TABLES[2, prev2_j])
-        p2_3 = prev2_t == int(constants.MIRROR_TABLES[3, prev2_j])
-        out[40] = 1.0 if p2_0 else 0.0
-        out[41] = 1.0 if p2_1 else 0.0
-        out[42] = (
-            1.0
-            if (
-                (p1_flags[0] and p2_0)
-                or (p1_flags[1] and p2_1)
-                or (p1_flags[2] and p2_2)
-                or (p1_flags[3] and p2_3)
-            )
-            else 0.0
-        )
-        out[43] = (
-            1.0
-            if int(constants.ARROW_TO_NOTE_KIND[prev2_t])
-            == int(constants.ARROW_TO_NOTE_KIND[prev2_j])
-            else 0.0
-        )
+        p2_1 = prev2_t == int(mirror_tbl[1, prev2_j])
+        p2_2 = prev2_t == int(mirror_tbl[2, prev2_j])
+        p2_3 = prev2_t == int(mirror_tbl[3, prev2_j])
+        if p2_0:
+            out[40] = 1.0
+        if p2_1:
+            out[41] = 1.0
+        if (p1_0 and p2_0) or (p1_1 and p2_1) or (p1_2 and p2_2) or (p1_3 and p2_3):
+            out[42] = 1.0
+        if int(note_kind_tbl[prev2_t]) == int(note_kind_tbl[prev2_j]):
+            out[43] = 1.0
 
     # Block 2: strictly causal prev-aligned multi-candidate reranking + Klein-4 transform.
-    cand_idx, cand_sim, cand_lag = _candidate_tables(motif_index)
-    k_cap = int(cand_idx.shape[1])
-    near_thresh = max(
-        _MOTIF_V2_NEAR_BEST_MIN_SIM, sim_audio - _MOTIF_V2_NEAR_BEST_MARGIN
-    )
-
-    best_score = -1
+    cand_idx_arr = motif_index.cand_idx
     best_m = -1
     best_j = j_audio
     best_sim = sim_audio
-    best_lag = float(motif_index.match_beat_lag[t_idx])
-    for k in range(k_cap):
-        jk = int(cand_idx[t_idx, k])
-        if jk < 0 or jk >= t_idx or jk >= n_past:
-            continue
-        sk = float(cand_sim[t_idx, k])
-        if k > 0 and sk < near_thresh:
-            continue
-        score, m_star = _score_candidate_step(t_idx, jk, past_arrow_codes)
-        if score > best_score:
-            best_score = score
-            best_m = m_star
-            best_j = jk
-            best_sim = sk
-            best_lag = float(cand_lag[t_idx, k])
+    best_lag = lag_audio
+    if (
+        cand_idx_arr is not None
+        and motif_index.cand_sim is not None
+        and motif_index.cand_beat_lag is not None
+    ):
+        c_idx_row = cand_idx_arr[t_idx]
+        c_sim_row = motif_index.cand_sim[t_idx]
+        c_lag_row = motif_index.cand_beat_lag[t_idx]
+        k_cap = int(c_idx_row.shape[0])
+        near_thresh = max(
+            _MOTIF_V2_NEAR_BEST_MIN_SIM, sim_audio - _MOTIF_V2_NEAR_BEST_MARGIN
+        )
+        best_score = -1
+        for k in range(k_cap):
+            jk = int(c_idx_row[k])
+            if jk < 0 or jk >= t_idx or jk >= n_past:
+                continue
+            sk = float(c_sim_row[k])
+            if k > 0 and sk < near_thresh:
+                continue
+            score = 0
+            m_star = -1
+            if has_t1 and jk >= 1:
+                pj1 = int(past_arrow_codes[jk - 1])
+                q0 = prev1_t == pj1
+                q1 = prev1_t == int(mirror_tbl[1, pj1])
+                q2 = prev1_t == int(mirror_tbl[2, pj1])
+                q3 = prev1_t == int(mirror_tbl[3, pj1])
+                if has_t2 and jk >= 2:
+                    pj2 = int(past_arrow_codes[jk - 2])
+                    if q0 and prev2_t == pj2:
+                        score, m_star = 3, 0
+                    elif q1 and prev2_t == int(mirror_tbl[1, pj2]):
+                        score, m_star = 3, 1
+                    elif q2 and prev2_t == int(mirror_tbl[2, pj2]):
+                        score, m_star = 3, 2
+                    elif q3 and prev2_t == int(mirror_tbl[3, pj2]):
+                        score, m_star = 3, 3
+                if score == 0:
+                    if q0:
+                        score, m_star = 2, 0
+                    elif q1:
+                        score, m_star = 2, 1
+                    elif q2:
+                        score, m_star = 1, 2
+                    elif q3:
+                        score, m_star = 1, 3
+            if score > best_score:
+                best_score = score
+                best_m = m_star
+                best_j = jk
+                best_sim = sk
+                best_lag = float(c_lag_row[k])
+    elif has_t1 and j_audio >= 1:
+        if has_t2 and j_audio >= 2:
+            if p1_0 and out[40] > 0.0:
+                best_m = 0
+            elif p1_1 and out[41] > 0.0:
+                best_m = 1
+            elif p1_2 and prev2_t == int(
+                mirror_tbl[2, int(past_arrow_codes[j_audio - 2])]
+            ):
+                best_m = 2
+            elif p1_3 and prev2_t == int(
+                mirror_tbl[3, int(past_arrow_codes[j_audio - 2])]
+            ):
+                best_m = 3
+        if best_m < 0:
+            if p1_0:
+                best_m = 0
+            elif p1_1:
+                best_m = 1
+            elif p1_2:
+                best_m = 2
+            elif p1_3:
+                best_m = 3
 
     apply_m = best_m if best_m >= 0 else 0
-    aligned_code = int(constants.MIRROR_TABLES[apply_m, int(past_arrow_codes[best_j])])
-    aligned_lr_code = int(constants.MIRROR_TABLES[1, aligned_code])
+    aligned_code = int(mirror_tbl[apply_m, int(past_arrow_codes[best_j])])
+    aligned_lr_code = int(mirror_tbl[1, aligned_code])
 
+    bs_scaled = (best_sim - min_sim_f) / denom
     out[44] = 1.0
-    out[45] = 1.0 if best_j != j_audio else 0.0
-    out[46] = _scale_sim(best_sim, min_sim)
-    out[47] = _scale_lag(best_lag)
-    out[48:64] = constants.BAG_OF_ARROWS_TABLE[aligned_code, :16]
-    out[64:80] = constants.BAG_OF_ARROWS_TABLE[aligned_lr_code, :16]
+    if best_j != j_audio:
+        out[45] = 1.0
+    out[46] = 0.0 if bs_scaled <= 0.0 else (1.0 if bs_scaled >= 1.0 else bs_scaled)
+    out[47] = (
+        0.0 if best_lag <= 0.0 else min(1.0, math.log1p(best_lag) * _INV_LOG1P_256)
+    )
+    out[48:64] = _BAG_OF_ARROWS_16[aligned_code]
+    out[64:80] = _BAG_OF_ARROWS_16[aligned_lr_code]
     if best_m >= 0:
         out[80 + best_m] = 1.0
     return out
@@ -744,8 +822,8 @@ def compute_motif_features_sequence(
     out[v_t, 0] = 1.0
     out[v_t, 1] = sim_scaled
     out[v_t, 2] = lag_scaled
-    out[v_t, 3:19] = constants.BAG_OF_ARROWS_TABLE[code_j, :16]
-    out[v_t, 19:35] = constants.BAG_OF_ARROWS_TABLE[lr_code_j, :16]
+    out[v_t, 3:19] = _BAG_OF_ARROWS_16[code_j]
+    out[v_t, 19:35] = _BAG_OF_ARROWS_16[lr_code_j]
 
     prev_valid = (v_t >= 1) & (v_j >= 1)
     if np.any(prev_valid):
@@ -865,10 +943,10 @@ def compute_motif_features_sequence(
         np.float32
     )
     out[v_t, 47] = np.clip(
-        np.log1p(np.maximum(0.0, best_lag)) / np.log1p(256.0), 0.0, 1.0
+        np.log1p(np.maximum(0.0, best_lag)) * _INV_LOG1P_256, 0.0, 1.0
     ).astype(np.float32)
-    out[v_t, 48:64] = constants.BAG_OF_ARROWS_TABLE[aligned_code, :16]
-    out[v_t, 64:80] = constants.BAG_OF_ARROWS_TABLE[aligned_lr_code, :16]
+    out[v_t, 48:64] = _BAG_OF_ARROWS_16[aligned_code]
+    out[v_t, 64:80] = _BAG_OF_ARROWS_16[aligned_lr_code]
     has_m = best_m >= 0
     if np.any(has_m):
         out[v_t[has_m], 80 + best_m[has_m]] = 1.0

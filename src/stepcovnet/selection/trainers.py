@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import pathlib
@@ -36,6 +37,7 @@ def _iter_prefetched_batches(
     is_ddcl: bool,
     include_future_rhythm: bool = False,
     include_step_audio: bool = True,
+    teacher_bundle: datasets.TeacherKdBundle | None = None,
     pin_memory: bool,
     prefetch_size: int = 4,
 ) -> Iterator[dict[str, torch.Tensor]]:
@@ -55,6 +57,7 @@ def _iter_prefetched_batches(
         include_future_rhythm: Include ``future_rhythm`` features for DDCL.
         include_step_audio: Include per-step raw audio windows in sequence
             batches (disabled for ``ddc_lstm``, which only consumes ``aux``).
+        teacher_bundle: Optional offline teacher KD bundle for distillation.
         pin_memory: Pin host tensors for faster async H2D copies on CUDA.
         prefetch_size: Maximum queued batches ahead of the GPU loop.
 
@@ -81,6 +84,7 @@ def _iter_prefetched_batches(
                         rng,
                         chart_weights=train_weights,
                         include_future_rhythm=include_future_rhythm,
+                        teacher_bundle=teacher_bundle,
                     )
                     if is_ddcl
                     else datasets.sample_sequence_batch(
@@ -89,6 +93,7 @@ def _iter_prefetched_batches(
                         rng,
                         chart_weights=train_weights,
                         include_step_audio=include_step_audio,
+                        teacher_bundle=teacher_bundle,
                     )
                 )
                 tensors = {
@@ -235,6 +240,35 @@ def _load_init_weights(model: nn.Module, init_weights_path: str) -> None:
     )
 
 
+def _build_adamw_optimizer(
+    model: nn.Module,
+    run_cfg: config.SelectionRunConfig,
+    target_device: torch.device,
+) -> torch.optim.AdamW:
+    """Construct ``AdamW`` using ``fused=True`` on CUDA when supported."""
+    params = [p for p in model.parameters() if p.requires_grad]
+    base_kwargs: dict[str, Any] = {
+        "lr": float(run_cfg.learning_rate),
+        "weight_decay": float(run_cfg.weight_decay),
+    }
+    if target_device.type == "cuda":
+        sig_params = inspect.signature(torch.optim.AdamW.__init__).parameters
+        all_cuda_fp = bool(params) and all(
+            p.is_cuda and p.is_floating_point() for p in params
+        )
+        if "fused" in sig_params and all_cuda_fp:
+            try:
+                return torch.optim.AdamW(params, **base_kwargs, fused=True)
+            except (RuntimeError, TypeError):
+                pass
+        if "foreach" in sig_params:
+            try:
+                return torch.optim.AdamW(params, **base_kwargs, foreach=True)
+            except (RuntimeError, TypeError):
+                pass
+    return torch.optim.AdamW(params, **base_kwargs)
+
+
 def _forward_step_loss(
     train_model: nn.Module,
     *,
@@ -247,6 +281,7 @@ def _forward_step_loss(
     ddcl_kwargs: dict[str, Any],
     valid_t: torch.Tensor | None,
     aud_t: torch.Tensor | None,
+    teacher_probs_t: torch.Tensor | None,
     mc_cfg: config.SelectionModelConfig,
     run_cfg: config.SelectionRunConfig,
     global_step: int,
@@ -265,6 +300,8 @@ def _forward_step_loss(
         ddcl_kwargs: Optional DDCL audio/future-rhythm keyword tensors.
         valid_t: Optional ITGPT validity mask on target device.
         aud_t: Optional ITGPT step audio tensor on target device.
+        teacher_probs_t: Optional offline teacher class distributions on target
+            device for KD KL regularization.
         mc_cfg: Model configuration.
         run_cfg: Run configuration.
         global_step: Current global optimizer step.
@@ -321,6 +358,14 @@ def _forward_step_loss(
             targets_t,
             class_weights=run_cfg.note_kind_class_weights or None,
         )
+    kd_w = float(run_cfg.kd_kl_weight)
+    if kd_w > 0.0 and teacher_probs_t is not None:
+        t_loss = t_loss + kd_w * losses.selection_kd_kl(
+            out["logits"],
+            teacher_probs_t,
+            targets_t,
+            temperature=run_cfg.kd_temperature,
+        )
     return out["logits"], t_loss, s0_loss
 
 
@@ -365,6 +410,38 @@ def train_selection(
     val_charts = datasets.load_selection_split(ds_cfg, split="val")
     train_weights = datasets.chart_sampling_weights(train_charts)
 
+    teacher_bundle: datasets.TeacherKdBundle | None = None
+    if float(run_cfg.kd_kl_weight) > 0.0:
+        if not run_cfg.kd_teacher_logits_path:
+            raise ValueError(
+                "kd_teacher_logits_path must be non-empty when kd_kl_weight > 0"
+            )
+        teacher_bundle = datasets.load_teacher_kd_bundle(run_cfg.kd_teacher_logits_path)
+        matched_kd = 0
+        for chart in train_charts:
+            kd_entry = teacher_bundle.get(chart.song_key, chart.difficulty)
+            if kd_entry is not None:
+                if kd_entry.n_steps != chart.n_steps:
+                    raise ValueError(
+                        f"KD step count mismatch for ({chart.song_key}, "
+                        f"{chart.difficulty}): chart has {chart.n_steps}, "
+                        f"teacher bundle has {kd_entry.n_steps}"
+                    )
+                matched_kd += 1
+        if matched_kd == 0:
+            raise ValueError(
+                "No training charts matched teacher KD bundle: "
+                f"{run_cfg.kd_teacher_logits_path}"
+            )
+        print(
+            f"[selection] teacher KD bundle: matched {matched_kd}/{len(train_charts)} "
+            f"train charts (top_k={teacher_bundle.top_k}, k4_tta={teacher_bundle.k4_tta}, "
+            f"T={run_cfg.kd_temperature}, weight={run_cfg.kd_kl_weight})",
+            flush=True,
+        )
+
+    datasets.precompute_selection_aux(train_charts, ds_cfg)
+
     out_dir = (
         pathlib.Path(run_cfg.model_output_dir)
         if run_cfg.model_output_dir
@@ -396,13 +473,7 @@ def train_selection(
         if run_cfg.use_ema
         else None
     )
-    optimizer_kwargs: dict[str, Any] = {
-        "lr": float(run_cfg.learning_rate),
-        "weight_decay": float(run_cfg.weight_decay),
-    }
-    if target_device.type == "cuda":
-        optimizer_kwargs["fused"] = True
-    optimizer = torch.optim.AdamW(model.parameters(), **optimizer_kwargs)
+    optimizer = _build_adamw_optimizer(model, run_cfg, target_device)
 
     log_dir = pathlib.Path(run_cfg.log_dir) if run_cfg.log_dir else out_dir / "tb"
     writer = runtime.create_summary_writer(log_dir)
@@ -475,6 +546,7 @@ def train_selection(
                 is_ddcl=is_ddcl,
                 include_future_rhythm=mc_cfg.use_ddcl_future_rhythm,
                 include_step_audio=is_itgpt,
+                teacher_bundle=teacher_bundle,
                 pin_memory=pin_mem,
             )
             for batch in batch_iter:
@@ -538,6 +610,11 @@ def train_selection(
                     if amp_dtype is None:
                         aud_dev = aud_dev.float()
                     aud_t = aud_dev
+                teacher_probs_t = (
+                    batch["teacher_probs"].to(target_device, non_blocking=True)
+                    if "teacher_probs" in batch
+                    else None
+                )
 
                 optimizer.zero_grad(set_to_none=True)
                 with runtime.autocast_context(target_device, amp_dtype):
@@ -553,6 +630,7 @@ def train_selection(
                             ddcl_kwargs=ddcl_kwargs,
                             valid_t=valid_t,
                             aud_t=aud_t,
+                            teacher_probs_t=teacher_probs_t,
                             mc_cfg=mc_cfg,
                             run_cfg=run_cfg,
                             global_step=global_step,
@@ -569,6 +647,7 @@ def train_selection(
                             ddcl_kwargs=ddcl_kwargs,
                             valid_t=valid_t,
                             aud_t=aud_t,
+                            teacher_probs_t=teacher_probs_t,
                             mc_cfg=mc_cfg,
                             run_cfg=run_cfg,
                             global_step=global_step,
@@ -589,6 +668,7 @@ def train_selection(
                             ddcl_kwargs=ddcl_kwargs,
                             valid_t=valid_t,
                             aud_t=aud_t,
+                            teacher_probs_t=teacher_probs_t,
                             mc_cfg=mc_cfg,
                             run_cfg=run_cfg,
                             global_step=global_step,
@@ -626,6 +706,7 @@ def train_selection(
                         ddcl_kwargs,
                         valid_t,
                         aud_t,
+                        teacher_probs_t,
                     )
 
             if is_tpu:

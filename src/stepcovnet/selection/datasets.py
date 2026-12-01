@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import json
 import os
 import pathlib
 import threading
@@ -11,13 +12,13 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
+import torch
 
 from stepcovnet import ssl_features
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddc import features as ddc_features
-from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.selection import config, constants, hold_state, motif
 
 
@@ -137,11 +138,38 @@ class SelectionChart:
         repr=False,
         compare=False,
     )
+    _mirrored_codes_cache: dict[int, np.ndarray] = dataclasses.field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     @property
     def n_steps(self) -> int:
         """Number of placed steps in this chart."""
         return int(self.arrow_codes.shape[0])
+
+    def get_mirrored_arrow_codes(self, mirror_mode: int) -> np.ndarray:
+        """Return ``arrow_codes`` mirrored by ``mirror_mode``, cached per chart.
+
+        Args:
+            mirror_mode: Mirror symmetry id in ``0..3``.
+
+        Returns:
+            Read-only mirrored int64 array of shape ``(N,)``.
+        """
+        mode_i = int(mirror_mode)
+        cached = self._mirrored_codes_cache.get(mode_i)
+        if cached is not None:
+            return cached
+        if mode_i == 0:
+            arr = np.asarray(self.arrow_codes, dtype=np.int64)
+        else:
+            arr = hold_state.mirror_arrow_codes(self.arrow_codes, mode_i)
+            arr.setflags(write=False)
+        self._mirrored_codes_cache[mode_i] = arr
+        return arr
 
     def load_song_audio(self) -> np.ndarray | None:
         """Load the full-song 100 Hz audio array.
@@ -342,6 +370,9 @@ def _compute_chart_beats(
 ) -> np.ndarray:
     """Convert sorted step timestamps to beat positions using SM timing.
 
+    Vectorized equivalent of :func:`stepcovnet.ddcl.slots.time_to_beat` over
+    all chart steps.
+
     Args:
         times_sec: 1D step timestamps in seconds.
         offset_sec: Simfile ``#OFFSET``.
@@ -349,15 +380,67 @@ def _compute_chart_beats(
 
     Returns:
         Float64 array of beat positions ``(N,)``.
+
+    Raises:
+        ValueError: If ``bpm_segments`` is empty or contains non-positive BPM.
     """
     if times_sec.size == 0:
         return np.zeros(0, dtype=np.float64)
-    return np.asarray(
-        [
-            ddcl_slots.time_to_beat(float(t), offset_sec, bpm_segments)
-            for t in times_sec
-        ],
-        dtype=np.float64,
+    if not bpm_segments:
+        raise ValueError("bpm_segments must be non-empty")
+
+    ordered = tuple(sorted(bpm_segments, key=lambda item: item.start_beat))
+    cursor = 0.0
+    bpm = float(ordered[0].bpm)
+    next_idx = 0
+    while next_idx < len(ordered) and ordered[next_idx].start_beat <= cursor + 1e-12:
+        bpm = float(ordered[next_idx].bpm)
+        next_idx += 1
+    if bpm <= 0.0:
+        raise ValueError(f"BPM must be positive, got {bpm}")
+
+    times = np.asarray(times_sec, dtype=np.float64)
+    rem = times + float(offset_sec)
+    if next_idx >= len(ordered):
+        return np.where(rem > 1e-12, rem * (bpm / 60.0), 0.0)
+
+    seg_rem_start: list[float] = []
+    seg_rem_end: list[float] = []
+    seg_beat_start: list[float] = []
+    seg_bpm: list[float] = []
+    rem_acc = 0.0
+    while True:
+        next_change = (
+            float(ordered[next_idx].start_beat) if next_idx < len(ordered) else np.inf
+        )
+        span_sec = (next_change - cursor) * 60.0 / bpm
+        seg_rem_start.append(rem_acc)
+        seg_rem_end.append(rem_acc + span_sec)
+        seg_beat_start.append(cursor)
+        seg_bpm.append(bpm)
+        if next_idx >= len(ordered):
+            break
+        rem_acc += span_sec
+        cursor = next_change
+        bpm = float(ordered[next_idx].bpm)
+        if bpm <= 0.0:
+            raise ValueError(f"BPM must be positive, got {bpm}")
+        next_idx += 1
+
+    seg_rem_end_arr = np.asarray(seg_rem_end, dtype=np.float64)
+    seg_rem_start_arr = np.asarray(seg_rem_start, dtype=np.float64)
+    seg_beat_start_arr = np.asarray(seg_beat_start, dtype=np.float64)
+    seg_bpm_arr = np.asarray(seg_bpm, dtype=np.float64)
+    seg_idx = np.clip(
+        np.searchsorted(seg_rem_end_arr, rem - 1e-12, side="left"),
+        0,
+        len(seg_bpm) - 1,
+    )
+    return np.where(
+        rem > 1e-12,
+        seg_beat_start_arr[seg_idx]
+        + (rem - seg_rem_start_arr[seg_idx]) * (seg_bpm_arr[seg_idx] / 60.0),
+        0.0,
     )
 
 
@@ -489,7 +572,7 @@ def build_aux_features(
             audio_corruption=mode_corr,
             corruption_seed=corruption_seed,
         )
-        mirrored_codes = hold_state.mirror_arrow_codes(chart.arrow_codes, mirror_mode)
+        mirrored_codes = chart.get_mirrored_arrow_codes(mirror_mode)
         motif_feats = motif.compute_motif_features_sequence(
             mirrored_codes,
             motif_idx,
@@ -803,6 +886,246 @@ def load_selection_split(
     return charts
 
 
+@dataclasses.dataclass(frozen=True)
+class TeacherChartDistribution:
+    """Compact offline teacher distribution for one chart.
+
+    Attributes:
+        n_steps: Number of chart steps ``N``.
+        probs: Float16 array of probabilities, shaped ``(N, K)`` when
+            ``top_k_indices`` is provided or ``(N, 256)`` when full.
+        top_k_indices: Optional uint8 class index array ``(N, K)`` when stored
+            in compact top-K mode.
+    """
+
+    n_steps: int
+    probs: np.ndarray
+    top_k_indices: np.ndarray | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class TeacherKdBundle:
+    """Offline cached teacher distributions keyed by ``(song_key, difficulty)``.
+
+    Attributes:
+        charts: Mapping from ``(song_key, lowercase_difficulty)`` to
+            :class:`TeacherChartDistribution`.
+        top_k: Stored top-K count (``256`` when full distributions are stored).
+        temperature: Teacher caching softmax temperature (normally ``1.0``).
+        k4_tta: Whether 4-way Klein-4 TTA averaging was used.
+        blend_mode: Teacher ensemble blend mode (``"probs"`` or ``"logits"``).
+    """
+
+    charts: dict[tuple[str, str], TeacherChartDistribution]
+    top_k: int = constants.N_ARROW_CLASSES
+    temperature: float = 1.0
+    k4_tta: bool = False
+    blend_mode: str = "probs"
+
+    def get(self, song_key: str, difficulty: str) -> TeacherChartDistribution | None:
+        """Look up cached teacher entry for ``(song_key, difficulty)``."""
+        return self.charts.get((str(song_key), str(difficulty).strip().lower()))
+
+
+def load_teacher_kd_bundle(path: str | pathlib.Path) -> TeacherKdBundle:
+    """Load an offline teacher KD bundle from ``.npz`` or ``.pt``.
+
+    Args:
+        path: Path to a bundle saved by ``scripts/cache_selection_teacher_logits.py``.
+
+    Returns:
+        Loaded :class:`TeacherKdBundle`.
+
+    Raises:
+        FileNotFoundError: If ``path`` does not exist.
+        ValueError: If the bundle format or tensor shapes are invalid.
+    """
+    bundle_path = pathlib.Path(path)
+    if not bundle_path.is_file():
+        raise FileNotFoundError(f"Teacher KD bundle not found: {bundle_path}")
+
+    charts: dict[tuple[str, str], TeacherChartDistribution] = {}
+    if bundle_path.suffix.lower() == ".npz":
+        with np.load(bundle_path, allow_pickle=False) as archive:
+            if "__meta__" not in archive:
+                raise ValueError(f"Missing __meta__ in KD .npz bundle: {bundle_path}")
+            meta = json.loads(str(archive["__meta__"].item()))
+            if meta.get("format") != "stepcovnet_teacher_kd_v1":
+                raise ValueError(
+                    f"Unsupported KD bundle format in {bundle_path}: {meta.get('format')!r}"
+                )
+            keys = meta.get("keys", [])
+            for idx, pair in enumerate(keys):
+                if len(pair) != 2:
+                    raise ValueError(
+                        f"Malformed chart key entry {pair!r} in {bundle_path}"
+                    )
+                song_k, diff_k = str(pair[0]), str(pair[1]).strip().lower()
+                prob_arr = np.asarray(archive[f"prob_{idx}"], dtype=np.float16)
+                idx_key = f"idx_{idx}"
+                top_idx = (
+                    np.asarray(archive[idx_key], dtype=np.uint8)
+                    if idx_key in archive
+                    else None
+                )
+                charts[(song_k, diff_k)] = TeacherChartDistribution(
+                    n_steps=int(prob_arr.shape[0]),
+                    probs=prob_arr,
+                    top_k_indices=top_idx,
+                )
+        return TeacherKdBundle(
+            charts=charts,
+            top_k=int(meta.get("top_k", constants.N_ARROW_CLASSES)),
+            temperature=float(meta.get("temperature", 1.0)),
+            k4_tta=bool(meta.get("k4_tta", False)),
+            blend_mode=str(meta.get("blend_mode", "probs")),
+        )
+
+    payload = torch.load(bundle_path, map_location="cpu", weights_only=False)
+    if (
+        not isinstance(payload, dict)
+        or payload.get("format") != "stepcovnet_teacher_kd_v1"
+    ):
+        raise ValueError(f"Not a valid stepcovnet_teacher_kd_v1 bundle: {bundle_path}")
+    raw_charts = payload.get("charts", {})
+    for key, entry in raw_charts.items():
+        if not isinstance(key, tuple) or len(key) != 2:
+            raise ValueError(f"Malformed chart key {key!r} in {bundle_path}")
+        song_k, diff_k = str(key[0]), str(key[1]).strip().lower()
+        if "probs" in entry:
+            prob_arr = np.asarray(entry["probs"].cpu().numpy(), dtype=np.float16)
+            top_idx = None
+        else:
+            prob_arr = np.asarray(entry["top_k_probs"].cpu().numpy(), dtype=np.float16)
+            top_idx = np.asarray(entry["top_k_indices"].cpu().numpy(), dtype=np.uint8)
+        charts[(song_k, diff_k)] = TeacherChartDistribution(
+            n_steps=int(prob_arr.shape[0]),
+            probs=prob_arr,
+            top_k_indices=top_idx,
+        )
+    return TeacherKdBundle(
+        charts=charts,
+        top_k=int(payload.get("top_k", constants.N_ARROW_CLASSES)),
+        temperature=float(payload.get("temperature", 1.0)),
+        k4_tta=bool(payload.get("k4_tta", False)),
+        blend_mode=str(payload.get("blend_mode", "probs")),
+    )
+
+
+def _expand_teacher_probs(
+    prob_sub: np.ndarray,
+    idx_sub: np.ndarray | None,
+    *,
+    mirror_mode: int = 0,
+) -> np.ndarray:
+    """Reconstruct dense ``(L, 256)`` float32 probs and apply Klein-4 mirror."""
+    length = int(prob_sub.shape[0])
+    if length == 0:
+        return np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+
+    probs_f32 = np.asarray(prob_sub, dtype=np.float32)
+    if idx_sub is None:
+        dense = np.clip(probs_f32, 0.0, None)
+    else:
+        idx_i64 = np.asarray(idx_sub, dtype=np.int64)
+        k = int(idx_i64.shape[1])
+        rem_classes = constants.N_ARROW_CLASSES - k
+        if rem_classes > 0:
+            rem_mass = np.maximum(0.0, 1.0 - probs_f32.sum(axis=-1, keepdims=True))
+            tail = rem_mass / float(rem_classes)
+            dense = np.broadcast_to(tail, (length, constants.N_ARROW_CLASSES)).copy()
+        else:
+            dense = np.zeros((length, constants.N_ARROW_CLASSES), dtype=np.float32)
+        rows = np.arange(length, dtype=np.int64)[:, np.newaxis]
+        dense[rows, idx_i64] = np.clip(probs_f32, 0.0, None)
+
+    row_sum = dense.sum(axis=-1, keepdims=True)
+    dense = np.where(row_sum > 0.0, dense / np.maximum(row_sum, 1e-12), 0.0).astype(
+        np.float32, copy=False
+    )
+    return hold_state.mirror_class_distribution(dense, mirror_mode)
+
+
+def slice_teacher_probs(
+    entry: TeacherChartDistribution,
+    start: int,
+    end: int,
+    *,
+    mirror_mode: int = 0,
+) -> np.ndarray:
+    """Reconstruct ``(end - start, 256)`` teacher probs with mirror permutation."""
+    prob_sub = entry.probs[start:end]
+    idx_sub = (
+        entry.top_k_indices[start:end] if entry.top_k_indices is not None else None
+    )
+    return _expand_teacher_probs(prob_sub, idx_sub, mirror_mode=mirror_mode)
+
+
+def gather_teacher_probs(
+    entry: TeacherChartDistribution,
+    step_indices: np.ndarray,
+    *,
+    mirror_mode: int = 0,
+) -> np.ndarray:
+    """Reconstruct ``(len(step_indices), 256)`` teacher probs with mirror perm."""
+    idx_arr = np.asarray(step_indices, dtype=np.int64).reshape(-1)
+    prob_sub = entry.probs[idx_arr]
+    idx_sub = entry.top_k_indices[idx_arr] if entry.top_k_indices is not None else None
+    return _expand_teacher_probs(prob_sub, idx_sub, mirror_mode=mirror_mode)
+
+
+def precompute_selection_aux(
+    charts: Sequence[SelectionChart],
+    dataset_config: config.SelectionDatasetConfig,
+    *,
+    max_aux_cache_bytes: int = 512 * 1024 * 1024,
+) -> None:
+    """Pre-warm song audio-derived caches and safe aux matrices sequentially.
+
+    Iterates ``charts`` in order so multi-difficulty charts for the same song
+    hit the bounded ``_SongAudioCache`` sequentially instead of thrashing on
+    random epoch-1 sampling. Precomputes ``mert_accent`` and ``motif_index``
+    always when enabled (low memory), and precomputes ``build_aux_features``
+    when the estimated cache fits within ``max_aux_cache_bytes``.
+
+    Args:
+        charts: Loaded training charts.
+        dataset_config: Dataset configuration.
+        max_aux_cache_bytes: Host RAM cap for eagerly caching per-chart aux
+            matrices across active mirror modes (default ``512 MiB``).
+    """
+    if not charts:
+        return
+    modes = (
+        tuple(dataset_config.mirror_modes) if dataset_config.mirror_augment else (0,)
+    )
+    for chart in charts:
+        for mode in modes:
+            chart.get_mirrored_arrow_codes(mode)
+        if dataset_config.use_mert_accent_input:
+            chart.get_mert_accent_features(radius=dataset_config.audio_radius)
+        if dataset_config.use_motif_input:
+            chart.get_motif_index(
+                min_lag_beats=dataset_config.motif_min_lag_beats,
+                min_sim=dataset_config.motif_min_sim,
+                top_k=dataset_config.active_motif_top_k,
+                fallback_min_lag_beats=dataset_config.active_motif_fallback_min_lag_beats,
+            )
+
+    total_steps = sum(c.n_steps for c in charts)
+    bytes_per_mode = total_steps * dataset_config.aux_dim * 4
+    if bytes_per_mode * len(modes) <= int(max_aux_cache_bytes):
+        warm_modes = modes
+    elif bytes_per_mode <= int(max_aux_cache_bytes):
+        warm_modes = (0,)
+    else:
+        warm_modes = ()
+
+    for chart in charts:
+        for mode in warm_modes:
+            build_aux_features(chart, dataset_config, mirror_mode=mode)
+
+
 def sample_sequence_batch(
     charts: Sequence[SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
@@ -811,12 +1134,14 @@ def sample_sequence_batch(
     batch_size: int | None = None,
     chart_weights: np.ndarray | None = None,
     include_step_audio: bool = True,
+    teacher_bundle: TeacherKdBundle | None = None,
 ) -> dict[str, np.ndarray]:
     """Sample a causal sequence mini-batch for DDC LSTM or ITGPT Transformer.
 
     Each sampled window covers up to ``context_len`` contiguous placed steps
     from a chart, with optional 4-way panel mirror augmentation applied
-    consistently to previous tokens, targets, and hold-state aux features.
+    consistently to previous tokens, targets, hold-state aux features, and
+    optional offline teacher distributions.
 
     Args:
         charts: Training charts.
@@ -827,11 +1152,13 @@ def sample_sequence_batch(
         include_step_audio: When False, skip gathering raw per-step audio
             windows (used by ``ddc_lstm``, which only consumes ``aux`` even when
             MERT is loaded to compute motif/accent aux features).
+        teacher_bundle: Optional offline teacher KD bundle for distillation.
 
     Returns:
         Dictionary with ``prev_tokens`` ``(B, L)``, ``aux`` ``(B, L, A)``,
-        ``targets`` ``(B, L)``, ``valid_mask`` ``(B, L)``, and optional
-        ``step_audio`` ``(B, L, W, ...)``.
+        ``targets`` ``(B, L)``, ``valid_mask`` ``(B, L)``, optional
+        ``step_audio`` ``(B, L, W, ...)``, and optional ``teacher_probs``
+        ``(B, L, 256)``.
     """
     bs = int(batch_size or dataset_config.batch_size)
     ctx = int(dataset_config.context_len)
@@ -842,11 +1169,16 @@ def sample_sequence_batch(
     targets = np.full((bs, ctx), -100, dtype=np.int64)
     aux = np.zeros((bs, ctx, dataset_config.aux_dim), dtype=np.float32)
     valid_mask = np.zeros((bs, ctx), dtype=np.bool_)
+    teacher_probs = (
+        np.zeros((bs, ctx, constants.N_ARROW_CLASSES), dtype=np.float32)
+        if teacher_bundle is not None
+        else None
+    )
 
     use_audio = bool(include_step_audio) and (
         dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
     )
-    audio_list: list[np.ndarray] = []
+    step_audio_buf: np.ndarray | None = None
 
     for b_idx, c_idx in enumerate(indices):
         chart = charts[int(c_idx)]
@@ -856,7 +1188,7 @@ def sample_sequence_batch(
             if dataset_config.mirror_augment
             else 0
         )
-        codes = hold_state.mirror_arrow_codes(chart.arrow_codes, mode)
+        codes = chart.get_mirrored_arrow_codes(mode)
         chart_aux = build_aux_features(chart, dataset_config, mirror_mode=mode)
 
         if n <= ctx:
@@ -878,6 +1210,13 @@ def sample_sequence_batch(
         aux[b_idx, :length] = chart_aux[start:end]
         valid_mask[b_idx, :length] = True
 
+        if teacher_probs is not None and teacher_bundle is not None:
+            kd_entry = teacher_bundle.get(chart.song_key, chart.difficulty)
+            if kd_entry is not None:
+                teacher_probs[b_idx, :length] = slice_teacher_probs(
+                    kd_entry, start, end, mirror_mode=mode
+                )
+
         if use_audio:
             song_audio = chart.load_song_audio()
             assert song_audio is not None
@@ -886,10 +1225,12 @@ def sample_sequence_batch(
                 chart.times_sec[start:end],
                 radius=dataset_config.audio_radius,
             )
-            if length < ctx:
-                pad_width = [(0, ctx - length)] + [(0, 0)] * (step_aud.ndim - 1)
-                step_aud = np.pad(step_aud, pad_width, mode="constant")
-            audio_list.append(step_aud)
+            if step_audio_buf is None:
+                step_audio_buf = np.zeros(
+                    (bs, ctx, *step_aud.shape[1:]), dtype=step_aud.dtype
+                )
+            assert step_audio_buf is not None
+            step_audio_buf[b_idx, :length] = step_aud
 
     batch: dict[str, np.ndarray] = {
         "prev_tokens": prev_tokens,
@@ -897,8 +1238,10 @@ def sample_sequence_batch(
         "targets": targets,
         "valid_mask": valid_mask,
     }
-    if use_audio:
-        batch["step_audio"] = np.stack(audio_list, axis=0)
+    if step_audio_buf is not None:
+        batch["step_audio"] = step_audio_buf
+    if teacher_probs is not None:
+        batch["teacher_probs"] = teacher_probs
     return batch
 
 
@@ -949,6 +1292,7 @@ def build_ddcl_step_examples(
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
     include_future_rhythm: bool = False,
+    teacher_bundle: TeacherKdBundle | None = None,
 ) -> dict[str, np.ndarray]:
     """Build DDCL single-step examples for specified ``step_indices`` in one chart.
 
@@ -967,6 +1311,8 @@ def build_ddcl_step_examples(
         future placement-known rhythm scalars ``[delta_beat_prev,
         delta_beat_next, beat_phase]`` for ``[t + K - 1 .. t]``.
       - ``targets`` ``(M,)``: target arrow classes at ``step_indices``.
+      - ``teacher_probs`` ``(M, 256)`` (when ``teacher_bundle`` is provided):
+        mirrored teacher probability distributions at ``step_indices``.
 
     Args:
         chart: Source chart.
@@ -976,6 +1322,7 @@ def build_ddcl_step_examples(
         audio_corruption: Grounding corruption mode for chart step audio.
         corruption_seed: Seed for ``"shuffle"`` corruption.
         include_future_rhythm: Include ``future_rhythm`` ``(M, K, 3)`` tensor.
+        teacher_bundle: Optional offline teacher KD bundle for distillation.
 
     Returns:
         Dictionary of NumPy arrays ready for :class:`DdclSelectionModel`.
@@ -986,7 +1333,7 @@ def build_ddcl_step_examples(
     k_steps = int(dataset_config.ddcl_audio_steps)
     n = chart.n_steps
 
-    codes = hold_state.mirror_arrow_codes(chart.arrow_codes, mirror_mode)
+    codes = chart.get_mirrored_arrow_codes(mirror_mode)
     chart_aux = build_aux_features(
         chart,
         dataset_config,
@@ -1080,6 +1427,17 @@ def build_ddcl_step_examples(
     if include_future_rhythm:
         out["future_rhythm"] = build_ddcl_future_rhythm(chart, idx_arr, k_steps)
 
+    if teacher_bundle is not None:
+        kd_entry = teacher_bundle.get(chart.song_key, chart.difficulty)
+        if kd_entry is not None:
+            out["teacher_probs"] = gather_teacher_probs(
+                kd_entry, idx_arr, mirror_mode=mirror_mode
+            )
+        else:
+            out["teacher_probs"] = np.zeros(
+                (m, constants.N_ARROW_CLASSES), dtype=np.float32
+            )
+
     return out
 
 
@@ -1091,6 +1449,7 @@ def sample_ddcl_batch(
     batch_size: int | None = None,
     chart_weights: np.ndarray | None = None,
     include_future_rhythm: bool = False,
+    teacher_bundle: TeacherKdBundle | None = None,
 ) -> dict[str, np.ndarray]:
     """Sample a mini-batch of DDCL step-selection training targets across charts.
 
@@ -1101,6 +1460,7 @@ def sample_ddcl_batch(
         batch_size: Number of target steps per batch.
         chart_weights: Optional sampling probabilities over ``charts``.
         include_future_rhythm: Include ``future_rhythm`` ``(B, K, 3)`` tensor.
+        teacher_bundle: Optional offline teacher KD bundle for distillation.
 
     Returns:
         Concatenated batch dictionary for :class:`DdclSelectionModel`.
@@ -1129,6 +1489,7 @@ def sample_ddcl_batch(
                 dataset_config,
                 mirror_mode=mode,
                 include_future_rhythm=include_future_rhythm,
+                teacher_bundle=teacher_bundle,
             )
         )
 

@@ -64,6 +64,39 @@ def mirror_panel_features(features: np.ndarray, mode: int) -> np.ndarray:
     return features[..., perm]
 
 
+def mirror_class_distribution(probs: np.ndarray, mode: int) -> np.ndarray:
+    """Permute a 256-class probability or logit distribution under mirror ``mode``.
+
+    Because every Klein-4 symmetry in ``MIRROR_TABLES`` is an involution,
+    gathering along ``MIRROR_TABLES[mode]`` satisfies
+    ``out[..., MIRROR_TABLES[mode, c]] == probs[..., c]`` for all classes
+    ``c in 0..255``.
+
+    Args:
+        probs: Array whose trailing axis has length ``N_ARROW_CLASSES`` (256).
+        mode: Symmetry id in ``{0, 1, 2, 3}``.
+
+    Returns:
+        Mirrored array with the same shape and dtype as ``probs``.
+
+    Raises:
+        ValueError: If ``mode`` is not in ``MIRROR_MODES`` or trailing axis is not 256.
+    """
+    mode_i = int(mode)
+    if mode_i not in constants.MIRROR_MODES:
+        raise ValueError(
+            f"mirror mode must be in {constants.MIRROR_MODES}, got {mode_i}"
+        )
+    arr = np.asarray(probs)
+    if arr.shape[-1] != constants.N_ARROW_CLASSES:
+        raise ValueError(
+            f"expected trailing class axis {constants.N_ARROW_CLASSES}, got {arr.shape[-1]}"
+        )
+    if mode_i == 0:
+        return arr
+    return arr[..., constants.MIRROR_TABLES[mode_i]]
+
+
 def compute_causal_hold_states(codes: np.ndarray) -> np.ndarray:
     """Compute causal 4-panel ``FREE (0) / HOLDING (1)`` state prior to each step.
 
@@ -79,18 +112,17 @@ def compute_causal_hold_states(codes: np.ndarray) -> np.ndarray:
     arr = np.asarray(codes, dtype=np.int64).reshape(-1)
     n_steps = int(arr.shape[0])
     states = np.zeros((n_steps, constants.N_PANELS), dtype=np.float32)
-    holding = np.zeros((constants.N_PANELS,), dtype=np.int64)
-    for t_idx in range(n_steps):
-        states[t_idx] = (holding > 0).astype(np.float32)
-        code = int(arr[t_idx])
-        if 0 <= code < constants.N_ARROW_CLASSES:
-            digits = constants.ARROW_TO_DIGITS[code]
-            for col in range(constants.N_PANELS):
-                d = int(digits[col])
-                if d == 2:
-                    holding[col] = 1
-                elif d == 3:
-                    holding[col] = 0
+    if n_steps <= 1:
+        return states
+    valid = (arr >= 0) & (arr < constants.N_ARROW_CLASSES)
+    safe = np.where(valid, arr, 0)
+    digits = constants.ARROW_TO_DIGITS[safe]
+    idx = np.arange(n_steps, dtype=np.int64)[:, np.newaxis]
+    is_start = (digits == 2) & valid[:, np.newaxis]
+    is_end = (digits == 3) & valid[:, np.newaxis]
+    last_start = np.maximum.accumulate(np.where(is_start, idx, -1), axis=0)
+    last_end = np.maximum.accumulate(np.where(is_end, idx, -1), axis=0)
+    states[1:] = (last_start[:-1] > last_end[:-1]).astype(np.float32)
     return states
 
 
@@ -257,16 +289,25 @@ def compute_causal_panel_recency(
     beat_arr = np.asarray(beats, dtype=np.float64).reshape(-1)
     n_steps = int(arr.shape[0])
     recency = np.ones((n_steps, constants.N_PANELS), dtype=np.float32)
-    last_active = np.zeros((constants.N_PANELS,), dtype=np.float64)
-    has_active = np.zeros((constants.N_PANELS,), dtype=bool)
-    for t_idx in range(n_steps):
-        cur_beat = float(beat_arr[t_idx])
-        recency[t_idx] = panel_recency_features(
-            last_active, has_active, cur_beat, max_beats=max_beats
-        )
-        last_active, has_active = update_panel_recency_state(
-            last_active, has_active, int(arr[t_idx]), cur_beat
-        )
+    if n_steps <= 1:
+        return recency
+    valid = (arr >= 0) & (arr < constants.N_ARROW_CLASSES)
+    safe = np.where(valid, arr, 0)
+    digits = constants.ARROW_TO_DIGITS[safe]
+    active = ((digits == 1) | (digits == 2)) & valid[:, np.newaxis]
+    ev_beat = np.where(active, beat_arr[:, np.newaxis], -np.inf)
+    last_beat = np.maximum.accumulate(ev_beat, axis=0)
+    prev_beat = last_beat[:-1]
+    has_active = np.isfinite(prev_beat)
+    max_b = float(max_beats)
+    denom = math.log1p(max_b)
+    delta = np.clip(
+        beat_arr[1:, np.newaxis] - np.where(has_active, prev_beat, 0.0),
+        0.0,
+        max_b,
+    )
+    vals = (np.log1p(delta) / denom).astype(np.float32)
+    recency[1:] = np.where(has_active, vals, np.float32(1.0))
     return recency
 
 

@@ -223,6 +223,7 @@ scripts/*
 !scripts/train_itgpt_placement.py
 !scripts/eval_selection.py
 !scripts/eval_selection_ensemble.py
+!scripts/cache_selection_teacher_logits.py
 !scripts/train_selection.py
 !scripts/audio_ablation_ar_onset.py
 !scripts/graduate_ar_tide_overfit.py

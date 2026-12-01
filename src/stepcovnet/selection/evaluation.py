@@ -231,6 +231,7 @@ def predict_chart_logits(
     experiment: config.SelectionExperimentConfig,
     *,
     device: torch.device,
+    mirror_mode: int = 0,
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
     ddcl_batch_size: int = 128,
@@ -242,13 +243,24 @@ def predict_chart_logits(
         chart: Target chart.
         experiment: Matching experiment configuration.
         device: Compute device.
+        mirror_mode: Optional Klein-4 mirror symmetry in ``0..3`` applied to
+            chart arrows and panel-sensitive aux features before inference.
+            Returned logits are aligned with the mirrored arrow classes.
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
         ddcl_batch_size: Step batch size for DDCL per-step evaluation.
 
     Returns:
         Float32 array of shape ``(chart.n_steps, 256)``.
+
+    Raises:
+        ValueError: If ``mirror_mode`` is not in ``constants.MIRROR_MODES``.
     """
+    mode_m = int(mirror_mode)
+    if mode_m not in constants.MIRROR_MODES:
+        raise ValueError(
+            f"mirror_mode must be in {constants.MIRROR_MODES}, got {mirror_mode}"
+        )
     model.eval()
     ds = experiment.dataset
     mc = experiment.model
@@ -272,7 +284,7 @@ def predict_chart_logits(
                 chart,
                 step_idx,
                 ds,
-                mirror_mode=0,
+                mirror_mode=mode_m,
                 audio_corruption=audio_corruption,
                 corruption_seed=corruption_seed,
                 include_future_rhythm=mc.use_ddcl_future_rhythm,
@@ -304,14 +316,15 @@ def predict_chart_logits(
             )
         return all_logits
 
+    codes_m = chart.get_mirrored_arrow_codes(mode_m)
     prev_seq = np.empty((n,), dtype=np.int64)
     prev_seq[0] = constants.START_TOKEN_ID
     if n > 1:
-        prev_seq[1:] = chart.arrow_codes[:-1]
+        prev_seq[1:] = codes_m[:-1]
     aux_seq = datasets.build_aux_features(
         chart,
         ds,
-        mirror_mode=0,
+        mirror_mode=mode_m,
         audio_corruption=audio_corruption,
         corruption_seed=corruption_seed,
     )
@@ -372,6 +385,70 @@ def predict_chart_logits(
         if pos <= start:
             pos = end
     return all_logits
+
+
+@torch.no_grad()
+def predict_chart_logits_k4_tta(
+    model: nn.Module,
+    chart: datasets.SelectionChart,
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    blend_mode: str = "probs",
+    mirror_modes: Sequence[int] = constants.MIRROR_MODES,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
+    ddcl_batch_size: int = 128,
+) -> np.ndarray:
+    """Run 4-way Klein-4 equivariant TTA averaging on one chart.
+
+    Evaluates ``predict_chart_logits`` across each mirror mode ``m``, maps the
+    predicted class axis back to canonical orientation via
+    :func:`hold_state.mirror_class_distribution`, and averages across modes via
+    :func:`blend_selection_logits`.
+
+    Args:
+        model: Selection model in eval mode.
+        chart: Target chart.
+        experiment: Matching experiment configuration.
+        device: Compute device.
+        blend_mode: ``"probs"`` (default) or ``"logits"``.
+        mirror_modes: Klein-4 symmetry modes averaged (default ``(0, 1, 2, 3)``).
+        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
+        ddcl_batch_size: Step batch size for DDCL per-step evaluation.
+
+    Returns:
+        Canonical float32 array of shape ``(chart.n_steps, 256)``.
+
+    Raises:
+        ValueError: If ``mirror_modes`` is empty.
+    """
+    modes = tuple(int(m) for m in mirror_modes)
+    if not modes:
+        raise ValueError("mirror_modes must be non-empty")
+    if chart.n_steps == 0:
+        return np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+    unmirrored = [
+        hold_state.mirror_class_distribution(
+            predict_chart_logits(
+                model,
+                chart,
+                experiment,
+                device=device,
+                mirror_mode=m,
+                audio_corruption=audio_corruption,
+                corruption_seed=corruption_seed,
+                ddcl_batch_size=ddcl_batch_size,
+            ),
+            m,
+        )
+        for m in modes
+    ]
+    if len(unmirrored) == 1:
+        return unmirrored[0]
+    weights = normalize_ensemble_weights(len(unmirrored), None)
+    return blend_selection_logits(unmirrored, weights, mode=blend_mode)
 
 
 def score_chart_logits(
