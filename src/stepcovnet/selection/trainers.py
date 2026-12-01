@@ -645,6 +645,7 @@ def train_selection(
     best_ema_val_loss = float("inf")
     best_ema_val_acc = -1.0
     plateau_bad_evals = 0
+    es_bad_evals = 0
     best_report: dict[str, Any] = {}
 
     if will_resume:
@@ -664,6 +665,7 @@ def train_selection(
         best_ema_val_loss = float(state.get("best_ema_val_loss", float("inf")))
         best_ema_val_acc = float(state.get("best_ema_val_acc", -1.0))
         plateau_bad_evals = int(state.get("plateau_bad_evals", 0))
+        es_bad_evals = int(state.get("es_bad_evals", 0))
 
     n_params = sum(p.numel() for p in model.parameters())
     print(
@@ -683,8 +685,11 @@ def train_selection(
         else None
     )
 
+    last_completed_epoch = start_epoch
+    stopped_early = False
     try:
         for epoch in range(start_epoch, int(run_cfg.epoch)):
+            last_completed_epoch = epoch + 1
             t0 = time.perf_counter()
             if run_cfg.lr_schedule == constants.LR_SCHEDULE_COSINE:
                 lr_now = _cosine_lr(
@@ -1036,7 +1041,8 @@ def train_selection(
                             "val_macro": macro,
                         },
                     )
-                if v_acc > best_val_acc:
+                improved_acc = v_acc > best_val_acc
+                if improved_acc:
                     best_val_acc = v_acc
                     best_report = val_report
                     models.save_selection_checkpoint(
@@ -1103,6 +1109,7 @@ def train_selection(
                             )
                         if ema_v_acc > best_val_acc:
                             best_val_acc = ema_v_acc
+                            improved_acc = True
                             best_report = ema_report
                             models.save_selection_checkpoint(
                                 model,
@@ -1129,6 +1136,17 @@ def train_selection(
                                 float(pg["lr"]) * float(run_cfg.plateau_factor),
                             )
 
+                improved_loss_or_acc = improved_loss or improved_acc
+                es_patience = int(run_cfg.early_stopping_patience)
+                es_min_ep = int(run_cfg.early_stopping_min_epochs)
+                if es_patience > 0 and (epoch + 1) >= es_min_ep:
+                    if improved_loss_or_acc:
+                        es_bad_evals = 0
+                    else:
+                        es_bad_evals += 1
+                        if es_bad_evals >= es_patience:
+                            stopped_early = True
+
                 print(
                     f"[ep {epoch + 1:03d}/{run_cfg.epoch:03d}] "
                     f"tr_ce={tr_ce:.4f} val_loss={v_loss:.4f} ppl={micro['ppl']:.3f} "
@@ -1147,8 +1165,10 @@ def train_selection(
                 )
 
             should_save_resume = (
-                (epoch + 1) % max(1, int(run_cfg.save_resume_every_epochs)) == 0
-            ) or (epoch + 1 == int(run_cfg.epoch))
+                ((epoch + 1) % max(1, int(run_cfg.save_resume_every_epochs)) == 0)
+                or (epoch + 1 == int(run_cfg.epoch))
+                or stopped_early
+            )
             if should_save_resume:
                 if is_tpu:
                     runtime.synchronize(target_device)
@@ -1164,6 +1184,7 @@ def train_selection(
                     "best_val_loss": best_val_loss,
                     "best_val_acc": best_val_acc,
                     "plateau_bad_evals": plateau_bad_evals,
+                    "es_bad_evals": es_bad_evals,
                 }
                 if ema is not None:
                     resume_payload["ema"] = ema.state_dict()
@@ -1172,13 +1193,22 @@ def train_selection(
                         resume_payload["best_ema_val_acc"] = best_ema_val_acc
                 torch.save(resume_payload, resume_path)
 
+            if stopped_early:
+                print(
+                    f"[early stop] epoch={epoch + 1}/{run_cfg.epoch} "
+                    f"es_bad_evals={es_bad_evals}/{run_cfg.early_stopping_patience} "
+                    f"best_val_loss={best_val_loss:.4f} best_val_acc={best_val_acc:.4f}",
+                    flush=True,
+                )
+                break
+
         if ema is not None and not use_dual_ema:
             ema.apply_shadow(model)
         models.save_selection_checkpoint(
             model,
             experiment,
             out_dir / "last.pt",
-            extra={"epoch": int(run_cfg.epoch)},
+            extra={"epoch": last_completed_epoch},
         )
         if ema is not None and not use_dual_ema:
             ema.restore(model)
@@ -1188,7 +1218,7 @@ def train_selection(
                     model,
                     experiment,
                     out_dir / "last_ema.pt",
-                    extra={"epoch": int(run_cfg.epoch), "ema": True},
+                    extra={"epoch": last_completed_epoch, "ema": True},
                 )
 
         summary: dict[str, Any] = {
@@ -1196,6 +1226,8 @@ def train_selection(
             "best_val_acc": best_val_acc,
             "best_report": best_report,
             "output_dir": str(out_dir),
+            "epochs_completed": last_completed_epoch,
+            "early_stopped": stopped_early,
         }
         if use_dual_ema:
             summary["best_ema_val_loss"] = best_ema_val_loss

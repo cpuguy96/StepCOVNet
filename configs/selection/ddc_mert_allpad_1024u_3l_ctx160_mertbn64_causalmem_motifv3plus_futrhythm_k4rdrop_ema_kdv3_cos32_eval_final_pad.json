@@ -98,6 +98,8 @@
     "k4_rdrop": true,
     "eval_ema_from_epoch": 5,
     "save_resume_every_epochs": 6,
-    "eval_precision": "auto"
+    "eval_precision": "auto",
+    "early_stopping_patience": 6,
+    "early_stopping_min_epochs": 12
   }
 }

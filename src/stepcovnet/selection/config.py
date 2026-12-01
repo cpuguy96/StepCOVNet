@@ -781,6 +781,13 @@ class SelectionRunConfig:
             runs when ``ema_decay > 0.0`` (final epoch always evaluates EMA).
         save_resume_every_epochs: Interval in epochs for writing
             ``resume_state.pt`` (final epoch always saves resume state).
+        early_stopping_patience: Stop training early after this many
+            consecutive non-improving evaluations (neither ``best_val_loss`` nor
+            ``best_val_acc`` improved across raw or EMA) once
+            ``early_stopping_min_epochs`` is reached (``0`` disables).
+        early_stopping_min_epochs: Minimum 1-based epoch before counting
+            non-improving evaluations toward ``early_stopping_patience`` (``0``
+            starts counting from epoch 1).
         mixed_precision: Use CUDA autocast (``bf16`` on Ampere+, ``fp16`` on T4).
         eval_precision: Optional inference precision passed to validation
             ``evaluate_selection_charts`` calls (``"fp32"``, ``"bf16"``,
@@ -817,6 +824,8 @@ class SelectionRunConfig:
     ema_decay: float = 0.0
     eval_ema_from_epoch: int = 1
     save_resume_every_epochs: int = 1
+    early_stopping_patience: int = 0
+    early_stopping_min_epochs: int = 0
     mixed_precision: bool = True
     eval_precision: str | None = None
     seed: int = 42
@@ -892,6 +901,18 @@ class SelectionRunConfig:
             raise ValueError(
                 "save_resume_every_epochs must be >= 1, got "
                 f"{self.save_resume_every_epochs}"
+            )
+        self.early_stopping_patience = int(self.early_stopping_patience)
+        if self.early_stopping_patience < 0:
+            raise ValueError(
+                "early_stopping_patience must be >= 0, got "
+                f"{self.early_stopping_patience}"
+            )
+        self.early_stopping_min_epochs = int(self.early_stopping_min_epochs)
+        if self.early_stopping_min_epochs < 0:
+            raise ValueError(
+                "early_stopping_min_epochs must be >= 0, got "
+                f"{self.early_stopping_min_epochs}"
             )
         if self.eval_precision is not None:
             norm_prec = str(self.eval_precision).strip().lower()
