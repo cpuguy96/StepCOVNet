@@ -381,6 +381,22 @@ def predict_chart_logits(
         prev_t = torch.from_numpy(prev_seq[np.newaxis, :]).to(device)
         aux_t = torch.from_numpy(aux_seq[np.newaxis, :, :]).to(device)
         ddc_kw: dict[str, torch.Tensor] = {}
+        if mc.use_ddc_step_mert and ds.audio_feature_type == constants.AUDIO_TYPE_MERT:
+            song_audio = chart.load_song_audio()
+            assert song_audio is not None
+            step_mert_full = datasets.gather_ddcl_mert_pooled_windows(
+                song_audio, chart.times_sec, radius=ds.audio_radius
+            )
+            step_mert_full = datasets.corrupt_step_audio(
+                step_mert_full, audio_corruption, seed=corruption_seed
+            )
+            mert_cpu = torch.from_numpy(step_mert_full[np.newaxis])
+            if eval_amp == torch.bfloat16:
+                mert_cpu = mert_cpu.to(dtype=torch.bfloat16)
+            mert_dev = mert_cpu.to(device)
+            if eval_amp is None:
+                mert_dev = mert_dev.float()
+            ddc_kw["step_audio"] = mert_dev
         if (
             cand_feats_full is not None
             and cand_targets_full is not None
@@ -395,8 +411,9 @@ def predict_chart_logits(
             ddc_kw["motif_cand_valid"] = torch.from_numpy(
                 cand_valid_full[np.newaxis]
             ).to(device)
-        out = model(prev_t, aux_t, **ddc_kw)
-        return out["logits"][0].detach().cpu().numpy()
+        with runtime.autocast_context(device, eval_amp):
+            out = model(prev_t, aux_t, **ddc_kw)
+        return out["logits"][0].float().detach().cpu().numpy()
 
     # ITGPT Transformer: full pass if n <= ctx, else strided causal sliding windows.
     use_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE
@@ -1025,6 +1042,7 @@ def _precompute_biaudio_context(
     aux_base: np.ndarray,
     pre_audio_ctx: torch.Tensor | None,
     *,
+    step_audio: torch.Tensor | None = None,
     n_steps: int,
     device: torch.device,
 ) -> torch.Tensor | None:
@@ -1036,6 +1054,7 @@ def _precompute_biaudio_context(
         ds: Dataset configuration.
         aux_base: Base auxiliary feature matrix ``(N, aux_dim)``.
         pre_audio_ctx: Optional pre-encoded ITGPT audio context.
+        step_audio: Optional pre-gathered DDC step MERT tensor ``(1, N, 2, D)``.
         n_steps: Number of steps ``N`` in the chart.
         device: Compute device.
 
@@ -1059,7 +1078,8 @@ def _precompute_biaudio_context(
     ):
         with torch.no_grad():
             return model.encode_biaudio_context(
-                torch.from_numpy(aux_base[np.newaxis]).to(device)
+                torch.from_numpy(aux_base[np.newaxis]).to(device),
+                step_audio=step_audio,
             )
     return None
 
@@ -1087,17 +1107,21 @@ def _init_ensemble_member_state(
     mc = experiment.model
     n = chart.n_steps
     aux_base = datasets.build_aux_features(chart, ds, mirror_mode=0)
+    use_ddc_step_mert = bool(
+        mc.model_type == constants.MODEL_TYPE_DDC
+        and mc.use_ddc_step_mert
+        and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+    )
     step_audio_full: np.ndarray | None = None
-    if (
-        ds.audio_feature_type != constants.AUDIO_TYPE_NONE
-        and mc.model_type != constants.MODEL_TYPE_DDC
+    if ds.audio_feature_type != constants.AUDIO_TYPE_NONE and (
+        mc.model_type != constants.MODEL_TYPE_DDC or use_ddc_step_mert
     ):
         song_audio = chart.load_song_audio()
         assert song_audio is not None
         if (
             mc.model_type == constants.MODEL_TYPE_DDCL
             and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
-        ):
+        ) or use_ddc_step_mert:
             step_audio_full = datasets.gather_ddcl_mert_pooled_windows(
                 song_audio, chart.times_sec, radius=ds.audio_radius
             )
@@ -1117,8 +1141,20 @@ def _init_ensemble_member_state(
                 torch.from_numpy(step_audio_full[np.newaxis]).to(device).float(),
                 torch.from_numpy(aux_base[np.newaxis]).to(device),
             )
+    ddc_step_mert_t = (
+        torch.from_numpy(step_audio_full[np.newaxis]).to(device).float()
+        if (use_ddc_step_mert and step_audio_full is not None)
+        else None
+    )
     pre_biaudio_ctx = _precompute_biaudio_context(
-        model, mc, ds, aux_base, pre_audio_ctx, n_steps=n, device=device
+        model,
+        mc,
+        ds,
+        aux_base,
+        pre_audio_ctx,
+        step_audio=ddc_step_mert_t,
+        n_steps=n,
+        device=device,
     )
     include_motif_v3 = config.uses_motif_v3(ds, mc)
     motif_v3_k = config.effective_motif_top_k(ds, mc)
@@ -1239,6 +1275,12 @@ def _step_ensemble_member_logits(
         prev_t = torch.tensor([[prev_tok]], dtype=torch.long, device=device)
         aux_t = torch.from_numpy(row[np.newaxis, np.newaxis, :]).to(device)
         ddc_kw: dict[str, Any] = {"hidden": state.ddc_hidden}
+        if mc.use_ddc_step_mert and state.step_audio_full is not None:
+            ddc_kw["step_audio"] = (
+                torch.from_numpy(state.step_audio_full[t_idx : t_idx + 1][np.newaxis])
+                .to(device)
+                .float()
+            )
         if state.pre_biaudio_ctx is not None:
             ddc_kw["biaudio_ctx"] = state.pre_biaudio_ctx[:, t_idx : t_idx + 1, :]
         if (
@@ -1498,9 +1540,13 @@ def generate_chart_autoregressive(
 
     rng = np.random.default_rng(int(seed))
     aux_base = datasets.build_aux_features(chart, ds, mirror_mode=0)
-    use_step_audio = (
-        ds.audio_feature_type != constants.AUDIO_TYPE_NONE
-        and mc.model_type != constants.MODEL_TYPE_DDC
+    use_ddc_step_mert = bool(
+        mc.model_type == constants.MODEL_TYPE_DDC
+        and mc.use_ddc_step_mert
+        and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+    )
+    use_step_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE and (
+        mc.model_type != constants.MODEL_TYPE_DDC or use_ddc_step_mert
     )
     step_audio_full: np.ndarray | None = None
     if use_step_audio:
@@ -1509,7 +1555,7 @@ def generate_chart_autoregressive(
         if (
             mc.model_type == constants.MODEL_TYPE_DDCL
             and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
-        ):
+        ) or use_ddc_step_mert:
             step_audio_full = datasets.gather_ddcl_mert_pooled_windows(
                 song_audio, chart.times_sec, radius=ds.audio_radius
             )
@@ -1619,8 +1665,20 @@ def generate_chart_autoregressive(
         )
 
     if mc.model_type == constants.MODEL_TYPE_DDC:
+        ddc_step_mert_t = (
+            torch.from_numpy(step_audio_full[np.newaxis]).to(device).float()
+            if (use_ddc_step_mert and step_audio_full is not None)
+            else None
+        )
         pre_biaudio_ddc = _precompute_biaudio_context(
-            model, mc, ds, aux_base, None, n_steps=n, device=device
+            model,
+            mc,
+            ds,
+            aux_base,
+            None,
+            step_audio=ddc_step_mert_t,
+            n_steps=n,
+            device=device,
         )
         hidden: tuple[torch.Tensor, torch.Tensor] | None = None
         prev_tok = constants.START_TOKEN_ID
@@ -1629,6 +1687,8 @@ def generate_chart_autoregressive(
             prev_t = torch.tensor([[prev_tok]], dtype=torch.long, device=device)
             aux_t = torch.from_numpy(_aux_row(t)[np.newaxis, np.newaxis, :]).to(device)
             ddc_kw: dict[str, Any] = {"hidden": hidden}
+            if ddc_step_mert_t is not None:
+                ddc_kw["step_audio"] = ddc_step_mert_t[:, t : t + 1, :, :]
             if pre_biaudio_ddc is not None:
                 ddc_kw["biaudio_ctx"] = pre_biaudio_ddc[:, t : t + 1, :]
             if (

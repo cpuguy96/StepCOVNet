@@ -4960,5 +4960,336 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
             )
 
 
+class DdcStepMertTest(unittest.TestCase):
+    def test_config_defaults_validation_and_legacy_ddc_unchanged(self) -> None:
+        """Default use_ddc_step_mert=False preserves legacy DDC & MERT validation."""
+        mc_def = config.SelectionModelConfig()
+        self.assertFalse(mc_def.use_ddc_step_mert)
+        self.assertEqual(mc_def.ddc_step_mert_dim, 128)
+        self.assertAlmostEqual(mc_def.ddc_step_mert_dropout, 0.3)
+
+        with self.assertRaises(ValueError):
+            config.SelectionModelConfig(use_ddc_step_mert=True, ddc_step_mert_dim=0)
+        with self.assertRaises(ValueError):
+            config.SelectionModelConfig(
+                use_ddc_step_mert=True, ddc_step_mert_dropout=1.0
+            )
+        with self.assertRaises(ValueError):
+            config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path="idx.json", audio_feature_type="none"
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDC, use_ddc_step_mert=True
+                ),
+                run=config.SelectionRunConfig(),
+            )
+        with self.assertRaises(ValueError):
+            config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path="idx.json", audio_feature_type="mel"
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDC, use_ddc_step_mert=True
+                ),
+                run=config.SelectionRunConfig(),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            legacy_exp = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=2,
+                    context_len=16,
+                    batch_size=2,
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDC,
+                    lstm_units=32,
+                    lstm_layers=2,
+                    mert_dim=_SMALL_MERT_DIM,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                ),
+            )
+            legacy_mdl = models.build_selection_model(legacy_exp)
+            assert isinstance(legacy_mdl, models.DdcSelectionModel)
+            self.assertFalse(legacy_mdl.use_ddc_step_mert)
+            self.assertIsNone(legacy_mdl.step_mert_norm)
+            val_charts = datasets.load_selection_split(legacy_exp.dataset, split="val")
+            rng = np.random.default_rng(11)
+            batch_no_aud = datasets.sample_sequence_batch(
+                val_charts,
+                legacy_exp.dataset,
+                rng,
+                batch_size=2,
+                include_step_audio=False,
+            )
+            self.assertNotIn("step_audio", batch_no_aud)
+            out_legacy = legacy_mdl(
+                torch.from_numpy(batch_no_aud["prev_tokens"]),
+                torch.from_numpy(batch_no_aud["aux"]),
+            )
+            self.assertEqual(
+                out_legacy["logits"].shape, (2, 16, constants.N_ARROW_CLASSES)
+            )
+
+            # Roundtrip with use_ddc_step_mert=True
+            cfg_path = root / "ddc_mert.json"
+            mert_exp = config.SelectionExperimentConfig(
+                dataset=legacy_exp.dataset,
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDC,
+                    lstm_units=32,
+                    lstm_layers=2,
+                    mert_dim=_SMALL_MERT_DIM,
+                    use_ddc_step_mert=True,
+                    ddc_step_mert_dim=24,
+                    ddc_step_mert_dropout=0.2,
+                ),
+                run=legacy_exp.run,
+            )
+            mert_exp.to_json(cfg_path)
+            loaded = config.SelectionExperimentConfig.from_json(cfg_path)
+            self.assertTrue(loaded.model.use_ddc_step_mert)
+            self.assertEqual(loaded.model.ddc_step_mert_dim, 24)
+            self.assertAlmostEqual(loaded.model.ddc_step_mert_dropout, 0.2)
+
+    def test_ddc_step_mert_biaudio_motif_v3_prev_cont_causality_parity_k4_and_grounding(
+        self,
+    ) -> None:
+        """Verify DDC step MERT + BiAudio + Motif v3 prev_cont causality, parity, K4, grounding."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            out_dir = root / "ddc_step_mert"
+            exp = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=3,
+                    context_len=32,
+                    batch_size=2,
+                    use_beat_phase=True,
+                    use_hold_state_input=True,
+                    use_panel_recency_input=True,
+                    use_difficulty_input=True,
+                    use_density_input=True,
+                    use_mert_accent_input=True,
+                    use_motif_input=True,
+                    motif_version=3,
+                    motif_min_lag_beats=1.0,
+                    motif_min_sim=0.0,
+                    motif_top_k=4,
+                    motif_fallback_min_lag_beats=0.5,
+                    use_motif_v3_prev_cont=True,
+                    use_foot_stance_input=True,
+                    use_sustain_to_next_input=True,
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDC,
+                    lstm_units=32,
+                    lstm_layers=2,
+                    dropout_rate=0.0,
+                    use_ddc_aux_head_skip=True,
+                    ddc_aux_head_skip_dim=24,
+                    mert_dim=_SMALL_MERT_DIM,
+                    use_ddc_step_mert=True,
+                    ddc_step_mert_dim=24,
+                    ddc_step_mert_dropout=0.0,
+                    use_motif_v3_attention=True,
+                    use_motif_v3_pointer_copy=True,
+                    motif_v3_dim=24,
+                    use_biaudio_encoder=True,
+                    biaudio_layers=2,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    model_output_dir=str(out_dir),
+                ),
+            )
+            summary = trainers.train_selection(exp, device="cpu", precision="fp32")
+            self.assertTrue(np.isfinite(summary["best_val_loss"]))
+
+            trained, loaded_exp, _ = models.load_selection_checkpoint(
+                out_dir / "best.pt", device="cpu"
+            )
+            assert isinstance(trained, models.DdcSelectionModel)
+            self.assertTrue(trained.use_ddc_step_mert)
+            self.assertIsNotNone(trained.biaudio_encoder)
+            trained.eval()
+
+            val_charts = datasets.load_selection_split(loaded_exp.dataset, split="val")
+            ch_gt = val_charts[0]
+            n = ch_gt.n_steps
+
+            # sample_sequence_batch with pool_step_mert=True gathers compact (B, L, 2, D).
+            rng = np.random.default_rng(77)
+            seq_b = datasets.sample_sequence_batch(
+                val_charts,
+                loaded_exp.dataset,
+                rng,
+                batch_size=2,
+                include_step_audio=True,
+                pool_step_mert=True,
+            )
+            self.assertEqual(seq_b["step_audio"].shape, (2, 32, 2, _SMALL_MERT_DIM))
+            self.assertEqual(
+                seq_b["motif_cand_feats"].shape,
+                (2, 32, 6, constants.MOTIF_V3_CAND_DIM),
+            )
+
+            # (a) Strict <= 1e-6 arrow/foot/motif causality across future steps >= k.
+            k = min(8, n // 2)
+            prev_t = torch.from_numpy(seq_b["prev_tokens"])
+            aux_t = torch.from_numpy(seq_b["aux"])
+            aud_t = torch.from_numpy(seq_b["step_audio"]).float()
+            valid_m = torch.from_numpy(seq_b["valid_mask"])
+            cf_t = torch.from_numpy(seq_b["motif_cand_feats"])
+            ct_t = torch.from_numpy(seq_b["motif_cand_targets"])
+            cv_t = torch.from_numpy(seq_b["motif_cand_valid"])
+
+            prev_fut = prev_t.clone()
+            prev_fut[:, k:] = (prev_fut[:, k:] + 9) % constants.N_ARROW_CLASSES
+            aux_fut = aux_t.clone()
+            if loaded_exp.dataset.foot_stance_slice is not None:
+                f_lo, f_hi = loaded_exp.dataset.foot_stance_slice
+                aux_fut[:, k:, f_lo:f_hi] += 1.0
+            cf_fut = cf_t.clone()
+            cf_fut[:, k:, :, :] += 1.5
+            with torch.no_grad():
+                out_a = trained(
+                    prev_t,
+                    aux_t,
+                    step_audio=aud_t,
+                    valid_mask=valid_m,
+                    motif_cand_feats=cf_t,
+                    motif_cand_targets=ct_t,
+                    motif_cand_valid=cv_t,
+                )["logits"]
+                out_b = trained(
+                    prev_fut,
+                    aux_fut,
+                    step_audio=aud_t,
+                    valid_mask=valid_m,
+                    motif_cand_feats=cf_fut,
+                    motif_cand_targets=ct_t,
+                    motif_cand_valid=cv_t,
+                )["logits"]
+                torch.testing.assert_close(
+                    out_a[:, :k], out_b[:, :k], atol=1e-6, rtol=1e-6
+                )
+
+            # (b) <= 1e-5 teacher-forced vs incremental parity & free-run independence.
+            tf_logits = evaluation.predict_chart_logits(
+                trained, ch_gt, loaded_exp, device=torch.device("cpu")
+            )
+            state = evaluation._init_ensemble_member_state(
+                trained, loaded_exp, ch_gt, device=torch.device("cpu")
+            )
+            holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+            last_active = np.zeros((constants.N_PANELS,), dtype=np.float64)
+            has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+            foot_st = hold_state.FootStanceState()
+            inc_logits = np.zeros_like(tf_logits)
+            for t in range(n):
+                inc_logits[t] = evaluation._step_ensemble_member_logits(
+                    state,
+                    t,
+                    generated=ch_gt.arrow_codes[:t],
+                    holding=holding,
+                    last_active_beat=last_active,
+                    has_active=has_active,
+                    device=torch.device("cpu"),
+                    foot_state=foot_st,
+                )
+                code_t = int(ch_gt.arrow_codes[t])
+                holding = hold_state.update_hold_state(holding, code_t)
+                last_active, has_active = hold_state.update_panel_recency_state(
+                    last_active, has_active, code_t, float(ch_gt.beats[t])
+                )
+                foot_st = hold_state.update_foot_stance_state(
+                    foot_st, code_t, float(ch_gt.beats[t]), float(ch_gt.times_sec[t])
+                )
+            np.testing.assert_allclose(tf_logits, inc_logits, atol=1e-5, rtol=1e-5)
+
+            ch_zero = dataclasses.replace(
+                ch_gt, arrow_codes=np.zeros_like(ch_gt.arrow_codes)
+            )
+            np.testing.assert_array_equal(
+                evaluation.generate_chart_autoregressive(
+                    trained, ch_gt, loaded_exp, device=torch.device("cpu"), greedy=True
+                ),
+                evaluation.generate_chart_autoregressive(
+                    trained,
+                    ch_zero,
+                    loaded_exp,
+                    device=torch.device("cpu"),
+                    greedy=True,
+                ),
+            )
+
+            # (c) K4-TTA Klein-4 equivariance (atol=1e-4).
+            ch_gt_lr = dataclasses.replace(
+                ch_gt,
+                arrow_codes=hold_state.mirror_arrow_codes(ch_gt.arrow_codes, 1),
+                hold_states=hold_state.mirror_panel_features(ch_gt.hold_states, 1),
+                panel_recency=(
+                    hold_state.mirror_panel_features(ch_gt.panel_recency, 1)
+                    if ch_gt.panel_recency is not None
+                    else None
+                ),
+                foot_stance=(
+                    hold_state.mirror_foot_stance_features(ch_gt.foot_stance, 1)
+                    if ch_gt.foot_stance is not None
+                    else None
+                ),
+            )
+            k4_orig = evaluation.predict_chart_logits_k4_tta(
+                trained, ch_gt, loaded_exp, device=torch.device("cpu")
+            )
+            k4_lr = evaluation.predict_chart_logits_k4_tta(
+                trained, ch_gt_lr, loaded_exp, device=torch.device("cpu")
+            )
+            np.testing.assert_allclose(
+                k4_orig, hold_state.mirror_class_distribution(k4_lr, 1), atol=1e-4
+            )
+
+            # (d) audio_corruption="shuffle" and "zeros" change logits (not audio-blind).
+            shuf_logits = evaluation.predict_chart_logits(
+                trained,
+                ch_gt,
+                loaded_exp,
+                device=torch.device("cpu"),
+                audio_corruption=constants.GROUNDING_SHUFFLE,
+                corruption_seed=5,
+            )
+            zero_logits = evaluation.predict_chart_logits(
+                trained,
+                ch_gt,
+                loaded_exp,
+                device=torch.device("cpu"),
+                audio_corruption=constants.GROUNDING_ZEROS,
+            )
+            self.assertGreater(float(np.max(np.abs(tf_logits - shuf_logits))), 1e-4)
+            self.assertGreater(float(np.max(np.abs(tf_logits - zero_logits))), 1e-4)
+
+
 if __name__ == "__main__":
     unittest.main()

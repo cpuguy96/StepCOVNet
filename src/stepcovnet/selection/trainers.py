@@ -37,6 +37,7 @@ def _iter_prefetched_batches(
     is_ddcl: bool,
     include_future_rhythm: bool = False,
     include_step_audio: bool = True,
+    pool_step_mert: bool = False,
     teacher_bundle: datasets.TeacherKdBundle | None = None,
     include_motif_v3: bool = False,
     motif_v3_top_k: int | None = None,
@@ -58,7 +59,8 @@ def _iter_prefetched_batches(
         is_ddcl: Use ``sample_ddcl_batch`` when True, else ``sample_sequence_batch``.
         include_future_rhythm: Include ``future_rhythm`` features for DDCL.
         include_step_audio: Include per-step raw audio windows in sequence
-            batches (disabled for ``ddc_lstm``, which only consumes ``aux``).
+            batches (disabled for ``ddc_lstm`` unless ``use_ddc_step_mert=True``).
+        pool_step_mert: Pre-pool step MERT windows to ``(B, L, 2, D)`` when True.
         teacher_bundle: Optional offline teacher KD bundle for distillation.
         include_motif_v3: Include Motif v3 candidate tensors when enabled.
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
@@ -99,6 +101,7 @@ def _iter_prefetched_batches(
                         rng,
                         chart_weights=train_weights,
                         include_step_audio=include_step_audio,
+                        pool_step_mert=pool_step_mert,
                         teacher_bundle=teacher_bundle,
                         include_motif_v3=include_motif_v3,
                         motif_v3_top_k=motif_v3_top_k,
@@ -356,6 +359,8 @@ def _forward_step_loss(
         ddc_kw: dict[str, Any] = dict(cand_kw)
         if mc_cfg.use_biaudio_encoder and valid_t is not None:
             ddc_kw["valid_mask"] = valid_t
+        if mc_cfg.use_ddc_step_mert and aud_t is not None:
+            ddc_kw["step_audio"] = aud_t
         out = train_model(prev_t, aux_t, **ddc_kw)
         t_loss, s0_loss = losses.compute_selection_loss(
             out["logits"],
@@ -531,6 +536,10 @@ def train_selection(
     rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
     is_ddcl = mc_cfg.model_type == constants.MODEL_TYPE_DDCL
     is_itgpt = mc_cfg.model_type == constants.MODEL_TYPE_ITGPT
+    use_ddc_step_mert = bool(
+        (not is_ddcl) and (not is_itgpt) and mc_cfg.use_ddc_step_mert
+    )
+    include_seq_audio = bool(is_itgpt or use_ddc_step_mert)
     include_motif_v3 = config.uses_motif_v3(ds_cfg, mc_cfg)
     motif_v3_k = config.effective_motif_top_k(ds_cfg, mc_cfg)
     pin_mem = target_device.type == "cuda"
@@ -562,7 +571,8 @@ def train_selection(
                 steps_per_epoch=steps_per_epoch,
                 is_ddcl=is_ddcl,
                 include_future_rhythm=mc_cfg.use_ddcl_future_rhythm,
-                include_step_audio=is_itgpt,
+                include_step_audio=include_seq_audio,
+                pool_step_mert=use_ddc_step_mert,
                 teacher_bundle=teacher_bundle,
                 include_motif_v3=include_motif_v3,
                 motif_v3_top_k=motif_v3_k,
@@ -656,7 +666,7 @@ def train_selection(
                     else None
                 )
                 aud_t: torch.Tensor | None = None
-                if is_itgpt and "step_audio" in batch:
+                if include_seq_audio and "step_audio" in batch:
                     aud_cpu = batch["step_audio"]
                     if is_tpu and amp_dtype == torch.bfloat16:
                         aud_cpu = aud_cpu.to(dtype=torch.bfloat16)

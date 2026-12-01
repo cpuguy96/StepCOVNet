@@ -1325,6 +1325,7 @@ def sample_sequence_batch(
     batch_size: int | None = None,
     chart_weights: np.ndarray | None = None,
     include_step_audio: bool = True,
+    pool_step_mert: bool = False,
     teacher_bundle: TeacherKdBundle | None = None,
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
@@ -1345,6 +1346,9 @@ def sample_sequence_batch(
         include_step_audio: When False, skip gathering raw per-step audio
             windows (used by ``ddc_lstm``, which only consumes ``aux`` even when
             MERT is loaded to compute motif/accent aux features).
+        pool_step_mert: When True and ``audio_feature_type == "mert"``, gather
+            pre-pooled ``(B, L, 2, D)`` pre/post onset MERT means instead of full
+            ``(B, L, W, D)`` windows.
         teacher_bundle: Optional offline teacher KD bundle for distillation.
         include_motif_v3: Include Motif v3 all-candidate tensors when True
             (defaults to ``use_motif_input and motif_version >= 3`` when ``None``).
@@ -1457,11 +1461,21 @@ def sample_sequence_batch(
         if use_audio:
             song_audio = chart.load_song_audio()
             assert song_audio is not None
-            step_aud = gather_step_audio_windows(
-                song_audio,
-                chart.times_sec[start:end],
-                radius=dataset_config.audio_radius,
-            )
+            if (
+                pool_step_mert
+                and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
+            ):
+                step_aud = gather_ddcl_mert_pooled_windows(
+                    song_audio,
+                    chart.times_sec[start:end],
+                    radius=dataset_config.audio_radius,
+                )
+            else:
+                step_aud = gather_step_audio_windows(
+                    song_audio,
+                    chart.times_sec[start:end],
+                    radius=dataset_config.audio_radius,
+                )
             if step_audio_buf is None:
                 step_audio_buf = np.zeros(
                     (bs, ctx, *step_aud.shape[1:]), dtype=step_aud.dtype

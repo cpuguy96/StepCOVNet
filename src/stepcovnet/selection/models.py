@@ -268,6 +268,11 @@ class DdcSelectionModel(nn.Module):
             ``audio_aux_indices`` fused causally before ``head``.
         biaudio_layers: Layer count for the bidirectional audio-rhythm encoder.
         audio_aux_indices: Non-autoregressive aux column indices.
+        use_ddc_step_mert: Project pre-pooled ``(2, D)`` pre/post onset MERT
+            step features into the LSTM input and optional BiAudio encoder.
+        mert_dim: Input per-frame MERT embedding dimension.
+        ddc_step_mert_dim: Hidden projection width for step MERT features.
+        ddc_step_mert_dropout: Dropout rate on projected step MERT features.
     """
 
     bag_table: torch.Tensor
@@ -289,6 +294,10 @@ class DdcSelectionModel(nn.Module):
         use_biaudio_encoder: bool = False,
         biaudio_layers: int = 2,
         audio_aux_indices: tuple[int, ...] | None = None,
+        use_ddc_step_mert: bool = False,
+        mert_dim: int = constants.MERT_DIM,
+        ddc_step_mert_dim: int = 128,
+        ddc_step_mert_dropout: float = 0.3,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -301,6 +310,9 @@ class DdcSelectionModel(nn.Module):
         self.use_motif_v3_attention = bool(use_motif_v3_attention)
         self.use_motif_v3_pointer_copy = bool(use_motif_v3_pointer_copy)
         self.use_biaudio_encoder = bool(use_biaudio_encoder)
+        self.use_ddc_step_mert = bool(use_ddc_step_mert)
+        self.mert_dim = max(1, int(mert_dim))
+        self.ddc_step_mert_dim = max(1, int(ddc_step_mert_dim))
 
         resolved_audio_aux = (
             tuple(int(i) for i in audio_aux_indices)
@@ -327,8 +339,19 @@ class DdcSelectionModel(nn.Module):
             self.token_emb = nn.Embedding(constants.VOCAB_SIZE, self.lstm_units)
             tok_dim = self.lstm_units
 
+        self.step_mert_norm: itgpt_tx.ItgptRmsNorm | None = None
+        self.step_mert_proj: nn.Linear | None = None
+        self.step_mert_drop: nn.Dropout | None = None
+        step_mert_in = 0
+        if self.use_ddc_step_mert:
+            self.step_mert_norm = itgpt_tx.ItgptRmsNorm(self.mert_dim)
+            self.step_mert_proj = nn.Linear(self.mert_dim * 2, self.ddc_step_mert_dim)
+            self.step_mert_drop = nn.Dropout(float(ddc_step_mert_dropout))
+            _init_module(self.step_mert_proj)
+            step_mert_in = self.ddc_step_mert_dim
+
         self.lstm = nn.LSTM(
-            input_size=tok_dim + self.aux_dim,
+            input_size=tok_dim + self.aux_dim + step_mert_in,
             hidden_size=self.lstm_units,
             num_layers=self.lstm_layers,
             batch_first=True,
@@ -356,7 +379,7 @@ class DdcSelectionModel(nn.Module):
         if self.use_biaudio_encoder:
             d_bi = max(32, self.lstm_units)
             self.biaudio_encoder = BidirectionalAudioRhythmEncoder(
-                audio_aux_dim=len(resolved_audio_aux),
+                audio_aux_dim=len(resolved_audio_aux) + step_mert_in,
                 d_model=d_bi,
                 n_heads=4,
                 n_layers=int(biaudio_layers),
@@ -388,32 +411,78 @@ class DdcSelectionModel(nn.Module):
         assert self.token_emb is not None
         return self.token_emb(toks)
 
+    def _encode_step_mert(
+        self, step_audio: torch.Tensor | None, target_dtype: torch.dtype
+    ) -> torch.Tensor:
+        if step_audio is None:
+            raise ValueError("step_audio is required when use_ddc_step_mert=True")
+        assert (
+            self.step_mert_norm is not None
+            and self.step_mert_proj is not None
+            and self.step_mert_drop is not None
+        )
+        aud = _match_audio_dtype(step_audio, target_dtype)
+        win_len = int(aud.shape[2])
+        if win_len == 2:
+            pre_mean = aud[:, :, 0, :]
+            post_mean = aud[:, :, 1, :]
+        else:
+            mid = win_len // 2
+            pre_mean = aud[:, :, : mid + 1, :].mean(dim=2)
+            post_mean = aud[:, :, mid:, :].mean(dim=2)
+        pooled = torch.cat(
+            [self.step_mert_norm(pre_mean), self.step_mert_norm(post_mean)],
+            dim=-1,
+        )
+        return self.step_mert_drop(nn_func.gelu(self.step_mert_proj(pooled))).to(
+            target_dtype
+        )
+
+    def _build_biaudio_input(
+        self, aux: torch.Tensor, step_mert_emb: torch.Tensor | None
+    ) -> torch.Tensor:
+        aux_for_audio = (
+            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        )
+        if step_mert_emb is not None:
+            return torch.cat([aux_for_audio, step_mert_emb], dim=-1)
+        return aux_for_audio
+
     def encode_biaudio_context(
         self,
         aux: torch.Tensor,
         *,
+        step_audio: torch.Tensor | None = None,
         valid_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Encode non-autoregressive audio-rhythm aux context ``(B, L, D)``.
 
         Args:
             aux: Per-step auxiliary tensor ``(B, L, aux_dim)``.
+            step_audio: Optional pre-pooled ``(B, L, 2, D)`` or raw
+                ``(B, L, W, D)`` step MERT features when ``use_ddc_step_mert=True``.
             valid_mask: Optional boolean validity mask ``(B, L)``.
 
         Returns:
             Encoded context tensor ``(B, L, d_bi)``.
         """
         assert self.biaudio_encoder is not None
-        aux_for_audio = (
-            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        step_mert_emb = (
+            self._encode_step_mert(step_audio, aux.dtype)
+            if self.use_ddc_step_mert
+            else None
         )
-        return self.biaudio_encoder(aux_for_audio, valid_mask=valid_mask)
+        return self.biaudio_encoder(
+            self._build_biaudio_input(aux, step_mert_emb),
+            valid_mask=valid_mask,
+        )
 
     def forward(
         self,
         prev_tokens: torch.Tensor,
         aux: torch.Tensor,
         *,
+        step_audio: torch.Tensor | None = None,
         hidden: tuple[torch.Tensor, torch.Tensor] | None = None,
         valid_mask: torch.Tensor | None = None,
         biaudio_ctx: torch.Tensor | None = None,
@@ -426,6 +495,8 @@ class DdcSelectionModel(nn.Module):
         Args:
             prev_tokens: Previous arrow token IDs ``(B, L)``.
             aux: Per-step rhythm/side features ``(B, L, aux_dim)``.
+            step_audio: Optional pre-pooled ``(B, L, 2, D)`` or raw
+                ``(B, L, W, D)`` step MERT features when ``use_ddc_step_mert=True``.
             hidden: Optional ``(h, c)`` LSTM state for incremental decoding.
             valid_mask: Optional boolean validity mask ``(B, L)``.
             biaudio_ctx: Optional pre-encoded bidirectional audio/rhythm context.
@@ -438,7 +509,16 @@ class DdcSelectionModel(nn.Module):
         """
         seq_len = int(prev_tokens.shape[1])
         tok_feat = self._embed_tokens(prev_tokens).to(aux.dtype)
-        x = torch.cat([tok_feat, aux], dim=-1)
+        step_mert_emb = (
+            self._encode_step_mert(step_audio, aux.dtype)
+            if self.use_ddc_step_mert
+            else None
+        )
+        x = (
+            torch.cat([tok_feat, aux, step_mert_emb], dim=-1)
+            if step_mert_emb is not None
+            else torch.cat([tok_feat, aux], dim=-1)
+        )
         out, next_hidden = self.lstm(x, hidden)
         h = self.out_drop(out)
         if self.aux_head_skip is not None:
@@ -452,7 +532,10 @@ class DdcSelectionModel(nn.Module):
             b_ctx = (
                 biaudio_ctx
                 if biaudio_ctx is not None
-                else self.encode_biaudio_context(aux, valid_mask=valid_mask)
+                else self.biaudio_encoder(
+                    self._build_biaudio_input(aux, step_mert_emb),
+                    valid_mask=valid_mask,
+                )
             )
             h = h + self.biaudio_drop(
                 self.biaudio_gate.to(h.dtype)
@@ -2473,6 +2556,10 @@ def build_selection_model(
             "use_motif_v3_attention and use_motif_v3_pointer_copy require "
             "dataset.use_motif_input=True"
         )
+    if mc.use_ddc_step_mert and ds.audio_feature_type != constants.AUDIO_TYPE_MERT:
+        raise ValueError(
+            "use_ddc_step_mert=True requires dataset.audio_feature_type == 'mert'"
+        )
     v3_attn = bool(
         mc.use_motif_v3_attention or (ds.use_motif_input and ds.motif_version >= 3)
     )
@@ -2492,6 +2579,10 @@ def build_selection_model(
             use_biaudio_encoder=mc.use_biaudio_encoder,
             biaudio_layers=mc.biaudio_layers,
             audio_aux_indices=ds.audio_aux_indices,
+            use_ddc_step_mert=mc.use_ddc_step_mert,
+            mert_dim=mc.mert_dim,
+            ddc_step_mert_dim=mc.ddc_step_mert_dim,
+            ddc_step_mert_dropout=mc.ddc_step_mert_dropout,
         )
     if mc.model_type == constants.MODEL_TYPE_DDCL:
         return DdclSelectionModel(

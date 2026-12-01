@@ -522,6 +522,13 @@ class SelectionModelConfig:
             (default ``False``).
         biaudio_layers: Layer count for the optional bidirectional audio-rhythm
             step encoder (default ``2``).
+        use_ddc_step_mert: Project pre-pooled ``(2, D)`` pre/post onset MERT
+            step features into :class:`DdcSelectionModel` LSTM input and
+            optional BiAudio context (default ``False``).
+        ddc_step_mert_dim: Hidden projection width for ``use_ddc_step_mert``
+            (default ``128``).
+        ddc_step_mert_dropout: Dropout applied to projected step MERT features
+            in :class:`DdcSelectionModel` (default ``0.3``).
     """
 
     model_type: str = constants.MODEL_TYPE_DDC
@@ -568,6 +575,9 @@ class SelectionModelConfig:
     motif_v3_dim: int = 64
     use_biaudio_encoder: bool = False
     biaudio_layers: int = 2
+    use_ddc_step_mert: bool = False
+    ddc_step_mert_dim: int = 128
+    ddc_step_mert_dropout: float = 0.3
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
@@ -622,6 +632,18 @@ class SelectionModelConfig:
         self.biaudio_layers = int(self.biaudio_layers)
         if self.biaudio_layers < 1:
             raise ValueError(f"biaudio_layers must be >= 1, got {self.biaudio_layers}")
+        self.use_ddc_step_mert = bool(self.use_ddc_step_mert)
+        self.ddc_step_mert_dim = int(self.ddc_step_mert_dim)
+        if self.ddc_step_mert_dim < 1:
+            raise ValueError(
+                f"ddc_step_mert_dim must be >= 1, got {self.ddc_step_mert_dim}"
+            )
+        self.ddc_step_mert_dropout = float(self.ddc_step_mert_dropout)
+        if not 0.0 <= self.ddc_step_mert_dropout < 1.0:
+            raise ValueError(
+                "ddc_step_mert_dropout must be in [0, 1), "
+                f"got {self.ddc_step_mert_dropout}"
+            )
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize model settings to a JSON-compatible dict.
@@ -818,6 +840,15 @@ class SelectionExperimentConfig:
     dataset: SelectionDatasetConfig
     model: SelectionModelConfig
     run: SelectionRunConfig
+
+    def __post_init__(self) -> None:
+        if (
+            self.model.use_ddc_step_mert
+            and self.dataset.audio_feature_type != constants.AUDIO_TYPE_MERT
+        ):
+            raise ValueError(
+                "use_ddc_step_mert=True requires dataset.audio_feature_type == 'mert'"
+            )
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize the full experiment config to a nested dictionary.
