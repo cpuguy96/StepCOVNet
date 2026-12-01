@@ -19,10 +19,12 @@ BAG_OF_ARROWS_DIM = N_PANELS * N_PANEL_STATES + 1  # 17 (DDC §4.4: 16 + start f
 MODEL_TYPE_DDC = "ddc_lstm"
 MODEL_TYPE_DDCL = "ddcl_convlstm"
 MODEL_TYPE_ITGPT = "itgpt_transformer"
+MODEL_TYPE_GLA = "gla_hybrid"
 VALID_MODEL_TYPES = (
     MODEL_TYPE_DDC,
     MODEL_TYPE_DDCL,
     MODEL_TYPE_ITGPT,
+    MODEL_TYPE_GLA,
 )
 
 # Supported audio representations.

@@ -754,7 +754,9 @@ def _predict_chart_logits_k4_with_m0(
         else (512 if device.type == "cuda" else 128),
     )
     if len(modes) == 1 or (
-        use_tpu and experiment.model.model_type != constants.MODEL_TYPE_ITGPT
+        use_tpu
+        and experiment.model.model_type
+        not in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_GLA)
     ):
         unmirrored = [
             hold_state.mirror_class_distribution(
@@ -1623,7 +1625,11 @@ def _dispatch_charts_logits_batched(
     if (
         use_tpu
         and experiment.model.model_type
-        in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_DDCL)
+        in (
+            constants.MODEL_TYPE_ITGPT,
+            constants.MODEL_TYPE_GLA,
+            constants.MODEL_TYPE_DDCL,
+        )
         and not hasattr(model, "_orig_mod")
     ):
         eval_model = runtime.compile_for_device(model, device)
@@ -1662,7 +1668,11 @@ def _dispatch_charts_logits_batched(
         )
         return
 
-    if use_tpu and mc.model_type == constants.MODEL_TYPE_ITGPT and eff_bs > 1:
+    if (
+        use_tpu
+        and mc.model_type in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_GLA)
+        and eff_bs > 1
+    ):
         _dispatch_itgpt_charts_window_batched(
             eval_model,
             non_empty,
@@ -1683,7 +1693,12 @@ def _dispatch_charts_logits_batched(
     can_batch = (
         (not use_tpu)
         and eff_bs > 1
-        and mc.model_type in (constants.MODEL_TYPE_DDC, constants.MODEL_TYPE_ITGPT)
+        and mc.model_type
+        in (
+            constants.MODEL_TYPE_DDC,
+            constants.MODEL_TYPE_ITGPT,
+            constants.MODEL_TYPE_GLA,
+        )
     )
     batched_pairs: list[tuple[int, datasets.SelectionChart]] = []
     single_pairs: list[tuple[int, datasets.SelectionChart]] = []
@@ -2316,10 +2331,8 @@ def _precompute_biaudio_context(
     """
     if not mc.use_biaudio_encoder or n_steps == 0:
         return None
-    if mc.model_type == constants.MODEL_TYPE_ITGPT:
-        if n_steps <= int(ds.context_len) and isinstance(
-            model, models.ItgptSelectionModel
-        ):
+    if mc.model_type in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_GLA):
+        if n_steps <= int(ds.context_len) and models.is_attention_seq_model(model):
             with torch.no_grad():
                 return model.encode_biaudio_context(
                     torch.from_numpy(aux_base[np.newaxis]).to(device),
@@ -2382,10 +2395,10 @@ def _init_ensemble_member_state(
             )
     pre_audio_ctx: torch.Tensor | None = None
     if (
-        mc.model_type == constants.MODEL_TYPE_ITGPT
+        mc.model_type in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_GLA)
         and step_audio_full is not None
         and n <= int(ds.context_len)
-        and isinstance(model, models.ItgptSelectionModel)
+        and models.is_attention_seq_model(model)
     ):
         with torch.no_grad():
             pre_audio_ctx, _ = model.encode_audio_context(
@@ -3197,7 +3210,7 @@ def _decode_freerun_itgpt_batch(
     pre_audio_ctx: torch.Tensor | None = None
     pre_biaudio_ctx: torch.Tensor | None = None
     valid_pad_t: torch.Tensor | None = None
-    if is_short and isinstance(model, models.ItgptSelectionModel):
+    if is_short and models.is_attention_seq_model(model):
         has_mixed = mb[-1].n_steps < max_n
         if has_mixed:
             valid_np = np.zeros((b_cnt, max_n), dtype=bool)
@@ -3445,7 +3458,7 @@ def generate_charts_autoregressive_batched(
         "repetition_penalty_base": repetition_penalty_base,
     }
     nonempty.sort(key=lambda s: s.n_steps, reverse=True)
-    if mc.model_type == constants.MODEL_TYPE_ITGPT:
+    if mc.model_type in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_GLA):
         ctx = int(ds.context_len)
         groups = [
             [s for s in nonempty if s.n_steps <= ctx],

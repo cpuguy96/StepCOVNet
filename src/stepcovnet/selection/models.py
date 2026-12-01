@@ -28,6 +28,31 @@ def _init_module(module: nn.Module) -> None:
             nn.init.zeros_(module.bias)
 
 
+def _make_arrow_head(in_dim: int, *, use_k4: bool) -> nn.Module:
+    """Create a 256-class output projection (dense Linear or K4EquivariantHead)."""
+    if not use_k4:
+        head = nn.Linear(in_dim, constants.N_ARROW_CLASSES)
+        _init_module(head)
+        return head
+    from stepcovnet.selection.gla_model import (  # noqa: PLC0415
+        K4EquivariantHead,
+    )
+
+    stream_dim = max(8, int(in_dim) // 4)
+    in_proj_dim = None if (4 * stream_dim == int(in_dim)) else int(in_dim)
+    return K4EquivariantHead(stream_dim, in_dim=in_proj_dim)
+
+
+def is_attention_seq_model(model: nn.Module) -> bool:
+    """Return True if ``model`` is an ITGPT or GLA-hybrid sequence model."""
+    from stepcovnet.selection.gla_model import (  # noqa: PLC0415
+        GlaHybridSelectionModel,
+    )
+
+    raw = getattr(model, "_orig_mod", model)
+    return isinstance(raw, (ItgptSelectionModel, GlaHybridSelectionModel))
+
+
 class MotifV3CandidateHead(nn.Module):
     """Multi-candidate cross-attention + optional causal K4 pointer-copy gate.
 
@@ -539,6 +564,8 @@ class DdcSelectionModel(nn.Module):
             :class:`FullSongCausalMemoryHead`.
         mtp_horizons: Optional number of auxiliary multi-token prediction heads
             ``t+1 .. t+K`` (``0`` disables).
+        use_k4_equivariant_head: Replace dense ``Linear(lstm_units, 256)`` heads
+            with orbit-shared :class:`K4EquivariantHead` (default ``False``).
     """
 
     bag_table: torch.Tensor
@@ -569,6 +596,7 @@ class DdcSelectionModel(nn.Module):
         use_causal_song_memory: bool = False,
         causal_song_memory_dim: int = 64,
         mtp_horizons: int = 0,
+        use_k4_equivariant_head: bool = False,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -701,20 +729,21 @@ class DdcSelectionModel(nn.Module):
             if self.use_causal_song_memory
             else None
         )
-        self.head = nn.Linear(self.lstm_units, constants.N_ARROW_CLASSES)
-        _init_module(self.head)
+        self.use_k4_equivariant_head = bool(use_k4_equivariant_head)
+        self.head: nn.Module = _make_arrow_head(
+            self.lstm_units, use_k4=self.use_k4_equivariant_head
+        )
         self.mtp_horizons = max(0, int(mtp_horizons))
         self.mtp_heads: nn.ModuleList | None = None
         if self.mtp_horizons > 0:
-            mtp_list = nn.ModuleList(
+            self.mtp_heads = nn.ModuleList(
                 [
-                    nn.Linear(self.lstm_units, constants.N_ARROW_CLASSES)
+                    _make_arrow_head(
+                        self.lstm_units, use_k4=self.use_k4_equivariant_head
+                    )
                     for _ in range(self.mtp_horizons)
                 ]
             )
-            for m_head in mtp_list:
-                _init_module(m_head)
-            self.mtp_heads = mtp_list
 
     def _embed_tokens(self, prev_tokens: torch.Tensor) -> torch.Tensor:
         toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
@@ -1225,6 +1254,8 @@ class DdclSelectionModel(nn.Module):
         audio_aux_indices: Non-autoregressive aux column indices.
         mtp_horizons: Optional number of auxiliary multi-token prediction heads
             ``t+1 .. t+K`` (``0`` disables).
+        use_k4_equivariant_head: Replace dense ``Linear(fc1, 256)`` heads with
+            orbit-shared :class:`K4EquivariantHead` (default ``False``).
     """
 
     bag_table: torch.Tensor
@@ -1257,6 +1288,7 @@ class DdclSelectionModel(nn.Module):
         biaudio_layers: int = 2,
         audio_aux_indices: tuple[int, ...] | None = None,
         mtp_horizons: int = 0,
+        use_k4_equivariant_head: bool = False,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -1391,21 +1423,24 @@ class DdclSelectionModel(nn.Module):
             if (self.use_motif_v3_attention or self.use_motif_v3_pointer_copy)
             else None
         )
-        self.head = nn.Linear(fc1, constants.N_ARROW_CLASSES)
-        for layer in (self.fc0, self.fc1, self.head):
-            _init_module(layer)
+        self.use_k4_equivariant_head = bool(use_k4_equivariant_head)
+        if not self.use_k4_equivariant_head:
+            self.head: nn.Module = nn.Linear(fc1, constants.N_ARROW_CLASSES)
+            for layer in (self.fc0, self.fc1, self.head):
+                _init_module(layer)
+        else:
+            for layer in (self.fc0, self.fc1):
+                _init_module(layer)
+            self.head = _make_arrow_head(fc1, use_k4=True)
         self.mtp_horizons = max(0, int(mtp_horizons))
         self.mtp_heads: nn.ModuleList | None = None
         if self.mtp_horizons > 0:
-            mtp_list = nn.ModuleList(
+            self.mtp_heads = nn.ModuleList(
                 [
-                    nn.Linear(fc1, constants.N_ARROW_CLASSES)
+                    _make_arrow_head(fc1, use_k4=self.use_k4_equivariant_head)
                     for _ in range(self.mtp_horizons)
                 ]
             )
-            for m_head in mtp_list:
-                _init_module(m_head)
-            self.mtp_heads = mtp_list
 
     def _embed_tokens(self, prev_tokens: torch.Tensor) -> torch.Tensor:
         toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
@@ -2426,6 +2461,8 @@ class ItgptSelectionModel(nn.Module):
             Klein-4 equivariant pointer-copy logit bias.
         causal_song_memory_dim: Hidden width inside
             :class:`FullSongCausalMemoryHead`.
+        use_k4_equivariant_head: Replace dense ``Linear(d_model, 256)`` heads
+            with orbit-shared :class:`K4EquivariantHead` (default ``False``).
     """
 
     audio_aux_idx: torch.Tensor
@@ -2469,6 +2506,7 @@ class ItgptSelectionModel(nn.Module):
         biaudio_layers: int = 2,
         use_causal_song_memory: bool = False,
         causal_song_memory_dim: int = 64,
+        use_k4_equivariant_head: bool = False,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -2664,14 +2702,13 @@ class ItgptSelectionModel(nn.Module):
             for layer in skip:
                 _init_module(layer)
             self.aux_head_skip = skip
+        self.use_k4_equivariant_head = bool(use_k4_equivariant_head)
         self.heads = nn.ModuleList(
             [
-                nn.Linear(self.d_model, constants.N_ARROW_CLASSES)
+                _make_arrow_head(self.d_model, use_k4=self.use_k4_equivariant_head)
                 for _ in range(self.prophetnet_horizons)
             ]
         )
-        for head in self.heads:
-            _init_module(head)
 
         self.use_biaudio_encoder = bool(use_biaudio_encoder)
         self.biaudio_encoder: BidirectionalAudioRhythmEncoder | None = None
@@ -3048,6 +3085,7 @@ def build_selection_model(
             use_causal_song_memory=mc.use_causal_song_memory,
             causal_song_memory_dim=mc.causal_song_memory_dim,
             mtp_horizons=mc.mtp_horizons,
+            use_k4_equivariant_head=mc.use_k4_equivariant_head,
         )
     if mc.model_type == constants.MODEL_TYPE_DDCL:
         return DdclSelectionModel(
@@ -3075,6 +3113,7 @@ def build_selection_model(
             biaudio_layers=mc.biaudio_layers,
             audio_aux_indices=ds.audio_aux_indices,
             mtp_horizons=mc.mtp_horizons,
+            use_k4_equivariant_head=mc.use_k4_equivariant_head,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
         return ItgptSelectionModel(
@@ -3113,6 +3152,51 @@ def build_selection_model(
             biaudio_layers=mc.biaudio_layers,
             use_causal_song_memory=mc.use_causal_song_memory,
             causal_song_memory_dim=mc.causal_song_memory_dim,
+            use_k4_equivariant_head=mc.use_k4_equivariant_head,
+        )
+    if mc.model_type == constants.MODEL_TYPE_GLA:
+        from stepcovnet.selection.gla_model import (  # noqa: PLC0415
+            GlaHybridSelectionModel,
+        )
+
+        return GlaHybridSelectionModel(
+            aux_dim=ds.aux_dim,
+            audio_feature_type=ds.audio_feature_type,
+            context_len=ds.context_len,
+            audio_radius=ds.audio_radius,
+            d_model=mc.d_model,
+            n_heads=mc.n_heads,
+            n_layers=mc.n_layers,
+            n_audio_layers=mc.n_audio_layers,
+            window_size=mc.gla_local_window,
+            gla_chunk_size=mc.gla_chunk_size,
+            local_every=mc.gla_local_every,
+            cnn_hidden=mc.cnn_hidden,
+            dropout=mc.dropout_rate,
+            audio_dropout=mc.audio_dropout,
+            use_rvq=mc.use_rvq,
+            rvq_num_quantizers=mc.rvq_num_quantizers,
+            rvq_codebook_size=mc.rvq_codebook_size,
+            rvq_commitment_weight=mc.rvq_commitment_weight,
+            use_small_audio_encoder=mc.use_small_audio_encoder,
+            use_mert_attack_sustain=mc.use_mert_attack_sustain,
+            use_abs_pos=mc.use_abs_pos,
+            use_aligned_audio_fusion=mc.use_aligned_audio_fusion,
+            use_factored_step_input=mc.use_factored_step_input,
+            use_aux_head_skip=mc.use_itgpt_aux_head_skip,
+            aux_head_skip_dim=mc.itgpt_aux_head_skip_dim,
+            audio_aux_indices=ds.audio_aux_indices,
+            prophetnet_horizons=mc.prophetnet_horizons,
+            mert_dim=mc.mert_dim,
+            use_motif_v3_attention=v3_attn,
+            use_motif_v3_pointer_copy=v3_ptr,
+            motif_v3_dim=mc.motif_v3_dim,
+            motif_v3_cand_dim=v3_cand_dim,
+            use_biaudio_encoder=mc.use_biaudio_encoder,
+            biaudio_layers=mc.biaudio_layers,
+            use_causal_song_memory=mc.use_causal_song_memory,
+            causal_song_memory_dim=mc.causal_song_memory_dim,
+            use_k4_equivariant_head=mc.use_k4_equivariant_head,
         )
     raise ValueError(f"Unsupported selection model_type: {mc.model_type!r}")
 

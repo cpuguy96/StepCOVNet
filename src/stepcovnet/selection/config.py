@@ -575,6 +575,16 @@ class SelectionModelConfig:
         mtp_horizons: Number of auxiliary multi-token prediction heads
             (``t+1 .. t+K``) added to ``ddc`` and ``ddcl`` models during
             training (default ``0`` disables MTP heads).
+        use_k4_equivariant_head: Replace dense ``Linear(d, 256)`` output heads
+            with orbit-shared :class:`K4EquivariantHead` (default ``False``).
+        n_layers: Number of causal decoder layers for ``gla_hybrid``
+            (default ``9``).
+        gla_chunk_size: Intra-chunk matmul size for ``gla_hybrid``
+            ``ChunkedGatedLinearAttention`` (default ``16``).
+        gla_local_window: Sliding-window causal self-attention radius for
+            ``gla_hybrid`` ``LocalCausalAttentionBlock`` (default ``32``).
+        gla_local_every: Interval between local attention layers in the
+            ``gla_hybrid`` stack (default ``3`` -> 2:1 GLA/LocalAttn).
     """
 
     model_type: str = constants.MODEL_TYPE_DDC
@@ -628,6 +638,11 @@ class SelectionModelConfig:
     use_causal_song_memory: bool = False
     causal_song_memory_dim: int = 64
     mtp_horizons: int = 0
+    use_k4_equivariant_head: bool = False
+    n_layers: int = 9
+    gla_chunk_size: int = 16
+    gla_local_window: int = 32
+    gla_local_every: int = 3
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
@@ -709,6 +724,23 @@ class SelectionModelConfig:
         self.mtp_horizons = int(self.mtp_horizons)
         if self.mtp_horizons < 0:
             raise ValueError(f"mtp_horizons must be >= 0, got {self.mtp_horizons}")
+        self.use_k4_equivariant_head = bool(self.use_k4_equivariant_head)
+        self.n_layers = int(self.n_layers)
+        if self.n_layers < 1:
+            raise ValueError(f"n_layers must be >= 1, got {self.n_layers}")
+        self.gla_chunk_size = int(self.gla_chunk_size)
+        if self.gla_chunk_size < 1:
+            raise ValueError(f"gla_chunk_size must be >= 1, got {self.gla_chunk_size}")
+        self.gla_local_window = int(self.gla_local_window)
+        if self.gla_local_window < 1:
+            raise ValueError(
+                f"gla_local_window must be >= 1, got {self.gla_local_window}"
+            )
+        self.gla_local_every = int(self.gla_local_every)
+        if self.gla_local_every < 1:
+            raise ValueError(
+                f"gla_local_every must be >= 1, got {self.gla_local_every}"
+            )
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize model settings to a JSON-compatible dict.

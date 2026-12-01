@@ -551,6 +551,7 @@ class GlaHybridSelectionModel(nn.Module):
         n_audio_layers: int = 2,
         window_size: int = 32,
         gla_chunk_size: int = 16,
+        local_every: int = 3,
         cnn_hidden: int = 32,
         dropout: float = 0.1,
         audio_dropout: float = 0.0,
@@ -585,6 +586,7 @@ class GlaHybridSelectionModel(nn.Module):
         self.d_model = int(d_model)
         self.n_heads = int(n_heads)
         self.n_layers = max(1, int(n_layers))
+        self.local_every = max(1, int(local_every))
         self.prophetnet_horizons = max(1, int(prophetnet_horizons))
         self.use_abs_pos = bool(use_abs_pos)
         self.use_aligned_audio_fusion = bool(use_aligned_audio_fusion)
@@ -707,7 +709,7 @@ class GlaHybridSelectionModel(nn.Module):
                         dropout=float(dropout),
                         use_film=self.use_factored_step_input,
                     )
-                    if (li % 3 == 2)
+                    if (li % self.local_every == self.local_every - 1)
                     else _CausalHybridBlock(
                         self.d_model,
                         ChunkedGatedLinearAttention(

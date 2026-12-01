@@ -619,7 +619,10 @@ def train_selection(
         )
 
     is_ddcl = mc_cfg.model_type == constants.MODEL_TYPE_DDCL
-    is_itgpt = mc_cfg.model_type == constants.MODEL_TYPE_ITGPT
+    is_itgpt = mc_cfg.model_type in (
+        constants.MODEL_TYPE_ITGPT,
+        constants.MODEL_TYPE_GLA,
+    )
     use_ddc_step_mert = bool(
         (not is_ddcl) and (not is_itgpt) and mc_cfg.use_ddc_step_mert
     )
@@ -669,7 +672,12 @@ def train_selection(
     eval_model = (
         runtime.compile_for_device(model, target_device)
         if is_tpu
-        and mc_cfg.model_type in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_DDCL)
+        and mc_cfg.model_type
+        in (
+            constants.MODEL_TYPE_ITGPT,
+            constants.MODEL_TYPE_GLA,
+            constants.MODEL_TYPE_DDCL,
+        )
         else model
     )
 
