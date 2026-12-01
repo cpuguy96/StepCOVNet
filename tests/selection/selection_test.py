@@ -5758,6 +5758,163 @@ class EmaDecayAndStep0K4TtaTest(unittest.TestCase):
             self.assertIn("k4_tta", rep_ens)
             self.assertEqual(rep_ens["k4_tta"]["micro"]["n_steps"], 24)
 
+    def test_oof_meta_router_hybrid_inner_cv_and_cli(self) -> None:
+        """--meta_router_hybrid runs inner song-grouped CV (alpha_logp, T_ens) cleanly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            idx_payload = json.loads(idx_path.read_text(encoding="utf-8"))
+            base_val_entry = dict(idx_payload["entries"][1])
+            for extra_i in range(2, 6):
+                new_id = f"song_val_{extra_i}"
+                dst_dir = root / "pack" / new_id
+                shutil.copytree(root / "pack" / "song_val", dst_dir)
+                for fname in (
+                    "song_val.chart.json",
+                    "song_val.mert.npy",
+                    "song_val.ogg",
+                ):
+                    (dst_dir / fname).rename(
+                        dst_dir / fname.replace("song_val", new_id)
+                    )
+                cpath = dst_dir / f"{new_id}.chart.json"
+                cpayload = json.loads(cpath.read_text(encoding="utf-8"))
+                cpayload["normalized_id"] = new_id
+                cpayload["source_pack_relpath"] = f"pack/{new_id}"
+                cpayload["audio_filename"] = f"{new_id}.ogg"
+                cpayload["audio_resolved_relpath"] = f"pack/{new_id}/{new_id}.ogg"
+                cpath.write_text(json.dumps(cpayload), encoding="utf-8")
+                entry = dict(base_val_entry)
+                entry.update(
+                    {
+                        "normalized_id": new_id,
+                        "output_relpath": f"pack/{new_id}",
+                        "chart_relpath": f"pack/{new_id}/{new_id}.chart.json",
+                        "audio_relpath": f"pack/{new_id}/{new_id}.ogg",
+                    }
+                )
+                idx_payload["entries"].append(entry)
+            idx_path.write_text(json.dumps(idx_payload), encoding="utf-8")
+
+            ckpt_paths: list[pathlib.Path] = []
+            for idx_m, mtype in enumerate(
+                (constants.MODEL_TYPE_DDC, constants.MODEL_TYPE_DDCL)
+            ):
+                out_dir = root / f"ckpt_{idx_m}"
+                exp = config.SelectionExperimentConfig(
+                    dataset=config.SelectionDatasetConfig(
+                        training_index_path=str(idx_path),
+                        data_root=str(root),
+                        audio_feature_type="mert",
+                        audio_radius=3,
+                        context_len=16,
+                        ddcl_audio_steps=4,
+                        batch_size=4,
+                    ),
+                    model=config.SelectionModelConfig(
+                        model_type=mtype,
+                        lstm_units=16,
+                        lstm_layers=1,
+                        convlstm_filters=(4, 8),
+                        fc_dims=(16, 16),
+                        fc_dropout=0.0,
+                        lstm_dropout=0.0,
+                        dropout_rate=0.0,
+                        audio_dropout=0.0,
+                        mert_dim=_SMALL_MERT_DIM,
+                        ddcl_mert_hidden_dim=_SMALL_DDCL_MERT_HIDDEN,
+                    ),
+                    run=config.SelectionRunConfig(
+                        epoch=1,
+                        steps_per_epoch=2,
+                        eval_every_epochs=1,
+                        mixed_precision=False,
+                        model_output_dir=str(out_dir),
+                        seed=30 + idx_m,
+                    ),
+                )
+                trainers.train_selection(exp, device="cpu", precision="fp32")
+                ckpt_paths.append(out_dir / "best.pt")
+
+            hyb_json = root / "ens_hybrid.json"
+            self.assertEqual(
+                eval_selection_ensemble.main(
+                    [
+                        "--checkpoints",
+                        str(ckpt_paths[0]),
+                        str(ckpt_paths[1]),
+                        "--weights",
+                        "0.55",
+                        "0.45",
+                        "--split",
+                        "val",
+                        "--device",
+                        "cpu",
+                        "--skip_freerun",
+                        "--k4_tta",
+                        "--k4_tta_keep_step0",
+                        "--oof_meta_router",
+                        "--meta_router_folds",
+                        "5",
+                        "--meta_router_rich_features",
+                        "--meta_router_hybrid",
+                        "--output_json",
+                        str(hyb_json),
+                    ]
+                ),
+                0,
+            )
+            rep_hyb = json.loads(hyb_json.read_text(encoding="utf-8"))
+            for key in ("oof_meta_router", "k4_tta_oof_meta_router"):
+                self.assertIn(key, rep_hyb)
+                rk = rep_hyb[key]
+                self.assertTrue(rk["hybrid"])
+                self.assertTrue(rk["rich_features"])
+                self.assertEqual(rk["blend_mode"], "hybrid")
+                self.assertEqual(rk["n_songs"], 5)
+                self.assertEqual(rk["n_folds"], 5)
+                self.assertEqual(rk["micro"]["n_steps"], 120)
+                self.assertTrue(np.isfinite(rk["micro"]["loss"]))
+                self.assertEqual(len(rk["fold_temperatures"]), 5)
+                self.assertEqual(len(rk["hybrid_inner_cv_params"]), 5)
+                for hp in rk["hybrid_inner_cv_params"]:
+                    self.assertTrue(0.0 <= hp["alpha_logp"] <= 1.0)
+                    self.assertTrue(0.85 <= hp["t_ens"] <= 1.15)
+
+            # Edge case: 2-song dataset -> 1 train song per outer fold fallback.
+            val_charts = datasets.load_selection_split(
+                config.SelectionDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=3,
+                ),
+                split="val",
+            )[:2]
+            rng = np.random.default_rng(9)
+            fake_logits = [
+                [
+                    rng.normal(size=(c.n_steps, constants.N_ARROW_CLASSES)).astype(
+                        np.float32
+                    )
+                    for _ in range(2)
+                ]
+                for c in val_charts
+            ]
+            rep_2song = eval_selection_ensemble.evaluate_oof_meta_router(
+                val_charts,
+                fake_logits,
+                [0.5, 0.5],
+                n_folds=2,
+                rich_features=True,
+                hybrid=True,
+            )
+            self.assertTrue(rep_2song["hybrid"])
+            self.assertEqual(rep_2song["n_folds"], 2)
+            self.assertTrue(np.isfinite(rep_2song["micro"]["loss"]))
+
 
 if __name__ == "__main__":
     unittest.main()
