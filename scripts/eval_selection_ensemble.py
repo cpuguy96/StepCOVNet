@@ -102,6 +102,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="ITGPT n-gram repetition penalty base for free-run (1.0 disables).",
     )
     parser.add_argument(
+        "--k4_tta",
+        action="store_true",
+        default=False,
+        help="Also evaluate 4-way Klein-4 equivariant TTA averaging across ensemble members.",
+    )
+    parser.add_argument(
         "--output_json",
         default="",
         help="Optional path to write the ensemble report JSON.",
@@ -193,6 +199,7 @@ def evaluate_teacher_forced_ensemble(
     *,
     blend_mode: str = "probs",
     device: torch.device,
+    k4_tta: bool = False,
 ) -> dict[str, Any]:
     """Evaluate weighted teacher-forced ensemble predictions across charts.
 
@@ -202,6 +209,8 @@ def evaluate_teacher_forced_ensemble(
         weights: Normalized weights summing to 1.0.
         blend_mode: ``"probs"`` or ``"logits"``.
         device: Compute device.
+        k4_tta: When True, apply 4-way Klein-4 equivariant TTA averaging per
+            member via :func:`evaluation.predict_chart_logits_k4_tta`.
 
     Returns:
         Dictionary with ``micro``, ``macro``, and ``by_difficulty`` metrics.
@@ -246,11 +255,21 @@ def evaluate_teacher_forced_ensemble(
         if ref_chart.n_steps == 0:
             continue
         per_model_logits = [
-            evaluation.predict_chart_logits(
-                mdl,
-                charts_by_model[m_idx][c_idx],
-                exp,
-                device=device,
+            (
+                evaluation.predict_chart_logits_k4_tta(
+                    mdl,
+                    charts_by_model[m_idx][c_idx],
+                    exp,
+                    device=device,
+                    blend_mode=blend_mode,
+                )
+                if k4_tta
+                else evaluation.predict_chart_logits(
+                    mdl,
+                    charts_by_model[m_idx][c_idx],
+                    exp,
+                    device=device,
+                )
             )
             for m_idx, (mdl, exp) in enumerate(loaded_models)
         ]
@@ -517,6 +536,7 @@ def evaluate_selection_ensemble(
     include_freerun: bool = True,
     freerun_greedy: bool = False,
     freerun_rep_penalty: float = 1.07,
+    k4_tta: bool = False,
 ) -> dict[str, Any]:
     """Load checkpoints and run teacher-forced + free-run ensemble evaluation.
 
@@ -531,6 +551,8 @@ def evaluate_selection_ensemble(
         include_freerun: Run constrained free-run + playability analysis.
         freerun_greedy: Use greedy argmax during free-run.
         freerun_rep_penalty: ITGPT repetition penalty base during free-run.
+        k4_tta: When True, also compute 4-way Klein-4 equivariant TTA ensemble
+            metrics under ``report["k4_tta"]``.
 
     Returns:
         Nested evaluation report dictionary.
@@ -563,6 +585,15 @@ def evaluate_selection_ensemble(
         "model_types": [exp.model.model_type for _, exp in loaded],
         "eval": tf_report,
     }
+    if k4_tta:
+        report["k4_tta"] = evaluate_teacher_forced_ensemble(
+            loaded,
+            charts_by_model,
+            norm_weights,
+            blend_mode=blend_mode,
+            device=target_device,
+            k4_tta=True,
+        )
     if include_freerun:
         report["freerun_constrained"] = evaluate_freerun_ensemble(
             loaded,
@@ -599,6 +630,7 @@ def main(argv: list[str] | None = None) -> int:
         include_freerun=not args.skip_freerun,
         freerun_greedy=args.freerun_greedy,
         freerun_rep_penalty=args.freerun_rep_penalty,
+        k4_tta=bool(args.k4_tta),
     )
     micro = report["eval"]["micro"]
     macro = report["eval"]["macro"]
@@ -614,6 +646,19 @@ def main(argv: list[str] | None = None) -> int:
         f"hold={macro['hold_acc']:.4f}",
         flush=True,
     )
+    if "k4_tta" in report:
+        km = report["k4_tta"]["micro"]
+        k_macro = report["k4_tta"]["macro"]
+        print(
+            f"  K4-TTA MICRO: loss={km['loss']:.4f} ({km['loss'] - micro['loss']:+.4f}) "
+            f"ppl={km['ppl']:.3f} top1={km['top1_acc']:.4f} "
+            f"({km['top1_acc'] - micro['top1_acc']:+.4f}) "
+            f"top2={km['top2_acc']:.4f} hold={km['hold_acc']:.4f} "
+            f"jump={km['jump_acc']:.4f} dist={km['arrow_dist_match']:.4f}\n"
+            f"  K4-TTA MACRO: loss={k_macro['loss']:.4f} top1={k_macro['top1_acc']:.4f} "
+            f"hold={k_macro['hold_acc']:.4f}",
+            flush=True,
+        )
     if "freerun_constrained" in report:
         fc = report["freerun_constrained"]
         pl = fc["playability"]

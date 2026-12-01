@@ -617,6 +617,8 @@ def evaluate_selection_charts(
     device: torch.device,
     audio_corruption: str = constants.GROUNDING_NONE,
     seed: int = 42,
+    k4_tta: bool = False,
+    k4_tta_blend_mode: str = "probs",
 ) -> dict[str, Any]:
     """Evaluate a step selection model across ``charts`` on ``M-sel-acc`` + validity.
 
@@ -632,6 +634,10 @@ def evaluate_selection_charts(
         device: Compute device.
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         seed: Base seed for deterministic per-chart ``"shuffle"``.
+        k4_tta: When True, average predictions across all 4 Klein-4 mirror
+            symmetries via :func:`predict_chart_logits_k4_tta`.
+        k4_tta_blend_mode: Blend mode (``"probs"`` or ``"logits"``) used when
+            ``k4_tta=True``.
 
     Returns:
         Nested evaluation report dictionary.
@@ -681,14 +687,25 @@ def evaluate_selection_charts(
         eval_model = runtime.compile_for_device(model, device)
 
     for c_idx, chart in enumerate(charts):
-        logits = predict_chart_logits(
-            eval_model,
-            chart,
-            experiment,
-            device=device,
-            audio_corruption=audio_corruption,
-            corruption_seed=int(seed) + c_idx,
-        )
+        if k4_tta:
+            logits = predict_chart_logits_k4_tta(
+                eval_model,
+                chart,
+                experiment,
+                device=device,
+                blend_mode=k4_tta_blend_mode,
+                audio_corruption=audio_corruption,
+                corruption_seed=int(seed) + c_idx,
+            )
+        else:
+            logits = predict_chart_logits(
+                eval_model,
+                chart,
+                experiment,
+                device=device,
+                audio_corruption=audio_corruption,
+                corruption_seed=int(seed) + c_idx,
+            )
         scores = score_chart_logits(logits, chart.arrow_codes)
         if scores["n_steps"] <= 0.0:
             continue

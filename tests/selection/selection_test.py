@@ -4134,6 +4134,242 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
             )
             np.testing.assert_allclose(seq, step_stack, atol=1e-6)
 
+    def test_eval_k4_tta_cli_and_grand3f_heterogeneous_caching(self) -> None:
+        """Verify --k4_tta on eval CLIs and 4-model heterogeneous Grand3F caching."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ckpt_paths: list[pathlib.Path] = []
+            # 1 & 2: Two DDCL-MERT models (analogous to D7-XL + D6 with different radii)
+            for name, radius in (("d7", 3), ("d6", 2)):
+                out_d = root / name
+                exp_d = config.SelectionExperimentConfig(
+                    dataset=config.SelectionDatasetConfig(
+                        training_index_path=str(idx_path),
+                        data_root=str(root),
+                        audio_feature_type="mert",
+                        audio_radius=radius,
+                        context_len=16,
+                        ddcl_audio_steps=4,
+                        batch_size=4,
+                        use_motif_input=True,
+                        motif_version=2,
+                        motif_min_sim=0.5,
+                        motif_top_k=3,
+                    ),
+                    model=config.SelectionModelConfig(
+                        model_type=constants.MODEL_TYPE_DDCL,
+                        lstm_units=16,
+                        lstm_layers=1,
+                        convlstm_filters=(4, 8),
+                        fc_dims=(32, 16),
+                        fc_dropout=0.0,
+                        lstm_dropout=0.0,
+                        mert_dim=_SMALL_MERT_DIM,
+                        ddcl_mert_hidden_dim=_SMALL_DDCL_MERT_HIDDEN,
+                    ),
+                    run=config.SelectionRunConfig(
+                        epoch=1,
+                        steps_per_epoch=1,
+                        eval_every_epochs=1,
+                        mixed_precision=False,
+                        model_output_dir=str(out_d),
+                    ),
+                )
+                trainers.train_selection(exp_d, device="cpu", precision="fp32")
+                ckpt_paths.append(out_d / "best.pt")
+
+            # 3: DDC model (analogous to C5v2)
+            out_ddc = root / "c5"
+            exp_ddc = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=3,
+                    context_len=16,
+                    batch_size=2,
+                    use_motif_input=True,
+                    motif_version=2,
+                    motif_min_sim=0.5,
+                    motif_top_k=3,
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDC,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    dropout_rate=0.0,
+                    use_ddc_aux_head_skip=True,
+                    ddc_aux_head_skip_dim=16,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    model_output_dir=str(out_ddc),
+                ),
+            )
+            trainers.train_selection(exp_ddc, device="cpu", precision="fp32")
+            ckpt_paths.append(out_ddc / "best.pt")
+
+            # 4: ITGPT model (analogous to I3)
+            out_it = root / "i3"
+            exp_it = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=3,
+                    context_len=32,
+                    batch_size=2,
+                    use_motif_input=True,
+                    motif_version=2,
+                    motif_min_sim=0.5,
+                    motif_top_k=3,
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_ITGPT,
+                    d_model=32,
+                    n_heads=4,
+                    n_audio_layers=1,
+                    n_pre_cross_layers=1,
+                    n_cross_layers=1,
+                    n_post_cross_layers=1,
+                    dropout_rate=0.0,
+                    use_rvq=False,
+                    use_aligned_audio_fusion=True,
+                    use_factored_step_input=True,
+                    prophetnet_horizons=1,
+                    history_dropout_max=0.0,
+                    mert_dim=_SMALL_MERT_DIM,
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    model_output_dir=str(out_it),
+                ),
+            )
+            trainers.train_selection(exp_it, device="cpu", precision="fp32")
+            ckpt_paths.append(out_it / "best.pt")
+
+            # Single-model eval CLI: default has no k4_tta, --k4_tta populates report["k4_tta"].
+            eval_base_json = root / "eval_base.json"
+            eval_k4_json = root / "eval_k4.json"
+            self.assertEqual(
+                selection_eval.main(
+                    [
+                        "--checkpoint",
+                        str(ckpt_paths[0]),
+                        "--split",
+                        "val",
+                        "--device",
+                        "cpu",
+                        "--output_json",
+                        str(eval_base_json),
+                    ]
+                ),
+                0,
+            )
+            rep_base = json.loads(eval_base_json.read_text(encoding="utf-8"))
+            self.assertNotIn("k4_tta", rep_base)
+
+            self.assertEqual(
+                selection_eval.main(
+                    [
+                        "--checkpoint",
+                        str(ckpt_paths[0]),
+                        "--split",
+                        "val",
+                        "--device",
+                        "cpu",
+                        "--k4_tta",
+                        "--output_json",
+                        str(eval_k4_json),
+                    ]
+                ),
+                0,
+            )
+            rep_k4 = json.loads(eval_k4_json.read_text(encoding="utf-8"))
+            self.assertIn("k4_tta", rep_k4)
+            self.assertEqual(rep_k4["eval"]["micro"], rep_base["eval"]["micro"])
+            self.assertEqual(rep_k4["k4_tta"]["micro"]["n_steps"], 24)
+
+            # Ensemble eval CLI: default has no k4_tta, --k4_tta populates report["k4_tta"].
+            ens_base_json = root / "ens_base.json"
+            ens_k4_json = root / "ens_k4.json"
+            ens_args = [
+                "--checkpoints",
+                *[str(p) for p in ckpt_paths],
+                "--weights",
+                "0.35",
+                "0.25",
+                "0.20",
+                "0.20",
+                "--split",
+                "val",
+                "--device",
+                "cpu",
+                "--skip_freerun",
+            ]
+            self.assertEqual(
+                eval_selection_ensemble.main(
+                    [*ens_args, "--output_json", str(ens_base_json)]
+                ),
+                0,
+            )
+            rep_ens_base = json.loads(ens_base_json.read_text(encoding="utf-8"))
+            self.assertNotIn("k4_tta", rep_ens_base)
+
+            self.assertEqual(
+                eval_selection_ensemble.main(
+                    [*ens_args, "--k4_tta", "--output_json", str(ens_k4_json)]
+                ),
+                0,
+            )
+            rep_ens_k4 = json.loads(ens_k4_json.read_text(encoding="utf-8"))
+            self.assertIn("k4_tta", rep_ens_k4)
+            self.assertEqual(
+                rep_ens_k4["model_types"],
+                ["ddcl_convlstm", "ddcl_convlstm", "ddc_lstm", "itgpt_transformer"],
+            )
+            self.assertEqual(rep_ens_k4["k4_tta"]["micro"]["n_steps"], 24)
+
+            # 4-model heterogeneous Grand3F caching with --k4_tta --top_k 32.
+            grand_npz = root / "grand3f_k4_top32.npz"
+            rc = cache_selection_teacher_logits.main(
+                [
+                    "--checkpoints",
+                    *[str(p) for p in ckpt_paths],
+                    "--weights",
+                    "0.35",
+                    "0.25",
+                    "0.20",
+                    "0.20",
+                    "--k4_tta",
+                    "--split",
+                    "train",
+                    "--top_k",
+                    "32",
+                    "--device",
+                    "cpu",
+                    "--output",
+                    str(grand_npz),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            bundle = datasets.load_teacher_kd_bundle(grand_npz)
+            self.assertEqual(bundle.top_k, 32)
+            self.assertTrue(bundle.k4_tta)
+            entry = bundle.get("pack/song_train", "hard")
+            assert entry is not None
+            self.assertEqual(entry.n_steps, 24)
+            self.assertEqual(entry.probs.shape, (24, 32))
+
 
 if __name__ == "__main__":
     unittest.main()

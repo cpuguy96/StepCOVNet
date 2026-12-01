@@ -52,6 +52,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="ITGPT n-gram repetition penalty base for free-run (1.0 disables).",
     )
     parser.add_argument(
+        "--k4_tta",
+        action="store_true",
+        default=False,
+        help="Also evaluate 4-way Klein-4 equivariant TTA averaging on teacher-forced predictions.",
+    )
+    parser.add_argument(
+        "--k4_tta_blend_mode",
+        default="probs",
+        choices=evaluation.VALID_ENSEMBLE_BLEND_MODES,
+        help="Blend mode across the 4 Klein-4 views when --k4_tta is set.",
+    )
+    parser.add_argument(
         "--output_json", default="", help="Optional path to save report."
     )
     return parser
@@ -97,6 +109,17 @@ def main(argv: list[str] | None = None) -> int:
             model, charts, experiment, device=device, seed=args.seed
         )
 
+    if args.k4_tta:
+        report["k4_tta"] = evaluation.evaluate_selection_charts(
+            model,
+            charts,
+            experiment,
+            device=device,
+            seed=args.seed,
+            k4_tta=True,
+            k4_tta_blend_mode=args.k4_tta_blend_mode,
+        )
+
     if args.diagnose_freerun:
         report["freerun_unconstrained"] = evaluation.evaluate_freerun_charts(
             model,
@@ -137,6 +160,18 @@ def main(argv: list[str] | None = None) -> int:
         f"hold={macro['hold_acc']:.4f}",
         flush=True,
     )
+    if "k4_tta" in report:
+        km = report["k4_tta"]["micro"]
+        kM = report["k4_tta"]["macro"]
+        print(
+            f"[selection eval K4-TTA] blend={args.k4_tta_blend_mode} "
+            f"MICRO: loss={km['loss']:.4f} ({km['loss'] - micro['loss']:+.4f}) "
+            f"ppl={km['ppl']:.3f} top1={km['top1_acc']:.4f} "
+            f"({km['top1_acc'] - micro['top1_acc']:+.4f}) "
+            f"hold={km['hold_acc']:.4f} jump={km['jump_acc']:.4f} | "
+            f"MACRO: loss={kM['loss']:.4f} top1={kM['top1_acc']:.4f} hold={kM['hold_acc']:.4f}",
+            flush=True,
+        )
     if "grounding" in report:
         d = report["grounding"]["deltas"]
         print(
