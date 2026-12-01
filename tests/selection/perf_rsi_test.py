@@ -601,18 +601,20 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
             call_order: list[str] = []
             orig_get_tables = losses._get_note_kind_tables
 
-            def _track_tables(dev: torch.device) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+            def _track_tables(
+                dev: torch.device,
+            ) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
                 call_order.append("prewarm")
                 return orig_get_tables(dev)
 
-            def _track_tail_comp(
-                fn: object, _d: torch.device, **_kw: object
-            ) -> object:
+            def _track_tail_comp(fn: object, _d: torch.device, **_kw: object) -> object:
                 call_order.append("compile_tail")
                 return fn
 
             with (
-                mock.patch.object(losses, "_get_note_kind_tables", side_effect=_track_tables),
+                mock.patch.object(
+                    losses, "_get_note_kind_tables", side_effect=_track_tables
+                ),
                 mock.patch.object(trainers.runtime, "is_tpu_device", return_value=True),
                 mock.patch.object(trainers.runtime, "synchronize"),
                 mock.patch.object(trainers.runtime, "mark_step") as mock_mark,
@@ -1657,37 +1659,41 @@ class Pr24DdclMultiTargetTest(unittest.TestCase):
         self.assertLess(kk_ms, k1_ms)
 
     def test_wave8_d13_configs_validate_and_build(self) -> None:
-        """Verify Wave-8 D13-XXL & D13-XL configs validate & build with K=12."""
+        """Verify Wave-8 D13b-XXL & D13b-XL configs validate & build with K=8."""
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         cfg_dir = repo_root / "configs" / "selection"
         specs = (
             (
-                "ddcl_mert_allpad_xxl_768u_ctx256_s10_t12_causalmem_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv5_s42_cos52.json",
+                "ddcl_mert_allpad_xxl_768u_ctx256_s10_t8_causalmem_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv5_s42_cos56.json",
                 256,
-                1e-3,
+                8.5e-4,
+                56,
             ),
             (
-                "ddcl_mert_allpad_xl_ctx160_s10_t12_causalmem_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv5_s42_cos48.json",
+                "ddcl_mert_allpad_xl_ctx160_s10_t8_causalmem_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv5_s42_cos52.json",
                 160,
-                1.1e-3,
+                9e-4,
+                52,
             ),
         )
-        for fname, exp_ctx, exp_lr in specs:
+        for fname, exp_ctx, exp_lr, exp_ep in specs:
             p = cfg_dir / fname
             self.assertTrue(p.is_file(), f"Missing {p}")
             exp = config.SelectionExperimentConfig.from_json(p)
             self.assertEqual(exp.model.model_type, constants.MODEL_TYPE_DDCL)
             self.assertEqual(exp.dataset.context_len, exp_ctx)
             self.assertEqual(exp.dataset.batch_size, 32)
-            self.assertEqual(exp.dataset.ddcl_target_steps, 12)
-            self.assertEqual(exp.dataset.ddcl_steps_per_chart, 4)
-            self.assertEqual(exp.run.steps_per_epoch, 100)
-            self.assertEqual(exp.run.warmup_epochs, 3)
+            self.assertEqual(exp.dataset.ddcl_target_steps, 8)
+            self.assertEqual(exp.dataset.ddcl_steps_per_chart, 2)
+            self.assertEqual(exp.run.epoch, exp_ep)
+            self.assertEqual(exp.run.steps_per_epoch, 250)
+            self.assertEqual(exp.run.warmup_epochs, 4)
+            self.assertEqual(exp.run.eval_every_epochs, 4)
             self.assertAlmostEqual(exp.run.learning_rate, exp_lr)
             self.assertTrue(exp.run.fuse_rdrop_batch)
             self.assertTrue(exp.run.compile_model)
             self.assertEqual(exp.run.early_stopping_min_epochs, 20)
-            self.assertEqual(exp.run.early_stopping_patience, 8)
+            self.assertEqual(exp.run.early_stopping_patience, 4)
             self.assertEqual(pathlib.Path(exp.run.model_output_dir).name, p.stem)
             mdl = models.build_selection_model(exp)
             self.assertIsInstance(mdl, models.DdclSelectionModel)
