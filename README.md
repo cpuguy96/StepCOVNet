@@ -28,14 +28,9 @@
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    A["Audio File (.mp3 / .ogg / .flac / .wav)"] --> B["Beat Tracking"]
-    B --> C["Audio Features (MERT)"]
-    C --> D["Stage 1: Step Timing"]
-    D --> E["Stage 2: Arrow Selection"]
-    E --> F["Playable .sm Song Pack"]
-```
+<p align="center">
+  <img src="resources/architecture.svg" alt="StepCOVNet End-to-End Architecture" width="100%" />
+</p>
 
 ## Quick Start
 

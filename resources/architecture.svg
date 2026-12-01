@@ -1,0 +1,384 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 492" width="1200" height="492" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">StepCOVNet High-Level Architecture</title>
+  <desc id="arch-desc">Left-to-right StepCOVNet pipeline: Raw Audio enters Audio Analysis (Beat This! beat tracking, MERT music embeddings, and signal/metadata extraction), which feeds Stage 1 Step Timing (when steps land across difficulties) and Stage 2 Arrow Selection (playable arrow sequences from single or ensemble models), exporting a ready-to-play StepMania and ITGmania song pack.</desc>
+  <defs>
+    <style>
+      .sans { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090e1a" />
+      <stop offset="55%" stop-color="#0d1424" />
+      <stop offset="100%" stop-color="#0b1020" />
+    </linearGradient>
+    <radialGradient id="glow-cyan" cx="14%" cy="25%" r="45%">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glow-violet" cx="72%" cy="45%" r="45%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.15" />
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glow-emerald" cx="92%" cy="60%" r="40%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </radialGradient>
+
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#334155" fill-opacity="0.38" />
+    </pattern>
+
+    <linearGradient id="card-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#162033" />
+      <stop offset="100%" stop-color="#101829" />
+    </linearGradient>
+    <linearGradient id="panel-analysis" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#111a2e" />
+      <stop offset="100%" stop-color="#0e1628" />
+    </linearGradient>
+    <linearGradient id="panel-stage1" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0f1b33" />
+      <stop offset="100%" stop-color="#0c1528" />
+    </linearGradient>
+    <linearGradient id="panel-stage2" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#191333" />
+      <stop offset="100%" stop-color="#120f26" />
+    </linearGradient>
+    <linearGradient id="panel-out" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0d2326" />
+      <stop offset="100%" stop-color="#0a1c20" />
+    </linearGradient>
+
+    <linearGradient id="wave-grad" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7" />
+      <stop offset="55%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#a5f3fc" />
+    </linearGradient>
+    <linearGradient id="bridge-timing" gradientUnits="userSpaceOnUse" x1="670" y1="273" x2="727" y2="273">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#a855f7" />
+    </linearGradient>
+    <linearGradient id="bridge-export" gradientUnits="userSpaceOnUse" x1="954" y1="273" x2="1007" y2="273">
+      <stop offset="0%" stop-color="#c084fc" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+    <linearGradient id="hold-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#059669" stop-opacity="0.35" />
+    </linearGradient>
+
+    <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#38bdf8" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#60a5fa" />
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#818cf8" />
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#c084fc" />
+    </marker>
+    <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#34d399" />
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#2dd4bf" />
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="6" y="6" width="1188" height="480" rx="20" fill="url(#bg-grad)" stroke="#1e293b" stroke-width="1.5" />
+  <rect x="6" y="6" width="1188" height="480" rx="20" fill="url(#glow-cyan)" />
+  <rect x="6" y="6" width="1188" height="480" rx="20" fill="url(#glow-violet)" />
+  <rect x="6" y="6" width="1188" height="480" rx="20" fill="url(#glow-emerald)" />
+  <rect x="16" y="16" width="1168" height="460" rx="14" fill="url(#dot-grid)" />
+
+  <!-- Header -->
+  <g id="header">
+    <text x="28" y="45" class="sans" font-size="22" font-weight="800" fill="#f8fafc" letter-spacing="-0.4">StepCOVNet</text>
+    <rect x="166" y="26" width="132" height="24" rx="12" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.45" />
+    <text x="232" y="42" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#7dd3fc" letter-spacing="0.9">HOW IT WORKS</text>
+
+    <g transform="translate(664, 25)">
+      <rect x="0" y="0" width="110" height="24" rx="12" fill="#131c31" stroke="#334155" />
+      <circle cx="14" cy="12" r="4" fill="#38bdf8" />
+      <text x="24" y="16" class="sans" font-size="11" font-weight="600" fill="#cbd5e1">01 Analyze</text>
+
+      <rect x="118" y="0" width="124" height="24" rx="12" fill="#111d3a" stroke="#2563eb" stroke-opacity="0.55" />
+      <circle cx="132" cy="12" r="4" fill="#60a5fa" />
+      <text x="142" y="16" class="sans" font-size="11" font-weight="600" fill="#bfdbfe">02 Step Timing</text>
+
+      <rect x="250" y="0" width="144" height="24" rx="12" fill="#1d1438" stroke="#7c3aed" stroke-opacity="0.55" />
+      <circle cx="264" cy="12" r="4" fill="#c084fc" />
+      <text x="274" y="16" class="sans" font-size="11" font-weight="600" fill="#e9d5ff">03 Arrow Selection</text>
+
+      <rect x="402" y="0" width="108" height="24" rx="12" fill="#0d2624" stroke="#10b981" stroke-opacity="0.55" />
+      <circle cx="416" cy="12" r="4" fill="#34d399" />
+      <text x="426" y="16" class="sans" font-size="11" font-weight="600" fill="#a7f3d0">04 Export</text>
+    </g>
+  </g>
+
+  <!-- ==================== TOP & BOTTOM NON-CROSSING BYPASS ARCS ==================== -->
+  <!-- Top Bypass: Shared Beats & Audio Features -> Arrow Selection -->
+  <g id="top-bypass" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M 310 112 L 310 89 Q 310 81 318 81 L 836 81 Q 844 81 844 89 L 844 106" stroke="#818cf8" stroke-opacity="0.85" marker-end="url(#arr-indigo)" />
+  </g>
+  <rect x="492" y="71" width="170" height="20" rx="10" fill="#0f1428" stroke="#818cf8" stroke-opacity="0.65" />
+  <text x="577" y="84.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#c7d2fe">Beats &amp; Audio Features</text>
+
+  <!-- Bottom Bypass: Beats, Audio & Cover Art -> Song Pack Export -->
+  <g id="bottom-bypass" fill="none" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M 310 434 L 310 452 Q 310 460 318 460 L 1086 460 Q 1094 460 1094 452 L 1094 440" stroke="#2dd4bf" stroke-opacity="0.8" stroke-dasharray="5 3" marker-end="url(#arr-teal)" />
+  </g>
+  <rect x="614" y="450" width="176" height="20" rx="10" fill="#091a20" stroke="#2dd4bf" stroke-opacity="0.55" />
+  <text x="702" y="463.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#99f6e4">Beats, Audio &amp; Cover Art</text>
+
+  <!-- ==================== 5 LEFT-TO-RIGHT COLUMNS (y=112..434) ==================== -->
+
+  <!-- COL 1: RAW AUDIO INPUT (x=26..170, w=144) -->
+  <g id="col-input">
+    <rect x="26" y="112" width="144" height="322" rx="14" fill="url(#card-grad)" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1.5" />
+    <rect x="42" y="128" width="48" height="18" rx="9" fill="#082f49" stroke="#0284c7" stroke-opacity="0.7" />
+    <text x="66" y="140.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#7dd3fc">INPUT</text>
+    <text x="98" y="172" text-anchor="middle" class="sans" font-size="17" font-weight="700" fill="#f8fafc">Raw Audio</text>
+    <text x="98" y="191" text-anchor="middle" class="sans" font-size="11.5" fill="#94a3b8">Any music file</text>
+
+    <!-- Stylized Waveform Bars -->
+    <g transform="translate(42, 224)">
+      <rect x="0" y="24" width="5" height="24" rx="2.5" fill="url(#wave-grad)" opacity="0.65" />
+      <rect x="9" y="14" width="5" height="44" rx="2.5" fill="url(#wave-grad)" opacity="0.85" />
+      <rect x="18" y="6" width="5" height="60" rx="2.5" fill="url(#wave-grad)" />
+      <rect x="27" y="19" width="5" height="34" rx="2.5" fill="url(#wave-grad)" opacity="0.8" />
+      <rect x="36" y="3" width="5" height="66" rx="2.5" fill="url(#wave-grad)" />
+      <rect x="45" y="12" width="5" height="48" rx="2.5" fill="url(#wave-grad)" opacity="0.9" />
+      <rect x="54" y="0" width="5" height="72" rx="2.5" fill="url(#wave-grad)" />
+      <rect x="63" y="16" width="5" height="40" rx="2.5" fill="url(#wave-grad)" opacity="0.85" />
+      <rect x="72" y="7" width="5" height="58" rx="2.5" fill="url(#wave-grad)" />
+      <rect x="81" y="13" width="5" height="46" rx="2.5" fill="url(#wave-grad)" opacity="0.9" />
+      <rect x="90" y="5" width="5" height="62" rx="2.5" fill="url(#wave-grad)" />
+      <rect x="99" y="20" width="5" height="32" rx="2.5" fill="url(#wave-grad)" opacity="0.75" />
+      <rect x="108" y="26" width="5" height="20" rx="2.5" fill="url(#wave-grad)" opacity="0.6" />
+    </g>
+
+    <!-- Audio format pills (2x2 clean grid) -->
+    <g transform="translate(41, 354)">
+      <rect x="0" y="0" width="53" height="24" rx="6" fill="#0f172a" stroke="#334155" />
+      <text x="26.5" y="16" text-anchor="middle" class="mono" font-size="10.5" fill="#bae6fd">.mp3</text>
+      <rect x="61" y="0" width="53" height="24" rx="6" fill="#0f172a" stroke="#334155" />
+      <text x="87.5" y="16" text-anchor="middle" class="mono" font-size="10.5" fill="#bae6fd">.ogg</text>
+      <rect x="0" y="32" width="53" height="24" rx="6" fill="#0f172a" stroke="#334155" />
+      <text x="26.5" y="48" text-anchor="middle" class="mono" font-size="10.5" fill="#bae6fd">.flac</text>
+      <rect x="61" y="32" width="53" height="24" rx="6" fill="#0f172a" stroke="#334155" />
+      <text x="87.5" y="48" text-anchor="middle" class="mono" font-size="10.5" fill="#bae6fd">.wav</text>
+    </g>
+  </g>
+
+  <!-- Arrow 1: Input -> Audio Analysis -->
+  <line x1="170" y1="273" x2="200" y2="273" stroke="#38bdf8" stroke-width="2.6" marker-end="url(#arr-cyan)" />
+
+  <!-- COL 2: 01 AUDIO ANALYSIS (x=206..414, w=208) -->
+  <g id="col-analysis">
+    <rect x="206" y="112" width="208" height="322" rx="14" fill="url(#panel-analysis)" stroke="#334155" stroke-width="1.5" />
+    <text x="222" y="136" class="mono" font-size="11" font-weight="700" fill="#7dd3fc" letter-spacing="0.6">01 · AUDIO ANALYSIS</text>
+    <text x="222" y="153" class="sans" font-size="11.5" fill="#94a3b8">Runs once per song</text>
+
+    <!-- Card A: Beat Tracking -->
+    <g transform="translate(220, 166)">
+      <rect x="0" y="0" width="180" height="76" rx="9" fill="url(#card-grad)" stroke="#3b82f6" stroke-opacity="0.45" />
+      <text x="12" y="24" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">Beat Tracking</text>
+      <text x="12" y="42" class="sans" font-size="11" fill="#93c5fd">Beat This! neural beat tracker</text>
+      <text x="12" y="61" class="mono" font-size="10" fill="#94a3b8">Beats · Downbeats · BPM</text>
+    </g>
+
+    <!-- Card B: Music Features -->
+    <g transform="translate(220, 254)">
+      <rect x="0" y="0" width="180" height="76" rx="9" fill="url(#card-grad)" stroke="#6366f1" stroke-opacity="0.45" />
+      <text x="12" y="24" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">Music Embeddings</text>
+      <text x="12" y="42" class="sans" font-size="11" fill="#a5b4fc">MERT neural audio features</text>
+      <text x="12" y="61" class="mono" font-size="10" fill="#94a3b8">Cached on disk for re-runs</text>
+    </g>
+
+    <!-- Card C: Signal & Metadata -->
+    <g transform="translate(220, 342)">
+      <rect x="0" y="0" width="180" height="76" rx="9" fill="url(#card-grad)" stroke="#14b8a6" stroke-opacity="0.45" />
+      <text x="12" y="24" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">Signal &amp; Tags</text>
+      <text x="12" y="42" class="sans" font-size="11" fill="#5eead4">Active range &amp; silence bounds</text>
+      <text x="12" y="61" class="mono" font-size="10" fill="#94a3b8">Cover art · Chorus preview</text>
+    </g>
+  </g>
+
+  <!-- Arrow 2: Audio Analysis -> Step Timing -->
+  <line x1="414" y1="273" x2="444" y2="273" stroke="#60a5fa" stroke-width="2.6" marker-end="url(#arr-blue)" />
+
+  <!-- COL 3: 02 STEP TIMING (x=450..670, w=220) -->
+  <g id="col-stage1">
+    <rect x="450" y="112" width="220" height="322" rx="14" fill="url(#panel-stage1)" stroke="#3b82f6" stroke-opacity="0.55" stroke-width="1.5" />
+    <text x="466" y="136" class="mono" font-size="11" font-weight="700" fill="#93c5fd" letter-spacing="0.6">02 · STEP TIMING</text>
+    <text x="466" y="153" class="sans" font-size="11.5" fill="#94a3b8">When should steps land?</text>
+
+    <!-- Difficulty Conditioning Pills (2 clean rows) -->
+    <g transform="translate(464, 166)">
+      <rect x="0" y="0" width="192" height="74" rx="9" fill="url(#card-grad)" stroke="#2563eb" stroke-opacity="0.45" />
+      <text x="12" y="21" class="sans" font-size="12.5" font-weight="700" fill="#f8fafc">Difficulty Targets</text>
+      <g transform="translate(10, 29)">
+        <rect x="0" y="0" width="58" height="17" rx="8.5" fill="#082f49" stroke="#38bdf8" stroke-opacity="0.7" />
+        <text x="29" y="11.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="700" fill="#7dd3fc">Beginner</text>
+
+        <rect x="63" y="0" width="44" height="17" rx="8.5" fill="#052e16" stroke="#4ade80" stroke-opacity="0.7" />
+        <text x="85" y="11.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="700" fill="#86efac">Easy</text>
+
+        <rect x="112" y="0" width="58" height="17" rx="8.5" fill="#422006" stroke="#facc15" stroke-opacity="0.7" />
+        <text x="141" y="11.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="700" fill="#fde047">Medium</text>
+
+        <rect x="26" y="21" width="50" height="17" rx="8.5" fill="#4c0519" stroke="#fb7185" stroke-opacity="0.7" />
+        <text x="51" y="32.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="700" fill="#fda4af">Hard</text>
+
+        <rect x="82" y="21" width="66" height="17" rx="8.5" fill="#2e1065" stroke="#c084fc" stroke-opacity="0.7" />
+        <text x="115" y="32.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="700" fill="#d8b4fe">Challenge</text>
+      </g>
+    </g>
+
+    <!-- Down Arrow -->
+    <line x1="560" y1="240" x2="560" y2="253" stroke="#60a5fa" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+    <!-- ITGPT-MERT Placement Model Card -->
+    <g transform="translate(464, 258)">
+      <rect x="0" y="0" width="192" height="106" rx="9" fill="url(#card-grad)" stroke="#3b82f6" stroke-opacity="0.55" />
+      <text x="12" y="23" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">ITGPT Beat Transformer</text>
+      <text x="12" y="40" class="sans" font-size="11" fill="#94a3b8">Scores sub-beat rhythmic slots</text>
+
+      <!-- Mini Beat-Slot Peak Graph -->
+      <g transform="translate(12, 50)">
+        <rect x="0" y="0" width="168" height="44" rx="6" fill="#091224" stroke="#1e3a5f" />
+        <line x1="8" y1="22" x2="160" y2="22" stroke="#fb7185" stroke-width="1" stroke-dasharray="3 2" opacity="0.8" />
+        <rect x="14" y="10" width="6" height="28" rx="2" fill="#38bdf8" />
+        <rect x="26" y="31" width="6" height="7" rx="2" fill="#1e3a5f" />
+        <rect x="38" y="29" width="6" height="9" rx="2" fill="#1e3a5f" />
+        <rect x="50" y="13" width="6" height="25" rx="2" fill="#60a5fa" />
+        <rect x="62" y="32" width="6" height="6" rx="2" fill="#1e3a5f" />
+        <rect x="74" y="9" width="6" height="29" rx="2" fill="#38bdf8" />
+        <rect x="86" y="30" width="6" height="8" rx="2" fill="#1e3a5f" />
+        <rect x="98" y="15" width="6" height="23" rx="2" fill="#60a5fa" />
+        <rect x="110" y="31" width="6" height="7" rx="2" fill="#1e3a5f" />
+        <rect x="122" y="11" width="6" height="27" rx="2" fill="#38bdf8" />
+        <rect x="134" y="30" width="6" height="8" rx="2" fill="#1e3a5f" />
+        <rect x="146" y="14" width="6" height="24" rx="2" fill="#60a5fa" />
+      </g>
+    </g>
+
+    <!-- Down Arrow -->
+    <line x1="560" y1="364" x2="560" y2="377" stroke="#60a5fa" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+    <!-- Silence-Gated Output Pill -->
+    <g transform="translate(464, 382)">
+      <rect x="0" y="0" width="192" height="36" rx="9" fill="#091f2e" stroke="#2dd4bf" stroke-opacity="0.55" />
+      <text x="96" y="15.5" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#5eead4">Silence-Gated Onsets</text>
+      <text x="96" y="29" text-anchor="middle" class="sans" font-size="10" fill="#94a3b8">Drops silent intro / outro gaps</text>
+    </g>
+  </g>
+
+  <!-- Arrow 3: Step Timing -> Arrow Selection ("Onsets" pill centered cleanly in 64px gap) -->
+  <g id="bridge-timing">
+    <line x1="670" y1="273" x2="727" y2="273" stroke="url(#bridge-timing)" stroke-width="2.8" marker-end="url(#arr-purple)" />
+    <rect x="674" y="246" width="54" height="20" rx="10" fill="#13172b" stroke="#818cf8" stroke-opacity="0.75" />
+    <text x="701" y="259.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#e0e7ff">Onsets</text>
+  </g>
+
+  <!-- COL 4: 03 ARROW SELECTION (x=734..954, w=220) -->
+  <g id="col-stage2">
+    <rect x="734" y="112" width="220" height="322" rx="14" fill="url(#panel-stage2)" stroke="#a855f7" stroke-opacity="0.55" stroke-width="1.5" />
+    <text x="750" y="136" class="mono" font-size="11" font-weight="700" fill="#d8b4fe" letter-spacing="0.6">03 · ARROW SELECTION</text>
+    <text x="750" y="153" class="sans" font-size="11.5" fill="#94a3b8">Which arrows fit the music?</text>
+
+    <!-- Sequence Model Card -->
+    <g transform="translate(748, 166)">
+      <rect x="0" y="0" width="192" height="126" rx="9" fill="url(#card-grad)" stroke="#a855f7" stroke-opacity="0.55" />
+      <text x="12" y="23" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">Choreography Models</text>
+      <text x="12" y="40" class="sans" font-size="11" fill="#d8b4fe">Single checkpoint or ensemble</text>
+
+      <!-- 3 Clean Model Pills -->
+      <rect x="12" y="51" width="168" height="20" rx="6" fill="#1e1538" stroke="#a855f7" stroke-opacity="0.5" />
+      <text x="96" y="64.5" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#f3e8ff">DDCL ConvLSTM</text>
+
+      <rect x="12" y="75" width="168" height="20" rx="6" fill="#1e1538" stroke="#8b5cf6" stroke-opacity="0.5" />
+      <text x="96" y="88.5" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#f3e8ff">DDC LSTM</text>
+
+      <rect x="12" y="99" width="168" height="20" rx="6" fill="#1e1538" stroke="#c084fc" stroke-opacity="0.5" />
+      <text x="96" y="112.5" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#f3e8ff">ITGPT Transformer</text>
+    </g>
+
+    <!-- Down Arrow -->
+    <line x1="844" y1="292" x2="844" y2="306" stroke="#c084fc" stroke-width="1.8" marker-end="url(#arr-purple)" />
+
+    <!-- Playable Decoder Card -->
+    <g transform="translate(748, 312)">
+      <rect x="0" y="0" width="192" height="106" rx="9" fill="url(#card-grad)" stroke="#8b5cf6" stroke-opacity="0.45" />
+      <text x="12" y="23" class="sans" font-size="13.5" font-weight="700" fill="#f8fafc">Playable Step Decoder</text>
+      <text x="12" y="40" class="sans" font-size="11" fill="#94a3b8">Audio, motif &amp; hold-state rules</text>
+
+      <!-- 4-Arrow Motif Box -->
+      <g transform="translate(26, 49)">
+        <rect x="0" y="0" width="140" height="30" rx="7" fill="#0f0b1f" stroke="#7c3aed" stroke-opacity="0.5" />
+        <path d="M 27 15 L 15 15 M 20 10 L 14 15 L 20 20" fill="none" stroke="#38bdf8" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M 54 9 L 54 20 M 49 16 L 54 21 L 59 16" fill="none" stroke="#f472b6" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M 86 21 L 86 10 M 81 14 L 86 9 L 91 14" fill="none" stroke="#34d399" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M 113 15 L 125 15 M 120 10 L 126 15 L 120 20" fill="none" stroke="#c084fc" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" />
+      </g>
+
+      <text x="96" y="96" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6ee7b7">Valid Patterns · 0 Violations</text>
+    </g>
+  </g>
+
+  <!-- Arrow 4: Arrow Selection -> Song Pack ("Charts" pill centered cleanly in 60px gap) -->
+  <g id="bridge-export">
+    <line x1="954" y1="273" x2="1007" y2="273" stroke="url(#bridge-export)" stroke-width="2.8" marker-end="url(#arr-emerald)" />
+    <rect x="957" y="246" width="52" height="20" rx="10" fill="#0b1b24" stroke="#10b981" stroke-opacity="0.75" />
+    <text x="983" y="259.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#6ee7b7">Charts</text>
+  </g>
+
+  <!-- COL 5: 04 PLAYABLE PACK EXPORT (x=1014..1174, w=160) -->
+  <g id="col-export">
+    <rect x="1014" y="112" width="160" height="322" rx="14" fill="url(#panel-out)" stroke="#10b981" stroke-opacity="0.55" stroke-width="1.5" />
+    <text x="1030" y="136" class="mono" font-size="11" font-weight="700" fill="#6ee7b7" letter-spacing="0.6">04 · SONG PACK</text>
+    <text x="1030" y="153" class="sans" font-size="11.5" fill="#94a3b8">Ready for StepMania</text>
+
+    <!-- Mini 4-Column StepMania Receptor & Chart Highway -->
+    <g transform="translate(1028, 168)">
+      <rect x="0" y="0" width="132" height="114" rx="9" fill="#080d1a" stroke="#1e293b" />
+      <line x1="33" y1="8" x2="33" y2="106" stroke="#1e293b" stroke-width="1" />
+      <line x1="66" y1="8" x2="66" y2="106" stroke="#1e293b" stroke-width="1" />
+      <line x1="99" y1="8" x2="99" y2="106" stroke="#1e293b" stroke-width="1" />
+      <line x1="8" y1="26" x2="124" y2="26" stroke="#334155" stroke-width="1" stroke-dasharray="3 2" />
+
+      <!-- Top Receptors -->
+      <path d="M 21 17 L 12 17 M 16 13 L 11 17 L 16 21" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 50 12 L 50 22 M 46 18 L 50 23 L 54 18" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 83 22 L 83 12 M 79 16 L 83 11 L 87 16" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M 111 17 L 120 17 M 116 13 L 121 17 L 116 21" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+
+      <!-- Scrolling Hold Body & Tap Notes -->
+      <rect x="78" y="42" width="10" height="44" rx="4" fill="url(#hold-grad)" />
+      <circle cx="17" cy="40" r="5" fill="#38bdf8" />
+      <circle cx="50" cy="60" r="5" fill="#f472b6" />
+      <circle cx="83" cy="42" r="5" fill="#34d399" />
+      <circle cx="116" cy="92" r="5" fill="#c084fc" />
+    </g>
+
+    <!-- Clean Output File Pills -->
+    <g transform="translate(1028, 296)">
+      <rect x="0" y="0" width="132" height="24" rx="6" fill="#0a1822" stroke="#10b981" stroke-opacity="0.45" />
+      <text x="66" y="15.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#a7f3d0">.sm (1–5 diffs)</text>
+
+      <rect x="0" y="30" width="132" height="24" rx="6" fill="#0a1822" stroke="#38bdf8" stroke-opacity="0.4" />
+      <text x="66" y="45.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#bae6fd">audio + BPM grid</text>
+
+      <rect x="0" y="60" width="132" height="24" rx="6" fill="#0a1822" stroke="#a855f7" stroke-opacity="0.4" />
+      <text x="66" y="75.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#e9d5ff">#JACKET cover art</text>
+
+      <rect x="0" y="90" width="132" height="24" rx="6" fill="#0a1822" stroke="#2dd4bf" stroke-opacity="0.4" />
+      <text x="66" y="105.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#99f6e4">song preview / .txt</text>
+    </g>
+  </g>
+</svg>
