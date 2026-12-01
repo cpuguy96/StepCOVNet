@@ -837,13 +837,18 @@ def train_selection(
     pin_mem = target_device.type == "cuda"
     tpu_sync_every = max(1, int(run_cfg.tpu_sync_every_steps))
     compile_tail = bool(is_tpu and run_cfg.tpu_compile_step_tail)
+    # ProphetNet horizons > 1 passes step-varying Python float weights to
+    # _compute_loss_tail_impl, causing Dynamo/XLA recompiles on every step.
+    compile_loss_tail = bool(
+        compile_tail and not (is_itgpt and int(mc_cfg.prophetnet_horizons) > 1)
+    )
     if float(run_cfg.note_kind_aux_loss_weight) > 0.0:
         first_param = next(model.parameters(), None)
         losses._get_note_kind_tables(
             first_param.device if first_param is not None else target_device
         )
     loss_tail_fn = _compile_step_tail_fn(
-        _compute_loss_tail_impl, target_device, enable=compile_tail
+        _compute_loss_tail_impl, target_device, enable=compile_loss_tail
     )
     rdrop_tail_fn = _compile_step_tail_fn(
         _compute_rdrop_tail_impl, target_device, enable=compile_tail

@@ -650,6 +650,46 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
                 self.assertIs(losses._NOTE_KIND_DEVICE_CACHE["tpu"], res_pair)
                 self.assertIs(losses._NOTE_KIND_DEVICE_CACHE["cpu"], res_pair)
 
+            # ProphetNet horizons > 1 skips compiled loss tail (dynamic h_weights)
+            # while still compiling rdrop_tail_fn.
+            exp_mtp = dataclasses.replace(
+                exp,
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_ITGPT,
+                    d_model=16,
+                    n_heads=2,
+                    n_audio_layers=1,
+                    n_pre_cross_layers=1,
+                    n_cross_layers=1,
+                    n_post_cross_layers=1,
+                    prophetnet_horizons=2,
+                ),
+                run=dataclasses.replace(
+                    exp.run,
+                    use_ema=False,
+                    ema_decay=0.0,
+                    model_output_dir=str(root / "out_mtp"),
+                ),
+            )
+            with (
+                mock.patch.object(trainers.runtime, "is_tpu_device", return_value=True),
+                mock.patch.object(trainers.runtime, "synchronize"),
+                mock.patch.object(trainers.runtime, "mark_step"),
+                mock.patch.object(
+                    trainers.runtime,
+                    "compile_for_device",
+                    side_effect=lambda m, _d, **_kw: m,
+                ),
+                mock.patch.object(
+                    trainers,
+                    "_compile_step_tail_fn",
+                    side_effect=lambda fn, _d, **_kw: fn,
+                ) as mock_mtp_comp,
+            ):
+                trainers.train_selection(exp_mtp, device="cpu", precision="fp32")
+            enables = [c.kwargs.get("enable") for c in mock_mtp_comp.call_args_list]
+            self.assertEqual(enables, [False, True])
+
     def test_pr23_mert_attack_sustain_prepool_gla_bf16_and_compile_model(self) -> None:
         """Verify PR #23 11->2 MERT pooling parity, GLA bf16/fp16 scan, & compile_model."""
         # 1) SelectionRunConfig.compile_model round-trip and eager fallback.
