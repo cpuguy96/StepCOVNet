@@ -249,8 +249,8 @@ class GlaAndK4EquivarianceTest(unittest.TestCase):
                 1e-6,
             )
 
-    def test_gla_hybrid_bfloat16_autocast_forward_backward(self) -> None:
-        """Verify bfloat16 autocast forward + backward produces finite float32 logits & grads."""
+    def _run_autocast_forward_backward(self, amp_dtype: torch.dtype) -> None:
+        """Verify autocast forward + backward produces finite float32 logits & grads."""
         torch.manual_seed(44)
         ds_cfg = config.SelectionDatasetConfig(
             training_index_path="unused.json",
@@ -299,7 +299,7 @@ class GlaAndK4EquivarianceTest(unittest.TestCase):
         cand_targets = torch.randint(0, constants.N_ARROW_CLASSES, (b, seq_len, 4, 4))
         cand_valid = torch.ones((b, seq_len, 4), dtype=torch.bool)
 
-        with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+        with torch.autocast(device_type="cpu", dtype=amp_dtype):
             out = model(
                 prev_tokens,
                 aux,
@@ -329,13 +329,41 @@ class GlaAndK4EquivarianceTest(unittest.TestCase):
             if param.grad is not None:
                 self.assertTrue(
                     torch.isfinite(param.grad).all(),
-                    f"Non-finite gradient in {name}",
+                    f"Non-finite gradient in {name} (dtype={amp_dtype})",
                 )
                 checked += 1
         self.assertGreater(checked, 10)
         # Ensure core new GLA, LocalAttn, and K4EquivariantHead params received gradients.
         assert isinstance(model.layers[0], nn.Module)
         self.assertIsNotNone(model.heads[0].orbit_weight.grad)  # type: ignore[union-attr]
+
+    def test_gla_hybrid_bfloat16_autocast_forward_backward(self) -> None:
+        """Verify bfloat16 autocast forward + backward produces finite float32 logits & grads."""
+        self._run_autocast_forward_backward(torch.bfloat16)
+
+    def test_gla_hybrid_float16_autocast_and_group_norm_safety(self) -> None:
+        """Verify fp16 autocast + high-scale GLA _finish_output stay finite."""
+        self._run_autocast_forward_backward(torch.float16)
+
+        torch.manual_seed(77)
+        attn = gla_model.ChunkedGatedLinearAttention(
+            d_model=64, n_heads=4, chunk_size=16, dropout=0.0
+        ).train()
+        x = torch.randn(2, 12, 64, dtype=torch.float16, requires_grad=True)
+        # High-scale fp32 attention accumulator o (variance ~1e6 > fp16 max 65504)
+        # would produce Inf/NaN if cast to fp16 before group_norm.
+        o = torch.randn(2, 4, 12, 16, dtype=torch.float32) * 1000.0
+        o.requires_grad_(True)
+        with torch.autocast(device_type="cpu", dtype=torch.float16):
+            y = attn._finish_output(o, x)
+        self.assertEqual(y.dtype, torch.float16)
+        self.assertTrue(torch.isfinite(y).all())
+        y.float().sum().backward()
+        assert x.grad is not None and o.grad is not None
+        self.assertTrue(torch.isfinite(x.grad).all())
+        self.assertTrue(torch.isfinite(o.grad).all())
+        assert attn.group_norm.weight.grad is not None
+        self.assertTrue(torch.isfinite(attn.group_norm.weight.grad).all())
 
 
 if __name__ == "__main__":

@@ -7696,11 +7696,13 @@ class FullSongCausalMemoryHeadTest(unittest.TestCase):
             model=config.SelectionModelConfig(
                 model_type=constants.MODEL_TYPE_DDCL,
                 use_causal_song_memory=True,
+                causal_song_memory_dim=32,
             ),
             run=config.SelectionRunConfig(),
         )
-        with self.assertRaises(ValueError):
-            models.build_selection_model(exp_ddcl)
+        ddcl_mem = models.build_selection_model(exp_ddcl)
+        self.assertIsInstance(ddcl_mem, models.DdclSelectionModel)
+        self.assertIsNotNone(ddcl_mem.causal_song_memory_head)
 
         exp_it = dataclasses.replace(
             exp_ddcl,

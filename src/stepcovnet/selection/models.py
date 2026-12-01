@@ -386,6 +386,7 @@ class FullSongCausalMemoryHead(nn.Module):
         *,
         valid_mask: torch.Tensor | None = None,
         memory_state: tuple[torch.Tensor, ...] | None = None,
+        query_last_only: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, tuple[torch.Tensor, ...]]:
         """Attend causally over past song steps and emit K4 pointer-copy logit bias.
 
@@ -400,17 +401,30 @@ class FullSongCausalMemoryHead(nn.Module):
                 sequence batches.
             memory_state: Optional cached KV tuple from the previous incremental
                 step ``(prev_h, prev_aud, k_past, v_past, arrow_past)``.
+            query_last_only: When ``True`` and ``L > 1``, compute queries and
+                outputs strictly for the final step ``L - 1`` against keys/values
+                from ``0 .. L - 2`` (avoids ``O(L^2)`` attention for step-window
+                models such as DDCL).
 
         Returns:
             Tuple ``(h_out, copy_logit_delta, next_memory_state)`` with shapes
-            ``(B, L, hidden_dim)``, ``(B, L, 256)``, and cache tuple.
+            ``(B, L_q, hidden_dim)``, ``(B, L_q, 256)``, and cache tuple, where
+            ``L_q == 1`` if ``query_last_only=True`` else ``L``.
         """
+        if query_last_only and memory_state is not None:
+            raise ValueError(
+                "query_last_only=True cannot be combined with memory_state"
+            )
         b, seq_len, _ = h.shape
         dtype = h.dtype
-        q_in = self.q_norm(torch.cat([h, aud_rhy.to(dtype)], dim=-1))
+        use_last_q = bool(query_last_only and seq_len > 1)
+        h_q = h[:, -1:, :] if use_last_q else h
+        aud_q = aud_rhy[:, -1:, :] if use_last_q else aud_rhy
+        q_len = int(h_q.shape[1])
+        q_in = self.q_norm(torch.cat([h_q, aud_q.to(dtype)], dim=-1))
         q = (
             self.q_proj(q_in)
-            .view(b, seq_len, self.n_heads, self.head_dim)
+            .view(b, q_len, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
         scale = 1.0 / math.sqrt(float(self.head_dim))
@@ -436,7 +450,7 @@ class FullSongCausalMemoryHead(nn.Module):
                 torch.matmul(alpha.to(dtype), v_full)
                 .transpose(1, 2)
                 .contiguous()
-                .view(b, seq_len, self.mem_dim)
+                .view(b, q_len, self.mem_dim)
             )
             past_arrows_for_copy = arrow_hist
         elif seq_len <= 1:
@@ -444,8 +458,8 @@ class FullSongCausalMemoryHead(nn.Module):
             v_hist = h.new_zeros((b, self.n_heads, 0, self.head_dim))
             arrow_hist = prev_tokens.new_zeros((b, 0), dtype=torch.long)
             v_null = self.null_v.to(dtype).expand(b, -1, -1, -1)
-            alpha = h.new_ones((b, self.n_heads, seq_len, 1), dtype=torch.float32)
-            ctx = v_null.transpose(1, 2).contiguous().view(b, seq_len, self.mem_dim)
+            alpha = h.new_ones((b, self.n_heads, q_len, 1), dtype=torch.float32)
+            ctx = v_null.transpose(1, 2).contiguous().view(b, q_len, self.mem_dim)
             past_arrows_for_copy = arrow_hist
         else:
             past_arrows = (
@@ -462,9 +476,12 @@ class FullSongCausalMemoryHead(nn.Module):
                 [self.null_v.to(dtype).expand(b, -1, -1, -1), v_hist], dim=2
             )
             scores = torch.matmul(q, k_full.transpose(-2, -1)).float() * scale
-            keep = torch.tril(
-                torch.ones((seq_len, seq_len), device=h.device, dtype=torch.bool)
-            ).view(1, 1, seq_len, seq_len)
+            if use_last_q:
+                keep = torch.ones((1, 1, 1, seq_len), device=h.device, dtype=torch.bool)
+            else:
+                keep = torch.tril(
+                    torch.ones((seq_len, seq_len), device=h.device, dtype=torch.bool)
+                ).view(1, 1, seq_len, seq_len)
             if valid_mask is not None:
                 key_keep = torch.cat(
                     [
@@ -480,15 +497,15 @@ class FullSongCausalMemoryHead(nn.Module):
                 torch.matmul(alpha.to(dtype), v_full)
                 .transpose(1, 2)
                 .contiguous()
-                .view(b, seq_len, self.mem_dim)
+                .view(b, q_len, self.mem_dim)
             )
             past_arrows_for_copy = past_arrows
 
         attn_out = self.out_norm(self.out_drop(self.out_proj(ctx)))
-        h_out = h + torch.sigmoid(self.attn_gate(q_in)) * attn_out
+        h_out = h_q + torch.sigmoid(self.attn_gate(q_in)) * attn_out
 
         copy_delta = h.new_zeros(
-            (b, seq_len, constants.N_ARROW_CLASSES), dtype=torch.float32
+            (b, q_len, constants.N_ARROW_CLASSES), dtype=torch.float32
         )
         if past_arrows_for_copy.shape[1] > 0:
             hw = nn_func.softmax(self.head_copy_logits.float(), dim=0).view(
@@ -510,8 +527,8 @@ class FullSongCausalMemoryHead(nn.Module):
             copy_delta = beta * copy_dist
 
         next_state = (
-            h[:, -1:].detach(),
-            aud_rhy[:, -1:].to(dtype).detach(),
+            h_q[:, -1:].detach(),
+            aud_q[:, -1:].to(dtype).detach(),
             k_hist,
             v_hist,
             arrow_hist,
@@ -1256,6 +1273,11 @@ class DdclSelectionModel(nn.Module):
             ``t+1 .. t+K`` (``0`` disables).
         use_k4_equivariant_head: Replace dense ``Linear(fc1, 256)`` heads with
             orbit-shared :class:`K4EquivariantHead` (default ``False``).
+        use_causal_song_memory: Enable causal window memory attention + K4
+            pointer-copy logit bias over steps ``0 .. ctx - 2`` (default
+            ``False``).
+        causal_song_memory_dim: Hidden width inside
+            :class:`FullSongCausalMemoryHead` (default ``64``).
     """
 
     bag_table: torch.Tensor
@@ -1289,6 +1311,8 @@ class DdclSelectionModel(nn.Module):
         audio_aux_indices: tuple[int, ...] | None = None,
         mtp_horizons: int = 0,
         use_k4_equivariant_head: bool = False,
+        use_causal_song_memory: bool = False,
+        causal_song_memory_dim: int = 64,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -1441,6 +1465,19 @@ class DdclSelectionModel(nn.Module):
                     for _ in range(self.mtp_horizons)
                 ]
             )
+        self.use_causal_song_memory = bool(use_causal_song_memory)
+        self.causal_song_memory_proj: nn.Linear | None = None
+        self.causal_song_memory_head: FullSongCausalMemoryHead | None = None
+        if self.use_causal_song_memory:
+            self.causal_song_memory_proj = nn.Linear(self.lstm_units, fc1)
+            _init_module(self.causal_song_memory_proj)
+            self.causal_song_memory_head = FullSongCausalMemoryHead(
+                hidden_dim=fc1,
+                audio_rhythm_dim=len(resolved_audio_aux) + biaudio_dim,
+                mem_dim=int(causal_song_memory_dim),
+                n_heads=4,
+                dropout=min(0.2, float(fc_dropout)),
+            )
 
     def _embed_tokens(self, prev_tokens: torch.Tensor) -> torch.Tensor:
         toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
@@ -1526,10 +1563,13 @@ class DdclSelectionModel(nn.Module):
             parts.append(
                 self.target_aux_drop(nn_func.gelu(self.target_aux_proj(aux[:, -1, :])))
             )
+        bi_ctx: torch.Tensor | None = None
+        valid_m: torch.Tensor | None = None
         if self.biaudio_encoder is not None and self.biaudio_drop is not None:
             valid_m = prev_tokens != constants.BLANK_TOKEN_ID
-            bi_ctx = self.encode_biaudio_context(aux, valid_mask=valid_m)
-            parts.append(self.biaudio_drop(bi_ctx[:, -1, :].to(step_vec.dtype)))
+            bi_ctx_val = self.encode_biaudio_context(aux, valid_mask=valid_m)
+            bi_ctx = bi_ctx_val
+            parts.append(self.biaudio_drop(bi_ctx_val[:, -1, :].to(step_vec.dtype)))
 
         fused = torch.cat(parts, dim=-1)
         h = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
@@ -1539,8 +1579,9 @@ class DdclSelectionModel(nn.Module):
             if (return_future and self.mtp_heads is not None)
             else []
         )
+        copy_delta: torch.Tensor | None = None
         if self.motif_v3_head is not None and motif_cand_feats is not None:
-            h_v3, copy_delta = self.motif_v3_head(
+            h_v3, copy_delta_v3 = self.motif_v3_head(
                 h.unsqueeze(1),
                 motif_cand_feats.unsqueeze(1),
                 motif_cand_targets.unsqueeze(1)
@@ -1548,9 +1589,44 @@ class DdclSelectionModel(nn.Module):
                 else None,
                 motif_cand_valid.unsqueeze(1) if motif_cand_valid is not None else None,
             )
-            logits = self.head(h_v3[:, 0, :]).float() + copy_delta[:, 0, :]
-        else:
-            logits = self.head(h).float()
+            h = h_v3[:, 0, :]
+            copy_delta = copy_delta_v3[:, 0, :]
+        if (
+            self.causal_song_memory_head is not None
+            and self.causal_song_memory_proj is not None
+        ):
+            if valid_m is None:
+                valid_m = prev_tokens != constants.BLANK_TOKEN_ID
+            past_mem_h = self.drop1(
+                nn_func.leaky_relu(
+                    self.causal_song_memory_proj(self.step_drop(step_out[:, :-1, :])),
+                    negative_slope=0.3,
+                )
+            )
+            h_seq = torch.cat([past_mem_h, h.unsqueeze(1)], dim=1)
+            aux_for_mem = (
+                aux.index_select(-1, self.audio_aux_idx)
+                if self._slice_audio_aux
+                else aux
+            )
+            aud_for_mem = (
+                torch.cat([aux_for_mem, bi_ctx.to(aux_for_mem.dtype)], dim=-1)
+                if bi_ctx is not None
+                else aux_for_mem
+            )
+            h_mem, mem_copy_delta, _ = self.causal_song_memory_head(
+                h_seq,
+                aud_for_mem,
+                prev_tokens,
+                valid_mask=valid_m,
+                query_last_only=True,
+            )
+            h = h_mem[:, 0, :]
+            mem_bias = mem_copy_delta[:, 0, :]
+            copy_delta = mem_bias if copy_delta is None else (copy_delta + mem_bias)
+        logits = self.head(h).float()
+        if copy_delta is not None:
+            logits = logits + copy_delta
         res: dict[str, Any] = {"logits": logits}
         if return_future and self.mtp_heads is not None:
             res["future_logits"] = future_logits
@@ -3051,11 +3127,6 @@ def build_selection_model(
         raise ValueError(
             "use_ddc_step_mert=True requires dataset.audio_feature_type == 'mert'"
         )
-    if mc.use_causal_song_memory and mc.model_type == constants.MODEL_TYPE_DDCL:
-        raise ValueError(
-            "use_causal_song_memory=True is only supported for 'ddc' and 'itgpt' "
-            "sequence models"
-        )
     v3_attn = bool(
         mc.use_motif_v3_attention or (ds.use_motif_input and ds.motif_version >= 3)
     )
@@ -3114,6 +3185,8 @@ def build_selection_model(
             audio_aux_indices=ds.audio_aux_indices,
             mtp_horizons=mc.mtp_horizons,
             use_k4_equivariant_head=mc.use_k4_equivariant_head,
+            use_causal_song_memory=mc.use_causal_song_memory,
+            causal_song_memory_dim=mc.causal_song_memory_dim,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
         return ItgptSelectionModel(

@@ -567,9 +567,10 @@ class SelectionModelConfig:
             preserves the legacy projection (default ``0``).
         ddc_step_mert_dropout: Dropout applied to projected step MERT features
             in :class:`DdcSelectionModel` (default ``0.3``).
-        use_causal_song_memory: Enable end-to-end learned full-song causal
+        use_causal_song_memory: Enable end-to-end learned causal song
             memory attention + Klein-4 equivariant pointer-copy logit bias for
-            ``ddc`` and ``itgpt`` sequence models (default ``False``).
+            ``ddc``, ``ddcl``, ``itgpt``, and ``gla_hybrid`` models
+            (default ``False``).
         causal_song_memory_dim: Hidden width inside
             :class:`FullSongCausalMemoryHead` (default ``64``).
         mtp_horizons: Number of auxiliary multi-token prediction heads

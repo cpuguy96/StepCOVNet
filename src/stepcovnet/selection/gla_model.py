@@ -250,7 +250,25 @@ class ChunkedGatedLinearAttention(nn.Module):
 
     def _finish_output(self, o: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         b, seq_len, _ = x.shape
-        o_cast = self.group_norm(o.to(x.dtype))
+        # Compute LayerNorm stats in fp32 so large unnormalized GLA states do
+        # not overflow fp16 variance (x^2 > 65504) before normalizing.
+        w = (
+            self.group_norm.weight.float()
+            if self.group_norm.weight is not None
+            else None
+        )
+        bias = (
+            self.group_norm.bias.float() if self.group_norm.bias is not None else None
+        )
+        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+            o_norm = nn_func.layer_norm(
+                o.float(),
+                self.group_norm.normalized_shape,
+                w,
+                bias,
+                self.group_norm.eps,
+            )
+        o_cast = o_norm.to(x.dtype)
         o_flat = o_cast.transpose(1, 2).reshape(b, seq_len, self.d_model)
         gated = o_flat * torch.sigmoid(self.out_gate(x))
         return self.out_drop(self.out_proj(gated))
