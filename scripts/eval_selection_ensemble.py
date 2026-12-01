@@ -26,6 +26,11 @@ import numpy as np
 import torch
 from torch import nn
 
+try:
+    from sklearn.ensemble import HistGradientBoostingClassifier
+except ImportError:  # pragma: no cover - optional dependency guard
+    HistGradientBoostingClassifier = None  # type: ignore[assignment,misc]
+
 from stepcovnet import metrics, runtime, wsl_gpu
 
 wsl_gpu.bootstrap_gpu_script("scripts/eval_selection_ensemble.py")
@@ -238,6 +243,27 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--meta_router_cal_prob",
+        action="store_true",
+        default=False,
+        help=(
+            "Fit strictly fold-isolated per-model temperatures T_m^* before "
+            "arithmetic probability routing in --oof_meta_router / "
+            "--meta_router_hybrid."
+        ),
+    )
+    parser.add_argument(
+        "--meta_router_prob_temp_alpha",
+        type=float,
+        default=0.0,
+        help=(
+            "Fractional damping alpha in [0, 1] on per-model temperatures before "
+            "arithmetic prob routing: T_eff = 1 + alpha * (T_m^* - 1). "
+            "Default 0.0 leaves probs uncalibrated unless --meta_router_cal_prob "
+            "is set (which defaults alpha=1.0)."
+        ),
+    )
+    parser.add_argument(
         "--apply_valid_action_mask",
         action="store_true",
         default=False,
@@ -279,11 +305,22 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--top16_cand_stacker",
         default="none",
-        choices=("none", "lin", "mlp", "blend"),
+        choices=("none", "lin", "mlp", "blend", "hgb", "blend_hgb"),
         help=(
             "Optional Stage-2 OOF Top-16 candidate-space residual stacker "
-            "('none', 'lin', 'mlp', or 'blend' = 0.35*lin + 0.65*3-seed mlp) "
-            "over X_cand_v2 trained strictly within song folds."
+            "('none', 'lin', 'mlp', 'blend' = 0.35*lin + 0.65*3-seed mlp, "
+            "'hgb' = HistGradientBoostingClassifier, or 'blend_hgb' = 0.5*blend + 0.5*hgb) "
+            "trained strictly within song folds."
+        ),
+    )
+    parser.add_argument(
+        "--top16_cand_v3",
+        action="store_true",
+        default=False,
+        help=(
+            "Extend --top16_cand_stacker with causal CandV3 features "
+            "(note_kind x family logp stats, causal chart-so-far hold/jump rates, "
+            "and K4-orbit sibling logp margins)."
         ),
     )
     parser.add_argument(
@@ -1290,7 +1327,14 @@ def _apply_oof_temperature_scaling(
     return scaled, fold_temps
 
 
-VALID_CAND_STACKER_MODES: tuple[str, ...] = ("none", "lin", "mlp", "blend")
+VALID_CAND_STACKER_MODES: tuple[str, ...] = (
+    "none",
+    "lin",
+    "mlp",
+    "blend",
+    "hgb",
+    "blend_hgb",
+)
 
 
 class _CandTopKStacker(nn.Module):
@@ -1335,8 +1379,10 @@ def _build_top16_cand_features(
     top_k: int = 16,
     knn_k: int = 16,
     knn_temp: float = 0.05,
+    cand_v3: bool = False,
+    model_families: Sequence[str] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build strictly causal ``(N_total, K, F)`` Top-K v2 candidate stacker features."""
+    """Build strictly causal ``(N_total, K, F)`` Top-K v2/v3 candidate features."""
     k_val = max(2, min(int(top_k), constants.N_ARROW_CLASSES))
     kind_of_cls = np.asarray(constants.ARROW_TO_NOTE_KIND, dtype=np.int64)
     k4_tbl = constants.MIRROR_TABLES
@@ -1381,14 +1427,24 @@ def _build_top16_cand_features(
         has_gt = in_topk.any(axis=-1)
         gt_k = np.argmax(in_topk, axis=-1).astype(np.int64)
 
+        cand_nk = kind_of_cls[top_idx]
         m_cnt = len(m_logits)
         top_m_logp = np.empty((n, k_val, m_cnt), dtype=np.float32)
         top_m_prob = np.empty((n, k_val, m_cnt), dtype=np.float32)
+        top_m_kind_lp = (
+            np.empty((n, k_val, m_cnt), dtype=np.float32) if cand_v3 else None
+        )
         for m_i, arr_m in enumerate(m_logits):
             pm = _logits_to_probs(arr_m)
             lpm = np.log(np.clip(pm, 1e-9, 1.0))
             top_m_prob[:, :, m_i] = pm[row_idx, top_idx]
             top_m_logp[:, :, m_i] = lpm[row_idx, top_idx]
+            if top_m_kind_lp is not None:
+                kind_mass_m = np.empty((n, constants.N_NOTE_KINDS), dtype=np.float32)
+                for k_i, cls_tup in enumerate(constants.NOTE_KIND_CLASS_INDICES):
+                    kind_mass_m[:, k_i] = pm[:, cls_tup].sum(axis=-1)
+                kind_lp_m = np.log(np.clip(kind_mass_m, 1e-9, 1.0))
+                top_m_kind_lp[:, :, m_i] = kind_lp_m[row_idx, cand_nk]
 
         m_argmax_k = np.argmax(top_m_logp, axis=1)  # (N, M)
         frac_top1 = np.mean(
@@ -1396,8 +1452,6 @@ def _build_top16_cand_features(
             axis=-1,
             keepdims=True,
         ).astype(np.float32)
-
-        cand_nk = kind_of_cls[top_idx]
         t1_cls = top_idx[:, 0:1]
         prev_tok = np.zeros((n,), dtype=np.int64)
         is_first = np.zeros((n,), dtype=np.float32)
@@ -1521,6 +1575,103 @@ def _build_top16_cand_features(
             np.log1p(knn_cand_p * 10.0)[:, :, None],
             (no_motif_match[:, None] * knn_cand_p)[:, :, None],
         ]
+        if cand_v3:
+            assert top_m_kind_lp is not None
+            if model_families is not None and len(model_families) == m_cnt:
+                fam_map: dict[str, list[int]] = {}
+                for m_i, fam_name in enumerate(model_families):
+                    fam_key = str(fam_name).strip().lower()
+                    fam_map.setdefault(fam_key, []).append(m_i)
+                fam_groups = list(fam_map.values())
+            else:
+                fam_groups = [[m_i] for m_i in range(m_cnt)]
+
+            fam_lp = np.stack(
+                [top_m_logp[:, :, idxs].mean(axis=-1) for idxs in fam_groups], axis=-1
+            )
+            fam_kind_lp = np.stack(
+                [top_m_kind_lp[:, :, idxs].mean(axis=-1) for idxs in fam_groups],
+                axis=-1,
+            )
+            fam_mean_diff = fam_lp.mean(axis=-1) - top_lp_base
+            fam_max_diff = fam_lp.max(axis=-1) - top_lp_base
+            fam_std_lp = fam_lp.std(axis=-1)
+
+            gt_nk = kind_of_cls[ch.arrow_codes]
+            step_denom = np.maximum(np.arange(n, dtype=np.float32), 1.0)
+            hist_hs_rate = np.zeros((n,), dtype=np.float32)
+            hist_jmp_rate = np.zeros((n,), dtype=np.float32)
+            if n > 1:
+                hist_hs_rate[1:] = (
+                    np.cumsum(gt_nk[:-1] == 2, dtype=np.float32) / step_denom[1:]
+                )
+                hist_jmp_rate[1:] = (
+                    np.cumsum(gt_nk[:-1] == 1, dtype=np.float32) / step_denom[1:]
+                )
+
+            sib_idx = np.stack([k4_tbl[m, top_idx] for m in (1, 2, 3)], axis=-1)
+            step_bc = np.arange(n, dtype=np.int64)[:, None, None]
+            sib_lps = base_lp_all[step_bc, sib_idx]
+            distinct_sib = sib_idx != top_idx[:, :, None]
+            has_sib = distinct_sib.any(axis=-1)
+            best_sib_lp = np.where(
+                has_sib,
+                np.where(distinct_sib, sib_lps, -30.0).max(axis=-1),
+                top_lp_base,
+            )
+            k4_sib_margin = np.where(has_sib, top_lp_base - best_sib_lp, 0.0).astype(
+                np.float32
+            )
+            k4_is_leader = ((top_lp_base >= best_sib_lp) & has_sib).astype(np.float32)
+
+            all_orbit_idx = np.concatenate([top_idx[:, :, None], sib_idx], axis=-1)
+            uniq_mask = np.ones_like(all_orbit_idx, dtype=bool)
+            for j_col in range(1, 4):
+                uniq_mask[:, :, j_col] = np.all(
+                    all_orbit_idx[:, :, :j_col]
+                    != all_orbit_idx[:, :, j_col : j_col + 1],
+                    axis=-1,
+                )
+            orbit_lps = base_lp_all[step_bc, all_orbit_idx]
+            orbit_lps_masked = np.where(uniq_mask, orbit_lps, -1e9)
+            m_orb = orbit_lps_masked.max(axis=-1, keepdims=True)
+            orbit_lse = (
+                m_orb[:, :, 0]
+                + np.log(np.sum(np.exp(orbit_lps_masked - m_orb), axis=-1))
+            ).astype(np.float32)
+            k4_orbit_excess = (orbit_lse - top_lp_base).astype(np.float32)
+            gap_from_top1 = (top_lp_base - top_lp_base[:, 0:1]).astype(np.float32)
+
+            v3_cols: list[np.ndarray] = []
+            for ki in range(4):
+                nk_mask = (cand_nk == ki).astype(np.float32)
+                v3_cols.append((nk_mask * fam_mean_diff)[:, :, None])
+                v3_cols.append((nk_mask * fam_max_diff)[:, :, None])
+                v3_cols.append((nk_mask * fam_std_lp)[:, :, None])
+            v3_cols.extend(
+                [
+                    fam_mean_diff[:, :, None],
+                    fam_max_diff[:, :, None],
+                    fam_std_lp[:, :, None],
+                    fam_kind_lp.mean(axis=-1)[:, :, None],
+                    fam_kind_lp.max(axis=-1)[:, :, None],
+                    fam_kind_lp.std(axis=-1)[:, :, None],
+                ]
+            )
+            for ki in range(4):
+                nk_mask = (cand_nk == ki).astype(np.float32)
+                v3_cols.append((hist_hs_rate[:, None] * nk_mask)[:, :, None])
+                v3_cols.append((hist_jmp_rate[:, None] * nk_mask)[:, :, None])
+            v3_cols.extend(
+                [
+                    k4_sib_margin[:, :, None],
+                    k4_orbit_excess[:, :, None],
+                    k4_is_leader[:, :, None],
+                    gap_from_top1[:, :, None],
+                ]
+            )
+            cols.extend(v3_cols)
+
         feat_parts.append(np.concatenate(cols, axis=-1).astype(np.float32))
         idx_parts.append(top_idx)
         base_lp_parts.append(base_lp_all)
@@ -1603,6 +1754,68 @@ def _score_cand_stacker_variant_oof(
     return out_lp_all
 
 
+def _score_cand_stacker_hgb_oof(
+    x_cand: np.ndarray,
+    top_idx: np.ndarray,
+    base_lp_all: np.ndarray,
+    gt_k: np.ndarray,
+    has_gt: np.ndarray,
+    fold_of_step: np.ndarray,
+    eff_folds: int,
+    *,
+    seed: int = 42,
+    max_depth: int = 4,
+    max_iter: int = 150,
+) -> np.ndarray:
+    """Train song-grouped OOF HistGradientBoostingClassifier candidate stacker."""
+    if HistGradientBoostingClassifier is None:
+        raise ImportError(
+            "top16_cand_stacker='hgb'/'blend_hgb' requires optional scikit-learn "
+            "(HistGradientBoostingClassifier), which is not installed."
+        )
+    n_tot, k_val, f_dim = x_cand.shape
+    out_lp_all = base_lp_all.copy()
+    cand_arange = np.arange(k_val, dtype=np.int64)[None, :]
+
+    for fold_idx in range(eff_folds):
+        tr_idx = np.flatnonzero((fold_of_step != fold_idx) & has_gt)
+        va_idx = np.flatnonzero(fold_of_step == fold_idx)
+        if len(tr_idx) == 0 or len(va_idx) == 0:
+            continue
+        x_tr_flat = x_cand[tr_idx].reshape(-1, f_dim)
+        y_tr_flat = (cand_arange == gt_k[tr_idx, None]).reshape(-1).astype(np.int64)
+        clf = HistGradientBoostingClassifier(
+            max_depth=int(max_depth),
+            max_iter=int(max_iter),
+            learning_rate=0.08,
+            l2_regularization=1.0,
+            early_stopping=False,
+            random_state=int(seed) + fold_idx * 50,
+        )
+        clf.fit(x_tr_flat, y_tr_flat)
+
+        x_va_flat = x_cand[va_idx].reshape(-1, f_dim)
+        p1 = clf.predict_proba(x_va_flat)[:, 1].reshape(len(va_idx), k_val)
+        p1 = np.clip(p1, 1e-6, 1.0 - 1e-6).astype(np.float32)
+        p_topk = p1 / np.maximum(p1.sum(axis=-1, keepdims=True), 1e-12)
+        z_topk = np.log(
+            np.clip(
+                np.exp(x_cand[va_idx, :, 0]).sum(axis=-1, keepdims=True),
+                1e-12,
+                1.0,
+            )
+        ).astype(np.float32)
+        lp_va = base_lp_all[va_idx].copy()
+        row_va = np.arange(len(va_idx), dtype=np.int64)[:, None]
+        lp_va[row_va, top_idx[va_idx]] = (
+            np.log(np.clip(p_topk, 1e-12, 1.0)) + z_topk
+        ).astype(np.float32)
+        out_lp_all[va_idx] = lp_va
+
+    assert out_lp_all.shape[0] == n_tot
+    return out_lp_all
+
+
 def _apply_oof_top16_cand_stacker(
     ref_charts: Sequence[datasets.SelectionChart],
     base_logits_list: Sequence[np.ndarray],
@@ -1615,6 +1828,8 @@ def _apply_oof_top16_cand_stacker(
     seed: int = 42,
     feature_charts: Sequence[datasets.SelectionChart] | None = None,
     dataset_config: config.SelectionDatasetConfig | None = None,
+    cand_v3: bool = False,
+    model_families: Sequence[str] | None = None,
 ) -> list[np.ndarray]:
     """Fit and apply song-grouped OOF Top-16 candidate-space residual stacker."""
     eff_mode = str(mode).strip().lower()
@@ -1650,60 +1865,56 @@ def _apply_oof_top16_cand_stacker(
         feature_charts=feature_charts,
         dataset_config=dataset_config,
         top_k=top_k,
+        cand_v3=cand_v3,
+        model_families=model_families,
     )
     n_tot = int(x_cand.shape[0])
     base_seed = int(seed)
     mlp_seeds = (base_seed, base_seed + 24, base_seed + 125)
 
+    def _run_neural_variant(use_mlp: bool, seeds: Sequence[int]) -> np.ndarray:
+        return _score_cand_stacker_variant_oof(
+            x_cand,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            eff_folds,
+            use_mlp=use_mlp,
+            seeds=seeds,
+        )
+
+    def _run_hgb_variant() -> np.ndarray:
+        return _score_cand_stacker_hgb_oof(
+            x_cand,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            eff_folds,
+            seed=base_seed,
+        )
+
     if eff_mode == "lin":
-        out_lp_all = _score_cand_stacker_variant_oof(
-            x_cand,
-            top_idx,
-            base_lp_all,
-            gt_k,
-            has_gt,
-            fold_of_step,
-            eff_folds,
-            use_mlp=False,
-            seeds=(base_seed,),
-        )
+        out_lp_all = _run_neural_variant(False, (base_seed,))
     elif eff_mode == "mlp":
-        out_lp_all = _score_cand_stacker_variant_oof(
-            x_cand,
-            top_idx,
-            base_lp_all,
-            gt_k,
-            has_gt,
-            fold_of_step,
-            eff_folds,
-            use_mlp=True,
-            seeds=mlp_seeds,
-        )
-    else:
-        lp_lin = _score_cand_stacker_variant_oof(
-            x_cand,
-            top_idx,
-            base_lp_all,
-            gt_k,
-            has_gt,
-            fold_of_step,
-            eff_folds,
-            use_mlp=False,
-            seeds=(base_seed,),
-        )
-        lp_mlp = _score_cand_stacker_variant_oof(
-            x_cand,
-            top_idx,
-            base_lp_all,
-            gt_k,
-            has_gt,
-            fold_of_step,
-            eff_folds,
-            use_mlp=True,
-            seeds=mlp_seeds,
-        )
+        out_lp_all = _run_neural_variant(True, mlp_seeds)
+    elif eff_mode == "hgb":
+        out_lp_all = _run_hgb_variant()
+    elif eff_mode == "blend":
+        lp_lin = _run_neural_variant(False, (base_seed,))
+        lp_mlp = _run_neural_variant(True, mlp_seeds)
         p_blend = 0.35 * _logits_to_probs(lp_lin) + 0.65 * _logits_to_probs(lp_mlp)
         out_lp_all = np.log(np.clip(p_blend, 1e-12, 1.0)).astype(np.float32)
+    else:
+        lp_lin = _run_neural_variant(False, (base_seed,))
+        lp_mlp = _run_neural_variant(True, mlp_seeds)
+        lp_hgb = _run_hgb_variant()
+        p_blend = 0.35 * _logits_to_probs(lp_lin) + 0.65 * _logits_to_probs(lp_mlp)
+        p_mix = 0.5 * p_blend + 0.5 * _logits_to_probs(lp_hgb)
+        out_lp_all = np.log(np.clip(p_mix, 1e-12, 1.0)).astype(np.float32)
 
     out_charts: list[np.ndarray] = []
     off = 0
@@ -2197,10 +2408,17 @@ def _eval_hybrid_meta_router_fold(
     mlp_residual_scale: float | None = None,
     seed: int = 42,
     note_kind: bool = False,
+    prob_temp_alpha: float = 0.0,
 ) -> tuple[dict[int, np.ndarray], list[float], dict[str, float]]:
     """Run one outer fold of Hybrid Prob + Calibrated-LogP + inner-CV T_ens."""
     n_models = int(prior_bias.shape[0])
     temps = _fit_fold_temperatures(ref_charts, per_chart_model_logits, tr_idx, n_models)
+    eff_prob_alpha = float(prob_temp_alpha)
+    prob_temps = (
+        [1.0 + eff_prob_alpha * (float(t_m) - 1.0) for t_m in temps]
+        if eff_prob_alpha > 0.0
+        else None
+    )
 
     x_tr_np = np.concatenate([chart_feats[i] for i in tr_idx], axis=0)
     mean = x_tr_np.mean(axis=0, keepdims=True)
@@ -2209,7 +2427,7 @@ def _eval_hybrid_meta_router_fold(
     tr_targets = np.concatenate([ref_charts[i].arrow_codes for i in tr_idx], axis=0)
 
     y_tr_prob = _collect_fold_prob_targets(
-        ref_charts, per_chart_model_logits, chart_uncal_probs, tr_idx, None
+        ref_charts, per_chart_model_logits, chart_uncal_probs, tr_idx, prob_temps
     )
     gate_model_p = _fit_fold_gate_model(
         ref_charts=ref_charts,
@@ -2222,8 +2440,8 @@ def _eval_hybrid_meta_router_fold(
         l2_reg=l2_reg,
         use_sum_l2=bool(rich_features),
         blend_mode="probs",
-        temp_scale=False,
-        temps=[1.0] * n_models,
+        temp_scale=prob_temps is not None,
+        temps=prob_temps if prob_temps is not None else [1.0] * n_models,
         use_mlp=mlp,
         mlp_hidden_dim=mlp_hidden_dim,
         mlp_dropout=mlp_dropout,
@@ -2279,8 +2497,17 @@ def _eval_hybrid_meta_router_fold(
             in_targets = np.concatenate(
                 [ref_charts[i].arrow_codes for i in in_tr], axis=0
             )
+            in_prob_temps = (
+                [1.0 + eff_prob_alpha * (float(t_m) - 1.0) for t_m in in_temps]
+                if eff_prob_alpha > 0.0
+                else None
+            )
             in_y_prob = _collect_fold_prob_targets(
-                ref_charts, per_chart_model_logits, chart_uncal_probs, in_tr, None
+                ref_charts,
+                per_chart_model_logits,
+                chart_uncal_probs,
+                in_tr,
+                in_prob_temps,
             )
             in_gate_p = _fit_fold_gate_model(
                 ref_charts=ref_charts,
@@ -2293,8 +2520,8 @@ def _eval_hybrid_meta_router_fold(
                 l2_reg=l2_reg,
                 use_sum_l2=bool(rich_features),
                 blend_mode="probs",
-                temp_scale=False,
-                temps=[1.0] * n_models,
+                temp_scale=in_prob_temps is not None,
+                temps=in_prob_temps if in_prob_temps is not None else [1.0] * n_models,
                 use_mlp=mlp,
                 mlp_hidden_dim=mlp_hidden_dim,
                 mlp_dropout=mlp_dropout,
@@ -2342,7 +2569,7 @@ def _eval_hybrid_meta_router_fold(
                     per_chart_model_logits[ci],
                     chart_uncal_probs[ci],
                     blend_mode="probs",
-                    temps=None,
+                    temps=in_prob_temps,
                 )
                 lp_l_c = _apply_fold_gate_to_chart(
                     xv,
@@ -2363,7 +2590,7 @@ def _eval_hybrid_meta_router_fold(
                 per_chart_model_logits[ci],
                 chart_uncal_probs[ci],
                 blend_mode="probs",
-                temps=None,
+                temps=prob_temps,
             )
             lp_l_c = _apply_fold_gate_to_chart(
                 xv,
@@ -2389,7 +2616,7 @@ def _eval_hybrid_meta_router_fold(
             per_chart_model_logits[ci],
             chart_uncal_probs[ci],
             blend_mode="probs",
-            temps=None,
+            temps=prob_temps,
         )
         lp_l = _logits_to_log_probs(
             _apply_fold_gate_to_chart(
@@ -2438,12 +2665,16 @@ def evaluate_oof_meta_router(
     feature_charts: Sequence[datasets.SelectionChart] | None = None,
     dataset_config: config.SelectionDatasetConfig | None = None,
     note_kind: bool = False,
+    cal_prob: bool = False,
+    prob_temp_alpha: float = 0.0,
     apply_valid_action_mask: bool = False,
     knn_cache_lam: float = 0.0,
     knn_k: int = 16,
     knn_temp: float = 0.05,
     oof_temperature: bool = False,
     top16_cand_stacker: str = "none",
+    top16_cand_v3: bool = False,
+    model_families: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Evaluate a song-grouped OOF soft meta-router over model logits.
 
@@ -2495,6 +2726,11 @@ def evaluate_oof_meta_router(
         raise ValueError(
             f"blend_mode must be one of {VALID_BLEND_MODES}, got {blend_mode!r}"
         )
+    if not 0.0 <= float(prob_temp_alpha) <= 1.0:
+        raise ValueError(f"prob_temp_alpha must be in [0, 1], got {prob_temp_alpha}")
+    eff_prob_alpha = float(prob_temp_alpha)
+    if cal_prob and eff_prob_alpha == 0.0:
+        eff_prob_alpha = 1.0
     if len(ref_charts) != len(per_chart_model_logits):
         raise ValueError("ref_charts and per_chart_model_logits lengths must match")
     f_charts = ref_charts if feature_charts is None else feature_charts
@@ -2568,6 +2804,7 @@ def evaluate_oof_meta_router(
                 mlp_residual_scale=mlp_residual_scale,
                 seed=int(seed) + fold_idx * 17,
                 note_kind=note_kind,
+                prob_temp_alpha=eff_prob_alpha,
             )
             fold_temps.append(f_temps)
             hybrid_params.append(h_par)
@@ -2575,10 +2812,17 @@ def evaluate_oof_meta_router(
                 oof_logits[ci] = ci_logits
             continue
 
-        if temp_scale:
-            temps = _fit_fold_temperatures(
+        eff_temp_scale = bool(
+            temp_scale or (eff_prob_alpha > 0.0 and blend_mode == "probs")
+        )
+        if eff_temp_scale:
+            raw_temps = _fit_fold_temperatures(
                 ref_charts, per_chart_model_logits, tr_idx, n_models
             )
+            if blend_mode == "probs" and eff_prob_alpha > 0.0 and not temp_scale:
+                temps = [1.0 + eff_prob_alpha * (float(t_m) - 1.0) for t_m in raw_temps]
+            else:
+                temps = raw_temps
             fold_temps.append([round(t_val, 4) for t_val in temps])
         else:
             temps = [1.0] * n_models
@@ -2599,7 +2843,7 @@ def evaluate_oof_meta_router(
             l2_reg=l2_reg,
             use_sum_l2=bool(rich_features),
             blend_mode=blend_mode,
-            temp_scale=temp_scale,
+            temp_scale=eff_temp_scale,
             temps=temps,
             use_mlp=mlp,
             mlp_hidden_dim=mlp_hidden_dim,
@@ -2611,7 +2855,7 @@ def evaluate_oof_meta_router(
         if mlp:
             fold_mlp_scales.append(round(gate_model.residual_scale, 4))
 
-        eff_gate_temps = temps if (temp_scale or blend_mode == "logits") else None
+        eff_gate_temps = temps if (eff_temp_scale or blend_mode == "logits") else None
         t_out = 1.0
         if oof_temperature:
             tr_raw_logits = np.concatenate(
@@ -2668,6 +2912,8 @@ def evaluate_oof_meta_router(
             seed=int(seed) + 77,
             feature_charts=f_charts,
             dataset_config=dataset_config,
+            cand_v3=bool(top16_cand_v3),
+            model_families=model_families,
         )
     report = _score_chart_logits_sequence(ref_charts, oof_logits)
     report["n_folds"] = eff_folds
@@ -2679,7 +2925,10 @@ def evaluate_oof_meta_router(
     report["hybrid"] = bool(hybrid)
     report["mlp"] = bool(mlp)
     report["note_kind"] = bool(note_kind)
+    report["cal_prob"] = bool(eff_prob_alpha > 0.0)
+    report["prob_temp_alpha"] = float(eff_prob_alpha)
     report["top16_cand_stacker"] = str(top16_cand_stacker).strip().lower()
+    report["top16_cand_v3"] = bool(top16_cand_v3)
     if oof_temperature and not hybrid:
         report["fold_oof_temperatures"] = fold_oof_temps
     if mlp:
@@ -2687,7 +2936,7 @@ def evaluate_oof_meta_router(
         report["mlp_dropout"] = float(mlp_dropout)
         if not hybrid:
             report["fold_mlp_residual_scales"] = fold_mlp_scales
-    if temp_scale or hybrid:
+    if temp_scale or hybrid or (eff_prob_alpha > 0.0 and blend_mode == "probs"):
         report["fold_temperatures"] = fold_temps
     if hybrid:
         report["hybrid_inner_cv_params"] = hybrid_params
@@ -3138,12 +3387,15 @@ def evaluate_selection_ensemble(
     meta_router_mlp_dropout: float = 0.25,
     meta_router_mlp_residual_scale: float | None = None,
     meta_router_note_kind: bool = False,
+    meta_router_cal_prob: bool = False,
+    meta_router_prob_temp_alpha: float = 0.0,
     apply_valid_action_mask: bool = False,
     knn_cache_lam: float = 0.0,
     knn_k: int = 16,
     knn_temp: float = 0.05,
     oof_temperature: bool = False,
     top16_cand_stacker: str = "none",
+    top16_cand_v3: bool = False,
     eval_chart_batch_size: int = 16,
     ddcl_batch_size: int = 512,
 ) -> dict[str, Any]:
@@ -3207,6 +3459,11 @@ def evaluate_selection_ensemble(
         raise ValueError("cache_logits_only requires non-empty logits_cache_dir")
     if not 0.0 <= float(knn_cache_lam) <= 1.0:
         raise ValueError(f"knn_cache_lam must be in [0, 1], got {knn_cache_lam}")
+    if not 0.0 <= float(meta_router_prob_temp_alpha) <= 1.0:
+        raise ValueError(
+            "meta_router_prob_temp_alpha must be in [0, 1], "
+            f"got {meta_router_prob_temp_alpha}"
+        )
     if int(knn_k) < 1:
         raise ValueError(f"knn_k must be >= 1, got {knn_k}")
     if float(knn_temp) <= 0.0:
@@ -3405,6 +3662,8 @@ def evaluate_selection_ensemble(
                 seed=seed,
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
+                cand_v3=bool(top16_cand_v3),
+                model_families=report["model_types"],
             )
         report["eval"] = _score_chart_logits_sequence(ref_charts, blended_static)
         if oof_temperature:
@@ -3428,12 +3687,16 @@ def evaluate_selection_ensemble(
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
                 note_kind=meta_router_note_kind,
+                cal_prob=meta_router_cal_prob,
+                prob_temp_alpha=meta_router_prob_temp_alpha,
                 apply_valid_action_mask=apply_valid_action_mask,
                 knn_cache_lam=knn_cache_lam,
                 knn_k=knn_k,
                 knn_temp=knn_temp,
                 oof_temperature=oof_temperature,
                 top16_cand_stacker=eff_cand_stacker,
+                top16_cand_v3=bool(top16_cand_v3),
+                model_families=report["model_types"],
             )
 
     if need_k4:
@@ -3473,6 +3736,8 @@ def evaluate_selection_ensemble(
                 seed=seed,
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
+                cand_v3=bool(top16_cand_v3),
+                model_families=report["model_types"],
             )
         report["k4_tta"] = _score_chart_logits_sequence(ref_charts, blended_k4)
         if oof_temperature:
@@ -3496,12 +3761,16 @@ def evaluate_selection_ensemble(
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
                 note_kind=meta_router_note_kind,
+                cal_prob=meta_router_cal_prob,
+                prob_temp_alpha=meta_router_prob_temp_alpha,
                 apply_valid_action_mask=apply_valid_action_mask,
                 knn_cache_lam=knn_cache_lam,
                 knn_k=knn_k,
                 knn_temp=knn_temp,
                 oof_temperature=oof_temperature,
                 top16_cand_stacker=eff_cand_stacker,
+                top16_cand_v3=bool(top16_cand_v3),
+                model_families=report["model_types"],
             )
 
     if eff_freerun:
@@ -3558,12 +3827,15 @@ def main(argv: list[str] | None = None) -> int:
         meta_router_mlp_hidden=args.meta_router_mlp_hidden,
         meta_router_mlp_dropout=args.meta_router_mlp_dropout,
         meta_router_note_kind=bool(args.meta_router_note_kind),
+        meta_router_cal_prob=bool(args.meta_router_cal_prob),
+        meta_router_prob_temp_alpha=args.meta_router_prob_temp_alpha,
         apply_valid_action_mask=bool(args.apply_valid_action_mask),
         knn_cache_lam=args.knn_cache_lam,
         knn_k=args.knn_k,
         knn_temp=args.knn_temp,
         oof_temperature=bool(args.oof_temperature),
         top16_cand_stacker=args.top16_cand_stacker,
+        top16_cand_v3=bool(args.top16_cand_v3),
         eval_chart_batch_size=args.batch_size,
         ddcl_batch_size=args.ddcl_batch_size,
     )
@@ -3642,6 +3914,8 @@ def main(argv: list[str] | None = None) -> int:
                 tags.append("hybrid")
             elif report[key].get("temp_scale"):
                 tags.append("T")
+            if report[key].get("cal_prob"):
+                tags.append("cal_prob")
             if report[key].get("mlp"):
                 tags.append("mlp")
             tag_str = f" [{'+'.join(tags)}]" if tags else ""

@@ -6,6 +6,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -97,9 +98,13 @@ class EnsemblePostprocTest(unittest.TestCase):
                 device="cpu",
                 include_freerun=False,
                 meta_router_note_kind=False,
+                meta_router_cal_prob=False,
+                meta_router_prob_temp_alpha=0.0,
                 apply_valid_action_mask=False,
                 knn_cache_lam=0.0,
                 oof_temperature=False,
+                top16_cand_stacker="none",
+                top16_cand_v3=False,
             )
             self.assertEqual(
                 rep_default["eval"]["micro"], rep_explicit["eval"]["micro"]
@@ -127,9 +132,13 @@ class EnsemblePostprocTest(unittest.TestCase):
                 n_folds=2,
                 blend_mode=mode,
                 note_kind=False,
+                cal_prob=False,
+                prob_temp_alpha=0.0,
                 apply_valid_action_mask=False,
                 knn_cache_lam=0.0,
                 oof_temperature=False,
+                top16_cand_stacker="none",
+                top16_cand_v3=False,
             )
             self.assertEqual(rep_a["micro"], rep_b["micro"])
 
@@ -534,6 +543,285 @@ class EnsemblePostprocTest(unittest.TestCase):
         )
         self.assertIn("fold_oof_temperatures", rep_cal)
         self.assertLess(rep_cal["micro"]["loss"], rep_uncal["micro"]["loss"] - 0.5)
+
+    def test_meta_router_cal_prob_calibrates_probs_and_hybrid_fold_isolated(
+        self,
+    ) -> None:
+        """--meta_router_cal_prob calibrates per-model probs without val leakage."""
+        rng = np.random.default_rng(133)
+        charts = [
+            _make_valid_hold_chart(f"cp_song_{i}", 30, seed=40 + i) for i in range(5)
+        ]
+        per_chart: list[list[np.ndarray]] = []
+        for ch in charts:
+            z0 = rng.normal(scale=0.3, size=(ch.n_steps, constants.N_ARROW_CLASSES))
+            z1 = rng.normal(scale=0.3, size=(ch.n_steps, constants.N_ARROW_CLASSES))
+            for t in range(ch.n_steps):
+                tgt = int(ch.arrow_codes[t])
+                decoy_a = (tgt + 1) % constants.N_ARROW_CLASSES
+                decoy_b = (tgt + 2) % constants.N_ARROW_CLASSES
+                # Complementary specialists (favor arithmetic prob over geometric logp)
+                # plus shared 10% overconfident errors (favor T_m calibration).
+                if t % 10 == 0:
+                    z0[t, decoy_a] += 3.0
+                    z1[t, decoy_a] += 3.0
+                elif t % 2 == 0:
+                    z0[t, tgt] += 3.0
+                    z1[t, decoy_b] += 3.0
+                else:
+                    z0[t, decoy_b] += 3.0
+                    z1[t, tgt] += 3.0
+            per_chart.append(
+                [(z0 * 5.0).astype(np.float32), (z1 * 5.0).astype(np.float32)]
+            )
+
+        for use_hybrid in (False, True):
+            rep_off = eval_selection_ensemble.evaluate_oof_meta_router(
+                charts,
+                per_chart,
+                [0.5, 0.5],
+                n_folds=5,
+                blend_mode="probs",
+                hybrid=use_hybrid,
+                cal_prob=False,
+            )
+            rep_on = eval_selection_ensemble.evaluate_oof_meta_router(
+                charts,
+                per_chart,
+                [0.5, 0.5],
+                n_folds=5,
+                blend_mode="probs",
+                hybrid=use_hybrid,
+                cal_prob=True,
+            )
+            self.assertFalse(rep_off["cal_prob"])
+            self.assertEqual(rep_off["prob_temp_alpha"], 0.0)
+            self.assertTrue(rep_on["cal_prob"])
+            self.assertEqual(rep_on["prob_temp_alpha"], 1.0)
+            self.assertIn("fold_temperatures", rep_on)
+            self.assertTrue(all(t_m[0] > 1.5 for t_m in rep_on["fold_temperatures"]))
+            min_gain = 0.01 if use_hybrid else 0.15
+            self.assertLess(
+                rep_on["micro"]["loss"], rep_off["micro"]["loss"] - min_gain
+            )
+
+        # Fractional damping prob_temp_alpha=0.4 yields damped T_eff strictly
+        # between 1.0 (uncalibrated) and full T_m^* (alpha=1.0) in probs mode.
+        rep_half = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts,
+            per_chart,
+            [0.5, 0.5],
+            n_folds=5,
+            blend_mode="probs",
+            hybrid=False,
+            prob_temp_alpha=0.4,
+        )
+        self.assertTrue(rep_half["cal_prob"])
+        self.assertAlmostEqual(rep_half["prob_temp_alpha"], 0.4)
+        self.assertLess(rep_half["micro"]["loss"], rep_on["micro"]["loss"] + 0.5)
+        for t_full, t_damped in zip(
+            rep_on["fold_temperatures"], rep_half["fold_temperatures"], strict=True
+        ):
+            for tf_m, td_m in zip(t_full, t_damped, strict=True):
+                expected = round(1.0 + 0.4 * (tf_m - 1.0), 4)
+                self.assertAlmostEqual(td_m, expected, delta=0.002)
+
+        # Strict fold isolation: mutating song 0 must not alter fold 0's temperatures.
+        per_chart_mut = [[arr.copy() for arr in pair] for pair in per_chart]
+        per_chart_mut[0][0][:] = 0.0
+        per_chart_mut[0][1][:] = 0.0
+        rep_orig = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts,
+            per_chart,
+            [0.5, 0.5],
+            n_folds=5,
+            blend_mode="probs",
+            hybrid=True,
+            cal_prob=True,
+        )
+        rep_mut0 = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts,
+            per_chart_mut,
+            [0.5, 0.5],
+            n_folds=5,
+            blend_mode="probs",
+            hybrid=True,
+            cal_prob=True,
+        )
+        self.assertEqual(
+            rep_orig["fold_temperatures"][0], rep_mut0["fold_temperatures"][0]
+        )
+
+    def test_top16_cand_v3_causality_and_hgb_blend_hgb(self) -> None:
+        """CandV3 adds strictly causal features and hgb/blend_hgb improve OOF NLL."""
+        rng = np.random.default_rng(707)
+        charts = [
+            _make_valid_hold_chart(f"v3_song_{i}", 32, seed=80 + i) for i in range(6)
+        ]
+        per_chart: list[list[np.ndarray]] = []
+        base_logits: list[np.ndarray] = []
+        for ch in charts:
+            n = ch.n_steps
+            m0 = rng.normal(scale=0.3, size=(n, constants.N_ARROW_CLASSES)).astype(
+                np.float32
+            )
+            m1 = rng.normal(scale=0.3, size=(n, constants.N_ARROW_CLASSES)).astype(
+                np.float32
+            )
+            for t in range(n):
+                tgt = int(ch.arrow_codes[t])
+                decoy = (tgt + 1) % constants.N_ARROW_CLASSES
+                # Put decoy slightly above tgt in base logits, while M0/M1 disagreement
+                # cleanly distinguishes tgt in Top-16 for both MLP and HGB trees.
+                m0[t, decoy] += 2.2
+                m1[t, decoy] += 2.2
+                m0[t, tgt] += 3.0 if t % 2 == 0 else 1.2
+                m1[t, tgt] += 1.2 if t % 2 == 0 else 3.0
+            per_chart.append([m0, m1])
+            base_logits.append((0.5 * m0 + 0.5 * m1).astype(np.float32))
+
+        fams = ["ddc_lstm", "ddcl_convlstm"]
+        x_v3, idx_v3, _, _, _ = eval_selection_ensemble._build_top16_cand_features(
+            charts[:1],
+            base_logits[:1],
+            per_chart[:1],
+            cand_v3=True,
+            model_families=fams,
+        )
+        # 42 v2 columns + 30 v3 columns = 72 columns for M=2.
+        self.assertEqual(x_v3.shape, (charts[0].n_steps, 16, 72))
+        self.assertTrue(np.all(np.isfinite(x_v3)))
+
+        # Prefix causality check on CandV3 (note_kind stats, causal hs/jmp rate, K4 margin).
+        t_cut = 15
+        ch0 = charts[0]
+        codes_mut = ch0.arrow_codes.copy()
+        codes_mut[t_cut + 1 :] = 64
+        ch_mut = datasets.SelectionChart(
+            song_key=ch0.song_key,
+            difficulty=ch0.difficulty,
+            meter=ch0.meter,
+            bpm=ch0.bpm,
+            density=ch0.density,
+            times_sec=ch0.times_sec,
+            beats=ch0.beats,
+            arrow_codes=codes_mut,
+            delta_beat_prev=ch0.delta_beat_prev,
+            delta_beat_next=ch0.delta_beat_next,
+            beat_phase=ch0.beat_phase,
+            hold_states=hold_state.compute_causal_hold_states(codes_mut),
+            audio_path="",
+            panel_recency=ch0.panel_recency,
+            foot_stance=hold_state.compute_causal_foot_stance(
+                codes_mut, ch0.beats, ch0.times_sec
+            ),
+        )
+        bl_mut = base_logits[0].copy()
+        bl_mut[t_cut + 1 :] += 3.0
+        pc_mut = [arr.copy() for arr in per_chart[0]]
+        for arr in pc_mut:
+            arr[t_cut + 1 :] -= 2.0
+        x_mut, idx_mut, _, _, _ = eval_selection_ensemble._build_top16_cand_features(
+            [ch_mut],
+            [bl_mut],
+            [pc_mut],
+            cand_v3=True,
+            model_families=fams,
+        )
+        np.testing.assert_array_equal(idx_mut[: t_cut + 1], idx_v3[: t_cut + 1])
+        np.testing.assert_allclose(x_mut[: t_cut + 1], x_v3[: t_cut + 1], atol=1e-6)
+
+        base_score = eval_selection_ensemble._score_chart_logits_sequence(
+            charts, base_logits
+        )
+        for mode in ("hgb", "blend_hgb"):
+            out_charts = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+                charts,
+                base_logits,
+                per_chart,
+                mode=mode,
+                n_folds=3,
+                apply_valid_action_mask=True,
+                seed=23,
+                cand_v3=True,
+                model_families=fams,
+            )
+            stacked_score = eval_selection_ensemble._score_chart_logits_sequence(
+                charts, out_charts
+            )
+            self.assertLess(
+                stacked_score["micro"]["loss"],
+                base_score["micro"]["loss"] - 0.5,
+                f"top16_cand_stacker={mode} with cand_v3 did not cut OOF loss",
+            )
+            self.assertGreater(
+                stacked_score["micro"]["top1_acc"],
+                base_score["micro"]["top1_acc"] + 0.3,
+            )
+
+        # Graceful guard when sklearn is unavailable.
+        with mock.patch.object(
+            eval_selection_ensemble, "HistGradientBoostingClassifier", None
+        ):
+            with self.assertRaises(ImportError):
+                eval_selection_ensemble._apply_oof_top16_cand_stacker(
+                    charts,
+                    base_logits,
+                    per_chart,
+                    mode="hgb",
+                    n_folds=3,
+                    cand_v3=True,
+                )
+            blend_no_sk = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+                charts,
+                base_logits,
+                per_chart,
+                mode="blend",
+                n_folds=3,
+                cand_v3=True,
+            )
+            self.assertEqual(len(blend_no_sk), len(charts))
+
+        # CLI end-to-end with --meta_router_cal_prob + --top16_cand_v3 + blend_hgb.
+        with tempfile.TemporaryDirectory() as tmp:
+            root, ckpt_paths = _write_two_dummy_ddcl_checkpoints(pathlib.Path(tmp))
+            idx_path = root / "training_index_standard.json"
+            idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+            for ent in idx_data["entries"]:
+                ent["split"] = "val"
+            idx_path.write_text(json.dumps(idx_data), encoding="utf-8")
+            out_json = root / "pr14_cli.json"
+            rc = eval_selection_ensemble.main(
+                [
+                    "--checkpoints",
+                    str(ckpt_paths[0]),
+                    str(ckpt_paths[1]),
+                    "--split",
+                    "val",
+                    "--device",
+                    "cpu",
+                    "--skip_freerun",
+                    "--oof_meta_router",
+                    "--meta_router_hybrid",
+                    "--meta_router_cal_prob",
+                    "--meta_router_prob_temp_alpha",
+                    "0.4",
+                    "--apply_valid_action_mask",
+                    "--top16_cand_stacker",
+                    "blend_hgb",
+                    "--top16_cand_v3",
+                    "--meta_router_folds",
+                    "2",
+                    "--output_json",
+                    str(out_json),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rep = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertTrue(rep["oof_meta_router"]["cal_prob"])
+            self.assertAlmostEqual(rep["oof_meta_router"]["prob_temp_alpha"], 0.4)
+            self.assertTrue(rep["oof_meta_router"]["top16_cand_v3"])
+            self.assertEqual(rep["oof_meta_router"]["top16_cand_stacker"], "blend_hgb")
 
 
 if __name__ == "__main__":
