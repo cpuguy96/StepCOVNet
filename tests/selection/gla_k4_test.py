@@ -365,6 +365,48 @@ class GlaAndK4EquivarianceTest(unittest.TestCase):
         assert attn.group_norm.weight.grad is not None
         self.assertTrue(torch.isfinite(attn.group_norm.weight.grad).all())
 
+    def test_gla_chunked_and_recurrent_fp16_large_decay_safety(self) -> None:
+        """Verify large decay exp(+-30) GLA scans stay finite under fp16 autocast."""
+        torch.manual_seed(91)
+        attn = gla_model.ChunkedGatedLinearAttention(
+            d_model=64, n_heads=4, chunk_size=16, dropout=0.0
+        )
+        with torch.no_grad():
+            # Strong negative gate bias makes |g_cum - g_mid| > 15 (~exp(16) > fp16 max 65504)
+            # while remaining within the [-30, 30] / -60 clamps so chunked == recurrent.
+            attn.g_proj.bias.fill_(-2.0)
+        attn.eval()
+        x = torch.randn(2, 36, 64)
+        valid_mask = torch.ones((2, 36), dtype=torch.bool)
+        valid_mask[1, 30:] = False
+
+        with torch.no_grad():
+            y_fp32 = attn(x, valid_mask=valid_mask)
+            y_rec32 = attn.forward_recurrent(x, valid_mask=valid_mask)
+            torch.testing.assert_close(y_fp32, y_rec32, atol=1e-4, rtol=1e-4)
+
+            with torch.autocast(device_type="cpu", dtype=torch.float16):
+                y_fp16 = attn(x, valid_mask=valid_mask)
+                y_rec16 = attn.forward_recurrent(x, valid_mask=valid_mask)
+            self.assertTrue(torch.isfinite(y_fp16).all())
+            self.assertTrue(torch.isfinite(y_rec16).all())
+            torch.testing.assert_close(y_fp16.float(), y_fp32, atol=2e-2, rtol=2e-2)
+            torch.testing.assert_close(y_rec16.float(), y_rec32, atol=2e-2, rtol=2e-2)
+
+            with torch.autocast(device_type="cpu", dtype=torch.bfloat16):
+                y_bf16 = attn(x, valid_mask=valid_mask)
+            self.assertTrue(torch.isfinite(y_bf16).all())
+            torch.testing.assert_close(y_bf16.float(), y_fp32, atol=5e-2, rtol=5e-2)
+
+        attn.train()
+        x_tr = x.clone().requires_grad_(True)
+        with torch.autocast(device_type="cpu", dtype=torch.float16):
+            loss = attn(x_tr, valid_mask=valid_mask).float().sum()
+        loss.backward()
+        assert x_tr.grad is not None and attn.g_proj.bias.grad is not None
+        self.assertTrue(torch.isfinite(x_tr.grad).all())
+        self.assertTrue(torch.isfinite(attn.g_proj.bias.grad).all())
+
 
 if __name__ == "__main__":
     unittest.main()

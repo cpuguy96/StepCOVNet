@@ -282,17 +282,23 @@ class ChunkedGatedLinearAttention(nn.Module):
         """Exact step-by-step ``O(L)`` recurrent pass for parity verification."""
         b, seq_len, _ = x.shape
         q, k, v, log_a = self._prep(x, valid_mask=valid_mask)
-        state = q.new_zeros(b, self.n_heads, self.head_dim, self.head_dim)
-        outs: list[torch.Tensor] = []
-        for t in range(seq_len):
-            a_t = torch.exp(log_a[:, :, t, :])
-            kv_t = torch.matmul(
-                k[:, :, t, :].unsqueeze(-1), v[:, :, t, :].unsqueeze(-2)
-            )
-            state = state * a_t.unsqueeze(-1) + kv_t
-            o_t = torch.matmul(q[:, :, t, :].unsqueeze(-2), state).squeeze(-2)
-            outs.append(o_t)
-        o = torch.stack(outs, dim=2)
+        # Keep linear-attention matmuls strictly in fp32 so AMP fp16 never downcasts state/KV.
+        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+            q = q.float()
+            k = k.float()
+            v = v.float()
+            log_a = log_a.float()
+            state = q.new_zeros(b, self.n_heads, self.head_dim, self.head_dim)
+            outs: list[torch.Tensor] = []
+            for t in range(seq_len):
+                a_t = torch.exp(log_a[:, :, t, :])
+                kv_t = torch.matmul(
+                    k[:, :, t, :].unsqueeze(-1), v[:, :, t, :].unsqueeze(-2)
+                )
+                state = state * a_t.unsqueeze(-1) + kv_t
+                o_t = torch.matmul(q[:, :, t, :].unsqueeze(-2), state).squeeze(-2)
+                outs.append(o_t)
+            o = torch.stack(outs, dim=2)
         return self._finish_output(o, x)
 
     def forward(
@@ -308,44 +314,51 @@ class ChunkedGatedLinearAttention(nn.Module):
         c = self.chunk_size
         pad = (c - (seq_len % c)) % c
         q, k, v, log_a = self._prep(x, valid_mask=valid_mask)
-        if pad > 0:
-            q = nn_func.pad(q, (0, 0, 0, pad))
-            k = nn_func.pad(k, (0, 0, 0, pad))
-            v = nn_func.pad(v, (0, 0, 0, pad))
-            log_a = nn_func.pad(log_a, (0, 0, 0, pad))
+        # Keep midpoint-anchored exp(±30) matmuls and chunk scans strictly in fp32
+        # so AMP fp16 never overflows torch.matmul (which autocast otherwise downcasts).
+        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+            q = q.float()
+            k = k.float()
+            v = v.float()
+            log_a = log_a.float()
+            if pad > 0:
+                q = nn_func.pad(q, (0, 0, 0, pad))
+                k = nn_func.pad(k, (0, 0, 0, pad))
+                v = nn_func.pad(v, (0, 0, 0, pad))
+                log_a = nn_func.pad(log_a, (0, 0, 0, pad))
 
-        n_chunks = q.shape[2] // c
-        qc = q.view(b, self.n_heads, n_chunks, c, self.head_dim)
-        kc = k.view(b, self.n_heads, n_chunks, c, self.head_dim)
-        vc = v.view(b, self.n_heads, n_chunks, c, self.head_dim)
-        lac = log_a.view(b, self.n_heads, n_chunks, c, self.head_dim)
+            n_chunks = q.shape[2] // c
+            qc = q.view(b, self.n_heads, n_chunks, c, self.head_dim)
+            kc = k.view(b, self.n_heads, n_chunks, c, self.head_dim)
+            vc = v.view(b, self.n_heads, n_chunks, c, self.head_dim)
+            lac = log_a.view(b, self.n_heads, n_chunks, c, self.head_dim)
 
-        # Midpoint-anchored cumulative decay keeps exponents bounded in fp32.
-        g_cum = torch.cumsum(lac, dim=3)
-        g_mid = g_cum[:, :, :, c // 2 : c // 2 + 1, :].detach()
-        q_scaled = qc * torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
-        k_scaled = kc * torch.exp((g_mid - g_cum).clamp(-30.0, 30.0))
+            # Midpoint-anchored cumulative decay keeps exponents bounded in fp32.
+            g_cum = torch.cumsum(lac, dim=3)
+            g_mid = g_cum[:, :, :, c // 2 : c // 2 + 1, :].detach()
+            q_scaled = qc * torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
+            k_scaled = kc * torch.exp((g_mid - g_cum).clamp(-30.0, 30.0))
 
-        tril = torch.tril(torch.ones((c, c), device=x.device, dtype=torch.bool))
-        attn_intra = torch.matmul(q_scaled, k_scaled.transpose(-2, -1))
-        attn_intra = attn_intra.masked_fill(~tril.view(1, 1, 1, c, c), 0.0)
-        o_intra = torch.matmul(attn_intra, vc)
+            tril = torch.tril(torch.ones((c, c), device=x.device, dtype=torch.bool))
+            attn_intra = torch.matmul(q_scaled, k_scaled.transpose(-2, -1))
+            attn_intra = attn_intra.masked_fill(~tril.view(1, 1, 1, c, c), 0.0)
+            o_intra = torch.matmul(attn_intra, vc)
 
-        g_end = g_cum[:, :, :, -1, :]
-        k_decay = kc * torch.exp((g_end.unsqueeze(3) - g_cum).clamp(min=-60.0))
-        kv_chunk = torch.matmul(k_decay.transpose(-2, -1), vc)  # (B, H, N, D, D)
-        q_decay = qc * torch.exp(g_cum.clamp(min=-60.0))
-        chunk_decay = torch.exp(g_end.clamp(min=-60.0))
+            g_end = g_cum[:, :, :, -1, :]
+            k_decay = kc * torch.exp((g_end.unsqueeze(3) - g_cum).clamp(min=-60.0))
+            kv_chunk = torch.matmul(k_decay.transpose(-2, -1), vc)  # (B, H, N, D, D)
+            q_decay = qc * torch.exp(g_cum.clamp(min=-60.0))
+            chunk_decay = torch.exp(g_end.clamp(min=-60.0))
 
-        state = q.new_zeros(b, self.n_heads, self.head_dim, self.head_dim)
-        inter_outs: list[torch.Tensor] = []
-        for ci in range(n_chunks):
-            inter_outs.append(torch.matmul(q_decay[:, :, ci], state))
-            state = state * chunk_decay[:, :, ci].unsqueeze(-1) + kv_chunk[:, :, ci]
-        o_inter = torch.stack(inter_outs, dim=2)
-        o = (o_intra + o_inter).reshape(b, self.n_heads, n_chunks * c, self.head_dim)[
-            :, :, :seq_len, :
-        ]
+            state = q.new_zeros(b, self.n_heads, self.head_dim, self.head_dim)
+            inter_outs: list[torch.Tensor] = []
+            for ci in range(n_chunks):
+                inter_outs.append(torch.matmul(q_decay[:, :, ci], state))
+                state = state * chunk_decay[:, :, ci].unsqueeze(-1) + kv_chunk[:, :, ci]
+            o_inter = torch.stack(inter_outs, dim=2)
+            o = (o_intra + o_inter).reshape(
+                b, self.n_heads, n_chunks * c, self.head_dim
+            )[:, :, :seq_len, :]
         return self._finish_output(o, x)
 
 

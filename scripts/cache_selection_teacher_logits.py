@@ -177,7 +177,8 @@ def _dataset_cache_key(
         ds_cfg.exclude_normalized_ids,
         ds_cfg.max_train_songs,
         ds_cfg.max_val_songs,
-        ds_cfg.lazy_audio_cache_size,
+        # Omit lazy_audio_cache_size so mixed Colab (420) vs local (160) configs
+        # share one loaded chart split instead of duplicating MERT caches in RAM.
         ds_cfg.audio_cache_dtype,
     )
 
@@ -421,7 +422,7 @@ def cache_selection_teacher_logits(
             else:
                 accum[c_idx] += weight_m * logits_m.astype(np.float32, copy=False)
 
-        del mdl
+        del per_chart_logits, mdl
         gc.collect()
         if target_device.type == "cuda":
             torch.cuda.empty_cache()

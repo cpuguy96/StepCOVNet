@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import pathlib
 import sys
@@ -448,6 +449,55 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 rep_cached["k4_tta"]["micro"]["top1_acc"],
                 rep_bs1["k4_tta"]["micro"]["top1_acc"],
             )
+
+    def test_cache_selection_teacher_logits_shares_split_across_lazy_cache_sizes(
+        self,
+    ) -> None:
+        """Differing lazy_audio_cache_size must share one loaded split cache."""
+        torch.manual_seed(404)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            exp_a = _make_experiment(idx_path, root, constants.MODEL_TYPE_DDC, ctx=16)
+            exp_a = dataclasses.replace(
+                exp_a,
+                dataset=dataclasses.replace(exp_a.dataset, lazy_audio_cache_size=420),
+            )
+            exp_b = dataclasses.replace(
+                exp_a,
+                dataset=dataclasses.replace(exp_a.dataset, lazy_audio_cache_size=160),
+            )
+            self.assertEqual(
+                cache_selection_teacher_logits._dataset_cache_key(exp_a.dataset, "val"),
+                cache_selection_teacher_logits._dataset_cache_key(exp_b.dataset, "val"),
+            )
+
+            ckpt_a = root / "teacher_420.pt"
+            ckpt_b = root / "teacher_160.pt"
+            models.save_selection_checkpoint(
+                models.build_selection_model(exp_a), exp_a, ckpt_a
+            )
+            models.save_selection_checkpoint(
+                models.build_selection_model(exp_b), exp_b, ckpt_b
+            )
+
+            out_npz = root / "shared_kd.npz"
+            orig_load = datasets.load_selection_split
+            with mock.patch.object(
+                datasets, "load_selection_split", wraps=orig_load
+            ) as load_spy:
+                summary = cache_selection_teacher_logits.cache_selection_teacher_logits(
+                    [ckpt_a, ckpt_b],
+                    split="val",
+                    top_k=32,
+                    device="cpu",
+                    use_amp=False,
+                    output_path=out_npz,
+                )
+            self.assertEqual(load_spy.call_count, 1)
+            self.assertGreater(summary["n_charts"], 0)
 
 
 if __name__ == "__main__":
