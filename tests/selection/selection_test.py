@@ -9254,6 +9254,87 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
             self.assertTrue(sum_acc["early_stopped"])
             self.assertEqual(sum_acc["epochs_completed"], 3)
 
+    def test_ddc_compact_biaudio_dim_backward_compat_and_config(self) -> None:
+        """Verify DDC biaudio_dim=0 backward compat & compact biaudio_dim=128."""
+        ds_cfg = config.SelectionDatasetConfig(
+            training_index_path="unused.json",
+            audio_feature_type=constants.AUDIO_TYPE_MERT,
+            audio_radius=2,
+            context_len=16,
+            use_hold_state_input=True,
+            use_motif_input=True,
+            motif_version=3,
+            motif_top_k=4,
+        )
+        mc_def = config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_DDC,
+            lstm_units=256,
+            lstm_layers=2,
+            use_biaudio_encoder=True,
+            biaudio_layers=2,
+            use_ddc_step_mert=True,
+            mert_dim=16,
+            ddc_step_mert_bottleneck_dim=16,
+            use_causal_song_memory=True,
+            causal_song_memory_dim=16,
+        )
+        self.assertEqual(mc_def.biaudio_dim, 0)
+        run_def = config.SelectionRunConfig()
+        exp_def = config.SelectionExperimentConfig(
+            dataset=ds_cfg, model=mc_def, run=run_def
+        )
+        torch.manual_seed(7)
+        m_def = models.build_selection_model(exp_def).train()
+        assert isinstance(m_def, models.DdcSelectionModel)
+        assert m_def.biaudio_encoder is not None
+        assert m_def.biaudio_proj is not None
+        self.assertEqual(m_def.biaudio_encoder.d_model, 256)
+        self.assertEqual(m_def.biaudio_proj.in_features, 256)
+        self.assertEqual(m_def.biaudio_proj.out_features, 256)
+
+        mc_compact = dataclasses.replace(mc_def, biaudio_dim=128)
+        exp_compact = config.SelectionExperimentConfig.from_dict(
+            config.SelectionExperimentConfig(
+                dataset=ds_cfg, model=mc_compact, run=run_def
+            ).as_dict()
+        )
+        self.assertEqual(exp_compact.model.biaudio_dim, 128)
+        torch.manual_seed(7)
+        m_compact = models.build_selection_model(exp_compact).train()
+        assert isinstance(m_compact, models.DdcSelectionModel)
+        assert m_compact.biaudio_encoder is not None
+        assert m_compact.biaudio_proj is not None
+        self.assertEqual(m_compact.biaudio_encoder.d_model, 128)
+        self.assertEqual(m_compact.biaudio_proj.in_features, 128)
+        self.assertEqual(m_compact.biaudio_proj.out_features, 256)
+        self.assertLess(
+            sum(p.numel() for p in m_compact.parameters()),
+            sum(p.numel() for p in m_def.parameters()),
+        )
+
+        prev = torch.randint(0, constants.N_ARROW_CLASSES, (2, 16))
+        targets = torch.randint(0, constants.N_ARROW_CLASSES, (2, 16))
+        aux = torch.randn(2, 16, ds_cfg.aux_dim)
+        step_audio = torch.randn(2, 16, 2, 16)
+        out = m_compact(prev, aux, step_audio=step_audio)
+        self.assertEqual(out["logits"].shape, (2, 16, constants.N_ARROW_CLASSES))
+        out["logits"].reshape(-1, constants.N_ARROW_CLASSES).gather(
+            1, targets.reshape(-1, 1)
+        ).sum().backward()
+        self.assertIsNotNone(m_compact.biaudio_proj.weight.grad)
+
+        c11_path = (
+            pathlib.Path(__file__).resolve().parents[2]
+            / "configs"
+            / "selection"
+            / "ddc_mert_allpad_1024u_3l_ctx256_mertbn64_biaudio_causalmem_motifv3plus_futrhythm_k4rdrop_mtp2_ema_kdv4_s42_cos32.json"
+        )
+        c11_exp = config.SelectionExperimentConfig.from_json(c11_path)
+        self.assertEqual(c11_exp.model.biaudio_dim, 128)
+        c11_model = models.build_selection_model(c11_exp)
+        c11_params = sum(p.numel() for p in c11_model.parameters())
+        self.assertLess(c11_params, 28_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

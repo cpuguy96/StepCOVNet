@@ -74,6 +74,7 @@
     "motif_v3_dim": 64,
     "use_biaudio_encoder": true,
     "biaudio_layers": 2,
+    "biaudio_dim": 128,
     "use_ddc_step_mert": true,
     "ddc_step_mert_bottleneck_dim": 64,
     "ddc_step_mert_dropout": 0.4,

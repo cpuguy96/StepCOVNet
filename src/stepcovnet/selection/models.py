@@ -566,6 +566,8 @@ class DdcSelectionModel(nn.Module):
         use_biaudio_encoder: Enable bidirectional Transformer over
             ``audio_aux_indices`` fused causally before ``head``.
         biaudio_layers: Layer count for the bidirectional audio-rhythm encoder.
+        biaudio_dim: Optional hidden width for the bidirectional audio-rhythm
+            encoder (``0`` preserves legacy ``max(32, lstm_units)``).
         audio_aux_indices: Non-autoregressive aux column indices.
         use_ddc_step_mert: Project pre-pooled ``(2, D)`` pre/post onset MERT
             step features into the LSTM input and optional BiAudio encoder.
@@ -604,6 +606,7 @@ class DdcSelectionModel(nn.Module):
         motif_v3_cand_dim: int = constants.MOTIF_V3_CAND_DIM,
         use_biaudio_encoder: bool = False,
         biaudio_layers: int = 2,
+        biaudio_dim: int = 0,
         audio_aux_indices: tuple[int, ...] | None = None,
         use_ddc_step_mert: bool = False,
         mert_dim: int = constants.MERT_DIM,
@@ -709,11 +712,16 @@ class DdcSelectionModel(nn.Module):
         self.biaudio_drop: nn.Dropout | None = None
         d_bi = 0
         if self.use_biaudio_encoder:
-            d_bi = max(32, self.lstm_units)
+            d_bi = (
+                int(biaudio_dim) if int(biaudio_dim) > 0 else max(32, self.lstm_units)
+            )
+            bi_heads = 4
+            while d_bi % bi_heads != 0:
+                bi_heads -= 1
             self.biaudio_encoder = BidirectionalAudioRhythmEncoder(
                 audio_aux_dim=len(resolved_audio_aux) + step_mert_in,
                 d_model=d_bi,
-                n_heads=4,
+                n_heads=bi_heads,
                 n_layers=int(biaudio_layers),
                 dropout=min(0.2, self.dropout_rate),
             )
@@ -3147,6 +3155,7 @@ def build_selection_model(
             motif_v3_cand_dim=v3_cand_dim,
             use_biaudio_encoder=mc.use_biaudio_encoder,
             biaudio_layers=mc.biaudio_layers,
+            biaudio_dim=mc.biaudio_dim,
             audio_aux_indices=ds.audio_aux_indices,
             use_ddc_step_mert=mc.use_ddc_step_mert,
             mert_dim=mc.mert_dim,

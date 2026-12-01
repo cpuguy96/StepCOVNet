@@ -556,6 +556,9 @@ class SelectionModelConfig:
             (default ``False``).
         biaudio_layers: Layer count for the optional bidirectional audio-rhythm
             step encoder (default ``2``).
+        biaudio_dim: Optional hidden width for the DDC bidirectional
+            audio-rhythm step encoder (``0`` preserves legacy ``lstm_units``,
+            default ``0``).
         use_ddc_step_mert: Project pre-pooled ``(2, D)`` pre/post onset MERT
             step features into :class:`DdcSelectionModel` LSTM input and
             optional BiAudio context (default ``False``).
@@ -632,6 +635,7 @@ class SelectionModelConfig:
     motif_v3_dim: int = 64
     use_biaudio_encoder: bool = False
     biaudio_layers: int = 2
+    biaudio_dim: int = 0
     use_ddc_step_mert: bool = False
     ddc_step_mert_dim: int = 128
     ddc_step_mert_bottleneck_dim: int = 0
@@ -698,6 +702,9 @@ class SelectionModelConfig:
         self.biaudio_layers = int(self.biaudio_layers)
         if self.biaudio_layers < 1:
             raise ValueError(f"biaudio_layers must be >= 1, got {self.biaudio_layers}")
+        self.biaudio_dim = int(self.biaudio_dim)
+        if self.biaudio_dim < 0:
+            raise ValueError(f"biaudio_dim must be >= 0, got {self.biaudio_dim}")
         self.use_ddc_step_mert = bool(self.use_ddc_step_mert)
         self.ddc_step_mert_dim = int(self.ddc_step_mert_dim)
         if self.ddc_step_mert_dim < 1:
