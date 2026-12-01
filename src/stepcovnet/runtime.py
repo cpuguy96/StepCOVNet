@@ -486,18 +486,60 @@ class ModelEMA:
     def update(self, model: nn.Module) -> None:
         """Update shadow weights from ``model`` parameters.
 
+        Uses multi-tensor ``torch._foreach_mul_`` and ``torch._foreach_add_``
+        per ``(device, dtype)`` bucket on CPU/CUDA so eager training avoids
+        per-parameter Python kernel-launch overhead, falling back cleanly to
+        scalar updates on mismatched devices or unsupported backends.
+
         Args:
             model: Model after an optimizer step.
         """
         one_minus = 1.0 - self.momentum
+        buckets: dict[
+            tuple[torch.device, torch.dtype],
+            tuple[list[torch.Tensor], list[torch.Tensor]],
+        ] = {}
+        scalar_pairs: list[tuple[torch.Tensor, torch.Tensor]] = []
         for name, param in model.named_parameters():
             if not param.requires_grad:
                 continue
-            src = param.detach().float()
-            if name not in self.shadow:
-                self.shadow[name] = src.clone()
+            p_det = param.detach()
+            sh = self.shadow.get(name)
+            if sh is None:
+                self.shadow[name] = p_det.float().clone()
+                continue
+            src = p_det if p_det.dtype == sh.dtype else p_det.to(dtype=sh.dtype)
+            if src.device != sh.device:
+                scalar_pairs.append((sh, src.to(device=sh.device)))
             else:
-                self.shadow[name].mul_(self.momentum).add_(src, alpha=one_minus)
+                key = (sh.device, sh.dtype)
+                pair_lists = buckets.get(key)
+                if pair_lists is None:
+                    pair_lists = ([], [])
+                    buckets[key] = pair_lists
+                pair_lists[0].append(sh)
+                pair_lists[1].append(src)
+
+        foreach_mul = getattr(torch, "_foreach_mul_", None)
+        foreach_add = getattr(torch, "_foreach_add_", None)
+        for (dev, _dt), (shadows, srcs) in buckets.items():
+            if (
+                dev.type in ("cpu", "cuda")
+                and foreach_mul is not None
+                and foreach_add is not None
+                and len(shadows) > 1
+            ):
+                try:
+                    foreach_mul(shadows, self.momentum)
+                    foreach_add(shadows, srcs, alpha=one_minus)
+                    continue
+                except RuntimeError:
+                    pass
+            for sh, src in zip(shadows, srcs, strict=True):
+                sh.mul_(self.momentum).add_(src, alpha=one_minus)
+
+        for sh, src in scalar_pairs:
+            sh.mul_(self.momentum).add_(src, alpha=one_minus)
 
     @torch.no_grad()
     def apply_shadow(self, model: nn.Module) -> None:

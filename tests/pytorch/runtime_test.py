@@ -93,6 +93,50 @@ class RuntimeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             runtime.ModelEMA(model, momentum=1.0)
 
+    def test_model_ema_foreach_matches_scalar_bit_exact_and_falls_back(self):
+        torch.manual_seed(17)
+        model = nn.Sequential(nn.Linear(8, 6), nn.LayerNorm(6), nn.Linear(6, 4))
+        model[0].weight.requires_grad_(False)
+        model[2].bias.data = model[2].bias.data.to(torch.bfloat16)
+        ema = runtime.ModelEMA(model, momentum=0.95)
+        ref_shadow = {
+            n: p.detach().clone().float()
+            for n, p in model.named_parameters()
+            if p.requires_grad
+        }
+        for _ in range(3):
+            with torch.no_grad():
+                for p in model.parameters():
+                    if p.requires_grad:
+                        p.add_(torch.randn_like(p.float()).to(p.dtype) * 0.1)
+            ema.update(model)
+            for n, p in model.named_parameters():
+                if p.requires_grad:
+                    ref_shadow[n].mul_(0.95).add_(p.detach().float(), alpha=0.05)
+
+        for n, ref in ref_shadow.items():
+            torch.testing.assert_close(ema.shadow[n], ref, atol=0.0, rtol=0.0)
+        self.assertNotIn("0.weight", ema.shadow)
+
+        # Fallback path if _foreach_mul_ raises RuntimeError and dynamic param support.
+        model.extra = nn.Parameter(torch.ones(3))
+        with torch.no_grad():
+            for p in model.parameters():
+                if p.requires_grad:
+                    p.add_(0.25)
+        for n, p in model.named_parameters():
+            if p.requires_grad:
+                if n not in ref_shadow:
+                    ref_shadow[n] = p.detach().float().clone()
+                else:
+                    ref_shadow[n].mul_(0.95).add_(p.detach().float(), alpha=0.05)
+        with mock.patch.object(
+            torch, "_foreach_mul_", side_effect=RuntimeError("unsupported")
+        ):
+            ema.update(model)
+        for n, ref in ref_shadow.items():
+            torch.testing.assert_close(ema.shadow[n], ref, atol=0.0, rtol=0.0)
+
     def test_compute_warmup_cosine_lr(self):
         lr0 = runtime.compute_warmup_cosine_lr(
             0, peak_lr=1e-4, min_lr=1e-6, warmup_steps=4, total_steps=16
