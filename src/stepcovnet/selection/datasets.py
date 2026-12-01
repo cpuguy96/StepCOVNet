@@ -151,6 +151,12 @@ class SelectionChart:
         repr=False,
         compare=False,
     )
+    _mirrored_prev_cache: dict[int, np.ndarray] = dataclasses.field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
     _motif_v3_cand_cache: dict[
         tuple[Any, ...], tuple[np.ndarray, np.ndarray, np.ndarray]
     ] = dataclasses.field(
@@ -191,6 +197,23 @@ class SelectionChart:
             arr.setflags(write=False)
         self._mirrored_codes_cache[mode_i] = arr
         return arr
+
+    def get_mirrored_prev_tokens(self, mirror_mode: int) -> np.ndarray:
+        """Return shifted ``prev_tokens`` ``(N,)`` starting with ``START_TOKEN_ID``."""
+        mode_i = int(mirror_mode)
+        cached = self._mirrored_prev_cache.get(mode_i)
+        if cached is not None:
+            return cached
+        codes = self.get_mirrored_arrow_codes(mode_i)
+        n = int(codes.shape[0])
+        prev_seq = np.empty((n,), dtype=np.int64)
+        if n > 0:
+            prev_seq[0] = constants.START_TOKEN_ID
+            if n > 1:
+                prev_seq[1:] = codes[:-1]
+        prev_seq.setflags(write=False)
+        self._mirrored_prev_cache[mode_i] = prev_seq
+        return prev_seq
 
     def load_song_audio(self) -> np.ndarray | None:
         """Load the full-song 100 Hz audio array.
@@ -1274,27 +1297,43 @@ def _expand_teacher_probs(
     if length == 0:
         return np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
 
-    probs_f32 = np.asarray(prob_sub, dtype=np.float32)
+    mode_i = int(mirror_mode)
+    if mode_i not in constants.MIRROR_MODES:
+        raise ValueError(
+            f"mirror mode must be in {constants.MIRROR_MODES}, got {mode_i}"
+        )
+    probs_pos = np.maximum(np.asarray(prob_sub, dtype=np.float32), 0.0)
     if idx_sub is None:
-        dense = np.clip(probs_f32, 0.0, None)
+        dense = probs_pos.copy()
+        if mode_i != 0:
+            dense = dense[:, constants.MIRROR_TABLES[mode_i]].copy()
     else:
         idx_i64 = np.asarray(idx_sub, dtype=np.int64)
+        # MIRROR_TABLES[mode] is an involution, so permuting sparse indices
+        # directly before scattering avoids a second (L, 256) allocation/copy.
+        if mode_i != 0:
+            idx_i64 = constants.MIRROR_TABLES[mode_i, idx_i64]
         k = int(idx_i64.shape[1])
         rem_classes = constants.N_ARROW_CLASSES - k
         if rem_classes > 0:
-            rem_mass = np.maximum(0.0, 1.0 - probs_f32.sum(axis=-1, keepdims=True))
-            tail = rem_mass / float(rem_classes)
-            dense = np.broadcast_to(tail, (length, constants.N_ARROW_CLASSES)).copy()
+            rem_mass = np.maximum(0.0, 1.0 - probs_pos.sum(axis=-1, keepdims=True))
+            tail = (rem_mass / float(rem_classes)).astype(np.float32, copy=False)
+            dense = np.empty((length, constants.N_ARROW_CLASSES), dtype=np.float32)
+            dense[:] = tail
         else:
             dense = np.zeros((length, constants.N_ARROW_CLASSES), dtype=np.float32)
         rows = np.arange(length, dtype=np.int64)[:, np.newaxis]
-        dense[rows, idx_i64] = np.clip(probs_f32, 0.0, None)
+        dense[rows, idx_i64] = probs_pos
 
     row_sum = dense.sum(axis=-1, keepdims=True)
-    dense = np.where(row_sum > 0.0, dense / np.maximum(row_sum, 1e-12), 0.0).astype(
-        np.float32, copy=False
-    )
-    return hold_state.mirror_class_distribution(dense, mirror_mode)
+    pos_rows = row_sum[:, 0] > 0.0
+    if np.all(pos_rows):
+        np.divide(dense, row_sum, out=dense)
+    else:
+        safe_div = np.where(row_sum > 0.0, row_sum, 1.0)
+        np.divide(dense, safe_div, out=dense)
+        dense[~pos_rows] = 0.0
+    return dense
 
 
 def slice_teacher_probs(
@@ -1785,10 +1824,7 @@ def _fill_ddcl_step_examples(
                 prev_dst[0, dst_start:] = codes[src_start - 1 : t]
             aux_dst[0, dst_start:] = chart_aux[src_start : t + 1]
         else:
-            prev_seq = np.empty((n,), dtype=np.int64)
-            prev_seq[0] = constants.START_TOKEN_ID
-            if n > 1:
-                prev_seq[1:] = codes[:-1]
+            prev_seq = chart.get_mirrored_prev_tokens(mirror_mode)
             h_offsets = np.arange(-ctx + 1, 1, dtype=np.int64)[np.newaxis, :]
             h_grid = idx_arr[:, np.newaxis] + h_offsets
             if int(idx_arr.min()) >= ctx - 1:
@@ -2138,14 +2174,25 @@ def sample_ddcl_batch(
         Batch dictionary for :class:`DdclSelectionModel`.
     """
     bs = int(batch_size or dataset_config.batch_size)
-    chart_ids = rng.choice(len(charts), size=bs, replace=True, p=chart_weights)
-
-    # Group sampled steps by chart so each chart's audio is gathered at most once.
+    k_per = max(1, int(dataset_config.ddcl_steps_per_chart))
     grouped: dict[int, list[int]] = {}
-    for cid in chart_ids:
-        cid_i = int(cid)
-        t = int(rng.integers(0, charts[cid_i].n_steps))
-        grouped.setdefault(cid_i, []).append(t)
+    if k_per == 1:
+        chart_ids = rng.choice(len(charts), size=bs, replace=True, p=chart_weights)
+        # Group sampled steps by chart so each chart's audio is gathered at most once.
+        for cid in chart_ids:
+            cid_i = int(cid)
+            t = int(rng.integers(0, charts[cid_i].n_steps))
+            grouped.setdefault(cid_i, []).append(t)
+    else:
+        n_draws = (bs + k_per - 1) // k_per
+        chart_ids = rng.choice(len(charts), size=n_draws, replace=True, p=chart_weights)
+        rem = bs
+        for cid in chart_ids:
+            cid_i = int(cid)
+            take = min(k_per, rem)
+            steps_arr = rng.integers(0, charts[cid_i].n_steps, size=take)
+            grouped.setdefault(cid_i, []).extend(int(s) for s in steps_arr)
+            rem -= take
 
     ctx = int(dataset_config.context_len)
     k_steps = int(dataset_config.ddcl_audio_steps)

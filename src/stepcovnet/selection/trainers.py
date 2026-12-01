@@ -741,6 +741,13 @@ def train_selection(
     rdrop_rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009 + 7919)
     pin_mem = target_device.type == "cuda"
     rdrop_w = float(run_cfg.rdrop_kl_weight)
+    if rdrop_w > 0.0 and not run_cfg.fuse_rdrop_batch:
+        print(
+            "[PERF WARNING] rdrop_kl_weight > 0 with fuse_rdrop_batch=False "
+            "(running 2 separate forward/backward passes per step; set "
+            "run.fuse_rdrop_batch=true for faster training).",
+            flush=True,
+        )
     k4_mirror = (
         _K4BatchMirror(ds_cfg, target_device)
         if (rdrop_w > 0.0 and run_cfg.k4_rdrop)
@@ -795,7 +802,12 @@ def train_selection(
                 prefetch_size=6 if is_tpu else 4,
                 tpu_bf16_audio=bool(is_tpu and amp_dtype == torch.bfloat16),
             )
+            data_s = 0.0
+            gpu_s = 0.0
+            t_wait0 = time.perf_counter()
             for batch in batch_iter:
+                data_s += time.perf_counter() - t_wait0
+                t_gpu0 = time.perf_counter()
                 prev_t = batch["prev_tokens"].to(target_device, non_blocking=True)
                 aux_t = batch["aux"].to(target_device, non_blocking=True)
                 targets_t = batch["targets"].to(target_device, non_blocking=True)
@@ -1147,13 +1159,17 @@ def train_selection(
                         teacher_probs_t,
                         future_targets_t,
                     )
+                gpu_s += time.perf_counter() - t_gpu0
+                t_wait0 = time.perf_counter()
 
+            t_sync0 = time.perf_counter()
             if is_tpu:
                 runtime.synchronize(target_device)
             tr_total = float(tr_total_acc.detach().cpu().item()) / float(
                 steps_per_epoch
             )
             tr_ce = float(tr_ce_acc.detach().cpu().item()) / float(steps_per_epoch)
+            gpu_s += time.perf_counter() - t_sync0
             cur_lr = float(optimizer.param_groups[0]["lr"])
             writer.add_scalar("train/total_loss", tr_total, epoch + 1)
             writer.add_scalar("train/step0_ce", tr_ce, epoch + 1)
@@ -1164,8 +1180,9 @@ def train_selection(
                 or (epoch + 1 == int(run_cfg.epoch))
                 or (epoch == 0)
             )
-            elapsed = time.perf_counter() - t0
+            val_s = 0.0
             if should_eval:
+                t_val0 = time.perf_counter()
                 if ema is not None and not use_dual_ema:
                     ema.apply_shadow(model)
                 if is_tpu:
@@ -1314,20 +1331,35 @@ def train_selection(
                         if es_bad_evals >= es_patience:
                             stopped_early = True
 
+                val_s = time.perf_counter() - t_val0
+                elapsed = time.perf_counter() - t0
                 print(
                     f"[ep {epoch + 1:03d}/{run_cfg.epoch:03d}] "
                     f"tr_ce={tr_ce:.4f} val_loss={v_loss:.4f} ppl={micro['ppl']:.3f} "
                     f"acc={v_acc:.4f} top2={micro['top2_acc']:.4f} "
                     f"hold={v_hold:.4f} step={micro['step_acc']:.4f} "
                     f"macro_acc={macro['top1_acc']:.4f}{ema_log_str} lr={cur_lr:.2e} "
-                    f"({elapsed:.1f}s)",
+                    f"({elapsed:.1f}s data={data_s:.1f}s gpu={gpu_s:.1f}s "
+                    f"val={val_s:.1f}s)",
                     flush=True,
                 )
             else:
+                elapsed = time.perf_counter() - t0
                 print(
                     f"[ep {epoch + 1:03d}/{run_cfg.epoch:03d}] "
                     f"tr_loss={tr_total:.4f} tr_ce={tr_ce:.4f} lr={cur_lr:.2e} "
-                    f"({elapsed:.1f}s)",
+                    f"({elapsed:.1f}s data={data_s:.1f}s gpu={gpu_s:.1f}s "
+                    f"val={val_s:.1f}s)",
+                    flush=True,
+                )
+
+            train_step_s = data_s + gpu_s
+            if train_step_s >= 5.0 and (data_s / max(train_step_s, 1e-6)) > 0.30:
+                stall_pct = 100.0 * data_s / train_step_s
+                print(
+                    f"[PERF WARNING] epoch {epoch + 1}: CPU data stall "
+                    f"{data_s:.1f}s/{train_step_s:.1f}s ({stall_pct:.1f}% > 30%; "
+                    "increase ddcl_steps_per_chart or prefetch_size).",
                     flush=True,
                 )
 
