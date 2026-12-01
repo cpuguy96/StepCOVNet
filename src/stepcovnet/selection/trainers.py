@@ -700,6 +700,7 @@ def train_selection(
         constants.MODEL_TYPE_ITGPT,
         constants.MODEL_TYPE_GLA,
         constants.MODEL_TYPE_K4_GLA,
+        constants.MODEL_TYPE_K4_ITGPT,
     )
     use_ddc_step_mert = bool(
         (not is_ddcl) and (not is_itgpt) and mc_cfg.use_ddc_step_mert
@@ -769,6 +770,7 @@ def train_selection(
             constants.MODEL_TYPE_ITGPT,
             constants.MODEL_TYPE_GLA,
             constants.MODEL_TYPE_K4_GLA,
+            constants.MODEL_TYPE_K4_ITGPT,
             constants.MODEL_TYPE_DDCL,
         )
         else model

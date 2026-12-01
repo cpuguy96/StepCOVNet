@@ -19,6 +19,7 @@ _SEQ_ATTN_MODEL_TYPES = (
     constants.MODEL_TYPE_ITGPT,
     constants.MODEL_TYPE_GLA,
     constants.MODEL_TYPE_K4_GLA,
+    constants.MODEL_TYPE_K4_ITGPT,
 )
 
 

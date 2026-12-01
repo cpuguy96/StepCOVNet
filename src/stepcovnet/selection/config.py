@@ -591,8 +591,8 @@ class SelectionModelConfig:
             in :class:`DdcSelectionModel` (default ``0.3``).
         use_causal_song_memory: Enable end-to-end learned causal song
             memory attention + Klein-4 equivariant pointer-copy logit bias for
-            ``ddc``, ``ddcl``, ``itgpt``, ``gla_hybrid``, and ``k4_gla`` models
-            (default ``False``).
+            ``ddc``, ``ddcl``, ``itgpt``, ``gla_hybrid``, ``k4_gla``, and
+            ``k4_itgpt`` models (default ``False``).
         causal_song_memory_dim: Hidden width inside
             :class:`FullSongCausalMemoryHead` (default ``64``).
         mtp_horizons: Number of auxiliary multi-token prediction heads
@@ -770,11 +770,12 @@ class SelectionModelConfig:
             raise ValueError(
                 f"gla_local_every must be >= 1, got {self.gla_local_every}"
             )
-        if self.model_type == constants.MODEL_TYPE_K4_GLA and (
-            int(self.d_model) < 16 or int(self.d_model) % 4 != 0
-        ):
+        if self.model_type in (
+            constants.MODEL_TYPE_K4_GLA,
+            constants.MODEL_TYPE_K4_ITGPT,
+        ) and (int(self.d_model) < 16 or int(self.d_model) % 4 != 0):
             raise ValueError(
-                "d_model must be >= 16 and divisible by 4 for model_type='k4_gla', "
+                f"d_model must be >= 16 and divisible by 4 for model_type={self.model_type!r}, "
                 f"got {self.d_model}"
             )
 

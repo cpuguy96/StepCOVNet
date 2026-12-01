@@ -1,0 +1,736 @@
+"""6th selection model family: Klein-4 Regular-Representation ITGPT (``k4_itgpt``).
+
+Provides :class:`K4StreamItgptSelectionModel`, pairing PR #19's exact Klein-4
+regular-representation 4-stream primitives (``(B, L, 4, D_g)`` with
+:class:`K4EquivariantLinear` FFNs and :class:`K4EquivariantHead` output heads)
+with RoPE causal multi-head self-attention, shared-audio cross-attention
+(projected ``1x`` into ``D_g`` and broadcast across streams), BF16-safe float32
+LayerNorm, ``BiAudio``, ``MotifV3``, and ``FullSongCausalMemory``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import torch
+from torch import nn
+from torch.nn import functional as nn_func
+
+from stepcovnet.selection import constants, gla_model, models
+
+
+class _Bf16SafeLayerNorm(nn.LayerNorm):
+    """LayerNorm evaluating mean and variance in float32 for TPU/CUDA BF16 safety."""
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        """Apply float32 LayerNorm and cast back to ``input.dtype``."""
+        w = self.weight.float() if self.weight is not None else None
+        b = self.bias.float() if self.bias is not None else None
+        out = nn_func.layer_norm(input.float(), self.normalized_shape, w, b, self.eps)
+        return out.to(input.dtype)
+
+
+def _apply_rope(x: torch.Tensor, inv_freq: torch.Tensor) -> torch.Tensor:
+    """Apply rotary position embeddings along sequence axis ``-2`` in float32."""
+    rot_pairs = int(inv_freq.numel())
+    if rot_pairs == 0:
+        return x
+    rot_dim = rot_pairs * 2
+    seq_len = int(x.shape[-2])
+    pos = torch.arange(seq_len, device=x.device, dtype=inv_freq.dtype)
+    angles = torch.outer(pos, inv_freq)
+    cos = angles.cos()
+    sin = angles.sin()
+    x_rot = x[..., :rot_dim].float().unflatten(-1, (rot_pairs, 2))
+    x1, x2 = x_rot.unbind(dim=-1)
+    out_rot = torch.stack((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1).flatten(
+        -2
+    )
+    out_rot = out_rot.to(x.dtype)
+    if rot_dim < int(x.shape[-1]):
+        return torch.cat((out_rot, x[..., rot_dim:]), dim=-1)
+    return out_rot
+
+
+class _K4RoPECausalSelfAttention(nn.Module):
+    """Full-sequence RoPE causal multi-head self-attention for TPU/CUDA/CPU."""
+
+    inv_freq: torch.Tensor
+
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        *,
+        dropout: float = 0.0,
+        rope_theta: float = 10000.0,
+    ) -> None:
+        super().__init__()
+        self.d_model = int(d_model)
+        self.n_heads = int(n_heads)
+        if self.d_model % self.n_heads != 0:
+            raise ValueError(
+                f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}"
+            )
+        self.head_dim = self.d_model // self.n_heads
+        self.dropout = float(dropout)
+        rot_pairs = self.head_dim // 2
+        if rot_pairs > 0:
+            inv_freq = 1.0 / (
+                float(rope_theta)
+                ** (torch.arange(0, rot_pairs, dtype=torch.float32) / float(rot_pairs))
+            )
+        else:
+            inv_freq = torch.empty((0,), dtype=torch.float32)
+        self.register_buffer("inv_freq", inv_freq, persistent=False)
+
+        self.qkv = nn.Linear(self.d_model, 3 * self.d_model, bias=False)
+        self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
+        self.out_drop = nn.Dropout(self.dropout)
+        models._init_module(self.qkv)
+        models._init_module(self.out_proj)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Apply causal RoPE self-attention on flattened stream batch ``(B*4, L, D_g)``."""
+        b, seq_len, _ = x.shape
+        if seq_len == 0:
+            return x
+        q, k, v = (
+            self.qkv(x)
+            .view(b, seq_len, 3, self.n_heads, self.head_dim)
+            .permute(2, 0, 3, 1, 4)
+        )
+        q = _apply_rope(q, self.inv_freq)
+        k = _apply_rope(k, self.inv_freq)
+
+        pos = torch.arange(seq_len, device=x.device)
+        keep = pos[:, None] >= pos[None, :]
+        if valid_mask is not None:
+            vm = valid_mask.to(torch.bool)
+            diag = torch.eye(seq_len, device=x.device, dtype=torch.bool).view(
+                1, 1, seq_len, seq_len
+            )
+            attn_mask = (
+                keep.view(1, 1, seq_len, seq_len) & vm.view(b, 1, 1, seq_len)
+            ) | (diag & (~vm.view(b, 1, seq_len, 1)))
+        else:
+            attn_mask = keep.view(1, 1, seq_len, seq_len)
+
+        out = models._tpu_or_sdpa_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=self.dropout,
+            training=self.training,
+        )
+        merged = out.transpose(1, 2).contiguous().view(b, seq_len, self.d_model)
+        return self.out_drop(self.out_proj(merged))
+
+
+class _K4ItgptSelfBlock(nn.Module):
+    """Causal per-stream RoPE self-attention + cross-stream K4-equivariant FFN."""
+
+    def __init__(
+        self,
+        stream_dim: int,
+        n_heads: int,
+        *,
+        dropout: float = 0.0,
+        use_film: bool = True,
+        ff_mult: int = 4,
+    ) -> None:
+        super().__init__()
+        self.stream_dim = int(stream_dim)
+        self.use_film = bool(use_film)
+        self.norm1 = _Bf16SafeLayerNorm(self.stream_dim)
+        self.film1: models._FiLMLayer | None = (
+            models._FiLMLayer(self.stream_dim) if self.use_film else None
+        )
+        self.attn = _K4RoPECausalSelfAttention(
+            self.stream_dim, n_heads, dropout=float(dropout)
+        )
+        self.norm2 = _Bf16SafeLayerNorm(self.stream_dim)
+        self.film2: models._FiLMLayer | None = (
+            models._FiLMLayer(self.stream_dim) if self.use_film else None
+        )
+        ff_hidden = max(self.stream_dim, int(ff_mult) * self.stream_dim)
+        self.ffn_in = gla_model.K4EquivariantLinear(
+            self.stream_dim, ff_hidden, bias=False
+        )
+        self.ffn_drop1 = nn.Dropout(float(dropout))
+        self.ffn_out = gla_model.K4EquivariantLinear(
+            ff_hidden, self.stream_dim, bias=False
+        )
+        self.ffn_drop2 = nn.Dropout(float(dropout))
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        cond: torch.Tensor | None = None,
+        *,
+        valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Transform ``(B, L, 4, D_g)`` causally and Klein-4 equivariantly."""
+        b, seq_len, n_g, d_g = x.shape
+        if seq_len == 0:
+            return x
+        h_in = (
+            self.film1(x, cond) if (self.film1 is not None and cond is not None) else x
+        )
+        h_flat = self.norm1(h_in).transpose(1, 2).reshape(b * n_g, seq_len, d_g)
+        vm_flat = (
+            valid_mask.unsqueeze(1).expand(b, n_g, seq_len).reshape(b * n_g, seq_len)
+            if valid_mask is not None
+            else None
+        )
+        mix = (
+            self.attn(h_flat, valid_mask=vm_flat)
+            .view(b, n_g, seq_len, d_g)
+            .transpose(1, 2)
+        )
+        x = x + mix
+        h_ff = (
+            self.film2(x, cond) if (self.film2 is not None and cond is not None) else x
+        )
+        ff_out = self.ffn_drop2(
+            self.ffn_out(self.ffn_drop1(nn_func.gelu(self.ffn_in(self.norm2(h_ff)))))
+        )
+        return x + ff_out
+
+
+class _K4ItgptCrossBlock(nn.Module):
+    """Shared-audio cross-attention + cross-stream K4-equivariant FFN."""
+
+    def __init__(
+        self,
+        stream_dim: int,
+        n_heads: int,
+        *,
+        dropout: float = 0.0,
+        use_rel_pos_bias: bool = False,
+        max_len: int = 2048,
+        num_buckets: int = 32,
+        ff_mult: int = 4,
+    ) -> None:
+        super().__init__()
+        self.stream_dim = int(stream_dim)
+        self.n_heads = int(n_heads)
+        self.head_dim = self.stream_dim // self.n_heads
+        self.dropout = float(dropout)
+        self.use_rel_pos_bias = bool(use_rel_pos_bias)
+        self.max_distance = int(max_len)
+        self.num_buckets = int(num_buckets)
+
+        self.norm_q = _Bf16SafeLayerNorm(self.stream_dim)
+        self.norm_kv = _Bf16SafeLayerNorm(self.stream_dim)
+        self.q_proj = nn.Linear(self.stream_dim, self.stream_dim)
+        self.k_proj = nn.Linear(self.stream_dim, self.stream_dim)
+        self.v_proj = nn.Linear(self.stream_dim, self.stream_dim)
+        self.out_proj = nn.Linear(self.stream_dim, self.stream_dim)
+        self.rel_pos_bias: nn.Embedding | None = (
+            nn.Embedding(2 * self.num_buckets, self.n_heads)
+            if self.use_rel_pos_bias
+            else None
+        )
+        self.attn_drop = nn.Dropout(self.dropout)
+        for layer in (self.q_proj, self.k_proj, self.v_proj, self.out_proj):
+            models._init_module(layer)
+
+        self.norm_ffn = _Bf16SafeLayerNorm(self.stream_dim)
+        ff_hidden = max(self.stream_dim, int(ff_mult) * self.stream_dim)
+        self.ffn_in = gla_model.K4EquivariantLinear(
+            self.stream_dim, ff_hidden, bias=False
+        )
+        self.ffn_drop1 = nn.Dropout(self.dropout)
+        self.ffn_out = gla_model.K4EquivariantLinear(
+            ff_hidden, self.stream_dim, bias=False
+        )
+        self.ffn_drop2 = nn.Dropout(self.dropout)
+
+    def forward(
+        self,
+        queries: torch.Tensor,
+        kv_streams: torch.Tensor,
+        *,
+        memory_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Cross-attend ``(B, L, 4, D_g)`` queries to shared ``(B*4, T, D_g)`` audio."""
+        b, q_len, n_g, d_g = queries.shape
+        kv_len = int(kv_streams.shape[1])
+        if q_len == 0 or kv_len == 0:
+            return queries
+        qn = self.norm_q(queries).transpose(1, 2).reshape(b * n_g, q_len, d_g)
+        kvn = self.norm_kv(kv_streams)
+        q = (
+            self.q_proj(qn)
+            .view(b * n_g, q_len, self.n_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+        k = (
+            self.k_proj(kvn)
+            .view(b * n_g, kv_len, self.n_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+        v = (
+            self.v_proj(kvn)
+            .view(b * n_g, kv_len, self.n_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+
+        attn_mask: torch.Tensor | None = memory_mask
+        if self.rel_pos_bias is not None:
+            q_pos = torch.arange(q_len, device=queries.device)
+            k_pos = torch.arange(kv_len, device=kv_streams.device)
+            rel_pos = k_pos[None, :] - q_pos[:, None]
+            buckets = models._t5_relative_position_bucket(
+                rel_pos,
+                num_buckets=self.num_buckets,
+                max_distance=self.max_distance,
+            )
+            bias = self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
+            if memory_mask is not None:
+                bias = bias.masked_fill(~memory_mask.to(torch.bool), -1e4)
+            attn_mask = bias
+
+        attn_out = models._tpu_or_sdpa_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=self.dropout,
+            training=self.training,
+        )
+        merged = (
+            attn_out.transpose(1, 2)
+            .contiguous()
+            .view(b, n_g, q_len, d_g)
+            .transpose(1, 2)
+        )
+        x = queries + self.attn_drop(self.out_proj(merged))
+        ff_out = self.ffn_drop2(
+            self.ffn_out(self.ffn_drop1(nn_func.gelu(self.ffn_in(self.norm_ffn(x)))))
+        )
+        return x + ff_out
+
+
+class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
+    """Exact Klein-4 regular-representation 4-stream RoPE + CrossAttn ITGPT family.
+
+    Processes all four Klein-4 symmetry orientations ``(identity, L<->R, D<->U,
+    180-deg)`` simultaneously as tensor shape ``(B, L, 4, D_g)`` (where
+    ``D_g = d_model // 4``), keeping audio/BiAudio encoders at compact
+    ``d_audio = min(256, d_model)`` capacity and projecting encoded audio ``1x``
+    to ``D_g`` before broadcasting into interleaved cross-attention blocks.
+    """
+
+    k4_cls_table: torch.Tensor
+    k4_tok_table: torch.Tensor
+    aux_k4_perm: torch.Tensor
+    cand_k4_perm: torch.Tensor
+    cand_target_k4_perm: torch.Tensor
+
+    def __init__(
+        self,
+        *,
+        aux_dim: int,
+        audio_feature_type: str = constants.AUDIO_TYPE_MEL,
+        context_len: int = constants.ITGPT_CONTEXT_LEN,
+        audio_radius: int = constants.ITGPT_AUDIO_RADIUS,
+        d_model: int = 384,
+        n_heads: int = 8,
+        stream_heads: int = 4,
+        n_audio_layers: int = 1,
+        n_pre_cross_layers: int = 4,
+        n_cross_layers: int = 2,
+        n_post_cross_layers: int = 2,
+        ff_mult: int = 4,
+        cnn_hidden: int = 32,
+        dropout: float = 0.1,
+        audio_dropout: float = 0.0,
+        use_rvq: bool = True,
+        rvq_num_quantizers: int = 4,
+        rvq_codebook_size: int = 512,
+        rvq_commitment_weight: float = 0.25,
+        use_small_audio_encoder: bool = False,
+        use_mert_attack_sustain: bool = False,
+        use_abs_pos: bool = False,
+        use_aligned_audio_fusion: bool = True,
+        use_factored_step_input: bool = True,
+        use_aux_head_skip: bool = False,
+        aux_head_skip_dim: int = 128,
+        audio_aux_indices: tuple[int, ...] | None = None,
+        hold_state_slice: tuple[int, int] | None = None,
+        panel_recency_slice: tuple[int, int] | None = None,
+        motif_slice: tuple[int, int] | None = None,
+        foot_stance_slice: tuple[int, int] | None = None,
+        prophetnet_horizons: int = 1,
+        mert_dim: int = constants.MERT_DIM,
+        use_motif_v3_attention: bool = False,
+        use_motif_v3_pointer_copy: bool = False,
+        motif_v3_dim: int = 64,
+        motif_v3_cand_dim: int = constants.MOTIF_V3_CAND_DIM,
+        use_biaudio_encoder: bool = False,
+        biaudio_layers: int = 2,
+        use_causal_song_memory: bool = False,
+        causal_song_memory_dim: int = 64,
+    ) -> None:
+        super().__init__()
+        d_model_i = int(d_model)
+        if d_model_i < 16 or d_model_i % 4 != 0:
+            raise ValueError(
+                f"d_model must be >= 16 and divisible by 4 for k4_itgpt, got {d_model}"
+            )
+        self.stream_dim = d_model_i // 4
+        self.stream_heads = gla_model._resolve_divisor_heads(
+            stream_heads, self.stream_dim
+        )
+        self.d_audio = 256 if d_model_i >= 256 else d_model_i
+        self.audio_heads = gla_model._resolve_divisor_heads(n_heads, self.d_audio)
+        self.prophetnet_horizons = max(1, int(prophetnet_horizons))
+        self.use_factored_step_input = bool(use_factored_step_input)
+        self.use_k4_equivariant_head = True
+
+        self._init_shared_audio_and_heads(
+            aux_dim=aux_dim,
+            audio_feature_type=audio_feature_type,
+            context_len=context_len,
+            audio_radius=audio_radius,
+            d_model=d_model_i,
+            n_heads=n_heads,
+            n_audio_layers=n_audio_layers,
+            cnn_hidden=cnn_hidden,
+            dropout=dropout,
+            audio_dropout=audio_dropout,
+            use_rvq=use_rvq,
+            rvq_num_quantizers=rvq_num_quantizers,
+            rvq_codebook_size=rvq_codebook_size,
+            rvq_commitment_weight=rvq_commitment_weight,
+            use_small_audio_encoder=use_small_audio_encoder,
+            use_mert_attack_sustain=use_mert_attack_sustain,
+            use_abs_pos=use_abs_pos,
+            use_aligned_audio_fusion=use_aligned_audio_fusion,
+            use_aux_head_skip=use_aux_head_skip,
+            aux_head_skip_dim=aux_head_skip_dim,
+            audio_aux_indices=audio_aux_indices,
+            mert_dim=mert_dim,
+            use_motif_v3_attention=use_motif_v3_attention,
+            use_motif_v3_pointer_copy=use_motif_v3_pointer_copy,
+            motif_v3_dim=motif_v3_dim,
+            motif_v3_cand_dim=motif_v3_cand_dim,
+            use_biaudio_encoder=use_biaudio_encoder,
+            biaudio_layers=biaudio_layers,
+            use_causal_song_memory=use_causal_song_memory,
+            causal_song_memory_dim=causal_song_memory_dim,
+            audio_dim=self.d_audio,
+            fusion_dim=self.stream_dim,
+            audio_heads=self.audio_heads,
+            head_dim_heads=self.stream_heads,
+        )
+
+        self.register_buffer(
+            "k4_cls_table",
+            torch.tensor(
+                [list(constants.MIRROR_TABLES[m]) for m in constants.MIRROR_MODES],
+                dtype=torch.long,
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
+            "k4_tok_table",
+            torch.tensor(
+                [
+                    [
+                        *constants.MIRROR_TABLES[m],
+                        constants.START_TOKEN_ID,
+                        constants.BLANK_TOKEN_ID,
+                    ]
+                    for m in constants.MIRROR_MODES
+                ],
+                dtype=torch.long,
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
+            "aux_k4_perm",
+            gla_model.build_aux_k4_perm_table(
+                self.aux_dim,
+                hold_state_slice=hold_state_slice,
+                panel_recency_slice=panel_recency_slice,
+                motif_slice=motif_slice,
+                foot_stance_slice=foot_stance_slice,
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
+            "cand_k4_perm",
+            gla_model.build_cand_k4_perm_table(int(motif_v3_cand_dim)),
+            persistent=False,
+        )
+        self.register_buffer(
+            "cand_target_k4_perm",
+            torch.tensor(
+                [[k ^ m for k in range(4)] for m in constants.MIRROR_MODES],
+                dtype=torch.long,
+            ),
+            persistent=False,
+        )
+
+        self.step_emb = nn.Embedding(constants.VOCAB_SIZE, self.stream_dim)
+        self.bag_proj: nn.Linear | None = (
+            nn.Linear(constants.BAG_OF_ARROWS_DIM, self.stream_dim)
+            if self.use_factored_step_input
+            else None
+        )
+        if self.bag_proj is not None:
+            models._init_module(self.bag_proj)
+        self.step_pos: nn.Parameter | None = (
+            nn.Parameter(torch.zeros(1, self.context_len, self.stream_dim))
+            if self.use_abs_pos
+            else None
+        )
+        if self.step_pos is not None:
+            nn.init.normal_(self.step_pos, std=0.02)
+        self.tok_ln = _Bf16SafeLayerNorm(self.stream_dim)
+        self.tok_drop = nn.Dropout(float(dropout))
+        self.step_aux_enc = models._BucketedAuxEncoder(
+            self.aux_dim, self.stream_dim, float(dropout)
+        )
+
+        self.pre_cross_layers = nn.ModuleList(
+            [
+                _K4ItgptSelfBlock(
+                    self.stream_dim,
+                    self.stream_heads,
+                    dropout=float(dropout),
+                    use_film=True,
+                    ff_mult=int(ff_mult),
+                )
+                for _ in range(max(0, int(n_pre_cross_layers)))
+            ]
+        )
+
+        if self.has_audio:
+            self.cross_audio_proj: nn.Linear | None = nn.Linear(
+                self.d_audio, self.stream_dim
+            )
+            models._init_module(self.cross_audio_proj)
+            n_cross = max(0, int(n_cross_layers))
+            max_rel = max(2048, self.context_len)
+            self.cross_layers = nn.ModuleList(
+                [
+                    _K4ItgptCrossBlock(
+                        self.stream_dim,
+                        self.stream_heads,
+                        dropout=float(dropout),
+                        use_rel_pos_bias=self.use_aligned_audio_fusion,
+                        max_len=max_rel,
+                        ff_mult=int(ff_mult),
+                    )
+                    for _ in range(n_cross)
+                ]
+            )
+            self.cross_interleaved_self = nn.ModuleList(
+                [
+                    _K4ItgptSelfBlock(
+                        self.stream_dim,
+                        self.stream_heads,
+                        dropout=float(dropout),
+                        use_film=self.use_factored_step_input,
+                        ff_mult=int(ff_mult),
+                    )
+                    for _ in range(n_cross)
+                ]
+            )
+        else:
+            self.cross_audio_proj = None
+            self.cross_layers = nn.ModuleList()
+            self.cross_interleaved_self = nn.ModuleList()
+
+        self.post_cross_layers = nn.ModuleList(
+            [
+                _K4ItgptSelfBlock(
+                    self.stream_dim,
+                    self.stream_heads,
+                    dropout=float(dropout),
+                    use_film=self.use_factored_step_input,
+                    ff_mult=int(ff_mult),
+                )
+                for _ in range(max(0, int(n_post_cross_layers)))
+            ]
+        )
+        self.final_norm = _Bf16SafeLayerNorm(self.stream_dim)
+        self.heads = nn.ModuleList(
+            [
+                gla_model.K4EquivariantHead(self.stream_dim)
+                for _ in range(self.prophetnet_horizons)
+            ]
+        )
+
+    def forward(
+        self,
+        prev_tokens: torch.Tensor,
+        aux: torch.Tensor,
+        *,
+        step_aux: torch.Tensor | None = None,
+        step_audio: torch.Tensor | None = None,
+        audio_ctx: torch.Tensor | None = None,
+        biaudio_ctx: torch.Tensor | None = None,
+        valid_mask: torch.Tensor | None = None,
+        audio_valid_mask: torch.Tensor | None = None,
+        return_future: bool = True,
+        tok_drop_p: float = 0.0,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
+        rdrop_dedup_audio: bool = False,
+    ) -> dict[str, Any]:
+        """Run exact K4-equivariant 4-stream RoPE + CrossAttn ITGPT decoder."""
+        b, seq_len = int(prev_tokens.shape[0]), int(prev_tokens.shape[1])
+        audio_ctx, vq_loss = self._resolve_audio_context(
+            step_audio,
+            aux,
+            audio_ctx=audio_ctx,
+            valid_mask=valid_mask,
+            batch_size=b,
+            rdrop_dedup_audio=rdrop_dedup_audio,
+        )
+
+        toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
+        aux_tok = aux if step_aux is None else step_aux
+        toks, aux_tok = self._apply_tok_drop(toks, aux_tok, tok_drop_p)
+
+        toks_streams = self.k4_tok_table[:, toks].permute(1, 2, 0)  # (B, L, 4)
+        aux_streams = aux_tok[:, :, self.aux_k4_perm]  # (B, L, 4, aux_dim)
+
+        step_aux_emb = self.step_aux_enc(aux_streams)
+        tok_emb = self.step_emb(toks_streams)
+        if self.bag_proj is not None:
+            bag_feat = nn_func.embedding(toks_streams, self.bag_table).to(tok_emb.dtype)
+            tok_emb = tok_emb + self.bag_proj(bag_feat)
+        h = tok_emb
+        if self.step_pos is not None:
+            h = h + self._slice_pos(self.step_pos, seq_len).unsqueeze(2).to(
+                tok_emb.dtype
+            )
+        h = self.tok_drop(self.tok_ln(h))
+
+        pre_cond = step_aux_emb.to(h.dtype)
+        for block in self.pre_cross_layers:
+            h = block(h, pre_cond, valid_mask=valid_mask)
+
+        post_cond = pre_cond if self.use_factored_step_input else None
+        if self.has_audio and audio_ctx is not None:
+            audio_delta = self._project_aligned_audio(audio_ctx, seq_len, h.dtype)
+            if audio_delta is not None:
+                h = h + audio_delta.unsqueeze(-2)
+            if self.cross_audio_proj is not None and len(self.cross_layers) > 0:
+                audio_kv = self.cross_audio_proj(audio_ctx.to(h.dtype))
+                audio_kv_streams = audio_kv.repeat_interleave(4, dim=0)
+                mem_mask: torch.Tensor | None = None
+                if audio_valid_mask is not None:
+                    mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
+                elif valid_mask is not None:
+                    mem_mask = valid_mask[:, None, None, :].to(torch.bool)
+                mem_mask_streams = (
+                    mem_mask.repeat_interleave(4, dim=0)
+                    if mem_mask is not None
+                    else None
+                )
+                for cross, self_blk in zip(
+                    self.cross_layers, self.cross_interleaved_self, strict=True
+                ):
+                    h = cross(h, audio_kv_streams, memory_mask=mem_mask_streams)
+                    h = self_blk(h, post_cond, valid_mask=valid_mask)
+
+        for block in self.post_cross_layers:
+            h = block(h, post_cond, valid_mask=valid_mask)
+
+        bi_delta, b_ctx_mem = self._compute_biaudio_fusion(
+            aux,
+            audio_ctx=audio_ctx,
+            biaudio_ctx=biaudio_ctx,
+            valid_mask=valid_mask,
+            seq_len=seq_len,
+            target_dtype=h.dtype,
+            rdrop_dedup_audio=rdrop_dedup_audio,
+        )
+        if bi_delta is not None:
+            h = h + bi_delta.unsqueeze(-2)
+
+        h = self.final_norm(h)
+        if self.aux_head_skip is not None:
+            h = h + self.aux_head_skip(aux_streams.to(h.dtype))
+
+        future_logits = (
+            [head(h).float() for head in self.heads[1:]]
+            if return_future and len(self.heads) > 1
+            else []
+        )
+
+        copy_delta: torch.Tensor | None = None
+        if self.motif_v3_head is not None and motif_cand_feats is not None:
+            k_cap = int(motif_cand_feats.shape[2])
+            cand_dim = int(motif_cand_feats.shape[-1])
+            cand_perm = self.cand_k4_perm[:, :cand_dim]
+            cf_streams = (
+                motif_cand_feats[..., cand_perm]
+                .permute(0, 3, 1, 2, 4)
+                .reshape(b * 4, seq_len, k_cap, cand_dim)
+            )
+            ct_streams = (
+                motif_cand_targets[..., self.cand_target_k4_perm]
+                .permute(0, 3, 1, 2, 4)
+                .reshape(b * 4, seq_len, k_cap, 4)
+                if motif_cand_targets is not None
+                else None
+            )
+            cv_streams = (
+                motif_cand_valid.unsqueeze(1)
+                .expand(b, 4, seq_len, k_cap)
+                .reshape(b * 4, seq_len, k_cap)
+                if motif_cand_valid is not None
+                else None
+            )
+            h_flat = h.permute(0, 2, 1, 3).reshape(b * 4, seq_len, self.stream_dim)
+            h_v3, raw_cd = self.motif_v3_head(
+                h_flat, cf_streams, ct_streams, cv_streams
+            )
+            h = h_v3.view(b, 4, seq_len, self.stream_dim).permute(0, 2, 1, 3)
+            if (
+                self.use_motif_v3_pointer_copy
+                and motif_cand_targets is not None
+                and k_cap > 0
+            ):
+                cd_4 = raw_cd.view(b, 4, seq_len, constants.N_ARROW_CLASSES)
+                gather_idx = self.k4_cls_table.view(
+                    1, 4, 1, constants.N_ARROW_CLASSES
+                ).expand(b, 4, seq_len, constants.N_ARROW_CLASSES)
+                copy_delta = torch.gather(cd_4, dim=-1, index=gather_idx).mean(dim=1)
+
+        if self.causal_song_memory_head is not None:
+            aud_for_mem = self._build_mem_audio(
+                aux, audio_ctx=audio_ctx, b_ctx_mem=b_ctx_mem, seq_len=seq_len
+            )
+            h_inv = h.mean(dim=-2)
+            h_mem, mem_copy_delta, _ = self.causal_song_memory_head(
+                h_inv, aud_for_mem, toks, valid_mask=valid_mask
+            )
+            h = h + (h_mem - h_inv).unsqueeze(-2)
+            copy_delta = (
+                mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)
+            )
+
+        logits = self.heads[0](h).float()
+        if copy_delta is not None:
+            logits = logits + copy_delta
+        return {
+            "logits": logits,
+            "future_logits": future_logits,
+            "vq_loss": vq_loss,
+        }
