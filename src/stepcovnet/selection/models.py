@@ -537,6 +537,8 @@ class DdcSelectionModel(nn.Module):
             Klein-4 equivariant pointer-copy logit bias.
         causal_song_memory_dim: Hidden width inside
             :class:`FullSongCausalMemoryHead`.
+        mtp_horizons: Optional number of auxiliary multi-token prediction heads
+            ``t+1 .. t+K`` (``0`` disables).
     """
 
     bag_table: torch.Tensor
@@ -566,6 +568,7 @@ class DdcSelectionModel(nn.Module):
         ddc_step_mert_dropout: float = 0.3,
         use_causal_song_memory: bool = False,
         causal_song_memory_dim: int = 64,
+        mtp_horizons: int = 0,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -700,6 +703,18 @@ class DdcSelectionModel(nn.Module):
         )
         self.head = nn.Linear(self.lstm_units, constants.N_ARROW_CLASSES)
         _init_module(self.head)
+        self.mtp_horizons = max(0, int(mtp_horizons))
+        self.mtp_heads: nn.ModuleList | None = None
+        if self.mtp_horizons > 0:
+            mtp_list = nn.ModuleList(
+                [
+                    nn.Linear(self.lstm_units, constants.N_ARROW_CLASSES)
+                    for _ in range(self.mtp_horizons)
+                ]
+            )
+            for m_head in mtp_list:
+                _init_module(m_head)
+            self.mtp_heads = mtp_list
 
     def _embed_tokens(self, prev_tokens: torch.Tensor) -> torch.Tensor:
         toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
@@ -786,6 +801,7 @@ class DdcSelectionModel(nn.Module):
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
         memory_state: tuple[torch.Tensor, ...] | None = None,
+        return_future: bool = False,
     ) -> dict[str, Any]:
         """Run causal LSTM forward pass returning ``logits`` ``(B, L, 256)``.
 
@@ -843,6 +859,11 @@ class DdcSelectionModel(nn.Module):
                 self.biaudio_gate.to(h.dtype)
                 * self.biaudio_proj(b_ctx[:, :seq_len, :].to(h.dtype))
             )
+        future_logits = (
+            [m_head(h).float() for m_head in self.mtp_heads]
+            if (return_future and self.mtp_heads is not None)
+            else []
+        )
         copy_delta: torch.Tensor | None = None
         if self.motif_v3_head is not None and motif_cand_feats is not None:
             h, copy_delta = self.motif_v3_head(
@@ -872,6 +893,8 @@ class DdcSelectionModel(nn.Module):
         res: dict[str, Any] = {"logits": logits, "hidden": next_hidden}
         if next_mem_state is not None:
             res["memory_state"] = next_mem_state
+        if return_future and self.mtp_heads is not None:
+            res["future_logits"] = future_logits
         return res
 
 
@@ -1200,6 +1223,8 @@ class DdclSelectionModel(nn.Module):
             ``audio_aux_indices`` fused at target step into the fusion MLP.
         biaudio_layers: Layer count for the bidirectional audio-rhythm encoder.
         audio_aux_indices: Non-autoregressive aux column indices.
+        mtp_horizons: Optional number of auxiliary multi-token prediction heads
+            ``t+1 .. t+K`` (``0`` disables).
     """
 
     bag_table: torch.Tensor
@@ -1231,6 +1256,7 @@ class DdclSelectionModel(nn.Module):
         use_biaudio_encoder: bool = False,
         biaudio_layers: int = 2,
         audio_aux_indices: tuple[int, ...] | None = None,
+        mtp_horizons: int = 0,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -1368,6 +1394,18 @@ class DdclSelectionModel(nn.Module):
         self.head = nn.Linear(fc1, constants.N_ARROW_CLASSES)
         for layer in (self.fc0, self.fc1, self.head):
             _init_module(layer)
+        self.mtp_horizons = max(0, int(mtp_horizons))
+        self.mtp_heads: nn.ModuleList | None = None
+        if self.mtp_horizons > 0:
+            mtp_list = nn.ModuleList(
+                [
+                    nn.Linear(fc1, constants.N_ARROW_CLASSES)
+                    for _ in range(self.mtp_horizons)
+                ]
+            )
+            for m_head in mtp_list:
+                _init_module(m_head)
+            self.mtp_heads = mtp_list
 
     def _embed_tokens(self, prev_tokens: torch.Tensor) -> torch.Tensor:
         toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
@@ -1411,6 +1449,7 @@ class DdclSelectionModel(nn.Module):
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
+        return_future: bool = False,
     ) -> dict[str, Any]:
         """Predict 256-class logits for a batch of target steps.
 
@@ -1460,6 +1499,11 @@ class DdclSelectionModel(nn.Module):
         fused = torch.cat(parts, dim=-1)
         h = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
         h = self.drop1(nn_func.leaky_relu(self.fc1(h), negative_slope=0.3))
+        future_logits = (
+            [m_head(h).float() for m_head in self.mtp_heads]
+            if (return_future and self.mtp_heads is not None)
+            else []
+        )
         if self.motif_v3_head is not None and motif_cand_feats is not None:
             h_v3, copy_delta = self.motif_v3_head(
                 h.unsqueeze(1),
@@ -1469,8 +1513,13 @@ class DdclSelectionModel(nn.Module):
                 else None,
                 motif_cand_valid.unsqueeze(1) if motif_cand_valid is not None else None,
             )
-            return {"logits": self.head(h_v3[:, 0, :]).float() + copy_delta[:, 0, :]}
-        return {"logits": self.head(h).float()}
+            logits = self.head(h_v3[:, 0, :]).float() + copy_delta[:, 0, :]
+        else:
+            logits = self.head(h).float()
+        res: dict[str, Any] = {"logits": logits}
+        if return_future and self.mtp_heads is not None:
+            res["future_logits"] = future_logits
+        return res
 
 
 class CosineResidualVectorQuantizer(nn.Module):
@@ -2998,6 +3047,7 @@ def build_selection_model(
             ddc_step_mert_dropout=mc.ddc_step_mert_dropout,
             use_causal_song_memory=mc.use_causal_song_memory,
             causal_song_memory_dim=mc.causal_song_memory_dim,
+            mtp_horizons=mc.mtp_horizons,
         )
     if mc.model_type == constants.MODEL_TYPE_DDCL:
         return DdclSelectionModel(
@@ -3024,6 +3074,7 @@ def build_selection_model(
             use_biaudio_encoder=mc.use_biaudio_encoder,
             biaudio_layers=mc.biaudio_layers,
             audio_aux_indices=ds.audio_aux_indices,
+            mtp_horizons=mc.mtp_horizons,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
         return ItgptSelectionModel(

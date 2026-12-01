@@ -1726,6 +1726,7 @@ def _fill_ddcl_step_examples(
     cand_slots: int = 0,
     cand_dim: int = constants.MOTIF_V3_CAND_DIM,
     pool_ddcl_mert: bool = True,
+    mtp_horizons: int = 0,
 ) -> None:
     """Populate DDCL step-selection tensors directly into ``out_bufs[offset:offset+M]``."""
     m = int(idx_arr.shape[0])
@@ -1733,6 +1734,7 @@ def _fill_ddcl_step_examples(
     k_steps = int(dataset_config.ddcl_audio_steps)
     n = chart.n_steps
     row_end = offset + m
+    eff_mtp = max(0, int(mtp_horizons))
 
     if "prev_tokens" not in out_bufs:
         out_bufs["prev_tokens"] = np.empty((total_rows, ctx), dtype=np.int64)
@@ -1740,6 +1742,10 @@ def _fill_ddcl_step_examples(
             (total_rows, ctx, dataset_config.aux_dim), dtype=np.float32
         )
         out_bufs["targets"] = np.empty((total_rows,), dtype=np.int64)
+    if eff_mtp > 0 and "future_targets" not in out_bufs:
+        out_bufs["future_targets"] = np.full(
+            (total_rows, eff_mtp), -100, dtype=np.int64
+        )
     prev_dst = out_bufs["prev_tokens"][offset:row_end]
     aux_dst = out_bufs["aux"][offset:row_end]
     targets_dst = out_bufs["targets"][offset:row_end]
@@ -1754,6 +1760,14 @@ def _fill_ddcl_step_examples(
             corruption_seed=corruption_seed,
         )
         targets_dst[:] = codes[idx_arr]
+        if eff_mtp > 0:
+            ft_dst = out_bufs["future_targets"][offset:row_end]
+            last_idx = max(0, n - 1)
+            for k_off in range(1, eff_mtp + 1):
+                pos = idx_arr + k_off
+                ft_dst[:, k_off - 1] = np.where(
+                    pos < n, codes[np.minimum(pos, last_idx)], -100
+                )
 
         if m == 1:
             t = int(idx_arr[0])
@@ -1997,6 +2011,7 @@ def build_ddcl_step_examples(
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
     pool_ddcl_mert: bool = True,
+    mtp_horizons: int = 0,
 ) -> dict[str, np.ndarray]:
     """Build DDCL single-step examples for specified ``step_indices`` in one chart.
 
@@ -2086,6 +2101,7 @@ def build_ddcl_step_examples(
         cand_slots=cand_slots,
         cand_dim=cand_dim,
         pool_ddcl_mert=pool_ddcl_mert,
+        mtp_horizons=mtp_horizons,
     )
     return out
 
@@ -2102,6 +2118,7 @@ def sample_ddcl_batch(
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
     pool_ddcl_mert: bool = True,
+    mtp_horizons: int = 0,
 ) -> dict[str, np.ndarray]:
     """Sample a mini-batch of DDCL step-selection training targets across charts.
 
@@ -2163,6 +2180,9 @@ def sample_ddcl_batch(
         "aux": np.empty((bs, ctx, dataset_config.aux_dim), dtype=np.float32),
         "targets": np.empty((bs,), dtype=np.int64),
     }
+    eff_mtp = max(0, int(mtp_horizons))
+    if eff_mtp > 0:
+        merged["future_targets"] = np.empty((bs, eff_mtp), dtype=np.int64)
     if include_future_rhythm:
         merged["future_rhythm"] = np.empty(
             (bs, k_steps, constants.DDCL_FUTURE_RHYTHM_DIM), dtype=np.float32
@@ -2201,6 +2221,7 @@ def sample_ddcl_batch(
             cand_slots=cand_slots,
             cand_dim=cand_dim,
             pool_ddcl_mert=pool_ddcl_mert,
+            mtp_horizons=eff_mtp,
         )
         offset += int(idx_arr.shape[0])
 

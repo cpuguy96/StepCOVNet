@@ -42,6 +42,7 @@ def _iter_prefetched_batches(
     teacher_bundle: datasets.TeacherKdBundle | None = None,
     include_motif_v3: bool = False,
     motif_v3_top_k: int | None = None,
+    mtp_horizons: int = 0,
     pin_memory: bool,
     prefetch_size: int = 4,
     tpu_bf16_audio: bool = False,
@@ -98,6 +99,7 @@ def _iter_prefetched_batches(
                         teacher_bundle=teacher_bundle,
                         include_motif_v3=include_motif_v3,
                         motif_v3_top_k=motif_v3_top_k,
+                        mtp_horizons=mtp_horizons,
                     )
                     if is_ddcl
                     else datasets.sample_sequence_batch(
@@ -405,6 +407,8 @@ def _forward_step_loss(
     aud_t: torch.Tensor | None,
     teacher_probs_t: torch.Tensor | None,
     motif_cand_kwargs: dict[str, torch.Tensor] | None = None,
+    future_targets_t: torch.Tensor | None = None,
+    logit_bias_t: torch.Tensor | None = None,
     mc_cfg: config.SelectionModelConfig,
     run_cfg: config.SelectionRunConfig,
     global_step: int,
@@ -436,12 +440,33 @@ def _forward_step_loss(
     """
     panel_aux_w = float(run_cfg.panel_aux_loss_weight)
     cand_kw = motif_cand_kwargs or {}
+    polyloss_eps = float(run_cfg.polyloss_eps)
     if is_ddcl:
-        out = train_model(prev_t, aux_t, **ddcl_kwargs, **cand_kw)
+        ddcl_call_kw: dict[str, Any] = {**ddcl_kwargs, **cand_kw}
+        if mc_cfg.mtp_horizons > 0:
+            ddcl_call_kw["return_future"] = True
+        out = train_model(prev_t, aux_t, **ddcl_call_kw)
+        fut_logits = out.get("future_logits")
+        h_weights = (
+            [
+                1.0,
+                *(
+                    [float(run_cfg.mtp_loss_weight) / float(len(fut_logits))]
+                    * len(fut_logits)
+                ),
+            ]
+            if (mc_cfg.mtp_horizons > 0 and fut_logits)
+            else None
+        )
         t_loss, s0_loss = losses.compute_selection_loss(
             out["logits"],
             targets_t,
+            future_logits=fut_logits,
+            future_targets=future_targets_t,
+            horizon_weights=h_weights,
             label_smoothing=run_cfg.label_smoothing,
+            polyloss_eps=polyloss_eps,
+            logit_bias=logit_bias_t,
         )
     elif is_itgpt:
         out = train_model(
@@ -465,6 +490,8 @@ def _forward_step_loss(
             horizon_weights=h_weights,
             vq_loss=out.get("vq_loss"),
             label_smoothing=run_cfg.label_smoothing,
+            polyloss_eps=polyloss_eps,
+            logit_bias=logit_bias_t,
         )
     else:
         ddc_kw: dict[str, Any] = dict(cand_kw)
@@ -474,11 +501,29 @@ def _forward_step_loss(
             ddc_kw["valid_mask"] = valid_t
         if mc_cfg.use_ddc_step_mert and aud_t is not None:
             ddc_kw["step_audio"] = aud_t
+        if mc_cfg.mtp_horizons > 0:
+            ddc_kw["return_future"] = True
         out = train_model(prev_t, aux_t, **ddc_kw)
+        fut_logits = out.get("future_logits")
+        h_weights = (
+            [
+                1.0,
+                *(
+                    [float(run_cfg.mtp_loss_weight) / float(len(fut_logits))]
+                    * len(fut_logits)
+                ),
+            ]
+            if (mc_cfg.mtp_horizons > 0 and fut_logits)
+            else None
+        )
         t_loss, s0_loss = losses.compute_selection_loss(
             out["logits"],
             targets_t,
+            future_logits=fut_logits,
+            horizon_weights=h_weights,
             label_smoothing=run_cfg.label_smoothing,
+            polyloss_eps=polyloss_eps,
+            logit_bias=logit_bias_t,
         )
     if panel_aux_w > 0.0:
         t_loss = t_loss + panel_aux_w * losses.selection_panel_marginal_ce(
@@ -693,6 +738,15 @@ def train_selection(
         if (rdrop_w > 0.0 and run_cfg.k4_rdrop)
         else None
     )
+    eff_mtp_horizons = int(mc_cfg.mtp_horizons) if not is_itgpt else 0
+    logit_adjust_tau = float(run_cfg.logit_adjust_tau)
+    logit_bias_t: torch.Tensor | None = None
+    if logit_adjust_tau > 0.0:
+        prior_modes = ds_cfg.mirror_modes if ds_cfg.mirror_augment else (0,)
+        log_prior = losses.compute_selection_class_log_prior(
+            train_charts, mirror_modes=prior_modes
+        )
+        logit_bias_t = (log_prior * logit_adjust_tau).to(target_device)
 
     last_completed_epoch = start_epoch
     stopped_early = False
@@ -728,6 +782,7 @@ def train_selection(
                 teacher_bundle=teacher_bundle,
                 include_motif_v3=include_motif_v3,
                 motif_v3_top_k=motif_v3_k,
+                mtp_horizons=eff_mtp_horizons,
                 pin_memory=pin_mem,
                 prefetch_size=6 if is_tpu else 4,
                 tpu_bf16_audio=bool(is_tpu and amp_dtype == torch.bfloat16),
@@ -846,6 +901,11 @@ def train_selection(
                     if "teacher_probs" in batch
                     else None
                 )
+                future_targets_t = (
+                    batch["future_targets"].to(target_device, non_blocking=True)
+                    if (is_ddcl and eff_mtp_horizons > 0 and "future_targets" in batch)
+                    else None
+                )
 
                 optimizer.zero_grad(set_to_none=True)
                 with runtime.autocast_context(target_device, amp_dtype):
@@ -862,6 +922,11 @@ def train_selection(
                                 else k4_mirror.mirror_aux(step_aux_t, m_rdrop)
                             )
                             targets_t2 = k4_mirror.mirror_targets(targets_t, m_rdrop)
+                            future_targets_t2 = (
+                                k4_mirror.mirror_targets(future_targets_t, m_rdrop)
+                                if future_targets_t is not None
+                                else None
+                            )
                             teacher_probs_t2 = (
                                 teacher_probs_t[..., k4_mirror.cls_perms[m_rdrop]]
                                 if teacher_probs_t is not None
@@ -886,6 +951,7 @@ def train_selection(
                             aux_t2 = aux_t
                             step_aux_t2 = step_aux_t
                             targets_t2 = targets_t
+                            future_targets_t2 = future_targets_t
                             teacher_probs_t2 = teacher_probs_t
                             cand_kw2 = motif_cand_kwargs
                             kl_targets = targets_t
@@ -900,6 +966,14 @@ def train_selection(
                                 else torch.cat([step_aux_t, step_aux_t2], dim=0)
                             )
                             targets_cat = torch.cat([targets_t, targets_t2], dim=0)
+                            future_targets_cat = (
+                                torch.cat([future_targets_t, future_targets_t2], dim=0)
+                                if (
+                                    future_targets_t is not None
+                                    and future_targets_t2 is not None
+                                )
+                                else None
+                            )
                             valid_cat = (
                                 torch.cat([valid_t, valid_t], dim=0)
                                 if valid_t is not None
@@ -939,6 +1013,8 @@ def train_selection(
                                 aud_t=aud_cat,
                                 teacher_probs_t=teacher_cat,
                                 motif_cand_kwargs=cand_kw_cat,
+                                future_targets_t=future_targets_cat,
+                                logit_bias_t=logit_bias_t,
                                 mc_cfg=mc_cfg,
                                 run_cfg=run_cfg,
                                 global_step=global_step,
@@ -970,6 +1046,8 @@ def train_selection(
                                 aud_t=aud_t,
                                 teacher_probs_t=teacher_probs_t,
                                 motif_cand_kwargs=motif_cand_kwargs,
+                                future_targets_t=future_targets_t,
+                                logit_bias_t=logit_bias_t,
                                 mc_cfg=mc_cfg,
                                 run_cfg=run_cfg,
                                 global_step=global_step,
@@ -988,6 +1066,8 @@ def train_selection(
                                 aud_t=aud_t,
                                 teacher_probs_t=teacher_probs_t2,
                                 motif_cand_kwargs=cand_kw2,
+                                future_targets_t=future_targets_t2,
+                                logit_bias_t=logit_bias_t,
                                 mc_cfg=mc_cfg,
                                 run_cfg=run_cfg,
                                 global_step=global_step,
@@ -1017,6 +1097,8 @@ def train_selection(
                             aud_t=aud_t,
                             teacher_probs_t=teacher_probs_t,
                             motif_cand_kwargs=motif_cand_kwargs,
+                            future_targets_t=future_targets_t,
+                            logit_bias_t=logit_bias_t,
                             mc_cfg=mc_cfg,
                             run_cfg=run_cfg,
                             global_step=global_step,
@@ -1055,6 +1137,7 @@ def train_selection(
                         valid_t,
                         aud_t,
                         teacher_probs_t,
+                        future_targets_t,
                     )
 
             if is_tpu:

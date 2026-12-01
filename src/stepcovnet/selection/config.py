@@ -572,6 +572,9 @@ class SelectionModelConfig:
             ``ddc`` and ``itgpt`` sequence models (default ``False``).
         causal_song_memory_dim: Hidden width inside
             :class:`FullSongCausalMemoryHead` (default ``64``).
+        mtp_horizons: Number of auxiliary multi-token prediction heads
+            (``t+1 .. t+K``) added to ``ddc`` and ``ddcl`` models during
+            training (default ``0`` disables MTP heads).
     """
 
     model_type: str = constants.MODEL_TYPE_DDC
@@ -624,6 +627,7 @@ class SelectionModelConfig:
     ddc_step_mert_dropout: float = 0.3
     use_causal_song_memory: bool = False
     causal_song_memory_dim: int = 64
+    mtp_horizons: int = 0
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
@@ -702,6 +706,9 @@ class SelectionModelConfig:
             raise ValueError(
                 f"causal_song_memory_dim must be >= 1, got {self.causal_song_memory_dim}"
             )
+        self.mtp_horizons = int(self.mtp_horizons)
+        if self.mtp_horizons < 0:
+            raise ValueError(f"mtp_horizons must be >= 0, got {self.mtp_horizons}")
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize model settings to a JSON-compatible dict.
@@ -772,6 +779,15 @@ class SelectionRunConfig:
         kd_kl_weight: Non-negative weight on ``KL(p_teacher_T || p_student_T) * T^2``
             knowledge distillation loss (``0.0`` disables KD).
         kd_temperature: Softmax temperature ``T > 0`` used for KD KL divergence.
+        mtp_loss_weight: Non-negative total weight applied to the mean of
+            auxiliary Multi-Token Prediction (``t+1 .. t+K``) losses on ``ddc``
+            and ``ddcl`` models when ``model.mtp_horizons > 0`` (default ``0.2``).
+        polyloss_eps: Non-negative PolyLoss-1 perturbation weight ``eps``
+            adding ``eps * (1 - p_target)`` to cross-entropy on valid steps
+            during training (``0.0`` = standard CE).
+        logit_adjust_tau: Non-negative Logit Adjustment prior temperature
+            ``tau`` adding ``tau * log_prior`` to training logits only
+            (``0.0`` disables; val/eval CE stays unadjusted).
         use_ema: Maintain EMA weights during training.
         ema_momentum: EMA decay momentum when ``use_ema=True``.
         ema_decay: Optional dual-eval EMA decay factor in ``[0, 1)``. When
@@ -823,6 +839,9 @@ class SelectionRunConfig:
     kd_teacher_logits_path: str = ""
     kd_kl_weight: float = 0.0
     kd_temperature: float = 1.5
+    mtp_loss_weight: float = 0.2
+    polyloss_eps: float = 0.0
+    logit_adjust_tau: float = 0.0
     use_ema: bool = False
     ema_momentum: float = 0.995
     ema_decay: float = 0.0
@@ -891,6 +910,19 @@ class SelectionRunConfig:
         self.kd_temperature = float(self.kd_temperature)
         if self.kd_temperature <= 0.0:
             raise ValueError(f"kd_temperature must be > 0, got {self.kd_temperature}")
+        self.mtp_loss_weight = float(self.mtp_loss_weight)
+        if self.mtp_loss_weight < 0.0:
+            raise ValueError(
+                f"mtp_loss_weight must be >= 0, got {self.mtp_loss_weight}"
+            )
+        self.polyloss_eps = float(self.polyloss_eps)
+        if self.polyloss_eps < 0.0:
+            raise ValueError(f"polyloss_eps must be >= 0, got {self.polyloss_eps}")
+        self.logit_adjust_tau = float(self.logit_adjust_tau)
+        if self.logit_adjust_tau < 0.0:
+            raise ValueError(
+                f"logit_adjust_tau must be >= 0, got {self.logit_adjust_tau}"
+            )
         self.ema_decay = float(self.ema_decay)
         if not 0.0 <= self.ema_decay < 1.0:
             raise ValueError(f"ema_decay must be in [0, 1), got {self.ema_decay}")

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
+import numpy as np
 import torch
 from torch.nn import functional as nn_func
 
@@ -61,25 +63,64 @@ def prophetnet_horizon_weights(
     return weights
 
 
+def compute_selection_class_log_prior(
+    charts: Sequence[Any],
+    *,
+    mirror_modes: Sequence[int] = (0,),
+    smoothing: float = 1.0,
+) -> torch.Tensor:
+    """Compute smoothed empirical log-prior over the 256 arrow classes.
+
+    Averages counts across ``mirror_modes`` so Klein-4 symmetric training keeps
+    the resulting ``(256,)`` log-prior vector exactly K4-invariant.
+
+    Args:
+        charts: Training charts exposing ``get_mirrored_arrow_codes(mode)``.
+        mirror_modes: Active Klein-4 mirror modes (e.g. ``(0, 1, 2, 3)``).
+        smoothing: Additive Laplace smoothing pseudo-count (must be ``> 0``).
+
+    Returns:
+        Float32 CPU tensor of shape ``(256,)`` holding ``log(pi_c)``.
+    """
+    smooth = float(smoothing)
+    if smooth <= 0.0:
+        raise ValueError(f"smoothing must be > 0, got {smoothing}")
+    modes = tuple(int(m) for m in mirror_modes) or (0,)
+    counts = np.zeros(constants.N_ARROW_CLASSES, dtype=np.float64)
+    for chart in charts:
+        for mode in modes:
+            codes = np.asarray(chart.get_mirrored_arrow_codes(mode), dtype=np.int64)
+            counts += np.bincount(codes, minlength=constants.N_ARROW_CLASSES)
+    counts = counts / float(len(modes)) + smooth
+    probs = counts / counts.sum()
+    return torch.from_numpy(np.log(probs).astype(np.float32))
+
+
 def selection_cross_entropy(
     logits: torch.Tensor,
     targets: torch.Tensor,
     *,
     label_smoothing: float = 0.0,
+    polyloss_eps: float = 0.0,
     ignore_index: int = -100,
 ) -> torch.Tensor:
-    """Compute masked categorical cross-entropy over 256 arrow classes.
+    """Compute masked categorical cross-entropy (or PolyLoss-1) over 256 arrow classes.
 
     Args:
         logits: Float tensor of shape ``(..., 256)``.
         targets: Int64 class targets matching ``logits.shape[:-1]`` with
             ``ignore_index`` marking padded positions.
         label_smoothing: Optional smoothing factor in ``[0, 1)``.
+        polyloss_eps: Optional PolyLoss-1 perturbation ``eps >= 0`` adding
+            ``eps * (1 - p_target)`` on valid steps (``0.0`` = exact standard CE).
         ignore_index: Target index excluded from the loss.
 
     Returns:
-        Scalar float32 cross-entropy tensor.
+        Scalar float32 cross-entropy (or PolyLoss-1) tensor.
     """
+    eps = float(polyloss_eps)
+    if eps < 0.0:
+        raise ValueError(f"polyloss_eps must be >= 0, got {polyloss_eps}")
     n_classes = int(logits.shape[-1])
     flat_logits = logits.float().reshape(-1, n_classes)
     flat_targets = targets.to(torch.long).reshape(-1)
@@ -92,6 +133,10 @@ def selection_cross_entropy(
         reduction="none",
         label_smoothing=float(label_smoothing),
     )
+    if eps > 0.0:
+        log_probs = nn_func.log_softmax(flat_logits, dim=-1)
+        p_target = log_probs.gather(-1, safe_targets.unsqueeze(-1)).squeeze(-1).exp()
+        per_step = per_step + eps * (1.0 - p_target)
     return (per_step * valid_f).sum() / valid_f.sum().clamp(min=1.0)
 
 
@@ -100,39 +145,68 @@ def compute_selection_loss(
     targets: torch.Tensor,
     *,
     future_logits: Sequence[torch.Tensor] | None = None,
+    future_targets: torch.Tensor | None = None,
     horizon_weights: Sequence[float] | None = None,
     vq_loss: torch.Tensor | None = None,
     label_smoothing: float = 0.0,
+    polyloss_eps: float = 0.0,
+    logit_bias: torch.Tensor | None = None,
     ignore_index: int = -100,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute total selection loss alongside pure step-0 cross-entropy.
 
     Always returns ``(total_loss, step0_ce_loss)`` so step-0 cross-entropy
     and perplexity remain strictly comparable across DDC, DDCL, and ITGPT
-    regardless of ProphetNet horizons or RVQ commitment terms.
+    regardless of ProphetNet/MTP horizons, PolyLoss-1, logit adjustment, or
+    RVQ commitment terms.
 
     Args:
         logits: Current-step logits ``(B, L, 256)`` or ``(B, 256)``.
         targets: Target class indices ``(B, L)`` or ``(B,)``.
         future_logits: Optional list of future-horizon logits
-            ``[head_1, head_2, ...]`` each shaped ``(B, L, 256)`` predicting
-            ``targets[:, k:]`` from hidden state ``[:, :-k]``.
+            ``[head_1, head_2, ...]`` shaped ``(B, L, 256)`` (sequence models,
+            predicting ``targets[:, k:]`` from ``[:, :-k]``) or ``(B, 256)``
+            (step models like DDCL paired with ``future_targets``).
+        future_targets: Optional integer tensor ``(B, K)`` holding future step
+            targets ``t+1 .. t+K`` (with ``ignore_index`` past chart end) when
+            ``logits.ndim == 2``.
         horizon_weights: Optional weights aligned with ``[step0, *future_logits]``.
         vq_loss: Optional scalar RVQ codebook + commitment loss.
         label_smoothing: Optional cross-entropy label smoothing.
+        polyloss_eps: Optional PolyLoss-1 ``eps >= 0`` applied to supervised loss.
+        logit_bias: Optional ``(256,)`` training-only logit-adjustment offset
+            ``tau * log_prior`` added before supervised loss (``step0_ce_loss``
+            always uses unadjusted ``logits``).
         ignore_index: Padding target value ignored by CE.
 
     Returns:
         Tuple ``(total_loss, step0_ce_loss)``.
     """
-    step0_loss = selection_cross_entropy(
+    step0_ce = selection_cross_entropy(
         logits,
         targets,
         label_smoothing=label_smoothing,
         ignore_index=ignore_index,
     )
+    bias_dev = (
+        logit_bias.to(device=logits.device, dtype=torch.float32)
+        if logit_bias is not None
+        else None
+    )
+    eps = float(polyloss_eps)
+    if bias_dev is None and eps == 0.0:
+        step0_sup = step0_ce
+    else:
+        sup_logits = logits.float() + bias_dev if bias_dev is not None else logits
+        step0_sup = selection_cross_entropy(
+            sup_logits,
+            targets,
+            label_smoothing=label_smoothing,
+            polyloss_eps=eps,
+            ignore_index=ignore_index,
+        )
     w0 = float(horizon_weights[0]) if horizon_weights else 1.0
-    total = step0_loss * w0
+    total = step0_sup * w0
 
     if future_logits and logits.ndim == 3:
         seq_len = int(targets.shape[1])
@@ -147,11 +221,37 @@ def compute_selection_loss(
             if w_k <= 0.0:
                 continue
             shifted_logits = fut_logits[:, :-offset_idx, :]
+            if bias_dev is not None:
+                shifted_logits = shifted_logits.float() + bias_dev
             shifted_targets = targets[:, offset_idx:]
             fut_ce = selection_cross_entropy(
                 shifted_logits,
                 shifted_targets,
                 label_smoothing=label_smoothing,
+                polyloss_eps=eps,
+                ignore_index=ignore_index,
+            )
+            total = total + w_k * fut_ce
+    elif future_logits and logits.ndim == 2 and future_targets is not None:
+        n_fut_targets = int(future_targets.shape[1])
+        for offset_idx, fut_logits in enumerate(future_logits, start=1):
+            if offset_idx - 1 >= n_fut_targets:
+                continue
+            w_k = (
+                float(horizon_weights[offset_idx])
+                if horizon_weights and offset_idx < len(horizon_weights)
+                else 1.0
+            )
+            if w_k <= 0.0:
+                continue
+            sup_fut = (
+                fut_logits.float() + bias_dev if bias_dev is not None else fut_logits
+            )
+            fut_ce = selection_cross_entropy(
+                sup_fut,
+                future_targets[:, offset_idx - 1],
+                label_smoothing=label_smoothing,
+                polyloss_eps=eps,
                 ignore_index=ignore_index,
             )
             total = total + w_k * fut_ce
@@ -159,7 +259,7 @@ def compute_selection_loss(
     if vq_loss is not None:
         total = total + vq_loss.float()
 
-    return total, step0_loss
+    return total, step0_ce
 
 
 def selection_rdrop_kl(
