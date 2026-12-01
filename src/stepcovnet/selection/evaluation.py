@@ -536,13 +536,107 @@ def _compute_itgpt_sliding_windows(
     return windows
 
 
-def _run_ddcl_step_batch(
-    model: nn.Module,
+_DEFAULT_DDCL_CUDA_EVAL_BATCH_SIZE = 1024
+_DEFAULT_DDCL_HOST_EVAL_BATCH_SIZE = 128
+_DUAL_EMA_CUDA_CACHE_BYTES = 384 * 1024 * 1024
+_DUAL_EMA_HOST_CACHE_BYTES = 128 * 1024 * 1024
+
+
+def _resolve_ddcl_eval_batch_size(
+    device: torch.device, ddcl_batch_size: int | None
+) -> int:
+    """Resolve DDCL eval step-row batch size (1024 on CUDA, 128 on CPU/TPU)."""
+    if ddcl_batch_size is not None:
+        return max(1, int(ddcl_batch_size))
+    return (
+        _DEFAULT_DDCL_CUDA_EVAL_BATCH_SIZE
+        if device.type == "cuda"
+        else _DEFAULT_DDCL_HOST_EVAL_BATCH_SIZE
+    )
+
+
+def _foreach_copy_pairs(dsts: list[torch.Tensor], srcs: list[torch.Tensor]) -> None:
+    """Copy ``srcs`` into ``dsts`` using multi-tensor ``_foreach_copy_`` when safe."""
+    if not dsts:
+        return
+    foreach_copy = getattr(torch, "_foreach_copy_", None)
+    if foreach_copy is not None and len(dsts) > 1:
+        try:
+            foreach_copy(dsts, srcs)
+            return
+        except RuntimeError:
+            pass
+    for dst, src in zip(dsts, srcs, strict=True):
+        dst.copy_(src)
+
+
+class _EmaParamSwapper:
+    """Fast, bit-exact raw <-> EMA parameter swapper for shared evaluation batches."""
+
+    def __init__(self, target_model: nn.Module, ema: runtime.ModelEMA) -> None:
+        buckets: dict[
+            tuple[torch.device, torch.dtype],
+            tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]],
+        ] = {}
+        for name, param in target_model.named_parameters():
+            sh = ema.shadow.get(name)
+            if sh is None:
+                continue
+            p_det = param.detach()
+            ema_src = (
+                sh
+                if (sh.device == p_det.device and sh.dtype == p_det.dtype)
+                else sh.to(device=p_det.device, dtype=p_det.dtype)
+            )
+            key = (p_det.device, p_det.dtype)
+            bucket = buckets.get(key)
+            if bucket is None:
+                bucket = ([], [], [])
+                buckets[key] = bucket
+            bucket[0].append(p_det)
+            bucket[1].append(torch.empty_like(p_det))
+            bucket[2].append(ema_src)
+        self._buckets = list(buckets.values())
+        self._is_ema = False
+
+    def swap_to_ema(self) -> None:
+        """Stash live weights into reusable buffers and load EMA shadow weights."""
+        if self._is_ema:
+            return
+        for params, backups, emas in self._buckets:
+            _foreach_copy_pairs(backups, params)
+            _foreach_copy_pairs(params, emas)
+        self._is_ema = True
+
+    def restore_raw(self) -> None:
+        """Restore live weights from stashed buffers."""
+        if not self._is_ema:
+            return
+        for params, backups, _ in self._buckets:
+            _foreach_copy_pairs(params, backups)
+        self._is_ema = False
+
+    def release(self) -> None:
+        """Restore live weights if needed and free reusable backup buffers."""
+        try:
+            self.restore_raw()
+        finally:
+            self._buckets.clear()
+
+    def __enter__(self) -> _EmaParamSwapper:
+        self.swap_to_ema()
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.restore_raw()
+
+
+def _ddcl_batch_to_device(
     batch: dict[str, np.ndarray],
     device: torch.device,
     eval_amp: torch.dtype | None,
-) -> np.ndarray:
-    """Execute one DDCL mini-batch forward pass returning float32 logits."""
+) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+    """Move one DDCL NumPy evaluation batch onto ``device``."""
     prev_t = torch.from_numpy(batch["prev_tokens"]).to(device)
     aux_t = torch.from_numpy(batch["aux"]).to(device)
     kwargs: dict[str, Any] = {}
@@ -563,9 +657,45 @@ def _run_ddcl_step_batch(
         kwargs["motif_cand_valid"] = torch.from_numpy(batch["motif_cand_valid"]).to(
             device
         )
+    return prev_t, aux_t, kwargs
+
+
+def _eval_ddcl_device_batch(
+    model: nn.Module,
+    prev_t: torch.Tensor,
+    aux_t: torch.Tensor,
+    kwargs: dict[str, Any],
+    device: torch.device,
+    eval_amp: torch.dtype | None,
+) -> np.ndarray:
+    """Execute one device-resident DDCL mini-batch forward returning float32 logits."""
     with runtime.autocast_context(device, eval_amp):
         out = model(prev_t, aux_t, **kwargs)
     return out["logits"].float().detach().cpu().numpy()
+
+
+def _estimate_ddcl_device_batch_bytes(
+    prev_t: torch.Tensor, aux_t: torch.Tensor, kwargs: dict[str, Any]
+) -> int:
+    """Estimate total device memory bytes of one device-resident DDCL batch."""
+    total = (
+        prev_t.numel() * prev_t.element_size() + aux_t.numel() * aux_t.element_size()
+    )
+    for val in kwargs.values():
+        if isinstance(val, torch.Tensor):
+            total += val.numel() * val.element_size()
+    return total
+
+
+def _run_ddcl_step_batch(
+    model: nn.Module,
+    batch: dict[str, np.ndarray],
+    device: torch.device,
+    eval_amp: torch.dtype | None,
+) -> np.ndarray:
+    """Execute one DDCL mini-batch forward pass returning float32 logits."""
+    prev_t, aux_t, kwargs = _ddcl_batch_to_device(batch, device, eval_amp)
+    return _eval_ddcl_device_batch(model, prev_t, aux_t, kwargs, device, eval_amp)
 
 
 @torch.inference_mode()
@@ -596,7 +726,7 @@ def predict_chart_logits(
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
         ddcl_batch_size: Step batch size for DDCL per-step evaluation
-            (``None`` resolves to ``512`` on CUDA, ``128`` on TPU/CPU).
+            (``None`` resolves to ``1024`` on CUDA, ``128`` on TPU/CPU).
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``). ``None`` defaults to ``bf16`` on TPU and
             ``fp32`` elsewhere.
@@ -629,12 +759,7 @@ def predict_chart_logits(
 
     if mc.model_type == constants.MODEL_TYPE_DDCL:
         all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
-        bs = max(
-            1,
-            int(ddcl_batch_size)
-            if ddcl_batch_size is not None
-            else (512 if device.type == "cuda" else 128),
-        )
+        bs = _resolve_ddcl_eval_batch_size(device, ddcl_batch_size)
         for start in range(0, n, bs):
             end = min(n, start + bs)
             actual_len = end - start
@@ -774,12 +899,7 @@ def _predict_chart_logits_k4_with_m0(
         return empty, empty.copy()
 
     use_tpu = runtime.is_tpu_device(device)
-    resolved_ddcl_bs = max(
-        1,
-        int(ddcl_batch_size)
-        if ddcl_batch_size is not None
-        else (512 if device.type == "cuda" else 128),
-    )
+    resolved_ddcl_bs = _resolve_ddcl_eval_batch_size(device, ddcl_batch_size)
     if len(modes) == 1 or (
         use_tpu and experiment.model.model_type not in _SEQ_ATTN_MODEL_TYPES
     ):
@@ -980,7 +1100,7 @@ def predict_chart_logits_k4_tta(
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
         ddcl_batch_size: Step batch size for DDCL per-step evaluation
-            (``None`` resolves to ``512`` on CUDA, ``128`` on TPU/CPU).
+            (``None`` resolves to ``1024`` on CUDA, ``128`` on TPU/CPU).
         keep_step0: When True, preserve the canonical ``m=0`` identity logits at
             step ``t=0`` instead of averaging across K4 symmetries (retains the
             unmirrored opening-arrow prior).
@@ -1097,6 +1217,32 @@ def _safe_ratio(num: float, denom: float) -> float:
     return float(num / denom) if denom > 0.0 else 0.0
 
 
+def _decode_chunk_chart_logits(
+    all_logits: np.ndarray,
+    chunk: Sequence[tuple[int, datasets.SelectionChart]],
+    modes: tuple[int, ...],
+    *,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+) -> list[tuple[int, datasets.SelectionChart, np.ndarray, np.ndarray]]:
+    """Slice padded sequence batch logits back into per-chart finalized outputs."""
+    m_cnt = len(modes)
+    results: list[tuple[int, datasets.SelectionChart, np.ndarray, np.ndarray]] = []
+    for c_i, (orig_idx, chart) in enumerate(chunk):
+        n = int(chart.n_steps)
+        mode_arr = all_logits[c_i * m_cnt : (c_i + 1) * m_cnt, :n]
+        final_logits = _finalize_mode_logits(
+            mode_arr,
+            modes,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+        )
+        results.append((orig_idx, chart, final_logits, mode_arr[0]))
+    return results
+
+
 def _predict_selection_chart_batch(
     eval_model: nn.Module,
     chunk: Sequence[tuple[int, datasets.SelectionChart]],
@@ -1109,10 +1255,15 @@ def _predict_selection_chart_batch(
     k4_tta_blend_mode: str,
     k4_tta_keep_step0: bool,
     eval_amp: torch.dtype | None,
-) -> list[tuple[int, datasets.SelectionChart, np.ndarray, np.ndarray]]:
+    ema_swapper: _EmaParamSwapper | None = None,
+) -> tuple[
+    list[tuple[int, datasets.SelectionChart, np.ndarray, np.ndarray]],
+    list[tuple[int, datasets.SelectionChart, np.ndarray, np.ndarray]] | None,
+]:
     """Run right-padded batched teacher-forced inference on DDC or short ITGPT charts.
 
-    Returns ``(orig_idx, chart, final_logits, canonical_m0_logits)`` per chunk item.
+    Returns ``(raw_results, ema_results_or_none)`` where each item holds
+    ``(orig_idx, chart, final_logits, canonical_m0_logits)``.
     """
     modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
     m_cnt = len(modes)
@@ -1212,20 +1363,69 @@ def _predict_selection_chart_batch(
     with runtime.autocast_context(device, eval_amp):
         out = eval_model(prev_t, aux_t, **extra_kw)
     all_logits = out["logits"].float().detach().cpu().numpy()
-
-    results: list[tuple[int, datasets.SelectionChart, np.ndarray, np.ndarray]] = []
-    for c_i, (orig_idx, chart) in enumerate(chunk):
-        n = int(chart.n_steps)
-        mode_arr = all_logits[c_i * m_cnt : (c_i + 1) * m_cnt, :n]
-        final_logits = _finalize_mode_logits(
-            mode_arr,
+    raw_results = _decode_chunk_chart_logits(
+        all_logits,
+        chunk,
+        modes,
+        k4_tta=k4_tta,
+        k4_tta_blend_mode=k4_tta_blend_mode,
+        k4_tta_keep_step0=k4_tta_keep_step0,
+    )
+    ema_results: (
+        list[tuple[int, datasets.SelectionChart, np.ndarray, np.ndarray]] | None
+    ) = None
+    if ema_swapper is not None:
+        with ema_swapper, runtime.autocast_context(device, eval_amp):
+            ema_out = eval_model(prev_t, aux_t, **extra_kw)
+        ema_logits = ema_out["logits"].float().detach().cpu().numpy()
+        ema_results = _decode_chunk_chart_logits(
+            ema_logits,
+            chunk,
             modes,
             k4_tta=k4_tta,
             k4_tta_blend_mode=k4_tta_blend_mode,
             k4_tta_keep_step0=k4_tta_keep_step0,
         )
-        results.append((orig_idx, chart, final_logits, mode_arr[0]))
-    return results
+    return raw_results, ema_results
+
+
+def _record_ddcl_chunk_logits(
+    flat_logits: np.ndarray,
+    chunk_segs: Sequence[tuple[int, int, datasets.SelectionChart, int, int]],
+    chunk_steps: int,
+    modes: tuple[int, ...],
+    active_logits: dict[int, np.ndarray],
+    *,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+    on_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ],
+) -> None:
+    """Scatter flat chunk logits into per-chart buffers and emit completed charts."""
+    m_cnt = len(modes)
+    logits_by_mode = flat_logits.reshape(m_cnt, chunk_steps, constants.N_ARROW_CLASSES)
+    step_off = 0
+    for chart_pos, c_idx, chart, s0, s1 in chunk_segs:
+        seg_len = s1 - s0
+        n = int(chart.n_steps)
+        buf = active_logits.get(chart_pos)
+        if buf is None:
+            buf = np.empty((m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32)
+            active_logits[chart_pos] = buf
+        buf[:, s0:s1] = logits_by_mode[:, step_off : step_off + seg_len]
+        step_off += seg_len
+        if s1 == n:
+            mode_arr = active_logits.pop(chart_pos)
+            final_logits = _finalize_mode_logits(
+                mode_arr,
+                modes,
+                k4_tta=k4_tta,
+                k4_tta_blend_mode=k4_tta_blend_mode,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+            )
+            on_chart_logits(c_idx, chart, final_logits, mode_arr[0])
 
 
 def _dispatch_ddcl_charts_flattened(
@@ -1245,8 +1445,18 @@ def _dispatch_ddcl_charts_flattened(
     on_chart_logits: Callable[
         [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
     ],
+    ema_swapper: _EmaParamSwapper | None = None,
+    on_ema_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ]
+    | None = None,
 ) -> None:
-    """Pack DDCL steps across charts into flat step-row batches and emit logits."""
+    """Pack DDCL steps across charts into flat step-row batches and emit logits.
+
+    When ``ema_swapper`` and ``on_ema_chart_logits`` are provided, each
+    step-row chunk is built and copied onto ``device`` once and evaluated under
+    both live and EMA parameters via bounded-memory super-chunks.
+    """
     if not non_empty:
         return
 
@@ -1256,14 +1466,61 @@ def _dispatch_ddcl_charts_flattened(
     motif_v3_k = config.effective_motif_top_k(ds, mc)
     modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
     m_cnt = len(modes)
-    default_rows = 1024 if device.type == "cuda" else 128
-    chunk_rows = (
-        max(1, int(ddcl_batch_size)) if ddcl_batch_size is not None else default_rows
-    )
+    chunk_rows = _resolve_ddcl_eval_batch_size(device, ddcl_batch_size)
     step_bs = max(1, chunk_rows // m_cnt)
     target_rows = m_cnt * step_bs
+    has_dual_ema = ema_swapper is not None and on_ema_chart_logits is not None
+    max_cache_bytes = (
+        _DUAL_EMA_CUDA_CACHE_BYTES
+        if device.type == "cuda"
+        else _DUAL_EMA_HOST_CACHE_BYTES
+    )
 
     active_logits: dict[int, np.ndarray] = {}
+    ema_active_logits: dict[int, np.ndarray] = {}
+    pending_ema: list[
+        tuple[
+            list[tuple[int, int, datasets.SelectionChart, int, int]],
+            int,
+            int,
+            torch.Tensor,
+            torch.Tensor,
+            dict[str, Any],
+        ]
+    ] = []
+    pending_bytes = 0
+
+    def _flush_pending_ema() -> None:
+        nonlocal pending_bytes
+        if not pending_ema:
+            return
+        assert ema_swapper is not None and on_ema_chart_logits is not None
+        with ema_swapper:
+            for (
+                p_segs,
+                p_actual_rows,
+                p_chunk_steps,
+                p_prev_t,
+                p_aux_t,
+                p_kw,
+            ) in pending_ema:
+                ema_flat = _eval_ddcl_device_batch(
+                    eval_model, p_prev_t, p_aux_t, p_kw, device, eval_amp
+                )[:p_actual_rows]
+                _record_ddcl_chunk_logits(
+                    ema_flat,
+                    p_segs,
+                    p_chunk_steps,
+                    modes,
+                    ema_active_logits,
+                    k4_tta=k4_tta,
+                    k4_tta_blend_mode=k4_tta_blend_mode,
+                    k4_tta_keep_step0=k4_tta_keep_step0,
+                    on_chart_logits=on_ema_chart_logits,
+                )
+        pending_ema.clear()
+        pending_bytes = 0
+
     cur_pos = 0
     cur_step = 0
 
@@ -1326,33 +1583,31 @@ def _dispatch_ddcl_charts_flattened(
             for arr in merged_batch.values():
                 arr[actual_rows:batch_rows] = arr[actual_rows - 1 : actual_rows]
 
-        flat_logits = _run_ddcl_step_batch(eval_model, merged_batch, device, eval_amp)[
-            :actual_rows
-        ]
-        logits_by_mode = flat_logits.reshape(
-            m_cnt, chunk_steps, constants.N_ARROW_CLASSES
+        prev_t, aux_t, model_kw = _ddcl_batch_to_device(merged_batch, device, eval_amp)
+        flat_logits = _eval_ddcl_device_batch(
+            eval_model, prev_t, aux_t, model_kw, device, eval_amp
+        )[:actual_rows]
+        _record_ddcl_chunk_logits(
+            flat_logits,
+            chunk_segs,
+            chunk_steps,
+            modes,
+            active_logits,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+            on_chart_logits=on_chart_logits,
         )
+        if has_dual_ema:
+            pending_bytes += _estimate_ddcl_device_batch_bytes(prev_t, aux_t, model_kw)
+            pending_ema.append(
+                (chunk_segs, actual_rows, chunk_steps, prev_t, aux_t, model_kw)
+            )
+            if pending_bytes >= max_cache_bytes:
+                _flush_pending_ema()
 
-        step_off = 0
-        for chart_pos, c_idx, chart, s0, s1 in chunk_segs:
-            seg_len = s1 - s0
-            n = int(chart.n_steps)
-            buf = active_logits.get(chart_pos)
-            if buf is None:
-                buf = np.empty((m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32)
-                active_logits[chart_pos] = buf
-            buf[:, s0:s1] = logits_by_mode[:, step_off : step_off + seg_len]
-            step_off += seg_len
-            if s1 == n:
-                mode_arr = active_logits.pop(chart_pos)
-                final_logits = _finalize_mode_logits(
-                    mode_arr,
-                    modes,
-                    k4_tta=k4_tta,
-                    k4_tta_blend_mode=k4_tta_blend_mode,
-                    k4_tta_keep_step0=k4_tta_keep_step0,
-                )
-                on_chart_logits(c_idx, chart, final_logits, mode_arr[0])
+    if has_dual_ema:
+        _flush_pending_ema()
 
 
 def _finalize_mode_logits(
@@ -1620,6 +1875,56 @@ def _accumulate_chart_eval_metrics(
     kind_metric.update_state(yt, yp)
 
 
+def _emit_single_pair_logits(
+    eval_model: nn.Module,
+    single_pairs: Sequence[tuple[int, datasets.SelectionChart]],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str,
+    seed: int,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+    precision: str | None,
+    ddcl_batch_size: int | None,
+    tpu_itgpt_window_batch_size: int,
+    on_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ],
+) -> None:
+    """Evaluate single-chart fallback pairs and emit logits via callback."""
+    for c_idx, chart in single_pairs:
+        if k4_tta:
+            final_logits, m0_logits = _predict_chart_logits_k4_with_m0(
+                eval_model,
+                chart,
+                experiment,
+                device=device,
+                blend_mode=k4_tta_blend_mode,
+                audio_corruption=audio_corruption,
+                corruption_seed=int(seed) + c_idx,
+                ddcl_batch_size=ddcl_batch_size,
+                keep_step0=k4_tta_keep_step0,
+                precision=precision,
+                tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+            )
+            on_chart_logits(c_idx, chart, final_logits, m0_logits)
+        else:
+            logits = predict_chart_logits(
+                eval_model,
+                chart,
+                experiment,
+                device=device,
+                audio_corruption=audio_corruption,
+                corruption_seed=int(seed) + c_idx,
+                ddcl_batch_size=ddcl_batch_size,
+                precision=precision,
+                tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+            )
+            on_chart_logits(c_idx, chart, logits, logits)
+
+
 def _dispatch_charts_logits_batched(
     model: nn.Module,
     charts: Sequence[datasets.SelectionChart],
@@ -1638,6 +1943,11 @@ def _dispatch_charts_logits_batched(
     on_chart_logits: Callable[
         [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
     ],
+    ema_swapper: _EmaParamSwapper | None = None,
+    on_ema_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ]
+    | None = None,
 ) -> None:
     """Evaluate ``charts`` in batches and stream ``(idx, chart, final, m0)`` logits."""
     if not charts:
@@ -1657,6 +1967,9 @@ def _dispatch_charts_logits_batched(
         and not hasattr(model, "_orig_mod")
     ):
         eval_model = runtime.compile_for_device(model, device)
+    has_dual_ema = ema_swapper is not None and on_ema_chart_logits is not None
+    if use_tpu and has_dual_ema:
+        raise ValueError("Shared dual-EMA batching is not supported on TPU devices")
 
     mc = experiment.model
     ds = experiment.dataset
@@ -1669,6 +1982,8 @@ def _dispatch_charts_logits_batched(
         if int(chart.n_steps) == 0:
             empty = np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
             on_chart_logits(c_idx, chart, empty, empty.copy())
+            if on_ema_chart_logits is not None:
+                on_ema_chart_logits(c_idx, chart, empty.copy(), empty.copy())
         else:
             non_empty.append((c_idx, chart))
     if not non_empty:
@@ -1689,6 +2004,8 @@ def _dispatch_charts_logits_batched(
             use_tpu=use_tpu,
             ddcl_batch_size=ddcl_batch_size,
             on_chart_logits=on_chart_logits,
+            ema_swapper=ema_swapper if has_dual_ema else None,
+            on_ema_chart_logits=on_ema_chart_logits if has_dual_ema else None,
         )
         return
 
@@ -1730,12 +2047,7 @@ def _dispatch_charts_logits_batched(
         batched_pairs.sort(key=lambda item: (int(item[1].n_steps), item[0]))
         for start in range(0, len(batched_pairs), chunk_bs):
             chunk = batched_pairs[start : start + chunk_bs]
-            for (
-                orig_idx,
-                chart,
-                final_logits,
-                m0_logits,
-            ) in _predict_selection_chart_batch(
+            raw_res, ema_res = _predict_selection_chart_batch(
                 eval_model,
                 chunk,
                 experiment,
@@ -1746,38 +2058,48 @@ def _dispatch_charts_logits_batched(
                 k4_tta_blend_mode=k4_tta_blend_mode,
                 k4_tta_keep_step0=k4_tta_keep_step0,
                 eval_amp=eval_amp,
-            ):
+                ema_swapper=ema_swapper if has_dual_ema else None,
+            )
+            for orig_idx, chart, final_logits, m0_logits in raw_res:
                 on_chart_logits(orig_idx, chart, final_logits, m0_logits)
+            if ema_res is not None and on_ema_chart_logits is not None:
+                for orig_idx, chart, final_logits, m0_logits in ema_res:
+                    on_ema_chart_logits(orig_idx, chart, final_logits, m0_logits)
 
-    for c_idx, chart in single_pairs:
-        if k4_tta:
-            final_logits, m0_logits = _predict_chart_logits_k4_with_m0(
-                eval_model,
-                chart,
-                experiment,
-                device=device,
-                blend_mode=k4_tta_blend_mode,
-                audio_corruption=audio_corruption,
-                corruption_seed=int(seed) + c_idx,
-                ddcl_batch_size=ddcl_batch_size,
-                keep_step0=k4_tta_keep_step0,
-                precision=precision,
-                tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
-            )
-            on_chart_logits(c_idx, chart, final_logits, m0_logits)
-        else:
-            logits = predict_chart_logits(
-                eval_model,
-                chart,
-                experiment,
-                device=device,
-                audio_corruption=audio_corruption,
-                corruption_seed=int(seed) + c_idx,
-                ddcl_batch_size=ddcl_batch_size,
-                precision=precision,
-                tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
-            )
-            on_chart_logits(c_idx, chart, logits, logits)
+    if single_pairs:
+        _emit_single_pair_logits(
+            eval_model,
+            single_pairs,
+            experiment,
+            device=device,
+            audio_corruption=audio_corruption,
+            seed=seed,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+            precision=precision,
+            ddcl_batch_size=ddcl_batch_size,
+            tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+            on_chart_logits=on_chart_logits,
+        )
+        if has_dual_ema:
+            assert ema_swapper is not None and on_ema_chart_logits is not None
+            with ema_swapper:
+                _emit_single_pair_logits(
+                    eval_model,
+                    single_pairs,
+                    experiment,
+                    device=device,
+                    audio_corruption=audio_corruption,
+                    seed=seed,
+                    k4_tta=k4_tta,
+                    k4_tta_blend_mode=k4_tta_blend_mode,
+                    k4_tta_keep_step0=k4_tta_keep_step0,
+                    precision=precision,
+                    ddcl_batch_size=ddcl_batch_size,
+                    tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+                    on_chart_logits=on_ema_chart_logits,
+                )
 
 
 @torch.inference_mode()
@@ -1791,7 +2113,7 @@ def predict_charts_logits_batched(
     blend_mode: str = "probs",
     k4_tta_keep_step0: bool = False,
     eval_chart_batch_size: int = 16,
-    ddcl_batch_size: int = 512,
+    ddcl_batch_size: int | None = None,
     precision: str | None = None,
     audio_corruption: str = constants.GROUNDING_NONE,
     seed: int = 42,
@@ -1814,7 +2136,8 @@ def predict_charts_logits_batched(
         k4_tta_keep_step0: Preserve canonical ``m=0`` logits at step ``t=0``.
         eval_chart_batch_size: Chart/view batch budget for DDC/ITGPT
             (``1`` disables multi-chart batching).
-        ddcl_batch_size: Step-row batch budget for flattened DDCL inference.
+        ddcl_batch_size: Step-row batch budget for flattened DDCL inference
+            (``None`` resolves to ``1024`` on CUDA, ``128`` on TPU/CPU).
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
@@ -1868,7 +2191,7 @@ def predict_charts_logits_single_and_k4_batched(
     blend_mode: str = "probs",
     k4_tta_keep_step0: bool = False,
     eval_chart_batch_size: int = 16,
-    ddcl_batch_size: int = 512,
+    ddcl_batch_size: int | None = None,
     precision: str | None = None,
     audio_corruption: str = constants.GROUNDING_NONE,
     seed: int = 42,
@@ -1914,6 +2237,146 @@ def predict_charts_logits_single_and_k4_batched(
         resolved_single.append(s_arr)
         resolved_k4.append(k_arr)
     return resolved_single, resolved_k4
+
+
+class _SelectionEvalAccumulator:
+    """Accumulator for per-chart micro, macro, difficulty, and distribution stats."""
+
+    def __init__(self, n_charts: int, audio_corruption: str) -> None:
+        self.n_charts = int(n_charts)
+        self.audio_corruption = audio_corruption
+        self.totals: dict[str, float] = {
+            "n_steps": 0.0,
+            "loss_sum": 0.0,
+            "top1_hits": 0.0,
+            "top2_hits": 0.0,
+            "top3_hits": 0.0,
+            "top5_hits": 0.0,
+            "n_hold": 0.0,
+            "hold_hits": 0.0,
+            "n_step": 0.0,
+            "step_hits": 0.0,
+            "n_hold_start": 0.0,
+            "hold_start_hits": 0.0,
+            "n_hold_end": 0.0,
+            "hold_end_hits": 0.0,
+            "n_single": 0.0,
+            "single_hits": 0.0,
+            "n_jump": 0.0,
+            "jump_hits": 0.0,
+            "tf_violations": 0.0,
+        }
+        self.macro_lists: dict[str, list[float]] = {
+            "loss": [],
+            "top1_acc": [],
+            "top2_acc": [],
+            "top3_acc": [],
+            "top5_acc": [],
+            "hold_acc": [],
+            "step_acc": [],
+            "tf_hard_validity": [],
+        }
+        self.by_diff: dict[str, dict[str, float]] = {}
+        self.dist_metric = metrics.ArrowDistributionMatchMetric(ignore_class=-1)
+        self.kind_metric = metrics.ArrowNoteKindDistributionMetric(ignore_class=-1)
+
+    def add_chart(
+        self,
+        _c_idx: int,
+        chart: datasets.SelectionChart,
+        final_logits: np.ndarray,
+        _m0_logits: np.ndarray,
+    ) -> None:
+        """Record metrics for one evaluated chart."""
+        _accumulate_chart_eval_metrics(
+            chart,
+            final_logits,
+            self.totals,
+            self.macro_lists,
+            self.by_diff,
+            self.dist_metric,
+            self.kind_metric,
+        )
+
+    def finalize(self) -> dict[str, Any]:
+        """Return nested evaluation report dictionary."""
+        totals = self.totals
+        macro_lists = self.macro_lists
+        micro_loss = _safe_ratio(totals["loss_sum"], totals["n_steps"])
+        macro_loss = float(np.mean(macro_lists["loss"])) if macro_lists["loss"] else 0.0
+        micro = {
+            "n_charts": self.n_charts,
+            "n_steps": int(totals["n_steps"]),
+            "loss": micro_loss,
+            "ppl": float(math.exp(min(micro_loss, 20.0))),
+            "top1_acc": _safe_ratio(totals["top1_hits"], totals["n_steps"]),
+            "top2_acc": _safe_ratio(totals["top2_hits"], totals["n_steps"]),
+            "top3_acc": _safe_ratio(totals["top3_hits"], totals["n_steps"]),
+            "top5_acc": _safe_ratio(totals["top5_hits"], totals["n_steps"]),
+            "step_acc": _safe_ratio(totals["step_hits"], totals["n_step"]),
+            "hold_acc": _safe_ratio(totals["hold_hits"], totals["n_hold"]),
+            "hold_start_acc": _safe_ratio(
+                totals["hold_start_hits"], totals["n_hold_start"]
+            ),
+            "hold_end_acc": _safe_ratio(totals["hold_end_hits"], totals["n_hold_end"]),
+            "single_acc": _safe_ratio(totals["single_hits"], totals["n_single"]),
+            "jump_acc": _safe_ratio(totals["jump_hits"], totals["n_jump"]),
+            "n_hold": int(totals["n_hold"]),
+            "n_hold_start": int(totals["n_hold_start"]),
+            "n_hold_end": int(totals["n_hold_end"]),
+            "n_step": int(totals["n_step"]),
+            "n_jump": int(totals["n_jump"]),
+            "tf_violations": int(totals["tf_violations"]),
+            "tf_hard_validity": float(
+                np.clip(
+                    1.0 - totals["tf_violations"] / max(1.0, 4.0 * totals["n_steps"]),
+                    0.0,
+                    1.0,
+                )
+            ),
+            "arrow_dist_match": self.dist_metric.result(),
+            "note_kind_dist_match": self.kind_metric.result(),
+        }
+        macro = {
+            "loss": macro_loss,
+            "ppl": float(math.exp(min(macro_loss, 20.0))),
+            "top1_acc": float(np.mean(macro_lists["top1_acc"]))
+            if macro_lists["top1_acc"]
+            else 0.0,
+            "top2_acc": float(np.mean(macro_lists["top2_acc"]))
+            if macro_lists["top2_acc"]
+            else 0.0,
+            "top3_acc": float(np.mean(macro_lists["top3_acc"]))
+            if macro_lists["top3_acc"]
+            else 0.0,
+            "top5_acc": float(np.mean(macro_lists["top5_acc"]))
+            if macro_lists["top5_acc"]
+            else 0.0,
+            "step_acc": float(np.mean(macro_lists["step_acc"]))
+            if macro_lists["step_acc"]
+            else 0.0,
+            "hold_acc": float(np.mean(macro_lists["hold_acc"]))
+            if macro_lists["hold_acc"]
+            else 0.0,
+            "tf_hard_validity": float(np.mean(macro_lists["tf_hard_validity"]))
+            if macro_lists["tf_hard_validity"]
+            else 1.0,
+        }
+        diff_summary: dict[str, dict[str, float]] = {}
+        for diff_name, vals in sorted(self.by_diff.items()):
+            diff_summary[diff_name] = {
+                "n_charts": int(vals["n_charts"]),
+                "n_steps": int(vals["n_steps"]),
+                "loss": _safe_ratio(vals["loss_sum"], vals["n_steps"]),
+                "top1_acc": _safe_ratio(vals["top1_hits"], vals["n_steps"]),
+                "hold_acc": _safe_ratio(vals["hold_hits"], vals["n_hold"]),
+            }
+        return {
+            "audio_corruption": self.audio_corruption,
+            "micro": micro,
+            "macro": macro,
+            "by_difficulty": diff_summary,
+        }
 
 
 @torch.inference_mode()
@@ -1967,57 +2430,7 @@ def evaluate_selection_charts(
     Returns:
         Nested evaluation report dictionary.
     """
-    totals = {
-        "n_steps": 0.0,
-        "loss_sum": 0.0,
-        "top1_hits": 0.0,
-        "top2_hits": 0.0,
-        "top3_hits": 0.0,
-        "top5_hits": 0.0,
-        "n_hold": 0.0,
-        "hold_hits": 0.0,
-        "n_step": 0.0,
-        "step_hits": 0.0,
-        "n_hold_start": 0.0,
-        "hold_start_hits": 0.0,
-        "n_hold_end": 0.0,
-        "hold_end_hits": 0.0,
-        "n_single": 0.0,
-        "single_hits": 0.0,
-        "n_jump": 0.0,
-        "jump_hits": 0.0,
-        "tf_violations": 0.0,
-    }
-    macro_lists: dict[str, list[float]] = {
-        "loss": [],
-        "top1_acc": [],
-        "top2_acc": [],
-        "top3_acc": [],
-        "top5_acc": [],
-        "hold_acc": [],
-        "step_acc": [],
-        "tf_hard_validity": [],
-    }
-    by_diff: dict[str, dict[str, float]] = {}
-    dist_metric = metrics.ArrowDistributionMatchMetric(ignore_class=-1)
-    kind_metric = metrics.ArrowNoteKindDistributionMetric(ignore_class=-1)
-
-    def _accumulate(
-        _c_idx: int,
-        chart: datasets.SelectionChart,
-        final_logits: np.ndarray,
-        _m0_logits: np.ndarray,
-    ) -> None:
-        _accumulate_chart_eval_metrics(
-            chart,
-            final_logits,
-            totals,
-            macro_lists,
-            by_diff,
-            dist_metric,
-            kind_metric,
-        )
-
+    acc = _SelectionEvalAccumulator(len(charts), audio_corruption)
     _dispatch_charts_logits_batched(
         model,
         charts,
@@ -2032,86 +2445,120 @@ def evaluate_selection_charts(
         eval_chart_batch_size=eval_chart_batch_size,
         ddcl_batch_size=None,
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
-        on_chart_logits=_accumulate,
+        on_chart_logits=acc.add_chart,
     )
+    return acc.finalize()
 
-    micro_loss = _safe_ratio(totals["loss_sum"], totals["n_steps"])
-    macro_loss = float(np.mean(macro_lists["loss"])) if macro_lists["loss"] else 0.0
 
-    micro = {
-        "n_charts": len(charts),
-        "n_steps": int(totals["n_steps"]),
-        "loss": micro_loss,
-        "ppl": float(math.exp(min(micro_loss, 20.0))),
-        "top1_acc": _safe_ratio(totals["top1_hits"], totals["n_steps"]),
-        "top2_acc": _safe_ratio(totals["top2_hits"], totals["n_steps"]),
-        "top3_acc": _safe_ratio(totals["top3_hits"], totals["n_steps"]),
-        "top5_acc": _safe_ratio(totals["top5_hits"], totals["n_steps"]),
-        "step_acc": _safe_ratio(totals["step_hits"], totals["n_step"]),
-        "hold_acc": _safe_ratio(totals["hold_hits"], totals["n_hold"]),
-        "hold_start_acc": _safe_ratio(
-            totals["hold_start_hits"], totals["n_hold_start"]
-        ),
-        "hold_end_acc": _safe_ratio(totals["hold_end_hits"], totals["n_hold_end"]),
-        "single_acc": _safe_ratio(totals["single_hits"], totals["n_single"]),
-        "jump_acc": _safe_ratio(totals["jump_hits"], totals["n_jump"]),
-        "n_hold": int(totals["n_hold"]),
-        "n_hold_start": int(totals["n_hold_start"]),
-        "n_hold_end": int(totals["n_hold_end"]),
-        "n_step": int(totals["n_step"]),
-        "n_jump": int(totals["n_jump"]),
-        "tf_violations": int(totals["tf_violations"]),
-        "tf_hard_validity": float(
-            np.clip(
-                1.0 - totals["tf_violations"] / max(1.0, 4.0 * totals["n_steps"]),
-                0.0,
-                1.0,
+@torch.inference_mode()
+def evaluate_selection_charts_with_ema(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    ema: runtime.ModelEMA,
+    ema_target_model: nn.Module | None = None,
+    device: torch.device,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    seed: int = 42,
+    k4_tta: bool = False,
+    k4_tta_blend_mode: str = "probs",
+    k4_tta_keep_step0: bool = False,
+    precision: str | None = None,
+    eval_chart_batch_size: int = 16,
+    tpu_itgpt_window_batch_size: int = 8,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Evaluate both live and EMA weights while sharing device-resident batches.
+
+    Eliminates duplicate ``datasets.build_ddcl_step_examples`` CPU gathers and
+    H2D copies on CUDA/CPU dual-EMA validation epochs while guaranteeing
+    bit-exact parity against separate :func:`evaluate_selection_charts` calls.
+    On TPU devices, runs sequential compiled passes with explicit device sync.
+
+    Args:
+        model: Evaluation model (raw ``nn.Module`` or compiled wrapper).
+        charts: Validation charts.
+        experiment: Matching experiment config.
+        ema: Exponential moving average tracker containing ``shadow`` tensors.
+        ema_target_model: Underlying uncompiled ``nn.Module`` owning parameters
+            tracked by ``ema`` (defaults to ``model._orig_mod`` or ``model``).
+        device: Compute device.
+        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        seed: Base seed for deterministic per-chart ``"shuffle"``.
+        k4_tta: Enable 4-way Klein-4 TTA averaging.
+        k4_tta_blend_mode: Blend mode when ``k4_tta=True``.
+        k4_tta_keep_step0: Preserve canonical ``m=0`` logits at ``t=0``.
+        precision: Optional inference precision.
+        eval_chart_batch_size: Chart/view batch size budget.
+        tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size.
+
+    Returns:
+        Tuple ``(raw_report, ema_report)`` identical in structure to
+        :func:`evaluate_selection_charts`.
+    """
+    target_mod = (
+        ema_target_model
+        if ema_target_model is not None
+        else getattr(model, "_orig_mod", model)
+    )
+    if runtime.is_tpu_device(device):
+        raw_report = evaluate_selection_charts(
+            model,
+            charts,
+            experiment,
+            device=device,
+            audio_corruption=audio_corruption,
+            seed=seed,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+            precision=precision,
+            eval_chart_batch_size=eval_chart_batch_size,
+            tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+        )
+        with ema.average_parameters(target_mod):
+            runtime.synchronize(device)
+            ema_report = evaluate_selection_charts(
+                model,
+                charts,
+                experiment,
+                device=device,
+                audio_corruption=audio_corruption,
+                seed=seed,
+                k4_tta=k4_tta,
+                k4_tta_blend_mode=k4_tta_blend_mode,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+                precision=precision,
+                eval_chart_batch_size=eval_chart_batch_size,
+                tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
             )
-        ),
-        "arrow_dist_match": dist_metric.result(),
-        "note_kind_dist_match": kind_metric.result(),
-    }
-    macro = {
-        "loss": macro_loss,
-        "ppl": float(math.exp(min(macro_loss, 20.0))),
-        "top1_acc": float(np.mean(macro_lists["top1_acc"]))
-        if macro_lists["top1_acc"]
-        else 0.0,
-        "top2_acc": float(np.mean(macro_lists["top2_acc"]))
-        if macro_lists["top2_acc"]
-        else 0.0,
-        "top3_acc": float(np.mean(macro_lists["top3_acc"]))
-        if macro_lists["top3_acc"]
-        else 0.0,
-        "top5_acc": float(np.mean(macro_lists["top5_acc"]))
-        if macro_lists["top5_acc"]
-        else 0.0,
-        "step_acc": float(np.mean(macro_lists["step_acc"]))
-        if macro_lists["step_acc"]
-        else 0.0,
-        "hold_acc": float(np.mean(macro_lists["hold_acc"]))
-        if macro_lists["hold_acc"]
-        else 0.0,
-        "tf_hard_validity": float(np.mean(macro_lists["tf_hard_validity"]))
-        if macro_lists["tf_hard_validity"]
-        else 1.0,
-    }
-    diff_summary: dict[str, dict[str, float]] = {}
-    for diff_name, vals in sorted(by_diff.items()):
-        diff_summary[diff_name] = {
-            "n_charts": int(vals["n_charts"]),
-            "n_steps": int(vals["n_steps"]),
-            "loss": _safe_ratio(vals["loss_sum"], vals["n_steps"]),
-            "top1_acc": _safe_ratio(vals["top1_hits"], vals["n_steps"]),
-            "hold_acc": _safe_ratio(vals["hold_hits"], vals["n_hold"]),
-        }
+        return raw_report, ema_report
 
-    return {
-        "audio_corruption": audio_corruption,
-        "micro": micro,
-        "macro": macro,
-        "by_difficulty": diff_summary,
-    }
+    raw_acc = _SelectionEvalAccumulator(len(charts), audio_corruption)
+    ema_acc = _SelectionEvalAccumulator(len(charts), audio_corruption)
+    swapper = _EmaParamSwapper(target_mod, ema)
+    try:
+        _dispatch_charts_logits_batched(
+            model,
+            charts,
+            experiment,
+            device=device,
+            audio_corruption=audio_corruption,
+            seed=seed,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+            precision=precision,
+            eval_chart_batch_size=eval_chart_batch_size,
+            ddcl_batch_size=None,
+            tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+            on_chart_logits=raw_acc.add_chart,
+            ema_swapper=swapper,
+            on_ema_chart_logits=ema_acc.add_chart,
+        )
+    finally:
+        swapper.release()
+    return raw_acc.finalize(), ema_acc.finalize()
 
 
 def diagnose_selection_grounding(

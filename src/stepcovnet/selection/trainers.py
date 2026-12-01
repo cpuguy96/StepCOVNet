@@ -1313,19 +1313,43 @@ def train_selection(
             val_s = 0.0
             if should_eval:
                 t_val0 = time.perf_counter()
-                if ema is not None and not use_dual_ema:
-                    ema.apply_shadow(model)
+                should_eval_ema = bool(
+                    ema is not None
+                    and use_dual_ema
+                    and (
+                        (epoch + 1) >= int(run_cfg.eval_ema_from_epoch)
+                        or (epoch + 1 == int(run_cfg.epoch))
+                    )
+                )
                 if is_tpu:
                     runtime.synchronize(target_device)
-                val_report = evaluation.evaluate_selection_charts(
-                    eval_model,
-                    val_charts,
-                    experiment,
-                    device=target_device,
-                    audio_corruption=constants.GROUNDING_NONE,
-                    seed=run_cfg.seed,
-                    precision=run_cfg.eval_precision,
-                )
+                ema_report: dict[str, Any] | None = None
+                if ema is not None and should_eval_ema:
+                    val_report, ema_report = (
+                        evaluation.evaluate_selection_charts_with_ema(
+                            eval_model,
+                            val_charts,
+                            experiment,
+                            ema=ema,
+                            ema_target_model=model,
+                            device=target_device,
+                            audio_corruption=constants.GROUNDING_NONE,
+                            seed=run_cfg.seed,
+                            precision=run_cfg.eval_precision,
+                        )
+                    )
+                else:
+                    if ema is not None and not use_dual_ema:
+                        ema.apply_shadow(model)
+                    val_report = evaluation.evaluate_selection_charts(
+                        eval_model,
+                        val_charts,
+                        experiment,
+                        device=target_device,
+                        audio_corruption=constants.GROUNDING_NONE,
+                        seed=run_cfg.seed,
+                        precision=run_cfg.eval_precision,
+                    )
                 micro = val_report["micro"]
                 macro = val_report["macro"]
                 v_loss = float(micro["loss"])
@@ -1373,64 +1397,61 @@ def train_selection(
                     ema.restore(model)
 
                 ema_log_str = ""
-                should_eval_ema = use_dual_ema and (
-                    (epoch + 1) >= int(run_cfg.eval_ema_from_epoch)
-                    or (epoch + 1 == int(run_cfg.epoch))
-                )
-                if ema is not None and should_eval_ema:
-                    with ema.average_parameters(model):
-                        if is_tpu:
-                            runtime.synchronize(target_device)
-                        ema_report = evaluation.evaluate_selection_charts(
-                            eval_model,
-                            val_charts,
-                            experiment,
-                            device=target_device,
-                            audio_corruption=constants.GROUNDING_NONE,
-                            seed=run_cfg.seed,
-                            precision=run_cfg.eval_precision,
-                        )
-                        ema_micro = ema_report["micro"]
-                        ema_macro = ema_report["macro"]
-                        ema_v_loss = float(ema_micro["loss"])
-                        ema_v_acc = float(ema_micro["top1_acc"])
-                        writer.add_scalar("val/ema_loss", ema_v_loss, epoch + 1)
-                        writer.add_scalar("val/ema_top1_acc", ema_v_acc, epoch + 1)
-                        ema_extra = {
-                            "epoch": epoch + 1,
-                            "ema": True,
-                            "val_micro": ema_micro,
-                            "val_macro": ema_macro,
-                        }
-                        if ema_v_loss < best_ema_val_loss - 1e-6:
-                            best_ema_val_loss = ema_v_loss
-                            models.save_selection_checkpoint(
-                                model,
-                                experiment,
-                                out_dir / "best_ema.pt",
-                                extra=ema_extra,
-                            )
-                        if ema_v_acc > best_ema_val_acc:
-                            best_ema_val_acc = ema_v_acc
-                        if ema_v_loss < best_val_loss - 1e-6:
-                            best_val_loss = ema_v_loss
-                            improved_loss = True
-                            models.save_selection_checkpoint(
-                                model,
-                                experiment,
-                                out_dir / "best.pt",
-                                extra=ema_extra,
-                            )
-                        if ema_v_acc > best_val_acc:
-                            best_val_acc = ema_v_acc
-                            improved_acc = True
-                            best_report = ema_report
-                            models.save_selection_checkpoint(
-                                model,
-                                experiment,
-                                out_dir / "best_acc.pt",
-                                extra=ema_extra,
-                            )
+                if ema is not None and ema_report is not None:
+                    ema_micro = ema_report["micro"]
+                    ema_macro = ema_report["macro"]
+                    ema_v_loss = float(ema_micro["loss"])
+                    ema_v_acc = float(ema_micro["top1_acc"])
+                    writer.add_scalar("val/ema_loss", ema_v_loss, epoch + 1)
+                    writer.add_scalar("val/ema_top1_acc", ema_v_acc, epoch + 1)
+                    ema_extra = {
+                        "epoch": epoch + 1,
+                        "ema": True,
+                        "val_micro": ema_micro,
+                        "val_macro": ema_macro,
+                    }
+                    save_best_ema_loss = ema_v_loss < best_ema_val_loss - 1e-6
+                    save_best_ema_acc = ema_v_acc > best_ema_val_acc
+                    save_best_overall_loss = ema_v_loss < best_val_loss - 1e-6
+                    save_best_overall_acc = ema_v_acc > best_val_acc
+                    if save_best_ema_loss:
+                        best_ema_val_loss = ema_v_loss
+                    if save_best_ema_acc:
+                        best_ema_val_acc = ema_v_acc
+                    if save_best_overall_loss:
+                        best_val_loss = ema_v_loss
+                        improved_loss = True
+                    if save_best_overall_acc:
+                        best_val_acc = ema_v_acc
+                        improved_acc = True
+                        best_report = ema_report
+                    if (
+                        save_best_ema_loss
+                        or save_best_overall_loss
+                        or save_best_overall_acc
+                    ):
+                        with ema.average_parameters(model):
+                            if save_best_ema_loss:
+                                models.save_selection_checkpoint(
+                                    model,
+                                    experiment,
+                                    out_dir / "best_ema.pt",
+                                    extra=ema_extra,
+                                )
+                            if save_best_overall_loss:
+                                models.save_selection_checkpoint(
+                                    model,
+                                    experiment,
+                                    out_dir / "best.pt",
+                                    extra=ema_extra,
+                                )
+                            if save_best_overall_acc:
+                                models.save_selection_checkpoint(
+                                    model,
+                                    experiment,
+                                    out_dir / "best_acc.pt",
+                                    extra=ema_extra,
+                                )
                     ema_log_str = (
                         f" ema_val_loss={ema_v_loss:.4f} ema_acc={ema_v_acc:.4f}"
                     )

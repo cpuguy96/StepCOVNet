@@ -10,12 +10,13 @@ import pathlib
 import tempfile
 import time
 import unittest
-from typing import Literal
+from typing import Any, Literal
 from unittest import mock
 
 import numpy as np
 import torch
 
+from stepcovnet import runtime
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
@@ -1953,6 +1954,228 @@ class Pr24DdclMultiTargetTest(unittest.TestCase):
                 for p in mdl.parameters()
             )
             self.assertTrue(has_grad, f"Missing/non-finite grads for {fname}")
+
+    def test_pr26_dual_ema_val_parity_and_shared_ddcl_gather(self) -> None:
+        """Verify PR #26 bit-exact raw+EMA parity, 50% DDCL gather reduction, and CUDA bs."""
+        self.assertEqual(
+            evaluation._resolve_ddcl_eval_batch_size(torch.device("cuda"), None), 1024
+        )
+        self.assertEqual(
+            evaluation._resolve_ddcl_eval_batch_size(torch.device("cpu"), None), 128
+        )
+        self.assertEqual(
+            evaluation._resolve_ddcl_eval_batch_size(torch.device("cuda"), 256), 256
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_tiny_mert_dataset(root, n_steps=20, mert_dim=16)
+            ds_ddcl = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                audio_feature_type=constants.AUDIO_TYPE_MERT,
+                audio_radius=2,
+                ddcl_audio_steps=4,
+                context_len=12,
+                batch_size=4,
+                mirror_augment=False,
+                use_hold_state_input=True,
+                use_foot_stance_input=True,
+                use_sustain_to_next_input=True,
+                use_motif_input=True,
+                motif_version=3,
+                motif_top_k=4,
+                use_future_rhythm_lookahead=True,
+            )
+            mc_ddcl = config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDCL,
+                lstm_units=16,
+                lstm_layers=1,
+                mert_dim=16,
+                ddcl_mert_hidden_dim=16,
+                fc_dims=(16, 16),
+                use_ddcl_future_rhythm=True,
+                use_biaudio_encoder=True,
+                biaudio_layers=1,
+                use_causal_song_memory=True,
+                causal_song_memory_dim=16,
+                use_k4_equivariant_head=True,
+                use_motif_v3_attention=True,
+                use_motif_v3_pointer_copy=True,
+                motif_v3_dim=16,
+                mtp_horizons=2,
+            )
+            val_charts = datasets.load_selection_split(ds_ddcl, split="val")
+            datasets.precompute_selection_aux(
+                val_charts, ds_ddcl, include_ddcl_mert_pooled=True
+            )
+            exp_ddcl = config.SelectionExperimentConfig(
+                dataset=ds_ddcl,
+                model=mc_ddcl,
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_every_epochs=1,
+                    ema_decay=0.5,
+                    eval_ema_from_epoch=1,
+                    mixed_precision=False,
+                    model_output_dir=str(root / "out_ddcl"),
+                    seed=17,
+                ),
+            )
+            torch.manual_seed(17)
+            mdl = models.build_selection_model(exp_ddcl)
+            ema = runtime.ModelEMA(mdl, momentum=0.5)
+            with torch.no_grad():
+                for p in mdl.parameters():
+                    p.add_(0.05)
+            ema.update(mdl)
+            with torch.no_grad():
+                for p in mdl.parameters():
+                    p.sub_(0.03)
+            raw_param_snapshot = [p.detach().clone() for p in mdl.parameters()]
+
+            # Separate baseline passes vs shared evaluate_selection_charts_with_ema
+            # while counting build_ddcl_step_examples invocations.
+            call_count = 0
+            orig_build = datasets.build_ddcl_step_examples
+
+            def _counting_build(*args: Any, **kwargs: Any) -> dict[str, np.ndarray]:
+                nonlocal call_count
+                call_count += 1
+                return orig_build(*args, **kwargs)
+
+            cpu_dev = torch.device("cpu")
+            with mock.patch.object(
+                datasets, "build_ddcl_step_examples", side_effect=_counting_build
+            ):
+                sep_raw = evaluation.evaluate_selection_charts(
+                    mdl, val_charts, exp_ddcl, device=cpu_dev, seed=17, precision="fp32"
+                )
+                with ema.average_parameters(mdl):
+                    sep_ema = evaluation.evaluate_selection_charts(
+                        mdl,
+                        val_charts,
+                        exp_ddcl,
+                        device=cpu_dev,
+                        seed=17,
+                        precision="fp32",
+                    )
+                sep_calls = call_count
+                call_count = 0
+                sh_raw, sh_ema = evaluation.evaluate_selection_charts_with_ema(
+                    mdl,
+                    val_charts,
+                    exp_ddcl,
+                    ema=ema,
+                    ema_target_model=mdl,
+                    device=cpu_dev,
+                    seed=17,
+                    precision="fp32",
+                )
+                shared_calls = call_count
+
+            self.assertGreater(sep_calls, 0)
+            self.assertEqual(shared_calls * 2, sep_calls)
+            for snap, cur in zip(raw_param_snapshot, mdl.parameters(), strict=True):
+                self.assertEqual(float((cur.detach() - snap).abs().max()), 0.0)
+            for got, want in ((sh_raw, sep_raw), (sh_ema, sep_ema)):
+                for key, w_val in want["micro"].items():
+                    self.assertAlmostEqual(
+                        float(got["micro"][key]), float(w_val), delta=1e-6
+                    )
+                for key, w_val in want["macro"].items():
+                    self.assertAlmostEqual(
+                        float(got["macro"][key]), float(w_val), delta=1e-6
+                    )
+
+            # Verify ITGPT/DDC paths (covering both batched_pairs <= ctx and single_pairs > ctx)
+            # also maintain atol=1e-6 parity.
+            for mtype, ctx_len in (
+                (constants.MODEL_TYPE_DDC, 12),
+                (constants.MODEL_TYPE_ITGPT, 8),
+            ):
+                ds_seq = dataclasses.replace(ds_ddcl, context_len=ctx_len)
+                mc_seq = (
+                    config.SelectionModelConfig(
+                        model_type=constants.MODEL_TYPE_DDC,
+                        lstm_units=16,
+                        lstm_layers=1,
+                        mert_dim=16,
+                        use_ddc_step_mert=True,
+                        ddc_step_mert_bottleneck_dim=8,
+                    )
+                    if mtype == constants.MODEL_TYPE_DDC
+                    else config.SelectionModelConfig(
+                        model_type=constants.MODEL_TYPE_ITGPT,
+                        d_model=16,
+                        n_heads=2,
+                        n_pre_cross_layers=1,
+                        n_cross_layers=1,
+                        n_post_cross_layers=1,
+                        mert_dim=16,
+                    )
+                )
+                exp_seq = config.SelectionExperimentConfig(
+                    dataset=ds_seq,
+                    model=mc_seq,
+                    run=config.SelectionRunConfig(mixed_precision=False, seed=19),
+                )
+                torch.manual_seed(19)
+                m_seq = models.build_selection_model(exp_seq)
+                e_seq = runtime.ModelEMA(m_seq, momentum=0.5)
+                with torch.no_grad():
+                    for p in m_seq.parameters():
+                        p.add_(0.04)
+                e_seq.update(m_seq)
+                with torch.no_grad():
+                    for p in m_seq.parameters():
+                        p.sub_(0.02)
+                s_raw = evaluation.evaluate_selection_charts(
+                    m_seq,
+                    val_charts,
+                    exp_seq,
+                    device=cpu_dev,
+                    seed=19,
+                    precision="fp32",
+                )
+                with e_seq.average_parameters(m_seq):
+                    s_ema = evaluation.evaluate_selection_charts(
+                        m_seq,
+                        val_charts,
+                        exp_seq,
+                        device=cpu_dev,
+                        seed=19,
+                        precision="fp32",
+                    )
+                c_raw, c_ema = evaluation.evaluate_selection_charts_with_ema(
+                    m_seq,
+                    val_charts,
+                    exp_seq,
+                    ema=e_seq,
+                    device=cpu_dev,
+                    seed=19,
+                    precision="fp32",
+                )
+                self.assertAlmostEqual(
+                    float(c_raw["micro"]["loss"]),
+                    float(s_raw["micro"]["loss"]),
+                    delta=1e-6,
+                )
+                self.assertAlmostEqual(
+                    float(c_ema["micro"]["loss"]),
+                    float(s_ema["micro"]["loss"]),
+                    delta=1e-6,
+                )
+
+            # Verify train_selection end-to-end dual-EMA validation works cleanly.
+            with contextlib.redirect_stdout(io.StringIO()):
+                summary = trainers.train_selection(
+                    exp_ddcl, device="cpu", precision="fp32"
+                )
+            self.assertTrue(np.isfinite(summary["best_val_loss"]))
+            self.assertTrue(np.isfinite(summary["best_ema_val_loss"]))
+            self.assertTrue((root / "out_ddcl" / "best.pt").exists())
+            self.assertTrue((root / "out_ddcl" / "best_ema.pt").exists())
 
 
 if __name__ == "__main__":
