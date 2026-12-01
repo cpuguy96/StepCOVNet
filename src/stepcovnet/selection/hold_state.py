@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
 
 from stepcovnet import metrics
 from stepcovnet.selection import constants
+
+_PANEL_X: tuple[int, ...] = (-1, 0, 0, 1)
+_FAST_JACK_MAX_BEATS = 0.25 + 1e-6
+_FAST_JACK_MAX_SEC = 0.15 + 1e-6
+_MAX_DU_STREAK = 16.0
+_MAX_STEPS_SINCE = 32.0
 
 
 def mirror_arrow_codes(codes: np.ndarray, mode: int) -> np.ndarray:
@@ -385,3 +392,374 @@ def compute_sequence_ergonomics(
         "fast_jack_rate": fast_jack_rate,
         "panel_entropy": panel_entropy,
     }
+
+
+@dataclasses.dataclass(frozen=True)
+class FootStanceState:
+    """Strictly causal 2-foot DDR/ITG stance state prior to the current step.
+
+    Attributes:
+        last_foot: Foot used on the previous single step (``"L"``, ``"R"``, or
+            ``None``).
+        foot_l_panel: Current panel index ``0..3`` for the left foot, or ``None``.
+        foot_r_panel: Current panel index ``0..3`` for the right foot, or ``None``.
+        held_owner: Sorted ``(panel, foot_label)`` pairs for active holds.
+        prev_panel: Panel pressed on the immediately preceding single step.
+        prev_single_beat: Beat position of the preceding single step.
+        prev_single_time: Timestamp in seconds of the preceding single step.
+        consec_du_count: Count of consecutive single-foot center (D/U) steps.
+        steps_since_jump: Steps elapsed since the last jump/hand (``0`` right
+            after a jump, ``None`` before the first jump).
+        steps_since_hold_end: Steps elapsed since the last hold release (``0``
+            right after a hold end, ``None`` before the first hold end).
+    """
+
+    last_foot: str | None = None
+    foot_l_panel: int | None = None
+    foot_r_panel: int | None = None
+    held_owner: tuple[tuple[int, str], ...] = ()
+    prev_panel: int | None = None
+    prev_single_beat: float | None = None
+    prev_single_time: float | None = None
+    consec_du_count: int = 0
+    steps_since_jump: int | None = None
+    steps_since_hold_end: int | None = None
+
+
+def _is_fast_jack_repeat(
+    panel: int,
+    delta_beats: float | None,
+    delta_times: float | None,
+) -> bool:
+    """Return True when a same-panel repeat stays on the same foot as a jack.
+
+    Args:
+        panel: Panel index in ``0..3``.
+        delta_beats: Beat gap since the preceding single step, or ``None``.
+        delta_times: Time gap in seconds since the preceding single step, or ``None``.
+
+    Returns:
+        True for same-foot jack, False for alternating footswitch.
+    """
+    if panel in (0, 3):
+        return True
+    if delta_beats is not None:
+        return delta_beats <= _FAST_JACK_MAX_BEATS
+    if delta_times is not None:
+        return delta_times <= _FAST_JACK_MAX_SEC
+    return False
+
+
+def foot_stance_features(state: FootStanceState) -> np.ndarray:
+    """Encode a causal :class:`FootStanceState` into a 15-dim float32 vector.
+
+    Layout (``constants.FOOT_STANCE_DIM = 15``):
+      - ``[0:3]``: ``last_foot`` one-hot ``[is_L, is_R, is_none]``
+      - ``[3:7]``: ``foot_L_panel`` 4-panel one-hot (zeros if unknown)
+      - ``[7:11]``: ``foot_R_panel`` 4-panel one-hot (zeros if unknown)
+      - ``[11]``: ``crossed`` flag (``1.0`` iff both feet known and ``x(L) > x(R)``)
+      - ``[12]``: normalized ``log1p(consec_DU_count)`` in ``[0, 1]``
+      - ``[13]``: normalized ``log1p(steps_since_jump)`` (``1.0`` before first jump)
+      - ``[14]``: normalized ``log1p(steps_since_hold_end)`` (``1.0`` before first end)
+
+    Args:
+        state: Causal 2-foot stance prior to the current step.
+
+    Returns:
+        Float32 array of shape ``(15,)``.
+    """
+    out = np.zeros((constants.FOOT_STANCE_DIM,), dtype=np.float32)
+    if state.last_foot == "L":
+        out[0] = 1.0
+    elif state.last_foot == "R":
+        out[1] = 1.0
+    else:
+        out[2] = 1.0
+
+    if state.foot_l_panel is not None:
+        out[3 + int(state.foot_l_panel)] = 1.0
+    if state.foot_r_panel is not None:
+        out[7 + int(state.foot_r_panel)] = 1.0
+
+    if (
+        state.foot_l_panel is not None
+        and state.foot_r_panel is not None
+        and _PANEL_X[int(state.foot_l_panel)] > _PANEL_X[int(state.foot_r_panel)]
+    ):
+        out[11] = 1.0
+
+    du_clipped = min(float(max(0, state.consec_du_count)), _MAX_DU_STREAK)
+    out[12] = float(math.log1p(du_clipped) / math.log1p(_MAX_DU_STREAK))
+
+    if state.steps_since_jump is None:
+        out[13] = 1.0
+    else:
+        j_clipped = min(float(max(0, state.steps_since_jump)), _MAX_STEPS_SINCE)
+        out[13] = float(math.log1p(j_clipped) / math.log1p(_MAX_STEPS_SINCE))
+
+    if state.steps_since_hold_end is None:
+        out[14] = 1.0
+    else:
+        h_clipped = min(float(max(0, state.steps_since_hold_end)), _MAX_STEPS_SINCE)
+        out[14] = float(math.log1p(h_clipped) / math.log1p(_MAX_STEPS_SINCE))
+
+    return out
+
+
+def update_foot_stance_state(
+    state: FootStanceState,
+    arrow_code: int,
+    step_beat: float | None = None,
+    step_time_sec: float | None = None,
+) -> FootStanceState:
+    """Advance causal 2-foot stance state by one emitted/observed arrow class.
+
+    Preserves strict Klein-4 mirror equivariance: under ``L<->R`` reflections
+    (modes ``1`` and ``3``), ``L`` and ``R`` foot roles swap symmetrically while
+    panels permute under ``MIRROR_PANEL_PERMS[mode]``; under ``D<->U`` (mode
+    ``2``), ``L``/``R`` roles remain fixed while panels permute.
+
+    Args:
+        state: Causal stance prior to ``arrow_code``.
+        arrow_code: Emitted/observed arrow class in ``0..255``.
+        step_beat: Optional beat position of the step for jack detection.
+        step_time_sec: Optional timestamp in seconds for jack detection.
+
+    Returns:
+        Updated :class:`FootStanceState`.
+    """
+    next_since_jump = (
+        state.steps_since_jump + 1 if state.steps_since_jump is not None else None
+    )
+    next_since_he = (
+        state.steps_since_hold_end + 1
+        if state.steps_since_hold_end is not None
+        else None
+    )
+    code = int(arrow_code)
+    if not 0 <= code < constants.N_ARROW_CLASSES:
+        return dataclasses.replace(
+            state,
+            steps_since_jump=next_since_jump,
+            steps_since_hold_end=next_since_he,
+        )
+
+    row = constants.ARROW_TO_DIGITS[code]
+    held = dict(state.held_owner)
+    had_release = False
+    for panel in range(constants.N_PANELS):
+        if int(row[panel]) == 3:
+            held.pop(panel, None)
+            had_release = True
+    if had_release:
+        next_since_he = 0
+
+    pressed = [p for p in range(constants.N_PANELS) if int(row[p]) in (1, 2)]
+    if not pressed:
+        return FootStanceState(
+            last_foot=state.last_foot,
+            foot_l_panel=state.foot_l_panel,
+            foot_r_panel=state.foot_r_panel,
+            held_owner=tuple(sorted(held.items())),
+            prev_panel=state.prev_panel,
+            prev_single_beat=state.prev_single_beat,
+            prev_single_time=state.prev_single_time,
+            consec_du_count=state.consec_du_count,
+            steps_since_jump=next_since_jump,
+            steps_since_hold_end=next_since_he,
+        )
+
+    if len(pressed) >= 2:
+        new_l: int | None
+        new_r: int | None
+        has_l_panel = 0 in pressed
+        has_r_panel = 3 in pressed
+        if has_l_panel and has_r_panel:
+            new_l, new_r = 0, 3
+        elif has_l_panel:
+            new_l = 0
+            if len(pressed) == 2:
+                new_r = pressed[1]
+            else:
+                new_r = state.foot_r_panel if state.foot_r_panel in (1, 2) else None
+        elif has_r_panel:
+            new_r = 3
+            if len(pressed) == 2:
+                new_l = pressed[0]
+            else:
+                new_l = state.foot_l_panel if state.foot_l_panel in (1, 2) else None
+        else:
+            # Pure D+U jump: preserve known L/R assignment if exactly one/both
+            # center panels were already anchored; otherwise stay L/R-symmetric.
+            if state.foot_l_panel in (1, 2) and state.foot_r_panel not in (1, 2):
+                new_l = state.foot_l_panel
+                new_r = 3 - new_l
+            elif state.foot_r_panel in (1, 2) and state.foot_l_panel not in (1, 2):
+                new_r = state.foot_r_panel
+                new_l = 3 - new_r
+            elif (
+                state.foot_l_panel in (1, 2)
+                and state.foot_r_panel in (1, 2)
+                and state.foot_l_panel != state.foot_r_panel
+            ):
+                new_l = state.foot_l_panel
+                new_r = state.foot_r_panel
+            else:
+                new_l, new_r = None, None
+
+        for p in pressed:
+            if int(row[p]) == 2:
+                if p == new_l:
+                    held[p] = "L"
+                elif p == new_r:
+                    held[p] = "R"
+                else:
+                    held[p] = "?"
+        return FootStanceState(
+            last_foot=None,
+            foot_l_panel=new_l,
+            foot_r_panel=new_r,
+            held_owner=tuple(sorted(held.items())),
+            prev_panel=None,
+            prev_single_beat=None,
+            prev_single_time=None,
+            consec_du_count=0,
+            steps_since_jump=0,
+            steps_since_hold_end=next_since_he,
+        )
+
+    panel = pressed[0]
+    next_du = state.consec_du_count + 1 if panel in (1, 2) else 0
+    delta_beats = (
+        float(step_beat) - state.prev_single_beat
+        if (step_beat is not None and state.prev_single_beat is not None)
+        else None
+    )
+    delta_times = (
+        float(step_time_sec) - state.prev_single_time
+        if (step_time_sec is not None and state.prev_single_time is not None)
+        else None
+    )
+
+    pinned = {
+        owner
+        for p_held, owner in held.items()
+        if p_held != panel and owner in ("L", "R")
+    }
+    chosen: str | None
+    if "L" in pinned and "R" not in pinned:
+        chosen = "R"
+    elif "R" in pinned and "L" not in pinned:
+        chosen = "L"
+    elif state.last_foot is not None:
+        if (
+            state.prev_panel is not None
+            and panel == state.prev_panel
+            and _is_fast_jack_repeat(panel, delta_beats, delta_times)
+        ):
+            chosen = state.last_foot
+        else:
+            chosen = "R" if state.last_foot == "L" else "L"
+    else:
+        if panel == 0:
+            chosen = "L"
+        elif panel == 3:
+            chosen = "R"
+        elif state.foot_l_panel in (0, 3) and state.foot_r_panel in (1, 2):
+            chosen = "R" if panel == state.foot_r_panel else "L"
+        elif state.foot_r_panel in (0, 3) and state.foot_l_panel in (1, 2):
+            chosen = "L" if panel == state.foot_l_panel else "R"
+        else:
+            chosen = None
+
+    new_l = panel if chosen == "L" else state.foot_l_panel
+    new_r = panel if chosen == "R" else state.foot_r_panel
+    if int(row[panel]) == 2:
+        held[panel] = chosen if chosen is not None else "?"
+
+    return FootStanceState(
+        last_foot=chosen,
+        foot_l_panel=new_l,
+        foot_r_panel=new_r,
+        held_owner=tuple(sorted(held.items())),
+        prev_panel=panel,
+        prev_single_beat=float(step_beat) if step_beat is not None else None,
+        prev_single_time=float(step_time_sec) if step_time_sec is not None else None,
+        consec_du_count=next_du,
+        steps_since_jump=next_since_jump,
+        steps_since_hold_end=next_since_he,
+    )
+
+
+def compute_causal_foot_stance(
+    codes: np.ndarray,
+    beats: np.ndarray | None = None,
+    times_sec: np.ndarray | None = None,
+) -> np.ndarray:
+    """Compute strictly causal 2-foot stance features ``(N, 15)`` prior to each step.
+
+    Args:
+        codes: 1D integer array of chart arrow codes ``(N,)`` in ``0..255``.
+        beats: Optional 1D float array of step beat positions ``(N,)``.
+        times_sec: Optional 1D float array of step timestamps in seconds ``(N,)``.
+
+    Returns:
+        Float32 array of shape ``(N, constants.FOOT_STANCE_DIM)``.
+    """
+    arr = np.asarray(codes, dtype=np.int64).reshape(-1)
+    n_steps = int(arr.shape[0])
+    beat_arr = (
+        np.asarray(beats, dtype=np.float64).reshape(-1) if beats is not None else None
+    )
+    time_arr = (
+        np.asarray(times_sec, dtype=np.float64).reshape(-1)
+        if times_sec is not None
+        else None
+    )
+    out = np.zeros((n_steps, constants.FOOT_STANCE_DIM), dtype=np.float32)
+    state = FootStanceState()
+    for t_idx in range(n_steps):
+        out[t_idx] = foot_stance_features(state)
+        b_val = float(beat_arr[t_idx]) if beat_arr is not None else None
+        t_val = float(time_arr[t_idx]) if time_arr is not None else None
+        state = update_foot_stance_state(state, int(arr[t_idx]), b_val, t_val)
+    return out
+
+
+def mirror_foot_stance_features(features: np.ndarray, mode: int) -> np.ndarray:
+    """Apply Klein-4 mirror symmetry to ``(..., 15)`` causal 2-foot stance features.
+
+    Under ``L<->R`` symmetries (``mode in {1, 3}``), swaps ``L``/``R`` foot
+    assignments (``last_foot[0:2]`` and ``foot_L_panel <-> foot_R_panel``) while
+    permuting both 4-panel one-hots via ``MIRROR_PANEL_PERMS[mode]``. Under
+    ``D<->U`` (``mode == 2``), permutes the panel axes without swapping feet.
+
+    Args:
+        features: Float array of shape ``(..., 15)``.
+        mode: Mirror symmetry id in ``{0, 1, 2, 3}``.
+
+    Returns:
+        Mirrored array with the same shape and dtype as ``features``.
+
+    Raises:
+        ValueError: If ``mode`` is not in ``MIRROR_MODES``.
+    """
+    mode_i = int(mode)
+    if mode_i not in constants.MIRROR_MODES:
+        raise ValueError(
+            f"mirror mode must be in {constants.MIRROR_MODES}, got {mode_i}"
+        )
+    if mode_i == 0:
+        return features
+    out = np.array(features, copy=True)
+    l_panel = mirror_panel_features(features[..., 3:7], mode_i)
+    r_panel = mirror_panel_features(features[..., 7:11], mode_i)
+    if mode_i in (1, 3):
+        out[..., 0] = features[..., 1]
+        out[..., 1] = features[..., 0]
+        out[..., 3:7] = r_panel
+        out[..., 7:11] = l_panel
+    else:
+        out[..., 3:7] = l_panel
+        out[..., 7:11] = r_panel
+    return out

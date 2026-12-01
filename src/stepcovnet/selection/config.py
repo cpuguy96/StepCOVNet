@@ -44,19 +44,26 @@ class SelectionDatasetConfig:
         use_mert_accent_input: Include 6 MERT-native norm, 2s contrast, attack,
             and sustain aux features preserved prior to RMS normalization.
         use_motif_input: Include causal phrase-MERT motif retrieval aux features
-            (40 dims for ``motif_version=1``, 84 dims for ``motif_version=2``).
+            (40 dims for ``motif_version=1``, 84 dims for ``motif_version>=2``).
         motif_version: Motif feature schema version (``1``: single-best audio
             match; ``2``: top-``K`` prev-aligned reranking + Klein-4 transform
-            + prev-2 alignment + shorter-lag fallback).
+            + prev-2 alignment + shorter-lag fallback; ``3``: full-``K``
+            candidate table for Motif v3 attention and K4 pointer-copy).
         motif_min_lag_beats: Minimum causal lag in beats for motif retrieval.
         motif_min_sim: Minimum phrase cosine similarity to accept a motif match.
-        motif_top_k: Candidate pool size ``K`` for Motif v2 prev-aligned
-            reranking (ignored when ``motif_version=1``).
+        motif_top_k: Candidate pool size ``K`` for Motif v2/v3 (defaults to
+            ``5`` for v1/v2 and ``8`` for v3 when omitted).
         motif_fallback_min_lag_beats: Shorter causal lag floor (e.g. ``2.0``
-            beats) queried by Motif v2 only when a step has no match at
+            beats) queried by Motif v2/v3 only when a step has no match at
             ``motif_min_lag_beats`` (``0.0`` disables fallback).
         motif_dropout_prob: Training-only probability of zeroing the motif aux
             slice per example to prevent over-reliance during free-run decoding.
+        use_foot_stance_input: Include 15-dim causal 2-foot stance aux features
+            (``last_foot``, ``foot_L_panel``, ``foot_R_panel``, ``crossed``,
+            ``consec_DU_count``, ``steps_since_jump``, ``steps_since_hold_end``).
+        use_sustain_to_next_input: Include 6-dim causal-safe sustain-to-next-step
+            MERT and multi-horizon future rhythm features (``mert_cos_mid``,
+            ``norm_ratio_mid``, ``dt_next[t..t+2]``, ``is_fast_into_gap``).
         ddcl_audio_steps: Past and future step counts for DDCL ConvLSTM branches.
         max_train_songs: Cap unique training songs (``-1`` keeps all).
         max_val_songs: Cap unique validation songs (``-1`` keeps all).
@@ -91,9 +98,11 @@ class SelectionDatasetConfig:
     motif_version: int = 1
     motif_min_lag_beats: float = 4.0
     motif_min_sim: float = 0.75
-    motif_top_k: int = constants.DEFAULT_MOTIF_TOP_K
+    motif_top_k: int | None = None
     motif_fallback_min_lag_beats: float = 2.0
     motif_dropout_prob: float = 0.0
+    use_foot_stance_input: bool = False
+    use_sustain_to_next_input: bool = False
     ddcl_audio_steps: int = constants.DDCL_AUDIO_STEPS
     max_train_songs: int = -1
     max_val_songs: int = -1
@@ -179,7 +188,14 @@ class SelectionDatasetConfig:
             raise ValueError(
                 f"motif_min_sim must be in [0, 1), got {self.motif_min_sim}"
             )
-        self.motif_top_k = int(self.motif_top_k)
+        if self.motif_top_k is None:
+            self.motif_top_k = (
+                constants.DEFAULT_MOTIF_V3_TOP_K
+                if self.motif_version >= 3
+                else constants.DEFAULT_MOTIF_TOP_K
+            )
+        else:
+            self.motif_top_k = int(self.motif_top_k)
         if self.motif_top_k < 1:
             raise ValueError(f"motif_top_k must be >= 1, got {self.motif_top_k}")
         self.motif_fallback_min_lag_beats = float(self.motif_fallback_min_lag_beats)
@@ -206,7 +222,12 @@ class SelectionDatasetConfig:
     @property
     def active_motif_top_k(self) -> int:
         """Return candidate count ``K`` used when building ``CausalMotifIndex``."""
-        return self.motif_top_k if self.motif_version >= 2 else 1
+        k = (
+            constants.DEFAULT_MOTIF_V3_TOP_K
+            if (self.motif_top_k is None and self.motif_version >= 3)
+            else int(self.motif_top_k or constants.DEFAULT_MOTIF_TOP_K)
+        )
+        return k if self.motif_version >= 2 else 1
 
     @property
     def active_motif_fallback_min_lag_beats(self) -> float | None:
@@ -233,6 +254,10 @@ class SelectionDatasetConfig:
             dim += constants.MERT_ACCENT_DIM
         if self.use_motif_input:
             dim += self.motif_feature_dim
+        if self.use_foot_stance_input:
+            dim += constants.FOOT_STANCE_DIM
+        if self.use_sustain_to_next_input:
+            dim += constants.SUSTAIN_TO_NEXT_DIM
         return dim
 
     @property
@@ -288,10 +313,57 @@ class SelectionDatasetConfig:
         return (offset, offset + self.motif_feature_dim)
 
     @property
+    def foot_stance_slice(self) -> tuple[int, int] | None:
+        """Column slice ``(start, end)`` of causal 2-foot stance aux features, or ``None``."""
+        if not self.use_foot_stance_input:
+            return None
+        offset = 2 + (1 if self.use_beat_phase else 0)
+        if self.use_hold_state_input:
+            offset += constants.N_PANELS
+        if self.use_panel_recency_input:
+            offset += constants.N_PANELS
+        if self.use_difficulty_input:
+            offset += 2
+        if self.use_density_input:
+            offset += 1
+        if self.use_mert_accent_input:
+            offset += constants.MERT_ACCENT_DIM
+        if self.use_motif_input:
+            offset += self.motif_feature_dim
+        return (offset, offset + constants.FOOT_STANCE_DIM)
+
+    @property
+    def sustain_to_next_slice(self) -> tuple[int, int] | None:
+        """Column slice ``(start, end)`` of sustain-to-next-step aux features, or ``None``."""
+        if not self.use_sustain_to_next_input:
+            return None
+        offset = 2 + (1 if self.use_beat_phase else 0)
+        if self.use_hold_state_input:
+            offset += constants.N_PANELS
+        if self.use_panel_recency_input:
+            offset += constants.N_PANELS
+        if self.use_difficulty_input:
+            offset += 2
+        if self.use_density_input:
+            offset += 1
+        if self.use_mert_accent_input:
+            offset += constants.MERT_ACCENT_DIM
+        if self.use_motif_input:
+            offset += self.motif_feature_dim
+        if self.use_foot_stance_input:
+            offset += constants.FOOT_STANCE_DIM
+        return (offset, offset + constants.SUSTAIN_TO_NEXT_DIM)
+
+    @property
     def audio_aux_indices(self) -> tuple[int, ...]:
         """Non-autoregressive aux column indices safe for bidirectional audio encoding."""
         excluded: set[int] = set()
-        for sl in (self.hold_state_slice, self.panel_recency_slice, self.motif_slice):
+        for sl in (
+            self.hold_state_slice,
+            self.panel_recency_slice,
+            self.motif_slice,
+            self.foot_stance_slice,
+        ):
             if sl is not None:
                 excluded.update(range(sl[0], sl[1]))
         return tuple(i for i in range(self.aux_dim) if i not in excluded)
@@ -433,6 +505,19 @@ class SelectionModelConfig:
             ``constants.MERT_DIM`` = ``1024``).
         ddcl_mert_hidden_dim: Hidden width for each DDCL MERT bidirectional
             LSTM branch (default ``256``).
+        use_motif_v3_attention: Enable learned multi-candidate cross-attention
+            over all ``K`` causal Motif v3 candidates (default ``False``).
+        use_motif_v3_pointer_copy: Enable causal Klein-4 pointer-generator copy
+            logit gate from Motif v3 candidates directly into 256-class logits
+            (default ``False``).
+        motif_v3_dim: Hidden projection width inside the Motif v3 candidate
+            cross-attention and pointer-copy head (default ``64``).
+        use_biaudio_encoder: Enable 2-layer bidirectional Transformer encoder
+            over non-autoregressive ``audio_aux_indices`` (strictly excluding
+            arrow/hold/foot/motif labels) fused causally into decoder steps
+            (default ``False``).
+        biaudio_layers: Layer count for the optional bidirectional audio-rhythm
+            step encoder (default ``2``).
     """
 
     model_type: str = constants.MODEL_TYPE_DDC
@@ -474,6 +559,11 @@ class SelectionModelConfig:
     history_dropout_warmup_steps: int = 2000
     mert_dim: int = constants.MERT_DIM
     ddcl_mert_hidden_dim: int = 256
+    use_motif_v3_attention: bool = False
+    use_motif_v3_pointer_copy: bool = False
+    motif_v3_dim: int = 64
+    use_biaudio_encoder: bool = False
+    biaudio_layers: int = 2
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
@@ -522,6 +612,12 @@ class SelectionModelConfig:
             raise ValueError(
                 f"ddcl_mert_hidden_dim must be >= 1, got {self.ddcl_mert_hidden_dim}"
             )
+        self.motif_v3_dim = int(self.motif_v3_dim)
+        if self.motif_v3_dim < 1:
+            raise ValueError(f"motif_v3_dim must be >= 1, got {self.motif_v3_dim}")
+        self.biaudio_layers = int(self.biaudio_layers)
+        if self.biaudio_layers < 1:
+            raise ValueError(f"biaudio_layers must be >= 1, got {self.biaudio_layers}")
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize model settings to a JSON-compatible dict.
@@ -771,3 +867,44 @@ class SelectionExperimentConfig:
         with out.open("w", encoding="utf-8") as handle:
             json.dump(self.as_dict(), handle, indent=2)
             handle.write("\n")
+
+
+def uses_motif_v3(
+    dataset_config: SelectionDatasetConfig,
+    model_config: SelectionModelConfig,
+) -> bool:
+    """Return True when Motif v3 candidate tensors and head are active.
+
+    Args:
+        dataset_config: Dataset feature configuration.
+        model_config: Model architecture configuration.
+
+    Returns:
+        True when Motif v3 candidate attention or pointer-copy is active.
+    """
+    return bool(
+        dataset_config.use_motif_input
+        and (
+            dataset_config.motif_version >= 3
+            or model_config.use_motif_v3_attention
+            or model_config.use_motif_v3_pointer_copy
+        )
+    )
+
+
+def effective_motif_top_k(
+    dataset_config: SelectionDatasetConfig,
+    model_config: SelectionModelConfig,
+) -> int:
+    """Return candidate pool size ``K`` required by ``dataset_config`` and ``model_config``.
+
+    Args:
+        dataset_config: Dataset feature configuration.
+        model_config: Model architecture configuration.
+
+    Returns:
+        Positive candidate pool size ``K``.
+    """
+    if uses_motif_v3(dataset_config, model_config):
+        return int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
+    return dataset_config.active_motif_top_k

@@ -11,11 +11,14 @@ import numpy as np
 from stepcovnet.selection import constants
 
 MERT_ACCENT_DIM = constants.MERT_ACCENT_DIM
+SUSTAIN_TO_NEXT_DIM = constants.SUSTAIN_TO_NEXT_DIM
 MOTIF_FEATURE_DIM = constants.MOTIF_FEATURE_DIM
 MOTIF_V2_FEATURE_DIM = constants.MOTIF_V2_FEATURE_DIM
+MOTIF_V3_CAND_DIM = constants.MOTIF_V3_CAND_DIM
 DEFAULT_MOTIF_MIN_LAG_BEATS = 4.0
 DEFAULT_MOTIF_MIN_SIM = 0.75
 DEFAULT_MOTIF_TOP_K = constants.DEFAULT_MOTIF_TOP_K
+DEFAULT_MOTIF_V3_TOP_K = constants.DEFAULT_MOTIF_V3_TOP_K
 DEFAULT_MOTIF_FALLBACK_MIN_LAG_BEATS = 2.0
 DEFAULT_MOTIF_FALLBACK_MIN_SIM = 0.80
 _MOTIF_PHASE_TOL = 0.05
@@ -31,10 +34,10 @@ _BAG_OF_ARROWS_16: np.ndarray = np.ascontiguousarray(
 
 
 def motif_feature_dim(version: int = 1) -> int:
-    """Return motif feature vector width for ``version`` (1 -> 40, 2 -> 84).
+    """Return motif feature vector width for ``version`` (1 -> 40, 2/3 -> 84).
 
     Args:
-        version: Motif feature schema version (``1`` or ``2``).
+        version: Motif feature schema version (``1``, ``2``, or ``3``).
 
     Returns:
         Feature vector width in float32 scalars.
@@ -45,7 +48,7 @@ def motif_feature_dim(version: int = 1) -> int:
     ver = int(version)
     if ver == 1:
         return MOTIF_FEATURE_DIM
-    if ver == 2:
+    if ver in (2, 3):
         return MOTIF_V2_FEATURE_DIM
     raise ValueError(
         f"motif version must be in {constants.VALID_MOTIF_VERSIONS}, got {version!r}"
@@ -952,3 +955,282 @@ def compute_motif_features_sequence(
         out[v_t[has_m], 80 + best_m[has_m]] = 1.0
 
     return out
+
+
+def compute_sustain_to_next_features(
+    song_audio: np.ndarray | None,
+    times_sec: np.ndarray,
+    delta_beat_prev: np.ndarray,
+    delta_beat_next: np.ndarray,
+    *,
+    radius: int = constants.DDCL_AUDIO_RADIUS,
+    hop_sec: float = constants.MEL_HOP_SEC,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
+) -> np.ndarray:
+    """Compute 6 causal-safe sustain-to-next-step and multi-horizon rhythm scalars.
+
+    Uses strictly audio and placement timings (ZERO future arrow/hold labels):
+      0. ``mert_cos_mid_z``: song-z-scored ``cos(post_mert[t], mid_mert(t, t+1))``
+      1. ``norm_ratio_mid_z``: song-z-scored ``||mid_mert(t, t+1)|| / ||post_mert[t]||``
+      2. ``dt_next_t0``: ``log1p(delta_beat_next[t]) / log1p(MAX_DELTA_BEATS)``
+      3. ``dt_next_t1``: ``log1p(delta_beat_next[t + 1]) / log1p(MAX_DELTA_BEATS)``
+      4. ``dt_next_t2``: ``log1p(delta_beat_next[t + 2]) / log1p(MAX_DELTA_BEATS)``
+      5. ``is_fast_into_gap``: ``1.0`` iff ``0 < dt_prev[t] <= 0.26`` and
+         ``dt_next[t] >= 0.75``
+
+    Args:
+        song_audio: 100 Hz audio array ``(F, D)`` or ``(F, ...)``, or ``None``.
+        times_sec: Sorted step timestamps in seconds, shape ``(N,)``.
+        delta_beat_prev: Beat gap since previous step, shape ``(N,)``.
+        delta_beat_next: Beat gap to next step, shape ``(N,)``.
+        radius: Frame radius for post-onset MERT window.
+        hop_sec: Frame hop in seconds (default ``0.01`` = 100 Hz).
+        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        corruption_seed: Deterministic RNG seed when ``audio_corruption="shuffle"``.
+
+    Returns:
+        Float32 array of shape ``(N, constants.SUSTAIN_TO_NEXT_DIM)``.
+
+    Raises:
+        ValueError: If ``audio_corruption`` is invalid.
+    """
+    mode = str(audio_corruption).strip().lower()
+    if mode not in constants.VALID_GROUNDING_MODES:
+        raise ValueError(
+            f"audio_corruption must be in {constants.VALID_GROUNDING_MODES}, "
+            f"got {audio_corruption!r}"
+        )
+    times = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    dp = np.asarray(delta_beat_prev, dtype=np.float32).reshape(-1)
+    dn = np.asarray(delta_beat_next, dtype=np.float32).reshape(-1)
+    n_steps = int(times.shape[0])
+    out = np.zeros((n_steps, SUSTAIN_TO_NEXT_DIM), dtype=np.float32)
+    if n_steps == 0:
+        return out
+
+    denom = float(np.log1p(constants.MAX_DELTA_BEATS))
+    dn_clipped = np.clip(dn, 0.0, constants.MAX_DELTA_BEATS)
+    dn_scaled = (np.log1p(dn_clipped) / denom).astype(np.float32)
+    out[:, 2] = dn_scaled
+    if n_steps > 1:
+        out[:-1, 3] = dn_scaled[1:]
+    if n_steps > 2:
+        out[:-2, 4] = dn_scaled[2:]
+    out[:, 5] = ((dp > 0.0) & (dp <= 0.26) & (dn >= 0.75)).astype(np.float32)
+
+    if (
+        n_steps <= 1
+        or song_audio is None
+        or song_audio.shape[0] == 0
+        or mode == constants.GROUNDING_ZEROS
+    ):
+        return out
+
+    sa = np.asarray(song_audio, dtype=np.float32)
+    n_frames = int(sa.shape[0])
+    flat_frames = sa.reshape(n_frames, -1)
+
+    center_idx = np.clip(
+        np.rint(times[:-1] / float(hop_sec)).astype(np.int64),
+        0,
+        n_frames - 1,
+    )
+    r = max(1, int(radius))
+    post_off = np.arange(0, r + 1, dtype=np.int64)
+    post_grid = np.clip(
+        center_idx[:, np.newaxis] + post_off[np.newaxis, :], 0, n_frames - 1
+    )
+    post_vec = flat_frames[post_grid].mean(axis=1)
+
+    mid_times = 0.5 * (times[:-1] + times[1:])
+    mid_idx = np.clip(
+        np.rint(mid_times / float(hop_sec)).astype(np.int64),
+        0,
+        n_frames - 1,
+    )
+    mid_off = np.arange(-2, 3, dtype=np.int64)
+    mid_grid = np.clip(mid_idx[:, np.newaxis] + mid_off[np.newaxis, :], 0, n_frames - 1)
+    mid_vec = flat_frames[mid_grid].mean(axis=1)
+
+    norm_post = np.linalg.norm(post_vec, axis=-1)
+    norm_mid = np.linalg.norm(mid_vec, axis=-1)
+    cos_mid = np.clip(
+        np.sum(post_vec * mid_vec, axis=-1) / np.maximum(norm_post * norm_mid, 1e-6),
+        -1.0,
+        1.0,
+    )
+    ratio_mid = norm_mid / np.maximum(norm_post, 1e-6)
+
+    out[:-1, 0] = _clipped_zscore(cos_mid)
+    out[:-1, 1] = _clipped_zscore(ratio_mid)
+    if mode == constants.GROUNDING_SHUFFLE and n_steps > 1:
+        rng = np.random.default_rng(int(corruption_seed))
+        perm = rng.permutation(n_steps)
+        out[:, :2] = out[perm, :2].copy()
+    return out
+
+
+def motif_v3_candidates_for_step(
+    t_idx: int,
+    past_arrow_codes: np.ndarray | Sequence[int],
+    motif_index: CausalMotifIndex,
+    *,
+    min_sim: float = DEFAULT_MOTIF_MIN_SIM,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build all-``K`` causal Motif v3 candidate features and K4 copy targets.
+
+    Features per candidate ``k in 0..K-1`` (``MOTIF_V3_CAND_DIM = 55``):
+      - ``[0]``: ``cand_valid`` (``1.0`` iff ``0 <= j < t_idx``)
+      - ``[1]``: ``sim_scaled``
+      - ``[2]``: ``lag_scaled``
+      - ``[3]``: ``rank_score = 1.0 - k / K``
+      - ``[4:7]``: ``[has_prev1, has_prev2, has_prev3]``
+      - ``[7:11]``: ``prev1`` Klein-4 alignment masks for ``m in 0..3``
+      - ``[11:15]``: ``prev2`` Klein-4 alignment masks for ``m in 0..3``
+      - ``[15:19]``: ``prev3`` Klein-4 alignment masks for ``m in 0..3``
+      - ``[19:22]``: ``[prev1_same_kind, prev2_same_kind, prev3_same_kind]``
+      - ``[22:38]``: 16-dim bag-of-arrows for ``arrow[j]``
+      - ``[38]``: ``has_next`` (``1.0`` iff ``j + 1 < t_idx`` — strictly causal!)
+      - ``[39:55]``: 16-dim bag-of-arrows for ``arrow[j + 1]`` when ``j + 1 < t_idx``
+
+    Args:
+        t_idx: Current step index ``t``.
+        past_arrow_codes: Previously placed/generated arrow codes covering
+            ``[0 .. t_idx - 1]``.
+        motif_index: Precomputed :class:`CausalMotifIndex` for this chart.
+        min_sim: Similarity floor used to normalize ``sim_scaled``.
+
+    Returns:
+        Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
+        ``(K, 55)`` float32, ``(K, 4)`` int64, and ``(K,)`` bool.
+    """
+    cand_idx_all, cand_sim_all, cand_lag_all = _candidate_tables(motif_index)
+    k_cap = int(cand_idx_all.shape[1])
+    cand_feats = np.zeros((k_cap, MOTIF_V3_CAND_DIM), dtype=np.float32)
+    cand_targets = np.zeros((k_cap, 4), dtype=np.int64)
+    cand_valid = np.zeros((k_cap,), dtype=bool)
+    n_past = len(past_arrow_codes)
+    if t_idx <= 0 or n_past <= 0:
+        return cand_feats, cand_targets, cand_valid
+
+    for k in range(k_cap):
+        jk = int(cand_idx_all[t_idx, k])
+        if jk < 0 or jk >= t_idx or jk >= n_past:
+            continue
+        cand_valid[k] = True
+        code_j = int(past_arrow_codes[jk])
+        cand_targets[k] = constants.MIRROR_TABLES[:, code_j]
+        cand_feats[k, 0] = 1.0
+        cand_feats[k, 1] = _scale_sim(float(cand_sim_all[t_idx, k]), min_sim)
+        cand_feats[k, 2] = _scale_lag(float(cand_lag_all[t_idx, k]))
+        cand_feats[k, 3] = 1.0 - float(k) / float(max(1, k_cap))
+
+        for off_idx, offset in enumerate((1, 2, 3)):
+            if t_idx >= offset and jk >= offset and (t_idx - offset) < n_past:
+                pt = int(past_arrow_codes[t_idx - offset])
+                pj = int(past_arrow_codes[jk - offset])
+                cand_feats[k, 4 + off_idx] = 1.0
+                base = 7 + off_idx * 4
+                for m in range(4):
+                    if pt == int(constants.MIRROR_TABLES[m, pj]):
+                        cand_feats[k, base + m] = 1.0
+                if int(constants.ARROW_TO_NOTE_KIND[pt]) == int(
+                    constants.ARROW_TO_NOTE_KIND[pj]
+                ):
+                    cand_feats[k, 19 + off_idx] = 1.0
+
+        cand_feats[k, 22:38] = constants.BAG_OF_ARROWS_TABLE[code_j, :16]
+        if (jk + 1) < t_idx and (jk + 1) < n_past:
+            code_j_next = int(past_arrow_codes[jk + 1])
+            cand_feats[k, 38] = 1.0
+            cand_feats[k, 39:55] = constants.BAG_OF_ARROWS_TABLE[code_j_next, :16]
+    return cand_feats, cand_targets, cand_valid
+
+
+def compute_motif_v3_candidates_sequence(
+    arrow_codes: np.ndarray,
+    motif_index: CausalMotifIndex,
+    *,
+    min_sim: float = DEFAULT_MOTIF_MIN_SIM,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vectorized all-``K`` causal Motif v3 candidate features and K4 targets.
+
+    Produces bit-exact outputs to calling :func:`motif_v3_candidates_for_step`
+    across ``t = 0 .. N - 1``.
+
+    Args:
+        arrow_codes: Int64 chart arrow sequence of shape ``(N,)`` (already
+            mirrored if training with mirror augmentation).
+        motif_index: Precomputed :class:`CausalMotifIndex` for this chart.
+        min_sim: Similarity floor used to normalize ``sim_scaled``.
+
+    Returns:
+        Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
+        ``(N, K, 55)`` float32, ``(N, K, 4)`` int64, and ``(N, K)`` bool.
+    """
+    codes = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
+    n_steps = int(codes.shape[0])
+    c_idx, c_sim, c_lag = _candidate_tables(motif_index)
+    k_cap = int(c_idx.shape[1])
+
+    cand_feats = np.zeros((n_steps, k_cap, MOTIF_V3_CAND_DIM), dtype=np.float32)
+    cand_targets = np.zeros((n_steps, k_cap, 4), dtype=np.int64)
+    cand_valid = np.zeros((n_steps, k_cap), dtype=bool)
+    if n_steps <= 1:
+        return cand_feats, cand_targets, cand_valid
+
+    idx = np.arange(n_steps, dtype=np.int64)[:, np.newaxis]
+    valid = (c_idx >= 0) & (c_idx < idx)
+    if not np.any(valid):
+        return cand_feats, cand_targets, cand_valid
+
+    cand_valid[:] = valid
+    safe_j = np.where(valid, c_idx, 0)
+    code_j = codes[safe_j]
+    k4_targets = constants.MIRROR_TABLES[:, code_j].transpose(1, 2, 0)
+    cand_targets[:] = np.where(valid[..., np.newaxis], k4_targets, 0)
+
+    denom = max(1.0 - float(min_sim), 1e-6)
+    sim_scaled = np.clip((c_sim - float(min_sim)) / denom, 0.0, 1.0).astype(np.float32)
+    lag_scaled = np.clip(
+        np.log1p(np.maximum(0.0, c_lag)) / np.log1p(256.0), 0.0, 1.0
+    ).astype(np.float32)
+    rank_vals = (1.0 - np.arange(k_cap, dtype=np.float32) / float(max(1, k_cap)))[
+        np.newaxis, :
+    ]
+
+    cand_feats[..., 0] = valid.astype(np.float32)
+    cand_feats[..., 1] = np.where(valid, sim_scaled, 0.0)
+    cand_feats[..., 2] = np.where(valid, lag_scaled, 0.0)
+    cand_feats[..., 3] = np.where(valid, rank_vals, 0.0)
+
+    for off_idx, offset in enumerate((1, 2, 3)):
+        can_po = valid & (idx >= offset) & (c_idx >= offset)
+        if not np.any(can_po):
+            continue
+        safe_t = np.maximum(idx - offset, 0)
+        safe_jp = np.maximum(c_idx - offset, 0)
+        pt = codes[safe_t]
+        pj = codes[safe_jp]
+        cand_feats[..., 4 + off_idx] = can_po.astype(np.float32)
+        base = 7 + off_idx * 4
+        for m in range(4):
+            match_m = can_po & (pt == constants.MIRROR_TABLES[m, pj])
+            cand_feats[..., base + m] = match_m.astype(np.float32)
+        same_k = can_po & (
+            constants.ARROW_TO_NOTE_KIND[pt] == constants.ARROW_TO_NOTE_KIND[pj]
+        )
+        cand_feats[..., 19 + off_idx] = same_k.astype(np.float32)
+
+    bag_j = constants.BAG_OF_ARROWS_TABLE[code_j, :16]
+    cand_feats[..., 22:38] = np.where(valid[..., np.newaxis], bag_j, 0.0)
+
+    has_next = valid & ((c_idx + 1) < idx)
+    if np.any(has_next):
+        safe_j_next = np.where(has_next, c_idx + 1, 0)
+        bag_j_next = constants.BAG_OF_ARROWS_TABLE[codes[safe_j_next], :16]
+        cand_feats[..., 38] = has_next.astype(np.float32)
+        cand_feats[..., 39:55] = np.where(has_next[..., np.newaxis], bag_j_next, 0.0)
+
+    return cand_feats, cand_targets, cand_valid

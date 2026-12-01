@@ -38,6 +38,8 @@ def _iter_prefetched_batches(
     include_future_rhythm: bool = False,
     include_step_audio: bool = True,
     teacher_bundle: datasets.TeacherKdBundle | None = None,
+    include_motif_v3: bool = False,
+    motif_v3_top_k: int | None = None,
     pin_memory: bool,
     prefetch_size: int = 4,
 ) -> Iterator[dict[str, torch.Tensor]]:
@@ -58,6 +60,8 @@ def _iter_prefetched_batches(
         include_step_audio: Include per-step raw audio windows in sequence
             batches (disabled for ``ddc_lstm``, which only consumes ``aux``).
         teacher_bundle: Optional offline teacher KD bundle for distillation.
+        include_motif_v3: Include Motif v3 candidate tensors when enabled.
+        motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
         pin_memory: Pin host tensors for faster async H2D copies on CUDA.
         prefetch_size: Maximum queued batches ahead of the GPU loop.
 
@@ -85,6 +89,8 @@ def _iter_prefetched_batches(
                         chart_weights=train_weights,
                         include_future_rhythm=include_future_rhythm,
                         teacher_bundle=teacher_bundle,
+                        include_motif_v3=include_motif_v3,
+                        motif_v3_top_k=motif_v3_top_k,
                     )
                     if is_ddcl
                     else datasets.sample_sequence_batch(
@@ -94,6 +100,8 @@ def _iter_prefetched_batches(
                         chart_weights=train_weights,
                         include_step_audio=include_step_audio,
                         teacher_bundle=teacher_bundle,
+                        include_motif_v3=include_motif_v3,
+                        motif_v3_top_k=motif_v3_top_k,
                     )
                 )
                 tensors = {
@@ -282,6 +290,7 @@ def _forward_step_loss(
     valid_t: torch.Tensor | None,
     aud_t: torch.Tensor | None,
     teacher_probs_t: torch.Tensor | None,
+    motif_cand_kwargs: dict[str, torch.Tensor] | None = None,
     mc_cfg: config.SelectionModelConfig,
     run_cfg: config.SelectionRunConfig,
     global_step: int,
@@ -298,10 +307,11 @@ def _forward_step_loss(
         step_aux_t: Decoder step-stream auxiliary tensor (with history dropout).
         targets_t: Ground-truth target class indices on target device.
         ddcl_kwargs: Optional DDCL audio/future-rhythm keyword tensors.
-        valid_t: Optional ITGPT validity mask on target device.
+        valid_t: Optional validity mask on target device.
         aud_t: Optional ITGPT step audio tensor on target device.
         teacher_probs_t: Optional offline teacher class distributions on target
             device for KD KL regularization.
+        motif_cand_kwargs: Optional Motif v3 candidate keyword tensors.
         mc_cfg: Model configuration.
         run_cfg: Run configuration.
         global_step: Current global optimizer step.
@@ -311,8 +321,9 @@ def _forward_step_loss(
         Tuple ``(logits, total_loss, step0_loss)``.
     """
     panel_aux_w = float(run_cfg.panel_aux_loss_weight)
+    cand_kw = motif_cand_kwargs or {}
     if is_ddcl:
-        out = train_model(prev_t, aux_t, **ddcl_kwargs)
+        out = train_model(prev_t, aux_t, **ddcl_kwargs, **cand_kw)
         t_loss, s0_loss = losses.compute_selection_loss(
             out["logits"],
             targets_t,
@@ -326,6 +337,7 @@ def _forward_step_loss(
             step_audio=aud_t,
             valid_mask=valid_t,
             return_future=(mc_cfg.prophetnet_horizons > 1),
+            **cand_kw,
         )
         h_weights = losses.prophetnet_horizon_weights(
             global_step,
@@ -341,7 +353,10 @@ def _forward_step_loss(
             label_smoothing=run_cfg.label_smoothing,
         )
     else:
-        out = train_model(prev_t, aux_t)
+        ddc_kw: dict[str, Any] = dict(cand_kw)
+        if mc_cfg.use_biaudio_encoder and valid_t is not None:
+            ddc_kw["valid_mask"] = valid_t
+        out = train_model(prev_t, aux_t, **ddc_kw)
         t_loss, s0_loss = losses.compute_selection_loss(
             out["logits"],
             targets_t,
@@ -516,6 +531,8 @@ def train_selection(
     rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
     is_ddcl = mc_cfg.model_type == constants.MODEL_TYPE_DDCL
     is_itgpt = mc_cfg.model_type == constants.MODEL_TYPE_ITGPT
+    include_motif_v3 = config.uses_motif_v3(ds_cfg, mc_cfg)
+    motif_v3_k = config.effective_motif_top_k(ds_cfg, mc_cfg)
     pin_mem = target_device.type == "cuda"
     rdrop_w = float(run_cfg.rdrop_kl_weight)
 
@@ -547,12 +564,26 @@ def train_selection(
                 include_future_rhythm=mc_cfg.use_ddcl_future_rhythm,
                 include_step_audio=is_itgpt,
                 teacher_bundle=teacher_bundle,
+                include_motif_v3=include_motif_v3,
+                motif_v3_top_k=motif_v3_k,
                 pin_memory=pin_mem,
             )
             for batch in batch_iter:
                 prev_t = batch["prev_tokens"].to(target_device, non_blocking=True)
                 aux_t = batch["aux"].to(target_device, non_blocking=True)
                 targets_t = batch["targets"].to(target_device, non_blocking=True)
+
+                motif_cand_kwargs: dict[str, torch.Tensor] = {}
+                if "motif_cand_feats" in batch:
+                    motif_cand_kwargs["motif_cand_feats"] = batch[
+                        "motif_cand_feats"
+                    ].to(target_device, non_blocking=True)
+                    motif_cand_kwargs["motif_cand_targets"] = batch[
+                        "motif_cand_targets"
+                    ].to(target_device, non_blocking=True)
+                    motif_cand_kwargs["motif_cand_valid"] = batch[
+                        "motif_cand_valid"
+                    ].to(target_device, non_blocking=True)
 
                 motif_sl = ds_cfg.motif_slice
                 if motif_sl is not None and ds_cfg.motif_dropout_prob > 0.0:
@@ -562,6 +593,22 @@ def train_selection(
                     ).to(aux_t.dtype)
                     aux_t = aux_t.clone()
                     aux_t[:, :, motif_sl[0] : motif_sl[1]] *= m_keep
+                    if "motif_cand_feats" in motif_cand_kwargs:
+                        cf = motif_cand_kwargs["motif_cand_feats"]
+                        cv = motif_cand_kwargs["motif_cand_valid"]
+                        if cf.ndim == 4:
+                            motif_cand_kwargs["motif_cand_feats"] = (
+                                cf * m_keep.unsqueeze(-1)
+                            )
+                            motif_cand_kwargs["motif_cand_valid"] = cv & m_keep.bool()
+                        else:
+                            m_keep_2d = m_keep.squeeze(-1)
+                            motif_cand_kwargs["motif_cand_feats"] = (
+                                cf * m_keep_2d.unsqueeze(-1)
+                            )
+                            motif_cand_kwargs["motif_cand_valid"] = (
+                                cv & m_keep_2d.bool()
+                            )
 
                 step_aux_t = aux_t
                 if is_itgpt and mc_cfg.history_dropout_max > 0.0:
@@ -577,6 +624,13 @@ def train_selection(
                         drop_mask = drop_mask & (prev_t != constants.START_TOKEN_ID)
                         prev_t = prev_t.masked_fill(drop_mask, constants.START_TOKEN_ID)
                         step_aux_t = aux_t.masked_fill(drop_mask.unsqueeze(-1), 0.0)
+                        if "motif_cand_feats" in motif_cand_kwargs:
+                            motif_cand_kwargs["motif_cand_feats"] = motif_cand_kwargs[
+                                "motif_cand_feats"
+                            ].masked_fill(drop_mask[:, :, None, None], 0.0)
+                            motif_cand_kwargs["motif_cand_valid"] = motif_cand_kwargs[
+                                "motif_cand_valid"
+                            ] & (~drop_mask.unsqueeze(-1))
 
                 ddcl_kwargs: dict[str, Any] = {}
                 if is_ddcl:
@@ -598,7 +652,7 @@ def train_selection(
                         )
                 valid_t = (
                     batch["valid_mask"].to(target_device, non_blocking=True)
-                    if is_itgpt
+                    if (is_itgpt or (not is_ddcl and mc_cfg.use_biaudio_encoder))
                     else None
                 )
                 aud_t: torch.Tensor | None = None
@@ -631,6 +685,7 @@ def train_selection(
                             valid_t=valid_t,
                             aud_t=aud_t,
                             teacher_probs_t=teacher_probs_t,
+                            motif_cand_kwargs=motif_cand_kwargs,
                             mc_cfg=mc_cfg,
                             run_cfg=run_cfg,
                             global_step=global_step,
@@ -648,6 +703,7 @@ def train_selection(
                             valid_t=valid_t,
                             aud_t=aud_t,
                             teacher_probs_t=teacher_probs_t,
+                            motif_cand_kwargs=motif_cand_kwargs,
                             mc_cfg=mc_cfg,
                             run_cfg=run_cfg,
                             global_step=global_step,
@@ -669,6 +725,7 @@ def train_selection(
                             valid_t=valid_t,
                             aud_t=aud_t,
                             teacher_probs_t=teacher_probs_t,
+                            motif_cand_kwargs=motif_cand_kwargs,
                             mc_cfg=mc_cfg,
                             run_cfg=run_cfg,
                             global_step=global_step,

@@ -28,6 +28,216 @@ def _init_module(module: nn.Module) -> None:
             nn.init.zeros_(module.bias)
 
 
+class MotifV3CandidateHead(nn.Module):
+    """Multi-candidate cross-attention + optional causal K4 pointer-copy gate.
+
+    Consumes all ``K`` causal Motif v3 candidates per step and fuses a learned
+    candidate context into the decoder hidden state, optionally adding a
+    gated Klein-4 pointer-copy distribution over ``256`` arrow classes.
+
+    Args:
+        hidden_dim: Decoder hidden feature dimension.
+        cand_dim: Per-candidate feature width (default ``55``).
+        v3_dim: Internal projection width for candidate attention/scoring.
+        n_heads: Preferred attention head count (auto-adjusted to divide ``v3_dim``).
+        dropout: Dropout probability inside candidate MLP and attention output.
+        use_attention: Enable multi-head candidate cross-attention residual.
+        use_pointer_copy: Enable causal Klein-4 pointer-copy logit gate.
+    """
+
+    def __init__(
+        self,
+        *,
+        hidden_dim: int,
+        cand_dim: int = constants.MOTIF_V3_CAND_DIM,
+        v3_dim: int = 64,
+        n_heads: int = 4,
+        dropout: float = 0.1,
+        use_attention: bool = True,
+        use_pointer_copy: bool = False,
+    ) -> None:
+        super().__init__()
+        self.hidden_dim = int(hidden_dim)
+        self.cand_dim = int(cand_dim)
+        self.v3_dim = max(8, int(v3_dim))
+        self.use_attention = bool(use_attention)
+        self.use_pointer_copy = bool(use_pointer_copy)
+
+        heads = max(1, min(int(n_heads), self.v3_dim))
+        while self.v3_dim % heads != 0:
+            heads -= 1
+        self.n_heads = heads
+        self.head_dim = self.v3_dim // self.n_heads
+
+        self.h_norm = nn.LayerNorm(self.hidden_dim)
+        self.cand_mlp = nn.Sequential(
+            nn.Linear(self.cand_dim, self.v3_dim),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+            nn.Linear(self.v3_dim, self.v3_dim),
+            nn.LayerNorm(self.v3_dim),
+        )
+        for layer in self.cand_mlp:
+            _init_module(layer)
+
+        self.q_proj: nn.Linear | None = None
+        self.k_proj: nn.Linear | None = None
+        self.v_proj: nn.Linear | None = None
+        self.cand_bias: nn.Linear | None = None
+        self.out_proj: nn.Linear | None = None
+        self.attn_drop: nn.Dropout | None = None
+        self.attn_out_norm: nn.LayerNorm | None = None
+        self.attn_gate: nn.Linear | None = None
+        if self.use_attention:
+            self.q_proj = nn.Linear(self.hidden_dim, self.v3_dim)
+            self.k_proj = nn.Linear(self.v3_dim, self.v3_dim)
+            self.v_proj = nn.Linear(self.v3_dim, self.v3_dim)
+            self.cand_bias = nn.Linear(self.v3_dim, self.n_heads)
+            self.out_proj = nn.Linear(self.v3_dim, self.hidden_dim)
+            self.attn_drop = nn.Dropout(float(dropout))
+            self.attn_out_norm = nn.LayerNorm(self.hidden_dim)
+            attn_gate = nn.Linear(self.hidden_dim, self.hidden_dim)
+            for layer in (
+                self.q_proj,
+                self.k_proj,
+                self.v_proj,
+                self.cand_bias,
+                self.out_proj,
+            ):
+                _init_module(layer)
+            nn.init.zeros_(attn_gate.weight)
+            nn.init.zeros_(attn_gate.bias)
+            self.attn_gate = attn_gate
+
+        self.copy_h_proj: nn.Linear | None = None
+        self.copy_c_proj: nn.Linear | None = None
+        self.copy_k4_head: nn.Linear | None = None
+        self.copy_gate_proj: nn.Linear | None = None
+        self.copy_scale: nn.Parameter | None = None
+        if self.use_pointer_copy:
+            self.copy_h_proj = nn.Linear(self.hidden_dim, self.v3_dim)
+            self.copy_c_proj = nn.Linear(self.v3_dim, self.v3_dim)
+            self.copy_k4_head = nn.Linear(self.v3_dim, 4)
+            copy_gate_proj = nn.Linear(self.hidden_dim, 1)
+            self.copy_scale = nn.Parameter(torch.tensor(0.5, dtype=torch.float32))
+            for layer in (self.copy_h_proj, self.copy_c_proj, self.copy_k4_head):
+                _init_module(layer)
+            nn.init.zeros_(copy_gate_proj.weight)
+            nn.init.constant_(copy_gate_proj.bias, -1.0)
+            self.copy_gate_proj = copy_gate_proj
+
+    def forward(
+        self,
+        h: torch.Tensor,
+        cand_feats: torch.Tensor,
+        cand_targets: torch.Tensor | None = None,
+        cand_valid: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Attend over ``K`` candidates and optionally emit a K4 copy logit delta.
+
+        Args:
+            h: Decoder hidden states ``(B, L, hidden_dim)``.
+            cand_feats: Candidate features ``(B, L, K, cand_dim)``.
+            cand_targets: Optional K4 arrow targets ``(B, L, K, 4)`` int64.
+            cand_valid: Optional boolean validity mask ``(B, L, K)``.
+
+        Returns:
+            Tuple ``(h_enhanced, copy_logit_delta)`` with shapes
+            ``(B, L, hidden_dim)`` and ``(B, L, 256)`` float32.
+        """
+        b, seq_len, k_cap, _ = cand_feats.shape
+        valid = (
+            cand_valid.to(torch.bool)
+            if cand_valid is not None
+            else (cand_feats[..., 0] > 0.5)
+        )
+        has_any = valid.any(dim=-1, keepdim=True)  # (B, L, 1)
+        has_any_f = has_any.to(h.dtype)
+
+        safe_valid = valid.clone()
+        if k_cap > 0:
+            safe_valid[..., 0] = safe_valid[..., 0] | (~has_any[..., 0])
+
+        h_normed = self.h_norm(h)
+        c_emb = self.cand_mlp(cand_feats.to(h.dtype))
+
+        h_out = h
+        if self.use_attention:
+            assert (
+                self.q_proj is not None
+                and self.k_proj is not None
+                and self.v_proj is not None
+                and self.cand_bias is not None
+                and self.out_proj is not None
+                and self.attn_drop is not None
+                and self.attn_out_norm is not None
+                and self.attn_gate is not None
+            )
+            q = self.q_proj(h_normed).view(b, seq_len, self.n_heads, 1, self.head_dim)
+            k = (
+                self.k_proj(c_emb)
+                .view(b, seq_len, k_cap, self.n_heads, self.head_dim)
+                .permute(0, 1, 3, 2, 4)
+            )
+            v = (
+                self.v_proj(c_emb)
+                .view(b, seq_len, k_cap, self.n_heads, self.head_dim)
+                .permute(0, 1, 3, 2, 4)
+            )
+            scores = torch.matmul(q, k.transpose(-2, -1)).squeeze(-2) / math.sqrt(
+                float(self.head_dim)
+            )
+            scores = scores + self.cand_bias(c_emb).permute(0, 1, 3, 2)
+            scores = scores.masked_fill(~safe_valid[:, :, None, :], -1e4)
+            attn = torch.softmax(scores.float(), dim=-1).to(h.dtype)
+            attn = attn * valid[:, :, None, :].to(h.dtype)
+            ctx = (
+                torch.matmul(attn.unsqueeze(-2), v)
+                .squeeze(-2)
+                .reshape(b, seq_len, self.v3_dim)
+            )
+            attn_out = self.attn_out_norm(self.attn_drop(self.out_proj(ctx)))
+            gate = torch.sigmoid(self.attn_gate(h_normed)) * has_any_f
+            h_out = h + gate * attn_out
+
+        copy_delta = h.new_zeros(
+            (b, seq_len, constants.N_ARROW_CLASSES), dtype=torch.float32
+        )
+        if self.use_pointer_copy and cand_targets is not None and k_cap > 0:
+            assert (
+                self.copy_h_proj is not None
+                and self.copy_c_proj is not None
+                and self.copy_k4_head is not None
+                and self.copy_gate_proj is not None
+                and self.copy_scale is not None
+            )
+            pair = nn_func.gelu(
+                self.copy_h_proj(h_normed).unsqueeze(2) + self.copy_c_proj(c_emb)
+            )
+            k4_logits = self.copy_k4_head(pair).masked_fill(
+                ~safe_valid[..., None], -1e4
+            )
+            k4_probs = torch.softmax(
+                k4_logits.float().reshape(b, seq_len, k_cap * 4), dim=-1
+            )
+            k4_probs = k4_probs * valid.float().repeat_interleave(4, dim=-1)
+            flat_targets = (
+                cand_targets.to(torch.long)
+                .clamp(0, constants.N_ARROW_CLASSES - 1)
+                .reshape(b, seq_len, k_cap * 4)
+            )
+            copy_dist = k4_probs.new_zeros((b, seq_len, constants.N_ARROW_CLASSES))
+            copy_dist = copy_dist.scatter_add(-1, flat_targets, k4_probs)
+            copy_gate = (
+                nn_func.softplus(self.copy_scale.float())
+                * torch.sigmoid(self.copy_gate_proj(h_out).float())
+                * has_any.float()
+            )
+            copy_delta = copy_gate * copy_dist
+
+        return h_out, copy_delta
+
+
 class DdcSelectionModel(nn.Module):
     """Paper-faithful DDC conditional LSTM step selector (`donahue2017ddc` §4.4).
 
@@ -38,6 +248,9 @@ class DdcSelectionModel(nn.Module):
 
     Attributes:
         bag_table: Registered buffer holding the ``(258, 17)`` bag-of-arrows table.
+        audio_aux_idx: Non-persistent buffer of non-autoregressive aux indices.
+        audio_aux_idx: Non-persistent buffer of non-autoregressive aux indices
+            used when ``use_biaudio_encoder=True``.
 
     Args:
         aux_dim: Number of per-step scalar auxiliary features.
@@ -48,9 +261,17 @@ class DdcSelectionModel(nn.Module):
         use_aux_head_skip: When True, add a per-step causal residual MLP
             projecting ``aux`` directly into ``lstm_units`` before ``head``.
         aux_head_skip_dim: Hidden width of the optional ``aux_head_skip`` MLP.
+        use_motif_v3_attention: Enable Motif v3 multi-candidate cross-attention.
+        use_motif_v3_pointer_copy: Enable Motif v3 causal K4 pointer-copy gate.
+        motif_v3_dim: Hidden width inside :class:`MotifV3CandidateHead`.
+        use_biaudio_encoder: Enable bidirectional Transformer over
+            ``audio_aux_indices`` fused causally before ``head``.
+        biaudio_layers: Layer count for the bidirectional audio-rhythm encoder.
+        audio_aux_indices: Non-autoregressive aux column indices.
     """
 
     bag_table: torch.Tensor
+    audio_aux_idx: torch.Tensor
 
     def __init__(
         self,
@@ -62,6 +283,12 @@ class DdcSelectionModel(nn.Module):
         use_bag_of_arrows: bool = True,
         use_aux_head_skip: bool = False,
         aux_head_skip_dim: int = 128,
+        use_motif_v3_attention: bool = False,
+        use_motif_v3_pointer_copy: bool = False,
+        motif_v3_dim: int = 64,
+        use_biaudio_encoder: bool = False,
+        biaudio_layers: int = 2,
+        audio_aux_indices: tuple[int, ...] | None = None,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -71,6 +298,21 @@ class DdcSelectionModel(nn.Module):
         self.use_bag_of_arrows = bool(use_bag_of_arrows)
         self.use_aux_head_skip = bool(use_aux_head_skip)
         self.aux_head_skip_dim = int(aux_head_skip_dim)
+        self.use_motif_v3_attention = bool(use_motif_v3_attention)
+        self.use_motif_v3_pointer_copy = bool(use_motif_v3_pointer_copy)
+        self.use_biaudio_encoder = bool(use_biaudio_encoder)
+
+        resolved_audio_aux = (
+            tuple(int(i) for i in audio_aux_indices)
+            if audio_aux_indices is not None
+            else tuple(range(self.aux_dim))
+        )
+        self._slice_audio_aux = resolved_audio_aux != tuple(range(self.aux_dim))
+        self.register_buffer(
+            "audio_aux_idx",
+            torch.tensor(resolved_audio_aux, dtype=torch.long),
+            persistent=False,
+        )
 
         if self.use_bag_of_arrows:
             self.register_buffer(
@@ -106,6 +348,36 @@ class DdcSelectionModel(nn.Module):
             self.aux_head_skip.apply(_init_module)
         else:
             self.aux_head_skip = None
+
+        self.biaudio_encoder: BidirectionalAudioRhythmEncoder | None = None
+        self.biaudio_proj: nn.Linear | None = None
+        self.biaudio_gate: nn.Parameter | None = None
+        self.biaudio_drop: nn.Dropout | None = None
+        if self.use_biaudio_encoder:
+            d_bi = max(32, self.lstm_units)
+            self.biaudio_encoder = BidirectionalAudioRhythmEncoder(
+                audio_aux_dim=len(resolved_audio_aux),
+                d_model=d_bi,
+                n_heads=4,
+                n_layers=int(biaudio_layers),
+                dropout=min(0.2, self.dropout_rate),
+            )
+            self.biaudio_proj = nn.Linear(d_bi, self.lstm_units)
+            self.biaudio_gate = nn.Parameter(torch.full((self.lstm_units,), 0.1))
+            self.biaudio_drop = nn.Dropout(self.dropout_rate)
+            _init_module(self.biaudio_proj)
+
+        self.motif_v3_head: MotifV3CandidateHead | None = (
+            MotifV3CandidateHead(
+                hidden_dim=self.lstm_units,
+                v3_dim=int(motif_v3_dim),
+                dropout=min(0.2, self.dropout_rate),
+                use_attention=self.use_motif_v3_attention,
+                use_pointer_copy=self.use_motif_v3_pointer_copy,
+            )
+            if (self.use_motif_v3_attention or self.use_motif_v3_pointer_copy)
+            else None
+        )
         self.head = nn.Linear(self.lstm_units, constants.N_ARROW_CLASSES)
         _init_module(self.head)
 
@@ -116,12 +388,38 @@ class DdcSelectionModel(nn.Module):
         assert self.token_emb is not None
         return self.token_emb(toks)
 
+    def encode_biaudio_context(
+        self,
+        aux: torch.Tensor,
+        *,
+        valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Encode non-autoregressive audio-rhythm aux context ``(B, L, D)``.
+
+        Args:
+            aux: Per-step auxiliary tensor ``(B, L, aux_dim)``.
+            valid_mask: Optional boolean validity mask ``(B, L)``.
+
+        Returns:
+            Encoded context tensor ``(B, L, d_bi)``.
+        """
+        assert self.biaudio_encoder is not None
+        aux_for_audio = (
+            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        )
+        return self.biaudio_encoder(aux_for_audio, valid_mask=valid_mask)
+
     def forward(
         self,
         prev_tokens: torch.Tensor,
         aux: torch.Tensor,
         *,
         hidden: tuple[torch.Tensor, torch.Tensor] | None = None,
+        valid_mask: torch.Tensor | None = None,
+        biaudio_ctx: torch.Tensor | None = None,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         """Run causal LSTM forward pass returning ``logits`` ``(B, L, 256)``.
 
@@ -129,17 +427,44 @@ class DdcSelectionModel(nn.Module):
             prev_tokens: Previous arrow token IDs ``(B, L)``.
             aux: Per-step rhythm/side features ``(B, L, aux_dim)``.
             hidden: Optional ``(h, c)`` LSTM state for incremental decoding.
+            valid_mask: Optional boolean validity mask ``(B, L)``.
+            biaudio_ctx: Optional pre-encoded bidirectional audio/rhythm context.
+            motif_cand_feats: Optional Motif v3 candidate tensor ``(B, L, K, 55)``.
+            motif_cand_targets: Optional Motif v3 K4 target tensor ``(B, L, K, 4)``.
+            motif_cand_valid: Optional Motif v3 candidate mask ``(B, L, K)``.
 
         Returns:
             Dict with ``logits`` ``(B, L, 256)`` and ``hidden`` tuple.
         """
+        seq_len = int(prev_tokens.shape[1])
         tok_feat = self._embed_tokens(prev_tokens).to(aux.dtype)
         x = torch.cat([tok_feat, aux], dim=-1)
         out, next_hidden = self.lstm(x, hidden)
         h = self.out_drop(out)
         if self.aux_head_skip is not None:
             h = h + self.aux_head_skip(aux.to(h.dtype))
-        logits = self.head(h).float()
+        if (
+            self.biaudio_encoder is not None
+            and self.biaudio_proj is not None
+            and self.biaudio_gate is not None
+            and self.biaudio_drop is not None
+        ):
+            b_ctx = (
+                biaudio_ctx
+                if biaudio_ctx is not None
+                else self.encode_biaudio_context(aux, valid_mask=valid_mask)
+            )
+            h = h + self.biaudio_drop(
+                self.biaudio_gate.to(h.dtype)
+                * self.biaudio_proj(b_ctx[:, :seq_len, :].to(h.dtype))
+            )
+        if self.motif_v3_head is not None and motif_cand_feats is not None:
+            h, copy_delta = self.motif_v3_head(
+                h, motif_cand_feats, motif_cand_targets, motif_cand_valid
+            )
+            logits = self.head(h).float() + copy_delta
+        else:
+            logits = self.head(h).float()
         return {"logits": logits, "hidden": next_hidden}
 
 
@@ -305,6 +630,98 @@ class _DdclFutureRhythmBranch(nn.Module):
         return self.out_drop(out[:, -1, :])
 
 
+class BidirectionalAudioRhythmEncoder(nn.Module):
+    """Two-layer bidirectional Transformer over non-autoregressive audio/rhythm aux.
+
+    Strictly processes ``audio_aux_indices`` (excluding arrow, hold-state,
+    panel-recency, foot-stance, and motif label inputs) plus optional
+    step-audio features so future audio/rhythm context is fused causally into
+    decoder steps with zero label leakage.
+
+    Args:
+        audio_aux_dim: Width of ``aux[..., audio_aux_indices]``.
+        d_model: Hidden width of the bidirectional Transformer layers.
+        n_heads: Attention head count (auto-adjusted to divide ``d_model``).
+        n_layers: Number of bidirectional Transformer blocks (default ``2``).
+        dropout: Dropout probability.
+        context_len: Reference maximum distance for T5 relative bias.
+        extra_feat_dim: Optional per-step audio feature width fused at input.
+    """
+
+    def __init__(
+        self,
+        *,
+        audio_aux_dim: int,
+        d_model: int = 128,
+        n_heads: int = 4,
+        n_layers: int = 2,
+        dropout: float = 0.1,
+        context_len: int = 500,
+        extra_feat_dim: int = 0,
+    ) -> None:
+        super().__init__()
+        self.audio_aux_dim = max(1, int(audio_aux_dim))
+        self.d_model = max(16, int(d_model))
+        heads = max(1, min(int(n_heads), self.d_model))
+        while self.d_model % heads != 0:
+            heads -= 1
+        self.n_heads = heads
+        self.n_layers = max(1, int(n_layers))
+
+        self.aux_enc = _BucketedAuxEncoder(
+            self.audio_aux_dim, self.d_model, float(dropout)
+        )
+        self.extra_proj: nn.Linear | None = (
+            nn.Linear(int(extra_feat_dim), self.d_model)
+            if int(extra_feat_dim) > 0
+            else None
+        )
+        if self.extra_proj is not None:
+            _init_module(self.extra_proj)
+        self.in_norm = nn.LayerNorm(self.d_model)
+        self.in_drop = nn.Dropout(float(dropout))
+        self.blocks = nn.ModuleList(
+            [
+                _FiLMTransformerBlock(
+                    self.d_model,
+                    self.n_heads,
+                    float(dropout),
+                    is_causal=False,
+                    use_film=True,
+                    max_len=max(2048, int(context_len)),
+                )
+                for _ in range(self.n_layers)
+            ]
+        )
+        self.out_norm = nn.LayerNorm(self.d_model)
+
+    def forward(
+        self,
+        audio_aux: torch.Tensor,
+        *,
+        extra_audio_feat: torch.Tensor | None = None,
+        valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Encode non-autoregressive step audio/rhythm features ``(B, L, D)``.
+
+        Args:
+            audio_aux: Sliced non-autoregressive aux tensor ``(B, L, A_aud)``.
+            extra_audio_feat: Optional step-audio representation ``(B, L, D_ext)``.
+            valid_mask: Optional boolean validity mask ``(B, L)``.
+
+        Returns:
+            Encoded audio-rhythm context ``(B, L, d_model)``.
+        """
+        cond = self.aux_enc(audio_aux)
+        h = cond
+        if self.extra_proj is not None and extra_audio_feat is not None:
+            h = h + self.extra_proj(extra_audio_feat.to(h.dtype))
+        h = self.in_drop(self.in_norm(h))
+        for block in self.blocks:
+            h = block(h, cond, valid_mask=valid_mask)
+        return self.out_norm(h)
+
+
 def _match_audio_dtype(audio: torch.Tensor, target_dtype: torch.dtype) -> torch.Tensor:
     """Promote mismatched audio tensors outside autocast without breaking fp16 H2D.
 
@@ -335,6 +752,7 @@ class DdclSelectionModel(nn.Module):
 
     Attributes:
         bag_table: Registered buffer holding the ``(258, 17)`` bag-of-arrows table.
+        audio_aux_idx: Non-persistent buffer of non-autoregressive aux indices.
 
     Args:
         aux_dim: Per-step scalar aux dimension.
@@ -355,9 +773,17 @@ class DdclSelectionModel(nn.Module):
             the LSTM bottleneck.
         target_aux_skip_dim: Hidden width of the target-aux skip projection
             (default ``64``).
+        use_motif_v3_attention: Enable Motif v3 multi-candidate cross-attention.
+        use_motif_v3_pointer_copy: Enable Motif v3 causal K4 pointer-copy gate.
+        motif_v3_dim: Hidden width inside :class:`MotifV3CandidateHead`.
+        use_biaudio_encoder: Enable bidirectional Transformer over
+            ``audio_aux_indices`` fused at target step into the fusion MLP.
+        biaudio_layers: Layer count for the bidirectional audio-rhythm encoder.
+        audio_aux_indices: Non-autoregressive aux column indices.
     """
 
     bag_table: torch.Tensor
+    audio_aux_idx: torch.Tensor
 
     def __init__(
         self,
@@ -378,6 +804,12 @@ class DdclSelectionModel(nn.Module):
         target_aux_skip_dim: int = 64,
         mert_dim: int = constants.MERT_DIM,
         mert_hidden_dim: int = 256,
+        use_motif_v3_attention: bool = False,
+        use_motif_v3_pointer_copy: bool = False,
+        motif_v3_dim: int = 64,
+        use_biaudio_encoder: bool = False,
+        biaudio_layers: int = 2,
+        audio_aux_indices: tuple[int, ...] | None = None,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -389,6 +821,21 @@ class DdclSelectionModel(nn.Module):
         self.use_future_rhythm = bool(use_future_rhythm)
         self.use_target_aux_skip = bool(use_target_aux_skip)
         self.target_aux_skip_dim = int(target_aux_skip_dim)
+        self.use_motif_v3_attention = bool(use_motif_v3_attention)
+        self.use_motif_v3_pointer_copy = bool(use_motif_v3_pointer_copy)
+        self.use_biaudio_encoder = bool(use_biaudio_encoder)
+
+        resolved_audio_aux = (
+            tuple(int(i) for i in audio_aux_indices)
+            if audio_aux_indices is not None
+            else tuple(range(self.aux_dim))
+        )
+        self._slice_audio_aux = resolved_audio_aux != tuple(range(self.aux_dim))
+        self.register_buffer(
+            "audio_aux_idx",
+            torch.tensor(resolved_audio_aux, dtype=torch.long),
+            persistent=False,
+        )
 
         if self.use_bag_of_arrows:
             self.register_buffer(
@@ -459,14 +906,43 @@ class DdclSelectionModel(nn.Module):
             self.target_aux_drop = nn.Dropout(float(lstm_dropout))
             _init_module(self.target_aux_proj)
 
+        self.biaudio_encoder: BidirectionalAudioRhythmEncoder | None = None
+        self.biaudio_drop: nn.Dropout | None = None
+        biaudio_dim = 0
+        if self.use_biaudio_encoder:
+            biaudio_dim = 64
+            self.biaudio_encoder = BidirectionalAudioRhythmEncoder(
+                audio_aux_dim=len(resolved_audio_aux),
+                d_model=biaudio_dim,
+                n_heads=4,
+                n_layers=int(biaudio_layers),
+                dropout=float(lstm_dropout),
+            )
+            self.biaudio_drop = nn.Dropout(float(lstm_dropout))
+
         fc0, fc1 = int(fc_dims[0]), int(fc_dims[1])
         self.fc0 = nn.Linear(
-            self.lstm_units + audio_flat_dim + future_rhythm_dim + target_aux_dim,
+            self.lstm_units
+            + audio_flat_dim
+            + future_rhythm_dim
+            + target_aux_dim
+            + biaudio_dim,
             fc0,
         )
         self.drop0 = nn.Dropout(float(fc_dropout))
         self.fc1 = nn.Linear(fc0, fc1)
         self.drop1 = nn.Dropout(float(fc_dropout))
+        self.motif_v3_head: MotifV3CandidateHead | None = (
+            MotifV3CandidateHead(
+                hidden_dim=fc1,
+                v3_dim=int(motif_v3_dim),
+                dropout=min(0.2, float(fc_dropout)),
+                use_attention=self.use_motif_v3_attention,
+                use_pointer_copy=self.use_motif_v3_pointer_copy,
+            )
+            if (self.use_motif_v3_attention or self.use_motif_v3_pointer_copy)
+            else None
+        )
         self.head = nn.Linear(fc1, constants.N_ARROW_CLASSES)
         for layer in (self.fc0, self.fc1, self.head):
             _init_module(layer)
@@ -486,6 +962,9 @@ class DdclSelectionModel(nn.Module):
         past_audio: torch.Tensor | None = None,
         future_audio: torch.Tensor | None = None,
         future_rhythm: torch.Tensor | None = None,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         """Predict 256-class logits for a batch of target steps.
 
@@ -496,6 +975,9 @@ class DdclSelectionModel(nn.Module):
             future_audio: Optional ``(B, K, win, ...)`` reversed ending at ``t``.
             future_rhythm: Optional ``(B, K, 3)`` future rhythm scalars when
                 ``use_future_rhythm=True``.
+            motif_cand_feats: Optional Motif v3 candidate tensor ``(B, K_m, 55)``.
+            motif_cand_targets: Optional Motif v3 K4 target tensor ``(B, K_m, 4)``.
+            motif_cand_valid: Optional Motif v3 candidate mask ``(B, K_m)``.
 
         Returns:
             Dict containing ``logits`` of shape ``(B, 256)``.
@@ -524,10 +1006,29 @@ class DdclSelectionModel(nn.Module):
             parts.append(
                 self.target_aux_drop(nn_func.gelu(self.target_aux_proj(aux[:, -1, :])))
             )
+        if self.biaudio_encoder is not None and self.biaudio_drop is not None:
+            aux_for_audio = (
+                aux.index_select(-1, self.audio_aux_idx)
+                if self._slice_audio_aux
+                else aux
+            )
+            valid_m = prev_tokens != constants.BLANK_TOKEN_ID
+            bi_ctx = self.biaudio_encoder(aux_for_audio, valid_mask=valid_m)
+            parts.append(self.biaudio_drop(bi_ctx[:, -1, :].to(step_vec.dtype)))
 
         fused = torch.cat(parts, dim=-1)
         h = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
         h = self.drop1(nn_func.leaky_relu(self.fc1(h), negative_slope=0.3))
+        if self.motif_v3_head is not None and motif_cand_feats is not None:
+            h_v3, copy_delta = self.motif_v3_head(
+                h.unsqueeze(1),
+                motif_cand_feats.unsqueeze(1),
+                motif_cand_targets.unsqueeze(1)
+                if motif_cand_targets is not None
+                else None,
+                motif_cand_valid.unsqueeze(1) if motif_cand_valid is not None else None,
+            )
+            return {"logits": self.head(h_v3[:, 0, :]).float() + copy_delta[:, 0, :]}
         return {"logits": self.head(h).float()}
 
 
@@ -1423,6 +1924,13 @@ class ItgptSelectionModel(nn.Module):
         audio_aux_indices: Optional subset of ``aux`` column indices safe for
             the bidirectional audio encoder (excludes causal hold states).
         prophetnet_horizons: Multi-step training heads (paper: ``4``).
+        mert_dim: Feature width for MERT audio embeddings.
+        use_motif_v3_attention: Enable Motif v3 multi-candidate cross-attention.
+        use_motif_v3_pointer_copy: Enable Motif v3 causal K4 pointer-copy gate.
+        motif_v3_dim: Hidden width inside :class:`MotifV3CandidateHead`.
+        use_biaudio_encoder: Enable bidirectional Transformer over
+            ``audio_aux_indices`` fused causally into decoder steps.
+        biaudio_layers: Layer count for the bidirectional audio-rhythm encoder.
     """
 
     audio_aux_idx: torch.Tensor
@@ -1458,6 +1966,11 @@ class ItgptSelectionModel(nn.Module):
         audio_aux_indices: tuple[int, ...] | None = None,
         prophetnet_horizons: int = constants.ITGPT_PROPHETNET_HORIZONS,
         mert_dim: int = constants.MERT_DIM,
+        use_motif_v3_attention: bool = False,
+        use_motif_v3_pointer_copy: bool = False,
+        motif_v3_dim: int = 64,
+        use_biaudio_encoder: bool = False,
+        biaudio_layers: int = 2,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -1662,6 +2175,41 @@ class ItgptSelectionModel(nn.Module):
         for head in self.heads:
             _init_module(head)
 
+        self.use_biaudio_encoder = bool(use_biaudio_encoder)
+        self.biaudio_encoder: BidirectionalAudioRhythmEncoder | None = None
+        self.biaudio_proj: nn.Linear | None = None
+        self.biaudio_gate: nn.Parameter | None = None
+        self.biaudio_drop: nn.Dropout | None = None
+        if self.use_biaudio_encoder:
+            self.biaudio_encoder = BidirectionalAudioRhythmEncoder(
+                audio_aux_dim=len(resolved_audio_aux),
+                d_model=self.d_model,
+                n_heads=n_heads,
+                n_layers=int(biaudio_layers),
+                dropout=dropout,
+                context_len=self.context_len,
+                extra_feat_dim=self.d_model if self.has_audio else 0,
+            )
+            self.biaudio_proj = nn.Linear(self.d_model, self.d_model)
+            self.biaudio_gate = nn.Parameter(torch.full((self.d_model,), 0.1))
+            self.biaudio_drop = nn.Dropout(eff_audio_drop)
+            _init_module(self.biaudio_proj)
+
+        self.use_motif_v3_attention = bool(use_motif_v3_attention)
+        self.use_motif_v3_pointer_copy = bool(use_motif_v3_pointer_copy)
+        self.motif_v3_head: MotifV3CandidateHead | None = (
+            MotifV3CandidateHead(
+                hidden_dim=self.d_model,
+                v3_dim=int(motif_v3_dim),
+                n_heads=n_heads,
+                dropout=dropout,
+                use_attention=self.use_motif_v3_attention,
+                use_pointer_copy=self.use_motif_v3_pointer_copy,
+            )
+            if (self.use_motif_v3_attention or self.use_motif_v3_pointer_copy)
+            else None
+        )
+
     def _slice_pos(self, pos: torch.Tensor, length: int) -> torch.Tensor:
         if length <= int(pos.shape[1]):
             return pos[:, :length, :]
@@ -1719,6 +2267,39 @@ class ItgptSelectionModel(nn.Module):
             h = block(h, audio_aux, valid_mask=valid_mask)
         return h, vq_loss
 
+    def encode_biaudio_context(
+        self,
+        aux: torch.Tensor,
+        *,
+        audio_ctx: torch.Tensor | None = None,
+        step_audio: torch.Tensor | None = None,
+        valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Encode non-autoregressive audio+rhythm step context ``(B, L, d_model)``.
+
+        Strictly slices ``audio_aux_idx`` (never arrow/hold/foot/motif labels).
+
+        Args:
+            aux: Per-step auxiliary tensor ``(B, L, aux_dim)``.
+            audio_ctx: Optional pre-encoded step audio context ``(B, L, d_model)``.
+            step_audio: Optional per-step audio windows ``(B, L, win, ...)``.
+            valid_mask: Optional boolean validity mask ``(B, L)``.
+
+        Returns:
+            Bidirectional audio-rhythm context ``(B, L, d_model)``.
+        """
+        assert self.biaudio_encoder is not None
+        if self.has_audio and audio_ctx is None and step_audio is not None:
+            audio_ctx, _ = self.encode_audio_context(
+                step_audio, aux, valid_mask=valid_mask
+            )
+        aux_for_audio = (
+            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        )
+        return self.biaudio_encoder(
+            aux_for_audio, extra_audio_feat=audio_ctx, valid_mask=valid_mask
+        )
+
     def forward(
         self,
         prev_tokens: torch.Tensor,
@@ -1727,9 +2308,13 @@ class ItgptSelectionModel(nn.Module):
         step_aux: torch.Tensor | None = None,
         step_audio: torch.Tensor | None = None,
         audio_ctx: torch.Tensor | None = None,
+        biaudio_ctx: torch.Tensor | None = None,
         valid_mask: torch.Tensor | None = None,
         return_future: bool = True,
         tok_drop_p: float = 0.0,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         """Run causal step decoder over ``(B, L)`` step sequence.
 
@@ -1741,10 +2326,15 @@ class ItgptSelectionModel(nn.Module):
             step_audio: Optional per-step audio windows ``(B, L, win, ...)``.
             audio_ctx: Optional pre-encoded audio context ``(B, L, d_model)``
                 (used for fast autoregressive decoding without re-running CNN).
+            biaudio_ctx: Optional pre-encoded bidirectional audio-rhythm context
+                ``(B, L, d_model)``.
             valid_mask: Optional boolean mask ``(B, L)`` marking valid steps.
             return_future: When True and ``prophetnet_horizons > 1``, include
                 ``future_logits`` list for ProphetNet multi-horizon loss.
             tok_drop_p: Optional training-time aligned token & aux dropout rate.
+            motif_cand_feats: Optional Motif v3 candidate tensor ``(B, L, K, 55)``.
+            motif_cand_targets: Optional Motif v3 K4 target tensor ``(B, L, K, 4)``.
+            motif_cand_valid: Optional Motif v3 candidate mask ``(B, L, K)``.
 
         Returns:
             Dict with ``logits`` ``(B, L, 256)``, ``future_logits`` list, and
@@ -1811,15 +2401,39 @@ class ItgptSelectionModel(nn.Module):
         for block in self.post_cross_layers:
             h = block(h, post_aux_emb, valid_mask=valid_mask)
 
+        if (
+            self.biaudio_encoder is not None
+            and self.biaudio_proj is not None
+            and self.biaudio_gate is not None
+            and self.biaudio_drop is not None
+        ):
+            b_ctx = (
+                biaudio_ctx
+                if biaudio_ctx is not None
+                else self.encode_biaudio_context(
+                    aux, audio_ctx=audio_ctx, valid_mask=valid_mask
+                )
+            )
+            aligned_bi = b_ctx[:, :seq_len, :].to(h.dtype)
+            h = h + self.biaudio_drop(
+                self.biaudio_gate.to(h.dtype) * self.biaudio_proj(aligned_bi)
+            )
+
         h = self.final_norm(h)
         if self.aux_head_skip is not None:
             h = h + self.aux_head_skip(aux_tok.to(h.dtype))
-        logits = self.heads[0](h).float()
         future_logits = (
             [head(h).float() for head in self.heads[1:]]
             if return_future and len(self.heads) > 1
             else []
         )
+        if self.motif_v3_head is not None and motif_cand_feats is not None:
+            h_v3, copy_delta = self.motif_v3_head(
+                h, motif_cand_feats, motif_cand_targets, motif_cand_valid
+            )
+            logits = self.heads[0](h_v3).float() + copy_delta
+        else:
+            logits = self.heads[0](h).float()
         return {
             "logits": logits,
             "future_logits": future_logits,
@@ -1839,10 +2453,22 @@ def build_selection_model(
         Initialized PyTorch ``nn.Module``.
 
     Raises:
-        ValueError: If ``model_type`` is unrecognized.
+        ValueError: If ``model_type`` is unrecognized or Motif v3 flags lack
+            ``dataset.use_motif_input=True``.
     """
     ds = experiment.dataset
     mc = experiment.model
+    if (mc.use_motif_v3_attention or mc.use_motif_v3_pointer_copy) and not (
+        ds.use_motif_input
+    ):
+        raise ValueError(
+            "use_motif_v3_attention and use_motif_v3_pointer_copy require "
+            "dataset.use_motif_input=True"
+        )
+    v3_attn = bool(
+        mc.use_motif_v3_attention or (ds.use_motif_input and ds.motif_version >= 3)
+    )
+    v3_ptr = bool(mc.use_motif_v3_pointer_copy and ds.use_motif_input)
     if mc.model_type == constants.MODEL_TYPE_DDC:
         return DdcSelectionModel(
             aux_dim=ds.aux_dim,
@@ -1852,6 +2478,12 @@ def build_selection_model(
             use_bag_of_arrows=mc.use_bag_of_arrows,
             use_aux_head_skip=mc.use_ddc_aux_head_skip,
             aux_head_skip_dim=mc.ddc_aux_head_skip_dim,
+            use_motif_v3_attention=v3_attn,
+            use_motif_v3_pointer_copy=v3_ptr,
+            motif_v3_dim=mc.motif_v3_dim,
+            use_biaudio_encoder=mc.use_biaudio_encoder,
+            biaudio_layers=mc.biaudio_layers,
+            audio_aux_indices=ds.audio_aux_indices,
         )
     if mc.model_type == constants.MODEL_TYPE_DDCL:
         return DdclSelectionModel(
@@ -1871,6 +2503,12 @@ def build_selection_model(
             target_aux_skip_dim=mc.ddcl_target_aux_skip_dim,
             mert_dim=mc.mert_dim,
             mert_hidden_dim=mc.ddcl_mert_hidden_dim,
+            use_motif_v3_attention=v3_attn,
+            use_motif_v3_pointer_copy=v3_ptr,
+            motif_v3_dim=mc.motif_v3_dim,
+            use_biaudio_encoder=mc.use_biaudio_encoder,
+            biaudio_layers=mc.biaudio_layers,
+            audio_aux_indices=ds.audio_aux_indices,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
         return ItgptSelectionModel(
@@ -1901,6 +2539,11 @@ def build_selection_model(
             audio_aux_indices=ds.audio_aux_indices,
             prophetnet_horizons=mc.prophetnet_horizons,
             mert_dim=mc.mert_dim,
+            use_motif_v3_attention=v3_attn,
+            use_motif_v3_pointer_copy=v3_ptr,
+            motif_v3_dim=mc.motif_v3_dim,
+            use_biaudio_encoder=mc.use_biaudio_encoder,
+            biaudio_layers=mc.biaudio_layers,
         )
     raise ValueError(f"Unsupported selection model_type: {mc.model_type!r}")
 

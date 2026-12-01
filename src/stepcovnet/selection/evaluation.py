@@ -156,6 +156,9 @@ def _run_itgpt_window(
     device: torch.device,
     pad_to_ctx: bool,
     amp_dtype: torch.dtype | None,
+    cand_feats_win: np.ndarray | None = None,
+    cand_targets_win: np.ndarray | None = None,
+    cand_valid_win: np.ndarray | None = None,
 ) -> np.ndarray:
     """Run one ITGPT forward window, optionally right-padding to static ``ctx``.
 
@@ -168,12 +171,18 @@ def _run_itgpt_window(
         device: Target compute device.
         pad_to_ctx: Right-pad shorter windows to ``ctx`` with ``valid_mask``.
         amp_dtype: Optional autocast dtype for inference.
+        cand_feats_win: Optional Motif v3 candidate features ``(win_len, K, 55)``.
+        cand_targets_win: Optional Motif v3 K4 targets ``(win_len, K, 4)``.
+        cand_valid_win: Optional Motif v3 validity mask ``(win_len, K)``.
 
     Returns:
         Float32 array of logits ``(win_len, 256)``.
     """
     win_len = int(prev_win.shape[0])
     valid_t: torch.Tensor | None = None
+    cf_arr = cand_feats_win
+    ct_arr = cand_targets_win
+    cv_arr = cand_valid_win
     if pad_to_ctx:
         mask_arr = np.zeros((1, ctx), dtype=bool)
         mask_arr[0, :win_len] = True
@@ -193,6 +202,12 @@ def _run_itgpt_window(
                 if aud_win is not None
                 else None
             )
+            if cf_arr is not None:
+                cf_arr = np.pad(cf_arr, ((0, pad), (0, 0), (0, 0)), constant_values=0.0)
+            if ct_arr is not None:
+                ct_arr = np.pad(ct_arr, ((0, pad), (0, 0), (0, 0)), constant_values=0)
+            if cv_arr is not None:
+                cv_arr = np.pad(cv_arr, ((0, pad), (0, 0)), constant_values=False)
         else:
             prev_arr = prev_win
             aux_arr = aux_win
@@ -213,6 +228,11 @@ def _run_itgpt_window(
         if amp_dtype is None:
             aud_dev = aud_dev.float()
         aud_t = aud_dev
+    cand_kw: dict[str, torch.Tensor] = {}
+    if cf_arr is not None and ct_arr is not None and cv_arr is not None:
+        cand_kw["motif_cand_feats"] = torch.from_numpy(cf_arr[np.newaxis]).to(device)
+        cand_kw["motif_cand_targets"] = torch.from_numpy(ct_arr[np.newaxis]).to(device)
+        cand_kw["motif_cand_valid"] = torch.from_numpy(cv_arr[np.newaxis]).to(device)
     with runtime.autocast_context(device, amp_dtype):
         out = model(
             prev_t,
@@ -220,6 +240,7 @@ def _run_itgpt_window(
             step_audio=aud_t,
             valid_mask=valid_t,
             return_future=False,
+            **cand_kw,
         )
     return out["logits"][0, :win_len].float().detach().cpu().numpy()
 
@@ -270,6 +291,8 @@ def predict_chart_logits(
 
     use_tpu = runtime.is_tpu_device(device)
     eval_amp = torch.bfloat16 if use_tpu else None
+    include_motif_v3 = config.uses_motif_v3(ds, mc)
+    motif_v3_k = config.effective_motif_top_k(ds, mc)
 
     if mc.model_type == constants.MODEL_TYPE_DDCL:
         all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
@@ -288,6 +311,8 @@ def predict_chart_logits(
                 audio_corruption=audio_corruption,
                 corruption_seed=corruption_seed,
                 include_future_rhythm=mc.use_ddcl_future_rhythm,
+                include_motif_v3=include_motif_v3,
+                motif_v3_top_k=motif_v3_k,
             )
             prev_t = torch.from_numpy(batch["prev_tokens"]).to(device)
             aux_t = torch.from_numpy(batch["aux"]).to(device)
@@ -309,6 +334,16 @@ def predict_chart_logits(
                 kwargs["future_rhythm"] = torch.from_numpy(batch["future_rhythm"]).to(
                     device
                 )
+            if "motif_cand_feats" in batch:
+                kwargs["motif_cand_feats"] = torch.from_numpy(
+                    batch["motif_cand_feats"]
+                ).to(device)
+                kwargs["motif_cand_targets"] = torch.from_numpy(
+                    batch["motif_cand_targets"]
+                ).to(device)
+                kwargs["motif_cand_valid"] = torch.from_numpy(
+                    batch["motif_cand_valid"]
+                ).to(device)
             with runtime.autocast_context(device, eval_amp):
                 out = model(prev_t, aux_t, **kwargs)
             all_logits[start:end] = (
@@ -328,11 +363,39 @@ def predict_chart_logits(
         audio_corruption=audio_corruption,
         corruption_seed=corruption_seed,
     )
+    cand_feats_full: np.ndarray | None = None
+    cand_targets_full: np.ndarray | None = None
+    cand_valid_full: np.ndarray | None = None
+    if include_motif_v3:
+        cand_feats_full, cand_targets_full, cand_valid_full = (
+            chart.get_motif_v3_candidates(
+                ds,
+                mirror_mode=mode_m,
+                top_k=motif_v3_k,
+                audio_corruption=audio_corruption,
+                corruption_seed=corruption_seed,
+            )
+        )
 
     if mc.model_type == constants.MODEL_TYPE_DDC:
         prev_t = torch.from_numpy(prev_seq[np.newaxis, :]).to(device)
         aux_t = torch.from_numpy(aux_seq[np.newaxis, :, :]).to(device)
-        out = model(prev_t, aux_t)
+        ddc_kw: dict[str, torch.Tensor] = {}
+        if (
+            cand_feats_full is not None
+            and cand_targets_full is not None
+            and cand_valid_full is not None
+        ):
+            ddc_kw["motif_cand_feats"] = torch.from_numpy(
+                cand_feats_full[np.newaxis]
+            ).to(device)
+            ddc_kw["motif_cand_targets"] = torch.from_numpy(
+                cand_targets_full[np.newaxis]
+            ).to(device)
+            ddc_kw["motif_cand_valid"] = torch.from_numpy(
+                cand_valid_full[np.newaxis]
+            ).to(device)
+        out = model(prev_t, aux_t, **ddc_kw)
         return out["logits"][0].detach().cpu().numpy()
 
     # ITGPT Transformer: full pass if n <= ctx, else strided causal sliding windows.
@@ -359,6 +422,9 @@ def predict_chart_logits(
             device=device,
             pad_to_ctx=use_tpu,
             amp_dtype=eval_amp,
+            cand_feats_win=cand_feats_full,
+            cand_targets_win=cand_targets_full,
+            cand_valid_win=cand_valid_full,
         )
 
     all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
@@ -376,6 +442,15 @@ def predict_chart_logits(
             device=device,
             pad_to_ctx=use_tpu,
             amp_dtype=eval_amp,
+            cand_feats_win=(
+                cand_feats_full[start:end] if cand_feats_full is not None else None
+            ),
+            cand_targets_win=(
+                cand_targets_full[start:end] if cand_targets_full is not None else None
+            ),
+            cand_valid_win=(
+                cand_valid_full[start:end] if cand_valid_full is not None else None
+            ),
         )
         write_from = 0 if pos == 0 else (pos - start)
         all_logits[start + write_from : end] = chunk_logits[write_from:]
@@ -891,7 +966,24 @@ def blend_selection_logits(
 
 @dataclasses.dataclass
 class _EnsembleMemberState:
-    """Per-model decoding state during step-by-step autoregressive ensemble gen."""
+    """Per-model decoding state during step-by-step autoregressive ensemble gen.
+
+    Attributes:
+        model: Loaded selection model.
+        experiment: Matching experiment configuration.
+        chart: Target selection chart.
+        aux_base: Precomputed non-autoregressive base aux features ``(N, A)``.
+        aux_hist: Running causal aux buffer ``(N, A)``.
+        step_audio_full: Pre-gathered step audio windows, or ``None``.
+        pre_audio_ctx: Pre-encoded ITGPT audio context, or ``None``.
+        pre_biaudio_ctx: Pre-encoded bidirectional audio-rhythm context, or ``None``.
+        motif_idx: Precomputed causal motif index, or ``None``.
+        ddc_hidden: Running DDC LSTM ``(h, c)`` hidden state, or ``None``.
+        include_motif_v3: Whether Motif v3 candidate tensors are active.
+        cand_feats_hist: Running Motif v3 candidate features ``(N, K, 55)``.
+        cand_targets_hist: Running Motif v3 K4 targets ``(N, K, 4)``.
+        cand_valid_hist: Running Motif v3 validity mask ``(N, K)``.
+    """
 
     model: nn.Module
     experiment: config.SelectionExperimentConfig
@@ -900,8 +992,59 @@ class _EnsembleMemberState:
     aux_hist: np.ndarray
     step_audio_full: np.ndarray | None
     pre_audio_ctx: torch.Tensor | None
+    pre_biaudio_ctx: torch.Tensor | None = None
     motif_idx: motif.CausalMotifIndex | None = None
     ddc_hidden: tuple[torch.Tensor, torch.Tensor] | None = None
+    include_motif_v3: bool = False
+    cand_feats_hist: np.ndarray | None = None
+    cand_targets_hist: np.ndarray | None = None
+    cand_valid_hist: np.ndarray | None = None
+
+
+def _precompute_biaudio_context(
+    model: nn.Module,
+    mc: config.SelectionModelConfig,
+    ds: config.SelectionDatasetConfig,
+    aux_base: np.ndarray,
+    pre_audio_ctx: torch.Tensor | None,
+    *,
+    n_steps: int,
+    device: torch.device,
+) -> torch.Tensor | None:
+    """Pre-encode bidirectional audio-rhythm context once when safe for full chart.
+
+    Args:
+        model: Selection model in eval mode.
+        mc: Model configuration.
+        ds: Dataset configuration.
+        aux_base: Base auxiliary feature matrix ``(N, aux_dim)``.
+        pre_audio_ctx: Optional pre-encoded ITGPT audio context.
+        n_steps: Number of steps ``N`` in the chart.
+        device: Compute device.
+
+    Returns:
+        Pre-encoded context tensor or ``None``.
+    """
+    if not mc.use_biaudio_encoder or n_steps == 0:
+        return None
+    if mc.model_type == constants.MODEL_TYPE_ITGPT:
+        if n_steps <= int(ds.context_len) and isinstance(
+            model, models.ItgptSelectionModel
+        ):
+            with torch.no_grad():
+                return model.encode_biaudio_context(
+                    torch.from_numpy(aux_base[np.newaxis]).to(device),
+                    audio_ctx=pre_audio_ctx,
+                )
+        return None
+    if mc.model_type == constants.MODEL_TYPE_DDC and isinstance(
+        model, models.DdcSelectionModel
+    ):
+        with torch.no_grad():
+            return model.encode_biaudio_context(
+                torch.from_numpy(aux_base[np.newaxis]).to(device)
+            )
+    return None
 
 
 def _init_ensemble_member_state(
@@ -911,7 +1054,17 @@ def _init_ensemble_member_state(
     *,
     device: torch.device,
 ) -> _EnsembleMemberState:
-    """Prepare precomputed audio/aux buffers for one ensemble member on ``chart``."""
+    """Prepare precomputed audio/aux buffers for one ensemble member on ``chart``.
+
+    Args:
+        model: Selection model to decode with.
+        experiment: Experiment config matching ``model``.
+        chart: Target selection chart.
+        device: Compute device.
+
+    Returns:
+        Initialized :class:`_EnsembleMemberState`.
+    """
     model.eval()
     ds = experiment.dataset
     mc = experiment.model
@@ -939,15 +1092,31 @@ def _init_ensemble_member_state(
                 torch.from_numpy(step_audio_full[np.newaxis]).to(device).float(),
                 torch.from_numpy(aux_base[np.newaxis]).to(device),
             )
+    pre_biaudio_ctx = _precompute_biaudio_context(
+        model, mc, ds, aux_base, pre_audio_ctx, n_steps=n, device=device
+    )
+    include_motif_v3 = config.uses_motif_v3(ds, mc)
+    motif_v3_k = config.effective_motif_top_k(ds, mc)
     motif_idx = (
         chart.get_motif_index(
             min_lag_beats=ds.motif_min_lag_beats,
             min_sim=ds.motif_min_sim,
-            top_k=ds.active_motif_top_k,
+            top_k=motif_v3_k if include_motif_v3 else ds.active_motif_top_k,
             fallback_min_lag_beats=ds.active_motif_fallback_min_lag_beats,
         )
         if ds.use_motif_input
         else None
+    )
+    cand_feats_hist = (
+        np.zeros((n, motif_v3_k, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
+        if include_motif_v3
+        else None
+    )
+    cand_targets_hist = (
+        np.zeros((n, motif_v3_k, 4), dtype=np.int64) if include_motif_v3 else None
+    )
+    cand_valid_hist = (
+        np.zeros((n, motif_v3_k), dtype=bool) if include_motif_v3 else None
     )
     return _EnsembleMemberState(
         model=model,
@@ -957,7 +1126,12 @@ def _init_ensemble_member_state(
         aux_hist=np.zeros((n, ds.aux_dim), dtype=np.float32),
         step_audio_full=step_audio_full,
         pre_audio_ctx=pre_audio_ctx,
+        pre_biaudio_ctx=pre_biaudio_ctx,
         motif_idx=motif_idx,
+        include_motif_v3=include_motif_v3,
+        cand_feats_hist=cand_feats_hist,
+        cand_targets_hist=cand_targets_hist,
+        cand_valid_hist=cand_valid_hist,
     )
 
 
@@ -971,8 +1145,23 @@ def _step_ensemble_member_logits(
     last_active_beat: np.ndarray,
     has_active: np.ndarray,
     device: torch.device,
+    foot_state: hold_state.FootStanceState | None = None,
 ) -> np.ndarray:
-    """Run one causal step for an ensemble member and return ``(256,)`` logits."""
+    """Run one causal step for an ensemble member and return ``(256,)`` logits.
+
+    Args:
+        state: Member decoding state.
+        t_idx: Current step index.
+        generated: Previously generated arrow codes ``[0 .. t_idx - 1]``.
+        holding: Current 4-panel hold state prior to ``t_idx``.
+        last_active_beat: Beat positions of last press per panel.
+        has_active: Boolean mask of panels pressed at least once.
+        device: Compute device.
+        foot_state: Optional causal 2-foot stance state prior to ``t_idx``.
+
+    Returns:
+        Float32 logit array of shape ``(256,)``.
+    """
     ds = state.experiment.dataset
     mc = state.experiment.model
     n = state.chart.n_steps
@@ -995,13 +1184,52 @@ def _step_ensemble_member_logits(
             min_sim=ds.motif_min_sim,
             version=ds.motif_version,
         )
+    if ds.foot_stance_slice is not None:
+        f_lo, f_hi = ds.foot_stance_slice
+        fs_obj = foot_state if foot_state is not None else hold_state.FootStanceState()
+        row[f_lo:f_hi] = hold_state.foot_stance_features(fs_obj)
     state.aux_hist[t_idx] = row
+
+    if (
+        state.include_motif_v3
+        and state.motif_idx is not None
+        and state.cand_feats_hist is not None
+        and state.cand_targets_hist is not None
+        and state.cand_valid_hist is not None
+    ):
+        cf_step, ct_step, cv_step = motif.motif_v3_candidates_for_step(
+            t_idx,
+            generated,
+            state.motif_idx,
+            min_sim=ds.motif_min_sim,
+        )
+        state.cand_feats_hist[t_idx] = cf_step
+        state.cand_targets_hist[t_idx] = ct_step
+        state.cand_valid_hist[t_idx] = cv_step
 
     if mc.model_type == constants.MODEL_TYPE_DDC:
         prev_tok = constants.START_TOKEN_ID if t_idx == 0 else int(generated[-1])
         prev_t = torch.tensor([[prev_tok]], dtype=torch.long, device=device)
         aux_t = torch.from_numpy(row[np.newaxis, np.newaxis, :]).to(device)
-        out = state.model(prev_t, aux_t, hidden=state.ddc_hidden)
+        ddc_kw: dict[str, Any] = {"hidden": state.ddc_hidden}
+        if state.pre_biaudio_ctx is not None:
+            ddc_kw["biaudio_ctx"] = state.pre_biaudio_ctx[:, t_idx : t_idx + 1, :]
+        if (
+            state.include_motif_v3
+            and state.cand_feats_hist is not None
+            and state.cand_targets_hist is not None
+            and state.cand_valid_hist is not None
+        ):
+            ddc_kw["motif_cand_feats"] = torch.from_numpy(
+                state.cand_feats_hist[t_idx : t_idx + 1][np.newaxis]
+            ).to(device)
+            ddc_kw["motif_cand_targets"] = torch.from_numpy(
+                state.cand_targets_hist[t_idx : t_idx + 1][np.newaxis]
+            ).to(device)
+            ddc_kw["motif_cand_valid"] = torch.from_numpy(
+                state.cand_valid_hist[t_idx : t_idx + 1][np.newaxis]
+            ).to(device)
+        out = state.model(prev_t, aux_t, **ddc_kw)
         state.ddc_hidden = out["hidden"]
         return out["logits"][0, 0].detach().cpu().numpy()
 
@@ -1037,6 +1265,21 @@ def _step_ensemble_member_logits(
                 state.chart, np.array([t_idx], dtype=np.int64), k_steps
             )
             kwargs["future_rhythm"] = torch.from_numpy(fut_r).to(device)
+        if (
+            state.include_motif_v3
+            and state.cand_feats_hist is not None
+            and state.cand_targets_hist is not None
+            and state.cand_valid_hist is not None
+        ):
+            kwargs["motif_cand_feats"] = torch.from_numpy(
+                state.cand_feats_hist[t_idx : t_idx + 1]
+            ).to(device)
+            kwargs["motif_cand_targets"] = torch.from_numpy(
+                state.cand_targets_hist[t_idx : t_idx + 1]
+            ).to(device)
+            kwargs["motif_cand_valid"] = torch.from_numpy(
+                state.cand_valid_hist[t_idx : t_idx + 1]
+            ).to(device)
         out = state.model(
             torch.from_numpy(prev_win).to(device),
             torch.from_numpy(aux_win).to(device),
@@ -1049,12 +1292,30 @@ def _step_ensemble_member_logits(
     aux_slice = state.aux_hist[start : t_idx + 1][np.newaxis, :, :]
     prev_t = torch.from_numpy(prev_slice).to(device)
     aux_t = torch.from_numpy(aux_slice).to(device)
+    itgpt_kw: dict[str, Any] = {"return_future": False}
+    if state.pre_biaudio_ctx is not None:
+        itgpt_kw["biaudio_ctx"] = state.pre_biaudio_ctx
+    if (
+        state.include_motif_v3
+        and state.cand_feats_hist is not None
+        and state.cand_targets_hist is not None
+        and state.cand_valid_hist is not None
+    ):
+        itgpt_kw["motif_cand_feats"] = torch.from_numpy(
+            state.cand_feats_hist[start : t_idx + 1][np.newaxis]
+        ).to(device)
+        itgpt_kw["motif_cand_targets"] = torch.from_numpy(
+            state.cand_targets_hist[start : t_idx + 1][np.newaxis]
+        ).to(device)
+        itgpt_kw["motif_cand_valid"] = torch.from_numpy(
+            state.cand_valid_hist[start : t_idx + 1][np.newaxis]
+        ).to(device)
     if state.pre_audio_ctx is not None:
         out = state.model(
             prev_t,
             aux_t,
             audio_ctx=state.pre_audio_ctx,
-            return_future=False,
+            **itgpt_kw,
         )
     else:
         aud_t = (
@@ -1064,7 +1325,7 @@ def _step_ensemble_member_logits(
             if state.step_audio_full is not None
             else None
         )
-        out = state.model(prev_t, aux_t, step_audio=aud_t, return_future=False)
+        out = state.model(prev_t, aux_t, step_audio=aud_t, **itgpt_kw)
     return out["logits"][0, -1].detach().cpu().numpy()
 
 
@@ -1120,6 +1381,7 @@ def generate_chart_ensemble_autoregressive(
     holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
     last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
     has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+    foot_state = hold_state.FootStanceState()
 
     for t in range(n):
         step_logits = [
@@ -1131,6 +1393,7 @@ def generate_chart_ensemble_autoregressive(
                 last_active_beat=last_active_beat,
                 has_active=has_active,
                 device=device,
+                foot_state=foot_state,
             )
             for st in states
         ]
@@ -1153,6 +1416,9 @@ def generate_chart_ensemble_autoregressive(
         holding = hold_state.update_hold_state(holding, code)
         last_active_beat, has_active = hold_state.update_panel_recency_state(
             last_active_beat, has_active, code, float(ref_chart.beats[t])
+        )
+        foot_state = hold_state.update_foot_stance_state(
+            foot_state, code, float(ref_chart.beats[t]), float(ref_chart.times_sec[t])
         )
     return np.asarray(generated, dtype=np.int64)
 
@@ -1221,18 +1487,33 @@ def generate_chart_autoregressive(
     holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
     last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
     has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+    foot_state = hold_state.FootStanceState()
     hold_sl = ds.hold_state_slice
     recency_sl = ds.panel_recency_slice
     motif_sl = ds.motif_slice
+    foot_sl = ds.foot_stance_slice
+    include_motif_v3 = config.uses_motif_v3(ds, mc)
+    motif_v3_k = config.effective_motif_top_k(ds, mc)
     motif_idx = (
         chart.get_motif_index(
             min_lag_beats=ds.motif_min_lag_beats,
             min_sim=ds.motif_min_sim,
-            top_k=ds.active_motif_top_k,
+            top_k=motif_v3_k if include_motif_v3 else ds.active_motif_top_k,
             fallback_min_lag_beats=ds.active_motif_fallback_min_lag_beats,
         )
-        if motif_sl is not None
+        if (motif_sl is not None or include_motif_v3)
         else None
+    )
+    cand_feats_hist = (
+        np.zeros((n, motif_v3_k, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
+        if include_motif_v3
+        else None
+    )
+    cand_targets_hist = (
+        np.zeros((n, motif_v3_k, 4), dtype=np.int64) if include_motif_v3 else None
+    )
+    cand_valid_hist = (
+        np.zeros((n, motif_v3_k), dtype=bool) if include_motif_v3 else None
     )
 
     def _aux_row(t_idx: int) -> np.ndarray:
@@ -1251,14 +1532,37 @@ def generate_chart_autoregressive(
                 min_sim=ds.motif_min_sim,
                 version=ds.motif_version,
             )
+        if foot_sl is not None:
+            row[foot_sl[0] : foot_sl[1]] = hold_state.foot_stance_features(foot_state)
         return row
 
+    def _update_cand_step(t_idx: int) -> None:
+        if (
+            include_motif_v3
+            and motif_idx is not None
+            and cand_feats_hist is not None
+            and cand_targets_hist is not None
+            and cand_valid_hist is not None
+        ):
+            cf_s, ct_s, cv_s = motif.motif_v3_candidates_for_step(
+                t_idx,
+                generated,
+                motif_idx,
+                min_sim=ds.motif_min_sim,
+            )
+            cand_feats_hist[t_idx] = cf_s
+            cand_targets_hist[t_idx] = ct_s
+            cand_valid_hist[t_idx] = cv_s
+
     def _advance_state(code: int, t_idx: int) -> None:
-        nonlocal holding, last_active_beat, has_active
+        nonlocal holding, last_active_beat, has_active, foot_state
         generated.append(code)
         holding = hold_state.update_hold_state(holding, code)
         last_active_beat, has_active = hold_state.update_panel_recency_state(
             last_active_beat, has_active, code, float(chart.beats[t_idx])
+        )
+        foot_state = hold_state.update_foot_stance_state(
+            foot_state, code, float(chart.beats[t_idx]), float(chart.times_sec[t_idx])
         )
 
     def _pick(raw_logits: np.ndarray, t_idx: int) -> int:
@@ -1278,12 +1582,34 @@ def generate_chart_autoregressive(
         )
 
     if mc.model_type == constants.MODEL_TYPE_DDC:
+        pre_biaudio_ddc = _precompute_biaudio_context(
+            model, mc, ds, aux_base, None, n_steps=n, device=device
+        )
         hidden: tuple[torch.Tensor, torch.Tensor] | None = None
         prev_tok = constants.START_TOKEN_ID
         for t in range(n):
+            _update_cand_step(t)
             prev_t = torch.tensor([[prev_tok]], dtype=torch.long, device=device)
             aux_t = torch.from_numpy(_aux_row(t)[np.newaxis, np.newaxis, :]).to(device)
-            out = model(prev_t, aux_t, hidden=hidden)
+            ddc_kw: dict[str, Any] = {"hidden": hidden}
+            if pre_biaudio_ddc is not None:
+                ddc_kw["biaudio_ctx"] = pre_biaudio_ddc[:, t : t + 1, :]
+            if (
+                include_motif_v3
+                and cand_feats_hist is not None
+                and cand_targets_hist is not None
+                and cand_valid_hist is not None
+            ):
+                ddc_kw["motif_cand_feats"] = torch.from_numpy(
+                    cand_feats_hist[t : t + 1][np.newaxis]
+                ).to(device)
+                ddc_kw["motif_cand_targets"] = torch.from_numpy(
+                    cand_targets_hist[t : t + 1][np.newaxis]
+                ).to(device)
+                ddc_kw["motif_cand_valid"] = torch.from_numpy(
+                    cand_valid_hist[t : t + 1][np.newaxis]
+                ).to(device)
+            out = model(prev_t, aux_t, **ddc_kw)
             hidden = out["hidden"]
             code = _pick(out["logits"][0, 0].detach().cpu().numpy(), t)
             _advance_state(code, t)
@@ -1296,6 +1622,7 @@ def generate_chart_autoregressive(
         aux_hist = np.zeros((n, ds.aux_dim), dtype=np.float32)
         for t in range(n):
             aux_hist[t] = _aux_row(t)
+            _update_cand_step(t)
             prev_win = np.full((1, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
             aux_win = np.zeros((1, ctx, ds.aux_dim), dtype=np.float32)
             seq_in = [constants.START_TOKEN_ID, *generated]
@@ -1323,6 +1650,21 @@ def generate_chart_autoregressive(
                     chart, np.array([t], dtype=np.int64), k_steps
                 )
                 kwargs["future_rhythm"] = torch.from_numpy(fut_r).to(device)
+            if (
+                include_motif_v3
+                and cand_feats_hist is not None
+                and cand_targets_hist is not None
+                and cand_valid_hist is not None
+            ):
+                kwargs["motif_cand_feats"] = torch.from_numpy(
+                    cand_feats_hist[t : t + 1]
+                ).to(device)
+                kwargs["motif_cand_targets"] = torch.from_numpy(
+                    cand_targets_hist[t : t + 1]
+                ).to(device)
+                kwargs["motif_cand_valid"] = torch.from_numpy(
+                    cand_valid_hist[t : t + 1]
+                ).to(device)
             out = model(
                 torch.from_numpy(prev_win).to(device),
                 torch.from_numpy(aux_win).to(device),
@@ -1344,22 +1686,44 @@ def generate_chart_autoregressive(
             torch.from_numpy(step_audio_full[np.newaxis]).to(device).float(),
             torch.from_numpy(aux_base[np.newaxis]).to(device),
         )
+    pre_biaudio_ctx = _precompute_biaudio_context(
+        model, mc, ds, aux_base, pre_audio_ctx, n_steps=n, device=device
+    )
 
     aux_hist = np.zeros((n, ds.aux_dim), dtype=np.float32)
     for t in range(n):
         aux_hist[t] = _aux_row(t)
+        _update_cand_step(t)
         start = max(0, t - ctx + 1)
         seq_in = [constants.START_TOKEN_ID, *generated]
         prev_slice = np.asarray(seq_in[start : t + 1], dtype=np.int64)[np.newaxis, :]
         aux_slice = aux_hist[start : t + 1][np.newaxis, :, :]
         prev_t = torch.from_numpy(prev_slice).to(device)
         aux_t = torch.from_numpy(aux_slice).to(device)
+        itgpt_kw: dict[str, Any] = {"return_future": False}
+        if pre_biaudio_ctx is not None:
+            itgpt_kw["biaudio_ctx"] = pre_biaudio_ctx
+        if (
+            include_motif_v3
+            and cand_feats_hist is not None
+            and cand_targets_hist is not None
+            and cand_valid_hist is not None
+        ):
+            itgpt_kw["motif_cand_feats"] = torch.from_numpy(
+                cand_feats_hist[start : t + 1][np.newaxis]
+            ).to(device)
+            itgpt_kw["motif_cand_targets"] = torch.from_numpy(
+                cand_targets_hist[start : t + 1][np.newaxis]
+            ).to(device)
+            itgpt_kw["motif_cand_valid"] = torch.from_numpy(
+                cand_valid_hist[start : t + 1][np.newaxis]
+            ).to(device)
         if pre_audio_ctx is not None:
             out = model(
                 prev_t,
                 aux_t,
                 audio_ctx=pre_audio_ctx,
-                return_future=False,
+                **itgpt_kw,
             )
         else:
             aud_t = (
@@ -1369,7 +1733,7 @@ def generate_chart_autoregressive(
                 if step_audio_full is not None
                 else None
             )
-            out = model(prev_t, aux_t, step_audio=aud_t, return_future=False)
+            out = model(prev_t, aux_t, step_audio=aud_t, **itgpt_kw)
         code = _pick(out["logits"][0, -1].detach().cpu().numpy(), t)
         _advance_state(code, t)
     return np.asarray(generated, dtype=np.int64)

@@ -98,6 +98,7 @@ class SelectionChart:
         hold_states: Causal 4-panel hold state prior to each step ``(N, 4)``.
         audio_path: Resolved path to song audio file.
         panel_recency: Optional causal 4-panel recency prior to each step ``(N, 4)``.
+        foot_stance: Optional causal 2-foot stance prior to each step ``(N, 15)``.
     """
 
     song_key: str
@@ -114,12 +115,18 @@ class SelectionChart:
     hold_states: np.ndarray
     audio_path: str
     panel_recency: np.ndarray | None = None
+    foot_stance: np.ndarray | None = None
     _song_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,
         compare=False,
     )
     _mert_accent_cache: tuple[int, np.ndarray] | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    _sustain_to_next_cache: tuple[int, np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,
         compare=False,
@@ -139,6 +146,14 @@ class SelectionChart:
         compare=False,
     )
     _mirrored_codes_cache: dict[int, np.ndarray] = dataclasses.field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _motif_v3_cand_cache: dict[
+        tuple[Any, ...], tuple[np.ndarray, np.ndarray, np.ndarray]
+    ] = dataclasses.field(
         default_factory=dict,
         init=False,
         repr=False,
@@ -297,6 +312,108 @@ class SelectionChart:
             audio_corruption=mode,
             corruption_seed=corruption_seed,
         )
+
+    def get_sustain_to_next_features(
+        self,
+        *,
+        radius: int = constants.DDCL_AUDIO_RADIUS,
+        audio_corruption: str = constants.GROUNDING_NONE,
+        corruption_seed: int = 0,
+    ) -> np.ndarray:
+        """Return ``(N, 6)`` sustain-to-next-step and future rhythm features.
+
+        Args:
+            radius: Frame radius for post-onset MERT windows.
+            audio_corruption: Grounding mode (``"none"``, ``"shuffle"``, ``"zeros"``).
+            corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
+
+        Returns:
+            Float32 array of shape ``(N, constants.SUSTAIN_TO_NEXT_DIM)``.
+        """
+        mode = str(audio_corruption).strip().lower()
+        r_key = int(radius)
+        if mode == constants.GROUNDING_NONE:
+            cached = self._sustain_to_next_cache
+            if cached is not None and cached[0] == r_key:
+                return cached[1]
+            arr = motif.compute_sustain_to_next_features(
+                self.load_song_audio(),
+                self.times_sec,
+                self.delta_beat_prev,
+                self.delta_beat_next,
+                radius=r_key,
+                audio_corruption=mode,
+            )
+            arr.setflags(write=False)
+            self._sustain_to_next_cache = (r_key, arr)
+            return arr
+        return motif.compute_sustain_to_next_features(
+            self.load_song_audio(),
+            self.times_sec,
+            self.delta_beat_prev,
+            self.delta_beat_next,
+            radius=r_key,
+            audio_corruption=mode,
+            corruption_seed=corruption_seed,
+        )
+
+    def get_motif_v3_candidates(
+        self,
+        dataset_config: config.SelectionDatasetConfig,
+        *,
+        mirror_mode: int = 0,
+        top_k: int | None = None,
+        audio_corruption: str = constants.GROUNDING_NONE,
+        corruption_seed: int = 0,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return Motif v3 all-``K`` candidate features, K4 targets, and valid mask.
+
+        Args:
+            dataset_config: Dataset config providing motif retrieval thresholds.
+            mirror_mode: Mirror symmetry index ``0..3``.
+            top_k: Optional override for candidate count ``K``.
+            audio_corruption: Grounding mode (``"none"``, ``"shuffle"``, ``"zeros"``).
+            corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
+
+        Returns:
+            Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
+            ``(N, K, 55)``, ``(N, K, 4)``, and ``(N, K)``.
+        """
+        mode_corr = str(audio_corruption).strip().lower()
+        eff_k = int(top_k) if top_k is not None else dataset_config.active_motif_top_k
+        fb_lag = (
+            float(dataset_config.motif_fallback_min_lag_beats)
+            if dataset_config.motif_fallback_min_lag_beats > 0.0
+            else None
+        )
+        key = (
+            int(mirror_mode),
+            eff_k,
+            float(dataset_config.motif_min_lag_beats),
+            float(dataset_config.motif_min_sim),
+            fb_lag,
+        )
+        if mode_corr == constants.GROUNDING_NONE:
+            cached = self._motif_v3_cand_cache.get(key)
+            if cached is not None:
+                return cached
+        motif_idx = self.get_motif_index(
+            min_lag_beats=dataset_config.motif_min_lag_beats,
+            min_sim=dataset_config.motif_min_sim,
+            top_k=eff_k,
+            fallback_min_lag_beats=fb_lag,
+            audio_corruption=mode_corr,
+            corruption_seed=corruption_seed,
+        )
+        mirrored_codes = self.get_mirrored_arrow_codes(mirror_mode)
+        result = motif.compute_motif_v3_candidates_sequence(
+            mirrored_codes,
+            motif_idx,
+            min_sim=dataset_config.motif_min_sim,
+        )
+        if mode_corr == constants.GROUNDING_NONE:
+            self._motif_v3_cand_cache[key] = result
+        return result
 
 
 def _limit_songs(
@@ -488,6 +605,13 @@ def _aux_cache_key(
             if dataset_config.use_motif_input
             else None
         ),
+        bool(dataset_config.use_foot_stance_input),
+        bool(dataset_config.use_sustain_to_next_input),
+        (
+            int(dataset_config.audio_radius)
+            if dataset_config.use_sustain_to_next_input
+            else 0
+        ),
     )
 
 
@@ -580,6 +704,23 @@ def build_aux_features(
             version=dataset_config.motif_version,
         )
         cols.append(motif_feats)
+    if dataset_config.use_foot_stance_input:
+        fs = (
+            chart.foot_stance
+            if chart.foot_stance is not None
+            else hold_state.compute_causal_foot_stance(
+                chart.arrow_codes, chart.beats, chart.times_sec
+            )
+        )
+        fs = hold_state.mirror_foot_stance_features(fs, mirror_mode)
+        cols.append(fs.astype(np.float32, copy=False))
+    if dataset_config.use_sustain_to_next_input:
+        s2n = chart.get_sustain_to_next_features(
+            radius=dataset_config.audio_radius,
+            audio_corruption=mode_corr,
+            corruption_seed=corruption_seed,
+        )
+        cols.append(s2n)
     out = np.concatenate(cols, axis=-1).astype(np.float32, copy=False)
     if cache_key is not None:
         chart._aux_cache[cache_key] = out
@@ -840,6 +981,11 @@ def load_selection_split(
         beat_phase = np.mod(beats, 1.0).astype(np.float32)
         hold_states = hold_state.compute_causal_hold_states(codes)
         panel_recency = hold_state.compute_causal_panel_recency(codes, beats)
+        foot_stance = (
+            hold_state.compute_causal_foot_stance(codes, beats, times_sec)
+            if dataset_config.use_foot_stance_input
+            else None
+        )
 
         span_beats = max(1.0, float(beats[-1] - beats[0])) if beats.size > 1 else 1.0
         density = float(codes.size) / span_beats
@@ -875,6 +1021,7 @@ def load_selection_split(
                 hold_states=hold_states,
                 audio_path=str(audio_path),
                 panel_recency=panel_recency,
+                foot_stance=foot_stance,
                 _song_audio_loader=loader_cache[cache_key],
             )
         )
@@ -1135,6 +1282,8 @@ def sample_sequence_batch(
     chart_weights: np.ndarray | None = None,
     include_step_audio: bool = True,
     teacher_bundle: TeacherKdBundle | None = None,
+    include_motif_v3: bool | None = None,
+    motif_v3_top_k: int | None = None,
 ) -> dict[str, np.ndarray]:
     """Sample a causal sequence mini-batch for DDC LSTM or ITGPT Transformer.
 
@@ -1153,12 +1302,15 @@ def sample_sequence_batch(
             windows (used by ``ddc_lstm``, which only consumes ``aux`` even when
             MERT is loaded to compute motif/accent aux features).
         teacher_bundle: Optional offline teacher KD bundle for distillation.
+        include_motif_v3: Include Motif v3 all-candidate tensors when True
+            (defaults to ``use_motif_input and motif_version >= 3`` when ``None``).
+        motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
 
     Returns:
         Dictionary with ``prev_tokens`` ``(B, L)``, ``aux`` ``(B, L, A)``,
         ``targets`` ``(B, L)``, ``valid_mask`` ``(B, L)``, optional
-        ``step_audio`` ``(B, L, W, ...)``, and optional ``teacher_probs``
-        ``(B, L, 256)``.
+        ``step_audio`` ``(B, L, W, ...)``, optional ``teacher_probs``
+        ``(B, L, 256)``, and optional ``motif_cand_*`` tensors.
     """
     bs = int(batch_size or dataset_config.batch_size)
     ctx = int(dataset_config.context_len)
@@ -1174,6 +1326,26 @@ def sample_sequence_batch(
         if teacher_bundle is not None
         else None
     )
+
+    use_v3 = (
+        bool(dataset_config.use_motif_input and dataset_config.motif_version >= 3)
+        if include_motif_v3 is None
+        else bool(include_motif_v3 and dataset_config.use_motif_input)
+    )
+    eff_v3_k = (
+        int(motif_v3_top_k)
+        if motif_v3_top_k is not None
+        else int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
+    )
+    cand_feats_batch = (
+        np.zeros((bs, ctx, eff_v3_k, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
+        if use_v3
+        else None
+    )
+    cand_targets_batch = (
+        np.zeros((bs, ctx, eff_v3_k, 4), dtype=np.int64) if use_v3 else None
+    )
+    cand_valid_batch = np.zeros((bs, ctx, eff_v3_k), dtype=np.bool_) if use_v3 else None
 
     use_audio = bool(include_step_audio) and (
         dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
@@ -1216,6 +1388,20 @@ def sample_sequence_batch(
                 teacher_probs[b_idx, :length] = slice_teacher_probs(
                     kd_entry, start, end, mirror_mode=mode
                 )
+        if (
+            use_v3
+            and cand_feats_batch is not None
+            and cand_targets_batch is not None
+            and cand_valid_batch is not None
+        ):
+            cf, ct, cv = chart.get_motif_v3_candidates(
+                dataset_config,
+                mirror_mode=mode,
+                top_k=eff_v3_k,
+            )
+            cand_feats_batch[b_idx, :length] = cf[start:end]
+            cand_targets_batch[b_idx, :length] = ct[start:end]
+            cand_valid_batch[b_idx, :length] = cv[start:end]
 
         if use_audio:
             song_audio = chart.load_song_audio()
@@ -1242,6 +1428,15 @@ def sample_sequence_batch(
         batch["step_audio"] = step_audio_buf
     if teacher_probs is not None:
         batch["teacher_probs"] = teacher_probs
+    if (
+        use_v3
+        and cand_feats_batch is not None
+        and cand_targets_batch is not None
+        and cand_valid_batch is not None
+    ):
+        batch["motif_cand_feats"] = cand_feats_batch
+        batch["motif_cand_targets"] = cand_targets_batch
+        batch["motif_cand_valid"] = cand_valid_batch
     return batch
 
 
@@ -1293,6 +1488,8 @@ def build_ddcl_step_examples(
     corruption_seed: int = 0,
     include_future_rhythm: bool = False,
     teacher_bundle: TeacherKdBundle | None = None,
+    include_motif_v3: bool | None = None,
+    motif_v3_top_k: int | None = None,
 ) -> dict[str, np.ndarray]:
     """Build DDCL single-step examples for specified ``step_indices`` in one chart.
 
@@ -1310,6 +1507,9 @@ def build_ddcl_step_examples(
       - ``future_rhythm`` ``(M, K, 3)`` (when ``include_future_rhythm=True``):
         future placement-known rhythm scalars ``[delta_beat_prev,
         delta_beat_next, beat_phase]`` for ``[t + K - 1 .. t]``.
+      - ``motif_cand_*`` (when Motif v3 is enabled): target-step candidate
+        features ``(M, K_m, 55)``, K4 targets ``(M, K_m, 4)``, and mask
+        ``(M, K_m)``.
       - ``targets`` ``(M,)``: target arrow classes at ``step_indices``.
       - ``teacher_probs`` ``(M, 256)`` (when ``teacher_bundle`` is provided):
         mirrored teacher probability distributions at ``step_indices``.
@@ -1323,6 +1523,9 @@ def build_ddcl_step_examples(
         corruption_seed: Seed for ``"shuffle"`` corruption.
         include_future_rhythm: Include ``future_rhythm`` ``(M, K, 3)`` tensor.
         teacher_bundle: Optional offline teacher KD bundle for distillation.
+        include_motif_v3: Include Motif v3 candidate tensors (defaults to
+            ``use_motif_input and motif_version >= 3`` when ``None``).
+        motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
 
     Returns:
         Dictionary of NumPy arrays ready for :class:`DdclSelectionModel`.
@@ -1438,6 +1641,28 @@ def build_ddcl_step_examples(
                 (m, constants.N_ARROW_CLASSES), dtype=np.float32
             )
 
+    use_v3 = (
+        bool(dataset_config.use_motif_input and dataset_config.motif_version >= 3)
+        if include_motif_v3 is None
+        else bool(include_motif_v3 and dataset_config.use_motif_input)
+    )
+    if use_v3:
+        eff_v3_k = (
+            int(motif_v3_top_k)
+            if motif_v3_top_k is not None
+            else int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
+        )
+        cf, ct, cv = chart.get_motif_v3_candidates(
+            dataset_config,
+            mirror_mode=mirror_mode,
+            top_k=eff_v3_k,
+            audio_corruption=audio_corruption,
+            corruption_seed=corruption_seed,
+        )
+        out["motif_cand_feats"] = cf[idx_arr]
+        out["motif_cand_targets"] = ct[idx_arr]
+        out["motif_cand_valid"] = cv[idx_arr]
+
     return out
 
 
@@ -1450,6 +1675,8 @@ def sample_ddcl_batch(
     chart_weights: np.ndarray | None = None,
     include_future_rhythm: bool = False,
     teacher_bundle: TeacherKdBundle | None = None,
+    include_motif_v3: bool | None = None,
+    motif_v3_top_k: int | None = None,
 ) -> dict[str, np.ndarray]:
     """Sample a mini-batch of DDCL step-selection training targets across charts.
 
@@ -1461,6 +1688,8 @@ def sample_ddcl_batch(
         chart_weights: Optional sampling probabilities over ``charts``.
         include_future_rhythm: Include ``future_rhythm`` ``(B, K, 3)`` tensor.
         teacher_bundle: Optional offline teacher KD bundle for distillation.
+        include_motif_v3: Include Motif v3 candidate tensors.
+        motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
 
     Returns:
         Concatenated batch dictionary for :class:`DdclSelectionModel`.
@@ -1490,6 +1719,8 @@ def sample_ddcl_batch(
                 mirror_mode=mode,
                 include_future_rhythm=include_future_rhythm,
                 teacher_bundle=teacher_bundle,
+                include_motif_v3=include_motif_v3,
+                motif_v3_top_k=motif_v3_top_k,
             )
         )
 

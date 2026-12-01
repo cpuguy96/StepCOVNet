@@ -76,12 +76,20 @@ DDCL_AUDIO_RADIUS = 7  # 15 frames (140 ms) centered on each step
 DDCL_AUDIO_STEPS = 8  # 8 past + 8 future step windows in ConvLSTM branches
 DDCL_FUTURE_RHYTHM_DIM = 3  # delta_beat_prev, delta_beat_next, beat_phase
 MERT_ACCENT_DIM = 6  # norm, 2s contrast, attack diff/1-cos, sustain norm ratio/cos
+SUSTAIN_TO_NEXT_DIM = 6  # mid cos, mid norm ratio, dt_next[t,t+1,t+2], fast_into_gap
+FOOT_STANCE_DIM = (
+    15  # last_foot(3) + L_panel(4) + R_panel(4) + crossed + du + since_jmp/he
+)
 MOTIF_FEATURE_DIM = 40  # v1: 3 meta + 16 exact + 16 L<->R + 5 prev-1 flags
 MOTIF_V2_FEATURE_DIM = (
     84  # v2: 44 audio-best (+4 prev-2) + 40 prev-aligned K4 candidate
 )
+MOTIF_V3_CAND_DIM = (
+    55  # v3 per-cand: meta(4) + prev123 K4 masks/kind(18) + arrow[j](16) + next(17)
+)
 DEFAULT_MOTIF_TOP_K = 5
-VALID_MOTIF_VERSIONS = (1, 2)
+DEFAULT_MOTIF_V3_TOP_K = 8
+VALID_MOTIF_VERSIONS = (1, 2, 3)
 ITGPT_CONTEXT_LEN = 500
 ITGPT_AUDIO_RADIUS = 10  # 21 frames (200 ms) centered on each step (ITGPT §5.4)
 ITGPT_PROPHETNET_HORIZONS = 4  # t, t+1, t+2, t+3
