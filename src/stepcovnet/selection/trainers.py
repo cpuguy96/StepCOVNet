@@ -44,6 +44,7 @@ def _iter_prefetched_batches(
     motif_v3_top_k: int | None = None,
     pin_memory: bool,
     prefetch_size: int = 4,
+    tpu_bf16_audio: bool = False,
 ) -> Iterator[dict[str, torch.Tensor]]:
     """Prefetch deterministic CPU batches on a background thread.
 
@@ -67,6 +68,9 @@ def _iter_prefetched_batches(
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
         pin_memory: Pin host tensors for faster async H2D copies on CUDA.
         prefetch_size: Maximum queued batches ahead of the GPU loop.
+        tpu_bf16_audio: Pre-cast host audio tensors to ``torch.bfloat16`` inside
+            the background worker thread before queuing (saves main-thread TPU
+            copy/cast stalls).
 
     Yields:
         dict[str, torch.Tensor]: Batch dictionaries mapping tensor names to host tensors.
@@ -108,14 +112,18 @@ def _iter_prefetched_batches(
                         motif_v3_top_k=motif_v3_top_k,
                     )
                 )
-                tensors = {
-                    k: (
-                        torch.from_numpy(v).pin_memory()
-                        if pin_memory
-                        else torch.from_numpy(v)
-                    )
-                    for k, v in raw.items()
-                }
+                tensors: dict[str, torch.Tensor] = {}
+                for k, v in raw.items():
+                    t = torch.from_numpy(v)
+                    if tpu_bf16_audio and k in (
+                        "step_audio",
+                        "past_audio",
+                        "future_audio",
+                    ):
+                        t = t.to(dtype=torch.bfloat16)
+                    if pin_memory:
+                        t = t.pin_memory()
+                    tensors[k] = t
                 buf.put(tensors)
         except BaseException as exc:  # pragma: no cover - propagated to caller
             buf.put(exc)
@@ -677,6 +685,7 @@ def train_selection(
     )
 
     rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
+    rdrop_rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009 + 7919)
     pin_mem = target_device.type == "cuda"
     rdrop_w = float(run_cfg.rdrop_kl_weight)
     k4_mirror = (
@@ -720,6 +729,8 @@ def train_selection(
                 include_motif_v3=include_motif_v3,
                 motif_v3_top_k=motif_v3_k,
                 pin_memory=pin_mem,
+                prefetch_size=6 if is_tpu else 4,
+                tpu_bf16_audio=bool(is_tpu and amp_dtype == torch.bfloat16),
             )
             for batch in batch_iter:
                 prev_t = batch["prev_tokens"].to(target_device, non_blocking=True)
@@ -820,7 +831,11 @@ def train_selection(
                 aud_t: torch.Tensor | None = None
                 if include_seq_audio and "step_audio" in batch:
                     aud_cpu = batch["step_audio"]
-                    if is_tpu and amp_dtype == torch.bfloat16:
+                    if (
+                        is_tpu
+                        and amp_dtype == torch.bfloat16
+                        and aud_cpu.dtype != torch.bfloat16
+                    ):
                         aud_cpu = aud_cpu.to(dtype=torch.bfloat16)
                     aud_dev = aud_cpu.to(target_device, non_blocking=True)
                     if amp_dtype is None:
@@ -835,26 +850,8 @@ def train_selection(
                 optimizer.zero_grad(set_to_none=True)
                 with runtime.autocast_context(target_device, amp_dtype):
                     if rdrop_w > 0.0:
-                        logits1, loss1, ce1 = _forward_step_loss(
-                            train_model,
-                            is_ddcl=is_ddcl,
-                            is_itgpt=is_itgpt,
-                            prev_t=prev_t,
-                            aux_t=aux_t,
-                            step_aux_t=step_aux_t,
-                            targets_t=targets_t,
-                            ddcl_kwargs=ddcl_kwargs,
-                            valid_t=valid_t,
-                            aud_t=aud_t,
-                            teacher_probs_t=teacher_probs_t,
-                            motif_cand_kwargs=motif_cand_kwargs,
-                            mc_cfg=mc_cfg,
-                            run_cfg=run_cfg,
-                            global_step=global_step,
-                            total_opt_steps=total_opt_steps,
-                        )
                         if k4_mirror is not None:
-                            m_rdrop = int(rng.integers(1, 4))
+                            m_rdrop = int(rdrop_rng.integers(1, 4))
                             prev_t2 = k4_mirror.tok_perms[m_rdrop][
                                 prev_t.clamp(0, constants.VOCAB_SIZE - 1)
                             ]
@@ -873,25 +870,6 @@ def train_selection(
                             cand_kw2 = k4_mirror.mirror_motif_cands(
                                 motif_cand_kwargs, m_rdrop
                             )
-                            logits2_m, loss2, ce2 = _forward_step_loss(
-                                train_model,
-                                is_ddcl=is_ddcl,
-                                is_itgpt=is_itgpt,
-                                prev_t=prev_t2,
-                                aux_t=aux_t2,
-                                step_aux_t=step_aux_t2,
-                                targets_t=targets_t2,
-                                ddcl_kwargs=ddcl_kwargs,
-                                valid_t=valid_t,
-                                aud_t=aud_t,
-                                teacher_probs_t=teacher_probs_t2,
-                                motif_cand_kwargs=cand_kw2,
-                                mc_cfg=mc_cfg,
-                                run_cfg=run_cfg,
-                                global_step=global_step,
-                                total_opt_steps=total_opt_steps,
-                            )
-                            logits2 = k4_mirror.unmirror_logits(logits2_m, m_rdrop)
                             start_mask = (
                                 (prev_t[:, -1] == constants.START_TOKEN_ID)
                                 if is_ddcl
@@ -903,7 +881,83 @@ def train_selection(
                                 targets_t,
                             )
                         else:
-                            logits2, loss2, ce2 = _forward_step_loss(
+                            m_rdrop = 0
+                            prev_t2 = prev_t
+                            aux_t2 = aux_t
+                            step_aux_t2 = step_aux_t
+                            targets_t2 = targets_t
+                            teacher_probs_t2 = teacher_probs_t
+                            cand_kw2 = motif_cand_kwargs
+                            kl_targets = targets_t
+
+                        if run_cfg.fuse_rdrop_batch:
+                            b_sz = int(prev_t.shape[0])
+                            prev_cat = torch.cat([prev_t, prev_t2], dim=0)
+                            aux_cat = torch.cat([aux_t, aux_t2], dim=0)
+                            step_aux_cat = (
+                                aux_cat
+                                if (step_aux_t is aux_t and step_aux_t2 is aux_t2)
+                                else torch.cat([step_aux_t, step_aux_t2], dim=0)
+                            )
+                            targets_cat = torch.cat([targets_t, targets_t2], dim=0)
+                            valid_cat = (
+                                torch.cat([valid_t, valid_t], dim=0)
+                                if valid_t is not None
+                                else None
+                            )
+                            aud_cat = (
+                                torch.cat([aud_t, aud_t], dim=0)
+                                if aud_t is not None
+                                else None
+                            )
+                            teacher_cat = (
+                                torch.cat([teacher_probs_t, teacher_probs_t2], dim=0)
+                                if (
+                                    teacher_probs_t is not None
+                                    and teacher_probs_t2 is not None
+                                )
+                                else None
+                            )
+                            ddcl_kw_cat = {
+                                k: torch.cat([v, v], dim=0)
+                                for k, v in ddcl_kwargs.items()
+                            }
+                            cand_kw_cat = {
+                                k: torch.cat([motif_cand_kwargs[k], cand_kw2[k]], dim=0)
+                                for k in motif_cand_kwargs
+                            }
+                            logits_cat, fused_loss, fused_ce = _forward_step_loss(
+                                train_model,
+                                is_ddcl=is_ddcl,
+                                is_itgpt=is_itgpt,
+                                prev_t=prev_cat,
+                                aux_t=aux_cat,
+                                step_aux_t=step_aux_cat,
+                                targets_t=targets_cat,
+                                ddcl_kwargs=ddcl_kw_cat,
+                                valid_t=valid_cat,
+                                aud_t=aud_cat,
+                                teacher_probs_t=teacher_cat,
+                                motif_cand_kwargs=cand_kw_cat,
+                                mc_cfg=mc_cfg,
+                                run_cfg=run_cfg,
+                                global_step=global_step,
+                                total_opt_steps=total_opt_steps,
+                            )
+                            logits1 = logits_cat[:b_sz]
+                            logits2_raw = logits_cat[b_sz:]
+                            logits2 = (
+                                k4_mirror.unmirror_logits(logits2_raw, m_rdrop)
+                                if k4_mirror is not None
+                                else logits2_raw
+                            )
+                            kl_loss = losses.selection_rdrop_kl(
+                                logits1, logits2, kl_targets
+                            )
+                            total_loss = fused_loss + rdrop_w * kl_loss
+                            step0_loss = fused_ce
+                        else:
+                            logits1, loss1, ce1 = _forward_step_loss(
                                 train_model,
                                 is_ddcl=is_ddcl,
                                 is_itgpt=is_itgpt,
@@ -921,12 +975,34 @@ def train_selection(
                                 global_step=global_step,
                                 total_opt_steps=total_opt_steps,
                             )
-                            kl_targets = targets_t
-                        kl_loss = losses.selection_rdrop_kl(
-                            logits1, logits2, kl_targets
-                        )
-                        total_loss = 0.5 * (loss1 + loss2) + rdrop_w * kl_loss
-                        step0_loss = 0.5 * (ce1 + ce2)
+                            logits2_raw, loss2, ce2 = _forward_step_loss(
+                                train_model,
+                                is_ddcl=is_ddcl,
+                                is_itgpt=is_itgpt,
+                                prev_t=prev_t2,
+                                aux_t=aux_t2,
+                                step_aux_t=step_aux_t2,
+                                targets_t=targets_t2,
+                                ddcl_kwargs=ddcl_kwargs,
+                                valid_t=valid_t,
+                                aud_t=aud_t,
+                                teacher_probs_t=teacher_probs_t2,
+                                motif_cand_kwargs=cand_kw2,
+                                mc_cfg=mc_cfg,
+                                run_cfg=run_cfg,
+                                global_step=global_step,
+                                total_opt_steps=total_opt_steps,
+                            )
+                            logits2 = (
+                                k4_mirror.unmirror_logits(logits2_raw, m_rdrop)
+                                if k4_mirror is not None
+                                else logits2_raw
+                            )
+                            kl_loss = losses.selection_rdrop_kl(
+                                logits1, logits2, kl_targets
+                            )
+                            total_loss = 0.5 * (loss1 + loss2) + rdrop_w * kl_loss
+                            step0_loss = 0.5 * (ce1 + ce2)
                     else:
                         _logits, total_loss, step0_loss = _forward_step_loss(
                             train_model,

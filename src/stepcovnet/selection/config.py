@@ -757,6 +757,9 @@ class SelectionRunConfig:
             R-Drop forward pass under a random non-identity Klein-4 mirror
             ``m in {1, 2, 3}`` and compute symmetric KL against un-mirrored
             canonical logits (masking ``t == 0`` / ``START_TOKEN_ID`` steps).
+        fuse_rdrop_batch: When ``rdrop_kl_weight > 0`` and True, concatenate
+            both R-Drop views along batch dimension ``0`` into one ``2 * B``
+            forward pass before splitting logits (improves TPU/GPU MXU utilization).
         panel_aux_loss_weight: Non-negative weight on auxiliary marginal 4-panel
             quaternary cross-entropy derived from step-0 ``log_softmax(logits)``.
         note_kind_aux_loss_weight: Non-negative weight on auxiliary marginal
@@ -813,6 +816,7 @@ class SelectionRunConfig:
     label_smoothing: float = 0.0
     rdrop_kl_weight: float = 0.0
     k4_rdrop: bool = False
+    fuse_rdrop_batch: bool = False
     panel_aux_loss_weight: float = 0.0
     note_kind_aux_loss_weight: float = 0.0
     note_kind_class_weights: tuple[float, ...] = ()
@@ -891,6 +895,7 @@ class SelectionRunConfig:
         if not 0.0 <= self.ema_decay < 1.0:
             raise ValueError(f"ema_decay must be in [0, 1), got {self.ema_decay}")
         self.k4_rdrop = bool(self.k4_rdrop)
+        self.fuse_rdrop_batch = bool(self.fuse_rdrop_batch)
         self.eval_ema_from_epoch = int(self.eval_ema_from_epoch)
         if self.eval_ema_from_epoch < 1:
             raise ValueError(
