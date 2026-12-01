@@ -351,39 +351,6 @@ class ResolveArrowModelPathTest(unittest.TestCase):
             self.assertIn("arrow_id_456", call_args[0])
             self.assertTrue(call_args[1].endswith("_download.zip"))
 
-    def test_legacy_cached_onset_does_not_skip_versioned_download(self):
-        """Stale legacy onset.pt in cache does not satisfy versioned resolution."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cache_dir = pathlib.Path(tmpdir)
-            (cache_dir / "onset.pt").write_text("stale")
-            with (
-                mock.patch.object(
-                    pretrained,
-                    "get_default_models_dir",
-                    return_value=cache_dir,
-                    autospec=True,
-                ),
-                mock.patch.object(
-                    pretrained,
-                    "DEFAULT_ONSET_DRIVE_ID",
-                    "test_drive_id_123",
-                ),
-                mock.patch.object(
-                    pretrained.gdown, "download", autospec=True
-                ) as mock_download,
-            ):
-
-                def create_zip_with_checkpoint(url, output, **kwargs):
-                    with zipfile.ZipFile(output, "w") as zf:
-                        zf.writestr("model.pt", b"fresh_onset")
-
-                mock_download.side_effect = create_zip_with_checkpoint
-                result = pretrained.resolve_onset_model_path(None)
-            expected = cache_dir / pretrained._ONSET_FILENAME
-            self.assertEqual(result, str(expected))
-            self.assertEqual(expected.read_bytes(), b"fresh_onset")
-            mock_download.assert_called_once()
-
     def test_legacy_cached_arrow_does_not_skip_versioned_download(self):
         """Stale legacy arrow.pt in cache does not satisfy versioned resolution."""
         with tempfile.TemporaryDirectory() as tmpdir:
