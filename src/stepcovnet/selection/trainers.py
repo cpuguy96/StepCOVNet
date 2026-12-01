@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import json
 import math
@@ -280,6 +281,108 @@ def _build_adamw_optimizer(
     return torch.optim.AdamW(params, **base_kwargs)
 
 
+class _K4BatchMirror:
+    """Device-cached Klein-4 mirror helper for K4-equivariant R-Drop."""
+
+    def __init__(
+        self,
+        ds_cfg: config.SelectionDatasetConfig,
+        device: torch.device,
+    ) -> None:
+        self.hold_sl = ds_cfg.hold_state_slice
+        self.rec_sl = ds_cfg.panel_recency_slice
+        self.motif_sl = ds_cfg.motif_slice
+        self.fs_sl = ds_cfg.foot_stance_slice
+        self.tok_perms: dict[int, torch.Tensor] = {}
+        self.cls_perms: dict[int, torch.Tensor] = {}
+        self.panel_perms: dict[int, torch.Tensor] = {}
+        self.bag16_perms: dict[int, torch.Tensor] = {}
+        self.k4_target_perms: dict[int, torch.Tensor] = {}
+
+        for m in (1, 2, 3):
+            cls_tbl = constants.MIRROR_TABLES[m]
+            self.cls_perms[m] = torch.tensor(cls_tbl, dtype=torch.long, device=device)
+            self.tok_perms[m] = torch.tensor(
+                [*cls_tbl, constants.START_TOKEN_ID, constants.BLANK_TOKEN_ID],
+                dtype=torch.long,
+                device=device,
+            )
+            p_perm = constants.MIRROR_PANEL_PERMS[m]
+            self.panel_perms[m] = torch.tensor(p_perm, dtype=torch.long, device=device)
+            self.bag16_perms[m] = torch.tensor(
+                [p * constants.N_PANEL_STATES + s for p in p_perm for s in range(4)],
+                dtype=torch.long,
+                device=device,
+            )
+            self.k4_target_perms[m] = torch.tensor(
+                [k ^ m for k in range(4)], dtype=torch.long, device=device
+            )
+
+    def mirror_aux(self, aux_t: torch.Tensor, mode: int) -> torch.Tensor:
+        """Apply Klein-4 mirror ``mode`` to ``(..., aux_dim)`` tensor on device."""
+        out = aux_t.clone()
+        p_perm = self.panel_perms[mode]
+        b_perm = self.bag16_perms[mode]
+        if self.hold_sl is not None:
+            lo, hi = self.hold_sl
+            out[..., lo:hi] = aux_t[..., lo:hi][..., p_perm]
+        if self.rec_sl is not None:
+            lo, hi = self.rec_sl
+            out[..., lo:hi] = aux_t[..., lo:hi][..., p_perm]
+        if self.motif_sl is not None:
+            lo, hi = self.motif_sl
+            out[..., lo + 3 : lo + 19] = aux_t[..., lo + 3 : lo + 19][..., b_perm]
+            out[..., lo + 19 : lo + 35] = aux_t[..., lo + 19 : lo + 35][..., b_perm]
+            if (hi - lo) >= constants.MOTIF_V2_FEATURE_DIM:
+                out[..., lo + 48 : lo + 64] = aux_t[..., lo + 48 : lo + 64][..., b_perm]
+                out[..., lo + 64 : lo + 80] = aux_t[..., lo + 64 : lo + 80][..., b_perm]
+        if self.fs_sl is not None:
+            lo, _ = self.fs_sl
+            l_pan = aux_t[..., lo + 3 : lo + 7][..., p_perm]
+            r_pan = aux_t[..., lo + 7 : lo + 11][..., p_perm]
+            if mode in (1, 3):
+                out[..., lo] = aux_t[..., lo + 1]
+                out[..., lo + 1] = aux_t[..., lo]
+                out[..., lo + 3 : lo + 7] = r_pan
+                out[..., lo + 7 : lo + 11] = l_pan
+            else:
+                out[..., lo + 3 : lo + 7] = l_pan
+                out[..., lo + 7 : lo + 11] = r_pan
+        return out
+
+    def mirror_motif_cands(
+        self, cand_kw: dict[str, torch.Tensor], mode: int
+    ) -> dict[str, torch.Tensor]:
+        """Apply Klein-4 mirror ``mode`` to Motif v3 candidate keyword tensors."""
+        if not cand_kw:
+            return {}
+        out: dict[str, torch.Tensor] = dict(cand_kw)
+        if "motif_cand_feats" in cand_kw:
+            cf = cand_kw["motif_cand_feats"].clone()
+            b_perm = self.bag16_perms[mode]
+            cf[..., 22:38] = cand_kw["motif_cand_feats"][..., 22:38][..., b_perm]
+            cf[..., 39:55] = cand_kw["motif_cand_feats"][..., 39:55][..., b_perm]
+            out["motif_cand_feats"] = cf
+        if "motif_cand_targets" in cand_kw:
+            out["motif_cand_targets"] = cand_kw["motif_cand_targets"][
+                ..., self.k4_target_perms[mode]
+            ]
+        return out
+
+    def mirror_targets(self, targets_t: torch.Tensor, mode: int) -> torch.Tensor:
+        """Apply Klein-4 mirror ``mode`` to target indices, preserving ``-100`` pad."""
+        cls_perm = self.cls_perms[mode]
+        return torch.where(
+            targets_t >= 0,
+            cls_perm[targets_t.clamp(min=0, max=constants.N_ARROW_CLASSES - 1)],
+            targets_t,
+        )
+
+    def unmirror_logits(self, logits: torch.Tensor, mode: int) -> torch.Tensor:
+        """Map mirrored 256-class logits back to canonical orientation."""
+        return logits[..., self.cls_perms[mode]]
+
+
 def _forward_step_loss(
     train_model: nn.Module,
     *,
@@ -468,16 +571,26 @@ def train_selection(
     include_seq_audio = bool(is_itgpt or use_ddc_step_mert)
     include_motif_v3 = config.uses_motif_v3(ds_cfg, mc_cfg)
     motif_v3_k = config.effective_motif_top_k(ds_cfg, mc_cfg)
+    include_ddcl_pooled = bool(
+        ds_cfg.audio_feature_type == constants.AUDIO_TYPE_MERT
+        and (is_ddcl or use_ddc_step_mert)
+    )
     datasets.precompute_selection_aux(
         train_charts,
         ds_cfg,
         include_motif_v3=include_motif_v3,
         motif_v3_top_k=motif_v3_k,
-        include_ddcl_mert_pooled=bool(
-            ds_cfg.audio_feature_type == constants.AUDIO_TYPE_MERT
-            and (is_ddcl or use_ddc_step_mert)
-        ),
+        include_ddcl_mert_pooled=include_ddcl_pooled,
     )
+    if val_charts:
+        val_prewarm_cfg = dataclasses.replace(ds_cfg, mirror_augment=False)
+        datasets.precompute_selection_aux(
+            val_charts,
+            val_prewarm_cfg,
+            include_motif_v3=include_motif_v3,
+            motif_v3_top_k=motif_v3_k,
+            include_ddcl_mert_pooled=include_ddcl_pooled,
+        )
 
     out_dir = (
         pathlib.Path(run_cfg.model_output_dir)
@@ -562,6 +675,11 @@ def train_selection(
     rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
     pin_mem = target_device.type == "cuda"
     rdrop_w = float(run_cfg.rdrop_kl_weight)
+    k4_mirror = (
+        _K4BatchMirror(ds_cfg, target_device)
+        if (rdrop_w > 0.0 and run_cfg.k4_rdrop)
+        else None
+    )
 
     try:
         for epoch in range(start_epoch, int(run_cfg.epoch)):
@@ -719,25 +837,78 @@ def train_selection(
                             global_step=global_step,
                             total_opt_steps=total_opt_steps,
                         )
-                        logits2, loss2, ce2 = _forward_step_loss(
-                            train_model,
-                            is_ddcl=is_ddcl,
-                            is_itgpt=is_itgpt,
-                            prev_t=prev_t,
-                            aux_t=aux_t,
-                            step_aux_t=step_aux_t,
-                            targets_t=targets_t,
-                            ddcl_kwargs=ddcl_kwargs,
-                            valid_t=valid_t,
-                            aud_t=aud_t,
-                            teacher_probs_t=teacher_probs_t,
-                            motif_cand_kwargs=motif_cand_kwargs,
-                            mc_cfg=mc_cfg,
-                            run_cfg=run_cfg,
-                            global_step=global_step,
-                            total_opt_steps=total_opt_steps,
+                        if k4_mirror is not None:
+                            m_rdrop = int(rng.integers(1, 4))
+                            prev_t2 = k4_mirror.tok_perms[m_rdrop][
+                                prev_t.clamp(0, constants.VOCAB_SIZE - 1)
+                            ]
+                            aux_t2 = k4_mirror.mirror_aux(aux_t, m_rdrop)
+                            step_aux_t2 = (
+                                aux_t2
+                                if step_aux_t is aux_t
+                                else k4_mirror.mirror_aux(step_aux_t, m_rdrop)
+                            )
+                            targets_t2 = k4_mirror.mirror_targets(targets_t, m_rdrop)
+                            teacher_probs_t2 = (
+                                teacher_probs_t[..., k4_mirror.cls_perms[m_rdrop]]
+                                if teacher_probs_t is not None
+                                else None
+                            )
+                            cand_kw2 = k4_mirror.mirror_motif_cands(
+                                motif_cand_kwargs, m_rdrop
+                            )
+                            logits2_m, loss2, ce2 = _forward_step_loss(
+                                train_model,
+                                is_ddcl=is_ddcl,
+                                is_itgpt=is_itgpt,
+                                prev_t=prev_t2,
+                                aux_t=aux_t2,
+                                step_aux_t=step_aux_t2,
+                                targets_t=targets_t2,
+                                ddcl_kwargs=ddcl_kwargs,
+                                valid_t=valid_t,
+                                aud_t=aud_t,
+                                teacher_probs_t=teacher_probs_t2,
+                                motif_cand_kwargs=cand_kw2,
+                                mc_cfg=mc_cfg,
+                                run_cfg=run_cfg,
+                                global_step=global_step,
+                                total_opt_steps=total_opt_steps,
+                            )
+                            logits2 = k4_mirror.unmirror_logits(logits2_m, m_rdrop)
+                            start_mask = (
+                                (prev_t[:, -1] == constants.START_TOKEN_ID)
+                                if is_ddcl
+                                else (prev_t == constants.START_TOKEN_ID)
+                            )
+                            kl_targets = torch.where(
+                                start_mask,
+                                torch.full_like(targets_t, -100),
+                                targets_t,
+                            )
+                        else:
+                            logits2, loss2, ce2 = _forward_step_loss(
+                                train_model,
+                                is_ddcl=is_ddcl,
+                                is_itgpt=is_itgpt,
+                                prev_t=prev_t,
+                                aux_t=aux_t,
+                                step_aux_t=step_aux_t,
+                                targets_t=targets_t,
+                                ddcl_kwargs=ddcl_kwargs,
+                                valid_t=valid_t,
+                                aud_t=aud_t,
+                                teacher_probs_t=teacher_probs_t,
+                                motif_cand_kwargs=motif_cand_kwargs,
+                                mc_cfg=mc_cfg,
+                                run_cfg=run_cfg,
+                                global_step=global_step,
+                                total_opt_steps=total_opt_steps,
+                            )
+                            kl_targets = targets_t
+                        kl_loss = losses.selection_rdrop_kl(
+                            logits1, logits2, kl_targets
                         )
-                        kl_loss = losses.selection_rdrop_kl(logits1, logits2, targets_t)
                         total_loss = 0.5 * (loss1 + loss2) + rdrop_w * kl_loss
                         step0_loss = 0.5 * (ce1 + ce2)
                     else:
@@ -823,6 +994,7 @@ def train_selection(
                     device=target_device,
                     audio_corruption=constants.GROUNDING_NONE,
                     seed=run_cfg.seed,
+                    precision=run_cfg.eval_precision,
                 )
                 micro = val_report["micro"]
                 macro = val_report["macro"]
@@ -870,7 +1042,11 @@ def train_selection(
                     ema.restore(model)
 
                 ema_log_str = ""
-                if ema is not None and use_dual_ema:
+                should_eval_ema = use_dual_ema and (
+                    (epoch + 1) >= int(run_cfg.eval_ema_from_epoch)
+                    or (epoch + 1 == int(run_cfg.epoch))
+                )
+                if ema is not None and should_eval_ema:
                     with ema.average_parameters(model):
                         if is_tpu:
                             runtime.synchronize(target_device)
@@ -881,6 +1057,7 @@ def train_selection(
                             device=target_device,
                             audio_corruption=constants.GROUNDING_NONE,
                             seed=run_cfg.seed,
+                            precision=run_cfg.eval_precision,
                         )
                         ema_micro = ema_report["micro"]
                         ema_macro = ema_report["macro"]
@@ -958,27 +1135,31 @@ def train_selection(
                     flush=True,
                 )
 
-            if is_tpu:
-                runtime.synchronize(target_device)
-            resume_payload: dict[str, Any] = {
-                "epoch": epoch + 1,
-                "global_step": global_step,
-                "model": runtime.to_cpu_state(model.state_dict())
-                if is_tpu
-                else model.state_dict(),
-                "optimizer": runtime.to_cpu_state(optimizer.state_dict())
-                if is_tpu
-                else optimizer.state_dict(),
-                "best_val_loss": best_val_loss,
-                "best_val_acc": best_val_acc,
-                "plateau_bad_evals": plateau_bad_evals,
-            }
-            if ema is not None:
-                resume_payload["ema"] = ema.state_dict()
-                if use_dual_ema:
-                    resume_payload["best_ema_val_loss"] = best_ema_val_loss
-                    resume_payload["best_ema_val_acc"] = best_ema_val_acc
-            torch.save(resume_payload, resume_path)
+            should_save_resume = (
+                (epoch + 1) % max(1, int(run_cfg.save_resume_every_epochs)) == 0
+            ) or (epoch + 1 == int(run_cfg.epoch))
+            if should_save_resume:
+                if is_tpu:
+                    runtime.synchronize(target_device)
+                resume_payload: dict[str, Any] = {
+                    "epoch": epoch + 1,
+                    "global_step": global_step,
+                    "model": runtime.to_cpu_state(model.state_dict())
+                    if is_tpu
+                    else model.state_dict(),
+                    "optimizer": runtime.to_cpu_state(optimizer.state_dict())
+                    if is_tpu
+                    else optimizer.state_dict(),
+                    "best_val_loss": best_val_loss,
+                    "best_val_acc": best_val_acc,
+                    "plateau_bad_evals": plateau_bad_evals,
+                }
+                if ema is not None:
+                    resume_payload["ema"] = ema.state_dict()
+                    if use_dual_ema:
+                        resume_payload["best_ema_val_loss"] = best_ema_val_loss
+                        resume_payload["best_ema_val_acc"] = best_ema_val_acc
+                torch.save(resume_payload, resume_path)
 
         if ema is not None and not use_dual_ema:
             ema.apply_shadow(model)
