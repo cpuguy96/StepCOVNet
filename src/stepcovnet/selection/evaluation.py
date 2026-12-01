@@ -1096,6 +1096,150 @@ def _predict_selection_chart_batch(
     return results
 
 
+def _evaluate_ddcl_charts_flattened(
+    eval_model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str,
+    seed: int,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+    eval_amp: torch.dtype | None,
+    use_tpu: bool,
+    totals: dict[str, float],
+    macro_lists: dict[str, list[float]],
+    by_diff: dict[str, dict[str, float]],
+    dist_metric: metrics.ArrowDistributionMatchMetric,
+    kind_metric: metrics.ArrowNoteKindDistributionMetric,
+) -> None:
+    """Pack DDCL val steps across charts into flat ``1024`` (CUDA) / ``128`` (TPU/CPU) chunks."""
+    non_empty = [
+        (c_idx, chart) for c_idx, chart in enumerate(charts) if int(chart.n_steps) > 0
+    ]
+    if not non_empty:
+        return
+
+    ds = experiment.dataset
+    mc = experiment.model
+    include_motif_v3 = config.uses_motif_v3(ds, mc)
+    motif_v3_k = config.effective_motif_top_k(ds, mc)
+    modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
+    m_cnt = len(modes)
+    chunk_rows = 1024 if device.type == "cuda" else 128
+    step_bs = max(1, chunk_rows // m_cnt)
+    target_rows = m_cnt * step_bs
+
+    active_logits: dict[int, np.ndarray] = {}
+    cur_pos = 0
+    cur_step = 0
+
+    eval_model.eval()
+    while cur_pos < len(non_empty):
+        rem = step_bs
+        chunk_steps = 0
+        chunk_segs: list[tuple[int, int, datasets.SelectionChart, int, int]] = []
+        while rem > 0 and cur_pos < len(non_empty):
+            c_idx, chart = non_empty[cur_pos]
+            n = int(chart.n_steps)
+            take = min(rem, n - cur_step)
+            chunk_segs.append((cur_pos, c_idx, chart, cur_step, cur_step + take))
+            cur_step += take
+            chunk_steps += take
+            rem -= take
+            if cur_step >= n:
+                cur_pos += 1
+                cur_step = 0
+
+        actual_rows = m_cnt * chunk_steps
+        batch_rows = (
+            target_rows if (use_tpu and actual_rows < target_rows) else actual_rows
+        )
+        zero_copy = m_cnt == 1 and len(chunk_segs) == 1 and batch_rows == actual_rows
+        merged_batch: dict[str, np.ndarray] | None = None
+
+        for m_i, mode_m in enumerate(modes):
+            row_base = m_i * chunk_steps
+            step_off = 0
+            for _, c_idx, chart, s0, s1 in chunk_segs:
+                seg_len = s1 - s0
+                seg_dict = datasets.build_ddcl_step_examples(
+                    chart,
+                    np.arange(s0, s1, dtype=np.int64),
+                    ds,
+                    mirror_mode=mode_m,
+                    audio_corruption=audio_corruption,
+                    corruption_seed=int(seed) + c_idx,
+                    include_future_rhythm=mc.use_ddcl_future_rhythm,
+                    include_motif_v3=include_motif_v3,
+                    motif_v3_top_k=motif_v3_k,
+                )
+                if zero_copy:
+                    merged_batch = seg_dict
+                    break
+                if merged_batch is None:
+                    merged_batch = {
+                        k: np.empty((batch_rows, *v.shape[1:]), dtype=v.dtype)
+                        for k, v in seg_dict.items()
+                    }
+                r0 = row_base + step_off
+                r1 = r0 + seg_len
+                for k, v in seg_dict.items():
+                    merged_batch[k][r0:r1] = v
+                step_off += seg_len
+
+        assert merged_batch is not None
+        if batch_rows > actual_rows:
+            for arr in merged_batch.values():
+                arr[actual_rows:batch_rows] = arr[actual_rows - 1 : actual_rows]
+
+        flat_logits = _run_ddcl_step_batch(eval_model, merged_batch, device, eval_amp)[
+            :actual_rows
+        ]
+        logits_by_mode = flat_logits.reshape(
+            m_cnt, chunk_steps, constants.N_ARROW_CLASSES
+        )
+
+        step_off = 0
+        for chart_pos, _, chart, s0, s1 in chunk_segs:
+            seg_len = s1 - s0
+            n = int(chart.n_steps)
+            buf = active_logits.get(chart_pos)
+            if buf is None:
+                buf = np.empty((m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32)
+                active_logits[chart_pos] = buf
+            buf[:, s0:s1] = logits_by_mode[:, step_off : step_off + seg_len]
+            step_off += seg_len
+            if s1 == n:
+                mode_arr = active_logits.pop(chart_pos)
+                if not k4_tta:
+                    final_logits = mode_arr[0]
+                else:
+                    unmirrored = [
+                        hold_state.mirror_class_distribution(mode_arr[m_i], mode_m)
+                        for m_i, mode_m in enumerate(modes)
+                    ]
+                    weights = normalize_ensemble_weights(len(unmirrored), None)
+                    final_logits = blend_selection_logits(
+                        unmirrored, weights, mode=k4_tta_blend_mode
+                    )
+                    if k4_tta_keep_step0 and final_logits.shape[0] > 0:
+                        id_idx = modes.index(0) if 0 in modes else 0
+                        final_logits = final_logits.copy()
+                        final_logits[0] = unmirrored[id_idx][0]
+                _accumulate_chart_eval_metrics(
+                    chart,
+                    final_logits,
+                    totals,
+                    macro_lists,
+                    by_diff,
+                    dist_metric,
+                    kind_metric,
+                )
+
+
 def _accumulate_chart_eval_metrics(
     chart: datasets.SelectionChart,
     logits: np.ndarray,
@@ -1179,7 +1323,9 @@ def evaluate_selection_charts(
             ``"fp16"``, ``"auto"``).
         eval_chart_batch_size: Maximum chart/view sequences batched per forward
             pass on CUDA/CPU for ``DDC`` and short ``ITGPT`` (``<= context_len``)
-            charts (``1`` disables multi-chart batching; TPU stays ``1``).
+            charts (``1`` disables multi-chart batching; TPU stays ``1``). For
+            ``DDCL``, values ``> 1`` pack steps across non-empty charts into flat
+            ``1024``-step chunks on CUDA (``128`` on TPU/CPU).
 
     Returns:
         Nested evaluation report dictionary.
@@ -1233,79 +1379,99 @@ def evaluate_selection_charts(
     ds = experiment.dataset
     ctx = int(ds.context_len)
     eff_bs = max(1, int(eval_chart_batch_size))
-    can_batch = (
-        (not use_tpu)
-        and eff_bs > 1
-        and mc.model_type in (constants.MODEL_TYPE_DDC, constants.MODEL_TYPE_ITGPT)
-    )
-    batched_pairs: list[tuple[int, datasets.SelectionChart]] = []
-    single_pairs: list[tuple[int, datasets.SelectionChart]] = []
-    for c_idx, chart in enumerate(charts):
-        n = int(chart.n_steps)
-        if (
-            can_batch
-            and n > 0
-            and (mc.model_type == constants.MODEL_TYPE_DDC or n <= ctx)
-        ):
-            batched_pairs.append((c_idx, chart))
-        else:
-            single_pairs.append((c_idx, chart))
-
-    if batched_pairs:
-        eval_amp = _resolve_eval_amp_dtype(device, precision)
-        m_cnt = len(constants.MIRROR_MODES) if k4_tta else 1
-        chunk_bs = max(1, eff_bs // m_cnt)
-        batched_pairs.sort(key=lambda item: (int(item[1].n_steps), item[0]))
-        for start in range(0, len(batched_pairs), chunk_bs):
-            chunk = batched_pairs[start : start + chunk_bs]
-            for chart, logits in _predict_selection_chart_batch(
-                eval_model,
-                chunk,
-                experiment,
-                device=device,
-                audio_corruption=audio_corruption,
-                seed=seed,
-                k4_tta=k4_tta,
-                k4_tta_blend_mode=k4_tta_blend_mode,
-                k4_tta_keep_step0=k4_tta_keep_step0,
-                eval_amp=eval_amp,
-            ):
-                _accumulate_chart_eval_metrics(
-                    chart,
-                    logits,
-                    totals,
-                    macro_lists,
-                    by_diff,
-                    dist_metric,
-                    kind_metric,
-                )
-
-    for c_idx, chart in single_pairs:
-        if k4_tta:
-            logits = predict_chart_logits_k4_tta(
-                eval_model,
-                chart,
-                experiment,
-                device=device,
-                blend_mode=k4_tta_blend_mode,
-                audio_corruption=audio_corruption,
-                corruption_seed=int(seed) + c_idx,
-                keep_step0=k4_tta_keep_step0,
-                precision=precision,
-            )
-        else:
-            logits = predict_chart_logits(
-                eval_model,
-                chart,
-                experiment,
-                device=device,
-                audio_corruption=audio_corruption,
-                corruption_seed=int(seed) + c_idx,
-                precision=precision,
-            )
-        _accumulate_chart_eval_metrics(
-            chart, logits, totals, macro_lists, by_diff, dist_metric, kind_metric
+    if mc.model_type == constants.MODEL_TYPE_DDCL and eff_bs > 1:
+        _evaluate_ddcl_charts_flattened(
+            eval_model,
+            charts,
+            experiment,
+            device=device,
+            audio_corruption=audio_corruption,
+            seed=seed,
+            k4_tta=k4_tta,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+            eval_amp=_resolve_eval_amp_dtype(device, precision),
+            use_tpu=use_tpu,
+            totals=totals,
+            macro_lists=macro_lists,
+            by_diff=by_diff,
+            dist_metric=dist_metric,
+            kind_metric=kind_metric,
         )
+    else:
+        can_batch = (
+            (not use_tpu)
+            and eff_bs > 1
+            and mc.model_type in (constants.MODEL_TYPE_DDC, constants.MODEL_TYPE_ITGPT)
+        )
+        batched_pairs: list[tuple[int, datasets.SelectionChart]] = []
+        single_pairs: list[tuple[int, datasets.SelectionChart]] = []
+        for c_idx, chart in enumerate(charts):
+            n = int(chart.n_steps)
+            if (
+                can_batch
+                and n > 0
+                and (mc.model_type == constants.MODEL_TYPE_DDC or n <= ctx)
+            ):
+                batched_pairs.append((c_idx, chart))
+            else:
+                single_pairs.append((c_idx, chart))
+
+        if batched_pairs:
+            eval_amp = _resolve_eval_amp_dtype(device, precision)
+            m_cnt = len(constants.MIRROR_MODES) if k4_tta else 1
+            chunk_bs = max(1, eff_bs // m_cnt)
+            batched_pairs.sort(key=lambda item: (int(item[1].n_steps), item[0]))
+            for start in range(0, len(batched_pairs), chunk_bs):
+                chunk = batched_pairs[start : start + chunk_bs]
+                for chart, logits in _predict_selection_chart_batch(
+                    eval_model,
+                    chunk,
+                    experiment,
+                    device=device,
+                    audio_corruption=audio_corruption,
+                    seed=seed,
+                    k4_tta=k4_tta,
+                    k4_tta_blend_mode=k4_tta_blend_mode,
+                    k4_tta_keep_step0=k4_tta_keep_step0,
+                    eval_amp=eval_amp,
+                ):
+                    _accumulate_chart_eval_metrics(
+                        chart,
+                        logits,
+                        totals,
+                        macro_lists,
+                        by_diff,
+                        dist_metric,
+                        kind_metric,
+                    )
+
+        for c_idx, chart in single_pairs:
+            if k4_tta:
+                logits = predict_chart_logits_k4_tta(
+                    eval_model,
+                    chart,
+                    experiment,
+                    device=device,
+                    blend_mode=k4_tta_blend_mode,
+                    audio_corruption=audio_corruption,
+                    corruption_seed=int(seed) + c_idx,
+                    keep_step0=k4_tta_keep_step0,
+                    precision=precision,
+                )
+            else:
+                logits = predict_chart_logits(
+                    eval_model,
+                    chart,
+                    experiment,
+                    device=device,
+                    audio_corruption=audio_corruption,
+                    corruption_seed=int(seed) + c_idx,
+                    precision=precision,
+                )
+            _accumulate_chart_eval_metrics(
+                chart, logits, totals, macro_lists, by_diff, dist_metric, kind_metric
+            )
 
     micro_loss = _safe_ratio(totals["loss_sum"], totals["n_steps"])
     macro_loss = float(np.mean(macro_lists["loss"])) if macro_lists["loss"] else 0.0
