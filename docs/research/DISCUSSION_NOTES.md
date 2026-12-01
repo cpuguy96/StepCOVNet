@@ -8,6 +8,7 @@
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261130-07](notes/NOTE-20261130-07.md) | 2026-11-30 23:57:00 | Post-Motif-v2 Stage-2 Error Audit (`Ora4 = 0.7541`, `77%` Non-Temp NLL Gap, Hold/Jump & Top-5 Collapse) & Ranked Next Experiments |
 | [NOTE-20261130-06](notes/NOTE-20261130-06.md) | 2026-11-30 15:45:00 | 3-Family Motif-v2 Completion (`DDC-512u` `C5v2`, `3.65M`) Shatters `0.6610` `94v` / `0.6502` `PAD 49v` / `0.6760` `Fraxtil 45v` / `0.9318` Loss |
 | [NOTE-20261130-05](notes/NOTE-20261130-05.md) | 2026-11-30 15:00:00 | R-Drop `DDCL-XL Motif v2` (`D7`, `0.6520` Solo) & Sub-`0.94` / `0.6596` Multi-Family Ensemble + Human-Calibrated 3-Model Free-Run |
 | [NOTE-20261130-04](notes/NOTE-20261130-04.md) | 2026-11-30 12:00:00 | ITGPT-MERT Motif v2 (`+10.06 pp`), True Motif-Native 2-Family Synergy (`0.9445` Loss / `0.6573` `94v` / `0.6707` `Fraxtil 45v`), & Local Ext4 `mmap_mode="r"` `10×` I/O Speedup |
@@ -27,8 +28,3 @@
 | [NOTE-20261126-01](notes/NOTE-20261126-01.md) | 2026-11-26 00:55:14 | Appending 100 Hz spectral flux/energy to MERT regresses **−0.78 pp** — pure MERT `2,6,10,16` wins cleanly |
 | [NOTE-20261125-10](notes/NOTE-20261125-10.md) | 2026-11-25 23:01:26 | Static 2D MERT `layers 2,6,10,16` + EMA sets new Dataset A highs (**0.7680** F1@0.5 / **8,182** errors / **0.7709** `last` max-F1) — promoted |
 | [NOTE-20261125-09](notes/NOTE-20261125-09.md) | 2026-11-25 20:19:51 | `AdamW` EMA (`0.995`) sets new Dataset A single-checkpoint record (**0.7679** F1 / **+0.6871** ±20 ms skill / `last` **0.7638**) — promoted |
-| [NOTE-20261125-08](notes/NOTE-20261125-08.md) | 2026-11-25 18:30:05 | `gradient_accumulation_steps = 4` cuts optimizer updates 4× and under-trains recall (**−1.73 pp**) |
-| [NOTE-20261125-07](notes/NOTE-20261125-07.md) | 2026-11-25 16:57:15 | Learnable 5-layer MERT mixer reveals `L10 > L6 > L16 > L2 > L0` and pushes `16th` F1 **+4.8 pp** (`0.680`) and `last` **+0.35 pp** (`0.7633`) |
-| [NOTE-20261125-06](notes/NOTE-20261125-06.md) | 2026-11-25 14:27:33 | Per-beat `Conv1D` zero-padding acts as a downbeat anchor (`continuous_beat_conv = true` loses **−1.17 pp**) |
-| [NOTE-20261125-05](notes/NOTE-20261125-05.md) | 2026-11-25 10:52:03 | Cyclic measure position (**−0.52 pp**) closes the 6-ablation pre-scaling sweep — locked recipe for full `final_data` |
-| [NOTE-20261125-04](notes/NOTE-20261125-04.md) | 2026-11-25 08:20:14 | `grid_weight_24th = 2.0` overfits triplets (**−1.18 pp**), confirming representation > loss reweighting |

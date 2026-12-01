@@ -1,11 +1,15 @@
 # Discussion notes archive
 
-Complete index of all **140** discussion notes stored under `docs/research/notes/`.
+Complete index of all **144** discussion notes stored under `docs/research/notes/`.
 
 Back to [DISCUSSION_NOTES.md](../DISCUSSION_NOTES.md).
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261130-07](NOTE-20261130-07.md) | 2026-11-30 23:57:00 | Post-Motif-v2 Stage-2 Error Audit (`Ora4 = 0.7541`, `77%` Non-Temp NLL Gap, Hold/Jump & Top-5 Collapse) & Ranked Next Experiments |
+| [NOTE-20261130-06](NOTE-20261130-06.md) | 2026-11-30 15:45:00 | 3-Family Motif-v2 Completion (`DDC-512u` `C5v2`, `3.65M`) Shatters `0.6610` `94v` / `0.6502` `PAD 49v` / `0.6760` `Fraxtil 45v` / `0.9318` Loss |
+| [NOTE-20261130-05](NOTE-20261130-05.md) | 2026-11-30 15:00:00 | R-Drop `DDCL-XL Motif v2` (`D7`, `0.6520` Solo) & Sub-`0.94` / `0.6596` Multi-Family Ensemble + Human-Calibrated 3-Model Free-Run |
+| [NOTE-20261130-04](NOTE-20261130-04.md) | 2026-11-30 12:00:00 | ITGPT-MERT Motif v2 (`+10.06 pp`), True Motif-Native 2-Family Synergy (`0.9445` Loss / `0.6573` `94v` / `0.6707` `Fraxtil 45v`), & Local Ext4 `mmap_mode="r"` `10×` I/O Speedup |
 | [NOTE-20261130-03](NOTE-20261130-03.md) | 2026-11-30 09:45:00 | Motif v2 Breaks Sub-`0.99` Loss Solo (`0.9863 / 0.6480` `94v`, `0.6608` `Fraxtil 45v`) & Per-Mirror Aux Caching Cuts DDCL Training `2.87×` |
 | [NOTE-20261130-02](NOTE-20261130-02.md) | 2026-11-30 02:01:04 | Why Motif v2 (Causal Prev-Aligned Top-K Reranking + Full Klein-4 Symmetry + Prev-2 Alignment) Is the Next High-Leverage Stage-2 Leap, Plus Sub-1.00 Cached Ensemble & `T=0.90` Free-Run Calibration |
 | [NOTE-20261130-01](NOTE-20261130-01.md) | 2026-11-30 01:36:47 | Causal Phrase-MERT Motif Retrieval + MERT-Native Accent Cues Shatter the Stage-2 Ceiling (`+7.64 pp` Top-1, `2×` JumpAcc, `0.6345` Single Model > `0.5760` 8-Model Ensemble) |
