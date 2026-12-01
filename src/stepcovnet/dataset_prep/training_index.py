@@ -704,7 +704,7 @@ def build_training_index_subset(
 
     Draws are independent per split and nest as counts grow, so a subset built
     with a larger ``train_rows`` keeps the same val rows and contains the
-    smaller subset's train rows. Protocol: ``docs/research/AR_SCALING_LADDER.md``.
+    smaller subset's train rows. Protocol: ``docs/research/archive/AR_SCALING_LADDER.md``.
 
     Args:
         source_path: Path to a full ``training_index.json``.

@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Archived (halted 2026-08-04, superseded):** Covers the retired Keras AR scaling ladder. Retained for nested subset sampling context (`training_index.py`). For active StepCOVNet experiments, see [PIPELINE_ARCHITECTURE.md](../PIPELINE_ARCHITECTURE.md) and [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
+
 # AR scaling ladder
 
 **Status:** **halted 2026-08-04 — blocked on a model defect, not on data.** The pointer head never reads the audio: zeroing every feature moves R2 val F1 **0.1886 → 0.1885**, and the tide champion holds **0.9984** with the audio reversed ([EXP-20260804-05](experiments/EXP-20260804-05.md) · [NOTE-20260804-03](notes/NOTE-20260804-03.md)). That is why every rung sat at or below an audio-blind baseline ([EXP-20260804-03](experiments/EXP-20260804-03.md) · [NOTE-20260804-02](notes/NOTE-20260804-02.md)). Do not climb R4. Fix `pointer_logits` (§ 2, D7) first; the protocol below is otherwise sound. **Created:** 2026-07-25.

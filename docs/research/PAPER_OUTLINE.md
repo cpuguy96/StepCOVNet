@@ -292,4 +292,4 @@ Beat-aligned multi-layer pretrained music representations (`li2024mert`), causal
 - Experiment log (authoritative): [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md)
 - Design reasoning: [DISCUSSION_NOTES.md](DISCUSSION_NOTES.md)
 - Onset metrics: [ONSET_METRICS.md](ONSET_METRICS.md)
-- Config references (seed 42): `configs/ddc/{ddcl,itgpt}_placement_fraxtil*.json`, `configs/ddc/itgpt_mert_placement_ladder_{50t,200t,300t}_50v.json`, `configs/ddc/itgpt_mert_placement_final_data_full_keep0_aux_dice_pw125.json`, `configs/selection/{ddc,ddcl,itgpt}_selection_fraxtil_orig.json`, `configs/selection/*_allpad_*.json`, `configs/selection/ddcl_mert_allpad_large_ctx128_nkaux*.json`
+- Config references (seed 42): `configs/ddc/{ddcl,itgpt}_placement_fraxtil*.json`, `configs/ddc/itgpt_mert_placement_ladder_{50t,200t,300t}_50v.json`, `configs/ddc/itgpt_mert_placement_final_full_cosine32_l2_6_10_16_ema_density_specaug_keep0_beataux015_dice005_pw125.json`, `configs/selection/{ddc,ddcl,itgpt}_selection_fraxtil_orig.json`, `configs/selection/*_allpad_*.json`, `configs/selection/ddcl_mert_allpad_large_ctx128_nkaux*.json`

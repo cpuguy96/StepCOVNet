@@ -122,7 +122,7 @@ python scripts/build_training_index.py --output-dir data/final_data --overwrite
 ### 2. Extract Audio Features
 
 ```bash
-python scripts/extract_mert_features.py --data_root data/final_data --device cuda
+python scripts/extract_mert_features.py --training_index_path data/final_data/training_index.json --beside_audio --device cuda --skip_existing
 ```
 
 ### 3. Train & Evaluate Models
@@ -157,7 +157,7 @@ Pre-converted audio + `.txt` charts (`train/` / `val/`) are available on [Google
 
 ```bash
 python scripts/train_onset.py --train_data_dir data/v2/train --val_data_dir data/v2/val --model_output_dir models/onset --epochs 20
-python scripts/train_arrow.py --train_data_dir data/v2/train --val_data_dir data/v2/val --model_output_dir models/arrow --epochs 20
+python scripts/train_arrow.py --config configs/arrow/baseline.json --set run.epoch=20
 ```
 
 </details>

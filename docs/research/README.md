@@ -2,27 +2,34 @@
 
 Lab notebook and paper-oriented notes for StepCOVNet research (onset detection and related tracks).
 
-**Agent entry:** [AGENTS.md](../../AGENTS.md) → this README for research tasks. Agent state (layout, journal): [docs/agents/README.md](../agents/README.md).
+**Agent entry:** [AGENTS.md](../../AGENTS.md) → this README for research tasks. Agent workspace layout & process journal: [project-layout.md](../agents/project-layout.md) · [self-journal.md](../agents/self-journal.md).
 
-## Files
+## Active research docs
 
 | File                                                                       | Role                                                          |
 | -------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md)                       | **Target pipeline** — PRE → MODEL → POST → METRICS → feedback |
-| [ONSET_METRICS.md](ONSET_METRICS.md)                                       | **Onset metrics** — `timing_match` (primary), Hungarian F1 (aux), gates |
-| [ONSET_METRICS_TRAINING.md](ONSET_METRICS_TRAINING.md)                     | **Training logs** — what `fit()` prints each epoch (AR / event / dense) |
-| [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md)               | **Offline eval** — `eval_ar_onset_offline.py`, `eval_dense_onset.py`, pass bars |
-| [ONSET_METRICS_NAMING.md](ONSET_METRICS_NAMING.md)                         | **Naming convention** — `gate_*`, `timing_match_*`, `aux_*`, legacy aliases |
-| [TRAINING_DATA_SETUP.md](TRAINING_DATA_SETUP.md)                             | **Recreate `final_data`** — SMO download links → prep → manifest → MERT |
-| [DATASET_PREP_PIPELINE.md](DATASET_PREP_PIPELINE.md)                       | **Raw simfile → `final_data`** — prep phases P0–P9 (complete) |
+| [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md)                       | **North star** — two-stage pure-PyTorch pipeline (PRE → Stage 1 Placement → Stage 2 Selection → POST → METRICS) |
+| [ONSET_METRICS.md](ONSET_METRICS.md)                                       | **Metrics** — `M-slot48`, `M-ddc-20ms`, `M-event-20ms`, `M-grounding`, `timing_match` |
+| [ONSET_METRICS_TRAINING.md](ONSET_METRICS_TRAINING.md)                     | **Training logs** — TensorBoard scalars and checkpoint gates across PyTorch trainers |
+| [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md)               | **Offline eval** — placement, raw-audio (`Beat This!` vs Oracle), selection, and scoreboards |
+| [ONSET_METRICS_NAMING.md](ONSET_METRICS_NAMING.md)                         | **Naming convention** — PyTorch metric keys + `onset_metric_names.py` canonical tiers |
+| [TRAINING_DATA_SETUP.md](TRAINING_DATA_SETUP.md)                             | **Recreate corpora** — Fraxtil A/B & SMO prep → manifests → MERT / Beat This! caches |
+| [DATASET_PREP_PIPELINE.md](DATASET_PREP_PIPELINE.md)                       | **Raw simfile → prepared corpora** — pure-Python parser, schemas, CLIs, P0–P9 (complete) |
 | [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md)                                     | **Authoritative** run log — § Current phase for routing (`EXP-YYYYMMDD-NN`) |
 | [DISCUSSION_NOTES.md](DISCUSSION_NOTES.md)                                 | Conversation insights — newest first (`NOTE-YYYYMMDD-NN`)     |
 | [PAPER_OUTLINE.md](PAPER_OUTLINE.md)                                       | Paper draft skeleton — promote findings from log when drafting |
 | [PAPER_LEDGER.md](PAPER_LEDGER.md) · [paper.bib](paper.bib)                 | **Citations and paper tracking** — cite keys, claims, datasets, metrics |
-| [DECISIONS_CHECKLIST.md](DECISIONS_CHECKLIST.md)                           | Open decisions before ablation runs                           |
-| [AR_ONSET_DESIGN.md](AR_ONSET_DESIGN.md)                                   | **Autoregressive onset** — v1 stack locked 2026-06; **`gate-tide-overfit` + `gate-ar-decode` passed** on tide (EXP-20260630-01); next: **`gate-10song-smoke`** |
-| [AR_SCALING_LADDER.md](AR_SCALING_LADDER.md)                               | **Scaling protocol** — frozen val set, nested train sets, rungs R0–R5; why current rungs are not comparable |
-| [archive/onset_events_plan.md](archive/onset_events_plan.md)                 | Historical event-onset WP plan (superseded for routing)       |
+
+## Archived (superseded)
+
+| File                                                                       | Scope                                                         |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| [archive/DECISIONS_CHECKLIST.md](archive/DECISIONS_CHECKLIST.md)           | Retired Keras K-query event & AR onset decision checklist     |
+| [archive/AR_ONSET_DESIGN.md](archive/AR_ONSET_DESIGN.md)                   | Retired Keras autoregressive onset design draft               |
+| [archive/AR_SCALING_LADDER.md](archive/AR_SCALING_LADDER.md)               | Halted AR scaling protocol (nested subset context retained)   |
+| [archive/AR_TIDE_OVERFIT_ITER_LOG.md](archive/AR_TIDE_OVERFIT_ITER_LOG.md) | Closed 2026-06-30 AR tide overfit iteration log               |
+| [archive/onset_events_plan.md](archive/onset_events_plan.md)               | Historical event-onset work-package plan                      |
+| [archive/PHASE_HISTORY_2026.md](archive/PHASE_HISTORY_2026.md)             | Earlier 2026 research phase summaries                         |
 
 ## For agents and contributors
 

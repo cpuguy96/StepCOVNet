@@ -2,7 +2,7 @@
 
 **Hot index** (`< 15 KB`). Full notes live one per file in `docs/research/notes/NOTE-YYYYMMDD-NN.md`; complete history (140 notes) is in [notes/INDEX_ARCHIVE.md](notes/INDEX_ARCHIVE.md).
 
-**Related:** [experiment log](EXPERIMENT_LOG.md) · [paper ledger](PAPER_LEDGER.md) · [paper outline](PAPER_OUTLINE.md) · [pipeline architecture](PIPELINE_ARCHITECTURE.md) · [AR onset design](AR_ONSET_DESIGN.md) · [decisions checklist](DECISIONS_CHECKLIST.md)
+**Related:** [experiment log](EXPERIMENT_LOG.md) · [paper ledger](PAPER_LEDGER.md) · [paper outline](PAPER_OUTLINE.md) · [pipeline architecture](PIPELINE_ARCHITECTURE.md) · [AR onset design (archived)](archive/AR_ONSET_DESIGN.md) · [decisions checklist (archived)](archive/DECISIONS_CHECKLIST.md)
 
 ## Recent notes (20)
 

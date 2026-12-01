@@ -1,162 +1,93 @@
-# Onset evaluation metrics
+# Onset & placement evaluation metrics
 
-**Purpose:** Single reference for how StepCOVNet scores onset **timing** across AR, dense, and event tracks. Implementation: [`src/stepcovnet/timing_match.py`](../../src/stepcovnet/timing_match.py).
+**Purpose:** Canonical reference for how StepCOVNet evaluates **Stage-1 step placement**, **raw-audio end-to-end onset timing**, and **Stage-2 step selection** across PyTorch models.
 
 **Where metrics appear:**
 
 | Doc | Scope |
 | --- | ----- |
-| [ONSET_METRICS_NAMING.md](ONSET_METRICS_NAMING.md) | **Naming** — `gate_*`, `timing_match_*`, `aux_*` tiers |
-| [ONSET_METRICS_TRAINING.md](ONSET_METRICS_TRAINING.md) | Keras logs each epoch (`val_*`, losses, gates) |
-| [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md) | Offline scripts on saved checkpoints |
+| [ONSET_METRICS_NAMING.md](ONSET_METRICS_NAMING.md) | **Naming** — active PyTorch metrics + `onset_metric_names.py` canonical tiers |
+| [ONSET_METRICS_TRAINING.md](ONSET_METRICS_TRAINING.md) | **Training logs** — TensorBoard scalars and checkpoint gates in pure PyTorch |
+| [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md) | **Offline eval** — placement, raw-audio, selection, and dense eval scripts |
 
-**Related:** [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md) · [AR_ONSET_DESIGN.md](AR_ONSET_DESIGN.md) · [configs/README.md](../../configs/README.md) · [DISCUSSION_NOTES.md § NOTE-20260628-03](notes/NOTE-20260628-03.md)
-
----
-
-## Why ordered timing match
-
-Chart onsets are an **ordered sequence in time**. A model that finds the right multiset of times but permutes two steps is wrong for chart reproduction and generation.
-
-**Primary metric:** compare the `i`th earliest predicted onset to the `i`th earliest reference onset (after export and sort). No Hungarian reassignment.
-
-**Auxiliary metric:** Hungarian event F1 still logs TP/FP/FN for legacy comparisons and multi-song val, but can hide per-rank timing errors (e.g. F1 **1.0** with **633/634** ordered @ 20 ms on tide).
-
-Literature DDC placement uses a **different** POST (`M-ddc-20ms`): Hamming-smoothed 10 ms salience, local maxima, per-difficulty threshold, greedy ±20 ms match, reported as chart-mean F-score_c and micro F-score_m (`stepcovnet.ddc.peak_pick`). `scripts/eval_ddc_placement.py` also writes a parallel `timing_match` column on the same peak times — do not mix that column into F-score_c/m.
-
-DDCL / ITGPT placement uses **`M-slot48`**: a length-48 binary vector per beat, micro F1 at threshold 0.5 and at the max-F1 threshold (`stepcovnet.ddcl.evaluation`). Do not mix `M-slot48` with `M-ddc-20ms`.
+**Related:** [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md) · [configs/README.md](../../configs/README.md) · [.agents/skills/onset-evaluation/SKILL.md](../../.agents/skills/onset-evaluation/SKILL.md) · archived [AR_ONSET_DESIGN.md](archive/AR_ONSET_DESIGN.md)
 
 ---
 
-## Definition — `timing_match`
+## Core rule: never mix incompatible metrics
 
-Every track exports a **sorted** list of predicted onset times in seconds (`pred_times`) and compares to sorted reference times (`ref_times`).
+Each Stage-1 formulation predicts on a different temporal grid or post-processing rule. Always keep incompatible families separated across comparison tables:
 
-| Symbol      | Meaning                                                                                |
-| ----------- | -------------------------------------------------------------------------------------- |
-| `n_ref`     | Number of reference onsets                                                             |
-| `n_pred`    | Number of predicted onsets after POST (peak-pick, slot filter, AR decode, …)           |
-| `n_matched` | Count of indices `i < min(n_pred, n_ref)` where `\|pred[i] − ref[i]\| ≤ tolerance_sec` |
-| `n_denom`   | `max(n_pred, n_ref)`                                                                   |
-| **rate**    | `n_matched / n_denom` (0 if `n_denom == 0`)                                            |
-
-**Default tolerance:** `tolerance_sec = 0.02` (**20 ms**). Fixed across tracks for comparisons unless an experiment explicitly sweeps it.
-
-### Examples (tide has `n_ref = 634`)
-
-| Situation                             | `n_matched` | `n_pred` | `n_ref` | Rate    | Pass @ 1.0? |
-| ------------------------------------- | ----------- | -------- | ------- | ------- | ----------- |
-| All pairs within 20 ms, correct count | 634         | 634      | 634     | 1.0     | yes         |
-| One pair off by >20 ms                | 633         | 634      | 634     | 633/634 | no          |
-| First 634 perfect, **one extra** peak | 634         | 635      | 634     | 634/635 | no          |
-| 619 correct prefixes, stopped early   | 619         | 619      | 634     | 619/634 | no          |
-
-**Tide overfit pass bar:** rate **1.0** on teacher-fed and free-run AR decode vs **`target_times`** — equivalently **634/634** when `n_pred == n_ref == 634`. Log **`chart_ordered_onset_match`** (raw chart seconds) and Hungarian F1 as aux.
-
-### Training reference vs raw chart (AR)
-
-| Reference | Source | Role |
-| --------- | ------ | ---- |
-| **`target_times`** | `decode_pointer_residual_to_times` on teacher patch+residual | **Primary** — matches training loss and hop-grid output space |
-| **`gt_times` / chart** | Clipped `tide.txt` seconds | **Aux** — annotation fidelity; can differ by up to ~one hop from `target_times` |
-
-Evaluating free-run only against raw chart while training supervises `target_times` creates false failures when residual error is near tolerance ([NOTE-20260630-01](notes/NOTE-20260630-01.md)).
-
-### Micro aggregation (multi-song val)
-
-Across songs, dense val reports:
-
-```text
-micro_timing_match = sum(n_matched) / max(sum(n_pred), sum(n_ref))
-```
-
-Per-song rates are also available in JSON (`timing_match_rate` per song); micro vs mean-per-song can diverge when song lengths differ.
+| Metric family | Track(s) | Implementation | Primary summary fields |
+| ------------- | -------- | -------------- | ---------------------- |
+| **`M-slot48`** | **ITGPT**, **DDCL** beat-slot placement | `src/stepcovnet/slot48_eval.py`, `ddcl/evaluation.py`, `itgpt/evaluation.py` | Beat-aligned 48-slot micro `F1@0.5` and swept `F1_max` |
+| **`M-ddc-20ms`** | **DDC** frame placement | `src/stepcovnet/ddc/peak_pick.py`, `ddc/evaluation.py` | Hamming-smoothed 10 ms peak-pick ±20 ms `F-score_c` & `F-score_m` |
+| **`M-event-20ms`** | Decoded Stage-1 placement, **raw-audio e2e**, dense onset | `src/stepcovnet/onset_events/matching.py`, `metrics.py` | Bipartite ±20 ms event F1 (`evF1`) on continuous timestamps |
+| **`M-grounding`** | Stage-1 placement & Stage-2 selection | `slot48_eval.py`, `itgpt/evaluation.py`, `selection/evaluation.py` | Audio corruption sensitivity (`shuffle` & `zeros` drops) + `onset_null_baseline.py` |
+| **`timing_match`** | Ordered rank-aligned diagnostic | `src/stepcovnet/timing_match.py` | Strict index-by-index ±20 ms match rate `n_matched / max(n_pred, n_ref)` |
 
 ---
 
-## Pipeline: export then score
+## `M-slot48` (beat-aligned ITGPT & DDCL placement)
 
-```mermaid
-flowchart LR
-  M[MODEL raw outputs] --> P[POST export]
-  P --> S[Sorted pred_times]
-  G[Sorted ref_times] --> T[timing_match]
-  S --> T
-  T --> R[rate + counts]
-```
+Divides each beat into **48 discrete temporal slots** (supporting 4th, 8th, 12th, 16th, 24th, 32nd, 48th subdivisions).
 
-| Track             | POST export                                                                | Reference times                                |
-| ----------------- | -------------------------------------------------------------------------- | ---------------------------------------------- |
-| **AR (teacher)**  | Pointer+residual decode at masked onset steps                              | Training `target_times` at same steps          |
-| **AR (free-run)** | Two-pass autoregressive decode → times                                     | Training `target_times` (primary); raw `gt_times` aux |
-| **Dense**         | Peak-pick on frame probs (`confidence_threshold`, `min_onset_distance_ms`) | Frame indices → seconds via hop                |
-| **Event**         | Filter slots by confidence + min-gap → sort                                | `reference_times_from_mask(gt_times, gt_mask)` |
-
-Order is **enforced at eval** by sorting both sides. AR decode is chronological by construction; dense/event rely on POST sort.
+- **`F1@0.5` (`f1_at_05`):** Micro F1 across validation beat-slots at sigmoid probability cutoff `0.5`.
+- **`F1_max` (`f1_max`):** Micro F1 at the best probability threshold swept on validation predictions.
+- **Error slices (`--error_breakdown`):** Breaks errors down by subdivision (`quarter`, `8th`, `12th`, `16th_off`, `24th`, `32nd+`), timing offsets, packs, meters, beat phase, song sections (`intro`, `body`, `outro`), calibration, and worst failing charts (`eval_val_breakdown.json`).
 
 ---
 
-## Names by track
+## `M-ddc-20ms` (frame-level DDC C-LSTM placement)
 
-| Track           | Canonical name | Training / val log name             | Offline script                                       |
-| --------------- | -------------- | ----------------------------------- | ---------------------------------------------------- |
-| **AR**          | `timing_match` | `val_ordered_onset_match` (teacher) | `scripts/eval_ar_onset_offline.py`                  |
-| **AR free-run** | `timing_match` | `val_ar_decode_ordered_onset_match` | same + `--ar_decode` (gate default; `--full-diagnostics` for slow extras) |
-| **Dense**       | `timing_match` | `val_timing_match` (callback)       | `scripts/eval_dense_onset.py` → `micro_timing_match` |
-| **DDC placement** | F-score_c / F-score_m (`M-ddc-20ms`); parallel `timing_match` | offline JSON | `scripts/eval_ddc_placement.py` — 128-ep Dataset A val **0.652** / **0.734**; `timing_match` **0.0024** (matched-count **0.0154** ≈ null **0.0151**) ([EXP-20260815-03](experiments/EXP-20260815-03.md), [EXP-20260815-05](experiments/EXP-20260815-05.md), [EXP-20260815-06](experiments/EXP-20260815-06.md)) |
-| **Event**       | `timing_match` | _(diagnostics only today)_          | `scripts/debug_onset_overfit.py`                     |
+Matches the original Dance Dance Convolution protocol (`donahue2017ddc`) over 10 ms frame salience:
 
-Backward-compatible JSON keys `ordered_onset_match` still appear in AR debug output alongside `timing_match`.
+1. Apply a Hamming smoothing window over frame salience predictions.
+2. Pick local maxima above per-difficulty thresholds (`ddc/peak_pick.py`).
+3. Perform greedy ±20 ms matching against ground-truth timestamps:
+   - **`F-score_c`:** Mean per-chart event F1.
+   - **`F-score_m`:** Micro-averaged event F1 across all charts.
 
----
-
-## Composite gates (AR overfit)
-
-| Metric             | Formula                                            | Use                                    |
-| ------------------ | -------------------------------------------------- | -------------------------------------- |
-| `val_overfit_gate` | `min(val_token_accuracy, val_ordered_onset_match)` | Checkpoint on perfect-overfit configs  |
-| Offline PASS       | `rate >= 1.0` (and `n_denom > 0`)                  | Human-readable stderr in debug scripts |
-
-Free-run perfect-overfit also requires **`val_ar_decode_ordered_onset_match == 1.0`** (offline `--ar_decode`, two-pass timing). Token accuracy alone is insufficient.
+Do not mix `M-ddc-20ms` numbers into `M-slot48` comparison rows; `scripts/eval_ddc_placement.py` also supports `--slot48` to inspect snapped peaks separately.
 
 ---
 
-## Auxiliary — Hungarian event F1
+## `M-event-20ms` (continuous-time bipartite ±20 ms event F1)
 
-**Module:** `onset_events/matching.py`, `onset_events/metrics.py` (dense peak-pick reuses event counting).
+Evaluates decoded continuous onset timestamps in seconds without requiring identical beat-grid subdivisions:
 
-| Setting        | Default                                      |
-| -------------- | -------------------------------------------- |
-| Matching       | Hungarian one-to-one, minimize total \|Δt\|  |
-| Tolerance gate | Pair counts only if \|Δt\| ≤ `tolerance_sec` |
-| Confidence     | TP requires `confidence ≥ threshold`         |
+- Uses one-to-one bipartite assignment (`scipy.optimize.linear_sum_assignment` in `onset_events/matching.py`), keeping matched pairs with `|pred - ref| <= 0.02s` (`20 ms`).
+- Reports TP, FP, FN, Precision, Recall, and micro F1 (`evF1`).
+- Used for:
+  - Decoded continuous timing from Stage-1 beat-slot checkpoints (`itgpt_mert` `evF1`, capturing fractional-beat gimmick tracks where beat grids distort `M-slot48`).
+  - End-to-end raw-audio evaluation (`scripts/eval_raw_audio_onset.py`) comparing `oracle` `.sm` grids against `Beat This!` (`beat_this_raw`, `beat_this_reg`, `beat_this_full`) and offline `librosa`.
+  - Legacy dense frame onset checkpoints (`scripts/eval_dense_onset.py`, optional `--corruption`).
 
-| Log name                 | Track                                   |
-| ------------------------ | --------------------------------------- |
-| `val_event_onset_f1`     | AR teacher, event training              |
-| `val_ar_decode_event_f1` | AR free-run callback                    |
-| `micro_event_f1`         | Dense val eval script                   |
-| `event_onset_f1_mingap`  | Event path with 50 ms POST before match |
+---
 
-**When to use:** multi-song val scoreboard, detection vs timing decomposition (TP/FP/FN), historical EXP comparisons.
+## `M-grounding` and audio-blind null baselines
 
-**When not to use as primary:** single-song tide overfit — ordered timing match is the pass/fail bar ([NOTE-20260628-03](notes/NOTE-20260628-03.md)).
+High teacher-forced accuracy or beat-slot F1 on metrical grids can mask an **audio-blind** model that over-relies on BPM, meter, beat phase, or autoregressive history (`EXP-20261119-01`, `C9`, `C17`).
 
-### Hungarian F1 has a high chance floor — always report it
+### Grounding corruptions (`--diagnose_grounding`)
 
-**Module:** `stepcovnet/onset_null_baseline.py` · **Tests:** `tests/onset_null_baseline_test.py`
+Both Stage-1 (`eval_itgpt_placement.py`, `eval_ddcl_placement.py`) and Stage-2 (`eval_selection.py`) evaluate the **same checkpoint** under three audio inputs while holding non-audio conditioning (`meter`, `bpm`, difficulty, causal hold state) unchanged:
 
-Hungarian matching is order-free, so a prediction set only has to land *near* some ground-truth onset. On dense charts that is easy by accident: the AR ladder val set averages **5.52** onsets/sec (mean inter-onset interval **181 ms**), so a ±20 ms window covers ~22% of the timeline. Measured floors on that set, at a prediction count matched to the model's:
+| Mode | Audio perturbation | What drop measures |
+| ---- | ------------------ | ------------------ |
+| `none` | Clean audio features | Normal checkpoint performance |
+| `shuffle` | Distribution-preserving permutation across beat/step features within song | Genuine audio-temporal dependence (**primary grounding test**) |
+| `zeros` | Silence / zeroed audio tensor | Dependence on non-zero acoustic energy |
 
-| Audio-blind predictor | F1 @ `pred/GT` = 1.0 | F1 @ 0.90 | Ordered `timing_match` |
-| --------------------- | -------------------- | --------- | ---------------------- |
-| Uniform over duration | 0.225 | 0.217 | 0.003 |
-| Metronome over GT support | 0.275 | 0.261 | 0.003 |
-| Shuffled GT intervals | 0.336 | 0.313 | 0.013 |
+**ITGPT Stage-1 champion guardrails** (from [onset-evaluation skill](../../.agents/skills/onset-evaluation/SKILL.md)):
+- `slot_f1_drop_shuffle >= 0.08`
+- `slot_f1_drop_zeros >= 0.10`
 
-None of these hear the audio. A raw Hungarian F1 below ~0.34 on a dense multi-song val set is therefore **not evidence of skill**, and a change that only moves the predicted onset *count* moves F1 along this curve for free — which is how the AR ladder produced a year of unreadable numbers ([EXP-20260804-03](experiments/EXP-20260804-03.md)).
+### Audio-blind chance floors (`onset_null_baseline.py`)
 
-Ordered `timing_match` has a floor of ≈ 0 because it also requires the *k*-th prediction to align with the *k*-th reference, which is why it is the primary metric.
+**Module:** `src/stepcovnet/onset_null_baseline.py` · **Tests:** `tests/onset_null_baseline_test.py`
+
+Because ±20 ms bipartite matching is order-free, predicting near-uniform timestamps or shuffled intervals achieves a non-trivial random F1 (~`0.22–0.34` on dense charts). Compute the count-matched floor whenever interpreting dense/event F1:
 
 ```python
 from stepcovnet import onset_null_baseline
@@ -172,28 +103,14 @@ kind, floor = onset_null_baseline.strongest_null(floors)
 skill = onset_null_baseline.skill_over_null(model_f1, floor)  # <= 0 means no skill
 ```
 
-`scripts/eval_ar_onset_offline.py` computes this automatically for teacher and free-run blocks: stderr shows `Null F1 @ matched count` and `Skill over strongest null`, and the JSON carries `null_baseline`.
-
 ---
 
-## Choosing a metric for an experiment
+## Ordered `timing_match` (`src/stepcovnet/timing_match.py`)
 
-| Goal                                    | Primary                                    | Also log                                         |
-| --------------------------------------- | ------------------------------------------ | ------------------------------------------------ |
-| Tide / single-chart overfit             | `timing_match` vs **`target_times`** **1.0** | `chart_ordered_onset_match`, Hungarian F1, token acc |
-| AR `gate-ar-decode`                     | Free-run `timing_match` vs **`target_times`** | Teacher `timing_match`, chart aux, decode length, EOS |
-| Multi-song dense val                    | `micro_timing_match` @ **fixed** threshold | `micro_event_f1`, TP/FP/FN                       |
-| Event K-slot research (plateau ~30% F1) | `event_onset_f1` (still training default)  | `timing_match` in diagnostics when debugging     |
+Strict rank-ordered comparison where the `i`-th earliest predicted onset must land within `tolerance_sec` (default `0.02s`) of the `i`-th earliest reference onset:
 
-**Null floor caveat:** never report a Hungarian F1 on a dense multi-song val set without its audio-blind floor at the same prediction count — see § *Hungarian F1 has a high chance floor*. For multi-song AR, select checkpoints on `val_timing_match_teacher`, not `val_aux_f1_hungarian`.
-
-**Val model selection caveat:** `timing_match` on dense/event depends on POST (threshold, min-gap). Compare checkpoints only under the **same** export policy, or sweep threshold once and hold it fixed across runs.
-
-**Train vs eval gap (event):** training loss still uses Hungarian L1 assignment on K slots; eval `timing_match` uses sorted export lists. That is acceptable for multi-song F1 research; for event overfit on one chart, consider ordered assignment (`assign_onset_pairs_ordered_numpy`) in a follow-up experiment.
-
----
-
-## API quick reference
+- **Formula:** `n_matched / max(n_pred, n_ref)`.
+- **Why it is auxiliary on multi-song models (`EXP-20261118-01`):** any single inserted (`FP`) or missed (`FN`) onset shifts every downstream index `i`, collapsing ordered `timing_match` toward zero (`~0.002–0.015`) even when `M-ddc-20ms` or `M-event-20ms` precision/recall is strong. Retain `timing_match` strictly for single-song overfit diagnostics or parallel index-alignment inspection.
 
 ```python
 from stepcovnet import timing_match
@@ -206,19 +123,18 @@ report = timing_match.timing_match_report(
 # report: n_matched, n_pred, n_ref, n_denom, rate, tolerance_sec
 
 rate = timing_match.timing_match_rate_numpy(pred_times, ref_times, tolerance_sec=0.02)
-
-ref = timing_match.reference_times_from_mask(gt_times[0], gt_mask[0])
 ```
-
-**Tests:** `tests/timing_match_test.py` · AR trainers: `tests/onset_ar/trainers_test.py` · dense: `tests/dense_overfit_eval_test.py`
 
 ---
 
-## Changelog
+## Choosing a metric for an experiment
 
-| Date       | Change                                                                                                                                                                      |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-08-04 | Added `onset_null_baseline`: Hungarian F1 @ 20 ms has a **0.225–0.336** chance floor on dense charts, so every reported F1 now carries its audio-blind floor and skill ([EXP-20260804-03](experiments/EXP-20260804-03.md)). `timing_match_teacher` now published on multi-song AR runs |
-| 2026-06-30 | Free-run primary ordered match vs **`target_times`**; raw chart as **`chart_ordered_onset_match`** aux ([NOTE-20260630-01](notes/NOTE-20260630-01.md)) |
-| 2026-06-28 | Primary tide metric switched from Hungarian F1 to ordered match ([NOTE-20260628-03](notes/NOTE-20260628-03.md)) |
-| 2026-06-28 | Unified `timing_match.py` across AR / dense / event; rate denominator `max(n_pred, n_ref)` penalizes extra predictions                                                      |
+| Goal | Primary metric(s) | Required diagnostics / guards |
+| ---- | ----------------- | ----------------------------- |
+| **Stage-1 ITGPT / DDCL placement** | `M-slot48` `F1@0.5` + `F1_max` | `--diagnose_grounding` (`shuffle` / `zeros`), `--error_breakdown`, and `evF1` (`M-event-20ms`) on decoded timestamps |
+| **Stage-1 DDC placement** | `M-ddc-20ms` (`F-score_c`, `F-score_m`) | Optional `--slot48` for POST comparison against beat-slot models |
+| **Raw-audio end-to-end eval** | `M-event-20ms` `evF1` (`eval_raw_audio_onset.py`) | Compare `oracle` vs `beat_this_raw`, `beat_this_reg`, `beat_this_full`, and `librosa` + step density ratio |
+| **Stage-2 step selection** | Val `top1_acc`, `top2_acc`, `hold_acc`, val loss / PPL | `--diagnose_grounding` (`shuffle` / `zeros`) + `--diagnose_freerun` (`0` hold violations, doublestep rate) |
+| **Legacy dense frame onset** | `micro_event_f1` @ fixed or swept threshold | Check `onset_null_baseline` floor + optional `--corruption` |
+
+**Tests:** `tests/ddc/slot48_test.py` · `tests/ddc/peak_pick_test.py` · `tests/ddcl/slots_test.py` · `tests/itgpt/evaluation_test.py` · `tests/selection/playability_test.py` · `tests/timing_match_test.py` · `tests/onset_null_baseline_test.py` · `tests/dense_overfit_eval_test.py`

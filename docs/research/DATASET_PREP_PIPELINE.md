@@ -1,7 +1,7 @@
-# Dataset preprocessing pipeline — plan
+# Dataset preprocessing pipeline
 
-**Status:** Design doc — decisions locked **2026-06-10** (§14); layout nested bundles **2026-06-10** (§1, §7, 1.4); field rationale **2026-06-14** (§6.3); audit **2026-06-10** (§15). **Implementation:** **P0–P9 done** (2026-06-24); local `data/final_data` has **1942** chart rows + `training_index.json` (**1010** / **110** songs, **1745** / **197** rows train/val).  
-**Related:** [TRAINING_DATA_SETUP.md](TRAINING_DATA_SETUP.md) (SMO download → prep checklist) · [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md) (PRE stage) · [AR_ONSET_DESIGN.md](AR_ONSET_DESIGN.md) · [project-layout.md](../agents/project-layout.md) · [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md) § Current phase
+**Status:** Implemented (**P0–P9 done**); design decisions locked **2026-06-10** (§14); nested bundle layout (§1, §7, 1.4); field rationale (§6.3). External `simfile` was replaced by built-in pure-Python `simfile_parser.py` (stdlib only), and standard/subset index builders (`build_training_index_standard.py`, `build_training_index_subset.py`) were added. All three corpora are prepared locally: Dataset A `data/literature_fraxtil_orig/` (**90** songs / **463** charts, **450** standard), Dataset B `data/literature_fraxtil_exp/` (**222** songs / **747** charts, **722** standard), and transfer `data/final_data/` (**1942** chart rows; `training_index.json` **1010** / **110** songs, **1745** / **197** rows train/val).  
+**Related:** [TRAINING_DATA_SETUP.md](TRAINING_DATA_SETUP.md) (download → prep checklist) · [PIPELINE_ARCHITECTURE.md](PIPELINE_ARCHITECTURE.md) (PRE stage) · [PAPER_LEDGER.md](PAPER_LEDGER.md) · [project-layout.md](../agents/project-layout.md) · [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md) § Current phase
 
 **Default paths (configurable):**
 
@@ -42,29 +42,40 @@ Per song directory:
 ```
 
 Stage 1 scope: **discover → normalize bundle + song names → parse simfile → convert to seconds → validate → write**.  
-Out of scope for `preprocess_dataset.py`: MERT extraction, train/val split (see P8 / `build_training_index.py`), model training.
+Out of scope for `preprocess_dataset.py` (handled by post-prep CLIs): train/val split (`scripts/build_training_index.py`), standard-difficulty filter (`scripts/build_training_index_standard.py`), fixed-size subset sampling (`scripts/build_training_index_subset.py`), MERT extraction (`scripts/extract_mert_features.py`), Beat This! frame activation extraction (`scripts/extract_beat_this_features.py`), and model training.
 
 ---
 
 ## 2. Training data paths (current)
 
-| Layout | Role | Loader entry point |
-| ------ | ---- | ------------------ |
-| `data/final_data/{bundle}/{id}/` | **Primary** — nested prep output: audio + `{id}.chart.json` (multi-chart in one JSON) | `training_loader.discover_training_rows`, `pairing.list_training_samples` |
+| Layout | Role | Loader / CLI entry point |
+| ------ | ---- | ------------------------ |
+| `data/literature_fraxtil_orig/{bundle}/{id}/` | **Dataset A** — original Fraxtil (DDC/DDCL scoreboard) | `training_index.locate_training_index`, `ddcl.datasets.list_split_entries`, `ddc.datasets.list_split_entries` |
+| `data/literature_fraxtil_exp/{bundle}/{id}/` | **Dataset B** — expanded Fraxtil (ITGPT scoreboard) | `training_index.locate_training_index`, `itgpt.datasets.load_split_charts`, `selection.datasets.load_selection_split` |
+| `data/final_data/{bundle}/{id}/` | **Transfer** — multi-bundle SMO prep output (ITL / Mizuki / Vocaloid) | `training_loader.discover_training_rows`, `pairing.list_training_samples` |
 | `data/v2/{train,val}/<id>/` | Legacy flat layout — `.ogg` + `.txt` | `pairing.list_training_samples` (falls back to `.txt` pairs, `chart_index=0`) |
-| `data/raw_data/` | Raw simfile packs (input to prep only) | `scripts/preprocess_dataset.py` |
+| `data/raw_data/`, `data/raw_literature/`, `data/raw_literature_exp/` | Raw simfile packs (input to prep only) | `scripts/preprocess_dataset.py` |
 
-**P9 (done):** trainers and onset dataloaders consume `(audio_path, chart_json_path, chart_index)` from `final_data`. `datasets._parse_step_chart` and `onset_events.charts` read `.chart.json` blocks by `chart_index`; legacy `.txt` / `.sm` still supported.
+**P9 (done):** trainers and dataloaders consume `(audio_path, chart_json_path, chart_index)` or `TrainingIndexEntry` rows from prepared corpora via `training_loader.discover_training_rows`, `training_index`, `pairing.list_training_samples`, `ddcl.datasets.list_split_entries`, `itgpt.datasets.load_split_charts`, `ddc.datasets.list_split_entries`, and `selection.datasets.load_selection_split`, as well as legacy `datasets._parse_step_chart` and `onset_events.charts.load_onset_times`. Legacy `.txt` / `.sm` inputs remain supported.
 
-**P8 (done):** point training at ``training_index.json`` directly or at the prepared
-output root. The manifest's ``output_dir`` plus relative ``audio_relpath`` /
-``chart_relpath`` entries tell loaders where files live.
+**P8 (done):** point training at `training_index.json` (or `training_index_standard.json` / subset manifests) directly or at the prepared output root. The manifest's `output_dir` plus relative `audio_relpath` / `chart_relpath` entries tell loaders where files live (with sibling-root fallback when moved across machines).
 
 > [!NOTE]
 > **Permanent holdouts (`PERMANENT_HOLDOUT_NORMALIZED_IDS` in `src/stepcovnet/dataset_prep/constants.py`):** Currently contains `zombie_maker`. It is excluded by default across `discover_training_rows`, `build_training_index`, `load_training_index`, `rows_from_index`, `ddcl.datasets.list_split_entries`, and `selection.datasets._filter_index_entries` (pass `include_holdouts=True` only for explicit holdout inspection).
 
+Build manifests and extract optional post-prep audio feature caches:
+
 ```bash
 python scripts/build_training_index.py --output-dir data/final_data --overwrite
+python scripts/build_training_index_standard.py --source data/literature_fraxtil_orig/training_index.json --overwrite
+python scripts/build_training_index_subset.py --source data/final_data/training_index.json --train-rows 50 --val-rows 100 --overwrite
+
+python scripts/extract_mert_features.py \
+  --training_index_path=data/final_data/training_index.json \
+  --beside_audio --device=cuda --skip_existing
+python scripts/extract_beat_this_features.py \
+  --training_index_path=data/final_data/training_index.json \
+  --device=cuda --skip_existing
 ```
 
 Load samples:
@@ -73,28 +84,31 @@ Load samples:
 pairing.list_training_samples("data/final_data/training_index.json", split="train")
 ```
 
-Train (manifest is the only data pointer needed):
+Train with active pure-PyTorch trainers (manifest / config pointers):
 
 ```bash
+python scripts/train_itgpt_placement.py --config configs/ddc/itgpt_mert_placement_fraxtil_orig_128ep.json
+python scripts/train_ddcl_placement.py --config configs/ddc/ddcl_placement_fraxtil.json
+python scripts/train_ddc_placement.py --config configs/ddc/placement_fraxtil.json
+python scripts/train_selection.py --config configs/selection/ddc_selection_256u_allpad_plateau80.json
+
+# Legacy dense onset trainer:
 python scripts/train_onset.py --config=configs/dense/baseline.json \
   --training_index_path=data/final_data/training_index.json \
   --model_output_dir=models/dense_final_data
-
-python scripts/train_onset_event.py --config=configs/event/audio_baseline.json \
-  --training_index_path=data/final_data/training_index.json \
-  --model_output_dir=models/onset_event_final_data
 ```
 
-Legacy: ``data_dir=val_data_dir=data/final_data`` still auto-splits when the index
-sits under that root.
+Legacy: `data_dir=val_data_dir=data/final_data` still auto-splits when the index sits under that root.
 
 **Raw gap (prep input):** ITL packs often have `Expanded.ogg` + `sm.ssc` with **non-matching stems** — resolved in prep via `#MUSIC` + audio inference (§8.2), not at train time.
 
 ---
 
-## 3. Simfile evaluation (ITL smoke 2026-06-13; multi-bundle survey 2026-06-10)
+## 3. Simfile parsing & multi-bundle survey
 
-**Decision: use `[simfile](https://pypi.org/project/simfile/)` 2.1.1** as an optional dependency (`stepcovnet[dataset-prep]`).
+**Implementation: built-in pure-Python parser in `src/stepcovnet/dataset_prep/simfile_parser.py` (wrapped by `src/stepcovnet/dataset_prep/simfile_adapter.py`)** with **zero third-party dependencies** (stdlib only). It implements MSD tokenization (`parse_msd`), `.sm`/`.ssc` chart and metadata extraction (`load_simfile_path`, `parse_simfile_text`, including SSC `>= 0.7` split timing), note-grid parsing (`iter_chart_notes`), and StepMania beat-to-seconds timing (`TimingData`, `TimingEngine`, `time_chart_notes` supporting `#OFFSET`, `#BPMS`, `#STOPS`/`#FREEZES`, `#DELAYS`, and `#WARPS`).
+
+_Historical note:_ v1 originally prototyped against `simfile==2.1.1` (`stepcovnet[dataset-prep]`), which was subsequently replaced with `simfile_parser.py` to eliminate external packaging dependencies and `fs`/`pkg_resources` deprecation warnings. The 2026-06-10 / 2026-06-13 survey counts below remain the empirical basis for the pipeline defaults.
 
 Quick test on `data/raw_data/ITL Online 2026` (310 packs):
 
@@ -116,7 +130,7 @@ Quick test on `data/raw_data/ITL Online 2026` (310 packs):
 **Assumptions that still hold**
 
 - Flat pack layout (one simfile + audio per child dir) — all three bundles.
-- `simfile` parses both `.ssc` (ITL) and `.sm` (Mizuki, Vocaloid).
+- `simfile_parser` parses both `.ssc` (ITL) and `.sm` (Mizuki, Vocaloid).
 - `dance-single`-only filter works; doubles-only skip is **ITL-specific** (~19%), not global.
 - Audio resolution (`#MUSIC` + inference) — 99%+ success; heuristics still needed.
 - Note-type mapping (§6.1) — no new simfile types seen.
@@ -138,7 +152,7 @@ Quick test on `data/raw_data/ITL Online 2026` (310 packs):
 
 - Typical pack: **Challenge + Beginner** (397 packs have exactly 2 singles); up to 5 singles on a few packs.
 - **Beginner meter often exceeds Challenge meter** — authors use the Beginner slot for dense “extra” charts. **`highest_meter` was removed** (§14); export all charts and store labels as-is.
-- **5 unpackable packs** — retry open with explicit encodings (`utf-8-sig`, `cp932`, `shift_jis`); status `encoding_error` if still failing. One pack has MSD stray-byte parse error.
+- **5 unpackable packs** — retry open with explicit encodings (`utf-8-sig`, `cp932`, `shift_jis`, `euc-jp`); skip (`encoding_error`) if still failing. One pack has MSD stray-byte parse error.
 - **18 / 1328** charts exceed 2048 steps (medleys); longest pack ~8805 steps.
 - Extras: mines only (no rolls/fakes/lifts in aggregate); one **meter=99** chart.
 
@@ -153,7 +167,7 @@ Quick test on `data/raw_data/ITL Online 2026` (310 packs):
 
 1. **`export_mode=export_all_singles`** — every dance-single chart in `charts[]`.
 2. **`default_chart_index`** from highest ladder rank (§8.1), not meter.
-3. **Encoding fallback** before marking pack failed (§5.3).
+3. **Encoding fallback** before marking pack failed (§5.2).
 4. **Skip charts over 2048** unless `--allow-over-cap`; record in `preprocess_report.json` `chart_skips` (§7.4).
 5. **Nested output** `{normalized_bundle}/{normalized_id}/` with normalized bundle folder names (§7).
 
@@ -163,28 +177,17 @@ Re-run discovery (repository root):
 python scripts/preprocess_dataset.py --dry-run --input-dir data/raw_data --output-dir data/final_data
 ```
 
-**API surface (v2.1.1):**
+**Internal parser API (`src/stepcovnet/dataset_prep/simfile_parser.py` & `simfile_adapter.py`):**
 
 ```python
-import simfile
-from simfile.notes import NoteData
-from simfile.notes.timed import time_notes
-from simfile.timing import TimingData
+from stepcovnet.dataset_prep import constants, simfile_adapter, simfile_parser
 
-sim = simfile.open("pack/sm.ssc")
-chart = ...  # selected chart
-timing = TimingData(sim, chart)  # handles SSC split timing
-note_data = NoteData(chart)
-timed = list(time_notes(note_data, timing))  # SongTime + Note per row
+sim = simfile_adapter.open_simfile("pack/sm.ssc")  # retries constants.ENCODING_RETRIES
+chart = sim.charts[0]  # selected ParsedChartBlock
+timed = simfile_parser.time_chart_notes(sim, chart)  # uses TimingData(sim, chart) (SSC split timing)
 ```
 
-**Caveats to document in code:**
-
-- `fs` dependency emits a `pkg_resources` deprecation warning (harmless for now).
-- `TimingEngine` lives in `simfile.timing.engine` (not re-exported from `simfile.timing`).
-- Beat-grouped arrow rows must be built from `TimedNote` stream (simfile yields per-column notes, not pre-joined `0100` rows).
-
-**Fallback:** if `simfile` import fails, CLI exits with install instructions — no partial custom SSC parser in v1.
+- Beat-grouped arrow rows are built in `arrow_rows.py` from the `TimedNote` stream (notes arrive per column and are grouped by beat into 4-column `0100` strings).
 
 ---
 
@@ -290,13 +293,13 @@ Each worker process is **stateless** except for its assigned `normalized_bundle`
 
 ```
 Phase W1 — Parse
-  - simfile.open with auto-detect; encoding retry utf-8-sig, cp932, shift_jis, euc-jp on failure
+  - simfile_adapter.open_simfile (simfile_parser.load_simfile_path) with encoding retries utf-8-sig, cp932, shift_jis, euc-jp
   - filter charts to stepstype == dance-single only; if none → skip pack (status: no_dance_single)
   - export **every** dance-single chart when export_mode=export_all_singles (§8)
   - per chart: skip if steps=0, steps>cap, or hold validity fails (§9); skip pack if none left
   - default_chart_index = highest standard ladder rank (Challenge > Hard > … > custom)
   - resolve audio: #MUSIC path, else infer from pack dir (§8.2)
-  - TimingData(sim, chart) + time_notes → beat rows (§6.1)
+  - simfile_parser.time_chart_notes(sim, chart) → beat rows (§6.1)
   - build ParsedSongPack dataclass
 
 Phase W2 — Validate
@@ -310,7 +313,7 @@ Phase W3 — Write (atomic)
   - write {normalized_id}.chart.json
   - optional: multi-block legacy {normalized_id}.txt if --export-legacy-txt
   - rename tmp → {output_dir}/{normalized_bundle}/{normalized_id}/
-  - emit worker_result.json: {normalized_bundle, normalized_id, status, warnings, stats}
+  - emit worker_result.json: {normalized_bundle, normalized_id, output_relpath, source_pack, result, reason, warnings, charts_exported, charts_skipped, chart_skips, message}
 ```
 
 **Parallelism:** the main process runs `W1–W3` for packs 1…N via a pool (`--workers`). Workers only write distinct `{normalized_bundle}/{normalized_id}/` trees.
@@ -339,7 +342,7 @@ The main process may write per-pack results under `_staging/worker_results/` dur
 
 ## 6. Data model
 
-New package: `src/stepcovnet/dataset_prep/`
+Package: `src/stepcovnet/dataset_prep/`
 
 Field-level **why** for every exported key: **§6.3** (schema versions + rationale tables).
 
@@ -539,20 +542,38 @@ With Mizuki + Vocaloid in the mix:
 }
 ```
 
-**Training index** _(P8 — next; example shape)_ — flat manifest row per `(song, chart)` so dataloaders do not special-case multi-chart JSON:
+**Training index** _(P8 — shipped: `scripts/build_training_index.py`, `build_training_index_standard.py`, `build_training_index_subset.py`)_ — flat manifest row per `(song, chart)` so dataloaders do not special-case multi-chart JSON:
 
 ```json
 {
-  "normalized_id": "example_song",
-  "chart_index": 1,
-  "normalized_bundle": "vocaloid_project_pad_pack_4th",
-  "output_relpath": "vocaloid_project_pad_pack_4th/example_song",
-  "difficulty": "hard",
-  "meter": 9,
-  "audio_path": "...",
-  "chart_path": ".../example_song.chart.json"
+  "schema_version": 1,
+  "output_dir": ".../data/final_data",
+  "split_policy": "stratified_song_v1",
+  "split_seed": 42,
+  "val_fraction": 0.1,
+  "created_at": "2026-08-15T12:00:00Z",
+  "counts": {
+    "songs": { "train": 1010, "val": 110 },
+    "rows": { "train": 1745, "val": 197 }
+  },
+  "entries": [
+    {
+      "split": "train",
+      "normalized_bundle": "vocaloid_project_pad_pack_4th",
+      "normalized_id": "example_song",
+      "chart_index": 1,
+      "output_relpath": "vocaloid_project_pad_pack_4th/example_song",
+      "difficulty": "hard",
+      "meter": 9,
+      "num_steps": 512,
+      "audio_relpath": "vocaloid_project_pad_pack_4th/example_song/example_song.ogg",
+      "chart_relpath": "vocaloid_project_pad_pack_4th/example_song/example_song.chart.json"
+    }
+  ]
 }
 ```
+
+Derived manifests record compound `split_policy` tags (plus `source_sha256` on subset manifests): `training_index_standard.json` (`stratified_song_v1+standard_v1`, keeping standard `beginner`–`challenge` charts) and fixed-size subsets (`stratified_song_v1+ladder_v1`).
 
 **Legacy `.txt`** — already supports multiple blocks (see `generator.OutputData`); format:
 
@@ -566,7 +587,7 @@ DIFFICULTY Hard
 DIFFICULTY
 ```
 
-**Loaders (P9):** `datasets._parse_step_chart(..., chart_index=)` and `onset_events.charts.load_onset_times(..., chart_index=)` select the correct block from `.chart.json`. Legacy `.txt` multi-block files still parse only the **first** difficulty section unless migrated to JSON.
+**Loaders (P9):** `ddcl.datasets.list_split_entries`, `itgpt.datasets.load_split_charts`, `ddc.datasets.list_split_entries`, `selection.datasets.load_selection_split`, plus legacy `datasets._parse_step_chart(..., chart_index=)` and `onset_events.charts.load_onset_times(..., chart_index=)` read `.chart.json` blocks via `training_loader.py` / `training_index.py`. Legacy `.txt` multi-block files still parse only the **first** difficulty section unless migrated to JSON.
 
 **P6 legacy round-trip:** when `--export-legacy-txt`, validate **only the `default_chart_index` chart** round-trips through `_parse_step_chart` (times + `column_codes`). Other `.txt` blocks remain export-only.
 
@@ -614,6 +635,7 @@ An **integer contract tag** on each JSON artifact. It answers: _which field layo
 | Parsed song        | `{output_dir}/{bundle}/{id}/{id}.chart.json` | **1**                  |
 | Discovery manifest | `{output_dir}/name_map.json`                 | **1**                  |
 | Batch report       | `{output_dir}/preprocess_report.json`        | **1**                  |
+| Training index     | `{output_dir}/training_index*.json`          | **1**                  |
 
 **Loader rule:** read `schema_version` first; reject or branch on unknown values. Do **not** infer version from presence of optional keys alone.
 
@@ -621,7 +643,7 @@ An **integer contract tag** on each JSON artifact. It answers: _which field layo
 
 | Version           | Trigger                                 | Examples                                                                                                                    |
 | ----------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| **1**             | P0–P7 initial ship                      | Current §6 dataclasses                                                                                                      |
+| **1**             | P0–P9 initial ship                      | Current §6 dataclasses + `TrainingIndex` manifest                                                                           |
 | **2** _(planned)_ | Breaking or semantically changed fields | `ChartSummary` gains `steps_per_second` (§15.2); optional `mine_times_sec` on chart (§15.4); renamed/removed top-level keys |
 | **2+**            | Same rules                              | Any change that would make an old loader misread data                                                                       |
 
@@ -631,7 +653,7 @@ Backward-compatible **optional** keys (old loaders ignore) _may_ stay on v1 if d
 
 | `schema_version` | Date          | Summary                                                                                                        |
 | ---------------- | ------------- | -------------------------------------------------------------------------------------------------------------- |
-| **1**            | 2026-06-10    | Multi-chart `charts[]`, `bpm_segments[]`, raw `#METER`, nested output layout; no `training_index.json` in prep |
+| **1**            | 2026-06-10    | Multi-chart `charts[]`, `bpm_segments[]`, raw `#METER`, nested output layout; `training_index*.json` manifest  |
 | **2**            | _not shipped_ | Deferred: derived chart stats (§15.2), `mine_times_sec` (§15.4)                                                |
 
 #### `{id}.chart.json` — top level (`ParsedSongPack`)
@@ -654,14 +676,14 @@ Backward-compatible **optional** keys (old loaders ignore) _may_ stay on v1 if d
 
 #### `metadata` (`SimfileMetadata`)
 
-| Field                         | Meaning              | Decision     | Why / notes                                                                         |
-| ----------------------------- | -------------------- | ------------ | ----------------------------------------------------------------------------------- |
-| `title`, `artist`, `subtitle` | Simfile display tags | Store as-is  | Human review, manifest; not training keys                                           |
-| `music_filename`              | Raw `#MUSIC` string  | Traceability | May differ from resolved file when inferred                                         |
-| `offset_sec`                  | Simfile `#OFFSET`    | §15.7        | **Stored only** — chart `times_sec` come from `TimingData`; do not add offset twice |
-| `initial_bpm`                 | First `#BPMS` value  | §14 15.8     | Convenience for legacy `.txt` `BPM` line                                            |
-| `bpm_segments`                | Full `#BPMS` ladder  | §14 15.8     | Mid-song BPM changes; per-beat timing still from `TimingData`                       |
-| `selectable`                  | `#SELECTABLE` flag   | Store as-is  | Filter non-selectable packs later if needed                                         |
+| Field                         | Meaning              | Decision     | Why / notes                                                                                  |
+| ----------------------------- | -------------------- | ------------ | -------------------------------------------------------------------------------------------- |
+| `title`, `artist`, `subtitle` | Simfile display tags | Store as-is  | Human review, manifest; not training keys                                                    |
+| `music_filename`              | Raw `#MUSIC` string  | Traceability | May differ from resolved file when inferred                                                  |
+| `offset_sec`                  | Simfile `#OFFSET`    | §15.7        | **Stored only** — chart `times_sec` come from `simfile_parser.TimingData`; do not add twice  |
+| `initial_bpm`                 | First `#BPMS` value  | §14 15.8     | Convenience for legacy `.txt` `BPM` line                                                     |
+| `bpm_segments`                | Full `#BPMS` ladder  | §14 15.8     | Mid-song BPM changes; per-beat timing still from `simfile_parser.TimingData`                 |
+| `selectable`                  | `#SELECTABLE` flag   | Store as-is  | Filter non-selectable packs later if needed                                                  |
 
 **Validation:** skip pack if `#BPMS` empty (§9).
 
@@ -679,37 +701,68 @@ Backward-compatible **optional** keys (old loaders ignore) _may_ stay on v1 if d
 
 #### `charts[]` step data (`ParsedChart`)
 
-| Field          | Meaning                    | Decision             | Why / notes                                        |
-| -------------- | -------------------------- | -------------------- | -------------------------------------------------- |
-| `times_sec`    | Seconds per beat row       | `TimingData` + §15.7 | Engine timing including offset/warps               |
-| `arrow_rows`   | Quaternary strings `0`–`3` | §6.1                 | Player steps only; mines/fakes/lifts not encoded   |
-| `column_codes` | `int(row, 4)`              | §6.1                 | Matches `datasets._base4_to_int` / validity checks |
-| _v2 deferred_  | `mine_times_sec[]`         | §15.4                | Hazard research; not in v1 export                  |
+| Field          | Meaning                    | Decision                           | Why / notes                                        |
+| -------------- | -------------------------- | ---------------------------------- | -------------------------------------------------- |
+| `times_sec`    | Seconds per beat row       | `simfile_parser.TimingData` + §15.7 | Engine timing including offset/stops/delays/warps  |
+| `arrow_rows`   | Quaternary strings `0`–`3` | §6.1                               | Player steps only; mines/fakes/lifts not encoded   |
+| `column_codes` | `int(row, 4)`              | §6.1                               | Matches `datasets._base4_to_int` / validity checks |
+| _v2 deferred_  | `mine_times_sec[]`         | §15.4                              | Hazard research; not in v1 export                  |
 
-#### `name_map.json`
+#### `name_map.json` (`NameMap` / `NameMapEntry`)
 
-| Field                         | Meaning                     | Decision     | Why / notes                                         |
-| ----------------------------- | --------------------------- | ------------ | --------------------------------------------------- |
-| `schema_version`              | Manifest layout version     | **1**        | Same bump rules as chart JSON                       |
-| `input_dir`, `output_dir`     | Run paths                   | Traceability | Reproducibility                                     |
-| `entries[]`                   | One row per discovered pack | §7.3         | O1 discovery → O2 slug assignment → pack processing |
-| `entries[].normalized_bundle` | Output bundle slug          | §14 3.3      | With `output_relpath` — training walks nested tree  |
-| `entries[].normalized_id`     | Output song slug            | §7.2         | Pre-assigned in O2 before process pool              |
-| `entries[].output_relpath`    | `{bundle}/{id}`             | §14 1.4      | Relative to `output_dir`                            |
-| `entries[].source_bundle`     | Raw bundle folder name      | §14 3.3      | Human-readable provenance                           |
-| `entries[].source_pack`       | Full path to raw pack       | Traceability | Manual fixes via `name_map.csv`                     |
-| `entries[].status`            | Pack lifecycle              | §7.5         | `pending` → `ok` / skip codes                       |
+| Field                         | Meaning                     | Decision     | Why / notes                                                             |
+| ----------------------------- | --------------------------- | ------------ | ----------------------------------------------------------------------- |
+| `schema_version`              | Manifest layout version     | **1**        | Same bump rules as chart JSON                                           |
+| `raw_input_root`              | Raw input root path         | Traceability | Reproducibility (falls back to legacy `input_dir` on load)              |
+| `output_dir`                  | Preprocess output root path | Traceability | Reproducibility                                                         |
+| `entries[]`                   | One row per discovered pack | §7.3         | O1 discovery → O2 slug assignment → pack processing                     |
+| `entries[].normalized_bundle` | Output bundle slug          | §14 3.3      | With `output_relpath` — training walks nested tree                      |
+| `entries[].normalized_id`     | Output song slug            | §7.2         | Pre-assigned in O2 before process pool                                  |
+| `entries[].output_relpath`    | `{bundle}/{id}`             | §14 1.4      | Relative to `output_dir`                                                |
+| `entries[].source_bundle`     | Raw bundle folder name      | §14 3.3      | Human-readable provenance                                               |
+| `entries[].source_pack`       | Path from `raw_input_root`  | Traceability | Manual review via `name_map.csv`                                        |
+| `entries[].source_simfile`    | Chosen simfile basename     | §4.1         | Provenance                                                              |
+| `entries[].title`, `artist`   | Simfile `#TITLE`/`#ARTIST`  | Traceability | Human review                                                            |
+| `entries[].audio_source`      | `"music_tag"` \| `"inferred"` | §8.2       | Filled after pack processing completes                                  |
+| `entries[].result`            | Coarse pack outcome         | §7.5         | `pack_pending` → `pack_exported` / `pack_skipped` / `pack_error`        |
+| `entries[].reason`            | Skip/error detail code      | §7.5         | `null` when pending/exported; else skip or error reason                 |
+| `entries[].warnings`          | Processing warning codes    | §6.1, §8     | Empty list when none                                                    |
+| `entries[].charts_exported`   | Exported chart count        | Stats        | Integer (default `0`)                                                   |
+| `entries[].charts_skipped`    | Skipped chart count         | Stats        | Integer (default `0`)                                                   |
+| `entries[].message`           | Error message detail        | Diagnostics  | Empty unless `result == "pack_error"`                                   |
 
-`training_index.json` is emitted by **P8** (`scripts/build_training_index.py`); not written by `preprocess_dataset.py`.
+`training_index*.json` is emitted by **P8** (`scripts/build_training_index.py`, `scripts/build_training_index_standard.py`, `scripts/build_training_index_subset.py`); not written by `preprocess_dataset.py`.
 
-#### `preprocess_report.json`
+#### `training_index*.json` (`TrainingIndex` / `TrainingIndexEntry`)
 
-| Field                 | Meaning                    | Decision | Why / notes                                            |
-| --------------------- | -------------------------- | -------- | ------------------------------------------------------ |
-| `schema_version`      | Report layout version      | **1**    | Same bump rules                                        |
-| `counts`, `by_status` | Aggregate totals           | §7.4     | Batch QA                                               |
-| `failures[]`          | Pack-level skip/fail       | §7.4     | Encoding, no audio, parse errors                       |
-| `chart_skips[]`       | Per-chart skip with reason | §7.4     | Over cap, invalid holds, empty — **not** in `charts[]` |
+| Field                           | Meaning                         | Decision    | Why / notes                                                              |
+| ------------------------------- | ------------------------------- | ----------- | ------------------------------------------------------------------------ |
+| `schema_version`                | Manifest layout version         | **1**       | Same bump rules as chart JSON                                            |
+| `output_dir`                    | Prepared output root            | Pathing     | Used by `resolve_output_dir` (falls back to manifest parent dir if moved)|
+| `split_policy`                  | Split / filter policy tag       | §14 11.1    | `stratified_song_v1`, `+standard_v1`, or `+ladder_v1`                    |
+| `split_seed`                    | Reproducibility RNG seed        | Repro       | Combined per bundle for `val_fraction` song shuffle                      |
+| `val_fraction`                  | Per-bundle validation fraction  | Repro       | `[0, 1)`; `0.1` by default                                               |
+| `created_at`                    | ISO-8601 UTC build timestamp    | Provenance  | When manifest was written                                                |
+| `counts`                        | Per-split `songs` & `rows`      | QA          | `{songs: {train, val}, rows: {train, val}}`                              |
+| `source_sha256`                 | Parent manifest SHA-256 hex     | Subsets     | Written on derived subset manifests; omitted on primary index            |
+| `entries[]`                     | Flat rows sorted by split/song  | §6.2        | One row per `(bundle, song, chart_index)`; holdouts excluded by default  |
+| `entries[].split`               | `"train"` \| `"val"`            | Song-grouped| Never splits a song's charts or audio across train and val               |
+| `entries[].normalized_bundle`, `normalized_id`, `chart_index`, `output_relpath` | Chart identity | P9 | Resolves chart block within `{id}.chart.json`              |
+| `entries[].difficulty`, `meter`, `num_steps` | Chart conditioning tags | Conditioning | Avoids reading every `.chart.json` during split filtering       |
+| `entries[].audio_relpath`, `chart_relpath` | POSIX paths under `output_dir` | Portability | Keeps manifest relocatable across Windows, WSL, and Colab   |
+
+#### `preprocess_report.json` (`PreprocessReport`)
+
+| Field                           | Meaning                      | Decision     | Why / notes                                                 |
+| ------------------------------- | ---------------------------- | ------------ | ----------------------------------------------------------- |
+| `schema_version`                | Report layout version        | **1**        | Same bump rules                                             |
+| `raw_input_root`, `output_dir`  | Run roots                    | Traceability | Provenance (falls back to `input_dir` on legacy load)       |
+| `started_at`, `finished_at`     | ISO-8601 local timestamps    | Audit        | Batch timing                                                |
+| `dry_run`                       | Discovery/normalize-only run | Flag         | True when pack writes were skipped                          |
+| `counts`                        | Batch totals                 | §7.4         | `packs_discovered`, `packs_scheduled`, `packs_exported`, `packs_skipped`, `packs_errors`, `charts_exported`, `charts_skipped` |
+| `skipped_packs[]`               | Expected pack skips          | §7.4, §7.5   | Rows with `source_pack`, `result`, `reason`, `warnings`     |
+| `pack_errors[]`                 | Unexpected pack failures     | §7.4, §7.5   | Same plus error `message`                                   |
+| `chart_skips[]`                 | Per-chart skip with reason   | §7.4         | Over cap, invalid holds, empty — **not** in `charts[]`      |
 
 ---
 
@@ -744,7 +797,7 @@ When `--input-dir` **is** a single bundle (P7: `.../ITL Online 2026`), `normaliz
 ```json
 {
   "schema_version": 1,
-  "input_dir": "data/raw_data",
+  "raw_input_root": "data/raw_data",
   "output_dir": "data/final_data",
   "entries": [
     {
@@ -757,7 +810,12 @@ When `--input-dir` **is** a single bundle (P7: `.../ITL Online 2026`), `normaliz
       "title": "Expanded!!",
       "artist": "Expander",
       "audio_source": "music_tag",
-      "status": "pending"
+      "result": "pack_pending",
+      "reason": null,
+      "warnings": [],
+      "charts_exported": 0,
+      "charts_skipped": 0,
+      "message": ""
     }
   ]
 }
@@ -767,37 +825,43 @@ Also emit `name_map.csv` for manual review.
 
 ### 7.4 Run report (`preprocess_report.json`)
 
-Written at `{output_dir}/preprocess_report.json` after O4 merge. Minimum fields:
+Written at `{output_dir}/preprocess_report.json` after O4 merge. Canonical structure (`manifests.build_preprocess_report`):
 
 ```json
 {
   "schema_version": 1,
-  "input_dir": "...",
+  "raw_input_root": "...",
   "output_dir": "...",
   "started_at": "ISO-8601",
   "finished_at": "ISO-8601",
+  "dry_run": false,
   "counts": {
     "packs_discovered": 0,
-    "packs_ok": 0,
+    "packs_scheduled": 0,
+    "packs_exported": 0,
     "packs_skipped": 0,
-    "packs_failed": 0,
+    "packs_errors": 0,
     "charts_exported": 0,
     "charts_skipped": 0
   },
-  "by_status": {
-    "ok": 0,
-    "no_dance_single": 0,
-    "no_exportable_charts": 0,
-    "no_audio": 0,
-    "encoding_error": 0,
-    "parse_error": 0
-  },
-  "failures": [
+  "skipped_packs": [
     {
       "source_pack": "...",
       "normalized_bundle": "...",
       "normalized_id": "...",
-      "status": "encoding_error",
+      "result": "pack_skipped",
+      "reason": "no_dance_single",
+      "warnings": []
+    }
+  ],
+  "pack_errors": [
+    {
+      "source_pack": "...",
+      "normalized_bundle": "...",
+      "normalized_id": "...",
+      "result": "pack_error",
+      "reason": "validation_failed",
+      "warnings": [],
       "message": "..."
     }
   ],
@@ -812,18 +876,27 @@ Written at `{output_dir}/preprocess_report.json` after O4 merge. Minimum fields:
 }
 ```
 
-### 7.5 Pack status codes
+### 7.5 Pack outcome & reason codes (`pack_results.py`)
 
-| Status                 | Meaning                                            |
-| ---------------------- | -------------------------------------------------- |
-| `ok`                   | At least one chart exported; audio copied          |
-| `no_dance_single`      | Simfile has no `dance-single` chart                |
-| `no_exportable_charts` | Had singles but all skipped (cap, validity, empty) |
-| `no_audio`             | Audio not resolved (§8.2)                          |
-| `encoding_error`       | Simfile bytes not decodable after retry list       |
-| `parse_error`          | Simfile syntax error (corrupt file)                |
-| `pending`              | In `name_map.json` before worker runs              |
-| `failed`               | Unexpected worker error (times non-monotonic, I/O) |
+Two-level status reporting (`result` + `reason`):
+
+| `result`        | Meaning                                              |
+| --------------- | ---------------------------------------------------- |
+| `pack_pending`  | In `name_map.json` before worker runs                |
+| `pack_exported` | At least one chart exported; audio copied (`reason: null`) |
+| `pack_skipped`  | Expected filter outcome (see skip `reason` codes)    |
+| `pack_error`    | Operational or validation failure (see error `reason` codes) |
+
+| `reason`               | Coarse `result` | Meaning                                                 |
+| ---------------------- | --------------- | ------------------------------------------------------- |
+| `no_dance_single`      | `pack_skipped`  | Simfile has no `dance-single` chart                     |
+| `no_exportable_charts` | `pack_skipped`  | Had singles but all skipped (cap, validity, empty)      |
+| `no_audio`             | `pack_skipped`  | Audio not resolved (§8.2)                               |
+| `encoding_error`       | `pack_skipped`  | Simfile bytes not decodable after `ENCODING_RETRIES`    |
+| `parse_error`          | `pack_skipped`  | Simfile syntax error or empty `#BPMS`                   |
+| `output_exists`        | `pack_error`    | Output directory already exists without `--overwrite`   |
+| `validation_failed`    | `pack_error`    | Post-parse validation failed (e.g. non-monotonic times) |
+| `io_error`             | `pack_error`    | Unexpected worker filesystem/I/O error                  |
 
 ### 7.6 Windows reserved slugs
 
@@ -837,7 +910,7 @@ CLI: `scripts/preprocess_dataset.py`
 
 | Flag                    | Default              | Description                                                     |
 | ----------------------- | -------------------- | --------------------------------------------------------------- |
-| `--input-dir`           | `data/raw_data`      | Raw pack root (P7: `.../ITL Online 2026`)                       |
+| `--input-dir`           | `data/raw_data`      | Raw pack root (single bundle e.g. `data/raw_data/ITL Online 2026` also supported) |
 | `--output-dir`          | `data/final_data`    | Processed output root                                           |
 | `--export-mode`         | `export_all_singles` | Export every `dance-single` chart into `charts[]`               |
 | `--max-steps-per-chart` | `2048`               | Skip individual charts above cap unless `--allow-over-cap`      |
@@ -846,10 +919,20 @@ CLI: `scripts/preprocess_dataset.py`
 | `--dry-run`             | off                  | O1+O2 only                                                      |
 | `--overwrite`           | off                  | Re-process existing `{normalized_bundle}/{normalized_id}/` dirs |
 | `--allow-over-cap`      | off                  | Export charts above cap instead of skipping                     |
+| `--limit N`             | none                 | Process only the first `N` packs (sorted by source path)        |
+| `--config PATH`         | none                 | Optional JSON matching `PrepConfig`; CLI flags override file values |
 
-JSON config optional: `configs/dataset_prep/itl_v1.json` (deferred until P0 — §15.10).
+**Config JSON:** `--config` loads any JSON matching `PrepConfig` via `config.load_prep_config_json`; no preset JSON is tracked under `configs/` because CLI defaults suffice.
 
 **Not configurable in v1:** stepstype is always **`dance-single`**. No `dance-double`. **`highest_meter` removed.**
+
+### 8.0 Manifest CLIs (P8)
+
+| Script                                   | Flags & defaults | Purpose |
+| ---------------------------------------- | ---------------- | ------- |
+| `scripts/build_training_index.py`        | `--output-dir` (`data/final_data`), `--val-fraction` (`0.1`), `--seed` (`42`), `--overwrite` | Assign stratified song-grouped train/val splits (`stratified_song_v1`) → `training_index.json` |
+| `scripts/build_training_index_standard.py` | `--source` (`data/literature_fraxtil_orig/training_index.json`), `--output` (`training_index_standard.json`), `--policy-tag` (`standard_v1`), `--overwrite` | Filter to standard DDR difficulties (`beginner`–`challenge`), dropping `edit` charts |
+| `scripts/build_training_index_subset.py` | `--source` (`data/final_data/training_index.json`), `--output` (`training_index_{policy_tag}_{train}t_{val}v.json`), `--policy-tag` (`ladder_v1`), `--train-rows` (`50`), `--val-rows` (`100`), `--seed` (`42`), `--overwrite` | Deterministically sample fixed-size train/val subsets without splitting songs across splits |
 
 ### 8.1 Chart export and default index
 
@@ -910,35 +993,38 @@ Record in `ParsedSongPack.warnings` and `name_map.json` entries: `audio_source`,
 
 ## 10. Implementation phases
 
-Implement **in order** P0→P6, then P7 batch. Phases are sequential dependencies (discovery before parse, parse before CLI, etc.).
+Implemented **in order** P0→P6, then P7–P9 batch & training integration.
 
 | Phase            | Deliverable                                                                                 | Status |
 | ---------------- | ------------------------------------------------------------------------------------------- | ------ |
 | **P0**           | `dataset_prep` package skeleton, config dataclass                                           | Done   |
 | **P1**           | Discovery + `packs_manifest.json`                                                           | Done   |
-| **P2**           | `simfile` adapter: parse, chart select, beat→seconds, arrow rows                            | Done   |
+| **P2**           | Pure-Python `simfile_parser.py` + `simfile_adapter.py`: parse, chart select, beat→seconds, arrow rows | Done   |
 | **P3**           | Normalization + `name_map.json`                                                             | Done   |
 | **P4**           | Per-pack validate + write + legacy `.txt` export                                            | Done   |
 | **P5**           | `scripts/preprocess_dataset.py` + `--workers N` process pool                                | Done   |
 | **P6**           | Golden fixtures in `tests/fixtures/dataset_prep/` + `golden_fixtures_test.py`               | Done   |
-| **P7**           | Full three-bundle batch → `data/final_data`                                                 | Done — **1942** chart rows (ITL 246, Mizuki 1310, Vocaloid 386); **822** rows with `chart_index > 0` |
-| **P8**           | Train/val split + `training_index.json`                                                     | **Done** — `stratified_song_v1`; `scripts/build_training_index.py` |
-| **P9**           | `training_loader.py`, `pairing.list_training_samples`, onset/dense chart loaders (§13)      | Done   |
+| **P7**           | Full batch prep across Dataset A (`literature_fraxtil_orig`: 90/463), Dataset B (`literature_fraxtil_exp`: 222/747), and `data/final_data` (1942 rows: ITL 246, Mizuki 1310, Vocaloid 386) | Done   |
+| **P8**           | Train/val split + standard/subset manifest CLIs (`build_training_index.py`, `build_training_index_standard.py`, `build_training_index_subset.py`) | Done   |
+| **P9**           | `training_loader.py`, `pairing.list_training_samples`, pure-PyTorch & legacy chart loaders (§13) | Done   |
 
-**Next milestone:** first full multi-song GPU training + val eval on `data/final_data` via `--training_index_path` (see [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md) § Current phase).
+Current experimental status and training runs: see [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md) § Current phase.
 
 ---
 
 ## 11. Dependencies
 
-Add to `pyproject.toml`:
+**Dataset prep (`src/stepcovnet/dataset_prep/`) has no extra optional dependencies.** `simfile_parser.py` uses Python's standard library only, so a base editable install is sufficient:
 
-```toml
-[project.optional-dependencies]
-dataset-prep = ["simfile==2.1.1"]
+```bash
+pip install -e .
 ```
 
-Pin `simfile==2.1.1` after smoke test; revisit when simfile 3.x stabilizes.
+Optional post-prep audio feature extraction (`scripts/extract_mert_features.py`) uses the `ssl` extra (`transformers>=4.40,<5` in `pyproject.toml`):
+
+```bash
+pip install -e ".[ssl]"
+```
 
 ---
 
@@ -953,31 +1039,30 @@ Pin `simfile==2.1.1` after smoke test; revisit when simfile 3.x stabilizes.
 | Custom `#DIFFICULTY` (e.g. Vocaloid **Edit**)         | Export with `difficulty_kind: custom` + warning                         |
 | Charts > 2048 steps (medleys)                         | Skip chart by default; `--allow-over-cap` optional                      |
 | Wrong audio when multiple files in pack               | Heuristic ranking + manifest warning; manual fix via `name_map.csv`     |
-| Split timing (SSC) wrong if simfile-level timing used | Always `TimingData(sim, chart)`                                         |
+| Split timing (SSC) wrong if simfile-level timing used | Always `simfile_parser.TimingData(sim, chart)` via `time_chart_notes(sim, chart)` |
 | Hold/jump arrow encoding vs v2                        | Golden test: export `.txt` → `_parse_step_chart` unchanged              |
 | Worker slug collision if pool workers assign IDs      | Main process assigns all IDs in O2 before O3 dispatch                   |
-| Large disk for audio copies                           | Always copy; ~1142 songs × bundles; nested layout does not dedupe audio |
+| Large disk for audio copies                           | Always copy; nested layout per bundle/song does not dedupe audio        |
 | Train loaders still cap at 1024                       | Resolved: `charts.MAX_STEPS_PER_CHART = 2048`                           |
 
 ---
 
 ## 13. Integration with training
 
-Prep writes `.chart.json` (legacy `.txt` off by default). **P9 (done)** wires training to nested `final_data`:
+Prep writes `.chart.json` (legacy `.txt` off by default). **P8 + P9 (done)** wire all pure-PyTorch StepCOVNet pipelines directly to `training_index*.json` and prepared `{bundle}/{id}/` trees:
 
-| Module | Role |
+| Module / CLI | Role |
 | ------ | ---- |
 | `dataset_prep/training_loader.py` | `discover_training_rows`, `load_chart_times_sec`, `load_chart_column_codes`, `filter_rows_by_step_cap` |
-| `pairing.list_training_samples` | `(audio_path, chart_json_path, chart_index)`; falls back to legacy `.txt` |
-| `datasets.list_training_samples` | Thin wrapper over `pairing` |
-| `datasets.list_dense_onset_samples` | Dense path; same 3-tuple contract |
-| `datasets._parse_step_chart(..., chart_index=)` | JSON block or legacy `.txt` |
-| `onset_events/charts.py`, `onset_events/datasets.py` | Event pipeline; 3-tuple samples through TF dataset |
-| `trainers.py`, `onset_events/trainers.py` | `--training_index_path` or `dataset.training_index_path` selects train/val rows |
+| `dataset_prep/training_index.py` | Build/load/filter/subset `training_index*.json`; `locate_training_index`, `resolve_output_dir`, `rows_from_index` |
+| `pairing.py` | `list_training_samples` `(audio_path, chart_json_path, chart_index)` and `list_unique_audio_paths`; falls back to legacy `.txt` |
+| `ddcl/datasets.py`, `ddc/datasets.py` | Placement dataloaders for DDCL / DDC (`list_split_entries`, `load_split_charts`) |
+| `itgpt/datasets.py` | ITGPT placement PyTorch `Dataset` / DataLoader (`load_split_charts`, `ItgptRandomChartDataset`) |
+| `selection/datasets.py` | Arrow selection PyTorch sequence/step datasets (`load_selection_split`, `_filter_index_entries`) |
+| `datasets.py`, `onset_events/charts.py` | Legacy dense onset & event helpers reading `.chart.json` by `chart_index` or legacy `.txt` |
+| `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` | Post-prep audio feature extraction keyed from `training_index*.json` (`*.mert*.npy`, `*.beat_this_act.npy` beside audio) |
 
-Discovery uses `name_map.json` when present, else filesystem scan of `*.chart.json`. One training row per `(bundle, song, chart_index)`.
-
-**P8 (done):** `training_index.json` is the preferred train/val pointer — `output_dir` + per-row `audio_relpath` / `chart_relpath` / `split`. CLI: `--training_index_path` on `train_onset.py` and `train_onset_event.py`.
+Discovery uses `name_map.json` when present, else filesystem scan of `*.chart.json`. One training row per `(bundle, song, chart_index)`. All permanent holdout filtering (`PERMANENT_HOLDOUT_NORMALIZED_IDS`) applies across both discovery and split loaders.
 
 **Do not** merge simfile parsing into `datasets.py` — keep raw PRE ingestion in `dataset_prep/`.
 
@@ -1045,25 +1130,23 @@ Locked before implementation. Historical pack survey (2026-06-10) informed §3; 
 
 ## 15. Deferred (still open)
 
-Items **not yet locked** or explicitly **deferred past v1** — safe to implement P0–P7 without guessing.
+Items **deferred past v1** — all P0–P9 implementation phases are complete.
 
 | Topic                                              | Status      | Notes                                                                      |
 | -------------------------------------------------- | ----------- | -------------------------------------------------------------------------- |
 | **Cross-artist difficulty normalization** (15.1)   | Deferred    | Raw `#METER` only; meter=99 / Mizuki Beginner need computed hardness later |
 | **`steps_per_second`, hold/jump fractions** (15.2) | Deferred    | Extend `ChartSummary` in schema v2 if needed                               |
-| **`training_index.json`** (3.2 / P8)               | **Done**    | `scripts/build_training_index.py` → flat split rows under `output_dir`     |
+| **`training_index.json`** (3.2 / P8)               | **Done**    | `scripts/build_training_index.py` (+ `_standard.py`, `_subset.py`)         |
 | **`mine_times_sec`** (15.4)                        | Deferred    | Onset training uses player steps only today                                |
 | **Audio transcode to `.ogg`** (15.5)               | Deferred    | Copy as-is; trainers accept `.mp3` or transcode in later PRE               |
-| **Deep nested raw layouts** (15.6)                 | Deferred    | Packs = direct children of bundle (ITL, Mizuki, Vocaloid)                  |
-| **`configs/dataset_prep/itl_v1.json`** (15.10)     | Deferred P0 | Mirror §8 defaults when committed                                          |
+| **Deep nested raw layouts** (15.6)                 | Deferred    | Packs = direct children of bundle (ITL, Mizuki, Vocaloid, Fraxtil)         |
+| **Dataset prep config JSON** (15.10)               | Not needed  | CLI defaults + optional `--config PATH` suffice                            |
 
 **Resolved from §15 (2026-06-10):** `bpm_segments[]` in metadata (15.8); no `--reject-invalid-holds` (15.9); golden fixtures at `tests/fixtures/dataset_prep/` (15.11); Windows reserved slugs → `_dir` (15.12); `#OFFSET` verified in P6 fixtures (15.7).
 
 ---
 
-## 16. Pre-build checklist
-
-Gate before P0–P7. **Blockers** must be specified in-doc or in first PR; **implement-time** items can be decided while coding.
+## 16. Implementation notes & repo state
 
 ### Blockers resolved in this doc
 
@@ -1075,39 +1158,30 @@ Gate before P0–P7. **Blockers** must be specified in-doc or in first PR; **imp
 | `default_chart_index` rank table              | §9                                       |
 | Field rationale + `schema_version`            | §6.3                                     |
 
-### Implement-time (decide in P0–P2, document in code/tests)
+### Implementation conventions (P0–P9)
 
-| Item                               | Recommendation                                                                                                                                                                            | Notes                                                                  |
+| Item                               | Implementation                                                                                                                                                                            | Notes                                                                  |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| **Package layout**                 | `dataset_prep/config.py`, `discovery.py`, `normalize.py`, `simfile_adapter.py`, `arrow_rows.py`, `audio_resolve.py`, `export.py`, `validate.py`, `models.py`                              | CLI in `scripts/preprocess_dataset.py`                                 |
-| **`pyproject.toml`**               | Add `[project.optional-dependencies] dataset-prep = ["simfile==2.1.1"]`                                                                                                                   | **Done** (P0)                                                          |
-| **Encoding retry**                 | Open path as bytes; decode with retry list; pass decoded text to simfile or use library-supported path                                                                                    | Mirror survey + §5.3 list                                              |
-| **Golden fixtures (P6)**           | 3 minimal dirs under `tests/fixtures/dataset_prep/`: (1) ITL-like single Challenge + `.ssc`, (2) Vocaloid-like 2+ standard diffs + `.sm`, (3) edge case (reserved slug or inferred audio) | Copy trimmed files; document fixture README                            |
-| **Legacy `.txt` round-trip (P6)**  | Round-trip **`default_chart_index` chart only** via `_parse_step_chart`                                                                                                                   | Full multi-block export not loaded by current `datasets.py` (§6.2 gap) |
-| **Legacy BPM type**                | Write `BPM {initial_bpm}` as float (matches existing tests, e.g. `128.0`)                                                                                                                 | `generator.OutputData` uses `int`; prep export follows parser          |
-| **`packs_manifest.json` location** | `{output_dir}/packs_manifest.json` (or `_staging/` during run)                                                                                                                            | Ephemeral OK if `name_map.json` is canonical                           |
-| **`worker_result.json` schema**    | `{normalized_bundle, normalized_id, status, warnings, charts_exported, charts_skipped}`                                                                                                   | One file per pack under `_staging/worker_results/`                     |
-| **`--overwrite`**                  | Replace `{bundle}/{id}/` entirely; update `name_map` entry status                                                                                                                         | Skip if dir exists and flag off                                        |
-| **`--dry-run`**                    | O1 + O2 only; no pool; slug preview may use folder names                                                                                                                                  | §5.1                                                                   |
-| **10-pack smoke (P0–P6)**          | First 10 ITL packs from `name_map` sorted by `source_pack`                                                                                                                                | Before P7 full batch                                                   |
-| **`.gitignore`**                   | Consider `data/final_data/` (large copies)                                                                                                                                                | Not in repo today                                                      |
+| **Package layout**                 | `dataset_prep/` — 17 modules (`constants`, `config`, `models`, `discovery`, `normalize`, `pack_results`, `manifests`, `simfile_parser`, `simfile_adapter`, `arrow_rows`, `audio_resolve`, `validate`, `export`, `pipeline`, `training_index`, `training_loader`, `__init__`) | CLI in `scripts/preprocess_dataset.py` |
+| **`pyproject.toml` deps**          | Pure-Python `simfile_parser.py` (zero extra deps; superseded earlier `simfile==2.1.1` prototype)                                                                                          | Only `pip install -e .` needed for prep                                |
+| **Encoding retry**                 | Open path as bytes and try `constants.ENCODING_RETRIES` (`utf-8-sig`, `cp932`, `shift_jis`, `euc-jp`) inside `simfile_parser.load_simfile_path`                                           | Mirrors §3 survey                                                      |
+| **Golden fixtures (P6)**           | 3 minimal dirs under `tests/fixtures/dataset_prep/`: `itl_challenge_ssc`, `vocaloid_multi_sm`, `edge_nul_inferred`                                                                        | See `tests/fixtures/dataset_prep/README.md`                            |
+| **Legacy `.txt` round-trip (P6)**  | Round-trip **`default_chart_index` chart only** via `_parse_step_chart`                                                                                                                   | Full multi-block export not loaded by legacy `.txt` path               |
+| **Legacy BPM type**                | Write `BPM {initial_bpm}` as float (e.g. `128.0`)                                                                                                                                         | Matches existing dense parser expectations                             |
+| **`packs_manifest.json` location** | `{output_dir}/packs_manifest.json`                                                                                                                                                        | Merged cumulatively across incremental runs via `manifests.py`         |
+| **`worker_result.json` schema**    | `{normalized_bundle, normalized_id, output_relpath, source_pack, result, reason, warnings, charts_exported, charts_skipped, chart_skips, message}`                                         | One file per pack under `_staging/worker_results/`                     |
+| **`--overwrite`**                  | Replace `{bundle}/{id}/` entirely; update `name_map` entry `result`                                                                                                                       | Records `output_exists` (`pack_error`) if dir exists and flag off      |
+| **`--dry-run`**                    | O1 + O2 only; no pool; slug preview from pack metadata / folder fallback                                                                                                                  | §5.1                                                                   |
 
-### Not blocking training on `final_data`
-
-| Item                               | Status |
-| ---------------------------------- | ------ |
-| P8 `training_index.json`           | **Done** — `build_training_index.py` |
-| Cross-artist meter normalization   | §15.1 deferred |
-| `configs/dataset_prep/itl_v1.json` | §15.10 — CLI defaults suffice |
-
-### Repo state (2026-06-23)
+### Repo state (current)
 
 | Area | State |
 | ---- | ----- |
-| Package | `src/stepcovnet/dataset_prep/` — 16 modules including `training_index`, `training_loader` |
-| CLI | `preprocess_dataset.py`, `build_training_index.py` |
-| Tests | `tests/dataset_prep/` + golden fixtures |
-| Local output | `data/final_data/` — **1942** chart rows + `training_index.json` |
-| Training hookup | P8 + P9 done; dense + event trainers use `--training_index_path` (legacy: same `data_dir`/`val_data_dir` auto-split) |
+| Package | `src/stepcovnet/dataset_prep/` — 17 modules including `simfile_parser`, `training_index`, `training_loader` |
+| Prep & index CLIs | `scripts/preprocess_dataset.py`, `scripts/build_training_index.py`, `scripts/build_training_index_standard.py`, `scripts/build_training_index_subset.py` |
+| Post-prep feature CLIs | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
+| Tests | `tests/dataset_prep/` (16 test modules) + 3 golden fixtures in `tests/fixtures/dataset_prep/` |
+| Prepared corpora | `data/literature_fraxtil_orig/` (Dataset A: 90 songs / 463 charts, 450 standard), `data/literature_fraxtil_exp/` (Dataset B: 222 songs / 747 charts, 722 standard), `data/final_data/` (Transfer: 1120 songs / 1942 chart rows) |
+| Training hookup | Pure-PyTorch placement & selection trainers (`train_itgpt_placement.py`, `train_ddcl_placement.py`, `train_ddc_placement.py`, `train_selection.py`) + legacy `train_onset.py` consume prepared manifests and `.chart.json` blocks |
 
 ---

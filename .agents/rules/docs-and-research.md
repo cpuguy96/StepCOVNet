@@ -25,3 +25,8 @@ Reference shape: [DATASET_PREP_PIPELINE.md §6.3](../../docs/research/DATASET_PR
 - Call `reproducibility.apply_training_seed(seed)` before model construction and dataset creation.
 
 Full procedure: [research-session-workflow](../skills/research-session-workflow/SKILL.md).
+
+## Keeping docs synced with code
+
+- When adding, renaming, or deleting a CLI script, CLI flag, config preset, or `src/stepcovnet/` package, update matching living docs (`README.md`, `docs/agents/project-layout.md`, `docs/research/PIPELINE_ARCHITECTURE.md`, `configs/README.md`) — or `git mv` superseded design docs into `docs/research/archive/` — in the same commit.
+- `tests/docs_integrity_test.py` enforces relative links, heading anchors, backticked repo paths, documented CLI flags, and retired-reference checks in CI.

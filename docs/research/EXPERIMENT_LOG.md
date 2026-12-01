@@ -2,7 +2,7 @@
 
 **Authoritative index + live scoreboard** (`< 25 KB` hot window). Detailed entries live one per file in `docs/research/experiments/EXP-YYYYMMDD-NN.md`; full index history is in [experiments/INDEX_ARCHIVE.md](experiments/INDEX_ARCHIVE.md).
 
-**Related:** [discussion notes](DISCUSSION_NOTES.md) · [pipeline architecture](PIPELINE_ARCHITECTURE.md) · [dataset prep plan](DATASET_PREP_PIPELINE.md) · [AR onset design](AR_ONSET_DESIGN.md) · [decisions checklist](DECISIONS_CHECKLIST.md) · [phase archive](archive/PHASE_HISTORY_2026.md)
+**Related:** [discussion notes](DISCUSSION_NOTES.md) · [pipeline architecture](PIPELINE_ARCHITECTURE.md) · [dataset prep plan](DATASET_PREP_PIPELINE.md) · [AR onset design (archived)](archive/AR_ONSET_DESIGN.md) · [decisions checklist (archived)](archive/DECISIONS_CHECKLIST.md) · [phase archive](archive/PHASE_HISTORY_2026.md)
 
 ---
 

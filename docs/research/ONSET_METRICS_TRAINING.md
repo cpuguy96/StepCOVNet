@@ -1,149 +1,59 @@
-# Onset metrics during training
+# Onset & placement metrics during training
 
-**Purpose:** What Keras logs each epoch while `fit()` runs — losses, validation metrics, and checkpoint gates. For metric definitions and pass bars, see [ONSET_METRICS.md](ONSET_METRICS.md). For offline checkpoint scoring, see [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md).
+**Purpose:** What StepCOVNet pure-PyTorch trainers log to stdout and TensorBoard while training runs, and how best checkpoints are selected. For canonical metric definitions, see [ONSET_METRICS.md](ONSET_METRICS.md). For offline checkpoint evaluation, see [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md).
 
-**Implementation:** AR [`src/stepcovnet/onset_ar/trainers.py`](../../src/stepcovnet/onset_ar/trainers.py) · event [`src/stepcovnet/onset_events/trainers.py`](../../src/stepcovnet/onset_events/trainers.py) · dense [`src/stepcovnet/trainers.py`](../../src/stepcovnet/trainers.py)
-
----
-
-## How to read training logs
-
-Every metric below is prefixed with `val_` on the validation split.
-
-| Tier | Meaning |
-| ---- | ------- |
-| **Critical** | Use for checkpointing, early stop, or “is this run working?” |
-| **Support** | Explains why a critical metric is stuck |
-| **Debug** | Loss decomposition and legacy/aux scores — log for diagnosis only |
-
-**Naming:** See [ONSET_METRICS_NAMING.md](ONSET_METRICS_NAMING.md) for tier prefixes (`gate_*`, `timing_match_*`, `aux_*`).
+**Implementations:**
+- **Stage-1 ITGPT placement:** [`src/stepcovnet/itgpt/trainers.py`](../../src/stepcovnet/itgpt/trainers.py) (`scripts/train_itgpt_placement.py`)
+- **Stage-1 DDCL placement:** [`src/stepcovnet/ddcl/trainers.py`](../../src/stepcovnet/ddcl/trainers.py) (`scripts/train_ddcl_placement.py`)
+- **Stage-1 DDC placement:** [`src/stepcovnet/ddc/trainers.py`](../../src/stepcovnet/ddc/trainers.py) (`scripts/train_ddc_placement.py`)
+- **Stage-2 Step selection:** [`src/stepcovnet/selection/trainers.py`](../../src/stepcovnet/selection/trainers.py) (`scripts/train_selection.py`)
+- **Legacy dense / arrow:** [`src/stepcovnet/core/trainers.py`](../../src/stepcovnet/core/trainers.py) · [`src/stepcovnet/trainers.py`](../../src/stepcovnet/trainers.py) (`scripts/train_onset.py`, `scripts/train_arrow.py`)
 
 ---
 
-## AR onset (`train_onset_ar.py`)
+## Stage-1 ITGPT & DDCL placement
 
-Trainer: `ArOnsetTrainingModel` in `onset_ar/trainers.py`.
+Logged per epoch (loss/LR every epoch; `M-slot48` validation every `eval_slot_f1_every` epochs and final epoch):
 
-### Critical (tide overfit)
+| Scalar tag | Tier | Meaning & checkpoint use |
+| ---------- | ---- | ------------------------ |
+| `val_slot_f1_at_05` | **Primary / Gate** | Micro `M-slot48` F1 at threshold `0.5` — saves `best_slot_f1.pt` (EMA weights when EMA enabled) |
+| `val_slot_f1_max` | **Support** | Swept max `M-slot48` F1 across validation thresholds |
+| `val_hold_start_f1`, `val_hold_end_f1` (+ `_max`) | **Support (ITGPT optional)** | Hold-event auxiliary head F1 when `hold_event_head` is enabled |
+| `loss/train`, `loss/val` | **Loss / Gate** | Training / validation placement loss — `loss/val` saves `best.pt` |
+| `lr` | **Debug** | Current learning rate from warmup/cosine/plateau schedule |
 
-| Log name | What it is | Decision use |
-| -------- | ---------- | ------------ |
-| **`val_gate_teacher`** | `min(val_token_accuracy, val_timing_match_teacher)` | Default checkpoint metric (legacy: `val_overfit_gate`) |
-| **`val_timing_match_teacher`** | Teacher-fed **`timing_match`** vs `target_times` | Primary timing (legacy: `val_ordered_onset_match`) |
-| **`val_token_accuracy`** | Fraction of decoder tokens correct (teacher-fed) | Component of `val_overfit_gate`. Catches token collapse (e.g. majority-token plateau ~0.48). |
-
-**Not logged during training (champion recipe):** free-run `timing_match`. Tide config sets `ar_decode_val_every_n_epochs: 0`. Run [offline eval](ONSET_METRICS_EVALUATION.md#ar-onset-eval_ar_onset_offlinepy) after training for the true pass bar.
-
-**Tide pass during training:** `val_overfit_gate → 1.0` is **necessary, not sufficient**. Final PASS still requires free-run `timing_match == 1.0` offline.
-
-### Support
-
-| Log name | What it is | When it matters |
-| -------- | ---------- | --------------- |
-| `val_aux_f1_hungarian` | Hungarian event F1 (teacher-fed vs raw `gt_times`) | Legacy: `val_event_onset_f1`. Aux only. |
-| `token_accuracy` | Train-split token accuracy | Same as val counterpart; useful while loss is still dropping. |
-
-### Debug — loss decomposition
-
-Logged on train and val (`val_` prefix on val). These are **optimization targets**, not pass/fail metrics.
-
-| Log name | Source |
-| -------- | ------ |
-| `loss` | Weighted sum of all loss terms |
-| `token_loss` | Causal CE on `delta_bucketed` tokens (+ EOS) |
-| `pointer_loss` | Cross-entropy on patch pointer |
-| `time_loss` | Auxiliary time loss (ramped via `lambda_time_ramp_epochs`) |
-| `residual_loss` | L1 on residual seconds (`lambda_residual`) |
-| `incremental_consistency_loss` | Pointer consistency across decode steps (`lambda_incremental_consistency`) |
-
-### Callbacks (not separate log lines)
-
-| Callback | Effect |
-| -------- | ------ |
-| `OverfitGateCallback` | Writes `val_overfit_gate`; optional early stop when `perfect_overfit_early_stop: true` and gate ≥ `perfect_overfit_min_score` for `perfect_overfit_patience` epochs |
-| `LambdaTimeRampCallback` | Ramps `lambda_time` when `lambda_time_ramp_epochs > 0` |
-| `ScheduledSamplingRampCallback` | Ramps scheduled-sampling probability when enabled |
-| `ModelCheckpoint` | Saves best weights on `checkpoint_metric` (tide: `val_overfit_gate`) |
-
-### Example epoch line (tide)
-
-```text
-val_token_accuracy: 1.0
-val_ordered_onset_match: 0.9890
-val_overfit_gate: 0.9890
-val_event_onset_f1: 0.9858
-```
-
-Read as: tokens perfect; **7** teacher-fed onsets off by >20 ms; gate capped by timing, not tokens.
+**Checkpoint artifacts:** `best_slot_f1.pt`, `best.pt`, and `last.pt` under `run.model_output_dir` (exact preference order used by offline evaluators).
 
 ---
 
-## Event / K-query onset (`train_onset_event.py`)
+## Stage-1 DDC C-LSTM placement (`train_ddc_placement.py`)
 
-Trainer: `OnsetEventTrainingModel` in `onset_events/trainers.py`.
+| Scalar tag | Tier | Meaning |
+| ---------- | ---- | ------- |
+| `loss/train`, `loss/val` | **Loss / Gate** | Mean train and val BCE frame salience loss — saves `best.pt` |
 
-### Critical
-
-| Log name | What it is | Decision use |
-| -------- | ---------- | ------------ |
-| **`val_event_onset_f1`** | Hungarian event F1 @ 20 ms (no min-gap POST) | Default `checkpoint_metric` for event configs |
-| `val_loss` | Combined cls + time loss | Fallback checkpoint when F1 is flat |
-
-### Support
-
-| Log name | What it is |
-| -------- | ---------- |
-| `val_event_onset_f1_mingap` | Same F1 after 50 ms min-gap POST (inference-style filtering) |
-
-### Debug
-
-| Log name | What it is |
-| -------- | ---------- |
-| `loss` | Training loss |
-| `event_onset_f1` | Train-split F1 |
-
-**Note:** Event training loss uses Hungarian assignment; eval `timing_match` is **not** logged in-loop today. Use offline scripts if you need ordered timing on a checkpoint.
+Hamming peak-pick `M-ddc-20ms` (`F-score_c` / `F-score_m`) is computed offline via `scripts/eval_ddc_placement.py` rather than inside the inner epoch loop.
 
 ---
 
-## Dense / frame onset (`train_onset_dense.py`)
+## Stage-2 Step Selection (`train_selection.py`)
 
-Trainer: compiled U-Net in `stepcovnet/trainers.py`.
+Logged every epoch across `DDC` LSTM, `DDCL` ConvLSTM, and `ITGPT` Transformer selection models:
 
-### Critical
+| Scalar tag | Tier | Meaning & checkpoint use |
+| ---------- | ---- | ------------------------ |
+| `val/top1_acc` | **Primary / Gate** | Teacher-forced 256-class exact arrow-row Top-1 accuracy — saves `best_acc.pt` |
+| `val/top2_acc` | **Support** | Top-2 teacher-forced accuracy (`single->single` misses often place GT at `#2`) |
+| `val/hold_acc` | **Support** | Accuracy restricted to ground-truth steps containing holds (`2` or `3`) |
+| `val/step_acc` | **Support** | Non-empty step accuracy |
+| `val/loss`, `val/ppl` | **Primary / Loss** | Validation cross-entropy loss and perplexity (often saves lowest-loss ensemble candidates) |
+| `train/total_loss`, `train/step0_ce`, `train/lr` | **Loss / Debug** | Training loss terms (CE + optional R-Drop / note-kind aux) and LR |
 
-| Log name | What it is | Decision use |
-| -------- | ---------- | ------------ |
-| **`val_onset_f1_score`** | Frame-level onset F1 (`OnsetF1Metric`, ±2 frames @ threshold 0.5) | Default dense checkpoint monitor |
-| `val_loss` | Training loss | Early stopping / debugging |
-
-### Support (frame quality)
-
-| Log name | What it is |
-| -------- | ---------- |
-| `val_acc` | Binary frame accuracy |
-| `val_prec` / `val_rec` | Frame precision / recall |
-| `val_auc` / `val_pr_auc` | ROC / PR AUC on frames |
-
-### Not in training logs
-
-Ordered **`timing_match`** and peak-pick **event F1** are computed **only offline** via [`scripts/eval_dense_onset.py`](../../scripts/eval_dense_onset.py). Dense training optimizes frame labels; export POST (threshold, min-gap) affects eval scores.
+Audio grounding (`shuffle` / `zeros`) and free-run chart generation validity (`0` hold violations, doublesteps) are run offline after training via `scripts/eval_selection.py`.
 
 ---
 
-## Quick reference — what to watch
+## Legacy dense frame onset (`train_onset.py`)
 
-| Track | Watch during training | Do not treat as final pass |
-| ----- | --------------------- | -------------------------- |
-| **AR tide overfit** | `val_overfit_gate`, `val_ordered_onset_match`, `val_token_accuracy` | `val_event_onset_f1` alone; any metric without offline `--ar_decode` |
-| **AR multi-song** | `val_event_onset_f1` (default checkpoint) | — |
-| **Event** | `val_event_onset_f1` | — |
-| **Dense** | `val_onset_f1_score`, `val_loss` | Frame F1 ≠ chart `timing_match` — run `eval_dense_onset.py` |
-
----
-
-## Related
-
-- [ONSET_METRICS.md](ONSET_METRICS.md) — definitions, tolerance, pass bars
-- [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md) — offline eval scripts and JSON fields
-- [AR_ONSET_DESIGN.md](AR_ONSET_DESIGN.md) — AR gates and champion config
+Logs frame-level binary F1 and BCE/focal loss (`loss/train`, `loss/val`) per epoch and optionally exports post-hoc event F1 checkpoints when configured. Authoritative ±20 ms peak-picked validation event F1 comes from running `scripts/eval_dense_onset.py` offline.

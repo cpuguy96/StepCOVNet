@@ -6,10 +6,11 @@ JSON configs for training, eval, and smoke runs. Paths are repo-relative; pass t
 
 | Directory                                    | Track                                | Contents                                            |
 | -------------------------------------------- | ------------------------------------ | --------------------------------------------------- |
-| [`ddc/`](ddc/)                                 | DDC, DDCL, and ITGPT placement       | Fraxtil Dataset A, `300t/50v` ladder, full `final_data` |
-| [`dense/`](dense/)                           | Dense frame onset                    | Baseline, `final_data` scoreboard, ladder windowed TCN / density A/B |
-| [`event/`](event/)                           | K-query event onset                  | Multi-song baseline, single-song overfit            |
-| [`arrow/`](arrow/)                           | Arrow model                          | Baseline, sweep, local dev configs                  |
+| [`ddc/`](ddc/)                                 | DDC, DDCL, and ITGPT placement       | Fraxtil Dataset A, `300t/50v` ladder, All-PAD & full `final_data` |
+| [`selection/`](selection/)                     | Stage-2 step selection               | DDC LSTM, DDCL ConvLSTM, and ITGPT Transformer + motif configs |
+| [`dense/`](dense/)                           | Dense frame onset (legacy baseline)  | Baseline, `final_data` scoreboard, ladder windowed TCN / density A/B |
+| [`event/`](event/)                           | K-query event onset (retired/legacy) | Legacy historical presets only (no active trainer)  |
+| [`arrow/`](arrow/)                           | Legacy arrow model                   | Baseline, sweep, local dev configs                  |
 | [`local/`](local/)                           | Dev / e2e smoke                      | MERT e2e WSL and CPU                                |
 | [`overfit_tide/`](overfit_tide/)             | Tide single-song suites              | conv1d / mel / MERT / dense frontends               |
 | [`overfit_dense/`](overfit_dense/)           | Dense multi-song overfit             | e.g. 3-song MERT                                    |
@@ -18,19 +19,18 @@ JSON configs for training, eval, and smoke runs. Paths are repo-relative; pass t
 
 | Goal                          | Config                                      |
 | ----------------------------- | ------------------------------------------- |
-| DDC placement on original Fraxtil | `configs/ddc/placement_fraxtil.json` → `models_wsl/ddc/placement_fraxtil/` |
-| DDCL placement on original Fraxtil | `configs/ddc/ddcl_placement_fraxtil.json` → `models_wsl/ddc/ddcl_placement_fraxtil/` |
+| ITGPT placement on original Fraxtil | `configs/ddc/itgpt_mert_placement_fraxtil_orig_128ep.json` |
+| DDCL placement on original Fraxtil | `configs/ddc/ddcl_placement_fraxtil.json` |
+| DDC placement on original Fraxtil | `configs/ddc/placement_fraxtil.json` |
+| Stage-2 DDC selection (`All-PAD`) | `configs/selection/ddc_selection_256u_allpad_plateau80.json` |
+| Stage-2 ITGPT selection (`Fraxtil`) | `configs/selection/itgpt_mert_pad_ft_fraxtil_orig.json` |
 | Dense `final_data` scoreboard | `configs/dense/final_data_mert_bilstm.json` |
-| Dense ladder windowed TCN     | `configs/dense/ladder_v1_50t_50v_mert_tcn_windowed.json` |
-| Event multi-song baseline     | `configs/event/audio_baseline.json`         |
 | Tide overfit suite            | `configs/overfit_tide/mert.json` (etc.)     |
 
 ## Onset timing metrics
 
-See **[docs/research/ONSET_METRICS.md](../docs/research/ONSET_METRICS.md)** for the full definition (`timing_match`, gates, Hungarian F1 aux, per-track log names).
+See **[docs/research/ONSET_METRICS.md](../docs/research/ONSET_METRICS.md)** for `M-slot48`, `M-ddc-20ms`, `M-event-20ms`, `M-grounding`, and `timing_match`.
 
-**Summary:** primary score = ordered match @ 20 ms, rate = `n_matched / max(n_pred, n_ref)`; tide overfit pass = **1.0** (634/634 when counts match).
+## Migration notes
 
-## Migration (2026-06)
-
-Flat `configs/onset_*.json` and `configs/onset_ar_*.json` paths moved into the directories above. AR artifact dirs renamed under `models_wsl/ar/<gate_slug>/` — see [`ar/README.md`](ar/README.md). Historical `EXPERIMENT_LOG.md` entries keep old paths as written at run time.
+Flat legacy `configs/onset_*.json` paths moved into the directories above; the earlier AR onset presets were retired and removed (see archived notes under `docs/research/archive/`). Historical `EXPERIMENT_LOG.md` entries keep old paths as written at run time.

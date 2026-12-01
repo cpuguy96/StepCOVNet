@@ -38,8 +38,12 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | Path | Role |
 | ---- | ---- |
 | `scripts/` | CLI entry points (train, eval, extract, generate) |
-| `scripts/preprocess_dataset.py` | Raw simfile packs → nested `data/final_data` |
+| `scripts/preprocess_dataset.py` | Raw simfile packs → nested prepared corpora |
 | `scripts/build_training_index.py` | Train/val split manifest (`training_index.json`) |
+| `scripts/build_training_index_standard.py` | Filter manifest to standard difficulties (`training_index_standard.json`) |
+| `scripts/build_training_index_subset.py` | Deterministic fixed-size train/val subset manifests |
+| `scripts/extract_mert_features.py` | Extract `*.mert*.npy` SSL feature caches beside audio |
+| `scripts/extract_beat_this_features.py` | Extract 50 Hz `*.beat_this_act.npy` Beat This! activations beside audio |
 | `configs/` | JSON experiment configs — see [configs/README.md](../../configs/README.md) |
 | `configs/ddc/` | Placement baselines (`DDC`, `DDCL`, `ITGPT`) and ladder/full configs |
 | `configs/selection/` | Stage-2 step selection configs (`DDC`, `DDCL`, `ITGPT`) |
@@ -63,7 +67,9 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | ---- | ---- |
 | `data/v2/` | Legacy audio + `.txt` charts (train/val/test) |
 | `data/raw_data/` | Downloaded StepMania packs (input to `dataset_prep`) |
-| `data/final_data/` | Preprocessed nested output (`{bundle}/{id}/*.chart.json` + audio); **1942** chart rows locally; `training_index.json` for train/val |
+| `data/literature_fraxtil_orig/` | Prepared Dataset A (original Fraxtil, 90 songs / 463 charts, 450 standard) |
+| `data/literature_fraxtil_exp/` | Prepared Dataset B (expanded Fraxtil, 222 songs / 747 charts, 722 standard) |
+| `data/final_data/` | Prepared transfer corpus (`{bundle}/{id}/*.chart.json` + audio; **1942** chart rows locally; `training_index.json` for train/val) |
 | `models_wsl/` | WSL-trained checkpoints (gitignored patterns may apply) |
 | `callbacks/` | TensorBoard / checkpoint roots |
 | `logs/` | Local command captures (gitignored) — not repo-root `tmp_*` |

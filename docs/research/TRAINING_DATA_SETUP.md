@@ -212,19 +212,22 @@ venv\Scripts\python.exe scripts/build_training_index_subset.py `
 
 ---
 
-## 5. Verify loaders (optional)
+## 5. Verify loaders & active training entry points
 
 ```powershell
 venv\Scripts\python.exe -c "from stepcovnet import pairing; rows=pairing.list_training_samples('data/final_data/training_index.json', split='train'); print('train rows', len(rows))"
 ```
 
-Dense training config entry point: `configs/dense/final_data_mert_bilstm.json` with `--training_index_path=data/final_data/training_index.json`.
+Active PyTorch placement & selection trainers (`--training_index_path` or `--config` presets):
+- **Stage 1 placement:** `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` (see `configs/ddc/`)
+- **Stage 2 selection:** `scripts/train_selection.py` (see `configs/selection/`)
+- **Legacy dense onset:** `configs/dense/final_data_mert_bilstm.json` with `--training_index_path=data/final_data/training_index.json`
 
 ---
 
-## 6. MERT feature cache (before GPU training)
+## 6. MERT & Beat This! feature caches (before GPU training)
 
-MERT is **not** part of prep; extract after `final_data` exists. From repo root (auto-dispatches to WSL when `--device=cuda`):
+Feature caches are **not** part of prep; extract after prepared corpora exist. From repo root (auto-dispatches to WSL when `--device=cuda`):
 
 ```powershell
 venv\Scripts\python.exe scripts/extract_mert_features.py `
@@ -232,17 +235,25 @@ venv\Scripts\python.exe scripts/extract_mert_features.py `
   --beside_audio --device=cuda --skip_existing
 ```
 
-Writes `{song}.mert.npy` beside each audio file under `data/final_data/`. Requires `pip install '.[ssl]'` in the WSL GPU venv.
+Writes `{song}.mert.npy` beside each audio file under `data/final_data/` (pass `--layers 2,6,10,16` for multi-layer MERT caches). Requires `pip install -e ".[ssl]"` in the WSL GPU venv.
 
-**Scoreboard subset only:**
+Optional 50 Hz **Beat This!** frame activations (`{song}.beat_this_act.npy` beside audio for beat-conditioned ITGPT runs):
+
+```powershell
+venv\Scripts\python.exe scripts/extract_beat_this_features.py `
+  --training_index_path=data/final_data/training_index.json `
+  --device=cuda --skip_existing
+```
+
+**Scoreboard subset only (example):**
 
 ```powershell
 venv\Scripts\python.exe scripts/extract_mert_features.py `
-  --training_index_path=data/final_data/training_index_scoreboard_50t_100v.json `
+  --training_index_path=data/final_data/training_index_ladder_v1_50t_100v.json `
   --beside_audio --device=cuda --skip_existing
 ```
 
-Then train: `configs/dense/final_data_mert_bilstm_scoreboard_50t_100v.json` or full `final_data_mert_bilstm.json` — see [wsl-gpu-stepcovnet skill](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md).
+For legacy dense smoke baselines on that subset, pass `configs/dense/final_data_mert_bilstm_scoreboard_50t_100v.json` or `configs/dense/final_data_mert_bilstm.json`; for active placement and selection runs, see `configs/ddc/` and `configs/selection/` and [wsl-gpu-stepcovnet skill](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md).
 
 ---
 
@@ -271,5 +282,6 @@ Extract to `data/v2/` (`train/`, `val/`, `test/` with `tide.ogg` / `tide.txt` un
 | Download 3 SMO packs | `data/raw_data/{ITL Online 2026,Mizuki's Simfiles,Vocaloid Project Pad Pack 4th}/` |
 | `preprocess_dataset.py` | `data/final_data/{bundle}/{id}/` + reports |
 | `build_training_index.py` | `data/final_data/training_index.json` |
-| `extract_mert_features.py` | `*.mert.npy` beside audio |
-| Train | `--training_index_path=data/final_data/training_index.json` |
+| `extract_mert_features.py` | `*.mert*.npy` beside audio |
+| `extract_beat_this_features.py` | `*.beat_this_act.npy` beside audio (optional ITGPT beat conditioning) |
+| Train | `train_itgpt_placement.py`, `train_ddcl_placement.py`, `train_ddc_placement.py`, `train_selection.py` |

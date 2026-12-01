@@ -1,0 +1,382 @@
+"""Automated CI guards preventing StepCOVNet living docs from drifting."""
+
+from __future__ import annotations
+
+import ast
+import os
+import pathlib
+import re
+import shlex
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".mypy_cache",
+        ".nox",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".venv",
+        ".worktrees",
+        "__pycache__",
+        "_tmp",
+        "build",
+        "callbacks",
+        "data",
+        "dist",
+        "experiments",
+        "htmlcov",
+        "logs",
+        "models",
+        "models_wsl",
+        "node_modules",
+        "venv",
+    }
+)
+_SKIP_DOC_PREFIXES = (
+    "docs/research/experiments/",
+    "docs/research/notes/",
+    "docs/research/archive/",
+    "docs/agents/archive/",
+)
+_SKIP_DOC_EXACT = frozenset({"docs/agents/self-journal.md"})
+
+_TEMPLATE_LINKS = frozenset(
+    {
+        "experiments/EXP-YYYYMMDD-NN.md",
+        "notes/NOTE-YYYYMMDD-NN.md",
+    }
+)
+_TEMPLATE_PATHS = frozenset(
+    {
+        "docs/research/experiments/EXP-YYYYMMDD-NN.md",
+        "docs/research/notes/NOTE-YYYYMMDD-NN.md",
+        "tests/foo_test.py",
+        "scripts/bar.py",
+        "tests/bar_test.py",
+    }
+)
+
+_RETIRED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("train_onset_event", re.compile(r"train_onset_event")),
+    ("train_onset_ar", re.compile(r"train_onset_ar")),
+    ("onset_events/datasets", re.compile(r"onset_events/datasets")),
+    ("onset_events/trainers", re.compile(r"onset_events/trainers")),
+    ("eval_ar_onset_offline", re.compile(r"eval_ar_onset_offline")),
+    ("eval_onset_event_f1", re.compile(r"eval_onset_event_f1")),
+    ("debug_onset_overfit", re.compile(r"debug_onset_overfit")),
+    ("configs/ar/", re.compile(r"configs/ar/")),
+)
+_KERAS_PATTERN = re.compile(r"\.keras\b")
+
+_FENCED_BLOCK_RE = re.compile(r"```([^\n]*)\n(.*?)```", re.DOTALL)
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*$", re.MULTILINE)
+_BACKTICK_REPO_PATH_RE = re.compile(
+    r"`((?:src|scripts|configs|tests|docs)/[^`\s*{}<>]+)`"
+)
+_SCRIPT_CMD_RE = re.compile(
+    r"(?:python3?|venv[/\\]Scripts[/\\]python\.exe)\s+(scripts/[A-Za-z0-9_]+\.py)(.*)"
+)
+
+
+def _living_markdown_files() -> list[pathlib.Path]:
+    """Return sorted living Markdown paths subject to CI doc-integrity checks.
+
+    Returns:
+        Sorted list of active Markdown files excluding archives and logs.
+    """
+    files: list[pathlib.Path] = []
+    for root, dirs, filenames in os.walk(REPO_ROOT):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
+        rel_root = pathlib.Path(root).relative_to(REPO_ROOT).as_posix()
+        for filename in sorted(filenames):
+            if not filename.endswith(".md"):
+                continue
+            rel = filename if rel_root == "." else f"{rel_root}/{filename}"
+            if rel in _SKIP_DOC_EXACT or rel.startswith(_SKIP_DOC_PREFIXES):
+                continue
+            files.append(REPO_ROOT / rel)
+    return files
+
+
+def _github_slug(heading: str) -> str:
+    """Compute the GitHub-style anchor slug for a Markdown heading.
+
+    Args:
+        heading: Heading text without leading ``#`` markers.
+
+    Returns:
+        Lowercase hyphen-separated anchor identifier.
+    """
+    cleaned = heading.strip().lower()
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = cleaned.replace("`", "")
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned)
+    return re.sub(r"\s", "-", cleaned)
+
+
+def _heading_anchors(md_path: pathlib.Path) -> set[str]:
+    """Return all valid GitHub-style heading anchors in ``md_path``.
+
+    Args:
+        md_path: Path to a Markdown file.
+
+    Returns:
+        Set of normalized anchor IDs present outside fenced code blocks.
+    """
+    text = md_path.read_text(encoding="utf-8", errors="replace")
+    text = _FENCED_BLOCK_RE.sub("", text)
+    counts: dict[str, int] = {}
+    anchors: set[str] = set()
+    for match in _HEADING_RE.finditer(text):
+        slug = _github_slug(match.group(1))
+        if slug in counts:
+            counts[slug] += 1
+            anchors.add(f"{slug}-{counts[slug]}")
+        else:
+            counts[slug] = 0
+            anchors.add(slug)
+    return anchors
+
+
+def _extract_script_cli_flags(
+    py_path: pathlib.Path, seen: set[pathlib.Path] | None = None
+) -> set[str]:
+    """Extract CLI option flags from ``py_path`` and any thin wrapper targets.
+
+    Args:
+        py_path: Path to a CLI Python file under ``scripts/`` or ``src/``.
+        seen: Previously visited resolved paths to prevent cycles.
+
+    Returns:
+        Set of supported short and long CLI option strings.
+    """
+    if seen is None:
+        seen = set()
+    resolved = py_path.resolve()
+    if resolved in seen or not resolved.is_file():
+        return set()
+    seen.add(resolved)
+
+    tree = ast.parse(resolved.read_text(encoding="utf-8", errors="replace"))
+    flags: set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_argument"
+        ):
+            opt_args = [
+                arg.value
+                for arg in node.args
+                if isinstance(arg, ast.Constant)
+                and isinstance(arg.value, str)
+                and arg.value.startswith("-")
+            ]
+            flags.update(opt_args)
+            has_bool_opt = any(
+                kw.arg == "action" and "BooleanOptionalAction" in ast.unparse(kw.value)
+                for kw in node.keywords
+            )
+            if has_bool_opt:
+                flags.update(
+                    f"--no-{flag[2:]}" for flag in opt_args if flag.startswith("--")
+                )
+
+    if not flags:
+        src_root = REPO_ROOT / "src"
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and node.module
+                and node.module.startswith("stepcovnet")
+            ):
+                pkg_dir = src_root / pathlib.Path(*node.module.split("."))
+                for alias in node.names:
+                    cand = pkg_dir / f"{alias.name}.py"
+                    if cand.is_file():
+                        flags |= _extract_script_cli_flags(cand, seen)
+    return flags
+
+
+def _truncate_quoted_suffix(before_cmd: str, raw_rest: str) -> str:
+    """Stop ``raw_rest`` at the closing quote if the script ran inside quotes.
+
+    Args:
+        before_cmd: Command line prefix preceding ``scripts/<name>.py``.
+        raw_rest: Remaining text after ``scripts/<name>.py``.
+
+    Returns:
+        Portion of ``raw_rest`` belonging to the quoted inner command.
+    """
+    for quote_char in ('"', "'"):
+        unescaped_count = len(re.findall(rf"(?<!\\){quote_char}", before_cmd))
+        if unescaped_count % 2 == 1:
+            end_match = re.search(rf"(?<!\\){quote_char}", raw_rest)
+            if end_match is not None:
+                return raw_rest[: end_match.start()]
+    return raw_rest
+
+
+def _iter_script_invocations(md_text: str) -> list[tuple[str, list[str]]]:
+    """Return ``(script_relpath, long_flags)`` pairs found in shell code fences.
+
+    Args:
+        md_text: Raw Markdown document text.
+
+    Returns:
+        List of ``(script_relpath, long_flags)`` tuples for each shell
+        invocation found in fenced code blocks.
+    """
+    invocations: list[tuple[str, list[str]]] = []
+    for info, block in _FENCED_BLOCK_RE.findall(md_text):
+        lang = info.strip().lower().split()[0] if info.strip() else ""
+        if lang not in {"", "bash", "sh", "shell", "powershell", "pwsh"}:
+            continue
+        joined = re.sub(r"[\\`]\s*\r?\n\s*", " ", block)
+        for line in joined.splitlines():
+            match = _SCRIPT_CMD_RE.search(line)
+            if match is None:
+                continue
+            script_rel = match.group(1)
+            raw_rest = _truncate_quoted_suffix(line[: match.start()], match.group(2))
+            rest = re.split(r"\s+#", raw_rest, maxsplit=1)[0]
+            try:
+                tokens = shlex.split(rest)
+            except ValueError:
+                tokens = rest.split()
+            used_flags = [
+                tok.split("=", 1)[0] for tok in tokens if tok.startswith("--")
+            ]
+            invocations.append((script_rel, used_flags))
+    return invocations
+
+
+def test_living_markdown_relative_links_and_anchors() -> None:
+    """Verify every relative link and heading anchor in living docs resolves."""
+    failures: list[str] = []
+    anchors_cache: dict[pathlib.Path, set[str]] = {}
+    for md_path in _living_markdown_files():
+        rel_src = md_path.relative_to(REPO_ROOT).as_posix()
+        text = _FENCED_BLOCK_RE.sub("", md_path.read_text(encoding="utf-8"))
+        for match in _MARKDOWN_LINK_RE.finditer(text):
+            target = match.group(2).strip()
+            if target.startswith(("http://", "https://", "mailto:", "file://")):
+                continue
+            if target in _TEMPLATE_LINKS:
+                continue
+            if "#" in target:
+                path_part, anchor = target.split("#", 1)
+                dest = (
+                    (md_path.parent / path_part).resolve()
+                    if path_part
+                    else md_path.resolve()
+                )
+            else:
+                dest = (md_path.parent / target).resolve()
+                anchor = ""
+
+            if not dest.exists():
+                failures.append(f"{rel_src}: broken link -> {target}")
+            elif anchor and dest.is_file() and dest.suffix == ".md":
+                if dest not in anchors_cache:
+                    anchors_cache[dest] = _heading_anchors(dest)
+                if anchor.lower() not in anchors_cache[dest]:
+                    failures.append(f"{rel_src}: missing heading anchor -> {target}")
+
+    assert not failures, "Broken links or heading anchors:\n" + "\n".join(failures)
+
+
+def test_living_markdown_backticked_repo_paths_exist() -> None:
+    """Verify every backticked repo path reference in living docs exists on disk."""
+    missing: list[str] = []
+    for md_path in _living_markdown_files():
+        rel_src = md_path.relative_to(REPO_ROOT).as_posix()
+        seen: set[str] = set()
+        text = md_path.read_text(encoding="utf-8")
+        for match in _BACKTICK_REPO_PATH_RE.finditer(text):
+            candidate = match.group(1).rstrip(".,;:)")
+            if candidate in seen or candidate in _TEMPLATE_PATHS or "..." in candidate:
+                continue
+            seen.add(candidate)
+            if not (REPO_ROOT / candidate).exists():
+                missing.append(f"{rel_src}: `{candidate}`")
+
+    assert not missing, "Missing repo paths referenced in living docs:\n" + "\n".join(
+        missing
+    )
+
+
+def test_living_markdown_cli_flags_match_argparse() -> None:
+    """Verify CLI flags documented in fenced code blocks exist on each script."""
+    errors: list[str] = []
+    flag_cache: dict[str, set[str]] = {}
+    for md_path in _living_markdown_files():
+        rel_src = md_path.relative_to(REPO_ROOT).as_posix()
+        text = md_path.read_text(encoding="utf-8")
+        for script_rel, used_flags in _iter_script_invocations(text):
+            script_path = REPO_ROOT / script_rel
+            if not script_path.is_file():
+                errors.append(f"{rel_src}: missing script {script_rel}")
+                continue
+            if script_rel not in flag_cache:
+                flag_cache[script_rel] = _extract_script_cli_flags(script_path)
+            known = flag_cache[script_rel]
+            unknown = [flag for flag in used_flags if flag not in known]
+            if unknown:
+                errors.append(f"{rel_src}: {script_rel} unknown CLI flag(s) {unknown}")
+
+    assert not errors, "Invalid CLI flags in living docs:\n" + "\n".join(errors)
+
+
+def test_living_markdown_has_no_retired_references() -> None:
+    """Reject retired Keras/AR identifiers in non-archived living documentation."""
+    hits: list[str] = []
+    for md_path in _living_markdown_files():
+        rel_src = md_path.relative_to(REPO_ROOT).as_posix()
+        for line_no, line in enumerate(
+            md_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            for label, pattern in _RETIRED_PATTERNS:
+                if pattern.search(line):
+                    hits.append(f"{rel_src}:{line_no} [{label}]: {line.strip()}")
+            if rel_src != "docs/research/PAPER_LEDGER.md" and _KERAS_PATTERN.search(
+                line
+            ):
+                hits.append(f"{rel_src}:{line_no} [.keras]: {line.strip()}")
+
+    assert not hits, "Retired doc references found in living docs:\n" + "\n".join(hits)
+
+
+def test_cli_flag_helpers_handle_wrappers_and_quoted_commands() -> None:
+    """Unit-test wrapper resolution, BooleanOptionalAction, quotes, and slugs."""
+    mert_flags = _extract_script_cli_flags(
+        REPO_ROOT / "scripts" / "extract_mert_features.py"
+    )
+    assert "--training_index_path" in mert_flags
+    assert "--data_root" not in mert_flags
+
+    eval_sel_flags = _extract_script_cli_flags(
+        REPO_ROOT / "scripts" / "eval_selection.py"
+    )
+    assert "--checkpoint" in eval_sel_flags
+    assert "--diagnose_freerun" in eval_sel_flags
+
+    gen_flags = _extract_script_cli_flags(REPO_ROOT / "scripts" / "generate.py")
+    assert "--snap_beats" in gen_flags
+    assert "--no-snap_beats" in gen_flags
+
+    sample_md = (
+        "```bash\n"
+        'bash scripts/colab_run_remote.sh --command "python scripts/eval_selection.py '
+        '--checkpoint x.pt --diagnose_grounding" --max-poll-seconds 60 --keep\n'
+        "```\n"
+    )
+    parsed = list(_iter_script_invocations(sample_md))
+    assert parsed == [
+        ("scripts/eval_selection.py", ["--checkpoint", "--diagnose_grounding"])
+    ]
+    assert _github_slug("Anti-spam (all profiles)") == "anti-spam-all-profiles"

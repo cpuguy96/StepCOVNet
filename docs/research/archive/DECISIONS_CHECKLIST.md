@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Archived (superseded):** Covers the retired Keras K-query event and AR onset tracks (`onset_ar/`, `train_onset_event.py`). For current StepCOVNet architecture, metrics, and experiment status, see [PIPELINE_ARCHITECTURE.md](../PIPELINE_ARCHITECTURE.md), [ONSET_METRICS.md](../ONSET_METRICS.md), and [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
+
 # Decisions checklist — onset event pipeline
 
 **Purpose:** Items to decide before / during ablation runs. Mark status as we go: `open` · `decided` · `deferred`.

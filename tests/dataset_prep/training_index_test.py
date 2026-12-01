@@ -212,7 +212,7 @@ class TrainingIndexTest(unittest.TestCase):
 
 
 class TrainingIndexSubsetLadderTest(unittest.TestCase):
-    """Guarantees the AR scaling ladder depends on (AR_SCALING_LADDER.md § 3)."""
+    """Guarantees the AR scaling ladder depends on (docs/research/archive/AR_SCALING_LADDER.md § 3)."""
 
     @staticmethod
     def _entry(split: str, position: int) -> training_index.TrainingIndexEntry:

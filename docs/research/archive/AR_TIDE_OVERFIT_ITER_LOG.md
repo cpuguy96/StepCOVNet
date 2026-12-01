@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Archived (closed 2026-06-30, superseded):** Closed session log for the retired Keras AR tide overfit gate (`configs/ar/tide_overfit.json`, `.keras` artifacts). For active StepCOVNet work, see [PIPELINE_ARCHITECTURE.md](../PIPELINE_ARCHITECTURE.md) and [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
+
 # AR tide overfit iteration log (agent session)
 
 Goal: free-run ordered **634/634 @ 20 ms** vs **`target_times`**. **Gate closed 2026-06-30** ([EXP-20260630-01](experiments/EXP-20260630-01.md)). Machine logs: `logs/ar_tide_iter/` (gitignored).

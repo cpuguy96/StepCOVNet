@@ -1,3 +1,6 @@
+> [!NOTE]
+> **Archived (superseded):** Covers the retired Keras AR onset track (`onset_ar/`, `configs/ar/`). For current StepCOVNet architecture, metrics, and experiment status, see [PIPELINE_ARCHITECTURE.md](../PIPELINE_ARCHITECTURE.md), [ONSET_METRICS.md](../ONSET_METRICS.md), and [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
+
 # Autoregressive onset detection — design draft
 
 **Status:** Design locked **2026-06** (§11). **Phase 0+1 implemented** in `src/stepcovnet/onset_ar/` (2026-06-27); **`gate-tide-overfit` passed** (EXP-20260627-04) — see §10.5. **`gate-ar-decode` passed** on tide (EXP-20260630-01, scratch iter175 / champion v8) — see §10.6. **`gate-10song-smoke` passed** (EXP-20260630-02) — see §10.1. **Next:** **`final-data-mert`** → **`gate-val-vs-dense`**.
