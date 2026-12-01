@@ -5387,6 +5387,170 @@ class DdcStepMertTest(unittest.TestCase):
             self.assertGreater(float(np.max(np.abs(tf_logits - shuf_logits))), 1e-4)
             self.assertGreater(float(np.max(np.abs(tf_logits - zero_logits))), 1e-4)
 
+    def test_ddcl_biaudio_encoder_causality_shape_and_forward_parity(self) -> None:
+        """Verify DdclSelectionModel use_biaudio_encoder: shapes, <=1e-6 causality, <=1e-5 parity."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=2,
+                context_len=16,
+                ddcl_audio_steps=4,
+                batch_size=2,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+                use_mert_accent_input=True,
+                use_motif_input=True,
+                motif_version=2,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+                motif_fallback_min_lag_beats=0.5,
+                use_foot_stance_input=True,
+                use_sustain_to_next_input=True,
+            )
+            base_mc = config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDCL,
+                lstm_units=16,
+                lstm_layers=1,
+                fc_dims=(16, 16),
+                fc_dropout=0.0,
+                lstm_dropout=0.0,
+                mert_dim=_SMALL_MERT_DIM,
+                ddcl_mert_hidden_dim=_SMALL_DDCL_MERT_HIDDEN,
+                use_biaudio_encoder=False,
+            )
+            base_exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg, model=base_mc, run=config.SelectionRunConfig()
+            )
+            base_mdl = models.build_selection_model(base_exp)
+            assert isinstance(base_mdl, models.DdclSelectionModel)
+            self.assertFalse(base_mdl.use_biaudio_encoder)
+            self.assertIsNone(base_mdl.biaudio_encoder)
+
+            bi_mc = dataclasses.replace(
+                base_mc, use_biaudio_encoder=True, biaudio_layers=2
+            )
+            bi_exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=bi_mc,
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    model_output_dir=str(root / "ddcl_biaudio"),
+                ),
+            )
+            trainers.train_selection(bi_exp, device="cpu", precision="fp32")
+            bi_mdl, loaded_exp, _ = models.load_selection_checkpoint(
+                root / "ddcl_biaudio" / "best.pt", device="cpu"
+            )
+            assert isinstance(bi_mdl, models.DdclSelectionModel)
+            self.assertTrue(bi_mdl.use_biaudio_encoder)
+            assert bi_mdl.biaudio_encoder is not None
+            self.assertEqual(len(bi_mdl.biaudio_encoder.blocks), 2)
+            self.assertEqual(
+                bi_mdl.biaudio_encoder.audio_aux_dim, len(ds_cfg.audio_aux_indices)
+            )
+            bi_mdl.eval()
+
+            val_charts = datasets.load_selection_split(loaded_exp.dataset, split="val")
+            ch_gt = val_charts[0]
+            n = ch_gt.n_steps
+            batch = datasets.build_ddcl_step_examples(
+                ch_gt, np.arange(n, dtype=np.int64), loaded_exp.dataset
+            )
+            prev_t = torch.from_numpy(batch["prev_tokens"])
+            aux_t = torch.from_numpy(batch["aux"])
+            past_t = torch.from_numpy(batch["past_audio"]).float()
+            fut_t = torch.from_numpy(batch["future_audio"]).float()
+            valid_m = prev_t != constants.BLANK_TOKEN_ID
+
+            with torch.no_grad():
+                direct_out = bi_mdl(
+                    prev_t, aux_t, past_audio=past_t, future_audio=fut_t
+                )["logits"]
+                self.assertEqual(direct_out.shape, (n, constants.N_ARROW_CLASSES))
+
+                # 1. BiAudio encoder strictly ignores all label-derived aux slices (<= 1e-6).
+                aux_mut = aux_t.clone()
+                for sl in (
+                    loaded_exp.dataset.hold_state_slice,
+                    loaded_exp.dataset.panel_recency_slice,
+                    loaded_exp.dataset.motif_slice,
+                    loaded_exp.dataset.foot_stance_slice,
+                ):
+                    assert sl is not None
+                    aux_mut[:, :, sl[0] : sl[1]] += 5.0
+                bi_a = bi_mdl.encode_biaudio_context(aux_t, valid_mask=valid_m)
+                bi_b = bi_mdl.encode_biaudio_context(aux_mut, valid_mask=valid_m)
+                self.assertEqual(bi_a.shape, (n, loaded_exp.dataset.context_len, 64))
+                torch.testing.assert_close(bi_a, bi_b, atol=1e-6, rtol=1e-6)
+
+            # 2. Strict <= 1e-6 future-arrow causality on chart predictions up to step k.
+            k = n // 2
+            fut_codes = ch_gt.arrow_codes.copy()
+            fut_codes[k:] = (fut_codes[k:] + 13) % constants.N_ARROW_CLASSES
+            ch_fut = dataclasses.replace(
+                ch_gt,
+                arrow_codes=fut_codes,
+                hold_states=hold_state.compute_causal_hold_states(fut_codes),
+                panel_recency=hold_state.compute_causal_panel_recency(
+                    fut_codes, ch_gt.beats
+                ),
+                foot_stance=hold_state.compute_causal_foot_stance(
+                    fut_codes, ch_gt.beats, ch_gt.times_sec
+                ),
+            )
+            tf_orig = evaluation.predict_chart_logits(
+                bi_mdl, ch_gt, loaded_exp, device=torch.device("cpu")
+            )
+            tf_fut = evaluation.predict_chart_logits(
+                bi_mdl, ch_fut, loaded_exp, device=torch.device("cpu")
+            )
+            np.testing.assert_allclose(tf_orig[: k + 1], tf_fut[: k + 1], atol=1e-6)
+
+            # 3. Direct batched forward == predict_chart_logits == incremental step-by-step (<= 1e-5).
+            np.testing.assert_allclose(
+                direct_out.numpy(), tf_orig, atol=1e-5, rtol=1e-5
+            )
+            state = evaluation._init_ensemble_member_state(
+                bi_mdl, loaded_exp, ch_gt, device=torch.device("cpu")
+            )
+            holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+            last_active = np.zeros((constants.N_PANELS,), dtype=np.float64)
+            has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+            foot_st = hold_state.FootStanceState()
+            inc_logits = np.zeros_like(tf_orig)
+            for t in range(n):
+                inc_logits[t] = evaluation._step_ensemble_member_logits(
+                    state,
+                    t,
+                    generated=ch_gt.arrow_codes[:t],
+                    holding=holding,
+                    last_active_beat=last_active,
+                    has_active=has_active,
+                    device=torch.device("cpu"),
+                    foot_state=foot_st,
+                )
+                code_t = int(ch_gt.arrow_codes[t])
+                holding = hold_state.update_hold_state(holding, code_t)
+                last_active, has_active = hold_state.update_panel_recency_state(
+                    last_active, has_active, code_t, float(ch_gt.beats[t])
+                )
+                foot_st = hold_state.update_foot_stance_state(
+                    foot_st, code_t, float(ch_gt.beats[t]), float(ch_gt.times_sec[t])
+                )
+            np.testing.assert_allclose(tf_orig, inc_logits, atol=1e-5, rtol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

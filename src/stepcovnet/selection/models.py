@@ -1045,6 +1045,30 @@ class DdclSelectionModel(nn.Module):
         assert self.token_emb is not None
         return self.token_emb(toks)
 
+    def encode_biaudio_context(
+        self,
+        aux: torch.Tensor,
+        *,
+        valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Encode non-autoregressive audio-rhythm aux context ``(B, L, 64)``.
+
+        Strictly slices ``audio_aux_idx`` (never arrow, hold, panel-recency,
+        foot-stance, or motif label inputs).
+
+        Args:
+            aux: Per-step auxiliary tensor ``(B, L, aux_dim)``.
+            valid_mask: Optional boolean validity mask ``(B, L)``.
+
+        Returns:
+            Encoded context tensor ``(B, L, 64)``.
+        """
+        assert self.biaudio_encoder is not None
+        aux_for_audio = (
+            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        )
+        return self.biaudio_encoder(aux_for_audio, valid_mask=valid_mask)
+
     def forward(
         self,
         prev_tokens: torch.Tensor,
@@ -1098,13 +1122,8 @@ class DdclSelectionModel(nn.Module):
                 self.target_aux_drop(nn_func.gelu(self.target_aux_proj(aux[:, -1, :])))
             )
         if self.biaudio_encoder is not None and self.biaudio_drop is not None:
-            aux_for_audio = (
-                aux.index_select(-1, self.audio_aux_idx)
-                if self._slice_audio_aux
-                else aux
-            )
             valid_m = prev_tokens != constants.BLANK_TOKEN_ID
-            bi_ctx = self.biaudio_encoder(aux_for_audio, valid_mask=valid_m)
+            bi_ctx = self.encode_biaudio_context(aux, valid_mask=valid_m)
             parts.append(self.biaudio_drop(bi_ctx[:, -1, :].to(step_vec.dtype)))
 
         fused = torch.cat(parts, dim=-1)
