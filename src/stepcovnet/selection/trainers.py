@@ -10,7 +10,7 @@ import pathlib
 import queue
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
@@ -267,28 +267,122 @@ def _build_adamw_optimizer(
     run_cfg: config.SelectionRunConfig,
     target_device: torch.device,
 ) -> torch.optim.AdamW:
-    """Construct ``AdamW`` using ``fused=True`` on CUDA when supported."""
+    """Construct ``AdamW`` using ``fused=True`` on CUDA or ``foreach=True`` on CUDA/TPU."""
     params = [p for p in model.parameters() if p.requires_grad]
     base_kwargs: dict[str, Any] = {
         "lr": float(run_cfg.learning_rate),
         "weight_decay": float(run_cfg.weight_decay),
     }
-    if target_device.type == "cuda":
+    if target_device.type in ("cuda", "tpu"):
         sig_params = inspect.signature(torch.optim.AdamW.__init__).parameters
-        all_cuda_fp = bool(params) and all(
-            p.is_cuda and p.is_floating_point() for p in params
-        )
-        if "fused" in sig_params and all_cuda_fp:
-            try:
-                return torch.optim.AdamW(params, **base_kwargs, fused=True)
-            except (RuntimeError, TypeError):
-                pass
+        if target_device.type == "cuda":
+            all_cuda_fp = bool(params) and all(
+                p.is_cuda and p.is_floating_point() for p in params
+            )
+            if "fused" in sig_params and all_cuda_fp:
+                try:
+                    return torch.optim.AdamW(params, **base_kwargs, fused=True)
+                except (RuntimeError, TypeError):
+                    pass
         if "foreach" in sig_params:
             try:
                 return torch.optim.AdamW(params, **base_kwargs, foreach=True)
             except (RuntimeError, TypeError):
                 pass
     return torch.optim.AdamW(params, **base_kwargs)
+
+
+def _should_tpu_sync_step(
+    step_idx: int,
+    steps_per_epoch: int,
+    sync_every_steps: int,
+) -> bool:
+    """Return True when step ``step_idx`` (1-based) should emit a TPU sync barrier."""
+    eff = max(1, int(sync_every_steps))
+    return (int(step_idx) % eff == 0) or (int(step_idx) >= int(steps_per_epoch))
+
+
+def _compile_step_tail_fn(
+    fn: Callable[..., Any],
+    target_device: torch.device,
+    *,
+    enable: bool,
+) -> Callable[..., Any]:
+    """Compile pure-tensor training tail helpers on native TPU with eager fallback."""
+    if (
+        not enable
+        or runtime.is_xla_device(target_device)
+        or not hasattr(torch, "compile")
+    ):
+        return fn
+    if target_device.type == "tpu":
+        try:
+            return torch.compile(fn, backend="tpu")
+        except Exception:  # noqa: BLE001
+            return fn
+    return fn
+
+
+def _compute_loss_tail_impl(
+    logits: torch.Tensor,
+    targets_t: torch.Tensor,
+    *,
+    future_logits: list[torch.Tensor] | None,
+    future_targets_t: torch.Tensor | None,
+    horizon_weights: list[float] | None,
+    vq_loss: torch.Tensor | None,
+    label_smoothing: float,
+    polyloss_eps: float,
+    logit_bias_t: torch.Tensor | None,
+    panel_aux_w: float,
+    note_kind_aux_w: float,
+    note_kind_class_weights: tuple[float, ...] | None,
+    kd_w: float,
+    teacher_probs_t: torch.Tensor | None,
+    kd_temperature: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute scalar selection loss and step-0 CE from model logits."""
+    t_loss, s0_loss = losses.compute_selection_loss(
+        logits,
+        targets_t,
+        future_logits=future_logits,
+        future_targets=future_targets_t,
+        horizon_weights=horizon_weights,
+        vq_loss=vq_loss,
+        label_smoothing=label_smoothing,
+        polyloss_eps=polyloss_eps,
+        logit_bias=logit_bias_t,
+    )
+    if panel_aux_w > 0.0:
+        t_loss = t_loss + panel_aux_w * losses.selection_panel_marginal_ce(
+            logits, targets_t
+        )
+    if note_kind_aux_w > 0.0:
+        t_loss = t_loss + note_kind_aux_w * losses.selection_note_kind_marginal_ce(
+            logits,
+            targets_t,
+            class_weights=note_kind_class_weights,
+        )
+    if kd_w > 0.0 and teacher_probs_t is not None:
+        t_loss = t_loss + kd_w * losses.selection_kd_kl(
+            logits,
+            teacher_probs_t,
+            targets_t,
+            temperature=kd_temperature,
+        )
+    return t_loss, s0_loss
+
+
+def _compute_rdrop_tail_impl(
+    logits1: torch.Tensor,
+    logits2_raw: torch.Tensor,
+    kl_targets: torch.Tensor,
+    cls_perm: torch.Tensor | None,
+    rdrop_w: float,
+) -> torch.Tensor:
+    """Compute optionally un-mirrored K4-RDrop KL penalty."""
+    logits2 = logits2_raw[..., cls_perm] if cls_perm is not None else logits2_raw
+    return rdrop_w * losses.selection_rdrop_kl(logits1, logits2, kl_targets)
 
 
 class _K4BatchMirror:
@@ -413,6 +507,9 @@ def _forward_step_loss(
     run_cfg: config.SelectionRunConfig,
     global_step: int,
     total_opt_steps: int,
+    loss_tail_fn: Callable[..., tuple[torch.Tensor, torch.Tensor]] = (
+        _compute_loss_tail_impl
+    ),
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run one forward pass and compute selection loss + step-0 CE.
 
@@ -441,12 +538,17 @@ def _forward_step_loss(
     panel_aux_w = float(run_cfg.panel_aux_loss_weight)
     cand_kw = motif_cand_kwargs or {}
     polyloss_eps = float(run_cfg.polyloss_eps)
+    fut_logits: list[torch.Tensor] | None = None
+    fut_targets_arg: torch.Tensor | None = None
+    h_weights: list[float] | None = None
+    vq_loss_t: torch.Tensor | None = None
     if is_ddcl:
         ddcl_call_kw: dict[str, Any] = {**ddcl_kwargs, **cand_kw}
         if mc_cfg.mtp_horizons > 0:
             ddcl_call_kw["return_future"] = True
         out = train_model(prev_t, aux_t, **ddcl_call_kw)
         fut_logits = out.get("future_logits")
+        fut_targets_arg = future_targets_t
         h_weights = (
             [
                 1.0,
@@ -458,16 +560,6 @@ def _forward_step_loss(
             if (mc_cfg.mtp_horizons > 0 and fut_logits)
             else None
         )
-        t_loss, s0_loss = losses.compute_selection_loss(
-            out["logits"],
-            targets_t,
-            future_logits=fut_logits,
-            future_targets=future_targets_t,
-            horizon_weights=h_weights,
-            label_smoothing=run_cfg.label_smoothing,
-            polyloss_eps=polyloss_eps,
-            logit_bias=logit_bias_t,
-        )
     elif is_itgpt:
         out = train_model(
             prev_t,
@@ -478,20 +570,12 @@ def _forward_step_loss(
             return_future=(mc_cfg.prophetnet_horizons > 1),
             **cand_kw,
         )
+        fut_logits = out.get("future_logits")
+        vq_loss_t = out.get("vq_loss")
         h_weights = losses.prophetnet_horizon_weights(
             global_step,
             total_opt_steps,
             mc_cfg.prophetnet_horizons,
-        )
-        t_loss, s0_loss = losses.compute_selection_loss(
-            out["logits"],
-            targets_t,
-            future_logits=out.get("future_logits"),
-            horizon_weights=h_weights,
-            vq_loss=out.get("vq_loss"),
-            label_smoothing=run_cfg.label_smoothing,
-            polyloss_eps=polyloss_eps,
-            logit_bias=logit_bias_t,
         )
     else:
         ddc_kw: dict[str, Any] = dict(cand_kw)
@@ -516,34 +600,23 @@ def _forward_step_loss(
             if (mc_cfg.mtp_horizons > 0 and fut_logits)
             else None
         )
-        t_loss, s0_loss = losses.compute_selection_loss(
-            out["logits"],
-            targets_t,
-            future_logits=fut_logits,
-            horizon_weights=h_weights,
-            label_smoothing=run_cfg.label_smoothing,
-            polyloss_eps=polyloss_eps,
-            logit_bias=logit_bias_t,
-        )
-    if panel_aux_w > 0.0:
-        t_loss = t_loss + panel_aux_w * losses.selection_panel_marginal_ce(
-            out["logits"], targets_t
-        )
-    note_kind_aux_w = float(run_cfg.note_kind_aux_loss_weight)
-    if note_kind_aux_w > 0.0:
-        t_loss = t_loss + note_kind_aux_w * losses.selection_note_kind_marginal_ce(
-            out["logits"],
-            targets_t,
-            class_weights=run_cfg.note_kind_class_weights or None,
-        )
-    kd_w = float(run_cfg.kd_kl_weight)
-    if kd_w > 0.0 and teacher_probs_t is not None:
-        t_loss = t_loss + kd_w * losses.selection_kd_kl(
-            out["logits"],
-            teacher_probs_t,
-            targets_t,
-            temperature=run_cfg.kd_temperature,
-        )
+    t_loss, s0_loss = loss_tail_fn(
+        out["logits"],
+        targets_t,
+        future_logits=fut_logits,
+        future_targets_t=fut_targets_arg,
+        horizon_weights=h_weights,
+        vq_loss=vq_loss_t,
+        label_smoothing=run_cfg.label_smoothing,
+        polyloss_eps=polyloss_eps,
+        logit_bias_t=logit_bias_t,
+        panel_aux_w=panel_aux_w,
+        note_kind_aux_w=float(run_cfg.note_kind_aux_loss_weight),
+        note_kind_class_weights=run_cfg.note_kind_class_weights or None,
+        kd_w=float(run_cfg.kd_kl_weight),
+        teacher_probs_t=teacher_probs_t,
+        kd_temperature=run_cfg.kd_temperature,
+    )
     return out["logits"], t_loss, s0_loss
 
 
@@ -742,6 +815,14 @@ def train_selection(
     rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
     rdrop_rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009 + 7919)
     pin_mem = target_device.type == "cuda"
+    tpu_sync_every = max(1, int(run_cfg.tpu_sync_every_steps))
+    compile_tail = bool(is_tpu and run_cfg.tpu_compile_step_tail)
+    loss_tail_fn = _compile_step_tail_fn(
+        _compute_loss_tail_impl, target_device, enable=compile_tail
+    )
+    rdrop_tail_fn = _compile_step_tail_fn(
+        _compute_rdrop_tail_impl, target_device, enable=compile_tail
+    )
     rdrop_w = float(run_cfg.rdrop_kl_weight)
     if rdrop_w > 0.0 and not run_cfg.fuse_rdrop_batch:
         print(
@@ -807,7 +888,7 @@ def train_selection(
             data_s = 0.0
             gpu_s = 0.0
             t_wait0 = time.perf_counter()
-            for batch in batch_iter:
+            for step_idx, batch in enumerate(batch_iter, start=1):
                 data_s += time.perf_counter() - t_wait0
                 t_gpu0 = time.perf_counter()
                 prev_t = batch["prev_tokens"].to(target_device, non_blocking=True)
@@ -1041,18 +1122,19 @@ def train_selection(
                                 run_cfg=run_cfg,
                                 global_step=global_step,
                                 total_opt_steps=total_opt_steps,
+                                loss_tail_fn=loss_tail_fn,
                             )
                             logits1 = logits_cat[:b_sz]
                             logits2_raw = logits_cat[b_sz:]
-                            logits2 = (
-                                k4_mirror.unmirror_logits(logits2_raw, m_rdrop)
+                            cls_perm = (
+                                k4_mirror.cls_perms[m_rdrop]
                                 if k4_mirror is not None
-                                else logits2_raw
+                                else None
                             )
-                            kl_loss = losses.selection_rdrop_kl(
-                                logits1, logits2, kl_targets
+                            kl_term = rdrop_tail_fn(
+                                logits1, logits2_raw, kl_targets, cls_perm, rdrop_w
                             )
-                            total_loss = fused_loss + rdrop_w * kl_loss
+                            total_loss = fused_loss + kl_term
                             step0_loss = fused_ce
                         else:
                             logits1, loss1, ce1 = _forward_step_loss(
@@ -1074,6 +1156,7 @@ def train_selection(
                                 run_cfg=run_cfg,
                                 global_step=global_step,
                                 total_opt_steps=total_opt_steps,
+                                loss_tail_fn=loss_tail_fn,
                             )
                             logits2_raw, loss2, ce2 = _forward_step_loss(
                                 train_model,
@@ -1094,16 +1177,17 @@ def train_selection(
                                 run_cfg=run_cfg,
                                 global_step=global_step,
                                 total_opt_steps=total_opt_steps,
+                                loss_tail_fn=loss_tail_fn,
                             )
-                            logits2 = (
-                                k4_mirror.unmirror_logits(logits2_raw, m_rdrop)
+                            cls_perm = (
+                                k4_mirror.cls_perms[m_rdrop]
                                 if k4_mirror is not None
-                                else logits2_raw
+                                else None
                             )
-                            kl_loss = losses.selection_rdrop_kl(
-                                logits1, logits2, kl_targets
+                            kl_term = rdrop_tail_fn(
+                                logits1, logits2_raw, kl_targets, cls_perm, rdrop_w
                             )
-                            total_loss = 0.5 * (loss1 + loss2) + rdrop_w * kl_loss
+                            total_loss = 0.5 * (loss1 + loss2) + kl_term
                             step0_loss = 0.5 * (ce1 + ce2)
                     else:
                         _logits, total_loss, step0_loss = _forward_step_loss(
@@ -1125,6 +1209,7 @@ def train_selection(
                             run_cfg=run_cfg,
                             global_step=global_step,
                             total_opt_steps=total_opt_steps,
+                            loss_tail_fn=loss_tail_fn,
                         )
 
                 if use_scaler:
@@ -1138,13 +1223,23 @@ def train_selection(
                     total_loss.backward()
                     if run_cfg.clipnorm > 0.0:
                         nn.utils.clip_grad_norm_(model.parameters(), run_cfg.clipnorm)
+                    should_sync = (
+                        _should_tpu_sync_step(step_idx, steps_per_epoch, tpu_sync_every)
+                        if is_tpu
+                        else True
+                    )
                     runtime.optimizer_step(
-                        optimizer, target_device, barrier=(ema is None)
+                        optimizer,
+                        target_device,
+                        barrier=(should_sync and ema is None),
                     )
 
                 if ema is not None:
                     ema.update(model)
-                    runtime.mark_step(target_device)
+                    if (not is_tpu) or _should_tpu_sync_step(
+                        step_idx, steps_per_epoch, tpu_sync_every
+                    ):
+                        runtime.mark_step(target_device)
 
                 tr_total_acc = tr_total_acc + total_loss.detach().float()
                 tr_ce_acc = tr_ce_acc + step0_loss.detach().float()

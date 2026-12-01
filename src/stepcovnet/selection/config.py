@@ -875,6 +875,10 @@ class SelectionRunConfig:
         log_dir: Optional TensorBoard log directory.
         resume: Resume from ``resume_state.pt`` when present.
         init_weights_path: Optional pretrained checkpoint path for transfer.
+        tpu_sync_every_steps: Synchronize TPU host barriers every ``N`` steps
+            (and on the final epoch step); ``1`` preserves per-step sync.
+        tpu_compile_step_tail: Optionally ``torch.compile`` the pure-tensor
+            loss and K4-RDrop tail on native TPU with eager fallback.
     """
 
     epoch: int = 64
@@ -915,6 +919,8 @@ class SelectionRunConfig:
     log_dir: str = ""
     resume: bool = True
     init_weights_path: str = ""
+    tpu_sync_every_steps: int = 1
+    tpu_compile_step_tail: bool = False
 
     def __post_init__(self) -> None:
         self.lr_schedule = str(self.lr_schedule).strip().lower()
@@ -1020,6 +1026,12 @@ class SelectionRunConfig:
                 )
             else:
                 self.eval_precision = norm_prec
+        self.tpu_sync_every_steps = int(self.tpu_sync_every_steps)
+        if self.tpu_sync_every_steps < 1:
+            raise ValueError(
+                f"tpu_sync_every_steps must be >= 1, got {self.tpu_sync_every_steps}"
+            )
+        self.tpu_compile_step_tail = bool(self.tpu_compile_step_tail)
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize run settings to a JSON-compatible dict.

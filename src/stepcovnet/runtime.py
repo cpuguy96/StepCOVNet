@@ -524,17 +524,23 @@ class ModelEMA:
         foreach_add = getattr(torch, "_foreach_add_", None)
         for (dev, _dt), (shadows, srcs) in buckets.items():
             if (
-                dev.type in ("cpu", "cuda")
+                dev.type in ("cpu", "cuda", "tpu")
                 and foreach_mul is not None
                 and foreach_add is not None
                 and len(shadows) > 1
             ):
                 try:
                     foreach_mul(shadows, self.momentum)
-                    foreach_add(shadows, srcs, alpha=one_minus)
-                    continue
                 except RuntimeError:
-                    pass
+                    for sh, src in zip(shadows, srcs, strict=True):
+                        sh.mul_(self.momentum).add_(src, alpha=one_minus)
+                    continue
+                try:
+                    foreach_add(shadows, srcs, alpha=one_minus)
+                except RuntimeError:
+                    for sh, src in zip(shadows, srcs, strict=True):
+                        sh.add_(src, alpha=one_minus)
+                continue
             for sh, src in zip(shadows, srcs, strict=True):
                 sh.mul_(self.momentum).add_(src, alpha=one_minus)
 

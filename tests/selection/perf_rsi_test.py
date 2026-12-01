@@ -23,6 +23,7 @@ from stepcovnet.selection import (
     constants,
     datasets,
     hold_state,
+    losses,
     models,
     trainers,
 )
@@ -436,6 +437,181 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
             self.assertEqual(pathlib.Path(exp.run.model_output_dir).name, p.stem)
             mdl = models.build_selection_model(exp)
             self.assertIsInstance(mdl, models.DdclSelectionModel)
+
+    def test_pr22_tpu_sync_cadence_adamw_foreach_and_step_tail(self) -> None:
+        """Verify PR #22 TPU sync cadence, AdamW foreach, and compiled step tail."""
+        default_run = config.SelectionRunConfig()
+        self.assertEqual(default_run.tpu_sync_every_steps, 1)
+        self.assertFalse(default_run.tpu_compile_step_tail)
+        with self.assertRaises(ValueError):
+            config.SelectionRunConfig(tpu_sync_every_steps=0)
+
+        self.assertEqual(
+            [
+                i
+                for i in range(1, 11)
+                if trainers._should_tpu_sync_step(
+                    i, steps_per_epoch=10, sync_every_steps=4
+                )
+            ],
+            [4, 8, 10],
+        )
+
+        # AdamW tries foreach=True on tpu and falls back cleanly on RuntimeError.
+        tiny = torch.nn.Linear(4, 4)
+        fake_tpu = mock.MagicMock(spec=torch.device)
+        fake_tpu.type = "tpu"
+        recorded_kwargs: list[dict[str, object]] = []
+
+        class _FakeAdamWSuccess:
+            def __init__(
+                self,
+                params: object,
+                *,
+                lr: float = 1e-3,
+                weight_decay: float = 0.0,
+                foreach: bool | None = None,
+            ) -> None:
+                _ = params, lr, weight_decay
+                recorded_kwargs.append({"foreach": foreach})
+
+        with mock.patch("torch.optim.AdamW", new=_FakeAdamWSuccess):
+            trainers._build_adamw_optimizer(tiny, default_run, fake_tpu)
+            self.assertEqual(recorded_kwargs, [{"foreach": True}])
+
+        fb_kwargs: list[dict[str, object]] = []
+
+        class _FakeAdamWFallback:
+            def __init__(
+                self,
+                params: object,
+                *,
+                lr: float = 1e-3,
+                weight_decay: float = 0.0,
+                foreach: bool | None = None,
+            ) -> None:
+                _ = params, lr, weight_decay
+                if foreach is not None:
+                    fb_kwargs.append({"foreach": foreach})
+                    raise RuntimeError("no foreach")
+                fb_kwargs.append({})
+
+        with mock.patch("torch.optim.AdamW", new=_FakeAdamWFallback):
+            trainers._build_adamw_optimizer(tiny, default_run, fake_tpu)
+            self.assertEqual(fb_kwargs, [{"foreach": True}, {}])
+
+        # _compile_step_tail_fn uses backend="tpu" and falls back cleanly on failure.
+        def _id(x: torch.Tensor) -> torch.Tensor:
+            return x
+
+        with mock.patch("torch.compile", return_value="compiled_fn") as mock_comp:
+            out_fn = trainers._compile_step_tail_fn(_id, fake_tpu, enable=True)
+            self.assertEqual(out_fn, "compiled_fn")
+            self.assertEqual(mock_comp.call_args.kwargs.get("backend"), "tpu")
+        with mock.patch("torch.compile", side_effect=RuntimeError("compile fail")):
+            self.assertIs(
+                trainers._compile_step_tail_fn(_id, fake_tpu, enable=True), _id
+            )
+
+        # Loss tail + RDrop tail match reference math within <= 1e-6.
+        torch.manual_seed(13)
+        logits1 = torch.randn(2, 6, constants.N_ARROW_CLASSES, requires_grad=True)
+        logits2 = torch.randn(2, 6, constants.N_ARROW_CLASSES, requires_grad=True)
+        targets = torch.randint(0, constants.N_ARROW_CLASSES, (2, 6))
+        teacher_p = torch.softmax(torch.randn(2, 6, constants.N_ARROW_CLASSES), dim=-1)
+        cls_perm = torch.tensor(constants.MIRROR_TABLES[1], dtype=torch.long)
+
+        t_loss, s0_loss = trainers._compute_loss_tail_impl(
+            logits1,
+            targets,
+            future_logits=None,
+            future_targets_t=None,
+            horizon_weights=None,
+            vq_loss=None,
+            label_smoothing=0.05,
+            polyloss_eps=0.5,
+            logit_bias_t=None,
+            panel_aux_w=0.15,
+            note_kind_aux_w=0.2,
+            note_kind_class_weights=(1.0, 1.5, 1.5, 1.0, 1.0),
+            kd_w=0.65,
+            teacher_probs_t=teacher_p,
+            kd_temperature=1.25,
+        )
+        kl_term = trainers._compute_rdrop_tail_impl(
+            logits1, logits2, targets, cls_perm, 0.5
+        )
+        ref_t, ref_s0 = losses.compute_selection_loss(
+            logits1, targets, label_smoothing=0.05, polyloss_eps=0.5
+        )
+        ref_t = (
+            ref_t
+            + 0.15 * losses.selection_panel_marginal_ce(logits1, targets)
+            + 0.2
+            * losses.selection_note_kind_marginal_ce(
+                logits1, targets, class_weights=(1.0, 1.5, 1.5, 1.0, 1.0)
+            )
+            + 0.65
+            * losses.selection_kd_kl(logits1, teacher_p, targets, temperature=1.25)
+        )
+        ref_kl = 0.5 * losses.selection_rdrop_kl(
+            logits1, logits2[..., cls_perm], targets
+        )
+        self.assertLessEqual(float((t_loss - ref_t).abs().item()), 1e-6)
+        self.assertLessEqual(float((s0_loss - ref_s0).abs().item()), 1e-6)
+        self.assertLessEqual(float((kl_term - ref_kl).abs().item()), 1e-6)
+
+        # E2E cadence in train_selection with mocked TPU: 3 steps, sync every 2 -> 2 mark_step calls.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_tiny_mert_dataset(root, n_steps=10)
+            out_dir = root / "tpu_cadence"
+            exp = config.SelectionExperimentConfig(
+                dataset=config.SelectionDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(idx_path.parent),
+                    audio_feature_type=constants.AUDIO_TYPE_NONE,
+                    context_len=8,
+                    mirror_augment=False,
+                    mirror_modes=(0,),
+                    batch_size=2,
+                ),
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDC,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    fc_dims=(16, 16),
+                ),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=3,
+                    eval_every_epochs=1,
+                    use_ema=True,
+                    mixed_precision=False,
+                    eval_precision="fp32",
+                    tpu_sync_every_steps=2,
+                    tpu_compile_step_tail=True,
+                    model_output_dir=str(out_dir),
+                ),
+            )
+            with (
+                mock.patch.object(trainers.runtime, "is_tpu_device", return_value=True),
+                mock.patch.object(trainers.runtime, "synchronize"),
+                mock.patch.object(trainers.runtime, "mark_step") as mock_mark,
+                mock.patch.object(
+                    trainers.runtime,
+                    "compile_for_device",
+                    side_effect=lambda m, _d, **_kw: m,
+                ),
+                mock.patch.object(
+                    trainers,
+                    "_compile_step_tail_fn",
+                    side_effect=lambda fn, _d, **_kw: fn,
+                ) as mock_tail_comp,
+            ):
+                trainers.train_selection(exp, device="cpu", precision="fp32")
+            self.assertEqual(mock_mark.call_count, 2)
+            self.assertTrue(mock_tail_comp.call_args.kwargs.get("enable"))
 
 
 if __name__ == "__main__":
