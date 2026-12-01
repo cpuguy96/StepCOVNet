@@ -171,34 +171,59 @@ class GlaStageBTest(unittest.TestCase):
             (
                 "gla_mert_allpad_large_ctx256_k4eq_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv3_bs24_cos30.json",
                 constants.MODEL_TYPE_GLA,
+                True,
                 0,
                 0.0,
                 6,
+                42,
             ),
             (
                 "ddcl_mert_allpad_xl_ctx160_s10_motifv3plus_futrhythm_biaudio_k4rdrop_k4eq_mtp2_poly1_ema_kdv3_cos40.json",
                 constants.MODEL_TYPE_DDCL,
+                True,
                 2,
                 1.0,
                 8,
+                777,
             ),
             (
                 "ddc_mert_allpad_1024u_3l_ctx160_mertbn64_causalmem_motifv3plus_futrhythm_k4rdrop_k4eq_mtp2_poly1_ema_kdv3_cos28.json",
                 constants.MODEL_TYPE_DDC,
+                True,
                 2,
                 1.0,
                 6,
+                42,
+            ),
+            (
+                "ddcl_mert_allpad_xl_ctx160_s10_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv3_s123_cos44.json",
+                constants.MODEL_TYPE_DDCL,
+                False,
+                2,
+                0.0,
+                8,
+                123,
+            ),
+            (
+                "gla_mert_allpad_large_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv3_s123_bs24_cos30.json",
+                constants.MODEL_TYPE_GLA,
+                False,
+                0,
+                0.0,
+                6,
+                123,
             ),
         )
-        for fname, exp_type, exp_mtp, exp_poly, exp_es in specs:
+        for fname, exp_type, exp_k4eq, exp_mtp, exp_poly, exp_es, exp_seed in specs:
             exp = config.SelectionExperimentConfig.from_json(cfg_dir / fname)
             self.assertEqual(exp.model.model_type, exp_type)
-            self.assertTrue(exp.model.use_k4_equivariant_head)
+            self.assertEqual(exp.model.use_k4_equivariant_head, exp_k4eq)
             self.assertEqual(exp.model.mtp_horizons, exp_mtp)
             self.assertAlmostEqual(exp.run.polyloss_eps, exp_poly)
             self.assertEqual(exp.run.early_stopping_patience, exp_es)
+            self.assertEqual(exp.run.seed, exp_seed)
+            built = models.build_selection_model(exp)
             if exp_type == constants.MODEL_TYPE_GLA:
-                built = models.build_selection_model(exp)
                 self.assertIsInstance(built, gla_model.GlaHybridSelectionModel)
                 n_params = sum(p.numel() for p in built.parameters())
                 self.assertGreaterEqual(n_params, 10_000_000)
