@@ -213,6 +213,15 @@ class GlaStageBTest(unittest.TestCase):
                 6,
                 123,
             ),
+            (
+                "gla_mert_allpad_xl_384d_12l_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv3_s777_bs24_cos48.json",
+                constants.MODEL_TYPE_GLA,
+                False,
+                0,
+                0.0,
+                8,
+                777,
+            ),
         )
         for fname, exp_type, exp_k4eq, exp_mtp, exp_poly, exp_es, exp_seed in specs:
             exp = config.SelectionExperimentConfig.from_json(cfg_dir / fname)
@@ -226,8 +235,11 @@ class GlaStageBTest(unittest.TestCase):
             if exp_type == constants.MODEL_TYPE_GLA:
                 self.assertIsInstance(built, gla_model.GlaHybridSelectionModel)
                 n_params = sum(p.numel() for p in built.parameters())
-                self.assertGreaterEqual(n_params, 10_000_000)
-                self.assertLessEqual(n_params, 18_000_000)
+                if exp.model.d_model == 256:
+                    self.assertGreaterEqual(n_params, 10_000_000)
+                    self.assertLessEqual(n_params, 18_000_000)
+                else:
+                    self.assertGreaterEqual(n_params, 20_000_000)
 
     def test_k4_equivariant_head_opt_in_across_all_families(self) -> None:
         ds = config.SelectionDatasetConfig(
