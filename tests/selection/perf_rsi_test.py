@@ -1719,7 +1719,7 @@ class Pr24DdclMultiTargetTest(unittest.TestCase):
                 42,
             ),
             (
-                "itgpt_mert_allpad_deep10l_mtp2_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv5_s42_bs48_s90_cos36.json",
+                "itgpt_mert_allpad_deep10l_mtp2_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv5_s42_bs24_s180_cos32.json",
                 constants.MODEL_TYPE_ITGPT,
                 42,
             ),
@@ -1766,7 +1766,9 @@ class Pr24DdclMultiTargetTest(unittest.TestCase):
         self.assertEqual(e_i10.model.n_post_cross_layers, 2)
         self.assertEqual(e_i10.model.prophetnet_horizons, 2)
         self.assertAlmostEqual(e_i10.dataset.motif_min_sim, 0.75)
-        self.assertAlmostEqual(e_i10.run.learning_rate, 5.5e-4)
+        self.assertEqual(e_i10.dataset.batch_size, 24)
+        self.assertEqual(e_i10.run.steps_per_epoch, 180)
+        self.assertAlmostEqual(e_i10.run.learning_rate, 3.8e-4)
 
         e_c12 = loaded_exps[specs[4][0]]
         self.assertEqual(e_c12.dataset.lazy_audio_cache_size, 64)

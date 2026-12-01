@@ -674,7 +674,7 @@ class K4StreamGlaTest(unittest.TestCase):
                 True,
             ),
             (
-                "itgpt_mert_allpad_large_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv5_s123_bs48_s90_cos36.json",
+                "itgpt_mert_allpad_large_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv5_s123_bs24_s180_cos32.json",
                 constants.MODEL_TYPE_ITGPT,
                 384,
                 123,
@@ -705,9 +705,9 @@ class K4StreamGlaTest(unittest.TestCase):
                 self.assertFalse(exp.run.k4_rdrop)
             else:
                 self.assertIsInstance(mdl, models.ItgptSelectionModel)
-                self.assertEqual(exp.dataset.batch_size, 48)
-                self.assertEqual(exp.run.steps_per_epoch, 90)
+                self.assertEqual(exp.dataset.batch_size, 24)
+                self.assertEqual(exp.run.steps_per_epoch, 180)
                 self.assertEqual(exp.run.tpu_sync_every_steps, 6)
                 self.assertTrue(exp.run.tpu_compile_step_tail)
-                self.assertEqual(exp.run.eval_every_epochs, 4)
-                self.assertAlmostEqual(exp.run.learning_rate, 0.0006)
+                self.assertEqual(exp.run.eval_every_epochs, 2)
+                self.assertAlmostEqual(exp.run.learning_rate, 0.0004)

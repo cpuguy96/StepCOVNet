@@ -56,7 +56,7 @@
     "use_future_rhythm_lookahead": true,
     "use_foot_stance_input": true,
     "use_sustain_to_next_input": true,
-    "batch_size": 48,
+    "batch_size": 24,
     "lazy_audio_cache_size": 420,
     "audio_cache_dtype": "float16"
   },
@@ -90,8 +90,8 @@
     "causal_song_memory_dim": 64
   },
   "run": {
-    "epoch": 36,
-    "steps_per_epoch": 90,
+    "epoch": 32,
+    "steps_per_epoch": 180,
     "rdrop_kl_weight": 0.6,
     "k4_rdrop": true,
     "panel_aux_loss_weight": 0.15,
@@ -106,7 +106,7 @@
     "kd_teacher_logits_path": "data/allpad_kd_teacher_v5/allpad_w6_k4_top64.npz",
     "kd_kl_weight": 0.65,
     "kd_temperature": 1.25,
-    "learning_rate": 0.0006,
+    "learning_rate": 0.0004,
     "weight_decay": 0.01,
     "lr_schedule": "cosine",
     "warmup_epochs": 3,
@@ -120,13 +120,13 @@
     "save_resume_every_epochs": 6,
     "mixed_precision": true,
     "seed": 123,
-    "eval_every_epochs": 4,
-    "model_output_dir": "models/selection/itgpt_mert_allpad_large_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv5_s123_bs48_s90_cos36",
+    "eval_every_epochs": 2,
+    "model_output_dir": "models/selection/itgpt_mert_allpad_large_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv5_s123_bs24_s180_cos32",
     "fuse_rdrop_batch": true,
     "tpu_sync_every_steps": 6,
     "tpu_compile_step_tail": true,
     "early_stopping_patience": 6,
-    "early_stopping_min_epochs": 18,
+    "early_stopping_min_epochs": 16,
     "eval_precision": "auto"
   }
 }
