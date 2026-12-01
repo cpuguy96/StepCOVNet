@@ -653,3 +653,61 @@ class K4StreamGlaTest(unittest.TestCase):
             self.assertAlmostEqual(
                 float(report["freerun_constrained"]["hard_validity"]), 1.0, places=5
             )
+
+    def test_wave8_k4_gla_and_tpu_i10_configs_validate_and_build(self) -> None:
+        """Verify Wave-8 K4-GLA 320d s123, 384d/11L s42, & TPU I10-Full configs."""
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        cfg_dir = repo_root / "configs" / "selection"
+        specs = (
+            (
+                "k4_gla_mert_allpad_320d_9l_ctx256_motifv3plus_futrhythm_causalmem_biaudio_rdrop05_ema_kdv5_s123_bs24_cos40.json",
+                constants.MODEL_TYPE_K4_GLA,
+                320,
+                123,
+                True,
+            ),
+            (
+                "k4_gla_mert_allpad_384d_11l_ctx256_motifv3plus_futrhythm_causalmem_biaudio_rdrop05_ema_kdv5_s42_bs24_cos40.json",
+                constants.MODEL_TYPE_K4_GLA,
+                384,
+                42,
+                True,
+            ),
+            (
+                "itgpt_mert_allpad_large_ctx256_motifv3plus_futrhythm_causalmem_biaudio_k4rdrop_ema_kdv5_s123_bs48_s90_cos36.json",
+                constants.MODEL_TYPE_ITGPT,
+                384,
+                123,
+                False,
+            ),
+        )
+        for fname, mtype, d_mod, exp_seed, exp_compile in specs:
+            p = cfg_dir / fname
+            self.assertTrue(p.is_file(), f"Missing {p}")
+            exp = config.SelectionExperimentConfig.from_json(p)
+            self.assertEqual(exp.model.model_type, mtype)
+            self.assertEqual(exp.model.d_model, d_mod)
+            self.assertEqual(exp.run.seed, exp_seed)
+            self.assertEqual(exp.run.compile_model, exp_compile)
+            self.assertTrue(exp.run.fuse_rdrop_batch)
+            self.assertEqual(
+                exp.run.kd_teacher_logits_path,
+                "data/allpad_kd_teacher_v5/allpad_w6_k4_top64.npz",
+            )
+            self.assertEqual(pathlib.Path(exp.run.model_output_dir).name, p.stem)
+            mdl = models.build_selection_model(exp)
+            if mtype == constants.MODEL_TYPE_K4_GLA:
+                assert isinstance(mdl, gla_model.K4StreamGlaSelectionModel)
+                self.assertEqual(mdl.stream_dim, d_mod // 4)
+                self.assertEqual(mdl.d_audio, 256)
+                self.assertEqual(mdl.stream_heads, 4)
+                self.assertEqual(exp.dataset.mirror_modes, (0,))
+                self.assertFalse(exp.run.k4_rdrop)
+            else:
+                self.assertIsInstance(mdl, models.ItgptSelectionModel)
+                self.assertEqual(exp.dataset.batch_size, 48)
+                self.assertEqual(exp.run.steps_per_epoch, 90)
+                self.assertEqual(exp.run.tpu_sync_every_steps, 6)
+                self.assertTrue(exp.run.tpu_compile_step_tail)
+                self.assertEqual(exp.run.eval_every_epochs, 4)
+                self.assertAlmostEqual(exp.run.learning_rate, 0.0006)
