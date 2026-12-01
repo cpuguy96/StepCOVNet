@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import json
 import os
 import pathlib
@@ -5550,6 +5551,148 @@ class DdcStepMertTest(unittest.TestCase):
                     foot_st, code_t, float(ch_gt.beats[t]), float(ch_gt.times_sec[t])
                 )
             np.testing.assert_allclose(tf_orig, inc_logits, atol=1e-5, rtol=1e-5)
+
+    def test_ddcl_mert_pooled_cache_parity_and_motif_v3_prewarm(self) -> None:
+        """Verify pre-pooled MERT chart cache parity <=1e-5, mirror invariance, and Motif-v3 prewarm."""
+        default_cap = (
+            inspect.signature(datasets.precompute_selection_aux)
+            .parameters["max_aux_cache_bytes"]
+            .default
+        )
+        self.assertGreaterEqual(int(default_cap), 2 * 1024 * 1024 * 1024)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds_v3_f16 = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_cache_dtype="float16",
+                audio_radius=3,
+                context_len=16,
+                ddcl_audio_steps=4,
+                batch_size=2,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+                use_mert_accent_input=True,
+                use_motif_input=True,
+                motif_version=3,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+                motif_top_k=4,
+                motif_fallback_min_lag_beats=0.5,
+                use_motif_v3_prev_cont=True,
+                use_foot_stance_input=True,
+                use_sustain_to_next_input=True,
+            )
+            self.assertEqual(ds_v3_f16.aux_dim, 125)
+            charts_f16 = datasets.load_selection_split(ds_v3_f16, split="train")
+            ch = charts_f16[0]
+
+            # Count song audio loads to confirm zero redundant MERT reloads after prewarm.
+            orig_loader = ch._song_audio_loader
+            assert orig_loader is not None
+            load_calls = 0
+
+            def _counting_loader() -> np.ndarray:
+                nonlocal load_calls
+                load_calls += 1
+                return orig_loader()
+
+            ch._song_audio_loader = _counting_loader
+
+            datasets.precompute_selection_aux(
+                [ch],
+                ds_v3_f16,
+                include_motif_v3=True,
+                motif_v3_top_k=4,
+                include_ddcl_mert_pooled=True,
+            )
+            self.assertEqual(len(ch._aux_cache), 4)
+            self.assertEqual(len(ch._motif_v3_cand_cache), 4)
+            self.assertIsNotNone(ch._mert_accent_cache)
+            self.assertIsNotNone(ch._sustain_to_next_cache)
+            self.assertIsNotNone(ch._motif_index_cache)
+            self.assertIsNotNone(ch._ddcl_mert_pooled_cache)
+            assert ch._ddcl_mert_pooled_cache is not None
+            self.assertEqual(ch._ddcl_mert_pooled_cache[0], 3)
+            self.assertEqual(ch._ddcl_mert_pooled_cache[1].dtype, np.float16)
+            self.assertEqual(
+                ch._ddcl_mert_pooled_cache[1].shape, (ch.n_steps, 2, _SMALL_MERT_DIM)
+            )
+            loads_after_prewarm = load_calls
+            self.assertGreaterEqual(loads_after_prewarm, 1)
+
+            # Warm batches across all 4 mirror modes must hit cache with 0 audio loads.
+            step_idx = np.array([0, 1, ch.n_steps - 2, ch.n_steps - 1], dtype=np.int64)
+            for mode in constants.MIRROR_MODES:
+                b_cached = datasets.build_ddcl_step_examples(
+                    ch, step_idx, ds_v3_f16, mirror_mode=mode, pool_ddcl_mert=True
+                )
+                self.assertEqual(b_cached["past_audio"].dtype, np.float16)
+                self.assertEqual(
+                    b_cached["motif_cand_feats"].shape,
+                    (len(step_idx), 6, constants.MOTIF_V3_CAND_DIM),
+                )
+            self.assertEqual(load_calls, loads_after_prewarm)
+
+            # Exact <= 1e-5 parity between cached pooled float32 and direct window pooling.
+            ds_f32 = dataclasses.replace(ds_v3_f16, audio_cache_dtype="float32")
+            charts_f32 = datasets.load_selection_split(ds_f32, split="val")
+            ch32 = charts_f32[0]
+            song_arr = ch32.load_song_audio()
+            assert song_arr is not None
+            ref_pooled = datasets.gather_ddcl_mert_pooled_windows(
+                song_arr, ch32.times_sec, radius=ds_f32.audio_radius
+            )
+            cached_pooled = ch32.get_ddcl_mert_pooled(radius=ds_f32.audio_radius)
+            np.testing.assert_allclose(cached_pooled, ref_pooled, atol=1e-6, rtol=1e-6)
+
+            edge_idx = np.array(
+                [0, 1, ch32.n_steps - 2, ch32.n_steps - 1], dtype=np.int64
+            )
+            b_fast = datasets.build_ddcl_step_examples(
+                ch32, edge_idx, ds_f32, mirror_mode=2, pool_ddcl_mert=True
+            )
+            b_raw = datasets.build_ddcl_step_examples(
+                ch32, edge_idx, ds_f32, mirror_mode=2, pool_ddcl_mert=False
+            )
+            exp_ddcl = config.SelectionExperimentConfig(
+                dataset=ds_f32,
+                model=config.SelectionModelConfig(
+                    model_type=constants.MODEL_TYPE_DDCL,
+                    lstm_units=16,
+                    lstm_layers=1,
+                    fc_dims=(16, 16),
+                    fc_dropout=0.0,
+                    lstm_dropout=0.0,
+                    mert_dim=_SMALL_MERT_DIM,
+                    ddcl_mert_hidden_dim=_SMALL_DDCL_MERT_HIDDEN,
+                ),
+                run=config.SelectionRunConfig(),
+            )
+            mdl = models.build_selection_model(exp_ddcl)
+            mdl.eval()
+            with torch.no_grad():
+                l_fast = mdl(
+                    torch.from_numpy(b_fast["prev_tokens"]),
+                    torch.from_numpy(b_fast["aux"]),
+                    past_audio=torch.from_numpy(b_fast["past_audio"]),
+                    future_audio=torch.from_numpy(b_fast["future_audio"]),
+                )["logits"]
+                l_raw = mdl(
+                    torch.from_numpy(b_raw["prev_tokens"]),
+                    torch.from_numpy(b_raw["aux"]),
+                    past_audio=torch.from_numpy(b_raw["past_audio"]),
+                    future_audio=torch.from_numpy(b_raw["future_audio"]),
+                )["logits"]
+                self.assertLessEqual((l_fast - l_raw).abs().max().item(), 1e-5)
 
 
 if __name__ == "__main__":
