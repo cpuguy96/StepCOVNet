@@ -134,6 +134,16 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--cache_logits_only",
+        action="store_true",
+        default=False,
+        help=(
+            "Requires --logits_cache_dir: populate missing per-model .npz logit "
+            "caches across --checkpoints one-by-one and exit without running OOF "
+            "meta-router or ensemble blending."
+        ),
+    )
+    parser.add_argument(
         "--oof_meta_router",
         action="store_true",
         default=False,
@@ -181,6 +191,27 @@ def _build_parser() -> argparse.ArgumentParser:
             "Blend uncalibrated prob + calibrated logp scalar meta-routers via "
             "inner song-grouped CV (alpha_logp, T_ens) inside each outer fold."
         ),
+    )
+    parser.add_argument(
+        "--meta_router_mlp",
+        action="store_true",
+        default=False,
+        help=(
+            "Extend the linear meta-router head with a regularized zero-init "
+            "residual 2-layer GELU+Dropout MLP and inner song-grouped CV scaling."
+        ),
+    )
+    parser.add_argument(
+        "--meta_router_mlp_hidden",
+        type=int,
+        default=32,
+        help="Hidden width of the residual MLP meta-router branch.",
+    )
+    parser.add_argument(
+        "--meta_router_mlp_dropout",
+        type=float,
+        default=0.25,
+        help="Dropout probability inside the residual MLP meta-router branch.",
     )
     parser.add_argument(
         "--output_json",
@@ -697,6 +728,62 @@ def _fit_fold_logp_linear_meta_router(
     return w.detach().numpy(), b.detach().numpy()
 
 
+class _ResidualMlpMetaRouter(nn.Module):
+    """Zero-init 2-layer residual MLP added onto a linear meta-router head."""
+
+    def __init__(
+        self,
+        w_lin: np.ndarray,
+        b_lin: np.ndarray,
+        hidden_dim: int = 32,
+        dropout: float = 0.25,
+    ) -> None:
+        super().__init__()
+        in_dim, n_models = int(w_lin.shape[0]), int(w_lin.shape[1])
+        h_dim = max(4, int(hidden_dim))
+        self.register_buffer("w_lin", torch.from_numpy(w_lin.astype(np.float32)))
+        self.register_buffer("b_lin", torch.from_numpy(b_lin.astype(np.float32)))
+        self.fc1 = nn.Linear(in_dim, h_dim)
+        self.act = nn.GELU()
+        self.drop = nn.Dropout(float(max(0.0, min(0.9, dropout))))
+        self.fc2 = nn.Linear(h_dim, n_models)
+        nn.init.xavier_uniform_(self.fc1.weight)
+        nn.init.zeros_(self.fc1.bias)
+        nn.init.zeros_(self.fc2.weight)
+        nn.init.zeros_(self.fc2.bias)
+
+    def linear_logits(self, x: torch.Tensor) -> torch.Tensor:
+        """Compute convex linear gate logits ``x @ W + b``."""
+        w_buf = self.w_lin
+        b_buf = self.b_lin
+        assert isinstance(w_buf, torch.Tensor) and isinstance(b_buf, torch.Tensor)
+        return x @ w_buf + b_buf
+
+    def residual_logits(self, x: torch.Tensor) -> torch.Tensor:
+        """Compute residual MLP logits ``W2(Dropout(GELU(W1 * x + b1)))``."""
+        return self.fc2(self.drop(self.act(self.fc1(x))))
+
+    def forward(self, x: torch.Tensor, residual_scale: float = 1.0) -> torch.Tensor:
+        """Compute gate logits ``W * x + b + residual_scale * MLP(x)``."""
+        lin = self.linear_logits(x)
+        if residual_scale == 0.0:
+            return lin
+        return lin + float(residual_scale) * self.residual_logits(x)
+
+
+@dataclasses.dataclass
+class _FoldGateModel:
+    """Linear + optional zero-init residual MLP meta-router for one fold."""
+
+    w: np.ndarray
+    b: np.ndarray
+    mlp: _ResidualMlpMetaRouter | None = None
+    residual_scale: float = 0.0
+
+
+_MLP_RESIDUAL_SCALES: tuple[float, ...] = (0.0, 0.25, 0.5, 1.0)
+
+
 def _predict_gate_weights(
     x_mat: np.ndarray, w_np: np.ndarray, b_np: np.ndarray
 ) -> np.ndarray:
@@ -705,6 +792,227 @@ def _predict_gate_weights(
     logits_g -= np.max(logits_g, axis=-1, keepdims=True)
     exp_g = np.exp(logits_g)
     return (exp_g / np.sum(exp_g, axis=-1, keepdims=True)).astype(np.float32)
+
+
+def _predict_fold_gate_weights(
+    x_mat: np.ndarray, gate_model: _FoldGateModel
+) -> np.ndarray:
+    """Evaluate per-step softmax gate weights for linear or residual-MLP gate."""
+    if gate_model.mlp is None or gate_model.residual_scale == 0.0:
+        return _predict_gate_weights(x_mat, gate_model.w, gate_model.b)
+    gate_model.mlp.eval()
+    with torch.no_grad():
+        x_t = torch.from_numpy(np.asarray(x_mat, dtype=np.float32))
+        logits_g = gate_model.mlp(x_t, residual_scale=gate_model.residual_scale)
+        return torch.softmax(logits_g, dim=-1).numpy().astype(np.float32)
+
+
+def _fit_residual_mlp_module(
+    x_tr_np: np.ndarray,
+    w_lin: np.ndarray,
+    b_lin: np.ndarray,
+    *,
+    y_tr_np: np.ndarray | None = None,
+    logp_tr_np: np.ndarray | None = None,
+    targets_np: np.ndarray | None = None,
+    hidden_dim: int = 32,
+    dropout: float = 0.25,
+    l2_reg: float = 0.01,
+    epochs: int = 60,
+    seed: int = 42,
+) -> _ResidualMlpMetaRouter:
+    """Fit regularized zero-init residual 2-layer MLP on top of ``(w_lin, b_lin)``."""
+    x_tr = torch.from_numpy(np.asarray(x_tr_np, dtype=np.float32))
+    is_logp = logp_tr_np is not None
+    y_t = (
+        torch.from_numpy(np.asarray(y_tr_np, dtype=np.float32)).clamp(min=1e-12)
+        if y_tr_np is not None
+        else None
+    )
+    lt = (
+        torch.from_numpy(np.asarray(logp_tr_np, dtype=np.float32))
+        if logp_tr_np is not None
+        else None
+    )
+    yt = (
+        torch.from_numpy(np.asarray(targets_np, dtype=np.int64))
+        if targets_np is not None
+        else None
+    )
+
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(int(seed))
+        mlp = _ResidualMlpMetaRouter(
+            w_lin, b_lin, hidden_dim=hidden_dim, dropout=dropout
+        )
+        with torch.no_grad():
+            lin_logits = mlp.linear_logits(x_tr)
+        mlp.train()
+        opt = torch.optim.AdamW(mlp.parameters(), lr=0.02, weight_decay=0.0)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt, T_max=max(1, int(epochs)), eta_min=1e-3
+        )
+        eff_l2 = max(1e-4, float(l2_reg))
+        for _ in range(max(1, int(epochs))):
+            opt.zero_grad()
+            gate = torch.softmax(lin_logits + mlp.residual_logits(x_tr), dim=-1)
+            if is_logp:
+                assert lt is not None and yt is not None
+                mixed_logits = torch.einsum("nk,nkc->nc", gate, lt)
+                nll = torch.nn.functional.cross_entropy(mixed_logits, yt)
+            else:
+                assert y_t is not None
+                mix = torch.sum(gate * y_t, dim=-1).clamp(min=1e-12)
+                nll = -torch.log(mix).mean()
+            reg = eff_l2 * (mlp.fc1.weight.pow(2).mean() + mlp.fc2.weight.pow(2).mean())
+            loss = nll + reg
+            loss.backward()
+            opt.step()
+            sched.step()
+    mlp.eval()
+    return mlp
+
+
+def _select_mlp_residual_scale_inner_cv(
+    *,
+    ref_charts: Sequence[datasets.SelectionChart],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    chart_uncal_probs: Sequence[Sequence[np.ndarray]],
+    chart_feats: Sequence[np.ndarray],
+    tr_idx: Sequence[int],
+    prior_bias: torch.Tensor,
+    l2_reg: float,
+    use_sum_l2: bool,
+    blend_mode: str,
+    temp_scale: bool,
+    mlp_hidden_dim: int,
+    mlp_dropout: float,
+    seed: int = 42,
+) -> float:
+    """Select residual MLP scale in ``(0.0, 0.25, 0.5, 1.0)`` by inner song CV."""
+    tr_songs = sorted({ref_charts[i].song_key for i in tr_idx})
+    if len(tr_songs) < 2:
+        return 1.0
+
+    in_folds = min(3, len(tr_songs))
+    song_to_fold = {sk: idx % in_folds for idx, sk in enumerate(tr_songs)}
+    n_models = int(prior_bias.shape[0])
+    oof_lin: list[torch.Tensor] = []
+    oof_res: list[torch.Tensor] = []
+    oof_y_prob: list[np.ndarray] = []
+    oof_logp: list[np.ndarray] = []
+    oof_targets: list[np.ndarray] = []
+
+    for in_f in range(in_folds):
+        in_tr = [i for i in tr_idx if song_to_fold[ref_charts[i].song_key] != in_f]
+        in_va = [i for i in tr_idx if song_to_fold[ref_charts[i].song_key] == in_f]
+        if not in_tr or not in_va:
+            continue
+        in_temps = (
+            _fit_fold_temperatures(ref_charts, per_chart_model_logits, in_tr, n_models)
+            if (blend_mode == "logits" or temp_scale)
+            else [1.0] * n_models
+        )
+        x_in = np.concatenate([chart_feats[i] for i in in_tr], axis=0)
+        mean_in = x_in.mean(axis=0, keepdims=True)
+        std_in = np.maximum(x_in.std(axis=0, keepdims=True), 1e-6)
+        x_in_s = (x_in - mean_in) / std_in
+
+        if blend_mode == "logits":
+            in_logp = _collect_fold_logp_inputs(per_chart_model_logits, in_tr, in_temps)
+            in_tgt = np.concatenate([ref_charts[i].arrow_codes for i in in_tr], axis=0)
+            w_in, b_in = _fit_fold_logp_linear_meta_router(
+                x_in_s, in_logp, in_tgt, prior_bias, l2_reg
+            )
+            mlp_in = _fit_residual_mlp_module(
+                x_in_s,
+                w_in,
+                b_in,
+                logp_tr_np=in_logp,
+                targets_np=in_tgt,
+                hidden_dim=mlp_hidden_dim,
+                dropout=mlp_dropout,
+                l2_reg=l2_reg,
+                epochs=45,
+                seed=seed + in_f,
+            )
+            oof_logp.append(
+                _collect_fold_logp_inputs(per_chart_model_logits, in_va, in_temps)
+            )
+            oof_targets.append(
+                np.concatenate([ref_charts[i].arrow_codes for i in in_va], axis=0)
+            )
+        else:
+            in_yp = _collect_fold_prob_targets(
+                ref_charts,
+                per_chart_model_logits,
+                chart_uncal_probs,
+                in_tr,
+                in_temps if temp_scale else None,
+            )
+            w_in, b_in = _fit_fold_linear_meta_router(
+                x_in_s, in_yp, prior_bias, l2_reg, use_sum_l2=use_sum_l2
+            )
+            mlp_in = _fit_residual_mlp_module(
+                x_in_s,
+                w_in,
+                b_in,
+                y_tr_np=in_yp,
+                hidden_dim=mlp_hidden_dim,
+                dropout=mlp_dropout,
+                l2_reg=l2_reg,
+                epochs=45,
+                seed=seed + in_f,
+            )
+            oof_y_prob.append(
+                _collect_fold_prob_targets(
+                    ref_charts,
+                    per_chart_model_logits,
+                    chart_uncal_probs,
+                    in_va,
+                    in_temps if temp_scale else None,
+                )
+            )
+
+        x_va_s = np.concatenate(
+            [(chart_feats[i] - mean_in) / std_in for i in in_va], axis=0
+        )
+        with torch.no_grad():
+            xt_va = torch.from_numpy(x_va_s.astype(np.float32))
+            oof_lin.append(mlp_in.linear_logits(xt_va))
+            oof_res.append(mlp_in.residual_logits(xt_va))
+
+    if not oof_lin:
+        return 1.0
+    lin_all = torch.cat(oof_lin, dim=0)
+    res_all = torch.cat(oof_res, dim=0)
+    best_scale = 0.0
+    best_nll = float("inf")
+    with torch.no_grad():
+        if blend_mode == "logits":
+            lt_all = torch.from_numpy(np.concatenate(oof_logp, axis=0))
+            yt_all = torch.from_numpy(np.concatenate(oof_targets, axis=0)).to(
+                torch.long
+            )
+            for s in _MLP_RESIDUAL_SCALES:
+                gate = torch.softmax(lin_all + float(s) * res_all, dim=-1)
+                mixed = torch.einsum("nk,nkc->nc", gate, lt_all)
+                nll = float(torch.nn.functional.cross_entropy(mixed, yt_all).item())
+                if nll < best_nll - 1e-9:
+                    best_nll = nll
+                    best_scale = float(s)
+        else:
+            yp_all = torch.from_numpy(np.concatenate(oof_y_prob, axis=0)).clamp(
+                min=1e-12
+            )
+            for s in _MLP_RESIDUAL_SCALES:
+                gate = torch.softmax(lin_all + float(s) * res_all, dim=-1)
+                mix = torch.sum(gate * yp_all, dim=-1).clamp(min=1e-12)
+                nll = float((-torch.log(mix).mean()).item())
+                if nll < best_nll - 1e-9:
+                    best_nll = nll
+                    best_scale = float(s)
+    return best_scale
 
 
 def _fit_fold_temperatures(
@@ -806,6 +1114,108 @@ def _fit_hybrid_alpha_t(
     return best_a, best_t
 
 
+def _fit_fold_gate_model(
+    *,
+    ref_charts: Sequence[datasets.SelectionChart],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    chart_uncal_probs: Sequence[Sequence[np.ndarray]],
+    chart_feats: Sequence[np.ndarray],
+    tr_idx: Sequence[int],
+    x_tr_scaled: np.ndarray,
+    prior_bias: torch.Tensor,
+    l2_reg: float,
+    use_sum_l2: bool,
+    blend_mode: str,
+    temp_scale: bool,
+    temps: Sequence[float],
+    use_mlp: bool = False,
+    mlp_hidden_dim: int = 32,
+    mlp_dropout: float = 0.25,
+    mlp_residual_scale: float | None = None,
+    seed: int = 42,
+    tr_targets: np.ndarray | None = None,
+    y_tr_prob: np.ndarray | None = None,
+    tr_logp: np.ndarray | None = None,
+) -> _FoldGateModel:
+    """Fit one fold's linear or zero-init residual-MLP meta-router gate."""
+    if blend_mode == "logits":
+        logp_arr = (
+            _collect_fold_logp_inputs(per_chart_model_logits, tr_idx, temps)
+            if tr_logp is None
+            else tr_logp
+        )
+        tgt_arr = (
+            np.concatenate([ref_charts[i].arrow_codes for i in tr_idx], axis=0)
+            if tr_targets is None
+            else tr_targets
+        )
+        w_np, b_np = _fit_fold_logp_linear_meta_router(
+            x_tr_scaled, logp_arr, tgt_arr, prior_bias, l2_reg
+        )
+        y_arr: np.ndarray | None = None
+    else:
+        y_arr = (
+            _collect_fold_prob_targets(
+                ref_charts,
+                per_chart_model_logits,
+                chart_uncal_probs,
+                tr_idx,
+                temps if temp_scale else None,
+            )
+            if y_tr_prob is None
+            else y_tr_prob
+        )
+        w_np, b_np = _fit_fold_linear_meta_router(
+            x_tr_scaled,
+            y_arr,
+            prior_bias,
+            l2_reg,
+            use_sum_l2=use_sum_l2,
+        )
+        logp_arr = None
+        tgt_arr = None
+
+    if not use_mlp:
+        return _FoldGateModel(w=w_np, b=b_np, mlp=None, residual_scale=0.0)
+
+    res_scale = (
+        float(mlp_residual_scale)
+        if mlp_residual_scale is not None
+        else _select_mlp_residual_scale_inner_cv(
+            ref_charts=ref_charts,
+            per_chart_model_logits=per_chart_model_logits,
+            chart_uncal_probs=chart_uncal_probs,
+            chart_feats=chart_feats,
+            tr_idx=tr_idx,
+            prior_bias=prior_bias,
+            l2_reg=l2_reg,
+            use_sum_l2=use_sum_l2,
+            blend_mode=blend_mode,
+            temp_scale=temp_scale,
+            mlp_hidden_dim=mlp_hidden_dim,
+            mlp_dropout=mlp_dropout,
+            seed=seed,
+        )
+    )
+    if res_scale == 0.0:
+        return _FoldGateModel(w=w_np, b=b_np, mlp=None, residual_scale=0.0)
+
+    mlp = _fit_residual_mlp_module(
+        x_tr_scaled,
+        w_np,
+        b_np,
+        y_tr_np=y_arr,
+        logp_tr_np=logp_arr,
+        targets_np=tgt_arr,
+        hidden_dim=mlp_hidden_dim,
+        dropout=mlp_dropout,
+        l2_reg=l2_reg,
+        epochs=60,
+        seed=seed,
+    )
+    return _FoldGateModel(w=w_np, b=b_np, mlp=mlp, residual_scale=res_scale)
+
+
 def _eval_hybrid_meta_router_fold(
     ref_charts: Sequence[datasets.SelectionChart],
     per_chart_model_logits: Sequence[Sequence[np.ndarray]],
@@ -816,6 +1226,12 @@ def _eval_hybrid_meta_router_fold(
     prior_bias: torch.Tensor,
     l2_reg: float,
     rich_features: bool,
+    *,
+    mlp: bool = False,
+    mlp_hidden_dim: int = 32,
+    mlp_dropout: float = 0.25,
+    mlp_residual_scale: float | None = None,
+    seed: int = 42,
 ) -> tuple[dict[int, np.ndarray], list[float], dict[str, float]]:
     """Run one outer fold of Hybrid Prob + Calibrated-LogP + inner-CV T_ens."""
     n_models = int(prior_bias.shape[0])
@@ -830,12 +1246,47 @@ def _eval_hybrid_meta_router_fold(
     y_tr_prob = _collect_fold_prob_targets(
         ref_charts, per_chart_model_logits, chart_uncal_probs, tr_idx, None
     )
-    w_p, b_p = _fit_fold_linear_meta_router(
-        x_tr_scaled, y_tr_prob, prior_bias, l2_reg, use_sum_l2=bool(rich_features)
+    gate_model_p = _fit_fold_gate_model(
+        ref_charts=ref_charts,
+        per_chart_model_logits=per_chart_model_logits,
+        chart_uncal_probs=chart_uncal_probs,
+        chart_feats=chart_feats,
+        tr_idx=tr_idx,
+        x_tr_scaled=x_tr_scaled,
+        prior_bias=prior_bias,
+        l2_reg=l2_reg,
+        use_sum_l2=bool(rich_features),
+        blend_mode="probs",
+        temp_scale=False,
+        temps=[1.0] * n_models,
+        use_mlp=mlp,
+        mlp_hidden_dim=mlp_hidden_dim,
+        mlp_dropout=mlp_dropout,
+        mlp_residual_scale=mlp_residual_scale,
+        seed=seed,
+        y_tr_prob=y_tr_prob,
     )
     tr_logp = _collect_fold_logp_inputs(per_chart_model_logits, tr_idx, temps)
-    w_l, b_l = _fit_fold_logp_linear_meta_router(
-        x_tr_scaled, tr_logp, tr_targets, prior_bias, l2_reg
+    gate_model_l = _fit_fold_gate_model(
+        ref_charts=ref_charts,
+        per_chart_model_logits=per_chart_model_logits,
+        chart_uncal_probs=chart_uncal_probs,
+        chart_feats=chart_feats,
+        tr_idx=tr_idx,
+        x_tr_scaled=x_tr_scaled,
+        prior_bias=prior_bias,
+        l2_reg=l2_reg,
+        use_sum_l2=bool(rich_features),
+        blend_mode="logits",
+        temp_scale=True,
+        temps=temps,
+        use_mlp=mlp,
+        mlp_hidden_dim=mlp_hidden_dim,
+        mlp_dropout=mlp_dropout,
+        mlp_residual_scale=mlp_residual_scale,
+        seed=seed + 100,
+        tr_targets=tr_targets,
+        tr_logp=tr_logp,
     )
 
     tr_songs = sorted({ref_charts[i].song_key for i in tr_idx})
@@ -864,21 +1315,60 @@ def _eval_hybrid_meta_router_fold(
             in_y_prob = _collect_fold_prob_targets(
                 ref_charts, per_chart_model_logits, chart_uncal_probs, in_tr, None
             )
-            in_wp, in_bp = _fit_fold_linear_meta_router(
-                in_x_scaled,
-                in_y_prob,
-                prior_bias,
-                l2_reg,
+            in_gate_p = _fit_fold_gate_model(
+                ref_charts=ref_charts,
+                per_chart_model_logits=per_chart_model_logits,
+                chart_uncal_probs=chart_uncal_probs,
+                chart_feats=chart_feats,
+                tr_idx=in_tr,
+                x_tr_scaled=in_x_scaled,
+                prior_bias=prior_bias,
+                l2_reg=l2_reg,
                 use_sum_l2=bool(rich_features),
+                blend_mode="probs",
+                temp_scale=False,
+                temps=[1.0] * n_models,
+                use_mlp=mlp,
+                mlp_hidden_dim=mlp_hidden_dim,
+                mlp_dropout=mlp_dropout,
+                mlp_residual_scale=(
+                    gate_model_p.residual_scale
+                    if mlp_residual_scale is None
+                    else mlp_residual_scale
+                ),
+                seed=seed + in_f + 1,
+                y_tr_prob=in_y_prob,
             )
             in_logp = _collect_fold_logp_inputs(per_chart_model_logits, in_tr, in_temps)
-            in_wl, in_bl = _fit_fold_logp_linear_meta_router(
-                in_x_scaled, in_logp, in_targets, prior_bias, l2_reg
+            in_gate_l = _fit_fold_gate_model(
+                ref_charts=ref_charts,
+                per_chart_model_logits=per_chart_model_logits,
+                chart_uncal_probs=chart_uncal_probs,
+                chart_feats=chart_feats,
+                tr_idx=in_tr,
+                x_tr_scaled=in_x_scaled,
+                prior_bias=prior_bias,
+                l2_reg=l2_reg,
+                use_sum_l2=bool(rich_features),
+                blend_mode="logits",
+                temp_scale=True,
+                temps=in_temps,
+                use_mlp=mlp,
+                mlp_hidden_dim=mlp_hidden_dim,
+                mlp_dropout=mlp_dropout,
+                mlp_residual_scale=(
+                    gate_model_l.residual_scale
+                    if mlp_residual_scale is None
+                    else mlp_residual_scale
+                ),
+                seed=seed + in_f + 101,
+                tr_targets=in_targets,
+                tr_logp=in_logp,
             )
             for ci in in_va:
                 xv = (chart_feats[ci] - in_mean) / in_std
-                gp = _predict_gate_weights(xv, in_wp, in_bp)
-                gl = _predict_gate_weights(xv, in_wl, in_bl)
+                gp = _predict_fold_gate_weights(xv, in_gate_p)
+                gl = _predict_fold_gate_weights(xv, in_gate_l)
                 sp = np.stack(chart_uncal_probs[ci], axis=1)
                 sl = np.stack(
                     [
@@ -896,8 +1386,8 @@ def _eval_hybrid_meta_router_fold(
     else:
         for ci in tr_idx:
             xv = (chart_feats[ci] - mean) / std
-            gp = _predict_gate_weights(xv, w_p, b_p)
-            gl = _predict_gate_weights(xv, w_l, b_l)
+            gp = _predict_fold_gate_weights(xv, gate_model_p)
+            gl = _predict_fold_gate_weights(xv, gate_model_l)
             sp = np.stack(chart_uncal_probs[ci], axis=1)
             sl = np.stack(
                 [
@@ -918,8 +1408,8 @@ def _eval_hybrid_meta_router_fold(
     va_out: dict[int, np.ndarray] = {}
     for ci in va_idx:
         x_va = (chart_feats[ci] - mean) / std
-        gate_p = _predict_gate_weights(x_va, w_p, b_p)
-        gate_l = _predict_gate_weights(x_va, w_l, b_l)
+        gate_p = _predict_fold_gate_weights(x_va, gate_model_p)
+        gate_l = _predict_fold_gate_weights(x_va, gate_model_l)
         stacked_p = np.stack(chart_uncal_probs[ci], axis=1)
         p_prob = np.sum(gate_p[:, :, np.newaxis] * stacked_p, axis=1)
         lp_p = np.log(np.clip(p_prob, 1e-12, 1.0))
@@ -938,10 +1428,17 @@ def _eval_hybrid_meta_router_fold(
             np.float32
         )
 
+    hybrid_meta: dict[str, float] = {
+        "alpha_logp": round(alpha_logp, 4),
+        "t_ens": round(t_ens, 4),
+    }
+    if mlp:
+        hybrid_meta["mlp_scale_prob"] = round(gate_model_p.residual_scale, 4)
+        hybrid_meta["mlp_scale_logp"] = round(gate_model_l.residual_scale, 4)
     return (
         va_out,
         [round(t_val, 4) for t_val in temps],
-        {"alpha_logp": round(alpha_logp, 4), "t_ens": round(t_ens, 4)},
+        hybrid_meta,
     )
 
 
@@ -956,25 +1453,32 @@ def evaluate_oof_meta_router(
     rich_features: bool = False,
     temp_scale: bool = False,
     hybrid: bool = False,
+    mlp: bool = False,
+    mlp_hidden_dim: int = 32,
+    mlp_dropout: float = 0.25,
+    mlp_residual_scale: float | None = None,
+    seed: int = 42,
     feature_charts: Sequence[datasets.SelectionChart] | None = None,
     dataset_config: config.SelectionDatasetConfig | None = None,
 ) -> dict[str, Any]:
-    """Evaluate a song-grouped OOF linear soft meta-router over model logits.
+    """Evaluate a song-grouped OOF soft meta-router over model logits.
 
     Strictly groups folds by ``chart.song_key`` with zero song overlap between
     train and validation folds, standardizes features on train-fold statistics
     only, optionally fits per-model scalar temperatures ``1/T_m`` on train-fold
     logits only, and fits a regularized softmax linear gate initialized at
-    ``log(prior_weights)``. When ``hybrid=True``, combines the uncalibrated
-    ``probs`` router and calibrated ``logp`` router with inner song-grouped CV
-    tuning of ``(alpha_logp, T_ens)``.
+    ``log(prior_weights)``. When ``mlp=True``, extends the linear gate with a
+    zero-init-output regularized residual 2-layer MLP tuned via inner song CV.
+    When ``hybrid=True``, combines the uncalibrated ``probs`` router and
+    calibrated ``logp`` router with inner song-grouped CV tuning of
+    ``(alpha_logp, T_ens)``.
 
     Args:
         ref_charts: Reference charts aligned with ``per_chart_model_logits``.
         per_chart_model_logits: Per-chart sequence of ``(N, 256)`` logits per model.
         prior_weights: Normalized static ensemble weights used as gate bias init.
         n_folds: Target number of song-grouped folds (capped to unique songs).
-        l2_reg: L2 regularization weight on linear gate coefficients.
+        l2_reg: L2 regularization weight on linear/MLP gate coefficients.
         blend_mode: ``"probs"`` (arithmetic probability mix) or ``"logits"``
             (geometric log-probability mix).
         rich_features: Use extended causal Klein-4 invariant step features.
@@ -982,6 +1486,13 @@ def evaluate_oof_meta_router(
             each training fold before computing blended probs/log-probs.
         hybrid: Blend uncalibrated ``probs`` + calibrated ``logp`` routers via
             inner song-grouped CV ``(alpha_logp, T_ens)``.
+        mlp: Extend linear gating head with a zero-init regularized residual
+            2-layer GELU+Dropout MLP.
+        mlp_hidden_dim: Hidden layer width of the residual MLP branch.
+        mlp_dropout: Dropout rate inside the residual MLP branch.
+        mlp_residual_scale: Optional fixed residual scaling factor (``0.0``
+            gives exact linear parity; ``None`` selects via inner song CV).
+        seed: Deterministic seed used for residual MLP training.
         feature_charts: Optional aligned charts carrying cached audio/motif
             data when computing ``rich_features``.
         dataset_config: Optional dataset config for ``rich_features`` radii and
@@ -990,8 +1501,7 @@ def evaluate_oof_meta_router(
     Returns:
         Report dict with ``micro``, ``macro``, ``by_difficulty``, ``n_folds``,
         ``n_songs``, ``l2_reg``, ``blend_mode``, ``rich_features``,
-        ``temp_scale``, ``hybrid``, and when enabled ``fold_temperatures`` and
-        ``hybrid_inner_cv_params``.
+        ``temp_scale``, ``hybrid``, ``mlp``, and optional fold diagnostics.
 
     Raises:
         ValueError: If fewer than 2 unique songs exist, ``blend_mode`` is
@@ -1044,6 +1554,7 @@ def evaluate_oof_meta_router(
     ]
     fold_temps: list[list[float]] = []
     hybrid_params: list[dict[str, float]] = []
+    fold_mlp_scales: list[float] = []
     for fold_idx in range(eff_folds):
         tr_idx = [
             i
@@ -1066,6 +1577,11 @@ def evaluate_oof_meta_router(
                 prior_bias,
                 l2_reg,
                 rich_features,
+                mlp=mlp,
+                mlp_hidden_dim=mlp_hidden_dim,
+                mlp_dropout=mlp_dropout,
+                mlp_residual_scale=mlp_residual_scale,
+                seed=int(seed) + fold_idx * 17,
             )
             fold_temps.append(f_temps)
             hybrid_params.append(h_par)
@@ -1086,34 +1602,32 @@ def evaluate_oof_meta_router(
         std = np.maximum(x_tr_np.std(axis=0, keepdims=True), 1e-6)
         x_tr_scaled = (x_tr_np - mean) / std
 
-        if blend_mode == "logits":
-            tr_logp_np = _collect_fold_logp_inputs(
-                per_chart_model_logits, tr_idx, temps
-            )
-            tr_targets = np.concatenate(
-                [ref_charts[i].arrow_codes for i in tr_idx], axis=0
-            )
-            w_np, b_np = _fit_fold_logp_linear_meta_router(
-                x_tr_scaled, tr_logp_np, tr_targets, prior_bias, l2_reg
-            )
-        else:
-            y_tr_np = _collect_fold_prob_targets(
-                ref_charts,
-                per_chart_model_logits,
-                chart_uncal_probs,
-                tr_idx,
-                temps if temp_scale else None,
-            )
-            w_np, b_np = _fit_fold_linear_meta_router(
-                x_tr_scaled,
-                y_tr_np,
-                prior_bias,
-                l2_reg,
-                use_sum_l2=bool(rich_features),
-            )
+        gate_model = _fit_fold_gate_model(
+            ref_charts=ref_charts,
+            per_chart_model_logits=per_chart_model_logits,
+            chart_uncal_probs=chart_uncal_probs,
+            chart_feats=chart_feats,
+            tr_idx=tr_idx,
+            x_tr_scaled=x_tr_scaled,
+            prior_bias=prior_bias,
+            l2_reg=l2_reg,
+            use_sum_l2=bool(rich_features),
+            blend_mode=blend_mode,
+            temp_scale=temp_scale,
+            temps=temps,
+            use_mlp=mlp,
+            mlp_hidden_dim=mlp_hidden_dim,
+            mlp_dropout=mlp_dropout,
+            mlp_residual_scale=mlp_residual_scale,
+            seed=int(seed) + fold_idx * 17,
+        )
+        if mlp:
+            fold_mlp_scales.append(round(gate_model.residual_scale, 4))
 
         for ci in va_idx:
-            gate_va = _predict_gate_weights((chart_feats[ci] - mean) / std, w_np, b_np)
+            gate_va = _predict_fold_gate_weights(
+                (chart_feats[ci] - mean) / std, gate_model
+            )
             if blend_mode == "logits":
                 stacked_l = np.stack(
                     [
@@ -1150,6 +1664,12 @@ def evaluate_oof_meta_router(
     report["rich_features"] = bool(rich_features)
     report["temp_scale"] = bool(temp_scale)
     report["hybrid"] = bool(hybrid)
+    report["mlp"] = bool(mlp)
+    if mlp:
+        report["mlp_hidden_dim"] = int(mlp_hidden_dim)
+        report["mlp_dropout"] = float(mlp_dropout)
+        if not hybrid:
+            report["fold_mlp_residual_scales"] = fold_mlp_scales
     if temp_scale or hybrid:
         report["fold_temperatures"] = fold_temps
     if hybrid:
@@ -1584,12 +2104,17 @@ def evaluate_selection_ensemble(
     k4_tta_keep_step0: bool = False,
     k4_tta_only: bool = False,
     logits_cache_dir: str | pathlib.Path = "",
+    cache_logits_only: bool = False,
     oof_meta_router: bool = False,
     meta_router_folds: int = 5,
     meta_router_l2: float = 0.01,
     meta_router_rich_features: bool = False,
     meta_router_temp_scale: bool = False,
     meta_router_hybrid: bool = False,
+    meta_router_mlp: bool = False,
+    meta_router_mlp_hidden: int = 32,
+    meta_router_mlp_dropout: float = 0.25,
+    meta_router_mlp_residual_scale: float | None = None,
 ) -> dict[str, Any]:
     """Load checkpoints and run teacher-forced + free-run ensemble evaluation.
 
@@ -1617,6 +2142,9 @@ def evaluate_selection_ensemble(
             single-view ``oof_meta_router`` solves.
         logits_cache_dir: Optional directory for caching per-model chart logits
             (``.npz``) keyed by checkpoint fingerprint, split, charts, and TTA.
+        cache_logits_only: When True (requires ``logits_cache_dir``), populate
+            missing per-model ``.npz`` caches one by one and return early without
+            running OOF meta-router or ensemble blending.
         oof_meta_router: When True, also evaluate a song-grouped OOF linear
             soft meta-router under ``report["oof_meta_router"]`` (and
             ``report["k4_tta_oof_meta_router"]`` when ``k4_tta=True``).
@@ -1628,16 +2156,32 @@ def evaluate_selection_ensemble(
             inside each train fold before OOF meta-router blending.
         meta_router_hybrid: Blend uncalibrated ``probs`` and calibrated ``logp``
             meta-routers with inner song-grouped CV ``(alpha_logp, T_ens)``.
+        meta_router_mlp: Extend linear gating head with a regularized zero-init
+            residual 2-layer GELU+Dropout MLP.
+        meta_router_mlp_hidden: Hidden width for the residual MLP branch.
+        meta_router_mlp_dropout: Dropout probability for the residual MLP branch.
+        meta_router_mlp_residual_scale: Optional fixed residual MLP scale
+            (``0.0`` gives exact linear parity; ``None`` uses inner song CV).
 
     Returns:
         Nested evaluation report dictionary.
+
+    Raises:
+        ValueError: If ``cache_logits_only=True`` without ``logits_cache_dir``.
     """
+    cache_root = (
+        pathlib.Path(logits_cache_dir) if str(logits_cache_dir).strip() else None
+    )
+    if cache_logits_only and cache_root is None:
+        raise ValueError("cache_logits_only requires non-empty logits_cache_dir")
+
     norm_weights = _normalize_weights(len(checkpoint_paths), weights)
     target_device = (
         runtime.resolve_device(device) if isinstance(device, str) else device
     )
+    eff_freerun = bool(include_freerun and not cache_logits_only)
     loaded: list[tuple[nn.Module, config.SelectionExperimentConfig]] | None = None
-    if include_freerun:
+    if eff_freerun:
         loaded = [
             models.load_selection_checkpoint(p, device="cpu")[:2]
             for p in checkpoint_paths
@@ -1655,7 +2199,7 @@ def evaluate_selection_ensemble(
     n_charts = len(ref_charts)
     feature_charts: Sequence[datasets.SelectionChart] | None = None
     feature_ds_cfg: config.SelectionDatasetConfig | None = None
-    if oof_meta_router and meta_router_rich_features:
+    if (not cache_logits_only) and oof_meta_router and meta_router_rich_features:
         feature_charts, feature_ds_cfg = _pick_rich_feature_source(
             experiments, charts_by_model
         )
@@ -1663,13 +2207,12 @@ def evaluate_selection_ensemble(
     eff_k4_only = bool(k4_tta and k4_tta_only)
     need_single = not eff_k4_only
     need_k4 = bool(k4_tta)
-    cache_root = (
-        pathlib.Path(logits_cache_dir) if str(logits_cache_dir).strip() else None
-    )
     chart_sig = _chart_keys_signature(ref_charts) if cache_root is not None else ""
 
     per_model_single: list[list[np.ndarray]] = []
     per_model_k4: list[list[np.ndarray]] = []
+    cache_written = 0
+    cache_hits = 0
 
     for m_idx, ckpt_path in enumerate(checkpoint_paths):
         exp_m = experiments[m_idx]
@@ -1710,6 +2253,10 @@ def evaluate_selection_ensemble(
             if k4_path is not None
             else None
         )
+        if s_logits is not None:
+            cache_hits += 1
+        if k4_logits is not None:
+            cache_hits += 1
 
         miss_single = need_single and s_logits is None
         miss_k4 = need_k4 and k4_logits is None
@@ -1741,18 +2288,21 @@ def evaluate_selection_ensemble(
                 s_logits = comp_single
                 if s_path is not None:
                     _save_cached_model_logits(s_path, s_logits)
+                    cache_written += 1
             if miss_k4:
                 assert comp_k4 is not None
                 k4_logits = comp_k4
                 if k4_path is not None:
                     _save_cached_model_logits(k4_path, k4_logits)
+                    cache_written += 1
 
-        if need_single:
-            assert s_logits is not None
-            per_model_single.append(s_logits)
-        if need_k4:
-            assert k4_logits is not None
-            per_model_k4.append(k4_logits)
+        if not cache_logits_only:
+            if need_single:
+                assert s_logits is not None
+                per_model_single.append(s_logits)
+            if need_k4:
+                assert k4_logits is not None
+                per_model_k4.append(k4_logits)
 
     report: dict[str, Any] = {
         "checkpoints": [str(p) for p in checkpoint_paths],
@@ -1761,6 +2311,13 @@ def evaluate_selection_ensemble(
         "split": split,
         "model_types": [exp.model.model_type for exp in experiments],
     }
+    if cache_logits_only:
+        report["cache_logits_only"] = True
+        report["logits_cache_dir"] = str(cache_root)
+        report["n_charts"] = n_charts
+        report["n_cached_written"] = cache_written
+        report["n_cached_hits"] = cache_hits
+        return report
 
     if need_single:
         raw_logits = _transpose_model_major_logits(per_model_single, n_charts)
@@ -1784,6 +2341,11 @@ def evaluate_selection_ensemble(
                 rich_features=meta_router_rich_features,
                 temp_scale=meta_router_temp_scale,
                 hybrid=meta_router_hybrid,
+                mlp=meta_router_mlp,
+                mlp_hidden_dim=meta_router_mlp_hidden,
+                mlp_dropout=meta_router_mlp_dropout,
+                mlp_residual_scale=meta_router_mlp_residual_scale,
+                seed=seed,
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
             )
@@ -1810,11 +2372,16 @@ def evaluate_selection_ensemble(
                 rich_features=meta_router_rich_features,
                 temp_scale=meta_router_temp_scale,
                 hybrid=meta_router_hybrid,
+                mlp=meta_router_mlp,
+                mlp_hidden_dim=meta_router_mlp_hidden,
+                mlp_dropout=meta_router_mlp_dropout,
+                mlp_residual_scale=meta_router_mlp_residual_scale,
+                seed=seed,
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
             )
 
-    if include_freerun:
+    if eff_freerun:
         assert loaded is not None
         for mdl_m, _ in loaded:
             mdl_m.to(target_device)
@@ -1857,13 +2424,31 @@ def main(argv: list[str] | None = None) -> int:
         k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
         k4_tta_only=bool(args.k4_tta_only),
         logits_cache_dir=args.logits_cache_dir,
+        cache_logits_only=bool(args.cache_logits_only),
         oof_meta_router=bool(args.oof_meta_router),
         meta_router_folds=args.meta_router_folds,
         meta_router_l2=args.meta_router_l2,
         meta_router_rich_features=bool(args.meta_router_rich_features),
         meta_router_temp_scale=bool(args.meta_router_temp_scale),
         meta_router_hybrid=bool(args.meta_router_hybrid),
+        meta_router_mlp=bool(args.meta_router_mlp),
+        meta_router_mlp_hidden=args.meta_router_mlp_hidden,
+        meta_router_mlp_dropout=args.meta_router_mlp_dropout,
     )
+    if report.get("cache_logits_only"):
+        print(
+            f"[selection ensemble] cache_logits_only dir={report['logits_cache_dir']} "
+            f"split={report['split']} charts={report['n_charts']} "
+            f"written={report['n_cached_written']} hits={report['n_cached_hits']}",
+            flush=True,
+        )
+        if args.output_json:
+            out_path = pathlib.Path(args.output_json)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with out_path.open("w", encoding="utf-8") as handle:
+                json.dump(report, handle, indent=2)
+                handle.write("\n")
+        return 0
     summary_src = report.get("eval", report.get("k4_tta", {}))
     summary_micro = summary_src.get("micro", {"n_charts": 0, "n_steps": 0})
     print(
@@ -1925,6 +2510,8 @@ def main(argv: list[str] | None = None) -> int:
                 tags.append("hybrid")
             elif report[key].get("temp_scale"):
                 tags.append("T")
+            if report[key].get("mlp"):
+                tags.append("mlp")
             tag_str = f" [{'+'.join(tags)}]" if tags else ""
             print(
                 f"  {label}{tag_str} ({report[key]['n_folds']}f/"
