@@ -783,6 +783,41 @@ def gather_step_audio_windows(
     return out
 
 
+def gather_ddcl_mert_pooled_windows(
+    song_audio: np.ndarray,
+    times_sec: np.ndarray,
+    *,
+    radius: int,
+    hop_sec: float = constants.MEL_HOP_SEC,
+) -> np.ndarray:
+    """Gather pre-pooled ``(N, 2, D)`` pre/post onset MERT means for DDCL.
+
+    Computes the exact pre-onset (``[:mid+1]``) and post-onset (``[mid:]``)
+    frame means expected by :class:`models._DdclStepMertBranch` on CPU so DDCL
+    batches transfer ``7.5x`` fewer floats per step when ``radius=7``.
+
+    Args:
+        song_audio: 100 Hz MERT feature array ``(F, D)``.
+        times_sec: Step timestamps in seconds, shape ``(N,)``.
+        radius: Frame radius around each step.
+        hop_sec: Frame hop in seconds (default ``0.01`` = 100 Hz).
+
+    Returns:
+        Array of shape ``(N, 2, *song_audio.shape[1:])`` preserving floating
+        ``song_audio.dtype``.
+    """
+    wins = gather_step_audio_windows(
+        song_audio, times_sec, radius=radius, hop_sec=hop_sec
+    )
+    out_dtype = wins.dtype
+    if wins.shape[0] == 0:
+        return np.zeros((0, 2, *wins.shape[2:]), dtype=out_dtype)
+    mid = int(wins.shape[1]) // 2
+    pre = wins[:, : mid + 1, ...].mean(axis=1, dtype=np.float32)
+    post = wins[:, mid:, ...].mean(axis=1, dtype=np.float32)
+    return np.stack([pre, post], axis=1).astype(out_dtype, copy=False)
+
+
 def corrupt_step_audio(
     step_audio: np.ndarray,
     mode: str,
@@ -873,9 +908,8 @@ def _make_song_audio_loader(
                 mmap_arr = np.load(npy_path, mmap_mode="r")
                 if mmap_arr.ndim == 2 and mmap_arr.dtype == cache_dtype:
                     return mmap_arr
-                arr = np.asarray(mmap_arr, dtype=np.float32)
-            else:
-                arr = np.asarray(np.load(npy_path), dtype=np.float32)
+                del mmap_arr
+            arr = np.asarray(np.load(npy_path), dtype=np.float32)
             if arr.ndim == 3:
                 arr = arr.mean(axis=1)
             return arr.astype(cache_dtype, copy=False)
@@ -1507,6 +1541,7 @@ def build_ddcl_step_examples(
     teacher_bundle: TeacherKdBundle | None = None,
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
+    pool_ddcl_mert: bool = True,
 ) -> dict[str, np.ndarray]:
     """Build DDCL single-step examples for specified ``step_indices`` in one chart.
 
@@ -1517,7 +1552,9 @@ def build_ddcl_step_examples(
       - ``aux`` ``(M, ctx, aux_dim)``: matching per-step aux aligned with each
         history position's predicted step ``t - ctx + 1 .. t``.
       - ``past_audio`` ``(M, K, win, ...)``: ``K`` (8) step audio windows ending
-        at step ``t`` (``[t - K + 1 .. t]``), zero-padded before step 0.
+        at step ``t`` (``[t - K + 1 .. t]``), zero-padded before step 0 (when
+        ``pool_ddcl_mert=True`` and ``audio_feature_type="mert"``, ``win=2``
+        holds ``[pre_mean, post_mean]``).
       - ``future_audio`` ``(M, K, win, ...)``: ``K`` (8) step audio windows in
         reverse order ending at step ``t`` (``[t + K - 1 .. t]``), zero-padded
         past the end of the chart.
@@ -1543,6 +1580,8 @@ def build_ddcl_step_examples(
         include_motif_v3: Include Motif v3 candidate tensors (defaults to
             ``use_motif_input and motif_version >= 3`` when ``None``).
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
+        pool_ddcl_mert: Pre-pool MERT windows to ``(2, D)`` pre/post onset
+            means when True (default) and ``audio_feature_type == "mert"``.
 
     Returns:
         Dictionary of NumPy arrays ready for :class:`DdclSelectionModel`.
@@ -1589,6 +1628,15 @@ def build_ddcl_step_examples(
     if dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE:
         song_audio = chart.load_song_audio()
         assert song_audio is not None
+        use_pooled_mert = bool(
+            pool_ddcl_mert
+            and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
+        )
+        gather_fn = (
+            gather_ddcl_mert_pooled_windows
+            if use_pooled_mert
+            else gather_step_audio_windows
+        )
         if audio_corruption == constants.GROUNDING_NONE:
             needed_set: set[int] = set()
             for t_pos in idx_arr:
@@ -1597,7 +1645,7 @@ def build_ddcl_step_examples(
                 hi = min(n - 1, t + k_steps - 1)
                 needed_set.update(range(lo, hi + 1))
             needed_sorted = np.asarray(sorted(needed_set), dtype=np.int64)
-            gathered = gather_step_audio_windows(
+            gathered = gather_fn(
                 song_audio,
                 chart.times_sec[needed_sorted],
                 radius=dataset_config.audio_radius,
@@ -1618,7 +1666,7 @@ def build_ddcl_step_examples(
                 f_idx = [pos_map[s] for s in range(f_end, t - 1, -1)]
                 future_audio[row_i, k_steps - f_len :] = gathered[f_idx]
         else:
-            all_step_audio = gather_step_audio_windows(
+            all_step_audio = gather_fn(
                 song_audio,
                 chart.times_sec,
                 radius=dataset_config.audio_radius,
@@ -1694,6 +1742,7 @@ def sample_ddcl_batch(
     teacher_bundle: TeacherKdBundle | None = None,
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
+    pool_ddcl_mert: bool = True,
 ) -> dict[str, np.ndarray]:
     """Sample a mini-batch of DDCL step-selection training targets across charts.
 
@@ -1707,6 +1756,7 @@ def sample_ddcl_batch(
         teacher_bundle: Optional offline teacher KD bundle for distillation.
         include_motif_v3: Include Motif v3 candidate tensors.
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
+        pool_ddcl_mert: Pre-pool MERT windows to ``(2, D)`` when True.
 
     Returns:
         Concatenated batch dictionary for :class:`DdclSelectionModel`.
@@ -1738,6 +1788,7 @@ def sample_ddcl_batch(
                 teacher_bundle=teacher_bundle,
                 include_motif_v3=include_motif_v3,
                 motif_v3_top_k=motif_v3_top_k,
+                pool_ddcl_mert=pool_ddcl_mert,
             )
         )
 

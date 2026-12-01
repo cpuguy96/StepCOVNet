@@ -573,16 +573,24 @@ class _DdclStepMertBranch(nn.Module):
     def forward(self, audio_seq: torch.Tensor) -> torch.Tensor:
         """Pool pre/post halves of each step's MERT window and run a 2-layer LSTM.
 
+        Supports both raw ``(B, K, W, D)`` step windows and pre-pooled
+        ``(B, K, 2, D)`` ``[pre_mean, post_mean]`` tensors.
+
         Args:
-            audio_seq: Step-aligned MERT windows ``(B, K, W, D)``.
+            audio_seq: Step-aligned MERT windows ``(B, K, W, D)`` or pre-pooled
+                ``(B, K, 2, D)``.
 
         Returns:
             Final LSTM hidden state ``(B, hidden_dim)``.
         """
         win_len = int(audio_seq.shape[2])
-        mid = win_len // 2
-        pre_mean = audio_seq[:, :, : mid + 1, :].mean(dim=2)
-        post_mean = audio_seq[:, :, mid:, :].mean(dim=2)
+        if win_len == 2:
+            pre_mean = audio_seq[:, :, 0, :]
+            post_mean = audio_seq[:, :, 1, :]
+        else:
+            mid = win_len // 2
+            pre_mean = audio_seq[:, :, : mid + 1, :].mean(dim=2)
+            post_mean = audio_seq[:, :, mid:, :].mean(dim=2)
         pooled = torch.cat([self.norm(pre_mean), self.norm(post_mean)], dim=-1)
         x = self.in_drop(nn_func.gelu(self.proj(pooled)))
         out, _ = self.lstm(x)

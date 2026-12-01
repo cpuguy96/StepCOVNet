@@ -1094,9 +1094,17 @@ def _init_ensemble_member_state(
     ):
         song_audio = chart.load_song_audio()
         assert song_audio is not None
-        step_audio_full = datasets.gather_step_audio_windows(
-            song_audio, chart.times_sec, radius=ds.audio_radius
-        )
+        if (
+            mc.model_type == constants.MODEL_TYPE_DDCL
+            and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+        ):
+            step_audio_full = datasets.gather_ddcl_mert_pooled_windows(
+                song_audio, chart.times_sec, radius=ds.audio_radius
+            )
+        else:
+            step_audio_full = datasets.gather_step_audio_windows(
+                song_audio, chart.times_sec, radius=ds.audio_radius
+            )
     pre_audio_ctx: torch.Tensor | None = None
     if (
         mc.model_type == constants.MODEL_TYPE_ITGPT
@@ -1498,9 +1506,17 @@ def generate_chart_autoregressive(
     if use_step_audio:
         song_audio = chart.load_song_audio()
         assert song_audio is not None
-        step_audio_full = datasets.gather_step_audio_windows(
-            song_audio, chart.times_sec, radius=ds.audio_radius
-        )
+        if (
+            mc.model_type == constants.MODEL_TYPE_DDCL
+            and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+        ):
+            step_audio_full = datasets.gather_ddcl_mert_pooled_windows(
+                song_audio, chart.times_sec, radius=ds.audio_radius
+            )
+        else:
+            step_audio_full = datasets.gather_step_audio_windows(
+                song_audio, chart.times_sec, radius=ds.audio_radius
+            )
 
     generated: list[int] = []
     holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
