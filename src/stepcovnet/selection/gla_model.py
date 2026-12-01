@@ -1,4 +1,4 @@
-"""4th selection model family: Chunked GLA + Local Attention hybrid & K4 head.
+"""4th and 5th selection model families: GLA Hybrid and K4 Regular-Rep GLA.
 
 Provides:
 - :class:`K4EquivariantLinear`: Exact Klein-4 regular-representation layer.
@@ -12,6 +12,9 @@ Provides:
 - :class:`GlaHybridSelectionModel`: 2:1 GLA/LocalAttn sequence selection model
   matching the :class:`stepcovnet.selection.models.ItgptSelectionModel` forward
   contract cleanly with ``BiAudio``, ``MotifV3``, and ``FullSongCausalMemory``.
+- :class:`K4StreamGlaSelectionModel`: 5th orthogonal family operating on 4
+  exact Klein-4 regular-representation streams ``(B, L, 4, D_g)`` with
+  cross-stream :class:`K4EquivariantLinear` FFNs and :class:`K4EquivariantHead`.
 """
 
 from __future__ import annotations
@@ -513,7 +516,505 @@ class LocalCausalAttentionBlock(_CausalHybridBlock):
         )
 
 
-class GlaHybridSelectionModel(nn.Module):
+def _resolve_divisor_heads(requested_heads: int, width: int) -> int:
+    """Return the largest head count <= ``requested_heads`` dividing ``width``."""
+    h = max(1, min(int(requested_heads), int(width)))
+    while width % h != 0:
+        h -= 1
+    return h
+
+
+def build_aux_k4_perm_table(
+    aux_dim: int,
+    *,
+    hold_state_slice: tuple[int, int] | None = None,
+    panel_recency_slice: tuple[int, int] | None = None,
+    motif_slice: tuple[int, int] | None = None,
+    foot_stance_slice: tuple[int, int] | None = None,
+) -> torch.Tensor:
+    """Build exact ``(4, aux_dim)`` column-permutation lookup matching ``mirror_aux``.
+
+    Row ``m in {0, 1, 2, 3}`` yields the source aux indices for Klein-4
+    symmetry ``m`` (identity, L<->R, D<->U, 180-deg rotation) bit-for-bit
+    identically to :meth:`stepcovnet.selection.trainers._K4BatchMirror.mirror_aux`.
+    """
+    dim = int(aux_dim)
+    rows: list[list[int]] = []
+    for mode in constants.MIRROR_MODES:
+        perm = list(range(dim))
+        p_perm = constants.MIRROR_PANEL_PERMS[mode]
+        b_perm = [
+            p * constants.N_PANEL_STATES + s
+            for p in p_perm
+            for s in range(constants.N_PANEL_STATES)
+        ]
+        if hold_state_slice is not None:
+            lo, hi = hold_state_slice
+            perm[lo:hi] = [lo + p for p in p_perm]
+        if panel_recency_slice is not None:
+            lo, hi = panel_recency_slice
+            perm[lo:hi] = [lo + p for p in p_perm]
+        if motif_slice is not None:
+            lo, hi = motif_slice
+            perm[lo + 3 : lo + 19] = [lo + 3 + idx for idx in b_perm]
+            perm[lo + 19 : lo + 35] = [lo + 19 + idx for idx in b_perm]
+            if (hi - lo) >= constants.MOTIF_V2_FEATURE_DIM:
+                perm[lo + 48 : lo + 64] = [lo + 48 + idx for idx in b_perm]
+                perm[lo + 64 : lo + 80] = [lo + 64 + idx for idx in b_perm]
+        if foot_stance_slice is not None:
+            lo, _ = foot_stance_slice
+            l_src = [lo + 3 + p for p in p_perm]
+            r_src = [lo + 7 + p for p in p_perm]
+            if mode in (1, 3):
+                perm[lo] = lo + 1
+                perm[lo + 1] = lo
+                perm[lo + 3 : lo + 7] = r_src
+                perm[lo + 7 : lo + 11] = l_src
+            else:
+                perm[lo + 3 : lo + 7] = l_src
+                perm[lo + 7 : lo + 11] = r_src
+        rows.append(perm)
+    return torch.tensor(rows, dtype=torch.long)
+
+
+def build_cand_k4_perm_table(cand_dim: int) -> torch.Tensor:
+    """Build exact ``(4, cand_dim)`` column-permutation lookup for Motif v3 candidates."""
+    dim = int(cand_dim)
+    rows: list[list[int]] = []
+    for mode in constants.MIRROR_MODES:
+        perm = list(range(dim))
+        if dim >= constants.MOTIF_V3_CAND_DIM:
+            p_perm = constants.MIRROR_PANEL_PERMS[mode]
+            b_perm = [
+                p * constants.N_PANEL_STATES + s
+                for p in p_perm
+                for s in range(constants.N_PANEL_STATES)
+            ]
+            perm[22:38] = [22 + idx for idx in b_perm]
+            perm[39:55] = [39 + idx for idx in b_perm]
+        rows.append(perm)
+    return torch.tensor(rows, dtype=torch.long)
+
+
+class _K4HybridBlock(nn.Module):
+    """Causal per-stream GLA/LocalAttn + cross-stream K4-equivariant FFN block."""
+
+    def __init__(
+        self,
+        stream_dim: int,
+        mixer: ChunkedGatedLinearAttention | _LocalCausalAttention,
+        *,
+        dropout: float = 0.0,
+        use_film: bool = True,
+        ff_mult: int = 4,
+    ) -> None:
+        super().__init__()
+        self.stream_dim = int(stream_dim)
+        self.use_film = bool(use_film)
+        self.norm1 = itgpt_tx.ItgptRmsNorm(self.stream_dim)
+        self.film1: models._FiLMLayer | None = (
+            models._FiLMLayer(self.stream_dim) if self.use_film else None
+        )
+        self.mixer = mixer
+        self.norm2 = itgpt_tx.ItgptRmsNorm(self.stream_dim)
+        self.film2: models._FiLMLayer | None = (
+            models._FiLMLayer(self.stream_dim) if self.use_film else None
+        )
+        ff_hidden = max(self.stream_dim, int(ff_mult) * self.stream_dim)
+        self.ffn_in = K4EquivariantLinear(self.stream_dim, ff_hidden, bias=False)
+        self.ffn_drop1 = nn.Dropout(float(dropout))
+        self.ffn_out = K4EquivariantLinear(ff_hidden, self.stream_dim, bias=False)
+        self.ffn_drop2 = nn.Dropout(float(dropout))
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        cond: torch.Tensor | None = None,
+        *,
+        valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Transform ``(B, L, 4, D_g)`` equivariantly and causally."""
+        b, seq_len, n_g, d_g = x.shape
+        if seq_len == 0:
+            return x
+        h_in = (
+            self.film1(x, cond) if (self.film1 is not None and cond is not None) else x
+        )
+        h_flat = self.norm1(h_in).transpose(1, 2).reshape(b * n_g, seq_len, d_g)
+        vm_flat = (
+            valid_mask.unsqueeze(1).expand(b, n_g, seq_len).reshape(b * n_g, seq_len)
+            if valid_mask is not None
+            else None
+        )
+        mix = (
+            self.mixer(h_flat, valid_mask=vm_flat)
+            .view(b, n_g, seq_len, d_g)
+            .transpose(1, 2)
+        )
+        x = x + mix
+        h_ff = (
+            self.film2(x, cond) if (self.film2 is not None and cond is not None) else x
+        )
+        ff_out = self.ffn_drop2(
+            self.ffn_out(self.ffn_drop1(nn_func.silu(self.ffn_in(self.norm2(h_ff)))))
+        )
+        return x + ff_out
+
+
+class _BaseGlaSelectionModel(nn.Module):
+    """Shared non-autoregressive audio, BiAudio, Motif v3, and memory plumbing."""
+
+    audio_aux_idx: torch.Tensor
+    bag_table: torch.Tensor
+
+    def _init_shared_audio_and_heads(
+        self,
+        *,
+        aux_dim: int,
+        audio_feature_type: str,
+        context_len: int,
+        audio_radius: int,
+        d_model: int,
+        n_heads: int,
+        n_audio_layers: int,
+        cnn_hidden: int,
+        dropout: float,
+        audio_dropout: float,
+        use_rvq: bool,
+        rvq_num_quantizers: int,
+        rvq_codebook_size: int,
+        rvq_commitment_weight: float,
+        use_small_audio_encoder: bool,
+        use_mert_attack_sustain: bool,
+        use_abs_pos: bool,
+        use_aligned_audio_fusion: bool,
+        use_aux_head_skip: bool,
+        aux_head_skip_dim: int,
+        audio_aux_indices: tuple[int, ...] | None,
+        mert_dim: int,
+        use_motif_v3_attention: bool,
+        use_motif_v3_pointer_copy: bool,
+        motif_v3_dim: int,
+        motif_v3_cand_dim: int,
+        use_biaudio_encoder: bool,
+        biaudio_layers: int,
+        use_causal_song_memory: bool,
+        causal_song_memory_dim: int,
+        audio_dim: int,
+        fusion_dim: int,
+        audio_heads: int,
+        head_dim_heads: int,
+    ) -> None:
+        self.aux_dim = int(aux_dim)
+        self.audio_feature_type = str(audio_feature_type)
+        self.context_len = int(context_len)
+        self.d_model = int(d_model)
+        self.n_heads = int(n_heads)
+        self.use_abs_pos = bool(use_abs_pos)
+        self.use_aligned_audio_fusion = bool(use_aligned_audio_fusion)
+        eff_audio_drop = (
+            float(audio_dropout) if float(audio_dropout) > 0.0 else float(dropout)
+        )
+
+        resolved_audio_aux = (
+            tuple(int(i) for i in audio_aux_indices)
+            if audio_aux_indices is not None
+            else tuple(range(self.aux_dim))
+        )
+        self._slice_audio_aux = resolved_audio_aux != tuple(range(self.aux_dim))
+        self.register_buffer(
+            "audio_aux_idx",
+            torch.tensor(resolved_audio_aux, dtype=torch.long),
+            persistent=False,
+        )
+        self.register_buffer(
+            "bag_table",
+            torch.from_numpy(constants.BAG_OF_ARROWS_TABLE.copy()),
+            persistent=False,
+        )
+
+        self.audio_aux_enc = models._BucketedAuxEncoder(
+            len(resolved_audio_aux), audio_dim, float(dropout)
+        )
+
+        self.has_audio = self.audio_feature_type != constants.AUDIO_TYPE_NONE
+        self.aligned_audio_norm: nn.Module | None = None
+        self.aligned_audio_proj: nn.Linear | None = None
+        self.aligned_audio_gate: nn.Parameter | None = None
+        self.aligned_audio_drop: nn.Dropout | None = None
+        if self.has_audio:
+            self.audio_encoder: models.ItgptSelectionAudioEncoder | None = (
+                models.ItgptSelectionAudioEncoder(
+                    audio_feature_type=self.audio_feature_type,
+                    d_model=audio_dim,
+                    audio_radius=audio_radius,
+                    cnn_hidden=cnn_hidden,
+                    n_heads=audio_heads,
+                    dropout=dropout,
+                    audio_dropout=eff_audio_drop,
+                    use_rvq=use_rvq,
+                    rvq_num_quantizers=rvq_num_quantizers,
+                    rvq_codebook_size=rvq_codebook_size,
+                    rvq_commitment_weight=rvq_commitment_weight,
+                    use_small_audio_encoder=use_small_audio_encoder,
+                    use_mert_attack_sustain=use_mert_attack_sustain,
+                    mert_dim=mert_dim,
+                )
+            )
+            self.audio_pos: nn.Parameter | None = (
+                nn.Parameter(torch.zeros(1, self.context_len, audio_dim))
+                if self.use_abs_pos
+                else None
+            )
+            if self.audio_pos is not None:
+                nn.init.normal_(self.audio_pos, std=0.02)
+            self.audio_drop: nn.Dropout | None = nn.Dropout(eff_audio_drop)
+            self.kv_ln: nn.Module | None = nn.LayerNorm(audio_dim)
+            self.kv_drop: nn.Dropout | None = nn.Dropout(eff_audio_drop)
+            self.audio_layers = nn.ModuleList(
+                [
+                    models._FiLMTransformerBlock(
+                        audio_dim,
+                        audio_heads,
+                        float(dropout),
+                        is_causal=False,
+                        use_film=True,
+                        max_len=max(2048, self.context_len),
+                    )
+                    for _ in range(int(n_audio_layers))
+                ]
+            )
+            if self.use_aligned_audio_fusion:
+                self.aligned_audio_norm = itgpt_tx.ItgptRmsNorm(audio_dim)
+                self.aligned_audio_proj = nn.Linear(audio_dim, fusion_dim)
+                self.aligned_audio_gate = nn.Parameter(torch.full((fusion_dim,), 0.2))
+                self.aligned_audio_drop = nn.Dropout(eff_audio_drop)
+                models._init_module(self.aligned_audio_proj)
+        else:
+            self.audio_encoder = None
+            self.audio_pos = None
+            self.audio_drop = None
+            self.kv_ln = None
+            self.kv_drop = None
+            self.audio_layers = nn.ModuleList()
+
+        self.use_aux_head_skip = bool(use_aux_head_skip)
+        self.aux_head_skip: nn.Sequential | None = None
+        if self.use_aux_head_skip:
+            skip_w = int(aux_head_skip_dim)
+            skip = nn.Sequential(
+                nn.Linear(self.aux_dim, skip_w),
+                nn.GELU(),
+                nn.Dropout(float(dropout)),
+                nn.Linear(skip_w, fusion_dim),
+                nn.LayerNorm(fusion_dim),
+            )
+            for layer in skip:
+                models._init_module(layer)
+            self.aux_head_skip = skip
+
+        self.use_biaudio_encoder = bool(use_biaudio_encoder)
+        self.biaudio_encoder: models.BidirectionalAudioRhythmEncoder | None = None
+        self.biaudio_proj: nn.Linear | None = None
+        self.biaudio_gate: nn.Parameter | None = None
+        self.biaudio_drop: nn.Dropout | None = None
+        if self.use_biaudio_encoder:
+            self.biaudio_encoder = models.BidirectionalAudioRhythmEncoder(
+                audio_aux_dim=len(resolved_audio_aux),
+                d_model=audio_dim,
+                n_heads=audio_heads,
+                n_layers=int(biaudio_layers),
+                dropout=float(dropout),
+                context_len=self.context_len,
+                extra_feat_dim=audio_dim if self.has_audio else 0,
+            )
+            self.biaudio_proj = nn.Linear(audio_dim, fusion_dim)
+            self.biaudio_gate = nn.Parameter(torch.full((fusion_dim,), 0.1))
+            self.biaudio_drop = nn.Dropout(eff_audio_drop)
+            models._init_module(self.biaudio_proj)
+
+        self.use_motif_v3_attention = bool(use_motif_v3_attention)
+        self.use_motif_v3_pointer_copy = bool(use_motif_v3_pointer_copy)
+        self.motif_v3_head: models.MotifV3CandidateHead | None = (
+            models.MotifV3CandidateHead(
+                hidden_dim=fusion_dim,
+                cand_dim=int(motif_v3_cand_dim),
+                v3_dim=int(motif_v3_dim),
+                n_heads=head_dim_heads,
+                dropout=float(dropout),
+                use_attention=self.use_motif_v3_attention,
+                use_pointer_copy=self.use_motif_v3_pointer_copy,
+            )
+            if (self.use_motif_v3_attention or self.use_motif_v3_pointer_copy)
+            else None
+        )
+
+        self.use_causal_song_memory = bool(use_causal_song_memory)
+        mem_aud_dim = (
+            len(resolved_audio_aux)
+            + (audio_dim if self.has_audio else 0)
+            + (audio_dim if self.use_biaudio_encoder else 0)
+        )
+        self.causal_song_memory_head: models.FullSongCausalMemoryHead | None = (
+            models.FullSongCausalMemoryHead(
+                hidden_dim=fusion_dim,
+                audio_rhythm_dim=mem_aud_dim,
+                mem_dim=int(causal_song_memory_dim),
+                n_heads=head_dim_heads,
+                dropout=float(dropout),
+            )
+            if self.use_causal_song_memory
+            else None
+        )
+
+    def _slice_pos(self, pos: torch.Tensor, length: int) -> torch.Tensor:
+        if length <= int(pos.shape[1]):
+            return pos[:, :length, :]
+        interp = nn_func.interpolate(
+            pos.transpose(1, 2),
+            size=length,
+            mode="linear",
+            align_corners=False,
+        )
+        return interp.transpose(1, 2)
+
+    def _apply_tok_drop(
+        self,
+        toks: torch.Tensor,
+        aux_tok: torch.Tensor,
+        tok_drop_p: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        seq_len = int(toks.shape[1])
+        if self.training and tok_drop_p > 0.0 and seq_len > 1:
+            drop_mask = torch.rand(toks.shape, device=toks.device) < float(tok_drop_p)
+            drop_mask[:, 0] = False
+            drop_mask = drop_mask & (toks != constants.START_TOKEN_ID)
+            toks = toks.masked_fill(drop_mask, constants.START_TOKEN_ID)
+            aux_tok = aux_tok.masked_fill(drop_mask.unsqueeze(-1), 0.0)
+        return toks, aux_tok
+
+    def _project_aligned_audio(
+        self,
+        audio_ctx: torch.Tensor | None,
+        seq_len: int,
+        target_dtype: torch.dtype,
+    ) -> torch.Tensor | None:
+        if not (
+            self.has_audio
+            and audio_ctx is not None
+            and self.aligned_audio_norm is not None
+            and self.aligned_audio_proj is not None
+            and self.aligned_audio_gate is not None
+            and self.aligned_audio_drop is not None
+        ):
+            return None
+        aligned_ctx = audio_ctx[:, :seq_len, :].to(target_dtype)
+        return self.aligned_audio_drop(
+            self.aligned_audio_gate.to(target_dtype)
+            * self.aligned_audio_proj(self.aligned_audio_norm(aligned_ctx))
+        )
+
+    def _compute_biaudio_fusion(
+        self,
+        aux: torch.Tensor,
+        *,
+        audio_ctx: torch.Tensor | None,
+        biaudio_ctx: torch.Tensor | None,
+        valid_mask: torch.Tensor | None,
+        seq_len: int,
+        target_dtype: torch.dtype,
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        if not (
+            self.biaudio_encoder is not None
+            and self.biaudio_proj is not None
+            and self.biaudio_gate is not None
+            and self.biaudio_drop is not None
+        ):
+            return None, None
+        b_ctx = (
+            biaudio_ctx
+            if biaudio_ctx is not None
+            else self.encode_biaudio_context(
+                aux, audio_ctx=audio_ctx, valid_mask=valid_mask
+            )
+        )
+        aligned_bi = b_ctx[:, :seq_len, :].to(target_dtype)
+        delta = self.biaudio_drop(
+            self.biaudio_gate.to(target_dtype) * self.biaudio_proj(aligned_bi)
+        )
+        return delta, b_ctx
+
+    def _build_mem_audio(
+        self,
+        aux: torch.Tensor,
+        *,
+        audio_ctx: torch.Tensor | None,
+        b_ctx_mem: torch.Tensor | None,
+        seq_len: int,
+    ) -> torch.Tensor:
+        aux_for_mem = (
+            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        )
+        mem_parts = [aux_for_mem]
+        if self.has_audio and audio_ctx is not None:
+            mem_parts.append(audio_ctx[:, :seq_len, :].to(aux_for_mem.dtype))
+        if b_ctx_mem is not None:
+            mem_parts.append(b_ctx_mem[:, :seq_len, :].to(aux_for_mem.dtype))
+        return torch.cat(mem_parts, dim=-1) if len(mem_parts) > 1 else mem_parts[0]
+
+    def encode_audio_context(
+        self,
+        step_audio: torch.Tensor,
+        aux: torch.Tensor,
+        *,
+        valid_mask: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Encode full-window audio once without observing causal hold states."""
+        assert (
+            self.audio_encoder is not None
+            and self.audio_drop is not None
+            and self.kv_ln is not None
+            and self.kv_drop is not None
+        )
+        seq_len = int(step_audio.shape[1])
+        audio_feat, vq_loss = self.audio_encoder(
+            models._match_audio_dtype(step_audio, aux.dtype)
+        )
+        aux_for_audio = (
+            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        )
+        audio_aux = self.audio_aux_enc(aux_for_audio)
+        h = audio_feat
+        if self.audio_pos is not None:
+            h = h + self._slice_pos(self.audio_pos, seq_len).to(audio_feat.dtype)
+        h = self.kv_drop(self.kv_ln(self.audio_drop(h)))
+        for block in self.audio_layers:
+            h = block(h, audio_aux, valid_mask=valid_mask)
+        return h, vq_loss
+
+    def encode_biaudio_context(
+        self,
+        aux: torch.Tensor,
+        *,
+        audio_ctx: torch.Tensor | None = None,
+        step_audio: torch.Tensor | None = None,
+        valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Encode bidirectional non-autoregressive audio-rhythm context ``(B, L, d_audio)``."""
+        assert self.biaudio_encoder is not None
+        if self.has_audio and audio_ctx is None and step_audio is not None:
+            audio_ctx, _ = self.encode_audio_context(
+                step_audio, aux, valid_mask=valid_mask
+            )
+        aux_for_audio = (
+            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
+        )
+        return self.biaudio_encoder(
+            aux_for_audio, extra_audio_feat=audio_ctx, valid_mask=valid_mask
+        )
+
+
+class GlaHybridSelectionModel(_BaseGlaSelectionModel):
     """2:1 Chunked-GLA + Sliding-Window Causal Hybrid step selection model.
 
     Matches :class:`stepcovnet.selection.models.ItgptSelectionModel`'s forward
@@ -611,37 +1112,46 @@ class GlaHybridSelectionModel(nn.Module):
         use_k4_equivariant_head: bool = False,
     ) -> None:
         super().__init__()
-        self.aux_dim = int(aux_dim)
-        self.audio_feature_type = str(audio_feature_type)
-        self.context_len = int(context_len)
-        self.d_model = int(d_model)
-        self.n_heads = int(n_heads)
         self.n_layers = max(1, int(n_layers))
         self.local_every = max(1, int(local_every))
         self.prophetnet_horizons = max(1, int(prophetnet_horizons))
-        self.use_abs_pos = bool(use_abs_pos)
-        self.use_aligned_audio_fusion = bool(use_aligned_audio_fusion)
         self.use_factored_step_input = bool(use_factored_step_input)
         self.use_k4_equivariant_head = bool(use_k4_equivariant_head)
-        eff_audio_drop = (
-            float(audio_dropout) if float(audio_dropout) > 0.0 else float(dropout)
-        )
-
-        resolved_audio_aux = (
-            tuple(int(i) for i in audio_aux_indices)
-            if audio_aux_indices is not None
-            else tuple(range(self.aux_dim))
-        )
-        self._slice_audio_aux = resolved_audio_aux != tuple(range(self.aux_dim))
-        self.register_buffer(
-            "audio_aux_idx",
-            torch.tensor(resolved_audio_aux, dtype=torch.long),
-            persistent=False,
-        )
-        self.register_buffer(
-            "bag_table",
-            torch.from_numpy(constants.BAG_OF_ARROWS_TABLE.copy()),
-            persistent=False,
+        self._init_shared_audio_and_heads(
+            aux_dim=aux_dim,
+            audio_feature_type=audio_feature_type,
+            context_len=context_len,
+            audio_radius=audio_radius,
+            d_model=d_model,
+            n_heads=n_heads,
+            n_audio_layers=n_audio_layers,
+            cnn_hidden=cnn_hidden,
+            dropout=dropout,
+            audio_dropout=audio_dropout,
+            use_rvq=use_rvq,
+            rvq_num_quantizers=rvq_num_quantizers,
+            rvq_codebook_size=rvq_codebook_size,
+            rvq_commitment_weight=rvq_commitment_weight,
+            use_small_audio_encoder=use_small_audio_encoder,
+            use_mert_attack_sustain=use_mert_attack_sustain,
+            use_abs_pos=use_abs_pos,
+            use_aligned_audio_fusion=use_aligned_audio_fusion,
+            use_aux_head_skip=use_aux_head_skip,
+            aux_head_skip_dim=aux_head_skip_dim,
+            audio_aux_indices=audio_aux_indices,
+            mert_dim=mert_dim,
+            use_motif_v3_attention=use_motif_v3_attention,
+            use_motif_v3_pointer_copy=use_motif_v3_pointer_copy,
+            motif_v3_dim=motif_v3_dim,
+            motif_v3_cand_dim=motif_v3_cand_dim,
+            use_biaudio_encoder=use_biaudio_encoder,
+            biaudio_layers=biaudio_layers,
+            use_causal_song_memory=use_causal_song_memory,
+            causal_song_memory_dim=causal_song_memory_dim,
+            audio_dim=int(d_model),
+            fusion_dim=int(d_model),
+            audio_heads=int(n_heads),
+            head_dim_heads=int(n_heads),
         )
 
         self.step_emb = nn.Embedding(constants.VOCAB_SIZE, self.d_model)
@@ -664,70 +1174,6 @@ class GlaHybridSelectionModel(nn.Module):
         self.step_aux_enc = models._BucketedAuxEncoder(
             self.aux_dim, self.d_model, float(dropout)
         )
-        self.audio_aux_enc = models._BucketedAuxEncoder(
-            len(resolved_audio_aux), self.d_model, float(dropout)
-        )
-
-        self.has_audio = self.audio_feature_type != constants.AUDIO_TYPE_NONE
-        self.aligned_audio_norm: nn.Module | None = None
-        self.aligned_audio_proj: nn.Linear | None = None
-        self.aligned_audio_gate: nn.Parameter | None = None
-        self.aligned_audio_drop: nn.Dropout | None = None
-        if self.has_audio:
-            self.audio_encoder: models.ItgptSelectionAudioEncoder | None = (
-                models.ItgptSelectionAudioEncoder(
-                    audio_feature_type=self.audio_feature_type,
-                    d_model=self.d_model,
-                    audio_radius=audio_radius,
-                    cnn_hidden=cnn_hidden,
-                    n_heads=n_heads,
-                    dropout=dropout,
-                    audio_dropout=eff_audio_drop,
-                    use_rvq=use_rvq,
-                    rvq_num_quantizers=rvq_num_quantizers,
-                    rvq_codebook_size=rvq_codebook_size,
-                    rvq_commitment_weight=rvq_commitment_weight,
-                    use_small_audio_encoder=use_small_audio_encoder,
-                    use_mert_attack_sustain=use_mert_attack_sustain,
-                    mert_dim=mert_dim,
-                )
-            )
-            self.audio_pos: nn.Parameter | None = (
-                nn.Parameter(torch.zeros(1, self.context_len, self.d_model))
-                if self.use_abs_pos
-                else None
-            )
-            if self.audio_pos is not None:
-                nn.init.normal_(self.audio_pos, std=0.02)
-            self.audio_drop: nn.Dropout | None = nn.Dropout(eff_audio_drop)
-            self.kv_ln: nn.Module | None = nn.LayerNorm(self.d_model)
-            self.kv_drop: nn.Dropout | None = nn.Dropout(eff_audio_drop)
-            self.audio_layers = nn.ModuleList(
-                [
-                    models._FiLMTransformerBlock(
-                        self.d_model,
-                        n_heads,
-                        float(dropout),
-                        is_causal=False,
-                        use_film=True,
-                        max_len=max(2048, self.context_len),
-                    )
-                    for _ in range(int(n_audio_layers))
-                ]
-            )
-            if self.use_aligned_audio_fusion:
-                self.aligned_audio_norm = itgpt_tx.ItgptRmsNorm(self.d_model)
-                self.aligned_audio_proj = nn.Linear(self.d_model, self.d_model)
-                self.aligned_audio_gate = nn.Parameter(torch.full((self.d_model,), 0.2))
-                self.aligned_audio_drop = nn.Dropout(eff_audio_drop)
-                models._init_module(self.aligned_audio_proj)
-        else:
-            self.audio_encoder = None
-            self.audio_pos = None
-            self.audio_drop = None
-            self.kv_ln = None
-            self.kv_drop = None
-            self.audio_layers = nn.ModuleList()
 
         # 2:1 GLA : LocalCausalAttention causal sequence blocks.
         self.layers = nn.ModuleList(
@@ -758,74 +1204,6 @@ class GlaHybridSelectionModel(nn.Module):
         )
 
         self.final_norm = itgpt_tx.ItgptRmsNorm(self.d_model)
-        self.use_aux_head_skip = bool(use_aux_head_skip)
-        self.aux_head_skip: nn.Sequential | None = None
-        if self.use_aux_head_skip:
-            skip_w = int(aux_head_skip_dim)
-            skip = nn.Sequential(
-                nn.Linear(self.aux_dim, skip_w),
-                nn.GELU(),
-                nn.Dropout(float(dropout)),
-                nn.Linear(skip_w, self.d_model),
-                nn.LayerNorm(self.d_model),
-            )
-            for layer in skip:
-                models._init_module(layer)
-            self.aux_head_skip = skip
-
-        self.use_biaudio_encoder = bool(use_biaudio_encoder)
-        self.biaudio_encoder: models.BidirectionalAudioRhythmEncoder | None = None
-        self.biaudio_proj: nn.Linear | None = None
-        self.biaudio_gate: nn.Parameter | None = None
-        self.biaudio_drop: nn.Dropout | None = None
-        if self.use_biaudio_encoder:
-            self.biaudio_encoder = models.BidirectionalAudioRhythmEncoder(
-                audio_aux_dim=len(resolved_audio_aux),
-                d_model=self.d_model,
-                n_heads=self.n_heads,
-                n_layers=int(biaudio_layers),
-                dropout=float(dropout),
-                context_len=self.context_len,
-                extra_feat_dim=self.d_model if self.has_audio else 0,
-            )
-            self.biaudio_proj = nn.Linear(self.d_model, self.d_model)
-            self.biaudio_gate = nn.Parameter(torch.full((self.d_model,), 0.1))
-            self.biaudio_drop = nn.Dropout(eff_audio_drop)
-            models._init_module(self.biaudio_proj)
-
-        self.use_motif_v3_attention = bool(use_motif_v3_attention)
-        self.use_motif_v3_pointer_copy = bool(use_motif_v3_pointer_copy)
-        self.motif_v3_head: models.MotifV3CandidateHead | None = (
-            models.MotifV3CandidateHead(
-                hidden_dim=self.d_model,
-                cand_dim=int(motif_v3_cand_dim),
-                v3_dim=int(motif_v3_dim),
-                n_heads=self.n_heads,
-                dropout=float(dropout),
-                use_attention=self.use_motif_v3_attention,
-                use_pointer_copy=self.use_motif_v3_pointer_copy,
-            )
-            if (self.use_motif_v3_attention or self.use_motif_v3_pointer_copy)
-            else None
-        )
-
-        self.use_causal_song_memory = bool(use_causal_song_memory)
-        mem_aud_dim = (
-            len(resolved_audio_aux)
-            + (self.d_model if self.has_audio else 0)
-            + (self.d_model if self.use_biaudio_encoder else 0)
-        )
-        self.causal_song_memory_head: models.FullSongCausalMemoryHead | None = (
-            models.FullSongCausalMemoryHead(
-                hidden_dim=self.d_model,
-                audio_rhythm_dim=mem_aud_dim,
-                mem_dim=int(causal_song_memory_dim),
-                n_heads=self.n_heads,
-                dropout=float(dropout),
-            )
-            if self.use_causal_song_memory
-            else None
-        )
 
         if self.use_k4_equivariant_head:
             stream_dim = max(8, self.d_model // 4)
@@ -845,68 +1223,6 @@ class GlaHybridSelectionModel(nn.Module):
             )
             for head in self.heads:
                 models._init_module(head)
-
-    def _slice_pos(self, pos: torch.Tensor, length: int) -> torch.Tensor:
-        if length <= int(pos.shape[1]):
-            return pos[:, :length, :]
-        interp = nn_func.interpolate(
-            pos.transpose(1, 2),
-            size=length,
-            mode="linear",
-            align_corners=False,
-        )
-        return interp.transpose(1, 2)
-
-    def encode_audio_context(
-        self,
-        step_audio: torch.Tensor,
-        aux: torch.Tensor,
-        *,
-        valid_mask: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Encode full-window audio once without observing causal hold states."""
-        assert (
-            self.audio_encoder is not None
-            and self.audio_drop is not None
-            and self.kv_ln is not None
-            and self.kv_drop is not None
-        )
-        seq_len = int(step_audio.shape[1])
-        audio_feat, vq_loss = self.audio_encoder(
-            models._match_audio_dtype(step_audio, aux.dtype)
-        )
-        aux_for_audio = (
-            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
-        )
-        audio_aux = self.audio_aux_enc(aux_for_audio)
-        h = audio_feat
-        if self.audio_pos is not None:
-            h = h + self._slice_pos(self.audio_pos, seq_len).to(audio_feat.dtype)
-        h = self.kv_drop(self.kv_ln(self.audio_drop(h)))
-        for block in self.audio_layers:
-            h = block(h, audio_aux, valid_mask=valid_mask)
-        return h, vq_loss
-
-    def encode_biaudio_context(
-        self,
-        aux: torch.Tensor,
-        *,
-        audio_ctx: torch.Tensor | None = None,
-        step_audio: torch.Tensor | None = None,
-        valid_mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Encode bidirectional non-autoregressive audio-rhythm context ``(B, L, d_model)``."""
-        assert self.biaudio_encoder is not None
-        if self.has_audio and audio_ctx is None and step_audio is not None:
-            audio_ctx, _ = self.encode_audio_context(
-                step_audio, aux, valid_mask=valid_mask
-            )
-        aux_for_audio = (
-            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
-        )
-        return self.biaudio_encoder(
-            aux_for_audio, extra_audio_feat=audio_ctx, valid_mask=valid_mask
-        )
 
     def forward(
         self,
@@ -960,12 +1276,7 @@ class GlaHybridSelectionModel(nn.Module):
 
         toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
         aux_tok = aux if step_aux is None else step_aux
-        if self.training and tok_drop_p > 0.0 and seq_len > 1:
-            drop_mask = torch.rand(toks.shape, device=toks.device) < float(tok_drop_p)
-            drop_mask[:, 0] = False
-            drop_mask = drop_mask & (toks != constants.START_TOKEN_ID)
-            toks = toks.masked_fill(drop_mask, constants.START_TOKEN_ID)
-            aux_tok = aux_tok.masked_fill(drop_mask.unsqueeze(-1), 0.0)
+        toks, aux_tok = self._apply_tok_drop(toks, aux_tok, tok_drop_p)
 
         step_aux_emb = self.step_aux_enc(aux_tok)
         tok_emb = self.step_emb(toks)
@@ -977,43 +1288,24 @@ class GlaHybridSelectionModel(nn.Module):
             h = h + self._slice_pos(self.step_pos, seq_len).to(tok_emb.dtype)
         h = self.tok_drop(self.tok_ln(h))
 
-        if (
-            self.has_audio
-            and audio_ctx is not None
-            and self.aligned_audio_norm is not None
-            and self.aligned_audio_proj is not None
-            and self.aligned_audio_gate is not None
-            and self.aligned_audio_drop is not None
-        ):
-            aligned_ctx = audio_ctx[:, :seq_len, :].to(h.dtype)
-            h = h + self.aligned_audio_drop(
-                self.aligned_audio_gate.to(h.dtype)
-                * self.aligned_audio_proj(self.aligned_audio_norm(aligned_ctx))
-            )
+        audio_delta = self._project_aligned_audio(audio_ctx, seq_len, h.dtype)
+        if audio_delta is not None:
+            h = h + audio_delta
 
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
         for block in self.layers:
             h = block(h, aux_cond, valid_mask=valid_mask)
 
-        b_ctx_mem: torch.Tensor | None = None
-        if (
-            self.biaudio_encoder is not None
-            and self.biaudio_proj is not None
-            and self.biaudio_gate is not None
-            and self.biaudio_drop is not None
-        ):
-            b_ctx = (
-                biaudio_ctx
-                if biaudio_ctx is not None
-                else self.encode_biaudio_context(
-                    aux, audio_ctx=audio_ctx, valid_mask=valid_mask
-                )
-            )
-            b_ctx_mem = b_ctx
-            aligned_bi = b_ctx[:, :seq_len, :].to(h.dtype)
-            h = h + self.biaudio_drop(
-                self.biaudio_gate.to(h.dtype) * self.biaudio_proj(aligned_bi)
-            )
+        bi_delta, b_ctx_mem = self._compute_biaudio_fusion(
+            aux,
+            audio_ctx=audio_ctx,
+            biaudio_ctx=biaudio_ctx,
+            valid_mask=valid_mask,
+            seq_len=seq_len,
+            target_dtype=h.dtype,
+        )
+        if bi_delta is not None:
+            h = h + bi_delta
 
         h = self.final_norm(h)
         if self.aux_head_skip is not None:
@@ -1031,22 +1323,369 @@ class GlaHybridSelectionModel(nn.Module):
                 h, motif_cand_feats, motif_cand_targets, motif_cand_valid
             )
         if self.causal_song_memory_head is not None:
-            aux_for_mem = (
-                aux.index_select(-1, self.audio_aux_idx)
-                if self._slice_audio_aux
-                else aux
-            )
-            mem_parts = [aux_for_mem]
-            if self.has_audio and audio_ctx is not None:
-                mem_parts.append(audio_ctx[:, :seq_len, :].to(aux_for_mem.dtype))
-            if b_ctx_mem is not None:
-                mem_parts.append(b_ctx_mem[:, :seq_len, :].to(aux_for_mem.dtype))
-            aud_for_mem = (
-                torch.cat(mem_parts, dim=-1) if len(mem_parts) > 1 else mem_parts[0]
+            aud_for_mem = self._build_mem_audio(
+                aux, audio_ctx=audio_ctx, b_ctx_mem=b_ctx_mem, seq_len=seq_len
             )
             h, mem_copy_delta, _ = self.causal_song_memory_head(
                 h, aud_for_mem, toks, valid_mask=valid_mask
             )
+            copy_delta = (
+                mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)
+            )
+
+        logits = self.heads[0](h).float()
+        if copy_delta is not None:
+            logits = logits + copy_delta
+        return {
+            "logits": logits,
+            "future_logits": future_logits,
+            "vq_loss": vq_loss,
+        }
+
+
+class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
+    """Exact Klein-4 regular-representation 4-stream GLA + LocalAttn hybrid.
+
+    Processes all four Klein-4 symmetry orientations ``(identity, L<->R, D<->U,
+    180-deg)`` simultaneously as tensor shape ``(B, L, 4, D_g)`` (where
+    ``D_g = d_model // 4``), keeping audio/BiAudio encoders at compact
+    ``d_audio = min(256, d_model)`` capacity while mixing cross-stream features
+    via :class:`K4EquivariantLinear` FFNs and :class:`K4EquivariantHead`.
+    """
+
+    k4_cls_table: torch.Tensor
+    k4_tok_table: torch.Tensor
+    aux_k4_perm: torch.Tensor
+    cand_k4_perm: torch.Tensor
+    cand_target_k4_perm: torch.Tensor
+
+    def __init__(
+        self,
+        *,
+        aux_dim: int,
+        audio_feature_type: str = constants.AUDIO_TYPE_MEL,
+        context_len: int = constants.ITGPT_CONTEXT_LEN,
+        audio_radius: int = constants.ITGPT_AUDIO_RADIUS,
+        d_model: int = 320,
+        n_heads: int = 8,
+        stream_heads: int = 4,
+        n_layers: int = 9,
+        n_audio_layers: int = 2,
+        window_size: int = 32,
+        gla_chunk_size: int = 16,
+        local_every: int = 3,
+        ff_mult: int = 4,
+        cnn_hidden: int = 32,
+        dropout: float = 0.1,
+        audio_dropout: float = 0.0,
+        use_rvq: bool = True,
+        rvq_num_quantizers: int = 4,
+        rvq_codebook_size: int = 512,
+        rvq_commitment_weight: float = 0.25,
+        use_small_audio_encoder: bool = False,
+        use_mert_attack_sustain: bool = False,
+        use_abs_pos: bool = True,
+        use_aligned_audio_fusion: bool = True,
+        use_factored_step_input: bool = True,
+        use_aux_head_skip: bool = False,
+        aux_head_skip_dim: int = 128,
+        audio_aux_indices: tuple[int, ...] | None = None,
+        hold_state_slice: tuple[int, int] | None = None,
+        panel_recency_slice: tuple[int, int] | None = None,
+        motif_slice: tuple[int, int] | None = None,
+        foot_stance_slice: tuple[int, int] | None = None,
+        prophetnet_horizons: int = 1,
+        mert_dim: int = constants.MERT_DIM,
+        use_motif_v3_attention: bool = False,
+        use_motif_v3_pointer_copy: bool = False,
+        motif_v3_dim: int = 64,
+        motif_v3_cand_dim: int = constants.MOTIF_V3_CAND_DIM,
+        use_biaudio_encoder: bool = False,
+        biaudio_layers: int = 2,
+        use_causal_song_memory: bool = False,
+        causal_song_memory_dim: int = 64,
+    ) -> None:
+        super().__init__()
+        d_model_i = int(d_model)
+        if d_model_i < 16 or d_model_i % 4 != 0:
+            raise ValueError(
+                f"d_model must be >= 16 and divisible by 4 for k4_gla, got {d_model}"
+            )
+        self.stream_dim = d_model_i // 4
+        self.stream_heads = _resolve_divisor_heads(stream_heads, self.stream_dim)
+        self.d_audio = 256 if d_model_i >= 256 else d_model_i
+        self.audio_heads = _resolve_divisor_heads(n_heads, self.d_audio)
+        self.n_layers = max(1, int(n_layers))
+        self.local_every = max(1, int(local_every))
+        self.prophetnet_horizons = max(1, int(prophetnet_horizons))
+        self.use_factored_step_input = bool(use_factored_step_input)
+        self.use_k4_equivariant_head = True
+
+        self._init_shared_audio_and_heads(
+            aux_dim=aux_dim,
+            audio_feature_type=audio_feature_type,
+            context_len=context_len,
+            audio_radius=audio_radius,
+            d_model=d_model_i,
+            n_heads=n_heads,
+            n_audio_layers=n_audio_layers,
+            cnn_hidden=cnn_hidden,
+            dropout=dropout,
+            audio_dropout=audio_dropout,
+            use_rvq=use_rvq,
+            rvq_num_quantizers=rvq_num_quantizers,
+            rvq_codebook_size=rvq_codebook_size,
+            rvq_commitment_weight=rvq_commitment_weight,
+            use_small_audio_encoder=use_small_audio_encoder,
+            use_mert_attack_sustain=use_mert_attack_sustain,
+            use_abs_pos=use_abs_pos,
+            use_aligned_audio_fusion=use_aligned_audio_fusion,
+            use_aux_head_skip=use_aux_head_skip,
+            aux_head_skip_dim=aux_head_skip_dim,
+            audio_aux_indices=audio_aux_indices,
+            mert_dim=mert_dim,
+            use_motif_v3_attention=use_motif_v3_attention,
+            use_motif_v3_pointer_copy=use_motif_v3_pointer_copy,
+            motif_v3_dim=motif_v3_dim,
+            motif_v3_cand_dim=motif_v3_cand_dim,
+            use_biaudio_encoder=use_biaudio_encoder,
+            biaudio_layers=biaudio_layers,
+            use_causal_song_memory=use_causal_song_memory,
+            causal_song_memory_dim=causal_song_memory_dim,
+            audio_dim=self.d_audio,
+            fusion_dim=self.stream_dim,
+            audio_heads=self.audio_heads,
+            head_dim_heads=self.stream_heads,
+        )
+
+        self.register_buffer(
+            "k4_cls_table",
+            torch.tensor(
+                [list(constants.MIRROR_TABLES[m]) for m in constants.MIRROR_MODES],
+                dtype=torch.long,
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
+            "k4_tok_table",
+            torch.tensor(
+                [
+                    [
+                        *constants.MIRROR_TABLES[m],
+                        constants.START_TOKEN_ID,
+                        constants.BLANK_TOKEN_ID,
+                    ]
+                    for m in constants.MIRROR_MODES
+                ],
+                dtype=torch.long,
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
+            "aux_k4_perm",
+            build_aux_k4_perm_table(
+                self.aux_dim,
+                hold_state_slice=hold_state_slice,
+                panel_recency_slice=panel_recency_slice,
+                motif_slice=motif_slice,
+                foot_stance_slice=foot_stance_slice,
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
+            "cand_k4_perm",
+            build_cand_k4_perm_table(int(motif_v3_cand_dim)),
+            persistent=False,
+        )
+        self.register_buffer(
+            "cand_target_k4_perm",
+            torch.tensor(
+                [[k ^ m for k in range(4)] for m in constants.MIRROR_MODES],
+                dtype=torch.long,
+            ),
+            persistent=False,
+        )
+
+        self.step_emb = nn.Embedding(constants.VOCAB_SIZE, self.stream_dim)
+        self.bag_proj: nn.Linear | None = (
+            nn.Linear(constants.BAG_OF_ARROWS_DIM, self.stream_dim)
+            if self.use_factored_step_input
+            else None
+        )
+        if self.bag_proj is not None:
+            models._init_module(self.bag_proj)
+        self.step_pos: nn.Parameter | None = (
+            nn.Parameter(torch.zeros(1, self.context_len, self.stream_dim))
+            if self.use_abs_pos
+            else None
+        )
+        if self.step_pos is not None:
+            nn.init.normal_(self.step_pos, std=0.02)
+        self.tok_ln = itgpt_tx.ItgptRmsNorm(self.stream_dim)
+        self.tok_drop = nn.Dropout(float(dropout))
+        self.step_aux_enc = models._BucketedAuxEncoder(
+            self.aux_dim, self.stream_dim, float(dropout)
+        )
+
+        self.layers = nn.ModuleList(
+            [
+                _K4HybridBlock(
+                    self.stream_dim,
+                    (
+                        _LocalCausalAttention(
+                            self.stream_dim,
+                            self.stream_heads,
+                            window_size=window_size,
+                            dropout=float(dropout),
+                        )
+                        if (li % self.local_every == self.local_every - 1)
+                        else ChunkedGatedLinearAttention(
+                            self.stream_dim,
+                            self.stream_heads,
+                            chunk_size=gla_chunk_size,
+                            dropout=float(dropout),
+                        )
+                    ),
+                    dropout=float(dropout),
+                    use_film=self.use_factored_step_input,
+                    ff_mult=int(ff_mult),
+                )
+                for li in range(self.n_layers)
+            ]
+        )
+        self.final_norm = itgpt_tx.ItgptRmsNorm(self.stream_dim)
+        self.heads = nn.ModuleList(
+            [
+                K4EquivariantHead(self.stream_dim)
+                for _ in range(self.prophetnet_horizons)
+            ]
+        )
+
+    def forward(
+        self,
+        prev_tokens: torch.Tensor,
+        aux: torch.Tensor,
+        *,
+        step_aux: torch.Tensor | None = None,
+        step_audio: torch.Tensor | None = None,
+        audio_ctx: torch.Tensor | None = None,
+        biaudio_ctx: torch.Tensor | None = None,
+        valid_mask: torch.Tensor | None = None,
+        audio_valid_mask: torch.Tensor | None = None,
+        return_future: bool = True,
+        tok_drop_p: float = 0.0,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
+    ) -> dict[str, Any]:
+        """Run exact K4-equivariant 4-stream GLA+LocalAttn decoder over ``(B, L)``."""
+        _ = audio_valid_mask
+        b, seq_len = int(prev_tokens.shape[0]), int(prev_tokens.shape[1])
+        vq_loss = aux.new_zeros((), dtype=torch.float32)
+
+        if self.has_audio and audio_ctx is None:
+            assert step_audio is not None
+            audio_ctx, vq_loss = self.encode_audio_context(
+                step_audio, aux, valid_mask=valid_mask
+            )
+
+        toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
+        aux_tok = aux if step_aux is None else step_aux
+        toks, aux_tok = self._apply_tok_drop(toks, aux_tok, tok_drop_p)
+
+        toks_streams = self.k4_tok_table[:, toks].permute(1, 2, 0)  # (B, L, 4)
+        aux_streams = aux_tok[:, :, self.aux_k4_perm]  # (B, L, 4, aux_dim)
+
+        step_aux_emb = self.step_aux_enc(aux_streams)
+        tok_emb = self.step_emb(toks_streams)
+        if self.bag_proj is not None:
+            bag_feat = nn_func.embedding(toks_streams, self.bag_table).to(tok_emb.dtype)
+            tok_emb = tok_emb + self.bag_proj(bag_feat)
+        h = tok_emb
+        if self.step_pos is not None:
+            h = h + self._slice_pos(self.step_pos, seq_len).unsqueeze(2).to(
+                tok_emb.dtype
+            )
+        h = self.tok_drop(self.tok_ln(h))
+
+        audio_delta = self._project_aligned_audio(audio_ctx, seq_len, h.dtype)
+        if audio_delta is not None:
+            h = h + audio_delta.unsqueeze(-2)
+
+        aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
+        for block in self.layers:
+            h = block(h, aux_cond, valid_mask=valid_mask)
+
+        bi_delta, b_ctx_mem = self._compute_biaudio_fusion(
+            aux,
+            audio_ctx=audio_ctx,
+            biaudio_ctx=biaudio_ctx,
+            valid_mask=valid_mask,
+            seq_len=seq_len,
+            target_dtype=h.dtype,
+        )
+        if bi_delta is not None:
+            h = h + bi_delta.unsqueeze(-2)
+
+        h = self.final_norm(h)
+        if self.aux_head_skip is not None:
+            h = h + self.aux_head_skip(aux_streams.to(h.dtype))
+
+        future_logits = (
+            [head(h).float() for head in self.heads[1:]]
+            if return_future and len(self.heads) > 1
+            else []
+        )
+
+        copy_delta: torch.Tensor | None = None
+        if self.motif_v3_head is not None and motif_cand_feats is not None:
+            k_cap = int(motif_cand_feats.shape[2])
+            cand_dim = int(motif_cand_feats.shape[-1])
+            cand_perm = self.cand_k4_perm[:, :cand_dim]
+            cf_streams = (
+                motif_cand_feats[..., cand_perm]
+                .permute(0, 3, 1, 2, 4)
+                .reshape(b * 4, seq_len, k_cap, cand_dim)
+            )
+            ct_streams = (
+                motif_cand_targets[..., self.cand_target_k4_perm]
+                .permute(0, 3, 1, 2, 4)
+                .reshape(b * 4, seq_len, k_cap, 4)
+                if motif_cand_targets is not None
+                else None
+            )
+            cv_streams = (
+                motif_cand_valid.unsqueeze(1)
+                .expand(b, 4, seq_len, k_cap)
+                .reshape(b * 4, seq_len, k_cap)
+                if motif_cand_valid is not None
+                else None
+            )
+            h_flat = h.permute(0, 2, 1, 3).reshape(b * 4, seq_len, self.stream_dim)
+            h_v3, raw_cd = self.motif_v3_head(
+                h_flat, cf_streams, ct_streams, cv_streams
+            )
+            h = h_v3.view(b, 4, seq_len, self.stream_dim).permute(0, 2, 1, 3)
+            if (
+                self.use_motif_v3_pointer_copy
+                and motif_cand_targets is not None
+                and k_cap > 0
+            ):
+                cd_4 = raw_cd.view(b, 4, seq_len, constants.N_ARROW_CLASSES)
+                gather_idx = self.k4_cls_table.view(
+                    1, 4, 1, constants.N_ARROW_CLASSES
+                ).expand(b, 4, seq_len, constants.N_ARROW_CLASSES)
+                copy_delta = torch.gather(cd_4, dim=-1, index=gather_idx).mean(dim=1)
+
+        if self.causal_song_memory_head is not None:
+            aud_for_mem = self._build_mem_audio(
+                aux, audio_ctx=audio_ctx, b_ctx_mem=b_ctx_mem, seq_len=seq_len
+            )
+            h_inv = h.mean(dim=-2)
+            h_mem, mem_copy_delta, _ = self.causal_song_memory_head(
+                h_inv, aud_for_mem, toks, valid_mask=valid_mask
+            )
+            h = h + (h_mem - h_inv).unsqueeze(-2)
             copy_delta = (
                 mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)
             )

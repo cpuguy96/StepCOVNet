@@ -44,13 +44,17 @@ def _make_arrow_head(in_dim: int, *, use_k4: bool) -> nn.Module:
 
 
 def is_attention_seq_model(model: nn.Module) -> bool:
-    """Return True if ``model`` is an ITGPT or GLA-hybrid sequence model."""
+    """Return True if ``model`` is an ITGPT, GLA-hybrid, or K4-GLA sequence model."""
     from stepcovnet.selection.gla_model import (  # noqa: PLC0415
         GlaHybridSelectionModel,
+        K4StreamGlaSelectionModel,
     )
 
     raw = getattr(model, "_orig_mod", model)
-    return isinstance(raw, (ItgptSelectionModel, GlaHybridSelectionModel))
+    return isinstance(
+        raw,
+        (ItgptSelectionModel, GlaHybridSelectionModel, K4StreamGlaSelectionModel),
+    )
 
 
 class MotifV3CandidateHead(nn.Module):
@@ -3236,48 +3240,60 @@ def build_selection_model(
             causal_song_memory_dim=mc.causal_song_memory_dim,
             use_k4_equivariant_head=mc.use_k4_equivariant_head,
         )
-    if mc.model_type == constants.MODEL_TYPE_GLA:
+    if mc.model_type in (constants.MODEL_TYPE_GLA, constants.MODEL_TYPE_K4_GLA):
         from stepcovnet.selection.gla_model import (  # noqa: PLC0415
             GlaHybridSelectionModel,
+            K4StreamGlaSelectionModel,
         )
 
+        shared_gla_kw: dict[str, Any] = {
+            "aux_dim": ds.aux_dim,
+            "audio_feature_type": ds.audio_feature_type,
+            "context_len": ds.context_len,
+            "audio_radius": ds.audio_radius,
+            "d_model": mc.d_model,
+            "n_heads": mc.n_heads,
+            "n_layers": mc.n_layers,
+            "n_audio_layers": mc.n_audio_layers,
+            "window_size": mc.gla_local_window,
+            "gla_chunk_size": mc.gla_chunk_size,
+            "local_every": mc.gla_local_every,
+            "cnn_hidden": mc.cnn_hidden,
+            "dropout": mc.dropout_rate,
+            "audio_dropout": mc.audio_dropout,
+            "use_rvq": mc.use_rvq,
+            "rvq_num_quantizers": mc.rvq_num_quantizers,
+            "rvq_codebook_size": mc.rvq_codebook_size,
+            "rvq_commitment_weight": mc.rvq_commitment_weight,
+            "use_small_audio_encoder": mc.use_small_audio_encoder,
+            "use_mert_attack_sustain": mc.use_mert_attack_sustain,
+            "use_abs_pos": mc.use_abs_pos,
+            "use_aligned_audio_fusion": mc.use_aligned_audio_fusion,
+            "use_factored_step_input": mc.use_factored_step_input,
+            "use_aux_head_skip": mc.use_itgpt_aux_head_skip,
+            "aux_head_skip_dim": mc.itgpt_aux_head_skip_dim,
+            "audio_aux_indices": ds.audio_aux_indices,
+            "prophetnet_horizons": mc.prophetnet_horizons,
+            "mert_dim": mc.mert_dim,
+            "use_motif_v3_attention": v3_attn,
+            "use_motif_v3_pointer_copy": v3_ptr,
+            "motif_v3_dim": mc.motif_v3_dim,
+            "motif_v3_cand_dim": v3_cand_dim,
+            "use_biaudio_encoder": mc.use_biaudio_encoder,
+            "biaudio_layers": mc.biaudio_layers,
+            "use_causal_song_memory": mc.use_causal_song_memory,
+            "causal_song_memory_dim": mc.causal_song_memory_dim,
+        }
+        if mc.model_type == constants.MODEL_TYPE_K4_GLA:
+            return K4StreamGlaSelectionModel(
+                **shared_gla_kw,
+                hold_state_slice=ds.hold_state_slice,
+                panel_recency_slice=ds.panel_recency_slice,
+                motif_slice=ds.motif_slice,
+                foot_stance_slice=ds.foot_stance_slice,
+            )
         return GlaHybridSelectionModel(
-            aux_dim=ds.aux_dim,
-            audio_feature_type=ds.audio_feature_type,
-            context_len=ds.context_len,
-            audio_radius=ds.audio_radius,
-            d_model=mc.d_model,
-            n_heads=mc.n_heads,
-            n_layers=mc.n_layers,
-            n_audio_layers=mc.n_audio_layers,
-            window_size=mc.gla_local_window,
-            gla_chunk_size=mc.gla_chunk_size,
-            local_every=mc.gla_local_every,
-            cnn_hidden=mc.cnn_hidden,
-            dropout=mc.dropout_rate,
-            audio_dropout=mc.audio_dropout,
-            use_rvq=mc.use_rvq,
-            rvq_num_quantizers=mc.rvq_num_quantizers,
-            rvq_codebook_size=mc.rvq_codebook_size,
-            rvq_commitment_weight=mc.rvq_commitment_weight,
-            use_small_audio_encoder=mc.use_small_audio_encoder,
-            use_mert_attack_sustain=mc.use_mert_attack_sustain,
-            use_abs_pos=mc.use_abs_pos,
-            use_aligned_audio_fusion=mc.use_aligned_audio_fusion,
-            use_factored_step_input=mc.use_factored_step_input,
-            use_aux_head_skip=mc.use_itgpt_aux_head_skip,
-            aux_head_skip_dim=mc.itgpt_aux_head_skip_dim,
-            audio_aux_indices=ds.audio_aux_indices,
-            prophetnet_horizons=mc.prophetnet_horizons,
-            mert_dim=mc.mert_dim,
-            use_motif_v3_attention=v3_attn,
-            use_motif_v3_pointer_copy=v3_ptr,
-            motif_v3_dim=mc.motif_v3_dim,
-            motif_v3_cand_dim=v3_cand_dim,
-            use_biaudio_encoder=mc.use_biaudio_encoder,
-            biaudio_layers=mc.biaudio_layers,
-            use_causal_song_memory=mc.use_causal_song_memory,
-            causal_song_memory_dim=mc.causal_song_memory_dim,
+            **shared_gla_kw,
             use_k4_equivariant_head=mc.use_k4_equivariant_head,
         )
     raise ValueError(f"Unsupported selection model_type: {mc.model_type!r}")

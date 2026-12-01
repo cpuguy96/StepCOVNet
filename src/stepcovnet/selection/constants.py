@@ -20,11 +20,13 @@ MODEL_TYPE_DDC = "ddc_lstm"
 MODEL_TYPE_DDCL = "ddcl_convlstm"
 MODEL_TYPE_ITGPT = "itgpt_transformer"
 MODEL_TYPE_GLA = "gla_hybrid"
+MODEL_TYPE_K4_GLA = "k4_gla"
 VALID_MODEL_TYPES = (
     MODEL_TYPE_DDC,
     MODEL_TYPE_DDCL,
     MODEL_TYPE_ITGPT,
     MODEL_TYPE_GLA,
+    MODEL_TYPE_K4_GLA,
 )
 
 # Supported audio representations.

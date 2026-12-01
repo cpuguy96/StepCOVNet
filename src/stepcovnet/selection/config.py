@@ -581,7 +581,7 @@ class SelectionModelConfig:
             in :class:`DdcSelectionModel` (default ``0.3``).
         use_causal_song_memory: Enable end-to-end learned causal song
             memory attention + Klein-4 equivariant pointer-copy logit bias for
-            ``ddc``, ``ddcl``, ``itgpt``, and ``gla_hybrid`` models
+            ``ddc``, ``ddcl``, ``itgpt``, ``gla_hybrid``, and ``k4_gla`` models
             (default ``False``).
         causal_song_memory_dim: Hidden width inside
             :class:`FullSongCausalMemoryHead` (default ``64``).
@@ -590,14 +590,16 @@ class SelectionModelConfig:
             training (default ``0`` disables MTP heads).
         use_k4_equivariant_head: Replace dense ``Linear(d, 256)`` output heads
             with orbit-shared :class:`K4EquivariantHead` (default ``False``).
-        n_layers: Number of causal decoder layers for ``gla_hybrid``
-            (default ``9``).
-        gla_chunk_size: Intra-chunk matmul size for ``gla_hybrid``
-            ``ChunkedGatedLinearAttention`` (default ``16``).
+        n_layers: Number of causal decoder layers for ``gla_hybrid`` and
+            ``k4_gla`` (default ``9``).
+        gla_chunk_size: Intra-chunk matmul size for ``gla_hybrid`` and
+            ``k4_gla`` ``ChunkedGatedLinearAttention`` (default ``16``).
         gla_local_window: Sliding-window causal self-attention radius for
-            ``gla_hybrid`` ``LocalCausalAttentionBlock`` (default ``32``).
+            ``gla_hybrid`` and ``k4_gla`` local attention blocks (default
+            ``32``).
         gla_local_every: Interval between local attention layers in the
-            ``gla_hybrid`` stack (default ``3`` -> 2:1 GLA/LocalAttn).
+            ``gla_hybrid`` and ``k4_gla`` stack (default ``3`` -> 2:1
+            GLA/LocalAttn).
     """
 
     model_type: str = constants.MODEL_TYPE_DDC
@@ -757,6 +759,13 @@ class SelectionModelConfig:
         if self.gla_local_every < 1:
             raise ValueError(
                 f"gla_local_every must be >= 1, got {self.gla_local_every}"
+            )
+        if self.model_type == constants.MODEL_TYPE_K4_GLA and (
+            int(self.d_model) < 16 or int(self.d_model) % 4 != 0
+        ):
+            raise ValueError(
+                "d_model must be >= 16 and divisible by 4 for model_type='k4_gla', "
+                f"got {self.d_model}"
             )
 
     def as_dict(self) -> dict[str, Any]:
