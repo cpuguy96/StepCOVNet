@@ -20,7 +20,7 @@ import hashlib
 import json
 import math
 import pathlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -385,7 +385,19 @@ def _build_parser() -> argparse.ArgumentParser:
         default=32,
         help=(
             "Hidden width for the MLP branch of --top16_cand_stacker "
-            "(default: 32; 48 recommended with --top16_cand_mlp_cosine)."
+            "(default: 32; 48 or 64 recommended with --top16_cand_mlp_cosine)."
+        ),
+    )
+    parser.add_argument(
+        "--cand_weighted_family_feats",
+        "--top16_cand_weighted_family_feats",
+        dest="cand_weighted_family_feats",
+        action="store_true",
+        default=False,
+        help=(
+            "When --top16_cand_v3 is enabled, compute per-family candidate logp "
+            "summaries inside each outer fold using fold-local SLSQP weights "
+            "fitted strictly on training-fold ground truth."
         ),
     )
     parser.add_argument(
@@ -1711,6 +1723,61 @@ class _CandTopKStacker(nn.Module):
         return self.alpha * base_lp + self.residual_delta(xf)
 
 
+def _compute_cand_v3_family_slice(
+    top_m_logp: np.ndarray,
+    top_m_kind_lp: np.ndarray,
+    top_lp_base: np.ndarray,
+    cand_nk: np.ndarray,
+    fam_groups: Sequence[Sequence[int]],
+    model_weights: np.ndarray | None = None,
+) -> np.ndarray:
+    """Compute the 18-column CandV3 per-family log-probability feature slice."""
+    if model_weights is None:
+        fam_lp = np.stack(
+            [top_m_logp[:, :, idxs].mean(axis=-1) for idxs in fam_groups], axis=-1
+        )
+        fam_kind_lp = np.stack(
+            [top_m_kind_lp[:, :, idxs].mean(axis=-1) for idxs in fam_groups],
+            axis=-1,
+        )
+    else:
+        fam_lp_parts: list[np.ndarray] = []
+        fam_kind_parts: list[np.ndarray] = []
+        for idxs in fam_groups:
+            w_g = np.asarray(model_weights[idxs], dtype=np.float64)
+            s_g = float(w_g.sum())
+            u_g = (
+                (w_g / s_g).astype(np.float32)
+                if s_g > 1e-9
+                else np.full((len(idxs),), 1.0 / float(len(idxs)), dtype=np.float32)
+            )
+            fam_lp_parts.append(top_m_logp[:, :, idxs] @ u_g)
+            fam_kind_parts.append(top_m_kind_lp[:, :, idxs] @ u_g)
+        fam_lp = np.stack(fam_lp_parts, axis=-1)
+        fam_kind_lp = np.stack(fam_kind_parts, axis=-1)
+
+    fam_mean_diff = fam_lp.mean(axis=-1) - top_lp_base
+    fam_max_diff = fam_lp.max(axis=-1) - top_lp_base
+    fam_std_lp = fam_lp.std(axis=-1)
+    cols: list[np.ndarray] = []
+    for ki in range(4):
+        nk_mask = (cand_nk == ki).astype(np.float32)
+        cols.append((nk_mask * fam_mean_diff)[:, :, None])
+        cols.append((nk_mask * fam_max_diff)[:, :, None])
+        cols.append((nk_mask * fam_std_lp)[:, :, None])
+    cols.extend(
+        [
+            fam_mean_diff[:, :, None],
+            fam_max_diff[:, :, None],
+            fam_std_lp[:, :, None],
+            fam_kind_lp.mean(axis=-1)[:, :, None],
+            fam_kind_lp.max(axis=-1)[:, :, None],
+            fam_kind_lp.std(axis=-1)[:, :, None],
+        ]
+    )
+    return np.concatenate(cols, axis=-1).astype(np.float32)
+
+
 def _build_top16_cand_features(
     ref_charts: Sequence[datasets.SelectionChart],
     base_logits_list: Sequence[np.ndarray],
@@ -1723,6 +1790,7 @@ def _build_top16_cand_features(
     knn_temp: float = 0.05,
     cand_v3: bool = False,
     model_families: Sequence[str] | None = None,
+    collect_family_ctx_out: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Build strictly causal ``(N_total, K, F)`` Top-K v2/v3 candidate features."""
     k_val = max(2, min(int(top_k), constants.N_ARROW_CLASSES))
@@ -1750,6 +1818,15 @@ def _build_top16_cand_features(
     base_lp_parts: list[np.ndarray] = []
     gt_k_parts: list[np.ndarray] = []
     has_gt_parts: list[np.ndarray] = []
+    want_fam_ctx = collect_family_ctx_out is not None and cand_v3
+    ctx_logp_parts: list[np.ndarray] = []
+    ctx_kind_lp_parts: list[np.ndarray] = []
+    ctx_base_lp_parts: list[np.ndarray] = []
+    ctx_nk_parts: list[np.ndarray] = []
+    ctx_gt_prob_parts: list[np.ndarray] = []
+    ctx_fam_groups: list[list[int]] | None = None
+    fam_col_start = -1
+    fam_col_end = -1
 
     for ch, f_ch, base_l, m_logits in zip(
         ref_charts, f_charts, base_logits_list, per_chart_model_logits, strict=True
@@ -1778,11 +1855,15 @@ def _build_top16_cand_features(
             np.empty((n, k_val, m_cnt), dtype=np.float32) if cand_v3 else None
         )
         m_argmax_cls = np.empty((n, m_cnt), dtype=np.int64) if cand_v3 else None
+        gt_probs_c = np.empty((n, m_cnt), dtype=np.float32) if want_fam_ctx else None
+        step_arange = np.arange(n) if want_fam_ctx else None
         for m_i, arr_m in enumerate(m_logits):
             pm = _logits_to_probs(arr_m)
             lpm = np.log(np.clip(pm, 1e-9, 1.0))
             top_m_prob[:, :, m_i] = pm[row_idx, top_idx]
             top_m_logp[:, :, m_i] = lpm[row_idx, top_idx]
+            if gt_probs_c is not None and step_arange is not None:
+                gt_probs_c[:, m_i] = pm[step_arange, ch.arrow_codes]
             if top_m_kind_lp is not None and m_argmax_cls is not None:
                 m_argmax_cls[:, m_i] = np.argmax(pm, axis=-1)
                 kind_mass_m = np.empty((n, constants.N_NOTE_KINDS), dtype=np.float32)
@@ -1931,16 +2012,24 @@ def _build_top16_cand_features(
             else:
                 fam_groups = [[m_i] for m_i in range(m_cnt)]
 
-            fam_lp = np.stack(
-                [top_m_logp[:, :, idxs].mean(axis=-1) for idxs in fam_groups], axis=-1
+            fam_slice = _compute_cand_v3_family_slice(
+                top_m_logp,
+                top_m_kind_lp,
+                top_lp_base,
+                cand_nk,
+                fam_groups,
+                model_weights=None,
             )
-            fam_kind_lp = np.stack(
-                [top_m_kind_lp[:, :, idxs].mean(axis=-1) for idxs in fam_groups],
-                axis=-1,
-            )
-            fam_mean_diff = fam_lp.mean(axis=-1) - top_lp_base
-            fam_max_diff = fam_lp.max(axis=-1) - top_lp_base
-            fam_std_lp = fam_lp.std(axis=-1)
+            if fam_col_start < 0:
+                fam_col_start = int(sum(c.shape[-1] for c in cols))
+                fam_col_end = fam_col_start + int(fam_slice.shape[-1])
+            if want_fam_ctx and gt_probs_c is not None:
+                ctx_fam_groups = fam_groups
+                ctx_logp_parts.append(top_m_logp)
+                ctx_kind_lp_parts.append(top_m_kind_lp)
+                ctx_base_lp_parts.append(top_lp_base)
+                ctx_nk_parts.append(cand_nk)
+                ctx_gt_prob_parts.append(gt_probs_c)
 
             gt_nk = kind_of_cls[ch.arrow_codes]
             step_denom = np.maximum(np.arange(n, dtype=np.float32), 1.0)
@@ -1996,22 +2085,7 @@ def _build_top16_cand_features(
                 np.float32
             )
 
-            v3_cols: list[np.ndarray] = []
-            for ki in range(4):
-                nk_mask = (cand_nk == ki).astype(np.float32)
-                v3_cols.append((nk_mask * fam_mean_diff)[:, :, None])
-                v3_cols.append((nk_mask * fam_max_diff)[:, :, None])
-                v3_cols.append((nk_mask * fam_std_lp)[:, :, None])
-            v3_cols.extend(
-                [
-                    fam_mean_diff[:, :, None],
-                    fam_max_diff[:, :, None],
-                    fam_std_lp[:, :, None],
-                    fam_kind_lp.mean(axis=-1)[:, :, None],
-                    fam_kind_lp.max(axis=-1)[:, :, None],
-                    fam_kind_lp.std(axis=-1)[:, :, None],
-                ]
-            )
+            v3_cols: list[np.ndarray] = [fam_slice]
             for ki in range(4):
                 nk_mask = (cand_nk == ki).astype(np.float32)
                 v3_cols.append((hist_hs_rate[:, None] * nk_mask)[:, :, None])
@@ -2033,6 +2107,20 @@ def _build_top16_cand_features(
         base_lp_parts.append(base_lp_all)
         gt_k_parts.append(gt_k)
         has_gt_parts.append(has_gt)
+
+    if want_fam_ctx and collect_family_ctx_out is not None and ctx_logp_parts:
+        collect_family_ctx_out["top_m_logp"] = np.concatenate(ctx_logp_parts, axis=0)
+        collect_family_ctx_out["top_m_kind_lp"] = np.concatenate(
+            ctx_kind_lp_parts, axis=0
+        )
+        collect_family_ctx_out["top_lp_base"] = np.concatenate(
+            ctx_base_lp_parts, axis=0
+        )
+        collect_family_ctx_out["cand_nk"] = np.concatenate(ctx_nk_parts, axis=0)
+        collect_family_ctx_out["gt_probs"] = np.concatenate(ctx_gt_prob_parts, axis=0)
+        collect_family_ctx_out["fam_groups"] = ctx_fam_groups
+        collect_family_ctx_out["fam_col_start"] = fam_col_start
+        collect_family_ctx_out["fam_col_end"] = fam_col_end
 
     return (
         np.concatenate(feat_parts, axis=0),
@@ -2058,6 +2146,7 @@ def _score_cand_stacker_variant_oof(
     epochs: int = 12,
     use_cosine: bool = False,
     weight_decay: float | None = None,
+    fold_x_fn: Callable[[int, np.ndarray], np.ndarray] | None = None,
 ) -> np.ndarray:
     """Train song-grouped OOF Top-K candidate stacker (optionally multi-seed)."""
     n_tot, k_val, f_dim = x_cand.shape
@@ -2072,12 +2161,21 @@ def _score_cand_stacker_variant_oof(
         va_idx = np.flatnonzero(fold_of_step == fold_idx)
         if len(tr_idx) == 0 or len(va_idx) == 0:
             continue
-        mu = x_cand[tr_idx, :, 1:].mean(axis=(0, 1), keepdims=True)
-        sd = np.maximum(x_cand[tr_idx, :, 1:].std(axis=(0, 1), keepdims=True), 1e-5)
+        x_tr_fold = fold_x_fn(fold_idx, tr_idx) if fold_x_fn is not None else None
+        x_va_fold = fold_x_fn(fold_idx, va_idx) if fold_x_fn is not None else None
+        x_tr_feats = (
+            x_tr_fold[:, :, 1:] if x_tr_fold is not None else x_cand[tr_idx, :, 1:]
+        )
+        x_va_feats = (
+            x_va_fold[:, :, 1:] if x_va_fold is not None else x_cand[va_idx, :, 1:]
+        )
+        mu = x_tr_feats.mean(axis=(0, 1), keepdims=True)
+        sd = np.maximum(x_tr_feats.std(axis=(0, 1), keepdims=True), 1e-5)
 
         delta_sum = np.zeros((len(va_idx), k_val), dtype=np.float32)
         alpha_sum = 0.0
-        xf_va = torch.from_numpy(((x_cand[va_idx, :, 1:] - mu) / sd).astype(np.float32))
+        xf_va = torch.from_numpy(((x_va_feats - mu) / sd).astype(np.float32))
+        gt_tr_fold = gt_k[tr_idx] if x_tr_fold is not None else None
 
         for sd_i in seeds:
             with torch.random.fork_rng(devices=[]):
@@ -2095,20 +2193,35 @@ def _score_cand_stacker_variant_oof(
                 )
                 mdl.train()
                 for ep in range(eff_epochs):
-                    perm = np.random.default_rng(
-                        int(sd_i) + fold_idx * 50 + ep
-                    ).permutation(tr_idx)
-                    for s in range(0, len(perm), 2048):
-                        bi = perm[s : s + 2048]
-                        b_lp = torch.from_numpy(x_cand[bi, :, 0])
-                        xf = torch.from_numpy(
-                            ((x_cand[bi, :, 1:] - mu) / sd).astype(np.float32)
-                        )
-                        yb = torch.from_numpy(gt_k[bi])
-                        opt.zero_grad()
-                        loss = torch.nn.functional.cross_entropy(mdl(b_lp, xf), yb)
-                        loss.backward()
-                        opt.step()
+                    rng_ep = np.random.default_rng(int(sd_i) + fold_idx * 50 + ep)
+                    if x_tr_fold is not None and gt_tr_fold is not None:
+                        perm_loc = rng_ep.permutation(len(tr_idx))
+                        for s in range(0, len(perm_loc), 2048):
+                            bi_loc = perm_loc[s : s + 2048]
+                            b_lp = torch.from_numpy(x_tr_fold[bi_loc, :, 0])
+                            xf = torch.from_numpy(
+                                ((x_tr_fold[bi_loc, :, 1:] - mu) / sd).astype(
+                                    np.float32
+                                )
+                            )
+                            yb = torch.from_numpy(gt_tr_fold[bi_loc])
+                            opt.zero_grad()
+                            loss = torch.nn.functional.cross_entropy(mdl(b_lp, xf), yb)
+                            loss.backward()
+                            opt.step()
+                    else:
+                        perm = rng_ep.permutation(tr_idx)
+                        for s in range(0, len(perm), 2048):
+                            bi = perm[s : s + 2048]
+                            b_lp = torch.from_numpy(x_cand[bi, :, 0])
+                            xf = torch.from_numpy(
+                                ((x_cand[bi, :, 1:] - mu) / sd).astype(np.float32)
+                            )
+                            yb = torch.from_numpy(gt_k[bi])
+                            opt.zero_grad()
+                            loss = torch.nn.functional.cross_entropy(mdl(b_lp, xf), yb)
+                            loss.backward()
+                            opt.step()
                     if sched is not None:
                         sched.step()
 
@@ -2142,6 +2255,7 @@ def _score_cand_stacker_hgb_oof(
     n_rounds: int = 4,
     step_lr: float = 0.25,
     max_iter: int = 45,
+    fold_x_fn: Callable[[int, np.ndarray], np.ndarray] | None = None,
 ) -> np.ndarray:
     """Train 2nd-order Softmax Newton HGBR Top-K residual stacker inside folds."""
     if HistGradientBoostingRegressor is None:
@@ -2158,17 +2272,19 @@ def _score_cand_stacker_hgb_oof(
         if len(tr_idx) == 0 or len(va_idx) == 0:
             continue
 
+        x_tr_src = (
+            fold_x_fn(fold_idx, tr_idx) if fold_x_fn is not None else x_cand[tr_idx]
+        )
+        x_va_src = (
+            fold_x_fn(fold_idx, va_idx) if fold_x_fn is not None else x_cand[va_idx]
+        )
         y_oh = np.zeros((len(tr_idx), k_val), dtype=np.float32)
         y_oh[np.arange(len(tr_idx)), gt_k[tr_idx]] = 1.0
-        f_tr = np.array(x_cand[tr_idx, :, 0], dtype=np.float32, copy=True)
+        f_tr = np.array(x_tr_src[:, :, 0], dtype=np.float32, copy=True)
         f_va_delta = np.zeros((len(va_idx), k_val), dtype=np.float32)
 
-        x_tr_flat = np.ascontiguousarray(x_cand[tr_idx], dtype=np.float32).reshape(
-            -1, f_dim
-        )
-        x_va_flat = np.ascontiguousarray(x_cand[va_idx], dtype=np.float32).reshape(
-            -1, f_dim
-        )
+        x_tr_flat = np.ascontiguousarray(x_tr_src, dtype=np.float32).reshape(-1, f_dim)
+        x_va_flat = np.ascontiguousarray(x_va_src, dtype=np.float32).reshape(-1, f_dim)
         eff_min_leaf = max(8, min(250, int(x_tr_flat.shape[0]) // 32))
 
         tp_ctx = (
@@ -2336,11 +2452,14 @@ def _fit_single_cal_hgb_oof(
     max_features: float,
     seed: int,
     max_iter: int = 45,
+    fold_x_fn: Callable[[int, np.ndarray], np.ndarray] | None = None,
 ) -> np.ndarray:
     """Fit one fast unweighted HGB variant with 2-fold inner (alpha, beta) cal."""
     n_tot = int(x_cand.shape[0])
     base_top_lp = x_cand[:, :, 0].astype(np.float32)
-    xf_raw = np.ascontiguousarray(x_cand, dtype=np.float32)
+    xf_raw = (
+        np.ascontiguousarray(x_cand, dtype=np.float32) if fold_x_fn is None else None
+    )
     out_lp_all = base_lp_all.copy()
 
     for fold_idx in range(eff_folds):
@@ -2349,15 +2468,28 @@ def _fit_single_cal_hgb_oof(
         if not np.any(tr_m) or not np.any(va_m):
             continue
 
-        tr_songs = np.unique(song_of_step[tr_m])
+        tr_pos = np.flatnonzero(tr_m)
+        va_pos = np.flatnonzero(va_m)
+        x_tr_fold = (
+            np.ascontiguousarray(fold_x_fn(fold_idx, tr_pos), dtype=np.float32)
+            if fold_x_fn is not None
+            else (xf_raw[tr_pos] if xf_raw is not None else x_cand[tr_pos])
+        )
+        x_va_fold = (
+            np.ascontiguousarray(fold_x_fn(fold_idx, va_pos), dtype=np.float32)
+            if fold_x_fn is not None
+            else (xf_raw[va_pos] if xf_raw is not None else x_cand[va_pos])
+        )
+
+        tr_songs = np.unique(song_of_step[tr_pos])
         alpha_best = 1.0
         beta_best = 1.0
         if len(tr_songs) >= 2:
             even_songs = tr_songs[::2]
-            is_even = np.isin(song_of_step, even_songs)
-            in_a = tr_m & is_even
-            in_b = tr_m & ~is_even
-            if np.any(in_a) and np.any(in_b):
+            is_even_tr = np.isin(song_of_step[tr_pos], even_songs)
+            in_a = np.flatnonzero(is_even_tr)
+            in_b = np.flatnonzero(~is_even_tr)
+            if len(in_a) > 0 and len(in_b) > 0:
                 hgb_kw = {
                     "target_mode": target_mode,
                     "n_rounds": n_rounds,
@@ -2369,33 +2501,35 @@ def _fit_single_cal_hgb_oof(
                     "l2_regularization": l2_regularization,
                     "max_features": max_features,
                 }
+                base_tr = base_top_lp[tr_pos]
+                gt_tr = gt_k[tr_pos]
                 d_b = _fit_cand_hgb_fast_delta(
-                    xf_raw[in_a],
-                    base_top_lp[in_a],
-                    gt_k[in_a],
-                    xf_raw[in_b],
+                    x_tr_fold[in_a],
+                    base_tr[in_a],
+                    gt_tr[in_a],
+                    x_tr_fold[in_b],
                     seed=int(seed) + fold_idx * 1009,
                     **hgb_kw,
                 )
                 d_a = _fit_cand_hgb_fast_delta(
-                    xf_raw[in_b],
-                    base_top_lp[in_b],
-                    gt_k[in_b],
-                    xf_raw[in_a],
+                    x_tr_fold[in_b],
+                    base_tr[in_b],
+                    gt_tr[in_b],
+                    x_tr_fold[in_a],
                     seed=int(seed) + fold_idx * 1009 + 500,
                     **hgb_kw,
                 )
                 alpha_best, beta_best = _fit_cand_ab_lbfgs(
-                    np.concatenate([base_top_lp[in_b], base_top_lp[in_a]], axis=0),
+                    np.concatenate([base_tr[in_b], base_tr[in_a]], axis=0),
                     np.concatenate([d_b, d_a], axis=0),
-                    np.concatenate([gt_k[in_b], gt_k[in_a]], axis=0),
+                    np.concatenate([gt_tr[in_b], gt_tr[in_a]], axis=0),
                 )
 
         d_va = _fit_cand_hgb_fast_delta(
-            xf_raw[tr_m],
-            base_top_lp[tr_m],
-            gt_k[tr_m],
-            xf_raw[va_m],
+            x_tr_fold,
+            base_top_lp[tr_pos],
+            gt_k[tr_pos],
+            x_va_fold,
             target_mode=target_mode,
             n_rounds=n_rounds,
             step_lr=step_lr,
@@ -2407,14 +2541,14 @@ def _fit_single_cal_hgb_oof(
             max_features=max_features,
             seed=int(seed) + fold_idx * 1009,
         )
-        lp_t = torch.from_numpy((base_lp_all[va_m] * alpha_best).copy())
+        lp_t = torch.from_numpy((base_lp_all[va_pos] * alpha_best).copy())
         lp_t.scatter_add_(
             1,
-            torch.from_numpy(top_idx[va_m]),
+            torch.from_numpy(top_idx[va_pos]),
             torch.from_numpy((beta_best * d_va).astype(np.float32)),
         )
-        out_lp_all[va_m] = lp_t.numpy()
-        del d_va, lp_t
+        out_lp_all[va_pos] = lp_t.numpy()
+        del d_va, lp_t, x_tr_fold, x_va_fold
         gc.collect()
 
     assert out_lp_all.shape[0] == n_tot
@@ -2435,6 +2569,7 @@ def _score_cand_stacker_hgb_cal_oof(
     seed: int = 42,
     n_rounds: int = 5,
     max_iter: int = 45,
+    fold_x_fn: Callable[[int, np.ndarray], np.ndarray] | None = None,
 ) -> np.ndarray:
     """Train fast unweighted calibrated HGB Top-K residual stacker inside folds."""
     if HistGradientBoostingRegressor is None:
@@ -2466,6 +2601,7 @@ def _score_cand_stacker_hgb_cal_oof(
             max_features=0.65,
             seed=seed,
             max_iter=int(max_iter),
+            fold_x_fn=fold_x_fn,
         )
 
     def _run_gr() -> np.ndarray:
@@ -2485,6 +2621,7 @@ def _score_cand_stacker_hgb_cal_oof(
             max_features=1.0,
             seed=seed,
             max_iter=int(max_iter),
+            fold_x_fn=fold_x_fn,
         )
 
     if eff_mode == "sqrth_cal":
@@ -2509,6 +2646,7 @@ def _apply_oof_top16_cand_stacker(
     feature_charts: Sequence[datasets.SelectionChart] | None = None,
     dataset_config: config.SelectionDatasetConfig | None = None,
     cand_v3: bool = False,
+    cand_weighted_family_feats: bool = False,
     model_families: Sequence[str] | None = None,
     cand_mlp_hidden: int = 32,
     cand_mlp_epochs: int = 12,
@@ -2565,6 +2703,8 @@ def _apply_oof_top16_cand_stacker(
             if c.n_steps > 0
         ]
     )
+    use_w_fam = bool(cand_weighted_family_feats and cand_v3)
+    fam_ctx: dict[str, Any] = {}
     x_cand, top_idx, base_lp_all, gt_k, has_gt = _build_top16_cand_features(
         ref_charts,
         base_logits_list,
@@ -2574,7 +2714,42 @@ def _apply_oof_top16_cand_stacker(
         top_k=top_k,
         cand_v3=cand_v3,
         model_families=model_families,
+        collect_family_ctx_out=fam_ctx if use_w_fam else None,
     )
+    fold_x_fn: Callable[[int, np.ndarray], np.ndarray] | None = None
+    if use_w_fam and fam_ctx:
+        gt_probs_all: np.ndarray = fam_ctx["gt_probs"]
+        ctx_logp: np.ndarray = fam_ctx["top_m_logp"]
+        ctx_kind_lp: np.ndarray = fam_ctx["top_m_kind_lp"]
+        ctx_base_lp: np.ndarray = fam_ctx["top_lp_base"]
+        ctx_nk: np.ndarray = fam_ctx["cand_nk"]
+        ctx_fam_groups: list[list[int]] = fam_ctx["fam_groups"]
+        f_col0 = int(fam_ctx["fam_col_start"])
+        f_col1 = int(fam_ctx["fam_col_end"])
+        fold_w_list = [
+            (
+                _fit_fold_slsqp_weights(gt_probs_all[fold_of_step != f_idx])
+                if np.any(fold_of_step != f_idx)
+                else np.ones((gt_probs_all.shape[1],), dtype=np.float32)
+                / max(1, gt_probs_all.shape[1])
+            )
+            for f_idx in range(eff_folds)
+        ]
+
+        def _fold_x_weighted(fold_idx: int, step_indices: np.ndarray) -> np.ndarray:
+            x_sub = np.array(x_cand[step_indices], dtype=np.float32, copy=True)
+            x_sub[:, :, f_col0:f_col1] = _compute_cand_v3_family_slice(
+                ctx_logp[step_indices],
+                ctx_kind_lp[step_indices],
+                ctx_base_lp[step_indices],
+                ctx_nk[step_indices],
+                ctx_fam_groups,
+                model_weights=fold_w_list[fold_idx],
+            )
+            return x_sub
+
+        fold_x_fn = _fold_x_weighted
+
     n_tot = int(x_cand.shape[0])
     base_seed = int(seed)
     mlp_seeds = (base_seed, base_seed + 24, base_seed + 125)
@@ -2594,6 +2769,7 @@ def _apply_oof_top16_cand_stacker(
             epochs=cand_mlp_epochs,
             use_cosine=cand_mlp_cosine,
             weight_decay=cand_mlp_weight_decay,
+            fold_x_fn=fold_x_fn,
         )
 
     def _run_hgb_variant() -> np.ndarray:
@@ -2609,6 +2785,7 @@ def _apply_oof_top16_cand_stacker(
                 seed=base_seed,
                 n_rounds=4 if cand_hgb_n_rounds is None else int(cand_hgb_n_rounds),
                 max_iter=45 if cand_hgb_max_iter is None else int(cand_hgb_max_iter),
+                fold_x_fn=fold_x_fn,
             )
         return _score_cand_stacker_hgb_cal_oof(
             x_cand,
@@ -2623,6 +2800,7 @@ def _apply_oof_top16_cand_stacker(
             seed=base_seed,
             n_rounds=5 if cand_hgb_n_rounds is None else int(cand_hgb_n_rounds),
             max_iter=45 if cand_hgb_max_iter is None else int(cand_hgb_max_iter),
+            fold_x_fn=fold_x_fn,
         )
 
     if eff_mode == "lin":
@@ -3663,6 +3841,7 @@ def evaluate_oof_meta_router(
     oof_causal_song_cal: bool = False,
     top16_cand_stacker: str = "none",
     top16_cand_v3: bool = False,
+    cand_weighted_family_feats: bool = False,
     top16_cand_mlp_hidden: int = 32,
     top16_cand_mlp_epochs: int = 12,
     top16_cand_mlp_cosine: bool = False,
@@ -3942,6 +4121,7 @@ def evaluate_oof_meta_router(
             feature_charts=f_charts,
             dataset_config=dataset_config,
             cand_v3=bool(top16_cand_v3),
+            cand_weighted_family_feats=bool(cand_weighted_family_feats),
             model_families=model_families,
             cand_mlp_hidden=int(top16_cand_mlp_hidden),
             cand_mlp_epochs=int(top16_cand_mlp_epochs),
@@ -3964,6 +4144,7 @@ def evaluate_oof_meta_router(
     report["prob_temp_alpha"] = float(eff_prob_alpha)
     report["top16_cand_stacker"] = str(top16_cand_stacker).strip().lower()
     report["top16_cand_v3"] = bool(top16_cand_v3)
+    report["cand_weighted_family_feats"] = bool(cand_weighted_family_feats)
     report["top16_cand_mlp_hidden"] = int(top16_cand_mlp_hidden)
     report["top16_cand_mlp_epochs"] = int(top16_cand_mlp_epochs)
     report["top16_cand_mlp_cosine"] = bool(top16_cand_mlp_cosine)
@@ -4457,6 +4638,7 @@ def evaluate_selection_ensemble(
     oof_causal_song_cal: bool = False,
     top16_cand_stacker: str = "none",
     top16_cand_v3: bool = False,
+    cand_weighted_family_feats: bool = False,
     top16_cand_mlp_hidden: int = 32,
     top16_cand_mlp_epochs: int = 12,
     top16_cand_mlp_cosine: bool = False,
@@ -4748,6 +4930,7 @@ def evaluate_selection_ensemble(
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
                 cand_v3=bool(top16_cand_v3),
+                cand_weighted_family_feats=bool(cand_weighted_family_feats),
                 model_families=report["model_types"],
                 cand_mlp_hidden=int(top16_cand_mlp_hidden),
                 cand_mlp_epochs=int(top16_cand_mlp_epochs),
@@ -4798,6 +4981,7 @@ def evaluate_selection_ensemble(
                 oof_causal_song_cal=oof_causal_song_cal,
                 top16_cand_stacker=eff_cand_stacker,
                 top16_cand_v3=bool(top16_cand_v3),
+                cand_weighted_family_feats=bool(cand_weighted_family_feats),
                 top16_cand_mlp_hidden=int(top16_cand_mlp_hidden),
                 top16_cand_mlp_epochs=int(top16_cand_mlp_epochs),
                 top16_cand_mlp_cosine=bool(top16_cand_mlp_cosine),
@@ -4849,6 +5033,7 @@ def evaluate_selection_ensemble(
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
                 cand_v3=bool(top16_cand_v3),
+                cand_weighted_family_feats=bool(cand_weighted_family_feats),
                 model_families=report["model_types"],
                 cand_mlp_hidden=int(top16_cand_mlp_hidden),
                 cand_mlp_epochs=int(top16_cand_mlp_epochs),
@@ -4899,6 +5084,7 @@ def evaluate_selection_ensemble(
                 oof_causal_song_cal=oof_causal_song_cal,
                 top16_cand_stacker=eff_cand_stacker,
                 top16_cand_v3=bool(top16_cand_v3),
+                cand_weighted_family_feats=bool(cand_weighted_family_feats),
                 top16_cand_mlp_hidden=int(top16_cand_mlp_hidden),
                 top16_cand_mlp_epochs=int(top16_cand_mlp_epochs),
                 top16_cand_mlp_cosine=bool(top16_cand_mlp_cosine),
@@ -4980,6 +5166,7 @@ def main(argv: list[str] | None = None) -> int:
         oof_causal_song_cal=bool(args.oof_causal_song_cal),
         top16_cand_stacker=args.top16_cand_stacker,
         top16_cand_v3=bool(args.top16_cand_v3),
+        cand_weighted_family_feats=bool(args.cand_weighted_family_feats),
         top16_cand_mlp_hidden=args.top16_cand_mlp_hidden,
         top16_cand_mlp_epochs=args.top16_cand_mlp_epochs,
         top16_cand_mlp_cosine=bool(args.top16_cand_mlp_cosine),

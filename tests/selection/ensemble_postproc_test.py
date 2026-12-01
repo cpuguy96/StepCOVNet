@@ -1571,6 +1571,238 @@ class EnsemblePostprocTest(unittest.TestCase):
             # Dummy helper uses two ddcl_convlstm checkpoints (1 unique family -> safe fallback).
             self.assertFalse(omr["hierarchical_families"])
 
+    def test_pr28_cand_weighted_family_feats_and_mlp_hidden(self) -> None:
+        """Verify PR #28 fold-local SLSQP family features, zero leakage, and --cand_mlp_hidden."""
+        parser = eval_selection_ensemble._build_parser()
+        default_args = parser.parse_args(["--checkpoints", "a.pt"])
+        self.assertFalse(default_args.cand_weighted_family_feats)
+        self.assertEqual(default_args.top16_cand_mlp_hidden, 32)
+        alias_args = parser.parse_args(
+            [
+                "--checkpoints",
+                "a.pt",
+                "--cand_weighted_family_feats",
+                "--top16_cand_mlp_hidden",
+                "64",
+            ]
+        )
+        self.assertTrue(alias_args.cand_weighted_family_feats)
+        self.assertEqual(alias_args.top16_cand_mlp_hidden, 64)
+
+        rng = np.random.default_rng(2801)
+        charts = [
+            _make_valid_hold_chart(f"pr28_song_{i}", 14, seed=700 + i) for i in range(3)
+        ]
+        model_families = ["ddcl", "ddcl", "ddcl", "ddcl", "itgpt", "itgpt"]
+        per_chart: list[list[np.ndarray]] = []
+        base_logits: list[np.ndarray] = []
+        for ch in charts:
+            n = ch.n_steps
+            good_ddcl = rng.normal(0.0, 0.25, (n, 256)).astype(np.float32)
+            good_itgpt = rng.normal(0.0, 0.25, (n, 256)).astype(np.float32)
+            good_ddcl[np.arange(n), ch.arrow_codes] += 2.6
+            good_itgpt[np.arange(n), ch.arrow_codes] += 2.4
+            weak_models = [
+                rng.normal(0.0, 0.6, (n, 256)).astype(np.float32) for _ in range(4)
+            ]
+            # Put strong ddcl at slot 0, 3 noisy ddcl models at slots 1..3,
+            # strong itgpt at slot 4, weak itgpt at slot 5.
+            m_list = [
+                good_ddcl,
+                weak_models[0],
+                weak_models[1],
+                weak_models[2],
+                good_itgpt,
+                weak_models[3],
+            ]
+            per_chart.append(m_list)
+            base_logits.append(
+                eval_selection_ensemble.blend_logits(
+                    m_list,
+                    np.asarray([0.45, 0.02, 0.02, 0.02, 0.45, 0.04], dtype=np.float32),
+                    mode="probs",
+                )
+            )
+
+        # 1) Exact parity (atol=1e-7) when flags are at defaults.
+        legacy_out = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+            charts,
+            base_logits,
+            per_chart,
+            mode="blend",
+            n_folds=3,
+            cand_v3=True,
+            model_families=model_families,
+            seed=42,
+        )
+        explicit_default = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+            charts,
+            base_logits,
+            per_chart,
+            mode="blend",
+            n_folds=3,
+            cand_v3=True,
+            cand_weighted_family_feats=False,
+            model_families=model_families,
+            cand_mlp_hidden=32,
+            seed=42,
+        )
+        for arr_a, arr_b in zip(legacy_out, explicit_default, strict=True):
+            np.testing.assert_allclose(arr_a, arr_b, atol=1e-7)
+
+        # 2) Fold-local SLSQP weighting suppresses weak within-family models cleanly.
+        weighted_out = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+            charts,
+            base_logits,
+            per_chart,
+            mode="blend_hgb",
+            n_folds=3,
+            apply_valid_action_mask=True,
+            cand_v3=True,
+            cand_weighted_family_feats=True,
+            model_families=model_families,
+            cand_mlp_hidden=64,
+            cand_mlp_epochs=2,
+            cand_mlp_cosine=True,
+            cand_hgb_mode="dual_cal",
+            cand_hgb_n_rounds=1,
+            cand_hgb_max_iter=2,
+            seed=42,
+        )
+        unweighted_out = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+            charts,
+            base_logits,
+            per_chart,
+            mode="blend_hgb",
+            n_folds=3,
+            apply_valid_action_mask=True,
+            cand_v3=True,
+            cand_weighted_family_feats=False,
+            model_families=model_families,
+            cand_mlp_hidden=64,
+            cand_mlp_epochs=2,
+            cand_mlp_cosine=True,
+            cand_hgb_mode="dual_cal",
+            cand_hgb_n_rounds=1,
+            cand_hgb_max_iter=2,
+            seed=42,
+        )
+        for arr in weighted_out:
+            self.assertTrue(np.all(np.isfinite(arr)))
+        max_delta = max(
+            float(np.max(np.abs(w - u)))
+            for w, u in zip(weighted_out, unweighted_out, strict=True)
+        )
+        self.assertGreater(max_delta, 1e-3)
+        base_rep = eval_selection_ensemble._score_chart_logits_sequence(
+            charts, base_logits
+        )
+        w_rep = eval_selection_ensemble._score_chart_logits_sequence(
+            charts, weighted_out
+        )
+        self.assertLess(w_rep["micro"]["loss"], base_rep["micro"]["loss"])
+
+        # 3) Zero OOF leakage & strict prefix causality: mutating song 0 future
+        # steps (> t_cut) leaves fold-0 predictions for song 0[:t_cut+1] identical.
+        t_cut = 6
+        charts_mut = list(charts)
+        ch0 = charts[0]
+        codes_mut = ch0.arrow_codes.copy()
+        codes_mut[t_cut + 1 :] = 0
+        charts_mut[0] = datasets.SelectionChart(
+            song_key=ch0.song_key,
+            difficulty=ch0.difficulty,
+            meter=ch0.meter,
+            bpm=ch0.bpm,
+            density=ch0.density,
+            times_sec=ch0.times_sec,
+            beats=ch0.beats,
+            arrow_codes=codes_mut,
+            delta_beat_prev=ch0.delta_beat_prev,
+            delta_beat_next=ch0.delta_beat_next,
+            beat_phase=ch0.beat_phase,
+            hold_states=hold_state.compute_causal_hold_states(codes_mut),
+            audio_path="",
+            panel_recency=ch0.panel_recency,
+            foot_stance=ch0.foot_stance,
+        )
+        bl_mut = [arr.copy() for arr in base_logits]
+        bl_mut[0][t_cut + 1 :] += 4.0
+        pc_mut = [[m.copy() for m in ms] for ms in per_chart]
+        for m in pc_mut[0]:
+            m[t_cut + 1 :] += 4.0
+        w_mut = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+            charts_mut,
+            bl_mut,
+            pc_mut,
+            mode="blend_hgb",
+            n_folds=3,
+            apply_valid_action_mask=True,
+            cand_v3=True,
+            cand_weighted_family_feats=True,
+            model_families=model_families,
+            cand_mlp_hidden=64,
+            cand_mlp_epochs=2,
+            cand_mlp_cosine=True,
+            cand_hgb_mode="dual_cal",
+            cand_hgb_n_rounds=1,
+            cand_hgb_max_iter=2,
+            seed=42,
+        )
+        np.testing.assert_allclose(
+            w_mut[0][: t_cut + 1], weighted_out[0][: t_cut + 1], atol=1e-6
+        )
+
+        # 4) End-to-end CLI verification with --cand_weighted_family_feats + --cand_mlp_hidden.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = pathlib.Path(tmp) / "pr28_cli.json"
+            fast_cal_hgb = functools.partial(
+                eval_selection_ensemble._score_cand_stacker_hgb_cal_oof,
+                n_rounds=1,
+                max_iter=2,
+            )
+            with mock.patch.object(
+                eval_selection_ensemble,
+                "_score_cand_stacker_hgb_cal_oof",
+                fast_cal_hgb,
+            ):
+                rc = eval_selection_ensemble.main(
+                    [
+                        "--checkpoints",
+                        str(self._ckpt_paths[0]),
+                        str(self._ckpt_paths[1]),
+                        "--logits_cache_dir",
+                        str(self._logits_cache_dir),
+                        "--split",
+                        "val",
+                        "--device",
+                        "cpu",
+                        "--skip_freerun",
+                        "--oof_meta_router",
+                        "--apply_valid_action_mask",
+                        "--top16_cand_stacker",
+                        "blend_hgb",
+                        "--top16_cand_v3",
+                        "--cand_weighted_family_feats",
+                        "--top16_cand_mlp_hidden",
+                        "64",
+                        "--top16_cand_mlp_epochs",
+                        "1",
+                        "--top16_cand_mlp_cosine",
+                        "--top16_cand_hgb_mode",
+                        "dual_cal",
+                        "--meta_router_folds",
+                        "2",
+                        "--output_json",
+                        str(out_json),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            rep_cli = json.loads(out_json.read_text(encoding="utf-8"))
+            omr = rep_cli["oof_meta_router"]
+            self.assertTrue(omr["cand_weighted_family_feats"])
+            self.assertEqual(omr["top16_cand_mlp_hidden"], 64)
+
 
 if __name__ == "__main__":
     unittest.main()
