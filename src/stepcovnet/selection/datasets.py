@@ -406,6 +406,7 @@ class SelectionChart:
         audio_corruption: str = constants.GROUNDING_NONE,
         corruption_seed: int = 0,
         include_prev_cont: bool | None = None,
+        include_rhythm_context: bool | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return Motif v3 all-``K`` candidate features, K4 targets, and valid mask.
 
@@ -417,10 +418,13 @@ class SelectionChart:
             corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
             include_prev_cont: Append top-2 ``j_{t-1}+1`` continuation rows
                 (defaults to ``dataset_config.use_motif_v3_prev_cont`` when ``None``).
+            include_rhythm_context: Append 4 causal rhythm/stagnation context
+                scalars (defaults to ``dataset_config.use_motif_v3_rhythm_context``
+                when ``None``).
 
         Returns:
             Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
-            ``(N, K_tot, 55)``, ``(N, K_tot, 4)``, and ``(N, K_tot)``.
+            ``(N, K_tot, cand_dim)``, ``(N, K_tot, 4)``, and ``(N, K_tot)``.
         """
         mode_corr = str(audio_corruption).strip().lower()
         eff_k = int(top_k) if top_k is not None else dataset_config.active_motif_top_k
@@ -428,6 +432,11 @@ class SelectionChart:
             bool(dataset_config.use_motif_v3_prev_cont)
             if include_prev_cont is None
             else bool(include_prev_cont)
+        )
+        use_rhythm_ctx = (
+            bool(dataset_config.use_motif_v3_rhythm_context)
+            if include_rhythm_context is None
+            else bool(include_rhythm_context)
         )
         fb_lag = (
             float(dataset_config.motif_fallback_min_lag_beats)
@@ -441,6 +450,7 @@ class SelectionChart:
             float(dataset_config.motif_min_sim),
             fb_lag,
             use_prev_cont,
+            use_rhythm_ctx,
         )
         if mode_corr == constants.GROUNDING_NONE:
             cached = self._motif_v3_cand_cache.get(key)
@@ -460,6 +470,8 @@ class SelectionChart:
             motif_idx,
             min_sim=dataset_config.motif_min_sim,
             include_prev_cont=use_prev_cont,
+            include_rhythm_context=use_rhythm_ctx,
+            beats=self.beats,
         )
         if mode_corr == constants.GROUNDING_NONE:
             self._motif_v3_cand_cache[key] = result
@@ -662,6 +674,7 @@ def _aux_cache_key(
             if dataset_config.use_sustain_to_next_input
             else 0
         ),
+        bool(dataset_config.use_future_rhythm_lookahead),
     )
 
 
@@ -771,6 +784,13 @@ def build_aux_features(
             corruption_seed=corruption_seed,
         )
         cols.append(s2n)
+    if dataset_config.use_future_rhythm_lookahead:
+        cols.append(
+            motif.compute_future_rhythm_lookahead_features(
+                chart.delta_beat_prev,
+                chart.delta_beat_next,
+            )
+        )
     out = np.concatenate(cols, axis=-1).astype(np.float32, copy=False)
     if cache_key is not None:
         chart._aux_cache[cache_key] = out
@@ -1383,14 +1403,13 @@ def precompute_selection_aux(
 
     v3_warm_modes: tuple[int, ...] = ()
     if use_v3:
+        cand_dim = config.effective_motif_v3_cand_dim(dataset_config)
         cand_slots = eff_v3_k + (
             constants.MOTIF_V3_PREV_CONT_SLOTS
             if dataset_config.use_motif_v3_prev_cont
             else 0
         )
-        v3_bytes_per_mode = (
-            total_steps * cand_slots * (motif.MOTIF_V3_CAND_DIM * 4 + 4 * 8 + 1)
-        )
+        v3_bytes_per_mode = total_steps * cand_slots * (cand_dim * 4 + 4 * 8 + 1)
         v3_cap = cap_bytes * 2
         if v3_bytes_per_mode * len(modes) <= v3_cap:
             v3_warm_modes = modes
@@ -1481,10 +1500,9 @@ def sample_sequence_batch(
         if (use_v3 and dataset_config.use_motif_v3_prev_cont)
         else 0
     )
+    cand_dim = config.effective_motif_v3_cand_dim(dataset_config)
     cand_feats_batch = (
-        np.zeros((bs, ctx, cand_slots, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
-        if use_v3
-        else None
+        np.zeros((bs, ctx, cand_slots, cand_dim), dtype=np.float32) if use_v3 else None
     )
     cand_targets_batch = (
         np.zeros((bs, ctx, cand_slots, 4), dtype=np.int64) if use_v3 else None

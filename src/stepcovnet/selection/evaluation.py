@@ -1177,8 +1177,9 @@ def _init_ensemble_member_state(
         if ds.use_motif_input
         else None
     )
+    cand_dim = config.effective_motif_v3_cand_dim(ds, mc)
     cand_feats_hist = (
-        np.zeros((n, cand_slots, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
+        np.zeros((n, cand_slots, cand_dim), dtype=np.float32)
         if include_motif_v3
         else None
     )
@@ -1273,6 +1274,8 @@ def _step_ensemble_member_logits(
             state.motif_idx,
             min_sim=ds.motif_min_sim,
             include_prev_cont=ds.use_motif_v3_prev_cont,
+            include_rhythm_context=ds.use_motif_v3_rhythm_context,
+            beats=state.chart.beats,
         )
         state.cand_feats_hist[t_idx] = cf_step
         state.cand_targets_hist[t_idx] = ct_step
@@ -1594,8 +1597,9 @@ def generate_chart_autoregressive(
         if (motif_sl is not None or include_motif_v3)
         else None
     )
+    cand_dim = config.effective_motif_v3_cand_dim(ds, mc)
     cand_feats_hist = (
-        np.zeros((n, cand_slots, motif.MOTIF_V3_CAND_DIM), dtype=np.float32)
+        np.zeros((n, cand_slots, cand_dim), dtype=np.float32)
         if include_motif_v3
         else None
     )
@@ -1640,6 +1644,8 @@ def generate_chart_autoregressive(
                 motif_idx,
                 min_sim=ds.motif_min_sim,
                 include_prev_cont=ds.use_motif_v3_prev_cont,
+                include_rhythm_context=ds.use_motif_v3_rhythm_context,
+                beats=chart.beats,
             )
             cand_feats_hist[t_idx] = cf_s
             cand_targets_hist[t_idx] = ct_s

@@ -61,12 +61,18 @@ class SelectionDatasetConfig:
         use_motif_v3_prev_cont: Append top-2 causal sequential continuation
             candidates (``j_{t-1} + 1`` Klein-4 aligned by step ``t-1``'s
             ``m_star``) to Motif v3 candidate tensors.
+        use_motif_v3_rhythm_context: Append 4 causal Klein-4 copy-trap gating
+            cues (``p12_same_m``, ``p123_same_m``, ``consec_du_match``,
+            ``same_bar_phase``) per Motif v3 candidate (``55 -> 59`` dims).
         use_foot_stance_input: Include 15-dim causal 2-foot stance aux features
             (``last_foot``, ``foot_L_panel``, ``foot_R_panel``, ``crossed``,
             ``consec_DU_count``, ``steps_since_jump``, ``steps_since_hold_end``).
         use_sustain_to_next_input: Include 6-dim causal-safe sustain-to-next-step
             MERT and multi-horizon future rhythm features (``mert_cos_mid``,
             ``norm_ratio_mid``, ``dt_next[t..t+2]``, ``is_fast_into_gap``).
+        use_future_rhythm_lookahead: Include 8-dim non-autoregressive onset
+            rhythm lookahead features (``dt_next_3/4``, ``max/min_dt_ahead_4``,
+            ``stream_len_ahead/behind_8``, ``exiting/entering_fast_gap``).
         ddcl_audio_steps: Past and future step counts for DDCL ConvLSTM branches.
         max_train_songs: Cap unique training songs (``-1`` keeps all).
         max_val_songs: Cap unique validation songs (``-1`` keeps all).
@@ -105,8 +111,10 @@ class SelectionDatasetConfig:
     motif_fallback_min_lag_beats: float = 2.0
     motif_dropout_prob: float = 0.0
     use_motif_v3_prev_cont: bool = False
+    use_motif_v3_rhythm_context: bool = False
     use_foot_stance_input: bool = False
     use_sustain_to_next_input: bool = False
+    use_future_rhythm_lookahead: bool = False
     ddcl_audio_steps: int = constants.DDCL_AUDIO_STEPS
     max_train_songs: int = -1
     max_val_songs: int = -1
@@ -262,6 +270,8 @@ class SelectionDatasetConfig:
             dim += constants.FOOT_STANCE_DIM
         if self.use_sustain_to_next_input:
             dim += constants.SUSTAIN_TO_NEXT_DIM
+        if self.use_future_rhythm_lookahead:
+            dim += constants.FUTURE_RHYTHM_LOOKAHEAD_DIM
         return dim
 
     @property
@@ -357,6 +367,30 @@ class SelectionDatasetConfig:
         if self.use_foot_stance_input:
             offset += constants.FOOT_STANCE_DIM
         return (offset, offset + constants.SUSTAIN_TO_NEXT_DIM)
+
+    @property
+    def future_rhythm_lookahead_slice(self) -> tuple[int, int] | None:
+        """Column slice ``(start, end)`` of onset-only future rhythm lookahead, or ``None``."""
+        if not self.use_future_rhythm_lookahead:
+            return None
+        offset = 2 + (1 if self.use_beat_phase else 0)
+        if self.use_hold_state_input:
+            offset += constants.N_PANELS
+        if self.use_panel_recency_input:
+            offset += constants.N_PANELS
+        if self.use_difficulty_input:
+            offset += 2
+        if self.use_density_input:
+            offset += 1
+        if self.use_mert_accent_input:
+            offset += constants.MERT_ACCENT_DIM
+        if self.use_motif_input:
+            offset += self.motif_feature_dim
+        if self.use_foot_stance_input:
+            offset += constants.FOOT_STANCE_DIM
+        if self.use_sustain_to_next_input:
+            offset += constants.SUSTAIN_TO_NEXT_DIM
+        return (offset, offset + constants.FUTURE_RHYTHM_LOOKAHEAD_DIM)
 
     @property
     def audio_aux_indices(self) -> tuple[int, ...]:
@@ -974,3 +1008,27 @@ def effective_motif_v3_num_candidates(
     ):
         return base_k + constants.MOTIF_V3_PREV_CONT_SLOTS
     return base_k
+
+
+def effective_motif_v3_cand_dim(
+    dataset_config: SelectionDatasetConfig,
+    model_config: SelectionModelConfig | None = None,
+) -> int:
+    """Return per-candidate Motif v3 feature width (``55`` or ``59``).
+
+    Args:
+        dataset_config: Dataset feature configuration.
+        model_config: Optional model architecture configuration.
+
+    Returns:
+        Per-candidate feature dimension (``59`` when ``use_motif_v3_rhythm_context``
+        is enabled alongside Motif v3, else ``55``).
+    """
+    v3_active = (
+        uses_motif_v3(dataset_config, model_config)
+        if model_config is not None
+        else bool(dataset_config.use_motif_input)
+    )
+    if v3_active and dataset_config.use_motif_v3_rhythm_context:
+        return constants.MOTIF_V3_CAND_PLUS_DIM
+    return constants.MOTIF_V3_CAND_DIM

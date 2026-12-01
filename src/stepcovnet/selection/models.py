@@ -264,6 +264,7 @@ class DdcSelectionModel(nn.Module):
         use_motif_v3_attention: Enable Motif v3 multi-candidate cross-attention.
         use_motif_v3_pointer_copy: Enable Motif v3 causal K4 pointer-copy gate.
         motif_v3_dim: Hidden width inside :class:`MotifV3CandidateHead`.
+        motif_v3_cand_dim: Per-candidate input feature width for Motif v3.
         use_biaudio_encoder: Enable bidirectional Transformer over
             ``audio_aux_indices`` fused causally before ``head``.
         biaudio_layers: Layer count for the bidirectional audio-rhythm encoder.
@@ -291,6 +292,7 @@ class DdcSelectionModel(nn.Module):
         use_motif_v3_attention: bool = False,
         use_motif_v3_pointer_copy: bool = False,
         motif_v3_dim: int = 64,
+        motif_v3_cand_dim: int = constants.MOTIF_V3_CAND_DIM,
         use_biaudio_encoder: bool = False,
         biaudio_layers: int = 2,
         audio_aux_indices: tuple[int, ...] | None = None,
@@ -393,6 +395,7 @@ class DdcSelectionModel(nn.Module):
         self.motif_v3_head: MotifV3CandidateHead | None = (
             MotifV3CandidateHead(
                 hidden_dim=self.lstm_units,
+                cand_dim=int(motif_v3_cand_dim),
                 v3_dim=int(motif_v3_dim),
                 dropout=min(0.2, self.dropout_rate),
                 use_attention=self.use_motif_v3_attention,
@@ -867,6 +870,7 @@ class DdclSelectionModel(nn.Module):
         use_motif_v3_attention: Enable Motif v3 multi-candidate cross-attention.
         use_motif_v3_pointer_copy: Enable Motif v3 causal K4 pointer-copy gate.
         motif_v3_dim: Hidden width inside :class:`MotifV3CandidateHead`.
+        motif_v3_cand_dim: Per-candidate input feature width for Motif v3.
         use_biaudio_encoder: Enable bidirectional Transformer over
             ``audio_aux_indices`` fused at target step into the fusion MLP.
         biaudio_layers: Layer count for the bidirectional audio-rhythm encoder.
@@ -898,6 +902,7 @@ class DdclSelectionModel(nn.Module):
         use_motif_v3_attention: bool = False,
         use_motif_v3_pointer_copy: bool = False,
         motif_v3_dim: int = 64,
+        motif_v3_cand_dim: int = constants.MOTIF_V3_CAND_DIM,
         use_biaudio_encoder: bool = False,
         biaudio_layers: int = 2,
         audio_aux_indices: tuple[int, ...] | None = None,
@@ -1026,6 +1031,7 @@ class DdclSelectionModel(nn.Module):
         self.motif_v3_head: MotifV3CandidateHead | None = (
             MotifV3CandidateHead(
                 hidden_dim=fc1,
+                cand_dim=int(motif_v3_cand_dim),
                 v3_dim=int(motif_v3_dim),
                 dropout=min(0.2, float(fc_dropout)),
                 use_attention=self.use_motif_v3_attention,
@@ -2038,6 +2044,7 @@ class ItgptSelectionModel(nn.Module):
         use_motif_v3_attention: Enable Motif v3 multi-candidate cross-attention.
         use_motif_v3_pointer_copy: Enable Motif v3 causal K4 pointer-copy gate.
         motif_v3_dim: Hidden width inside :class:`MotifV3CandidateHead`.
+        motif_v3_cand_dim: Per-candidate input feature width for Motif v3.
         use_biaudio_encoder: Enable bidirectional Transformer over
             ``audio_aux_indices`` fused causally into decoder steps.
         biaudio_layers: Layer count for the bidirectional audio-rhythm encoder.
@@ -2079,6 +2086,7 @@ class ItgptSelectionModel(nn.Module):
         use_motif_v3_attention: bool = False,
         use_motif_v3_pointer_copy: bool = False,
         motif_v3_dim: int = 64,
+        motif_v3_cand_dim: int = constants.MOTIF_V3_CAND_DIM,
         use_biaudio_encoder: bool = False,
         biaudio_layers: int = 2,
     ) -> None:
@@ -2310,6 +2318,7 @@ class ItgptSelectionModel(nn.Module):
         self.motif_v3_head: MotifV3CandidateHead | None = (
             MotifV3CandidateHead(
                 hidden_dim=self.d_model,
+                cand_dim=int(motif_v3_cand_dim),
                 v3_dim=int(motif_v3_dim),
                 n_heads=n_heads,
                 dropout=dropout,
@@ -2583,6 +2592,7 @@ def build_selection_model(
         mc.use_motif_v3_attention or (ds.use_motif_input and ds.motif_version >= 3)
     )
     v3_ptr = bool(mc.use_motif_v3_pointer_copy and ds.use_motif_input)
+    v3_cand_dim = config.effective_motif_v3_cand_dim(ds, mc)
     if mc.model_type == constants.MODEL_TYPE_DDC:
         return DdcSelectionModel(
             aux_dim=ds.aux_dim,
@@ -2595,6 +2605,7 @@ def build_selection_model(
             use_motif_v3_attention=v3_attn,
             use_motif_v3_pointer_copy=v3_ptr,
             motif_v3_dim=mc.motif_v3_dim,
+            motif_v3_cand_dim=v3_cand_dim,
             use_biaudio_encoder=mc.use_biaudio_encoder,
             biaudio_layers=mc.biaudio_layers,
             audio_aux_indices=ds.audio_aux_indices,
@@ -2624,6 +2635,7 @@ def build_selection_model(
             use_motif_v3_attention=v3_attn,
             use_motif_v3_pointer_copy=v3_ptr,
             motif_v3_dim=mc.motif_v3_dim,
+            motif_v3_cand_dim=v3_cand_dim,
             use_biaudio_encoder=mc.use_biaudio_encoder,
             biaudio_layers=mc.biaudio_layers,
             audio_aux_indices=ds.audio_aux_indices,
@@ -2660,6 +2672,7 @@ def build_selection_model(
             use_motif_v3_attention=v3_attn,
             use_motif_v3_pointer_copy=v3_ptr,
             motif_v3_dim=mc.motif_v3_dim,
+            motif_v3_cand_dim=v3_cand_dim,
             use_biaudio_encoder=mc.use_biaudio_encoder,
             biaudio_layers=mc.biaudio_layers,
         )

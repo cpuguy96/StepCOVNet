@@ -77,6 +77,9 @@ DDCL_AUDIO_STEPS = 8  # 8 past + 8 future step windows in ConvLSTM branches
 DDCL_FUTURE_RHYTHM_DIM = 3  # delta_beat_prev, delta_beat_next, beat_phase
 MERT_ACCENT_DIM = 6  # norm, 2s contrast, attack diff/1-cos, sustain norm ratio/cos
 SUSTAIN_TO_NEXT_DIM = 6  # mid cos, mid norm ratio, dt_next[t,t+1,t+2], fast_into_gap
+FUTURE_RHYTHM_LOOKAHEAD_DIM = (
+    8  # dt_next_3/4, max/min_dt_ahead_4, stream_ahead/behind_8, exit/enter_fast
+)
 FOOT_STANCE_DIM = (
     15  # last_foot(3) + L_panel(4) + R_panel(4) + crossed + du + since_jmp/he
 )
@@ -87,6 +90,10 @@ MOTIF_V2_FEATURE_DIM = (
 MOTIF_V3_CAND_DIM = (
     55  # v3 per-cand: meta(4) + prev123 K4 masks/kind(18) + arrow[j](16) + next(17)
 )
+MOTIF_V3_RHYTHM_CONTEXT_DIM = (
+    4  # v3+ per-cand gating cues: p12_same_m, p123_same_m, consec_du_match, same_bar
+)
+MOTIF_V3_CAND_PLUS_DIM = MOTIF_V3_CAND_DIM + MOTIF_V3_RHYTHM_CONTEXT_DIM
 MOTIF_V3_PREV_CONT_SLOTS = 2  # appended top-2 j_{t-1}+1 continuation candidate rows
 DEFAULT_MOTIF_TOP_K = 5
 DEFAULT_MOTIF_V3_TOP_K = 8

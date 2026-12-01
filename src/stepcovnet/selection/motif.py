@@ -12,9 +12,12 @@ from stepcovnet.selection import constants
 
 MERT_ACCENT_DIM = constants.MERT_ACCENT_DIM
 SUSTAIN_TO_NEXT_DIM = constants.SUSTAIN_TO_NEXT_DIM
+FUTURE_RHYTHM_LOOKAHEAD_DIM = constants.FUTURE_RHYTHM_LOOKAHEAD_DIM
 MOTIF_FEATURE_DIM = constants.MOTIF_FEATURE_DIM
 MOTIF_V2_FEATURE_DIM = constants.MOTIF_V2_FEATURE_DIM
 MOTIF_V3_CAND_DIM = constants.MOTIF_V3_CAND_DIM
+MOTIF_V3_RHYTHM_CONTEXT_DIM = constants.MOTIF_V3_RHYTHM_CONTEXT_DIM
+MOTIF_V3_CAND_PLUS_DIM = constants.MOTIF_V3_CAND_PLUS_DIM
 DEFAULT_MOTIF_MIN_LAG_BEATS = 4.0
 DEFAULT_MOTIF_MIN_SIM = 0.75
 DEFAULT_MOTIF_TOP_K = constants.DEFAULT_MOTIF_TOP_K
@@ -31,6 +34,28 @@ _INV_LOG1P_256 = 1.0 / math.log1p(256.0)
 _BAG_OF_ARROWS_16: np.ndarray = np.ascontiguousarray(
     constants.BAG_OF_ARROWS_TABLE[:, :16]
 )
+
+
+def _build_du_step_transition_table() -> np.ndarray:
+    """Build ``(256,)`` lookup: +1 single D/U, 0 release-only/empty, -1 other.
+
+    Returns:
+        Int64 lookup table of length ``constants.N_ARROW_CLASSES``.
+    """
+    tbl = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.int64)
+    for code in range(constants.N_ARROW_CLASSES):
+        row = constants.ARROW_TO_DIGITS[code]
+        pressed = [p for p in range(constants.N_PANELS) if int(row[p]) in (1, 2)]
+        if not pressed:
+            tbl[code] = 0
+        elif len(pressed) == 1 and pressed[0] in (1, 2):
+            tbl[code] = 1
+        else:
+            tbl[code] = -1
+    return tbl
+
+
+_DU_STEP_TRANSITION: np.ndarray = _build_du_step_transition_table()
 
 
 def motif_feature_dim(version: int = 1) -> int:
@@ -1071,6 +1096,124 @@ def compute_sustain_to_next_features(
     return out
 
 
+def compute_future_rhythm_lookahead_features(
+    delta_beat_prev: np.ndarray,
+    delta_beat_next: np.ndarray,
+) -> np.ndarray:
+    """Compute 8 onset-only future/local rhythm lookahead features (zero labels).
+
+    Features per step ``t in 0..N-1`` (``FUTURE_RHYTHM_LOOKAHEAD_DIM = 8``):
+      0. ``dt_next_3``: ``log1p(delta_beat_next[t + 3]) / log1p(MAX_DELTA_BEATS)``
+      1. ``dt_next_4``: ``log1p(delta_beat_next[t + 4]) / log1p(MAX_DELTA_BEATS)``
+      2. ``max_dt_ahead_4``: max ``dt_next[t..t+3]`` over valid gaps ``< N - 1``
+      3. ``min_dt_ahead_4``: min ``dt_next[t..t+3]`` over valid gaps ``< N - 1``
+      4. ``stream_len_ahead_8``: consecutive ``0 < dt_next <= 0.26`` steps ``/ 8.0``
+      5. ``stream_len_behind_8``: consecutive ``0 < dt_prev <= 0.26`` steps ``/ 8.0``
+      6. ``exiting_fast_to_gap``: ``1.0`` iff ``0 < dt_prev[t] <= 0.26 < dt_next[t]``
+      7. ``entering_fast_from_gap``: ``1.0`` iff ``(t == 0 or dt_prev[t] > 0.26)``
+         and ``0 < dt_next[t] <= 0.26``
+
+    Args:
+        delta_beat_prev: Beat gap since previous step, shape ``(N,)``.
+        delta_beat_next: Beat gap to next step, shape ``(N,)``.
+
+    Returns:
+        Float32 array of shape ``(N, constants.FUTURE_RHYTHM_LOOKAHEAD_DIM)``.
+    """
+    dp = np.asarray(delta_beat_prev, dtype=np.float32).reshape(-1)
+    dn = np.asarray(delta_beat_next, dtype=np.float32).reshape(-1)
+    n_steps = int(dn.shape[0])
+    out = np.zeros((n_steps, FUTURE_RHYTHM_LOOKAHEAD_DIM), dtype=np.float32)
+    if n_steps == 0:
+        return out
+
+    denom = float(np.log1p(constants.MAX_DELTA_BEATS))
+    dn_scaled = (np.log1p(np.clip(dn, 0.0, constants.MAX_DELTA_BEATS)) / denom).astype(
+        np.float32
+    )
+    if n_steps > 3:
+        out[:-3, 0] = dn_scaled[3:]
+    if n_steps > 4:
+        out[:-4, 1] = dn_scaled[4:]
+
+    idx = np.arange(n_steps, dtype=np.int64)
+    has_gap = idx < (n_steps - 1)
+    max_ahead = np.zeros((n_steps,), dtype=np.float32)
+    min_ahead = np.full((n_steps,), 2.0, dtype=np.float32)
+    any_gap = np.zeros((n_steps,), dtype=bool)
+    for k in range(4):
+        if k >= n_steps:
+            break
+        valid_k = np.zeros((n_steps,), dtype=bool)
+        val_k = np.zeros((n_steps,), dtype=np.float32)
+        valid_k[: n_steps - k] = has_gap[k:]
+        val_k[: n_steps - k] = dn_scaled[k:]
+        any_gap |= valid_k
+        max_ahead = np.maximum(max_ahead, np.where(valid_k, val_k, 0.0))
+        min_ahead = np.minimum(min_ahead, np.where(valid_k, val_k, 2.0))
+    out[:, 2] = max_ahead
+    out[:, 3] = np.where(any_gap, min_ahead, 0.0)
+
+    fast_ahead = has_gap & (dn > 0.0) & (dn <= 0.26)
+    still_a = np.ones((n_steps,), dtype=bool)
+    cnt_a = np.zeros((n_steps,), dtype=np.float32)
+    for k in range(8):
+        if k >= n_steps:
+            break
+        cur = np.zeros((n_steps,), dtype=bool)
+        cur[: n_steps - k] = fast_ahead[k:]
+        still_a &= cur
+        cnt_a += still_a.astype(np.float32)
+    out[:, 4] = cnt_a * (1.0 / 8.0)
+
+    fast_behind = (idx > 0) & (dp > 0.0) & (dp <= 0.26)
+    still_b = np.ones((n_steps,), dtype=bool)
+    cnt_b = np.zeros((n_steps,), dtype=np.float32)
+    for k in range(8):
+        if k >= n_steps:
+            break
+        cur = np.zeros((n_steps,), dtype=bool)
+        cur[k:] = fast_behind[: n_steps - k]
+        still_b &= cur
+        cnt_b += still_b.astype(np.float32)
+    out[:, 5] = cnt_b * (1.0 / 8.0)
+
+    out[:, 6] = (fast_behind & has_gap & (dn > 0.26)).astype(np.float32)
+    out[:, 7] = (((idx == 0) | (dp > 0.26)) & fast_ahead).astype(np.float32)
+    return out
+
+
+def _causal_consec_du_counts(
+    codes: np.ndarray | Sequence[int],
+    n_steps: int,
+) -> np.ndarray:
+    """Compute strictly causal capped trailing single D/U counts before each step.
+
+    Args:
+        codes: Arrow code history covering at least ``0..n_steps-1`` (only
+            indices ``< s`` are read to produce ``out[s]``).
+        n_steps: Number of step entries to produce.
+
+    Returns:
+        Int64 array of shape ``(n_steps,)`` containing ``min(consec_du[s], 3)``.
+    """
+    out = np.zeros((n_steps,), dtype=np.int64)
+    cur = 0
+    n_codes = len(codes)
+    for s in range(n_steps):
+        out[s] = cur if cur < 3 else 3
+        if s + 1 >= n_steps or s >= n_codes:
+            break
+        c = int(codes[s])
+        if 0 <= c < constants.N_ARROW_CLASSES:
+            tr = int(_DU_STEP_TRANSITION[c])
+            if tr > 0:
+                cur += 1
+            elif tr < 0:
+                cur = 0
+    return out
+
+
 def _resolve_m_star_step(
     past_arrow_codes: np.ndarray | Sequence[int],
     t_prev: int,
@@ -1166,11 +1309,13 @@ def _fill_v3_candidate_row(
     n_past: int,
     min_sim: float,
     align_m: int = 0,
+    consec_du: np.ndarray | None = None,
+    beats: np.ndarray | Sequence[float] | None = None,
 ) -> None:
     """Populate one Motif v3 candidate slot for step ``t_idx``.
 
     Args:
-        cand_feats: Target feature matrix ``(K_tot, 55)`` modified in place.
+        cand_feats: Target feature matrix ``(K_tot, D_cand)`` modified in place.
         cand_targets: Target K4 matrix ``(K_tot, 4)`` modified in place.
         cand_valid: Target boolean mask ``(K_tot,)`` modified in place.
         slot: Candidate row index to write.
@@ -1183,6 +1328,8 @@ def _fill_v3_candidate_row(
         n_past: Length of ``past_arrow_codes``.
         min_sim: Similarity floor used to normalize ``sim_scaled``.
         align_m: Klein-4 alignment transform applied to candidate arrows.
+        consec_du: Optional causal capped trailing single D/U counts ``[0..t_idx]``.
+        beats: Optional step beat positions for exact ``same_bar_phase``.
     """
     cand_valid[slot] = True
     code_j = int(constants.MIRROR_TABLES[align_m, int(past_arrow_codes[j_cand])])
@@ -1216,6 +1363,29 @@ def _fill_v3_candidate_row(
         cand_feats[slot, 38] = 1.0
         cand_feats[slot, 39:55] = constants.BAG_OF_ARROWS_TABLE[code_j_next, :16]
 
+    if cand_feats.shape[1] >= MOTIF_V3_CAND_PLUS_DIM:
+        p12 = any(
+            cand_feats[slot, 7 + m] > 0.5 and cand_feats[slot, 11 + m] > 0.5
+            for m in range(4)
+        )
+        p123 = p12 and any(
+            cand_feats[slot, 7 + m] > 0.5
+            and cand_feats[slot, 11 + m] > 0.5
+            and cand_feats[slot, 15 + m] > 0.5
+            for m in range(4)
+        )
+        cand_feats[slot, 55] = 1.0 if p12 else 0.0
+        cand_feats[slot, 56] = 1.0 if p123 else 0.0
+        if consec_du is not None and t_idx < len(consec_du) and j_cand < len(consec_du):
+            cand_feats[slot, 57] = (
+                1.0 if int(consec_du[t_idx]) == int(consec_du[j_cand]) else 0.0
+            )
+        if beats is not None and t_idx < len(beats) and j_cand < len(beats):
+            b_diff = abs((float(beats[t_idx]) % 4.0) - (float(beats[j_cand]) % 4.0))
+        else:
+            b_diff = float(max(0.0, lag_val)) % 4.0
+        cand_feats[slot, 58] = 1.0 if min(b_diff, 4.0 - b_diff) <= 0.125 else 0.0
+
 
 def _fill_v3_candidates_vectorized(
     codes: np.ndarray,
@@ -1228,8 +1398,11 @@ def _fill_v3_candidates_vectorized(
     *,
     min_sim: float,
     align_m: int | np.ndarray = 0,
+    include_rhythm_context: bool = False,
+    consec_du: np.ndarray | None = None,
+    beats: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Build ``(N, M, 55)`` Motif v3 candidate features and K4 targets.
+    """Build ``(N, M, D_cand)`` Motif v3 candidate features and K4 targets.
 
     Args:
         codes: Int64 chart arrow codes ``(N,)``.
@@ -1241,13 +1414,17 @@ def _fill_v3_candidates_vectorized(
         rank_vals: Broadcastable rank feature array ``(1, M)``.
         min_sim: Similarity floor used to normalize ``sim_scaled``.
         align_m: Scalar ``0`` or ``(N, M)`` Klein-4 alignment mode array.
+        include_rhythm_context: Append 4 causal copy-trap gating cues (55 -> 59 dims).
+        consec_du: Optional causal capped trailing single D/U counts ``(N,)``.
+        beats: Optional step beat positions ``(N,)`` for exact ``same_bar_phase``.
 
     Returns:
         Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
-        ``(N, M, 55)``, ``(N, M, 4)``, and ``(N, M)``.
+        ``(N, M, D_cand)``, ``(N, M, 4)``, and ``(N, M)``.
     """
     n_steps, m_slots = j_mat.shape
-    cand_feats = np.zeros((n_steps, m_slots, MOTIF_V3_CAND_DIM), dtype=np.float32)
+    cand_dim = MOTIF_V3_CAND_PLUS_DIM if include_rhythm_context else MOTIF_V3_CAND_DIM
+    cand_feats = np.zeros((n_steps, m_slots, cand_dim), dtype=np.float32)
     cand_targets = np.zeros((n_steps, m_slots, 4), dtype=np.int64)
     cand_valid = valid_mat.copy()
     if not np.any(valid_mat):
@@ -1300,6 +1477,27 @@ def _fill_v3_candidates_vectorized(
         cand_feats[..., 38] = has_next.astype(np.float32)
         cand_feats[..., 39:55] = np.where(has_next[..., np.newaxis], bag_j_next, 0.0)
 
+    if include_rhythm_context:
+        p1_m = cand_feats[..., 7:11] > 0.5
+        p2_m = cand_feats[..., 11:15] > 0.5
+        p3_m = cand_feats[..., 15:19] > 0.5
+        p12 = np.any(p1_m & p2_m, axis=-1)
+        p123 = np.any(p1_m & p2_m & p3_m, axis=-1)
+        cand_feats[..., 55] = (valid_mat & p12).astype(np.float32)
+        cand_feats[..., 56] = (valid_mat & p123).astype(np.float32)
+        if consec_du is not None:
+            cand_feats[..., 57] = (
+                valid_mat & (consec_du[idx] == consec_du[safe_j])
+            ).astype(np.float32)
+        if beats is not None:
+            bar_phase = np.mod(beats, 4.0)
+            b_diff = np.abs(bar_phase[idx] - bar_phase[safe_j])
+        else:
+            b_diff = np.mod(np.maximum(0.0, lag_mat), 4.0)
+        cand_feats[..., 58] = (
+            valid_mat & (np.minimum(b_diff, 4.0 - b_diff) <= 0.125)
+        ).astype(np.float32)
+
     return cand_feats, cand_targets, cand_valid
 
 
@@ -1310,10 +1508,12 @@ def motif_v3_candidates_for_step(
     *,
     min_sim: float = DEFAULT_MOTIF_MIN_SIM,
     include_prev_cont: bool = False,
+    include_rhythm_context: bool = False,
+    beats: np.ndarray | Sequence[float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build all-``K`` causal Motif v3 candidate features and K4 copy targets.
 
-    Features per candidate ``k in 0..K_tot-1`` (``MOTIF_V3_CAND_DIM = 55``):
+    Features per candidate ``k in 0..K_tot-1`` (``55`` or ``59`` dims):
       - ``[0]``: ``cand_valid`` (``1.0`` iff strictly causal)
       - ``[1]``: ``sim_scaled``
       - ``[2]``: ``lag_scaled``
@@ -1327,6 +1527,8 @@ def motif_v3_candidates_for_step(
         for ``prev_cont`` slots)
       - ``[38]``: ``has_next`` (``1.0`` iff ``j + 1 < t_idx`` — strictly causal!)
       - ``[39:55]``: 16-dim bag-of-arrows for ``arrow[j + 1]`` when ``j + 1 < t_idx``
+      - Optional ``[55:59]`` (``include_rhythm_context=True``):
+        ``[p12_same_m, p123_same_m, consec_du_match, same_bar_phase]``
 
     When ``include_prev_cont=True``, appends ``MOTIF_V3_PREV_CONT_SLOTS`` (2)
     sequential continuation rows ``j_{t-1} + 1`` from step ``t - 1``'s top-2
@@ -1340,21 +1542,30 @@ def motif_v3_candidates_for_step(
         motif_index: Precomputed :class:`CausalMotifIndex` for this chart.
         min_sim: Similarity floor used to normalize ``sim_scaled``.
         include_prev_cont: Append top-2 ``j_{t-1} + 1`` continuation rows.
+        include_rhythm_context: Append 4 causal copy-trap gating cues (55 -> 59 dims).
+        beats: Optional step beat positions for exact ``same_bar_phase``.
 
     Returns:
         Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
-        ``(K_tot, 55)`` float32, ``(K_tot, 4)`` int64, and ``(K_tot,)`` bool.
+        ``(K_tot, D_cand)`` float32, ``(K_tot, 4)`` int64, and ``(K_tot,)`` bool.
     """
     cand_idx_all, cand_sim_all, cand_lag_all = _candidate_tables(motif_index)
     k_cap = int(cand_idx_all.shape[1])
     n_cont = constants.MOTIF_V3_PREV_CONT_SLOTS if include_prev_cont else 0
     total_k = k_cap + n_cont
-    cand_feats = np.zeros((total_k, MOTIF_V3_CAND_DIM), dtype=np.float32)
+    cand_dim = MOTIF_V3_CAND_PLUS_DIM if include_rhythm_context else MOTIF_V3_CAND_DIM
+    cand_feats = np.zeros((total_k, cand_dim), dtype=np.float32)
     cand_targets = np.zeros((total_k, 4), dtype=np.int64)
     cand_valid = np.zeros((total_k,), dtype=bool)
     n_past = len(past_arrow_codes)
     if t_idx <= 0 or n_past <= 0:
         return cand_feats, cand_targets, cand_valid
+
+    consec_du = (
+        _causal_consec_du_counts(past_arrow_codes, min(t_idx, n_past) + 1)
+        if include_rhythm_context
+        else None
+    )
 
     for k in range(k_cap):
         jk = int(cand_idx_all[t_idx, k])
@@ -1374,6 +1585,8 @@ def motif_v3_candidates_for_step(
             n_past=n_past,
             min_sim=min_sim,
             align_m=0,
+            consec_du=consec_du,
+            beats=beats,
         )
 
     if include_prev_cont and t_idx >= 2 and (t_idx - 1) < n_past:
@@ -1397,6 +1610,8 @@ def motif_v3_candidates_for_step(
                 n_past=n_past,
                 min_sim=min_sim,
                 align_m=m_star,
+                consec_du=consec_du,
+                beats=beats,
             )
 
     return cand_feats, cand_targets, cand_valid
@@ -1408,6 +1623,8 @@ def compute_motif_v3_candidates_sequence(
     *,
     min_sim: float = DEFAULT_MOTIF_MIN_SIM,
     include_prev_cont: bool = False,
+    include_rhythm_context: bool = False,
+    beats: np.ndarray | Sequence[float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Vectorized all-``K`` causal Motif v3 candidate features and K4 targets.
 
@@ -1420,10 +1637,12 @@ def compute_motif_v3_candidates_sequence(
         motif_index: Precomputed :class:`CausalMotifIndex` for this chart.
         min_sim: Similarity floor used to normalize ``sim_scaled``.
         include_prev_cont: Append top-2 ``j_{t-1} + 1`` continuation rows.
+        include_rhythm_context: Append 4 causal copy-trap gating cues (55 -> 59 dims).
+        beats: Optional step beat positions ``(N,)`` for exact ``same_bar_phase``.
 
     Returns:
         Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
-        ``(N, K_tot, 55)`` float32, ``(N, K_tot, 4)`` int64, and ``(N, K_tot)`` bool.
+        ``(N, K_tot, D_cand)`` float32, ``(N, K_tot, 4)`` int64, and ``(N, K_tot)`` bool.
     """
     codes = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
     n_steps = int(codes.shape[0])
@@ -1431,13 +1650,21 @@ def compute_motif_v3_candidates_sequence(
     k_cap = int(c_idx.shape[1])
     n_cont = constants.MOTIF_V3_PREV_CONT_SLOTS if include_prev_cont else 0
     total_k = k_cap + n_cont
+    cand_dim = MOTIF_V3_CAND_PLUS_DIM if include_rhythm_context else MOTIF_V3_CAND_DIM
 
     if n_steps <= 1:
         return (
-            np.zeros((n_steps, total_k, MOTIF_V3_CAND_DIM), dtype=np.float32),
+            np.zeros((n_steps, total_k, cand_dim), dtype=np.float32),
             np.zeros((n_steps, total_k, 4), dtype=np.int64),
             np.zeros((n_steps, total_k), dtype=bool),
         )
+
+    beat_arr = (
+        np.asarray(beats, dtype=np.float64).reshape(-1) if beats is not None else None
+    )
+    consec_du = (
+        _causal_consec_du_counts(codes, n_steps) if include_rhythm_context else None
+    )
 
     idx = np.arange(n_steps, dtype=np.int64)[:, np.newaxis]
     valid = (c_idx >= 0) & (c_idx < idx)
@@ -1454,11 +1681,14 @@ def compute_motif_v3_candidates_sequence(
         rank_vals,
         min_sim=min_sim,
         align_m=0,
+        include_rhythm_context=include_rhythm_context,
+        consec_du=consec_du,
+        beats=beat_arr,
     )
     if not include_prev_cont:
         return base_feats, base_targets, base_valid
 
-    cand_feats = np.zeros((n_steps, total_k, MOTIF_V3_CAND_DIM), dtype=np.float32)
+    cand_feats = np.zeros((n_steps, total_k, cand_dim), dtype=np.float32)
     cand_targets = np.zeros((n_steps, total_k, 4), dtype=np.int64)
     cand_valid = np.zeros((n_steps, total_k), dtype=bool)
     cand_feats[:, :k_cap] = base_feats
@@ -1487,6 +1717,9 @@ def compute_motif_v3_candidates_sequence(
                 cont_ranks,
                 min_sim=min_sim,
                 align_m=m_star,
+                include_rhythm_context=include_rhythm_context,
+                consec_du=consec_du,
+                beats=beat_arr,
             )
             cand_feats[:, k_cap : k_cap + slots] = c_feats
             cand_targets[:, k_cap : k_cap + slots] = c_targets
