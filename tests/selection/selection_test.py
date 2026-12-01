@@ -4936,6 +4936,9 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
             self.assertEqual(router["by_difficulty"]["hard"]["n_charts"], 2)
             self.assertEqual(router["micro"]["n_steps"], 48)
             self.assertTrue(np.isfinite(router["micro"]["loss"]))
+            self.assertFalse(router["rich_features"])
+            self.assertFalse(router["temp_scale"])
+            self.assertNotIn("fold_temperatures", router)
 
             self.assertEqual(
                 eval_selection_ensemble.main(
@@ -4958,6 +4961,100 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
             self.assertEqual(
                 rep_k4_router["k4_tta_oof_meta_router"]["micro"]["n_steps"], 48
             )
+
+            # Verify --meta_router_rich_features + --meta_router_temp_scale on probs & logits.
+            rich_probs_json = root / "ens_rich_probs.json"
+            self.assertEqual(
+                eval_selection_ensemble.main(
+                    [
+                        *base_args,
+                        "--blend_mode",
+                        "probs",
+                        "--oof_meta_router",
+                        "--meta_router_folds",
+                        "2",
+                        "--meta_router_rich_features",
+                        "--meta_router_temp_scale",
+                        "--output_json",
+                        str(rich_probs_json),
+                    ]
+                ),
+                0,
+            )
+            rep_rich_probs = json.loads(rich_probs_json.read_text(encoding="utf-8"))
+            r_probs = rep_rich_probs["oof_meta_router"]
+            self.assertTrue(r_probs["rich_features"])
+            self.assertTrue(r_probs["temp_scale"])
+            self.assertEqual(r_probs["blend_mode"], "probs")
+            self.assertEqual(len(r_probs["fold_temperatures"]), 2)
+            for temps in r_probs["fold_temperatures"]:
+                self.assertEqual(len(temps), 2)
+                self.assertTrue(all(0.5 <= t <= 2.5 for t in temps))
+            self.assertEqual(r_probs["micro"]["n_steps"], 48)
+            self.assertTrue(np.isfinite(r_probs["micro"]["loss"]))
+
+            rich_logits_json = root / "ens_rich_logits.json"
+            self.assertEqual(
+                eval_selection_ensemble.main(
+                    [
+                        *base_args,
+                        "--blend_mode",
+                        "logits",
+                        "--k4_tta",
+                        "--oof_meta_router",
+                        "--meta_router_folds",
+                        "2",
+                        "--meta_router_rich_features",
+                        "--meta_router_temp_scale",
+                        "--output_json",
+                        str(rich_logits_json),
+                    ]
+                ),
+                0,
+            )
+            rep_rich_logits = json.loads(rich_logits_json.read_text(encoding="utf-8"))
+            for key in ("oof_meta_router", "k4_tta_oof_meta_router"):
+                self.assertIn(key, rep_rich_logits)
+                rk = rep_rich_logits[key]
+                self.assertTrue(rk["rich_features"])
+                self.assertTrue(rk["temp_scale"])
+                self.assertEqual(rk["blend_mode"], "logits")
+                self.assertEqual(len(rk["fold_temperatures"]), 2)
+                self.assertEqual(rk["micro"]["n_steps"], 48)
+                self.assertTrue(np.isfinite(rk["micro"]["loss"]))
+
+            # Direct shape & finiteness check on base vs rich feature builders.
+            val_charts = datasets.load_selection_split(
+                config.SelectionDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=3,
+                ),
+                split="val",
+            )
+            uniform_p = np.full(
+                (val_charts[0].n_steps, constants.N_ARROW_CLASSES),
+                1.0 / constants.N_ARROW_CLASSES,
+                dtype=np.float32,
+            )
+            f_base = eval_selection_ensemble._build_meta_router_features(
+                val_charts[0], [uniform_p, uniform_p], rich_features=False
+            )
+            f_rich = eval_selection_ensemble._build_meta_router_features(
+                val_charts[0],
+                [uniform_p, uniform_p],
+                rich_features=True,
+                dataset_config=config.SelectionDatasetConfig(
+                    training_index_path=str(idx_path),
+                    data_root=str(root),
+                    audio_feature_type="mert",
+                    audio_radius=3,
+                ),
+            )
+            self.assertEqual(f_base.shape, (24, 11))
+            self.assertEqual(f_rich.shape, (24, 65))
+            self.assertTrue(np.all(np.isfinite(f_rich)))
 
 
 class DdcStepMertTest(unittest.TestCase):
