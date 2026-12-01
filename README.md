@@ -99,7 +99,7 @@ Or download the pre-built Windows app: [generate_ui.zip (Google Drive)](https://
 
 ```bash
 pip install -e .
-pip install .[build]
+pip install ".[build,ssl]"
 python scripts/build_generate_ui_binary.py  # or: pyinstaller scripts/generate_ui.spec
 ```
 

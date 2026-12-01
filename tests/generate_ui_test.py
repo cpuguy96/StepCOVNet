@@ -1084,6 +1084,26 @@ class FrozenTkinterCompatTest(unittest.TestCase):
             "generate_ui.spec hiddenimports must include tkinter.messagebox for frozen exe",
         )
 
+    def test_spec_includes_stepcovnet_mert_and_audio_bundles(self):
+        """generate_ui.spec must bundle stepcovnet submodules, MERT hubert deps, and soundfile."""
+        spec_path = _SCRIPT_DIR / "generate_ui.spec"
+        spec_source = spec_path.read_text(encoding="utf-8")
+        self.assertIn(
+            '_safe_collect_submodules("stepcovnet")',
+            spec_source,
+            "generate_ui.spec must collect stepcovnet submodules",
+        )
+        self.assertIn(
+            "transformers.models.hubert",
+            spec_source,
+            "generate_ui.spec must include transformers.models.hubert for MERT",
+        )
+        self.assertIn(
+            "soundfile",
+            spec_source,
+            "generate_ui.spec must include soundfile data/binaries",
+        )
+
 
 class MainEntryTest(unittest.TestCase):
     """Tests for main() entry point."""
