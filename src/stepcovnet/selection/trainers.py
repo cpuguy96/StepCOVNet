@@ -510,6 +510,7 @@ def _forward_step_loss(
     loss_tail_fn: Callable[..., tuple[torch.Tensor, torch.Tensor]] = (
         _compute_loss_tail_impl
     ),
+    rdrop_dedup_audio: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run one forward pass and compute selection loss + step-0 CE.
 
@@ -563,15 +564,16 @@ def _forward_step_loss(
             else None
         )
     elif is_itgpt:
-        out = train_model(
-            prev_t,
-            aux_t,
-            step_aux=step_aux_t,
-            step_audio=aud_t,
-            valid_mask=valid_t,
-            return_future=(mc_cfg.prophetnet_horizons > 1),
+        itgpt_call_kw: dict[str, Any] = {
+            "step_aux": step_aux_t,
+            "step_audio": aud_t,
+            "valid_mask": valid_t,
+            "return_future": (mc_cfg.prophetnet_horizons > 1),
             **cand_kw,
-        )
+        }
+        if rdrop_dedup_audio:
+            itgpt_call_kw["rdrop_dedup_audio"] = True
+        out = train_model(prev_t, aux_t, **itgpt_call_kw)
         fut_logits = out.get("future_logits")
         vq_loss_t = out.get("vq_loss")
         h_weights = losses.prophetnet_horizon_weights(
@@ -1104,9 +1106,13 @@ def train_selection(
                                 else None
                             )
                             aud_cat = (
-                                torch.cat([aud_t, aud_t], dim=0)
-                                if aud_t is not None
-                                else None
+                                aud_t
+                                if (is_itgpt and aud_t is not None)
+                                else (
+                                    torch.cat([aud_t, aud_t], dim=0)
+                                    if aud_t is not None
+                                    else None
+                                )
                             )
                             teacher_cat = (
                                 torch.cat([teacher_probs_t, teacher_probs_t2], dim=0)
@@ -1144,6 +1150,7 @@ def train_selection(
                                 global_step=global_step,
                                 total_opt_steps=total_opt_steps,
                                 loss_tail_fn=loss_tail_fn,
+                                rdrop_dedup_audio=is_itgpt,
                             )
                             logits1 = logits_cat[:b_sz]
                             logits2_raw = logits_cat[b_sz:]

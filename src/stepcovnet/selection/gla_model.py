@@ -963,6 +963,34 @@ class _BaseGlaSelectionModel(nn.Module):
             * self.aligned_audio_proj(self.aligned_audio_norm(aligned_ctx))
         )
 
+    def _resolve_audio_context(
+        self,
+        step_audio: torch.Tensor | None,
+        aux: torch.Tensor,
+        *,
+        audio_ctx: torch.Tensor | None,
+        valid_mask: torch.Tensor | None,
+        batch_size: int,
+        rdrop_dedup_audio: bool,
+    ) -> tuple[torch.Tensor | None, torch.Tensor]:
+        vq_loss = aux.new_zeros((), dtype=torch.float32)
+        if not (self.has_audio and audio_ctx is None):
+            return audio_ctx, vq_loss
+        assert step_audio is not None
+        if rdrop_dedup_audio and batch_size > 1 and batch_size % 2 == 0:
+            b_half = batch_size // 2
+            aud_in = (
+                step_audio[:b_half]
+                if int(step_audio.shape[0]) == batch_size
+                else step_audio
+            )
+            vm_half = valid_mask[:b_half] if valid_mask is not None else None
+            ctx_half, vq_loss = self.encode_audio_context(
+                aud_in, aux[:b_half], valid_mask=vm_half
+            )
+            return torch.cat([ctx_half, ctx_half], dim=0), vq_loss
+        return self.encode_audio_context(step_audio, aux, valid_mask=valid_mask)
+
     def _compute_biaudio_fusion(
         self,
         aux: torch.Tensor,
@@ -972,6 +1000,7 @@ class _BaseGlaSelectionModel(nn.Module):
         valid_mask: torch.Tensor | None,
         seq_len: int,
         target_dtype: torch.dtype,
+        rdrop_dedup_audio: bool = False,
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         if not (
             self.biaudio_encoder is not None
@@ -980,13 +1009,21 @@ class _BaseGlaSelectionModel(nn.Module):
             and self.biaudio_drop is not None
         ):
             return None, None
-        b_ctx = (
-            biaudio_ctx
-            if biaudio_ctx is not None
-            else self.encode_biaudio_context(
+        batch_size = int(aux.shape[0])
+        if biaudio_ctx is not None:
+            b_ctx = biaudio_ctx
+        elif rdrop_dedup_audio and batch_size > 1 and batch_size % 2 == 0:
+            b_half = batch_size // 2
+            a_half = audio_ctx[:b_half] if audio_ctx is not None else None
+            vm_half = valid_mask[:b_half] if valid_mask is not None else None
+            bi_half = self.encode_biaudio_context(
+                aux[:b_half], audio_ctx=a_half, valid_mask=vm_half
+            )
+            b_ctx = torch.cat([bi_half, bi_half], dim=0)
+        else:
+            b_ctx = self.encode_biaudio_context(
                 aux, audio_ctx=audio_ctx, valid_mask=valid_mask
             )
-        )
         aligned_bi = b_ctx[:, :seq_len, :].to(target_dtype)
         delta = self.biaudio_drop(
             self.biaudio_gate.to(target_dtype) * self.biaudio_proj(aligned_bi)
@@ -1289,6 +1326,7 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
+        rdrop_dedup_audio: bool = False,
     ) -> dict[str, Any]:
         """Run causal GLA+LocalAttn decoder over ``(B, L)`` step sequence.
 
@@ -1314,14 +1352,15 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
             scalar ``vq_loss``.
         """
         _ = audio_valid_mask
-        seq_len = int(prev_tokens.shape[1])
-        vq_loss = aux.new_zeros((), dtype=torch.float32)
-
-        if self.has_audio and audio_ctx is None:
-            assert step_audio is not None
-            audio_ctx, vq_loss = self.encode_audio_context(
-                step_audio, aux, valid_mask=valid_mask
-            )
+        b, seq_len = int(prev_tokens.shape[0]), int(prev_tokens.shape[1])
+        audio_ctx, vq_loss = self._resolve_audio_context(
+            step_audio,
+            aux,
+            audio_ctx=audio_ctx,
+            valid_mask=valid_mask,
+            batch_size=b,
+            rdrop_dedup_audio=rdrop_dedup_audio,
+        )
 
         toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
         aux_tok = aux if step_aux is None else step_aux
@@ -1352,6 +1391,7 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
             valid_mask=valid_mask,
             seq_len=seq_len,
             target_dtype=h.dtype,
+            rdrop_dedup_audio=rdrop_dedup_audio,
         )
         if bi_delta is not None:
             h = h + bi_delta
@@ -1626,17 +1666,19 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
+        rdrop_dedup_audio: bool = False,
     ) -> dict[str, Any]:
         """Run exact K4-equivariant 4-stream GLA+LocalAttn decoder over ``(B, L)``."""
         _ = audio_valid_mask
         b, seq_len = int(prev_tokens.shape[0]), int(prev_tokens.shape[1])
-        vq_loss = aux.new_zeros((), dtype=torch.float32)
-
-        if self.has_audio and audio_ctx is None:
-            assert step_audio is not None
-            audio_ctx, vq_loss = self.encode_audio_context(
-                step_audio, aux, valid_mask=valid_mask
-            )
+        audio_ctx, vq_loss = self._resolve_audio_context(
+            step_audio,
+            aux,
+            audio_ctx=audio_ctx,
+            valid_mask=valid_mask,
+            batch_size=b,
+            rdrop_dedup_audio=rdrop_dedup_audio,
+        )
 
         toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
         aux_tok = aux if step_aux is None else step_aux
@@ -1672,6 +1714,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
             valid_mask=valid_mask,
             seq_len=seq_len,
             target_dtype=h.dtype,
+            rdrop_dedup_audio=rdrop_dedup_audio,
         )
         if bi_delta is not None:
             h = h + bi_delta.unsqueeze(-2)

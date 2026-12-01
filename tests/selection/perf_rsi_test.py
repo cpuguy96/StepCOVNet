@@ -805,6 +805,292 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
                 places=5,
             )
 
+    def test_pr25_rdrop_dedup_audio_parity_causality_and_tpu_flags(self) -> None:
+        """Verify PR #25 B->2B R-Drop audio/BiAudio dedup across ITGPT/GLA/K4-GLA."""
+        ds_cfg = config.SelectionDatasetConfig(
+            training_index_path="unused.json",
+            audio_feature_type=constants.AUDIO_TYPE_MERT,
+            audio_radius=5,
+            context_len=12,
+            use_hold_state_input=True,
+            use_panel_recency_input=True,
+            use_foot_stance_input=True,
+            use_motif_input=True,
+            motif_version=3,
+            use_motif_v3_rhythm_context=True,
+            use_sustain_to_next_input=True,
+            use_future_rhythm_lookahead=True,
+        )
+        b, seq_len, mert_d, k_cap = 2, 12, 16, 4
+        mirror = trainers._K4BatchMirror(ds_cfg, torch.device("cpu"))
+        prev0 = torch.randint(0, constants.N_ARROW_CLASSES, (b, seq_len))
+        prev0[:, 0] = constants.START_TOKEN_ID
+        aux0 = torch.randn(b, seq_len, ds_cfg.aux_dim)
+        prev1 = mirror.tok_perms[1][prev0]
+        aux1 = mirror.mirror_aux(aux0, 1)
+        prev_cat = torch.cat([prev0, prev1], dim=0)
+        aux_cat = torch.cat([aux0, aux1], dim=0)
+        vm_cat = torch.ones((2 * b, seq_len), dtype=torch.bool)
+        vm_cat[1, 10:] = False
+        vm_cat[3, 10:] = False
+        step_aud_b = torch.randn(b, seq_len, 2, mert_d)
+        step_aud_2b = torch.cat([step_aud_b, step_aud_b], dim=0)
+
+        cf0 = torch.randn(b, seq_len, k_cap, constants.MOTIF_V3_CAND_PLUS_DIM)
+        cf0[..., 0] = 1.0
+        mir_tbl = torch.tensor(constants.MIRROR_TABLES, dtype=torch.long)
+        base_c = torch.randint(0, constants.N_ARROW_CLASSES, (b, seq_len, k_cap))
+        ct0 = mir_tbl[:, base_c].permute(1, 2, 3, 0).contiguous()
+        cands1 = mirror.mirror_motif_cands(
+            {"motif_cand_feats": cf0, "motif_cand_targets": ct0}, 1
+        )
+        cf_cat = torch.cat([cf0, cands1["motif_cand_feats"]], dim=0)
+        ct_cat = torch.cat([ct0, cands1["motif_cand_targets"]], dim=0)
+        cv_cat = torch.ones((2 * b, seq_len, k_cap), dtype=torch.bool)
+
+        for mtype in (
+            constants.MODEL_TYPE_ITGPT,
+            constants.MODEL_TYPE_GLA,
+            constants.MODEL_TYPE_K4_GLA,
+        ):
+            torch.manual_seed(95)
+            mc = config.SelectionModelConfig(
+                model_type=mtype,
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                n_pre_cross_layers=1,
+                n_cross_layers=1,
+                n_post_cross_layers=1,
+                n_audio_layers=1,
+                gla_chunk_size=8,
+                gla_local_window=8,
+                gla_local_every=2,
+                mert_dim=mert_d,
+                use_rvq=False,
+                use_mert_attack_sustain=True,
+                use_biaudio_encoder=True,
+                biaudio_layers=1,
+                use_causal_song_memory=True,
+                causal_song_memory_dim=16,
+                use_motif_v3_attention=True,
+                use_motif_v3_pointer_copy=True,
+                motif_v3_dim=16,
+                dropout_rate=0.0,
+                audio_dropout=0.0,
+            )
+            mdl = models.build_selection_model(
+                config.SelectionExperimentConfig(
+                    dataset=ds_cfg, model=mc, run=config.SelectionRunConfig()
+                )
+            ).eval()
+
+            with torch.no_grad():
+                out_ref = mdl(
+                    prev_cat,
+                    aux_cat,
+                    step_audio=step_aud_2b,
+                    valid_mask=vm_cat,
+                    motif_cand_feats=cf_cat,
+                    motif_cand_targets=ct_cat,
+                    motif_cand_valid=cv_cat,
+                    rdrop_dedup_audio=False,
+                )
+                aud_call_bs: list[int] = []
+                bi_call_bs: list[int] = []
+                orig_aud = mdl.encode_audio_context
+                orig_bi = mdl.encode_biaudio_context
+
+                def _spy_aud(
+                    sa: torch.Tensor,
+                    ax: torch.Tensor,
+                    _rec: list[int] = aud_call_bs,
+                    _fn: object = orig_aud,
+                    **kw: object,
+                ) -> object:
+                    _rec.append(int(sa.shape[0]))
+                    return _fn(sa, ax, **kw)  # type: ignore[operator]
+
+                def _spy_bi(
+                    ax: torch.Tensor,
+                    _rec: list[int] = bi_call_bs,
+                    _fn: object = orig_bi,
+                    **kw: object,
+                ) -> object:
+                    _rec.append(int(ax.shape[0]))
+                    return _fn(ax, **kw)  # type: ignore[operator]
+
+                with (
+                    mock.patch.object(
+                        mdl, "encode_audio_context", side_effect=_spy_aud
+                    ),
+                    mock.patch.object(
+                        mdl, "encode_biaudio_context", side_effect=_spy_bi
+                    ),
+                ):
+                    out_dedup = mdl(
+                        prev_cat,
+                        aux_cat,
+                        step_audio=step_aud_b,
+                        valid_mask=vm_cat,
+                        motif_cand_feats=cf_cat,
+                        motif_cand_targets=ct_cat,
+                        motif_cand_valid=cv_cat,
+                        rdrop_dedup_audio=True,
+                    )
+            self.assertEqual(aud_call_bs, [b])
+            self.assertEqual(bi_call_bs, [b])
+            torch.testing.assert_close(
+                out_dedup["logits"], out_ref["logits"], atol=1e-5, rtol=1e-5
+            )
+            torch.testing.assert_close(
+                out_dedup["vq_loss"], out_ref["vq_loss"], atol=1e-5, rtol=1e-5
+            )
+
+            # Causality <= 1e-6 under rdrop_dedup_audio=True.
+            prev_mut = prev_cat.clone()
+            prev_mut[:, 6:] = torch.randint(
+                0, constants.N_ARROW_CLASSES, (2 * b, seq_len - 6)
+            )
+            step_aux_mut = aux_cat.clone()
+            non_aud = [
+                i for i in range(ds_cfg.aux_dim) if i not in ds_cfg.audio_aux_indices
+            ]
+            step_aux_mut[:, 6:, non_aud] = torch.randn(2 * b, seq_len - 6, len(non_aud))
+            with torch.no_grad():
+                out_mut = mdl(
+                    prev_mut,
+                    aux_cat,
+                    step_aux=step_aux_mut,
+                    step_audio=step_aud_b,
+                    valid_mask=vm_cat,
+                    motif_cand_feats=cf_cat,
+                    motif_cand_targets=ct_cat,
+                    motif_cand_valid=cv_cat,
+                    rdrop_dedup_audio=True,
+                )
+            self.assertLessEqual(
+                float(
+                    (out_mut["logits"][:, :6] - out_dedup["logits"][:, :6])
+                    .abs()
+                    .max()
+                    .item()
+                ),
+                1e-6,
+            )
+
+            # Independent decoder dropout between halves + finite encoder grads in train().
+            mc_tr = dataclasses.replace(mc, dropout_rate=0.3, audio_dropout=0.3)
+            mdl_tr = models.build_selection_model(
+                config.SelectionExperimentConfig(
+                    dataset=ds_cfg, model=mc_tr, run=config.SelectionRunConfig()
+                )
+            ).train()
+            same_prev = torch.cat([prev0, prev0], dim=0)
+            same_aux = torch.cat([aux0, aux0], dim=0)
+            out_tr = mdl_tr(
+                same_prev,
+                same_aux,
+                step_audio=step_aud_b,
+                rdrop_dedup_audio=True,
+            )
+            self.assertGreater(
+                float((out_tr["logits"][:b] - out_tr["logits"][b:]).abs().max().item()),
+                1e-4,
+            )
+            out_tr["logits"].sum().backward()
+            assert mdl_tr.audio_encoder is not None
+            assert mdl_tr.biaudio_encoder is not None
+            self.assertTrue(
+                any(
+                    p.grad is not None and torch.isfinite(p.grad).all()
+                    for p in mdl_tr.audio_encoder.parameters()
+                )
+            )
+            self.assertTrue(
+                any(
+                    p.grad is not None and torch.isfinite(p.grad).all()
+                    for p in mdl_tr.biaudio_encoder.parameters()
+                )
+            )
+
+        # E2E train_selection w/ mocked TPU + tpu_sync_every_steps=8, tpu_compile_step_tail=True, compile_model=True
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_tiny_mert_dataset(root, n_steps=10, mert_dim=16)
+            ds_mert = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(idx_path.parent),
+                audio_feature_type=constants.AUDIO_TYPE_MERT,
+                audio_radius=5,
+                context_len=8,
+                mirror_augment=True,
+                mirror_modes=(0,),
+                batch_size=2,
+            )
+            for mtype, k4_rd in (
+                (constants.MODEL_TYPE_K4_GLA, False),
+                (constants.MODEL_TYPE_ITGPT, True),
+            ):
+                exp = config.SelectionExperimentConfig(
+                    dataset=ds_mert,
+                    model=config.SelectionModelConfig(
+                        model_type=mtype,
+                        d_model=64,
+                        n_heads=4,
+                        n_layers=2,
+                        n_pre_cross_layers=1,
+                        n_cross_layers=1,
+                        n_post_cross_layers=1,
+                        n_audio_layers=1,
+                        gla_chunk_size=8,
+                        gla_local_window=8,
+                        gla_local_every=2,
+                        mert_dim=16,
+                        use_rvq=False,
+                        use_mert_attack_sustain=True,
+                        use_biaudio_encoder=True,
+                        biaudio_layers=1,
+                        dropout_rate=0.0,
+                        audio_dropout=0.0,
+                    ),
+                    run=config.SelectionRunConfig(
+                        epoch=1,
+                        steps_per_epoch=2,
+                        eval_every_epochs=1,
+                        rdrop_kl_weight=0.5,
+                        k4_rdrop=k4_rd,
+                        fuse_rdrop_batch=True,
+                        mixed_precision=False,
+                        eval_precision="fp32",
+                        tpu_sync_every_steps=8,
+                        tpu_compile_step_tail=True,
+                        compile_model=True,
+                        model_output_dir=str(root / f"pr25_{mtype}"),
+                    ),
+                )
+                with (
+                    mock.patch.object(
+                        trainers.runtime, "is_tpu_device", return_value=True
+                    ),
+                    mock.patch.object(trainers.runtime, "synchronize"),
+                    mock.patch.object(trainers.runtime, "mark_step"),
+                    mock.patch.object(
+                        trainers.runtime,
+                        "compile_for_device",
+                        side_effect=lambda m, _d, **_kw: m,
+                    ),
+                    mock.patch.object(
+                        trainers,
+                        "_compile_step_tail_fn",
+                        side_effect=lambda fn, _d, **_kw: fn,
+                    ),
+                ):
+                    summary = trainers.train_selection(
+                        exp, device="cpu", precision="fp32"
+                    )
+                self.assertTrue(np.isfinite(summary["best_val_loss"]))
+
 
 class Pr24DdclMultiTargetTest(unittest.TestCase):
     """Tests for PR #24 DDCL trailing-K multi-target supervision."""

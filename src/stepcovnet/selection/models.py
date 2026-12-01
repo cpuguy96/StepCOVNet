@@ -3172,6 +3172,7 @@ class ItgptSelectionModel(nn.Module):
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
+        rdrop_dedup_audio: bool = False,
     ) -> dict[str, Any]:
         """Run causal step decoder over ``(B, L)`` step sequence.
 
@@ -3200,14 +3201,29 @@ class ItgptSelectionModel(nn.Module):
             Dict with ``logits`` ``(B, L, 256)``, ``future_logits`` list, and
             scalar ``vq_loss``.
         """
+        b_sz = int(prev_tokens.shape[0])
         seq_len = int(prev_tokens.shape[1])
+        dedup_audio = bool(rdrop_dedup_audio and b_sz > 1 and b_sz % 2 == 0)
+        b_half = b_sz // 2
         vq_loss = aux.new_zeros((), dtype=torch.float32)
 
         if self.has_audio and audio_ctx is None:
             assert step_audio is not None
-            audio_ctx, vq_loss = self.encode_audio_context(
-                step_audio, aux, valid_mask=valid_mask
-            )
+            if dedup_audio:
+                aud_in = (
+                    step_audio[:b_half]
+                    if int(step_audio.shape[0]) == b_sz
+                    else step_audio
+                )
+                vm_half = valid_mask[:b_half] if valid_mask is not None else None
+                ctx_half, vq_loss = self.encode_audio_context(
+                    aud_in, aux[:b_half], valid_mask=vm_half
+                )
+                audio_ctx = torch.cat([ctx_half, ctx_half], dim=0)
+            else:
+                audio_ctx, vq_loss = self.encode_audio_context(
+                    step_audio, aux, valid_mask=valid_mask
+                )
 
         toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
         aux_tok = aux if step_aux is None else step_aux
@@ -3270,13 +3286,19 @@ class ItgptSelectionModel(nn.Module):
             and self.biaudio_gate is not None
             and self.biaudio_drop is not None
         ):
-            b_ctx = (
-                biaudio_ctx
-                if biaudio_ctx is not None
-                else self.encode_biaudio_context(
+            if biaudio_ctx is not None:
+                b_ctx = biaudio_ctx
+            elif dedup_audio:
+                a_half = audio_ctx[:b_half] if audio_ctx is not None else None
+                vm_half = valid_mask[:b_half] if valid_mask is not None else None
+                bi_half = self.encode_biaudio_context(
+                    aux[:b_half], audio_ctx=a_half, valid_mask=vm_half
+                )
+                b_ctx = torch.cat([bi_half, bi_half], dim=0)
+            else:
+                b_ctx = self.encode_biaudio_context(
                     aux, audio_ctx=audio_ctx, valid_mask=valid_mask
                 )
-            )
             b_ctx_mem = b_ctx
             aligned_bi = b_ctx[:, :seq_len, :].to(h.dtype)
             h = h + self.biaudio_drop(
