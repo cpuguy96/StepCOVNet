@@ -12,7 +12,7 @@
 #     [--extra-args "--epochs=2 --steps_per_epoch=10"] \
 #     [--eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_dir={RUN_DIR}"] \
 #     [--archive-models best|all|none] \
-#     [--provision-timeout SEC] [--standard-mem] [--fallback-standard-mem] [--live-tb] [--reuse-session] [--keep] [--download-all]
+#     [--provision-timeout SEC] [--standard-mem] [--fallback-standard-mem] [--live-tb] [--reuse-session] [--keep] [--idle-timeout MIN] [--download-all]
 #
 # Notes:
 #   - Code (~1 MB) is uploaded directly from the local working tree via `colab upload` (zero GitHub).
@@ -25,7 +25,7 @@
 #     before the VM stops (--archive-models=best by default; pull locally anytime with
 #     `bash scripts/colab_sync.sh pull-runs <run-name>`).
 #   - Lightweight logs/eval JSONs download locally to experiments/colab/<run-name>/ (gitignored).
-#   - Unless --keep is passed, the remote Colab VM is stopped automatically when finished.
+#   - Unless --keep or --idle-timeout > 0 is passed, the remote Colab VM is stopped automatically when finished.
 
 set -euo pipefail
 
@@ -64,9 +64,11 @@ EXTRA_ARGS=""
 EVAL_CMD=""
 REUSE_SESSION="0"
 KEEP_SESSION="0"
+IDLE_TIMEOUT_MIN="${COLAB_IDLE_TIMEOUT_MIN:-0}"
 DOWNLOAD_ALL="0"
 ARCHIVE_MODELS="best"
 HIGH_MEM="${COLAB_HIGH_MEM:-1}"
+HIGH_MEM_EXPLICIT="0"
 FALLBACK_STANDARD_MEM="${COLAB_FALLBACK_STANDARD_MEM:-0}"
 LIVE_TB="${COLAB_LIVE_TB:-0}"
 COLAB_STATE_CONFIG=""
@@ -81,7 +83,7 @@ while [[ $# -gt 0 ]]; do
     --session|-s) SESSION="$2"; shift 2 ;;
     --gpu) GPU="$2"; TPU=""; shift 2 ;;
     --tpu) TPU="$2"; shift 2 ;;
-    --high-mem) HIGH_MEM="1"; shift ;;
+    --high-mem) HIGH_MEM="1"; HIGH_MEM_EXPLICIT="1"; shift ;;
     --standard-mem) HIGH_MEM="0"; shift ;;
     --fallback-standard-mem) FALLBACK_STANDARD_MEM="1"; shift ;;
     --live-tb) LIVE_TB="1"; shift ;;
@@ -95,6 +97,7 @@ while [[ $# -gt 0 ]]; do
     --provision-timeout) PROVISION_TIMEOUT="$2"; shift 2 ;;
     --reuse-session) REUSE_SESSION="1"; shift ;;
     --keep) KEEP_SESSION="1"; shift ;;
+    --idle-timeout) IDLE_TIMEOUT_MIN="$2"; shift 2 ;;
     --download-all) DOWNLOAD_ALL="1"; shift ;;
     --state-config) COLAB_STATE_CONFIG="$2"; shift 2 ;;
     --poll-interval) POLL_INTERVAL="$2"; shift 2 ;;
@@ -110,6 +113,19 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# A100 standard-mem already has ample host RAM; never auto-request --high-mem on A100.
+if [[ -z "$TPU" && "${GPU^^}" == "A100" && "$HIGH_MEM_EXPLICIT" == "0" ]]; then
+  HIGH_MEM="0"
+fi
+
+if ! [[ "$IDLE_TIMEOUT_MIN" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: --idle-timeout must be a non-negative integer in minutes (got: $IDLE_TIMEOUT_MIN)" >&2
+  exit 1
+fi
+if (( IDLE_TIMEOUT_MIN > 0 )); then
+  KEEP_SESSION="1"
+fi
 
 if [[ -z "$SESSION" || -z "$RUN_NAME" ]]; then
   echo "ERROR: --session and --run-name are required." >&2
@@ -141,6 +157,27 @@ COLAB_GLOBAL=(--auth "${COLAB_AUTH:-oauth2}")
 if [[ -n "$COLAB_STATE_CONFIG" ]]; then
   COLAB_GLOBAL+=(--config "$COLAB_STATE_CONFIG")
 fi
+
+SESSION_SLUG="$(printf '%s' "$SESSION" | tr -c 'A-Za-z0-9_-' '_')"
+STATE_HASH="$(printf '%s|%s' "${COLAB_STATE_CONFIG:-default}" "$SESSION" | cksum | awk '{print $1}')"
+REAPER_KEY="${SESSION_SLUG}_${STATE_HASH}"
+REAPER_PID_FILE="/tmp/colab_idle_reaper_${REAPER_KEY}.pid"
+REAPER_TOKEN_FILE="/tmp/colab_idle_reaper_${REAPER_KEY}.token"
+REAPER_LOG_FILE="/tmp/colab_idle_reaper_${REAPER_KEY}.log"
+
+cancel_idle_reaper() {
+  rm -f "$REAPER_TOKEN_FILE"
+  if [[ -f "$REAPER_PID_FILE" ]]; then
+    local old_pid
+    old_pid="$(cat "$REAPER_PID_FILE" 2>/dev/null || true)"
+    if [[ "$old_pid" =~ ^[0-9]+$ ]]; then
+      kill "$old_pid" >/dev/null 2>&1 || true
+    fi
+    rm -f "$REAPER_PID_FILE"
+  fi
+}
+
+cancel_idle_reaper
 
 # Retry wrapper around `colab exec` with hard timeout + fail-fast on dead WebSocket.
 # colab-cli leaves a non-daemon WebSocket thread alive after printing
@@ -213,6 +250,7 @@ OFFSET_FILE=""
 cleanup() {
   rm -rf "$TMPD"
   if [[ "$KEEP_SESSION" == "0" && "$STOPPED" == "0" ]]; then
+    cancel_idle_reaper
     echo "[colab-remote] Stopping session '$SESSION'..."
     timeout 30 "$COLAB" "${COLAB_GLOBAL[@]}" stop -s "$SESSION" >/dev/null 2>&1 || true
     STOPPED="1"
@@ -496,6 +534,9 @@ env = os.environ.copy()
 env["STEPCOVNET_FORCE_GPU"] = "1"
 env["STEPCOVNET_NO_WSL"] = "1"
 env["PYTHONUNBUFFERED"] = "1"
+if os.environ.get("TPU_ACCELERATOR_TYPE", "").strip() or os.environ.get("PJRT_DEVICE", "").strip() == "TPU":
+    os.makedirs("/content/xla_cache", exist_ok=True)
+    env.setdefault("XLA_PERSISTENT_CACHE_PATH", "/content/xla_cache")
 
 log_path = run_dir / "train.log"
 rc = 1
@@ -874,11 +915,61 @@ tar -xzf "$LOCAL_TAR" -C "$LOCAL_RUNS_DIR"
 echo "[colab-remote] Saved locally: ${LOCAL_RUNS_DIR}/${RUN_NAME}/"
 ls -la "${LOCAL_RUNS_DIR}/${RUN_NAME}/"
 
-# 8. Stop VM unless --keep
+# 8. Stop VM unless --keep (or arm --idle-timeout auto-stop reaper)
 if [[ "$KEEP_SESSION" == "0" ]]; then
+  cancel_idle_reaper
   echo "[colab-remote] Stopping session '$SESSION'..."
   timeout 30 "$COLAB" "${COLAB_GLOBAL[@]}" stop -s "$SESSION" || true
   STOPPED="1"
+elif (( IDLE_TIMEOUT_MIN > 0 )); then
+  cancel_idle_reaper
+  REAPER_TOKEN="$(date +%s)_$$_${RANDOM}"
+  printf '%s' "$REAPER_TOKEN" > "$REAPER_TOKEN_FILE"
+  REAPER_PID="$(python3 - "$IDLE_TIMEOUT_MIN" "$REAPER_TOKEN" "$REAPER_TOKEN_FILE" "$REAPER_PID_FILE" "$REAPER_LOG_FILE" "$COLAB" "${COLAB_GLOBAL[@]}" stop -s "$SESSION" <<'PYEOF'
+import os, pathlib, subprocess, sys
+
+idle_min = int(sys.argv[1])
+token = sys.argv[2]
+token_file = sys.argv[3]
+pid_file = sys.argv[4]
+log_file = sys.argv[5]
+stop_cmd = sys.argv[6:]
+
+helper = """
+import pathlib, subprocess, sys, time
+idle_min = int(sys.argv[1])
+token = sys.argv[2]
+token_file = pathlib.Path(sys.argv[3])
+pid_file = pathlib.Path(sys.argv[4])
+stop_cmd = sys.argv[5:]
+time.sleep(idle_min * 60)
+try:
+    if not token_file.is_file() or token_file.read_text(encoding="utf-8") != token:
+        raise SystemExit(0)
+    subprocess.run(["timeout", "30", *stop_cmd], check=False)
+finally:
+    try:
+        if token_file.is_file() and token_file.read_text(encoding="utf-8") == token:
+            token_file.unlink(missing_ok=True)
+            pid_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+"""
+
+with open(log_file, "ab") as lf:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", helper, str(idle_min), token, token_file, pid_file, *stop_cmd],
+        stdin=subprocess.DEVNULL,
+        stdout=lf,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        close_fds=True,
+    )
+pathlib.Path(pid_file).write_text(str(proc.pid), encoding="utf-8")
+print(proc.pid)
+PYEOF
+)"
+  echo "[colab-remote] Keeping session '$SESSION' warm; idle auto-stop armed for ${IDLE_TIMEOUT_MIN}m (pid=${REAPER_PID}, auto-cancels if reused)."
 fi
 
 exit "$TRAIN_RC"
