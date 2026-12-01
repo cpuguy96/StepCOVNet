@@ -563,6 +563,11 @@ class SelectionModelConfig:
             (default ``128``).
         ddc_step_mert_dropout: Dropout applied to projected step MERT features
             in :class:`DdcSelectionModel` (default ``0.3``).
+        use_causal_song_memory: Enable end-to-end learned full-song causal
+            memory attention + Klein-4 equivariant pointer-copy logit bias for
+            ``ddc`` and ``itgpt`` sequence models (default ``False``).
+        causal_song_memory_dim: Hidden width inside
+            :class:`FullSongCausalMemoryHead` (default ``64``).
     """
 
     model_type: str = constants.MODEL_TYPE_DDC
@@ -612,6 +617,8 @@ class SelectionModelConfig:
     use_ddc_step_mert: bool = False
     ddc_step_mert_dim: int = 128
     ddc_step_mert_dropout: float = 0.3
+    use_causal_song_memory: bool = False
+    causal_song_memory_dim: int = 64
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
@@ -677,6 +684,12 @@ class SelectionModelConfig:
             raise ValueError(
                 "ddc_step_mert_dropout must be in [0, 1), "
                 f"got {self.ddc_step_mert_dropout}"
+            )
+        self.use_causal_song_memory = bool(self.use_causal_song_memory)
+        self.causal_song_memory_dim = int(self.causal_song_memory_dim)
+        if self.causal_song_memory_dim < 1:
+            raise ValueError(
+                f"causal_song_memory_dim must be >= 1, got {self.causal_song_memory_dim}"
             )
 
     def as_dict(self) -> dict[str, Any]:

@@ -1349,6 +1349,7 @@ class _EnsembleMemberState:
         pre_biaudio_ctx: Pre-encoded bidirectional audio-rhythm context, or ``None``.
         motif_idx: Precomputed causal motif index, or ``None``.
         ddc_hidden: Running DDC LSTM ``(h, c)`` hidden state, or ``None``.
+        ddc_memory_state: Running DDC full-song causal memory KV state, or ``None``.
         include_motif_v3: Whether Motif v3 candidate tensors are active.
         cand_feats_hist: Running Motif v3 candidate features ``(N, K, 55)``.
         cand_targets_hist: Running Motif v3 K4 targets ``(N, K, 4)``.
@@ -1365,6 +1366,7 @@ class _EnsembleMemberState:
     pre_biaudio_ctx: torch.Tensor | None = None
     motif_idx: motif.CausalMotifIndex | None = None
     ddc_hidden: tuple[torch.Tensor, torch.Tensor] | None = None
+    ddc_memory_state: tuple[torch.Tensor, ...] | None = None
     include_motif_v3: bool = False
     cand_feats_hist: np.ndarray | None = None
     cand_targets_hist: np.ndarray | None = None
@@ -1611,7 +1613,10 @@ def _step_ensemble_member_logits(
         prev_tok = constants.START_TOKEN_ID if t_idx == 0 else int(generated[-1])
         prev_t = torch.tensor([[prev_tok]], dtype=torch.long, device=device)
         aux_t = torch.from_numpy(row[np.newaxis, np.newaxis, :]).to(device)
-        ddc_kw: dict[str, Any] = {"hidden": state.ddc_hidden}
+        ddc_kw: dict[str, Any] = {
+            "hidden": state.ddc_hidden,
+            "memory_state": state.ddc_memory_state,
+        }
         if mc.use_ddc_step_mert and state.step_audio_full is not None:
             ddc_kw["step_audio"] = (
                 torch.from_numpy(
@@ -1639,6 +1644,7 @@ def _step_ensemble_member_logits(
             ).to(device)
         out = state.model(prev_t, aux_t, **ddc_kw)
         state.ddc_hidden = out["hidden"]
+        state.ddc_memory_state = out.get("memory_state")
         return out["logits"][0, 0].detach().cpu().numpy()
 
     ctx = int(ds.context_len)
@@ -2074,6 +2080,7 @@ def _decode_freerun_ddc_batch(
             )
 
     hidden: tuple[torch.Tensor, torch.Tensor] | None = None
+    mem_state: tuple[torch.Tensor, ...] | None = None
     prev_tokens = np.full((b_cnt,), constants.START_TOKEN_ID, dtype=np.int64)
     aux_step_buf = np.zeros((b_cnt, 1, ds.aux_dim), dtype=np.float32)
     active_b = b_cnt
@@ -2085,13 +2092,15 @@ def _decode_freerun_ddc_batch(
                 hidden[0][:, :active_b, :].contiguous(),
                 hidden[1][:, :active_b, :].contiguous(),
             )
+        if mem_state is not None and active_b < int(mem_state[0].shape[0]):
+            mem_state = tuple(x[:active_b].contiguous() for x in mem_state)
         for b in range(active_b):
             aux_step_buf[b, 0] = _step_freerun_aux_and_cands(
                 mb[b], t, ds, include_motif_v3=include_motif_v3
             )
         prev_t = torch.from_numpy(prev_tokens[:active_b, np.newaxis]).to(device)
         aux_t = torch.from_numpy(aux_step_buf[:active_b]).to(device)
-        ddc_kw: dict[str, Any] = {"hidden": hidden}
+        ddc_kw: dict[str, Any] = {"hidden": hidden, "memory_state": mem_state}
         if step_mert_t is not None:
             ddc_kw["step_audio"] = step_mert_t[:active_b, t : t + 1, :, :]
         if pre_biaudio_ddc is not None:
@@ -2105,6 +2114,7 @@ def _decode_freerun_ddc_batch(
         with runtime.autocast_context(device, amp_dtype):
             out = model(prev_t, aux_t, **ddc_kw)
         hidden = out["hidden"]
+        mem_state = out.get("memory_state")
         logits_np = out["logits"][:, 0].float().detach().cpu().numpy()
         for b in range(active_b):
             st = mb[b]
