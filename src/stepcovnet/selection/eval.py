@@ -28,6 +28,18 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--split", default="val", choices=("train", "val"))
     parser.add_argument("--device", default="auto")
+    parser.add_argument(
+        "--precision",
+        default=None,
+        choices=("auto", "fp32", "bf16", "fp16"),
+        help="Optional eval inference precision ('auto' enables bf16/fp16 on CUDA).",
+    )
+    parser.add_argument(
+        "--freerun_batch_size",
+        type=int,
+        default=32,
+        help="Mini-batch size for multi-chart autoregressive free-run evaluation.",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--diagnose_grounding",
@@ -106,13 +118,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.diagnose_grounding:
         grounding = evaluation.diagnose_selection_grounding(
-            model, charts, experiment, device=device, seed=args.seed
+            model,
+            charts,
+            experiment,
+            device=device,
+            seed=args.seed,
+            precision=args.precision,
         )
         report["eval"] = grounding["modes"][constants.GROUNDING_NONE]
         report["grounding"] = grounding
     else:
         report["eval"] = evaluation.evaluate_selection_charts(
-            model, charts, experiment, device=device, seed=args.seed
+            model,
+            charts,
+            experiment,
+            device=device,
+            seed=args.seed,
+            precision=args.precision,
         )
 
     if args.k4_tta:
@@ -125,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
             k4_tta=True,
             k4_tta_blend_mode=args.k4_tta_blend_mode,
             k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
+            precision=args.precision,
         )
 
     if args.diagnose_freerun:
@@ -133,20 +156,24 @@ def main(argv: list[str] | None = None) -> int:
             charts,
             experiment,
             device=device,
+            batch_size=args.freerun_batch_size,
             greedy=args.freerun_greedy,
             enforce_validity=False,
             repetition_penalty_base=args.freerun_rep_penalty,
             seed=args.seed,
+            precision=args.precision,
         )
         report["freerun_constrained"] = evaluation.evaluate_freerun_charts(
             model,
             charts,
             experiment,
             device=device,
+            batch_size=args.freerun_batch_size,
             greedy=args.freerun_greedy,
             enforce_validity=True,
             repetition_penalty_base=args.freerun_rep_penalty,
             seed=args.seed,
+            precision=args.precision,
         )
 
     micro = report["eval"]["micro"]

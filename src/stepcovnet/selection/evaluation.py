@@ -146,6 +146,159 @@ def _sample_from_logits(
     return int(rng.choice(probs.shape[0], p=probs))
 
 
+def _resolve_eval_amp_dtype(
+    device: torch.device,
+    precision: str | None = None,
+) -> torch.dtype | None:
+    """Resolve autocast dtype for inference (``bf16`` on TPU, else ``fp32`` by default)."""
+    if precision is None:
+        return torch.bfloat16 if runtime.is_tpu_device(device) else None
+    return runtime.resolve_amp_dtype(str(precision), device)
+
+
+def _to_audio_tensor(
+    arr: np.ndarray,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+) -> torch.Tensor:
+    """Move an audio numpy array to ``device`` matching the target eval dtype."""
+    arr_c = np.ascontiguousarray(arr)
+    if not arr_c.flags.writeable:
+        arr_c = arr_c.copy()
+    cpu_t = torch.from_numpy(arr_c)
+    if amp_dtype == torch.bfloat16 and runtime.is_tpu_device(device):
+        cpu_t = cpu_t.to(dtype=torch.bfloat16)
+    dev_t = cpu_t.to(device)
+    if amp_dtype is None:
+        dev_t = dev_t.float()
+    return dev_t
+
+
+def _gather_itgpt_step_audio(
+    chart: datasets.SelectionChart,
+    ds: config.SelectionDatasetConfig,
+    *,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
+) -> np.ndarray | None:
+    """Load and optionally corrupt ITGPT per-step audio windows for one chart."""
+    if ds.audio_feature_type == constants.AUDIO_TYPE_NONE:
+        return None
+    song_audio = chart.load_song_audio()
+    assert song_audio is not None
+    step_audio_full = datasets.gather_step_audio_windows(
+        song_audio, chart.times_sec, radius=ds.audio_radius
+    )
+    return datasets.corrupt_step_audio(
+        step_audio_full, audio_corruption, seed=corruption_seed
+    )
+
+
+def _run_itgpt_windows_batched(
+    model: nn.Module,
+    prev_wins: np.ndarray,
+    aux_wins: np.ndarray,
+    aud_wins: np.ndarray | None,
+    *,
+    ctx: int,
+    device: torch.device,
+    pad_to_ctx: bool,
+    amp_dtype: torch.dtype | None,
+    cand_feats_wins: np.ndarray | None = None,
+    cand_targets_wins: np.ndarray | None = None,
+    cand_valid_wins: np.ndarray | None = None,
+    batch_size: int = 16,
+) -> np.ndarray:
+    """Run a batch of ITGPT forward windows ``(W, win_len, ...)``."""
+    n_wins, win_len = int(prev_wins.shape[0]), int(prev_wins.shape[1])
+    if n_wins == 0 or win_len == 0:
+        return np.zeros((n_wins, win_len, constants.N_ARROW_CLASSES), dtype=np.float32)
+
+    valid_np: np.ndarray | None = None
+    prev_arr = prev_wins
+    aux_arr = aux_wins
+    aud_arr = aud_wins
+    cf_arr = cand_feats_wins
+    ct_arr = cand_targets_wins
+    cv_arr = cand_valid_wins
+    if pad_to_ctx:
+        mask_arr = np.zeros((n_wins, ctx), dtype=bool)
+        mask_arr[:, :win_len] = True
+        valid_np = mask_arr
+        if win_len < ctx:
+            pad = ctx - win_len
+            prev_arr = np.pad(
+                prev_wins,
+                ((0, 0), (0, pad)),
+                constant_values=constants.START_TOKEN_ID,
+            )
+            aux_arr = np.pad(aux_wins, ((0, 0), (0, pad), (0, 0)), constant_values=0.0)
+            aud_arr = (
+                np.pad(
+                    aud_wins,
+                    ((0, 0), (0, pad)) + ((0, 0),) * (aud_wins.ndim - 2),
+                    constant_values=0.0,
+                )
+                if aud_wins is not None
+                else None
+            )
+            if cf_arr is not None:
+                cf_arr = np.pad(
+                    cf_arr, ((0, 0), (0, pad), (0, 0), (0, 0)), constant_values=0.0
+                )
+            if ct_arr is not None:
+                ct_arr = np.pad(
+                    ct_arr, ((0, 0), (0, pad), (0, 0), (0, 0)), constant_values=0
+                )
+            if cv_arr is not None:
+                cv_arr = np.pad(
+                    cv_arr, ((0, 0), (0, pad), (0, 0)), constant_values=False
+                )
+
+    eff_bs = 1 if pad_to_ctx else max(1, int(batch_size))
+    out_logits = np.zeros(
+        (n_wins, win_len, constants.N_ARROW_CLASSES), dtype=np.float32
+    )
+    for start in range(0, n_wins, eff_bs):
+        end = min(n_wins, start + eff_bs)
+        prev_t = torch.from_numpy(np.ascontiguousarray(prev_arr[start:end])).to(device)
+        aux_t = torch.from_numpy(np.ascontiguousarray(aux_arr[start:end])).to(device)
+        valid_t = (
+            torch.from_numpy(valid_np[start:end]).to(device)
+            if valid_np is not None
+            else None
+        )
+        aud_t = (
+            _to_audio_tensor(aud_arr[start:end], device, amp_dtype)
+            if aud_arr is not None
+            else None
+        )
+        cand_kw: dict[str, torch.Tensor] = {}
+        if cf_arr is not None and ct_arr is not None and cv_arr is not None:
+            cand_kw["motif_cand_feats"] = torch.from_numpy(
+                np.ascontiguousarray(cf_arr[start:end])
+            ).to(device)
+            cand_kw["motif_cand_targets"] = torch.from_numpy(
+                np.ascontiguousarray(ct_arr[start:end])
+            ).to(device)
+            cand_kw["motif_cand_valid"] = torch.from_numpy(
+                np.ascontiguousarray(cv_arr[start:end])
+            ).to(device)
+        with runtime.autocast_context(device, amp_dtype):
+            out = model(
+                prev_t,
+                aux_t,
+                step_audio=aud_t,
+                valid_mask=valid_t,
+                return_future=False,
+                **cand_kw,
+            )
+        out_logits[start:end] = (
+            out["logits"][:, :win_len].float().detach().cpu().numpy()
+        )
+    return out_logits
+
+
 def _run_itgpt_window(
     model: nn.Module,
     prev_win: np.ndarray,
@@ -171,81 +324,166 @@ def _run_itgpt_window(
         device: Target compute device.
         pad_to_ctx: Right-pad shorter windows to ``ctx`` with ``valid_mask``.
         amp_dtype: Optional autocast dtype for inference.
-        cand_feats_win: Optional Motif v3 candidate features ``(win_len, K, 55)``.
+        cand_feats_win: Optional Motif v3 candidate features ``(win_len, K, D)``.
         cand_targets_win: Optional Motif v3 K4 targets ``(win_len, K, 4)``.
         cand_valid_win: Optional Motif v3 validity mask ``(win_len, K)``.
 
     Returns:
         Float32 array of logits ``(win_len, 256)``.
     """
-    win_len = int(prev_win.shape[0])
-    valid_t: torch.Tensor | None = None
-    cf_arr = cand_feats_win
-    ct_arr = cand_targets_win
-    cv_arr = cand_valid_win
-    if pad_to_ctx:
-        mask_arr = np.zeros((1, ctx), dtype=bool)
-        mask_arr[0, :win_len] = True
-        valid_t = torch.from_numpy(mask_arr).to(device)
-        if win_len < ctx:
-            pad = ctx - win_len
-            prev_arr = np.pad(
-                prev_win, (0, pad), constant_values=constants.START_TOKEN_ID
-            )
-            aux_arr = np.pad(aux_win, ((0, pad), (0, 0)), constant_values=0.0)
-            aud_arr = (
-                np.pad(
-                    aud_win,
-                    ((0, pad),) + ((0, 0),) * (aud_win.ndim - 1),
-                    constant_values=0.0,
-                )
-                if aud_win is not None
-                else None
-            )
-            if cf_arr is not None:
-                cf_arr = np.pad(cf_arr, ((0, pad), (0, 0), (0, 0)), constant_values=0.0)
-            if ct_arr is not None:
-                ct_arr = np.pad(ct_arr, ((0, pad), (0, 0), (0, 0)), constant_values=0)
-            if cv_arr is not None:
-                cv_arr = np.pad(cv_arr, ((0, pad), (0, 0)), constant_values=False)
-        else:
-            prev_arr = prev_win
-            aux_arr = aux_win
-            aud_arr = aud_win
-    else:
-        prev_arr = prev_win
-        aux_arr = aux_win
-        aud_arr = aud_win
+    return _run_itgpt_windows_batched(
+        model,
+        prev_win[np.newaxis, :],
+        aux_win[np.newaxis, :, :],
+        aud_win[np.newaxis] if aud_win is not None else None,
+        ctx=ctx,
+        device=device,
+        pad_to_ctx=pad_to_ctx,
+        amp_dtype=amp_dtype,
+        cand_feats_wins=(
+            cand_feats_win[np.newaxis] if cand_feats_win is not None else None
+        ),
+        cand_targets_wins=(
+            cand_targets_win[np.newaxis] if cand_targets_win is not None else None
+        ),
+        cand_valid_wins=(
+            cand_valid_win[np.newaxis] if cand_valid_win is not None else None
+        ),
+        batch_size=1,
+    )[0]
 
-    prev_t = torch.from_numpy(prev_arr[np.newaxis, :]).to(device)
-    aux_t = torch.from_numpy(aux_arr[np.newaxis, :, :]).to(device)
-    aud_t: torch.Tensor | None = None
-    if aud_arr is not None:
-        aud_cpu = torch.from_numpy(aud_arr[np.newaxis])
-        if amp_dtype == torch.bfloat16 and runtime.is_tpu_device(device):
-            aud_cpu = aud_cpu.to(dtype=torch.bfloat16)
-        aud_dev = aud_cpu.to(device)
-        if amp_dtype is None:
-            aud_dev = aud_dev.float()
-        aud_t = aud_dev
-    cand_kw: dict[str, torch.Tensor] = {}
-    if cf_arr is not None and ct_arr is not None and cv_arr is not None:
-        cand_kw["motif_cand_feats"] = torch.from_numpy(cf_arr[np.newaxis]).to(device)
-        cand_kw["motif_cand_targets"] = torch.from_numpy(ct_arr[np.newaxis]).to(device)
-        cand_kw["motif_cand_valid"] = torch.from_numpy(cv_arr[np.newaxis]).to(device)
-    with runtime.autocast_context(device, amp_dtype):
-        out = model(
-            prev_t,
-            aux_t,
-            step_audio=aud_t,
-            valid_mask=valid_t,
-            return_future=False,
-            **cand_kw,
+
+def _predict_itgpt_chart_batch(
+    model: nn.Module,
+    prev_seqs: np.ndarray,
+    aux_seqs: np.ndarray,
+    step_audio_full: np.ndarray | None,
+    *,
+    ctx: int,
+    device: torch.device,
+    pad_to_ctx: bool,
+    amp_dtype: torch.dtype | None,
+    cand_feats_seqs: np.ndarray | None = None,
+    cand_targets_seqs: np.ndarray | None = None,
+    cand_valid_seqs: np.ndarray | None = None,
+    window_batch_size: int = 16,
+) -> np.ndarray:
+    """Run teacher-forced ITGPT inference on ``B`` aligned chart views ``(B, N, ...)``."""
+    b_cnt, n_steps = int(prev_seqs.shape[0]), int(prev_seqs.shape[1])
+    aud_seqs = (
+        np.broadcast_to(step_audio_full[np.newaxis], (b_cnt, *step_audio_full.shape))
+        if step_audio_full is not None
+        else None
+    )
+    if n_steps <= ctx:
+        return _run_itgpt_windows_batched(
+            model,
+            prev_seqs,
+            aux_seqs,
+            aud_seqs,
+            ctx=ctx,
+            device=device,
+            pad_to_ctx=pad_to_ctx,
+            amp_dtype=amp_dtype,
+            cand_feats_wins=cand_feats_seqs,
+            cand_targets_wins=cand_targets_seqs,
+            cand_valid_wins=cand_valid_seqs,
+            batch_size=max(b_cnt, int(window_batch_size)),
         )
-    return out["logits"][0, :win_len].float().detach().cpu().numpy()
+
+    windows: list[tuple[int, int, int]] = []
+    stride = max(1, ctx // 2)
+    pos = 0
+    while pos < n_steps:
+        end = min(n_steps, pos + ctx)
+        start = max(0, end - ctx)
+        write_from = 0 if pos == 0 else (pos - start)
+        windows.append((start, end, write_from))
+        if end == n_steps:
+            break
+        pos = start + stride
+        if pos <= start:
+            pos = end
+
+    prev_wins = np.concatenate([prev_seqs[:, s:e] for s, e, _ in windows], axis=0)
+    aux_wins = np.concatenate([aux_seqs[:, s:e] for s, e, _ in windows], axis=0)
+    aud_wins = (
+        np.concatenate([aud_seqs[:, s:e] for s, e, _ in windows], axis=0)
+        if aud_seqs is not None
+        else None
+    )
+    cf_wins = (
+        np.concatenate([cand_feats_seqs[:, s:e] for s, e, _ in windows], axis=0)
+        if cand_feats_seqs is not None
+        else None
+    )
+    ct_wins = (
+        np.concatenate([cand_targets_seqs[:, s:e] for s, e, _ in windows], axis=0)
+        if cand_targets_seqs is not None
+        else None
+    )
+    cv_wins = (
+        np.concatenate([cand_valid_seqs[:, s:e] for s, e, _ in windows], axis=0)
+        if cand_valid_seqs is not None
+        else None
+    )
+    win_logits = _run_itgpt_windows_batched(
+        model,
+        prev_wins,
+        aux_wins,
+        aud_wins,
+        ctx=ctx,
+        device=device,
+        pad_to_ctx=pad_to_ctx,
+        amp_dtype=amp_dtype,
+        cand_feats_wins=cf_wins,
+        cand_targets_wins=ct_wins,
+        cand_valid_wins=cv_wins,
+        batch_size=window_batch_size,
+    )
+    all_logits = np.zeros((b_cnt, n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
+    for w_idx, (start, end, write_from) in enumerate(windows):
+        sl_start = w_idx * b_cnt
+        sl_end = sl_start + b_cnt
+        all_logits[:, start + write_from : end] = win_logits[
+            sl_start:sl_end, write_from:
+        ]
+    return all_logits
 
 
-@torch.no_grad()
+def _run_ddcl_step_batch(
+    model: nn.Module,
+    batch: dict[str, np.ndarray],
+    device: torch.device,
+    eval_amp: torch.dtype | None,
+) -> np.ndarray:
+    """Execute one DDCL mini-batch forward pass returning float32 logits."""
+    prev_t = torch.from_numpy(batch["prev_tokens"]).to(device)
+    aux_t = torch.from_numpy(batch["aux"]).to(device)
+    kwargs: dict[str, Any] = {}
+    if "past_audio" in batch:
+        kwargs["past_audio"] = _to_audio_tensor(batch["past_audio"], device, eval_amp)
+        kwargs["future_audio"] = _to_audio_tensor(
+            batch["future_audio"], device, eval_amp
+        )
+    if "future_rhythm" in batch:
+        kwargs["future_rhythm"] = torch.from_numpy(batch["future_rhythm"]).to(device)
+    if "motif_cand_feats" in batch:
+        kwargs["motif_cand_feats"] = torch.from_numpy(batch["motif_cand_feats"]).to(
+            device
+        )
+        kwargs["motif_cand_targets"] = torch.from_numpy(batch["motif_cand_targets"]).to(
+            device
+        )
+        kwargs["motif_cand_valid"] = torch.from_numpy(batch["motif_cand_valid"]).to(
+            device
+        )
+    with runtime.autocast_context(device, eval_amp):
+        out = model(prev_t, aux_t, **kwargs)
+    return out["logits"].float().detach().cpu().numpy()
+
+
+@torch.inference_mode()
 def predict_chart_logits(
     model: nn.Module,
     chart: datasets.SelectionChart,
@@ -256,6 +494,8 @@ def predict_chart_logits(
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
     ddcl_batch_size: int = 128,
+    precision: str | None = None,
+    itgpt_window_batch_size: int = 16,
 ) -> np.ndarray:
     """Run teacher-forced inference on one chart, returning ``(N, 256)`` float32 logits.
 
@@ -270,6 +510,10 @@ def predict_chart_logits(
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
         ddcl_batch_size: Step batch size for DDCL per-step evaluation.
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``). ``None`` defaults to ``bf16`` on TPU and
+            ``fp32`` elsewhere.
+        itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
 
     Returns:
         Float32 array of shape ``(chart.n_steps, 256)``.
@@ -290,7 +534,7 @@ def predict_chart_logits(
         return np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
 
     use_tpu = runtime.is_tpu_device(device)
-    eval_amp = torch.bfloat16 if use_tpu else None
+    eval_amp = _resolve_eval_amp_dtype(device, precision)
     include_motif_v3 = config.uses_motif_v3(ds, mc)
     motif_v3_k = config.effective_motif_top_k(ds, mc)
 
@@ -314,41 +558,9 @@ def predict_chart_logits(
                 include_motif_v3=include_motif_v3,
                 motif_v3_top_k=motif_v3_k,
             )
-            prev_t = torch.from_numpy(batch["prev_tokens"]).to(device)
-            aux_t = torch.from_numpy(batch["aux"]).to(device)
-            kwargs: dict[str, Any] = {}
-            if "past_audio" in batch:
-                past_cpu = torch.from_numpy(batch["past_audio"])
-                fut_cpu = torch.from_numpy(batch["future_audio"])
-                if eval_amp == torch.bfloat16:
-                    past_cpu = past_cpu.to(dtype=torch.bfloat16)
-                    fut_cpu = fut_cpu.to(dtype=torch.bfloat16)
-                past_t = past_cpu.to(device)
-                fut_t = fut_cpu.to(device)
-                if eval_amp is None:
-                    past_t = past_t.float()
-                    fut_t = fut_t.float()
-                kwargs["past_audio"] = past_t
-                kwargs["future_audio"] = fut_t
-            if "future_rhythm" in batch:
-                kwargs["future_rhythm"] = torch.from_numpy(batch["future_rhythm"]).to(
-                    device
-                )
-            if "motif_cand_feats" in batch:
-                kwargs["motif_cand_feats"] = torch.from_numpy(
-                    batch["motif_cand_feats"]
-                ).to(device)
-                kwargs["motif_cand_targets"] = torch.from_numpy(
-                    batch["motif_cand_targets"]
-                ).to(device)
-                kwargs["motif_cand_valid"] = torch.from_numpy(
-                    batch["motif_cand_valid"]
-                ).to(device)
-            with runtime.autocast_context(device, eval_amp):
-                out = model(prev_t, aux_t, **kwargs)
-            all_logits[start:end] = (
-                out["logits"][:actual_len].float().detach().cpu().numpy()
-            )
+            all_logits[start:end] = _run_ddcl_step_batch(
+                model, batch, device, eval_amp
+            )[:actual_len]
         return all_logits
 
     codes_m = chart.get_mirrored_arrow_codes(mode_m)
@@ -387,13 +599,9 @@ def predict_chart_logits(
                 audio_corruption=audio_corruption,
                 corruption_seed=corruption_seed,
             )
-            mert_cpu = torch.from_numpy(step_mert_full[np.newaxis].copy())
-            if eval_amp == torch.bfloat16:
-                mert_cpu = mert_cpu.to(dtype=torch.bfloat16)
-            mert_dev = mert_cpu.to(device)
-            if eval_amp is None:
-                mert_dev = mert_dev.float()
-            ddc_kw["step_audio"] = mert_dev
+            ddc_kw["step_audio"] = _to_audio_tensor(
+                step_mert_full[np.newaxis], device, eval_amp
+            )
         if (
             cand_feats_full is not None
             and cand_targets_full is not None
@@ -412,71 +620,35 @@ def predict_chart_logits(
             out = model(prev_t, aux_t, **ddc_kw)
         return out["logits"][0].float().detach().cpu().numpy()
 
-    # ITGPT Transformer: full pass if n <= ctx, else strided causal sliding windows.
-    use_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE
-    step_audio_full: np.ndarray | None = None
-    if use_audio:
-        song_audio = chart.load_song_audio()
-        assert song_audio is not None
-        step_audio_full = datasets.gather_step_audio_windows(
-            song_audio, chart.times_sec, radius=ds.audio_radius
-        )
-        step_audio_full = datasets.corrupt_step_audio(
-            step_audio_full, audio_corruption, seed=corruption_seed
-        )
-
-    ctx = int(ds.context_len)
-    if n <= ctx:
-        return _run_itgpt_window(
-            model,
-            prev_seq,
-            aux_seq,
-            step_audio_full,
-            ctx=ctx,
-            device=device,
-            pad_to_ctx=use_tpu,
-            amp_dtype=eval_amp,
-            cand_feats_win=cand_feats_full,
-            cand_targets_win=cand_targets_full,
-            cand_valid_win=cand_valid_full,
-        )
-
-    all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
-    stride = max(1, ctx // 2)
-    pos = 0
-    while pos < n:
-        end = min(n, pos + ctx)
-        start = max(0, end - ctx)
-        chunk_logits = _run_itgpt_window(
-            model,
-            prev_seq[start:end],
-            aux_seq[start:end],
-            step_audio_full[start:end] if step_audio_full is not None else None,
-            ctx=ctx,
-            device=device,
-            pad_to_ctx=use_tpu,
-            amp_dtype=eval_amp,
-            cand_feats_win=(
-                cand_feats_full[start:end] if cand_feats_full is not None else None
-            ),
-            cand_targets_win=(
-                cand_targets_full[start:end] if cand_targets_full is not None else None
-            ),
-            cand_valid_win=(
-                cand_valid_full[start:end] if cand_valid_full is not None else None
-            ),
-        )
-        write_from = 0 if pos == 0 else (pos - start)
-        all_logits[start + write_from : end] = chunk_logits[write_from:]
-        if end == n:
-            break
-        pos = start + stride
-        if pos <= start:
-            pos = end
-    return all_logits
+    step_audio_full = _gather_itgpt_step_audio(
+        chart,
+        ds,
+        audio_corruption=audio_corruption,
+        corruption_seed=corruption_seed,
+    )
+    return _predict_itgpt_chart_batch(
+        model,
+        prev_seq[np.newaxis, :],
+        aux_seq[np.newaxis, :, :],
+        step_audio_full,
+        ctx=int(ds.context_len),
+        device=device,
+        pad_to_ctx=use_tpu,
+        amp_dtype=eval_amp,
+        cand_feats_seqs=(
+            cand_feats_full[np.newaxis] if cand_feats_full is not None else None
+        ),
+        cand_targets_seqs=(
+            cand_targets_full[np.newaxis] if cand_targets_full is not None else None
+        ),
+        cand_valid_seqs=(
+            cand_valid_full[np.newaxis] if cand_valid_full is not None else None
+        ),
+        window_batch_size=itgpt_window_batch_size,
+    )[0]
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def predict_chart_logits_k4_tta(
     model: nn.Module,
     chart: datasets.SelectionChart,
@@ -489,6 +661,8 @@ def predict_chart_logits_k4_tta(
     corruption_seed: int = 0,
     ddcl_batch_size: int = 128,
     keep_step0: bool = False,
+    precision: str | None = None,
+    itgpt_window_batch_size: int = 16,
 ) -> np.ndarray:
     """Run 4-way Klein-4 equivariant TTA averaging on one chart.
 
@@ -510,34 +684,177 @@ def predict_chart_logits_k4_tta(
         keep_step0: When True, preserve the canonical ``m=0`` identity logits at
             step ``t=0`` instead of averaging across K4 symmetries (retains the
             unmirrored opening-arrow prior).
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
+        itgpt_window_batch_size: Maximum sliding windows batched per ITGPT pass.
 
     Returns:
         Canonical float32 array of shape ``(chart.n_steps, 256)``.
 
     Raises:
-        ValueError: If ``mirror_modes`` is empty.
+        ValueError: If ``mirror_modes`` is empty or contains invalid modes.
     """
     modes = tuple(int(m) for m in mirror_modes)
     if not modes:
         raise ValueError("mirror_modes must be non-empty")
+    for m in modes:
+        if m not in constants.MIRROR_MODES:
+            raise ValueError(
+                f"mirror_mode must be in {constants.MIRROR_MODES}, got {m}"
+            )
     if chart.n_steps == 0:
         return np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
-    unmirrored = [
-        hold_state.mirror_class_distribution(
-            predict_chart_logits(
-                model,
-                chart,
-                experiment,
-                device=device,
-                mirror_mode=m,
-                audio_corruption=audio_corruption,
-                corruption_seed=corruption_seed,
-                ddcl_batch_size=ddcl_batch_size,
-            ),
-            m,
-        )
-        for m in modes
-    ]
+
+    use_tpu = runtime.is_tpu_device(device)
+    if len(modes) == 1 or use_tpu:
+        unmirrored = [
+            hold_state.mirror_class_distribution(
+                predict_chart_logits(
+                    model,
+                    chart,
+                    experiment,
+                    device=device,
+                    mirror_mode=m,
+                    audio_corruption=audio_corruption,
+                    corruption_seed=corruption_seed,
+                    ddcl_batch_size=ddcl_batch_size,
+                    precision=precision,
+                    itgpt_window_batch_size=itgpt_window_batch_size,
+                ),
+                m,
+            )
+            for m in modes
+        ]
+    else:
+        model.eval()
+        ds = experiment.dataset
+        mc = experiment.model
+        n = chart.n_steps
+        m_cnt = len(modes)
+        eval_amp = _resolve_eval_amp_dtype(device, precision)
+        include_motif_v3 = config.uses_motif_v3(ds, mc)
+        motif_v3_k = config.effective_motif_top_k(ds, mc)
+
+        if mc.model_type == constants.MODEL_TYPE_DDCL:
+            step_bs = max(1, int(ddcl_batch_size) // m_cnt)
+            mode_logits = np.zeros(
+                (m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32
+            )
+            for start in range(0, n, step_bs):
+                end = min(n, start + step_bs)
+                actual_len = end - start
+                step_idx = np.arange(start, end, dtype=np.int64)
+                per_mode = [
+                    datasets.build_ddcl_step_examples(
+                        chart,
+                        step_idx,
+                        ds,
+                        mirror_mode=m,
+                        audio_corruption=audio_corruption,
+                        corruption_seed=corruption_seed,
+                        include_future_rhythm=mc.use_ddcl_future_rhythm,
+                        include_motif_v3=include_motif_v3,
+                        motif_v3_top_k=motif_v3_k,
+                    )
+                    for m in modes
+                ]
+                merged_batch = {
+                    k: np.concatenate([b[k] for b in per_mode], axis=0)
+                    for k in per_mode[0]
+                }
+                chunk_out = _run_ddcl_step_batch(
+                    model, merged_batch, device, eval_amp
+                ).reshape(m_cnt, actual_len, constants.N_ARROW_CLASSES)
+                mode_logits[:, start:end] = chunk_out
+        else:
+            prev_seqs = np.empty((m_cnt, n), dtype=np.int64)
+            prev_seqs[:, 0] = constants.START_TOKEN_ID
+            aux_list: list[np.ndarray] = []
+            cf_list: list[np.ndarray] = []
+            ct_list: list[np.ndarray] = []
+            cv_list: list[np.ndarray] = []
+            for i, m in enumerate(modes):
+                codes_m = chart.get_mirrored_arrow_codes(m)
+                if n > 1:
+                    prev_seqs[i, 1:] = codes_m[:-1]
+                aux_list.append(
+                    datasets.build_aux_features(
+                        chart,
+                        ds,
+                        mirror_mode=m,
+                        audio_corruption=audio_corruption,
+                        corruption_seed=corruption_seed,
+                    )
+                )
+                if include_motif_v3:
+                    cf, ct, cv = chart.get_motif_v3_candidates(
+                        ds,
+                        mirror_mode=m,
+                        top_k=motif_v3_k,
+                        audio_corruption=audio_corruption,
+                        corruption_seed=corruption_seed,
+                    )
+                    cf_list.append(cf)
+                    ct_list.append(ct)
+                    cv_list.append(cv)
+            aux_seqs = np.stack(aux_list, axis=0)
+            cf_seqs = np.stack(cf_list, axis=0) if include_motif_v3 else None
+            ct_seqs = np.stack(ct_list, axis=0) if include_motif_v3 else None
+            cv_seqs = np.stack(cv_list, axis=0) if include_motif_v3 else None
+
+            if mc.model_type == constants.MODEL_TYPE_DDC:
+                ddc_kw: dict[str, torch.Tensor] = {}
+                if (
+                    mc.use_ddc_step_mert
+                    and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+                ):
+                    step_mert_full = chart.get_ddcl_mert_pooled(
+                        radius=ds.audio_radius,
+                        audio_corruption=audio_corruption,
+                        corruption_seed=corruption_seed,
+                    )
+                    mert_b = np.broadcast_to(
+                        step_mert_full[np.newaxis], (m_cnt, *step_mert_full.shape)
+                    )
+                    ddc_kw["step_audio"] = _to_audio_tensor(mert_b, device, eval_amp)
+                if cf_seqs is not None and ct_seqs is not None and cv_seqs is not None:
+                    ddc_kw["motif_cand_feats"] = torch.from_numpy(cf_seqs).to(device)
+                    ddc_kw["motif_cand_targets"] = torch.from_numpy(ct_seqs).to(device)
+                    ddc_kw["motif_cand_valid"] = torch.from_numpy(cv_seqs).to(device)
+                with runtime.autocast_context(device, eval_amp):
+                    out = model(
+                        torch.from_numpy(prev_seqs).to(device),
+                        torch.from_numpy(aux_seqs).to(device),
+                        **ddc_kw,
+                    )
+                mode_logits = out["logits"].float().detach().cpu().numpy()
+            else:
+                step_audio_full = _gather_itgpt_step_audio(
+                    chart,
+                    ds,
+                    audio_corruption=audio_corruption,
+                    corruption_seed=corruption_seed,
+                )
+                mode_logits = _predict_itgpt_chart_batch(
+                    model,
+                    prev_seqs,
+                    aux_seqs,
+                    step_audio_full,
+                    ctx=int(ds.context_len),
+                    device=device,
+                    pad_to_ctx=False,
+                    amp_dtype=eval_amp,
+                    cand_feats_seqs=cf_seqs,
+                    cand_targets_seqs=ct_seqs,
+                    cand_valid_seqs=cv_seqs,
+                    window_batch_size=itgpt_window_batch_size,
+                )
+
+        unmirrored = [
+            hold_state.mirror_class_distribution(mode_logits[i], m)
+            for i, m in enumerate(modes)
+        ]
+
     if len(unmirrored) == 1:
         return unmirrored[0]
     weights = normalize_ensemble_weights(len(unmirrored), None)
@@ -643,6 +960,7 @@ def evaluate_selection_charts(
     k4_tta: bool = False,
     k4_tta_blend_mode: str = "probs",
     k4_tta_keep_step0: bool = False,
+    precision: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate a step selection model across ``charts`` on ``M-sel-acc`` + validity.
 
@@ -664,6 +982,8 @@ def evaluate_selection_charts(
             ``k4_tta=True``.
         k4_tta_keep_step0: When True, keep canonical ``m=0`` logits at ``t=0``
             when ``k4_tta=True``.
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
 
     Returns:
         Nested evaluation report dictionary.
@@ -723,6 +1043,7 @@ def evaluate_selection_charts(
                 audio_corruption=audio_corruption,
                 corruption_seed=int(seed) + c_idx,
                 keep_step0=k4_tta_keep_step0,
+                precision=precision,
             )
         else:
             logits = predict_chart_logits(
@@ -732,6 +1053,7 @@ def evaluate_selection_charts(
                 device=device,
                 audio_corruption=audio_corruption,
                 corruption_seed=int(seed) + c_idx,
+                precision=precision,
             )
         scores = score_chart_logits(logits, chart.arrow_codes)
         if scores["n_steps"] <= 0.0:
@@ -854,6 +1176,7 @@ def diagnose_selection_grounding(
     *,
     device: torch.device,
     seed: int = 42,
+    precision: str | None = None,
 ) -> dict[str, Any]:
     """Run ``M-grounding`` (``none``, ``shuffle``, ``zeros``) on step selection.
 
@@ -863,6 +1186,8 @@ def diagnose_selection_grounding(
         experiment: Matching experiment config.
         device: Compute device.
         seed: Deterministic seed for ``"shuffle"``.
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
 
     Returns:
         Dictionary containing full reports for each mode plus ``none - corrupt``
@@ -876,6 +1201,7 @@ def diagnose_selection_grounding(
             device=device,
             audio_corruption=mode,
             seed=seed,
+            precision=precision,
         )
         for mode in constants.VALID_GROUNDING_MODES
     }
@@ -1505,7 +1831,736 @@ def generate_chart_ensemble_autoregressive(
     return np.asarray(generated, dtype=np.int64)
 
 
-@torch.no_grad()
+@dataclasses.dataclass
+class _FreeRunChartState:
+    """Mutable per-chart state during batched autoregressive free-run decoding."""
+
+    orig_idx: int
+    chart: datasets.SelectionChart
+    n_steps: int
+    aux_base: np.ndarray
+    step_audio_full: np.ndarray | None
+    motif_idx: motif.CausalMotifIndex | None
+    holding: np.ndarray
+    last_active_beat: np.ndarray
+    has_active: np.ndarray
+    foot_state: hold_state.FootStanceState
+    generated: list[int]
+    rng: np.random.Generator
+    aux_hist: np.ndarray
+    cand_feats_hist: np.ndarray | None
+    cand_targets_hist: np.ndarray | None
+    cand_valid_hist: np.ndarray | None
+    ddcl_future_rhythm: np.ndarray | None = None
+
+
+def _prepare_freerun_chart_state(
+    orig_idx: int,
+    chart: datasets.SelectionChart,
+    ds: config.SelectionDatasetConfig,
+    mc: config.SelectionModelConfig,
+    *,
+    use_step_audio: bool,
+    use_ddc_step_mert: bool,
+    include_motif_v3: bool,
+    motif_v3_k: int,
+    cand_slots: int,
+    cand_dim: int,
+    seed: int,
+) -> _FreeRunChartState:
+    """Build per-chart non-autoregressive caches and initial causal AR state."""
+    n = chart.n_steps
+    aux_base = datasets.build_aux_features(chart, ds, mirror_mode=0)
+    step_audio_full: np.ndarray | None = None
+    if use_step_audio:
+        if (
+            mc.model_type == constants.MODEL_TYPE_DDCL
+            and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+        ) or use_ddc_step_mert:
+            step_audio_full = chart.get_ddcl_mert_pooled(radius=ds.audio_radius)
+        else:
+            song_audio = chart.load_song_audio()
+            assert song_audio is not None
+            step_audio_full = datasets.gather_step_audio_windows(
+                song_audio, chart.times_sec, radius=ds.audio_radius
+            )
+    motif_idx = (
+        chart.get_motif_index(
+            min_lag_beats=ds.motif_min_lag_beats,
+            min_sim=ds.motif_min_sim,
+            top_k=motif_v3_k if include_motif_v3 else ds.active_motif_top_k,
+            fallback_min_lag_beats=ds.active_motif_fallback_min_lag_beats,
+        )
+        if (ds.motif_slice is not None or include_motif_v3)
+        else None
+    )
+    ddcl_fr: np.ndarray | None = None
+    if mc.model_type == constants.MODEL_TYPE_DDCL and mc.use_ddcl_future_rhythm:
+        ddcl_fr = datasets.build_ddcl_future_rhythm(
+            chart, np.arange(n, dtype=np.int64), int(ds.ddcl_audio_steps)
+        )
+    return _FreeRunChartState(
+        orig_idx=orig_idx,
+        chart=chart,
+        n_steps=n,
+        aux_base=aux_base,
+        step_audio_full=step_audio_full,
+        motif_idx=motif_idx,
+        holding=np.zeros((constants.N_PANELS,), dtype=np.float32),
+        last_active_beat=np.zeros((constants.N_PANELS,), dtype=np.float64),
+        has_active=np.zeros((constants.N_PANELS,), dtype=bool),
+        foot_state=hold_state.FootStanceState(),
+        generated=[],
+        rng=np.random.default_rng(int(seed) + orig_idx),
+        aux_hist=np.zeros((n, ds.aux_dim), dtype=np.float32),
+        cand_feats_hist=(
+            np.zeros((n, cand_slots, cand_dim), dtype=np.float32)
+            if include_motif_v3
+            else None
+        ),
+        cand_targets_hist=(
+            np.zeros((n, cand_slots, 4), dtype=np.int64) if include_motif_v3 else None
+        ),
+        cand_valid_hist=(
+            np.zeros((n, cand_slots), dtype=bool) if include_motif_v3 else None
+        ),
+        ddcl_future_rhythm=ddcl_fr,
+    )
+
+
+def _step_freerun_aux_and_cands(
+    st: _FreeRunChartState,
+    t_idx: int,
+    ds: config.SelectionDatasetConfig,
+    *,
+    include_motif_v3: bool,
+) -> np.ndarray:
+    """Populate causal aux row and Motif v3 candidates for ``st`` at ``t_idx``."""
+    row = st.aux_base[t_idx].copy()
+    hold_sl = ds.hold_state_slice
+    recency_sl = ds.panel_recency_slice
+    motif_sl = ds.motif_slice
+    foot_sl = ds.foot_stance_slice
+    if hold_sl is not None:
+        row[hold_sl[0] : hold_sl[1]] = st.holding
+    if recency_sl is not None:
+        row[recency_sl[0] : recency_sl[1]] = hold_state.panel_recency_features(
+            st.last_active_beat, st.has_active, float(st.chart.beats[t_idx])
+        )
+    if motif_sl is not None and st.motif_idx is not None:
+        row[motif_sl[0] : motif_sl[1]] = motif.motif_features_for_step(
+            t_idx,
+            st.generated,
+            st.motif_idx,
+            min_sim=ds.motif_min_sim,
+            version=ds.motif_version,
+        )
+    if foot_sl is not None:
+        row[foot_sl[0] : foot_sl[1]] = hold_state.foot_stance_features(st.foot_state)
+    st.aux_hist[t_idx] = row
+
+    if (
+        include_motif_v3
+        and st.motif_idx is not None
+        and st.cand_feats_hist is not None
+        and st.cand_targets_hist is not None
+        and st.cand_valid_hist is not None
+    ):
+        cf_s, ct_s, cv_s = motif.motif_v3_candidates_for_step(
+            t_idx,
+            st.generated,
+            st.motif_idx,
+            min_sim=ds.motif_min_sim,
+            include_prev_cont=ds.use_motif_v3_prev_cont,
+            include_rhythm_context=ds.use_motif_v3_rhythm_context,
+            beats=st.chart.beats,
+        )
+        st.cand_feats_hist[t_idx] = cf_s
+        st.cand_targets_hist[t_idx] = ct_s
+        st.cand_valid_hist[t_idx] = cv_s
+    return row
+
+
+def _advance_freerun_state(st: _FreeRunChartState, code: int, t_idx: int) -> None:
+    """Append generated ``code`` and update causal hold/recency/stance state."""
+    st.generated.append(code)
+    st.holding = hold_state.update_hold_state(st.holding, code)
+    st.last_active_beat, st.has_active = hold_state.update_panel_recency_state(
+        st.last_active_beat, st.has_active, code, float(st.chart.beats[t_idx])
+    )
+    st.foot_state = hold_state.update_foot_stance_state(
+        st.foot_state,
+        code,
+        float(st.chart.beats[t_idx]),
+        float(st.chart.times_sec[t_idx]),
+    )
+
+
+def _freerun_motif_cand_kwargs(
+    mb: list[_FreeRunChartState],
+    active_b: int,
+    t_idx: int,
+    *,
+    device: torch.device,
+    keep_time_dim: bool,
+) -> dict[str, torch.Tensor]:
+    """Gather and stack step ``t_idx`` Motif v3 candidate tensors for ``mb[:active_b]``."""
+    feats: list[np.ndarray] = []
+    targets: list[np.ndarray] = []
+    valids: list[np.ndarray] = []
+    for st in mb[:active_b]:
+        assert (
+            st.cand_feats_hist is not None
+            and st.cand_targets_hist is not None
+            and st.cand_valid_hist is not None
+        )
+        sl = slice(t_idx, t_idx + 1) if keep_time_dim else t_idx
+        feats.append(st.cand_feats_hist[sl])
+        targets.append(st.cand_targets_hist[sl])
+        valids.append(st.cand_valid_hist[sl])
+    return {
+        "motif_cand_feats": torch.from_numpy(np.stack(feats, axis=0)).to(device),
+        "motif_cand_targets": torch.from_numpy(np.stack(targets, axis=0)).to(device),
+        "motif_cand_valid": torch.from_numpy(np.stack(valids, axis=0)).to(device),
+    }
+
+
+def _decode_freerun_ddc_batch(
+    model: nn.Module,
+    mb: list[_FreeRunChartState],
+    ds: config.SelectionDatasetConfig,
+    mc: config.SelectionModelConfig,
+    *,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    use_ddc_step_mert: bool,
+    include_motif_v3: bool,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+) -> None:
+    """Decode one descending-length mini-batch of DDC charts autoregressively."""
+    b_cnt = len(mb)
+    max_n = mb[0].n_steps
+    has_mixed = mb[-1].n_steps < max_n
+    valid_pad = np.zeros((b_cnt, max_n), dtype=bool)
+    for b, st in enumerate(mb):
+        valid_pad[b, : st.n_steps] = True
+    valid_t = torch.from_numpy(valid_pad).to(device) if has_mixed else None
+
+    step_mert_t: torch.Tensor | None = None
+    if use_ddc_step_mert and mb[0].step_audio_full is not None:
+        m_shape = mb[0].step_audio_full.shape[1:]
+        mert_pad = np.zeros((b_cnt, max_n, *m_shape), dtype=mb[0].step_audio_full.dtype)
+        for b, st in enumerate(mb):
+            assert st.step_audio_full is not None
+            mert_pad[b, : st.n_steps] = st.step_audio_full
+        step_mert_t = _to_audio_tensor(mert_pad, device, amp_dtype)
+
+    pre_biaudio_ddc: torch.Tensor | None = None
+    if mc.use_biaudio_encoder and isinstance(model, models.DdcSelectionModel):
+        aux_pad = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
+        for b, st in enumerate(mb):
+            aux_pad[b, : st.n_steps] = st.aux_base
+        with runtime.autocast_context(device, amp_dtype):
+            pre_biaudio_ddc = model.encode_biaudio_context(
+                torch.from_numpy(aux_pad).to(device),
+                step_audio=step_mert_t,
+                valid_mask=valid_t,
+            )
+
+    hidden: tuple[torch.Tensor, torch.Tensor] | None = None
+    prev_tokens = np.full((b_cnt,), constants.START_TOKEN_ID, dtype=np.int64)
+    aux_step_buf = np.zeros((b_cnt, 1, ds.aux_dim), dtype=np.float32)
+    active_b = b_cnt
+    for t in range(max_n):
+        while active_b > 0 and mb[active_b - 1].n_steps <= t:
+            active_b -= 1
+        if hidden is not None and active_b < int(hidden[0].shape[1]):
+            hidden = (
+                hidden[0][:, :active_b, :].contiguous(),
+                hidden[1][:, :active_b, :].contiguous(),
+            )
+        for b in range(active_b):
+            aux_step_buf[b, 0] = _step_freerun_aux_and_cands(
+                mb[b], t, ds, include_motif_v3=include_motif_v3
+            )
+        prev_t = torch.from_numpy(prev_tokens[:active_b, np.newaxis]).to(device)
+        aux_t = torch.from_numpy(aux_step_buf[:active_b]).to(device)
+        ddc_kw: dict[str, Any] = {"hidden": hidden}
+        if step_mert_t is not None:
+            ddc_kw["step_audio"] = step_mert_t[:active_b, t : t + 1, :, :]
+        if pre_biaudio_ddc is not None:
+            ddc_kw["biaudio_ctx"] = pre_biaudio_ddc[:active_b, t : t + 1, :]
+        if include_motif_v3 and mb[0].cand_feats_hist is not None:
+            ddc_kw.update(
+                _freerun_motif_cand_kwargs(
+                    mb, active_b, t, device=device, keep_time_dim=True
+                )
+            )
+        with runtime.autocast_context(device, amp_dtype):
+            out = model(prev_t, aux_t, **ddc_kw)
+        hidden = out["hidden"]
+        logits_np = out["logits"][:, 0].float().detach().cpu().numpy()
+        for b in range(active_b):
+            st = mb[b]
+            code = _finalize_step_choice(
+                logits_np[b],
+                generated=st.generated,
+                holding=st.holding,
+                is_last_step=(t == st.n_steps - 1),
+                rng=st.rng,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=repetition_penalty_base,
+            )
+            _advance_freerun_state(st, code, t)
+            prev_tokens[b] = code
+
+
+def _decode_freerun_ddcl_batch(
+    model: nn.Module,
+    mb: list[_FreeRunChartState],
+    ds: config.SelectionDatasetConfig,
+    mc: config.SelectionModelConfig,
+    *,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    include_motif_v3: bool,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+) -> None:
+    """Decode one descending-length mini-batch of DDCL charts autoregressively."""
+    b_cnt = len(mb)
+    max_n = mb[0].n_steps
+    ctx = int(ds.context_len)
+    k_steps = int(ds.ddcl_audio_steps)
+    prev_hist = np.full((b_cnt, max_n + 1), constants.START_TOKEN_ID, dtype=np.int64)
+    prev_win = np.full((b_cnt, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
+    aux_win = np.zeros((b_cnt, ctx, ds.aux_dim), dtype=np.float32)
+
+    has_audio = mb[0].step_audio_full is not None
+    tail_shape = (
+        mb[0].step_audio_full.shape[1:] if mb[0].step_audio_full is not None else ()
+    )
+    aud_dtype = (
+        mb[0].step_audio_full.dtype if mb[0].step_audio_full is not None else np.float32
+    )
+    past_a = (
+        np.zeros((b_cnt, k_steps, *tail_shape), dtype=aud_dtype) if has_audio else None
+    )
+    fut_a = (
+        np.zeros((b_cnt, k_steps, *tail_shape), dtype=aud_dtype) if has_audio else None
+    )
+
+    active_b = b_cnt
+    for t in range(max_n):
+        while active_b > 0 and mb[active_b - 1].n_steps <= t:
+            active_b -= 1
+        src_start = max(0, t - ctx + 1)
+        length = t - src_start + 1
+        prev_win[:active_b].fill(constants.BLANK_TOKEN_ID)
+        aux_win[:active_b].fill(0.0)
+        if past_a is not None and fut_a is not None:
+            past_a[:active_b].fill(0.0)
+            fut_a[:active_b].fill(0.0)
+
+        p_start = max(0, t - k_steps + 1)
+        p_len = t - p_start + 1
+        for b in range(active_b):
+            st = mb[b]
+            _step_freerun_aux_and_cands(st, t, ds, include_motif_v3=include_motif_v3)
+            prev_win[b, ctx - length :] = prev_hist[b, src_start : t + 1]
+            aux_win[b, ctx - length :] = st.aux_hist[src_start : t + 1]
+            if (
+                past_a is not None
+                and fut_a is not None
+                and st.step_audio_full is not None
+            ):
+                past_a[b, k_steps - p_len :] = st.step_audio_full[p_start : t + 1]
+                f_end = min(st.n_steps - 1, t + k_steps - 1)
+                f_len = f_end - t + 1
+                fut_a[b, k_steps - f_len :] = st.step_audio_full[t : f_end + 1][::-1]
+
+        kwargs: dict[str, Any] = {}
+        if past_a is not None and fut_a is not None:
+            kwargs["past_audio"] = _to_audio_tensor(
+                past_a[:active_b], device, amp_dtype
+            )
+            kwargs["future_audio"] = _to_audio_tensor(
+                fut_a[:active_b], device, amp_dtype
+            )
+        if mc.use_ddcl_future_rhythm:
+            fr_list: list[np.ndarray] = []
+            for st in mb[:active_b]:
+                assert st.ddcl_future_rhythm is not None
+                fr_list.append(st.ddcl_future_rhythm[t])
+            kwargs["future_rhythm"] = torch.from_numpy(np.stack(fr_list, axis=0)).to(
+                device
+            )
+        if include_motif_v3 and mb[0].cand_feats_hist is not None:
+            kwargs.update(
+                _freerun_motif_cand_kwargs(
+                    mb, active_b, t, device=device, keep_time_dim=False
+                )
+            )
+
+        with runtime.autocast_context(device, amp_dtype):
+            out = model(
+                torch.from_numpy(np.ascontiguousarray(prev_win[:active_b])).to(device),
+                torch.from_numpy(np.ascontiguousarray(aux_win[:active_b])).to(device),
+                **kwargs,
+            )
+        logits_np = out["logits"].float().detach().cpu().numpy()
+        for b in range(active_b):
+            st = mb[b]
+            code = _finalize_step_choice(
+                logits_np[b],
+                generated=st.generated,
+                holding=st.holding,
+                is_last_step=(t == st.n_steps - 1),
+                rng=st.rng,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=repetition_penalty_base,
+            )
+            _advance_freerun_state(st, code, t)
+            prev_hist[b, t + 1] = code
+
+
+def _decode_freerun_itgpt_batch(
+    model: nn.Module,
+    mb: list[_FreeRunChartState],
+    ds: config.SelectionDatasetConfig,
+    mc: config.SelectionModelConfig,
+    *,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    use_step_audio: bool,
+    include_motif_v3: bool,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+) -> None:
+    """Decode one descending-length mini-batch of ITGPT charts autoregressively."""
+    b_cnt = len(mb)
+    max_n = mb[0].n_steps
+    ctx = int(ds.context_len)
+    is_short = max_n <= ctx
+
+    pre_audio_ctx: torch.Tensor | None = None
+    pre_biaudio_ctx: torch.Tensor | None = None
+    valid_pad_t: torch.Tensor | None = None
+    if is_short and isinstance(model, models.ItgptSelectionModel):
+        has_mixed = mb[-1].n_steps < max_n
+        if has_mixed:
+            valid_np = np.zeros((b_cnt, max_n), dtype=bool)
+            for b, st in enumerate(mb):
+                valid_np[b, : st.n_steps] = True
+            valid_pad_t = torch.from_numpy(valid_np).to(device)
+        aux_pad = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
+        for b, st in enumerate(mb):
+            aux_pad[b, : st.n_steps] = st.aux_base
+        aux_pad_t = torch.from_numpy(aux_pad).to(device)
+        if use_step_audio and mb[0].step_audio_full is not None:
+            a_shape = mb[0].step_audio_full.shape[1:]
+            aud_pad = np.zeros(
+                (b_cnt, max_n, *a_shape), dtype=mb[0].step_audio_full.dtype
+            )
+            for b, st in enumerate(mb):
+                assert st.step_audio_full is not None
+                aud_pad[b, : st.n_steps] = st.step_audio_full
+            with runtime.autocast_context(device, amp_dtype):
+                pre_audio_ctx, _ = model.encode_audio_context(
+                    _to_audio_tensor(aud_pad, device, amp_dtype),
+                    aux_pad_t,
+                    valid_mask=valid_pad_t,
+                )
+        if mc.use_biaudio_encoder:
+            with runtime.autocast_context(device, amp_dtype):
+                pre_biaudio_ctx = model.encode_biaudio_context(
+                    aux_pad_t,
+                    audio_ctx=pre_audio_ctx,
+                    valid_mask=valid_pad_t,
+                )
+
+    prev_hist = np.full((b_cnt, max_n + 1), constants.START_TOKEN_ID, dtype=np.int64)
+    aux_buf = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
+    cf_buf = (
+        np.zeros((b_cnt, max_n, *mb[0].cand_feats_hist.shape[1:]), dtype=np.float32)
+        if (include_motif_v3 and mb[0].cand_feats_hist is not None)
+        else None
+    )
+    ct_buf = (
+        np.zeros((b_cnt, max_n, *mb[0].cand_targets_hist.shape[1:]), dtype=np.int64)
+        if (include_motif_v3 and mb[0].cand_targets_hist is not None)
+        else None
+    )
+    cv_buf = (
+        np.zeros((b_cnt, max_n, *mb[0].cand_valid_hist.shape[1:]), dtype=bool)
+        if (include_motif_v3 and mb[0].cand_valid_hist is not None)
+        else None
+    )
+    need_step_aud_long = (
+        pre_audio_ctx is None and use_step_audio and mb[0].step_audio_full is not None
+    )
+    aud_win_buf = (
+        np.zeros(
+            (b_cnt, min(max_n, ctx), *mb[0].step_audio_full.shape[1:]),
+            dtype=mb[0].step_audio_full.dtype,
+        )
+        if need_step_aud_long and mb[0].step_audio_full is not None
+        else None
+    )
+
+    active_b = b_cnt
+    for t in range(max_n):
+        while active_b > 0 and mb[active_b - 1].n_steps <= t:
+            active_b -= 1
+        start = 0 if is_short else max(0, t - ctx + 1)
+        seq_len = t - start + 1
+        for b in range(active_b):
+            st = mb[b]
+            aux_buf[b, t] = _step_freerun_aux_and_cands(
+                st, t, ds, include_motif_v3=include_motif_v3
+            )
+            if (
+                cf_buf is not None
+                and ct_buf is not None
+                and cv_buf is not None
+                and st.cand_feats_hist is not None
+                and st.cand_targets_hist is not None
+                and st.cand_valid_hist is not None
+            ):
+                cf_buf[b, t] = st.cand_feats_hist[t]
+                ct_buf[b, t] = st.cand_targets_hist[t]
+                cv_buf[b, t] = st.cand_valid_hist[t]
+            if aud_win_buf is not None and st.step_audio_full is not None:
+                aud_win_buf[b, :seq_len] = st.step_audio_full[start : t + 1]
+
+        prev_t = torch.from_numpy(
+            np.ascontiguousarray(prev_hist[:active_b, start : t + 1])
+        ).to(device)
+        aux_t = torch.from_numpy(
+            np.ascontiguousarray(aux_buf[:active_b, start : t + 1])
+        ).to(device)
+        itgpt_kw: dict[str, Any] = {"return_future": False}
+        if pre_biaudio_ctx is not None:
+            itgpt_kw["biaudio_ctx"] = pre_biaudio_ctx[:active_b]
+        if cf_buf is not None and ct_buf is not None and cv_buf is not None:
+            itgpt_kw["motif_cand_feats"] = torch.from_numpy(
+                np.ascontiguousarray(cf_buf[:active_b, start : t + 1])
+            ).to(device)
+            itgpt_kw["motif_cand_targets"] = torch.from_numpy(
+                np.ascontiguousarray(ct_buf[:active_b, start : t + 1])
+            ).to(device)
+            itgpt_kw["motif_cand_valid"] = torch.from_numpy(
+                np.ascontiguousarray(cv_buf[:active_b, start : t + 1])
+            ).to(device)
+
+        with runtime.autocast_context(device, amp_dtype):
+            if pre_audio_ctx is not None:
+                if valid_pad_t is not None:
+                    itgpt_kw["audio_valid_mask"] = valid_pad_t[:active_b]
+                out = model(
+                    prev_t,
+                    aux_t,
+                    audio_ctx=pre_audio_ctx[:active_b],
+                    **itgpt_kw,
+                )
+            else:
+                aud_t = (
+                    _to_audio_tensor(
+                        aud_win_buf[:active_b, :seq_len], device, amp_dtype
+                    )
+                    if aud_win_buf is not None
+                    else None
+                )
+                out = model(prev_t, aux_t, step_audio=aud_t, **itgpt_kw)
+        logits_np = out["logits"][:, -1].float().detach().cpu().numpy()
+        for b in range(active_b):
+            st = mb[b]
+            code = _finalize_step_choice(
+                logits_np[b],
+                generated=st.generated,
+                holding=st.holding,
+                is_last_step=(t == st.n_steps - 1),
+                rng=st.rng,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=repetition_penalty_base,
+            )
+            _advance_freerun_state(st, code, t)
+            prev_hist[b, t + 1] = code
+
+
+@torch.inference_mode()
+def generate_charts_autoregressive_batched(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    batch_size: int = 32,
+    greedy: bool = True,
+    temperature: float = 1.0,
+    top_p: float = 0.9,
+    kind_preserving_top_p: bool = True,
+    hold_start_bias: float = 0.0,
+    enforce_validity: bool = True,
+    repetition_penalty_base: float = 1.0,
+    seed: int = 42,
+    precision: str | None = None,
+) -> list[np.ndarray]:
+    """Autoregressively decode a batch of charts in length-grouped mini-batches.
+
+    Produces exact per-chart RNG semantics (``seed + chart_idx``) and causal
+    decoding behavior identical to single-chart :func:`generate_chart_autoregressive`.
+
+    Args:
+        model: Trained selection model.
+        charts: Sequence of charts to decode.
+        experiment: Matching experiment config.
+        device: Compute device.
+        batch_size: Maximum charts decoded simultaneously per step loop.
+        greedy: When True, choose argmax at each step; otherwise nucleus sample.
+        temperature: Sampling temperature when ``greedy=False``.
+        top_p: Nucleus probability threshold when ``greedy=False``.
+        kind_preserving_top_p: Preserve note-kind marginals before within-kind
+            ``top_p`` truncation during stochastic sampling.
+        hold_start_bias: Additive logit bias applied to hold-start classes prior
+            to validity masking.
+        enforce_validity: Mask illegal actions using exact 4-panel hold state.
+        repetition_penalty_base: ITGPT n-gram repetition penalty base.
+        seed: Base sampling RNG seed (per-chart seed ``seed + orig_idx``).
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
+
+    Returns:
+        List of generated int64 arrays aligned with ``charts``.
+    """
+    model.eval()
+    ds = experiment.dataset
+    mc = experiment.model
+    results: list[np.ndarray | None] = [None] * len(charts)
+    if not charts:
+        return []
+
+    amp_dtype = _resolve_eval_amp_dtype(device, precision)
+    use_ddc_step_mert = bool(
+        mc.model_type == constants.MODEL_TYPE_DDC
+        and mc.use_ddc_step_mert
+        and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+    )
+    use_step_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE and (
+        mc.model_type != constants.MODEL_TYPE_DDC or use_ddc_step_mert
+    )
+    include_motif_v3 = config.uses_motif_v3(ds, mc)
+    motif_v3_k = config.effective_motif_top_k(ds, mc)
+    cand_slots = config.effective_motif_v3_num_candidates(ds, mc)
+    cand_dim = config.effective_motif_v3_cand_dim(ds, mc)
+
+    nonempty: list[_FreeRunChartState] = []
+    for orig_idx, chart in enumerate(charts):
+        if chart.n_steps <= 0:
+            results[orig_idx] = np.zeros(0, dtype=np.int64)
+            continue
+        nonempty.append(
+            _prepare_freerun_chart_state(
+                orig_idx,
+                chart,
+                ds,
+                mc,
+                use_step_audio=use_step_audio,
+                use_ddc_step_mert=use_ddc_step_mert,
+                include_motif_v3=include_motif_v3,
+                motif_v3_k=motif_v3_k,
+                cand_slots=cand_slots,
+                cand_dim=cand_dim,
+                seed=seed,
+            )
+        )
+
+    eff_bs = max(1, int(batch_size))
+    decode_kw: dict[str, Any] = {
+        "device": device,
+        "amp_dtype": amp_dtype,
+        "include_motif_v3": include_motif_v3,
+        "greedy": greedy,
+        "temperature": temperature,
+        "top_p": top_p,
+        "kind_preserving_top_p": kind_preserving_top_p,
+        "hold_start_bias": hold_start_bias,
+        "enforce_validity": enforce_validity,
+        "repetition_penalty_base": repetition_penalty_base,
+    }
+    nonempty.sort(key=lambda s: s.n_steps, reverse=True)
+    if mc.model_type == constants.MODEL_TYPE_ITGPT:
+        ctx = int(ds.context_len)
+        groups = [
+            [s for s in nonempty if s.n_steps <= ctx],
+            [s for s in nonempty if s.n_steps > ctx],
+        ]
+    else:
+        groups = [nonempty]
+
+    for grp in groups:
+        for start in range(0, len(grp), eff_bs):
+            mb = grp[start : start + eff_bs]
+            if not mb:
+                continue
+            if mc.model_type == constants.MODEL_TYPE_DDC:
+                _decode_freerun_ddc_batch(
+                    model,
+                    mb,
+                    ds,
+                    mc,
+                    use_ddc_step_mert=use_ddc_step_mert,
+                    **decode_kw,
+                )
+            elif mc.model_type == constants.MODEL_TYPE_DDCL:
+                _decode_freerun_ddcl_batch(model, mb, ds, mc, **decode_kw)
+            else:
+                _decode_freerun_itgpt_batch(
+                    model,
+                    mb,
+                    ds,
+                    mc,
+                    use_step_audio=use_step_audio,
+                    **decode_kw,
+                )
+            for st in mb:
+                results[st.orig_idx] = np.asarray(st.generated, dtype=np.int64)
+
+    return [r if r is not None else np.zeros(0, dtype=np.int64) for r in results]
+
+
+@torch.inference_mode()
 def generate_chart_autoregressive(
     model: nn.Module,
     chart: datasets.SelectionChart,
@@ -1520,6 +2575,7 @@ def generate_chart_autoregressive(
     enforce_validity: bool = True,
     repetition_penalty_base: float = 1.0,
     seed: int = 42,
+    precision: str | None = None,
 ) -> np.ndarray:
     """Autoregressively generate a full arrow sequence for ``chart`` timings.
 
@@ -1531,8 +2587,8 @@ def generate_chart_autoregressive(
         greedy: When True, choose argmax at each step; otherwise nucleus sample.
         temperature: Sampling temperature when ``greedy=False``.
         top_p: Nucleus probability threshold when ``greedy=False``.
-        kind_preserving_top_p: Preserve unclipped note-kind marginals before
-            applying ``top_p`` within each kind during stochastic sampling.
+        kind_preserving_top_p: Preserve note-kind marginals before within-kind
+            ``top_p`` truncation during stochastic sampling.
         hold_start_bias: Additive logit bias applied to hold-start classes prior
             to validity masking (e.g. ``0.5``–``1.0`` to counter hold under-prediction).
         enforce_validity: Mask illegal actions using exact 4-panel hold state so
@@ -1540,322 +2596,38 @@ def generate_chart_autoregressive(
         repetition_penalty_base: ITGPT n-gram repetition penalty base
             (``1.07`` in ITGPT §5.1; ``1.0`` disables).
         seed: Sampling RNG seed.
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
 
     Returns:
         Generated int64 arrow codes of shape ``(chart.n_steps,)``.
     """
-    model.eval()
-    ds = experiment.dataset
-    mc = experiment.model
-    n = chart.n_steps
-    if n == 0:
-        return np.zeros(0, dtype=np.int64)
-
-    rng = np.random.default_rng(int(seed))
-    aux_base = datasets.build_aux_features(chart, ds, mirror_mode=0)
-    use_ddc_step_mert = bool(
-        mc.model_type == constants.MODEL_TYPE_DDC
-        and mc.use_ddc_step_mert
-        and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
-    )
-    use_step_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE and (
-        mc.model_type != constants.MODEL_TYPE_DDC or use_ddc_step_mert
-    )
-    step_audio_full: np.ndarray | None = None
-    if use_step_audio:
-        if (
-            mc.model_type == constants.MODEL_TYPE_DDCL
-            and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
-        ) or use_ddc_step_mert:
-            step_audio_full = chart.get_ddcl_mert_pooled(radius=ds.audio_radius)
-        else:
-            song_audio = chart.load_song_audio()
-            assert song_audio is not None
-            step_audio_full = datasets.gather_step_audio_windows(
-                song_audio, chart.times_sec, radius=ds.audio_radius
-            )
-
-    generated: list[int] = []
-    holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
-    last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
-    has_active = np.zeros((constants.N_PANELS,), dtype=bool)
-    foot_state = hold_state.FootStanceState()
-    hold_sl = ds.hold_state_slice
-    recency_sl = ds.panel_recency_slice
-    motif_sl = ds.motif_slice
-    foot_sl = ds.foot_stance_slice
-    include_motif_v3 = config.uses_motif_v3(ds, mc)
-    motif_v3_k = config.effective_motif_top_k(ds, mc)
-    cand_slots = config.effective_motif_v3_num_candidates(ds, mc)
-    motif_idx = (
-        chart.get_motif_index(
-            min_lag_beats=ds.motif_min_lag_beats,
-            min_sim=ds.motif_min_sim,
-            top_k=motif_v3_k if include_motif_v3 else ds.active_motif_top_k,
-            fallback_min_lag_beats=ds.active_motif_fallback_min_lag_beats,
-        )
-        if (motif_sl is not None or include_motif_v3)
-        else None
-    )
-    cand_dim = config.effective_motif_v3_cand_dim(ds, mc)
-    cand_feats_hist = (
-        np.zeros((n, cand_slots, cand_dim), dtype=np.float32)
-        if include_motif_v3
-        else None
-    )
-    cand_targets_hist = (
-        np.zeros((n, cand_slots, 4), dtype=np.int64) if include_motif_v3 else None
-    )
-    cand_valid_hist = (
-        np.zeros((n, cand_slots), dtype=bool) if include_motif_v3 else None
-    )
-
-    def _aux_row(t_idx: int) -> np.ndarray:
-        row = aux_base[t_idx].copy()
-        if hold_sl is not None:
-            row[hold_sl[0] : hold_sl[1]] = holding
-        if recency_sl is not None:
-            row[recency_sl[0] : recency_sl[1]] = hold_state.panel_recency_features(
-                last_active_beat, has_active, float(chart.beats[t_idx])
-            )
-        if motif_sl is not None and motif_idx is not None:
-            row[motif_sl[0] : motif_sl[1]] = motif.motif_features_for_step(
-                t_idx,
-                generated,
-                motif_idx,
-                min_sim=ds.motif_min_sim,
-                version=ds.motif_version,
-            )
-        if foot_sl is not None:
-            row[foot_sl[0] : foot_sl[1]] = hold_state.foot_stance_features(foot_state)
-        return row
-
-    def _update_cand_step(t_idx: int) -> None:
-        if (
-            include_motif_v3
-            and motif_idx is not None
-            and cand_feats_hist is not None
-            and cand_targets_hist is not None
-            and cand_valid_hist is not None
-        ):
-            cf_s, ct_s, cv_s = motif.motif_v3_candidates_for_step(
-                t_idx,
-                generated,
-                motif_idx,
-                min_sim=ds.motif_min_sim,
-                include_prev_cont=ds.use_motif_v3_prev_cont,
-                include_rhythm_context=ds.use_motif_v3_rhythm_context,
-                beats=chart.beats,
-            )
-            cand_feats_hist[t_idx] = cf_s
-            cand_targets_hist[t_idx] = ct_s
-            cand_valid_hist[t_idx] = cv_s
-
-    def _advance_state(code: int, t_idx: int) -> None:
-        nonlocal holding, last_active_beat, has_active, foot_state
-        generated.append(code)
-        holding = hold_state.update_hold_state(holding, code)
-        last_active_beat, has_active = hold_state.update_panel_recency_state(
-            last_active_beat, has_active, code, float(chart.beats[t_idx])
-        )
-        foot_state = hold_state.update_foot_stance_state(
-            foot_state, code, float(chart.beats[t_idx]), float(chart.times_sec[t_idx])
-        )
-
-    def _pick(raw_logits: np.ndarray, t_idx: int) -> int:
-        return _finalize_step_choice(
-            raw_logits,
-            generated=generated,
-            holding=holding,
-            is_last_step=(t_idx == n - 1),
-            rng=rng,
-            greedy=greedy,
-            temperature=temperature,
-            top_p=top_p,
-            kind_preserving_top_p=kind_preserving_top_p,
-            hold_start_bias=hold_start_bias,
-            enforce_validity=enforce_validity,
-            repetition_penalty_base=repetition_penalty_base,
-        )
-
-    if mc.model_type == constants.MODEL_TYPE_DDC:
-        ddc_step_mert_t = (
-            torch.from_numpy(step_audio_full[np.newaxis].copy()).to(device).float()
-            if (use_ddc_step_mert and step_audio_full is not None)
-            else None
-        )
-        pre_biaudio_ddc = _precompute_biaudio_context(
-            model,
-            mc,
-            ds,
-            aux_base,
-            None,
-            step_audio=ddc_step_mert_t,
-            n_steps=n,
-            device=device,
-        )
-        hidden: tuple[torch.Tensor, torch.Tensor] | None = None
-        prev_tok = constants.START_TOKEN_ID
-        for t in range(n):
-            _update_cand_step(t)
-            prev_t = torch.tensor([[prev_tok]], dtype=torch.long, device=device)
-            aux_t = torch.from_numpy(_aux_row(t)[np.newaxis, np.newaxis, :]).to(device)
-            ddc_kw: dict[str, Any] = {"hidden": hidden}
-            if ddc_step_mert_t is not None:
-                ddc_kw["step_audio"] = ddc_step_mert_t[:, t : t + 1, :, :]
-            if pre_biaudio_ddc is not None:
-                ddc_kw["biaudio_ctx"] = pre_biaudio_ddc[:, t : t + 1, :]
-            if (
-                include_motif_v3
-                and cand_feats_hist is not None
-                and cand_targets_hist is not None
-                and cand_valid_hist is not None
-            ):
-                ddc_kw["motif_cand_feats"] = torch.from_numpy(
-                    cand_feats_hist[t : t + 1][np.newaxis]
-                ).to(device)
-                ddc_kw["motif_cand_targets"] = torch.from_numpy(
-                    cand_targets_hist[t : t + 1][np.newaxis]
-                ).to(device)
-                ddc_kw["motif_cand_valid"] = torch.from_numpy(
-                    cand_valid_hist[t : t + 1][np.newaxis]
-                ).to(device)
-            out = model(prev_t, aux_t, **ddc_kw)
-            hidden = out["hidden"]
-            code = _pick(out["logits"][0, 0].detach().cpu().numpy(), t)
-            _advance_state(code, t)
-            prev_tok = code
-        return np.asarray(generated, dtype=np.int64)
-
-    ctx = int(ds.context_len)
-    if mc.model_type == constants.MODEL_TYPE_DDCL:
-        k_steps = int(ds.ddcl_audio_steps)
-        aux_hist = np.zeros((n, ds.aux_dim), dtype=np.float32)
-        for t in range(n):
-            aux_hist[t] = _aux_row(t)
-            _update_cand_step(t)
-            prev_win = np.full((1, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
-            aux_win = np.zeros((1, ctx, ds.aux_dim), dtype=np.float32)
-            seq_in = [constants.START_TOKEN_ID, *generated]
-            src_start = max(0, t - ctx + 1)
-            length = t - src_start + 1
-            prev_win[0, ctx - length :] = seq_in[src_start : t + 1]
-            aux_win[0, ctx - length :] = aux_hist[src_start : t + 1]
-            kwargs: dict[str, Any] = {}
-            if step_audio_full is not None:
-                tail_shape = step_audio_full.shape[1:]
-                past_a = np.zeros(
-                    (1, k_steps, *tail_shape), dtype=step_audio_full.dtype
-                )
-                fut_a = np.zeros((1, k_steps, *tail_shape), dtype=step_audio_full.dtype)
-                p_start = max(0, t - k_steps + 1)
-                p_len = t - p_start + 1
-                past_a[0, k_steps - p_len :] = step_audio_full[p_start : t + 1]
-                f_end = min(n - 1, t + k_steps - 1)
-                f_len = f_end - t + 1
-                fut_a[0, k_steps - f_len :] = step_audio_full[t : f_end + 1][::-1]
-                kwargs["past_audio"] = torch.from_numpy(past_a).to(device).float()
-                kwargs["future_audio"] = torch.from_numpy(fut_a).to(device).float()
-            if mc.use_ddcl_future_rhythm:
-                fut_r = datasets.build_ddcl_future_rhythm(
-                    chart, np.array([t], dtype=np.int64), k_steps
-                )
-                kwargs["future_rhythm"] = torch.from_numpy(fut_r).to(device)
-            if (
-                include_motif_v3
-                and cand_feats_hist is not None
-                and cand_targets_hist is not None
-                and cand_valid_hist is not None
-            ):
-                kwargs["motif_cand_feats"] = torch.from_numpy(
-                    cand_feats_hist[t : t + 1]
-                ).to(device)
-                kwargs["motif_cand_targets"] = torch.from_numpy(
-                    cand_targets_hist[t : t + 1]
-                ).to(device)
-                kwargs["motif_cand_valid"] = torch.from_numpy(
-                    cand_valid_hist[t : t + 1]
-                ).to(device)
-            out = model(
-                torch.from_numpy(prev_win).to(device),
-                torch.from_numpy(aux_win).to(device),
-                **kwargs,
-            )
-            code = _pick(out["logits"][0].detach().cpu().numpy(), t)
-            _advance_state(code, t)
-        return np.asarray(generated, dtype=np.int64)
-
-    # ITGPT Transformer: pre-encode full song audio once when n <= ctx.
-    pre_audio_ctx: torch.Tensor | None = None
-    if (
-        use_step_audio
-        and step_audio_full is not None
-        and n <= ctx
-        and isinstance(model, models.ItgptSelectionModel)
-    ):
-        pre_audio_ctx, _ = model.encode_audio_context(
-            torch.from_numpy(step_audio_full[np.newaxis]).to(device).float(),
-            torch.from_numpy(aux_base[np.newaxis]).to(device),
-        )
-    pre_biaudio_ctx = _precompute_biaudio_context(
-        model, mc, ds, aux_base, pre_audio_ctx, n_steps=n, device=device
-    )
-
-    aux_hist = np.zeros((n, ds.aux_dim), dtype=np.float32)
-    for t in range(n):
-        aux_hist[t] = _aux_row(t)
-        _update_cand_step(t)
-        start = max(0, t - ctx + 1)
-        seq_in = [constants.START_TOKEN_ID, *generated]
-        prev_slice = np.asarray(seq_in[start : t + 1], dtype=np.int64)[np.newaxis, :]
-        aux_slice = aux_hist[start : t + 1][np.newaxis, :, :]
-        prev_t = torch.from_numpy(prev_slice).to(device)
-        aux_t = torch.from_numpy(aux_slice).to(device)
-        itgpt_kw: dict[str, Any] = {"return_future": False}
-        if pre_biaudio_ctx is not None:
-            itgpt_kw["biaudio_ctx"] = pre_biaudio_ctx
-        if (
-            include_motif_v3
-            and cand_feats_hist is not None
-            and cand_targets_hist is not None
-            and cand_valid_hist is not None
-        ):
-            itgpt_kw["motif_cand_feats"] = torch.from_numpy(
-                cand_feats_hist[start : t + 1][np.newaxis]
-            ).to(device)
-            itgpt_kw["motif_cand_targets"] = torch.from_numpy(
-                cand_targets_hist[start : t + 1][np.newaxis]
-            ).to(device)
-            itgpt_kw["motif_cand_valid"] = torch.from_numpy(
-                cand_valid_hist[start : t + 1][np.newaxis]
-            ).to(device)
-        if pre_audio_ctx is not None:
-            out = model(
-                prev_t,
-                aux_t,
-                audio_ctx=pre_audio_ctx,
-                **itgpt_kw,
-            )
-        else:
-            aud_t = (
-                torch.from_numpy(step_audio_full[start : t + 1][np.newaxis])
-                .to(device)
-                .float()
-                if step_audio_full is not None
-                else None
-            )
-            out = model(prev_t, aux_t, step_audio=aud_t, **itgpt_kw)
-        code = _pick(out["logits"][0, -1].detach().cpu().numpy(), t)
-        _advance_state(code, t)
-    return np.asarray(generated, dtype=np.int64)
+    return generate_charts_autoregressive_batched(
+        model,
+        [chart],
+        experiment,
+        device=device,
+        batch_size=1,
+        greedy=greedy,
+        temperature=temperature,
+        top_p=top_p,
+        kind_preserving_top_p=kind_preserving_top_p,
+        hold_start_bias=hold_start_bias,
+        enforce_validity=enforce_validity,
+        repetition_penalty_base=repetition_penalty_base,
+        seed=seed,
+        precision=precision,
+    )[0]
 
 
+@torch.inference_mode()
 def evaluate_freerun_charts(
     model: nn.Module,
     charts: Sequence[datasets.SelectionChart],
     experiment: config.SelectionExperimentConfig,
     *,
     device: torch.device,
+    batch_size: int = 32,
     greedy: bool = True,
     temperature: float = 1.0,
     top_p: float = 0.9,
@@ -1864,6 +2636,7 @@ def evaluate_freerun_charts(
     enforce_validity: bool = False,
     repetition_penalty_base: float = 1.0,
     seed: int = 42,
+    precision: str | None = None,
 ) -> dict[str, float]:
     """Evaluate free-running autoregressive generation validity and ergonomics.
 
@@ -1872,6 +2645,7 @@ def evaluate_freerun_charts(
         charts: Evaluation charts.
         experiment: Experiment config.
         device: Compute device.
+        batch_size: Number of charts decoded concurrently per mini-batch.
         greedy: Argmax vs nucleus sampling.
         temperature: Sampling temperature.
         top_p: Nucleus threshold.
@@ -1881,6 +2655,8 @@ def evaluate_freerun_charts(
         enforce_validity: Apply hard 4-panel hold-state mask during decoding.
         repetition_penalty_base: ITGPT n-gram repetition penalty base.
         seed: Sampling seed.
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
 
     Returns:
         Pooled free-run validity, distribution JSD match, and ergonomics stats.
@@ -1904,21 +2680,23 @@ def evaluate_freerun_charts(
         model.to(eval_device)
 
     try:
-        for c_idx, chart in enumerate(charts):
-            pred_codes = generate_chart_autoregressive(
-                model,
-                chart,
-                experiment,
-                device=eval_device,
-                greedy=greedy,
-                temperature=temperature,
-                top_p=top_p,
-                kind_preserving_top_p=kind_preserving_top_p,
-                hold_start_bias=hold_start_bias,
-                enforce_validity=enforce_validity,
-                repetition_penalty_base=repetition_penalty_base,
-                seed=int(seed) + c_idx,
-            )
+        all_pred_codes = generate_charts_autoregressive_batched(
+            model,
+            charts,
+            experiment,
+            device=eval_device,
+            batch_size=batch_size,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
+            seed=seed,
+            precision=precision,
+        )
+        for chart, pred_codes in zip(charts, all_pred_codes, strict=True):
             if pred_codes.size == 0:
                 continue
             one_hot = np.zeros(

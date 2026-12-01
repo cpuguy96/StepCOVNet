@@ -2429,6 +2429,7 @@ class ItgptSelectionModel(nn.Module):
         audio_ctx: torch.Tensor | None = None,
         biaudio_ctx: torch.Tensor | None = None,
         valid_mask: torch.Tensor | None = None,
+        audio_valid_mask: torch.Tensor | None = None,
         return_future: bool = True,
         tok_drop_p: float = 0.0,
         motif_cand_feats: torch.Tensor | None = None,
@@ -2448,6 +2449,9 @@ class ItgptSelectionModel(nn.Module):
             biaudio_ctx: Optional pre-encoded bidirectional audio-rhythm context
                 ``(B, L, d_model)``.
             valid_mask: Optional boolean mask ``(B, L)`` marking valid steps.
+            audio_valid_mask: Optional boolean mask ``(B, T_aud)`` marking valid
+                memory positions in pre-encoded ``audio_ctx`` when its length
+                differs from ``valid_mask`` (defaults to ``valid_mask``).
             return_future: When True and ``prophetnet_horizons > 1``, include
                 ``future_logits`` list for ProphetNet multi-horizon loss.
             tok_drop_p: Optional training-time aligned token & aux dropout rate.
@@ -2509,7 +2513,9 @@ class ItgptSelectionModel(nn.Module):
                     gate * self.aligned_audio_proj(self.aligned_audio_norm(aligned_ctx))
                 )
             mem_mask: torch.Tensor | None = None
-            if valid_mask is not None:
+            if audio_valid_mask is not None:
+                mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
+            elif valid_mask is not None:
                 mem_mask = valid_mask[:, None, None, :].to(torch.bool)
             for cross, self_blk in zip(
                 self.cross_layers, self.cross_interleaved_self, strict=True
