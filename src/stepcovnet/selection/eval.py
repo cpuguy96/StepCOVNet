@@ -939,6 +939,7 @@ def main(argv: list[str] | None = None) -> int:
                 flush=True,
             )
         else:
+            runtime.prepare_model_for_tpu(model, device)
             model.to(device)
             report = _evaluate_loaded_model(
                 model,
