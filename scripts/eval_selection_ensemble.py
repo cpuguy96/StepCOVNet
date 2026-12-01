@@ -13,6 +13,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import gc
 import hashlib
@@ -27,9 +28,13 @@ import torch
 from torch import nn
 
 try:
-    from sklearn.ensemble import HistGradientBoostingClassifier
+    from sklearn.ensemble import HistGradientBoostingRegressor
 except ImportError:  # pragma: no cover - optional dependency guard
-    HistGradientBoostingClassifier = None  # type: ignore[assignment,misc]
+    HistGradientBoostingRegressor = None  # type: ignore[assignment,misc]
+try:
+    from threadpoolctl import threadpool_limits
+except ImportError:  # pragma: no cover - optional dependency guard
+    threadpool_limits = None  # type: ignore[assignment]
 
 from stepcovnet import metrics, runtime, wsl_gpu
 
@@ -309,7 +314,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Optional Stage-2 OOF Top-16 candidate-space residual stacker "
             "('none', 'lin', 'mlp', 'blend' = 0.35*lin + 0.65*3-seed mlp, "
-            "'hgb' = HistGradientBoostingClassifier, or 'blend_hgb' = 0.5*blend + 0.5*hgb) "
+            "'hgb' = 2nd-order Softmax Newton HistGradientBoostingRegressor, "
+            "or 'blend_hgb' = 0.80*blend + 0.20*hgb) "
             "trained strictly within song folds."
         ),
     )
@@ -1386,6 +1392,7 @@ def _build_top16_cand_features(
     k_val = max(2, min(int(top_k), constants.N_ARROW_CLASSES))
     kind_of_cls = np.asarray(constants.ARROW_TO_NOTE_KIND, dtype=np.int64)
     k4_tbl = constants.MIRROR_TABLES
+    k4_orbit_id = np.min(k4_tbl, axis=0)
     f_charts = ref_charts if feature_charts is None else feature_charts
     eff_ds = (
         dataset_config
@@ -1434,12 +1441,14 @@ def _build_top16_cand_features(
         top_m_kind_lp = (
             np.empty((n, k_val, m_cnt), dtype=np.float32) if cand_v3 else None
         )
+        m_argmax_cls = np.empty((n, m_cnt), dtype=np.int64) if cand_v3 else None
         for m_i, arr_m in enumerate(m_logits):
             pm = _logits_to_probs(arr_m)
             lpm = np.log(np.clip(pm, 1e-9, 1.0))
             top_m_prob[:, :, m_i] = pm[row_idx, top_idx]
             top_m_logp[:, :, m_i] = lpm[row_idx, top_idx]
-            if top_m_kind_lp is not None:
+            if top_m_kind_lp is not None and m_argmax_cls is not None:
+                m_argmax_cls[:, m_i] = np.argmax(pm, axis=-1)
                 kind_mass_m = np.empty((n, constants.N_NOTE_KINDS), dtype=np.float32)
                 for k_i, cls_tup in enumerate(constants.NOTE_KIND_CLASS_INDICES):
                     kind_mass_m[:, k_i] = pm[:, cls_tup].sum(axis=-1)
@@ -1641,6 +1650,15 @@ def _build_top16_cand_features(
             ).astype(np.float32)
             k4_orbit_excess = (orbit_lse - top_lp_base).astype(np.float32)
             gap_from_top1 = (top_lp_base - top_lp_base[:, 0:1]).astype(np.float32)
+            assert m_argmax_cls is not None
+            cand_orbit = k4_orbit_id[top_idx]
+            m_orbit = k4_orbit_id[m_argmax_cls]
+            k4_model_orbit_agree = np.mean(
+                cand_orbit[:, :, None] == m_orbit[:, None, :], axis=-1
+            ).astype(np.float32)
+            k4_orbit_vs_top1_gap = (k4_model_orbit_agree - frac_top1[:, :, 0]).astype(
+                np.float32
+            )
 
             v3_cols: list[np.ndarray] = []
             for ki in range(4):
@@ -1668,6 +1686,8 @@ def _build_top16_cand_features(
                     k4_orbit_excess[:, :, None],
                     k4_is_leader[:, :, None],
                     gap_from_top1[:, :, None],
+                    k4_model_orbit_agree[:, :, None],
+                    k4_orbit_vs_top1_gap[:, :, None],
                 ]
             )
             cols.extend(v3_cols)
@@ -1764,53 +1784,86 @@ def _score_cand_stacker_hgb_oof(
     eff_folds: int,
     *,
     seed: int = 42,
-    max_depth: int = 4,
-    max_iter: int = 150,
+    n_rounds: int = 4,
+    step_lr: float = 0.25,
+    max_iter: int = 45,
 ) -> np.ndarray:
-    """Train song-grouped OOF HistGradientBoostingClassifier candidate stacker."""
-    if HistGradientBoostingClassifier is None:
+    """Train 2nd-order Softmax Newton HGBR Top-K residual stacker inside folds."""
+    if HistGradientBoostingRegressor is None:
         raise ImportError(
             "top16_cand_stacker='hgb'/'blend_hgb' requires optional scikit-learn "
-            "(HistGradientBoostingClassifier), which is not installed."
+            "(HistGradientBoostingRegressor), which is not installed."
         )
     n_tot, k_val, f_dim = x_cand.shape
     out_lp_all = base_lp_all.copy()
-    cand_arange = np.arange(k_val, dtype=np.int64)[None, :]
 
     for fold_idx in range(eff_folds):
         tr_idx = np.flatnonzero((fold_of_step != fold_idx) & has_gt)
         va_idx = np.flatnonzero(fold_of_step == fold_idx)
         if len(tr_idx) == 0 or len(va_idx) == 0:
             continue
-        x_tr_flat = x_cand[tr_idx].reshape(-1, f_dim)
-        y_tr_flat = (cand_arange == gt_k[tr_idx, None]).reshape(-1).astype(np.int64)
-        clf = HistGradientBoostingClassifier(
-            max_depth=int(max_depth),
-            max_iter=int(max_iter),
-            learning_rate=0.08,
-            l2_regularization=1.0,
-            early_stopping=False,
-            random_state=int(seed) + fold_idx * 50,
-        )
-        clf.fit(x_tr_flat, y_tr_flat)
 
-        x_va_flat = x_cand[va_idx].reshape(-1, f_dim)
-        p1 = clf.predict_proba(x_va_flat)[:, 1].reshape(len(va_idx), k_val)
-        p1 = np.clip(p1, 1e-6, 1.0 - 1e-6).astype(np.float32)
-        p_topk = p1 / np.maximum(p1.sum(axis=-1, keepdims=True), 1e-12)
-        z_topk = np.log(
-            np.clip(
-                np.exp(x_cand[va_idx, :, 0]).sum(axis=-1, keepdims=True),
-                1e-12,
-                1.0,
-            )
-        ).astype(np.float32)
-        lp_va = base_lp_all[va_idx].copy()
-        row_va = np.arange(len(va_idx), dtype=np.int64)[:, None]
-        lp_va[row_va, top_idx[va_idx]] = (
-            np.log(np.clip(p_topk, 1e-12, 1.0)) + z_topk
-        ).astype(np.float32)
-        out_lp_all[va_idx] = lp_va
+        y_oh = np.zeros((len(tr_idx), k_val), dtype=np.float32)
+        y_oh[np.arange(len(tr_idx)), gt_k[tr_idx]] = 1.0
+        f_tr = np.array(x_cand[tr_idx, :, 0], dtype=np.float32, copy=True)
+        f_va_delta = np.zeros((len(va_idx), k_val), dtype=np.float32)
+
+        x_tr_flat = np.ascontiguousarray(x_cand[tr_idx], dtype=np.float32).reshape(
+            -1, f_dim
+        )
+        x_va_flat = np.ascontiguousarray(x_cand[va_idx], dtype=np.float32).reshape(
+            -1, f_dim
+        )
+        eff_min_leaf = max(8, min(250, int(x_tr_flat.shape[0]) // 32))
+
+        tp_ctx = (
+            threadpool_limits(limits=1)
+            if threadpool_limits is not None
+            else contextlib.nullcontext()
+        )
+        with tp_ctx:
+            for round_idx in range(max(1, int(n_rounds))):
+                m_tr = f_tr.max(axis=1, keepdims=True)
+                e_tr = np.exp(f_tr - m_tr)
+                p_tr = e_tr / np.maximum(e_tr.sum(axis=1, keepdims=True), 1e-12)
+                grad = (y_oh - p_tr).reshape(-1)
+                hess = np.clip((p_tr * (1.0 - p_tr)).reshape(-1), 1e-3, 0.25)
+                z_target = np.clip(grad / hess, -8.0, 8.0)
+
+                reg = HistGradientBoostingRegressor(
+                    loss="squared_error",
+                    max_iter=int(max_iter),
+                    learning_rate=0.08,
+                    max_leaf_nodes=31,
+                    min_samples_leaf=eff_min_leaf,
+                    l2_regularization=25.0,
+                    early_stopping=False,
+                    random_state=int(seed) + fold_idx * 50 + round_idx,
+                )
+                reg.fit(x_tr_flat, z_target, sample_weight=hess)
+                upd_tr = (
+                    (float(step_lr) * reg.predict(x_tr_flat))
+                    .reshape(len(tr_idx), k_val)
+                    .astype(np.float32)
+                )
+                upd_va = (
+                    (float(step_lr) * reg.predict(x_va_flat))
+                    .reshape(len(va_idx), k_val)
+                    .astype(np.float32)
+                )
+                upd_tr -= upd_tr.mean(axis=1, keepdims=True)
+                upd_va -= upd_va.mean(axis=1, keepdims=True)
+                f_tr += upd_tr
+                f_va_delta += upd_va
+                del reg, upd_tr, upd_va
+
+        lp_t = torch.from_numpy(base_lp_all[va_idx].copy())
+        lp_t.scatter_add_(
+            1, torch.from_numpy(top_idx[va_idx]), torch.from_numpy(f_va_delta)
+        )
+        out_lp_all[va_idx] = lp_t.numpy()
+        del x_tr_flat, x_va_flat, y_oh, f_tr, f_va_delta, lp_t
+        gc.collect()
 
     assert out_lp_all.shape[0] == n_tot
     return out_lp_all
@@ -1913,8 +1966,9 @@ def _apply_oof_top16_cand_stacker(
         lp_mlp = _run_neural_variant(True, mlp_seeds)
         lp_hgb = _run_hgb_variant()
         p_blend = 0.35 * _logits_to_probs(lp_lin) + 0.65 * _logits_to_probs(lp_mlp)
-        p_mix = 0.5 * p_blend + 0.5 * _logits_to_probs(lp_hgb)
+        p_mix = 0.80 * p_blend + 0.20 * _logits_to_probs(lp_hgb)
         out_lp_all = np.log(np.clip(p_mix, 1e-12, 1.0)).astype(np.float32)
+        del lp_lin, lp_mlp, lp_hgb, p_blend, p_mix
 
     out_charts: list[np.ndarray] = []
     off = 0

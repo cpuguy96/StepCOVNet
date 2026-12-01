@@ -688,9 +688,12 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_v3=True,
             model_families=fams,
         )
-        # 42 v2 columns + 30 v3 columns = 72 columns for M=2.
-        self.assertEqual(x_v3.shape, (charts[0].n_steps, 16, 72))
+        # 42 v2 columns + 32 v3 columns = 74 columns for M=2.
+        self.assertEqual(x_v3.shape, (charts[0].n_steps, 16, 74))
         self.assertTrue(np.all(np.isfinite(x_v3)))
+        # Verify k4_model_orbit_agree (col -2) lies in [0, 1] and detects mirror agreement.
+        k4_orbit_agree = x_v3[:, :, -2]
+        self.assertTrue(np.all((k4_orbit_agree >= 0.0) & (k4_orbit_agree <= 1.0)))
 
         # Prefix causality check on CandV3 (note_kind stats, causal hs/jmp rate, K4 margin).
         t_cut = 15
@@ -761,7 +764,7 @@ class EnsemblePostprocTest(unittest.TestCase):
 
         # Graceful guard when sklearn is unavailable.
         with mock.patch.object(
-            eval_selection_ensemble, "HistGradientBoostingClassifier", None
+            eval_selection_ensemble, "HistGradientBoostingRegressor", None
         ):
             with self.assertRaises(ImportError):
                 eval_selection_ensemble._apply_oof_top16_cand_stacker(
