@@ -63,6 +63,7 @@ jobs:
 
       - name: Send coverage to Codacy
         if: matrix.python-version == '3.13'
+        continue-on-error: true
         env:
           CODACY_PROJECT_TOKEN: ${{ secrets.CODACY_PROJECT_TOKEN }}
         run: |
@@ -70,4 +71,11 @@ jobs:
             echo "CODACY_PROJECT_TOKEN is not set; skipping Codacy upload."
             exit 0
           fi
-          bash <(curl -Ls https://coverage.codacy.com/get.sh) report -r coverage.xml
+          for attempt in 1 2; do
+            if bash <(curl -Ls --retry 2 --connect-timeout 15 --max-time 60 https://coverage.codacy.com/get.sh) report -r coverage.xml; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::warning::Codacy coverage upload failed after retries."
+          exit 1
