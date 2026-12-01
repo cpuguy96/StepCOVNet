@@ -28,6 +28,10 @@ import torch
 from torch import nn
 
 try:
+    from scipy import optimize as scipy_optimize
+except ImportError:  # pragma: no cover - optional dependency guard
+    scipy_optimize = None  # type: ignore[assignment]
+try:
     from sklearn.ensemble import HistGradientBoostingRegressor
 except ImportError:  # pragma: no cover - optional dependency guard
     HistGradientBoostingRegressor = None  # type: ignore[assignment,misc]
@@ -266,6 +270,42 @@ def _build_parser() -> argparse.ArgumentParser:
             "arithmetic prob routing: T_eff = 1 + alpha * (T_m^* - 1). "
             "Default 0.0 leaves probs uncalibrated unless --meta_router_cal_prob "
             "is set (which defaults alpha=1.0)."
+        ),
+    )
+    parser.add_argument(
+        "--meta_router_slsqp_prior",
+        action="store_true",
+        default=False,
+        help=(
+            "Initialize each OOF meta-router fold bias from a fold-local simplex "
+            "SLSQP NLL fit over tr_idx instead of uniform 1/M weights."
+        ),
+    )
+    parser.add_argument(
+        "--meta_router_bias_l2",
+        type=float,
+        default=0.0,
+        help=(
+            "L2 penalty anchoring OOF meta-router gate bias b toward prior_bias "
+            "(default: 0.0)."
+        ),
+    )
+    parser.add_argument(
+        "--meta_router_hierarchical_families",
+        action="store_true",
+        default=False,
+        help=(
+            "Route OOF meta-router over fold-local SLSQP-collapsed model family "
+            "mixtures instead of all M raw models (avoids O(M^2) rich features)."
+        ),
+    )
+    parser.add_argument(
+        "--meta_router_hier_blend",
+        type=float,
+        default=1.0,
+        help=(
+            "Mixture weight in [0, 1] on the hierarchical family router when "
+            "--meta_router_hierarchical_families is enabled (1.0 = pure family router)."
         ),
     )
     parser.add_argument(
@@ -848,6 +888,62 @@ def _build_meta_router_features(
     return np.stack(cols, axis=-1).astype(np.float32, copy=False)
 
 
+def _fit_fold_slsqp_weights(y_prob_tr: np.ndarray) -> np.ndarray:
+    """Fit non-negative simplex weights minimizing target NLL on ``y_prob_tr``."""
+    m_cnt = int(y_prob_tr.shape[1])
+    if m_cnt <= 1:
+        return np.ones((max(1, m_cnt),), dtype=np.float32)
+    yp = np.asarray(y_prob_tr, dtype=np.float64)
+    x0 = np.full(m_cnt, 1.0 / float(m_cnt), dtype=np.float64)
+    if scipy_optimize is not None:
+
+        def _obj(w_vec: np.ndarray) -> tuple[float, np.ndarray]:
+            mix = np.clip(yp @ w_vec, 1e-12, None)
+            loss = float(-np.log(mix).mean())
+            grad = -(yp / mix[:, None]).mean(axis=0)
+            return loss, grad
+
+        res = scipy_optimize.minimize(
+            _obj,
+            x0,
+            jac=True,
+            method="SLSQP",
+            bounds=[(0.0, 1.0)] * m_cnt,
+            constraints=[{"type": "eq", "fun": lambda w: float(w.sum() - 1.0)}],
+            options={"maxiter": 200, "ftol": 1e-9},
+        )
+        w_out = np.maximum(np.asarray(res.x, dtype=np.float64), 0.0)
+        tot = float(w_out.sum())
+        if tot > 1e-12 and np.all(np.isfinite(w_out)):
+            return (w_out / tot).astype(np.float32)
+
+    yp_t = torch.from_numpy(np.clip(yp, 1e-12, 1.0).astype(np.float32))
+    z = torch.zeros((m_cnt,), dtype=torch.float32, requires_grad=True)
+    opt = torch.optim.LBFGS([z], lr=1.0, max_iter=60, line_search_fn="strong_wolfe")
+
+    def _clos() -> torch.Tensor:
+        opt.zero_grad()
+        w_s = torch.softmax(z, dim=-1)
+        mix = torch.matmul(yp_t, w_s).clamp(min=1e-12)
+        loss = -torch.log(mix).mean()
+        loss.backward()
+        return loss
+
+    opt.step(_clos)
+    with torch.no_grad():
+        return torch.softmax(z, dim=-1).numpy().astype(np.float32)
+
+
+def _bias_anchor_penalty(
+    b: torch.Tensor, prior_anchor: torch.Tensor, bias_l2_reg: float
+) -> torch.Tensor | float:
+    """Return L2 anchor penalty ``bias_l2_reg * sum((b - prior_anchor)^2)``."""
+    eff = float(bias_l2_reg)
+    if eff <= 0.0:
+        return 0.0
+    return eff * torch.sum((b - prior_anchor) ** 2)
+
+
 def _fit_fold_linear_meta_router(
     x_tr_np: np.ndarray,
     y_tr_np: np.ndarray,
@@ -855,13 +951,15 @@ def _fit_fold_linear_meta_router(
     l2_reg: float,
     *,
     use_sum_l2: bool = False,
+    bias_l2_reg: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Fit one fold's L-BFGS softmax linear meta-router on standardized features."""
     x_tr = torch.from_numpy(x_tr_np)
     y_tr = torch.from_numpy(y_tr_np).clamp(min=1e-12)
     n_models = int(y_tr.shape[1])
     w = torch.zeros((x_tr.shape[1], n_models), dtype=torch.float32, requires_grad=True)
-    b = prior_bias.clone().detach().requires_grad_(True)
+    prior_anchor = prior_bias.detach()
+    b = prior_anchor.clone().requires_grad_(True)
     opt = torch.optim.LBFGS(
         [w, b], lr=1.0, max_iter=80 if use_sum_l2 else 40, line_search_fn="strong_wolfe"
     )
@@ -873,7 +971,9 @@ def _fit_fold_linear_meta_router(
         mix = torch.sum(gate * y_tr, dim=-1).clamp(min=1e-12)
         nll = -torch.log(mix).mean()
         reg_term = torch.sum(w * w) if use_sum_l2 else torch.mean(w * w)
-        loss = nll + l2_val * reg_term
+        loss = (
+            nll + l2_val * reg_term + _bias_anchor_penalty(b, prior_anchor, bias_l2_reg)
+        )
         loss.backward()
         return loss
 
@@ -887,6 +987,8 @@ def _fit_fold_logp_linear_meta_router(
     targets_np: np.ndarray,
     prior_bias: torch.Tensor,
     l2_reg: float,
+    *,
+    bias_l2_reg: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Fit one fold's L-BFGS softmax linear gate blending per-model log-probs."""
     x_tr = torch.from_numpy(x_tr_np)
@@ -894,7 +996,8 @@ def _fit_fold_logp_linear_meta_router(
     yt = torch.from_numpy(targets_np).to(torch.long)
     n_models = int(lt.shape[1])
     w = torch.zeros((x_tr.shape[1], n_models), dtype=torch.float32, requires_grad=True)
-    b = prior_bias.clone().detach().requires_grad_(True)
+    prior_anchor = prior_bias.detach()
+    b = prior_anchor.clone().requires_grad_(True)
     opt = torch.optim.LBFGS([w, b], lr=1.0, max_iter=80, line_search_fn="strong_wolfe")
     l2_val = float(l2_reg)
 
@@ -903,7 +1006,11 @@ def _fit_fold_logp_linear_meta_router(
         gate = torch.softmax(x_tr @ w + b, dim=-1)
         mixed_logits = torch.einsum("nk,nkc->nc", gate, lt)
         nll = torch.nn.functional.cross_entropy(mixed_logits, yt)
-        loss = nll + l2_val * torch.sum(w * w)
+        loss = (
+            nll
+            + l2_val * torch.sum(w * w)
+            + _bias_anchor_penalty(b, prior_anchor, bias_l2_reg)
+        )
         loss.backward()
         return loss
 
@@ -1057,6 +1164,7 @@ def _fit_fold_prob_note_kind_meta_router(
     l2_reg: float,
     *,
     use_sum_l2: bool = False,
+    bias_l2_reg: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Fit 5-way soft Note-Kind-Factored prob-mixture softmax gate via L-BFGS."""
     _ = y_kind_np
@@ -1066,7 +1174,8 @@ def _fit_fold_prob_note_kind_meta_router(
     q_nk = q_nk / q_nk.sum(dim=-1, keepdim=True).clamp(min=1e-12)
     n_models = int(y_tr.shape[1])
     w = torch.zeros((x_tr.shape[1], n_models), dtype=torch.float32, requires_grad=True)
-    b = prior_bias.clone().detach().requires_grad_(True)
+    prior_anchor = prior_bias.detach()
+    b = prior_anchor.clone().requires_grad_(True)
     theta_nk = torch.zeros(
         (constants.N_NOTE_KINDS, n_models), dtype=torch.float32, requires_grad=True
     )
@@ -1085,7 +1194,11 @@ def _fit_fold_prob_note_kind_meta_router(
         nll = -torch.log(mix).mean()
         reg_w = torch.sum(w * w) if use_sum_l2 else torch.mean(w * w)
         reg_nk = 0.05 * torch.mean(theta_nk * theta_nk)
-        loss = nll + l2_val * (reg_w + reg_nk)
+        loss = (
+            nll
+            + l2_val * (reg_w + reg_nk)
+            + _bias_anchor_penalty(b, prior_anchor, bias_l2_reg)
+        )
         loss.backward()
         return loss
 
@@ -1099,6 +1212,8 @@ def _fit_fold_logp_note_kind_meta_router(
     targets_np: np.ndarray,
     prior_bias: torch.Tensor,
     l2_reg: float,
+    *,
+    bias_l2_reg: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Fit 5-way Note-Kind-Factored log-prob softmax gate + kind bias via L-BFGS."""
     x_tr = torch.from_numpy(x_tr_np)
@@ -1106,7 +1221,8 @@ def _fit_fold_logp_note_kind_meta_router(
     yt = torch.from_numpy(targets_np).to(torch.long)
     n_rows, n_models = int(lt.shape[0]), int(lt.shape[1])
     w = torch.zeros((x_tr.shape[1], n_models), dtype=torch.float32, requires_grad=True)
-    b = prior_bias.clone().detach().requires_grad_(True)
+    prior_anchor = prior_bias.detach()
+    b = prior_anchor.clone().requires_grad_(True)
     theta_nk = torch.zeros(
         (constants.N_NOTE_KINDS, n_models), dtype=torch.float32, requires_grad=True
     )
@@ -1142,7 +1258,7 @@ def _fit_fold_logp_note_kind_meta_router(
             + 0.1 * torch.mean(theta_nk * theta_nk)
             + 0.05 * torch.mean(nk_bias * nk_bias)
         )
-        loss = nll + l2_val * reg
+        loss = nll + l2_val * reg + _bias_anchor_penalty(b, prior_anchor, bias_l2_reg)
         loss.backward()
         return loss
 
@@ -2627,6 +2743,7 @@ def _select_mlp_residual_scale_inner_cv(
     mlp_hidden_dim: int,
     mlp_dropout: float,
     seed: int = 42,
+    bias_l2_reg: float = 0.0,
 ) -> float:
     """Select residual MLP scale in ``(0.0, 0.25, 0.5, 1.0)`` by inner song CV."""
     tr_songs = sorted({ref_charts[i].song_key for i in tr_idx})
@@ -2661,7 +2778,7 @@ def _select_mlp_residual_scale_inner_cv(
             in_logp = _collect_fold_logp_inputs(per_chart_model_logits, in_tr, in_temps)
             in_tgt = np.concatenate([ref_charts[i].arrow_codes for i in in_tr], axis=0)
             w_in, b_in = _fit_fold_logp_linear_meta_router(
-                x_in_s, in_logp, in_tgt, prior_bias, l2_reg
+                x_in_s, in_logp, in_tgt, prior_bias, l2_reg, bias_l2_reg=bias_l2_reg
             )
             mlp_in = _fit_residual_mlp_module(
                 x_in_s,
@@ -2690,7 +2807,12 @@ def _select_mlp_residual_scale_inner_cv(
                 in_temps if temp_scale else None,
             )
             w_in, b_in = _fit_fold_linear_meta_router(
-                x_in_s, in_yp, prior_bias, l2_reg, use_sum_l2=use_sum_l2
+                x_in_s,
+                in_yp,
+                prior_bias,
+                l2_reg,
+                use_sum_l2=use_sum_l2,
+                bias_l2_reg=bias_l2_reg,
             )
             mlp_in = _fit_residual_mlp_module(
                 x_in_s,
@@ -2876,6 +2998,7 @@ def _fit_fold_gate_model(
     tr_targets: np.ndarray | None = None,
     y_tr_prob: np.ndarray | None = None,
     tr_logp: np.ndarray | None = None,
+    bias_l2_reg: float = 0.0,
 ) -> _FoldGateModel:
     """Fit one fold's linear or zero-init residual-MLP meta-router gate."""
     theta_nk: np.ndarray | None = None
@@ -2893,11 +3016,21 @@ def _fit_fold_gate_model(
         )
         if note_kind:
             w_np, b_np, theta_nk, nk_bias = _fit_fold_logp_note_kind_meta_router(
-                x_tr_scaled, logp_arr, tgt_arr, prior_bias, l2_reg
+                x_tr_scaled,
+                logp_arr,
+                tgt_arr,
+                prior_bias,
+                l2_reg,
+                bias_l2_reg=bias_l2_reg,
             )
         else:
             w_np, b_np = _fit_fold_logp_linear_meta_router(
-                x_tr_scaled, logp_arr, tgt_arr, prior_bias, l2_reg
+                x_tr_scaled,
+                logp_arr,
+                tgt_arr,
+                prior_bias,
+                l2_reg,
+                bias_l2_reg=bias_l2_reg,
             )
         y_arr: np.ndarray | None = None
     else:
@@ -2928,6 +3061,7 @@ def _fit_fold_gate_model(
                 prior_bias,
                 l2_reg,
                 use_sum_l2=use_sum_l2,
+                bias_l2_reg=bias_l2_reg,
             )
         else:
             w_np, b_np = _fit_fold_linear_meta_router(
@@ -2936,6 +3070,7 @@ def _fit_fold_gate_model(
                 prior_bias,
                 l2_reg,
                 use_sum_l2=use_sum_l2,
+                bias_l2_reg=bias_l2_reg,
             )
         logp_arr = None
         tgt_arr = None
@@ -2967,6 +3102,7 @@ def _fit_fold_gate_model(
             mlp_hidden_dim=mlp_hidden_dim,
             mlp_dropout=mlp_dropout,
             seed=seed,
+            bias_l2_reg=bias_l2_reg,
         )
     )
     if res_scale == 0.0:
@@ -3020,6 +3156,7 @@ def _eval_hybrid_meta_router_fold(
     seed: int = 42,
     note_kind: bool = False,
     prob_temp_alpha: float = 0.0,
+    bias_l2_reg: float = 0.0,
 ) -> tuple[dict[int, np.ndarray], list[float], dict[str, float]]:
     """Run one outer fold of Hybrid Prob + Calibrated-LogP + inner-CV T_ens."""
     n_models = int(prior_bias.shape[0])
@@ -3060,6 +3197,7 @@ def _eval_hybrid_meta_router_fold(
         seed=seed,
         note_kind=note_kind,
         y_tr_prob=y_tr_prob,
+        bias_l2_reg=bias_l2_reg,
     )
     tr_logp = _collect_fold_logp_inputs(per_chart_model_logits, tr_idx, temps)
     gate_model_l = _fit_fold_gate_model(
@@ -3083,6 +3221,7 @@ def _eval_hybrid_meta_router_fold(
         note_kind=note_kind,
         tr_targets=tr_targets,
         tr_logp=tr_logp,
+        bias_l2_reg=bias_l2_reg,
     )
 
     tr_songs = sorted({ref_charts[i].song_key for i in tr_idx})
@@ -3144,6 +3283,7 @@ def _eval_hybrid_meta_router_fold(
                 seed=seed + in_f + 1,
                 note_kind=note_kind,
                 y_tr_prob=in_y_prob,
+                bias_l2_reg=bias_l2_reg,
             )
             in_logp = _collect_fold_logp_inputs(per_chart_model_logits, in_tr, in_temps)
             in_gate_l = _fit_fold_gate_model(
@@ -3171,6 +3311,7 @@ def _eval_hybrid_meta_router_fold(
                 note_kind=note_kind,
                 tr_targets=in_targets,
                 tr_logp=in_logp,
+                bias_l2_reg=bias_l2_reg,
             )
             for ci in in_va:
                 xv = (chart_feats[ci] - in_mean) / in_std
@@ -3257,6 +3398,231 @@ def _eval_hybrid_meta_router_fold(
     )
 
 
+def _eval_single_oof_fold(
+    *,
+    ref_charts: Sequence[datasets.SelectionChart],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    chart_uncal_probs: Sequence[Sequence[np.ndarray]],
+    chart_feats: Sequence[np.ndarray],
+    tr_idx: Sequence[int],
+    va_idx: Sequence[int],
+    prior_bias: torch.Tensor,
+    l2_reg: float,
+    bias_l2_reg: float,
+    slsqp_prior: bool,
+    blend_mode: str,
+    rich_features: bool,
+    temp_scale: bool,
+    hybrid: bool,
+    mlp: bool,
+    mlp_hidden_dim: int,
+    mlp_dropout: float,
+    mlp_residual_scale: float | None,
+    seed: int,
+    note_kind: bool,
+    eff_prob_alpha: float,
+    oof_temperature: bool,
+) -> tuple[
+    dict[int, np.ndarray],
+    list[float],
+    dict[str, float] | None,
+    float | None,
+    float | None,
+]:
+    """Run one song-grouped outer fold for direct or family-collapsed meta-routing."""
+    n_models = int(prior_bias.shape[0])
+    if slsqp_prior and n_models > 1:
+        y_tr_uncal = _collect_fold_prob_targets(
+            ref_charts, per_chart_model_logits, chart_uncal_probs, tr_idx, None
+        )
+        w_fold = _fit_fold_slsqp_weights(y_tr_uncal)
+        eff_prior_bias = torch.log(
+            torch.tensor(w_fold, dtype=torch.float32).clamp(min=1e-4)
+        )
+    else:
+        eff_prior_bias = prior_bias
+
+    if hybrid:
+        va_out, f_temps, h_par = _eval_hybrid_meta_router_fold(
+            ref_charts,
+            per_chart_model_logits,
+            chart_uncal_probs,
+            chart_feats,
+            tr_idx,
+            va_idx,
+            eff_prior_bias,
+            l2_reg,
+            rich_features,
+            mlp=mlp,
+            mlp_hidden_dim=mlp_hidden_dim,
+            mlp_dropout=mlp_dropout,
+            mlp_residual_scale=mlp_residual_scale,
+            seed=seed,
+            note_kind=note_kind,
+            prob_temp_alpha=eff_prob_alpha,
+            bias_l2_reg=bias_l2_reg,
+        )
+        return va_out, f_temps, h_par, None, None
+
+    eff_temp_scale = bool(
+        temp_scale or (eff_prob_alpha > 0.0 and blend_mode == "probs")
+    )
+    if eff_temp_scale:
+        raw_temps = _fit_fold_temperatures(
+            ref_charts, per_chart_model_logits, tr_idx, n_models
+        )
+        if blend_mode == "probs" and eff_prob_alpha > 0.0 and not temp_scale:
+            temps = [1.0 + eff_prob_alpha * (float(t_m) - 1.0) for t_m in raw_temps]
+        else:
+            temps = raw_temps
+        f_temps = [round(t_val, 4) for t_val in temps]
+    else:
+        temps = [1.0] * n_models
+        f_temps = []
+
+    x_tr_np = np.concatenate([chart_feats[i] for i in tr_idx], axis=0)
+    mean = x_tr_np.mean(axis=0, keepdims=True)
+    std = np.maximum(x_tr_np.std(axis=0, keepdims=True), 1e-6)
+    x_tr_scaled = (x_tr_np - mean) / std
+
+    gate_model = _fit_fold_gate_model(
+        ref_charts=ref_charts,
+        per_chart_model_logits=per_chart_model_logits,
+        chart_uncal_probs=chart_uncal_probs,
+        chart_feats=chart_feats,
+        tr_idx=tr_idx,
+        x_tr_scaled=x_tr_scaled,
+        prior_bias=eff_prior_bias,
+        l2_reg=l2_reg,
+        use_sum_l2=bool(rich_features),
+        blend_mode=blend_mode,
+        temp_scale=eff_temp_scale,
+        temps=temps,
+        use_mlp=mlp,
+        mlp_hidden_dim=mlp_hidden_dim,
+        mlp_dropout=mlp_dropout,
+        mlp_residual_scale=mlp_residual_scale,
+        seed=seed,
+        note_kind=note_kind,
+        bias_l2_reg=bias_l2_reg,
+    )
+    f_mlp_scale = round(gate_model.residual_scale, 4) if mlp else None
+
+    eff_gate_temps = temps if (eff_temp_scale or blend_mode == "logits") else None
+    t_out = 1.0
+    f_oof_temp: float | None = None
+    if oof_temperature:
+        tr_raw_logits = np.concatenate(
+            [
+                _apply_fold_gate_to_chart(
+                    (chart_feats[ci] - mean) / std,
+                    gate_model,
+                    per_chart_model_logits[ci],
+                    chart_uncal_probs[ci],
+                    blend_mode=blend_mode,
+                    temps=eff_gate_temps,
+                )
+                for ci in tr_idx
+            ],
+            axis=0,
+        )
+        tr_targets_arr = np.concatenate(
+            [ref_charts[ci].arrow_codes for ci in tr_idx], axis=0
+        )
+        t_out = _fit_temperature_scalar(tr_raw_logits, tr_targets_arr)
+        f_oof_temp = round(t_out, 4)
+
+    va_out = {}
+    for ci in va_idx:
+        ci_logits = _apply_fold_gate_to_chart(
+            (chart_feats[ci] - mean) / std,
+            gate_model,
+            per_chart_model_logits[ci],
+            chart_uncal_probs[ci],
+            blend_mode=blend_mode,
+            temps=eff_gate_temps,
+        )
+        va_out[ci] = (
+            (ci_logits / t_out).astype(np.float32) if oof_temperature else ci_logits
+        )
+    return va_out, f_temps, None, f_mlp_scale, f_oof_temp
+
+
+def _build_hierarchical_family_fold_inputs(
+    *,
+    ref_charts: Sequence[datasets.SelectionChart],
+    f_charts: Sequence[datasets.SelectionChart],
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    chart_uncal_probs: Sequence[Sequence[np.ndarray]],
+    tr_idx: Sequence[int],
+    va_idx: Sequence[int],
+    fam_names: Sequence[str],
+    fam_groups: Sequence[Sequence[int]],
+    prior_weights: Sequence[float],
+    collapse_mode: str,
+    rich_features: bool,
+    dataset_config: config.SelectionDatasetConfig | None,
+) -> tuple[
+    list[list[np.ndarray]],
+    list[list[np.ndarray]],
+    list[np.ndarray],
+    torch.Tensor,
+    dict[str, list[float]],
+]:
+    """Fit fold-local intra-family SLSQP weights and collapse M models to F families."""
+    w_fam_map: dict[str, list[float]] = {}
+    w_fam_vecs: list[list[float]] = []
+    for fam_name, grp in zip(fam_names, fam_groups, strict=True):
+        if len(grp) <= 1:
+            w_arr = np.ones((len(grp),), dtype=np.float32)
+        else:
+            rows_f = []
+            for ci in tr_idx:
+                ch = ref_charts[ci]
+                r_idx = np.arange(ch.n_steps)
+                cols_f = [
+                    chart_uncal_probs[ci][m_i][r_idx, ch.arrow_codes] for m_i in grp
+                ]
+                rows_f.append(np.stack(cols_f, axis=1).astype(np.float32))
+            w_arr = _fit_fold_slsqp_weights(np.concatenate(rows_f, axis=0))
+        w_list = [float(x) for x in w_arr]
+        w_fam_vecs.append(w_list)
+        w_fam_map[str(fam_name)] = [round(x, 6) for x in w_list]
+
+    n_all = len(ref_charts)
+    fam_logits: list[list[np.ndarray]] = [[] for _ in range(n_all)]
+    fam_probs: list[list[np.ndarray]] = [[] for _ in range(n_all)]
+    fam_feats: list[np.ndarray] = [
+        np.zeros((0, 0), dtype=np.float32) for _ in range(n_all)
+    ]
+    active_indices = list(tr_idx) + list(va_idx)
+    for ci in active_indices:
+        m_logits_ci = per_chart_model_logits[ci]
+        f_logs = [
+            blend_logits(
+                [m_logits_ci[m_i] for m_i in grp],
+                w_list,
+                mode=collapse_mode,
+            )
+            for grp, w_list in zip(fam_groups, w_fam_vecs, strict=True)
+        ]
+        f_probs = [_logits_to_probs(arr) for arr in f_logs]
+        fam_logits[ci] = f_logs
+        fam_probs[ci] = f_probs
+        fam_feats[ci] = _build_meta_router_features(
+            f_charts[ci],
+            f_probs,
+            rich_features=rich_features,
+            dataset_config=dataset_config,
+        )
+
+    fam_prior_w = [
+        max(1e-6, sum(float(prior_weights[m_i]) for m_i in grp)) for grp in fam_groups
+    ]
+    fam_prior_bias = torch.log(torch.tensor(fam_prior_w, dtype=torch.float32))
+    return fam_logits, fam_probs, fam_feats, fam_prior_bias, w_fam_map
+
+
 def evaluate_oof_meta_router(
     ref_charts: Sequence[datasets.SelectionChart],
     per_chart_model_logits: Sequence[Sequence[np.ndarray]],
@@ -3293,6 +3659,10 @@ def evaluate_oof_meta_router(
     top16_cand_hgb_weight: float = 0.20,
     top16_cand_hgb_geo: bool = False,
     model_families: Sequence[str] | None = None,
+    slsqp_prior: bool = False,
+    bias_l2_reg: float = 0.0,
+    hierarchical_families: bool = False,
+    hier_blend: float = 1.0,
 ) -> dict[str, Any]:
     """Evaluate a song-grouped OOF soft meta-router over model logits.
 
@@ -3346,6 +3716,10 @@ def evaluate_oof_meta_router(
         )
     if not 0.0 <= float(prob_temp_alpha) <= 1.0:
         raise ValueError(f"prob_temp_alpha must be in [0, 1], got {prob_temp_alpha}")
+    if float(bias_l2_reg) < 0.0:
+        raise ValueError(f"bias_l2_reg must be >= 0, got {bias_l2_reg}")
+    if not 0.0 <= float(hier_blend) <= 1.0:
+        raise ValueError(f"hier_blend must be in [0, 1], got {hier_blend}")
     eff_prob_alpha = float(prob_temp_alpha)
     if cal_prob and eff_prob_alpha == 0.0:
         eff_prob_alpha = 1.0
@@ -3363,6 +3737,22 @@ def evaluate_oof_meta_router(
     song_to_fold = {sk: idx % eff_folds for idx, sk in enumerate(unique_songs)}
 
     n_models = len(prior_weights)
+    fam_names: list[str] = []
+    fam_groups: list[list[int]] = []
+    eff_hier = False
+    if hierarchical_families:
+        if model_families is None or len(model_families) != n_models:
+            raise ValueError(
+                "meta_router_hierarchical_families requires model_families matching prior_weights length"
+            )
+        fam_names = sorted({str(f) for f in model_families})
+        fam_groups = [
+            [i for i, f in enumerate(model_families) if str(f) == fn]
+            for fn in fam_names
+        ]
+        eff_hier = len(fam_names) >= 2 and float(hier_blend) > 0.0
+
+    need_direct = (not eff_hier) or (float(hier_blend) < 1.0 - 1e-6)
     prior_bias = torch.log(
         torch.tensor(prior_weights, dtype=torch.float32).clamp(min=1e-6)
     )
@@ -3377,14 +3767,17 @@ def evaluate_oof_meta_router(
             continue
         p_list = [_logits_to_probs(arr) for arr in m_logits]
         chart_uncal_probs.append(p_list)
-        chart_feats.append(
-            _build_meta_router_features(
-                f_ch,
-                p_list,
-                rich_features=rich_features,
-                dataset_config=dataset_config,
+        if need_direct:
+            chart_feats.append(
+                _build_meta_router_features(
+                    f_ch,
+                    p_list,
+                    rich_features=rich_features,
+                    dataset_config=dataset_config,
+                )
             )
-        )
+        else:
+            chart_feats.append(np.zeros((0, 0), dtype=np.float32))
 
     oof_logits: list[np.ndarray] = [
         np.zeros((ch.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
@@ -3394,6 +3787,8 @@ def evaluate_oof_meta_router(
     hybrid_params: list[dict[str, float]] = []
     fold_mlp_scales: list[float] = []
     fold_oof_temps: list[float] = []
+    fold_family_weights: list[dict[str, list[float]]] = []
+    eff_collapse_mode = "logits" if (blend_mode == "logits" and not hybrid) else "probs"
     for fold_idx in range(eff_folds):
         tr_idx = [
             i
@@ -3405,109 +3800,114 @@ def evaluate_oof_meta_router(
             for i, ch in enumerate(ref_charts)
             if ch.n_steps > 0 and song_to_fold[ch.song_key] == fold_idx
         ]
-        if hybrid:
-            va_out, f_temps, h_par = _eval_hybrid_meta_router_fold(
-                ref_charts,
-                per_chart_model_logits,
-                chart_uncal_probs,
-                chart_feats,
-                tr_idx,
-                va_idx,
-                prior_bias,
-                l2_reg,
-                rich_features,
+        va_direct: dict[int, np.ndarray] | None = None
+        if need_direct:
+            va_direct, f_temps, h_par, f_mlp_s, f_oof_t = _eval_single_oof_fold(
+                ref_charts=ref_charts,
+                per_chart_model_logits=per_chart_model_logits,
+                chart_uncal_probs=chart_uncal_probs,
+                chart_feats=chart_feats,
+                tr_idx=tr_idx,
+                va_idx=va_idx,
+                prior_bias=prior_bias,
+                l2_reg=l2_reg,
+                bias_l2_reg=bias_l2_reg,
+                slsqp_prior=slsqp_prior,
+                blend_mode=blend_mode,
+                rich_features=rich_features,
+                temp_scale=temp_scale,
+                hybrid=hybrid,
                 mlp=mlp,
                 mlp_hidden_dim=mlp_hidden_dim,
                 mlp_dropout=mlp_dropout,
                 mlp_residual_scale=mlp_residual_scale,
                 seed=int(seed) + fold_idx * 17,
                 note_kind=note_kind,
-                prob_temp_alpha=eff_prob_alpha,
+                eff_prob_alpha=eff_prob_alpha,
+                oof_temperature=oof_temperature,
             )
-            fold_temps.append(f_temps)
-            hybrid_params.append(h_par)
-            for ci, ci_logits in va_out.items():
-                oof_logits[ci] = ci_logits
-            continue
+            if not eff_hier:
+                if f_temps:
+                    fold_temps.append(f_temps)
+                if h_par is not None:
+                    hybrid_params.append(h_par)
+                if f_mlp_s is not None:
+                    fold_mlp_scales.append(f_mlp_s)
+                if f_oof_t is not None:
+                    fold_oof_temps.append(f_oof_t)
 
-        eff_temp_scale = bool(
-            temp_scale or (eff_prob_alpha > 0.0 and blend_mode == "probs")
-        )
-        if eff_temp_scale:
-            raw_temps = _fit_fold_temperatures(
-                ref_charts, per_chart_model_logits, tr_idx, n_models
+        va_hier: dict[int, np.ndarray] | None = None
+        if eff_hier:
+            fam_logits, fam_probs, fam_feats, fam_prior, w_fam_map = (
+                _build_hierarchical_family_fold_inputs(
+                    ref_charts=ref_charts,
+                    f_charts=f_charts,
+                    per_chart_model_logits=per_chart_model_logits,
+                    chart_uncal_probs=chart_uncal_probs,
+                    tr_idx=tr_idx,
+                    va_idx=va_idx,
+                    fam_names=fam_names,
+                    fam_groups=fam_groups,
+                    prior_weights=prior_weights,
+                    collapse_mode=eff_collapse_mode,
+                    rich_features=rich_features,
+                    dataset_config=dataset_config,
+                )
             )
-            if blend_mode == "probs" and eff_prob_alpha > 0.0 and not temp_scale:
-                temps = [1.0 + eff_prob_alpha * (float(t_m) - 1.0) for t_m in raw_temps]
-            else:
-                temps = raw_temps
-            fold_temps.append([round(t_val, 4) for t_val in temps])
-        else:
-            temps = [1.0] * n_models
-
-        x_tr_np = np.concatenate([chart_feats[i] for i in tr_idx], axis=0)
-        mean = x_tr_np.mean(axis=0, keepdims=True)
-        std = np.maximum(x_tr_np.std(axis=0, keepdims=True), 1e-6)
-        x_tr_scaled = (x_tr_np - mean) / std
-
-        gate_model = _fit_fold_gate_model(
-            ref_charts=ref_charts,
-            per_chart_model_logits=per_chart_model_logits,
-            chart_uncal_probs=chart_uncal_probs,
-            chart_feats=chart_feats,
-            tr_idx=tr_idx,
-            x_tr_scaled=x_tr_scaled,
-            prior_bias=prior_bias,
-            l2_reg=l2_reg,
-            use_sum_l2=bool(rich_features),
-            blend_mode=blend_mode,
-            temp_scale=eff_temp_scale,
-            temps=temps,
-            use_mlp=mlp,
-            mlp_hidden_dim=mlp_hidden_dim,
-            mlp_dropout=mlp_dropout,
-            mlp_residual_scale=mlp_residual_scale,
-            seed=int(seed) + fold_idx * 17,
-            note_kind=note_kind,
-        )
-        if mlp:
-            fold_mlp_scales.append(round(gate_model.residual_scale, 4))
-
-        eff_gate_temps = temps if (eff_temp_scale or blend_mode == "logits") else None
-        t_out = 1.0
-        if oof_temperature:
-            tr_raw_logits = np.concatenate(
-                [
-                    _apply_fold_gate_to_chart(
-                        (chart_feats[ci] - mean) / std,
-                        gate_model,
-                        per_chart_model_logits[ci],
-                        chart_uncal_probs[ci],
-                        blend_mode=blend_mode,
-                        temps=eff_gate_temps,
-                    )
-                    for ci in tr_idx
-                ],
-                axis=0,
-            )
-            tr_targets_arr = np.concatenate(
-                [ref_charts[ci].arrow_codes for ci in tr_idx], axis=0
-            )
-            t_out = _fit_temperature_scalar(tr_raw_logits, tr_targets_arr)
-            fold_oof_temps.append(round(t_out, 4))
-
-        for ci in va_idx:
-            ci_logits = _apply_fold_gate_to_chart(
-                (chart_feats[ci] - mean) / std,
-                gate_model,
-                per_chart_model_logits[ci],
-                chart_uncal_probs[ci],
+            fold_family_weights.append(w_fam_map)
+            va_hier, h_temps, h_hpar, h_mlp_s, h_oof_t = _eval_single_oof_fold(
+                ref_charts=ref_charts,
+                per_chart_model_logits=fam_logits,
+                chart_uncal_probs=fam_probs,
+                chart_feats=fam_feats,
+                tr_idx=tr_idx,
+                va_idx=va_idx,
+                prior_bias=fam_prior,
+                l2_reg=l2_reg,
+                bias_l2_reg=bias_l2_reg,
+                slsqp_prior=slsqp_prior,
                 blend_mode=blend_mode,
-                temps=eff_gate_temps,
+                rich_features=rich_features,
+                temp_scale=temp_scale,
+                hybrid=hybrid,
+                mlp=mlp,
+                mlp_hidden_dim=mlp_hidden_dim,
+                mlp_dropout=mlp_dropout,
+                mlp_residual_scale=mlp_residual_scale,
+                seed=int(seed) + fold_idx * 17 + 7,
+                note_kind=note_kind,
+                eff_prob_alpha=eff_prob_alpha,
+                oof_temperature=oof_temperature,
             )
-            oof_logits[ci] = (
-                (ci_logits / t_out).astype(np.float32) if oof_temperature else ci_logits
-            )
+            if h_temps:
+                fold_temps.append(h_temps)
+            if h_hpar is not None:
+                hybrid_params.append(h_hpar)
+            if h_mlp_s is not None:
+                fold_mlp_scales.append(h_mlp_s)
+            if h_oof_t is not None:
+                fold_oof_temps.append(h_oof_t)
+
+        eff_hb = float(hier_blend)
+        for ci in va_idx:
+            if va_hier is not None and va_direct is not None:
+                if eff_collapse_mode == "logits":
+                    oof_logits[ci] = (
+                        (1.0 - eff_hb) * _logits_to_log_probs(va_direct[ci])
+                        + eff_hb * _logits_to_log_probs(va_hier[ci])
+                    ).astype(np.float32)
+                else:
+                    p_mix = (1.0 - eff_hb) * _logits_to_probs(
+                        va_direct[ci]
+                    ) + eff_hb * _logits_to_probs(va_hier[ci])
+                    oof_logits[ci] = np.log(np.clip(p_mix, 1e-12, 1.0)).astype(
+                        np.float32
+                    )
+            elif va_hier is not None:
+                oof_logits[ci] = va_hier[ci]
+            else:
+                assert va_direct is not None
+                oof_logits[ci] = va_direct[ci]
 
     oof_logits = _postproc_chart_logits_sequence(
         ref_charts,
@@ -3559,6 +3959,13 @@ def evaluate_oof_meta_router(
     report["top16_cand_hgb_mode"] = str(top16_cand_hgb_mode).strip().lower()
     report["top16_cand_hgb_weight"] = float(top16_cand_hgb_weight)
     report["top16_cand_hgb_geo"] = bool(top16_cand_hgb_geo)
+    report["slsqp_prior"] = bool(slsqp_prior)
+    report["bias_l2_reg"] = float(bias_l2_reg)
+    report["hierarchical_families"] = bool(eff_hier)
+    report["hier_blend"] = float(hier_blend)
+    if eff_hier:
+        report["family_names"] = fam_names
+        report["fold_family_weights"] = fold_family_weights
     report["oof_causal_song_cal"] = bool(oof_causal_song_cal)
     if oof_causal_song_cal:
         cal_logits, cal_meta = _apply_oof_causal_song_cal(
@@ -4027,6 +4434,10 @@ def evaluate_selection_ensemble(
     meta_router_note_kind: bool = False,
     meta_router_cal_prob: bool = False,
     meta_router_prob_temp_alpha: float = 0.0,
+    meta_router_slsqp_prior: bool = False,
+    meta_router_bias_l2: float = 0.0,
+    meta_router_hierarchical_families: bool = False,
+    meta_router_hier_blend: float = 1.0,
     apply_valid_action_mask: bool = False,
     knn_cache_lam: float = 0.0,
     knn_k: int = 16,
@@ -4108,6 +4519,12 @@ def evaluate_selection_ensemble(
         raise ValueError(
             "meta_router_prob_temp_alpha must be in [0, 1], "
             f"got {meta_router_prob_temp_alpha}"
+        )
+    if float(meta_router_bias_l2) < 0.0:
+        raise ValueError(f"meta_router_bias_l2 must be >= 0, got {meta_router_bias_l2}")
+    if not 0.0 <= float(meta_router_hier_blend) <= 1.0:
+        raise ValueError(
+            f"meta_router_hier_blend must be in [0, 1], got {meta_router_hier_blend}"
         )
     if int(knn_k) < 1:
         raise ValueError(f"knn_k must be >= 1, got {knn_k}")
@@ -4377,6 +4794,10 @@ def evaluate_selection_ensemble(
                 top16_cand_hgb_weight=float(top16_cand_hgb_weight),
                 top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
                 model_families=report["model_types"],
+                slsqp_prior=bool(meta_router_slsqp_prior),
+                bias_l2_reg=float(meta_router_bias_l2),
+                hierarchical_families=bool(meta_router_hierarchical_families),
+                hier_blend=float(meta_router_hier_blend),
             )
 
     if need_k4:
@@ -4474,6 +4895,10 @@ def evaluate_selection_ensemble(
                 top16_cand_hgb_weight=float(top16_cand_hgb_weight),
                 top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
                 model_families=report["model_types"],
+                slsqp_prior=bool(meta_router_slsqp_prior),
+                bias_l2_reg=float(meta_router_bias_l2),
+                hierarchical_families=bool(meta_router_hierarchical_families),
+                hier_blend=float(meta_router_hier_blend),
             )
 
     if eff_freerun:
@@ -4532,6 +4957,10 @@ def main(argv: list[str] | None = None) -> int:
         meta_router_note_kind=bool(args.meta_router_note_kind),
         meta_router_cal_prob=bool(args.meta_router_cal_prob),
         meta_router_prob_temp_alpha=args.meta_router_prob_temp_alpha,
+        meta_router_slsqp_prior=bool(args.meta_router_slsqp_prior),
+        meta_router_bias_l2=args.meta_router_bias_l2,
+        meta_router_hierarchical_families=bool(args.meta_router_hierarchical_families),
+        meta_router_hier_blend=args.meta_router_hier_blend,
         apply_valid_action_mask=bool(args.apply_valid_action_mask),
         knn_cache_lam=args.knn_cache_lam,
         knn_k=args.knn_k,

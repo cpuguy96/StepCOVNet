@@ -1174,6 +1174,329 @@ class EnsemblePostprocTest(unittest.TestCase):
             self.assertAlmostEqual(omr["top16_cand_hgb_weight"], 0.35)
             self.assertTrue(omr["top16_cand_hgb_geo"])
 
+    def test_pr20_slsqp_prior_bias_l2_and_hierarchical_family_router(self) -> None:
+        """PR #20 SLSQP prior, bias L2, and hierarchical family router preserve parity and causality."""
+        rng = np.random.default_rng(2020)
+        charts = [
+            _make_valid_hold_chart(f"pr20_song_{i}", 48, seed=400 + i) for i in range(6)
+        ]
+        # 10 models across 2 families: 4 noisy distractors + 1 phase-specialist per family.
+        model_families = ["ddcl_lstm"] * 5 + ["itgpt_transformer"] * 5
+        per_chart: list[list[np.ndarray]] = []
+        for ch in charts:
+            m_list: list[np.ndarray] = []
+            for m_i in range(10):
+                z = rng.normal(
+                    scale=0.65, size=(ch.n_steps, constants.N_ARROW_CLASSES)
+                ).astype(np.float32)
+                for t in range(ch.n_steps):
+                    tgt = int(ch.arrow_codes[t])
+                    even_phase = float(ch.beat_phase[t]) < 0.5
+                    if m_i == 4:
+                        z[t, tgt] += 3.0 if even_phase else 0.6
+                    elif m_i == 9:
+                        z[t, tgt] += 0.6 if even_phase else 3.0
+                    else:
+                        z[t, (tgt + 3 + m_i) % constants.N_ARROW_CLASSES] += 1.4
+                m_list.append(z)
+            per_chart.append(m_list)
+
+        prior = [0.1] * 10
+        # 1) Legacy defaults match explicit PR #20 no-op defaults bit-for-bit.
+        rep_legacy = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts, per_chart, prior, n_folds=3, rich_features=True, hybrid=True
+        )
+        rep_explicit = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts,
+            per_chart,
+            prior,
+            n_folds=3,
+            rich_features=True,
+            hybrid=True,
+            slsqp_prior=False,
+            bias_l2_reg=0.0,
+            hierarchical_families=False,
+            hier_blend=1.0,
+        )
+        self.assertAlmostEqual(
+            rep_legacy["micro"]["loss"], rep_explicit["micro"]["loss"], delta=1e-7
+        )
+        self.assertAlmostEqual(
+            rep_legacy["micro"]["top1_acc"],
+            rep_explicit["micro"]["top1_acc"],
+            delta=1e-7,
+        )
+
+        # 2) SLSQP prior + bias L2 beats uniform prior under heavy W regularization,
+        # and hierarchical family routing beats unregularized flat O(M^2) routing.
+        rep_unif_heavy = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts,
+            per_chart,
+            prior,
+            n_folds=3,
+            l2_reg=5.0,
+            rich_features=False,
+            slsqp_prior=False,
+            bias_l2_reg=2.0,
+        )
+        rep_slsqp_heavy = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts,
+            per_chart,
+            prior,
+            n_folds=3,
+            l2_reg=5.0,
+            rich_features=False,
+            slsqp_prior=True,
+            bias_l2_reg=2.0,
+        )
+        self.assertLess(
+            rep_slsqp_heavy["micro"]["loss"], rep_unif_heavy["micro"]["loss"] - 0.3
+        )
+
+        rep_flat_overfit = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts,
+            per_chart,
+            prior,
+            n_folds=3,
+            l2_reg=1e-5,
+            rich_features=True,
+            hybrid=False,
+        )
+        rep_hier = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts,
+            per_chart,
+            prior,
+            n_folds=3,
+            l2_reg=0.02,
+            rich_features=True,
+            hybrid=True,
+            model_families=model_families,
+            slsqp_prior=True,
+            bias_l2_reg=0.10,
+            hierarchical_families=True,
+            hier_blend=1.0,
+        )
+        self.assertTrue(rep_hier["slsqp_prior"])
+        self.assertAlmostEqual(rep_hier["bias_l2_reg"], 0.10)
+        self.assertTrue(rep_hier["hierarchical_families"])
+        self.assertEqual(rep_hier["family_names"], ["ddcl_lstm", "itgpt_transformer"])
+        self.assertLess(
+            rep_hier["micro"]["loss"], rep_flat_overfit["micro"]["loss"] - 0.1
+        )
+
+        # Verify convex intra-family weights (non-negative, sum == 1.0) in every fold.
+        self.assertEqual(len(rep_hier["fold_family_weights"]), 3)
+        for fold_map in rep_hier["fold_family_weights"]:
+            for w_vec in fold_map.values():
+                self.assertTrue(all(w >= 0.0 for w in w_vec))
+                self.assertAlmostEqual(sum(w_vec), 1.0, delta=1e-4)
+            # Strong specialist (index 4) must dominate noisy distractors in each family.
+            self.assertGreater(fold_map["ddcl_lstm"][4], 0.80)
+            self.assertGreater(fold_map["itgpt_transformer"][4], 0.80)
+
+        # Blended hier_blend=0.5 also works cleanly.
+        rep_blend = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts,
+            per_chart,
+            prior,
+            n_folds=3,
+            l2_reg=0.05,
+            rich_features=True,
+            hybrid=True,
+            model_families=model_families,
+            slsqp_prior=True,
+            bias_l2_reg=0.10,
+            hierarchical_families=True,
+            hier_blend=0.5,
+        )
+        self.assertAlmostEqual(rep_blend["hier_blend"], 0.5)
+        self.assertLess(
+            rep_blend["micro"]["loss"], rep_flat_overfit["micro"]["loss"] - 0.05
+        )
+
+        # 3) Strict fold-local SLSQP isolation & <= 1e-6 prefix causality on fold 0.
+        tr_idx = [1, 2, 4, 5]
+        va_idx = [0, 3]
+        uncal_orig = [
+            [eval_selection_ensemble._logits_to_probs(a) for a in ms]
+            for ms in per_chart
+        ]
+        fam_names = ["ddcl_lstm", "itgpt_transformer"]
+        fam_groups = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]]
+        fl_o, fp_o, ff_o, fbias_o, wf_o = (
+            eval_selection_ensemble._build_hierarchical_family_fold_inputs(
+                ref_charts=charts,
+                f_charts=charts,
+                per_chart_model_logits=per_chart,
+                chart_uncal_probs=uncal_orig,
+                tr_idx=tr_idx,
+                va_idx=va_idx,
+                fam_names=fam_names,
+                fam_groups=fam_groups,
+                prior_weights=prior,
+                collapse_mode="probs",
+                rich_features=True,
+                dataset_config=None,
+            )
+        )
+        va_orig, *_ = eval_selection_ensemble._eval_single_oof_fold(
+            ref_charts=charts,
+            per_chart_model_logits=fl_o,
+            chart_uncal_probs=fp_o,
+            chart_feats=ff_o,
+            tr_idx=tr_idx,
+            va_idx=va_idx,
+            prior_bias=fbias_o,
+            l2_reg=0.05,
+            bias_l2_reg=0.10,
+            slsqp_prior=True,
+            blend_mode="probs",
+            rich_features=True,
+            temp_scale=False,
+            hybrid=True,
+            mlp=False,
+            mlp_hidden_dim=32,
+            mlp_dropout=0.25,
+            mlp_residual_scale=None,
+            seed=42,
+            note_kind=False,
+            eff_prob_alpha=0.0,
+            oof_temperature=False,
+        )
+
+        t_cut = 20
+        charts_mut = list(charts)
+        ch0 = charts[0]
+        codes_mut = ch0.arrow_codes.copy()
+        codes_mut[t_cut + 1 :] = 0
+        charts_mut[0] = datasets.SelectionChart(
+            song_key=ch0.song_key,
+            difficulty=ch0.difficulty,
+            meter=ch0.meter,
+            bpm=ch0.bpm,
+            density=ch0.density,
+            times_sec=ch0.times_sec,
+            beats=ch0.beats,
+            arrow_codes=codes_mut,
+            delta_beat_prev=ch0.delta_beat_prev,
+            delta_beat_next=ch0.delta_beat_next,
+            beat_phase=ch0.beat_phase,
+            hold_states=hold_state.compute_causal_hold_states(codes_mut),
+            audio_path="",
+            panel_recency=ch0.panel_recency,
+            foot_stance=ch0.foot_stance,
+        )
+        pc_mut = [[m.copy() for m in ms] for ms in per_chart]
+        for m in pc_mut[0]:
+            m[t_cut + 1 :] += 4.0
+        uncal_mut = [
+            [eval_selection_ensemble._logits_to_probs(a) for a in ms] for ms in pc_mut
+        ]
+        fl_m, fp_m, ff_m, fbias_m, wf_m = (
+            eval_selection_ensemble._build_hierarchical_family_fold_inputs(
+                ref_charts=charts_mut,
+                f_charts=charts_mut,
+                per_chart_model_logits=pc_mut,
+                chart_uncal_probs=uncal_mut,
+                tr_idx=tr_idx,
+                va_idx=va_idx,
+                fam_names=fam_names,
+                fam_groups=fam_groups,
+                prior_weights=prior,
+                collapse_mode="probs",
+                rich_features=True,
+                dataset_config=None,
+            )
+        )
+        self.assertEqual(wf_m, wf_o)
+        va_mut, *_ = eval_selection_ensemble._eval_single_oof_fold(
+            ref_charts=charts_mut,
+            per_chart_model_logits=fl_m,
+            chart_uncal_probs=fp_m,
+            chart_feats=ff_m,
+            tr_idx=tr_idx,
+            va_idx=va_idx,
+            prior_bias=fbias_m,
+            l2_reg=0.05,
+            bias_l2_reg=0.10,
+            slsqp_prior=True,
+            blend_mode="probs",
+            rich_features=True,
+            temp_scale=False,
+            hybrid=True,
+            mlp=False,
+            mlp_hidden_dim=32,
+            mlp_dropout=0.25,
+            mlp_residual_scale=None,
+            seed=42,
+            note_kind=False,
+            eff_prob_alpha=0.0,
+            oof_temperature=False,
+        )
+        np.testing.assert_allclose(
+            va_mut[0][: t_cut + 1], va_orig[0][: t_cut + 1], atol=1e-6
+        )
+
+        # 4) Validation guards & CLI end-to-end verification.
+        with self.assertRaises(ValueError):
+            eval_selection_ensemble.evaluate_oof_meta_router(
+                charts, per_chart, prior, bias_l2_reg=-0.1
+            )
+        with self.assertRaises(ValueError):
+            eval_selection_ensemble.evaluate_oof_meta_router(
+                charts, per_chart, prior, hier_blend=1.5
+            )
+        with self.assertRaises(ValueError):
+            eval_selection_ensemble.evaluate_oof_meta_router(
+                charts,
+                per_chart,
+                prior,
+                hierarchical_families=True,
+                model_families=None,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, ckpt_paths = _write_two_dummy_ddcl_checkpoints(pathlib.Path(tmp))
+            idx_path = root / "training_index_standard.json"
+            idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+            for ent in idx_data["entries"]:
+                ent["split"] = "val"
+            idx_path.write_text(json.dumps(idx_data), encoding="utf-8")
+            out_json = root / "pr20_cli.json"
+            rc = eval_selection_ensemble.main(
+                [
+                    "--checkpoints",
+                    str(ckpt_paths[0]),
+                    str(ckpt_paths[1]),
+                    "--split",
+                    "val",
+                    "--device",
+                    "cpu",
+                    "--skip_freerun",
+                    "--oof_meta_router",
+                    "--meta_router_l2",
+                    "0.05",
+                    "--meta_router_slsqp_prior",
+                    "--meta_router_bias_l2",
+                    "0.1",
+                    "--meta_router_hierarchical_families",
+                    "--meta_router_hier_blend",
+                    "0.75",
+                    "--meta_router_folds",
+                    "2",
+                    "--output_json",
+                    str(out_json),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rep_cli = json.loads(out_json.read_text(encoding="utf-8"))
+            omr = rep_cli["oof_meta_router"]
+            self.assertTrue(omr["slsqp_prior"])
+            self.assertAlmostEqual(omr["bias_l2_reg"], 0.1)
+            self.assertAlmostEqual(omr["hier_blend"], 0.75)
+            # Dummy helper uses two ddcl_convlstm checkpoints (1 unique family -> safe fallback).
+            self.assertFalse(omr["hierarchical_families"])
+
 
 if __name__ == "__main__":
     unittest.main()
