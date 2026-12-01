@@ -103,12 +103,14 @@ class EnsemblePostprocTest(unittest.TestCase):
                 apply_valid_action_mask=False,
                 knn_cache_lam=0.0,
                 oof_temperature=False,
+                oof_causal_song_cal=False,
                 top16_cand_stacker="none",
                 top16_cand_v3=False,
             )
             self.assertEqual(
                 rep_default["eval"]["micro"], rep_explicit["eval"]["micro"]
             )
+            self.assertNotIn("causal_song_cal", rep_default["eval"])
 
         charts = [_make_synthetic_chart(f"song_{i}", 24, seed=i + 1) for i in range(4)]
         rng = np.random.default_rng(5)
@@ -137,6 +139,7 @@ class EnsemblePostprocTest(unittest.TestCase):
                 apply_valid_action_mask=False,
                 knn_cache_lam=0.0,
                 oof_temperature=False,
+                oof_causal_song_cal=False,
                 top16_cand_stacker="none",
                 top16_cand_v3=False,
             )
@@ -825,6 +828,133 @@ class EnsemblePostprocTest(unittest.TestCase):
             self.assertAlmostEqual(rep["oof_meta_router"]["prob_temp_alpha"], 0.4)
             self.assertTrue(rep["oof_meta_router"]["top16_cand_v3"])
             self.assertEqual(rep["oof_meta_router"]["top16_cand_stacker"], "blend_hgb")
+
+    def test_oof_causal_song_cal_improves_per_song_and_strictly_causal(self) -> None:
+        """Causal 0..t-1 Newton song cal improves per-song NLL with zero future leakage."""
+        rng = np.random.default_rng(909)
+        charts = [
+            _make_valid_hold_chart(f"song_cal_{i}", 60, seed=120 + i) for i in range(6)
+        ]
+        per_chart: list[list[np.ndarray]] = []
+        base_logits: list[np.ndarray] = []
+        kind_of_cls = np.asarray(constants.ARROW_TO_NOTE_KIND, dtype=np.int64)
+        hold_mask = (kind_of_cls == 2) | (kind_of_cls == 3)
+        for idx_c, ch in enumerate(charts):
+            z = rng.normal(scale=0.3, size=(ch.n_steps, constants.N_ARROW_CLASSES))
+            for t in range(ch.n_steps):
+                tgt = int(ch.arrow_codes[t])
+                decoy = (tgt + 1) % constants.N_ARROW_CLASSES
+                if t % 5 != 0:
+                    z[t, tgt] += 2.6
+                else:
+                    z[t, decoy] += 2.6
+            # Penalize hold classes consistently and vary song-level temperature mismatch.
+            z[:, hold_mask] -= 1.8
+            scale = 3.5 if (idx_c % 2 == 0) else 0.45
+            scaled = (z * scale).astype(np.float32)
+            base_logits.append(scaled)
+            per_chart.append([scaled, scaled.copy()])
+
+        base_rep = eval_selection_ensemble._score_chart_logits_sequence(
+            charts, base_logits
+        )
+        cal_logits, cal_meta = eval_selection_ensemble._apply_oof_causal_song_cal(
+            charts, base_logits, n_folds=5
+        )
+        cal_rep = eval_selection_ensemble._score_chart_logits_sequence(
+            charts, cal_logits
+        )
+        self.assertLess(cal_rep["micro"]["loss"], base_rep["micro"]["loss"] - 0.1)
+        self.assertEqual(len(cal_meta["chosen_lam_b"]), 5)
+        self.assertEqual(len(cal_meta["chosen_lam_nk"]), 5)
+
+        # Step t=0 must have zero causal calibration offset (matches log_probs of base_logits[0]).
+        p0 = eval_selection_ensemble._logits_to_probs(base_logits[0][:1])
+        lp0 = np.log(np.clip(p0, 1e-12, 1.0)).astype(np.float32)
+        np.testing.assert_allclose(cal_logits[0][:1], lp0, atol=1e-6)
+
+        # Strict prefix causality & fold isolation: mutating song 0 steps > t_cut
+        # leaves cal_logits[0][: t_cut + 1] AND fold 0 chosen lambdas identical.
+        t_cut = 25
+        charts_mut = list(charts)
+        ch0 = charts[0]
+        codes_mut = ch0.arrow_codes.copy()
+        codes_mut[t_cut + 1 :] = 64
+        charts_mut[0] = datasets.SelectionChart(
+            song_key=ch0.song_key,
+            difficulty=ch0.difficulty,
+            meter=ch0.meter,
+            bpm=ch0.bpm,
+            density=ch0.density,
+            times_sec=ch0.times_sec,
+            beats=ch0.beats,
+            arrow_codes=codes_mut,
+            delta_beat_prev=ch0.delta_beat_prev,
+            delta_beat_next=ch0.delta_beat_next,
+            beat_phase=ch0.beat_phase,
+            hold_states=hold_state.compute_causal_hold_states(codes_mut),
+            audio_path="",
+            panel_recency=ch0.panel_recency,
+            foot_stance=ch0.foot_stance,
+        )
+        bl_mut = [arr.copy() for arr in base_logits]
+        bl_mut[0][t_cut + 1 :] += 4.0
+        cal_mut, meta_mut = eval_selection_ensemble._apply_oof_causal_song_cal(
+            charts_mut, bl_mut, n_folds=5
+        )
+        self.assertEqual(meta_mut["chosen_lam_b"][0], cal_meta["chosen_lam_b"][0])
+        self.assertEqual(meta_mut["chosen_lam_nk"][0], cal_meta["chosen_lam_nk"][0])
+        np.testing.assert_allclose(
+            cal_mut[0][: t_cut + 1], cal_logits[0][: t_cut + 1], atol=1e-6
+        )
+
+        # Side-by-side integration in evaluate_oof_meta_router + CLI main().
+        rep_base = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts, per_chart, [0.5, 0.5], n_folds=5, oof_causal_song_cal=False
+        )
+        rep_with = eval_selection_ensemble.evaluate_oof_meta_router(
+            charts, per_chart, [0.5, 0.5], n_folds=5, oof_causal_song_cal=True
+        )
+        self.assertFalse(rep_base["oof_causal_song_cal"])
+        self.assertNotIn("causal_song_cal", rep_base)
+        self.assertEqual(rep_with["micro"], rep_base["micro"])
+        self.assertTrue(rep_with["oof_causal_song_cal"])
+        self.assertIn("causal_song_cal", rep_with)
+        self.assertLess(
+            rep_with["causal_song_cal"]["micro"]["loss"],
+            rep_with["micro"]["loss"] - 0.1,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, ckpt_paths = _write_two_dummy_ddcl_checkpoints(pathlib.Path(tmp))
+            idx_path = root / "training_index_standard.json"
+            idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+            for ent in idx_data["entries"]:
+                ent["split"] = "val"
+            idx_path.write_text(json.dumps(idx_data), encoding="utf-8")
+            out_json = root / "pr16_cli.json"
+            rc = eval_selection_ensemble.main(
+                [
+                    "--checkpoints",
+                    str(ckpt_paths[0]),
+                    str(ckpt_paths[1]),
+                    "--split",
+                    "val",
+                    "--device",
+                    "cpu",
+                    "--skip_freerun",
+                    "--oof_meta_router",
+                    "--oof_causal_song_cal",
+                    "--meta_router_folds",
+                    "2",
+                    "--output_json",
+                    str(out_json),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rep_cli = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertIn("causal_song_cal", rep_cli["eval"])
+            self.assertIn("causal_song_cal", rep_cli["oof_meta_router"])
 
 
 if __name__ == "__main__":

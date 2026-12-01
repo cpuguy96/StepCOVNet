@@ -308,6 +308,16 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--oof_causal_song_cal",
+        action="store_true",
+        default=False,
+        help=(
+            "Also report strictly causal online 2nd-order Newton per-song "
+            "calibration (over 0..t-1 steps only; teacher-forced/OOF eval only, "
+            "never free-run) alongside the base OOF report."
+        ),
+    )
+    parser.add_argument(
         "--top16_cand_stacker",
         default="none",
         choices=("none", "lin", "mlp", "blend", "hgb", "blend_hgb"),
@@ -1331,6 +1341,150 @@ def _apply_oof_temperature_scaling(
         for ci in va_idx:
             scaled[ci] = (chart_logits[ci] / t_val).astype(np.float32)
     return scaled, fold_temps
+
+
+def _mean_ce_chunked(
+    logits_mat: np.ndarray, targets_arr: np.ndarray, chunk_size: int = 8192
+) -> float:
+    """Compute exact mean cross-entropy without large ``(N, 256)`` temporaries."""
+    n_rows = int(logits_mat.shape[0])
+    if n_rows == 0:
+        return 0.0
+    tot_loss = 0.0
+    for start in range(0, n_rows, int(chunk_size)):
+        end = min(n_rows, start + int(chunk_size))
+        sc = logits_mat[start:end]
+        m = np.max(sc, axis=-1, keepdims=True)
+        lse = m[:, 0] + np.log(np.sum(np.exp(sc - m), axis=-1))
+        idx = np.arange(end - start, dtype=np.int64)
+        tot_loss += float(np.sum(lse - sc[idx, targets_arr[start:end]]))
+    return tot_loss / float(n_rows)
+
+
+def _apply_oof_causal_song_cal(
+    ref_charts: Sequence[datasets.SelectionChart],
+    logits_seq: Sequence[np.ndarray],
+    *,
+    n_folds: int = 5,
+    lam_b_grid: Sequence[float] = (80.0, 120.0, 180.0, 250.0),
+    lam_nk_grid: Sequence[float] = (15.0, 40.0, 80.0, 1e9),
+) -> tuple[list[np.ndarray], dict[str, Any]]:
+    """Apply strictly causal (0..t-1) per-song 2nd-order Newton calibration OOF.
+
+    Uses only ground-truth arrow codes strictly before step ``t`` (``0..t-1``) to
+    compute inverse-temperature ``beta_t`` and 5-class note-kind logit biases
+    ``delta_{t,k}``, selecting damping lambdas strictly inside song-grouped CV
+    folds. Strictly for teacher-forced / OOF evaluation (never free-run).
+    """
+    unique_songs = sorted({c.song_key for c in ref_charts if c.n_steps > 0})
+    if len(unique_songs) < 2:
+        raise ValueError(
+            f"oof_causal_song_cal requires >= 2 unique songs, got {len(unique_songs)}"
+        )
+    eff_folds = max(2, min(int(n_folds), len(unique_songs)))
+    song_to_fold = {sk: idx % eff_folds for idx, sk in enumerate(unique_songs)}
+    kind_of_cls = np.asarray(constants.ARROW_TO_NOTE_KIND, dtype=np.int64)
+    nk_eye = np.eye(constants.N_NOTE_KINDS, dtype=np.float32)
+    nk_oh_cls = nk_eye[kind_of_cls]
+
+    lp_parts: list[np.ndarray] = []
+    y_parts: list[np.ndarray] = []
+    fold_parts: list[np.ndarray] = []
+    cum_gb_parts: list[np.ndarray] = []
+    cum_hb_parts: list[np.ndarray] = []
+    cum_gnk_parts: list[np.ndarray] = []
+    cum_hnk_parts: list[np.ndarray] = []
+
+    for ch, arr in zip(ref_charts, logits_seq, strict=True):
+        n = ch.n_steps
+        if n == 0:
+            continue
+        p = _logits_to_probs(arr)
+        lp = np.log(np.clip(p, 1e-12, 1.0)).astype(np.float32)
+        y = ch.arrow_codes.astype(np.int64)
+        nll = -lp[np.arange(n, dtype=np.int64), y]
+        ent = -np.sum(p * lp, axis=-1)
+        grad_b = nll - ent
+        hess_b = np.sum(p * ((-lp - ent[:, None]) ** 2), axis=-1)
+        p_nk = p @ nk_oh_cls
+        grad_nk = p_nk - nk_oh_cls[y]
+        hess_nk = p_nk * (1.0 - p_nk)
+
+        c_gb = np.zeros((n,), dtype=np.float32)
+        c_hb = np.zeros((n,), dtype=np.float32)
+        c_gnk = np.zeros((n, constants.N_NOTE_KINDS), dtype=np.float32)
+        c_hnk = np.zeros((n, constants.N_NOTE_KINDS), dtype=np.float32)
+        if n > 1:
+            c_gb[1:] = np.cumsum(grad_b[:-1], dtype=np.float32)
+            c_hb[1:] = np.cumsum(hess_b[:-1], dtype=np.float32)
+            c_gnk[1:] = np.cumsum(grad_nk[:-1], axis=0, dtype=np.float32)
+            c_hnk[1:] = np.cumsum(hess_nk[:-1], axis=0, dtype=np.float32)
+
+        lp_parts.append(lp)
+        y_parts.append(y)
+        fold_parts.append(np.full(n, song_to_fold[ch.song_key], dtype=np.int64))
+        cum_gb_parts.append(c_gb)
+        cum_hb_parts.append(c_hb)
+        cum_gnk_parts.append(c_gnk)
+        cum_hnk_parts.append(c_hnk)
+
+    lp_all = np.concatenate(lp_parts, axis=0)
+    y_all = np.concatenate(y_parts, axis=0)
+    fold_all = np.concatenate(fold_parts, axis=0)
+    gb_all = np.concatenate(cum_gb_parts, axis=0)
+    hb_all = np.concatenate(cum_hb_parts, axis=0)
+    gnk_all = np.concatenate(cum_gnk_parts, axis=0)
+    hnk_all = np.concatenate(cum_hnk_parts, axis=0)
+
+    out_all = np.empty_like(lp_all)
+    chosen_b: list[float] = []
+    chosen_nk: list[float] = []
+
+    for fold_idx in range(eff_folds):
+        tr = fold_all != fold_idx
+        va = fold_all == fold_idx
+        lp_tr = lp_all[tr]
+        y_tr = y_all[tr]
+        gb_tr, hb_tr = gb_all[tr], hb_all[tr]
+        best_lb = float(lam_b_grid[0])
+        best_loss = float("inf")
+        for lb in lam_b_grid:
+            b_tr = np.clip(1.0 - gb_tr / (float(lb) + hb_tr), 0.70, 1.35)[:, None]
+            loss_b = _mean_ce_chunked(lp_tr * b_tr, y_tr)
+            if loss_b < best_loss:
+                best_loss = loss_b
+                best_lb = float(lb)
+        chosen_b.append(best_lb)
+
+        b_tr_best = np.clip(1.0 - gb_tr / (best_lb + hb_tr), 0.70, 1.35)[:, None]
+        base_tr = lp_tr * b_tr_best
+        gnk_tr, hnk_tr = gnk_all[tr], hnk_all[tr]
+        best_lnk = float(lam_nk_grid[-1])
+        best_nk_loss = float("inf")
+        for lnk in lam_nk_grid:
+            dnk = np.clip(-gnk_tr / (float(lnk) + hnk_tr), -0.8, 0.8)
+            loss_nk = _mean_ce_chunked(base_tr + dnk[:, kind_of_cls], y_tr)
+            if loss_nk < best_nk_loss:
+                best_nk_loss = loss_nk
+                best_lnk = float(lnk)
+        chosen_nk.append(best_lnk)
+
+        b_va = np.clip(1.0 - gb_all[va] / (best_lb + hb_all[va]), 0.70, 1.35)[:, None]
+        dnk_va = np.clip(-gnk_all[va] / (best_lnk + hnk_all[va]), -0.8, 0.8)
+        out_all[va] = (lp_all[va] * b_va + dnk_va[:, kind_of_cls]).astype(np.float32)
+
+    out_charts: list[np.ndarray] = []
+    off = 0
+    for ch in ref_charts:
+        n = ch.n_steps
+        if n == 0:
+            out_charts.append(
+                np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+            )
+            continue
+        out_charts.append(out_all[off : off + n])
+        off += n
+    return out_charts, {"chosen_lam_b": chosen_b, "chosen_lam_nk": chosen_nk}
 
 
 VALID_CAND_STACKER_MODES: tuple[str, ...] = (
@@ -2726,6 +2880,7 @@ def evaluate_oof_meta_router(
     knn_k: int = 16,
     knn_temp: float = 0.05,
     oof_temperature: bool = False,
+    oof_causal_song_cal: bool = False,
     top16_cand_stacker: str = "none",
     top16_cand_v3: bool = False,
     model_families: Sequence[str] | None = None,
@@ -2983,6 +3138,14 @@ def evaluate_oof_meta_router(
     report["prob_temp_alpha"] = float(eff_prob_alpha)
     report["top16_cand_stacker"] = str(top16_cand_stacker).strip().lower()
     report["top16_cand_v3"] = bool(top16_cand_v3)
+    report["oof_causal_song_cal"] = bool(oof_causal_song_cal)
+    if oof_causal_song_cal:
+        cal_logits, cal_meta = _apply_oof_causal_song_cal(
+            ref_charts, oof_logits, n_folds=eff_folds
+        )
+        cal_rep = _score_chart_logits_sequence(ref_charts, cal_logits)
+        cal_rep.update(cal_meta)
+        report["causal_song_cal"] = cal_rep
     if oof_temperature and not hybrid:
         report["fold_oof_temperatures"] = fold_oof_temps
     if mlp:
@@ -3448,6 +3611,7 @@ def evaluate_selection_ensemble(
     knn_k: int = 16,
     knn_temp: float = 0.05,
     oof_temperature: bool = False,
+    oof_causal_song_cal: bool = False,
     top16_cand_stacker: str = "none",
     top16_cand_v3: bool = False,
     eval_chart_batch_size: int = 16,
@@ -3722,6 +3886,16 @@ def evaluate_selection_ensemble(
         report["eval"] = _score_chart_logits_sequence(ref_charts, blended_static)
         if oof_temperature:
             report["eval"]["fold_oof_temperatures"] = static_oof_temps
+        if (
+            oof_causal_song_cal
+            and len({c.song_key for c in ref_charts if c.n_steps > 0}) >= 2
+        ):
+            s_cal_logits, s_cal_meta = _apply_oof_causal_song_cal(
+                ref_charts, blended_static, n_folds=meta_router_folds
+            )
+            s_cal_rep = _score_chart_logits_sequence(ref_charts, s_cal_logits)
+            s_cal_rep.update(s_cal_meta)
+            report["eval"]["causal_song_cal"] = s_cal_rep
         if oof_meta_router:
             report["oof_meta_router"] = evaluate_oof_meta_router(
                 ref_charts,
@@ -3748,6 +3922,7 @@ def evaluate_selection_ensemble(
                 knn_k=knn_k,
                 knn_temp=knn_temp,
                 oof_temperature=oof_temperature,
+                oof_causal_song_cal=oof_causal_song_cal,
                 top16_cand_stacker=eff_cand_stacker,
                 top16_cand_v3=bool(top16_cand_v3),
                 model_families=report["model_types"],
@@ -3796,6 +3971,16 @@ def evaluate_selection_ensemble(
         report["k4_tta"] = _score_chart_logits_sequence(ref_charts, blended_k4)
         if oof_temperature:
             report["k4_tta"]["fold_oof_temperatures"] = k4_oof_temps
+        if (
+            oof_causal_song_cal
+            and len({c.song_key for c in ref_charts if c.n_steps > 0}) >= 2
+        ):
+            k_cal_logits, k_cal_meta = _apply_oof_causal_song_cal(
+                ref_charts, blended_k4, n_folds=meta_router_folds
+            )
+            k_cal_rep = _score_chart_logits_sequence(ref_charts, k_cal_logits)
+            k_cal_rep.update(k_cal_meta)
+            report["k4_tta"]["causal_song_cal"] = k_cal_rep
         if oof_meta_router:
             report["k4_tta_oof_meta_router"] = evaluate_oof_meta_router(
                 ref_charts,
@@ -3822,6 +4007,7 @@ def evaluate_selection_ensemble(
                 knn_k=knn_k,
                 knn_temp=knn_temp,
                 oof_temperature=oof_temperature,
+                oof_causal_song_cal=oof_causal_song_cal,
                 top16_cand_stacker=eff_cand_stacker,
                 top16_cand_v3=bool(top16_cand_v3),
                 model_families=report["model_types"],
@@ -3888,6 +4074,7 @@ def main(argv: list[str] | None = None) -> int:
         knn_k=args.knn_k,
         knn_temp=args.knn_temp,
         oof_temperature=bool(args.oof_temperature),
+        oof_causal_song_cal=bool(args.oof_causal_song_cal),
         top16_cand_stacker=args.top16_cand_stacker,
         top16_cand_v3=bool(args.top16_cand_v3),
         eval_chart_batch_size=args.batch_size,
@@ -3928,6 +4115,15 @@ def main(argv: list[str] | None = None) -> int:
             f"hold={macro['hold_acc']:.4f}",
             flush=True,
         )
+        if "causal_song_cal" in report["eval"]:
+            cm = report["eval"]["causal_song_cal"]["micro"]
+            print(
+                f"    +CAUSAL_SONG_CAL: loss={cm['loss']:.4f} "
+                f"({cm['loss'] - micro['loss']:+.4f}) "
+                f"top1={cm['top1_acc']:.4f} ({cm['top1_acc'] - micro['top1_acc']:+.4f}) "
+                f"hold={cm['hold_acc']:.4f}",
+                flush=True,
+            )
     if "k4_tta" in report:
         km = report["k4_tta"]["micro"]
         k_macro = report["k4_tta"]["macro"]
@@ -3947,6 +4143,15 @@ def main(argv: list[str] | None = None) -> int:
             f"hold={k_macro['hold_acc']:.4f}",
             flush=True,
         )
+        if "causal_song_cal" in report["k4_tta"]:
+            cm = report["k4_tta"]["causal_song_cal"]["micro"]
+            print(
+                f"    +CAUSAL_SONG_CAL: loss={cm['loss']:.4f} "
+                f"({cm['loss'] - km['loss']:+.4f}) "
+                f"top1={cm['top1_acc']:.4f} ({cm['top1_acc'] - km['top1_acc']:+.4f}) "
+                f"hold={cm['hold_acc']:.4f}",
+                flush=True,
+            )
     fallback_m = report.get("eval", report.get("k4_tta", {})).get(
         "micro", summary_micro
     )
@@ -3982,6 +4187,16 @@ def main(argv: list[str] | None = None) -> int:
                 f"top1={rM['top1_acc']:.4f}",
                 flush=True,
             )
+            if "causal_song_cal" in report[key]:
+                cm = report[key]["causal_song_cal"]["micro"]
+                print(
+                    f"    +CAUSAL_SONG_CAL: loss={cm['loss']:.4f} "
+                    f"({cm['loss'] - rm['loss']:+.4f}) "
+                    f"top1={cm['top1_acc']:.4f} "
+                    f"({cm['top1_acc'] - rm['top1_acc']:+.4f}) "
+                    f"hold={cm['hold_acc']:.4f}",
+                    flush=True,
+                )
     if "freerun_constrained" in report:
         fc = report["freerun_constrained"]
         pl = fc["playability"]
