@@ -594,10 +594,25 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
                     eval_precision="fp32",
                     tpu_sync_every_steps=2,
                     tpu_compile_step_tail=True,
+                    note_kind_aux_loss_weight=0.2,
                     model_output_dir=str(out_dir),
                 ),
             )
+            call_order: list[str] = []
+            orig_get_tables = losses._get_note_kind_tables
+
+            def _track_tables(dev: torch.device) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+                call_order.append("prewarm")
+                return orig_get_tables(dev)
+
+            def _track_tail_comp(
+                fn: object, _d: torch.device, **_kw: object
+            ) -> object:
+                call_order.append("compile_tail")
+                return fn
+
             with (
+                mock.patch.object(losses, "_get_note_kind_tables", side_effect=_track_tables),
                 mock.patch.object(trainers.runtime, "is_tpu_device", return_value=True),
                 mock.patch.object(trainers.runtime, "synchronize"),
                 mock.patch.object(trainers.runtime, "mark_step") as mock_mark,
@@ -609,12 +624,28 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
                 mock.patch.object(
                     trainers,
                     "_compile_step_tail_fn",
-                    side_effect=lambda fn, _d, **_kw: fn,
+                    side_effect=_track_tail_comp,
                 ) as mock_tail_comp,
             ):
                 trainers.train_selection(exp, device="cpu", precision="fp32")
             self.assertEqual(mock_mark.call_count, 2)
             self.assertTrue(mock_tail_comp.call_args.kwargs.get("enable"))
+            self.assertGreaterEqual(len(call_order), 2)
+            self.assertEqual(call_order[0], "prewarm")
+            self.assertIn("compile_tail", call_order)
+
+            # _get_note_kind_tables caches concrete device strings too ("tpu" -> "tpu:0").
+            fake_tbl = torch.zeros(256, dtype=torch.long)
+
+            class _AliasDev:
+                def __str__(self) -> str:
+                    return "tpu"
+
+            with mock.patch.dict(losses._NOTE_KIND_DEVICE_CACHE, {}, clear=True):
+                with mock.patch("torch.as_tensor", return_value=fake_tbl):
+                    res_pair = losses._get_note_kind_tables(_AliasDev())  # type: ignore[arg-type]
+                self.assertIs(losses._NOTE_KIND_DEVICE_CACHE["tpu"], res_pair)
+                self.assertIs(losses._NOTE_KIND_DEVICE_CACHE["cpu"], res_pair)
 
     def test_pr23_mert_attack_sustain_prepool_gla_bf16_and_compile_model(self) -> None:
         """Verify PR #23 11->2 MERT pooling parity, GLA bf16/fp16 scan, & compile_model."""

@@ -31,6 +31,9 @@ def _get_note_kind_tables(
     )
     pair = (kind_lut, kind_indices)
     _NOTE_KIND_DEVICE_CACHE[key] = pair
+    # Normalize indexless devices (e.g. "tpu" -> "tpu:0") so pre-warming
+    # before torch.compile hits inside Dynamo traces on the concrete tensor device.
+    _NOTE_KIND_DEVICE_CACHE[str(kind_lut.device)] = pair
     return pair
 
 
