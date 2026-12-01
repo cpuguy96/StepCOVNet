@@ -729,6 +729,10 @@ class SelectionRunConfig:
         label_smoothing: Optional cross-entropy label smoothing in ``[0, 1)``.
         rdrop_kl_weight: Non-negative weight on R-Drop symmetric KL divergence
             between two stochastic forward passes during training.
+        k4_rdrop: When ``rdrop_kl_weight > 0`` and True, construct the second
+            R-Drop forward pass under a random non-identity Klein-4 mirror
+            ``m in {1, 2, 3}`` and compute symmetric KL against un-mirrored
+            canonical logits (masking ``t == 0`` / ``START_TOKEN_ID`` steps).
         panel_aux_loss_weight: Non-negative weight on auxiliary marginal 4-panel
             quaternary cross-entropy derived from step-0 ``log_softmax(logits)``.
         note_kind_aux_loss_weight: Non-negative weight on auxiliary marginal
@@ -749,7 +753,14 @@ class SelectionRunConfig:
             logs ``ema_val_loss``/``ema_acc``, saves ``best_ema.pt``, and
             updates ``best.pt``/``best_acc.pt`` whenever raw or EMA sets a
             new best.
+        eval_ema_from_epoch: First 1-based epoch at which dual EMA validation
+            runs when ``ema_decay > 0.0`` (final epoch always evaluates EMA).
+        save_resume_every_epochs: Interval in epochs for writing
+            ``resume_state.pt`` (final epoch always saves resume state).
         mixed_precision: Use CUDA autocast (``bf16`` on Ampere+, ``fp16`` on T4).
+        eval_precision: Optional inference precision passed to validation
+            ``evaluate_selection_charts`` calls (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``; ``None`` preserves legacy default).
         seed: Reproducibility seed.
         eval_every_epochs: Run full validation evaluation every N epochs.
         model_output_dir: Directory for saved checkpoints and metrics JSON.
@@ -770,6 +781,7 @@ class SelectionRunConfig:
     clipnorm: float = 5.0
     label_smoothing: float = 0.0
     rdrop_kl_weight: float = 0.0
+    k4_rdrop: bool = False
     panel_aux_loss_weight: float = 0.0
     note_kind_aux_loss_weight: float = 0.0
     note_kind_class_weights: tuple[float, ...] = ()
@@ -779,7 +791,10 @@ class SelectionRunConfig:
     use_ema: bool = False
     ema_momentum: float = 0.995
     ema_decay: float = 0.0
+    eval_ema_from_epoch: int = 1
+    save_resume_every_epochs: int = 1
     mixed_precision: bool = True
+    eval_precision: str | None = None
     seed: int = 42
     eval_every_epochs: int = 2
     model_output_dir: str = ""
@@ -842,6 +857,29 @@ class SelectionRunConfig:
         self.ema_decay = float(self.ema_decay)
         if not 0.0 <= self.ema_decay < 1.0:
             raise ValueError(f"ema_decay must be in [0, 1), got {self.ema_decay}")
+        self.k4_rdrop = bool(self.k4_rdrop)
+        self.eval_ema_from_epoch = int(self.eval_ema_from_epoch)
+        if self.eval_ema_from_epoch < 1:
+            raise ValueError(
+                f"eval_ema_from_epoch must be >= 1, got {self.eval_ema_from_epoch}"
+            )
+        self.save_resume_every_epochs = int(self.save_resume_every_epochs)
+        if self.save_resume_every_epochs < 1:
+            raise ValueError(
+                "save_resume_every_epochs must be >= 1, got "
+                f"{self.save_resume_every_epochs}"
+            )
+        if self.eval_precision is not None:
+            norm_prec = str(self.eval_precision).strip().lower()
+            if not norm_prec:
+                self.eval_precision = None
+            elif norm_prec not in ("fp32", "bf16", "fp16", "auto"):
+                raise ValueError(
+                    "eval_precision must be None or one of "
+                    f"('fp32', 'bf16', 'fp16', 'auto'), got {self.eval_precision!r}"
+                )
+            else:
+                self.eval_precision = norm_prec
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize run settings to a JSON-compatible dict.

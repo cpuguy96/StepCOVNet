@@ -493,7 +493,7 @@ def predict_chart_logits(
     mirror_mode: int = 0,
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
-    ddcl_batch_size: int = 128,
+    ddcl_batch_size: int | None = None,
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
 ) -> np.ndarray:
@@ -509,7 +509,8 @@ def predict_chart_logits(
             Returned logits are aligned with the mirrored arrow classes.
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
-        ddcl_batch_size: Step batch size for DDCL per-step evaluation.
+        ddcl_batch_size: Step batch size for DDCL per-step evaluation
+            (``None`` resolves to ``512`` on CUDA, ``128`` on TPU/CPU).
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``). ``None`` defaults to ``bf16`` on TPU and
             ``fp32`` elsewhere.
@@ -540,7 +541,12 @@ def predict_chart_logits(
 
     if mc.model_type == constants.MODEL_TYPE_DDCL:
         all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
-        bs = int(ddcl_batch_size)
+        bs = max(
+            1,
+            int(ddcl_batch_size)
+            if ddcl_batch_size is not None
+            else (512 if device.type == "cuda" else 128),
+        )
         for start in range(0, n, bs):
             end = min(n, start + bs)
             actual_len = end - start
@@ -659,7 +665,7 @@ def predict_chart_logits_k4_tta(
     mirror_modes: Sequence[int] = constants.MIRROR_MODES,
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
-    ddcl_batch_size: int = 128,
+    ddcl_batch_size: int | None = None,
     keep_step0: bool = False,
     precision: str | None = None,
     itgpt_window_batch_size: int = 16,
@@ -680,7 +686,8 @@ def predict_chart_logits_k4_tta(
         mirror_modes: Klein-4 symmetry modes averaged (default ``(0, 1, 2, 3)``).
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         corruption_seed: Deterministic seed for ``"shuffle"`` corruption.
-        ddcl_batch_size: Step batch size for DDCL per-step evaluation.
+        ddcl_batch_size: Step batch size for DDCL per-step evaluation
+            (``None`` resolves to ``512`` on CUDA, ``128`` on TPU/CPU).
         keep_step0: When True, preserve the canonical ``m=0`` identity logits at
             step ``t=0`` instead of averaging across K4 symmetries (retains the
             unmirrored opening-arrow prior).
@@ -706,6 +713,12 @@ def predict_chart_logits_k4_tta(
         return np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
 
     use_tpu = runtime.is_tpu_device(device)
+    resolved_ddcl_bs = max(
+        1,
+        int(ddcl_batch_size)
+        if ddcl_batch_size is not None
+        else (512 if device.type == "cuda" else 128),
+    )
     if len(modes) == 1 or use_tpu:
         unmirrored = [
             hold_state.mirror_class_distribution(
@@ -717,7 +730,7 @@ def predict_chart_logits_k4_tta(
                     mirror_mode=m,
                     audio_corruption=audio_corruption,
                     corruption_seed=corruption_seed,
-                    ddcl_batch_size=ddcl_batch_size,
+                    ddcl_batch_size=resolved_ddcl_bs,
                     precision=precision,
                     itgpt_window_batch_size=itgpt_window_batch_size,
                 ),
@@ -736,7 +749,7 @@ def predict_chart_logits_k4_tta(
         motif_v3_k = config.effective_motif_top_k(ds, mc)
 
         if mc.model_type == constants.MODEL_TYPE_DDCL:
-            step_bs = max(1, int(ddcl_batch_size) // m_cnt)
+            step_bs = max(1, resolved_ddcl_bs // m_cnt)
             mode_logits = np.zeros(
                 (m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32
             )
