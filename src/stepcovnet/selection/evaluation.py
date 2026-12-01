@@ -382,15 +382,12 @@ def predict_chart_logits(
         aux_t = torch.from_numpy(aux_seq[np.newaxis, :, :]).to(device)
         ddc_kw: dict[str, torch.Tensor] = {}
         if mc.use_ddc_step_mert and ds.audio_feature_type == constants.AUDIO_TYPE_MERT:
-            song_audio = chart.load_song_audio()
-            assert song_audio is not None
-            step_mert_full = datasets.gather_ddcl_mert_pooled_windows(
-                song_audio, chart.times_sec, radius=ds.audio_radius
+            step_mert_full = chart.get_ddcl_mert_pooled(
+                radius=ds.audio_radius,
+                audio_corruption=audio_corruption,
+                corruption_seed=corruption_seed,
             )
-            step_mert_full = datasets.corrupt_step_audio(
-                step_mert_full, audio_corruption, seed=corruption_seed
-            )
-            mert_cpu = torch.from_numpy(step_mert_full[np.newaxis])
+            mert_cpu = torch.from_numpy(step_mert_full[np.newaxis].copy())
             if eval_amp == torch.bfloat16:
                 mert_cpu = mert_cpu.to(dtype=torch.bfloat16)
             mert_dev = mert_cpu.to(device)
@@ -1129,16 +1126,14 @@ def _init_ensemble_member_state(
     if ds.audio_feature_type != constants.AUDIO_TYPE_NONE and (
         mc.model_type != constants.MODEL_TYPE_DDC or use_ddc_step_mert
     ):
-        song_audio = chart.load_song_audio()
-        assert song_audio is not None
         if (
             mc.model_type == constants.MODEL_TYPE_DDCL
             and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
         ) or use_ddc_step_mert:
-            step_audio_full = datasets.gather_ddcl_mert_pooled_windows(
-                song_audio, chart.times_sec, radius=ds.audio_radius
-            )
+            step_audio_full = chart.get_ddcl_mert_pooled(radius=ds.audio_radius)
         else:
+            song_audio = chart.load_song_audio()
+            assert song_audio is not None
             step_audio_full = datasets.gather_step_audio_windows(
                 song_audio, chart.times_sec, radius=ds.audio_radius
             )
@@ -1155,7 +1150,7 @@ def _init_ensemble_member_state(
                 torch.from_numpy(aux_base[np.newaxis]).to(device),
             )
     ddc_step_mert_t = (
-        torch.from_numpy(step_audio_full[np.newaxis]).to(device).float()
+        torch.from_numpy(step_audio_full[np.newaxis].copy()).to(device).float()
         if (use_ddc_step_mert and step_audio_full is not None)
         else None
     )
@@ -1290,7 +1285,9 @@ def _step_ensemble_member_logits(
         ddc_kw: dict[str, Any] = {"hidden": state.ddc_hidden}
         if mc.use_ddc_step_mert and state.step_audio_full is not None:
             ddc_kw["step_audio"] = (
-                torch.from_numpy(state.step_audio_full[t_idx : t_idx + 1][np.newaxis])
+                torch.from_numpy(
+                    state.step_audio_full[t_idx : t_idx + 1][np.newaxis].copy()
+                )
                 .to(device)
                 .float()
             )
@@ -1563,16 +1560,14 @@ def generate_chart_autoregressive(
     )
     step_audio_full: np.ndarray | None = None
     if use_step_audio:
-        song_audio = chart.load_song_audio()
-        assert song_audio is not None
         if (
             mc.model_type == constants.MODEL_TYPE_DDCL
             and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
         ) or use_ddc_step_mert:
-            step_audio_full = datasets.gather_ddcl_mert_pooled_windows(
-                song_audio, chart.times_sec, radius=ds.audio_radius
-            )
+            step_audio_full = chart.get_ddcl_mert_pooled(radius=ds.audio_radius)
         else:
+            song_audio = chart.load_song_audio()
+            assert song_audio is not None
             step_audio_full = datasets.gather_step_audio_windows(
                 song_audio, chart.times_sec, radius=ds.audio_radius
             )
@@ -1679,7 +1674,7 @@ def generate_chart_autoregressive(
 
     if mc.model_type == constants.MODEL_TYPE_DDC:
         ddc_step_mert_t = (
-            torch.from_numpy(step_audio_full[np.newaxis]).to(device).float()
+            torch.from_numpy(step_audio_full[np.newaxis].copy()).to(device).float()
             if (use_ddc_step_mert and step_audio_full is not None)
             else None
         )

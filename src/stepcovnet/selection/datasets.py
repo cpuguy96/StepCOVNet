@@ -159,6 +159,12 @@ class SelectionChart:
         repr=False,
         compare=False,
     )
+    _ddcl_mert_pooled_cache: tuple[int, np.ndarray] | None = dataclasses.field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     @property
     def n_steps(self) -> int:
@@ -356,6 +362,40 @@ class SelectionChart:
             audio_corruption=mode,
             corruption_seed=corruption_seed,
         )
+
+    def get_ddcl_mert_pooled(
+        self,
+        *,
+        radius: int = constants.DDCL_AUDIO_RADIUS,
+        audio_corruption: str = constants.GROUNDING_NONE,
+        corruption_seed: int = 0,
+    ) -> np.ndarray:
+        """Return pre-pooled ``(N, 2, D)`` pre/post onset MERT means, cached per chart.
+
+        Args:
+            radius: Frame radius around each step.
+            audio_corruption: Grounding mode (``"none"``, ``"shuffle"``, ``"zeros"``).
+            corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
+
+        Returns:
+            Read-only (when clean) or corrupted float array of shape ``(N, 2, D)``.
+        """
+        mode = str(audio_corruption).strip().lower()
+        r_key = int(radius)
+        cached = self._ddcl_mert_pooled_cache
+        if cached is not None and cached[0] == r_key:
+            clean = cached[1]
+        else:
+            song_audio = self.load_song_audio()
+            assert song_audio is not None
+            clean = gather_ddcl_mert_pooled_windows(
+                song_audio, self.times_sec, radius=r_key
+            )
+            clean.setflags(write=False)
+            self._ddcl_mert_pooled_cache = (r_key, clean)
+        if mode == constants.GROUNDING_NONE:
+            return clean
+        return corrupt_step_audio(clean, mode, seed=corruption_seed)
 
     def get_motif_v3_candidates(
         self,
@@ -1269,52 +1309,103 @@ def precompute_selection_aux(
     charts: Sequence[SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
     *,
-    max_aux_cache_bytes: int = 512 * 1024 * 1024,
+    max_aux_cache_bytes: int = 2 * 1024 * 1024 * 1024,
+    include_motif_v3: bool | None = None,
+    motif_v3_top_k: int | None = None,
+    include_ddcl_mert_pooled: bool = False,
 ) -> None:
-    """Pre-warm song audio-derived caches and safe aux matrices sequentially.
+    """Pre-warm song audio-derived caches and safe aux/Motif-v3 matrices sequentially.
 
     Iterates ``charts`` in order so multi-difficulty charts for the same song
     hit the bounded ``_SongAudioCache`` sequentially instead of thrashing on
-    random epoch-1 sampling. Precomputes ``mert_accent`` and ``motif_index``
-    always when enabled (low memory), and precomputes ``build_aux_features``
-    when the estimated cache fits within ``max_aux_cache_bytes``.
+    random epoch-1 sampling. Precomputes ``mert_accent``, ``sustain_to_next``,
+    ``motif_index``, and optional pre-pooled ``(N, 2, D)`` DDCL MERT caches,
+    and eagerly populates ``build_aux_features`` + Motif v3 candidate caches
+    within host RAM budgets across all active mirror modes.
 
     Args:
         charts: Loaded training charts.
         dataset_config: Dataset configuration.
         max_aux_cache_bytes: Host RAM cap for eagerly caching per-chart aux
-            matrices across active mirror modes (default ``512 MiB``).
+            matrices across active mirror modes (default ``2 GiB``).
+        include_motif_v3: Pre-warm Motif v3 candidate caches when True
+            (defaults to ``use_motif_input and motif_version >= 3`` when ``None``).
+        motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
+        include_ddcl_mert_pooled: Pre-warm ``(N, 2, D)`` pre-pooled chart MERT
+            arrays when True and ``audio_feature_type == "mert"``.
     """
     if not charts:
         return
     modes = (
         tuple(dataset_config.mirror_modes) if dataset_config.mirror_augment else (0,)
     )
+    use_v3 = (
+        bool(dataset_config.use_motif_input and dataset_config.motif_version >= 3)
+        if include_motif_v3 is None
+        else bool(include_motif_v3 and dataset_config.use_motif_input)
+    )
+    eff_v3_k = (
+        int(motif_v3_top_k)
+        if motif_v3_top_k is not None
+        else int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
+    )
+    motif_k = eff_v3_k if use_v3 else dataset_config.active_motif_top_k
+
     for chart in charts:
         for mode in modes:
             chart.get_mirrored_arrow_codes(mode)
         if dataset_config.use_mert_accent_input:
             chart.get_mert_accent_features(radius=dataset_config.audio_radius)
+        if dataset_config.use_sustain_to_next_input:
+            chart.get_sustain_to_next_features(radius=dataset_config.audio_radius)
         if dataset_config.use_motif_input:
             chart.get_motif_index(
                 min_lag_beats=dataset_config.motif_min_lag_beats,
                 min_sim=dataset_config.motif_min_sim,
-                top_k=dataset_config.active_motif_top_k,
+                top_k=motif_k,
                 fallback_min_lag_beats=dataset_config.active_motif_fallback_min_lag_beats,
             )
+        if (
+            include_ddcl_mert_pooled
+            and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
+        ):
+            chart.get_ddcl_mert_pooled(radius=dataset_config.audio_radius)
 
     total_steps = sum(c.n_steps for c in charts)
+    cap_bytes = max(0, int(max_aux_cache_bytes))
     bytes_per_mode = total_steps * dataset_config.aux_dim * 4
-    if bytes_per_mode * len(modes) <= int(max_aux_cache_bytes):
+    if bytes_per_mode * len(modes) <= cap_bytes:
         warm_modes = modes
-    elif bytes_per_mode <= int(max_aux_cache_bytes):
+    elif bytes_per_mode <= cap_bytes:
         warm_modes = (0,)
     else:
         warm_modes = ()
 
+    v3_warm_modes: tuple[int, ...] = ()
+    if use_v3:
+        cand_slots = eff_v3_k + (
+            constants.MOTIF_V3_PREV_CONT_SLOTS
+            if dataset_config.use_motif_v3_prev_cont
+            else 0
+        )
+        v3_bytes_per_mode = (
+            total_steps * cand_slots * (motif.MOTIF_V3_CAND_DIM * 4 + 4 * 8 + 1)
+        )
+        v3_cap = cap_bytes * 2
+        if v3_bytes_per_mode * len(modes) <= v3_cap:
+            v3_warm_modes = modes
+        elif v3_bytes_per_mode <= v3_cap:
+            v3_warm_modes = (0,)
+
     for chart in charts:
         for mode in warm_modes:
             build_aux_features(chart, dataset_config, mirror_mode=mode)
+        for mode in v3_warm_modes:
+            chart.get_motif_v3_candidates(
+                dataset_config,
+                mirror_mode=mode,
+                top_k=eff_v3_k,
+            )
 
 
 def sample_sequence_batch(
@@ -1459,18 +1550,16 @@ def sample_sequence_batch(
             cand_valid_batch[b_idx, :length] = cv[start:end]
 
         if use_audio:
-            song_audio = chart.load_song_audio()
-            assert song_audio is not None
             if (
                 pool_step_mert
                 and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
             ):
-                step_aud = gather_ddcl_mert_pooled_windows(
-                    song_audio,
-                    chart.times_sec[start:end],
-                    radius=dataset_config.audio_radius,
-                )
+                step_aud = chart.get_ddcl_mert_pooled(
+                    radius=dataset_config.audio_radius
+                )[start:end]
             else:
+                song_audio = chart.load_song_audio()
+                assert song_audio is not None
                 step_aud = gather_step_audio_windows(
                     song_audio,
                     chart.times_sec[start:end],
@@ -1640,18 +1729,36 @@ def build_ddcl_step_examples(
     }
 
     if dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE:
-        song_audio = chart.load_song_audio()
-        assert song_audio is not None
         use_pooled_mert = bool(
             pool_ddcl_mert
             and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
         )
-        gather_fn = (
-            gather_ddcl_mert_pooled_windows
-            if use_pooled_mert
-            else gather_step_audio_windows
-        )
-        if audio_corruption == constants.GROUNDING_NONE:
+        if use_pooled_mert:
+            all_step_audio = chart.get_ddcl_mert_pooled(
+                radius=dataset_config.audio_radius,
+                audio_corruption=audio_corruption,
+                corruption_seed=corruption_seed,
+            )
+            tail_shape = all_step_audio.shape[1:]
+            past_audio = np.zeros((m, k_steps, *tail_shape), dtype=all_step_audio.dtype)
+            future_audio = np.zeros(
+                (m, k_steps, *tail_shape), dtype=all_step_audio.dtype
+            )
+            p_grid = (
+                idx_arr[:, np.newaxis]
+                + np.arange(-k_steps + 1, 1, dtype=np.int64)[np.newaxis, :]
+            )
+            p_valid = (p_grid >= 0) & (p_grid < n)
+            past_audio[p_valid] = all_step_audio[p_grid[p_valid]]
+            f_grid = (
+                idx_arr[:, np.newaxis]
+                + np.arange(k_steps - 1, -1, -1, dtype=np.int64)[np.newaxis, :]
+            )
+            f_valid = (f_grid >= 0) & (f_grid < n)
+            future_audio[f_valid] = all_step_audio[f_grid[f_valid]]
+        elif audio_corruption == constants.GROUNDING_NONE:
+            song_audio = chart.load_song_audio()
+            assert song_audio is not None
             needed_set: set[int] = set()
             for t_pos in idx_arr:
                 t = int(t_pos)
@@ -1659,7 +1766,7 @@ def build_ddcl_step_examples(
                 hi = min(n - 1, t + k_steps - 1)
                 needed_set.update(range(lo, hi + 1))
             needed_sorted = np.asarray(sorted(needed_set), dtype=np.int64)
-            gathered = gather_fn(
+            gathered = gather_step_audio_windows(
                 song_audio,
                 chart.times_sec[needed_sorted],
                 radius=dataset_config.audio_radius,
@@ -1680,7 +1787,9 @@ def build_ddcl_step_examples(
                 f_idx = [pos_map[s] for s in range(f_end, t - 1, -1)]
                 future_audio[row_i, k_steps - f_len :] = gathered[f_idx]
         else:
-            all_step_audio = gather_fn(
+            song_audio = chart.load_song_audio()
+            assert song_audio is not None
+            all_step_audio = gather_step_audio_windows(
                 song_audio,
                 chart.times_sec,
                 radius=dataset_config.audio_radius,

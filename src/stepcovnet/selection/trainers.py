@@ -460,7 +460,24 @@ def train_selection(
             flush=True,
         )
 
-    datasets.precompute_selection_aux(train_charts, ds_cfg)
+    is_ddcl = mc_cfg.model_type == constants.MODEL_TYPE_DDCL
+    is_itgpt = mc_cfg.model_type == constants.MODEL_TYPE_ITGPT
+    use_ddc_step_mert = bool(
+        (not is_ddcl) and (not is_itgpt) and mc_cfg.use_ddc_step_mert
+    )
+    include_seq_audio = bool(is_itgpt or use_ddc_step_mert)
+    include_motif_v3 = config.uses_motif_v3(ds_cfg, mc_cfg)
+    motif_v3_k = config.effective_motif_top_k(ds_cfg, mc_cfg)
+    datasets.precompute_selection_aux(
+        train_charts,
+        ds_cfg,
+        include_motif_v3=include_motif_v3,
+        motif_v3_top_k=motif_v3_k,
+        include_ddcl_mert_pooled=bool(
+            ds_cfg.audio_feature_type == constants.AUDIO_TYPE_MERT
+            and (is_ddcl or use_ddc_step_mert)
+        ),
+    )
 
     out_dir = (
         pathlib.Path(run_cfg.model_output_dir)
@@ -543,14 +560,6 @@ def train_selection(
     )
 
     rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
-    is_ddcl = mc_cfg.model_type == constants.MODEL_TYPE_DDCL
-    is_itgpt = mc_cfg.model_type == constants.MODEL_TYPE_ITGPT
-    use_ddc_step_mert = bool(
-        (not is_ddcl) and (not is_itgpt) and mc_cfg.use_ddc_step_mert
-    )
-    include_seq_audio = bool(is_itgpt or use_ddc_step_mert)
-    include_motif_v3 = config.uses_motif_v3(ds_cfg, mc_cfg)
-    motif_v3_k = config.effective_motif_top_k(ds_cfg, mc_cfg)
     pin_mem = target_device.type == "cuda"
     rdrop_w = float(run_cfg.rdrop_kl_weight)
 
