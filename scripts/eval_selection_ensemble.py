@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import gc
+import hashlib
 import json
 import math
 import pathlib
@@ -113,6 +115,23 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Preserve canonical m=0 identity logits at step t=0 when --k4_tta is set.",
+    )
+    parser.add_argument(
+        "--k4_tta_only",
+        action="store_true",
+        default=False,
+        help=(
+            "When --k4_tta is set, skip single-view eval and single-view "
+            "OOF meta-router solves."
+        ),
+    )
+    parser.add_argument(
+        "--logits_cache_dir",
+        default="",
+        help=(
+            "Optional directory for caching per-model chart logits (.npz) across "
+            "runs (keyed by ckpt path/mtime/size, split, charts, and TTA settings)."
+        ),
     )
     parser.add_argument(
         "--oof_meta_router",
@@ -1139,13 +1158,13 @@ def evaluate_oof_meta_router(
 
 
 def _pick_rich_feature_source(
-    loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
+    experiments: Sequence[config.SelectionExperimentConfig],
     charts_by_model: Sequence[Sequence[datasets.SelectionChart]],
 ) -> tuple[Sequence[datasets.SelectionChart], config.SelectionDatasetConfig]:
     """Select the richest MERT/motif dataset config and its aligned chart list."""
     best_idx = 0
     best_score = (-1, -1, -1)
-    for idx, (_, exp) in enumerate(loaded_models):
+    for idx, exp in enumerate(experiments):
         ds = exp.dataset
         score = (
             1 if ds.audio_feature_type == constants.AUDIO_TYPE_MERT else 0,
@@ -1155,7 +1174,177 @@ def _pick_rich_feature_source(
         if score > best_score:
             best_score = score
             best_idx = idx
-    return charts_by_model[best_idx], loaded_models[best_idx][1].dataset
+    return charts_by_model[best_idx], experiments[best_idx].dataset
+
+
+def _peek_checkpoint_experiment(
+    ckpt_path: str | pathlib.Path,
+) -> config.SelectionExperimentConfig:
+    """Read ``SelectionExperimentConfig`` from a checkpoint without keeping weights."""
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    exp = config.SelectionExperimentConfig.from_dict(ckpt["experiment"])
+    del ckpt
+    return exp
+
+
+def _chart_keys_signature(charts: Sequence[datasets.SelectionChart]) -> str:
+    """Compute a deterministic hash over chart keys and step counts."""
+    h = hashlib.sha256()
+    for ch in charts:
+        h.update(f"{ch.song_key}|{ch.difficulty}|{ch.n_steps}\n".encode())
+    return h.hexdigest()[:16]
+
+
+def _model_logits_cache_path(
+    cache_dir: pathlib.Path,
+    ckpt_path: str | pathlib.Path,
+    *,
+    split: str,
+    chart_keys_sig: str,
+    k4_tta: bool,
+    k4_tta_keep_step0: bool,
+    blend_mode: str,
+) -> pathlib.Path:
+    """Build deterministic ``.npz`` cache path for one model's split logits."""
+    resolved = pathlib.Path(ckpt_path).resolve()
+    st = resolved.stat()
+    payload = (
+        f"{resolved}|{st.st_mtime_ns}|{st.st_size}|{split}|{chart_keys_sig}|"
+        f"{bool(k4_tta)}|{bool(k4_tta_keep_step0) if k4_tta else False}|"
+        f"{blend_mode if k4_tta else 'single'}"
+    )
+    digest = hashlib.sha256(payload.encode()).hexdigest()[:24]
+    mode_tag = f"k4_{blend_mode}" if k4_tta else "single"
+    return cache_dir / f"{resolved.parent.name}_{resolved.stem}_{mode_tag}_{digest}.npz"
+
+
+def _try_load_cached_model_logits(
+    cache_path: pathlib.Path,
+    ref_charts: Sequence[datasets.SelectionChart],
+) -> list[np.ndarray] | None:
+    """Load cached per-chart logits when shapes match ``ref_charts``."""
+    if not cache_path.is_file():
+        return None
+    try:
+        with np.load(cache_path) as data:
+            if len(data.files) != len(ref_charts):
+                return None
+            out: list[np.ndarray] = []
+            for idx, ch in enumerate(ref_charts):
+                key = f"c{idx}"
+                if key not in data:
+                    return None
+                arr = np.asarray(data[key], dtype=np.float32)
+                if arr.shape != (ch.n_steps, constants.N_ARROW_CLASSES):
+                    return None
+                out.append(arr)
+            return out
+    except (OSError, ValueError):
+        return None
+
+
+def _save_cached_model_logits(
+    cache_path: pathlib.Path,
+    per_chart_logits: Sequence[np.ndarray],
+) -> None:
+    """Persist per-chart float32 logits to ``cache_path`` atomically."""
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cache_path.with_suffix(".tmp.npz")
+    arrays = {
+        f"c{i}": np.asarray(arr, dtype=np.float32)
+        for i, arr in enumerate(per_chart_logits)
+    }
+    np.savez(tmp_path, **arrays)
+    tmp_path.replace(cache_path)
+
+
+def _collect_single_model_chart_logits(
+    mdl: nn.Module,
+    exp: config.SelectionExperimentConfig,
+    charts: Sequence[datasets.SelectionChart],
+    *,
+    blend_mode: str,
+    device: torch.device,
+    k4_tta: bool = False,
+    k4_tta_keep_step0: bool = False,
+    return_single_view: bool = False,
+) -> tuple[list[np.ndarray] | None, list[np.ndarray] | None]:
+    """Evaluate one model across ``charts``, reusing ``m=0`` inside K4-TTA."""
+    params = list(mdl.parameters())
+    orig_device = params[0].device if params else device
+    moved = orig_device != device
+    if moved:
+        mdl.to(device)
+
+    single_out: list[np.ndarray] | None = (
+        [] if (return_single_view or not k4_tta) else None
+    )
+    k4_out: list[np.ndarray] | None = [] if k4_tta else None
+    tta_weights = evaluation.normalize_ensemble_weights(
+        len(constants.MIRROR_MODES), None
+    )
+
+    try:
+        with torch.inference_mode():
+            for ch in charts:
+                if ch.n_steps == 0:
+                    empty = np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+                    if single_out is not None:
+                        single_out.append(empty)
+                    if k4_out is not None:
+                        k4_out.append(empty.copy())
+                    continue
+
+                logits_m0 = evaluation.predict_chart_logits(
+                    mdl,
+                    ch,
+                    exp,
+                    device=device,
+                    mirror_mode=0,
+                )
+                if single_out is not None:
+                    single_out.append(logits_m0)
+
+                if k4_out is not None:
+                    views = [logits_m0]
+                    for mode_m in constants.MIRROR_MODES[1:]:
+                        logits_m = evaluation.predict_chart_logits(
+                            mdl,
+                            ch,
+                            exp,
+                            device=device,
+                            mirror_mode=mode_m,
+                        )
+                        views.append(
+                            hold_state.mirror_class_distribution(logits_m, mode_m)
+                        )
+                    blended_k4 = blend_logits(views, tta_weights, mode=blend_mode)
+                    if k4_tta_keep_step0 and blended_k4.shape[0] > 0:
+                        blended_k4 = blended_k4.copy()
+                        blended_k4[0] = logits_m0[0]
+                    k4_out.append(blended_k4)
+    finally:
+        if moved:
+            mdl.to(orig_device)
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    return single_out, k4_out
+
+
+def _transpose_model_major_logits(
+    per_model_logits: Sequence[Sequence[np.ndarray]],
+    n_charts: int,
+) -> list[list[np.ndarray]]:
+    """Transpose ``[m_idx][c_idx]`` logits into chart-major ``[c_idx][m_idx]``."""
+    return [
+        (
+            [m_logits[c_idx] for m_logits in per_model_logits]
+            if per_model_logits[0][c_idx].shape[0] > 0
+            else []
+        )
+        for c_idx in range(n_charts)
+    ]
 
 
 def _collect_ensemble_chart_logits(
@@ -1167,36 +1356,24 @@ def _collect_ensemble_chart_logits(
     k4_tta: bool = False,
     k4_tta_keep_step0: bool = False,
 ) -> list[list[np.ndarray]]:
-    """Run per-chart inference across all ensemble members."""
-    ref_charts = charts_by_model[0]
-    collected: list[list[np.ndarray]] = []
-    for c_idx, ref_chart in enumerate(ref_charts):
-        if ref_chart.n_steps == 0:
-            collected.append([])
-            continue
-        collected.append(
-            [
-                (
-                    evaluation.predict_chart_logits_k4_tta(
-                        mdl,
-                        charts_by_model[m_idx][c_idx],
-                        exp,
-                        device=device,
-                        blend_mode=blend_mode,
-                        keep_step0=k4_tta_keep_step0,
-                    )
-                    if k4_tta
-                    else evaluation.predict_chart_logits(
-                        mdl,
-                        charts_by_model[m_idx][c_idx],
-                        exp,
-                        device=device,
-                    )
-                )
-                for m_idx, (mdl, exp) in enumerate(loaded_models)
-            ]
+    """Run model-major per-chart inference across all ensemble members."""
+    n_charts = len(charts_by_model[0])
+    per_model: list[list[np.ndarray]] = []
+    for m_idx, (mdl, exp) in enumerate(loaded_models):
+        single_out, k4_out = _collect_single_model_chart_logits(
+            mdl,
+            exp,
+            charts_by_model[m_idx],
+            blend_mode=blend_mode,
+            device=device,
+            k4_tta=k4_tta,
+            k4_tta_keep_step0=k4_tta_keep_step0,
+            return_single_view=not k4_tta,
         )
-    return collected
+        selected = k4_out if k4_tta else single_out
+        assert selected is not None
+        per_model.append(selected)
+    return _transpose_model_major_logits(per_model, n_charts)
 
 
 def evaluate_teacher_forced_ensemble(
@@ -1405,6 +1582,8 @@ def evaluate_selection_ensemble(
     freerun_rep_penalty: float = 1.07,
     k4_tta: bool = False,
     k4_tta_keep_step0: bool = False,
+    k4_tta_only: bool = False,
+    logits_cache_dir: str | pathlib.Path = "",
     oof_meta_router: bool = False,
     meta_router_folds: int = 5,
     meta_router_l2: float = 0.01,
@@ -1413,6 +1592,11 @@ def evaluate_selection_ensemble(
     meta_router_hybrid: bool = False,
 ) -> dict[str, Any]:
     """Load checkpoints and run teacher-forced + free-run ensemble evaluation.
+
+    Uses model-major inference (1 model on ``device`` at a time) and reuses the
+    ``m=0`` identity forward pass when both single-view and ``k4_tta=True``
+    metrics are requested. When ``include_freerun=False``, checkpoints are
+    streamed and freed one by one to keep host RAM and GPU VRAM minimal.
 
     Args:
         checkpoint_paths: Paths to Stage-2 selection ``.pt`` checkpoints.
@@ -1429,6 +1613,10 @@ def evaluate_selection_ensemble(
             metrics under ``report["k4_tta"]``.
         k4_tta_keep_step0: Preserve canonical ``m=0`` logits at ``t=0`` when
             ``k4_tta=True``.
+        k4_tta_only: When ``k4_tta=True``, skip single-view ``eval`` and
+            single-view ``oof_meta_router`` solves.
+        logits_cache_dir: Optional directory for caching per-model chart logits
+            (``.npz``) keyed by checkpoint fingerprint, split, charts, and TTA.
         oof_meta_router: When True, also evaluate a song-grouped OOF linear
             soft meta-router under ``report["oof_meta_router"]`` (and
             ``report["k4_tta_oof_meta_router"]`` when ``k4_tta=True``).
@@ -1448,30 +1636,134 @@ def evaluate_selection_ensemble(
     target_device = (
         runtime.resolve_device(device) if isinstance(device, str) else device
     )
-    loaded = [
-        models.load_selection_checkpoint(p, device=target_device)[:2]
-        for p in checkpoint_paths
-    ]
+    loaded: list[tuple[nn.Module, config.SelectionExperimentConfig]] | None = None
+    if include_freerun:
+        loaded = [
+            models.load_selection_checkpoint(p, device="cpu")[:2]
+            for p in checkpoint_paths
+        ]
+        experiments = [exp for _, exp in loaded]
+    else:
+        experiments = [_peek_checkpoint_experiment(p) for p in checkpoint_paths]
+
     charts_by_model = _load_charts_for_models(
-        [exp for _, exp in loaded],
+        experiments,
         split=split,
         max_charts=max_charts,
     )
     ref_charts = charts_by_model[0]
+    n_charts = len(ref_charts)
     feature_charts: Sequence[datasets.SelectionChart] | None = None
     feature_ds_cfg: config.SelectionDatasetConfig | None = None
     if oof_meta_router and meta_router_rich_features:
         feature_charts, feature_ds_cfg = _pick_rich_feature_source(
-            loaded, charts_by_model
+            experiments, charts_by_model
         )
-    if oof_meta_router:
-        raw_logits = _collect_ensemble_chart_logits(
-            loaded,
-            charts_by_model,
-            blend_mode=blend_mode,
-            device=target_device,
-            k4_tta=False,
+
+    eff_k4_only = bool(k4_tta and k4_tta_only)
+    need_single = not eff_k4_only
+    need_k4 = bool(k4_tta)
+    cache_root = (
+        pathlib.Path(logits_cache_dir) if str(logits_cache_dir).strip() else None
+    )
+    chart_sig = _chart_keys_signature(ref_charts) if cache_root is not None else ""
+
+    per_model_single: list[list[np.ndarray]] = []
+    per_model_k4: list[list[np.ndarray]] = []
+
+    for m_idx, ckpt_path in enumerate(checkpoint_paths):
+        exp_m = experiments[m_idx]
+        charts_m = charts_by_model[m_idx]
+        s_path = (
+            _model_logits_cache_path(
+                cache_root,
+                ckpt_path,
+                split=split,
+                chart_keys_sig=chart_sig,
+                k4_tta=False,
+                k4_tta_keep_step0=False,
+                blend_mode=blend_mode,
+            )
+            if (cache_root is not None and need_single)
+            else None
         )
+        k4_path = (
+            _model_logits_cache_path(
+                cache_root,
+                ckpt_path,
+                split=split,
+                chart_keys_sig=chart_sig,
+                k4_tta=True,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+                blend_mode=blend_mode,
+            )
+            if (cache_root is not None and need_k4)
+            else None
+        )
+        s_logits = (
+            _try_load_cached_model_logits(s_path, ref_charts)
+            if s_path is not None
+            else None
+        )
+        k4_logits = (
+            _try_load_cached_model_logits(k4_path, ref_charts)
+            if k4_path is not None
+            else None
+        )
+
+        miss_single = need_single and s_logits is None
+        miss_k4 = need_k4 and k4_logits is None
+        if miss_single or miss_k4:
+            if loaded is not None:
+                mdl_m = loaded[m_idx][0]
+            else:
+                mdl_m, exp_m, _ = models.load_selection_checkpoint(
+                    ckpt_path, device=target_device
+                )
+            comp_single, comp_k4 = _collect_single_model_chart_logits(
+                mdl_m,
+                exp_m,
+                charts_m,
+                blend_mode=blend_mode,
+                device=target_device,
+                k4_tta=miss_k4,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+                return_single_view=miss_single,
+            )
+            if loaded is None:
+                del mdl_m
+                gc.collect()
+                if target_device.type == "cuda":
+                    torch.cuda.empty_cache()
+
+            if miss_single:
+                assert comp_single is not None
+                s_logits = comp_single
+                if s_path is not None:
+                    _save_cached_model_logits(s_path, s_logits)
+            if miss_k4:
+                assert comp_k4 is not None
+                k4_logits = comp_k4
+                if k4_path is not None:
+                    _save_cached_model_logits(k4_path, k4_logits)
+
+        if need_single:
+            assert s_logits is not None
+            per_model_single.append(s_logits)
+        if need_k4:
+            assert k4_logits is not None
+            per_model_k4.append(k4_logits)
+
+    report: dict[str, Any] = {
+        "checkpoints": [str(p) for p in checkpoint_paths],
+        "weights": list(norm_weights),
+        "blend_mode": blend_mode,
+        "split": split,
+        "model_types": [exp.model.model_type for exp in experiments],
+    }
+
+    if need_single:
+        raw_logits = _transpose_model_major_logits(per_model_single, n_charts)
         blended_static = [
             (
                 blend_logits(m_logits, norm_weights, mode=blend_mode)
@@ -1480,57 +1772,34 @@ def evaluate_selection_ensemble(
             )
             for m_logits in raw_logits
         ]
-        tf_report = _score_chart_logits_sequence(ref_charts, blended_static)
-    else:
-        raw_logits = []
-        tf_report = evaluate_teacher_forced_ensemble(
-            loaded,
-            charts_by_model,
-            norm_weights,
-            blend_mode=blend_mode,
-            device=target_device,
-        )
-    report: dict[str, Any] = {
-        "checkpoints": [str(p) for p in checkpoint_paths],
-        "weights": list(norm_weights),
-        "blend_mode": blend_mode,
-        "split": split,
-        "model_types": [exp.model.model_type for _, exp in loaded],
-        "eval": tf_report,
-    }
-    if oof_meta_router:
-        report["oof_meta_router"] = evaluate_oof_meta_router(
-            ref_charts,
-            raw_logits,
-            norm_weights,
-            n_folds=meta_router_folds,
-            l2_reg=meta_router_l2,
-            blend_mode=blend_mode,
-            rich_features=meta_router_rich_features,
-            temp_scale=meta_router_temp_scale,
-            hybrid=meta_router_hybrid,
-            feature_charts=feature_charts,
-            dataset_config=feature_ds_cfg,
-        )
-    if k4_tta:
+        report["eval"] = _score_chart_logits_sequence(ref_charts, blended_static)
         if oof_meta_router:
-            k4_raw_logits = _collect_ensemble_chart_logits(
-                loaded,
-                charts_by_model,
+            report["oof_meta_router"] = evaluate_oof_meta_router(
+                ref_charts,
+                raw_logits,
+                norm_weights,
+                n_folds=meta_router_folds,
+                l2_reg=meta_router_l2,
                 blend_mode=blend_mode,
-                device=target_device,
-                k4_tta=True,
-                k4_tta_keep_step0=k4_tta_keep_step0,
+                rich_features=meta_router_rich_features,
+                temp_scale=meta_router_temp_scale,
+                hybrid=meta_router_hybrid,
+                feature_charts=feature_charts,
+                dataset_config=feature_ds_cfg,
             )
-            blended_k4 = [
-                (
-                    blend_logits(m_logits, norm_weights, mode=blend_mode)
-                    if m_logits
-                    else np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
-                )
-                for m_logits in k4_raw_logits
-            ]
-            report["k4_tta"] = _score_chart_logits_sequence(ref_charts, blended_k4)
+
+    if need_k4:
+        k4_raw_logits = _transpose_model_major_logits(per_model_k4, n_charts)
+        blended_k4 = [
+            (
+                blend_logits(m_logits, norm_weights, mode=blend_mode)
+                if m_logits
+                else np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+            )
+            for m_logits in k4_raw_logits
+        ]
+        report["k4_tta"] = _score_chart_logits_sequence(ref_charts, blended_k4)
+        if oof_meta_router:
             report["k4_tta_oof_meta_router"] = evaluate_oof_meta_router(
                 ref_charts,
                 k4_raw_logits,
@@ -1544,17 +1813,11 @@ def evaluate_selection_ensemble(
                 feature_charts=feature_charts,
                 dataset_config=feature_ds_cfg,
             )
-        else:
-            report["k4_tta"] = evaluate_teacher_forced_ensemble(
-                loaded,
-                charts_by_model,
-                norm_weights,
-                blend_mode=blend_mode,
-                device=target_device,
-                k4_tta=True,
-                k4_tta_keep_step0=k4_tta_keep_step0,
-            )
+
     if include_freerun:
+        assert loaded is not None
+        for mdl_m, _ in loaded:
+            mdl_m.to(target_device)
         report["freerun_constrained"] = evaluate_freerun_ensemble(
             loaded,
             charts_by_model,
@@ -1592,6 +1855,8 @@ def main(argv: list[str] | None = None) -> int:
         freerun_rep_penalty=args.freerun_rep_penalty,
         k4_tta=bool(args.k4_tta),
         k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
+        k4_tta_only=bool(args.k4_tta_only),
+        logits_cache_dir=args.logits_cache_dir,
         oof_meta_router=bool(args.oof_meta_router),
         meta_router_folds=args.meta_router_folds,
         meta_router_l2=args.meta_router_l2,
@@ -1599,39 +1864,55 @@ def main(argv: list[str] | None = None) -> int:
         meta_router_temp_scale=bool(args.meta_router_temp_scale),
         meta_router_hybrid=bool(args.meta_router_hybrid),
     )
-    micro = report["eval"]["micro"]
-    macro = report["eval"]["macro"]
+    summary_src = report.get("eval", report.get("k4_tta", {}))
+    summary_micro = summary_src.get("micro", {"n_charts": 0, "n_steps": 0})
     print(
         f"[selection ensemble] models={report['model_types']} "
         f"blend={report['blend_mode']} weights={[round(w, 3) for w in report['weights']]} "
-        f"split={report['split']} charts={micro['n_charts']} steps={micro['n_steps']}\n"
-        f"  MICRO: loss={micro['loss']:.4f} ppl={micro['ppl']:.3f} "
-        f"top1={micro['top1_acc']:.4f} top2={micro['top2_acc']:.4f} "
-        f"hold={micro['hold_acc']:.4f} jump={micro['jump_acc']:.4f} "
-        f"dist={micro['arrow_dist_match']:.4f}\n"
-        f"  MACRO: loss={macro['loss']:.4f} top1={macro['top1_acc']:.4f} "
-        f"hold={macro['hold_acc']:.4f}",
+        f"split={report['split']} charts={summary_micro['n_charts']} "
+        f"steps={summary_micro['n_steps']}",
         flush=True,
     )
+    if "eval" in report:
+        micro = report["eval"]["micro"]
+        macro = report["eval"]["macro"]
+        print(
+            f"  MICRO: loss={micro['loss']:.4f} ppl={micro['ppl']:.3f} "
+            f"top1={micro['top1_acc']:.4f} top2={micro['top2_acc']:.4f} "
+            f"hold={micro['hold_acc']:.4f} jump={micro['jump_acc']:.4f} "
+            f"dist={micro['arrow_dist_match']:.4f}\n"
+            f"  MACRO: loss={macro['loss']:.4f} top1={macro['top1_acc']:.4f} "
+            f"hold={macro['hold_acc']:.4f}",
+            flush=True,
+        )
     if "k4_tta" in report:
         km = report["k4_tta"]["micro"]
         k_macro = report["k4_tta"]["macro"]
+        if "eval" in report:
+            base_k = report["eval"]["micro"]
+            loss_delta = f" ({km['loss'] - base_k['loss']:+.4f})"
+            t1_delta = f" ({km['top1_acc'] - base_k['top1_acc']:+.4f})"
+        else:
+            loss_delta = ""
+            t1_delta = ""
         print(
-            f"  K4-TTA MICRO: loss={km['loss']:.4f} ({km['loss'] - micro['loss']:+.4f}) "
-            f"ppl={km['ppl']:.3f} top1={km['top1_acc']:.4f} "
-            f"({km['top1_acc'] - micro['top1_acc']:+.4f}) "
+            f"  K4-TTA MICRO: loss={km['loss']:.4f}{loss_delta} "
+            f"ppl={km['ppl']:.3f} top1={km['top1_acc']:.4f}{t1_delta} "
             f"top2={km['top2_acc']:.4f} hold={km['hold_acc']:.4f} "
             f"jump={km['jump_acc']:.4f} dist={km['arrow_dist_match']:.4f}\n"
             f"  K4-TTA MACRO: loss={k_macro['loss']:.4f} top1={k_macro['top1_acc']:.4f} "
             f"hold={k_macro['hold_acc']:.4f}",
             flush=True,
         )
+    fallback_m = report.get("eval", report.get("k4_tta", {})).get(
+        "micro", summary_micro
+    )
     for label, key, base_m in (
-        ("OOF META-ROUTER", "oof_meta_router", micro),
+        ("OOF META-ROUTER", "oof_meta_router", fallback_m),
         (
             "K4-TTA OOF META-ROUTER",
             "k4_tta_oof_meta_router",
-            report.get("k4_tta", {}).get("micro", micro),
+            report.get("k4_tta", {}).get("micro", fallback_m),
         ),
     ):
         if key in report:

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import gc
 import json
 import math
 import pathlib
@@ -25,7 +26,6 @@ from typing import Any
 
 import numpy as np
 import torch
-from torch import nn
 
 from stepcovnet import runtime, wsl_gpu
 
@@ -99,6 +99,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--device", default="auto")
     parser.add_argument(
+        "--no_amp",
+        action="store_true",
+        default=False,
+        help="Disable CUDA autocast (bf16/fp16) and evaluate in full fp32.",
+    )
+    parser.add_argument(
         "--max_charts",
         type=int,
         default=None,
@@ -161,43 +167,25 @@ def _dataset_cache_key(
     )
 
 
-def _load_aligned_charts(
-    experiments: Sequence[config.SelectionExperimentConfig],
-    *,
-    split: str,
-    override_ds: config.SelectionDatasetConfig | None = None,
-    max_charts: int | None = None,
-) -> list[list[datasets.SelectionChart]]:
-    """Load and verify aligned split charts across all teacher models."""
-    cache: dict[tuple[Any, ...], list[datasets.SelectionChart]] = {}
-    charts_by_model: list[list[datasets.SelectionChart]] = []
-    for exp in experiments:
-        eff_ds = _override_corpus_fields(exp.dataset, override_ds)
-        key = _dataset_cache_key(eff_ds, split)
-        if key not in cache:
-            loaded = datasets.load_selection_split(eff_ds, split=split)
-            if max_charts is not None and max_charts > 0:
-                loaded = loaded[: int(max_charts)]
-            cache[key] = loaded
-        charts_by_model.append(cache[key])
-
-    n_charts = len(charts_by_model[0])
-    ref_charts = charts_by_model[0]
-    for m_idx, m_charts in enumerate(charts_by_model[1:], start=1):
-        if len(m_charts) != n_charts:
+def _validate_aligned_charts(
+    ref_charts: Sequence[datasets.SelectionChart],
+    cur_charts: Sequence[datasets.SelectionChart],
+    model_idx: int,
+) -> None:
+    """Ensure ``cur_charts`` matches ``ref_charts`` in count, steps, and targets."""
+    if len(cur_charts) != len(ref_charts):
+        raise ValueError(
+            f"Checkpoint {model_idx} loaded {len(cur_charts)} charts vs "
+            f"checkpoint 0's {len(ref_charts)}"
+        )
+    for c_idx, (c_ref, c_cur) in enumerate(zip(ref_charts, cur_charts, strict=True)):
+        if c_ref.n_steps != c_cur.n_steps or not np.array_equal(
+            c_ref.arrow_codes, c_cur.arrow_codes
+        ):
             raise ValueError(
-                f"Checkpoint {m_idx} loaded {len(m_charts)} charts vs "
-                f"checkpoint 0's {n_charts}"
+                f"Chart mismatch at index {c_idx} between checkpoint 0 "
+                f"({c_ref.song_key}) and checkpoint {model_idx} ({c_cur.song_key})"
             )
-        for c_idx, (c_ref, c_cur) in enumerate(zip(ref_charts, m_charts, strict=True)):
-            if c_ref.n_steps != c_cur.n_steps or not np.array_equal(
-                c_ref.arrow_codes, c_cur.arrow_codes
-            ):
-                raise ValueError(
-                    f"Chart mismatch at index {c_idx} between checkpoint 0 "
-                    f"({c_ref.song_key}) and checkpoint {m_idx} ({c_cur.song_key})"
-                )
-    return charts_by_model
 
 
 def _logits_to_probs(logits: np.ndarray, *, temperature: float = 1.0) -> np.ndarray:
@@ -290,8 +278,13 @@ def cache_selection_teacher_logits(
     temperature: float = 1.0,
     device: str | torch.device = "auto",
     max_charts: int | None = None,
+    use_amp: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate teacher checkpoints (with optional K4-TTA) and write KD bundle.
+    """Evaluate teacher checkpoints one at a time (model-major) and write KD bundle.
+
+    Streams one checkpoint onto ``device`` at a time, accumulates weighted
+    float32 probabilities (or logits) across charts, and frees model memory
+    before loading the next checkpoint to avoid multi-model OOM.
 
     Args:
         checkpoint_paths: One or more Stage-2 selection ``.pt`` checkpoints.
@@ -305,6 +298,8 @@ def cache_selection_teacher_logits(
         temperature: Positive temperature applied to teacher logits.
         device: Target device (``"auto"``, ``"cuda"``, ``"cpu"``).
         max_charts: Optional cap on evaluated charts.
+        use_amp: Enable CUDA autocast (``bf16``/``fp16``) during inference;
+            set False for exact fp32 parity.
 
     Returns:
         Summary dictionary with bundle path, size, chart/step counts, and
@@ -332,25 +327,87 @@ def cache_selection_teacher_logits(
     target_device = (
         runtime.resolve_device(device) if isinstance(device, str) else device
     )
-    loaded: list[tuple[nn.Module, config.SelectionExperimentConfig]] = [
-        models.load_selection_checkpoint(p, device=target_device)[:2]
-        for p in checkpoint_paths
-    ]
+    amp_dtype = (
+        runtime.resolve_amp_dtype("auto", target_device)
+        if (use_amp and target_device.type == "cuda")
+        else None
+    )
     override_ds: config.SelectionDatasetConfig | None = None
     if str(dataset_config_path).strip():
         override_ds = config.SelectionExperimentConfig.from_json(
             dataset_config_path
         ).dataset
 
-    charts_by_model = _load_aligned_charts(
-        [exp for _, exp in loaded],
-        split=split,
-        override_ds=override_ds,
-        max_charts=max_charts,
-    )
+    chart_cache: dict[tuple[Any, ...], list[datasets.SelectionChart]] = {}
+    ref_charts: list[datasets.SelectionChart] = []
+    accum: list[np.ndarray] = []
+
+    for m_idx, ckpt_path in enumerate(checkpoint_paths):
+        mdl, exp, _ = models.load_selection_checkpoint(ckpt_path, device=target_device)
+        eff_ds = _override_corpus_fields(exp.dataset, override_ds)
+        cache_key = _dataset_cache_key(eff_ds, split)
+        if cache_key not in chart_cache:
+            loaded_charts = datasets.load_selection_split(eff_ds, split=split)
+            if max_charts is not None and max_charts > 0:
+                loaded_charts = loaded_charts[: int(max_charts)]
+            chart_cache[cache_key] = loaded_charts
+        m_charts = chart_cache[cache_key]
+
+        if m_idx == 0:
+            ref_charts = m_charts
+            seen_keys: set[tuple[str, str]] = set()
+            for ch in ref_charts:
+                if ch.n_steps == 0:
+                    accum.append(
+                        np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+                    )
+                    continue
+                key = (ch.song_key, ch.difficulty)
+                if key in seen_keys:
+                    raise ValueError(
+                        f"Duplicate chart key {key!r} encountered when caching KD bundle"
+                    )
+                seen_keys.add(key)
+                accum.append(
+                    np.zeros((ch.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
+                )
+        else:
+            _validate_aligned_charts(ref_charts, m_charts, m_idx)
+
+        weight_m = float(norm_weights[m_idx])
+        with torch.inference_mode(), runtime.autocast_context(target_device, amp_dtype):
+            for c_idx, ch in enumerate(m_charts):
+                if ch.n_steps == 0:
+                    continue
+                if k4_tta:
+                    logits_m = evaluation.predict_chart_logits_k4_tta(
+                        mdl,
+                        ch,
+                        exp,
+                        device=target_device,
+                        blend_mode=blend_mode,
+                    )
+                else:
+                    logits_m = evaluation.predict_chart_logits(
+                        mdl,
+                        ch,
+                        exp,
+                        device=target_device,
+                        mirror_mode=0,
+                    )
+                if blend_mode == "probs":
+                    accum[c_idx] += weight_m * _logits_to_probs(
+                        logits_m, temperature=1.0
+                    )
+                else:
+                    accum[c_idx] += weight_m * logits_m.astype(np.float32, copy=False)
+
+        del mdl
+        gc.collect()
+        if target_device.type == "cuda":
+            torch.cuda.empty_cache()
 
     entries: list[tuple[str, str, np.ndarray | None, np.ndarray]] = []
-    seen_keys: set[tuple[str, str]] = set()
     total_steps = 0.0
     total_loss_sum = 0.0
     total_top1_hits = 0.0
@@ -358,44 +415,13 @@ def cache_selection_teacher_logits(
     total_hold = 0.0
     total_hold_hits = 0.0
 
-    ref_charts = charts_by_model[0]
     for c_idx, ref_chart in enumerate(ref_charts):
         if ref_chart.n_steps == 0:
             continue
-        key = (ref_chart.song_key, ref_chart.difficulty)
-        if key in seen_keys:
-            raise ValueError(
-                f"Duplicate chart key {key!r} encountered when caching KD bundle"
-            )
-        seen_keys.add(key)
-
-        per_model_logits: list[np.ndarray] = []
-        for m_idx, (mdl, exp) in enumerate(loaded):
-            ch = charts_by_model[m_idx][c_idx]
-            if k4_tta:
-                logits_m = evaluation.predict_chart_logits_k4_tta(
-                    mdl,
-                    ch,
-                    exp,
-                    device=target_device,
-                    blend_mode=blend_mode,
-                )
-            else:
-                logits_m = evaluation.predict_chart_logits(
-                    mdl,
-                    ch,
-                    exp,
-                    device=target_device,
-                    mirror_mode=0,
-                )
-            per_model_logits.append(logits_m)
-
         blended_logits = (
-            per_model_logits[0]
-            if len(per_model_logits) == 1
-            else evaluation.blend_selection_logits(
-                per_model_logits, norm_weights, mode=blend_mode
-            )
+            np.log(np.clip(accum[c_idx], 1e-12, None)).astype(np.float32)
+            if blend_mode == "probs"
+            else accum[c_idx]
         )
         scores = evaluation.score_chart_logits(blended_logits, ref_chart.arrow_codes)
         total_steps += scores["n_steps"]
@@ -426,6 +452,7 @@ def cache_selection_teacher_logits(
         "weights": list(norm_weights),
         "blend_mode": blend_mode,
         "k4_tta": bool(k4_tta),
+        "amp": str(amp_dtype) if amp_dtype is not None else "fp32",
         "split": split,
         "top_k": k_val,
         "temperature": temp,
@@ -463,6 +490,7 @@ def main(argv: list[str] | None = None) -> int:
         temperature=args.temperature,
         device=args.device,
         max_charts=args.max_charts,
+        use_amp=not bool(args.no_amp),
     )
     tm = report["teacher_micro"]
     mb = report["bytes"] / (1024.0 * 1024.0)
