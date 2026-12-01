@@ -13,11 +13,14 @@ import zipfile
 import gdown
 
 # Paste Google Drive file ID or full share link below; leave empty to require explicit path.
-DEFAULT_ONSET_DRIVE_ID: str = "https://drive.google.com/file/d/1p95pj6oJhXS9A60BXsLOl-q6TSht71GY/view?usp=drive_link"
-DEFAULT_ARROW_DRIVE_ID: str = "https://drive.google.com/file/d/1DQbvIrYEBGb7zs_CMxlAPGC_mttqVQPH/view?usp=drive_link"
+# Pure-Pad Stage-1 ITGPT-MERT Arm 1 (hold-calibrated, 94v F1@0.50 = 0.7995)
+DEFAULT_ONSET_DRIVE_ID: str = "https://drive.google.com/file/d/1ajjyGgjfRFP8GK-NtNfw2P47ZRqIEQxR/view?usp=drive_link"
+# Stage-2 DDCL-XL Motif v2 + MERT-Accent (D7-XL, 94v Top-1 = 0.6520)
+DEFAULT_ARROW_DRIVE_ID: str = "https://drive.google.com/file/d/1kPxAcG9IgnZjbgH438drg03fkyNrTgMK/view?usp=drive_link"
 
-_ONSET_FILENAME = "onset.pt"
-_ARROW_FILENAME = "arrow.pt"
+_ONSET_FILENAME = "onset_allpad_arm1.pt"
+_ARROW_FILENAME = "arrow_d7xl_motifv2.pt"
+_LEGACY_CACHE_FILENAMES = ("onset.pt", "arrow.pt")
 
 
 def _extract_drive_file_id(url_or_id: str) -> str:
@@ -202,10 +205,11 @@ def clear_model_cache() -> None:
     """Remove cached onset and arrow model files from the default models directory.
 
     Does nothing if the cache directory or files do not exist. Only deletes the
-    known .pt files, not other contents of the directory.
+    known default .pt filenames (current and legacy), not other contents of the
+    directory.
     """
     default_dir = get_default_models_dir()
-    for name in (_ONSET_FILENAME, _ARROW_FILENAME):
+    for name in (_ONSET_FILENAME, _ARROW_FILENAME, *_LEGACY_CACHE_FILENAMES):
         path = default_dir / name
         if path.is_file():
             path.unlink(missing_ok=True)

@@ -158,7 +158,7 @@ def _run_generation(
             onset_model = beat_tracking.load_onset_model_auto(onset_path)
         else:
             onset_model = trainers.load_onset_model(onset_path)
-        arrow_model = trainers.load_arrow_model(arrow_path)
+        arrow_model = generator.load_arrow_model_auto(arrow_path)
         output_data = generator.generate_output_data(
             audio_path=audio_path,
             song_title=song_title,

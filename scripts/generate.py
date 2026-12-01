@@ -176,7 +176,7 @@ PARSER.add_argument(
 PARSER.add_argument(
     "--selection_temperature",
     type=float,
-    default=1.0,
+    default=0.9,
     help="Sampling temperature for Stage-2 selection models.",
 )
 PARSER.add_argument(

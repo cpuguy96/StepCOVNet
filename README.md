@@ -86,7 +86,7 @@ Or download the pre-built Windows app: [generate_ui.zip (Google Drive)](https://
 | `--mert_cache` / `--no-mert_cache` | Cache extracted MERT audio features by SHA-256 hash (enabled by default) |
 | `--use_post_processing` | Peak-picking post-processing for legacy dense onset models (default `False`) |
 | `--selection_greedy` | Use greedy argmax decoding instead of nucleus sampling |
-| `--selection_temperature` | Sampling temperature for arrow selection (default `1.0`) |
+| `--selection_temperature` | Sampling temperature for arrow selection (default `0.9`) |
 | `--selection_top_p` | Nucleus sampling `top_p` threshold (default `0.9`) |
 | `--selection_rep_penalty` | Repetition penalty factor during arrow decoding (default `1.07`) |
 | `--seed` | Random seed for reproducible generation (default `42`) |

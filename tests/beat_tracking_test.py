@@ -564,8 +564,8 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                     return_value=mock.Mock(),
                 ),
                 mock.patch.object(
-                    generate_ui_script.trainers,
-                    "load_arrow_model",
+                    generate_ui_script.generator,
+                    "load_arrow_model_auto",
                     return_value=mock.Mock(),
                 ),
                 mock.patch.object(
@@ -969,8 +969,8 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                     return_value=mock.Mock(),
                 ),
                 mock.patch.object(
-                    generate_ui_script.trainers,
-                    "load_arrow_model",
+                    generate_ui_script.generator,
+                    "load_arrow_model_auto",
                     return_value=mock.Mock(),
                 ),
                 mock.patch.object(
@@ -1383,8 +1383,8 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                     return_value=mock.Mock(),
                 ),
                 mock.patch.object(
-                    generate_ui_script.trainers,
-                    "load_arrow_model",
+                    generate_ui_script.generator,
+                    "load_arrow_model_auto",
                     return_value=mock.Mock(),
                 ),
                 mock.patch.object(

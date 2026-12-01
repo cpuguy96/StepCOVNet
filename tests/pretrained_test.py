@@ -215,6 +215,39 @@ class ResolveOnsetModelPathTest(unittest.TestCase):
                     result = pretrained.resolve_onset_model_path(empty)
                     self.assertEqual(result, str(cached))
 
+    def test_legacy_cached_onset_does_not_skip_versioned_download(self):
+        """Stale legacy onset.pt in cache does not satisfy versioned resolution."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = pathlib.Path(tmpdir)
+            (cache_dir / "onset.pt").write_text("stale")
+            with (
+                mock.patch.object(
+                    pretrained,
+                    "get_default_models_dir",
+                    return_value=cache_dir,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    pretrained,
+                    "DEFAULT_ONSET_DRIVE_ID",
+                    "test_drive_id_123",
+                ),
+                mock.patch.object(
+                    pretrained.gdown, "download", autospec=True
+                ) as mock_download,
+            ):
+
+                def create_zip_with_checkpoint(url, output, **kwargs):
+                    with zipfile.ZipFile(output, "w") as zf:
+                        zf.writestr("model.pt", b"fresh_onset")
+
+                mock_download.side_effect = create_zip_with_checkpoint
+                result = pretrained.resolve_onset_model_path(None)
+            expected = cache_dir / pretrained._ONSET_FILENAME
+            self.assertEqual(result, str(expected))
+            self.assertEqual(expected.read_bytes(), b"fresh_onset")
+            mock_download.assert_called_once()
+
     def test_download_fails_to_create_zip_raises_runtimeerror(self):
         """When Drive ID is set but gdown does not create the zip, raises RuntimeError."""
         with (
@@ -318,6 +351,72 @@ class ResolveArrowModelPathTest(unittest.TestCase):
             self.assertIn("arrow_id_456", call_args[0])
             self.assertTrue(call_args[1].endswith("_download.zip"))
 
+    def test_legacy_cached_onset_does_not_skip_versioned_download(self):
+        """Stale legacy onset.pt in cache does not satisfy versioned resolution."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = pathlib.Path(tmpdir)
+            (cache_dir / "onset.pt").write_text("stale")
+            with (
+                mock.patch.object(
+                    pretrained,
+                    "get_default_models_dir",
+                    return_value=cache_dir,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    pretrained,
+                    "DEFAULT_ONSET_DRIVE_ID",
+                    "test_drive_id_123",
+                ),
+                mock.patch.object(
+                    pretrained.gdown, "download", autospec=True
+                ) as mock_download,
+            ):
+
+                def create_zip_with_checkpoint(url, output, **kwargs):
+                    with zipfile.ZipFile(output, "w") as zf:
+                        zf.writestr("model.pt", b"fresh_onset")
+
+                mock_download.side_effect = create_zip_with_checkpoint
+                result = pretrained.resolve_onset_model_path(None)
+            expected = cache_dir / pretrained._ONSET_FILENAME
+            self.assertEqual(result, str(expected))
+            self.assertEqual(expected.read_bytes(), b"fresh_onset")
+            mock_download.assert_called_once()
+
+    def test_legacy_cached_arrow_does_not_skip_versioned_download(self):
+        """Stale legacy arrow.pt in cache does not satisfy versioned resolution."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_dir = pathlib.Path(tmpdir)
+            (cache_dir / "arrow.pt").write_text("stale")
+            with (
+                mock.patch.object(
+                    pretrained,
+                    "get_default_models_dir",
+                    return_value=cache_dir,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    pretrained,
+                    "DEFAULT_ARROW_DRIVE_ID",
+                    "arrow_id_456",
+                ),
+                mock.patch.object(
+                    pretrained.gdown, "download", autospec=True
+                ) as mock_download,
+            ):
+
+                def create_zip_with_checkpoint(url, output, **kwargs):
+                    with zipfile.ZipFile(output, "w") as zf:
+                        zf.writestr("arrow.pt", b"fresh_arrow")
+
+                mock_download.side_effect = create_zip_with_checkpoint
+                result = pretrained.resolve_arrow_model_path(None)
+            expected = cache_dir / pretrained._ARROW_FILENAME
+            self.assertEqual(result, str(expected))
+            self.assertEqual(expected.read_bytes(), b"fresh_arrow")
+            mock_download.assert_called_once()
+
     def test_download_fails_to_create_zip_raises_runtimeerror(self):
         """When Drive ID is set but gdown does not create the zip, raises RuntimeError."""
         with (
@@ -343,13 +442,18 @@ class ClearModelCacheTest(unittest.TestCase):
     """Tests for clear_model_cache."""
 
     def test_removes_cached_onset_and_arrow_files(self):
-        """When both cached files exist, both are removed."""
+        """When both current and legacy cached files exist, all known default files are removed."""
         with tempfile.TemporaryDirectory() as tmpdir:
             cache_dir = pathlib.Path(tmpdir)
             onset_path = cache_dir / pretrained._ONSET_FILENAME
             arrow_path = cache_dir / pretrained._ARROW_FILENAME
+            legacy_paths = [
+                cache_dir / name for name in pretrained._LEGACY_CACHE_FILENAMES
+            ]
             onset_path.write_text("onset")
             arrow_path.write_text("arrow")
+            for legacy_path in legacy_paths:
+                legacy_path.write_text("legacy")
             with mock.patch.object(
                 pretrained,
                 "get_default_models_dir",
@@ -359,6 +463,8 @@ class ClearModelCacheTest(unittest.TestCase):
                 pretrained.clear_model_cache()
             self.assertFalse(onset_path.exists())
             self.assertFalse(arrow_path.exists())
+            for legacy_path in legacy_paths:
+                self.assertFalse(legacy_path.exists())
 
     def test_no_error_when_cache_dir_missing(self):
         """When cache directory does not exist, no error (get_default_models_dir still returns path)."""
@@ -387,7 +493,7 @@ class ClearModelCacheTest(unittest.TestCase):
             self.assertEqual(list(cache_dir.iterdir()), [])
 
     def test_removes_only_known_checkpoint_files(self):
-        """Only onset.pt and arrow.pt are removed; other files are left."""
+        """Only known default checkpoint filenames are removed; other files are left."""
         with tempfile.TemporaryDirectory() as tmpdir:
             cache_dir = pathlib.Path(tmpdir)
             (cache_dir / pretrained._ONSET_FILENAME).write_text("x")

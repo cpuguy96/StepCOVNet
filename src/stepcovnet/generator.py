@@ -1197,7 +1197,7 @@ def generate_output_data(
     | None = None,
     use_mert_cache: bool = True,
     selection_greedy: bool = False,
-    selection_temperature: float = 1.0,
+    selection_temperature: float = 0.9,
     selection_top_p: float = 0.9,
     selection_kind_preserving_top_p: bool = True,
     selection_hold_bias: float = 0.0,
