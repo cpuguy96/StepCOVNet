@@ -700,12 +700,17 @@ def train_selection(
     use_ddc_step_mert = bool(
         (not is_ddcl) and (not is_itgpt) and mc_cfg.use_ddc_step_mert
     )
+    pool_seq_mert = bool(
+        is_itgpt
+        and mc_cfg.use_mert_attack_sustain
+        and ds_cfg.audio_feature_type == constants.AUDIO_TYPE_MERT
+    )
     include_seq_audio = bool(is_itgpt or use_ddc_step_mert)
     include_motif_v3 = config.uses_motif_v3(ds_cfg, mc_cfg)
     motif_v3_k = config.effective_motif_top_k(ds_cfg, mc_cfg)
     include_ddcl_pooled = bool(
         ds_cfg.audio_feature_type == constants.AUDIO_TYPE_MERT
-        and (is_ddcl or use_ddc_step_mert)
+        and (is_ddcl or use_ddc_step_mert or pool_seq_mert)
     )
     datasets.precompute_selection_aux(
         train_charts,
@@ -740,9 +745,18 @@ def train_selection(
     runtime.prepare_model_for_tpu(model, target_device)
     model.to(target_device)
 
-    train_model = runtime.compile_for_device(
-        model, target_device, enable=bool(compile_model)
-    )
+    eff_compile = bool(compile_model or run_cfg.compile_model)
+    try:
+        train_model = runtime.compile_for_device(
+            model, target_device, enable=eff_compile
+        )
+    except (RuntimeError, TypeError) as exc:
+        print(
+            f"[WARN] torch.compile failed on {target_device}; "
+            f"falling back to eager ({exc})",
+            flush=True,
+        )
+        train_model = model
     eval_model = (
         runtime.compile_for_device(model, target_device)
         if is_tpu
@@ -876,7 +890,7 @@ def train_selection(
                 is_ddcl=is_ddcl,
                 include_future_rhythm=mc_cfg.use_ddcl_future_rhythm,
                 include_step_audio=include_seq_audio,
-                pool_step_mert=use_ddc_step_mert,
+                pool_step_mert=bool(use_ddc_step_mert or pool_seq_mert),
                 teacher_bundle=teacher_bundle,
                 include_motif_v3=include_motif_v3,
                 motif_v3_top_k=motif_v3_k,

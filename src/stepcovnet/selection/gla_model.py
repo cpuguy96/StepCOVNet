@@ -19,6 +19,7 @@ Provides:
 
 from __future__ import annotations
 
+import contextlib
 import math
 from typing import Any
 
@@ -226,11 +227,33 @@ class ChunkedGatedLinearAttention(nn.Module):
         self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
         self.out_drop = nn.Dropout(float(dropout))
 
+    @staticmethod
+    def _resolve_scan_mode(x: torch.Tensor) -> tuple[str, bool, torch.dtype]:
+        dev_type = (
+            x.device.type if x.device.type in ("cuda", "cpu", "tpu", "xla") else "cpu"
+        )
+        ac_enabled = torch.is_autocast_enabled(dev_type)
+        ac_dtype = torch.get_autocast_dtype(dev_type) if ac_enabled else x.dtype
+        is_fp16 = bool(
+            (ac_enabled and ac_dtype == torch.float16)
+            or (not ac_enabled and x.dtype == torch.float16)
+        )
+        is_bf16 = bool(
+            (not is_fp16)
+            and (
+                (ac_enabled and ac_dtype == torch.bfloat16)
+                or (not ac_enabled and x.dtype == torch.bfloat16)
+            )
+        )
+        compute_dtype = torch.bfloat16 if is_bf16 else torch.float32
+        return dev_type, is_fp16, compute_dtype
+
     def _prep(
         self,
         x: torch.Tensor,
         *,
         valid_mask: torch.Tensor | None = None,
+        qkv_dtype: torch.dtype = torch.float32,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         b, seq_len, _ = x.shape
         q = self.q_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
@@ -241,9 +264,14 @@ class ChunkedGatedLinearAttention(nn.Module):
             .view(b, seq_len, self.n_heads, self.head_dim)
             .transpose(1, 2)
         )
-        q = q.float() * (float(self.head_dim) ** -0.5)
-        k = k.float()
-        v = v.float()
+        scale = float(self.head_dim) ** -0.5
+        q = (
+            (q.to(qkv_dtype) * scale)
+            if qkv_dtype == torch.bfloat16
+            else (q.float() * scale)
+        )
+        k = k.to(qkv_dtype)
+        v = v.to(qkv_dtype)
         if valid_mask is not None:
             vm = valid_mask.to(torch.bool).view(b, 1, seq_len, 1)
             k = k.masked_fill(~vm, 0.0)
@@ -284,22 +312,29 @@ class ChunkedGatedLinearAttention(nn.Module):
     ) -> torch.Tensor:
         """Exact step-by-step ``O(L)`` recurrent pass for parity verification."""
         b, seq_len, _ = x.shape
-        q, k, v, log_a = self._prep(x, valid_mask=valid_mask)
-        # Keep linear-attention matmuls strictly in fp32 so AMP fp16 never downcasts state/KV.
-        with torch.amp.autocast(device_type=x.device.type, enabled=False):
-            q = q.float()
-            k = k.float()
-            v = v.float()
-            log_a = log_a.float()
-            state = q.new_zeros(b, self.n_heads, self.head_dim, self.head_dim)
+        dev_type, is_fp16, compute_dtype = self._resolve_scan_mode(x)
+        q, k, v, log_a = self._prep(x, valid_mask=valid_mask, qkv_dtype=compute_dtype)
+        # Keep fp16 autocast off for kv/exp, while accumulating bf16/fp32 state in fp32.
+        scan_cm = (
+            torch.amp.autocast(device_type=dev_type, enabled=False)
+            if is_fp16
+            else contextlib.nullcontext()
+        )
+        with scan_cm:
+            state = q.new_zeros(
+                b, self.n_heads, self.head_dim, self.head_dim, dtype=torch.float32
+            )
             outs: list[torch.Tensor] = []
             for t in range(seq_len):
                 a_t = torch.exp(log_a[:, :, t, :])
                 kv_t = torch.matmul(
                     k[:, :, t, :].unsqueeze(-1), v[:, :, t, :].unsqueeze(-2)
-                )
-                state = state * a_t.unsqueeze(-1) + kv_t
-                o_t = torch.matmul(q[:, :, t, :].unsqueeze(-2), state).squeeze(-2)
+                ).float()
+                with torch.amp.autocast(device_type=dev_type, enabled=False):
+                    state = state * a_t.unsqueeze(-1) + kv_t
+                    o_t = torch.matmul(
+                        q[:, :, t, :].float().unsqueeze(-2), state
+                    ).squeeze(-2)
                 outs.append(o_t)
             o = torch.stack(outs, dim=2)
         return self._finish_output(o, x)
@@ -316,14 +351,16 @@ class ChunkedGatedLinearAttention(nn.Module):
             return x
         c = self.chunk_size
         pad = (c - (seq_len % c)) % c
-        q, k, v, log_a = self._prep(x, valid_mask=valid_mask)
-        # Keep midpoint-anchored exp(±30) matmuls and chunk scans strictly in fp32
-        # so AMP fp16 never overflows torch.matmul (which autocast otherwise downcasts).
-        with torch.amp.autocast(device_type=x.device.type, enabled=False):
-            q = q.float()
-            k = k.float()
-            v = v.float()
-            log_a = log_a.float()
+        dev_type, is_fp16, compute_dtype = self._resolve_scan_mode(x)
+        q, k, v, log_a = self._prep(x, valid_mask=valid_mask, qkv_dtype=compute_dtype)
+        # Disable autocast only for fp16 (to prevent exp(±30) overflow), allowing native
+        # bf16 tensor-core intra-chunk matmuls while keeping inter-chunk state scan in fp32.
+        intra_cm = (
+            torch.amp.autocast(device_type=dev_type, enabled=False)
+            if is_fp16
+            else contextlib.nullcontext()
+        )
+        with intra_cm:
             if pad > 0:
                 q = nn_func.pad(q, (0, 0, 0, pad))
                 k = nn_func.pad(k, (0, 0, 0, pad))
@@ -336,30 +373,42 @@ class ChunkedGatedLinearAttention(nn.Module):
             vc = v.view(b, self.n_heads, n_chunks, c, self.head_dim)
             lac = log_a.view(b, self.n_heads, n_chunks, c, self.head_dim)
 
-            # Midpoint-anchored cumulative decay keeps exponents bounded in fp32.
-            g_cum = torch.cumsum(lac, dim=3)
-            g_mid = g_cum[:, :, :, c // 2 : c // 2 + 1, :].detach()
-            q_scaled = qc * torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
-            k_scaled = kc * torch.exp((g_mid - g_cum).clamp(-30.0, 30.0))
+            # Midpoint-anchored exp(±30) q_scaled @ k_scaled stays fp32 so 7-bit bf16
+            # mantissas never suffer ±exp(16) cancellation; bounded-decay matmuls
+            # (o_intra, kv_chunk) use native bf16 tensor cores when outer autocast is bf16.
+            with torch.amp.autocast(device_type=dev_type, enabled=False):
+                qc_f = qc.float()
+                kc_f = kc.float()
+                g_cum = torch.cumsum(lac, dim=3)
+                g_mid = g_cum[:, :, :, c // 2 : c // 2 + 1, :].detach()
+                q_scaled = qc_f * torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
+                k_scaled = kc_f * torch.exp((g_mid - g_cum).clamp(-30.0, 30.0))
+                tril = torch.tril(torch.ones((c, c), device=x.device, dtype=torch.bool))
+                attn_intra = torch.matmul(q_scaled, k_scaled.transpose(-2, -1))
+                attn_intra = attn_intra.masked_fill(~tril.view(1, 1, 1, c, c), 0.0)
+                g_end = g_cum[:, :, :, -1, :]
+                k_decay = kc_f * torch.exp(
+                    (g_end.unsqueeze(3) - g_cum).clamp(min=-60.0)
+                )
+                q_decay_f = qc_f * torch.exp(g_cum.clamp(min=-60.0))
+                chunk_decay = torch.exp(g_end.clamp(min=-60.0))
 
-            tril = torch.tril(torch.ones((c, c), device=x.device, dtype=torch.bool))
-            attn_intra = torch.matmul(q_scaled, k_scaled.transpose(-2, -1))
-            attn_intra = attn_intra.masked_fill(~tril.view(1, 1, 1, c, c), 0.0)
-            o_intra = torch.matmul(attn_intra, vc)
+            o_intra = torch.matmul(attn_intra.to(compute_dtype), vc)
+            kv_chunk = torch.matmul(k_decay.to(compute_dtype).transpose(-2, -1), vc)
 
-            g_end = g_cum[:, :, :, -1, :]
-            k_decay = kc * torch.exp((g_end.unsqueeze(3) - g_cum).clamp(min=-60.0))
-            kv_chunk = torch.matmul(k_decay.transpose(-2, -1), vc)  # (B, H, N, D, D)
-            q_decay = qc * torch.exp(g_cum.clamp(min=-60.0))
-            chunk_decay = torch.exp(g_end.clamp(min=-60.0))
-
-            state = q.new_zeros(b, self.n_heads, self.head_dim, self.head_dim)
+        with torch.amp.autocast(device_type=dev_type, enabled=False):
+            kv_chunk_f = kv_chunk.float()
+            state = q_decay_f.new_zeros(
+                b, self.n_heads, self.head_dim, self.head_dim, dtype=torch.float32
+            )
             inter_outs: list[torch.Tensor] = []
             for ci in range(n_chunks):
-                inter_outs.append(torch.matmul(q_decay[:, :, ci], state))
-                state = state * chunk_decay[:, :, ci].unsqueeze(-1) + kv_chunk[:, :, ci]
+                inter_outs.append(torch.matmul(q_decay_f[:, :, ci], state))
+                state = (
+                    state * chunk_decay[:, :, ci].unsqueeze(-1) + kv_chunk_f[:, :, ci]
+                )
             o_inter = torch.stack(inter_outs, dim=2)
-            o = (o_intra + o_inter).reshape(
+            o = (o_intra.float() + o_inter).reshape(
                 b, self.n_heads, n_chunks * c, self.head_dim
             )[:, :, :seq_len, :]
         return self._finish_output(o, x)

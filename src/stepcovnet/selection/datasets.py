@@ -420,6 +420,20 @@ class SelectionChart:
             return clean
         return corrupt_step_audio(clean, mode, seed=corruption_seed)
 
+    def get_step_mert_attack_sustain(
+        self,
+        *,
+        radius: int = constants.ITGPT_AUDIO_RADIUS,
+        audio_corruption: str = constants.GROUNDING_NONE,
+        corruption_seed: int = 0,
+    ) -> np.ndarray:
+        """Return pre-pooled ``(N, 2, D)`` attack/sustain MERT means, cached per chart."""
+        return self.get_ddcl_mert_pooled(
+            radius=radius,
+            audio_corruption=audio_corruption,
+            corruption_seed=corruption_seed,
+        )
+
     def get_motif_v3_candidates(
         self,
         dataset_config: config.SelectionDatasetConfig,

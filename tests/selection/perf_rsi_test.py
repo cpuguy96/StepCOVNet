@@ -22,6 +22,8 @@ from stepcovnet.selection import (
     config,
     constants,
     datasets,
+    evaluation,
+    gla_model,
     hold_state,
     losses,
     models,
@@ -612,6 +614,195 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
                 trainers.train_selection(exp, device="cpu", precision="fp32")
             self.assertEqual(mock_mark.call_count, 2)
             self.assertTrue(mock_tail_comp.call_args.kwargs.get("enable"))
+
+    def test_pr23_mert_attack_sustain_prepool_gla_bf16_and_compile_model(self) -> None:
+        """Verify PR #23 11->2 MERT pooling parity, GLA bf16/fp16 scan, & compile_model."""
+        # 1) SelectionRunConfig.compile_model round-trip and eager fallback.
+        default_run = config.SelectionRunConfig()
+        self.assertFalse(default_run.compile_model)
+        rt_run = config.SelectionRunConfig.from_dict({"compile_model": True})
+        self.assertTrue(rt_run.compile_model)
+        self.assertTrue(rt_run.as_dict()["compile_model"])
+
+        # 2) GLA chunked vs recurrent parity and finiteness in bf16 + fp16 + causality <= 1e-6.
+        torch.manual_seed(23)
+        gla = gla_model.ChunkedGatedLinearAttention(
+            d_model=32, n_heads=4, chunk_size=8, dropout=0.0
+        ).train()
+        x = torch.randn(2, 19, 32, requires_grad=True)
+        vm = torch.ones((2, 19), dtype=torch.bool)
+        vm[1, 14:] = False
+
+        for amp_dt in (torch.bfloat16, torch.float16):
+            gla.eval()
+            with torch.no_grad(), torch.autocast(device_type="cpu", dtype=amp_dt):
+                y_chunk = gla(x, valid_mask=vm)
+                y_rec = gla.forward_recurrent(x, valid_mask=vm)
+            self.assertTrue(torch.isfinite(y_chunk).all())
+            self.assertTrue(torch.isfinite(y_rec).all())
+            torch.testing.assert_close(
+                y_chunk.float(), y_rec.float(), atol=5e-2, rtol=5e-2
+            )
+            gla.train()
+            x_tr = x.detach().clone().requires_grad_(True)
+            with torch.autocast(device_type="cpu", dtype=amp_dt):
+                loss = gla(x_tr, valid_mask=vm).float().sum()
+            loss.backward()
+            assert x_tr.grad is not None
+            self.assertTrue(torch.isfinite(x_tr.grad).all())
+
+        # Strict <= 1e-6 causality on GLA.
+        gla.eval()
+        x_mut = x.detach().clone()
+        x_mut[:, 9:] = torch.randn(2, 10, 32)
+        with torch.no_grad():
+            y0 = gla(x, valid_mask=vm)
+            ym = gla(x_mut, valid_mask=vm)
+        self.assertLessEqual(float((ym[:, :9] - y0[:, :9]).abs().max().item()), 1e-6)
+
+        # 3) Exact win_len=11 vs pre-pooled win_len=2 parity across all 3 seq families.
+        ds_cfg = config.SelectionDatasetConfig(
+            training_index_path="unused.json",
+            audio_feature_type=constants.AUDIO_TYPE_MERT,
+            audio_radius=5,
+            context_len=12,
+        )
+        b, seq_len, mert_d = 2, 12, 16
+        raw_audio = torch.randn(b, seq_len, 11, mert_d, dtype=torch.float32)
+        mid = 11 // 2
+        pooled_audio = torch.stack(
+            [
+                raw_audio[:, :, : mid + 1, :].mean(dim=2),
+                raw_audio[:, :, mid:, :].mean(dim=2),
+            ],
+            dim=2,
+        )
+        prev_t = torch.randint(0, constants.N_ARROW_CLASSES, (b, seq_len))
+        prev_t[:, 0] = constants.START_TOKEN_ID
+        aux_t = torch.randn(b, seq_len, ds_cfg.aux_dim)
+
+        for mtype in (
+            constants.MODEL_TYPE_ITGPT,
+            constants.MODEL_TYPE_GLA,
+            constants.MODEL_TYPE_K4_GLA,
+        ):
+            torch.manual_seed(71)
+            mc = config.SelectionModelConfig(
+                model_type=mtype,
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                n_pre_cross_layers=1,
+                n_cross_layers=1,
+                n_post_cross_layers=1,
+                n_audio_layers=1,
+                gla_chunk_size=8,
+                gla_local_window=8,
+                gla_local_every=2,
+                mert_dim=mert_d,
+                use_rvq=False,
+                use_mert_attack_sustain=True,
+                dropout_rate=0.0,
+                audio_dropout=0.0,
+            )
+            mdl = models.build_selection_model(
+                config.SelectionExperimentConfig(
+                    dataset=ds_cfg, model=mc, run=default_run
+                )
+            ).eval()
+            with torch.no_grad():
+                out_raw = mdl(prev_t, aux_t, step_audio=raw_audio)["logits"]
+                out_pool = mdl(prev_t, aux_t, step_audio=pooled_audio)["logits"]
+            torch.testing.assert_close(out_pool, out_raw, atol=1e-5, rtol=1e-5)
+
+            with torch.no_grad():
+                out_raw_16 = mdl(prev_t, aux_t, step_audio=raw_audio.half().float())[
+                    "logits"
+                ]
+                out_pool_16 = mdl(
+                    prev_t, aux_t, step_audio=pooled_audio.half().float()
+                )["logits"]
+            torch.testing.assert_close(out_pool_16, out_raw_16, atol=2e-3, rtol=2e-3)
+
+        # 4) sample_sequence_batch, eval, & train_selection compile fallback e2e check.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_tiny_mert_dataset(root, n_steps=10, mert_dim=16)
+            ds_mert = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(idx_path.parent),
+                audio_feature_type=constants.AUDIO_TYPE_MERT,
+                audio_radius=5,
+                context_len=8,
+                mirror_augment=False,
+                mirror_modes=(0,),
+                batch_size=2,
+            )
+            mc_k4 = config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_K4_GLA,
+                d_model=64,
+                n_heads=4,
+                n_layers=2,
+                n_audio_layers=1,
+                gla_chunk_size=8,
+                gla_local_window=8,
+                gla_local_every=2,
+                mert_dim=16,
+                use_rvq=False,
+                use_mert_attack_sustain=True,
+                dropout_rate=0.0,
+                audio_dropout=0.0,
+            )
+            tr_charts = datasets.load_selection_split(ds_mert, split="train")
+            seq_batch = datasets.sample_sequence_batch(
+                tr_charts,
+                ds_mert,
+                np.random.default_rng(7),
+                pool_step_mert=True,
+            )
+            self.assertEqual(seq_batch["step_audio"].shape[2:], (2, 16))
+            cached_as = tr_charts[0].get_step_mert_attack_sustain(radius=5)
+            self.assertEqual(cached_as.shape[1:], (2, 16))
+
+            exp = config.SelectionExperimentConfig(
+                dataset=ds_mert,
+                model=mc_k4,
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                    eval_precision="fp32",
+                    compile_model=True,
+                    model_output_dir=str(root / "k4_compile_fb"),
+                ),
+            )
+            with mock.patch.object(
+                trainers.runtime,
+                "compile_for_device",
+                side_effect=RuntimeError("mock compile fail"),
+            ) as mock_comp:
+                trainers.train_selection(exp, device="cpu", precision="fp32")
+            self.assertTrue(mock_comp.call_args.kwargs.get("enable"))
+
+            reloaded, _, _ = models.load_selection_checkpoint(
+                root / "k4_compile_fb" / "best.pt", device="cpu"
+            )
+            val_charts = datasets.load_selection_split(ds_mert, split="val")
+            rep_pooled = evaluation.evaluate_selection_charts(
+                reloaded, val_charts, exp, device=torch.device("cpu")
+            )
+            with mock.patch.object(
+                evaluation, "_should_pool_seq_mert", return_value=False
+            ):
+                rep_raw = evaluation.evaluate_selection_charts(
+                    reloaded, val_charts, exp, device=torch.device("cpu")
+                )
+            self.assertAlmostEqual(
+                float(rep_pooled["micro"]["loss"]),
+                float(rep_raw["micro"]["loss"]),
+                places=5,
+            )
 
 
 if __name__ == "__main__":

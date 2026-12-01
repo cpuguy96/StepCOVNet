@@ -1939,9 +1939,13 @@ class ItgptSelectionAudioEncoder(nn.Module):
             flat = step_audio.reshape(b * seq_len, int(step_audio.shape[2]), -1)
             if self.use_mert_attack_sustain:
                 win_len = int(flat.shape[1])
-                mid = win_len // 2
-                pre_mean = flat[:, : mid + 1, :].mean(dim=1)
-                post_mean = flat[:, mid:, :].mean(dim=1)
+                if win_len == 2:
+                    pre_mean = flat[:, 0, :]
+                    post_mean = flat[:, 1, :]
+                else:
+                    mid = win_len // 2
+                    pre_mean = flat[:, : mid + 1, :].mean(dim=1)
+                    post_mean = flat[:, mid:, :].mean(dim=1)
                 pooled = torch.cat(
                     [self.mert_norm(pre_mean), self.mert_norm(post_mean)], dim=-1
                 )

@@ -180,16 +180,36 @@ def _to_audio_tensor(
     return dev_t
 
 
+def _should_pool_seq_mert(
+    mc: config.SelectionModelConfig | None,
+    ds: config.SelectionDatasetConfig,
+) -> bool:
+    """Return True when sequence MERT can use pre-pooled ``(N, 2, D)`` frames."""
+    return bool(
+        mc is not None
+        and mc.model_type in _SEQ_ATTN_MODEL_TYPES
+        and mc.use_mert_attack_sustain
+        and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+    )
+
+
 def _gather_itgpt_step_audio(
     chart: datasets.SelectionChart,
     ds: config.SelectionDatasetConfig,
     *,
+    mc: config.SelectionModelConfig | None = None,
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
 ) -> np.ndarray | None:
-    """Load and optionally corrupt ITGPT per-step audio windows for one chart."""
+    """Load and optionally corrupt ITGPT/GLA/K4-GLA per-step audio for one chart."""
     if ds.audio_feature_type == constants.AUDIO_TYPE_NONE:
         return None
+    if _should_pool_seq_mert(mc, ds):
+        return chart.get_step_mert_attack_sustain(
+            radius=ds.audio_radius,
+            audio_corruption=audio_corruption,
+            corruption_seed=corruption_seed,
+        )
     song_audio = chart.load_song_audio()
     assert song_audio is not None
     step_audio_full = datasets.gather_step_audio_windows(
@@ -697,6 +717,7 @@ def predict_chart_logits(
     step_audio_full = _gather_itgpt_step_audio(
         chart,
         ds,
+        mc=mc,
         audio_corruption=audio_corruption,
         corruption_seed=corruption_seed,
     )
@@ -888,6 +909,7 @@ def _predict_chart_logits_k4_with_m0(
                 step_audio_full = _gather_itgpt_step_audio(
                     chart,
                     ds,
+                    mc=mc,
                     audio_corruption=audio_corruption,
                     corruption_seed=corruption_seed,
                 )
@@ -1130,6 +1152,7 @@ def _predict_selection_chart_batch(
                 else _gather_itgpt_step_audio(
                     chart,
                     ds,
+                    mc=mc,
                     audio_corruption=audio_corruption,
                     corruption_seed=c_seed,
                 )
@@ -1473,6 +1496,7 @@ def _dispatch_itgpt_charts_window_batched(
         step_audio_full = _gather_itgpt_step_audio(
             chart,
             ds,
+            mc=mc,
             audio_corruption=audio_corruption,
             corruption_seed=c_seed,
         )
@@ -2374,9 +2398,13 @@ def _init_ensemble_member_state(
         mc.model_type != constants.MODEL_TYPE_DDC or use_ddc_step_mert
     ):
         if (
-            mc.model_type == constants.MODEL_TYPE_DDCL
-            and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
-        ) or use_ddc_step_mert:
+            (
+                mc.model_type == constants.MODEL_TYPE_DDCL
+                and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+            )
+            or use_ddc_step_mert
+            or _should_pool_seq_mert(mc, ds)
+        ):
             step_audio_full = chart.get_ddcl_mert_pooled(radius=ds.audio_radius)
         else:
             song_audio = chart.load_song_audio()
@@ -2799,9 +2827,13 @@ def _prepare_freerun_chart_state(
     step_audio_full: np.ndarray | None = None
     if use_step_audio:
         if (
-            mc.model_type == constants.MODEL_TYPE_DDCL
-            and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
-        ) or use_ddc_step_mert:
+            (
+                mc.model_type == constants.MODEL_TYPE_DDCL
+                and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+            )
+            or use_ddc_step_mert
+            or _should_pool_seq_mert(mc, ds)
+        ):
             step_audio_full = chart.get_ddcl_mert_pooled(radius=ds.audio_radius)
         else:
             song_audio = chart.load_song_audio()

@@ -879,6 +879,8 @@ class SelectionRunConfig:
             (and on the final epoch step); ``1`` preserves per-step sync.
         tpu_compile_step_tail: Optionally ``torch.compile`` the pure-tensor
             loss and K4-RDrop tail on native TPU with eager fallback.
+        compile_model: Enable ``torch.compile`` on the training model when
+            supported (with safe fallback to eager on runtime failure).
     """
 
     epoch: int = 64
@@ -921,6 +923,7 @@ class SelectionRunConfig:
     init_weights_path: str = ""
     tpu_sync_every_steps: int = 1
     tpu_compile_step_tail: bool = False
+    compile_model: bool = False
 
     def __post_init__(self) -> None:
         self.lr_schedule = str(self.lr_schedule).strip().lower()
@@ -1032,6 +1035,7 @@ class SelectionRunConfig:
                 f"tpu_sync_every_steps must be >= 1, got {self.tpu_sync_every_steps}"
             )
         self.tpu_compile_step_tail = bool(self.tpu_compile_step_tail)
+        self.compile_model = bool(self.compile_model)
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize run settings to a JSON-compatible dict.
