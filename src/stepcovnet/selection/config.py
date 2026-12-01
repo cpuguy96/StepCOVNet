@@ -708,7 +708,13 @@ class SelectionRunConfig:
             knowledge distillation loss (``0.0`` disables KD).
         kd_temperature: Softmax temperature ``T > 0`` used for KD KL divergence.
         use_ema: Maintain EMA weights during training.
-        ema_momentum: EMA decay momentum.
+        ema_momentum: EMA decay momentum when ``use_ema=True``.
+        ema_decay: Optional dual-eval EMA decay factor in ``[0, 1)``. When
+            ``> 0.0``, maintains shadow EMA weights updated every optimizer
+            step, evaluates EMA weights alongside raw weights on eval epochs,
+            logs ``ema_val_loss``/``ema_acc``, saves ``best_ema.pt``, and
+            updates ``best.pt``/``best_acc.pt`` whenever raw or EMA sets a
+            new best.
         mixed_precision: Use CUDA autocast (``bf16`` on Ampere+, ``fp16`` on T4).
         seed: Reproducibility seed.
         eval_every_epochs: Run full validation evaluation every N epochs.
@@ -738,6 +744,7 @@ class SelectionRunConfig:
     kd_temperature: float = 1.5
     use_ema: bool = False
     ema_momentum: float = 0.995
+    ema_decay: float = 0.0
     mixed_precision: bool = True
     seed: int = 42
     eval_every_epochs: int = 2
@@ -798,6 +805,9 @@ class SelectionRunConfig:
         self.kd_temperature = float(self.kd_temperature)
         if self.kd_temperature <= 0.0:
             raise ValueError(f"kd_temperature must be > 0, got {self.kd_temperature}")
+        self.ema_decay = float(self.ema_decay)
+        if not 0.0 <= self.ema_decay < 1.0:
+            raise ValueError(f"ema_decay must be in [0, 1), got {self.ema_decay}")
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize run settings to a JSON-compatible dict.

@@ -109,6 +109,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Also evaluate 4-way Klein-4 equivariant TTA averaging across ensemble members.",
     )
     parser.add_argument(
+        "--k4_tta_keep_step0",
+        action="store_true",
+        default=False,
+        help="Preserve canonical m=0 identity logits at step t=0 when --k4_tta is set.",
+    )
+    parser.add_argument(
         "--oof_meta_router",
         action="store_true",
         default=False,
@@ -906,6 +912,7 @@ def _collect_ensemble_chart_logits(
     blend_mode: str,
     device: torch.device,
     k4_tta: bool = False,
+    k4_tta_keep_step0: bool = False,
 ) -> list[list[np.ndarray]]:
     """Run per-chart inference across all ensemble members."""
     ref_charts = charts_by_model[0]
@@ -923,6 +930,7 @@ def _collect_ensemble_chart_logits(
                         exp,
                         device=device,
                         blend_mode=blend_mode,
+                        keep_step0=k4_tta_keep_step0,
                     )
                     if k4_tta
                     else evaluation.predict_chart_logits(
@@ -946,6 +954,7 @@ def evaluate_teacher_forced_ensemble(
     blend_mode: str = "probs",
     device: torch.device,
     k4_tta: bool = False,
+    k4_tta_keep_step0: bool = False,
 ) -> dict[str, Any]:
     """Evaluate weighted teacher-forced ensemble predictions across charts.
 
@@ -957,6 +966,8 @@ def evaluate_teacher_forced_ensemble(
         device: Compute device.
         k4_tta: When True, apply 4-way Klein-4 equivariant TTA averaging per
             member via :func:`evaluation.predict_chart_logits_k4_tta`.
+        k4_tta_keep_step0: Preserve canonical ``m=0`` logits at ``t=0`` when
+            ``k4_tta=True``.
 
     Returns:
         Dictionary with ``micro``, ``macro``, and ``by_difficulty`` metrics.
@@ -968,6 +979,7 @@ def evaluate_teacher_forced_ensemble(
         blend_mode=blend_mode,
         device=device,
         k4_tta=k4_tta,
+        k4_tta_keep_step0=k4_tta_keep_step0,
     )
     blended = [
         (
@@ -1139,6 +1151,7 @@ def evaluate_selection_ensemble(
     freerun_greedy: bool = False,
     freerun_rep_penalty: float = 1.07,
     k4_tta: bool = False,
+    k4_tta_keep_step0: bool = False,
     oof_meta_router: bool = False,
     meta_router_folds: int = 5,
     meta_router_l2: float = 0.01,
@@ -1160,6 +1173,8 @@ def evaluate_selection_ensemble(
         freerun_rep_penalty: ITGPT repetition penalty base during free-run.
         k4_tta: When True, also compute 4-way Klein-4 equivariant TTA ensemble
             metrics under ``report["k4_tta"]``.
+        k4_tta_keep_step0: Preserve canonical ``m=0`` logits at ``t=0`` when
+            ``k4_tta=True``.
         oof_meta_router: When True, also evaluate a song-grouped OOF linear
             soft meta-router under ``report["oof_meta_router"]`` (and
             ``report["k4_tta_oof_meta_router"]`` when ``k4_tta=True``).
@@ -1248,6 +1263,7 @@ def evaluate_selection_ensemble(
                 blend_mode=blend_mode,
                 device=target_device,
                 k4_tta=True,
+                k4_tta_keep_step0=k4_tta_keep_step0,
             )
             blended_k4 = [
                 (
@@ -1278,6 +1294,7 @@ def evaluate_selection_ensemble(
                 blend_mode=blend_mode,
                 device=target_device,
                 k4_tta=True,
+                k4_tta_keep_step0=k4_tta_keep_step0,
             )
     if include_freerun:
         report["freerun_constrained"] = evaluate_freerun_ensemble(
@@ -1316,6 +1333,7 @@ def main(argv: list[str] | None = None) -> int:
         freerun_greedy=args.freerun_greedy,
         freerun_rep_penalty=args.freerun_rep_penalty,
         k4_tta=bool(args.k4_tta),
+        k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
         oof_meta_router=bool(args.oof_meta_router),
         meta_router_folds=args.meta_router_folds,
         meta_router_l2=args.meta_router_l2,
