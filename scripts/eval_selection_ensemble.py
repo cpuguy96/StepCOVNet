@@ -340,6 +340,63 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--top16_cand_mlp_hidden",
+        type=int,
+        default=32,
+        help=(
+            "Hidden width for the MLP branch of --top16_cand_stacker "
+            "(default: 32; 48 recommended with --top16_cand_mlp_cosine)."
+        ),
+    )
+    parser.add_argument(
+        "--top16_cand_mlp_epochs",
+        type=int,
+        default=12,
+        help=(
+            "Training epochs per fold/seed for --top16_cand_stacker neural branches "
+            "(default: 12; 16 recommended with --top16_cand_mlp_cosine)."
+        ),
+    )
+    parser.add_argument(
+        "--top16_cand_mlp_cosine",
+        action="store_true",
+        default=False,
+        help=(
+            "Enable CosineAnnealingLR (eta_min=3e-4) and weight_decay=0.02 in "
+            "--top16_cand_stacker neural branches."
+        ),
+    )
+    parser.add_argument(
+        "--top16_cand_hgb_mode",
+        default="newton_raw",
+        choices=("newton_raw", "sqrth_cal", "grad_cal", "dual_cal"),
+        help=(
+            "HGB stacker mode for --top16_cand_stacker='hgb'/'blend_hgb': "
+            "'newton_raw' (legacy weighted 2nd-order Newton), 'sqrth_cal' (fast "
+            "unweighted sqrt-Hessian target + 2-fold inner (alpha, beta) cal), "
+            "'grad_cal' (fast unweighted gradient target + inner cal), or "
+            "'dual_cal' (0.43*sqrth_cal + 0.57*grad_cal log-prob pool)."
+        ),
+    )
+    parser.add_argument(
+        "--top16_cand_hgb_weight",
+        type=float,
+        default=0.20,
+        help=(
+            "HGB mixture weight in [0, 1] when --top16_cand_stacker='blend_hgb' "
+            "(default: 0.20)."
+        ),
+    )
+    parser.add_argument(
+        "--top16_cand_hgb_geo",
+        action="store_true",
+        default=False,
+        help=(
+            "Use geometric log-prob pooling instead of arithmetic prob pooling "
+            "when mixing blend and HGB in --top16_cand_stacker='blend_hgb'."
+        ),
+    )
+    parser.add_argument(
         "--output_json",
         default="",
         help="Optional path to write the ensemble report JSON.",
@@ -1495,23 +1552,32 @@ VALID_CAND_STACKER_MODES: tuple[str, ...] = (
     "hgb",
     "blend_hgb",
 )
+VALID_CAND_HGB_MODES: tuple[str, ...] = (
+    "newton_raw",
+    "sqrth_cal",
+    "grad_cal",
+    "dual_cal",
+)
 
 
 class _CandTopKStacker(nn.Module):
     """Zero-init candidate-space residual scorer ``alpha * base_lp + delta(xf)``."""
 
-    def __init__(self, feat_dim: int, *, use_mlp: bool = False) -> None:
+    def __init__(
+        self, feat_dim: int, *, use_mlp: bool = False, mlp_hidden: int = 32
+    ) -> None:
         super().__init__()
         self.alpha = nn.Parameter(torch.ones(1, dtype=torch.float32))
         self.lin = nn.Linear(int(feat_dim), 1, bias=False)
         nn.init.zeros_(self.lin.weight)
         self.mlp: nn.Sequential | None = None
         if use_mlp:
+            eff_hidden = max(1, int(mlp_hidden))
             mlp = nn.Sequential(
-                nn.Linear(int(feat_dim), 32),
+                nn.Linear(int(feat_dim), eff_hidden),
                 nn.GELU(),
                 nn.Dropout(0.25),
-                nn.Linear(32, 1),
+                nn.Linear(eff_hidden, 1),
             )
             nn.init.zeros_(mlp[-1].weight)
             nn.init.zeros_(mlp[-1].bias)
@@ -1872,10 +1938,18 @@ def _score_cand_stacker_variant_oof(
     *,
     use_mlp: bool,
     seeds: Sequence[int],
+    mlp_hidden: int = 32,
+    epochs: int = 12,
+    use_cosine: bool = False,
+    weight_decay: float | None = None,
 ) -> np.ndarray:
     """Train song-grouped OOF Top-K candidate stacker (optionally multi-seed)."""
     n_tot, k_val, f_dim = x_cand.shape
     out_lp_all = base_lp_all.copy()
+    eff_epochs = max(1, int(epochs))
+    eff_wd = (
+        (0.02 if use_cosine else 1e-2) if weight_decay is None else float(weight_decay)
+    )
 
     for fold_idx in range(eff_folds):
         tr_idx = np.flatnonzero((fold_of_step != fold_idx) & has_gt)
@@ -1892,10 +1966,19 @@ def _score_cand_stacker_variant_oof(
         for sd_i in seeds:
             with torch.random.fork_rng(devices=[]):
                 torch.manual_seed(int(sd_i) + fold_idx * 50)
-                mdl = _CandTopKStacker(f_dim - 1, use_mlp=use_mlp)
-                opt = torch.optim.AdamW(mdl.parameters(), lr=3e-3, weight_decay=1e-2)
+                mdl = _CandTopKStacker(
+                    f_dim - 1, use_mlp=use_mlp, mlp_hidden=int(mlp_hidden)
+                )
+                opt = torch.optim.AdamW(mdl.parameters(), lr=3e-3, weight_decay=eff_wd)
+                sched = (
+                    torch.optim.lr_scheduler.CosineAnnealingLR(
+                        opt, T_max=eff_epochs, eta_min=3e-4
+                    )
+                    if use_cosine
+                    else None
+                )
                 mdl.train()
-                for ep in range(12):
+                for ep in range(eff_epochs):
                     perm = np.random.default_rng(
                         int(sd_i) + fold_idx * 50 + ep
                     ).permutation(tr_idx)
@@ -1910,6 +1993,8 @@ def _score_cand_stacker_variant_oof(
                         loss = torch.nn.functional.cross_entropy(mdl(b_lp, xf), yb)
                         loss.backward()
                         opt.step()
+                    if sched is not None:
+                        sched.step()
 
                 mdl.eval()
                 with torch.no_grad():
@@ -2023,6 +2108,273 @@ def _score_cand_stacker_hgb_oof(
     return out_lp_all
 
 
+def _fit_cand_hgb_fast_delta(
+    x_tr: np.ndarray,
+    base_tr: np.ndarray,
+    gt_tr: np.ndarray,
+    x_va: np.ndarray,
+    *,
+    target_mode: str,
+    n_rounds: int,
+    step_lr: float,
+    max_iter: int,
+    learning_rate: float,
+    max_leaf_nodes: int,
+    min_samples_leaf: int,
+    l2_regularization: float,
+    max_features: float,
+    seed: int,
+) -> np.ndarray:
+    """Fit unweighted HGBR residual rounds (avoids slow weighted binning)."""
+    assert HistGradientBoostingRegressor is not None
+    n_tr, k_val, f_sub = x_tr.shape
+    n_va = int(x_va.shape[0])
+    x_tr_flat = np.ascontiguousarray(x_tr.reshape(-1, f_sub), dtype=np.float32)
+    x_va_flat = np.ascontiguousarray(x_va.reshape(-1, f_sub), dtype=np.float32)
+
+    f_tr = base_tr.astype(np.float64, copy=True)
+    f_va_delta = np.zeros((n_va, k_val), dtype=np.float64)
+    row_tr = np.arange(n_tr)
+    eff_min_leaf = max(8, min(int(min_samples_leaf), max(8, x_tr_flat.shape[0] // 32)))
+
+    tp_ctx = (
+        threadpool_limits(limits=4)
+        if threadpool_limits is not None
+        else contextlib.nullcontext()
+    )
+    with tp_ctx:
+        for r in range(max(1, int(n_rounds))):
+            m_tr = f_tr.max(axis=1, keepdims=True)
+            e_tr = np.exp(f_tr - m_tr)
+            p_tr = e_tr / np.maximum(e_tr.sum(axis=1, keepdims=True), 1e-12)
+            grad = p_tr.copy()
+            grad[row_tr, gt_tr] -= 1.0
+            if target_mode == "sqrth_012":
+                denom = np.maximum(np.sqrt(p_tr * (1.0 - p_tr)), 0.12)
+                target = np.clip(-grad / denom, -6.0, 6.0).reshape(-1)
+            elif target_mode == "grad":
+                target = (-grad).reshape(-1)
+            else:
+                raise ValueError(f"Unknown fast HGB target_mode: {target_mode!r}")
+
+            reg = HistGradientBoostingRegressor(
+                loss="squared_error",
+                max_iter=int(max_iter),
+                learning_rate=float(learning_rate),
+                max_leaf_nodes=int(max_leaf_nodes),
+                min_samples_leaf=eff_min_leaf,
+                l2_regularization=float(l2_regularization),
+                max_features=float(max_features),
+                early_stopping=False,
+                random_state=int(seed) + r * 31,
+            )
+            reg.fit(x_tr_flat, target)
+            d_tr = reg.predict(x_tr_flat).reshape(n_tr, k_val)
+            d_tr -= d_tr.mean(axis=-1, keepdims=True)
+            f_tr += float(step_lr) * d_tr
+
+            d_va = reg.predict(x_va_flat).reshape(n_va, k_val)
+            d_va -= d_va.mean(axis=-1, keepdims=True)
+            f_va_delta += float(step_lr) * d_va
+            del reg, d_tr, d_va
+    return f_va_delta.astype(np.float32)
+
+
+def _fit_cand_ab_lbfgs(
+    base_cal: np.ndarray,
+    delta_cal: np.ndarray,
+    y_cal: np.ndarray,
+) -> tuple[float, float]:
+    """Fit ``(alpha, beta)`` shrinkage scalars minimizing Top-K cross-entropy."""
+    b_t = torch.from_numpy(base_cal)
+    d_t = torch.from_numpy(delta_cal)
+    y_t = torch.from_numpy(y_cal)
+    ab = torch.tensor([1.0, 0.8], dtype=torch.float32, requires_grad=True)
+    opt = torch.optim.LBFGS([ab], lr=0.5, max_iter=30)
+
+    def _clos() -> torch.Tensor:
+        opt.zero_grad()
+        logits = ab[0].clamp(0.5, 2.0) * b_t + ab[1].clamp(0.0, 3.0) * d_t
+        loss = torch.nn.functional.cross_entropy(logits, y_t)
+        loss.backward()
+        return loss
+
+    opt.step(_clos)
+    return float(ab[0].clamp(0.5, 2.0).item()), float(ab[1].clamp(0.0, 3.0).item())
+
+
+def _fit_single_cal_hgb_oof(
+    x_cand: np.ndarray,
+    top_idx: np.ndarray,
+    base_lp_all: np.ndarray,
+    gt_k: np.ndarray,
+    has_gt: np.ndarray,
+    fold_of_step: np.ndarray,
+    song_of_step: np.ndarray,
+    eff_folds: int,
+    *,
+    target_mode: str,
+    n_rounds: int,
+    step_lr: float,
+    l2_regularization: float,
+    max_features: float,
+    seed: int,
+) -> np.ndarray:
+    """Fit one fast unweighted HGB variant with 2-fold inner (alpha, beta) cal."""
+    n_tot = int(x_cand.shape[0])
+    base_top_lp = x_cand[:, :, 0].astype(np.float32)
+    xf_raw = np.ascontiguousarray(x_cand, dtype=np.float32)
+    out_lp_all = base_lp_all.copy()
+
+    for fold_idx in range(eff_folds):
+        tr_m = (fold_of_step != fold_idx) & has_gt
+        va_m = fold_of_step == fold_idx
+        if not np.any(tr_m) or not np.any(va_m):
+            continue
+
+        tr_songs = np.unique(song_of_step[tr_m])
+        alpha_best = 1.0
+        beta_best = 1.0
+        if len(tr_songs) >= 2:
+            even_songs = tr_songs[::2]
+            is_even = np.isin(song_of_step, even_songs)
+            in_a = tr_m & is_even
+            in_b = tr_m & ~is_even
+            if np.any(in_a) and np.any(in_b):
+                hgb_kw = {
+                    "target_mode": target_mode,
+                    "n_rounds": n_rounds,
+                    "step_lr": step_lr,
+                    "max_iter": 45,
+                    "learning_rate": 0.08,
+                    "max_leaf_nodes": 31,
+                    "min_samples_leaf": 200,
+                    "l2_regularization": l2_regularization,
+                    "max_features": max_features,
+                }
+                d_b = _fit_cand_hgb_fast_delta(
+                    xf_raw[in_a],
+                    base_top_lp[in_a],
+                    gt_k[in_a],
+                    xf_raw[in_b],
+                    seed=int(seed) + fold_idx * 1009,
+                    **hgb_kw,
+                )
+                d_a = _fit_cand_hgb_fast_delta(
+                    xf_raw[in_b],
+                    base_top_lp[in_b],
+                    gt_k[in_b],
+                    xf_raw[in_a],
+                    seed=int(seed) + fold_idx * 1009 + 500,
+                    **hgb_kw,
+                )
+                alpha_best, beta_best = _fit_cand_ab_lbfgs(
+                    np.concatenate([base_top_lp[in_b], base_top_lp[in_a]], axis=0),
+                    np.concatenate([d_b, d_a], axis=0),
+                    np.concatenate([gt_k[in_b], gt_k[in_a]], axis=0),
+                )
+
+        d_va = _fit_cand_hgb_fast_delta(
+            xf_raw[tr_m],
+            base_top_lp[tr_m],
+            gt_k[tr_m],
+            xf_raw[va_m],
+            target_mode=target_mode,
+            n_rounds=n_rounds,
+            step_lr=step_lr,
+            max_iter=45,
+            learning_rate=0.08,
+            max_leaf_nodes=31,
+            min_samples_leaf=200,
+            l2_regularization=l2_regularization,
+            max_features=max_features,
+            seed=int(seed) + fold_idx * 1009,
+        )
+        lp_t = torch.from_numpy((base_lp_all[va_m] * alpha_best).copy())
+        lp_t.scatter_add_(
+            1,
+            torch.from_numpy(top_idx[va_m]),
+            torch.from_numpy((beta_best * d_va).astype(np.float32)),
+        )
+        out_lp_all[va_m] = lp_t.numpy()
+        del d_va, lp_t
+        gc.collect()
+
+    assert out_lp_all.shape[0] == n_tot
+    return out_lp_all
+
+
+def _score_cand_stacker_hgb_cal_oof(
+    x_cand: np.ndarray,
+    top_idx: np.ndarray,
+    base_lp_all: np.ndarray,
+    gt_k: np.ndarray,
+    has_gt: np.ndarray,
+    fold_of_step: np.ndarray,
+    song_of_step: np.ndarray,
+    eff_folds: int,
+    *,
+    hgb_mode: str = "sqrth_cal",
+    seed: int = 42,
+) -> np.ndarray:
+    """Train fast unweighted calibrated HGB Top-K residual stacker inside folds."""
+    if HistGradientBoostingRegressor is None:
+        raise ImportError(
+            "top16_cand_stacker='hgb'/'blend_hgb' requires optional scikit-learn "
+            "(HistGradientBoostingRegressor), which is not installed."
+        )
+    eff_mode = str(hgb_mode).strip().lower()
+    if eff_mode not in VALID_CAND_HGB_MODES or eff_mode == "newton_raw":
+        raise ValueError(
+            f"hgb_mode must be one of ('sqrth_cal', 'grad_cal', 'dual_cal'), "
+            f"got {hgb_mode!r}"
+        )
+
+    def _run_sq() -> np.ndarray:
+        return _fit_single_cal_hgb_oof(
+            x_cand,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            song_of_step,
+            eff_folds,
+            target_mode="sqrth_012",
+            n_rounds=5,
+            step_lr=0.45,
+            l2_regularization=40.0,
+            max_features=0.65,
+            seed=seed,
+        )
+
+    def _run_gr() -> np.ndarray:
+        return _fit_single_cal_hgb_oof(
+            x_cand,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            song_of_step,
+            eff_folds,
+            target_mode="grad",
+            n_rounds=5,
+            step_lr=0.80,
+            l2_regularization=25.0,
+            max_features=1.0,
+            seed=seed,
+        )
+
+    if eff_mode == "sqrth_cal":
+        return _run_sq()
+    if eff_mode == "grad_cal":
+        return _run_gr()
+    lp_sq = _logits_to_log_probs(_run_sq())
+    lp_gr = _logits_to_log_probs(_run_gr())
+    return (0.43 * lp_sq + 0.57 * lp_gr).astype(np.float32)
+
+
 def _apply_oof_top16_cand_stacker(
     ref_charts: Sequence[datasets.SelectionChart],
     base_logits_list: Sequence[np.ndarray],
@@ -2037,6 +2389,13 @@ def _apply_oof_top16_cand_stacker(
     dataset_config: config.SelectionDatasetConfig | None = None,
     cand_v3: bool = False,
     model_families: Sequence[str] | None = None,
+    cand_mlp_hidden: int = 32,
+    cand_mlp_epochs: int = 12,
+    cand_mlp_cosine: bool = False,
+    cand_mlp_weight_decay: float | None = None,
+    cand_hgb_mode: str = "newton_raw",
+    cand_hgb_weight: float = 0.20,
+    cand_hgb_geo: bool = False,
 ) -> list[np.ndarray]:
     """Fit and apply song-grouped OOF Top-16 candidate-space residual stacker."""
     eff_mode = str(mode).strip().lower()
@@ -2046,6 +2405,16 @@ def _apply_oof_top16_cand_stacker(
         raise ValueError(
             f"top16_cand_stacker must be in {VALID_CAND_STACKER_MODES}, got {mode!r}"
         )
+    eff_hgb_mode = str(cand_hgb_mode).strip().lower()
+    if eff_hgb_mode not in VALID_CAND_HGB_MODES:
+        raise ValueError(
+            f"top16_cand_hgb_mode must be in {VALID_CAND_HGB_MODES}, "
+            f"got {cand_hgb_mode!r}"
+        )
+    if not 0.0 <= float(cand_hgb_weight) <= 1.0:
+        raise ValueError(
+            f"top16_cand_hgb_weight must be in [0, 1], got {cand_hgb_weight}"
+        )
     unique_songs = sorted({c.song_key for c in ref_charts if c.n_steps > 0})
     if len(unique_songs) < 2:
         raise ValueError(
@@ -2054,6 +2423,7 @@ def _apply_oof_top16_cand_stacker(
 
     eff_folds = max(2, min(int(n_folds), len(unique_songs)))
     song_to_fold = {sk: idx % eff_folds for idx, sk in enumerate(unique_songs)}
+    song_to_int = {sk: idx for idx, sk in enumerate(unique_songs)}
     chart_steps = [c.n_steps for c in ref_charts]
     if sum(chart_steps) == 0:
         return list(base_logits_list)
@@ -2061,6 +2431,13 @@ def _apply_oof_top16_cand_stacker(
     fold_of_step = np.concatenate(
         [
             np.full(c.n_steps, song_to_fold[c.song_key], dtype=np.int64)
+            for c in ref_charts
+            if c.n_steps > 0
+        ]
+    )
+    song_of_step = np.concatenate(
+        [
+            np.full(c.n_steps, song_to_int[c.song_key], dtype=np.int64)
             for c in ref_charts
             if c.n_steps > 0
         ]
@@ -2090,17 +2467,34 @@ def _apply_oof_top16_cand_stacker(
             eff_folds,
             use_mlp=use_mlp,
             seeds=seeds,
+            mlp_hidden=cand_mlp_hidden,
+            epochs=cand_mlp_epochs,
+            use_cosine=cand_mlp_cosine,
+            weight_decay=cand_mlp_weight_decay,
         )
 
     def _run_hgb_variant() -> np.ndarray:
-        return _score_cand_stacker_hgb_oof(
+        if eff_hgb_mode == "newton_raw":
+            return _score_cand_stacker_hgb_oof(
+                x_cand,
+                top_idx,
+                base_lp_all,
+                gt_k,
+                has_gt,
+                fold_of_step,
+                eff_folds,
+                seed=base_seed,
+            )
+        return _score_cand_stacker_hgb_cal_oof(
             x_cand,
             top_idx,
             base_lp_all,
             gt_k,
             has_gt,
             fold_of_step,
+            song_of_step,
             eff_folds,
+            hgb_mode=eff_hgb_mode,
             seed=base_seed,
         )
 
@@ -2120,9 +2514,18 @@ def _apply_oof_top16_cand_stacker(
         lp_mlp = _run_neural_variant(True, mlp_seeds)
         lp_hgb = _run_hgb_variant()
         p_blend = 0.35 * _logits_to_probs(lp_lin) + 0.65 * _logits_to_probs(lp_mlp)
-        p_mix = 0.80 * p_blend + 0.20 * _logits_to_probs(lp_hgb)
-        out_lp_all = np.log(np.clip(p_mix, 1e-12, 1.0)).astype(np.float32)
-        del lp_lin, lp_mlp, lp_hgb, p_blend, p_mix
+        w_h = float(cand_hgb_weight)
+        if cand_hgb_geo:
+            lp_blend_norm = np.log(np.clip(p_blend, 1e-12, 1.0)).astype(np.float32)
+            out_lp_all = (
+                (1.0 - w_h) * lp_blend_norm + w_h * _logits_to_log_probs(lp_hgb)
+            ).astype(np.float32)
+            del lp_blend_norm
+        else:
+            p_mix = (1.0 - w_h) * p_blend + w_h * _logits_to_probs(lp_hgb)
+            out_lp_all = np.log(np.clip(p_mix, 1e-12, 1.0)).astype(np.float32)
+            del p_mix
+        del lp_lin, lp_mlp, lp_hgb, p_blend
 
     out_charts: list[np.ndarray] = []
     off = 0
@@ -2883,6 +3286,12 @@ def evaluate_oof_meta_router(
     oof_causal_song_cal: bool = False,
     top16_cand_stacker: str = "none",
     top16_cand_v3: bool = False,
+    top16_cand_mlp_hidden: int = 32,
+    top16_cand_mlp_epochs: int = 12,
+    top16_cand_mlp_cosine: bool = False,
+    top16_cand_hgb_mode: str = "newton_raw",
+    top16_cand_hgb_weight: float = 0.20,
+    top16_cand_hgb_geo: bool = False,
     model_families: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Evaluate a song-grouped OOF soft meta-router over model logits.
@@ -3123,6 +3532,12 @@ def evaluate_oof_meta_router(
             dataset_config=dataset_config,
             cand_v3=bool(top16_cand_v3),
             model_families=model_families,
+            cand_mlp_hidden=int(top16_cand_mlp_hidden),
+            cand_mlp_epochs=int(top16_cand_mlp_epochs),
+            cand_mlp_cosine=bool(top16_cand_mlp_cosine),
+            cand_hgb_mode=top16_cand_hgb_mode,
+            cand_hgb_weight=float(top16_cand_hgb_weight),
+            cand_hgb_geo=bool(top16_cand_hgb_geo),
         )
     report = _score_chart_logits_sequence(ref_charts, oof_logits)
     report["n_folds"] = eff_folds
@@ -3138,6 +3553,12 @@ def evaluate_oof_meta_router(
     report["prob_temp_alpha"] = float(eff_prob_alpha)
     report["top16_cand_stacker"] = str(top16_cand_stacker).strip().lower()
     report["top16_cand_v3"] = bool(top16_cand_v3)
+    report["top16_cand_mlp_hidden"] = int(top16_cand_mlp_hidden)
+    report["top16_cand_mlp_epochs"] = int(top16_cand_mlp_epochs)
+    report["top16_cand_mlp_cosine"] = bool(top16_cand_mlp_cosine)
+    report["top16_cand_hgb_mode"] = str(top16_cand_hgb_mode).strip().lower()
+    report["top16_cand_hgb_weight"] = float(top16_cand_hgb_weight)
+    report["top16_cand_hgb_geo"] = bool(top16_cand_hgb_geo)
     report["oof_causal_song_cal"] = bool(oof_causal_song_cal)
     if oof_causal_song_cal:
         cal_logits, cal_meta = _apply_oof_causal_song_cal(
@@ -3614,6 +4035,12 @@ def evaluate_selection_ensemble(
     oof_causal_song_cal: bool = False,
     top16_cand_stacker: str = "none",
     top16_cand_v3: bool = False,
+    top16_cand_mlp_hidden: int = 32,
+    top16_cand_mlp_epochs: int = 12,
+    top16_cand_mlp_cosine: bool = False,
+    top16_cand_hgb_mode: str = "newton_raw",
+    top16_cand_hgb_weight: float = 0.20,
+    top16_cand_hgb_geo: bool = False,
     eval_chart_batch_size: int = 16,
     ddcl_batch_size: int = 512,
 ) -> dict[str, Any]:
@@ -3692,6 +4119,18 @@ def evaluate_selection_ensemble(
             f"top16_cand_stacker must be in {VALID_CAND_STACKER_MODES}, "
             f"got {top16_cand_stacker!r}"
         )
+    eff_cand_hgb_mode = str(top16_cand_hgb_mode).strip().lower()
+    if eff_cand_hgb_mode not in VALID_CAND_HGB_MODES:
+        raise ValueError(
+            f"top16_cand_hgb_mode must be in {VALID_CAND_HGB_MODES}, "
+            f"got {top16_cand_hgb_mode!r}"
+        )
+    if not 0.0 <= float(top16_cand_hgb_weight) <= 1.0:
+        raise ValueError(
+            f"top16_cand_hgb_weight must be in [0, 1], got {top16_cand_hgb_weight}"
+        )
+    if int(top16_cand_mlp_hidden) < 1 or int(top16_cand_mlp_epochs) < 1:
+        raise ValueError("top16_cand_mlp_hidden and top16_cand_mlp_epochs must be >= 1")
 
     norm_weights = _normalize_weights(len(checkpoint_paths), weights)
     target_device = (
@@ -3882,6 +4321,12 @@ def evaluate_selection_ensemble(
                 dataset_config=feature_ds_cfg,
                 cand_v3=bool(top16_cand_v3),
                 model_families=report["model_types"],
+                cand_mlp_hidden=int(top16_cand_mlp_hidden),
+                cand_mlp_epochs=int(top16_cand_mlp_epochs),
+                cand_mlp_cosine=bool(top16_cand_mlp_cosine),
+                cand_hgb_mode=eff_cand_hgb_mode,
+                cand_hgb_weight=float(top16_cand_hgb_weight),
+                cand_hgb_geo=bool(top16_cand_hgb_geo),
             )
         report["eval"] = _score_chart_logits_sequence(ref_charts, blended_static)
         if oof_temperature:
@@ -3925,6 +4370,12 @@ def evaluate_selection_ensemble(
                 oof_causal_song_cal=oof_causal_song_cal,
                 top16_cand_stacker=eff_cand_stacker,
                 top16_cand_v3=bool(top16_cand_v3),
+                top16_cand_mlp_hidden=int(top16_cand_mlp_hidden),
+                top16_cand_mlp_epochs=int(top16_cand_mlp_epochs),
+                top16_cand_mlp_cosine=bool(top16_cand_mlp_cosine),
+                top16_cand_hgb_mode=eff_cand_hgb_mode,
+                top16_cand_hgb_weight=float(top16_cand_hgb_weight),
+                top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
                 model_families=report["model_types"],
             )
 
@@ -3967,6 +4418,12 @@ def evaluate_selection_ensemble(
                 dataset_config=feature_ds_cfg,
                 cand_v3=bool(top16_cand_v3),
                 model_families=report["model_types"],
+                cand_mlp_hidden=int(top16_cand_mlp_hidden),
+                cand_mlp_epochs=int(top16_cand_mlp_epochs),
+                cand_mlp_cosine=bool(top16_cand_mlp_cosine),
+                cand_hgb_mode=eff_cand_hgb_mode,
+                cand_hgb_weight=float(top16_cand_hgb_weight),
+                cand_hgb_geo=bool(top16_cand_hgb_geo),
             )
         report["k4_tta"] = _score_chart_logits_sequence(ref_charts, blended_k4)
         if oof_temperature:
@@ -4010,6 +4467,12 @@ def evaluate_selection_ensemble(
                 oof_causal_song_cal=oof_causal_song_cal,
                 top16_cand_stacker=eff_cand_stacker,
                 top16_cand_v3=bool(top16_cand_v3),
+                top16_cand_mlp_hidden=int(top16_cand_mlp_hidden),
+                top16_cand_mlp_epochs=int(top16_cand_mlp_epochs),
+                top16_cand_mlp_cosine=bool(top16_cand_mlp_cosine),
+                top16_cand_hgb_mode=eff_cand_hgb_mode,
+                top16_cand_hgb_weight=float(top16_cand_hgb_weight),
+                top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
                 model_families=report["model_types"],
             )
 
@@ -4077,6 +4540,12 @@ def main(argv: list[str] | None = None) -> int:
         oof_causal_song_cal=bool(args.oof_causal_song_cal),
         top16_cand_stacker=args.top16_cand_stacker,
         top16_cand_v3=bool(args.top16_cand_v3),
+        top16_cand_mlp_hidden=args.top16_cand_mlp_hidden,
+        top16_cand_mlp_epochs=args.top16_cand_mlp_epochs,
+        top16_cand_mlp_cosine=bool(args.top16_cand_mlp_cosine),
+        top16_cand_hgb_mode=args.top16_cand_hgb_mode,
+        top16_cand_hgb_weight=args.top16_cand_hgb_weight,
+        top16_cand_hgb_geo=bool(args.top16_cand_hgb_geo),
         eval_chart_batch_size=args.batch_size,
         ddcl_batch_size=args.ddcl_batch_size,
     )
