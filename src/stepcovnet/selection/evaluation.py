@@ -962,6 +962,185 @@ def _safe_ratio(num: float, denom: float) -> float:
     return float(num / denom) if denom > 0.0 else 0.0
 
 
+def _predict_selection_chart_batch(
+    eval_model: nn.Module,
+    chunk: Sequence[tuple[int, datasets.SelectionChart]],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str,
+    seed: int,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+    eval_amp: torch.dtype | None,
+) -> list[tuple[datasets.SelectionChart, np.ndarray]]:
+    """Run right-padded batched teacher-forced inference on DDC or short ITGPT charts."""
+    modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
+    m_cnt = len(modes)
+    ds = experiment.dataset
+    mc = experiment.model
+    is_ddc = mc.model_type == constants.MODEL_TYPE_DDC
+    include_motif_v3 = config.uses_motif_v3(ds, mc)
+    motif_v3_k = config.effective_motif_top_k(ds, mc)
+
+    max_n = max(int(chart.n_steps) for _, chart in chunk)
+    b_tot = len(chunk) * m_cnt
+    prev_pad = np.full((b_tot, max_n), constants.START_TOKEN_ID, dtype=np.int64)
+    aux_pad = np.zeros((b_tot, max_n, ds.aux_dim), dtype=np.float32)
+    valid_pad = np.zeros((b_tot, max_n), dtype=bool)
+    aud_pad: np.ndarray | None = None
+    cf_pad: np.ndarray | None = None
+    ct_pad: np.ndarray | None = None
+    cv_pad: np.ndarray | None = None
+
+    for c_i, (orig_idx, chart) in enumerate(chunk):
+        n = int(chart.n_steps)
+        c_seed = int(seed) + int(orig_idx)
+        aud_full = (
+            chart.get_ddcl_mert_pooled(
+                radius=ds.audio_radius,
+                audio_corruption=audio_corruption,
+                corruption_seed=c_seed,
+            )
+            if (
+                is_ddc
+                and mc.use_ddc_step_mert
+                and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+            )
+            else (
+                None
+                if is_ddc
+                else _gather_itgpt_step_audio(
+                    chart,
+                    ds,
+                    audio_corruption=audio_corruption,
+                    corruption_seed=c_seed,
+                )
+            )
+        )
+        if aud_full is not None and aud_pad is None:
+            aud_pad = np.zeros(
+                (b_tot, max_n, *aud_full.shape[1:]), dtype=aud_full.dtype
+            )
+        for m_i, mode_m in enumerate(modes):
+            row = c_i * m_cnt + m_i
+            valid_pad[row, :n] = True
+            codes_m = chart.get_mirrored_arrow_codes(mode_m)
+            if n > 1:
+                prev_pad[row, 1:n] = codes_m[:-1]
+            aux_pad[row, :n] = datasets.build_aux_features(
+                chart,
+                ds,
+                mirror_mode=mode_m,
+                audio_corruption=audio_corruption,
+                corruption_seed=c_seed,
+            )
+            if aud_full is not None and aud_pad is not None:
+                aud_pad[row, :n] = aud_full
+            if include_motif_v3:
+                cf, ct, cv = chart.get_motif_v3_candidates(
+                    ds,
+                    mirror_mode=mode_m,
+                    top_k=motif_v3_k,
+                    audio_corruption=audio_corruption,
+                    corruption_seed=c_seed,
+                )
+                if cf_pad is None:
+                    cf_pad = np.zeros((b_tot, max_n, *cf.shape[1:]), dtype=cf.dtype)
+                    ct_pad = np.zeros((b_tot, max_n, *ct.shape[1:]), dtype=ct.dtype)
+                    cv_pad = np.zeros((b_tot, max_n, *cv.shape[1:]), dtype=bool)
+                assert cf_pad is not None and ct_pad is not None and cv_pad is not None
+                cf_pad[row, :n] = cf
+                ct_pad[row, :n] = ct
+                cv_pad[row, :n] = cv
+
+    prev_t = torch.from_numpy(prev_pad).to(device)
+    aux_t = torch.from_numpy(aux_pad).to(device)
+    valid_t = torch.from_numpy(valid_pad).to(device)
+    extra_kw: dict[str, Any] = {"valid_mask": valid_t}
+    if not is_ddc:
+        extra_kw["audio_valid_mask"] = valid_t
+        extra_kw["return_future"] = False
+    if aud_pad is not None:
+        extra_kw["step_audio"] = _to_audio_tensor(aud_pad, device, eval_amp)
+    if cf_pad is not None and ct_pad is not None and cv_pad is not None:
+        extra_kw["motif_cand_feats"] = torch.from_numpy(cf_pad).to(device)
+        extra_kw["motif_cand_targets"] = torch.from_numpy(ct_pad).to(device)
+        extra_kw["motif_cand_valid"] = torch.from_numpy(cv_pad).to(device)
+
+    eval_model.eval()
+    with runtime.autocast_context(device, eval_amp):
+        out = eval_model(prev_t, aux_t, **extra_kw)
+    all_logits = out["logits"].float().detach().cpu().numpy()
+
+    results: list[tuple[datasets.SelectionChart, np.ndarray]] = []
+    for c_i, (_, chart) in enumerate(chunk):
+        n = int(chart.n_steps)
+        if not k4_tta:
+            results.append((chart, all_logits[c_i, :n]))
+            continue
+        unmirrored = [
+            hold_state.mirror_class_distribution(
+                all_logits[c_i * m_cnt + m_i, :n], mode_m
+            )
+            for m_i, mode_m in enumerate(modes)
+        ]
+        weights = normalize_ensemble_weights(len(unmirrored), None)
+        blended = blend_selection_logits(unmirrored, weights, mode=k4_tta_blend_mode)
+        if k4_tta_keep_step0 and blended.shape[0] > 0:
+            id_idx = modes.index(0) if 0 in modes else 0
+            blended = blended.copy()
+            blended[0] = unmirrored[id_idx][0]
+        results.append((chart, blended))
+    return results
+
+
+def _accumulate_chart_eval_metrics(
+    chart: datasets.SelectionChart,
+    logits: np.ndarray,
+    totals: dict[str, float],
+    macro_lists: dict[str, list[float]],
+    by_diff: dict[str, dict[str, float]],
+    dist_metric: metrics.ArrowDistributionMatchMetric,
+    kind_metric: metrics.ArrowNoteKindDistributionMetric,
+) -> None:
+    """Update micro/macro/difficulty/distribution accumulators for one chart."""
+    scores = score_chart_logits(logits, chart.arrow_codes)
+    if scores["n_steps"] <= 0.0:
+        return
+    for k in totals:
+        totals[k] += scores[k]
+    for k in macro_lists:
+        val = scores[k]
+        if not math.isnan(val):
+            macro_lists[k].append(val)
+
+    d_acc = by_diff.setdefault(
+        chart.difficulty,
+        {
+            "n_charts": 0.0,
+            "n_steps": 0.0,
+            "loss_sum": 0.0,
+            "top1_hits": 0.0,
+            "n_hold": 0.0,
+            "hold_hits": 0.0,
+        },
+    )
+    d_acc["n_charts"] += 1.0
+    d_acc["n_steps"] += scores["n_steps"]
+    d_acc["loss_sum"] += scores["loss_sum"]
+    d_acc["top1_hits"] += scores["top1_hits"]
+    d_acc["n_hold"] += scores["n_hold"]
+    d_acc["hold_hits"] += scores["hold_hits"]
+
+    yt = chart.arrow_codes[np.newaxis, :]
+    yp = logits[np.newaxis, :, :]
+    dist_metric.update_state(yt, yp)
+    kind_metric.update_state(yt, yp)
+
+
+@torch.inference_mode()
 def evaluate_selection_charts(
     model: nn.Module,
     charts: Sequence[datasets.SelectionChart],
@@ -974,6 +1153,7 @@ def evaluate_selection_charts(
     k4_tta_blend_mode: str = "probs",
     k4_tta_keep_step0: bool = False,
     precision: str | None = None,
+    eval_chart_batch_size: int = 16,
 ) -> dict[str, Any]:
     """Evaluate a step selection model across ``charts`` on ``M-sel-acc`` + validity.
 
@@ -997,6 +1177,9 @@ def evaluate_selection_charts(
             when ``k4_tta=True``.
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
+        eval_chart_batch_size: Maximum chart/view sequences batched per forward
+            pass on CUDA/CPU for ``DDC`` and short ``ITGPT`` (``<= context_len``)
+            charts (``1`` disables multi-chart batching; TPU stays ``1``).
 
     Returns:
         Nested evaluation report dictionary.
@@ -1037,15 +1220,67 @@ def evaluate_selection_charts(
     kind_metric = metrics.ArrowNoteKindDistributionMetric(ignore_class=-1)
 
     eval_model = model
+    use_tpu = runtime.is_tpu_device(device)
     if (
-        runtime.is_tpu_device(device)
+        use_tpu
         and experiment.model.model_type
         in (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_DDCL)
         and not hasattr(model, "_orig_mod")
     ):
         eval_model = runtime.compile_for_device(model, device)
 
+    mc = experiment.model
+    ds = experiment.dataset
+    ctx = int(ds.context_len)
+    eff_bs = max(1, int(eval_chart_batch_size))
+    can_batch = (
+        (not use_tpu)
+        and eff_bs > 1
+        and mc.model_type in (constants.MODEL_TYPE_DDC, constants.MODEL_TYPE_ITGPT)
+    )
+    batched_pairs: list[tuple[int, datasets.SelectionChart]] = []
+    single_pairs: list[tuple[int, datasets.SelectionChart]] = []
     for c_idx, chart in enumerate(charts):
+        n = int(chart.n_steps)
+        if (
+            can_batch
+            and n > 0
+            and (mc.model_type == constants.MODEL_TYPE_DDC or n <= ctx)
+        ):
+            batched_pairs.append((c_idx, chart))
+        else:
+            single_pairs.append((c_idx, chart))
+
+    if batched_pairs:
+        eval_amp = _resolve_eval_amp_dtype(device, precision)
+        m_cnt = len(constants.MIRROR_MODES) if k4_tta else 1
+        chunk_bs = max(1, eff_bs // m_cnt)
+        batched_pairs.sort(key=lambda item: (int(item[1].n_steps), item[0]))
+        for start in range(0, len(batched_pairs), chunk_bs):
+            chunk = batched_pairs[start : start + chunk_bs]
+            for chart, logits in _predict_selection_chart_batch(
+                eval_model,
+                chunk,
+                experiment,
+                device=device,
+                audio_corruption=audio_corruption,
+                seed=seed,
+                k4_tta=k4_tta,
+                k4_tta_blend_mode=k4_tta_blend_mode,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+                eval_amp=eval_amp,
+            ):
+                _accumulate_chart_eval_metrics(
+                    chart,
+                    logits,
+                    totals,
+                    macro_lists,
+                    by_diff,
+                    dist_metric,
+                    kind_metric,
+                )
+
+    for c_idx, chart in single_pairs:
         if k4_tta:
             logits = predict_chart_logits_k4_tta(
                 eval_model,
@@ -1068,40 +1303,9 @@ def evaluate_selection_charts(
                 corruption_seed=int(seed) + c_idx,
                 precision=precision,
             )
-        scores = score_chart_logits(logits, chart.arrow_codes)
-        if scores["n_steps"] <= 0.0:
-            continue
-
-        for k in totals:
-            totals[k] += scores[k]
-        for k in macro_lists:
-            val = scores[k]
-            if not math.isnan(val):
-                macro_lists[k].append(val)
-
-        diff = chart.difficulty
-        d_acc = by_diff.setdefault(
-            diff,
-            {
-                "n_charts": 0.0,
-                "n_steps": 0.0,
-                "loss_sum": 0.0,
-                "top1_hits": 0.0,
-                "n_hold": 0.0,
-                "hold_hits": 0.0,
-            },
+        _accumulate_chart_eval_metrics(
+            chart, logits, totals, macro_lists, by_diff, dist_metric, kind_metric
         )
-        d_acc["n_charts"] += 1.0
-        d_acc["n_steps"] += scores["n_steps"]
-        d_acc["loss_sum"] += scores["loss_sum"]
-        d_acc["top1_hits"] += scores["top1_hits"]
-        d_acc["n_hold"] += scores["n_hold"]
-        d_acc["hold_hits"] += scores["hold_hits"]
-
-        yt = chart.arrow_codes[np.newaxis, :]
-        yp = logits[np.newaxis, :, :]
-        dist_metric.update_state(yt, yp)
-        kind_metric.update_state(yt, yp)
 
     micro_loss = _safe_ratio(totals["loss_sum"], totals["n_steps"])
     macro_loss = float(np.mean(macro_lists["loss"])) if macro_lists["loss"] else 0.0

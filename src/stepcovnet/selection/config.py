@@ -561,6 +561,10 @@ class SelectionModelConfig:
             optional BiAudio context (default ``False``).
         ddc_step_mert_dim: Hidden projection width for ``use_ddc_step_mert``
             (default ``128``).
+        ddc_step_mert_bottleneck_dim: Optional compact bottleneck width
+            (``> 0``) for ``use_ddc_step_mert`` using ``Linear(2*D -> B) +
+            LayerNorm(B) + GELU + Dropout`` directly into LSTM/BiAudio; ``0``
+            preserves the legacy projection (default ``0``).
         ddc_step_mert_dropout: Dropout applied to projected step MERT features
             in :class:`DdcSelectionModel` (default ``0.3``).
         use_causal_song_memory: Enable end-to-end learned full-song causal
@@ -616,6 +620,7 @@ class SelectionModelConfig:
     biaudio_layers: int = 2
     use_ddc_step_mert: bool = False
     ddc_step_mert_dim: int = 128
+    ddc_step_mert_bottleneck_dim: int = 0
     ddc_step_mert_dropout: float = 0.3
     use_causal_song_memory: bool = False
     causal_song_memory_dim: int = 64
@@ -678,6 +683,12 @@ class SelectionModelConfig:
         if self.ddc_step_mert_dim < 1:
             raise ValueError(
                 f"ddc_step_mert_dim must be >= 1, got {self.ddc_step_mert_dim}"
+            )
+        self.ddc_step_mert_bottleneck_dim = int(self.ddc_step_mert_bottleneck_dim)
+        if self.ddc_step_mert_bottleneck_dim < 0:
+            raise ValueError(
+                "ddc_step_mert_bottleneck_dim must be >= 0, got "
+                f"{self.ddc_step_mert_bottleneck_dim}"
             )
         self.ddc_step_mert_dropout = float(self.ddc_step_mert_dropout)
         if not 0.0 <= self.ddc_step_mert_dropout < 1.0:

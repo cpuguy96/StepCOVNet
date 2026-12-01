@@ -528,6 +528,9 @@ class DdcSelectionModel(nn.Module):
             step features into the LSTM input and optional BiAudio encoder.
         mert_dim: Input per-frame MERT embedding dimension.
         ddc_step_mert_dim: Hidden projection width for step MERT features.
+        ddc_step_mert_bottleneck_dim: Optional compact bottleneck width
+            (``> 0``) for ``use_ddc_step_mert`` using ``Linear + LayerNorm +
+            GELU + Dropout`` directly into LSTM/BiAudio (``0`` = legacy).
         ddc_step_mert_dropout: Dropout rate on projected step MERT features.
         use_causal_song_memory: Enable full-song causal memory attention +
             Klein-4 equivariant pointer-copy logit bias.
@@ -558,6 +561,7 @@ class DdcSelectionModel(nn.Module):
         use_ddc_step_mert: bool = False,
         mert_dim: int = constants.MERT_DIM,
         ddc_step_mert_dim: int = 128,
+        ddc_step_mert_bottleneck_dim: int = 0,
         ddc_step_mert_dropout: float = 0.3,
         use_causal_song_memory: bool = False,
         causal_song_memory_dim: int = 64,
@@ -576,6 +580,7 @@ class DdcSelectionModel(nn.Module):
         self.use_ddc_step_mert = bool(use_ddc_step_mert)
         self.mert_dim = max(1, int(mert_dim))
         self.ddc_step_mert_dim = max(1, int(ddc_step_mert_dim))
+        self.ddc_step_mert_bottleneck_dim = max(0, int(ddc_step_mert_bottleneck_dim))
 
         resolved_audio_aux = (
             tuple(int(i) for i in audio_aux_indices)
@@ -603,15 +608,29 @@ class DdcSelectionModel(nn.Module):
             tok_dim = self.lstm_units
 
         self.step_mert_norm: itgpt_tx.ItgptRmsNorm | None = None
-        self.step_mert_proj: nn.Linear | None = None
+        self.step_mert_proj: nn.Module | None = None
         self.step_mert_drop: nn.Dropout | None = None
         step_mert_in = 0
         if self.use_ddc_step_mert:
             self.step_mert_norm = itgpt_tx.ItgptRmsNorm(self.mert_dim)
-            self.step_mert_proj = nn.Linear(self.mert_dim * 2, self.ddc_step_mert_dim)
-            self.step_mert_drop = nn.Dropout(float(ddc_step_mert_dropout))
-            _init_module(self.step_mert_proj)
-            step_mert_in = self.ddc_step_mert_dim
+            if self.ddc_step_mert_bottleneck_dim > 0:
+                b_dim = self.ddc_step_mert_bottleneck_dim
+                proj_seq = nn.Sequential(
+                    nn.Linear(self.mert_dim * 2, b_dim),
+                    nn.LayerNorm(b_dim),
+                    nn.GELU(),
+                    nn.Dropout(float(ddc_step_mert_dropout)),
+                )
+                proj_seq.apply(_init_module)
+                self.step_mert_proj = proj_seq
+                step_mert_in = b_dim
+            else:
+                self.step_mert_proj = nn.Linear(
+                    self.mert_dim * 2, self.ddc_step_mert_dim
+                )
+                self.step_mert_drop = nn.Dropout(float(ddc_step_mert_dropout))
+                _init_module(self.step_mert_proj)
+                step_mert_in = self.ddc_step_mert_dim
 
         self.lstm = nn.LSTM(
             input_size=tok_dim + self.aux_dim + step_mert_in,
@@ -693,11 +712,7 @@ class DdcSelectionModel(nn.Module):
     ) -> torch.Tensor:
         if step_audio is None:
             raise ValueError("step_audio is required when use_ddc_step_mert=True")
-        assert (
-            self.step_mert_norm is not None
-            and self.step_mert_proj is not None
-            and self.step_mert_drop is not None
-        )
+        assert self.step_mert_norm is not None and self.step_mert_proj is not None
         aud = _match_audio_dtype(step_audio, target_dtype)
         win_len = int(aud.shape[2])
         if win_len == 2:
@@ -711,6 +726,9 @@ class DdcSelectionModel(nn.Module):
             [self.step_mert_norm(pre_mean), self.step_mert_norm(post_mean)],
             dim=-1,
         )
+        if self.ddc_step_mert_bottleneck_dim > 0:
+            return self.step_mert_proj(pooled).to(target_dtype)
+        assert self.step_mert_drop is not None
         return self.step_mert_drop(nn_func.gelu(self.step_mert_proj(pooled))).to(
             target_dtype
         )
@@ -2971,6 +2989,7 @@ def build_selection_model(
             use_ddc_step_mert=mc.use_ddc_step_mert,
             mert_dim=mc.mert_dim,
             ddc_step_mert_dim=mc.ddc_step_mert_dim,
+            ddc_step_mert_bottleneck_dim=mc.ddc_step_mert_bottleneck_dim,
             ddc_step_mert_dropout=mc.ddc_step_mert_dropout,
             use_causal_song_memory=mc.use_causal_song_memory,
             causal_song_memory_dim=mc.causal_song_memory_dim,
