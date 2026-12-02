@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **275** logged runs (**247** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **276** logged runs (**248** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-70](EXP-20261201-70.md) | `model` + `train` + `distill` + `perf` | Does **`C12-Ctx256-K4Eq-KDv6`** (`1024u/3L`, `26.14M`, `RTX 2080`) beat `ctx=512`/`160`? | **Verified Diagnostic (`0.9847 K4`, `27.3s/ep`, `FRu 13v / FRc 0v`; PASS `#1179`)** | **`C12-Ctx256-KDv6` (`RTX 2080`):** **`94v` K4 `0.9847 / 0.6507 / 0.6551 M`**, `49v 1.0519`, `45v 0.8937 / 0.6701`, **`FRu 13v / FRc 0v`**; motivated narrower `768u/4L w=0.60` |
 | [EXP-20261201-69](EXP-20261201-69.md) | `model` + `train` + `scale` + `distill` | Does deepening **`K4-ITGPT-512d-10L`** (`13.14M`, `ctx=256`, `V5E1`, `KDv6`) beat `8L` (`0.9304`)? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` NLL (`0.9281`), HOLD (`0.5753`), `45v` MACRO (`0.6920`), & SOLO JUMP (`0.4020`) RECS (TPU-PASS `#1173`)** | **`K4-ITGPT-512d-10L-KDv6` (`V5E1`):** **`94v` `best` `0.9281 / 0.6697 / 0.6730 M / 0.4020 J`**, **`acc 0.6712 / 0.6745 M / 0.5753 H`**, **`45v 0.8387 / 0.6920 M`**; GPU FR queued |
 | [EXP-20261201-68](EXP-20261201-68.md) | `model` + `train` + `scale` + `distill` | Does **`D13b-XL640-Ctx384-K4Eq`** (`640u`, `11.03M`, `T4`, `KDv6`) lift Hold & `49v`? | **Strongly Supported & Promoted — SOLO ALL-FAMILY `49v` JUMP (`0.4095`) + `0.5904` HOLD + `FRc 0v` (PASS `#1167`)** | **`D13b-XL640-Ctx384-KDv6` (`T4`):** **`94v` K4 `0.9019 / 0.6737 / 0.6756 M / 0.5904 H`**, **`49v 0.9649 / 0.6618 / 0.4095 J`**, `45v 0.6151 H`, **`FRc 0v`** |
 | [EXP-20261201-67](EXP-20261201-67.md) | `model` + `train` + `scale` + `distill` | Does width-scaling **`D13b-XXXL-1280u-Ctx384-K4Eq`** (`28.22M`, `A100`, `KDv6`) lift Macro/`45v`/FR? | **Supported & Promoted — First `1280u` `DDCL` Flagship (`0.8957 K4 / 0.6760 / 45v 0.8065 / FRu 3v`; PASS `#1160`)** | **`D13b-XXXL-1280u-Ctx384-KDv6` (`A100`):** **`94v` K4 `0.8957 / 0.6760 / 0.6777 M / 0.5859 H`**, `49v 0.9615 / 0.6614`, **`45v 0.8065 / 0.6985 M / 0.6183 H`**, **`FRu 3v / FRc 0v`** |
