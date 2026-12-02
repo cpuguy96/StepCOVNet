@@ -53,6 +53,9 @@ from stepcovnet.selection import (  # noqa: E402
     models,
     playability,
 )
+from stepcovnet.selection import (  # noqa: E402
+    eval as selection_eval,
+)
 
 VALID_BLEND_MODES = evaluation.VALID_ENSEMBLE_BLEND_MODES
 _normalize_weights = evaluation.normalize_ensemble_weights
@@ -468,6 +471,33 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--top16_cand_seq_neural",
+        action="store_true",
+        default=False,
+        help=(
+            "Fit a strictly causal 2-layer chart-sequence GRU Top-16 residual "
+            "meta-stacker inside song-grouped OOF folds and blend it fold-locally "
+            "with Stage-1 (and active cand stacker) predictions via SLSQP."
+        ),
+    )
+    parser.add_argument(
+        "--top16_cand_seq_epochs",
+        type=int,
+        default=30,
+        help="Training epochs per fold for --top16_cand_seq_neural.",
+    )
+    parser.add_argument(
+        "--top16_cand_seq_dim",
+        type=int,
+        default=64,
+        help="Hidden sequence dimension for --top16_cand_seq_neural.",
+    )
+    parser.add_argument(
+        "--top16_cand_seq_device",
+        default="auto",
+        help="Device ('auto', 'cpu', or 'cuda') for --top16_cand_seq_neural.",
+    )
+    parser.add_argument(
         "--output_json",
         default="",
         help="Optional path to write the ensemble report JSON.",
@@ -552,9 +582,36 @@ def _load_charts_for_models(
     return charts_by_model
 
 
+def _resolve_chart_corpora_safe(
+    ref_charts: Sequence[datasets.SelectionChart],
+    dataset_config: config.SelectionDatasetConfig | None,
+) -> list[str] | None:
+    """Resolve source corpus labels without failing on synthetic paths."""
+    if dataset_config is None:
+        return None
+    idx_path = str(dataset_config.training_index_path or "").strip()
+    if str(dataset_config.data_root or "").strip() or (
+        idx_path and pathlib.Path(idx_path).is_file()
+    ):
+        return selection_eval._resolve_chart_corpora(ref_charts, dataset_config)
+    corpora: list[str] = []
+    for ch in ref_charts:
+        ap = str(ch.audio_path).replace("\\", "/").lower()
+        sk = ch.song_key.lower()
+        if "fraxtil" in ap or "fraxtil" in sk:
+            corpora.append("fraxtil")
+        elif "final_data" in ap or "final_data" in sk:
+            corpora.append("final_data")
+        else:
+            corpora.append("primary")
+    return corpora
+
+
 def _score_chart_logits_sequence(
     ref_charts: Sequence[datasets.SelectionChart],
     logits_per_chart: Sequence[np.ndarray],
+    *,
+    dataset_config: config.SelectionDatasetConfig | None = None,
 ) -> dict[str, Any]:
     """Aggregate teacher-forced micro, macro, and per-difficulty metrics."""
     totals = {
@@ -696,7 +753,36 @@ def _score_chart_logits_sequence(
             "top1_acc": _safe_ratio(vals["top1_hits"], vals["n_steps"]),
             "hold_acc": _safe_ratio(vals["hold_hits"], vals["n_hold"]),
         }
-    return {"micro": micro, "macro": macro, "by_difficulty": diff_summary}
+    out_report: dict[str, Any] = {
+        "micro": micro,
+        "macro": macro,
+        "by_difficulty": diff_summary,
+    }
+    corpora = _resolve_chart_corpora_safe(ref_charts, dataset_config)
+    if corpora is not None and (
+        len(set(corpora)) > 1 or any(c in ("final_data", "fraxtil") for c in corpora)
+    ):
+        by_corpus: dict[str, dict[str, Any]] = {}
+        for corp_label in sorted(set(corpora)):
+            sub_charts = [
+                ch
+                for ch, c_lbl in zip(ref_charts, corpora, strict=True)
+                if c_lbl == corp_label
+            ]
+            sub_logits = [
+                lg
+                for lg, c_lbl in zip(logits_per_chart, corpora, strict=True)
+                if c_lbl == corp_label
+            ]
+            sub_rep = _score_chart_logits_sequence(
+                sub_charts, sub_logits, dataset_config=None
+            )
+            by_corpus[corp_label] = {
+                "micro": sub_rep["micro"],
+                "macro": sub_rep["macro"],
+            }
+        out_report["by_corpus"] = by_corpus
+    return out_report
 
 
 def _logits_to_probs(logits: np.ndarray) -> np.ndarray:
@@ -2714,6 +2800,394 @@ def _score_cand_stacker_hgb_cal_oof(
     return (0.43 * lp_sq + 0.57 * lp_gr).astype(np.float32)
 
 
+def _build_cand_seq_step_context(
+    ref_charts: Sequence[datasets.SelectionChart],
+    x_cand: np.ndarray,
+    per_chart_model_logits: Sequence[Sequence[np.ndarray]],
+    *,
+    model_families: Sequence[str] | None = None,
+) -> np.ndarray:
+    """Build strictly causal step-level context features for sequence stacking.
+
+    Each step row ``t`` depends solely on step ``t`` ensemble predictions and
+    candidate statistics (never inspecting steps ``> t``).
+    """
+    n_tot, k_val, _ = x_cand.shape
+    top_lp = x_cand[:, :, 0]
+    top_lp_shift = top_lp - np.max(top_lp, axis=-1, keepdims=True)
+    top_w = np.exp(top_lp_shift)
+    top_w /= np.maximum(top_w.sum(axis=-1, keepdims=True), 1e-12)
+
+    cand_xf = x_cand[:, :, 1:]
+    pool_mean = np.sum(top_w[:, :, None] * cand_xf, axis=1)
+    pool_var = np.sum(
+        top_w[:, :, None] * (cand_xf - pool_mean[:, None, :]) ** 2, axis=1
+    )
+    pool_std = np.sqrt(np.maximum(pool_var, 0.0) + 1e-6)
+
+    top1_top2_margin = (top_lp[:, 0] - top_lp[:, 1]).astype(np.float32)
+    top5_idx = min(4, k_val - 1)
+    top1_top5_margin = (top_lp[:, 0] - top_lp[:, top5_idx]).astype(np.float32)
+    topk_mass = np.clip(np.exp(top_lp).sum(axis=-1), 0.0, 1.0).astype(np.float32)
+
+    inv_log_c = 1.0 / math.log(float(constants.N_ARROW_CLASSES))
+    fam_groups: list[list[int]] = []
+    if model_families:
+        by_fam: dict[str, list[int]] = {}
+        for m_i, fam in enumerate(model_families):
+            by_fam.setdefault(str(fam).strip().lower() or "model", []).append(m_i)
+        if len(by_fam) >= 2:
+            fam_groups = [idxs for idxs in by_fam.values() if idxs]
+
+    chart_scalars: list[np.ndarray] = []
+    for ch, m_logits in zip(ref_charts, per_chart_model_logits, strict=True):
+        n = ch.n_steps
+        if n == 0:
+            continue
+        progress = (
+            np.linspace(0.0, 1.0, n, dtype=np.float32)
+            if n > 1
+            else np.zeros((1,), dtype=np.float32)
+        )
+        m_probs = np.stack([_logits_to_probs(arr_m) for arr_m in m_logits], axis=1)
+        m_probs_clip = np.clip(m_probs, 1e-9, 1.0)
+        m_ent = -np.sum(m_probs_clip * np.log(m_probs_clip), axis=-1) * inv_log_c
+        ent_mean = m_ent.mean(axis=1).astype(np.float32)
+        ent_std = m_ent.std(axis=1).astype(np.float32)
+        mean_p = np.clip(m_probs.mean(axis=1), 1e-9, 1.0)
+        mix_ent = (-np.sum(mean_p * np.log(mean_p), axis=-1) * inv_log_c).astype(
+            np.float32
+        )
+        js_div = np.maximum(mix_ent - ent_mean, 0.0).astype(np.float32)
+        argmax_m = np.argmax(m_probs, axis=-1)
+        ens_top1 = np.argmax(mean_p, axis=-1)[:, None]
+        top1_agree = np.mean(argmax_m == ens_top1, axis=1).astype(np.float32)
+        if fam_groups:
+            fam_p_list = [m_probs[:, grp, :].mean(axis=1) for grp in fam_groups]
+            fam_stack = np.stack(fam_p_list, axis=1)
+            row_idx = np.arange(n)
+            fam_top1_p = fam_stack[row_idx, :, ens_top1[:, 0]]
+            fam_spread = fam_top1_p.std(axis=1).astype(np.float32)
+        else:
+            fam_spread = np.zeros((n,), dtype=np.float32)
+        chart_scalars.append(
+            np.stack(
+                [
+                    progress,
+                    mix_ent,
+                    ent_mean,
+                    ent_std,
+                    js_div,
+                    top1_agree,
+                    fam_spread,
+                ],
+                axis=-1,
+            ).astype(np.float32)
+        )
+
+    scalar_arr = (
+        np.concatenate(chart_scalars, axis=0)
+        if chart_scalars
+        else np.zeros((0, 7), dtype=np.float32)
+    )
+    assert scalar_arr.shape[0] == n_tot
+    return np.concatenate(
+        [
+            scalar_arr,
+            top1_top2_margin[:, None],
+            top1_top5_margin[:, None],
+            topk_mass[:, None],
+            pool_mean.astype(np.float32),
+            pool_std.astype(np.float32),
+        ],
+        axis=-1,
+    ).astype(np.float32)
+
+
+class _SeqCandResidualNet(nn.Module):
+    """Strictly causal chart-sequence Top-K residual meta-stacker."""
+
+    def __init__(
+        self,
+        n_cand_feats: int,
+        n_step_feats: int,
+        *,
+        seq_dim: int = 64,
+        dropout: float = 0.3,
+    ) -> None:
+        super().__init__()
+        d = max(8, int(seq_dim))
+        cand_hid = max(16, d // 2)
+        self.cand_in = nn.Sequential(
+            nn.Linear(int(n_cand_feats), cand_hid),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+        )
+        self.step_proj = nn.Sequential(
+            nn.Linear(int(n_step_feats) + cand_hid, d),
+            nn.LayerNorm(d),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+        )
+        self.seq_gru = nn.GRU(
+            d,
+            d,
+            num_layers=2,
+            batch_first=True,
+            dropout=float(dropout),
+            bidirectional=False,
+        )
+        self.seq_norm = nn.LayerNorm(d)
+        self.head = nn.Sequential(
+            nn.Linear(cand_hid + d, d),
+            nn.GELU(),
+            nn.Dropout(float(dropout)),
+            nn.Linear(d, 1),
+        )
+        last_linear = self.head[-1]
+        assert isinstance(last_linear, nn.Linear)
+        nn.init.zeros_(last_linear.weight)
+        nn.init.zeros_(last_linear.bias)
+        self.alpha = nn.Parameter(torch.tensor(1.0, dtype=torch.float32))
+
+    def residual_delta(
+        self,
+        base_lp: torch.Tensor,
+        cand_xf: torch.Tensor,
+        step_xf: torch.Tensor,
+        cand_valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Compute strictly causal Top-K logit residual deltas ``(B, T, K)``."""
+        cand_emb = self.cand_in(cand_xf)
+        if cand_valid_mask is not None:
+            row_has_valid = cand_valid_mask.any(dim=-1, keepdim=True)
+            eff_mask = torch.where(row_has_valid, cand_valid_mask, True)
+            masked_base = base_lp.masked_fill(~eff_mask, -1e9)
+        else:
+            eff_mask = None
+            masked_base = base_lp
+        p_k = torch.softmax(masked_base, dim=-1)
+        cand_pool = torch.sum(p_k.unsqueeze(-1) * cand_emb, dim=-2)
+        step_in = self.step_proj(torch.cat([step_xf, cand_pool], dim=-1))
+        seq_out, _ = self.seq_gru(step_in)
+        h = self.seq_norm(step_in + seq_out)
+        h_exp = h.unsqueeze(-2).expand(-1, -1, cand_emb.shape[-2], -1)
+        delta_z = self.head(torch.cat([cand_emb, h_exp], dim=-1)).squeeze(-1)
+        if eff_mask is not None:
+            delta_z = delta_z.masked_fill(~eff_mask, 0.0)
+        return delta_z
+
+    def forward(
+        self,
+        base_lp: torch.Tensor,
+        cand_xf: torch.Tensor,
+        step_xf: torch.Tensor,
+        cand_valid_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return calibrated Top-K logits ``(B, T, K)`` respecting causal history."""
+        delta_z = self.residual_delta(
+            base_lp, cand_xf, step_xf, cand_valid_mask=cand_valid_mask
+        )
+        logits = self.alpha * base_lp + delta_z
+        if cand_valid_mask is not None:
+            row_has_valid = cand_valid_mask.any(dim=-1, keepdim=True)
+            eff_mask = torch.where(row_has_valid, cand_valid_mask, True)
+            logits = logits.masked_fill(~eff_mask, -1e9)
+        return logits
+
+
+def _score_cand_seq_neural_oof(
+    ref_charts: Sequence[datasets.SelectionChart],
+    x_cand: np.ndarray,
+    step_ctx: np.ndarray,
+    top_idx: np.ndarray,
+    base_lp_all: np.ndarray,
+    gt_k: np.ndarray,
+    has_gt: np.ndarray,
+    fold_of_step: np.ndarray,
+    eff_folds: int,
+    *,
+    cand_valid_all: np.ndarray | None = None,
+    seed: int = 42,
+    epochs: int = 30,
+    seq_dim: int = 64,
+    seq_device: str | torch.device = "auto",
+    fold_x_fn: Callable[[int, np.ndarray], np.ndarray] | None = None,
+) -> np.ndarray:
+    """Train strictly causal chart-sequence Top-K residual net inside song folds."""
+    n_tot, k_val, f_dim = x_cand.shape
+    n_cand_feats = f_dim - 1
+    n_step_feats = int(step_ctx.shape[1])
+    eff_epochs = max(1, int(epochs))
+    target_device = (
+        runtime.resolve_device(seq_device)
+        if isinstance(seq_device, str)
+        else seq_device
+    )
+
+    chart_slices: list[tuple[int, int, int]] = []
+    off = 0
+    for ch in ref_charts:
+        n = ch.n_steps
+        if n == 0:
+            continue
+        chart_slices.append((off, off + n, int(fold_of_step[off])))
+        off += n
+    assert off == n_tot
+
+    out_lp_all = base_lp_all.copy()
+    batch_charts = 8
+
+    for fold_idx in range(eff_folds):
+        tr_charts = [
+            (c_i, s0, s1)
+            for c_i, (s0, s1, c_fold) in enumerate(chart_slices)
+            if c_fold != fold_idx
+        ]
+        va_charts = [
+            (c_i, s0, s1)
+            for c_i, (s0, s1, c_fold) in enumerate(chart_slices)
+            if c_fold == fold_idx
+        ]
+        tr_step_idx = np.flatnonzero((fold_of_step != fold_idx) & has_gt)
+        tr_all_idx = np.flatnonzero(fold_of_step != fold_idx)
+        if not tr_charts or not va_charts or len(tr_step_idx) == 0:
+            continue
+
+        if fold_x_fn is not None:
+            x_tr_cand_all = fold_x_fn(fold_idx, tr_all_idx)
+            cand_tr_feats = x_tr_cand_all[has_gt[tr_all_idx], :, 1:]
+            va_all_idx = np.flatnonzero(fold_of_step == fold_idx)
+            x_va_cand_all = fold_x_fn(fold_idx, va_all_idx)
+            cand_all_fold = np.empty_like(x_cand)
+            cand_all_fold[tr_all_idx] = x_tr_cand_all
+            cand_all_fold[va_all_idx] = x_va_cand_all
+        else:
+            cand_all_fold = x_cand
+            cand_tr_feats = x_cand[tr_step_idx, :, 1:]
+
+        mu_xf = cand_tr_feats.mean(axis=(0, 1), keepdims=True).astype(np.float32)
+        sd_xf = np.maximum(cand_tr_feats.std(axis=(0, 1), keepdims=True), 1e-5).astype(
+            np.float32
+        )
+        step_tr_vals = step_ctx[tr_all_idx]
+        mu_sc = step_tr_vals.mean(axis=0, keepdims=True).astype(np.float32)
+        sd_sc = np.maximum(step_tr_vals.std(axis=0, keepdims=True), 1e-5).astype(
+            np.float32
+        )
+
+        # Sort train charts once by length so mini-batches have minimal right padding.
+        tr_sorted = sorted(tr_charts, key=lambda item: item[2] - item[1])
+        eff_batch = max(1, min(batch_charts, len(tr_sorted) // 4))
+        chart_batches = [
+            tr_sorted[pos : pos + eff_batch]
+            for pos in range(0, len(tr_sorted), eff_batch)
+        ]
+
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(int(seed) + fold_idx * 50)
+            mdl = _SeqCandResidualNet(
+                n_cand_feats,
+                n_step_feats,
+                seq_dim=int(seq_dim),
+                dropout=0.3,
+            ).to(target_device)
+            opt = torch.optim.AdamW(mdl.parameters(), lr=3e-3, weight_decay=1e-2)
+            sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+                opt, T_max=eff_epochs, eta_min=3e-4
+            )
+            mdl.train()
+            for ep in range(eff_epochs):
+                rng_ep = np.random.default_rng(int(seed) + fold_idx * 50 + ep)
+                b_order = rng_ep.permutation(len(chart_batches))
+                for b_idx in b_order:
+                    b_list = chart_batches[int(b_idx)]
+                    bsz = len(b_list)
+                    t_max = max(s1 - s0 for _, s0, s1 in b_list)
+                    b_base = np.zeros((bsz, t_max, k_val), dtype=np.float32)
+                    b_cand = np.zeros(
+                        (bsz, t_max, k_val, n_cand_feats), dtype=np.float32
+                    )
+                    b_step = np.zeros((bsz, t_max, n_step_feats), dtype=np.float32)
+                    b_tgt = np.full((bsz, t_max), -100, dtype=np.int64)
+                    b_valid = (
+                        np.ones((bsz, t_max, k_val), dtype=bool)
+                        if cand_valid_all is not None
+                        else None
+                    )
+                    for r_i, (_, s0, s1) in enumerate(b_list):
+                        ln = s1 - s0
+                        b_base[r_i, :ln] = cand_all_fold[s0:s1, :, 0]
+                        b_cand[r_i, :ln] = (cand_all_fold[s0:s1, :, 1:] - mu_xf) / sd_xf
+                        b_step[r_i, :ln] = (step_ctx[s0:s1] - mu_sc) / sd_sc
+                        row_tgt = np.where(has_gt[s0:s1], gt_k[s0:s1], -100)
+                        b_tgt[r_i, :ln] = row_tgt
+                        if b_valid is not None and cand_valid_all is not None:
+                            b_valid[r_i, :ln] = cand_valid_all[s0:s1]
+                    t_tgt = torch.from_numpy(b_tgt).to(target_device)
+                    if not torch.any(t_tgt != -100):
+                        continue
+                    t_base = torch.from_numpy(b_base).to(target_device)
+                    t_cand = torch.from_numpy(b_cand).to(target_device)
+                    t_step = torch.from_numpy(b_step).to(target_device)
+                    t_valid = (
+                        torch.from_numpy(b_valid).to(target_device)
+                        if b_valid is not None
+                        else None
+                    )
+                    opt.zero_grad()
+                    logits = mdl(t_base, t_cand, t_step, cand_valid_mask=t_valid)
+                    loss = torch.nn.functional.cross_entropy(
+                        logits.reshape(-1, k_val),
+                        t_tgt.reshape(-1),
+                        ignore_index=-100,
+                    )
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(mdl.parameters(), 1.0)
+                    opt.step()
+                sched.step()
+
+            mdl.eval()
+            alpha_f = float(mdl.alpha.item())
+            with torch.no_grad():
+                for _, s0, s1 in va_charts:
+                    t_base_c = torch.from_numpy(
+                        cand_all_fold[s0:s1, :, 0][None, :, :]
+                    ).to(target_device)
+                    t_cand_c = torch.from_numpy(
+                        ((cand_all_fold[s0:s1, :, 1:] - mu_xf) / sd_xf)[None, :, :, :]
+                    ).to(target_device)
+                    t_step_c = torch.from_numpy(
+                        ((step_ctx[s0:s1] - mu_sc) / sd_sc)[None, :, :]
+                    ).to(target_device)
+                    t_valid_c = (
+                        torch.from_numpy(cand_valid_all[s0:s1][None, :, :]).to(
+                            target_device
+                        )
+                        if cand_valid_all is not None
+                        else None
+                    )
+                    delta_va = (
+                        mdl.residual_delta(
+                            t_base_c,
+                            t_cand_c,
+                            t_step_c,
+                            cand_valid_mask=t_valid_c,
+                        )[0]
+                        .cpu()
+                        .numpy()
+                        .astype(np.float32)
+                    )
+                    lp_t = torch.from_numpy((base_lp_all[s0:s1] * alpha_f).copy())
+                    lp_t.scatter_add_(
+                        1, torch.from_numpy(top_idx[s0:s1]), torch.from_numpy(delta_va)
+                    )
+                    out_lp_all[s0:s1] = lp_t.numpy()
+
+    assert out_lp_all.shape[0] == n_tot
+    return out_lp_all
+
+
 def _blend_oof_cand_heads_slsqp(
     head_logits_list: Sequence[np.ndarray],
     gt_arrows: np.ndarray,
@@ -2779,15 +3253,21 @@ def _apply_oof_top16_cand_stacker(
     cand_hgb_geo: bool = False,
     cand_hgb_n_rounds: int | None = None,
     cand_hgb_max_iter: int | None = None,
+    cand_seq_neural: bool = False,
+    cand_seq_epochs: int = 30,
+    cand_seq_dim: int = 64,
+    cand_seq_device: str | torch.device = "auto",
 ) -> list[np.ndarray]:
     """Fit and apply song-grouped OOF Top-16 candidate-space residual stacker."""
     eff_mode = str(mode).strip().lower()
-    if eff_mode == "none":
+    if eff_mode == "none" and not cand_seq_neural:
         return list(base_logits_list)
     if eff_mode not in VALID_CAND_STACKER_MODES:
         raise ValueError(
             f"top16_cand_stacker must be in {VALID_CAND_STACKER_MODES}, got {mode!r}"
         )
+    if cand_seq_neural and (int(cand_seq_epochs) < 1 or int(cand_seq_dim) < 1):
+        raise ValueError("cand_seq_epochs and cand_seq_dim must be >= 1")
     eff_hgb_mode = str(cand_hgb_mode).strip().lower()
     if eff_hgb_mode not in VALID_CAND_HGB_MODES:
         raise ValueError(
@@ -2961,7 +3441,9 @@ def _apply_oof_top16_cand_stacker(
             fold_x_fn=fold_x_fn,
         )
 
-    if eff_mode == "lin":
+    if eff_mode == "none":
+        out_lp_all = base_lp_all.copy()
+    elif eff_mode == "lin":
         out_lp_all = _run_neural_variant(False, (base_seed,))
     elif eff_mode == "mlp":
         out_lp_all = _run_neural_variant(True, mlp_seeds)
@@ -3015,6 +3497,62 @@ def _apply_oof_top16_cand_stacker(
                 out_lp_all = np.log(np.clip(p_mix, 1e-12, 1.0)).astype(np.float32)
                 del p_mix
             del lp_lin, lp_mlp, lp_hgb, p_blend
+
+    if cand_seq_neural:
+        cand_valid_all: np.ndarray | None = None
+        if apply_valid_action_mask:
+            valid_parts: list[np.ndarray] = []
+            v_off = 0
+            k_top = int(top_idx.shape[1])
+            for ch in ref_charts:
+                n = ch.n_steps
+                if n == 0:
+                    continue
+                legal_k = np.empty((n, k_top), dtype=bool)
+                for t_i in range(n):
+                    legal_t = hold_state.valid_action_mask(
+                        ch.hold_states[t_i], is_last_step=(t_i == n - 1)
+                    )
+                    legal_k[t_i] = legal_t[top_idx[v_off + t_i]]
+                valid_parts.append(legal_k)
+                v_off += n
+            assert v_off == n_tot
+            cand_valid_all = np.concatenate(valid_parts, axis=0)
+        step_ctx = _build_cand_seq_step_context(
+            ref_charts,
+            x_cand,
+            per_chart_model_logits,
+            model_families=model_families,
+        )
+        lp_seq_neural = _score_cand_seq_neural_oof(
+            ref_charts,
+            x_cand,
+            step_ctx,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            eff_folds,
+            cand_valid_all=cand_valid_all,
+            seed=base_seed + 131,
+            epochs=int(cand_seq_epochs),
+            seq_dim=int(cand_seq_dim),
+            seq_device=cand_seq_device,
+            fold_x_fn=fold_x_fn,
+        )
+        gt_arrows_all = np.concatenate(
+            [ch.arrow_codes for ch in ref_charts if ch.n_steps > 0]
+        )
+        head_lps = (
+            [base_lp_all, lp_seq_neural]
+            if eff_mode == "none"
+            else [base_lp_all, out_lp_all, lp_seq_neural]
+        )
+        out_lp_all = _blend_oof_cand_heads_slsqp(
+            head_lps, gt_arrows_all, fold_of_step, eff_folds
+        )
+        del lp_seq_neural, step_ctx
 
     out_charts: list[np.ndarray] = []
     off = 0
@@ -4034,6 +4572,10 @@ def evaluate_oof_meta_router(
     top16_cand_hgb_geo: bool = False,
     top16_cand_regime_feats: bool = False,
     top16_cand_slsqp_heads: bool = False,
+    top16_cand_seq_neural: bool = False,
+    top16_cand_seq_epochs: int = 30,
+    top16_cand_seq_dim: int = 64,
+    top16_cand_seq_device: str = "auto",
     model_families: Sequence[str] | None = None,
     slsqp_prior: bool = False,
     bias_l2_reg: float = 0.0,
@@ -4295,7 +4837,7 @@ def evaluate_oof_meta_router(
         feature_charts=f_charts,
         dataset_config=dataset_config,
     )
-    if str(top16_cand_stacker).strip().lower() != "none":
+    if str(top16_cand_stacker).strip().lower() != "none" or top16_cand_seq_neural:
         oof_logits = _apply_oof_top16_cand_stacker(
             ref_charts,
             oof_logits,
@@ -4317,8 +4859,14 @@ def evaluate_oof_meta_router(
             cand_hgb_mode=top16_cand_hgb_mode,
             cand_hgb_weight=float(top16_cand_hgb_weight),
             cand_hgb_geo=bool(top16_cand_hgb_geo),
+            cand_seq_neural=bool(top16_cand_seq_neural),
+            cand_seq_epochs=int(top16_cand_seq_epochs),
+            cand_seq_dim=int(top16_cand_seq_dim),
+            cand_seq_device=top16_cand_seq_device,
         )
-    report = _score_chart_logits_sequence(ref_charts, oof_logits)
+    report = _score_chart_logits_sequence(
+        ref_charts, oof_logits, dataset_config=dataset_config
+    )
     report["n_folds"] = eff_folds
     report["n_songs"] = len(unique_songs)
     report["l2_reg"] = float(l2_reg)
@@ -4341,6 +4889,9 @@ def evaluate_oof_meta_router(
     report["top16_cand_hgb_geo"] = bool(top16_cand_hgb_geo)
     report["top16_cand_regime_feats"] = bool(top16_cand_regime_feats)
     report["top16_cand_slsqp_heads"] = bool(top16_cand_slsqp_heads)
+    report["top16_cand_seq_neural"] = bool(top16_cand_seq_neural)
+    report["top16_cand_seq_epochs"] = int(top16_cand_seq_epochs)
+    report["top16_cand_seq_dim"] = int(top16_cand_seq_dim)
     report["slsqp_prior"] = bool(slsqp_prior)
     report["bias_l2_reg"] = float(bias_l2_reg)
     report["hierarchical_families"] = bool(eff_hier)
@@ -4353,7 +4904,9 @@ def evaluate_oof_meta_router(
         cal_logits, cal_meta = _apply_oof_causal_song_cal(
             ref_charts, oof_logits, n_folds=eff_folds
         )
-        cal_rep = _score_chart_logits_sequence(ref_charts, cal_logits)
+        cal_rep = _score_chart_logits_sequence(
+            ref_charts, cal_logits, dataset_config=dataset_config
+        )
         cal_rep.update(cal_meta)
         report["causal_song_cal"] = cal_rep
     if oof_temperature and not hybrid:
@@ -4837,6 +5390,10 @@ def evaluate_selection_ensemble(
     top16_cand_hgb_geo: bool = False,
     top16_cand_regime_feats: bool = False,
     top16_cand_slsqp_heads: bool = False,
+    top16_cand_seq_neural: bool = False,
+    top16_cand_seq_epochs: int = 30,
+    top16_cand_seq_dim: int = 64,
+    top16_cand_seq_device: str = "auto",
     eval_chart_batch_size: int = 16,
     ddcl_batch_size: int = 512,
 ) -> dict[str, Any]:
@@ -4933,6 +5490,8 @@ def evaluate_selection_ensemble(
         )
     if int(top16_cand_mlp_hidden) < 1 or int(top16_cand_mlp_epochs) < 1:
         raise ValueError("top16_cand_mlp_hidden and top16_cand_mlp_epochs must be >= 1")
+    if int(top16_cand_seq_epochs) < 1 or int(top16_cand_seq_dim) < 1:
+        raise ValueError("top16_cand_seq_epochs and top16_cand_seq_dim must be >= 1")
 
     norm_weights = _normalize_weights(len(checkpoint_paths), weights)
     target_device = (
@@ -4962,10 +5521,14 @@ def evaluate_selection_ensemble(
         (oof_meta_router and meta_router_rich_features)
         or float(knn_cache_lam) > 0.0
         or eff_cand_stacker != "none"
+        or bool(top16_cand_seq_neural)
     ):
         feature_charts, feature_ds_cfg = _pick_rich_feature_source(
             experiments, charts_by_model
         )
+    corpus_ds_cfg = (
+        feature_ds_cfg if feature_ds_cfg is not None else experiments[0].dataset
+    )
 
     eff_k4_only = bool(k4_tta and k4_tta_only)
     need_single = not eff_k4_only
@@ -5110,7 +5673,7 @@ def evaluate_selection_ensemble(
             feature_charts=feature_charts,
             dataset_config=feature_ds_cfg,
         )
-        if eff_cand_stacker != "none":
+        if eff_cand_stacker != "none" or bool(top16_cand_seq_neural):
             blended_static = _apply_oof_top16_cand_stacker(
                 ref_charts,
                 blended_static,
@@ -5132,8 +5695,14 @@ def evaluate_selection_ensemble(
                 cand_hgb_mode=eff_cand_hgb_mode,
                 cand_hgb_weight=float(top16_cand_hgb_weight),
                 cand_hgb_geo=bool(top16_cand_hgb_geo),
+                cand_seq_neural=bool(top16_cand_seq_neural),
+                cand_seq_epochs=int(top16_cand_seq_epochs),
+                cand_seq_dim=int(top16_cand_seq_dim),
+                cand_seq_device=top16_cand_seq_device,
             )
-        report["eval"] = _score_chart_logits_sequence(ref_charts, blended_static)
+        report["eval"] = _score_chart_logits_sequence(
+            ref_charts, blended_static, dataset_config=corpus_ds_cfg
+        )
         if oof_temperature:
             report["eval"]["fold_oof_temperatures"] = static_oof_temps
         if (
@@ -5143,7 +5712,9 @@ def evaluate_selection_ensemble(
             s_cal_logits, s_cal_meta = _apply_oof_causal_song_cal(
                 ref_charts, blended_static, n_folds=meta_router_folds
             )
-            s_cal_rep = _score_chart_logits_sequence(ref_charts, s_cal_logits)
+            s_cal_rep = _score_chart_logits_sequence(
+                ref_charts, s_cal_logits, dataset_config=corpus_ds_cfg
+            )
             s_cal_rep.update(s_cal_meta)
             report["eval"]["causal_song_cal"] = s_cal_rep
         if oof_meta_router:
@@ -5163,7 +5734,9 @@ def evaluate_selection_ensemble(
                 mlp_residual_scale=meta_router_mlp_residual_scale,
                 seed=seed,
                 feature_charts=feature_charts,
-                dataset_config=feature_ds_cfg,
+                dataset_config=(
+                    feature_ds_cfg if feature_ds_cfg is not None else corpus_ds_cfg
+                ),
                 note_kind=meta_router_note_kind,
                 cal_prob=meta_router_cal_prob,
                 prob_temp_alpha=meta_router_prob_temp_alpha,
@@ -5184,6 +5757,10 @@ def evaluate_selection_ensemble(
                 top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
                 top16_cand_regime_feats=bool(top16_cand_regime_feats),
                 top16_cand_slsqp_heads=bool(top16_cand_slsqp_heads),
+                top16_cand_seq_neural=bool(top16_cand_seq_neural),
+                top16_cand_seq_epochs=int(top16_cand_seq_epochs),
+                top16_cand_seq_dim=int(top16_cand_seq_dim),
+                top16_cand_seq_device=top16_cand_seq_device,
                 model_families=report["model_types"],
                 slsqp_prior=bool(meta_router_slsqp_prior),
                 bias_l2_reg=float(meta_router_bias_l2),
@@ -5217,7 +5794,7 @@ def evaluate_selection_ensemble(
             feature_charts=feature_charts,
             dataset_config=feature_ds_cfg,
         )
-        if eff_cand_stacker != "none":
+        if eff_cand_stacker != "none" or bool(top16_cand_seq_neural):
             blended_k4 = _apply_oof_top16_cand_stacker(
                 ref_charts,
                 blended_k4,
@@ -5239,8 +5816,14 @@ def evaluate_selection_ensemble(
                 cand_hgb_mode=eff_cand_hgb_mode,
                 cand_hgb_weight=float(top16_cand_hgb_weight),
                 cand_hgb_geo=bool(top16_cand_hgb_geo),
+                cand_seq_neural=bool(top16_cand_seq_neural),
+                cand_seq_epochs=int(top16_cand_seq_epochs),
+                cand_seq_dim=int(top16_cand_seq_dim),
+                cand_seq_device=top16_cand_seq_device,
             )
-        report["k4_tta"] = _score_chart_logits_sequence(ref_charts, blended_k4)
+        report["k4_tta"] = _score_chart_logits_sequence(
+            ref_charts, blended_k4, dataset_config=corpus_ds_cfg
+        )
         if oof_temperature:
             report["k4_tta"]["fold_oof_temperatures"] = k4_oof_temps
         if (
@@ -5250,7 +5833,9 @@ def evaluate_selection_ensemble(
             k_cal_logits, k_cal_meta = _apply_oof_causal_song_cal(
                 ref_charts, blended_k4, n_folds=meta_router_folds
             )
-            k_cal_rep = _score_chart_logits_sequence(ref_charts, k_cal_logits)
+            k_cal_rep = _score_chart_logits_sequence(
+                ref_charts, k_cal_logits, dataset_config=corpus_ds_cfg
+            )
             k_cal_rep.update(k_cal_meta)
             report["k4_tta"]["causal_song_cal"] = k_cal_rep
         if oof_meta_router:
@@ -5270,7 +5855,9 @@ def evaluate_selection_ensemble(
                 mlp_residual_scale=meta_router_mlp_residual_scale,
                 seed=seed,
                 feature_charts=feature_charts,
-                dataset_config=feature_ds_cfg,
+                dataset_config=(
+                    feature_ds_cfg if feature_ds_cfg is not None else corpus_ds_cfg
+                ),
                 note_kind=meta_router_note_kind,
                 cal_prob=meta_router_cal_prob,
                 prob_temp_alpha=meta_router_prob_temp_alpha,
@@ -5291,6 +5878,10 @@ def evaluate_selection_ensemble(
                 top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
                 top16_cand_regime_feats=bool(top16_cand_regime_feats),
                 top16_cand_slsqp_heads=bool(top16_cand_slsqp_heads),
+                top16_cand_seq_neural=bool(top16_cand_seq_neural),
+                top16_cand_seq_epochs=int(top16_cand_seq_epochs),
+                top16_cand_seq_dim=int(top16_cand_seq_dim),
+                top16_cand_seq_device=top16_cand_seq_device,
                 model_families=report["model_types"],
                 slsqp_prior=bool(meta_router_slsqp_prior),
                 bias_l2_reg=float(meta_router_bias_l2),
@@ -5314,6 +5905,29 @@ def evaluate_selection_ensemble(
             seed=seed,
         )
     return report
+
+
+def _print_corpus_breakdown(prefix: str, block: dict[str, Any]) -> None:
+    """Print optional 49v/45v (final_data/fraxtil) corpus breakdown line."""
+    by_corpus = block.get("by_corpus")
+    if not by_corpus:
+        return
+    parts: list[str] = []
+    for corp_name, corp_vals in sorted(by_corpus.items()):
+        tag = (
+            "final_data(49v)"
+            if corp_name == "final_data"
+            else ("fraxtil(45v)" if corp_name == "fraxtil" else corp_name)
+        )
+        cm = corp_vals["micro"]
+        cM = corp_vals["macro"]
+        parts.append(
+            f"{tag}[n={cm['n_charts']}]: "
+            f"loss={cm['loss']:.4f} ppl={cm['ppl']:.3f} "
+            f"top1={cm['top1_acc']:.4f} macro_top1={cM['top1_acc']:.4f} "
+            f"hold={cm['hold_acc']:.4f} jump={cm['jump_acc']:.4f}"
+        )
+    print(f"{prefix}BY_CORPUS: {' | '.join(parts)}", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -5375,6 +5989,10 @@ def main(argv: list[str] | None = None) -> int:
         top16_cand_hgb_geo=bool(args.top16_cand_hgb_geo),
         top16_cand_regime_feats=bool(args.top16_cand_regime_feats),
         top16_cand_slsqp_heads=bool(args.top16_cand_slsqp_heads),
+        top16_cand_seq_neural=bool(args.top16_cand_seq_neural),
+        top16_cand_seq_epochs=args.top16_cand_seq_epochs,
+        top16_cand_seq_dim=args.top16_cand_seq_dim,
+        top16_cand_seq_device=args.top16_cand_seq_device,
         eval_chart_batch_size=args.batch_size,
         ddcl_batch_size=args.ddcl_batch_size,
     )
@@ -5413,6 +6031,7 @@ def main(argv: list[str] | None = None) -> int:
             f"hold={macro['hold_acc']:.4f}",
             flush=True,
         )
+        _print_corpus_breakdown("    ", report["eval"])
         if "causal_song_cal" in report["eval"]:
             cm = report["eval"]["causal_song_cal"]["micro"]
             print(
@@ -5422,6 +6041,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"hold={cm['hold_acc']:.4f}",
                 flush=True,
             )
+            _print_corpus_breakdown("      ", report["eval"]["causal_song_cal"])
     if "k4_tta" in report:
         km = report["k4_tta"]["micro"]
         k_macro = report["k4_tta"]["macro"]
@@ -5441,6 +6061,7 @@ def main(argv: list[str] | None = None) -> int:
             f"hold={k_macro['hold_acc']:.4f}",
             flush=True,
         )
+        _print_corpus_breakdown("    ", report["k4_tta"])
         if "causal_song_cal" in report["k4_tta"]:
             cm = report["k4_tta"]["causal_song_cal"]["micro"]
             print(
@@ -5450,6 +6071,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"hold={cm['hold_acc']:.4f}",
                 flush=True,
             )
+            _print_corpus_breakdown("      ", report["k4_tta"]["causal_song_cal"])
     fallback_m = report.get("eval", report.get("k4_tta", {})).get(
         "micro", summary_micro
     )
@@ -5475,6 +6097,10 @@ def main(argv: list[str] | None = None) -> int:
                 tags.append("cal_prob")
             if report[key].get("mlp"):
                 tags.append("mlp")
+            if report[key].get("top16_cand_stacker", "none") != "none":
+                tags.append(str(report[key]["top16_cand_stacker"]))
+            if report[key].get("top16_cand_seq_neural"):
+                tags.append("seq_neural")
             tag_str = f" [{'+'.join(tags)}]" if tags else ""
             print(
                 f"  {label}{tag_str} ({report[key]['n_folds']}f/"
@@ -5485,6 +6111,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"top1={rM['top1_acc']:.4f}",
                 flush=True,
             )
+            _print_corpus_breakdown("    ", report[key])
             if "causal_song_cal" in report[key]:
                 cm = report[key]["causal_song_cal"]["micro"]
                 print(
@@ -5495,6 +6122,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"hold={cm['hold_acc']:.4f}",
                     flush=True,
                 )
+                _print_corpus_breakdown("      ", report[key]["causal_song_cal"])
     if "freerun_constrained" in report:
         fc = report["freerun_constrained"]
         pl = fc["playability"]
