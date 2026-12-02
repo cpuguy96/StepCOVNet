@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Callable, Sequence
+import queue
+import threading
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -540,7 +542,67 @@ def _compute_itgpt_sliding_windows(
 _DEFAULT_DDCL_CUDA_EVAL_BATCH_SIZE = 1024
 _DEFAULT_DDCL_HOST_EVAL_BATCH_SIZE = 128
 _DUAL_EMA_CUDA_CACHE_BYTES = 384 * 1024 * 1024
+_DUAL_EMA_MAX_CUDA_CACHE_BYTES = 2 * 1024 * 1024 * 1024
 _DUAL_EMA_HOST_CACHE_BYTES = 128 * 1024 * 1024
+
+
+def _resolve_dual_ema_cache_bytes(device: torch.device) -> int:
+    """Scale the dual-EMA CUDA batch cache with available GPU VRAM."""
+    if device.type != "cuda":
+        return _DUAL_EMA_HOST_CACHE_BYTES
+    try:
+        total_mem = int(torch.cuda.get_device_properties(device).total_memory)
+    except (RuntimeError, TypeError, AttributeError):
+        return _DUAL_EMA_CUDA_CACHE_BYTES
+    return int(
+        min(
+            _DUAL_EMA_MAX_CUDA_CACHE_BYTES,
+            max(_DUAL_EMA_CUDA_CACHE_BYTES, total_mem // 16),
+        )
+    )
+
+
+def _prefetch_iter[T](items: Iterable[T], *, maxsize: int = 2) -> Iterator[T]:
+    """Overlap CPU batch construction with device consumption via a worker thread."""
+    if maxsize <= 0:
+        yield from items
+        return
+    q: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=maxsize)
+    stop_event = threading.Event()
+    sentinel = object()
+
+    def _put(item: tuple[bool, Any]) -> bool:
+        while not stop_event.is_set():
+            try:
+                q.put(item, timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _producer() -> None:
+        try:
+            for item in items:
+                if not _put((True, item)):
+                    return
+        except BaseException as exc:
+            _put((False, exc))
+        finally:
+            _put((True, sentinel))
+
+    worker = threading.Thread(target=_producer, name="ddcl_eval_prefetch", daemon=True)
+    worker.start()
+    try:
+        while True:
+            ok, payload = q.get()
+            if not ok:
+                raise payload
+            if payload is sentinel:
+                break
+            yield payload
+    finally:
+        stop_event.set()
+        worker.join(timeout=1.0)
 
 
 def _resolve_ddcl_eval_batch_size(
@@ -1429,103 +1491,32 @@ def _record_ddcl_chunk_logits(
             on_chart_logits(c_idx, chart, final_logits, mode_arr[0])
 
 
-def _dispatch_ddcl_charts_flattened(
-    eval_model: nn.Module,
+def _iter_ddcl_eval_chunks(
     non_empty: Sequence[tuple[int, datasets.SelectionChart]],
     experiment: config.SelectionExperimentConfig,
     *,
-    device: torch.device,
+    modes: tuple[int, ...],
+    step_bs: int,
+    target_rows: int,
+    use_tpu: bool,
     audio_corruption: str,
     seed: int,
-    k4_tta: bool,
-    k4_tta_blend_mode: str,
-    k4_tta_keep_step0: bool,
-    eval_amp: torch.dtype | None,
-    use_tpu: bool,
-    ddcl_batch_size: int | None,
-    on_chart_logits: Callable[
-        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
-    ],
-    ema_swapper: _EmaParamSwapper | None = None,
-    on_ema_chart_logits: Callable[
-        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    include_motif_v3: bool,
+    motif_v3_k: int,
+) -> Iterator[
+    tuple[
+        list[tuple[int, int, datasets.SelectionChart, int, int]],
+        int,
+        int,
+        dict[str, np.ndarray],
     ]
-    | None = None,
-) -> None:
-    """Pack DDCL steps across charts into flat step-row batches and emit logits.
-
-    When ``ema_swapper`` and ``on_ema_chart_logits`` are provided, each
-    step-row chunk is built and copied onto ``device`` once and evaluated under
-    both live and EMA parameters via bounded-memory super-chunks.
-    """
-    if not non_empty:
-        return
-
+]:
+    """Yield merged DDCL NumPy step-row chunks for sequential or prefetched eval."""
     ds = experiment.dataset
     mc = experiment.model
-    include_motif_v3 = config.uses_motif_v3(ds, mc)
-    motif_v3_k = config.effective_motif_top_k(ds, mc)
-    modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
     m_cnt = len(modes)
-    chunk_rows = _resolve_ddcl_eval_batch_size(device, ddcl_batch_size)
-    step_bs = max(1, chunk_rows // m_cnt)
-    target_rows = m_cnt * step_bs
-    has_dual_ema = ema_swapper is not None and on_ema_chart_logits is not None
-    max_cache_bytes = (
-        _DUAL_EMA_CUDA_CACHE_BYTES
-        if device.type == "cuda"
-        else _DUAL_EMA_HOST_CACHE_BYTES
-    )
-
-    active_logits: dict[int, np.ndarray] = {}
-    ema_active_logits: dict[int, np.ndarray] = {}
-    pending_ema: list[
-        tuple[
-            list[tuple[int, int, datasets.SelectionChart, int, int]],
-            int,
-            int,
-            torch.Tensor,
-            torch.Tensor,
-            dict[str, Any],
-        ]
-    ] = []
-    pending_bytes = 0
-
-    def _flush_pending_ema() -> None:
-        nonlocal pending_bytes
-        if not pending_ema:
-            return
-        assert ema_swapper is not None and on_ema_chart_logits is not None
-        with ema_swapper:
-            for (
-                p_segs,
-                p_actual_rows,
-                p_chunk_steps,
-                p_prev_t,
-                p_aux_t,
-                p_kw,
-            ) in pending_ema:
-                ema_flat = _eval_ddcl_device_batch(
-                    eval_model, p_prev_t, p_aux_t, p_kw, device, eval_amp
-                )[:p_actual_rows]
-                _record_ddcl_chunk_logits(
-                    ema_flat,
-                    p_segs,
-                    p_chunk_steps,
-                    modes,
-                    ema_active_logits,
-                    k4_tta=k4_tta,
-                    k4_tta_blend_mode=k4_tta_blend_mode,
-                    k4_tta_keep_step0=k4_tta_keep_step0,
-                    on_chart_logits=on_ema_chart_logits,
-                )
-        pending_ema.clear()
-        pending_bytes = 0
-
     cur_pos = 0
     cur_step = 0
-
-    eval_model.eval()
     while cur_pos < len(non_empty):
         rem = step_bs
         chunk_steps = 0
@@ -1583,7 +1574,115 @@ def _dispatch_ddcl_charts_flattened(
         if batch_rows > actual_rows:
             for arr in merged_batch.values():
                 arr[actual_rows:batch_rows] = arr[actual_rows - 1 : actual_rows]
+        yield chunk_segs, chunk_steps, actual_rows, merged_batch
 
+
+def _dispatch_ddcl_charts_flattened(
+    eval_model: nn.Module,
+    non_empty: Sequence[tuple[int, datasets.SelectionChart]],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str,
+    seed: int,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+    eval_amp: torch.dtype | None,
+    use_tpu: bool,
+    ddcl_batch_size: int | None,
+    on_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ],
+    ema_swapper: _EmaParamSwapper | None = None,
+    on_ema_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ]
+    | None = None,
+) -> None:
+    """Pack DDCL steps across charts into flat step-row batches and emit logits.
+
+    When ``ema_swapper`` and ``on_ema_chart_logits`` are provided, each
+    step-row chunk is built and copied onto ``device`` once and evaluated under
+    both live and EMA parameters via bounded-memory super-chunks.
+    """
+    if not non_empty:
+        return
+
+    ds = experiment.dataset
+    mc = experiment.model
+    include_motif_v3 = config.uses_motif_v3(ds, mc)
+    motif_v3_k = config.effective_motif_top_k(ds, mc)
+    modes: tuple[int, ...] = constants.MIRROR_MODES if k4_tta else (0,)
+    m_cnt = len(modes)
+    chunk_rows = _resolve_ddcl_eval_batch_size(device, ddcl_batch_size)
+    step_bs = max(1, chunk_rows // m_cnt)
+    target_rows = m_cnt * step_bs
+    has_dual_ema = ema_swapper is not None and on_ema_chart_logits is not None
+    max_cache_bytes = _resolve_dual_ema_cache_bytes(device)
+
+    active_logits: dict[int, np.ndarray] = {}
+    ema_active_logits: dict[int, np.ndarray] = {}
+    pending_ema: list[
+        tuple[
+            list[tuple[int, int, datasets.SelectionChart, int, int]],
+            int,
+            int,
+            torch.Tensor,
+            torch.Tensor,
+            dict[str, Any],
+        ]
+    ] = []
+    pending_bytes = 0
+
+    def _flush_pending_ema() -> None:
+        nonlocal pending_bytes
+        if not pending_ema:
+            return
+        assert ema_swapper is not None and on_ema_chart_logits is not None
+        with ema_swapper:
+            for (
+                p_segs,
+                p_actual_rows,
+                p_chunk_steps,
+                p_prev_t,
+                p_aux_t,
+                p_kw,
+            ) in pending_ema:
+                ema_flat = _eval_ddcl_device_batch(
+                    eval_model, p_prev_t, p_aux_t, p_kw, device, eval_amp
+                )[:p_actual_rows]
+                _record_ddcl_chunk_logits(
+                    ema_flat,
+                    p_segs,
+                    p_chunk_steps,
+                    modes,
+                    ema_active_logits,
+                    k4_tta=k4_tta,
+                    k4_tta_blend_mode=k4_tta_blend_mode,
+                    k4_tta_keep_step0=k4_tta_keep_step0,
+                    on_chart_logits=on_ema_chart_logits,
+                )
+        pending_ema.clear()
+        pending_bytes = 0
+
+    eval_model.eval()
+    chunk_iter = _iter_ddcl_eval_chunks(
+        non_empty,
+        experiment,
+        modes=modes,
+        step_bs=step_bs,
+        target_rows=target_rows,
+        use_tpu=use_tpu,
+        audio_corruption=audio_corruption,
+        seed=seed,
+        include_motif_v3=include_motif_v3,
+        motif_v3_k=motif_v3_k,
+    )
+    chunk_stream = (
+        _prefetch_iter(chunk_iter, maxsize=2) if device.type == "cuda" else chunk_iter
+    )
+    for chunk_segs, chunk_steps, actual_rows, merged_batch in chunk_stream:
         prev_t, aux_t, model_kw = _ddcl_batch_to_device(merged_batch, device, eval_amp)
         flat_logits = _eval_ddcl_device_batch(
             eval_model, prev_t, aux_t, model_kw, device, eval_amp

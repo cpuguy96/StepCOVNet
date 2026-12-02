@@ -255,12 +255,15 @@ def configure_cuda_performance(
     device: torch.device,
     *,
     allow_tf32: bool = True,
+    cudnn_benchmark: bool = True,
 ) -> bool:
-    """Enable TF32 matmul and cuDNN kernels on Ampere+ (SM 8.0+) CUDA GPUs.
+    """Enable cuDNN autotuning on CUDA GPUs and TF32 on Ampere+ (SM 8.0+).
 
     Args:
         device: Target compute device.
         allow_tf32: Desired TF32 setting on SM 8.0+ GPUs.
+        cudnn_benchmark: Enable ``torch.backends.cudnn.benchmark`` when
+            ``torch.backends.cudnn.deterministic`` is ``False``.
 
     Returns:
         ``True`` if running on an SM 8.0+ CUDA GPU and TF32 flags were applied,
@@ -268,6 +271,8 @@ def configure_cuda_performance(
     """
     if device.type != "cuda" or not torch.cuda.is_available():
         return False
+    if cudnn_benchmark and not torch.backends.cudnn.deterministic:
+        torch.backends.cudnn.benchmark = True
     major, _ = torch.cuda.get_device_capability(device)
     if major < 8:
         return False
@@ -409,6 +414,8 @@ def compile_for_device(
     device: torch.device,
     *,
     enable: bool = False,
+    dynamic: bool | None = None,
+    mode: str | None = None,
 ) -> nn.Module:
     """Apply graph compilation matched to ``device``.
 
@@ -420,6 +427,10 @@ def compile_for_device(
         model: Target PyTorch module.
         device: Target compute device.
         enable: Explicit ``torch.compile`` request for non-TPU backends.
+        dynamic: Optional ``dynamic`` flag forwarded to ``torch.compile`` on
+            non-TPU backends.
+        mode: Optional compilation ``mode`` forwarded to ``torch.compile`` on
+            non-TPU backends.
 
     Returns:
         Compiled module (or original ``model`` when compilation is skipped).
@@ -429,7 +440,12 @@ def compile_for_device(
     if device.type == "tpu":
         return torch.compile(model, backend="tpu")  # type: ignore[return-value]
     if enable:
-        return torch.compile(model)  # type: ignore[return-value]
+        compile_kwargs: dict[str, Any] = {}
+        if dynamic is not None:
+            compile_kwargs["dynamic"] = bool(dynamic)
+        if mode is not None:
+            compile_kwargs["mode"] = str(mode)
+        return torch.compile(model, **compile_kwargs)  # type: ignore[return-value]
     return model
 
 

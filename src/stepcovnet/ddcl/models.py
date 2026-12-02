@@ -74,22 +74,16 @@ class ConvLSTM2d(nn.Module):
         Returns:
             Sequence of hidden maps ``(B, T, out_channels, H_out, W_out)``.
         """
-        batch_size, seq_len = int(inputs.shape[0]), int(inputs.shape[1])
+        batch_size, seq_len, c_in, h_in, w_in = inputs.shape
+        x_all = self.input_conv(inputs.reshape(batch_size * seq_len, c_in, h_in, w_in))
+        h_out, w_out = x_all.shape[2], x_all.shape[3]
+        x_all = x_all.view(batch_size, seq_len, self.out_channels * 4, h_out, w_out)
         steps = range(seq_len - 1, -1, -1) if self.go_backwards else range(seq_len)
-        h_state: torch.Tensor | None = None
-        c_state: torch.Tensor | None = None
+        h_state = x_all.new_zeros((batch_size, self.out_channels, h_out, w_out))
+        c_state = x_all.new_zeros((batch_size, self.out_channels, h_out, w_out))
         outputs: list[torch.Tensor] = []
         for t_idx in steps:
-            x_conv = self.input_conv(inputs[:, t_idx])
-            if h_state is None or c_state is None:
-                h_out, w_out = int(x_conv.shape[2]), int(x_conv.shape[3])
-                h_state = torch.zeros(
-                    (batch_size, self.out_channels, h_out, w_out),
-                    dtype=x_conv.dtype,
-                    device=x_conv.device,
-                )
-                c_state = torch.zeros_like(h_state)
-            gates = x_conv + self.recurrent_conv(h_state)
+            gates = x_all[:, t_idx] + self.recurrent_conv(h_state)
             i_gate, f_gate, c_cand, o_gate = gates.chunk(4, dim=1)
             c_state = torch.sigmoid(f_gate) * c_state + torch.sigmoid(
                 i_gate

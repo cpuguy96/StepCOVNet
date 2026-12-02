@@ -1109,12 +1109,11 @@ class _DdclStepMertBranch(nn.Module):
         Returns:
             Final LSTM hidden state ``(B, hidden_dim)``.
         """
-        win_len = int(audio_seq.shape[2])
-        if win_len == 2:
+        if audio_seq.size(2) == 2:
             pre_mean = audio_seq[:, :, 0, :]
             post_mean = audio_seq[:, :, 1, :]
         else:
-            mid = win_len // 2
+            mid = audio_seq.size(2) // 2
             pre_mean = audio_seq[:, :, : mid + 1, :].mean(dim=2)
             post_mean = audio_seq[:, :, mid:, :].mean(dim=2)
         pooled = torch.cat([self.norm(pre_mean), self.norm(post_mean)], dim=-1)
@@ -1617,50 +1616,54 @@ class DdclSelectionModel(nn.Module):
         b = int(prev_tokens.shape[0])
         bk = b * k_tgt
         step_vec = self.step_drop(step_out[:, -k_tgt:, :]).reshape(bk, -1)
-        parts = [step_vec]
+        # Keep branch outputs in named locals and concatenate once so Dynamo does
+        # not guard on intermediate Python list mutations across sub-branches.
+        cnn_feat: torch.Tensor | None = None
+        past_feat: torch.Tensor | None = None
+        future_feat: torch.Tensor | None = None
         if self.cnn_encoder is not None:
             assert past_audio is not None
-            center = past_audio[:, :, -1].reshape(bk, *past_audio.shape[3:])
-            parts.append(self.cnn_encoder(_match_audio_dtype(center, aux.dtype)))
+            center = past_audio[:, :, -1].flatten(0, 1)
+            cnn_feat = self.cnn_encoder(_match_audio_dtype(center, aux.dtype))
         elif self.past_branch is not None and self.future_branch is not None:
             assert past_audio is not None and future_audio is not None
-            parts.append(
-                self.past_branch(
-                    _match_audio_dtype(
-                        past_audio.reshape(bk, *past_audio.shape[2:]), aux.dtype
-                    )
-                )
+            past_feat = self.past_branch(
+                _match_audio_dtype(past_audio.flatten(0, 1), aux.dtype)
             )
-            parts.append(
-                self.future_branch(
-                    _match_audio_dtype(
-                        future_audio.reshape(bk, *future_audio.shape[2:]), aux.dtype
-                    )
-                )
+            future_feat = self.future_branch(
+                _match_audio_dtype(future_audio.flatten(0, 1), aux.dtype)
             )
+        rhythm_feat: torch.Tensor | None = None
         if self.future_rhythm_branch is not None:
             assert future_rhythm is not None
-            parts.append(
-                self.future_rhythm_branch(
-                    future_rhythm.reshape(bk, *future_rhythm.shape[2:])
-                )
-            )
+            rhythm_feat = self.future_rhythm_branch(future_rhythm.flatten(0, 1))
+        target_aux_feat: torch.Tensor | None = None
         if self.target_aux_proj is not None and self.target_aux_drop is not None:
-            parts.append(
-                self.target_aux_drop(
-                    nn_func.gelu(
-                        self.target_aux_proj(aux[:, -k_tgt:, :].reshape(bk, -1))
-                    )
-                )
+            target_aux_feat = self.target_aux_drop(
+                nn_func.gelu(self.target_aux_proj(aux[:, -k_tgt:, :].reshape(bk, -1)))
             )
+        bi_feat: torch.Tensor | None = None
         if bi_ctx is not None and self.biaudio_drop is not None:
-            parts.append(
-                self.biaudio_drop(
-                    bi_ctx[:, -k_tgt:, :].reshape(bk, -1).to(step_vec.dtype)
-                )
+            bi_feat = self.biaudio_drop(
+                bi_ctx[:, -k_tgt:, :].reshape(bk, -1).to(step_vec.dtype)
             )
 
-        fused = torch.cat(parts, dim=-1)
+        fused = torch.cat(
+            [
+                feat
+                for feat in (
+                    step_vec,
+                    cnn_feat,
+                    past_feat,
+                    future_feat,
+                    rhythm_feat,
+                    target_aux_feat,
+                    bi_feat,
+                )
+                if feat is not None
+            ],
+            dim=-1,
+        )
         h_flat = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
         h_flat = self.drop1(nn_func.leaky_relu(self.fc1(h_flat), negative_slope=0.3))
         h_k = h_flat.view(b, k_tgt, -1)

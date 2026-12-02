@@ -226,6 +226,11 @@ class ChunkedGatedLinearAttention(nn.Module):
         self.group_norm = nn.LayerNorm(self.head_dim)
         self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
         self.out_drop = nn.Dropout(float(dropout))
+        # Cached causal lower-triangular mask avoids per-layer/per-step GPU allocs.
+        tril_mask = torch.tril(
+            torch.ones((self.chunk_size, self.chunk_size), dtype=torch.bool)
+        ).view(1, 1, 1, self.chunk_size, self.chunk_size)
+        self.register_buffer("_tril_mask", tril_mask, persistent=False)
 
     @staticmethod
     def _resolve_scan_mode(x: torch.Tensor) -> tuple[str, bool, torch.dtype]:
@@ -383,9 +388,8 @@ class ChunkedGatedLinearAttention(nn.Module):
                 g_mid = g_cum[:, :, :, c // 2 : c // 2 + 1, :].detach()
                 q_scaled = qc_f * torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
                 k_scaled = kc_f * torch.exp((g_mid - g_cum).clamp(-30.0, 30.0))
-                tril = torch.tril(torch.ones((c, c), device=x.device, dtype=torch.bool))
                 attn_intra = torch.matmul(q_scaled, k_scaled.transpose(-2, -1))
-                attn_intra = attn_intra.masked_fill(~tril.view(1, 1, 1, c, c), 0.0)
+                attn_intra = attn_intra.masked_fill(~self._tril_mask, 0.0)
                 g_end = g_cum[:, :, :, -1, :]
                 k_decay = kc_f * torch.exp(
                     (g_end.unsqueeze(3) - g_cum).clamp(min=-60.0)
@@ -402,11 +406,14 @@ class ChunkedGatedLinearAttention(nn.Module):
                 b, self.n_heads, self.head_dim, self.head_dim, dtype=torch.float32
             )
             inter_outs: list[torch.Tensor] = []
-            for ci in range(n_chunks):
-                inter_outs.append(torch.matmul(q_decay_f[:, :, ci], state))
-                state = (
-                    state * chunk_decay[:, :, ci].unsqueeze(-1) + kv_chunk_f[:, :, ci]
-                )
+            for q_c, d_c, kv_c in zip(
+                q_decay_f.unbind(dim=2),
+                chunk_decay.unbind(dim=2),
+                kv_chunk_f.unbind(dim=2),
+                strict=True,
+            ):
+                inter_outs.append(torch.matmul(q_c, state))
+                state = state * d_c.unsqueeze(-1) + kv_c
             o_inter = torch.stack(inter_outs, dim=2)
             o = (o_intra.float() + o_inter).reshape(
                 b, self.n_heads, n_chunks * c, self.head_dim

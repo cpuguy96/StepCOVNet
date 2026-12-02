@@ -762,19 +762,28 @@ def train_selection(
             flush=True,
         )
         train_model = model
-    eval_model = (
-        runtime.compile_for_device(model, target_device)
-        if is_tpu
-        and mc_cfg.model_type
-        in (
-            constants.MODEL_TYPE_ITGPT,
-            constants.MODEL_TYPE_GLA,
-            constants.MODEL_TYPE_K4_GLA,
-            constants.MODEL_TYPE_K4_ITGPT,
-            constants.MODEL_TYPE_DDCL,
-        )
-        else model
-    )
+    if is_tpu and mc_cfg.model_type in (
+        constants.MODEL_TYPE_ITGPT,
+        constants.MODEL_TYPE_GLA,
+        constants.MODEL_TYPE_K4_GLA,
+        constants.MODEL_TYPE_K4_ITGPT,
+        constants.MODEL_TYPE_DDCL,
+    ):
+        eval_model = runtime.compile_for_device(model, target_device)
+    elif eff_compile and target_device.type == "cuda":
+        try:
+            eval_model = runtime.compile_for_device(
+                model, target_device, enable=True, dynamic=True
+            )
+        except (RuntimeError, TypeError) as exc:
+            print(
+                f"[WARN] eval torch.compile failed on {target_device}; "
+                f"falling back to eager eval ({exc})",
+                flush=True,
+            )
+            eval_model = model
+    else:
+        eval_model = model
 
     use_dual_ema = float(run_cfg.ema_decay) > 0.0
     ema = (
