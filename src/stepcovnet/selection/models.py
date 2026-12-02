@@ -3585,6 +3585,7 @@ def build_selection_model(
                 panel_recency_slice=ds.panel_recency_slice,
                 motif_slice=ds.motif_slice,
                 foot_stance_slice=ds.foot_stance_slice,
+                k4_gla_cross_every=mc.k4_gla_cross_every,
             )
         return GlaHybridSelectionModel(
             **shared_gla_kw,

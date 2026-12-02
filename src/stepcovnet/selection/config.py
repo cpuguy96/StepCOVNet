@@ -610,6 +610,9 @@ class SelectionModelConfig:
         gla_local_every: Interval between local attention layers in the
             ``gla_hybrid`` and ``k4_gla`` stack (default ``3`` -> 2:1
             GLA/LocalAttn).
+        k4_gla_cross_every: Optional interval between shared-audio K4
+            cross-attention sublayers interleaved into ``k4_gla`` (default
+            ``0`` disables cross-attention for backward compatibility).
     """
 
     model_type: str = constants.MODEL_TYPE_DDC
@@ -669,6 +672,7 @@ class SelectionModelConfig:
     gla_chunk_size: int = 16
     gla_local_window: int = 32
     gla_local_every: int = 3
+    k4_gla_cross_every: int = 0
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
@@ -769,6 +773,11 @@ class SelectionModelConfig:
         if self.gla_local_every < 1:
             raise ValueError(
                 f"gla_local_every must be >= 1, got {self.gla_local_every}"
+            )
+        self.k4_gla_cross_every = int(self.k4_gla_cross_every)
+        if self.k4_gla_cross_every < 0:
+            raise ValueError(
+                f"k4_gla_cross_every must be >= 0, got {self.k4_gla_cross_every}"
             )
         if self.model_type in (
             constants.MODEL_TYPE_K4_GLA,

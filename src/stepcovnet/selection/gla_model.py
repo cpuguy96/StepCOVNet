@@ -1500,6 +1500,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         biaudio_layers: int = 2,
         use_causal_song_memory: bool = False,
         causal_song_memory_dim: int = 64,
+        k4_gla_cross_every: int = 0,
     ) -> None:
         super().__init__()
         d_model_i = int(d_model)
@@ -1513,6 +1514,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         self.audio_heads = _resolve_divisor_heads(n_heads, self.d_audio)
         self.n_layers = max(1, int(n_layers))
         self.local_every = max(1, int(local_every))
+        self.k4_gla_cross_every = max(0, int(k4_gla_cross_every))
         self.prophetnet_horizons = max(1, int(prophetnet_horizons))
         self.use_factored_step_input = bool(use_factored_step_input)
         self.use_k4_equivariant_head = True
@@ -1649,6 +1651,39 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
                 for li in range(self.n_layers)
             ]
         )
+        self.cross_audio_proj: nn.Linear | None = None
+        self.cross_layers = nn.ModuleList()
+        self._layer_to_cross_idx: dict[int, int] = {}
+        if self.has_audio and self.k4_gla_cross_every > 0:
+            cross_indices = [
+                li
+                for li in range(self.n_layers)
+                if (li + 1) % self.k4_gla_cross_every == 0
+            ]
+            if cross_indices:
+                from stepcovnet.selection.k4_itgpt_model import (  # noqa: PLC0415
+                    _K4ItgptCrossBlock,
+                )
+
+                self.cross_audio_proj = nn.Linear(self.d_audio, self.stream_dim)
+                models._init_module(self.cross_audio_proj)
+                max_rel = max(2048, self.context_len)
+                self.cross_layers = nn.ModuleList(
+                    [
+                        _K4ItgptCrossBlock(
+                            self.stream_dim,
+                            self.stream_heads,
+                            dropout=float(dropout),
+                            use_rel_pos_bias=self.use_aligned_audio_fusion,
+                            max_len=max_rel,
+                            ff_mult=int(ff_mult),
+                        )
+                        for _ in cross_indices
+                    ]
+                )
+                self._layer_to_cross_idx = {
+                    li: idx for idx, li in enumerate(cross_indices)
+                }
         self.final_norm = itgpt_tx.ItgptRmsNorm(self.stream_dim)
         self.heads = nn.ModuleList(
             [
@@ -1676,7 +1711,6 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         rdrop_dedup_audio: bool = False,
     ) -> dict[str, Any]:
         """Run exact K4-equivariant 4-stream GLA+LocalAttn decoder over ``(B, L)``."""
-        _ = audio_valid_mask
         b, seq_len = int(prev_tokens.shape[0]), int(prev_tokens.shape[1])
         audio_ctx, vq_loss = self._resolve_audio_context(
             step_audio,
@@ -1710,9 +1744,32 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         if audio_delta is not None:
             h = h + audio_delta.unsqueeze(-2)
 
+        audio_kv_streams: torch.Tensor | None = None
+        mem_mask_streams: torch.Tensor | None = None
+        if (
+            self.cross_audio_proj is not None
+            and audio_ctx is not None
+            and len(self.cross_layers) > 0
+        ):
+            audio_kv = self.cross_audio_proj(audio_ctx.to(h.dtype))
+            audio_kv_streams = audio_kv.repeat_interleave(4, dim=0)
+            mem_mask: torch.Tensor | None = None
+            if audio_valid_mask is not None:
+                mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
+            elif valid_mask is not None:
+                mem_mask = valid_mask[:, None, None, :].to(torch.bool)
+            mem_mask_streams = (
+                mem_mask.repeat_interleave(4, dim=0) if mem_mask is not None else None
+            )
+
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
-        for block in self.layers:
+        for li, block in enumerate(self.layers):
             h = block(h, aux_cond, valid_mask=valid_mask)
+            cross_idx = self._layer_to_cross_idx.get(li)
+            if cross_idx is not None and audio_kv_streams is not None:
+                h = self.cross_layers[cross_idx](
+                    h, audio_kv_streams, memory_mask=mem_mask_streams
+                )
 
         bi_delta, b_ctx_mem = self._compute_biaudio_fusion(
             aux,
