@@ -2523,6 +2523,8 @@ def _dispatch_charts_logits_batched(
     ds = experiment.dataset
     ctx = int(ds.context_len)
     eff_bs = max(1, int(eval_chart_batch_size))
+    exact_k4_dedup = bool(k4_tta) and (mc.model_type in constants.EXACT_K4_MODEL_TYPES)
+    eff_k4_tta = bool(k4_tta) and not exact_k4_dedup
     eval_amp = _resolve_eval_amp_dtype(device, precision)
 
     non_empty: list[tuple[int, datasets.SelectionChart]] = []
@@ -2537,6 +2539,35 @@ def _dispatch_charts_logits_batched(
     if not non_empty:
         return
 
+    emit_live_logits = on_chart_logits
+    emit_ema_logits = on_ema_chart_logits
+    if exact_k4_dedup:
+
+        def _wrap_exact_k4_cb(
+            cb: Callable[[int, datasets.SelectionChart, np.ndarray, np.ndarray], None],
+        ) -> Callable[[int, datasets.SelectionChart, np.ndarray, np.ndarray], None]:
+            def _wrapped(
+                c_idx: int,
+                chart: datasets.SelectionChart,
+                final_lg: np.ndarray,
+                m0_lg: np.ndarray,
+            ) -> None:
+                norm_lg = blend_selection_logits(
+                    [final_lg],
+                    normalize_ensemble_weights(1, None),
+                    mode=k4_tta_blend_mode,
+                )
+                if k4_tta_keep_step0 and norm_lg.shape[0] > 0:
+                    norm_lg = norm_lg.copy()
+                    norm_lg[0] = m0_lg[0]
+                cb(c_idx, chart, norm_lg, m0_lg)
+
+            return _wrapped
+
+        emit_live_logits = _wrap_exact_k4_cb(on_chart_logits)
+        if on_ema_chart_logits is not None:
+            emit_ema_logits = _wrap_exact_k4_cb(on_ema_chart_logits)
+
     if mc.model_type in constants.DDCL_MODEL_TYPES and eff_bs > 1:
         _dispatch_ddcl_charts_flattened(
             eval_model,
@@ -2545,15 +2576,15 @@ def _dispatch_charts_logits_batched(
             device=device,
             audio_corruption=audio_corruption,
             seed=seed,
-            k4_tta=k4_tta,
+            k4_tta=eff_k4_tta,
             k4_tta_blend_mode=k4_tta_blend_mode,
             k4_tta_keep_step0=k4_tta_keep_step0,
             eval_amp=eval_amp,
             use_tpu=use_tpu,
             ddcl_batch_size=ddcl_batch_size,
-            on_chart_logits=on_chart_logits,
+            on_chart_logits=emit_live_logits,
             ema_swapper=ema_swapper if has_dual_ema else None,
-            on_ema_chart_logits=on_ema_chart_logits if has_dual_ema else None,
+            on_ema_chart_logits=emit_ema_logits if has_dual_ema else None,
             ddcl_target_steps=ddcl_target_steps,
         )
         return
@@ -2566,13 +2597,13 @@ def _dispatch_charts_logits_batched(
             device=device,
             audio_corruption=audio_corruption,
             seed=seed,
-            k4_tta=k4_tta,
+            k4_tta=eff_k4_tta,
             k4_tta_blend_mode=k4_tta_blend_mode,
             k4_tta_keep_step0=k4_tta_keep_step0,
             eval_amp=eval_amp,
             window_batch_size=tpu_itgpt_window_batch_size,
             pad_to_ctx=True,
-            on_chart_logits=on_chart_logits,
+            on_chart_logits=emit_live_logits,
         )
         return
 
@@ -2591,7 +2622,7 @@ def _dispatch_charts_logits_batched(
             single_pairs.append((c_idx, chart))
 
     if batched_pairs:
-        m_cnt = len(constants.MIRROR_MODES) if k4_tta else 1
+        m_cnt = len(constants.MIRROR_MODES) if eff_k4_tta else 1
         chunk_bs = max(1, eff_bs // m_cnt)
         batched_pairs.sort(key=lambda item: (int(item[1].n_steps), item[0]))
         for start in range(0, len(batched_pairs), chunk_bs):
@@ -2603,17 +2634,17 @@ def _dispatch_charts_logits_batched(
                 device=device,
                 audio_corruption=audio_corruption,
                 seed=seed,
-                k4_tta=k4_tta,
+                k4_tta=eff_k4_tta,
                 k4_tta_blend_mode=k4_tta_blend_mode,
                 k4_tta_keep_step0=k4_tta_keep_step0,
                 eval_amp=eval_amp,
                 ema_swapper=ema_swapper if has_dual_ema else None,
             )
             for orig_idx, chart, final_logits, m0_logits in raw_res:
-                on_chart_logits(orig_idx, chart, final_logits, m0_logits)
-            if ema_res is not None and on_ema_chart_logits is not None:
+                emit_live_logits(orig_idx, chart, final_logits, m0_logits)
+            if ema_res is not None and emit_ema_logits is not None:
                 for orig_idx, chart, final_logits, m0_logits in ema_res:
-                    on_ema_chart_logits(orig_idx, chart, final_logits, m0_logits)
+                    emit_ema_logits(orig_idx, chart, final_logits, m0_logits)
 
     if single_pairs:
         _emit_single_pair_logits(
@@ -2623,16 +2654,16 @@ def _dispatch_charts_logits_batched(
             device=device,
             audio_corruption=audio_corruption,
             seed=seed,
-            k4_tta=k4_tta,
+            k4_tta=eff_k4_tta,
             k4_tta_blend_mode=k4_tta_blend_mode,
             k4_tta_keep_step0=k4_tta_keep_step0,
             precision=precision,
             ddcl_batch_size=ddcl_batch_size,
             tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
-            on_chart_logits=on_chart_logits,
+            on_chart_logits=emit_live_logits,
         )
         if has_dual_ema:
-            assert ema_swapper is not None and on_ema_chart_logits is not None
+            assert ema_swapper is not None and emit_ema_logits is not None
             with ema_swapper:
                 _emit_single_pair_logits(
                     eval_model,
@@ -2641,13 +2672,13 @@ def _dispatch_charts_logits_batched(
                     device=device,
                     audio_corruption=audio_corruption,
                     seed=seed,
-                    k4_tta=k4_tta,
+                    k4_tta=eff_k4_tta,
                     k4_tta_blend_mode=k4_tta_blend_mode,
                     k4_tta_keep_step0=k4_tta_keep_step0,
                     precision=precision,
                     ddcl_batch_size=ddcl_batch_size,
                     tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
-                    on_chart_logits=on_ema_chart_logits,
+                    on_chart_logits=emit_ema_logits,
                 )
 
 

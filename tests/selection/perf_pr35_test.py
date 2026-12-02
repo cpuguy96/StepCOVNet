@@ -680,6 +680,65 @@ class PerfPr35Test(unittest.TestCase):
                 rep["reasons"],
             )
 
+    def test_batched_k4_tta_deduplicates_exact_k4_models(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_cfg = _make_base_dataset_cfg(pathlib.Path(tmp))
+            charts = datasets.load_selection_split(ds_cfg, "val")
+            cpu_dev = torch.device("cpu")
+            itgpt_exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=_build_model_cfg(constants.MODEL_TYPE_K4_ITGPT),
+                run=config.SelectionRunConfig(seed=35),
+            )
+            k4_ddcl_cfg = dataclasses.replace(
+                _build_model_cfg(constants.MODEL_TYPE_DDCL),
+                model_type=constants.MODEL_TYPE_K4_DDCL,
+                lstm_units=32,
+                fc_dims=(32, 16),
+                ddcl_attn_layers=1,
+                ddcl_attn_heads=4,
+            )
+            ddcl_exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=k4_ddcl_cfg,
+                run=config.SelectionRunConfig(seed=35),
+            )
+            for exp in (itgpt_exp, ddcl_exp):
+                mdl = models.build_selection_model(exp)
+                mdl.eval()
+                orig_forward = mdl.forward
+                calls = 0
+
+                def _counting_forward(
+                    *args: Any,
+                    _orig: Any = orig_forward,
+                    **kwargs: Any,
+                ) -> Any:
+                    nonlocal calls
+                    calls += 1
+                    return _orig(*args, **kwargs)
+
+                with mock.patch.object(mdl, "forward", side_effect=_counting_forward):
+                    sgl_out, k4_out = (
+                        evaluation.predict_charts_logits_single_and_k4_batched(
+                            mdl,
+                            charts,
+                            exp,
+                            device=cpu_dev,
+                            eval_chart_batch_size=16,
+                        )
+                    )
+                self.assertEqual(calls, 1, exp.model.model_type)
+                for ch, s_lg, k_lg in zip(charts, sgl_out, k4_out, strict=True):
+                    ref_s = evaluation.predict_chart_logits(
+                        mdl, ch, exp, device=cpu_dev
+                    )
+                    ref_k4 = evaluation.predict_chart_logits_k4_tta(
+                        mdl, ch, exp, device=cpu_dev
+                    )
+                    np.testing.assert_allclose(k_lg, ref_k4, atol=2e-5, rtol=1e-5)
+                    np.testing.assert_allclose(s_lg, ref_s, atol=2e-5, rtol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()
