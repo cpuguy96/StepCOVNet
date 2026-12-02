@@ -1,11 +1,21 @@
 # Discussion notes archive
 
-Complete index of all **144** discussion notes stored under `docs/research/notes/`.
+Complete index of all **154** discussion notes stored under `docs/research/notes/`.
 
 Back to [DISCUSSION_NOTES.md](../DISCUSSION_NOTES.md).
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261201-10](NOTE-20261201-10.md) | 2026-12-01 17:18:07 | **Wave-6b `61m` 5-Family OOF Crushes ALL-TIME `0.854718` NLL & `68.53%` Top-1 (`0.6894 M / 0.4003 J`):** all 5 families weighted cleanly (`k4_gla .0845–.0942`), `oracle=0.5073 / 0.8284` |
+| [NOTE-20261201-09](NOTE-20261201-09.md) | 2026-12-01 15:17:08 | Wave-6a `48m` OOF (`PR #16 + #17 + #20`) Breaks `0.8601` NLL (`49v 0.9233`, `45v 0.7746`) & `68.41%` Top-1 (`0.6881` Macro, `0.0059` ECE) |
+| [NOTE-20261201-08](NOTE-20261201-08.md) | 2026-12-01 12:24:35 | Wave-5b `34m` PR #14b + PR #16 Breaks `0.8662` NLL (`49v 0.9289`) & `68.21%` Top-1 (`45v 0.7025`, `HGB ECE` Signal for PR #17) |
+| [NOTE-20261201-07](NOTE-20261201-07.md) | 2026-12-01 11:19:46 | Wave-5b `29`-Model 4-Family OOF + PR #16 Shatters `0.8673` NLL (`49v 0.9297`, `G1` `0.1733` wt) & Q1 Oracle Audit (`81.2%` Ora29) |
+| [NOTE-20261201-06](NOTE-20261201-06.md) | 2026-12-01 10:16:35 | Wave-5 `23`-Model PR #13 OOF Shatters `68.0%` / `70.0%` (`0.8725 / 2.3930 PPL / 0.6809`, `45v 0.7005`) & `lin_cal_prob_Tm` Finding |
+| [NOTE-20261201-05](NOTE-20261201-05.md) | 2026-12-01 09:56:00 | Wave-4 `19`-Model PR #13 OOF Shatters Sub-`2.40` PPL (`0.8751 / 2.3991 / 0.6793`, `45v 0.7914 / 0.6992`) |
+| [NOTE-20261201-04](NOTE-20261201-04.md) | 2026-12-01 09:07:00 | Wave-3 15-Model OOF Hits `0.8856 / 0.6750` (`0.6917` `45v`), Probe 11 (`0.7909` Oracle), & Wave-4 Records (`C9` `0.6714`, `I7` `0.9502`) |
+| [NOTE-20261201-03](NOTE-20261201-03.md) | 2026-12-01 07:01:00 | Wave-2 11-Model Grand Ensemble Breaks `0.890` NLL (`0.8883` / `0.6780` Macro, `0` FR Viol) & RSI Speedups PR #1–#2 on `master` |
+| [NOTE-20261201-02](NOTE-20261201-02.md) | 2026-12-01 04:24:00 | Wave-2 Synthesis — `D8` Shatters `0.9143 / 0.6663` Solo, `C6v3-KD` (`0.9371 / 0.6649`), `I5` (`−0.0576` NLL / `+2.08 pp`), Hybrid Meta-Router (`0.8968`), & Wave-3 Speed/EMA Upgrades |
+| [NOTE-20261201-01](NOTE-20261201-01.md) | 2026-12-01 01:46:00 | Wave 1 / 1.5 Synthesis — `C6` Scaling, `K4-TTA` (`−0.008` NLL) + Linear Meta-Router (`0.9212`), `7.3×` / `5.33×` Speedups, & `C6-MotifV3` Shattering `0.6611` `94v` / `0.6812` `45v` Solo |
 | [NOTE-20261130-07](NOTE-20261130-07.md) | 2026-11-30 23:57:00 | Post-Motif-v2 Stage-2 Error Audit (`Ora4 = 0.7541`, `77%` Non-Temp NLL Gap, Hold/Jump & Top-5 Collapse) & Ranked Next Experiments |
 | [NOTE-20261130-06](NOTE-20261130-06.md) | 2026-11-30 15:45:00 | 3-Family Motif-v2 Completion (`DDC-512u` `C5v2`, `3.65M`) Shatters `0.6610` `94v` / `0.6502` `PAD 49v` / `0.6760` `Fraxtil 45v` / `0.9318` Loss |
 | [NOTE-20261130-05](NOTE-20261130-05.md) | 2026-11-30 15:00:00 | R-Drop `DDCL-XL Motif v2` (`D7`, `0.6520` Solo) & Sub-`0.94` / `0.6596` Multi-Family Ensemble + Human-Calibrated 3-Model Free-Run |

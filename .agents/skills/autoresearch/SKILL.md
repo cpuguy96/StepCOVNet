@@ -60,7 +60,8 @@ Go.
    - **Pre-GPU verify** — Tier B/C: 30s CPU mechanism check (when feasible) + `pytest` + `pre_submit.py --fast`
    - **Run** — portfolio lane command; abort early if clearly dominated mid-run
    - **Log** — prepend `EXP-…` same turn
-   - **Outer meta-loop (every 3–5 runs)** — wave causal-belief synthesis, diagnostic tooling check, and process promotion via [agent-maintenance](../agent-maintenance/SKILL.md)
+   - **Outer meta-loop (every 3–5 runs)** — wave causal-belief synthesis, end-to-end wall-clock utilization audit, diagnostic tooling check, and process promotion via [agent-maintenance](../agent-maintenance/SKILL.md)
+   - **RSI speedup-first (end-to-end `dispatch → next dispatch` across GPU, TPU, & infra)** — whenever any step in the full wall-clock loop (**outer-loop infra** such as VM lifecycle/`--idle-timeout`, minimal `--datasets` streaming, persistent XLA/Inductor compile caches, and `colab_run_remote.sh` launcher defaults, **plus inner-loop** training epochs, evaluation, free-run decoding, teacher caching, or ensemble sweeps) on **any active accelerator (both GPU and TPU)** takes `>5 min` or wastes utilization, or whenever any single unit-test module exceeds **`15s`** on idle CPU / gets stretched by concurrent multi-core OOF sweeps, proactively profile and optimize it in parallel with training — treat launcher scripts, defaults, dataset selection, and synthetic test budgets as optimizable levers, never fixed constraints. **Never stop at high outer `train %` or `<1% data_wait_s`:** inside `train %`, grade against the **hardware roofline** rather than just prior runs: (1) audit **`data_wait_s` vs `gpu_compute_s`** (`>30%` CPU data-wait = P0), (2) check **silicon MFU (`<15%` against peak device TFLOPS)** and **H2D PCIe `GB/ep`** (pre-pool redundant audio frames / deduplicate R-Drop encoders), (3) check **supervised-token ratio** (`1/ctx` wasted passes like single-step DDCL vs multi-target windows) and **`compile_model=True` / `bf16` tensor-core readiness** on GPU/TPU, (4) check **cross-tier epoch scaling** (`A100` vs `L4` vs `T4` `<1.8×`), (5) check **speedup-flag propagation** (`fuse_rdrop_batch`, `ddcl_steps_per_chart`, `ddcl_target_steps`, `tpu_sync_every_steps`, `early_stopping_patience`), and (6) enforce **host CPU/RAM mutex discipline** (`-k <test>` while OOF sweeps hold the mutex).
    - **Judge** — if goal not met and time remains → **immediately** plan the next iteration; do not end the session
 5. **Do not ask** the user mid-loop except: hard block, cheat/policy violation, tests red, unrecoverable GPU.
 ## Choose a profile
@@ -87,12 +88,13 @@ Pick the **lowest tier that tests the hypothesis**.
 
 Tier A must include **reasoning**: what failed, what you expect, what changed vs parent/baseline.
 
-### Pre-GPU Headroom & Mechanism Proof (Tier B/C gate)
+### Pre-Launch Evidence-ROI & Mechanism Gate (ALL tiers A/B/C)
 
-Before spending GPU minutes on a Tier-B or Tier-C change, state and verify two gates:
+Require **every** GPU/TPU run and post-hoc experiment (including Tier-A seed repeats, soups, and cloned configs — **zero exemptions for "defaults" or "keep GPUs busy" filler**) to pass three checks before spending compute:
 
-1. **Measured headroom:** Quantify how many errors the target bucket actually holds from `eval_val_breakdown.json` or per-song outputs (e.g., *"this slice causes X of 7,708 errors, max possible ceiling +Y pp"*).
-2. **Cheap CPU falsification check (30 s, when feasible):** Test the hypothesis on saved logits, `eval_val_breakdown.json`, or the worst-3 songs on CPU *before* launching GPU training — if the premise fails offline, drop it without burning GPU compute.
+1. **Measured precedent & headroom:** Cite concrete repo logs (`eval_val_breakdown.json`, OOF/SLSQP weights, or prior ablation deltas) quantifying the target error bucket or marginal gain (`ΔNLL` / `ΔTop-1` / `ΔF1`) **vs the highest-EV orthogonal alternative** for that same accelerator slot.
+2. **Anti-inertia & folklore check:** Never default to identical-config seed repeats unless `<2` runs exist in a brand-new flagship regime OR measured OOF weights prove same-config seed repeats beat structural/family/objective diversity on the current pool. Never assume unverified ML folklore (e.g., linear weight souping across independent random initializations — require same-trajectory mode connectivity or verify offline first).
+3. **Cheap CPU falsification check (30 s, Tier B/C or post-hoc, when feasible):** Test the hypothesis on saved logits, `eval_val_breakdown.json`, or the worst-3 songs on CPU *before* launching GPU training — if the premise fails offline, drop it without burning GPU compute.
 
 ## Portfolio scheduling & fail-fast screening
 
@@ -100,7 +102,7 @@ When running multiple lanes concurrently, assign explicit **portfolio roles** in
 
 | Lane | Portfolio role | What belongs here |
 | ---- | -------------- | ----------------- |
-| **`L4` (Colab primary)** | **Exploit / Verify** | Highest-EV champion refinement, 2nd-seed confirmation, Stage-2 transfer gate |
+| **`L4` (Colab primary)** | **Exploit / Verify** | Highest-EV champion refinement, evidence-gated repeatability check (only when `<2` runs exist in a new flagship regime, never default filler), Stage-2 transfer gate |
 | **`T4` (Colab secondary)** | **Orthogonal Explore** | Distinct Tier-B/C hypothesis class targeting the #1 remaining error slice |
 | **`TPU` (`V5E1` / `V6E1`, Colab Transformer lane)** | **Transformer Scale** | `itgpt_transformer` explore/scale runs (`--device tpu`, `bf16` + compile); keep LSTMs (`DDC`/`DDCL`) on GPUs |
 | **CPU / Zero-GPU (concurrent)** | **Diagnostics & Prep** | `eval_raw_audio_onset.py`, `--diagnose_decoding`, model soups, worst-song error audits, Wave N+1 Tier-C coding/tests |
@@ -114,18 +116,29 @@ When the user asks to run a swarm for autoresearch (e.g. *"run a swarm to do aut
 Do **not** lock into a fixed org chart — enforce **strict 1:1 GPU ownership** and scale non-GPU roles dynamically around the active bottleneck:
 
 1. **Coordinator owns truth (`master` repo):** The coordinator sets the swarm `title` and wall-clock deadline (`now + budget`), owns hypothesis routing, scoreboard/eval synthesis, cherry-picks/merges onto `master`, `docs/research/EXPERIMENT_LOG.md` / `DISCUSSION_NOTES.md`, wave meta-loop reflections (every 3–5 runs), and the final Handoff Packet. Workers never push to `master` or edit `EXPERIMENT_LOG.md`.
-2. **Strict 1:1 accelerator-to-runner ownership (`workspace:"share"`):** Assign one dedicated worker per active accelerator target (`lane-l4`, `lane-t4`, `lane-tpu`, `lane-local`) with a unique `--session exp-<lane> --state-config /tmp/colab_<lane>.json --run-name <run>`. Never run two training jobs on the same accelerator; use `--keep` on run 1 and `--reuse-session` on runs `2..N` of a sequential Colab lane to preserve the streamed data cache (~2 min saved per run).
-3. **Adaptive bottleneck scaling (spawn on demand, `kill` when cleared):** Spawn non-GPU helpers only when a queue forms — `coder` (`workspace:"share"`) for Wave `N+1` Tier-C code/tests, read-only `analyst` / `researcher` (`workspace:"inherit"`) for error audits / pre-GPU mechanism proofs / literature checks, and `verifier` / `eval` for offline evals, soups, or cross-corpus checks.
+2. **Strict 1:1 accelerator-to-runner ownership (`workspace:"share"`):** Assign one dedicated worker per active accelerator target whose roster name matches its hardware (`lane-l4`, `lane-t4`, `lane-tpu`, `lane-local`, `lane-a100`) with a unique `--session exp-<lane> --state-config /tmp/colab_<lane>.json --run-name <run>`. **Never change or reassign a worker's general accelerator type mid-campaign** (e.g., never run local GPU jobs inside `lane-a100` or fall back to `A100` inside `lane-l4`); if you want another accelerator, spawn a dedicated worker named for that hardware (such as `lane-local` for any host GPU), and **if a Colab lane is stuck on provisioning/quota errors, organically pass its queued work off to another healthy worker/lane until the stuck lane recovers** (move work between workers, not hardware inside a worker). Never run two training jobs on the same accelerator; use `--idle-timeout 25` (`20–30 min` warm-keep window, implies `--keep` and auto-cancels on reuse) on run 1 and `--reuse-session --idle-timeout 25` on runs `2..N` of a sequential Colab lane to preserve the streamed data cache (~5–7 min cold reboot + `503` re-provision risk saved per run; TPU runs also reuse `/content/xla_cache`), and still stop all VMs immediately (`0 active VMs`) at final handoff.
+3. **Adaptive bottleneck scaling & 3-way idea engine (spawn on demand, `kill` when cleared):** Spawn non-GPU helpers to break coordinator single-brain incremental bias:
+   - **`analyst`** (`workspace:"inherit"`, read-only / CPU) for internal failure forensics — mining validation error buckets, worst songs, and quantified accuracy headroom.
+   - **`researcher`** (`workspace:"inherit"`, read-only / `search_web` + CPU sanity checks) for external literature & orthogonal ideation — actively challenging incremental tweaks with bold, falsifiable Tier-B/C hypotheses (equivariance, structured decoding, calibration, new architectures/objectives) paired with 30s CPU checks.
+   - **`coder`** (`workspace:"share"`) for Wave `N+1` Tier-C code/tests and speedup PRs, plus **`verifier` / `eval`** for offline evals, soups, or cross-corpus checks.
+   - **`@coordinator`** filters `analyst` + `researcher` proposals against measured headroom & wall-clock budgets and routes the highest-EV bets.
 4. **Structured board reporting:** Every finished run posts the active profile's primary + guardrail metrics, artifact dir (`experiments/colab/<run_name>/`), and branch/commit hash to the board so other lanes cross-pollinate immediately.
 5. **Remote Colab VM cleanup before worker `kill`:** Killing a swarm worker deletes its local workspace, **not** its remote Colab VM — every Colab lane must drop `--keep` on its final run or explicitly run `colab --auth=oauth2 --config /tmp/colab_<lane>.json stop -s exp-<lane>` before finishing, and the coordinator must verify `colab --auth=oauth2 sessions` reports **0 active VMs** before ending the swarm.
 
-## Outer meta-loop (Wave reflection every 3–5 runs)
+## Outer meta-loop (Hard wave-boundary gate every 3–5 runs)
 
-True RSI improves both the model *and* the search process. At the end of every 3–5 run wave (before launching Wave N+1):
+True RSI improves both the model *and* the search process. First-order metric gains often mask second-order process blind spots, and an executor busy routing runs cannot reliably grade its own homework. At the end of every 3–5 run wave — **even when validation metrics are steadily improving** — enforce this mandatory adversarial interrogation (and in multi-wave swarms, optionally have an independent read-only `critic` worker audit these 4 questions instead of letting `@coordinator` rubber-stamp its own loop):
 
-1. **Causal belief synthesis:** Record *why* an entire hypothesis class succeeded or failed (mechanism-level insight in `DISCUSSION_NOTES.md` / `EXPERIMENT_LOG.md`), not just flat flag lists.
-2. **Diagnostic tooling check:** If you could not see *why* a slice or song degraded (blind diagnosis), spend ~5 minutes adding/extending a reusable diagnostic (`--error_breakdown`, `eval_raw_audio_onset.py`, slice dump) before launching more GPU runs.
-3. **Process & skill self-improvement:** Promote repeated workflow friction or search-strategy lessons into the active profile or skill via [agent-maintenance](../agent-maintenance/SKILL.md) (backed by local evals).
+**Adversarial 4-Question Process Interrogation** *(assume something in our process is sub-optimal until proven otherwise)*:
+1. **Accuracy headroom (`analyst`):** What is the #1 remaining error bucket or irreducible entropy ceiling?
+2. **All-device inner + outer wall-clock & roofline waste:** Accounting for **100% of elapsed time (`dispatch → next dispatch`) per active lane** — `train %`, `eval %`, `compile %`, `boot+data %`, `idle/503 %` across every active GPU, TPU, and outer-loop infrastructure (`scripts/colab_run_remote.sh`, `--eval-cmd`, KD caching, `--datasets`, `XLA_PERSISTENT_CACHE_PATH`, `--idle-timeout` / `--reuse-session`), **inside `train %` against hardware rooflines** (`data_wait_s` vs `gpu_compute_s`, `<15%` silicon MFU vs peak device TFLOPS, H2D `GB/ep`, `compile_model`, `1/ctx` supervised-token fraction, `<1.8×` cross-tier scaling, `[PERF WARNING]`s, and cloned config speedup flags), **and CPU/test velocity** (any single unit-test module `>15s` on idle CPU or multi-module test suites overlapping heavy OOF sweeps) — what is the single biggest unfixed time sink?
+3. **Hypothesis diversity, retrospective slot-ROI & outside literature (`researcher`):** Run a **Retrospective Slot-ROI Audit** on prior wave OOF/SLSQP weights and experiment logs — if any slot pattern was pruned or returned `<0.001` marginal gain (e.g., redundant same-config seeds, flat soups, dead flags), explicitly **ban that slot pattern** in Wave N+1 and reallocate compute to measured-headroom structural/family/objective diversity (`researcher` external literature + 30s CPU checks) instead of incremental tweaks or inertia repeats. Record mechanism-level causal beliefs in `DISCUSSION_NOTES.md` / `EXPERIMENT_LOG.md`.
+4. **Missing roles or silent assumptions:** What unchallenged skill default, script behavior, or missing specialist role is capping throughput or accuracy?
+
+**Mandatory follow-through:**
+- **Dispatch infra/process fixes immediately on idle CPU workers** alongside training whenever a `>5 min` wall-clock waste or missing specialist role is found — never defer or skip critique just because loss went down.
+- **Diagnostic tooling check:** If you could not see *why* a slice or song degraded (blind diagnosis), spend ~5 minutes adding/extending a reusable diagnostic (`--error_breakdown`, `eval_raw_audio_onset.py`, slice dump) before launching more GPU runs.
+- **Process & skill self-improvement:** Promote repeated workflow friction or search-strategy lessons into the active profile or skill via [agent-maintenance](../agent-maintenance/SKILL.md) (backed by local evals).
 
 ## Anti-spam (all profiles)
 

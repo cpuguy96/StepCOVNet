@@ -1,6 +1,6 @@
 # Discussion notes
 
-**Hot index** (`< 15 KB`). Full notes live one per file in `docs/research/notes/NOTE-YYYYMMDD-NN.md`; complete history (140 notes) is in [notes/INDEX_ARCHIVE.md](notes/INDEX_ARCHIVE.md).
+**Hot index** (`< 15 KB`). Full notes live one per file in `docs/research/notes/NOTE-YYYYMMDD-NN.md`; complete history (152 notes) is in [notes/INDEX_ARCHIVE.md](notes/INDEX_ARCHIVE.md).
 
 **Related:** [experiment log](EXPERIMENT_LOG.md) · [paper ledger](PAPER_LEDGER.md) · [paper outline](PAPER_OUTLINE.md) · [pipeline architecture](PIPELINE_ARCHITECTURE.md) · [AR onset design (archived)](archive/AR_ONSET_DESIGN.md) · [decisions checklist (archived)](archive/DECISIONS_CHECKLIST.md)
 
@@ -8,6 +8,16 @@
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261201-10](notes/NOTE-20261201-10.md) | 2026-12-01 17:18:07 | **Wave-6b `61m` 5-Family OOF + PR #20 (`hier5`) + PR #17 + PR #16 Crushes ALL-TIME `0.854718` NLL (`49v 0.9180`, `45v 0.7688`) & `68.53%` Top-1 (`0.6894` Macro, `0.4003` Jump):** All 5 families carry non-zero SLSQP weights (`ddcl .4805, itgpt .2144, ddc .1926, k4_gla .0845, gla .0280`), `oracle=0.5073 / 0.8284` |
+| [NOTE-20261201-09](notes/NOTE-20261201-09.md) | 2026-12-01 15:17:08 | Wave-6a `48m` OOF (`PR #16 + #17 + #20`) Breaks `0.8601` NLL (`49v 0.9233`, `45v 0.7746`) & `68.41%` Top-1 (`0.6881` Macro, `0.0059` ECE) |
+| [NOTE-20261201-08](notes/NOTE-20261201-08.md) | 2026-12-01 12:24:35 | Wave-5b `34m` PR #14b + PR #16 Breaks `0.8662` NLL (`49v 0.9289`) & `68.21%` Top-1 (`45v 0.7025`, `HGB ECE` Signal for PR #17) |
+| [NOTE-20261201-07](notes/NOTE-20261201-07.md) | 2026-12-01 11:19:46 | Wave-5b `29`-Model 4-Family OOF + PR #16 Shatters `0.8673` NLL (`49v 0.9297`, `G1` `0.1733` wt) & Q1 Oracle Audit (`81.2%` Ora29) |
+| [NOTE-20261201-06](notes/NOTE-20261201-06.md) | 2026-12-01 10:16:35 | Wave-5 `23`-Model PR #13 OOF Shatters `68.0%` / `70.0%` (`0.8725 / 2.3930 PPL / 0.6809`, `45v 0.7005`) & `lin_cal_prob_Tm` Finding |
+| [NOTE-20261201-05](notes/NOTE-20261201-05.md) | 2026-12-01 09:56:00 | Wave-4 `19`-Model PR #13 OOF Shatters Sub-`2.40` PPL (`0.8751 / 2.3991 / 0.6793`, `45v 0.7914 / 0.6992`) |
+| [NOTE-20261201-04](notes/NOTE-20261201-04.md) | 2026-12-01 09:07:00 | Wave-3 15-Model OOF Hits `0.8856 / 0.6750` (`0.6917` `45v`), Probe 11 (`0.7909` Oracle), & Wave-4 Records (`C9` `0.6714`, `I7` `0.9502`) |
+| [NOTE-20261201-03](notes/NOTE-20261201-03.md) | 2026-12-01 07:01:00 | Wave-2 11-Model Grand Ensemble Breaks `0.890` NLL (`0.8883` / `0.6780` Macro, `0` FR Viol) & RSI Speedups PR #1–#2 on `master` |
+| [NOTE-20261201-02](notes/NOTE-20261201-02.md) | 2026-12-01 04:24:00 | Wave-2 Synthesis — `D8` Shatters `0.9143 / 0.6663` Solo, `C6v3-KD` (`0.9371 / 0.6649`), `I5` (`−0.0576` NLL / `+2.08 pp`), Hybrid Meta-Router (`0.8968`), & Wave-3 Speed/EMA Upgrades |
+| [NOTE-20261201-01](notes/NOTE-20261201-01.md) | 2026-12-01 01:46:00 | Wave 1 / 1.5 Synthesis — `C6` Scaling, `K4-TTA` (`−0.008` NLL) + Linear Meta-Router (`0.9212`), `7.3×` / `5.33×` Speedups, & `C6-MotifV3` Shattering `0.6611` `94v` / `0.6812` `45v` Solo |
 | [NOTE-20261130-07](notes/NOTE-20261130-07.md) | 2026-11-30 23:57:00 | Post-Motif-v2 Stage-2 Error Audit (`Ora4 = 0.7541`, `77%` Non-Temp NLL Gap, Hold/Jump & Top-5 Collapse) & Ranked Next Experiments |
 | [NOTE-20261130-06](notes/NOTE-20261130-06.md) | 2026-11-30 15:45:00 | 3-Family Motif-v2 Completion (`DDC-512u` `C5v2`, `3.65M`) Shatters `0.6610` `94v` / `0.6502` `PAD 49v` / `0.6760` `Fraxtil 45v` / `0.9318` Loss |
 | [NOTE-20261130-05](notes/NOTE-20261130-05.md) | 2026-11-30 15:00:00 | R-Drop `DDCL-XL Motif v2` (`D7`, `0.6520` Solo) & Sub-`0.94` / `0.6596` Multi-Family Ensemble + Human-Calibrated 3-Model Free-Run |
@@ -18,13 +28,3 @@
 | [NOTE-20261129-08](notes/NOTE-20261129-08.md) | 2026-11-29 21:02:42 | Unweighted vs. `1.5×` Note-Kind Aux, Live `2.25×` Speedups, & Final Stage-2 All-PAD Ensemble Frontier |
 | [NOTE-20261129-07](notes/NOTE-20261129-07.md) | 2026-11-29 19:22:24 | Fix #1 + Fix #2 Verification — `context_len=128` + Marginal Note-Kind Aux Lifts `HoldAcc` (`+1.37 pp`), `challenge` Hold (`+2.26 pp`), & `itl_online_2026` (`+0.40 pp`), Plus Stage-2 I/O Speedups |
 | [NOTE-20261129-06](notes/NOTE-20261129-06.md) | 2026-11-29 17:00:00 | Real-World Joint All-PAD `94v` Error Audit — Why `itl_online_2026` (`40.2%` of errors) & `challenge` `0.26–1.01` beat-gap holds/jumps drive the remaining headroom |
-| [NOTE-20261129-05](notes/NOTE-20261129-05.md) | 2026-11-29 16:13:00 | Real-World Joint All-PAD (`925t/94v`) beats Dataset-A specialization outright (`0.5714 / 0.5883`, `0` viol across all 94 charts); 3-Family Grand Ensemble hits `0.5750 / 0.5967` (`94v`), `0.5681` (`49v`), `0.5843` (`45v`); Native Colab `torch_tpu` speedups & HBM fixes |
-| [NOTE-20261129-04](notes/NOTE-20261129-04.md) | 2026-11-29 11:13:00 | Pure 2-foot PAD-pack pretraining + `--init_weights` transfer shatters single-model Stage-2 Loss (`1.1578 / PPL 3.183`) & HoldAcc (`0.4205`); `DDC-256u` hits `1.2069` (2-seed); ensembles reach `0.5716 / 0.5925 / 1.1298` with `0` doublesteps |
-| [NOTE-20261129-03](notes/NOTE-20261129-03.md) | 2026-11-29 10:08:00 | Wave-1/2 causal synthesis — `84.4%` parity gap, `rdrop + panel_aux` strict win (`+0.79 pp`), `attack_sustain + no_abs` breaks `0.5013` on `ITGPT`, and full `DDCL-MERT` hits `0.5615 / 0.5860` |
-| [NOTE-20261129-02](notes/NOTE-20261129-02.md) | 2026-11-29 08:10:00 | Stage-2 StepCOVNet ablations shatter `HoldAcc > 0.40`, cure ITGPT's audio blindness (`+0.09 pp → −8.19 pp`), lift `DDCL-MERT` to `0.5607/0.5823` (`−13.33 pp` hold grounding), and eliminate `100%` of unconstrained free-run violations |
-| [NOTE-20261129-01](notes/NOTE-20261129-01.md) | 2026-11-29 04:45:30 | Dataset A 3-way Stage-2 step selection recreation reveals **DDCL ConvLSTM** leads (`0.5538/0.5766`, `−8.79 pp` hold grounding) while reference-faithful **ITGPT** (`13.11M`) is audio-blind (`+0.09 pp` hold) and overfits on 81 songs |
-| [NOTE-20261126-03](notes/NOTE-20261126-03.md) | 2026-11-26 07:19:40 | Mild binary label smoothing (`label_smoothing = 0.01`) breaks **0.7711** F1@0.5 / **0.7722** max-F1 / **+0.6904** ±20 ms skill on Dataset A (parallel Colab `L4` + `T4`) |
-| [NOTE-20261126-02](notes/NOTE-20261126-02.md) | 2026-11-26 02:35:28 | Random bar-aligned beat-shift (`max_bar_shift = 15`) breaks song-start phrase alignment (**−1.42 pp**, `intro` **−13.7 pp**) — 13-ablation synthesis |
-| [NOTE-20261126-01](notes/NOTE-20261126-01.md) | 2026-11-26 00:55:14 | Appending 100 Hz spectral flux/energy to MERT regresses **−0.78 pp** — pure MERT `2,6,10,16` wins cleanly |
-| [NOTE-20261125-10](notes/NOTE-20261125-10.md) | 2026-11-25 23:01:26 | Static 2D MERT `layers 2,6,10,16` + EMA sets new Dataset A highs (**0.7680** F1@0.5 / **8,182** errors / **0.7709** `last` max-F1) — promoted |
-| [NOTE-20261125-09](notes/NOTE-20261125-09.md) | 2026-11-25 20:19:51 | `AdamW` EMA (`0.995`) sets new Dataset A single-checkpoint record (**0.7679** F1 / **+0.6871** ±20 ms skill / `last` **0.7638**) — promoted |

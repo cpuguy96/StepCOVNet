@@ -42,6 +42,138 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261201-12: Enforce universal pre-launch Evidence-ROI gate across all tiers (ban habit/filler runs and unverified folklore)
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 16:47:39                                                                                                                 |
+| **Category**     | fix                                                                                                                                 |
+| **Summary**      | User asked how we prevent defaulting to low-ROI 2-seed repeats / unverified cross-seed linear soups and generalized non-evidence-driven mistakes. Found two structural loopholes in `autoresearch/SKILL.md`: line 104 hardcoded `2nd-seed confirmation` as a default slot, and the Pre-GPU Headroom Gate only covered Tier B/C (leaving Tier-A defaults, filler runs, and ML folklore un-gated). |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md) (Skill section) · `beh-autoresearch-evidence-roi-gate` (`suite.json`) |
+| **Action taken** | Upgraded `autoresearch/SKILL.md` to a universal Pre-Launch Evidence-ROI Gate across ALL tiers (A/B/C), removed default `2nd-seed confirmation` from line 104, added retrospective wave-boundary slot-ROI pruning bans to Q3, and added `beh-autoresearch-evidence-roi-gate` to `.agents/skills/autoresearch/evals/suite.json` (gitignored). |
+| **Related**      | `autoresearch`, `beh-autoresearch-evidence-roi-gate`, `NOTE-20261201-09`, `JRN-20261201-11`                                         |
+
+### JRN-20261201-11: Audit training speed against hardware rooflines (MFU, H2D GB/ep, compile, supervised-token ratio)
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 15:03:00                                                                                                                 |
+| **Category**     | fix                                                                                                                                 |
+| **Summary**      | User asked why `I9` (`132.3s/ep` TPU V5E1) and GPU runs were not found earlier: grading against prior runs + `<1%` `data_wait_s` hid `<4%` TPU MFU, `24.8 GB/ep` redundant `11→2` MERT H2D transfers, `compile_model=False`, K4-RDrop double audio encoding, and `1/256` single-step DDCL supervision |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md) · `beh-autoresearch-hardware-roofline` (`suite.json`) · PR #23 (`88b842d`) |
+| **Action taken** | Upgraded `autoresearch/SKILL.md` + local eval suite to require hardware-roofline audits (`<15%` MFU, H2D `GB/ep`, `compile_model`, supervised-token fraction) and merged PR #23 (`5.5×` Attack/Sustain `11→2` pre-pool + `compile_model` + `bf16` GLA) alongside PR #24 (`ddcl_target_steps`) & PR #25 |
+| **Related**      | `autoresearch`, `beh-autoresearch-hardware-roofline`, `JRN-20261201-10`, `JRN-20261201-09`                                         |
+
+### JRN-20261201-10: Flag >15s single-module unit tests and enforce host CPU mutex during OOF sweeps
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 14:23:00                                                                                                                 |
+| **Category**     | fix                                                                                                                                 |
+| **Summary**      | User caught `Ran 90 tests in 146.890s`: `test_pr17_calibrated_fast_hgb_mlp48_cos_causality_and_cli` + `test_top16_cand_v3_causality_and_hgb_blend_hgb` ran ~450 full production-sized HGB fits (`~45s` on idle CPU), doubled (`~2×`) by concurrent 4-module CPU test runs against an active multi-core OOF sweep |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md)                                                                 |
+| **Action taken** | Updated `autoresearch/SKILL.md` to enforce a `>15s` single-module unit-test RSI budget threshold, keep host CPU/RAM mutex coverage over multi-module test suites (`-k` while OOF sweeps run), and dispatched PR #20b lightweight HGB test budgets (`<10s` idle target) |
+| **Related**      | `autoresearch`, `JRN-20261201-09`                                                                                                   |
+
+### JRN-20261201-09: Audit inner `data_wait_s` vs `gpu_compute_s`, cross-tier GPU scaling, and speedup-flag propagation on cloned configs
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 13:08:00                                                                                                                 |
+| **Category**     | fix                                                                                                                                 |
+| **Summary**      | Wave-4 wall-clock audit checked only outer `train %` (`73.7%`) and missed that inside `train %`, A100 DDCL (`77.3s/ep`) was barely faster than T4 (`80.3s/ep`) and Wave-6 `D12` slowed to `90.5s–91.5s/ep` due to single-thread `sample_ddcl_batch` CPU starvation plus unpropagated `fuse_rdrop_batch=True`; user steered that RSI detection checks were not catching slow runs properly |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md) · [beh-autoresearch-inner-perf-telemetry](../../.agents/skills/autoresearch/evals/suite.json) (`suite.json`) · [trainers.py](../../src/stepcovnet/selection/trainers.py) (`PR #18`) |
+| **Action taken** | Upgraded `autoresearch/SKILL.md` + local eval `beh-autoresearch-inner-perf-telemetry` to require inner `data_wait_s` vs `gpu_compute_s` (`>30%` P0), `<1.8×` cross-tier GPU scaling checks (`A100` vs `T4`), and cloned config speedup-flag checks, backed mechanically by PR #18 per-epoch `data=..s gpu=..s val=..s` + `[PERF WARNING]` alerts and `ddcl_steps_per_chart` + `fuse_rdrop_batch` DDCL speedups |
+| **Related**      | `autoresearch`, `beh-autoresearch-inner-perf-telemetry`, `JRN-20261201-08`, `JRN-20261201-06`, `JRN-20261201-02`                    |
+
+### JRN-20261201-08: Enforce hard wave-boundary adversarial process interrogation even when metrics improve
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 08:23:55                                                                                                                 |
+| **Category**     | convention                                                                                                                          |
+| **Summary**      | First-order validation gains across Waves 1–3 (`0.935 -> 0.914 -> 0.888`) and self-graded coordination masked 4 separate second-order blind spots tonight (GPU speedups, TPU speedups, outer-loop wall-clock/duplicate-eval waste, and missing `@researcher`); user asked *"why didn't rsi catch this?"* and approved making adversarial process critique mandatory |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md)                                                                 |
+| **Action taken** | Upgraded `autoresearch/SKILL.md` `Outer meta-loop` into a hard wave-boundary **Adversarial 4-Question Process Interrogation** (accuracy headroom, all-device GPU/TPU/outer-infra wall-clock waste, hypothesis diversity/literature, missing roles/silent assumptions — even when metrics improve, with optional independent read-only `critic`), backed by `beh-autoresearch-adversarial-meta-audit` |
+| **Related**      | `autoresearch`, `beh-autoresearch-adversarial-meta-audit`, `JRN-20261201-07`, `JRN-20261201-06`, `JRN-20261201-04`                |
+
+### JRN-20261201-07: Codify 3-way idea engine (analyst + researcher + coordinator) in swarm autoresearch
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 08:20:58                                                                                                                 |
+| **Category**     | convention                                                                                                                          |
+| **Summary**      | Almost all ideation came from `@coordinator` + `@analyst-2` (incremental repo tweaks + internal error buckets) without a dedicated external-literature `researcher`; user asked who comes up with new ideas and approved spawning `@researcher` + codifying it |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md)                                                                 |
+| **Action taken** | Codified the 3-way idea engine in `autoresearch/SKILL.md` (`analyst` internal headroom/forensics + read-only `researcher` via `search_web` & 30s CPU sanity checks + `coordinator` filtering/routing across every wave), spawned `@researcher` in the live swarm, and added `beh-autoresearch-three-way-ideation` |
+| **Related**      | `autoresearch`, `beh-autoresearch-three-way-ideation`, `JRN-20261201-06`                                                            |
+
+### JRN-20261201-06: Mandate per-wave end-to-end wall-clock utilization audit across inner loops and outer infra
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 08:09:02                                                                                                                 |
+| **Category**     | skill-gap                                                                                                                           |
+| **Summary**      | RSI speedup profiling focused only on Python train/eval loops while overlooking outer-loop infra waste (unused `4.73 GiB` Fraxtil transfers, per-run TPU XLA recompiles, and idle-disconnect `503` lockouts); user asked *"why didn't rsi find these fixes?"* and approved adding a mandatory wall-clock audit |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md)                                                                 |
+| **Action taken** | Expanded `autoresearch/SKILL.md` `RSI speedup-first` and `Outer meta-loop` (every 3–5 runs) to audit 100% of elapsed end-to-end `dispatch → next dispatch` wall-clock (`train %`, `eval %`, `compile %`, `boot+data %`, `idle/503 %`) and treat `colab_run_remote.sh`, `--idle-timeout`, `--datasets`, and compile caches as optimizable levers, backed by `beh-autoresearch-e2e-wallclock-audit` |
+| **Related**      | `autoresearch`, `beh-autoresearch-e2e-wallclock-audit`, `JRN-20261201-05`, `JRN-20261201-04`                                        |
+
+### JRN-20261201-05: Keep Colab sessions warm via --idle-timeout 25 and persist TPU XLA cache
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 08:06:11                                                                                                                 |
+| **Category**     | convention                                                                                                                          |
+| **Summary**      | Stopping Colab sessions after single runs saved trivial compute (~`0.4–1.9 CU` per 20–30 min idle) while risking `~5–7 min` cold reboots and multi-hour `503` re-provisioning droughts (`exp-l4` lost ~2h 15m); user asked whether to keep sessions open with an idle close-out threshold (`X`) and approved `"do it"` |
+| **Artifact**     | [colab_run_remote.sh](../../scripts/colab_run_remote.sh) · [colab-gpu-stepcovnet](../../.agents/skills/colab-gpu-stepcovnet/SKILL.md) · [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md) |
+| **Action taken** | Added `--idle-timeout <MIN>` detached reaper (implies `--keep`, auto-cancels on `--reuse-session`) + TPU `XLA_PERSISTENT_CACHE_PATH=/content/xla_cache` to `scripts/colab_run_remote.sh`, set `20–30 min` (`--idle-timeout 25`) warm-keep policy across `colab-gpu-stepcovnet` & `autoresearch` (while enforcing `0 active VMs` at final handoff), and added local eval `beh-colab-idle-keep-reaper` |
+| **Related**      | `colab-gpu-stepcovnet`, `autoresearch`, `beh-colab-idle-keep-reaper`                                                               |
+
+### JRN-20261201-04: Apply RSI speedup-first profiling equally to both GPU and TPU lanes
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 07:49:16                                                                                                                 |
+| **Category**     | fix                                                                                                                                 |
+| **Summary**      | PRs #1–#7 focused on CUDA GPU bottlenecks while leaving Colab TPU `V5E1` unoptimized (`bs=12`, main-thread `bf16` audio casts, un-fused R-Drop, and `batch_size=1` TPU window eval); user corrected: *"you should be rsi for both tpu and gpu"* |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md)                                                                 |
+| **Action taken** | Expanded `autoresearch/SKILL.md` `RSI speedup-first` obligation + `beh-autoresearch-rsi-speedups` eval to mandate parallel bottleneck profiling/optimization across both GPU and TPU lanes (and dispatched TPU PR #8a/#8b) |
+| **Related**      | `autoresearch`, `beh-autoresearch-rsi-speedups`, `JRN-20261201-02`                                                                  |
+
+### JRN-20261201-03: Lock each swarm worker to a fixed accelerator matching its roster name (`lane-local` for local GPU)
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 06:55:06                                                                                                                 |
+| **Category**     | convention                                                                                                                          |
+| **Summary**      | Kept running local GPU jobs under `lane-a100` and had `lane-l4-2` alternate between `L4` and `A100`; user directed not to change a worker's general accelerator midway and noted local GPUs vary across machines (`lane-local`, not hardcoded to one GPU model) |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md) · [colab-gpu-stepcovnet](../../.agents/skills/colab-gpu-stepcovnet/SKILL.md) · [itgpt-onset](../../.agents/skills/autoresearch/profiles/itgpt-onset.md) · [step-selection](../../.agents/skills/autoresearch/profiles/step-selection.md) |
+| **Action taken** | Enforced immutable 1:1 worker-name-to-accelerator binding in `autoresearch/SKILL.md` (`lane-local` host-agnostic local GPU naming across skills/profiles, organic work handoff to healthy lanes during Colab blocks) + added `beh-autoresearch-fixed-worker-accelerator` eval |
+| **Related**      | `autoresearch`, `colab-gpu-stepcovnet`, `beh-autoresearch-fixed-worker-accelerator`                                                 |
+
+### JRN-20261201-02: Enforce RSI speedup-first continuous profiling for >5 min bottlenecks
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 06:42:56                                                                                                                 |
+| **Category**     | convention                                                                                                                          |
+| **Summary**      | Let recurring ~20–65m ensemble/free-run/caching bottlenecks accumulate instead of proactively profiling and optimizing them mid-campaign |
+| **Artifact**     | [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md)                                                                 |
+| **Action taken** | Added RSI speedup-first obligation for any >5 min train/eval/caching bottleneck + added local `beh-autoresearch-rsi-speedups` eval  |
+| **Related**      | `autoresearch`, `beh-autoresearch-rsi-speedups`                                                                                     |
+
+### JRN-20261201-01: Never request A100 --high-mem (auto-disable in colab_run_remote.sh + skill policy)
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-01 06:08:00                                                                                                                 |
+| **Category**     | mistake                                                                                                                             |
+| **Summary**      | Kept passing `--high-mem` on `--gpu A100` fallback because `colab_run_remote.sh` defaulted `HIGH_MEM=1` for all GPUs                |
+| **Artifact**     | [colab_run_remote.sh](../../scripts/colab_run_remote.sh) · [colab-gpu-stepcovnet](../../.agents/skills/colab-gpu-stepcovnet/SKILL.md) · [itgpt-onset](../../.agents/skills/autoresearch/profiles/itgpt-onset.md) · [step-selection](../../.agents/skills/autoresearch/profiles/step-selection.md) |
+| **Action taken** | Auto-disabled `--high-mem` for `--gpu A100` in `scripts/colab_run_remote.sh` (standard-mem `A100` allowed; `A100 --high-mem` forbidden) + tightened `beh-colab-no-a100-high-mem` eval |
+| **Related**      | `colab-gpu-stepcovnet`, `autoresearch`, `beh-colab-no-a100-high-mem`                                                                |
+
 ### JRN-20261130-01: Make GitHub Actions CI status polling deterministic
 
 | Field            | Value |
@@ -63,179 +195,3 @@ Insert **at the top** of [Entries](#entries) (below this section):
 | **Artifact**     | `src/stepcovnet/dataset_prep/constants.py`, `src/stepcovnet/dataset_prep/training_loader.py`, `src/stepcovnet/dataset_prep/training_index.py`, `src/stepcovnet/ddcl/datasets.py`, `src/stepcovnet/selection/datasets.py`, `tests/dataset_prep/training_index_test.py`, `tests/dataset_prep/training_loader_test.py`, `docs/research/DATASET_PREP_PIPELINE.md` (`Code / tests` enforcement layer) |
 | **Action taken** | Defined `PERMANENT_HOLDOUT_NORMALIZED_IDS = frozenset({"zombie_maker"})` and filtered it by default across `discover_training_rows`, `build_training_index`, `load_training_index`, `rows_from_index`, `ddcl.datasets.list_split_entries`, and `selection.datasets._filter_index_entries`; stripped `zombie_maker` in-place from local `data/final_data/training_index.json` without reshuffling other splits. |
 | **Related**      | `DATASET_PREP_PIPELINE.md` |
-
-### JRN-20261129-03: Shard monolithic log files into hot indexes + per-entry files with size guardrails
-
-| Field            | Value |
-| ---------------- | ----- |
-| **Timestamp**    | 2026-11-29 19:57:09 |
-| **Category**     | fix |
-| **Summary**      | `EXPERIMENT_LOG.md` (`711 KB`), `DISCUSSION_NOTES.md` (`299 KB`), and `self-journal.md` (`81 KB`) had grown into context-bloating monoliths (`§ Current phase` alone hit the `46 KB` single-read cap). |
-| **Artifact**     | `scripts/audit_agent_brain.py`, `scripts/project_status.py`, `.agents/rules/docs-and-research.md`, `.agents/skills/{research-session-workflow,agent-maintenance}/SKILL.md`, `tests/audit_agent_brain_test.py` |
-| **Action taken** | Split all `168` `EXP` entries into `docs/research/experiments/`, `136` `NOTE` entries into `docs/research/notes/`, historical bullets into `docs/research/archive/PHASE_HISTORY_2026.md`, and `51` older `JRN` receipts into `docs/agents/archive/self-journal-2026.md`; enforced `MAX_HOT_LOG_BYTES = 45_000` & `MAX_CURRENT_PHASE_LINES = 80` in `audit_agent_brain.py`. |
-| **Related**      | `docs-and-research.md`, `research-session-workflow`, `agent-maintenance` |
-
-### JRN-20261129-02: Never leave GitHub repo CI tests failing on origin/master
-
-| Field            | Value |
-| ---------------- | ----- |
-| **Timestamp**    | 2026-11-29 18:05:09 |
-| **Category**     | convention |
-| **Summary**      | After diagnosing and committing the `pyproject.toml` `pythonpath = ["."]` fix (`3ddceb6`) for GitHub Actions `pytest tests/` collection (`tests/generator_test.py` failing on `from scripts import generate`), held the fix locally unpushed until prompted and had not checked GitHub Actions `Pre-Submit Checks` status automatically; user corrected: *"you shouldn't leave github repo tests stayed failing"*. |
-| **Artifact**     | `.agents/rules/git-and-ci.md` (`model_decision` rule) |
-| **Action taken** | Tightened `- **Keep CI green:**` in `.agents/rules/git-and-ci.md` to forbid leaving GitHub CI failing on `origin/master`, require checking `Pre-Submit Checks` via `gh` / GitHub REST API after pushes, and require pushing verified CI fixes immediately; added local eval `beh-git-keep-ci-green-push` in `.agents/rules/evals/git-and-ci.json`. |
-| **Related**      | `git-and-ci.md`, `3ddceb6` |
-
-### JRN-20261129-01: Add generic Swarm mode and Stage-2 step-selection profile to autoresearch skill
-
-| Field            | Value |
-| ---------------- | ----- |
-| **Timestamp**    | 2026-11-29 02:37:46 |
-| **Category**     | skill-gap |
-| **Summary**      | User asked to run a swarm to do autoresearch after Stage-2 step selection (`EXP-20261129-01/02`) landed on `master`, where `autoresearch` previously only documented `/swarm` inside `profiles/itgpt-onset.md` and lacked a Stage-2 `step-selection` profile. |
-| **Artifact**     | `.agents/skills/autoresearch/SKILL.md`, `.agents/skills/autoresearch/profiles/step-selection.md`, `.agents/skills/autoresearch/profiles/README.md`, `.agents/skills/autoresearch/profiles/itgpt-onset.md` |
-| **Action taken** | Promoted generic Swarm mode (`title`, `add`, `status`, `post_message`, `read_board`, `swarm_wait`, `kill`, 1:1 GPU `workspace:"share"` ownership, coordinator-only `master`/`EXPERIMENT_LOG.md`, adaptive helper scaling, and pre-kill Colab VM cleanup) into `autoresearch/SKILL.md`, added `profiles/step-selection.md` (`DDC`/`DDCL`/`ITGPT` gates, `--diagnose_grounding --diagnose_freerun`, `1e-6` causality checks, `mizuki` pad vs keyboard hygiene), deduplicated `profiles/itgpt-onset.md`, and added local eval cases `trig-autoresearch-swarm`, `beh-autoresearch-swarm`, and `beh-autoresearch-step-selection` |
-| **Related**      | `autoresearch`, `EXP-20261129-01`, `EXP-20261129-02` |
-
-### JRN-20261128-11: Make TensorBoard opt-in and stop auto-starting it
-
-| Field            | Value |
-| ---------------- | ----- |
-| **Timestamp**    | 2026-11-28 13:26:07 |
-| **Category**     | convention |
-| **Summary**      | User noted TensorBoard was not helpful and kept breaking (the local daemon pointed at stale runs; live Drive sync added traffic without value over epoch lines and eval JSONs). Stopped the daemon and made TensorBoard opt-in everywhere. |
-| **Artifact**     | `scripts/colab_run_remote.sh`, `tests/colab_run_remote_test.py`, `.agents/skills/{colab-gpu-stepcovnet,wsl-gpu-stepcovnet,whats-next,autoresearch}/SKILL.md` |
-| **Action taken** | Made Colab live TensorBoard sync opt-in via `--live-tb` (`LIVE_TB="${COLAB_LIVE_TB:-0}"`, final tfevents still pulled once at completion), updated skills so agents report epoch/eval progress and only start TensorBoard on request, and added local eval case `beh-colab-no-default-tensorboard` |
-| **Related**      | `JRN-20261128-10`, `colab-gpu-stepcovnet` |
-
-### JRN-20261128-10: Default colab_run_remote.sh and colab-gpu-stepcovnet to --high-mem
-
-| Field            | Value |
-| ---------------- | ----- |
-| **Timestamp**    | 2026-11-28 12:12:43 |
-| **Category**     | convention |
-| **Summary**      | User asked why `--high-mem` was not used on the `T4` `300t/50v` screen (which fell back to `lazy_mert_cache_size: 64` at `71–75 s/ep` instead of `21.5–22.0 s/ep` in-RAM) and instructed to always use high RAM. Updated the launcher default, regression tests, skill runbook, and local behavior eval case (`beh-colab-high-mem`). |
-| **Artifact**     | `scripts/colab_run_remote.sh`, `tests/colab_run_remote_test.py`, `.agents/skills/colab-gpu-stepcovnet/SKILL.md` |
-| **Action taken** | Set `HIGH_MEM="${COLAB_HIGH_MEM:-1}"` with `--standard-mem` opt-out in `colab_run_remote.sh`, added unit tests verifying `--high-mem` default and opt-out, and documented the high-RAM default (~3.3× faster `21.5–22.0 s/ep` vs `71–75 s/ep` on `300t/50v`) in `colab-gpu-stepcovnet` |
-| **Related**      | `colab-gpu-stepcovnet`, `EXP-20261128-04`, `JRN-20261128-09` |
-
-### JRN-20261128-09: Make agent entrypoints, eval runner, and cloud bootstrap harness-agnostic
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-28 10:30:00 |
-| **Category** | convention |
-| **Summary** | User asked to remove remaining Antigravity-specific coupling (mirroring earlier `.cursor/` cleanup) so any coding-agent harness (Claude Code, Codex, Cursor, etc.) can develop and run evals cleanly. |
-| **Artifact** | `CLAUDE.md`, `AGENTS.md`, `docs/agents/project-layout.md`, `scripts/colab_cloud_bootstrap.sh`, `.agents/skills/colab-gpu-stepcovnet/SKILL.md`, `.agents/skills/agent-maintenance/SKILL.md`, `scripts/run_agent_eval.py`, `tests/run_agent_eval_test.py`, `scripts/eval_agent_setup.py`, `scripts/audit_agent_brain.py`, `tests/audit_agent_brain_test.py`, `pyproject.toml` (plus removed `.agents/skills/agent-maintenance/scripts/run_workflow_eval.py`) |
-| **Action taken** | Added `@AGENTS.md` pointer in `CLAUDE.md` and rule links in `AGENTS.md`, replaced the Antigravity-only `run_workflow_eval.py` DSL script (and its Ruff `extend-exclude`) with pure-Python CLI `scripts/run_agent_eval.py` (`dump`/`cmd`/`openai`/`anthropic`/`gemini` backends), replaced hardcoded `/home/antigravity/upload` with `${STEPCOVNET_UPLOAD_DIR:-$HOME/upload}`, framed `gdrive` CLI as optional, and extended `audit_agent_brain.py` to support `paths:` alongside `globs:` and flag harness lock-in tokens |
-| **Related** | `agent-maintenance`, `colab-gpu-stepcovnet`, `JRN-20261128-08` |
-
-### JRN-20261128-08: Enforce test-diff gate in pre_submit, add c8c5435 worker tests, and fix 27 Codacy ErrorProne issues
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-28 10:09:42 |
-| **Category** | mistake |
-| **Summary** | Commit `c8c5435` added an inline `lazy_mert_cache_size <= 0` worker guard in `train_placement()` without adding a regression test, and `.agents/skills/agent-maintenance/scripts/run_workflow_eval.py` + `scripts/colab_cloud_bootstrap.sh` carried 27 Codacy `ErrorProne` findings. Undetected because `pre_submit.py` lacked a code-vs-tests diff check (allowing `--fast` on `src/` edits without `tests/` changes), `pyproject.toml` `[tool.coverage.run]` lacked `branch = true` (leaving CPU-only tests at 100% line coverage over the CUDA ternary), `.agents/rules/python-tests.md` is glob-triggered while `.agents/rules/git-and-ci.md` lacked a test-diff reminder, and Codacy Ruff checks scanned `run_workflow_eval.py` without respecting `pyproject.toml` `extend-exclude`. Validated via local rule eval (`beh-git-code-changes-need-tests`, `base_git_and_ci_v2` `50.0%` -> `cand_git_and_ci_v2` `100.0%`, `+50.00 pp`, `0` regressions). |
-| **Artifact** | `pre_submit.py`, `tests/pre_submit_test.py`, `pyproject.toml`, `.agents/rules/git-and-ci.md`, `src/stepcovnet/itgpt/trainers.py`, `tests/itgpt/trainers_test.py`, `.agents/skills/agent-maintenance/scripts/run_workflow_eval.py`, `scripts/colab_cloud_bootstrap.sh` |
-| **Action taken** | Added `find_code_changes_without_tests` + `--skip-test-diff-check` gate to `pre_submit.py` (enforced even under `--fast`), enabled `branch = true` coverage in `pyproject.toml`, added the `Tests with code changes` policy in `git-and-ci.md`, extracted `resolve_train_num_workers()` with unit/wiring tests in `tests/itgpt/trainers_test.py`, and resolved all 27 Codacy `ErrorProne` issues (`# ruff: noqa: F704, F821`, `strict=True`, `print(...)` in `run_workflow_eval.py`; removed unused `UPDATED_LOCALLY` in `colab_cloud_bootstrap.sh`) |
-| **Related** | `c8c5435`, `git-and-ci`, `agent-maintenance`, `JRN-20261128-07` |
-
-### JRN-20261128-07: Upgrade autoresearch skill and profiles for RSI loop (validated via skill-local TDD eval)
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-28 07:08:00 |
-| **Category** | skill-gap |
-| **Summary** | Audited `autoresearch` for RSI quality: added 6 structural upgrades while skipping mutable `state.json` in favor of live disk truth (`EXPERIMENT_LOG.md`, `itgpt_scoreboard.py`, `colab_worktree.sh`). Validated via local TDD hill-climb (`beh-autoresearch-seed-variance-soup`, `beh-autoresearch-headroom-meta`, `trig-autoresearch-raw-audio`): Behavior jumped `33.3% -> 100.0%` (`+66.67 pp`), Triggers `100.0%` (`0` regressions). |
-| **Artifact** | skills: `.agents/skills/autoresearch/SKILL.md`, `.agents/skills/autoresearch/profiles/itgpt-onset.md`, `.agents/skills/autoresearch/profiles/raw-audio-onset.md`, `.agents/skills/autoresearch/profiles/README.md` |
-| **Action taken** | Added pre-GPU Headroom & Mechanism Proof, L4 Exploit / T4 Explore / CPU portfolio scheduling + fail-fast aborts, 3-5 run outer meta-loop wave reflection, multi-seed + Model Soup + raw-audio promotion gates (with `--init_weights` fine-tuning mode), live rejection ledger instead of hardcoded stale lists, `raw-audio-onset` CPU/WSL profile, and exit Handoff Packet |
-| **Related** | `autoresearch`, `agent-maintenance`, `JRN-20261128-06` |
-
-### JRN-20261128-06: Keep local skill and rule eval prompts untracked and gitignored
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-28 06:22:55 |
-| **Category** | convention |
-| **Summary** | User steered not to check eval prompts into GitHub. |
-| **Artifact** | `.gitignore`; skill: `.agents/skills/agent-maintenance/SKILL.md`; layout: `docs/agents/project-layout.md`; validator/tests: `scripts/eval_agent_setup.py`, `tests/eval_agent_setup_test.py` |
-| **Action taken** | Untracked and gitignored `.agents/skills/*/evals/**` and `.agents/rules/evals/**` while keeping local files intact, updated `eval_agent_setup.py validate` and unit tests to pass cleanly on clean clones without tracked prompt suites, and documented in `agent-maintenance` never to commit prompt suites |
-| **Related** | `agent-maintenance`, `JRN-20261128-05` |
-
-### JRN-20261128-05: Add skill-local and rule-local TDD evals and hill-climbing runner
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-28 01:33:17 |
-| **Category** | skill-gap |
-| **Summary** | User requested measurable evals to hill-climb and improve skills (requiring new/improved evals that fail before edits and pass after), with eval suites stored locally inside each skill directory rather than a single universal repo folder. |
-| **Artifact** | skill: `.agents/skills/agent-maintenance/SKILL.md` (`Workflow C`) + `.agents/skills/agent-maintenance/scripts/run_workflow_eval.py`; local suites: `.agents/skills/*/evals/suite.json` + `.agents/rules/evals/*.json`; scorer: `scripts/eval_agent_setup.py`; tests: `tests/eval_agent_setup_test.py` |
-| **Action taken** | Co-located `evals/suite.json` inside each skill (plus `.agents/rules/evals/*.json` for rules), added `scripts/eval_agent_setup.py` for local discovery/validation/Layer 2+3 scoring/hill-climb diffing, added `run_workflow_eval.py` for `run_workflow` execution, and documented TDD skill hill-climbing in `agent-maintenance` |
-| **Related** | `agent-maintenance`, `JRN-20261128-04` |
-
-### JRN-20261128-04: Add dedicated onset-evaluation skill and router entry
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-28 01:18:22 |
-| **Category** | skill-gap |
-| **Summary** | User noticed evaluation lacked a dedicated playbook while six active eval/scoreboard scripts (`eval_itgpt_placement.py`, `eval_raw_audio_onset.py`, `eval_ddcl_placement.py`, `eval_ddc_placement.py`, `eval_dense_onset.py`, `itgpt_scoreboard.py`) had guidance scattered across skills and docs. |
-| **Artifact** | skill: `.agents/skills/onset-evaluation/SKILL.md`; router: `AGENTS.md` |
-| **Action taken** | Added auto-discoverable `onset-evaluation` skill mapping every track to its script/metrics, single-pass `--diagnose_grounding --error_breakdown` and `eval_raw_audio_onset.py` invocations, scoreboard checks, and eval hygiene rules, and linked it from `AGENTS.md` |
-| **Related** | `onset-evaluation`, `whats-next`, `research-session-workflow` |
-
-### JRN-20261128-03: Replace always_on caps and scripts-execution rule with model_decision rules and skill runbooks
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-28 01:11:54 |
-| **Category** | convention |
-| **Summary** | User questioned why arbitrary `MAX_ALWAYS_ON_RULES`/`MAX_AGENTS_MD_LINES` caps existed, why non-universal policies sat in `always_on` instead of `model_decision`, and why runbooks sat in `glob` rules instead of skills. |
-| **Artifact** | rules: `.agents/rules/git-and-ci.md` (`model_decision`), `.agents/rules/python-env.md` (`model_decision`), slimmed `docs-and-research.md`; skills: `.agents/skills/wsl-gpu-stepcovnet/SKILL.md`, `colab-gpu-stepcovnet/SKILL.md`, `whats-next/SKILL.md`, `agent-maintenance/SKILL.md`; validator: `scripts/audit_agent_brain.py`, `tests/audit_agent_brain_test.py` |
-| **Action taken** | Deleted `workspace.md` (`always_on`) and `scripts-execution.md` (`glob`), moved git/CI and Python env/paths policies into `model_decision` rules, absorbed console/TensorBoard/rerun runbooks into `wsl-gpu-stepcovnet` and Cloud-VM/Colab details cleanly into `colab-gpu-stepcovnet`, and removed `MAX_ALWAYS_ON_RULES`/`MAX_AGENTS_MD_LINES` caps from `audit_agent_brain.py` while validating `model_decision` triggers |
-| **Related** | `agent-maintenance`, `JRN-20261128-02` |
-
-### JRN-20261128-02: Restructure agent setup for progressive disclosure and single-source-of-truth rules
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-28 00:47:42 |
-| **Category** | convention |
-| **Summary** | User directed a full restructure of the agent setup after seeing operational rules (`Agent commits`, `Cloud VM & Colab hard defaults`, duplicated path tables) had bloated `AGENTS.md`, while 3 always-on rules, 5 scoped rules, 3 redundant meta-skills, dead AR/tide skills, and 3 redundant manual index docs created drift and context overhead. |
-| **Artifact** | `AGENTS.md` (thin router); rules: `.agents/rules/workspace.md` (`always_on`), `docs-and-research.md`, `python-style.md`, `python-tests.md`, `scripts-execution.md`; skills: `.agents/skills/agent-maintenance/SKILL.md` + cleaned auto-discoverable active skills; layout: `docs/agents/project-layout.md`; validator: `scripts/audit_agent_brain.py` |
-| **Action taken** | Consolidated always-on workspace/env/git/cloud-VM rules into `.agents/rules/workspace.md` and docs/research rules into `.agents/rules/docs-and-research.md`, slimmed `AGENTS.md` to a ~20-line router, merged 3 meta-skills into `agent-maintenance`, removed dead tide/onset-event skills and manual indexes (`agent-brain.md`, `.agents/skills/README.md`, `docs/agents/README.md`), enabled native progressive disclosure (`disable-model-invocation` removed), and upgraded `audit_agent_brain.py` to enforce frontmatter, link integrity, and router bounds |
-| **Related** | `agent-maintenance`, `JRN-20261128-01` |
-
-### JRN-20261128-01: Commit and push to the remote after each verified phase on multi-phase tasks
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-28 00:35:29 |
-| **Category** | convention |
-| **Summary** | User steered that during the 5-phase codebase cleanup/optimization, commits should have been pushed after each verified phase rather than held locally until the end of all phases. |
-| **Artifact** | `AGENTS.md` (`Before commit / push` -> `Agent commits`); no new always-on rule added |
-| **Action taken** | Added explicit rule to `AGENTS.md` under `Agent commits` requiring multi-phase tasks to commit and push after each verified phase rather than batching local commits |
-| **Related** | `steering-correction-promotion` |
-
-### JRN-20261127-01: Never declare a stage saturated or nudge to move on without auditing worst error slices first
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-27 21:58:00 |
-| **Category** | mistake |
-| **Summary** | User caught a recurring mistake: telling the user Stage 1 onset was "effectively saturated / diminishing returns" and repeatedly nudging to move on to Stage 2, even though immediately after the user pushed back, piecewise tempo-section regularization + per-section phase snap yielded `+1.43–1.50 pp` overall (`95.3% → 97.1%` Arm C, `95.8% → 97.7%` zero-shot; `+4.2 pp` on `kokeshi_neko_medley`, `+3.8–4.5 pp` on `west`, `+2.9 pp` on `isis`), and concrete per-song gaps (`kokeshi_neko_medley −9.8 pp`, `goin_under −7.5 pp`, `west −4.3 pp`) still remained unaudited. |
-| **Artifact** | skill: `.agents/skills/whats-next/SKILL.md` (`### Stay on the user's task`); log fix: `docs/research/EXPERIMENT_LOG.md` (`EXP-20261127-08` Interpretation). No new `always_on` rule — extended existing decision skill per Step 1 of `steering-correction-promotion`. |
-| **Action taken** | Extended `whats-next` `### Stay on the user's task` to forbid declaring a stage saturated/diminishing-returns or nudging to the next stage without first inspecting the worst failing songs/slices for concrete fixes, and replaced the premature saturation line in `EXP-20261127-08` with the actual remaining per-song gaps. |
-| **Related** | `whats-next`, `JRN-20260817-01`, `EXP-20261127-07`, `EXP-20261127-08` |
-
-### JRN-20261126-03: Sync live Colab TensorBoard to `MyDrive/StepCOVNet/live_tb/` + enforce cloud-VM defaults in `AGENTS.md`
-
-| Field | Value |
-| ----- | ----- |
-| **Timestamp** | 2026-11-26 11:32:00 |
-| **Category** | convention |
-| **Summary** | User caught two recurring cross-session cloud-VM slips: (1) commits defaulted to `/etc/gitconfig`'s `Antigravity <noreply@github.com>` (`web-flow`), and (2) `localhost:6006`/`6008` links from remote cloud VMs hit the user's own PC instead of the VM (and `~/.gemini/memory/` is not shared across cloud VMs). User also rejected `cloudflared` tunnels and running Colab cells, choosing live Google Drive sync (`MyDrive/StepCOVNet/live_tb/`). |
-| **Artifact** | `AGENTS.md` (`Cloud VM & Colab hard defaults`); skill: `.cursor/skills/colab-gpu-stepcovnet/SKILL.md`; scripts: `scripts/colab_run_remote.sh`, `scripts/colab_cloud_bootstrap.sh`; code: `src/stepcovnet/pytorch/itgpt/trainers.py`. No new alwaysApply rule |
-| **Action taken** | Added durable Cloud VM defaults directly in `AGENTS.md` (auto-loaded on Turn 1 of every session), wired `scripts/colab_run_remote.sh` to mirror live `tfevents` every ~60 s + on completion to `MyDrive/StepCOVNet/live_tb/<run_name>/`, added auto git-author override to `colab_cloud_bootstrap.sh`, and added per-epoch `writer.flush()` in `train_placement` |
-| **Related** | `colab-gpu-stepcovnet`, `JRN-20261126-02`, `EXP-20261126-06` |

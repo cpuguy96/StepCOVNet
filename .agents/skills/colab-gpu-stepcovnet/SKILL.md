@@ -1,23 +1,23 @@
 ---
 name: colab-gpu-stepcovnet
-description: Launches and manages StepCOVNet accelerated training runs on Google Colab GPUs and TPUs (GPUs L4 → T4 → local RTX 2080 → A100, plus TPU V5E1/V6E1 for Transformer runs) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
+description: Launches and manages StepCOVNet accelerated training runs on Google Colab GPUs and TPUs (GPUs L4 → T4 → local GPU → A100 standard-mem only, never A100 --high-mem, plus TPU V5E1/V6E1 for Transformer runs) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
 ---
 
 # Colab GPU / TPU (StepCOVNet)
 
-Run StepCOVNet training and eval directly on Google Colab GPUs (`T4`, `L4`, `A100`, `H100`) and TPUs (`V5E1`, `V6E1` via `torch_tpu` / `torch_xla`) from WSL via `google-colab-cli` (`~/.local/bin/colab`) + private Google Drive (`~/.local/bin/rclone`, remote `gdrive:StepCOVNet`).
+Run StepCOVNet training and eval directly on Google Colab GPUs (`L4`, `T4`, `A100` standard-mem) and TPUs (`V5E1`, `V6E1` via `torch_tpu` / `torch_xla`) from WSL via `google-colab-cli` (`~/.local/bin/colab`) + private Google Drive (`~/.local/bin/rclone`, remote `gdrive:StepCOVNet`).
 
 ## Policies
 
 - **Accelerator selection & workload fit:**
-  - **GPU priority (default):** **`L4 → T4 → local (RTX 2080) → A100`**. Prefer Colab `L4` first (then `T4`) so the user's local RTX 2080 stays free for other work; reserve `A100` for heavy runs that exceed `L4` speed/VRAM.
+  - **GPU priority (default):** **`L4 → T4 → local GPU → A100 (standard-mem only)`**. Prefer Colab `L4` first (then `T4`) so the user's local GPU stays free for other work. **`A100` is fine when needed, but NEVER request `A100 --high-mem`** — high-memory `A100` is overkill (`scripts/colab_run_remote.sh` automatically disables `--high-mem` for `A100`, and direct `colab new --gpu A100` calls must omit `--high-mem`).
   - **TPU lane (`--tpu V5E1` / `--tpu V6E1`):** Stack as a dedicated parallel accelerator for **dense Transformer workloads** (`itgpt_transformer` in Stage-1 / Stage-2), where `--extra-args "--device tpu"` triggers native `torch_tpu` `bfloat16` (`fp32` LayerNorm wrapper + `torch.compile(backend="tpu")`, ~`8.5s` steady state per 20-step `bs=16` R-Drop epoch on `V5E1` with `47 GiB` host RAM). Keep sequential LSTM models (`ddc_lstm`, `ddcl_convlstm`) on GPUs.
   - **Exclusive TPU device lock:** Never run interactive PyTorch TPU code in the Jupyter kernel on a Colab TPU session if reusing that session for detached training — `colab_run_remote.sh` spawns a detached worker process that fails with `/dev/accel0` busy if Jupyter holds PJRT open.
-- **High-RAM default (`--high-mem`):** `scripts/colab_run_remote.sh` requests `--high-mem` by default (pass `--standard-mem` only to opt out; `colab-cli` safely ignores `--high-mem` on single-shape accelerators like `L4`). Always keep high-RAM enabled on `T4` for >12 GB datasets (such as `300t/50v` at 16.5 GB) so features stay in RAM (~`21.5–22.0 s/ep` vs ~`71–75 s/ep` with lazy disk caching — ~3.3× faster) instead of adding `lazy_mert_cache_size` workarounds.
+- **High-RAM default (`--high-mem`):** `scripts/colab_run_remote.sh` requests `--high-mem` by default for `T4` (pass `--standard-mem` only to opt out; `colab-cli` safely ignores `--high-mem` on single-shape accelerators like `L4`, and `colab_run_remote.sh` **automatically turns off `--high-mem` on `A100`**). Always keep high-RAM enabled on `T4` for >12 GB datasets (such as `300t/50v` at 16.5 GB) so features stay in RAM (~`21.5–22.0 s/ep` vs ~`71–75 s/ep` with lazy disk caching — ~3.3× faster) instead of adding `lazy_mert_cache_size` workarounds.
 - **Launch autonomously (do not hand commands back):** Whenever `colab` (`~/.local/bin/colab`) and `rclone` (`~/.local/bin/rclone`) are present in the environment, sync datasets/code and launch Colab jobs directly yourself via `scripts/colab_run_remote.sh` without waiting to be asked or asking the user to run the command.
 - **Never push WIP code to GitHub for Colab.** Code is uploaded directly from the local working tree via `colab upload` (or mirrored privately to `gdrive:StepCOVNet/code/code.tar.gz`).
 - **Keep credentials local:** `rclone`'s `client_secret` and `refresh_token` stay in `~/.config/rclone/rclone.conf` (`chmod 600`); `colab_run_remote.sh` only passes a short-lived `access_token` in memory during dataset streaming and immediately drops it.
-- **Always stop idle VMs & use `--max-poll-seconds 420`:** For long runs, pass `--max-poll-seconds 420` and re-attach with `--attach`; `colab_run_remote.sh` stops the Colab session automatically on exit unless `--keep` is passed. Verify no leaked sessions with `~/.local/bin/colab --auth=oauth2 sessions` (0 active VMs on exit) and check quota with `~/.local/bin/colab usage`.
+- **Keep active sessions warm (`--idle-timeout 25`), stop idle VMs, & use `--max-poll-seconds 420`:** During active research or multi-run chains, pass `--idle-timeout 25` (recommended **20–30 min** auto-close window; implies `--keep` and auto-cancels whenever reused via `--reuse-session`) to avoid `~5–7 min` cold reboots and Colab `503` re-provisioning droughts (~`0.4–1.9 CU` max idle cost). For long runs, pass `--max-poll-seconds 420` and re-attach with `--attach`. At final session end / handoff (when no more runs are queued), verify `0 active VMs` with `~/.local/bin/colab --auth=oauth2 sessions` and check quota with `~/.local/bin/colab usage`.
 - **MERT cache dtype:** Keep MERT caches saved as `float32` (never `float16`).
 - **Low-verbosity logs; TensorBoard off by default:** `colab_run_remote.sh` filters per-step progress-bar spam (keeping only epoch summaries, checkpoint/eval lines, and errors) — report progress from those epoch lines and the final `eval_val_*.json` files. Final `events.out.tfevents.*` are pulled once at completion into `experiments/colab/<run_name>/tb/`. Pass `--live-tb` only when the user explicitly asks for live curves (syncs every ~60 s to `experiments/colab/<run_name>/tb/` and `MyDrive/StepCOVNet/live_tb/<run_name>/`). Do not start local TensorBoard daemons unless asked. On remote cloud VMs, never link `http://localhost:6006`/`6008`, never use `cloudflared`, and never tell the user to run Colab cells.
 
@@ -88,7 +88,7 @@ bash scripts/colab_run_remote.sh \
 ```
 
 Useful flags:
-- `--gpu <L4|T4|A100>` — GPU accelerator tier (default `L4`; follow `L4 → T4 → local → A100` priority).
+- `--gpu <L4|T4|A100>` — GPU accelerator tier (default `L4`; follow `L4 → T4 → local → A100` standard-mem priority; never pass `--high-mem` with `A100`).
 - `--tpu <V5E1|V6E1>` — TPU accelerator tier for Transformer runs (overrides `--gpu`, omits `--high-mem`, pair with `--extra-args "--device tpu"`).
 - `--standard-mem` — opt out of the default `--high-mem` VM shape (never use for `T4` >12 GB datasets; `--high-mem` is enabled by default and ignored on `L4`).
 - `--provision-timeout <SEC>` — timeout for `colab new` provisioning (default `240`; prints redacted `colab.log` diagnostics on failure).
@@ -96,7 +96,7 @@ Useful flags:
 - `--extra-args "..."` — forwarded verbatim to the training script (e.g. `"--epochs=2 --steps_per_epoch=10"`).
 - `--archive-models <best|all|none>` — archives outputs directly from Colab to `MyDrive/StepCOVNet/runs/<run_name>/` before VM shutdown (default: `best`, saving `best*.pt` + all logs/JSONs; pull any good model down to `experiments/colab/<run_name>/` later via `bash scripts/colab_sync.sh pull-runs <run_name>`).
 - `--download-all` — also download model checkpoints directly to `experiments/colab/<run_name>/` immediately (default downloads only lightweight `*.log`, `*.txt`, `*.json`, `*.csv`, `*.md` locally while keeping checkpoints in Drive).
-- `--keep` / `--reuse-session` — keep a VM alive across back-to-back runs on the same unpacked dataset (`colab_run_remote.sh` also auto-reuses an already-active session with the same `--session` name, while still stopping on exit unless `--keep` is passed; always stop manually with `~/.local/bin/colab stop -s <session>` after `--keep` chains).
+- `--keep` / `--idle-timeout <MIN>` / `--reuse-session` — keep a VM alive across back-to-back runs on the same unpacked dataset (`--datasets`, plus `/content/xla_cache` `XLA_PERSISTENT_CACHE_PATH` on TPU). Prefer `--idle-timeout 25` (`20–30 min`, which implies `--keep` and arms a detached auto-stop timer that cancels automatically on the next `--reuse-session` launch); `colab_run_remote.sh` also auto-reuses an already-active session with the same `--session` name, while stopping on exit unless `--keep` or `--idle-timeout > 0` is set. Always stop manually with `~/.local/bin/colab stop -s <session>` once no further runs are planned.
 
 ## Parallel multi-accelerator code chains (L4, T4, TPU, Local, A100)
 
@@ -104,8 +104,8 @@ Useful flags:
   - **Priority 1 (Colab GPU):** `--gpu L4` (24 GiB, `2.33 CU/hr`, native `bf16`)
   - **Priority 2 (Colab GPU):** `--gpu T4` (15 GiB, `1.24 CU/hr`, `fp16`)
   - **Priority 3 (Colab TPU — Transformers):** `--tpu V5E1` (`47 GiB` host RAM, `bf16` + `compile`) / `--tpu V6E1`
-  - **Priority 4 (local GPU):** WSL RTX 2080 (8 GiB, free — leave free for user unless Colab lanes are busy or local is requested)
-  - **Priority 5 (Colab GPU):** `--gpu A100` (40 GiB VRAM, `83 GiB` host RAM for heavy runs; `H100` is not entitled on this account)
+  - **Priority 4 (local GPU):** local WSL GPU (check `nvidia-smi` for VRAM, free — leave free for user unless Colab lanes are busy or local is requested)
+  - **Priority 5 (Colab GPU):** `--gpu A100 --standard-mem` (standard-mem ONLY, never `--high-mem`; `H100` is not entitled on this account).
   - Separate accelerator types stack cleanly across isolated `--session`, `--run-name`, and `--state-config /tmp/colab_exp_<name>.json` paths.
 - For **parallel code-changing chains**, isolate each branch in its own `git worktree` (never let two sessions edit the same working directory):
   ```bash
@@ -113,7 +113,7 @@ Useful flags:
   bash scripts/colab_worktree.sh list                 # shows worktrees + active Colab sessions
   bash scripts/colab_worktree.sh remove <name> --delete-branch
   ```
-- Isolate each concurrent Colab session with a unique `--session`, `--run-name`, and `--state-config /tmp/colab_exp_<name>.json`. Pass `--keep` on iteration 1 and `--reuse-session` on follow-up iterations to reuse the unpacked dataset on that VM (always stop when the chain finishes).
+- Isolate each concurrent Colab session with a unique `--session`, `--run-name`, and `--state-config /tmp/colab_exp_<name>.json`. Pass `--idle-timeout 25` (recommended **20–30 min** warm-keep) on iteration 1 and `--reuse-session --idle-timeout 25` on follow-up iterations to reuse the unpacked dataset (and TPU `/content/xla_cache`) while automatically closing the VM if idle >25 min; explicitly stop all VMs at handoff (`0 active VMs`).
 - `colab_run_remote.sh` uploads each worktree's own code directly via `colab upload`, so parallel branches never overwrite each other's code.
 
 ## Optional Drive code sync & notebook fallback

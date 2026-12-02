@@ -2,7 +2,7 @@
 
 Autonomous hill-climbing loop for **PyTorch ITGPT-MERT onset placement** (`M-slot48` + decoded ±20 ms event F1 + audio grounding + error-breakdown diagnostics).
 
-Use when optimizing onset detection via config tweaks (Tier A), architecture/data-view changes (Tier B), or new model/loss/feature code (Tier C) across Colab GPUs (`L4`, `T4`) and local WSL (`RTX 2080`).
+Use when optimizing onset detection via config tweaks (Tier A), architecture/data-view changes (Tier B), or new model/loss/feature code (Tier C) across Colab GPUs (`L4`, `T4`, `A100` standard-mem only) and local WSL GPU.
 
 ## Success criteria & pinned gates
 
@@ -44,13 +44,13 @@ Never crown a new champion solely from a single Dataset A seed: Dataset A (`81/9
 
 ## Multi-GPU portfolio lanes & parallel coding
 
-GPU priority: **`L4 → T4 → local (RTX 2080) → A100`**.
+GPU priority: **`L4 → T4 → local GPU → A100 (standard-mem only, never --high-mem)`**.
 
 Assign concurrent compute as an **Explore / Exploit / CPU portfolio** so GPUs never run redundant tweaks or sit idle:
 
 - **`L4` (Exploit / Verify):** highest-EV refinement on champion, 2nd-seed confirmation, or Stage-2 `300t/50v` transfer gate.
 - **`T4` (Orthogonal Explore):** distinct Tier-B/C hypothesis class attacking the #1 remaining error slice (`16th_off`, `24th`, `intro`, worst songs).
-- **`CPU` / Zero-GPU (continuous while GPUs train):** run `scripts/eval_raw_audio_onset.py`, `--diagnose_decoding`, model soups, worst-song audits, pre-GPU headroom/mechanism checks, and Wave N+1 Tier-C coding/tests (`local RTX 2080` as optional 3rd GPU lane).
+- **`CPU` / Zero-GPU (continuous while GPUs train):** run `scripts/eval_raw_audio_onset.py`, `--diagnose_decoding`, model soups, worst-song audits, pre-GPU headroom/mechanism checks, and Wave N+1 Tier-C coding/tests (`local WSL GPU` via `lane-local` as optional 3rd GPU lane).
 - **Fail-fast mid-run abort:** check early val epochs (Ep 8–10 for `Cosine-16` fine-tuning, Ep 16–24 for 64-ep scratch); abort clearly dominated runs instead of waiting to epoch 64.
 
 ### Isolation rules (mandatory for parallel lanes & parallel coding)
@@ -115,7 +115,7 @@ bash scripts/colab_run_remote.sh \
 - Stage-2 transfer datasets: `--datasets final_data__meta,final_data_300t_50v__mert_l2_6_10_16`.
 - Live TensorBoard: off by default; pass `--live-tb` (or serve `experiments/colab/` locally) only if requested.
 
-### Local WSL GPU (`RTX 2080`, third parallel lane)
+### Local WSL GPU (third parallel lane)
 
 ```bash
 source scripts/wsl_gpu_env.sh

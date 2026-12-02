@@ -1,6 +1,6 @@
 # Profile: step-selection
 
-Autonomous hill-climbing loop for **PyTorch Stage-2 step selection** (`DDC` LSTM, `DDCL` ConvLSTM / MERT, and `ITGPT` Transformer in `src/stepcovnet/selection/`) across Colab GPUs/TPUs (`L4`, `T4`, `V5E1`, `V6E1`, `A100`) and local WSL (`RTX 2080`).
+Autonomous hill-climbing loop for **PyTorch Stage-2 step selection** (`DDC` LSTM, `DDCL` ConvLSTM / MERT, and `ITGPT` Transformer in `src/stepcovnet/selection/`) across Colab GPUs/TPUs (`L4`, `T4`, `V5E1`, `V6E1`, `A100` standard-mem only — never `A100 --high-mem`) and local WSL GPU.
 
 Use when improving 4-panel StepMania arrow sequence modeling (placement-conditioned pattern choice, hold-note starts/ends, jump/step coherence, MERT audio conditioning, causal hold validity, `final_data` scaling, or Stage-1 + Stage-2 `generator.py` wiring) via config tweaks (Tier A), schema/architecture changes (Tier B), or new code/losses/decoding (Tier C).
 
@@ -75,7 +75,7 @@ bash scripts/colab_run_remote.sh \
   --keep
 ```
 
-### Local WSL GPU (`RTX 2080`, third parallel lane)
+### Local WSL GPU (third parallel lane)
 
 ```bash
 source scripts/wsl_gpu_env.sh
