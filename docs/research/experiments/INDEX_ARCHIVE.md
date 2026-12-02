@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **269** logged runs (**241** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **270** logged runs (**242** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-64](EXP-20261201-64.md) | `model` + `train` + `scale` + `distill` | Does **`D13b-XXL-1024u-Ctx512-K4Eq`** on **`KDv6`** (`A100`) break `45v`/FR/grounding? | **Strongly Supported & Promoted — ALL-TIME SOLO `45v` (`0.6981`) + TIED `94v` TOP-1 (`0.6775`) + `FRu 1v` + `-21.85 pp` Zeros (PASS `#1121`)** | **`D13b-XXL-1024u-Ctx512-K4Eq-KDv6` (`A100`):** **`94v` K4 `0.8949 / 0.6775 / 0.6792 M / 0.3945 J`**, **`45v 0.6981`**, `49v 0.9595 / 0.6626`, **`FRu 1v / FRc 0v`** |
 | [EXP-20261201-63](EXP-20261201-63.md) | `model` + `train` + `distill` | Does **`K4-GLA-384d-11L-Ctx512`** on **`KDv6`** (`L4`) lift Hold, `45v`, & Free-Run? | **Strongly Supported & Promoted — ALL-TIME `GLA` HOLD (`0.5752`), `45v` TOP-1 (`0.6881`), & `49v` JUMP (`0.4004`) RECS (`FRu 9–10v / FRc 0v`, PASS `#1118`)** | **`K4-GLA-384d-Ctx512-KDv6` (`L4`, `34s/ep`):** **`94v` `best 0.9385 / 0.6662 / 0.5752 H`, `best_acc 0.6672 / 0.6703 M`**, `49v 0.4004 J`, **`45v 0.6881`**, **`FRu 9–10v / FRc 0v`** |
 | [EXP-20261201-62](EXP-20261201-62.md) | `model` + `train` + `distill` + `perf` | Does **`K4-ITGPT-512d-8L-Ctx256`** on **`KDv6`** (`V5E1`) break `KDv5` & solo Jump? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` NLL (`0.9304`), TOP-1 (`0.6727`), MACRO (`0.6752`), `49v` (`0.9976 / 0.6592`), `45v` (`0.8372 / 0.6909`), & SOLO JUMP (`0.4008`) RECS (TPU-PASS `#1110`)** | **`K4-ITGPT-512d-KDv6` (`V5E1`, `63–66s/ep`):** **`94v` `best 0.9304 / 0.6706 / 0.4008 J`, `best_acc 0.6727 / 0.6752 M`**, **`49v 0.9976 / 0.6592`**, **`45v 0.8372 / 0.6909`**; GPU FR queued |
 | [EXP-20261201-61](EXP-20261201-61.md) | `model` + `train` + `scale` + `distill` | Does widening **`K4-ITGPT`** to **`512d/8L` (`11.23M`, `V5E1`)** beat `384d` (`0.9343 / 0.6718 M`)? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` MACRO (`0.6724`), HOLD (`0.5717`), & `45v` (`0.6875 / 0.6900 M`) RECS (`FRu 11v / FRc 0v`, PASS `#1080/#1105`)** | **`K4-ITGPT-512d/8L` (`V5E1`, `65s/ep`):** **`94v` `best 0.9375 / 0.6659 / 0.5717 H`**, **`best_acc 0.6688 / 0.6724 M`**, **`45v 0.8446 / 0.6875 (0.6900 M)`**, **`FRu 11v / FRc 0v`** |
