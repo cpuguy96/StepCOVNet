@@ -24,6 +24,17 @@ _SEQ_ATTN_MODEL_TYPES = (
     constants.MODEL_TYPE_K4_ITGPT,
 )
 
+_FREERUN_CACHE_MODES = ("auto", "exact", "off")
+
+
+def _validate_freerun_cache_mode(freerun_cache_mode: str) -> str:
+    """Validate free-run cache mode selector against supported values."""
+    if freerun_cache_mode not in _FREERUN_CACHE_MODES:
+        raise ValueError(
+            f"freerun_cache_mode must be one of {_FREERUN_CACHE_MODES}, got {freerun_cache_mode!r}"
+        )
+    return freerun_cache_mode
+
 
 def _apply_itgpt_repetition_penalty(
     logits: np.ndarray,
@@ -3624,6 +3635,46 @@ def _freerun_motif_cand_kwargs(
     }
 
 
+def _commit_freerun_step_choices(
+    mb: list[_FreeRunChartState],
+    logits_np: np.ndarray,
+    active_b: int,
+    t_idx: int,
+    *,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+    prev_hist: np.ndarray | None = None,
+    prev_tokens: np.ndarray | None = None,
+) -> None:
+    """Select tokens, advance causal chart state, and record history at ``t_idx``."""
+    for b in range(active_b):
+        st = mb[b]
+        code = _finalize_step_choice(
+            logits_np[b],
+            generated=st.generated,
+            holding=st.holding,
+            is_last_step=(t_idx == st.n_steps - 1),
+            rng=st.rng,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
+        )
+        _advance_freerun_state(st, code, t_idx)
+        if prev_hist is not None:
+            prev_hist[b, t_idx + 1] = code
+        if prev_tokens is not None:
+            prev_tokens[b] = code
+
+
 def _decode_freerun_ddc_batch(
     model: nn.Module,
     mb: list[_FreeRunChartState],
@@ -3641,6 +3692,7 @@ def _decode_freerun_ddc_batch(
     hold_start_bias: float,
     enforce_validity: bool,
     repetition_penalty_base: float,
+    freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of DDC charts autoregressively."""
     b_cnt = len(mb)
@@ -3660,17 +3712,33 @@ def _decode_freerun_ddc_batch(
             mert_pad[b, : st.n_steps] = st.step_audio_full
         step_mert_t = _to_audio_tensor(mert_pad, device, amp_dtype)
 
+    pre_step_mert: torch.Tensor | None = None
+    if (
+        freerun_cache_mode != "off"
+        and step_mert_t is not None
+        and hasattr(model, "encode_step_mert")
+    ):
+        with runtime.autocast_context(device, amp_dtype):
+            pre_step_mert = model.encode_step_mert(step_mert_t, torch.float32)
+
     pre_biaudio_ddc: torch.Tensor | None = None
     if mc.use_biaudio_encoder and isinstance(model, models.DdcSelectionModel):
         aux_pad = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
         for b, st in enumerate(mb):
             aux_pad[b, : st.n_steps] = st.aux_base
         with runtime.autocast_context(device, amp_dtype):
-            pre_biaudio_ddc = model.encode_biaudio_context(
-                torch.from_numpy(aux_pad).to(device),
-                step_audio=step_mert_t,
-                valid_mask=valid_t,
-            )
+            if pre_step_mert is not None:
+                pre_biaudio_ddc = model.encode_biaudio_context(
+                    torch.from_numpy(aux_pad).to(device),
+                    step_mert_emb=pre_step_mert,
+                    valid_mask=valid_t,
+                )
+            else:
+                pre_biaudio_ddc = model.encode_biaudio_context(
+                    torch.from_numpy(aux_pad).to(device),
+                    step_audio=step_mert_t,
+                    valid_mask=valid_t,
+                )
 
     hidden: tuple[torch.Tensor, torch.Tensor] | None = None
     mem_state: tuple[torch.Tensor, ...] | None = None
@@ -3694,7 +3762,9 @@ def _decode_freerun_ddc_batch(
         prev_t = torch.from_numpy(prev_tokens[:active_b, np.newaxis]).to(device)
         aux_t = torch.from_numpy(aux_step_buf[:active_b]).to(device)
         ddc_kw: dict[str, Any] = {"hidden": hidden, "memory_state": mem_state}
-        if step_mert_t is not None:
+        if pre_step_mert is not None:
+            ddc_kw["step_mert_emb"] = pre_step_mert[:active_b, t : t + 1]
+        elif step_mert_t is not None:
             ddc_kw["step_audio"] = step_mert_t[:active_b, t : t + 1, :, :]
         if pre_biaudio_ddc is not None:
             ddc_kw["biaudio_ctx"] = pre_biaudio_ddc[:active_b, t : t + 1, :]
@@ -3709,24 +3779,86 @@ def _decode_freerun_ddc_batch(
         hidden = out["hidden"]
         mem_state = out.get("memory_state")
         logits_np = out["logits"][:, 0].float().detach().cpu().numpy()
-        for b in range(active_b):
-            st = mb[b]
-            code = _finalize_step_choice(
-                logits_np[b],
-                generated=st.generated,
-                holding=st.holding,
-                is_last_step=(t == st.n_steps - 1),
-                rng=st.rng,
-                greedy=greedy,
-                temperature=temperature,
-                top_p=top_p,
-                kind_preserving_top_p=kind_preserving_top_p,
-                hold_start_bias=hold_start_bias,
-                enforce_validity=enforce_validity,
-                repetition_penalty_base=repetition_penalty_base,
-            )
-            _advance_freerun_state(st, code, t)
-            prev_tokens[b] = code
+        _commit_freerun_step_choices(
+            mb,
+            logits_np,
+            active_b,
+            t,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
+            prev_tokens=prev_tokens,
+        )
+
+
+def _precompute_ddcl_chunked_audio(
+    model: nn.Module,
+    mb: list[_FreeRunChartState],
+    *,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    has_audio: bool,
+    use_future_rhythm: bool,
+    k_steps: int,
+    tail_shape: tuple[int, ...],
+    aud_dtype: Any,
+    chunk_steps: int = 128,
+) -> dict[str, torch.Tensor]:
+    """Precompute DDCL/K4-DDCL audio and future-rhythm branch features in time chunks."""
+    b_cnt = len(mb)
+    max_n = mb[0].n_steps
+    cs = max(1, int(chunk_steps))
+    fr_tail = (
+        mb[0].ddcl_future_rhythm.shape[1:]
+        if (use_future_rhythm and mb[0].ddcl_future_rhythm is not None)
+        else (3,)
+    )
+    fr_dtype = (
+        mb[0].ddcl_future_rhythm.dtype
+        if (use_future_rhythm and mb[0].ddcl_future_rhythm is not None)
+        else np.float32
+    )
+    chunks_by_key: dict[str, list[torch.Tensor]] = {}
+    for c0 in range(0, max_n, cs):
+        c1 = min(max_n, c0 + cs)
+        c_len = c1 - c0
+        kw: dict[str, Any] = {"chunk_size": cs}
+        if has_audio:
+            past_chunk = np.zeros((b_cnt, c_len, k_steps, *tail_shape), dtype=aud_dtype)
+            fut_chunk = np.zeros((b_cnt, c_len, k_steps, *tail_shape), dtype=aud_dtype)
+            for b, st in enumerate(mb):
+                assert st.step_audio_full is not None
+                limit = min(c1, st.n_steps)
+                for ci, t in enumerate(range(c0, limit)):
+                    p_start = max(0, t - k_steps + 1)
+                    p_len = t - p_start + 1
+                    past_chunk[b, ci, k_steps - p_len :] = st.step_audio_full[
+                        p_start : t + 1
+                    ]
+                    f_end = min(st.n_steps - 1, t + k_steps - 1)
+                    f_len = f_end - t + 1
+                    fut_chunk[b, ci, k_steps - f_len :] = st.step_audio_full[
+                        t : f_end + 1
+                    ][::-1]
+            kw["past_audio_seq"] = _to_audio_tensor(past_chunk, device, amp_dtype)
+            kw["future_audio_seq"] = _to_audio_tensor(fut_chunk, device, amp_dtype)
+        if use_future_rhythm:
+            fr_chunk = np.zeros((b_cnt, c_len, *fr_tail), dtype=fr_dtype)
+            for b, st in enumerate(mb):
+                assert st.ddcl_future_rhythm is not None
+                limit = min(c1, st.n_steps)
+                if limit > c0:
+                    fr_chunk[b, : limit - c0] = st.ddcl_future_rhythm[c0:limit]
+            kw["future_rhythm_seq"] = torch.from_numpy(fr_chunk).to(device)
+        with runtime.autocast_context(device, amp_dtype):
+            chunk_feats = model.precompute_freerun_audio_features(**kw)
+        for key, val in chunk_feats.items():
+            chunks_by_key.setdefault(key, []).append(val)
+    return {key: torch.cat(vals, dim=1) for key, vals in chunks_by_key.items()}
 
 
 def _decode_freerun_ddcl_batch(
@@ -3745,6 +3877,7 @@ def _decode_freerun_ddcl_batch(
     hold_start_bias: float,
     enforce_validity: bool,
     repetition_penalty_base: float,
+    freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of DDCL charts autoregressively."""
     b_cnt = len(mb)
@@ -3752,8 +3885,6 @@ def _decode_freerun_ddcl_batch(
     ctx = int(ds.context_len)
     k_steps = int(ds.ddcl_audio_steps)
     prev_hist = np.full((b_cnt, max_n + 1), constants.START_TOKEN_ID, dtype=np.int64)
-    prev_win = np.full((b_cnt, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
-    aux_win = np.zeros((b_cnt, ctx, ds.aux_dim), dtype=np.float32)
 
     has_audio = mb[0].step_audio_full is not None
     tail_shape = (
@@ -3762,11 +3893,117 @@ def _decode_freerun_ddcl_batch(
     aud_dtype = (
         mb[0].step_audio_full.dtype if mb[0].step_audio_full is not None else np.float32
     )
+
+    pre_audio_feats: dict[str, torch.Tensor] | None = None
+    if (
+        freerun_cache_mode != "off"
+        and hasattr(model, "precompute_freerun_audio_features")
+        and (has_audio or mc.use_ddcl_future_rhythm)
+    ):
+        pre_audio_feats = _precompute_ddcl_chunked_audio(
+            model,
+            mb,
+            device=device,
+            amp_dtype=amp_dtype,
+            has_audio=has_audio,
+            use_future_rhythm=bool(mc.use_ddcl_future_rhythm),
+            k_steps=k_steps,
+            tail_shape=tail_shape,
+            aud_dtype=aud_dtype,
+            chunk_steps=128,
+        )
+
+    if (
+        freerun_cache_mode == "auto"
+        and hasattr(model, "forward_step")
+        and hasattr(model, "init_freerun_cache")
+    ):
+        pre_biaudio_ctx: torch.Tensor | None = None
+        if mc.use_biaudio_encoder and hasattr(model, "encode_biaudio_context"):
+            has_mixed = mb[-1].n_steps < max_n
+            valid_t: torch.Tensor | None = None
+            if has_mixed:
+                valid_np = np.zeros((b_cnt, max_n), dtype=bool)
+                for b, st in enumerate(mb):
+                    valid_np[b, : st.n_steps] = True
+                valid_t = torch.from_numpy(valid_np).to(device)
+            aux_pad = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
+            for b, st in enumerate(mb):
+                aux_pad[b, : st.n_steps] = st.aux_base
+            with runtime.autocast_context(device, amp_dtype):
+                pre_biaudio_ctx = model.encode_biaudio_context(
+                    torch.from_numpy(aux_pad).to(device), valid_mask=valid_t
+                )
+        with runtime.autocast_context(device, amp_dtype):
+            cache = model.init_freerun_cache(
+                b_cnt,
+                precomputed_audio_feats=pre_audio_feats,
+                biaudio_ctx=pre_biaudio_ctx,
+                max_cache_len=ctx,
+            )
+        aux_step_buf = np.zeros((b_cnt, 1, ds.aux_dim), dtype=np.float32)
+        active_b = b_cnt
+        for t in range(max_n):
+            prev_active = active_b
+            while active_b > 0 and mb[active_b - 1].n_steps <= t:
+                active_b -= 1
+            if active_b < prev_active:
+                cache = model.slice_freerun_cache(cache, active_b)
+            for b in range(active_b):
+                aux_step_buf[b, 0] = _step_freerun_aux_and_cands(
+                    mb[b], t, ds, include_motif_v3=include_motif_v3
+                )
+            prev_step_t = torch.from_numpy(
+                np.ascontiguousarray(prev_hist[:active_b, t : t + 1])
+            ).to(device)
+            aux_step_t = torch.from_numpy(aux_step_buf[:active_b]).to(device)
+            motif_kw = (
+                _freerun_motif_cand_kwargs(
+                    mb, active_b, t, device=device, keep_time_dim=True
+                )
+                if (include_motif_v3 and mb[0].cand_feats_hist is not None)
+                else {}
+            )
+            with runtime.autocast_context(device, amp_dtype):
+                out, cache = model.forward_step(
+                    prev_step_t, aux_step_t, cache, step_idx=t, **motif_kw
+                )
+            logits = out["logits"]
+            logits_np = (
+                (logits[:, -1] if logits.ndim == 3 else logits)
+                .float()
+                .detach()
+                .cpu()
+                .numpy()
+            )
+            _commit_freerun_step_choices(
+                mb,
+                logits_np,
+                active_b,
+                t,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=repetition_penalty_base,
+                prev_hist=prev_hist,
+            )
+        return
+
+    prev_win = np.full((b_cnt, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
+    aux_win = np.zeros((b_cnt, ctx, ds.aux_dim), dtype=np.float32)
+    need_raw_audio = has_audio and pre_audio_feats is None
     past_a = (
-        np.zeros((b_cnt, k_steps, *tail_shape), dtype=aud_dtype) if has_audio else None
+        np.zeros((b_cnt, k_steps, *tail_shape), dtype=aud_dtype)
+        if need_raw_audio
+        else None
     )
     fut_a = (
-        np.zeros((b_cnt, k_steps, *tail_shape), dtype=aud_dtype) if has_audio else None
+        np.zeros((b_cnt, k_steps, *tail_shape), dtype=aud_dtype)
+        if need_raw_audio
+        else None
     )
 
     active_b = b_cnt
@@ -3799,21 +4036,26 @@ def _decode_freerun_ddcl_batch(
                 fut_a[b, k_steps - f_len :] = st.step_audio_full[t : f_end + 1][::-1]
 
         kwargs: dict[str, Any] = {}
-        if past_a is not None and fut_a is not None:
-            kwargs["past_audio"] = _to_audio_tensor(
-                past_a[:active_b], device, amp_dtype
-            )
-            kwargs["future_audio"] = _to_audio_tensor(
-                fut_a[:active_b], device, amp_dtype
-            )
-        if mc.use_ddcl_future_rhythm:
-            fr_list: list[np.ndarray] = []
-            for st in mb[:active_b]:
-                assert st.ddcl_future_rhythm is not None
-                fr_list.append(st.ddcl_future_rhythm[t])
-            kwargs["future_rhythm"] = torch.from_numpy(np.stack(fr_list, axis=0)).to(
-                device
-            )
+        if pre_audio_feats is not None:
+            kwargs["precomputed_audio_feats"] = {
+                key: val[:active_b, t] for key, val in pre_audio_feats.items()
+            }
+        else:
+            if past_a is not None and fut_a is not None:
+                kwargs["past_audio"] = _to_audio_tensor(
+                    past_a[:active_b], device, amp_dtype
+                )
+                kwargs["future_audio"] = _to_audio_tensor(
+                    fut_a[:active_b], device, amp_dtype
+                )
+            if mc.use_ddcl_future_rhythm:
+                fr_list: list[np.ndarray] = []
+                for st in mb[:active_b]:
+                    assert st.ddcl_future_rhythm is not None
+                    fr_list.append(st.ddcl_future_rhythm[t])
+                kwargs["future_rhythm"] = torch.from_numpy(
+                    np.stack(fr_list, axis=0)
+                ).to(device)
         if include_motif_v3 and mb[0].cand_feats_hist is not None:
             kwargs.update(
                 _freerun_motif_cand_kwargs(
@@ -3828,24 +4070,83 @@ def _decode_freerun_ddcl_batch(
                 **kwargs,
             )
         logits_np = out["logits"].float().detach().cpu().numpy()
-        for b in range(active_b):
-            st = mb[b]
-            code = _finalize_step_choice(
-                logits_np[b],
-                generated=st.generated,
-                holding=st.holding,
-                is_last_step=(t == st.n_steps - 1),
-                rng=st.rng,
-                greedy=greedy,
-                temperature=temperature,
-                top_p=top_p,
-                kind_preserving_top_p=kind_preserving_top_p,
-                hold_start_bias=hold_start_bias,
-                enforce_validity=enforce_validity,
-                repetition_penalty_base=repetition_penalty_base,
+        _commit_freerun_step_choices(
+            mb,
+            logits_np,
+            active_b,
+            t,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
+            prev_hist=prev_hist,
+        )
+
+
+def _precompute_seq_audio_and_biaudio(
+    model: nn.Module,
+    mb: list[_FreeRunChartState],
+    ds: config.SelectionDatasetConfig,
+    mc: config.SelectionModelConfig,
+    *,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    use_step_audio: bool,
+    chunk_steps: int = 512,
+) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor, torch.Tensor | None]:
+    """Precompute non-autoregressive audio_ctx and biaudio_ctx for sequence models."""
+    b_cnt = len(mb)
+    max_n = mb[0].n_steps
+    valid_pad_t: torch.Tensor | None = None
+    if mb[-1].n_steps < max_n:
+        valid_np = np.zeros((b_cnt, max_n), dtype=bool)
+        for b, st in enumerate(mb):
+            valid_np[b, : st.n_steps] = True
+        valid_pad_t = torch.from_numpy(valid_np).to(device)
+    aux_pad = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
+    for b, st in enumerate(mb):
+        aux_pad[b, : st.n_steps] = st.aux_base
+    aux_pad_t = torch.from_numpy(aux_pad).to(device)
+
+    pre_audio_ctx: torch.Tensor | None = None
+    if use_step_audio and mb[0].step_audio_full is not None:
+        a_shape = mb[0].step_audio_full.shape[1:]
+        aud_pad = np.zeros((b_cnt, max_n, *a_shape), dtype=mb[0].step_audio_full.dtype)
+        for b, st in enumerate(mb):
+            assert st.step_audio_full is not None
+            aud_pad[b, : st.n_steps] = st.step_audio_full
+        with runtime.autocast_context(device, amp_dtype):
+            if max_n <= chunk_steps:
+                pre_audio_ctx, _ = model.encode_audio_context(
+                    _to_audio_tensor(aud_pad, device, amp_dtype),
+                    aux_pad_t,
+                    valid_mask=valid_pad_t,
+                )
+            else:
+                aud_chunks: list[torch.Tensor] = []
+                for s0 in range(0, max_n, chunk_steps):
+                    s1 = min(max_n, s0 + chunk_steps)
+                    vm_c = valid_pad_t[:, s0:s1] if valid_pad_t is not None else None
+                    ctx_c, _ = model.encode_audio_context(
+                        _to_audio_tensor(aud_pad[:, s0:s1], device, amp_dtype),
+                        aux_pad_t[:, s0:s1],
+                        valid_mask=vm_c,
+                    )
+                    aud_chunks.append(ctx_c)
+                pre_audio_ctx = torch.cat(aud_chunks, dim=1)
+
+    pre_biaudio_ctx: torch.Tensor | None = None
+    if mc.use_biaudio_encoder:
+        with runtime.autocast_context(device, amp_dtype):
+            pre_biaudio_ctx = model.encode_biaudio_context(
+                aux_pad_t,
+                audio_ctx=pre_audio_ctx,
+                valid_mask=valid_pad_t,
             )
-            _advance_freerun_state(st, code, t)
-            prev_hist[b, t + 1] = code
+    return pre_audio_ctx, pre_biaudio_ctx, aux_pad_t, valid_pad_t
 
 
 def _decode_freerun_itgpt_batch(
@@ -3865,50 +4166,119 @@ def _decode_freerun_itgpt_batch(
     hold_start_bias: float,
     enforce_validity: bool,
     repetition_penalty_base: float,
+    freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of ITGPT charts autoregressively."""
     b_cnt = len(mb)
     max_n = mb[0].n_steps
     ctx = int(ds.context_len)
     is_short = max_n <= ctx
-
-    pre_audio_ctx: torch.Tensor | None = None
-    pre_biaudio_ctx: torch.Tensor | None = None
-    valid_pad_t: torch.Tensor | None = None
-    if is_short and models.is_attention_seq_model(model):
-        has_mixed = mb[-1].n_steps < max_n
-        if has_mixed:
-            valid_np = np.zeros((b_cnt, max_n), dtype=bool)
-            for b, st in enumerate(mb):
-                valid_np[b, : st.n_steps] = True
-            valid_pad_t = torch.from_numpy(valid_np).to(device)
-        aux_pad = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
-        for b, st in enumerate(mb):
-            aux_pad[b, : st.n_steps] = st.aux_base
-        aux_pad_t = torch.from_numpy(aux_pad).to(device)
-        if use_step_audio and mb[0].step_audio_full is not None:
-            a_shape = mb[0].step_audio_full.shape[1:]
-            aud_pad = np.zeros(
-                (b_cnt, max_n, *a_shape), dtype=mb[0].step_audio_full.dtype
-            )
-            for b, st in enumerate(mb):
-                assert st.step_audio_full is not None
-                aud_pad[b, : st.n_steps] = st.step_audio_full
-            with runtime.autocast_context(device, amp_dtype):
-                pre_audio_ctx, _ = model.encode_audio_context(
-                    _to_audio_tensor(aud_pad, device, amp_dtype),
-                    aux_pad_t,
-                    valid_mask=valid_pad_t,
-                )
-        if mc.use_biaudio_encoder:
-            with runtime.autocast_context(device, amp_dtype):
-                pre_biaudio_ctx = model.encode_biaudio_context(
-                    aux_pad_t,
-                    audio_ctx=pre_audio_ctx,
-                    valid_mask=valid_pad_t,
-                )
+    use_seq_cache = (
+        freerun_cache_mode == "auto"
+        and hasattr(model, "forward_step")
+        and hasattr(model, "init_freerun_cache")
+    )
 
     prev_hist = np.full((b_cnt, max_n + 1), constants.START_TOKEN_ID, dtype=np.int64)
+    if use_seq_cache:
+        pre_audio_ctx, pre_biaudio_ctx, aux_pad_t, valid_pad_t = (
+            _precompute_seq_audio_and_biaudio(
+                model,
+                mb,
+                ds,
+                mc,
+                device=device,
+                amp_dtype=amp_dtype,
+                use_step_audio=use_step_audio,
+                chunk_steps=512,
+            )
+        )
+        with runtime.autocast_context(device, amp_dtype):
+            if isinstance(model, models.ItgptSelectionModel):
+                cache = model.init_freerun_cache(
+                    b_cnt,
+                    audio_ctx=pre_audio_ctx,
+                    audio_valid_mask=valid_pad_t,
+                    biaudio_ctx=pre_biaudio_ctx,
+                    max_cache_len=ctx,
+                )
+            else:
+                cache = model.init_freerun_cache(
+                    aux_pad_t,
+                    audio_ctx=pre_audio_ctx,
+                    biaudio_ctx=pre_biaudio_ctx,
+                    valid_mask=valid_pad_t,
+                    audio_valid_mask=valid_pad_t,
+                    max_cache_len=ctx,
+                )
+        aux_step_buf = np.zeros((b_cnt, 1, ds.aux_dim), dtype=np.float32)
+        active_b = b_cnt
+        for t in range(max_n):
+            prev_active = active_b
+            while active_b > 0 and mb[active_b - 1].n_steps <= t:
+                active_b -= 1
+            if active_b < prev_active:
+                cache = model.slice_freerun_cache(cache, active_b)
+            for b in range(active_b):
+                aux_step_buf[b, 0] = _step_freerun_aux_and_cands(
+                    mb[b], t, ds, include_motif_v3=include_motif_v3
+                )
+            prev_step_t = torch.from_numpy(
+                np.ascontiguousarray(prev_hist[:active_b, t : t + 1])
+            ).to(device)
+            aux_step_t = torch.from_numpy(aux_step_buf[:active_b]).to(device)
+            motif_kw = (
+                _freerun_motif_cand_kwargs(
+                    mb, active_b, t, device=device, keep_time_dim=True
+                )
+                if (include_motif_v3 and mb[0].cand_feats_hist is not None)
+                else {}
+            )
+            with runtime.autocast_context(device, amp_dtype):
+                out, cache = model.forward_step(
+                    prev_step_t, aux_step_t, cache, step_idx=t, **motif_kw
+                )
+            logits = out["logits"]
+            logits_np = (
+                (logits[:, -1] if logits.ndim == 3 else logits)
+                .float()
+                .detach()
+                .cpu()
+                .numpy()
+            )
+            _commit_freerun_step_choices(
+                mb,
+                logits_np,
+                active_b,
+                t,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=repetition_penalty_base,
+                prev_hist=prev_hist,
+            )
+        return
+
+    pre_audio_ctx = None
+    pre_biaudio_ctx = None
+    valid_pad_t = None
+    if is_short and models.is_attention_seq_model(model):
+        pre_audio_ctx, pre_biaudio_ctx, _, valid_pad_t = (
+            _precompute_seq_audio_and_biaudio(
+                model,
+                mb,
+                ds,
+                mc,
+                device=device,
+                amp_dtype=amp_dtype,
+                use_step_audio=use_step_audio,
+                chunk_steps=512,
+            )
+        )
+
     aux_buf = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
     cf_buf = (
         np.zeros((b_cnt, max_n, *mb[0].cand_feats_hist.shape[1:]), dtype=np.float32)
@@ -4002,24 +4372,20 @@ def _decode_freerun_itgpt_batch(
                 )
                 out = model(prev_t, aux_t, step_audio=aud_t, **itgpt_kw)
         logits_np = out["logits"][:, -1].float().detach().cpu().numpy()
-        for b in range(active_b):
-            st = mb[b]
-            code = _finalize_step_choice(
-                logits_np[b],
-                generated=st.generated,
-                holding=st.holding,
-                is_last_step=(t == st.n_steps - 1),
-                rng=st.rng,
-                greedy=greedy,
-                temperature=temperature,
-                top_p=top_p,
-                kind_preserving_top_p=kind_preserving_top_p,
-                hold_start_bias=hold_start_bias,
-                enforce_validity=enforce_validity,
-                repetition_penalty_base=repetition_penalty_base,
-            )
-            _advance_freerun_state(st, code, t)
-            prev_hist[b, t + 1] = code
+        _commit_freerun_step_choices(
+            mb,
+            logits_np,
+            active_b,
+            t,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
+            prev_hist=prev_hist,
+        )
 
 
 @torch.inference_mode()
@@ -4039,6 +4405,7 @@ def generate_charts_autoregressive_batched(
     repetition_penalty_base: float = 1.0,
     seed: int = 42,
     precision: str | None = None,
+    freerun_cache_mode: str = "auto",
 ) -> list[np.ndarray]:
     """Autoregressively decode a batch of charts in length-grouped mini-batches.
 
@@ -4063,10 +4430,13 @@ def generate_charts_autoregressive_batched(
         seed: Base sampling RNG seed (per-chart seed ``seed + orig_idx``).
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
+        freerun_cache_mode: Incremental caching mode (``"auto"``, ``"exact"``,
+            or ``"off"``).
 
     Returns:
         List of generated int64 arrays aligned with ``charts``.
     """
+    cache_mode = _validate_freerun_cache_mode(freerun_cache_mode)
     model.eval()
     ds = experiment.dataset
     mc = experiment.model
@@ -4121,9 +4491,15 @@ def generate_charts_autoregressive_batched(
         "hold_start_bias": hold_start_bias,
         "enforce_validity": enforce_validity,
         "repetition_penalty_base": repetition_penalty_base,
+        "freerun_cache_mode": cache_mode,
     }
     nonempty.sort(key=lambda s: s.n_steps, reverse=True)
-    if mc.model_type in _SEQ_ATTN_MODEL_TYPES:
+    use_seq_step_cache = (
+        cache_mode == "auto"
+        and hasattr(model, "forward_step")
+        and hasattr(model, "init_freerun_cache")
+    )
+    if mc.model_type in _SEQ_ATTN_MODEL_TYPES and not use_seq_step_cache:
         ctx = int(ds.context_len)
         groups = [
             [s for s in nonempty if s.n_steps <= ctx],
@@ -4179,6 +4555,7 @@ def generate_chart_autoregressive(
     repetition_penalty_base: float = 1.0,
     seed: int = 42,
     precision: str | None = None,
+    freerun_cache_mode: str = "auto",
 ) -> np.ndarray:
     """Autoregressively generate a full arrow sequence for ``chart`` timings.
 
@@ -4201,6 +4578,8 @@ def generate_chart_autoregressive(
         seed: Sampling RNG seed.
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
+        freerun_cache_mode: Incremental caching mode (``"auto"``, ``"exact"``,
+            or ``"off"``).
 
     Returns:
         Generated int64 arrow codes of shape ``(chart.n_steps,)``.
@@ -4220,6 +4599,7 @@ def generate_chart_autoregressive(
         repetition_penalty_base=repetition_penalty_base,
         seed=seed,
         precision=precision,
+        freerun_cache_mode=freerun_cache_mode,
     )[0]
 
 
@@ -4240,6 +4620,7 @@ def evaluate_freerun_charts(
     repetition_penalty_base: float = 1.0,
     seed: int = 42,
     precision: str | None = None,
+    freerun_cache_mode: str = "auto",
 ) -> dict[str, float]:
     """Evaluate free-running autoregressive generation validity and ergonomics.
 
@@ -4260,10 +4641,13 @@ def evaluate_freerun_charts(
         seed: Sampling seed.
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
+        freerun_cache_mode: Incremental caching mode (``"auto"``, ``"exact"``,
+            or ``"off"``).
 
     Returns:
         Pooled free-run validity, distribution JSD match, and ergonomics stats.
     """
+    cache_mode = _validate_freerun_cache_mode(freerun_cache_mode)
     dist_metric = metrics.ArrowDistributionMatchMetric(ignore_class=-1)
     kind_metric = metrics.ArrowNoteKindDistributionMetric(ignore_class=-1)
     total_steps = 0.0
@@ -4298,6 +4682,7 @@ def evaluate_freerun_charts(
             repetition_penalty_base=repetition_penalty_base,
             seed=seed,
             precision=precision,
+            freerun_cache_mode=cache_mode,
         )
         for chart, pred_codes in zip(charts, all_pred_codes, strict=True):
             if pred_codes.size == 0:
