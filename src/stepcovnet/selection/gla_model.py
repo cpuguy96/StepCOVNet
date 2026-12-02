@@ -1050,6 +1050,31 @@ class _BaseGlaSelectionModel(nn.Module):
         )
         return interp.transpose(1, 2)
 
+    def _slice_audio_pos(
+        self,
+        pos: torch.Tensor,
+        seq_len: int,
+        valid_mask: torch.Tensor | None,
+        *,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Interpolate ``audio_pos`` per valid chart length for padded long batches."""
+        if seq_len <= int(pos.shape[1]) or valid_mask is None:
+            return self._slice_pos(pos, seq_len).to(dtype)
+        lengths = valid_mask.to(torch.long).sum(dim=1).tolist()
+        if all(int(n_b) == seq_len for n_b in lengths):
+            return self._slice_pos(pos, seq_len).to(dtype)
+        out = torch.zeros(
+            (len(lengths), seq_len, int(pos.shape[2])),
+            dtype=dtype,
+            device=pos.device,
+        )
+        for b, n_b in enumerate(lengths):
+            n_val = int(n_b)
+            if n_val > 0:
+                out[b, :n_val] = self._slice_pos(pos, n_val)[0].to(dtype)
+        return out
+
     def _apply_tok_drop(
         self,
         toks: torch.Tensor,
@@ -1195,7 +1220,9 @@ class _BaseGlaSelectionModel(nn.Module):
         audio_aux = self.audio_aux_enc(aux_for_audio)
         h = audio_feat
         if self.audio_pos is not None:
-            h = h + self._slice_pos(self.audio_pos, seq_len).to(audio_feat.dtype)
+            h = h + self._slice_audio_pos(
+                self.audio_pos, seq_len, valid_mask, dtype=audio_feat.dtype
+            )
         h = self.kv_drop(self.kv_ln(self.audio_drop(h)))
         for block in self.audio_layers:
             h = block(h, audio_aux, valid_mask=valid_mask)

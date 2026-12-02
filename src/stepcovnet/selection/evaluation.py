@@ -4240,7 +4240,9 @@ def _decode_freerun_ddc_batch(
             )
         prev_t = torch.from_numpy(prev_tokens[:active_b, np.newaxis]).to(device)
         aux_t = torch.from_numpy(aux_step_buf[:active_b]).to(device)
-        ddc_kw: dict[str, Any] = {"hidden": hidden, "memory_state": mem_state}
+        ddc_kw: dict[str, Any] = {"hidden": hidden}
+        if mem_state is not None:
+            ddc_kw["memory_state"] = mem_state
         if pre_step_mert is not None:
             ddc_kw["step_mert_emb"] = pre_step_mert[:active_b, t : t + 1]
         elif step_mert_t is not None:

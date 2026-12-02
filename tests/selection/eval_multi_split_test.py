@@ -362,7 +362,7 @@ class EvalMultiSplitAndCorpusBreakdownTest(unittest.TestCase):
             out_dir = root / "multi_out"
             multi_json = root / "multi_summary.json"
             orig_load = datasets.load_selection_split
-            orig_eval = selection_eval.evaluation.evaluate_selection_charts
+            orig_eval = selection_eval.evaluation.evaluate_selection_charts_k4_and_m0
             load_cnt = 0
             eval_cnt = 0
 
@@ -373,7 +373,9 @@ class EvalMultiSplitAndCorpusBreakdownTest(unittest.TestCase):
                 load_cnt += 1
                 return orig_load(*args, **kwargs)  # type: ignore[arg-type]
 
-            def _spy_eval(*args: object, **kwargs: object) -> dict[str, object]:
+            def _spy_eval(
+                *args: object, **kwargs: object
+            ) -> tuple[dict[str, object], dict[str, object]]:
                 nonlocal eval_cnt
                 eval_cnt += 1
                 return orig_eval(*args, **kwargs)  # type: ignore[arg-type]
@@ -384,7 +386,7 @@ class EvalMultiSplitAndCorpusBreakdownTest(unittest.TestCase):
                 ),
                 mock.patch.object(
                     selection_eval.evaluation,
-                    "evaluate_selection_charts",
+                    "evaluate_selection_charts_k4_and_m0",
                     side_effect=_spy_eval,
                 ),
             ):
@@ -408,8 +410,8 @@ class EvalMultiSplitAndCorpusBreakdownTest(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             self.assertEqual(load_cnt, 1)
-            # Only ckpt_a and ckpt_b evaluated (2 passes each = 4); ckpt_a_alias skipped.
-            self.assertEqual(eval_cnt, 4)
+            # Only ckpt_a and ckpt_b evaluated once each (combined K4+M0 pass = 2); ckpt_a_alias skipped.
+            self.assertEqual(eval_cnt, 2)
 
             summary = json.loads(multi_json.read_text(encoding="utf-8"))
             reps = summary["reports"]

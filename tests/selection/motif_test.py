@@ -245,8 +245,9 @@ class MotifAndAccentTest(unittest.TestCase):
             ).shape,
             (0, constants.MOTIF_V2_FEATURE_DIM),
         )
+        self.assertEqual(motif.motif_feature_dim(3), constants.MOTIF_V2_FEATURE_DIM)
         with self.assertRaises(ValueError):
-            motif.motif_feature_dim(3)
+            motif.motif_feature_dim(4)
 
     def test_motif_v2_top_k_fallback_and_causality(self) -> None:
         # Period = 100 frames = 2 beats at 120 BPM (0.5s/beat):

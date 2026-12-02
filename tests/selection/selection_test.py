@@ -7352,7 +7352,7 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
                 rep_fp32["micro"]["loss"], rep_auto["micro"]["loss"], places=6
             )
 
-            # Verify CUDA default batch-size branch (512) triggers on device.type=="cuda".
+            # Verify CUDA default batch-size branch (1024) triggers on device.type=="cuda".
             import unittest.mock as _mock
 
             seen_bs: list[int] = []
@@ -7364,7 +7364,7 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
             fake_cuda = _mock.MagicMock(spec=torch.device)
             fake_cuda.type = "cuda"
             fake_chart = _mock.MagicMock()
-            fake_chart.n_steps = 600
+            fake_chart.n_steps = 1200
             with (
                 _mock.patch.object(
                     evaluation.runtime, "is_tpu_device", return_value=False
@@ -7382,7 +7382,7 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
                 evaluation.predict_chart_logits(
                     ddcl_model, fake_chart, ddcl_exp, device=fake_cuda
                 )
-            self.assertEqual(seen_bs, [512])
+            self.assertEqual(seen_bs, [1024])
 
     def test_k4_batch_mirror_exact_parity_and_k4_rdrop_training(self) -> None:
         """Verify _K4BatchMirror equivariance, k4_rdrop, val prewarm, and run knobs."""
@@ -7560,6 +7560,7 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
             import unittest.mock as _mock
 
             orig_eval = evaluation.evaluate_selection_charts
+            orig_eval_ema = evaluation.evaluate_selection_charts_with_ema
             orig_prewarm = datasets.precompute_selection_aux
 
             for m_name, ds_cur, mc_cur in (
@@ -7624,6 +7625,14 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
                         _precs.append(kwargs.get("precision"))
                         return orig_eval(*args, **kwargs)
 
+                    def _count_eval_ema(
+                        *args,
+                        _precs: list[str | None] = eval_precisions,
+                        **kwargs,
+                    ):
+                        _precs.append(kwargs.get("precision"))
+                        return orig_eval_ema(*args, **kwargs)
+
                     def _track_prewarm(
                         charts_arg,
                         ds_arg,
@@ -7641,6 +7650,11 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
                             evaluation,
                             "evaluate_selection_charts",
                             side_effect=_count_eval,
+                        ),
+                        _mock.patch.object(
+                            evaluation,
+                            "evaluate_selection_charts_with_ema",
+                            side_effect=_count_eval_ema,
                         ),
                         _mock.patch.object(
                             datasets,
@@ -7675,7 +7689,7 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
 
                     self.assertEqual(len(prewarm_calls), 2)
                     self.assertFalse(prewarm_calls[1])
-                    self.assertEqual(eval_precisions, ["auto", "auto", "auto"])
+                    self.assertEqual(eval_precisions, ["auto", "auto"])
                     self.assertTrue(np.isfinite(summary["best_val_loss"]))
                     self.assertTrue(np.isfinite(summary["best_ema_val_loss"]))
                     self.assertTrue((out_dir / "best_ema.pt").exists())
@@ -9168,9 +9182,14 @@ class EarlyStoppingPatienceTest(unittest.TestCase):
                 es_idx[0] += 1
                 return rep
 
+            def _es_eval_pair(*args, **kwargs):
+                return _es_eval(*args, **kwargs), _es_eval(*args, **kwargs)
+
             out_es = root / "es_run"
             with _mock.patch.object(
-                evaluation, "evaluate_selection_charts", side_effect=_es_eval
+                evaluation,
+                "evaluate_selection_charts_with_ema",
+                side_effect=_es_eval_pair,
             ):
                 sum_es = trainers.train_selection(
                     config.SelectionExperimentConfig(

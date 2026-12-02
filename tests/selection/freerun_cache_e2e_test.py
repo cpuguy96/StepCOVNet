@@ -301,60 +301,65 @@ class FreerunCacheE2ETest(unittest.TestCase):
 
     def test_long_mixed_lengths_and_single_vs_batched_parity(self) -> None:
         """n > ctx ([22, 17, 9], ctx=8): auto validity & single==batched parity."""
-        lengths = [22, 17, 9]
-        charts = [
-            _make_synthetic_chart(n, seed=300 + i, song_key=f"long/c{i}")
-            for i, n in enumerate(lengths)
-        ]
-        cpu = torch.device("cpu")
-        for model_type in _ALL_SEVEN_FAMILIES:
-            with self.subTest(model_type=model_type):
-                model, exp = _build_model_and_exp(
-                    model_type, context_len=8, seed=_LONG_TEST_SEEDS[model_type]
-                )
-                for greedy in (True, False):
-                    batched = evaluation.generate_charts_autoregressive_batched(
-                        model,
-                        charts,
-                        exp,
-                        device=cpu,
-                        batch_size=2,
-                        greedy=greedy,
-                        enforce_validity=True,
-                        seed=42,
-                        freerun_cache_mode="auto",
+        prev_threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            lengths = [22, 17, 9]
+            charts = [
+                _make_synthetic_chart(n, seed=300 + i, song_key=f"long/c{i}")
+                for i, n in enumerate(lengths)
+            ]
+            cpu = torch.device("cpu")
+            for model_type in _ALL_SEVEN_FAMILIES:
+                with self.subTest(model_type=model_type):
+                    model, exp = _build_model_and_exp(
+                        model_type, context_len=8, seed=_LONG_TEST_SEEDS[model_type]
                     )
-                    for c_idx, (chart, b_codes) in enumerate(
-                        zip(charts, batched, strict=True)
-                    ):
-                        self.assertEqual(int(b_codes.shape[0]), chart.n_steps)
-                        self.assertGreater(int(b_codes.shape[0]), 0)
-                        erg = hold_state.compute_sequence_ergonomics(
-                            b_codes, chart.delta_beat_prev
-                        )
-                        self.assertEqual(
-                            int(erg["n_violations"]),
-                            0,
-                            f"{model_type} greedy={greedy} chart={c_idx} had violations",
-                        )
-                        single = evaluation.generate_chart_autoregressive(
+                    for greedy in (True, False):
+                        batched = evaluation.generate_charts_autoregressive_batched(
                             model,
-                            chart,
+                            charts,
                             exp,
                             device=cpu,
+                            batch_size=2,
                             greedy=greedy,
                             enforce_validity=True,
-                            seed=42 + c_idx,
+                            seed=42,
                             freerun_cache_mode="auto",
                         )
-                        np.testing.assert_array_equal(
-                            b_codes,
-                            single,
-                            err_msg=(
-                                f"{model_type} greedy={greedy} chart {c_idx}: "
-                                "batched != single in auto mode"
-                            ),
-                        )
+                        for c_idx, (chart, b_codes) in enumerate(
+                            zip(charts, batched, strict=True)
+                        ):
+                            self.assertEqual(int(b_codes.shape[0]), chart.n_steps)
+                            self.assertGreater(int(b_codes.shape[0]), 0)
+                            erg = hold_state.compute_sequence_ergonomics(
+                                b_codes, chart.delta_beat_prev
+                            )
+                            self.assertEqual(
+                                int(erg["n_violations"]),
+                                0,
+                                f"{model_type} greedy={greedy} chart={c_idx} had violations",
+                            )
+                            single = evaluation.generate_chart_autoregressive(
+                                model,
+                                chart,
+                                exp,
+                                device=cpu,
+                                greedy=greedy,
+                                enforce_validity=True,
+                                seed=42 + c_idx,
+                                freerun_cache_mode="auto",
+                            )
+                            np.testing.assert_array_equal(
+                                b_codes,
+                                single,
+                                err_msg=(
+                                    f"{model_type} greedy={greedy} chart {c_idx}: "
+                                    "batched != single in auto mode"
+                                ),
+                            )
+        finally:
+            torch.set_num_threads(prev_threads)
 
 
 if __name__ == "__main__":
