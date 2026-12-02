@@ -3459,6 +3459,8 @@ def build_selection_model(
                 panel_recency_slice=ds.panel_recency_slice,
                 motif_slice=ds.motif_slice,
                 foot_stance_slice=ds.foot_stance_slice,
+                ddcl_attn_layers=mc.ddcl_attn_layers,
+                ddcl_attn_heads=mc.ddcl_attn_heads,
             )
         return DdclSelectionModel(
             **shared_ddcl_kw,

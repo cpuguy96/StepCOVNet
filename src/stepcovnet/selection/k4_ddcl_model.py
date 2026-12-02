@@ -16,7 +16,99 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.selection import constants, gla_model, models
+from stepcovnet.selection import constants, gla_model, k4_itgpt_model, models
+
+
+class _K4DdclCausalAttnBlock(nn.Module):
+    """Pre-norm causal RoPE MHA + zero-gated K4 cross-stream mix + GELU FFN."""
+
+    inv_freq: torch.Tensor
+
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        *,
+        dropout: float = 0.0,
+        rope_theta: float = 10000.0,
+    ) -> None:
+        super().__init__()
+        self.d_model = int(d_model)
+        self.n_heads = int(n_heads)
+        if self.d_model % self.n_heads != 0:
+            raise ValueError(
+                f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}"
+            )
+        self.head_dim = self.d_model // self.n_heads
+        self.dropout = float(dropout)
+        rot_pairs = self.head_dim // 2
+        if rot_pairs > 0:
+            inv_freq = 1.0 / (
+                float(rope_theta)
+                ** (torch.arange(0, rot_pairs, dtype=torch.float32) / float(rot_pairs))
+            )
+        else:
+            inv_freq = torch.empty((0,), dtype=torch.float32)
+        self.register_buffer("inv_freq", inv_freq, persistent=False)
+
+        self.norm1 = k4_itgpt_model._Bf16SafeLayerNorm(self.d_model)
+        self.qkv = nn.Linear(self.d_model, 3 * self.d_model, bias=False)
+        self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
+        self.attn_drop = nn.Dropout(self.dropout)
+        models._init_module(self.qkv)
+        models._init_module(self.out_proj)
+
+        self.norm_cross = k4_itgpt_model._Bf16SafeLayerNorm(self.d_model)
+        self.cross_proj = nn.Linear(self.d_model, self.d_model)
+        self.cross_drop = nn.Dropout(self.dropout)
+        models._init_module(self.cross_proj)
+        self.cross_gate = nn.Parameter(
+            torch.zeros((self.d_model,), dtype=torch.float32)
+        )
+
+        self.norm2 = k4_itgpt_model._Bf16SafeLayerNorm(self.d_model)
+        self.ffn_in = nn.Linear(self.d_model, 4 * self.d_model)
+        self.ffn_drop1 = nn.Dropout(self.dropout)
+        self.ffn_out = nn.Linear(4 * self.d_model, self.d_model)
+        self.ffn_drop2 = nn.Dropout(self.dropout)
+        models._init_module(self.ffn_in)
+        models._init_module(self.ffn_out)
+
+    def forward(self, x: torch.Tensor, *, batch_size: int) -> torch.Tensor:
+        """Transform ``(B*4, L, D_g)`` causally and Klein-4 equivariantly."""
+        b_flat, seq_len, _ = x.shape
+        if seq_len == 0:
+            return x
+        h = self.norm1(x)
+        q, k, v = (
+            self.qkv(h)
+            .view(b_flat, seq_len, 3, self.n_heads, self.head_dim)
+            .permute(2, 0, 3, 1, 4)
+        )
+        q = k4_itgpt_model._apply_rope(q, self.inv_freq)
+        k = k4_itgpt_model._apply_rope(k, self.inv_freq)
+        attn_out = nn_func.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            dropout_p=self.dropout if self.training else 0.0,
+            is_causal=True,
+        )
+        merged = (
+            attn_out.transpose(1, 2).contiguous().view(b_flat, seq_len, self.d_model)
+        )
+        x = x + self.attn_drop(self.out_proj(merged))
+
+        s = x.view(batch_size, 4, seq_len, self.d_model)
+        mean_other = (s.sum(dim=1, keepdim=True) - s) / 3.0
+        cross_in = self.norm_cross(mean_other.reshape(b_flat, seq_len, self.d_model))
+        x = x + self.cross_drop(self.cross_gate.to(x.dtype) * self.cross_proj(cross_in))
+
+        h_ff = self.norm2(x)
+        ff = self.ffn_drop2(
+            self.ffn_out(self.ffn_drop1(nn_func.gelu(self.ffn_in(h_ff))))
+        )
+        return x + ff
 
 
 class K4StreamDdclSelectionModel(nn.Module):
@@ -63,6 +155,8 @@ class K4StreamDdclSelectionModel(nn.Module):
         mtp_horizons: int = 0,
         use_causal_song_memory: bool = False,
         causal_song_memory_dim: int = 64,
+        ddcl_attn_layers: int = 0,
+        ddcl_attn_heads: int = 8,
     ) -> None:
         super().__init__()
         self.aux_dim = int(aux_dim)
@@ -172,6 +266,26 @@ class K4StreamDdclSelectionModel(nn.Module):
             num_layers=int(lstm_layers),
             batch_first=True,
             dropout=float(lstm_dropout) if int(lstm_layers) > 1 else 0.0,
+        )
+        self.ddcl_attn_layers = max(0, int(ddcl_attn_layers))
+        self.ddcl_attn_heads = max(1, int(ddcl_attn_heads))
+        if (
+            self.ddcl_attn_layers > 0
+            and self.lstm_stream_dim % self.ddcl_attn_heads != 0
+        ):
+            raise ValueError(
+                f"lstm_stream_dim ({self.lstm_stream_dim}) must be divisible by "
+                f"ddcl_attn_heads ({self.ddcl_attn_heads})"
+            )
+        self.step_attn_blocks = nn.ModuleList(
+            [
+                _K4DdclCausalAttnBlock(
+                    self.lstm_stream_dim,
+                    self.ddcl_attn_heads,
+                    dropout=float(lstm_dropout),
+                )
+                for _ in range(self.ddcl_attn_layers)
+            ]
         )
         self.step_drop = nn.Dropout(float(lstm_dropout))
 
@@ -452,6 +566,8 @@ class K4StreamDdclSelectionModel(nn.Module):
         )
         # Keep LSTM weight matmuls contiguous across the 4 independent K4 streams.
         step_out_flat, _ = self.step_lstm(step_in)
+        for attn_blk in self.step_attn_blocks:
+            step_out_flat = attn_blk(step_out_flat, batch_size=b)
         step_out = step_out_flat.view(b, 4, ctx_len, self.lstm_stream_dim).permute(
             0, 2, 1, 3
         )

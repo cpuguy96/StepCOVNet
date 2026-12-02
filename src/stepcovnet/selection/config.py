@@ -614,6 +614,11 @@ class SelectionModelConfig:
         k4_gla_cross_every: Optional interval between shared-audio K4
             cross-attention sublayers interleaved into ``k4_gla`` (default
             ``0`` disables cross-attention for backward compatibility).
+        ddcl_attn_layers: Number of causal RoPE self-attention + K4 cross-stream
+            mixing blocks applied after ``step_lstm`` in ``k4_ddcl`` (default
+            ``0`` disables for backward compatibility).
+        ddcl_attn_heads: Attention head count per K4 stream inside
+            ``ddcl_attn_layers`` blocks (default ``8``).
     """
 
     model_type: str = constants.MODEL_TYPE_DDC
@@ -674,6 +679,8 @@ class SelectionModelConfig:
     gla_local_window: int = 32
     gla_local_every: int = 3
     k4_gla_cross_every: int = 0
+    ddcl_attn_layers: int = 0
+    ddcl_attn_heads: int = 8
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
@@ -780,6 +787,16 @@ class SelectionModelConfig:
             raise ValueError(
                 f"k4_gla_cross_every must be >= 0, got {self.k4_gla_cross_every}"
             )
+        self.ddcl_attn_layers = int(self.ddcl_attn_layers)
+        if self.ddcl_attn_layers < 0:
+            raise ValueError(
+                f"ddcl_attn_layers must be >= 0, got {self.ddcl_attn_layers}"
+            )
+        self.ddcl_attn_heads = int(self.ddcl_attn_heads)
+        if self.ddcl_attn_heads < 1:
+            raise ValueError(
+                f"ddcl_attn_heads must be >= 1, got {self.ddcl_attn_heads}"
+            )
         if self.model_type in (
             constants.MODEL_TYPE_K4_GLA,
             constants.MODEL_TYPE_K4_ITGPT,
@@ -793,6 +810,15 @@ class SelectionModelConfig:
                 raise ValueError(
                     "lstm_units must be >= 16 and divisible by 4 for model_type='k4_ddcl', "
                     f"got {self.lstm_units}"
+                )
+            if (
+                self.ddcl_attn_layers > 0
+                and (int(self.lstm_units) // 4) % self.ddcl_attn_heads != 0
+            ):
+                raise ValueError(
+                    "(lstm_units // 4) must be divisible by ddcl_attn_heads when "
+                    f"ddcl_attn_layers > 0, got lstm_units={self.lstm_units} and "
+                    f"ddcl_attn_heads={self.ddcl_attn_heads}"
                 )
             if (
                 int(self.fc_dims[0]) < 16
