@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **283** logged runs (**255** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **284** logged runs (**256** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-78](EXP-20261201-78.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **PR #36** **`K4-DDCL-Attn2-2048u`** (`15.58M`, `A100`) lift `49v` & grounding? | **Strongly Supported & Promoted — `49v` `0.6627` TOP-1 + `0.8988` 1-Pass NLL + `FRu 7v / FRc 0v` (`zeros -19.2 pp`, PASS `#1244`)** | **`K4-DDCL-Attn2-KDv6` (`A100`, `23.4s/ep`):** **`94v` `0.8988 / 0.6748 / 0.6776 M`** (`acc 0.6751`), **`49v 0.9652 / 0.6627`**, `45v 0.8105 / 0.6917`, **`FRu 7v / FRc 0v`** |
 | [EXP-20261201-77](EXP-20261201-77.md) | `model` + `train` + `scale` + `distill` + `perf` | Does compact **`K4-DDCL-1536u-Ctx320-KDv6`** (`6.69M`, `T4`) beat `XL640` in 1 pass? | **Strongly Supported & Promoted — Beats `11.03M` `XL640` at `6.69M` (`0.9014` 1-Pass == K4, `FRu 11v`; PASS `#1237`)** | **`K4-DDCL-1536u-KDv6` (`T4`, `32.7s/ep`):** **`94v` `0.9014 / 0.6729 / 0.6744 M / 0.5857 H`**, `49v 0.9684 / 0.6597`, `45v 0.8107 / 0.6908`, **`FRu 11v / FRc 0v`** |
 | [EXP-20261201-76](EXP-20261201-76.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **`C12-768u-4L-Ctx256-K4Eq-KDv6-w60`** (`20.22M`, `RTX 2080`) fix `ctx=256`? | **Verified Diagnostic (`1.0203 K4`, `FRu 1.0000 (4–5v) / FRc 1.0000 (0v)`, `23.5s/ep`; PASS `#1221`)** | **`C12-768u-4L-KDv6` (`RTX 2080`):** **`94v` K4 `1.0203 / 0.6365 / 0.6390 M`**, `zeros -20.57 pp`, **`FRu 4–5v / FRc 0v`** |
 | [EXP-20261201-75](EXP-20261201-75.md) | `model` + `train` + `scale` + `distill` + `perf` | Does 7th family **`K4-DDCL-2048u-Ctx384-KDv6`** (`8.76M`, `A100`) break `0.900` in 1 pass? | **Strongly Supported & Promoted — ALL-TIME SINGLE-PASS NLL (`0.8949`) & `45v` NLL (`0.8015 / 0.6221 H`) AT `8.76M` (`FRu 8v`; PASS `#1212`)** | **`K4-DDCL-2048u-KDv6` (`A100`, `20.3s/ep`):** **`94v` `0.8949 / 0.6756 / 0.6783 M`**, `49v 0.9640 / 0.6614`, **`45v 0.8015 / 0.6963 (0.6979 M / 0.6221 H)`**, **`FRu 8v / FRc 0v`** |
