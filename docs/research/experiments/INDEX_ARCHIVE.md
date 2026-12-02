@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **265** logged runs (**237** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **266** logged runs (**238** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-60](EXP-20261201-60.md) | `model` + `train` + `scale` + `distill` + `diagnostic` | Does deepening `D13b-XL-K4Eq` to **`3L` (`10.67M`, `T4`)** beat `2L` (`0.8994 K4`)? | **Verified Diagnostic (`2L` `0.8994` Beats `3L` `0.9093`; `Δzeros -26.95 pp`, `FRu 2v`; PASS `#1067`)** | **`D13b-XL-3L` (`T4`, `26.4–28.2s/ep`):** **`94v` K4 `0.9093 / 0.6712`** (`best_acc 0.9096 / 0.6724 / 0.6757 M`), `49v 0.9726 / 0.6567`, `45v 0.8230 / 0.6932`, **`FRu 2v / FRc 0v`** |
 | [EXP-20261201-59](EXP-20261201-59.md) | `model` + `train` + `scale` + `distill` | Does scaling `ctx=512` **`K4-GLA`** to **`384d/11L`** (`9.92M`, `L4`) break `<0.930`? | **Strongly Supported & Promoted — FIRST SUB-`0.930` GLA (`0.9295 K4`) + GLA TOP-1 (`0.6689`), `49v` (`0.9990 / 0.6554`), & `45v` (`0.8354`) RECS (Verifier PASS `#1061`)** | **`K4-GLA-384d-Ctx512-KDv5` (`L4`, `34.4s/ep`):** **`94v` K4 `0.9295 / 0.6683`** (`best_acc` `0.6689 / 0.6715 M / 0.3915 J`), **`49v 0.9990 / 0.6554`**, **`45v 0.8354`**, **`FRu 6v / FRc 0v`** |
 | [EXP-20261201-58](EXP-20261201-58.md) | `model` + `train` + `scale` + `distill` | Does scaling **`D13b-XXL-1024u-K4Eq-KDv5`** to **`ctx=512`** (`A100`) break `<0.893`? | **Strongly Supported & Promoted — NEW SOLO NLL (`0.8927 K4`), PPL (`2.442`), TOP-1 (`0.6775`), MACRO (`0.6800`, FIRST `68.0%`), `49v` (`0.9576 / 0.6626`), & `45v` (`0.6977`) RECS (Verifier PASS `#1056`)** | **`D13b-XXL-1024u-Ctx512-K4Eq` (`A100`, `25.4–27.9s/ep`):** **`94v` K4 `0.8927 / 2.442 / 0.6775 / 0.6800 M`** (`Single 0.8958 / 0.6766`), **`49v K4 0.9576 / 0.6626`**, **`45v K4 0.8048 / 0.6977`**, **`FRu 25v / FRc 0v`** |
 | [EXP-20261201-57](EXP-20261201-57.md) | `model` + `train` + `distill` + `perf` | Does 6th family **`K4-ITGPT` (`8.30M`, PR #27, `V5E1`)** beat `ITGPT` & diversify? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` NLL (`0.9343`), TOP-1 (`0.6690`), MACRO (`0.6718`), & `49v` (`0.9984`, FIRST `<1.000`) RECS (`FRu 17v / FRc 0v`, PASS `#1039/#1058`)** | **`K4-ITGPT` (`V5E1`, `54–57s/ep`):** **`94v` `best 0.9343 / 0.6675 K4`, `best_acc 0.6690 / 0.6718 M / 0.3945 J`**, **`49v 0.9984 / 0.6557`**, `45v 0.8464 / 0.6858`, **`FRu 17v / FRc 0v`** |
