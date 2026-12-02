@@ -571,6 +571,7 @@ def _evaluate_loaded_model(
     k4_tta_keep_step0: bool,
     corpus_breakdown: bool,
     corpora: Sequence[str] | None = None,
+    freerun_model: torch.nn.Module | None = None,
 ) -> dict[str, Any]:
     """Run requested eval passes once on ``model`` + ``charts``."""
     report: dict[str, Any] = {
@@ -587,45 +588,78 @@ def _evaluate_loaded_model(
     fr_unc_codes: list[np.ndarray] | None = None
     fr_con_codes: list[np.ndarray] | None = None
 
-    if diagnose_grounding:
-        if corpus_breakdown:
-            grounding_logits = {}
-            orig_eval_charts = evaluation.evaluate_selection_charts
+    is_exact_k4 = experiment.model.model_type in constants.EXACT_K4_MODEL_TYPES
 
-            def _capturing_eval_charts(*args: Any, **kwargs: Any) -> dict[str, Any]:
-                mode = str(kwargs.get("audio_corruption", constants.GROUNDING_NONE))
-                res, aligned = _run_and_capture_teacher_logits(
-                    charts, lambda: orig_eval_charts(*args, **kwargs)
-                )
-                assert grounding_logits is not None
-                grounding_logits[mode] = aligned
-                return res
-
-            evaluation.evaluate_selection_charts = _capturing_eval_charts
-            try:
-                grounding = evaluation.diagnose_selection_grounding(
-                    model,
-                    charts,
-                    experiment,
-                    device=device,
-                    seed=seed,
-                    precision=precision,
-                )
-            finally:
-                evaluation.evaluate_selection_charts = orig_eval_charts
-        else:
-            grounding = evaluation.diagnose_selection_grounding(
+    def _run_grounding(
+        precomputed_none: dict[str, Any] | None = None,
+        precomputed_none_logits: list[np.ndarray] | None = None,
+    ) -> dict[str, Any]:
+        nonlocal grounding_logits
+        if not corpus_breakdown:
+            return evaluation.diagnose_selection_grounding(
                 model,
                 charts,
                 experiment,
                 device=device,
                 seed=seed,
                 precision=precision,
+                precomputed_none=precomputed_none,
             )
-        report["eval"] = grounding["modes"][constants.GROUNDING_NONE]
-        report["grounding"] = grounding
+        grounding_logits = {}
+        if precomputed_none_logits is not None:
+            grounding_logits[constants.GROUNDING_NONE] = precomputed_none_logits
+        orig_eval_charts = evaluation.evaluate_selection_charts
+
+        def _capturing_eval_charts(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            mode = str(kwargs.get("audio_corruption", constants.GROUNDING_NONE))
+            res, aligned = _run_and_capture_teacher_logits(
+                charts, lambda: orig_eval_charts(*args, **kwargs)
+            )
+            assert grounding_logits is not None
+            grounding_logits[mode] = aligned
+            return res
+
+        evaluation.evaluate_selection_charts = _capturing_eval_charts
+        try:
+            return evaluation.diagnose_selection_grounding(
+                model,
+                charts,
+                experiment,
+                device=device,
+                seed=seed,
+                precision=precision,
+                precomputed_none=precomputed_none,
+            )
+        finally:
+            evaluation.evaluate_selection_charts = orig_eval_charts
+
+    if k4_tta and not is_exact_k4:
+        k4_rep, m0_rep, cap_k4, cap_m0 = evaluation.evaluate_selection_charts_k4_and_m0(
+            model,
+            charts,
+            experiment,
+            device=device,
+            seed=seed,
+            k4_tta_blend_mode=k4_tta_blend_mode,
+            k4_tta_keep_step0=bool(k4_tta_keep_step0),
+            precision=precision,
+            capture_logits=corpus_breakdown,
+        )
+        report["eval"] = m0_rep
+        report["k4_tta"] = k4_rep
+        eval_logits = cap_m0
+        k4_logits = cap_k4
+        if diagnose_grounding:
+            report["grounding"] = _run_grounding(
+                precomputed_none=m0_rep,
+                precomputed_none_logits=cap_m0,
+            )
     else:
-        if corpus_breakdown:
+        if diagnose_grounding:
+            grounding = _run_grounding()
+            report["eval"] = grounding["modes"][constants.GROUNDING_NONE]
+            report["grounding"] = grounding
+        elif corpus_breakdown:
             report["eval"], eval_logits = _run_and_capture_teacher_logits(
                 charts,
                 lambda: evaluation.evaluate_selection_charts(
@@ -647,41 +681,23 @@ def _evaluate_loaded_model(
                 precision=precision,
             )
 
-    if k4_tta:
-        if corpus_breakdown:
-            report["k4_tta"], k4_logits = _run_and_capture_teacher_logits(
-                charts,
-                lambda: evaluation.evaluate_selection_charts(
-                    model,
-                    charts,
-                    experiment,
-                    device=device,
-                    seed=seed,
-                    k4_tta=True,
-                    k4_tta_blend_mode=k4_tta_blend_mode,
-                    k4_tta_keep_step0=bool(k4_tta_keep_step0),
-                    precision=precision,
-                ),
-            )
-        else:
-            report["k4_tta"] = evaluation.evaluate_selection_charts(
-                model,
-                charts,
-                experiment,
-                device=device,
-                seed=seed,
-                k4_tta=True,
-                k4_tta_blend_mode=k4_tta_blend_mode,
-                k4_tta_keep_step0=bool(k4_tta_keep_step0),
-                precision=precision,
-            )
+        if k4_tta:
+            # Exact K4-equivariant families produce identical outputs across all 4 mirrors.
+            report["k4_tta"] = copy.deepcopy(report["eval"])
+            if corpus_breakdown:
+                k4_logits = (
+                    grounding_logits[constants.GROUNDING_NONE]
+                    if grounding_logits is not None
+                    else eval_logits
+                )
 
+    fr_model = freerun_model if freerun_model is not None else model
     if diagnose_freerun:
         if corpus_breakdown:
             report["freerun_unconstrained"], fr_unc_codes = (
                 _run_and_capture_freerun_codes(
                     lambda: evaluation.evaluate_freerun_charts(
-                        model,
+                        fr_model,
                         charts,
                         experiment,
                         device=device,
@@ -697,7 +713,7 @@ def _evaluate_loaded_model(
             report["freerun_constrained"], fr_con_codes = (
                 _run_and_capture_freerun_codes(
                     lambda: evaluation.evaluate_freerun_charts(
-                        model,
+                        fr_model,
                         charts,
                         experiment,
                         device=device,
@@ -712,7 +728,7 @@ def _evaluate_loaded_model(
             )
         else:
             report["freerun_unconstrained"] = evaluation.evaluate_freerun_charts(
-                model,
+                fr_model,
                 charts,
                 experiment,
                 device=device,
@@ -724,7 +740,7 @@ def _evaluate_loaded_model(
                 precision=precision,
             )
             report["freerun_constrained"] = evaluation.evaluate_freerun_charts(
-                model,
+                fr_model,
                 charts,
                 experiment,
                 device=device,
@@ -908,6 +924,7 @@ def main(argv: list[str] | None = None) -> int:
             k4_tta_blend_mode=args.k4_tta_blend_mode,
             k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
             corpus_breakdown=bool(args.corpus_breakdown),
+            freerun_model=model,
         )
         _print_eval_report(report, k4_tta_blend_mode=args.k4_tta_blend_mode)
         if args.output_json:
@@ -1022,6 +1039,7 @@ def main(argv: list[str] | None = None) -> int:
                     k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
                     corpus_breakdown=bool(args.corpus_breakdown),
                     corpora=corpora,
+                    freerun_model=active_model,
                 )
                 if device.type == "tpu":
                     del active_eval_model, active_model

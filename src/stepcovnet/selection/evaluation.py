@@ -2551,6 +2551,94 @@ def evaluate_selection_charts(
 
 
 @torch.inference_mode()
+def evaluate_selection_charts_k4_and_m0(
+    model: nn.Module,
+    charts: Sequence[datasets.SelectionChart],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    seed: int = 42,
+    k4_tta_blend_mode: str = "probs",
+    k4_tta_keep_step0: bool = False,
+    precision: str | None = None,
+    eval_chart_batch_size: int = 16,
+    tpu_itgpt_window_batch_size: int = 8,
+    capture_logits: bool = False,
+) -> tuple[
+    dict[str, Any],
+    dict[str, Any],
+    list[np.ndarray] | None,
+    list[np.ndarray] | None,
+]:
+    """Evaluate 4-way K4-TTA and canonical ``m=0`` metrics in a single batched pass.
+
+    Reuses the ``m=0`` logits computed inside K4-TTA rather than running a
+    separate ``k4_tta=False`` pass over ``charts``.
+
+    Args:
+        model: Selection model to evaluate.
+        charts: Validation charts.
+        experiment: Experiment config matching ``model``.
+        device: Compute device.
+        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        seed: Base seed for deterministic per-chart ``"shuffle"``.
+        k4_tta_blend_mode: Blend mode (``"probs"`` or ``"logits"``).
+        k4_tta_keep_step0: When True, keep canonical ``m=0`` logits at ``t=0``.
+        precision: Optional inference precision.
+        eval_chart_batch_size: Chart/view batch size budget.
+        tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size.
+        capture_logits: When True, also return aligned per-chart ``(k4, m0)``
+            logit arrays for corpus breakdown slicing.
+
+    Returns:
+        Tuple ``(k4_report, m0_report, k4_logits, m0_logits)``.
+    """
+    k4_acc = _SelectionEvalAccumulator(len(charts), audio_corruption)
+    m0_acc = _SelectionEvalAccumulator(len(charts), audio_corruption)
+    k4_logits: list[np.ndarray] | None = (
+        [np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)] * len(charts)
+        if capture_logits
+        else None
+    )
+    m0_logits: list[np.ndarray] | None = (
+        [np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)] * len(charts)
+        if capture_logits
+        else None
+    )
+
+    def _on_chart(
+        c_idx: int,
+        chart: datasets.SelectionChart,
+        final_lg: np.ndarray,
+        m0_lg: np.ndarray,
+    ) -> None:
+        k4_acc.add_chart(c_idx, chart, final_lg, m0_lg)
+        m0_acc.add_chart(c_idx, chart, m0_lg, m0_lg)
+        if k4_logits is not None and m0_logits is not None:
+            k4_logits[c_idx] = final_lg
+            m0_logits[c_idx] = m0_lg
+
+    _dispatch_charts_logits_batched(
+        model,
+        charts,
+        experiment,
+        device=device,
+        audio_corruption=audio_corruption,
+        seed=seed,
+        k4_tta=True,
+        k4_tta_blend_mode=k4_tta_blend_mode,
+        k4_tta_keep_step0=k4_tta_keep_step0,
+        precision=precision,
+        eval_chart_batch_size=eval_chart_batch_size,
+        ddcl_batch_size=None,
+        tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+        on_chart_logits=_on_chart,
+    )
+    return k4_acc.finalize(), m0_acc.finalize(), k4_logits, m0_logits
+
+
+@torch.inference_mode()
 def evaluate_selection_charts_with_ema(
     model: nn.Module,
     charts: Sequence[datasets.SelectionChart],
@@ -2669,6 +2757,7 @@ def diagnose_selection_grounding(
     device: torch.device,
     seed: int = 42,
     precision: str | None = None,
+    precomputed_none: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run ``M-grounding`` (``none``, ``shuffle``, ``zeros``) on step selection.
 
@@ -2680,20 +2769,26 @@ def diagnose_selection_grounding(
         seed: Deterministic seed for ``"shuffle"``.
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
+        precomputed_none: Optional precomputed uncorrupted ``"none"`` report to
+            reuse instead of re-evaluating clean validation logits.
 
     Returns:
         Dictionary containing full reports for each mode plus ``none - corrupt``
         accuracy drops and loss increases.
     """
     reports = {
-        mode: evaluate_selection_charts(
-            model,
-            charts,
-            experiment,
-            device=device,
-            audio_corruption=mode,
-            seed=seed,
-            precision=precision,
+        mode: (
+            precomputed_none
+            if (mode == constants.GROUNDING_NONE and precomputed_none is not None)
+            else evaluate_selection_charts(
+                model,
+                charts,
+                experiment,
+                device=device,
+                audio_corruption=mode,
+                seed=seed,
+                precision=precision,
+            )
         )
         for mode in constants.VALID_GROUNDING_MODES
     }
