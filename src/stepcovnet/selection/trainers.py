@@ -773,19 +773,10 @@ def train_selection(
         *constants.DDCL_MODEL_TYPES,
     ):
         eval_model = runtime.compile_for_device(model, target_device)
-    elif eff_compile and target_device.type == "cuda":
-        try:
-            eval_model = runtime.compile_for_device(
-                model, target_device, enable=True, dynamic=True
-            )
-        except (RuntimeError, TypeError) as exc:
-            print(
-                f"[WARN] eval torch.compile failed on {target_device}; "
-                f"falling back to eager eval ({exc})",
-                flush=True,
-            )
-            eval_model = model
     else:
+        # Keep CUDA validation eager: forward-only eval runs in seconds eager,
+        # whereas dynamic=True triggers up to 8x full-graph recompiles across
+        # variable val lengths (up to 30m on GLA n_chunks unrolls).
         eval_model = model
 
     use_dual_ema = float(run_cfg.ema_decay) > 0.0
@@ -1535,11 +1526,12 @@ def train_selection(
                     flush=True,
                 )
             if (
-                epoch >= 1
+                (
+                    (epoch >= 1 and gpu_s > 0.0 and val_s > gpu_s)
+                    or (epoch == 0 and val_s > 180.0)
+                )
                 and should_eval
                 and val_s > 0.0
-                and gpu_s > 0.0
-                and val_s > gpu_s
                 and not warned_val_gt_gpu
             ):
                 print(

@@ -23,7 +23,9 @@ from stepcovnet.selection import (
     constants,
     datasets,
     evaluation,
+    gla_model,
     models,
+    trainers,
 )
 from stepcovnet.selection import eval as selection_eval
 
@@ -571,6 +573,95 @@ class PerfPr35Test(unittest.TestCase):
             for call in m_fr.call_args_list:
                 self.assertIsNot(call.args[0], compiled_sentinel)
                 self.assertIsInstance(call.args[0], torch.nn.Module)
+
+    def test_train_keeps_eval_model_eager_when_compile_enabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ds_cfg = _make_base_dataset_cfg(root)
+            exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=_build_model_cfg(constants.MODEL_TYPE_K4_GLA),
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    eval_every_epochs=1,
+                    compile_model=True,
+                    compile_mode="reduce-overhead",
+                    model_output_dir=str(root / "out"),
+                ),
+            )
+
+            def _fake_compile(mod: torch.nn.Module, *_a: Any, **_kw: Any) -> Any:
+                return mod
+
+            with (
+                mock.patch.object(
+                    trainers.runtime,
+                    "compile_for_device",
+                    side_effect=_fake_compile,
+                ) as m_compile,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                trainers.train_selection(exp, device="cpu")
+            # Only train_model is compiled (with compile_mode); eval_model stays eager.
+            m_compile.assert_called_once()
+            self.assertEqual(m_compile.call_args.kwargs.get("mode"), "reduce-overhead")
+            self.assertNotIn("dynamic", m_compile.call_args.kwargs)
+
+    def test_eval_maybe_compile_skips_gla_on_cuda_but_compiles_itgpt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_cfg = _make_base_dataset_cfg(pathlib.Path(tmp))
+            gla_exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=_build_model_cfg(constants.MODEL_TYPE_K4_GLA),
+                run=config.SelectionRunConfig(),
+            )
+            hyb_cfg = dataclasses.replace(
+                _build_model_cfg(constants.MODEL_TYPE_K4_GLA),
+                model_type=constants.MODEL_TYPE_GLA,
+                k4_gla_cross_every=0,
+            )
+            hyb_exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=hyb_cfg,
+                run=config.SelectionRunConfig(),
+            )
+            itgpt_exp = config.SelectionExperimentConfig(
+                dataset=ds_cfg,
+                model=_build_model_cfg(constants.MODEL_TYPE_K4_ITGPT),
+                run=config.SelectionRunConfig(),
+            )
+            k4_gla_mdl = models.build_selection_model(gla_exp)
+            hyb_mdl = models.build_selection_model(hyb_exp)
+            itgpt_mdl = models.build_selection_model(itgpt_exp)
+            self.assertIsInstance(k4_gla_mdl, gla_model.K4StreamGlaSelectionModel)
+            self.assertIsInstance(hyb_mdl, gla_model.GlaHybridSelectionModel)
+            cuda_dev = torch.device("cuda")
+            compiled_sentinel = torch.nn.Linear(1, 1)
+
+            with (
+                mock.patch.object(
+                    selection_eval.runtime,
+                    "compile_for_device",
+                    return_value=compiled_sentinel,
+                ) as m_compile,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                out_k4_gla = selection_eval._maybe_compile_eval_model(
+                    k4_gla_mdl, cuda_dev, enable=True
+                )
+                out_hyb = selection_eval._maybe_compile_eval_model(
+                    hyb_mdl, cuda_dev, enable=True
+                )
+                out_itgpt = selection_eval._maybe_compile_eval_model(
+                    itgpt_mdl, cuda_dev, enable=True
+                )
+            self.assertIs(out_k4_gla, k4_gla_mdl)
+            self.assertIs(out_hyb, hyb_mdl)
+            self.assertIs(out_itgpt, compiled_sentinel)
+            m_compile.assert_called_once_with(
+                itgpt_mdl, cuda_dev, enable=True, dynamic=True
+            )
 
 
 if __name__ == "__main__":

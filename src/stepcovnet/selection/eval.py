@@ -22,6 +22,7 @@ from stepcovnet.selection import (
     constants,
     datasets,
     evaluation,
+    gla_model,
     hold_state,
     models,
 )
@@ -538,6 +539,15 @@ def _maybe_compile_eval_model(
 ) -> torch.nn.Module:
     """Compile ``model`` for CUDA evaluation via ``dynamic=True`` with eager fallback."""
     if not enable or device.type != "cuda":
+        return model
+    if isinstance(
+        model, (gla_model.GlaHybridSelectionModel, gla_model.K4StreamGlaSelectionModel)
+    ):
+        print(
+            "[selection eval] Skipping dynamic torch.compile for GLA model on CUDA "
+            "(avoids n_chunks unroll recompiles; using eager).",
+            flush=True,
+        )
         return model
     try:
         return runtime.compile_for_device(model, device, enable=True, dynamic=True)
