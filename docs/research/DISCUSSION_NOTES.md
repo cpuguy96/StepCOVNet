@@ -1,6 +1,6 @@
 # Discussion notes
 
-**Hot index** (`< 15 KB`). Full notes live one per file in `docs/research/notes/NOTE-YYYYMMDD-NN.md`; complete history (155 notes) is in [notes/INDEX_ARCHIVE.md](notes/INDEX_ARCHIVE.md).
+**Hot index** (`< 15 KB`). Full notes live one per file in `docs/research/notes/NOTE-YYYYMMDD-NN.md`; complete history (156 notes) is in [notes/INDEX_ARCHIVE.md](notes/INDEX_ARCHIVE.md).
 
 **Related:** [experiment log](EXPERIMENT_LOG.md) · [paper ledger](PAPER_LEDGER.md) · [paper outline](PAPER_OUTLINE.md) · [pipeline architecture](PIPELINE_ARCHITECTURE.md) · [AR onset design (archived)](archive/AR_ONSET_DESIGN.md) · [decisions checklist (archived)](archive/DECISIONS_CHECKLIST.md)
 
@@ -8,6 +8,7 @@
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261201-12](notes/NOTE-20261201-12.md) | 2026-12-01 22:22:26 | **Wave-10/10b `106m` 6-Family OOF + PR #28 (`CandV4w`):** `k4_itgpt` jumps straight to #2 family (`14.93%` SLSQP / `18.54%` `hier6`); Stage-1 `0.860055` (`+cal 0.405779 Jump`), `candv4w+h=64` `0.853329` (`Jump 0.404523`); active-set dedup fix for Wave-11/12 `KDv6` |
 | [NOTE-20261201-11](notes/NOTE-20261201-11.md) | 2026-12-01 19:33:57 | **Wave-9 `86m` 5-Family OOF + PR #28 (`CandV4w`) Shatters `0.852967` NLL (`49v 0.9151`, `45v 0.7688`) & `0.690123` Macro (`68.73%` Top-1):** `candv4w` + `h=64` lowers NLL across every head; `k4_gla` `14.4–15.1%` supersedes `gla_hybrid` (`0.0000`) |
 | [NOTE-20261201-10](notes/NOTE-20261201-10.md) | 2026-12-01 17:18:07 | **Wave-6b `61m` 5-Family OOF + PR #20 (`hier5`) + PR #17 + PR #16 Crushes ALL-TIME `0.854718` NLL (`49v 0.9180`, `45v 0.7688`) & `68.53%` Top-1 (`0.6894` Macro, `0.4003` Jump):** All 5 families carry non-zero SLSQP weights (`ddcl .4805, itgpt .2144, ddc .1926, k4_gla .0845, gla .0280`), `oracle=0.5073 / 0.8284` |
 | [NOTE-20261201-09](notes/NOTE-20261201-09.md) | 2026-12-01 15:17:08 | Wave-6a `48m` OOF (`PR #16 + #17 + #20`) Breaks `0.8601` NLL (`49v 0.9233`, `45v 0.7746`) & `68.41%` Top-1 (`0.6881` Macro, `0.0059` ECE) |
@@ -27,4 +28,3 @@
 | [NOTE-20261130-02](notes/NOTE-20261130-02.md) | 2026-11-30 02:01:04 | Why Motif v2 (Causal Prev-Aligned Top-K Reranking + Full Klein-4 Symmetry + Prev-2 Alignment) Is the Next High-Leverage Stage-2 Leap, Plus Sub-1.00 Cached Ensemble & `T=0.90` Free-Run Calibration |
 | [NOTE-20261130-01](notes/NOTE-20261130-01.md) | 2026-11-30 01:36:47 | Causal Phrase-MERT Motif Retrieval + MERT-Native Accent Cues Shatter the Stage-2 Ceiling (`+7.64 pp` Top-1, `2×` JumpAcc, `0.6345` Single Model > `0.5760` 8-Model Ensemble) |
 | [NOTE-20261129-08](notes/NOTE-20261129-08.md) | 2026-11-29 21:02:42 | Unweighted vs. `1.5×` Note-Kind Aux, Live `2.25×` Speedups, & Final Stage-2 All-PAD Ensemble Frontier |
-| [NOTE-20261129-07](notes/NOTE-20261129-07.md) | 2026-11-29 19:22:24 | Fix #1 + Fix #2 Verification — `context_len=128` + Marginal Note-Kind Aux Lifts `HoldAcc` (`+1.37 pp`), `challenge` Hold (`+2.26 pp`), & `itl_online_2026` (`+0.40 pp`), Plus Stage-2 I/O Speedups |
