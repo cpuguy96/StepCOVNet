@@ -10,7 +10,7 @@ shared-weight ``step_lstm`` across the four Klein-4 step orientations
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -947,7 +947,7 @@ class K4StreamDdclSelectionModel(nn.Module):
         attn_kv = list(cache["attn_kv_caches"])
         max_cl = cache["max_cache_len"]
         for idx, attn_blk in enumerate(self.step_attn_blocks):
-            step_out_flat, attn_kv[idx] = attn_blk.forward_step(
+            step_out_flat, attn_kv[idx] = cast(Any, attn_blk).forward_step(
                 step_out_flat,
                 attn_kv[idx],
                 batch_size=b,

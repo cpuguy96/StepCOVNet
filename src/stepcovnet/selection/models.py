@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import pathlib
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -3856,7 +3856,9 @@ class ItgptSelectionModel(nn.Module):
                     * self.aligned_audio_proj(self.aligned_audio_norm(actx))
                 )
             if self.cross_layers:
-                cross_kv = [cross.precompute_kv(actx) for cross in self.cross_layers]
+                cross_kv = [
+                    cast(Any, cross).precompute_kv(actx) for cross in self.cross_layers
+                ]
             if audio_valid_mask is not None:
                 mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
             if self.causal_song_memory_head is not None:
@@ -3966,7 +3968,7 @@ class ItgptSelectionModel(nn.Module):
         max_cl = cache["max_cache_len"]
         pre_kv = list(cache["pre_cross_kv"])
         for i, block in enumerate(self.pre_cross_layers):
-            h, pre_kv[i] = block.forward_step(
+            h, pre_kv[i] = cast(Any, block).forward_step(
                 h, step_aux_emb, pre_kv[i], max_cache_len=max_cl
             )
         h = self.proj_up(h)
@@ -3990,16 +3992,16 @@ class ItgptSelectionModel(nn.Module):
                     strict=True,
                 )
             ):
-                h = cross.forward_step(
+                h = cast(Any, cross).forward_step(
                     h, c_kv, pos_idx=int(step_idx), memory_mask=mem_mask
                 )
-                h, cross_self_kv[i] = self_blk.forward_step(
+                h, cross_self_kv[i] = cast(Any, self_blk).forward_step(
                     h, post_aux_emb, cross_self_kv[i], max_cache_len=max_cl
                 )
 
         post_kv = list(cache["post_cross_kv"])
         for i, block in enumerate(self.post_cross_layers):
-            h, post_kv[i] = block.forward_step(
+            h, post_kv[i] = cast(Any, block).forward_step(
                 h, post_aux_emb, post_kv[i], max_cache_len=max_cl
             )
 

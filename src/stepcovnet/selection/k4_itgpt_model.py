@@ -10,7 +10,7 @@ LayerNorm, ``BiAudio``, ``MotifV3``, and ``FullSongCausalMemory``.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -943,7 +943,8 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
                 mem_mask.repeat_interleave(4, dim=0) if mem_mask is not None else None
             )
             cross_kv = [
-                cross.precompute_kv(audio_kv_streams) for cross in self.cross_layers
+                cast(Any, cross).precompute_kv(audio_kv_streams)
+                for cross in self.cross_layers
             ]
         cache["pre_states"] = [None] * len(self.pre_cross_layers)
         cache["cross_interleaved_states"] = [None] * len(self.cross_interleaved_self)
@@ -1012,7 +1013,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
         pre_cond = step_aux_emb.to(h.dtype)
         next_pre_states: list[Any] = []
         for block, kv in zip(self.pre_cross_layers, cache["pre_states"], strict=True):
-            h, next_kv = block.forward_step(
+            h, next_kv = cast(Any, block).forward_step(
                 h, pre_cond, kv, pos_idx=step_idx, max_cache_len=max_cache_len
             )
             next_pre_states.append(next_kv)
@@ -1036,13 +1037,13 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
                     cache["cross_interleaved_states"],
                     strict=True,
                 ):
-                    h = cross.forward_step(
+                    h = cast(Any, cross).forward_step(
                         h,
                         kv_pair,
                         pos_idx=step_idx,
                         memory_mask=mem_mask_streams,
                     )
-                    h, next_self_kv = self_blk.forward_step(
+                    h, next_self_kv = cast(Any, self_blk).forward_step(
                         h,
                         post_cond,
                         self_kv,
@@ -1053,7 +1054,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
 
         next_post_states: list[Any] = []
         for block, kv in zip(self.post_cross_layers, cache["post_states"], strict=True):
-            h, next_kv = block.forward_step(
+            h, next_kv = cast(Any, block).forward_step(
                 h, post_cond, kv, pos_idx=step_idx, max_cache_len=max_cache_len
             )
             next_post_states.append(next_kv)

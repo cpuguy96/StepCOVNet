@@ -21,7 +21,7 @@ import json
 import math
 import pathlib
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -1806,14 +1806,15 @@ class _CandTopKStacker(nn.Module):
         self.mlp: nn.Sequential | None = None
         if use_mlp:
             eff_hidden = max(1, int(mlp_hidden))
+            out_lin = nn.Linear(eff_hidden, 1)
             mlp = nn.Sequential(
                 nn.Linear(int(feat_dim), eff_hidden),
                 nn.GELU(),
                 nn.Dropout(0.25),
-                nn.Linear(eff_hidden, 1),
+                out_lin,
             )
-            nn.init.zeros_(mlp[-1].weight)
-            nn.init.zeros_(mlp[-1].bias)
+            nn.init.zeros_(out_lin.weight)
+            nn.init.zeros_(out_lin.bias)
             self.mlp = mlp
 
     def residual_delta(self, xf: torch.Tensor) -> torch.Tensor:
@@ -2438,7 +2439,7 @@ def _score_cand_stacker_hgb_oof(
                     max_leaf_nodes=31,
                     min_samples_leaf=eff_min_leaf,
                     l2_regularization=25.0,
-                    early_stopping=False,
+                    early_stopping=cast(Any, False),
                     random_state=int(seed) + fold_idx * 50 + round_idx,
                 )
                 reg.fit(x_tr_flat, z_target, sample_weight=hess)
@@ -2527,7 +2528,7 @@ def _fit_cand_hgb_fast_delta(
                 min_samples_leaf=eff_min_leaf,
                 l2_regularization=float(l2_regularization),
                 max_features=float(max_features),
-                early_stopping=False,
+                early_stopping=cast(Any, False),
                 random_state=int(seed) + r * 31,
             )
             reg.fit(x_tr_flat, target)
@@ -5020,7 +5021,7 @@ def _save_cached_model_logits(
         f"c{i}": np.asarray(arr, dtype=np.float32)
         for i, arr in enumerate(per_chart_logits)
     }
-    np.savez(tmp_path, **arrays)
+    np.savez(tmp_path, **cast(dict[str, Any], arrays))
     tmp_path.replace(cache_path)
 
 

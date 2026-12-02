@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import math
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -427,7 +427,8 @@ class ChunkedGatedLinearAttention(nn.Module):
                 q_scaled = qc_f * torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
                 k_scaled = kc_f * torch.exp((g_mid - g_cum).clamp(-30.0, 30.0))
                 attn_intra = torch.matmul(q_scaled, k_scaled.transpose(-2, -1))
-                attn_intra = attn_intra.masked_fill(~self._tril_mask, 0.0)
+                tril_mask = cast(torch.Tensor, self._tril_mask)
+                attn_intra = attn_intra.masked_fill(~tril_mask, 0.0)
                 g_end = g_cum[:, :, :, -1, :]
                 k_decay = kc_f * torch.exp(
                     (g_end.unsqueeze(3) - g_cum).clamp(min=-60.0)
@@ -1813,7 +1814,7 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
         next_layer_states: list[Any] = []
         for block, state in zip(self.layers, cache["layer_states"], strict=True):
-            h, next_state = block.forward_step(h, aux_cond, state)
+            h, next_state = cast(Any, block).forward_step(h, aux_cond, state)
             next_layer_states.append(next_state)
 
         biaudio_delta = cache.get("biaudio_delta")
@@ -2337,7 +2338,8 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
                 mem_mask.repeat_interleave(4, dim=0) if mem_mask is not None else None
             )
             cross_kv = [
-                cross.precompute_kv(audio_kv_streams) for cross in self.cross_layers
+                cast(Any, cross).precompute_kv(audio_kv_streams)
+                for cross in self.cross_layers
             ]
         cache["layer_states"] = [None] * len(self.layers)
         cache["cross_kv"] = cross_kv
@@ -2404,11 +2406,11 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         for li, (block, state) in enumerate(
             zip(self.layers, cache["layer_states"], strict=True)
         ):
-            h, next_state = block.forward_step(h, aux_cond, state)
+            h, next_state = cast(Any, block).forward_step(h, aux_cond, state)
             next_layer_states.append(next_state)
             cross_idx = self._layer_to_cross_idx.get(li)
             if cross_idx is not None and cross_idx < len(cross_kv):
-                h = self.cross_layers[cross_idx].forward_step(
+                h = cast(Any, self.cross_layers[cross_idx]).forward_step(
                     h,
                     cross_kv[cross_idx],
                     pos_idx=step_idx,
