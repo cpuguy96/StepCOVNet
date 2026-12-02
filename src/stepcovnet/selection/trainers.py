@@ -1336,6 +1336,11 @@ def train_selection(
                 if is_tpu:
                     runtime.synchronize(target_device)
                 ema_report: dict[str, Any] | None = None
+                val_ddcl_target_steps = (
+                    int(ds_cfg.ddcl_target_steps)
+                    if (not is_tpu and mc_cfg.model_type in constants.DDCL_MODEL_TYPES)
+                    else 1
+                )
                 if ema is not None and should_eval_ema:
                     val_report, ema_report = (
                         evaluation.evaluate_selection_charts_with_ema(
@@ -1348,6 +1353,7 @@ def train_selection(
                             audio_corruption=constants.GROUNDING_NONE,
                             seed=run_cfg.seed,
                             precision=run_cfg.eval_precision,
+                            ddcl_target_steps=val_ddcl_target_steps,
                         )
                     )
                 else:
@@ -1361,6 +1367,7 @@ def train_selection(
                         audio_corruption=constants.GROUNDING_NONE,
                         seed=run_cfg.seed,
                         precision=run_cfg.eval_precision,
+                        ddcl_target_steps=val_ddcl_target_steps,
                     )
                 micro = val_report["micro"]
                 macro = val_report["macro"]

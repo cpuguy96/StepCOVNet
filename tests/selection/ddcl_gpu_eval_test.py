@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
+import inspect
+import pathlib
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -18,6 +22,7 @@ from stepcovnet.selection import (
     evaluation,
     hold_state,
     models,
+    trainers,
 )
 
 
@@ -527,6 +532,221 @@ class DdclGpuEvalTest(unittest.TestCase):
             )
             for a, b in zip(fin_mu + m0_mu, fin_ml + m0_ml, strict=True):
                 self.assertLessEqual(float(np.max(np.abs(a - b))), 1e-5)
+
+    def test_multi_target_ddcl_target_steps_and_trainer_forwarding(self) -> None:
+        """PR #42: ddcl_target_steps=4/8 unfold parity & in-loop trainer forwarding."""
+        self.assertEqual(
+            inspect.signature(evaluation.evaluate_selection_charts)
+            .parameters["ddcl_target_steps"]
+            .default,
+            1,
+        )
+        self.assertEqual(
+            inspect.signature(evaluation.evaluate_selection_charts_with_ema)
+            .parameters["ddcl_target_steps"]
+            .default,
+            1,
+        )
+
+        lengths = [3, 8, 11, 19]
+        rng = np.random.default_rng(77)
+        for model_type, attn_layers in (
+            (constants.MODEL_TYPE_DDCL, 0),
+            (constants.MODEL_TYPE_K4_DDCL, 2),
+        ):
+            torch.manual_seed(4201 + attn_layers)
+            exp = _make_ddcl_exp(
+                model_type=model_type,
+                audio_feature_type=constants.AUDIO_TYPE_MERT,
+                context_len=12,
+                ddcl_audio_steps=4,
+                ddcl_attn_layers=attn_layers,
+                ddcl_attn_heads=8,
+            )
+            model = models.build_selection_model(exp).eval()
+            charts = [
+                _make_chart(
+                    f"mt_{model_type}_{i}",
+                    ln,
+                    600 + i,
+                    song_audio=rng.normal(0.0, 1.0, size=(120, 16)).astype(np.float32),
+                )
+                for i, ln in enumerate(lengths)
+            ]
+
+            for k_tgt in (4, 8):
+                out_list: list[np.ndarray | None] = [None] * len(charts)
+
+                def _on_mt(
+                    c_idx: int,
+                    _ch: datasets.SelectionChart,
+                    final_lg: np.ndarray,
+                    _m0: np.ndarray,
+                    dst: list[np.ndarray | None] = out_list,
+                ) -> None:
+                    dst[c_idx] = final_lg
+
+                evaluation._dispatch_ddcl_charts_flattened(
+                    model,
+                    [(i, ch) for i, ch in enumerate(charts)],
+                    exp,
+                    device=torch.device("cpu"),
+                    audio_corruption=constants.GROUNDING_NONE,
+                    seed=42,
+                    k4_tta=False,
+                    k4_tta_blend_mode="probs",
+                    k4_tta_keep_step0=True,
+                    eval_amp=None,
+                    use_tpu=False,
+                    ddcl_batch_size=32,
+                    on_chart_logits=_on_mt,
+                    ddcl_target_steps=k_tgt,
+                    _use_unfold_path=True,
+                )
+                for ch, got in zip(charts, out_list, strict=True):
+                    assert got is not None
+                    n = int(ch.n_steps)
+                    self.assertEqual(got.shape, (n, constants.N_ARROW_CLASSES))
+                    self.assertTrue(np.all(np.isfinite(got)))
+
+                    # Compare against manual direct model(..., target_steps=k_eff) calls.
+                    k_eff = min(k_tgt, n, exp.dataset.context_len)
+                    full_blocks = n // k_eff
+                    rem = n % k_eff
+                    anchors = [(j + 1) * k_eff - 1 for j in range(full_blocks)] + (
+                        [n - 1] if rem > 0 else []
+                    )
+                    manual = np.empty((n, constants.N_ARROW_CLASSES), dtype=np.float32)
+                    with torch.no_grad():
+                        for g_i, anch in enumerate(anchors):
+                            t_grid = np.arange(
+                                anch - k_eff + 1, anch + 1, dtype=np.int64
+                            )
+                            hist_d = datasets.build_ddcl_step_examples(
+                                ch,
+                                np.array([anch], dtype=np.int64),
+                                exp.dataset,
+                                mirror_mode=0,
+                                include_future_rhythm=True,
+                                include_motif_v3=True,
+                                motif_v3_top_k=config.effective_motif_top_k(
+                                    exp.dataset, exp.model
+                                ),
+                            )
+                            step_d = datasets.build_ddcl_step_examples(
+                                ch,
+                                t_grid,
+                                exp.dataset,
+                                mirror_mode=0,
+                                include_future_rhythm=True,
+                                include_motif_v3=True,
+                                motif_v3_top_k=config.effective_motif_top_k(
+                                    exp.dataset, exp.model
+                                ),
+                            )
+                            pred = (
+                                model(
+                                    torch.from_numpy(hist_d["prev_tokens"]),
+                                    torch.from_numpy(hist_d["aux"]),
+                                    past_audio=torch.from_numpy(
+                                        step_d["past_audio"]
+                                    ).unsqueeze(0),
+                                    future_audio=torch.from_numpy(
+                                        step_d["future_audio"]
+                                    ).unsqueeze(0),
+                                    future_rhythm=torch.from_numpy(
+                                        step_d["future_rhythm"]
+                                    ).unsqueeze(0),
+                                    motif_cand_feats=torch.from_numpy(
+                                        step_d["motif_cand_feats"]
+                                    ).unsqueeze(0),
+                                    motif_cand_targets=torch.from_numpy(
+                                        step_d["motif_cand_targets"]
+                                    ).unsqueeze(0),
+                                    motif_cand_valid=torch.from_numpy(
+                                        step_d["motif_cand_valid"]
+                                    ).unsqueeze(0),
+                                    target_steps=k_eff,
+                                )["logits"][0]
+                                .numpy()
+                                .astype(np.float32)
+                            )
+                            if g_i < full_blocks:
+                                manual[g_i * k_eff : (g_i + 1) * k_eff] = pred
+                            else:
+                                manual[n - rem : n] = pred[-rem:]
+                    self.assertLessEqual(float(np.max(np.abs(got - manual))), 1e-5)
+
+        # Dual-EMA parity at ddcl_target_steps=4 with k4_tta=True.
+        ema = runtime.ModelEMA(model, momentum=0.9)
+        orig_dispatch = evaluation._dispatch_ddcl_charts_flattened
+        with mock.patch.object(
+            evaluation,
+            "_dispatch_ddcl_charts_flattened",
+            side_effect=functools.partial(orig_dispatch, _use_unfold_path=True),
+        ):
+            raw_mt, ema_mt = evaluation.evaluate_selection_charts_with_ema(
+                model,
+                charts,
+                exp,
+                ema=ema,
+                device=torch.device("cpu"),
+                k4_tta=True,
+                k4_tta_keep_step0=True,
+                eval_chart_batch_size=8,
+                ddcl_target_steps=4,
+            )
+        self.assertTrue(np.isfinite(raw_mt["micro"]["loss"]))
+        self.assertTrue(np.isfinite(ema_mt["micro"]["loss"]))
+
+        # Verify trainers.train_selection forwards ddcl_target_steps=ds.ddcl_target_steps.
+        seen_target_steps: list[int] = []
+        orig_eval_fn = evaluation.evaluate_selection_charts
+        orig_ema_fn = evaluation.evaluate_selection_charts_with_ema
+
+        def _spy_eval(*args: object, **kwargs: object) -> dict[str, object]:
+            seen_target_steps.append(int(kwargs.get("ddcl_target_steps", -1)))
+            return orig_eval_fn(*args, **kwargs)  # type: ignore[arg-type]
+
+        def _spy_ema(
+            *args: object, **kwargs: object
+        ) -> tuple[dict[str, object], dict[str, object]]:
+            seen_target_steps.append(int(kwargs.get("ddcl_target_steps", -1)))
+            return orig_ema_fn(*args, **kwargs)  # type: ignore[arg-type]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tr_ds = dataclasses.replace(exp.dataset, ddcl_target_steps=4, batch_size=4)
+            tr_exp = config.SelectionExperimentConfig(
+                dataset=tr_ds,
+                model=exp.model,
+                run=config.SelectionRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    model_output_dir=str(pathlib.Path(tmpdir) / "mt_run"),
+                    log_dir=str(pathlib.Path(tmpdir) / "mt_logs"),
+                    use_ema=True,
+                    eval_ema_from_epoch=1,
+                    eval_every_epochs=1,
+                    mixed_precision=False,
+                ),
+            )
+            with (
+                mock.patch.object(
+                    datasets,
+                    "load_selection_split",
+                    side_effect=[charts[:2], charts[2:]],
+                ),
+                mock.patch.object(
+                    evaluation, "evaluate_selection_charts", side_effect=_spy_eval
+                ),
+                mock.patch.object(
+                    evaluation,
+                    "evaluate_selection_charts_with_ema",
+                    side_effect=_spy_ema,
+                ),
+            ):
+                trainers.train_selection(tr_exp, device="cpu")
+        self.assertEqual(seen_target_steps, [4])
 
 
 if __name__ == "__main__":

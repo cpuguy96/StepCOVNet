@@ -1751,6 +1751,57 @@ def _build_ddcl_gpu_chart_payload(
     }
 
 
+def _build_unfolded_chunk_kwargs(
+    *,
+    idx_sel: Any,
+    batch_n: int,
+    m_cnt: int,
+    past_aud_all: torch.Tensor | None,
+    fut_aud_all: torch.Tensor | None,
+    fut_rhy_all: torch.Tensor | None,
+    cf_list: list[torch.Tensor] | None,
+    ct_list: list[torch.Tensor] | None,
+    cv_list: list[torch.Tensor] | None,
+    target_steps: int | None = None,
+) -> dict[str, Any]:
+    """Assemble device tensor kwargs for one contiguous or anchor-gathered chunk."""
+    kwargs: dict[str, Any] = {}
+    if target_steps is not None:
+        kwargs["target_steps"] = int(target_steps)
+
+    def _repeat_modes(tensor: torch.Tensor) -> torch.Tensor:
+        if m_cnt == 1:
+            return tensor
+        return (
+            tensor.unsqueeze(0)
+            .expand(m_cnt, *tensor.shape)
+            .reshape(m_cnt * batch_n, *tensor.shape[1:])
+        )
+
+    if past_aud_all is not None and fut_aud_all is not None:
+        kwargs["past_audio"] = _repeat_modes(past_aud_all[idx_sel].contiguous())
+        kwargs["future_audio"] = _repeat_modes(fut_aud_all[idx_sel].contiguous())
+    if fut_rhy_all is not None:
+        kwargs["future_rhythm"] = _repeat_modes(fut_rhy_all[idx_sel].contiguous())
+    if cf_list is not None and ct_list is not None and cv_list is not None:
+        kwargs["motif_cand_feats"] = (
+            cf_list[0][idx_sel]
+            if m_cnt == 1
+            else torch.cat([t[idx_sel] for t in cf_list], dim=0)
+        )
+        kwargs["motif_cand_targets"] = (
+            ct_list[0][idx_sel]
+            if m_cnt == 1
+            else torch.cat([t[idx_sel] for t in ct_list], dim=0)
+        )
+        kwargs["motif_cand_valid"] = (
+            cv_list[0][idx_sel]
+            if m_cnt == 1
+            else torch.cat([t[idx_sel] for t in cv_list], dim=0)
+        )
+    return kwargs
+
+
 def _eval_ddcl_unfolded_chart(
     eval_model: nn.Module,
     payload: dict[str, Any],
@@ -1767,6 +1818,7 @@ def _eval_ddcl_unfolded_chart(
     on_chart_logits: Callable[
         [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
     ],
+    ddcl_target_steps: int = 1,
 ) -> None:
     """Evaluate one device-resident O(N) DDCL chart payload via chunked ``unfold``."""
     n = int(payload["n_steps"])
@@ -1797,67 +1849,87 @@ def _eval_ddcl_unfolded_chart(
     ct_list = payload["ct"]
     cv_list = payload["cv"]
 
-    for s0 in range(0, n, step_bs):
-        s1 = min(n, s0 + step_bs)
-        seg_len = s1 - s0
-        prev_t = (
-            prev_wins_m[0][s0:s1].contiguous()
-            if m_cnt == 1
-            else torch.cat([pw[s0:s1] for pw in prev_wins_m], dim=0).contiguous()
+    k_tgt = max(1, int(ddcl_target_steps))
+    k_eff = min(k_tgt, n, ctx)
+    if k_eff > 1 and n > 1:
+        full_blocks = n // k_eff
+        rem = n % k_eff
+        anchors = [(j + 1) * k_eff - 1 for j in range(full_blocks)] + (
+            [n - 1] if rem > 0 else []
         )
-        aux_t = (
-            aux_wins_m[0][s0:s1].contiguous()
-            if m_cnt == 1
-            else torch.cat([aw[s0:s1] for aw in aux_wins_m], dim=0).contiguous()
-        )
-        kwargs: dict[str, Any] = {}
-        if past_aud_all is not None and fut_aud_all is not None:
-            pa_seg = past_aud_all[s0:s1].contiguous()
-            fa_seg = fut_aud_all[s0:s1].contiguous()
-            if m_cnt > 1:
-                pa_seg = (
-                    pa_seg.unsqueeze(0)
-                    .expand(m_cnt, *pa_seg.shape)
-                    .reshape(m_cnt * seg_len, *pa_seg.shape[1:])
-                )
-                fa_seg = (
-                    fa_seg.unsqueeze(0)
-                    .expand(m_cnt, *fa_seg.shape)
-                    .reshape(m_cnt * seg_len, *fa_seg.shape[1:])
-                )
-            kwargs["past_audio"] = pa_seg
-            kwargs["future_audio"] = fa_seg
-        if fut_rhy_all is not None:
-            fr_seg = fut_rhy_all[s0:s1].contiguous()
-            if m_cnt > 1:
-                fr_seg = (
-                    fr_seg.unsqueeze(0)
-                    .expand(m_cnt, *fr_seg.shape)
-                    .reshape(m_cnt * seg_len, *fr_seg.shape[1:])
-                )
-            kwargs["future_rhythm"] = fr_seg
-        if cf_list is not None and ct_list is not None and cv_list is not None:
-            kwargs["motif_cand_feats"] = (
-                cf_list[0][s0:s1]
+        anchor_bs = max(1, min(step_bs, max(32, step_bs // k_eff)))
+        offsets = torch.arange(-k_eff + 1, 1, device=device, dtype=torch.long)
+        for a0 in range(0, len(anchors), anchor_bs):
+            a1 = min(len(anchors), a0 + anchor_bs)
+            a_chunk = anchors[a0:a1]
+            b_a = len(a_chunk)
+            a_idx = torch.tensor(a_chunk, device=device, dtype=torch.long)
+            t_grid = a_idx.unsqueeze(1) + offsets.unsqueeze(0)  # (b_a, k_eff)
+
+            prev_t = (
+                prev_wins_m[0][a_idx].contiguous()
                 if m_cnt == 1
-                else torch.cat([t[s0:s1] for t in cf_list], dim=0)
+                else torch.cat([pw[a_idx] for pw in prev_wins_m], dim=0).contiguous()
             )
-            kwargs["motif_cand_targets"] = (
-                ct_list[0][s0:s1]
+            aux_t = (
+                aux_wins_m[0][a_idx].contiguous()
                 if m_cnt == 1
-                else torch.cat([t[s0:s1] for t in ct_list], dim=0)
+                else torch.cat([aw[a_idx] for aw in aux_wins_m], dim=0).contiguous()
             )
-            kwargs["motif_cand_valid"] = (
-                cv_list[0][s0:s1]
+            kwargs = _build_unfolded_chunk_kwargs(
+                idx_sel=t_grid,
+                batch_n=b_a,
+                m_cnt=m_cnt,
+                past_aud_all=past_aud_all,
+                fut_aud_all=fut_aud_all,
+                fut_rhy_all=fut_rhy_all,
+                cf_list=cf_list,
+                ct_list=ct_list,
+                cv_list=cv_list,
+                target_steps=k_eff,
+            )
+            chunk_logits = _eval_ddcl_device_batch(
+                eval_model, prev_t, aux_t, kwargs, device, eval_amp
+            ).reshape(m_cnt, b_a, k_eff, constants.N_ARROW_CLASSES)
+            for loc_i in range(b_a):
+                global_a = a0 + loc_i
+                if global_a < full_blocks:
+                    dst0 = global_a * k_eff
+                    mode_arr[:, dst0 : dst0 + k_eff] = chunk_logits[:, loc_i]
+                else:
+                    mode_arr[:, n - rem : n] = chunk_logits[:, loc_i, -rem:]
+    else:
+        for s0 in range(0, n, step_bs):
+            s1 = min(n, s0 + step_bs)
+            seg_len = s1 - s0
+            prev_t = (
+                prev_wins_m[0][s0:s1].contiguous()
                 if m_cnt == 1
-                else torch.cat([t[s0:s1] for t in cv_list], dim=0)
+                else torch.cat([pw[s0:s1] for pw in prev_wins_m], dim=0).contiguous()
             )
-        chunk_logits = _eval_ddcl_device_batch(
-            eval_model, prev_t, aux_t, kwargs, device, eval_amp
-        )
-        mode_arr[:, s0:s1] = chunk_logits.reshape(
-            m_cnt, seg_len, constants.N_ARROW_CLASSES
-        )
+            aux_t = (
+                aux_wins_m[0][s0:s1].contiguous()
+                if m_cnt == 1
+                else torch.cat([aw[s0:s1] for aw in aux_wins_m], dim=0).contiguous()
+            )
+            kwargs = _build_unfolded_chunk_kwargs(
+                idx_sel=slice(s0, s1),
+                batch_n=seg_len,
+                m_cnt=m_cnt,
+                past_aud_all=past_aud_all,
+                fut_aud_all=fut_aud_all,
+                fut_rhy_all=fut_rhy_all,
+                cf_list=cf_list,
+                ct_list=ct_list,
+                cv_list=cv_list,
+                target_steps=None,
+            )
+            chunk_logits = _eval_ddcl_device_batch(
+                eval_model, prev_t, aux_t, kwargs, device, eval_amp
+            )
+            mode_arr[:, s0:s1] = chunk_logits.reshape(
+                m_cnt, seg_len, constants.N_ARROW_CLASSES
+            )
 
     final_logits = _finalize_mode_logits(
         mode_arr,
@@ -1891,6 +1963,7 @@ def _dispatch_ddcl_charts_flattened(
         [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
     ]
     | None = None,
+    ddcl_target_steps: int = 1,
     _use_unfold_path: bool | None = None,
 ) -> None:
     """Pack DDCL steps across charts into flat step-row batches and emit logits.
@@ -1948,6 +2021,7 @@ def _dispatch_ddcl_charts_flattened(
                         k4_tta_blend_mode=k4_tta_blend_mode,
                         k4_tta_keep_step0=k4_tta_keep_step0,
                         on_chart_logits=on_ema_chart_logits,
+                        ddcl_target_steps=ddcl_target_steps,
                     )
             pending_gpu_charts.clear()
             pending_bytes = 0
@@ -1981,6 +2055,7 @@ def _dispatch_ddcl_charts_flattened(
                 k4_tta_blend_mode=k4_tta_blend_mode,
                 k4_tta_keep_step0=k4_tta_keep_step0,
                 on_chart_logits=on_chart_logits,
+                ddcl_target_steps=ddcl_target_steps,
             )
             if has_dual_ema:
                 pending_bytes += _estimate_ddcl_payload_bytes(payload)
@@ -2420,6 +2495,7 @@ def _dispatch_charts_logits_batched(
         [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
     ]
     | None = None,
+    ddcl_target_steps: int = 1,
 ) -> None:
     """Evaluate ``charts`` in batches and stream ``(idx, chart, final, m0)`` logits."""
     if not charts:
@@ -2478,6 +2554,7 @@ def _dispatch_charts_logits_batched(
             on_chart_logits=on_chart_logits,
             ema_swapper=ema_swapper if has_dual_ema else None,
             on_ema_chart_logits=on_ema_chart_logits if has_dual_ema else None,
+            ddcl_target_steps=ddcl_target_steps,
         )
         return
 
@@ -2866,6 +2943,7 @@ def evaluate_selection_charts(
     precision: str | None = None,
     eval_chart_batch_size: int = 16,
     tpu_itgpt_window_batch_size: int = 8,
+    ddcl_target_steps: int = 1,
 ) -> dict[str, Any]:
     """Evaluate a step selection model across ``charts`` on ``M-sel-acc`` + validity.
 
@@ -2918,6 +2996,7 @@ def evaluate_selection_charts(
         ddcl_batch_size=None,
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
         on_chart_logits=acc.add_chart,
+        ddcl_target_steps=ddcl_target_steps,
     )
     return acc.finalize()
 
@@ -3027,6 +3106,7 @@ def evaluate_selection_charts_with_ema(
     precision: str | None = None,
     eval_chart_batch_size: int = 16,
     tpu_itgpt_window_batch_size: int = 8,
+    ddcl_target_steps: int = 1,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Evaluate both live and EMA weights while sharing device-resident batches.
 
@@ -3115,6 +3195,7 @@ def evaluate_selection_charts_with_ema(
             on_chart_logits=raw_acc.add_chart,
             ema_swapper=swapper,
             on_ema_chart_logits=ema_acc.add_chart,
+            ddcl_target_steps=ddcl_target_steps,
         )
     finally:
         swapper.release()
