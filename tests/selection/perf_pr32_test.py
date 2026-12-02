@@ -1,0 +1,391 @@
+"""Tests for PR #32: eval --compile, train.log perf audit, and dynamo explain."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import logging
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+import torch
+
+from scripts import audit_train_log_perf
+from stepcovnet.selection import (
+    config,
+    constants,
+    gla_model,
+    models,
+)
+from stepcovnet.selection import (
+    eval as selection_eval,
+)
+
+
+def _build_small_ddcl_cfg() -> config.SelectionExperimentConfig:
+    return config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="unused.json",
+            audio_feature_type=constants.AUDIO_TYPE_MERT,
+            audio_radius=2,
+            context_len=16,
+            ddcl_audio_steps=4,
+            ddcl_target_steps=4,
+            use_beat_phase=True,
+            use_hold_state_input=True,
+            use_panel_recency_input=True,
+            use_density_input=True,
+            use_difficulty_input=True,
+            use_mert_accent_input=True,
+            use_motif_input=True,
+            motif_version=3,
+            motif_top_k=4,
+            use_motif_v3_prev_cont=True,
+            use_motif_v3_rhythm_context=True,
+            use_future_rhythm_lookahead=True,
+            use_foot_stance_input=True,
+            use_sustain_to_next_input=True,
+            batch_size=2,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_DDCL,
+            mert_dim=16,
+            lstm_units=24,
+            lstm_layers=2,
+            lstm_dropout=0.0,
+            fc_dims=(24, 16),
+            fc_dropout=0.0,
+            use_ddcl_future_rhythm=True,
+            use_ddcl_target_aux_skip=True,
+            ddcl_target_aux_skip_dim=16,
+            use_motif_v3_attention=True,
+            use_motif_v3_pointer_copy=True,
+            motif_v3_dim=8,
+            use_biaudio_encoder=True,
+            biaudio_layers=1,
+            use_causal_song_memory=True,
+            causal_song_memory_dim=8,
+            use_k4_equivariant_head=True,
+            mtp_horizons=2,
+        ),
+        run=config.SelectionRunConfig(),
+    )
+
+
+def _build_small_k4_gla_cfg() -> config.SelectionExperimentConfig:
+    return config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="unused.json",
+            audio_feature_type=constants.AUDIO_TYPE_MERT,
+            audio_radius=2,
+            context_len=24,
+            use_beat_phase=True,
+            use_hold_state_input=True,
+            use_panel_recency_input=True,
+            use_density_input=True,
+            use_difficulty_input=True,
+            use_mert_accent_input=True,
+            use_motif_input=True,
+            motif_version=3,
+            motif_top_k=4,
+            use_motif_v3_prev_cont=True,
+            use_motif_v3_rhythm_context=True,
+            use_future_rhythm_lookahead=True,
+            use_foot_stance_input=True,
+            use_sustain_to_next_input=True,
+            batch_size=2,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_K4_GLA,
+            mert_dim=16,
+            d_model=32,
+            n_heads=4,
+            n_layers=2,
+            gla_chunk_size=16,
+            k4_gla_cross_every=2,
+            use_mert_attack_sustain=True,
+            use_motif_v3_attention=True,
+            use_motif_v3_pointer_copy=True,
+            motif_v3_dim=8,
+            use_biaudio_encoder=True,
+            biaudio_layers=1,
+            use_causal_song_memory=True,
+            causal_song_memory_dim=8,
+            use_k4_equivariant_head=True,
+        ),
+        run=config.SelectionRunConfig(),
+    )
+
+
+class PerfPr32Test(unittest.TestCase):
+    """Verify PR #32 eval --compile, train.log perf audit, and dynamo explain."""
+
+    def test_eval_compile_flag_and_fallback(self) -> None:
+        parser = selection_eval._build_parser()
+        default_args = parser.parse_args(["--checkpoint", "a.pt"])
+        self.assertFalse(default_args.compile)
+        compile_args = parser.parse_args(["--checkpoint", "a.pt", "--compile"])
+        self.assertTrue(compile_args.compile)
+
+        tiny = torch.nn.Linear(4, 4)
+        self.assertIs(
+            selection_eval._maybe_compile_eval_model(
+                tiny, torch.device("cpu"), enable=True
+            ),
+            tiny,
+        )
+        self.assertIs(
+            selection_eval._maybe_compile_eval_model(
+                tiny, torch.device("cuda"), enable=False
+            ),
+            tiny,
+        )
+
+        sentinel = torch.nn.Linear(4, 4)
+        cuda_dev = torch.device("cuda")
+        with mock.patch.object(
+            selection_eval.runtime, "compile_for_device", return_value=sentinel
+        ) as m_cmp:
+            out_mod = selection_eval._maybe_compile_eval_model(
+                tiny, cuda_dev, enable=True
+            )
+            self.assertIs(out_mod, sentinel)
+            m_cmp.assert_called_once_with(tiny, cuda_dev, enable=True, dynamic=True)
+
+        buf = io.StringIO()
+        with (
+            mock.patch.object(
+                selection_eval.runtime,
+                "compile_for_device",
+                side_effect=RuntimeError("mock compile error"),
+            ),
+            contextlib.redirect_stdout(buf),
+        ):
+            fallback_mod = selection_eval._maybe_compile_eval_model(
+                tiny, cuda_dev, enable=True
+            )
+        self.assertIs(fallback_mod, tiny)
+        self.assertIn("falling back to eager", buf.getvalue())
+
+        # End-to-end eval.main --compile wiring with mocked checkpoint/split/eval.
+        dummy_exp = _build_small_ddcl_cfg()
+        fake_report = {
+            "checkpoint": "a.pt",
+            "model_type": constants.MODEL_TYPE_DDCL,
+            "audio_feature_type": constants.AUDIO_TYPE_MERT,
+            "split": "val",
+            "eval": {
+                "micro": {
+                    "n_charts": 1,
+                    "n_steps": 10,
+                    "loss": 1.0,
+                    "ppl": 2.718,
+                    "top1_acc": 0.5,
+                    "top2_acc": 0.7,
+                    "top3_acc": 0.8,
+                    "top5_acc": 0.9,
+                    "step_acc": 0.5,
+                    "hold_acc": 0.5,
+                    "hold_start_acc": 0.5,
+                    "hold_end_acc": 0.5,
+                    "single_acc": 0.5,
+                    "jump_acc": 0.5,
+                    "tf_hard_validity": 1.0,
+                    "tf_violations": 0,
+                },
+                "macro": {
+                    "loss": 1.0,
+                    "ppl": 2.718,
+                    "top1_acc": 0.5,
+                    "top2_acc": 0.7,
+                    "top3_acc": 0.8,
+                    "step_acc": 0.5,
+                    "hold_acc": 0.5,
+                },
+            },
+        }
+        with (
+            mock.patch.object(
+                selection_eval.runtime, "resolve_device", return_value=cuda_dev
+            ),
+            mock.patch.object(
+                selection_eval.models,
+                "load_selection_checkpoint",
+                return_value=(tiny, dummy_exp, {}),
+            ),
+            mock.patch.object(
+                selection_eval.datasets, "load_selection_split", return_value=[]
+            ),
+            mock.patch.object(
+                selection_eval.runtime, "compile_for_device", return_value=sentinel
+            ) as m_cli_cmp,
+            mock.patch.object(
+                selection_eval, "_evaluate_loaded_model", return_value=fake_report
+            ) as m_eval,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            rc = selection_eval.main(
+                ["--checkpoint", "a.pt", "--device", "cuda", "--compile"]
+            )
+        self.assertEqual(rc, 0)
+        m_cli_cmp.assert_called_once_with(tiny, cuda_dev, enable=True, dynamic=True)
+        self.assertIs(m_eval.call_args.args[0], sentinel)
+
+    def test_audit_train_log_perf_pass_and_warn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pass_log = root / "clean_run" / "train.log"
+            pass_log.parent.mkdir(parents=True, exist_ok=True)
+            pass_log.write_text(
+                "\n".join(
+                    [
+                        "[ep 001/004] tr_ce=1.8000 val_loss=1.5000 (110.0s data=20.0s gpu=65.0s val=25.0s)",
+                        "[ep 002/004] tr_ce=1.2000 val_loss=1.1000 (28.0s data=0.2s gpu=22.0s val=5.8s)",
+                        "[ep 003/004] tr_loss=1.4000 tr_ce=1.0500 (22.1s data=0.1s gpu=22.0s val=0.0s)",
+                        "[ep 004/004] tr_ce=0.9800 val_loss=1.0100 (28.5s data=0.3s gpu=22.0s val=6.2s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rep_pass = audit_train_log_perf.audit_train_log_perf(pass_log)
+            self.assertEqual(rep_pass["status"], "PASS")
+            self.assertEqual(rep_pass["reasons"], [])
+            self.assertEqual(rep_pass["epochs_parsed"], 4)
+            self.assertEqual(rep_pass["steady_epochs"], 3)
+            self.assertAlmostEqual(rep_pass["median_steady_gpu_s"], 22.0)
+            self.assertAlmostEqual(rep_pass["median_steady_val_s"], 6.0)
+            out_pass = io.StringIO()
+            with contextlib.redirect_stdout(out_pass):
+                rc_pass = audit_train_log_perf.main([str(pass_log), "--strict"])
+            self.assertEqual(rc_pass, 0)
+            self.assertIn("[perf-audit] PASS", out_pass.getvalue())
+
+            warn_log = root / "bad_run" / "train.log"
+            warn_log.parent.mkdir(parents=True, exist_ok=True)
+            warn_log.write_text(
+                "\n".join(
+                    [
+                        "[WARN] torch.compile failed on cuda; falling back to eager (err)",
+                        "torch._dynamo hit config.recompile_limit (8)",
+                        "[ep 001/004] tr_ce=1.8000 val_loss=1.5000 (90.0s data=1.0s gpu=75.0s val=14.0s)",
+                        "[ep 002/004] tr_ce=1.3000 val_loss=1.2000 (25.0s data=0.2s gpu=20.0s val=4.8s)",
+                        "[ep 003/004] tr_loss=1.4000 tr_ce=1.1000 (20.0s data=4.5s gpu=15.5s val=0.0s)",
+                        "[ep 004/004] tr_ce=1.0000 val_loss=1.0500 (52.0s data=0.2s gpu=20.0s val=31.8s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rep_warn = audit_train_log_perf.audit_train_log_perf(warn_log)
+            self.assertEqual(rep_warn["status"], "WARN")
+            self.assertEqual(rep_warn["recompile_limit_count"], 1)
+            self.assertEqual(rep_warn["eager_fallback_count"], 1)
+            self.assertEqual(rep_warn["val_gt_gpu_epochs"], [4])
+            self.assertEqual(rep_warn["data_stall_epochs"], [3])
+            out_warn = io.StringIO()
+            with contextlib.redirect_stdout(out_warn):
+                rc_warn_default = audit_train_log_perf.main([str(warn_log), "--json"])
+            self.assertEqual(rc_warn_default, 0)
+            parsed_json = json.loads(out_warn.getvalue())
+            self.assertEqual(parsed_json["status"], "WARN")
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_warn_strict = audit_train_log_perf.main([str(warn_log), "--strict"])
+            self.assertEqual(rc_warn_strict, 1)
+
+            with self.assertRaises(FileNotFoundError):
+                audit_train_log_perf.audit_train_log_perf(root / "missing.log")
+
+    def test_dynamo_explain_zero_unexpected_recompile_limit(self) -> None:
+        if not hasattr(torch, "_dynamo"):
+            self.skipTest("torch._dynamo unavailable")
+
+        torch.manual_seed(13)
+        ddcl_cfg = _build_small_ddcl_cfg()
+        ddcl_mdl = models.build_selection_model(ddcl_cfg)
+        ddcl_mdl.eval()
+        b, ctx, k_tgt, aud_s, k_m = 2, 16, 4, 4, 4
+        ddcl_inputs = (
+            torch.randint(1, constants.VOCAB_SIZE, (b, ctx)),
+            torch.randn(b, ctx, ddcl_mdl.aux_dim),
+        )
+        ddcl_kw = {
+            "past_audio": torch.randn(b, k_tgt, aud_s, 2, 16),
+            "future_audio": torch.randn(b, k_tgt, aud_s, 2, 16),
+            "future_rhythm": torch.randn(
+                b, k_tgt, aud_s, constants.DDCL_FUTURE_RHYTHM_DIM
+            ),
+            "motif_cand_feats": torch.randn(
+                b, k_tgt, k_m, constants.MOTIF_V3_CAND_PLUS_DIM
+            ),
+            "motif_cand_targets": torch.randint(
+                0, constants.VOCAB_SIZE, (b, k_tgt, k_m, 4)
+            ),
+            "motif_cand_valid": torch.ones((b, k_tgt, k_m), dtype=torch.bool),
+            "return_future": True,
+            "target_steps": k_tgt,
+        }
+        explain_ddcl = torch._dynamo.explain(ddcl_mdl)(*ddcl_inputs, **ddcl_kw)
+        self.assertGreaterEqual(int(explain_ddcl.graph_count), 1)
+        # Only PyTorch's intentional nn.LSTM boundary breaks are expected on DDCL.
+        for br in explain_ddcl.break_reasons:
+            reason_txt = str(br.reason)
+            self.assertTrue(
+                ("LSTM" in reason_txt) or ("step_unsupported" in reason_txt),
+                f"Unexpected DDCL dynamo graph break: {reason_txt}",
+            )
+
+        k4_gla_cfg = _build_small_k4_gla_cfg()
+        k4_gla_mdl = models.build_selection_model(k4_gla_cfg)
+        self.assertIsInstance(k4_gla_mdl, gla_model.K4StreamGlaSelectionModel)
+        k4_gla_mdl.eval()
+        seq_len = 24
+        gla_inputs = (
+            torch.randint(1, constants.VOCAB_SIZE, (b, seq_len)),
+            torch.randn(b, seq_len, k4_gla_mdl.aux_dim),
+        )
+        gla_kw = {
+            "step_audio": torch.randn(b, seq_len, 2, 16),
+            "valid_mask": torch.ones((b, seq_len), dtype=torch.bool),
+            "motif_cand_feats": torch.randn(
+                b, seq_len, k_m, constants.MOTIF_V3_CAND_PLUS_DIM
+            ),
+            "motif_cand_targets": torch.randint(
+                0, constants.VOCAB_SIZE, (b, seq_len, k_m, 4)
+            ),
+            "motif_cand_valid": torch.ones((b, seq_len, k_m), dtype=torch.bool),
+        }
+        explain_gla = torch._dynamo.explain(k4_gla_mdl)(*gla_inputs, **gla_kw)
+        self.assertGreaterEqual(int(explain_gla.graph_count), 1)
+        self.assertEqual(len(explain_gla.break_reasons), 0)
+
+        dynamo_log = logging.getLogger("torch._dynamo")
+        records: list[str] = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record.getMessage())
+
+        handler = _Capture()
+        dynamo_log.addHandler(handler)
+        try:
+            for mdl, args_t, kw_t in (
+                (ddcl_mdl, ddcl_inputs, ddcl_kw),
+                (k4_gla_mdl, gla_inputs, gla_kw),
+            ):
+                torch._dynamo.reset()
+                compiled = torch.compile(mdl, backend="eager", dynamic=True)
+                with torch.no_grad():
+                    for _ in range(4):
+                        out = compiled(*args_t, **kw_t)
+                        self.assertIn("logits", out)
+        finally:
+            dynamo_log.removeHandler(handler)
+        self.assertFalse(any("recompile_limit" in msg for msg in records))
+
+
+if __name__ == "__main__":
+    unittest.main()

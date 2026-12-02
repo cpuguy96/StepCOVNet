@@ -62,6 +62,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional eval inference precision ('auto' enables bf16/fp16 on CUDA).",
     )
     parser.add_argument(
+        "--compile",
+        action="store_true",
+        default=False,
+        help=(
+            "Compile loaded model(s) on CUDA via torch.compile(dynamic=True) "
+            "(falls back cleanly to eager on error)."
+        ),
+    )
+    parser.add_argument(
         "--freerun_batch_size",
         type=int,
         default=32,
@@ -521,6 +530,26 @@ def _state_dict_fingerprint(state_dict: dict[str, torch.Tensor]) -> str:
     return h.hexdigest()
 
 
+def _maybe_compile_eval_model(
+    model: torch.nn.Module,
+    device: torch.device,
+    *,
+    enable: bool,
+) -> torch.nn.Module:
+    """Compile ``model`` for CUDA evaluation via ``dynamic=True`` with eager fallback."""
+    if not enable or device.type != "cuda":
+        return model
+    try:
+        return runtime.compile_for_device(model, device, enable=True, dynamic=True)
+    except (RuntimeError, TypeError) as exc:
+        print(
+            f"[WARN] eval torch.compile failed on {device}; "
+            f"falling back to eager ({exc})",
+            flush=True,
+        )
+        return model
+
+
 def _evaluate_loaded_model(
     model: torch.nn.Module,
     charts: Sequence[datasets.SelectionChart],
@@ -859,8 +888,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         experiment = override_exp if override_exp is not None else ckpt_exp
         charts = datasets.load_selection_split(experiment.dataset, split=args.split)
+        eval_model = _maybe_compile_eval_model(model, device, enable=bool(args.compile))
         report = _evaluate_loaded_model(
-            model,
+            eval_model,
             charts,
             experiment,
             checkpoint_label=ckpt_list[0],
@@ -941,8 +971,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             runtime.prepare_model_for_tpu(model, device)
             model.to(device)
+            eval_model = _maybe_compile_eval_model(
+                model, device, enable=bool(args.compile)
+            )
             report = _evaluate_loaded_model(
-                model,
+                eval_model,
                 charts,
                 experiment,
                 checkpoint_label=ckpt_path,
@@ -962,7 +995,7 @@ def main(argv: list[str] | None = None) -> int:
                 corpus_breakdown=bool(args.corpus_breakdown),
                 corpora=corpora,
             )
-            del model
+            del eval_model, model
             gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()
