@@ -124,6 +124,7 @@
     "model_output_dir": "models/selection/k4_gla_cross3_mert_allpad_320d_12l_ctx768_c32_motifv3plus_futrhythm_causalmem_biaudio_rdrop05_ema_kdv6_s123_bs8_s160_cos38",
     "fuse_rdrop_batch": true,
     "compile_model": true,
+    "compile_mode": "reduce-overhead",
     "early_stopping_patience": 6,
     "early_stopping_min_epochs": 16,
     "eval_precision": "auto"
