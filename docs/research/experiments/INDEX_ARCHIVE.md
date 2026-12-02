@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **271** logged runs (**243** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **272** logged runs (**244** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-66](EXP-20261201-66.md) | `model` + `train` + `scale` + `distill` | Does **`K4-ITGPT-384d-10L-Ctx512`** (`9.37M`, `L4`, `KDv6`) break `<0.930` & lift `49v`/Hold? | **Strongly Supported & Promoted — FIRST `<0.930` `ITGPT` (`0.9283 K4`) + `ITGPT` HOLD (`0.5750`), `49v` (`0.9950`), & SOLO `49v` JUMP (`0.4088`) RECS (PASS `#1158`)** | **`K4-ITGPT-384d-10L-Ctx512-KDv6` (`L4`, `38s/ep`):** **`94v` `best` K4 `0.9283 / 0.6693 / 0.5750 H / 0.3945 J`**, `acc 0.6703 / 0.6723 M`, **`49v 0.9950 / 0.4088 J`**, **`FRc 0v`** |
 | [EXP-20261201-65](EXP-20261201-65.md) | `model` + `train` + `scale` + `distill` | Does scaling **`D13b-XL-K4Eq`** (`512u`, `T4`) to **`ctx=320` + `KDv6`** beat `ctx=256 KDv5` (`0.6753`)? | **Strongly Supported & Promoted — NEW `XL 512u` TOP-1 (`0.6755 K4`) & `45v` (`0.6944`) + `49v FRu 0v` (PASS `#1124`)** | **`D13b-XL-Ctx320-K4Eq-KDv6` (`T4`):** **`94v` `best_acc` K4 `0.9016 / 0.6755 / 0.6763 M / 0.5894 H`**, **`best` `0.9010 / FRu 4v (49v 0v)`**, **`45v 0.6944`** |
 | [EXP-20261201-64](EXP-20261201-64.md) | `model` + `train` + `scale` + `distill` | Does **`D13b-XXL-1024u-Ctx512-K4Eq`** on **`KDv6`** (`A100`) break `45v`/FR/grounding? | **Strongly Supported & Promoted — ALL-TIME SOLO `45v` (`0.6981`) + TIED `94v` TOP-1 (`0.6775`) + `FRu 1v` + `-21.85 pp` Zeros (PASS `#1121`)** | **`D13b-XXL-1024u-Ctx512-K4Eq-KDv6` (`A100`):** **`94v` K4 `0.8949 / 0.6775 / 0.6792 M / 0.3945 J`**, **`45v 0.6981`**, `49v 0.9595 / 0.6626`, **`FRu 1v / FRc 0v`** |
 | [EXP-20261201-63](EXP-20261201-63.md) | `model` + `train` + `distill` | Does **`K4-GLA-384d-11L-Ctx512`** on **`KDv6`** (`L4`) lift Hold, `45v`, & Free-Run? | **Strongly Supported & Promoted — ALL-TIME `GLA` HOLD (`0.5752`), `45v` TOP-1 (`0.6881`), & `49v` JUMP (`0.4004`) RECS (`FRu 9–10v / FRc 0v`, PASS `#1118`)** | **`K4-GLA-384d-Ctx512-KDv6` (`L4`, `34s/ep`):** **`94v` `best 0.9385 / 0.6662 / 0.5752 H`, `best_acc 0.6672 / 0.6703 M`**, `49v 0.4004 J`, **`45v 0.6881`**, **`FRu 9–10v / FRc 0v`** |
