@@ -42,6 +42,17 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261202-01: Treat perf-audit WARN & Ep 1 >180s stalls as blocking auto-fix triggers
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-02 01:59:23                                                                                                                 |
+| **Category**     | fix                                                                                                                                 |
+| **Summary**      | Allowed `[perf-audit] WARN (val>gpu)` across `EXP-75`/`EXP-77`/`EXP-78` (`med_val=26–65s > med_gpu=20–33s`) and silent `Ep 1 val=1823.9s` dynamic GLA recompiles on `exp-l4` to pass without automatic root-causing/fixes until user steered (`"but you should have detected and automatically fixed these"`); also `audit_train_log_perf.py` skipped Ep 1 (`ep1_val`). |
+| **Artifact**     | [scripts/audit_train_log_perf.py](../../scripts/audit_train_log_perf.py) (`Code / tests`) · [autoresearch SKILL.md](../../.agents/skills/autoresearch/SKILL.md) (Skill section) · `beh-autoresearch-perf-warn-autofix` (`suite.json`) |
+| **Action taken** | Added `ep1_val>180s` & `ep1_gpu>600s` flags in `audit_train_log_perf.py` (+ regression test in `tests/selection/perf_pr35_test.py`), promoted a Blocking Perf-Audit Auto-Fix Gate in `autoresearch/SKILL.md`, landed PR #41 (`463261f`, GPU unfold + `<20 GiB` T4 cap) + dispatched PR #42 (`ddcl_target_steps` in-loop val), and added local eval `beh-autoresearch-perf-warn-autofix`. |
+| **Related**      | `autoresearch`, `beh-autoresearch-perf-warn-autofix`, `EXP-20261201-75`, `EXP-20261201-78`                                           |
+
 ### JRN-20261201-12: Enforce universal pre-launch Evidence-ROI gate across all tiers (ban habit/filler runs and unverified folklore)
 
 | Field            | Value                                                                                                                               |
@@ -184,14 +195,3 @@ Insert **at the top** of [Entries](#entries) (below this section):
 | **Artifact**     | `scripts/check_github_ci.py`, `tests/check_github_ci_test.py` (`Code / tests` layer); `.agents/rules/git-and-ci.md` (`model_decision` rule) |
 | **Action taken** | Built pure-stdlib `scripts/check_github_ci.py` (deterministic snapshot + `--wait` bounded poller via GitHub REST API, exit codes `0/1/2/3`, detached git stdin, `9` unit tests), updated `.agents/rules/git-and-ci.md` `- **Keep CI green:**` to mandate `python scripts/check_github_ci.py` / `--wait` over guessing `gh`/`gh.exe` or ad-hoc `curl`, and added local eval `beh-git-deterministic-ci-polling` in `.agents/rules/evals/git-and-ci.json`. |
 | **Related**      | `git-and-ci.md`, `JRN-20261129-02` |
-
-### JRN-20261129-04: Permanently hold out zombie_maker from all train and val data
-
-| Field            | Value |
-| ---------------- | ----- |
-| **Timestamp**    | 2026-11-29 21:33:19 |
-| **Category**     | convention |
-| **Summary**      | User requested that `zombie_maker` never appear in training or validation data and always remain a held-out evaluation song (`data/final_data/training_index.json` previously placed it in `train`). |
-| **Artifact**     | `src/stepcovnet/dataset_prep/constants.py`, `src/stepcovnet/dataset_prep/training_loader.py`, `src/stepcovnet/dataset_prep/training_index.py`, `src/stepcovnet/ddcl/datasets.py`, `src/stepcovnet/selection/datasets.py`, `tests/dataset_prep/training_index_test.py`, `tests/dataset_prep/training_loader_test.py`, `docs/research/DATASET_PREP_PIPELINE.md` (`Code / tests` enforcement layer) |
-| **Action taken** | Defined `PERMANENT_HOLDOUT_NORMALIZED_IDS = frozenset({"zombie_maker"})` and filtered it by default across `discover_training_rows`, `build_training_index`, `load_training_index`, `rows_from_index`, `ddcl.datasets.list_split_entries`, and `selection.datasets._filter_index_entries`; stripped `zombie_maker` in-place from local `data/final_data/training_index.json` without reshuffling other splits. |
-| **Related**      | `DATASET_PREP_PIPELINE.md` |

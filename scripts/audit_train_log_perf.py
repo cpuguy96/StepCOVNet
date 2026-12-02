@@ -30,21 +30,31 @@ def audit_train_log_perf(
     log_path: str | pathlib.Path,
     *,
     data_ratio_threshold: float = 0.15,
+    ep1_val_threshold_s: float = 180.0,
+    ep1_gpu_threshold_s: float = 600.0,
 ) -> dict[str, Any]:
     """Scan a training ``train.log`` for silent performance regressions.
 
-    Epoch 1 is treated as compile/warmup and excluded from steady-state
-    ``val > gpu`` and ``data > 0.15 * epoch_total`` checks, whereas
-    ``recompile_limit`` and ``falling back to eager`` are flagged anywhere.
+    Steady-state checks (``ep >= 2``) flag ``val > gpu`` and
+    ``data > data_ratio_threshold * epoch_total``. Epoch 1 compile/warmup is
+    also audited against ``ep1_val_threshold_s`` and ``ep1_gpu_threshold_s`` so
+    multi-minute compilation stalls (e.g. dynamic GLA ``n_chunks`` val
+    recompiles) are caught instead of ignored. ``recompile_limit`` and
+    ``falling back to eager`` are flagged anywhere.
 
     Args:
         log_path: Path to ``train.log`` file.
         data_ratio_threshold: Maximum steady-state ``data / epoch_total`` ratio
             before flagging a CPU data stall (default ``0.15``).
+        ep1_val_threshold_s: Maximum Epoch 1 validation seconds before flagging
+            ``ep1_val>...`` (default ``180.0``).
+        ep1_gpu_threshold_s: Maximum Epoch 1 GPU seconds before flagging
+            ``ep1_gpu>...`` (default ``600.0``).
 
     Returns:
         Structured dictionary with ``status`` (``"PASS"`` or ``"WARN"``),
-        ``reasons``, epoch timing counts, and median steady-state timings.
+        ``reasons``, epoch timing counts, Epoch 1 timings, and median
+        steady-state timings.
 
     Raises:
         FileNotFoundError: If ``log_path`` does not exist or is not a file.
@@ -65,6 +75,10 @@ def audit_train_log_perf(
         gpu_s = float(match.group(5))
         val_s = float(match.group(6))
         parsed_epochs.append((ep_num, ep_total, data_s, gpu_s, val_s))
+
+    ep1_rows = [row for row in parsed_epochs if row[0] == 1]
+    ep1_gpu_s = float(ep1_rows[0][3]) if ep1_rows else 0.0
+    ep1_val_s = float(ep1_rows[0][4]) if ep1_rows else 0.0
 
     steady = [row for row in parsed_epochs if row[0] >= 2]
     val_gt_gpu_epochs: list[int] = []
@@ -91,6 +105,14 @@ def audit_train_log_perf(
         reasons.append(f"recompile_limit={recompile_hits}")
     if eager_fallbacks > 0:
         reasons.append(f"eager_fallback={eager_fallbacks}")
+    if ep1_rows and ep1_val_s > float(ep1_val_threshold_s):
+        reasons.append(
+            f"ep1_val>{int(round(float(ep1_val_threshold_s)))}s({ep1_val_s:.1f}s)"
+        )
+    if ep1_rows and ep1_gpu_s > float(ep1_gpu_threshold_s):
+        reasons.append(
+            f"ep1_gpu>{int(round(float(ep1_gpu_threshold_s)))}s({ep1_gpu_s:.1f}s)"
+        )
     if val_gt_gpu_epochs:
         ep_str = ",".join(str(e) for e in val_gt_gpu_epochs[:6])
         if len(val_gt_gpu_epochs) > 6:
@@ -111,6 +133,8 @@ def audit_train_log_perf(
         "reasons": reasons,
         "epochs_parsed": len(parsed_epochs),
         "steady_epochs": len(steady),
+        "ep1_gpu_s": ep1_gpu_s,
+        "ep1_val_s": ep1_val_s,
         "recompile_limit_count": recompile_hits,
         "eager_fallback_count": eager_fallbacks,
         "val_gt_gpu_epochs": val_gt_gpu_epochs,

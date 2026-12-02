@@ -663,6 +663,23 @@ class PerfPr35Test(unittest.TestCase):
                 itgpt_mdl, cuda_dev, enable=True, dynamic=True
             )
 
+    def test_audit_train_log_perf_flags_ep1_val_and_gpu_stalls(self) -> None:
+        from scripts import audit_train_log_perf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = pathlib.Path(tmp) / "train.log"
+            log_path.write_text(
+                "[ep 001/038] tr_ce=1.5 val_loss=1.45 (2172.1s data=0.1s gpu=348.1s val=1823.9s)\n"
+                "[ep 002/038] tr_ce=1.2 val_loss=1.10 (71.1s data=0.1s gpu=69.3s val=1.7s)\n",
+                encoding="utf-8",
+            )
+            rep = audit_train_log_perf.audit_train_log_perf(log_path)
+            self.assertEqual(rep["status"], "WARN")
+            self.assertTrue(
+                any(r.startswith("ep1_val>180s(") for r in rep["reasons"]),
+                rep["reasons"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
