@@ -449,6 +449,25 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--top16_cand_regime_feats",
+        action="store_true",
+        default=False,
+        help=(
+            "Append 3 causal step-regime scalars (chart_progress, normalized "
+            "base_entropy, and top1_top2_margin) to --top16_cand_stacker features."
+        ),
+    )
+    parser.add_argument(
+        "--top16_cand_slsqp_heads",
+        action="store_true",
+        default=False,
+        help=(
+            "Blend multi-head --top16_cand_stacker OOF predictions (lin, mlp, "
+            "and HGB sub-heads) using strictly fold-local outer training-fold "
+            "SLSQP weights instead of fixed mixture constants."
+        ),
+    )
+    parser.add_argument(
         "--output_json",
         default="",
         help="Optional path to write the ensemble report JSON.",
@@ -1789,6 +1808,7 @@ def _build_top16_cand_features(
     knn_k: int = 16,
     knn_temp: float = 0.05,
     cand_v3: bool = False,
+    cand_regime_feats: bool = False,
     model_families: Sequence[str] | None = None,
     collect_family_ctx_out: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -2101,6 +2121,30 @@ def _build_top16_cand_features(
                 ]
             )
             cols.extend(v3_cols)
+
+        if cand_regime_feats:
+            chart_progress = (
+                np.linspace(0.0, 1.0, n, dtype=np.float32)
+                if n > 1
+                else np.zeros((1,), dtype=np.float32)
+            )
+            base_entropy = (
+                -np.sum(
+                    base_probs_all * np.log(np.clip(base_probs_all, 1e-12, 1.0)),
+                    axis=-1,
+                )
+                / math.log(constants.N_ARROW_CLASSES)
+            ).astype(np.float32)
+            top1_top2_margin = (top_lp_base[:, 0] - top_lp_base[:, 1]).astype(
+                np.float32
+            )
+            cols.extend(
+                [
+                    np.broadcast_to(chart_progress[:, None, None], (n, k_val, 1)),
+                    np.broadcast_to(base_entropy[:, None, None], (n, k_val, 1)),
+                    np.broadcast_to(top1_top2_margin[:, None, None], (n, k_val, 1)),
+                ]
+            )
 
         feat_parts.append(np.concatenate(cols, axis=-1).astype(np.float32))
         idx_parts.append(top_idx)
@@ -2555,7 +2599,7 @@ def _fit_single_cal_hgb_oof(
     return out_lp_all
 
 
-def _score_cand_stacker_hgb_cal_oof(
+def _score_cand_stacker_hgb_cal_heads_oof(
     x_cand: np.ndarray,
     top_idx: np.ndarray,
     base_lp_all: np.ndarray,
@@ -2570,8 +2614,8 @@ def _score_cand_stacker_hgb_cal_oof(
     n_rounds: int = 5,
     max_iter: int = 45,
     fold_x_fn: Callable[[int, np.ndarray], np.ndarray] | None = None,
-) -> np.ndarray:
-    """Train fast unweighted calibrated HGB Top-K residual stacker inside folds."""
+) -> list[np.ndarray]:
+    """Return calibrated HGB component logit arrays inside folds."""
     if HistGradientBoostingRegressor is None:
         raise ImportError(
             "top16_cand_stacker='hgb'/'blend_hgb' requires optional scikit-learn "
@@ -2625,12 +2669,88 @@ def _score_cand_stacker_hgb_cal_oof(
         )
 
     if eff_mode == "sqrth_cal":
-        return _run_sq()
+        return [_run_sq()]
     if eff_mode == "grad_cal":
-        return _run_gr()
-    lp_sq = _logits_to_log_probs(_run_sq())
-    lp_gr = _logits_to_log_probs(_run_gr())
+        return [_run_gr()]
+    return [_run_sq(), _run_gr()]
+
+
+def _score_cand_stacker_hgb_cal_oof(
+    x_cand: np.ndarray,
+    top_idx: np.ndarray,
+    base_lp_all: np.ndarray,
+    gt_k: np.ndarray,
+    has_gt: np.ndarray,
+    fold_of_step: np.ndarray,
+    song_of_step: np.ndarray,
+    eff_folds: int,
+    *,
+    hgb_mode: str = "sqrth_cal",
+    seed: int = 42,
+    n_rounds: int = 5,
+    max_iter: int = 45,
+    fold_x_fn: Callable[[int, np.ndarray], np.ndarray] | None = None,
+) -> np.ndarray:
+    """Train fast unweighted calibrated HGB Top-K residual stacker inside folds."""
+    heads = _score_cand_stacker_hgb_cal_heads_oof(
+        x_cand,
+        top_idx,
+        base_lp_all,
+        gt_k,
+        has_gt,
+        fold_of_step,
+        song_of_step,
+        eff_folds,
+        hgb_mode=hgb_mode,
+        seed=seed,
+        n_rounds=n_rounds,
+        max_iter=max_iter,
+        fold_x_fn=fold_x_fn,
+    )
+    if len(heads) == 1:
+        return heads[0]
+    lp_sq = _logits_to_log_probs(heads[0])
+    lp_gr = _logits_to_log_probs(heads[1])
     return (0.43 * lp_sq + 0.57 * lp_gr).astype(np.float32)
+
+
+def _blend_oof_cand_heads_slsqp(
+    head_logits_list: Sequence[np.ndarray],
+    gt_arrows: np.ndarray,
+    fold_of_step: np.ndarray,
+    eff_folds: int,
+) -> np.ndarray:
+    """Blend multiple OOF candidate head logit arrays via strictly fold-local SLSQP."""
+    if len(head_logits_list) == 1:
+        return head_logits_list[0]
+    n_tot = int(gt_arrows.shape[0])
+    n_heads = len(head_logits_list)
+    row_idx = np.arange(n_tot)
+    gt_probs_mat = np.empty((n_tot, n_heads), dtype=np.float32)
+    for h_i, lp in enumerate(head_logits_list):
+        lp_max = lp.max(axis=-1, keepdims=True)
+        lse = lp_max[:, 0] + np.log(np.maximum(np.exp(lp - lp_max).sum(axis=-1), 1e-12))
+        gt_probs_mat[:, h_i] = np.exp(lp[row_idx, gt_arrows] - lse)
+
+    out_lp_all = np.empty_like(head_logits_list[0])
+    for fold_idx in range(eff_folds):
+        tr_m = fold_of_step != fold_idx
+        va_m = fold_of_step == fold_idx
+        if not np.any(va_m):
+            continue
+        if np.any(tr_m):
+            w_fold = _fit_fold_slsqp_weights(gt_probs_mat[tr_m])
+        else:
+            w_fold = np.full((n_heads,), 1.0 / float(n_heads), dtype=np.float32)
+        p_mix = np.zeros(
+            (int(np.count_nonzero(va_m)), constants.N_ARROW_CLASSES), dtype=np.float32
+        )
+        for h_i, lp in enumerate(head_logits_list):
+            w_h = float(w_fold[h_i])
+            if w_h > 0.0:
+                p_mix += w_h * _logits_to_probs(lp[va_m])
+        out_lp_all[va_m] = np.log(np.clip(p_mix, 1e-12, 1.0)).astype(np.float32)
+    return out_lp_all
 
 
 def _apply_oof_top16_cand_stacker(
@@ -2647,6 +2767,8 @@ def _apply_oof_top16_cand_stacker(
     dataset_config: config.SelectionDatasetConfig | None = None,
     cand_v3: bool = False,
     cand_weighted_family_feats: bool = False,
+    cand_regime_feats: bool = False,
+    cand_slsqp_heads: bool = False,
     model_families: Sequence[str] | None = None,
     cand_mlp_hidden: int = 32,
     cand_mlp_epochs: int = 12,
@@ -2713,6 +2835,7 @@ def _apply_oof_top16_cand_stacker(
         dataset_config=dataset_config,
         top_k=top_k,
         cand_v3=cand_v3,
+        cand_regime_feats=cand_regime_feats,
         model_families=model_families,
         collect_family_ctx_out=fam_ctx if use_w_fam else None,
     )
@@ -2803,34 +2926,95 @@ def _apply_oof_top16_cand_stacker(
             fold_x_fn=fold_x_fn,
         )
 
+    def _run_hgb_heads() -> list[np.ndarray]:
+        if eff_hgb_mode == "newton_raw":
+            return [
+                _score_cand_stacker_hgb_oof(
+                    x_cand,
+                    top_idx,
+                    base_lp_all,
+                    gt_k,
+                    has_gt,
+                    fold_of_step,
+                    eff_folds,
+                    seed=base_seed,
+                    n_rounds=4 if cand_hgb_n_rounds is None else int(cand_hgb_n_rounds),
+                    max_iter=45
+                    if cand_hgb_max_iter is None
+                    else int(cand_hgb_max_iter),
+                    fold_x_fn=fold_x_fn,
+                )
+            ]
+        return _score_cand_stacker_hgb_cal_heads_oof(
+            x_cand,
+            top_idx,
+            base_lp_all,
+            gt_k,
+            has_gt,
+            fold_of_step,
+            song_of_step,
+            eff_folds,
+            hgb_mode=eff_hgb_mode,
+            seed=base_seed,
+            n_rounds=5 if cand_hgb_n_rounds is None else int(cand_hgb_n_rounds),
+            max_iter=45 if cand_hgb_max_iter is None else int(cand_hgb_max_iter),
+            fold_x_fn=fold_x_fn,
+        )
+
     if eff_mode == "lin":
         out_lp_all = _run_neural_variant(False, (base_seed,))
     elif eff_mode == "mlp":
         out_lp_all = _run_neural_variant(True, mlp_seeds)
     elif eff_mode == "hgb":
-        out_lp_all = _run_hgb_variant()
+        if cand_slsqp_heads and eff_hgb_mode == "dual_cal":
+            gt_arrows_all = np.concatenate(
+                [ch.arrow_codes for ch in ref_charts if ch.n_steps > 0]
+            )
+            out_lp_all = _blend_oof_cand_heads_slsqp(
+                _run_hgb_heads(), gt_arrows_all, fold_of_step, eff_folds
+            )
+        else:
+            out_lp_all = _run_hgb_variant()
     elif eff_mode == "blend":
         lp_lin = _run_neural_variant(False, (base_seed,))
         lp_mlp = _run_neural_variant(True, mlp_seeds)
-        p_blend = 0.35 * _logits_to_probs(lp_lin) + 0.65 * _logits_to_probs(lp_mlp)
-        out_lp_all = np.log(np.clip(p_blend, 1e-12, 1.0)).astype(np.float32)
+        if cand_slsqp_heads:
+            gt_arrows_all = np.concatenate(
+                [ch.arrow_codes for ch in ref_charts if ch.n_steps > 0]
+            )
+            out_lp_all = _blend_oof_cand_heads_slsqp(
+                [lp_lin, lp_mlp], gt_arrows_all, fold_of_step, eff_folds
+            )
+        else:
+            p_blend = 0.35 * _logits_to_probs(lp_lin) + 0.65 * _logits_to_probs(lp_mlp)
+            out_lp_all = np.log(np.clip(p_blend, 1e-12, 1.0)).astype(np.float32)
     else:
         lp_lin = _run_neural_variant(False, (base_seed,))
         lp_mlp = _run_neural_variant(True, mlp_seeds)
-        lp_hgb = _run_hgb_variant()
-        p_blend = 0.35 * _logits_to_probs(lp_lin) + 0.65 * _logits_to_probs(lp_mlp)
-        w_h = float(cand_hgb_weight)
-        if cand_hgb_geo:
-            lp_blend_norm = np.log(np.clip(p_blend, 1e-12, 1.0)).astype(np.float32)
-            out_lp_all = (
-                (1.0 - w_h) * lp_blend_norm + w_h * _logits_to_log_probs(lp_hgb)
-            ).astype(np.float32)
-            del lp_blend_norm
+        if cand_slsqp_heads:
+            gt_arrows_all = np.concatenate(
+                [ch.arrow_codes for ch in ref_charts if ch.n_steps > 0]
+            )
+            hgb_heads = _run_hgb_heads()
+            out_lp_all = _blend_oof_cand_heads_slsqp(
+                [lp_lin, lp_mlp, *hgb_heads], gt_arrows_all, fold_of_step, eff_folds
+            )
+            del lp_lin, lp_mlp, hgb_heads
         else:
-            p_mix = (1.0 - w_h) * p_blend + w_h * _logits_to_probs(lp_hgb)
-            out_lp_all = np.log(np.clip(p_mix, 1e-12, 1.0)).astype(np.float32)
-            del p_mix
-        del lp_lin, lp_mlp, lp_hgb, p_blend
+            lp_hgb = _run_hgb_variant()
+            p_blend = 0.35 * _logits_to_probs(lp_lin) + 0.65 * _logits_to_probs(lp_mlp)
+            w_h = float(cand_hgb_weight)
+            if cand_hgb_geo:
+                lp_blend_norm = np.log(np.clip(p_blend, 1e-12, 1.0)).astype(np.float32)
+                out_lp_all = (
+                    (1.0 - w_h) * lp_blend_norm + w_h * _logits_to_log_probs(lp_hgb)
+                ).astype(np.float32)
+                del lp_blend_norm
+            else:
+                p_mix = (1.0 - w_h) * p_blend + w_h * _logits_to_probs(lp_hgb)
+                out_lp_all = np.log(np.clip(p_mix, 1e-12, 1.0)).astype(np.float32)
+                del p_mix
+            del lp_lin, lp_mlp, lp_hgb, p_blend
 
     out_charts: list[np.ndarray] = []
     off = 0
@@ -3848,6 +4032,8 @@ def evaluate_oof_meta_router(
     top16_cand_hgb_mode: str = "newton_raw",
     top16_cand_hgb_weight: float = 0.20,
     top16_cand_hgb_geo: bool = False,
+    top16_cand_regime_feats: bool = False,
+    top16_cand_slsqp_heads: bool = False,
     model_families: Sequence[str] | None = None,
     slsqp_prior: bool = False,
     bias_l2_reg: float = 0.0,
@@ -4122,6 +4308,8 @@ def evaluate_oof_meta_router(
             dataset_config=dataset_config,
             cand_v3=bool(top16_cand_v3),
             cand_weighted_family_feats=bool(cand_weighted_family_feats),
+            cand_regime_feats=bool(top16_cand_regime_feats),
+            cand_slsqp_heads=bool(top16_cand_slsqp_heads),
             model_families=model_families,
             cand_mlp_hidden=int(top16_cand_mlp_hidden),
             cand_mlp_epochs=int(top16_cand_mlp_epochs),
@@ -4151,6 +4339,8 @@ def evaluate_oof_meta_router(
     report["top16_cand_hgb_mode"] = str(top16_cand_hgb_mode).strip().lower()
     report["top16_cand_hgb_weight"] = float(top16_cand_hgb_weight)
     report["top16_cand_hgb_geo"] = bool(top16_cand_hgb_geo)
+    report["top16_cand_regime_feats"] = bool(top16_cand_regime_feats)
+    report["top16_cand_slsqp_heads"] = bool(top16_cand_slsqp_heads)
     report["slsqp_prior"] = bool(slsqp_prior)
     report["bias_l2_reg"] = float(bias_l2_reg)
     report["hierarchical_families"] = bool(eff_hier)
@@ -4645,6 +4835,8 @@ def evaluate_selection_ensemble(
     top16_cand_hgb_mode: str = "newton_raw",
     top16_cand_hgb_weight: float = 0.20,
     top16_cand_hgb_geo: bool = False,
+    top16_cand_regime_feats: bool = False,
+    top16_cand_slsqp_heads: bool = False,
     eval_chart_batch_size: int = 16,
     ddcl_batch_size: int = 512,
 ) -> dict[str, Any]:
@@ -4931,6 +5123,8 @@ def evaluate_selection_ensemble(
                 dataset_config=feature_ds_cfg,
                 cand_v3=bool(top16_cand_v3),
                 cand_weighted_family_feats=bool(cand_weighted_family_feats),
+                cand_regime_feats=bool(top16_cand_regime_feats),
+                cand_slsqp_heads=bool(top16_cand_slsqp_heads),
                 model_families=report["model_types"],
                 cand_mlp_hidden=int(top16_cand_mlp_hidden),
                 cand_mlp_epochs=int(top16_cand_mlp_epochs),
@@ -4988,6 +5182,8 @@ def evaluate_selection_ensemble(
                 top16_cand_hgb_mode=eff_cand_hgb_mode,
                 top16_cand_hgb_weight=float(top16_cand_hgb_weight),
                 top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
+                top16_cand_regime_feats=bool(top16_cand_regime_feats),
+                top16_cand_slsqp_heads=bool(top16_cand_slsqp_heads),
                 model_families=report["model_types"],
                 slsqp_prior=bool(meta_router_slsqp_prior),
                 bias_l2_reg=float(meta_router_bias_l2),
@@ -5034,6 +5230,8 @@ def evaluate_selection_ensemble(
                 dataset_config=feature_ds_cfg,
                 cand_v3=bool(top16_cand_v3),
                 cand_weighted_family_feats=bool(cand_weighted_family_feats),
+                cand_regime_feats=bool(top16_cand_regime_feats),
+                cand_slsqp_heads=bool(top16_cand_slsqp_heads),
                 model_families=report["model_types"],
                 cand_mlp_hidden=int(top16_cand_mlp_hidden),
                 cand_mlp_epochs=int(top16_cand_mlp_epochs),
@@ -5091,6 +5289,8 @@ def evaluate_selection_ensemble(
                 top16_cand_hgb_mode=eff_cand_hgb_mode,
                 top16_cand_hgb_weight=float(top16_cand_hgb_weight),
                 top16_cand_hgb_geo=bool(top16_cand_hgb_geo),
+                top16_cand_regime_feats=bool(top16_cand_regime_feats),
+                top16_cand_slsqp_heads=bool(top16_cand_slsqp_heads),
                 model_families=report["model_types"],
                 slsqp_prior=bool(meta_router_slsqp_prior),
                 bias_l2_reg=float(meta_router_bias_l2),
@@ -5173,6 +5373,8 @@ def main(argv: list[str] | None = None) -> int:
         top16_cand_hgb_mode=args.top16_cand_hgb_mode,
         top16_cand_hgb_weight=args.top16_cand_hgb_weight,
         top16_cand_hgb_geo=bool(args.top16_cand_hgb_geo),
+        top16_cand_regime_feats=bool(args.top16_cand_regime_feats),
+        top16_cand_slsqp_heads=bool(args.top16_cand_slsqp_heads),
         eval_chart_batch_size=args.batch_size,
         ddcl_batch_size=args.ddcl_batch_size,
     )
