@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **279** logged runs (**251** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **280** logged runs (**252** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-74](EXP-20261201-74.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **`K4-ITGPT-384d-12L`** (`10.11M`, `kd_w=0.60`, `V5E1`) beat `512d/10L` (`0.9281`) `2×` faster? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` NLL (`0.9250`) & `45v` (`0.8316 / 0.6915`) RECS in `79.8s/ep` (`2.1×`, TPU-PASS `#1205`)** | **`K4-ITGPT-384d-12L-w60` (`V5E1`):** **`94v` `best` `0.9250 / 0.6703 / 0.6741 M`**, **`45v 0.8316 / 0.6915 (0.6938 M / 0.6071 H)`**; GPU FR queued |
 | [EXP-20261201-73](EXP-20261201-73.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **PR #31** **`K4-GLA-Cross4-384d-11L-c32-KDv6`** (`10.61M`, `L4`) beat pure `K4-GLA` (`0.9385`)? | **Strongly Supported & Promoted — ALL-TIME `GLA` HOLD (`0.5773`), `49v` JUMP (`0.4056`), & `KDv6` NLL (`0.9318`) RECS (`FRu 13v`; PASS `#1203`)** | **`K4-GLA-Cross4-KDv6` (`L4`, `37.1s/ep`):** **`94v` `0.9318 / 0.6678 / 0.6698 M / 0.5773 H`**, **`49v 0.9965 / 0.6550 / 0.4056 J`**, `45v 0.8426 / 0.6859`, **`FRu 13v / FRc 0v`** |
 | [EXP-20261201-72](EXP-20261201-72.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **`D13b-XL-Ctx320-s16-K4Eq-KDv6-w55`** (`8.57M`, `T4`, PR #29) lift `45v`/grounding? | **Completed & Verified — ALL-TIME `DDCL-XL 45v` HOLD (`0.6207`) + `PR #29` `20.7s/ep` `T4` (`FRc 0v`; PASS `#1187`)** | **`D13b-XL-s16-w55` (`T4`):** **`94v` K4 `0.9073 / 0.6726 / 0.6749 M`**, `49v 0.9724 / 0.6592`, **`45v 0.8191 / 0.6908 / 0.6207 H`**, **`FRc 0v`** |
 | [EXP-20261201-71](EXP-20261201-71.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **`K4-ITGPT-512d-10L-Ctx512-KDv6`** (`13.14M`, `A100`, `20.7s/ep`) beat `ctx=256` (`0.9281`)? | **Completed & Verified (`20.7s/ep` `~8×` vs `V5E1`, `FRu 19v / FRc 0v`, `0.9419 K4`; PASS `#1184`)** | **`K4-ITGPT-512d-10L-Ctx512` (`A100`):** **`94v` `best` `0.9419 / 0.6643`**, **`acc 0.6664 / 0.6706 M / 0.3957 J`**, `49v 1.0083`, `45v 0.8509 / 0.6854`, **`FRu 19v / FRc 0v`** |
