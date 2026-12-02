@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **280** logged runs (**252** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **281** logged runs (**253** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-75](EXP-20261201-75.md) | `model` + `train` + `scale` + `distill` + `perf` | Does 7th family **`K4-DDCL-2048u-Ctx384-KDv6`** (`8.76M`, `A100`) break `0.900` in 1 pass? | **Strongly Supported & Promoted — ALL-TIME SINGLE-PASS NLL (`0.8949`) & `45v` NLL (`0.8015 / 0.6221 H`) AT `8.76M` (`FRu 8v`; PASS `#1212`)** | **`K4-DDCL-2048u-KDv6` (`A100`, `20.3s/ep`):** **`94v` `0.8949 / 0.6756 / 0.6783 M`**, `49v 0.9640 / 0.6614`, **`45v 0.8015 / 0.6963 (0.6979 M / 0.6221 H)`**, **`FRu 8v / FRc 0v`** |
 | [EXP-20261201-74](EXP-20261201-74.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **`K4-ITGPT-384d-12L`** (`10.11M`, `kd_w=0.60`, `V5E1`) beat `512d/10L` (`0.9281`) `2×` faster? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` NLL (`0.9250`) & `45v` (`0.8316 / 0.6915`) RECS in `79.8s/ep` (`2.1×`, TPU-PASS `#1205`)** | **`K4-ITGPT-384d-12L-w60` (`V5E1`):** **`94v` `best` `0.9250 / 0.6703 / 0.6741 M`**, **`45v 0.8316 / 0.6915 (0.6938 M / 0.6071 H)`**; GPU FR queued |
 | [EXP-20261201-73](EXP-20261201-73.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **PR #31** **`K4-GLA-Cross4-384d-11L-c32-KDv6`** (`10.61M`, `L4`) beat pure `K4-GLA` (`0.9385`)? | **Strongly Supported & Promoted — ALL-TIME `GLA` HOLD (`0.5773`), `49v` JUMP (`0.4056`), & `KDv6` NLL (`0.9318`) RECS (`FRu 13v`; PASS `#1203`)** | **`K4-GLA-Cross4-KDv6` (`L4`, `37.1s/ep`):** **`94v` `0.9318 / 0.6678 / 0.6698 M / 0.5773 H`**, **`49v 0.9965 / 0.6550 / 0.4056 J`**, `45v 0.8426 / 0.6859`, **`FRu 13v / FRc 0v`** |
 | [EXP-20261201-72](EXP-20261201-72.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **`D13b-XL-Ctx320-s16-K4Eq-KDv6-w55`** (`8.57M`, `T4`, PR #29) lift `45v`/grounding? | **Completed & Verified — ALL-TIME `DDCL-XL 45v` HOLD (`0.6207`) + `PR #29` `20.7s/ep` `T4` (`FRc 0v`; PASS `#1187`)** | **`D13b-XL-s16-w55` (`T4`):** **`94v` K4 `0.9073 / 0.6726 / 0.6749 M`**, `49v 0.9724 / 0.6592`, **`45v 0.8191 / 0.6908 / 0.6207 H`**, **`FRc 0v`** |
