@@ -110,6 +110,7 @@ extraPaths = ["scripts", "src"]
 typeCheckingMode = "basic"
 reportMissingImports = true
 reportMissingTypeStubs = false
+reportPrivateImportUsage = false
 
 [tool.mypy]
 mypy_path = "scripts"

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import os
 import subprocess
 import sys
@@ -42,55 +41,125 @@ def find_code_changes_without_tests(changed_paths: Sequence[str]) -> list[str]:
     return [] if has_test_change else code_paths
 
 
-def git_changed_paths(root: Path) -> list[str]:
-    """Collect modified, added, renamed, and untracked paths via ``git status``.
+def git_changed_paths(root: Path, *, diff_base: str | None = None) -> list[str]:
+    """Collect modified, added, renamed, and untracked paths via ``git``.
 
     Args:
         root: Repository root directory.
+        diff_base: Optional base git ref (for example ``origin/master``) to
+            also include committed changes in ``<diff_base>...HEAD``.
 
     Returns:
-        List of repo-relative paths excluding pure deletions (or empty list if
-        ``git`` is unavailable or exits non-zero).
+        Deduplicated list of repo-relative paths excluding pure deletions (or
+        empty list if ``git`` is unavailable or exits non-zero).
     """
     completed = subprocess.run(
         ["git", "status", "--porcelain", "-uall"],
         cwd=root,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         check=False,
     )
-    if completed.returncode != 0:
-        return []
+    seen: set[str] = set()
     paths: list[str] = []
-    for raw_line in completed.stdout.splitlines():
-        if len(raw_line) < 4:
-            continue
-        status = raw_line[:2]
-        if status.strip() == "D":
-            continue
-        path_part = raw_line[3:].strip()
-        if " -> " in path_part:
-            path_part = path_part.split(" -> ", 1)[1].strip()
-        path_part = path_part.strip('"')
-        if path_part:
-            paths.append(path_part)
+    if completed.returncode == 0:
+        for raw_line in completed.stdout.splitlines():
+            if len(raw_line) < 4:
+                continue
+            status = raw_line[:2]
+            if status.strip() == "D":
+                continue
+            path_part = raw_line[3:].strip()
+            if " -> " in path_part:
+                path_part = path_part.split(" -> ", 1)[1].strip()
+            path_part = path_part.strip('"')
+            if path_part and path_part not in seen:
+                seen.add(path_part)
+                paths.append(path_part)
+
+    if diff_base:
+        diff_proc = subprocess.run(
+            ["git", "diff", "--name-only", "--diff-filter=ACMR", f"{diff_base}...HEAD"],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if diff_proc.returncode == 0:
+            for raw_line in diff_proc.stdout.splitlines():
+                cleaned = raw_line.strip().strip('"')
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    paths.append(cleaned)
     return paths
 
 
 def _default_python(root: Path) -> Path:
-    candidates = (
-        root / "venv" / "Scripts" / "python.exe",
-        root / "venv" / "bin" / "python",
-    )
+    """Resolve the best local Python executable for the current host OS.
+
+    On Windows, prefers ``venv/Scripts/python.exe``. On Linux/WSL/macOS, never
+    picks a Windows ``.exe`` and instead checks ``venv/bin/python``,
+    ``$STEPCOVNET_WSL_PYTHON``, and ``~/stepcovnet-venv-wsl/bin/python``.
+    """
+    if sys.platform == "win32":
+        win_py = root / "venv" / "Scripts" / "python.exe"
+        return win_py if win_py.is_file() else Path(sys.executable)
+
+    candidates: list[Path] = [root / "venv" / "bin" / "python"]
+    env_wsl = os.environ.get("STEPCOVNET_WSL_PYTHON", "").strip()
+    if env_wsl:
+        candidates.append(Path(env_wsl))
+    candidates.append(Path.home() / "stepcovnet-venv-wsl" / "bin" / "python")
     for candidate in candidates:
         if candidate.is_file():
             return candidate
     return Path(sys.executable)
 
 
-def _run_step(label: str, command: list[str], *, cwd: Path) -> None:
+def _has_module(python: Path, module_name: str) -> bool:
+    """Check whether ``module_name`` is importable in the target ``python``."""
+    completed = subprocess.run(
+        [
+            str(python),
+            "-c",
+            f"import importlib.util, sys; sys.exit(0 if importlib.util.find_spec({module_name!r}) else 1)",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+    )
+    return completed.returncode == 0
+
+
+def _build_step_env(*, for_tests: bool, allow_gpu: bool) -> dict[str, str]:
+    """Build subprocess env mirroring GitHub Actions CPU CI unless GPU opted in."""
+    env = os.environ.copy()
+    if sys.platform != "win32":
+        env["STEPCOVNET_WSL_GPU_ENV"] = "1"
+        env["STEPCOVNET_IN_WSL"] = "1"
+    if for_tests and not allow_gpu:
+        # Mirror CPU-only ubuntu-latest CI and keep pytest -n auto workers off local VRAM.
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    return env
+
+
+def _run_step(
+    label: str,
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+) -> None:
     print(f"=== {label} ===", flush=True)
-    completed = subprocess.run(command, cwd=cwd, check=False)
+    completed = subprocess.run(
+        command,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
     if completed.returncode != 0:
         raise SystemExit(completed.returncode)
 
@@ -102,7 +171,8 @@ def main(argv: list[str] | None = None) -> None:
         argv: Optional CLI argument list (defaults to ``sys.argv[1:]``).
 
     Raises:
-        SystemExit: If the test-diff gate or any enabled check fails.
+        SystemExit: If the test-diff gate, interpreter pre-flight, or any
+            enabled check fails.
     """
     parser = argparse.ArgumentParser(
         description="Mirror GitHub Actions Pre-Submit Checks locally."
@@ -111,6 +181,11 @@ def main(argv: list[str] | None = None) -> None:
         "--fast",
         action="store_true",
         help="Static checks only (ruff check, ruff format --check, pyright).",
+    )
+    parser.add_argument(
+        "--python",
+        default=None,
+        help="Explicit Python executable path (overrides auto-detection).",
     )
     parser.add_argument(
         "--skip-install",
@@ -130,7 +205,34 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--skip-tests",
         action="store_true",
-        help="Skip pytest tests/ --cov-report=xml",
+        help="Skip pytest tests/",
+    )
+    parser.add_argument(
+        "--tests",
+        nargs="+",
+        default=None,
+        help="Optional test file or directory paths instead of running all of tests/.",
+    )
+    parser.add_argument(
+        "-k",
+        dest="test_expr",
+        default=None,
+        help="Optional pytest -k filter expression passed through to pytest.",
+    )
+    parser.add_argument(
+        "--no-cov",
+        action="store_true",
+        help="Pass --no-cov to pytest (faster iteration and matches Python 3.14 CI).",
+    )
+    parser.add_argument(
+        "--allow-gpu",
+        action="store_true",
+        help="Keep CUDA visible during tests instead of mirroring CPU-only CI.",
+    )
+    parser.add_argument(
+        "--diff-base",
+        default=None,
+        help="Optional git ref (e.g. origin/master) included in test-diff checks.",
     )
     parser.add_argument(
         "--skip-nbmake",
@@ -155,10 +257,14 @@ def main(argv: list[str] | None = None) -> None:
 
     root = _repo_root()
     os.chdir(root)
-    python = _default_python(root)
+    python = Path(args.python) if args.python else _default_python(root)
+    base_env = _build_step_env(for_tests=False, allow_gpu=bool(args.allow_gpu))
+    test_env = _build_step_env(for_tests=True, allow_gpu=bool(args.allow_gpu))
 
     if not args.skip_test_diff_check:
-        uncovered = find_code_changes_without_tests(git_changed_paths(root))
+        uncovered = find_code_changes_without_tests(
+            git_changed_paths(root, diff_base=args.diff_base)
+        )
         if uncovered:
             listed = ", ".join(uncovered)
             print(
@@ -176,6 +282,7 @@ def main(argv: list[str] | None = None) -> None:
             "Install dependencies",
             [str(python), "-m", "pip", "install", "-e", ".[dev]"],
             cwd=root,
+            env=base_env,
         )
 
     if not args.skip_ruff:
@@ -183,11 +290,13 @@ def main(argv: list[str] | None = None) -> None:
             "Ruff check (ruff check .)",
             [str(python), "-m", "ruff", "check", "."],
             cwd=root,
+            env=base_env,
         )
         _run_step(
             "Ruff format check (ruff format --check .)",
             [str(python), "-m", "ruff", "format", "--check", "."],
             cwd=root,
+            env=base_env,
         )
 
     if not args.skip_pyright:
@@ -195,24 +304,60 @@ def main(argv: list[str] | None = None) -> None:
             "Pyright type check",
             [str(python), "-m", "pyright", "--pythonpath", str(python)],
             cwd=root,
+            env=base_env,
         )
 
     if not args.skip_tests:
+        missing = [mod for mod in ("pytest", "torch") if not _has_module(python, mod)]
+        if missing:
+            print(
+                f"Error: {python} is missing {', '.join(missing)} required for CI-parity "
+                "unit tests.\nRun via ~/stepcovnet-venv-wsl/bin/python (after "
+                "`bash scripts/wsl_ensure_env.sh`) or pass `--python <path>` so PyTorch "
+                "tests are never silently skipped.",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise SystemExit(1)
+        has_xdist = _has_module(python, "xdist")
+        test_targets = list(args.tests) if args.tests else ["tests/"]
         pytest_cmd = [str(python), "-m", "pytest"]
-        if importlib.util.find_spec("xdist") is not None:
+        if has_xdist and not args.tests:
             pytest_cmd.extend(["-n", "auto"])
-        pytest_cmd.extend(["tests/", "--cov-report=term", "--cov-report=xml"])
+        elif not has_xdist and not args.tests:
+            print(
+                "[warn] pytest-xdist not installed; running single-process (install pytest-xdist for CI -n auto parity).",
+                file=sys.stderr,
+                flush=True,
+            )
+        pytest_cmd.extend(test_targets)
+        if args.test_expr:
+            pytest_cmd.extend(["-k", str(args.test_expr)])
+        if args.no_cov:
+            pytest_cmd.append("--no-cov")
+        else:
+            pytest_cmd.extend(["--cov-report=term", "--cov-report=xml"])
         _run_step(
-            "Unit tests (pytest tests/ --cov-report=term --cov-report=xml)",
+            f"Unit tests ({' '.join(test_targets)})",
             pytest_cmd,
             cwd=root,
+            env=test_env,
         )
 
     if not args.skip_nbmake:
+        if not _has_module(python, "nbmake"):
+            print(
+                f"Error: {python} is missing nbmake required for notebook tests "
+                "(pass --skip-nbmake to skip).",
+                file=sys.stderr,
+                flush=True,
+            )
+            raise SystemExit(1)
         _run_step(
             "Notebook tests (pytest --nbmake notebooks --no-cov)",
             [str(python), "-m", "pytest", "--nbmake", "notebooks", "--no-cov"],
             cwd=root,
+            env=test_env,
         )
 
     if args.codacy:
@@ -231,6 +376,7 @@ def main(argv: list[str] | None = None) -> None:
                     "bash <(curl -Ls https://coverage.codacy.com/get.sh) report -r coverage.xml",
                 ],
                 cwd=root,
+                env=base_env,
             )
 
     print("Pre-submit checks passed.", flush=True)

@@ -124,6 +124,20 @@ def resolve_repo_and_sha(repo: str | None, sha: str | None) -> tuple[str, str]:
     return resolved_repo, resolved_sha
 
 
+def _build_github_headers(*, token: str | None, accept: str) -> dict[str, str]:
+    headers = {
+        "Accept": accept,
+        "User-Agent": "stepcovnet-check-github-ci",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    auth_token = (
+        token or os.environ.get("GITHUB_TOKEN", "") or os.environ.get("GH_TOKEN", "")
+    ).strip()
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token}"
+    return headers
+
+
 def fetch_github_json(
     url: str,
     *,
@@ -145,17 +159,13 @@ def fetch_github_json(
         urllib.error.URLError: On network or HTTP error status.
         TimeoutError: If the request exceeds ``timeout``.
     """
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "stepcovnet-check-github-ci",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    auth_token = (
-        token or os.environ.get("GITHUB_TOKEN", "") or os.environ.get("GH_TOKEN", "")
-    ).strip()
-    if auth_token:
-        headers["Authorization"] = f"Bearer {auth_token}"
-    req = urllib.request.Request(url, headers=headers, method="GET")
+    req = urllib.request.Request(
+        url,
+        headers=_build_github_headers(
+            token=token, accept="application/vnd.github+json"
+        ),
+        method="GET",
+    )
     with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     if not isinstance(payload, dict):
@@ -163,6 +173,78 @@ def fetch_github_json(
             f"Expected JSON object from {url}, got {type(payload).__name__}"
         )
     return payload
+
+
+def fetch_github_annotations(
+    url: str,
+    *,
+    timeout: float = 15.0,
+    token: str | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch check-run annotation entries (JSON array) from GitHub REST API."""
+    req = urllib.request.Request(
+        url,
+        headers=_build_github_headers(
+            token=token, accept="application/vnd.github+json"
+        ),
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(payload, list):
+        raise ValueError(f"Expected JSON list from {url}, got {type(payload).__name__}")
+    return [item for item in payload if isinstance(item, dict)]
+
+
+def fetch_github_text(
+    url: str,
+    *,
+    timeout: float = 15.0,
+    token: str | None = None,
+) -> str:
+    """Fetch raw text content (such as job logs when authorized) from GitHub."""
+    req = urllib.request.Request(
+        url,
+        headers=_build_github_headers(
+            token=token, accept="application/vnd.github+json"
+        ),
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _filter_failure_annotations(
+    annotations: collections.abc.Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Keep actionable annotations and drop generic exit-code noise when specifics exist."""
+    parsed: list[dict[str, Any]] = []
+    for item in annotations:
+        path = str(item.get("path") or "")
+        title = str(item.get("title") or "")
+        message = " ".join(str(item.get("message") or "").split())
+        start_line = item.get("start_line")
+        line_val = (
+            int(start_line) if isinstance(start_line, int) and start_line > 0 else None
+        )
+        parsed.append(
+            {
+                "path": path,
+                "start_line": line_val,
+                "title": title,
+                "message": message,
+            }
+        )
+    specific = [
+        a
+        for a in parsed
+        if not (
+            a["path"] == ".github"
+            and a["title"] == ""
+            and a["message"].startswith("Process completed with exit code ")
+        )
+    ]
+    return specific or parsed
 
 
 def _select_latest_runs_per_workflow(
@@ -196,8 +278,14 @@ def _summarize_run_jobs(
     http_timeout: float,
     token: str | None,
     fetcher: collections.abc.Callable[..., dict[str, Any]],
+    annotations_fetcher: collections.abc.Callable[..., list[dict[str, Any]]]
+    | None = None,
+    log_fetcher: collections.abc.Callable[..., str] | None = None,
+    include_annotations: bool = True,
+    include_logs: bool = False,
+    log_lines: int = 60,
 ) -> list[dict[str, Any]]:
-    """Fetch and summarize per-job status and failed steps for one workflow run.
+    """Fetch and summarize per-job status, failed steps, and annotations.
 
     Args:
         run: GitHub workflow run dictionary.
@@ -205,6 +293,11 @@ def _summarize_run_jobs(
         http_timeout: Per-request HTTP timeout in seconds.
         token: Optional GitHub API bearer token.
         fetcher: Callable matching ``fetch_github_json``.
+        annotations_fetcher: Callable matching ``fetch_github_annotations``.
+        log_fetcher: Callable matching ``fetch_github_text``.
+        include_annotations: Fetch check-run annotations for failed jobs.
+        include_logs: Fetch failed job log tails when auth token is set.
+        log_lines: Maximum trailing lines per failed job when ``include_logs=True``.
 
     Returns:
         List of summarized job dictionaries.
@@ -214,21 +307,70 @@ def _summarize_run_jobs(
         or f"https://api.github.com/repos/{repo}/actions/runs/{run.get('id')}/jobs"
     )
     jobs_payload = fetcher(jobs_url, timeout=http_timeout, token=token)
+    resolved_ann_fetcher = (
+        fetch_github_annotations if annotations_fetcher is None else annotations_fetcher
+    )
+    resolved_log_fetcher = fetch_github_text if log_fetcher is None else log_fetcher
+    auth_token = (
+        token or os.environ.get("GITHUB_TOKEN", "") or os.environ.get("GH_TOKEN", "")
+    ).strip()
+
     summarized: list[dict[str, Any]] = []
     for job in jobs_payload.get("jobs", []):
+        job_id = int(job.get("id") or 0)
+        conclusion = job.get("conclusion")
         failed_steps = [
             str(step.get("name") or "<unnamed step>")
             for step in job.get("steps", [])
             if step.get("conclusion") not in (None, "success", "skipped")
         ]
-        summarized.append(
-            {
-                "name": str(job.get("name") or ""),
-                "status": str(job.get("status") or ""),
-                "conclusion": job.get("conclusion"),
-                "failed_steps": failed_steps,
-            }
-        )
+        job_entry: dict[str, Any] = {
+            "id": job_id,
+            "name": str(job.get("name") or ""),
+            "status": str(job.get("status") or ""),
+            "conclusion": conclusion,
+            "failed_steps": failed_steps,
+        }
+        if include_annotations and conclusion in _FAILURE_CONCLUSIONS and job_id > 0:
+            ann_url = (
+                f"https://api.github.com/repos/{repo}/check-runs/{job_id}/annotations"
+                "?per_page=30"
+            )
+            try:
+                raw_anns = resolved_ann_fetcher(
+                    ann_url, timeout=http_timeout, token=token
+                )
+                anns = _filter_failure_annotations(raw_anns)
+            except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+                anns = []
+            if anns:
+                job_entry["annotations"] = anns
+
+        if include_logs and conclusion in _FAILURE_CONCLUSIONS and job_id > 0:
+            if not auth_token and log_fetcher is None:
+                job_entry["log_note"] = (
+                    "Set GITHUB_TOKEN or GH_TOKEN to download full Actions job logs."
+                )
+            else:
+                log_url = (
+                    f"https://api.github.com/repos/{repo}/actions/jobs/{job_id}/logs"
+                )
+                try:
+                    raw_log = resolved_log_fetcher(
+                        log_url, timeout=http_timeout, token=token
+                    )
+                    tail = raw_log.splitlines()[-max(1, int(log_lines)) :]
+                    if tail:
+                        job_entry["log_tail"] = tail
+                except (
+                    urllib.error.URLError,
+                    TimeoutError,
+                    OSError,
+                    ValueError,
+                ) as exc:
+                    job_entry["log_note"] = f"Unable to fetch job logs: {exc}"
+
+        summarized.append(job_entry)
     return summarized
 
 
@@ -242,6 +384,12 @@ def inspect_ci_status(
     http_timeout: float = 15.0,
     token: str | None = None,
     fetcher: collections.abc.Callable[..., dict[str, Any]] | None = None,
+    annotations_fetcher: collections.abc.Callable[..., list[dict[str, Any]]]
+    | None = None,
+    log_fetcher: collections.abc.Callable[..., str] | None = None,
+    include_annotations: bool = True,
+    include_logs: bool = False,
+    log_lines: int = 60,
 ) -> dict[str, Any]:
     """Query GitHub Actions runs and jobs for ``sha`` and compute status code.
 
@@ -254,6 +402,12 @@ def inspect_ci_status(
         http_timeout: Per-request HTTP timeout in seconds.
         token: Optional GitHub API bearer token.
         fetcher: JSON fetch callable matching :func:`fetch_github_json`.
+        annotations_fetcher: List fetch callable matching
+            :func:`fetch_github_annotations`.
+        log_fetcher: Text fetch callable matching :func:`fetch_github_text`.
+        include_annotations: Fetch check-run annotations on failed jobs.
+        include_logs: Fetch failed job log tails when token is available.
+        log_lines: Trailing line cap for ``include_logs=True``.
 
     Returns:
         Structured CI status report containing ``repo``, ``sha``, ``state``,
@@ -296,6 +450,11 @@ def inspect_ci_status(
             http_timeout=http_timeout,
             token=token,
             fetcher=resolved_fetcher,
+            annotations_fetcher=annotations_fetcher,
+            log_fetcher=log_fetcher,
+            include_annotations=include_annotations,
+            include_logs=include_logs,
+            log_lines=log_lines,
         )
         run_status = str(run.get("status") or "")
         run_conclusion = run.get("conclusion")
@@ -374,6 +533,17 @@ def format_status_report(report: dict[str, Any]) -> str:
                 else ""
             )
             lines.append(f"    - {job['name']}: {job['status']}/{j_concl}{extra}")
+            for ann in (job.get("annotations") or [])[:10]:
+                loc = ann.get("path") or ""
+                if loc and ann.get("start_line"):
+                    loc = f"{loc}:{ann['start_line']}"
+                title = f"[{ann['title']}] " if ann.get("title") else ""
+                loc_prefix = f"{loc} - " if loc else ""
+                lines.append(f"      * {title}{loc_prefix}{ann.get('message', '')}")
+            if job.get("log_note"):
+                lines.append(f"      [logs] {job['log_note']}")
+            for log_line in job.get("log_tail") or []:
+                lines.append(f"      | {log_line}")
     return "\n".join(lines)
 
 
@@ -429,6 +599,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="HTTP request timeout in seconds per GitHub API call (default: 15.0).",
     )
     parser.add_argument(
+        "--logs",
+        action="store_true",
+        default=False,
+        help="Include failed job log tails when GITHUB_TOKEN/GH_TOKEN is set.",
+    )
+    parser.add_argument(
+        "--log-lines",
+        type=int,
+        default=60,
+        help="Number of trailing lines per failed job with --logs (default: 60).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         default=False,
@@ -460,6 +642,9 @@ def run_check(
     argv: collections.abc.Sequence[str] | None = None,
     *,
     fetcher: collections.abc.Callable[..., dict[str, Any]] | None = None,
+    annotations_fetcher: collections.abc.Callable[..., list[dict[str, Any]]]
+    | None = None,
+    log_fetcher: collections.abc.Callable[..., str] | None = None,
     sleep_fn: collections.abc.Callable[[float], None] | None = None,
     clock_fn: collections.abc.Callable[[], float] | None = None,
 ) -> int:
@@ -468,6 +653,10 @@ def run_check(
     Args:
         argv: Optional CLI argument list.
         fetcher: JSON fetch callable matching :func:`fetch_github_json`.
+        annotations_fetcher: Optional list fetch callable matching
+            :func:`fetch_github_annotations`.
+        log_fetcher: Optional text fetch callable matching
+            :func:`fetch_github_text`.
         sleep_fn: Sleep callable used in ``--wait`` polling loops.
         clock_fn: Monotonic clock callable used for ``--wait`` deadlines.
 
@@ -496,6 +685,10 @@ def run_check(
                 all_workflows=bool(args.all_workflows),
                 http_timeout=float(args.http_timeout),
                 fetcher=resolved_fetcher,
+                annotations_fetcher=annotations_fetcher,
+                log_fetcher=log_fetcher,
+                include_logs=bool(args.logs),
+                log_lines=int(args.log_lines),
             )
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             print(f"[github ci] error: {exc}", file=sys.stderr, flush=True)

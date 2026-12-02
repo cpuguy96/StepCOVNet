@@ -121,6 +121,98 @@ class PreSubmitTest(unittest.TestCase):
         ):
             pre_submit.main([*base_argv, "--skip-test-diff-check"])
 
+    def test_default_python_never_picks_exe_on_linux_and_build_step_env(self) -> None:
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_py = root / "venv" / "Scripts" / "python.exe"
+            win_py.parent.mkdir(parents=True)
+            win_py.write_text("", encoding="utf-8")
+            wsl_py = root / "wsl_venv" / "bin" / "python"
+            wsl_py.parent.mkdir(parents=True)
+            wsl_py.write_text("", encoding="utf-8")
+
+            with (
+                mock.patch.object(pre_submit.sys, "platform", "linux"),
+                mock.patch.dict(
+                    os.environ,
+                    {"STEPCOVNET_WSL_PYTHON": str(wsl_py)},
+                    clear=False,
+                ),
+            ):
+                self.assertEqual(pre_submit._default_python(root), wsl_py)
+                env_tests = pre_submit._build_step_env(for_tests=True, allow_gpu=False)
+                self.assertEqual(env_tests["CUDA_VISIBLE_DEVICES"], "")
+                self.assertEqual(env_tests["STEPCOVNET_WSL_GPU_ENV"], "1")
+                self.assertEqual(env_tests["STEPCOVNET_IN_WSL"], "1")
+
+            with mock.patch.object(pre_submit.sys, "platform", "win32"):
+                self.assertEqual(pre_submit._default_python(root), win_py)
+
+    def test_targeted_tests_flags_and_missing_torch_guard(self) -> None:
+        seen_cmds: list[list[str]] = []
+
+        def _fake_run_step(label, cmd, *, cwd, env=None):
+            del label, cwd, env
+            seen_cmds.append(cmd)
+
+        with (
+            mock.patch.object(
+                pre_submit,
+                "_has_module",
+                side_effect=lambda _py, mod: mod != "torch",
+            ),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            pre_submit.main(
+                [
+                    "--skip-install",
+                    "--skip-ruff",
+                    "--skip-pyright",
+                    "--skip-nbmake",
+                    "--skip-test-diff-check",
+                    "--tests",
+                    "tests/pre_submit_test.py",
+                ]
+            )
+        self.assertEqual(ctx.exception.code, 1)
+
+        with (
+            mock.patch.object(pre_submit, "_has_module", return_value=True),
+            mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
+        ):
+            pre_submit.main(
+                [
+                    "--skip-install",
+                    "--skip-ruff",
+                    "--skip-pyright",
+                    "--skip-nbmake",
+                    "--skip-test-diff-check",
+                    "--tests",
+                    "tests/pre_submit_test.py",
+                    "-k",
+                    "test_default_python",
+                    "--no-cov",
+                    "--python",
+                    "/usr/bin/python3",
+                ]
+            )
+        self.assertEqual(len(seen_cmds), 1)
+        self.assertEqual(
+            seen_cmds[0],
+            [
+                "/usr/bin/python3",
+                "-m",
+                "pytest",
+                "tests/pre_submit_test.py",
+                "-k",
+                "test_default_python",
+                "--no-cov",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

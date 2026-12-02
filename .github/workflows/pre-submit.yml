@@ -39,27 +39,37 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Ruff check
-        run: ruff check .
+        run: ruff check --output-format=github .
 
       - name: Ruff format check
         run: ruff format --check .
 
       - name: Pyright type check
-        run: pyright --pythonpath "$(which python)"
+        run: |
+          pyright --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true
+          python scripts/ci_annotations.py pyright "${RUNNER_TEMP}/pyright.json"
 
       - name: Run Unit Tests
         run: |
           # Run full test suite in parallel across workers (including slow tests);
           # only Python 3.13 uploads coverage.xml to Codacy, so skip coverage on 3.14.
           if [[ "${{ matrix.python-version }}" == "3.13" ]]; then
-            pytest -n auto tests/ --cov-report=term --cov-report=xml
+            pytest -n auto tests/ --cov-report=term --cov-report=xml --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
           else
-            pytest -n auto --no-cov tests/
+            pytest -n auto --no-cov tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
           fi
+
+      - name: Emit Unit Test Failure Annotations
+        if: failure()
+        run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/pytest-junit.xml"
 
       - name: Test Jupyter Notebooks
         run: |
-          pytest --nbmake notebooks --no-cov
+          pytest --nbmake notebooks --no-cov --junitxml="${RUNNER_TEMP}/nbmake-junit.xml" -o junit_family=xunit2
+
+      - name: Emit Notebook Failure Annotations
+        if: failure()
+        run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/nbmake-junit.xml"
 
       - name: Send coverage to Codacy
         if: matrix.python-version == '3.13'

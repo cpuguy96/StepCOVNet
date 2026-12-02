@@ -9,9 +9,9 @@ trigger: model_decision
 
 | Environment | Executable & usage | Notes |
 | ----------- | ------------------ | ----- |
-| **Native Windows CPU** (`pytest`, lint, CPU scripts) | `venv\Scripts\python.exe` from **repo root** | Never use bare `python`, `pytest`, or `pip` from PATH. |
+| **Native Windows CPU** (`pytest` non-torch, docs, lint, CPU scripts) | `venv\Scripts\python.exe` from **repo root** | Never use bare `python`, `pytest`, or `pip` from PATH. Has no `torch` (`pre_submit.py` blocks `--skip-tests`-off runs without `torch`). |
 | **Windows → WSL CUDA** | `venv\Scripts\python.exe scripts/<script>.py` | Scripts with `wsl_gpu` auto-dispatch to WSL and translate the current clone path. Never set `STEPCOVNET_NO_WSL=1` for training, eval, or MERT (silently forces CPU). |
-| **Direct WSL CUDA** | `"${STEPCOVNET_WSL_PYTHON:-$HOME/stepcovnet-venv-wsl/bin/python}"` | Run `bash scripts/wsl_ensure_env.sh` + `source scripts/wsl_gpu_env.sh` and `export STEPCOVNET_IN_WSL=1`. Do not nest another `wsl` call. |
+| **Direct WSL CUDA & Full CI Mirror** | `"${STEPCOVNET_WSL_PYTHON:-$HOME/stepcovnet-venv-wsl/bin/python}"` | Has both CUDA `torch` AND `[dev]` (`pytest`, `pytest-xdist`, `ruff`, `pyright`, `nbmake`); run `bash scripts/wsl_ensure_env.sh` + `source scripts/wsl_gpu_env.sh` and `export STEPCOVNET_IN_WSL=1`. Use this for `pre_submit.py` full-suite CI parity. |
 | **Linux / Cloud VM** | Activated project venv (or bootstrapped Python) | Run from repo root. |
 
 ## Portable paths & scratch hygiene

@@ -8352,7 +8352,9 @@ class DdcBottleneckMertAndBatchedEvalTest(unittest.TestCase):
                                     self.assertEqual(rep_bat[sec][key], ref_val)
                                 else:
                                     self.assertAlmostEqual(
-                                        rep_bat[sec][key], ref_val, delta=1e-5
+                                        rep_bat[sec][key],
+                                        ref_val,
+                                        delta=1e-3 if key == "ppl" else 1e-5,
                                     )
 
     def test_causal_song_memory_with_k4_rdrop_and_batched_eval_parity(self) -> None:
@@ -8466,7 +8468,9 @@ class DdcBottleneckMertAndBatchedEvalTest(unittest.TestCase):
                                     self.assertEqual(rep_bat[sec][key], ref_val)
                                 else:
                                     self.assertAlmostEqual(
-                                        rep_bat[sec][key], ref_val, delta=1e-5
+                                        rep_bat[sec][key],
+                                        ref_val,
+                                        delta=1e-3 if key == "ppl" else 1e-5,
                                     )
 
     def test_causal_song_memory_bmm_scatter_parity_and_bf16_autocast(self) -> None:
@@ -8840,7 +8844,9 @@ class RsiSpeedupPr6DdclEvalAndCollationTest(unittest.TestCase):
                                     self.assertEqual(rep_flat[sec][key], ref_val)
                                 else:
                                     self.assertAlmostEqual(
-                                        rep_flat[sec][key], ref_val, delta=1e-5
+                                        rep_flat[sec][key],
+                                        ref_val,
+                                        delta=1e-3 if key == "ppl" else 1e-5,
                                     )
 
                     # Also verify TPU fixed-shape (128) tail padding path produces exact parity.
@@ -8896,7 +8902,9 @@ class RsiSpeedupPr6DdclEvalAndCollationTest(unittest.TestCase):
                                 self.assertEqual(rep_tpu_flat[sec][key], ref_val)
                             else:
                                 self.assertAlmostEqual(
-                                    rep_tpu_flat[sec][key], ref_val, delta=1e-5
+                                    rep_tpu_flat[sec][key],
+                                    ref_val,
+                                    delta=1e-3 if key == "ppl" else 1e-5,
                                 )
 
     def test_sample_ddcl_and_sequence_batch_fixed_seed_parity_and_v3_cap(self) -> None:

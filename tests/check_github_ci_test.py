@@ -369,6 +369,94 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
         self.assertEqual(code, check_github_ci.EXIT_FAILURE)
         self.assertIn("Pyright type check", buf.getvalue())
 
+    def test_failed_job_fetches_annotations_and_filters_generic_noise(self):
+        sha_full = "b" * 40
+        runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        jobs_url = "https://api.github.com/repos/o/r/actions/runs/500/jobs"
+        ann_url = (
+            "https://api.github.com/repos/o/r/check-runs/9001/annotations?per_page=30"
+        )
+
+        def _fake_json(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            if url == runs_url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 500,
+                            "run_number": 50,
+                            "name": "Pre-Submit Checks",
+                            "head_sha": sha_full,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "html_url": "https://github.com/o/r/actions/runs/500",
+                            "jobs_url": jobs_url,
+                        }
+                    ]
+                }
+            if url == jobs_url:
+                return {
+                    "jobs": [
+                        {
+                            "id": 9001,
+                            "name": "validation (3.13)",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "steps": [
+                                {"name": "Run Unit Tests", "conclusion": "failure"}
+                            ],
+                        }
+                    ]
+                }
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        def _fake_anns(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            self.assertEqual(url, ann_url)
+            return [
+                {
+                    "path": ".github",
+                    "start_line": 1,
+                    "title": "",
+                    "message": "Process completed with exit code 1.",
+                },
+                {
+                    "path": "tests/selection/motif_test.py",
+                    "start_line": 248,
+                    "title": "pytest (failure): tests/selection/motif_test.py::test_x",
+                    "message": "AssertionError: boom",
+                },
+            ]
+
+        rep = check_github_ci.inspect_ci_status(
+            repo="o/r",
+            sha=sha_full,
+            fetcher=_fake_json,
+            annotations_fetcher=_fake_anns,
+        )
+        anns = rep["runs"][0]["jobs"][0]["annotations"]
+        self.assertEqual(len(anns), 1)
+        self.assertEqual(anns[0]["path"], "tests/selection/motif_test.py")
+        rendered = check_github_ci.format_status_report(rep)
+        self.assertIn(
+            "tests/selection/motif_test.py:248 - AssertionError: boom", rendered
+        )
+        self.assertNotIn("Process completed with exit code 1.", rendered)
+
+        # Network errors fetching annotations degrade gracefully.
+        def _err_anns(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del url, timeout, token
+            raise urllib.error.URLError("offline")
+
+        rep_err = check_github_ci.inspect_ci_status(
+            repo="o/r",
+            sha=sha_full,
+            fetcher=_fake_json,
+            annotations_fetcher=_err_anns,
+        )
+        self.assertEqual(rep_err["exit_code"], check_github_ci.EXIT_FAILURE)
+        self.assertNotIn("annotations", rep_err["runs"][0]["jobs"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

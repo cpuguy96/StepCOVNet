@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Tracked pre-push CI parity gate (installed via `python scripts/install_git_hooks.py`).
+# Blocks pushes with lint/type/unit-test/notebook failures before they hit GitHub Actions.
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+changed_files=""
+has_push=0
+
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [[ -z "${local_sha:-}" || "$local_sha" == "$ZERO_SHA" ]] && continue
+  has_push=1
+  if [[ "$remote_sha" == "$ZERO_SHA" ]]; then
+    diff_out="$(git diff-tree --no-commit-id --name-only -r "$local_sha" 2>/dev/null || true)"
+  else
+    diff_out="$(git diff --name-only "$remote_sha..$local_sha" 2>/dev/null || true)"
+  fi
+  changed_files+=$'\n'"$diff_out"
+done
+
+if [[ "$has_push" -eq 0 ]]; then
+  exit 0
+fi
+
+needs_gate=0
+needs_nbmake=0
+while IFS= read -r path; do
+  [[ -z "$path" ]] && continue
+  if [[ "$path" == notebooks/* ]]; then
+    needs_nbmake=1
+    needs_gate=1
+  elif [[ "$path" == *.py || "$path" == "pyproject.toml" || "$path" == .github/workflows/* || "$path" == *.md ]]; then
+    needs_gate=1
+  fi
+done <<< "$changed_files"
+
+if [[ "$needs_gate" -eq 0 ]]; then
+  exit 0
+fi
+
+pick_python() {
+  local cand
+  for cand in \
+    "${STEPCOVNET_WSL_PYTHON:-}" \
+    "$HOME/stepcovnet-venv-wsl/bin/python" \
+    "$REPO_ROOT/venv/bin/python"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  if [[ -f "$REPO_ROOT/venv/Scripts/python.exe" ]]; then
+    if command -v wsl >/dev/null 2>&1; then
+      echo "__USE_WSL__"
+      return 0
+    fi
+    echo "$REPO_ROOT/venv/Scripts/python.exe"
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    echo "python3"
+    return 0
+  fi
+  return 1
+}
+
+PY_BIN="$(pick_python || true)"
+if [[ -z "$PY_BIN" ]]; then
+  echo "[pre-push] ERROR: No Python executable found to run pre_submit.py." >&2
+  exit 1
+fi
+
+EXTRA_FLAGS=()
+if [[ "$needs_nbmake" -eq 0 ]]; then
+  EXTRA_FLAGS+=(--skip-nbmake)
+fi
+
+echo "[pre-push] Running local CI parity gate before push (ruff + pyright + pytest --no-cov)..."
+if [[ "$PY_BIN" == "__USE_WSL__" ]]; then
+  WSL_REPO="$(wsl wslpath -a "$REPO_ROOT")"
+  if ! wsl bash -lc "cd '$WSL_REPO' && \"\$HOME/stepcovnet-venv-wsl/bin/python\" pre_submit.py --skip-install --skip-test-diff-check --no-cov ${EXTRA_FLAGS[*]}" </dev/null; then
+    echo "[pre-push] Push blocked: local pre_submit checks failed." >&2
+    echo "[pre-push] Reproduce one failing test: \$HOME/stepcovnet-venv-wsl/bin/python pre_submit.py --skip-install --skip-nbmake --skip-test-diff-check --no-cov --tests <test_file> -k <test_name>" >&2
+    exit 1
+  fi
+else
+  if ! "$PY_BIN" pre_submit.py --skip-install --skip-test-diff-check --no-cov "${EXTRA_FLAGS[@]}" </dev/null; then
+    echo "[pre-push] Push blocked: local pre_submit checks failed." >&2
+    echo "[pre-push] Reproduce one failing test: $PY_BIN pre_submit.py --skip-install --skip-nbmake --skip-test-diff-check --no-cov --tests <test_file> -k <test_name>" >&2
+    exit 1
+  fi
+fi

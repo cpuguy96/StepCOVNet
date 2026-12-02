@@ -189,6 +189,10 @@ scripts/*
 !scripts/build_generate_ui_binary.py
 !scripts/check_chart_validity.py
 !scripts/check_github_ci.py
+!scripts/ci_annotations.py
+!scripts/install_git_hooks.py
+!scripts/git_hooks/
+!scripts/git_hooks/**
 !scripts/eval_dense_onset.py
 !scripts/eval_onset_event_f1.py
 !scripts/eval_raw_audio_onset.py
