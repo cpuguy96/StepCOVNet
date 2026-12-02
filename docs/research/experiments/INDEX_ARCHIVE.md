@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **262** logged runs (**234** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **263** logged runs (**235** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-57](EXP-20261201-57.md) | `model` + `train` + `distill` + `perf` | Does 6th family **`K4-ITGPT` (`8.30M`, PR #27, `V5E1`)** beat `ITGPT` & diversify? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` NLL (`0.9343`), TOP-1 (`0.6690`), MACRO (`0.6718`), & `49v` (`0.9984`, FIRST `<1.000`) RECS (TPU-PASS `#1039`)** | **`K4-ITGPT` (`V5E1`, `54–57s/ep`):** **`94v` `best 0.9343 / 0.6675 K4`, `best_acc 0.6690 / 0.6718 M / 0.3945 J`**, **`49v 0.9984 / 0.6557`**, `45v 0.8464 / 0.6858`, `0.0001` TTA gap |
 | [EXP-20261201-56](EXP-20261201-56.md) | `model` + `train` + `scale` + `distill` + `diagnostic` | Does **`C12-Ctx512-K4Eq-KDv5` (`26.14M`, `T4`)** beat `C12-KDv5` (`0.9231 K4`)? | **Verified Diagnostic (`FRu 3v`, Strong Grounding `-9.35 pp`, `ctx=512` Early Overfit `0.9412 K4`; Verifier PASS `#1030`)** | **`C12-Ctx512-K4Eq` (`T4`, Ep 16/28 EMA):** **`94v` K4 `0.9412 / 0.6615 / 0.6624 M / 0.5694 H`**, `49v 1.0096 / 0.6482`, `45v 0.8485 / 0.6795`, **`FRu 1.0000 (3v) / FRc 0v`** |
 | [EXP-20261201-55](EXP-20261201-55.md) | `model` + `train` + `scale` + `distill` | Does **`D13b-XXL-1024u-Ctx320-K4Eq-KDv5` (`19.98M`, `A100`)** break all solo records? | **Strongly Supported & Promoted — NEW SOLO NLL (`0.8934 K4`), PPL (`2.443`), MACRO (`0.6781`), `49v` (`0.9599`), & `45v` (`0.8035`) RECORDS (Verifier PASS `#1028`)** | **`D13b-XXL-1024u-Ctx320-K4Eq` (`A100`, `19.3–20.8s/ep`):** **`94v` K4 `0.8934 / 2.443 / 0.6756 / 0.6777 M`** (`Single 0.8964 / 0.6781 M`), **`49v K4 0.9599 / 0.6608`**, **`45v K4 0.8035 / 0.6957`**, **`FRu 1.0000 (2v) / FRc 0v`** |
 | [EXP-20261201-54](EXP-20261201-54.md) | `model` + `train` + `scale` + `distill` | Does **`K4-GLA-320d-9L-Ctx512-KDv5` (`8.04M`, `O(L)`, `L4`)** beat `384d ctx=256` & lift `49v`/FR? | **Strongly Supported & Promoted — NEW ALL-TIME FR (`dist=0.9966 / kind=0.9997`) & `49v` Hold (`0.5562`) vs `384d ctx=256` (Verifier PASS `#1026`)** | **`K4-GLA-320d-Ctx512-KDv5` (`L4`, `41.4s` GPU / `6.7s` val):** **`94v` Single `0.9363 / 0.6642`** (`best_acc` `0.6658 / 0.6680 M / 0.3844 J`), `49v 1.0024 / 0.6516`, `45v 0.8469 / 0.6814`, **`FRu 15v / FRc 0v`** |
