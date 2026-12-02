@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **285** logged runs (**257** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **286** logged runs (**258** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-80](EXP-20261201-80.md) | `model` + `train` + `scale` + `distill` + `perf` | Does scaling **`K4-GLA-Cross3-320d-12L`** to **`ctx=768`** (`9.78M`, `L4`) beat `0.9295` & lift `49v`? | **Strongly Supported & Promoted — ALL-TIME `K4-GLA` NLL (`0.9251`), `49v` NLL (`0.9888`), & MACRO (`0.6724 M`) RECS (`FRu 10v`; PASS `#1278`)** | **`K4-GLA-Cross3-Ctx768-KDv6` (`L4`, `69.3s/ep`):** **`94v` `best` `0.9251 / 0.6661` (`49v 0.9888`), `acc 0.9287 / 0.6688 / 0.6724 M` (`45v 0.8365 / 0.6887`), `FRu 10v / FRc 0v`** |
 | [EXP-20261201-79](EXP-20261201-79.md) | `model` + `train` + `scale` + `distill` + `diagnostic` | Does **`K4-ITGPT-384d-Cross4-443-KDv6`** (`10.07M`, `d=0.28, wd=0.02, rdrop=0.6, w=0.50`, `V5E1`) beat `6+3+3` (`0.9250`)? | **Completed & Verified — Diverse Cross-4 TPU Donor (`0.9384 / 0.6717 M / 69.3s/ep`, TPU-PASS `#1268`)** | **`K4-ITGPT-384d-Cross4-443` (`V5E1`):** **`94v` `best` `0.9384 / 0.6669 / 0.5727 H`**, **`acc 0.6684 / 0.6717 M`**, `49v 1.0085 / 0.6537`, `45v 0.8436 / 0.6848`; GPU FR queued |
 | [EXP-20261201-78](EXP-20261201-78.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **PR #36** **`K4-DDCL-Attn2-2048u`** (`15.58M`, `A100`) lift `49v` & grounding? | **Strongly Supported & Promoted — `49v` `0.6627` TOP-1 + `0.8988` 1-Pass NLL + `FRu 7v / FRc 0v` (`zeros -19.2 pp`, PASS `#1244`)** | **`K4-DDCL-Attn2-KDv6` (`A100`, `23.4s/ep`):** **`94v` `0.8988 / 0.6748 / 0.6776 M`** (`acc 0.6751`), **`49v 0.9652 / 0.6627`**, `45v 0.8105 / 0.6917`, **`FRu 7v / FRc 0v`** |
 | [EXP-20261201-77](EXP-20261201-77.md) | `model` + `train` + `scale` + `distill` + `perf` | Does compact **`K4-DDCL-1536u-Ctx320-KDv6`** (`6.69M`, `T4`) beat `XL640` in 1 pass? | **Strongly Supported & Promoted — Beats `11.03M` `XL640` at `6.69M` (`0.9014` 1-Pass == K4, `FRu 11v`; PASS `#1237`)** | **`K4-DDCL-1536u-KDv6` (`T4`, `32.7s/ep`):** **`94v` `0.9014 / 0.6729 / 0.6744 M / 0.5857 H`**, `49v 0.9684 / 0.6597`, `45v 0.8107 / 0.6908`, **`FRu 11v / FRc 0v`** |
