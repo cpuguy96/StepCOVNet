@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **288** logged runs (**260** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **289** logged runs (**261** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-83](EXP-20261201-83.md) | `model` + `train` + `scale` + `distill` + `perf` | Does **PR #36** **`K4-DDCL-Attn1-1536u`** (`8.61M`, `s16`, `T4` w/ **PR #41+42**) lift `49v`/FR w/ `0` OOM? | **Strongly Supported & Promoted — PR #41+42 `T4` `PASS` (`23.6s` val) + `FRu 5v` (`45v 0v`) + `zeros -21.6 pp` (PASS `#1297`)** | **`K4-DDCL-Attn1-1536u` (`T4`, `56.7s/ep`):** **`94v` `acc` `0.9051 / 0.6738 / 0.6765 M`** (`49v 0.6616`), **`best 0.9048`**, **`FRu 5v / FRc 0v`** |
 | [EXP-20261201-82](EXP-20261201-82.md) | `model` + `train` + `scale` + `distill` + `perf` | Does fast **`K4-ITGPT-512d-8L-Cross3`** (`kd_w=0.65, T=1.8, cos24, V5E1`) avoid HBM cliffs & lift grounding/`45v`? | **Completed & Verified — Clean `V5E1` `PASS` (`69.9s/ep`) + Strongest `ITGPT` Zero-Audio NLL (`+0.5385`; TPU-PASS `#1294`)** | **`K4-ITGPT-512d-8L-T18` (`V5E1`):** **`94v` `best` `0.9396 / 0.6679 / 0.6709 M`**, **`acc 0.6688 / 45v 0.6900`**, **`zeros +0.5385` NLL**; GPU FR queued |
 | [EXP-20261201-81](EXP-20261201-81.md) | `model` + `train` + `scale` + `distill` + `perf` | Does scaling **`K4-DDCL-XXL-3072u-Ctx512`** (`13.87M`, `s16`, `w=0.65`, `A100`) break `0.8949` & `0.800` `45v`? | **Strongly Supported & Promoted — ALL-TIME 1-PASS NLL (`0.8936`), `<0.80` `45v` (`0.7985`), `94v` TOP-1 (`0.6777`), & `49v` TOP-1 (`0.6641`) RECS (`FRu 25v`; PASS `#1281`)** | **`K4-DDCL-3072u-Ctx512` (`A100`, `23.0s/ep`):** **`94v` `best` `0.8936 / 0.6766` (`45v 0.7985`), `acc 0.8963 / 0.6777 / 0.6796 M` (`49v 0.6641 / 45v 0.6225 H`), `FRu 25v / FRc 0v`** |
 | [EXP-20261201-80](EXP-20261201-80.md) | `model` + `train` + `scale` + `distill` + `perf` | Does scaling **`K4-GLA-Cross3-320d-12L`** to **`ctx=768`** (`9.78M`, `L4`) beat `0.9295` & lift `49v`? | **Strongly Supported & Promoted — ALL-TIME `K4-GLA` NLL (`0.9251`), `49v` NLL (`0.9888`), & MACRO (`0.6724 M`) RECS (`FRu 10v`; PASS `#1278`)** | **`K4-GLA-Cross3-Ctx768-KDv6` (`L4`, `69.3s/ep`):** **`94v` `best` `0.9251 / 0.6661` (`49v 0.9888`), `acc 0.9287 / 0.6688 / 0.6724 M` (`45v 0.8365 / 0.6887`), `FRu 10v / FRc 0v`** |
