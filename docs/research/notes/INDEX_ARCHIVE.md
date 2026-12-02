@@ -1,11 +1,12 @@
 # Discussion notes archive
 
-Complete index of all **157** discussion notes stored under `docs/research/notes/`.
+Complete index of all **158** discussion notes stored under `docs/research/notes/`.
 
 Back to [DISCUSSION_NOTES.md](../DISCUSSION_NOTES.md).
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261201-14](NOTE-20261201-14.md) | 2026-12-02 04:38:16 | **Final `158m` (`81` Runs) 7-Family Grand OOF (`K4-DDCL` `33.3%` #1 Family + `KDv7` Recipe):** **ALL-TIME Oracle (`0.442644 / 85.52%`), Stage-0 (`0.856793`, `+cal 0.854334`), Stage-1 (`0.852711 / 0.410385 J`), & `45v` Macro (`0.715249`)**, plus `act62` vs `act44` Stage-2 `197`-col richness finding (`PASS #1318`) |
 | [NOTE-20261201-13](NOTE-20261201-13.md) | 2026-12-02 03:23:28 | **Mid-Ext `146m` (`62` Active) 7-Family Grand OOF (`PR #28+30` + `PR #37` Causal GRU):** **ALL-TIME `0.842310` NLL / `2.3217` PPL / `69.07%` Top-1 / `69.40%` Macro / `0.5999` Hold / `49v 0.9049` / `45v 0.7575 (71.06%)`**, `k4_ddcl` `25.25%` + `k4_itgpt` `25.99%` SLSQP (`PASS #1301`) |
 | [NOTE-20261201-12](NOTE-20261201-12.md) | 2026-12-01 22:22:26 | **Wave-10/10b `106m` 6-Family OOF + PR #28 (`CandV4w`):** `k4_itgpt` jumps straight to #2 family (`14.93%` SLSQP / `18.54%` `hier6`); Stage-1 `0.860055` (`+cal 0.405779 Jump`), `candv4w+h=64` `0.853329` (`Jump 0.404523`); active-set dedup fix for Wave-11/12 `KDv6` |
 | [NOTE-20261201-11](NOTE-20261201-11.md) | 2026-12-01 19:33:57 | **Wave-9 `86m` 5-Family OOF + PR #28 (`CandV4w`) Shatters `0.852967` NLL (`49v 0.9151`) & `0.690123` Macro (`68.73%` Top-1):** `candv4w` + `h=64` lowers NLL across every head; `k4_gla` `14.4–15.1%` supersedes `gla_hybrid` (`0.0000`) |
