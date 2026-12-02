@@ -169,7 +169,7 @@ def _resolve_steps_per_epoch(
         return int(experiment.run.steps_per_epoch)
     total_steps = sum(c.n_steps for c in train_charts)
     bs = int(experiment.dataset.batch_size)
-    if experiment.model.model_type == constants.MODEL_TYPE_DDCL:
+    if experiment.model.model_type in constants.DDCL_MODEL_TYPES:
         return max(1, min(400, math.ceil(total_steps / max(1, bs))))
     ctx = int(experiment.dataset.context_len)
     est_windows = max(len(train_charts), math.ceil(total_steps / max(1, ctx)))
@@ -695,7 +695,7 @@ def train_selection(
             flush=True,
         )
 
-    is_ddcl = mc_cfg.model_type == constants.MODEL_TYPE_DDCL
+    is_ddcl = mc_cfg.model_type in constants.DDCL_MODEL_TYPES
     is_itgpt = mc_cfg.model_type in (
         constants.MODEL_TYPE_ITGPT,
         constants.MODEL_TYPE_GLA,
@@ -767,7 +767,7 @@ def train_selection(
         constants.MODEL_TYPE_GLA,
         constants.MODEL_TYPE_K4_GLA,
         constants.MODEL_TYPE_K4_ITGPT,
-        constants.MODEL_TYPE_DDCL,
+        *constants.DDCL_MODEL_TYPES,
     ):
         eval_model = runtime.compile_for_device(model, target_device)
     elif eff_compile and target_device.type == "cuda":

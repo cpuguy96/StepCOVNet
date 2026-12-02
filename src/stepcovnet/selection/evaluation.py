@@ -820,7 +820,7 @@ def predict_chart_logits(
     include_motif_v3 = config.uses_motif_v3(ds, mc)
     motif_v3_k = config.effective_motif_top_k(ds, mc)
 
-    if mc.model_type == constants.MODEL_TYPE_DDCL:
+    if mc.model_type in constants.DDCL_MODEL_TYPES:
         all_logits = np.zeros((n, constants.N_ARROW_CLASSES), dtype=np.float32)
         bs = _resolve_ddcl_eval_batch_size(device, ddcl_batch_size)
         for start in range(0, n, bs):
@@ -995,7 +995,7 @@ def _predict_chart_logits_k4_with_m0(
         include_motif_v3 = config.uses_motif_v3(ds, mc)
         motif_v3_k = config.effective_motif_top_k(ds, mc)
 
-        if mc.model_type == constants.MODEL_TYPE_DDCL:
+        if mc.model_type in constants.DDCL_MODEL_TYPES:
             step_bs = max(1, resolved_ddcl_bs // m_cnt)
             mode_logits = np.zeros(
                 (m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32
@@ -2063,7 +2063,7 @@ def _dispatch_charts_logits_batched(
     if (
         use_tpu
         and experiment.model.model_type
-        in (*_SEQ_ATTN_MODEL_TYPES, constants.MODEL_TYPE_DDCL)
+        in (*_SEQ_ATTN_MODEL_TYPES, *constants.DDCL_MODEL_TYPES)
         and not hasattr(model, "_orig_mod")
     ):
         eval_model = runtime.compile_for_device(model, device)
@@ -2089,7 +2089,7 @@ def _dispatch_charts_logits_batched(
     if not non_empty:
         return
 
-    if mc.model_type == constants.MODEL_TYPE_DDCL and eff_bs > 1:
+    if mc.model_type in constants.DDCL_MODEL_TYPES and eff_bs > 1:
         _dispatch_ddcl_charts_flattened(
             eval_model,
             non_empty,
@@ -2946,7 +2946,7 @@ def _init_ensemble_member_state(
     ):
         if (
             (
-                mc.model_type == constants.MODEL_TYPE_DDCL
+                mc.model_type in constants.DDCL_MODEL_TYPES
                 and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
             )
             or use_ddc_step_mert
@@ -3143,7 +3143,7 @@ def _step_ensemble_member_logits(
 
     ctx = int(ds.context_len)
     seq_in = [constants.START_TOKEN_ID, *generated]
-    if mc.model_type == constants.MODEL_TYPE_DDCL:
+    if mc.model_type in constants.DDCL_MODEL_TYPES:
         k_steps = int(ds.ddcl_audio_steps)
         prev_win = np.full((1, ctx), constants.BLANK_TOKEN_ID, dtype=np.int64)
         aux_win = np.zeros((1, ctx, ds.aux_dim), dtype=np.float32)
@@ -3375,7 +3375,7 @@ def _prepare_freerun_chart_state(
     if use_step_audio:
         if (
             (
-                mc.model_type == constants.MODEL_TYPE_DDCL
+                mc.model_type in constants.DDCL_MODEL_TYPES
                 and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
             )
             or use_ddc_step_mert
@@ -3399,7 +3399,7 @@ def _prepare_freerun_chart_state(
         else None
     )
     ddcl_fr: np.ndarray | None = None
-    if mc.model_type == constants.MODEL_TYPE_DDCL and mc.use_ddcl_future_rhythm:
+    if mc.model_type in constants.DDCL_MODEL_TYPES and mc.use_ddcl_future_rhythm:
         ddcl_fr = datasets.build_ddcl_future_rhythm(
             chart, np.arange(n, dtype=np.int64), int(ds.ddcl_audio_steps)
         )
@@ -4051,7 +4051,7 @@ def generate_charts_autoregressive_batched(
                     use_ddc_step_mert=use_ddc_step_mert,
                     **decode_kw,
                 )
-            elif mc.model_type == constants.MODEL_TYPE_DDCL:
+            elif mc.model_type in constants.DDCL_MODEL_TYPES:
                 _decode_freerun_ddcl_batch(model, mb, ds, mc, **decode_kw)
             else:
                 _decode_freerun_itgpt_batch(

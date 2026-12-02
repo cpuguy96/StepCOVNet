@@ -3419,35 +3419,50 @@ def build_selection_model(
             mtp_horizons=mc.mtp_horizons,
             use_k4_equivariant_head=mc.use_k4_equivariant_head,
         )
-    if mc.model_type == constants.MODEL_TYPE_DDCL:
+    if mc.model_type in constants.DDCL_MODEL_TYPES:
+        shared_ddcl_kw: dict[str, Any] = {
+            "aux_dim": ds.aux_dim,
+            "audio_feature_type": ds.audio_feature_type,
+            "audio_radius": ds.audio_radius,
+            "lstm_units": mc.lstm_units,
+            "lstm_layers": mc.lstm_layers,
+            "lstm_dropout": mc.lstm_dropout,
+            "convlstm_filters": mc.convlstm_filters,
+            "fc_dims": mc.fc_dims,
+            "fc_dropout": mc.fc_dropout,
+            "use_bag_of_arrows": mc.use_bag_of_arrows,
+            "use_cnn_audio": mc.use_cnn_audio,
+            "use_future_rhythm": mc.use_ddcl_future_rhythm,
+            "use_target_aux_skip": mc.use_ddcl_target_aux_skip,
+            "target_aux_skip_dim": mc.ddcl_target_aux_skip_dim,
+            "mert_dim": mc.mert_dim,
+            "mert_hidden_dim": mc.ddcl_mert_hidden_dim,
+            "use_motif_v3_attention": v3_attn,
+            "use_motif_v3_pointer_copy": v3_ptr,
+            "motif_v3_dim": mc.motif_v3_dim,
+            "motif_v3_cand_dim": v3_cand_dim,
+            "use_biaudio_encoder": mc.use_biaudio_encoder,
+            "biaudio_layers": mc.biaudio_layers,
+            "audio_aux_indices": ds.audio_aux_indices,
+            "mtp_horizons": mc.mtp_horizons,
+            "use_causal_song_memory": mc.use_causal_song_memory,
+            "causal_song_memory_dim": mc.causal_song_memory_dim,
+        }
+        if mc.model_type == constants.MODEL_TYPE_K4_DDCL:
+            from stepcovnet.selection.k4_ddcl_model import (  # noqa: PLC0415
+                K4StreamDdclSelectionModel,
+            )
+
+            return K4StreamDdclSelectionModel(
+                **shared_ddcl_kw,
+                hold_state_slice=ds.hold_state_slice,
+                panel_recency_slice=ds.panel_recency_slice,
+                motif_slice=ds.motif_slice,
+                foot_stance_slice=ds.foot_stance_slice,
+            )
         return DdclSelectionModel(
-            aux_dim=ds.aux_dim,
-            audio_feature_type=ds.audio_feature_type,
-            audio_radius=ds.audio_radius,
-            lstm_units=mc.lstm_units,
-            lstm_layers=mc.lstm_layers,
-            lstm_dropout=mc.lstm_dropout,
-            convlstm_filters=mc.convlstm_filters,
-            fc_dims=mc.fc_dims,
-            fc_dropout=mc.fc_dropout,
-            use_bag_of_arrows=mc.use_bag_of_arrows,
-            use_cnn_audio=mc.use_cnn_audio,
-            use_future_rhythm=mc.use_ddcl_future_rhythm,
-            use_target_aux_skip=mc.use_ddcl_target_aux_skip,
-            target_aux_skip_dim=mc.ddcl_target_aux_skip_dim,
-            mert_dim=mc.mert_dim,
-            mert_hidden_dim=mc.ddcl_mert_hidden_dim,
-            use_motif_v3_attention=v3_attn,
-            use_motif_v3_pointer_copy=v3_ptr,
-            motif_v3_dim=mc.motif_v3_dim,
-            motif_v3_cand_dim=v3_cand_dim,
-            use_biaudio_encoder=mc.use_biaudio_encoder,
-            biaudio_layers=mc.biaudio_layers,
-            audio_aux_indices=ds.audio_aux_indices,
-            mtp_horizons=mc.mtp_horizons,
+            **shared_ddcl_kw,
             use_k4_equivariant_head=mc.use_k4_equivariant_head,
-            use_causal_song_memory=mc.use_causal_song_memory,
-            causal_song_memory_dim=mc.causal_song_memory_dim,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
         return ItgptSelectionModel(

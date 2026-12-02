@@ -22,6 +22,11 @@ MODEL_TYPE_ITGPT = "itgpt_transformer"
 MODEL_TYPE_GLA = "gla_hybrid"
 MODEL_TYPE_K4_GLA = "k4_gla"
 MODEL_TYPE_K4_ITGPT = "k4_itgpt"
+MODEL_TYPE_K4_DDCL = "k4_ddcl"
+DDCL_MODEL_TYPES = (
+    MODEL_TYPE_DDCL,
+    MODEL_TYPE_K4_DDCL,
+)
 VALID_MODEL_TYPES = (
     MODEL_TYPE_DDC,
     MODEL_TYPE_DDCL,
@@ -29,6 +34,7 @@ VALID_MODEL_TYPES = (
     MODEL_TYPE_GLA,
     MODEL_TYPE_K4_GLA,
     MODEL_TYPE_K4_ITGPT,
+    MODEL_TYPE_K4_DDCL,
 )
 
 # Supported audio representations.

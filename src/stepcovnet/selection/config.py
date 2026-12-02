@@ -492,7 +492,8 @@ class SelectionModelConfig:
 
     Attributes:
         model_type: Backbone family (``ddc_lstm``, ``ddcl_convlstm``,
-            ``itgpt_transformer``).
+            ``itgpt_transformer``, ``gla_hybrid``, ``k4_gla``, ``k4_itgpt``,
+            ``k4_ddcl``).
         lstm_units: LSTM hidden size for DDC (``128``) and DDCL (``256``).
         lstm_layers: Number of stacked LSTM layers (paper: ``2``).
         dropout_rate: Primary dropout rate (DDC: ``0.5``, ITGPT: ``0.1``).
@@ -787,6 +788,22 @@ class SelectionModelConfig:
                 f"d_model must be >= 16 and divisible by 4 for model_type={self.model_type!r}, "
                 f"got {self.d_model}"
             )
+        if self.model_type == constants.MODEL_TYPE_K4_DDCL:
+            if int(self.lstm_units) < 16 or int(self.lstm_units) % 4 != 0:
+                raise ValueError(
+                    "lstm_units must be >= 16 and divisible by 4 for model_type='k4_ddcl', "
+                    f"got {self.lstm_units}"
+                )
+            if (
+                int(self.fc_dims[0]) < 16
+                or int(self.fc_dims[0]) % 4 != 0
+                or int(self.fc_dims[1]) < 16
+                or int(self.fc_dims[1]) % 4 != 0
+            ):
+                raise ValueError(
+                    "fc_dims entries must be >= 16 and divisible by 4 for model_type='k4_ddcl', "
+                    f"got {self.fc_dims}"
+                )
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize model settings to a JSON-compatible dict.
