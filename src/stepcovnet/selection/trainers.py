@@ -753,7 +753,10 @@ def train_selection(
     eff_compile = bool(compile_model or run_cfg.compile_model)
     try:
         train_model = runtime.compile_for_device(
-            model, target_device, enable=eff_compile
+            model,
+            target_device,
+            enable=eff_compile,
+            mode=run_cfg.compile_mode,
         )
     except (RuntimeError, TypeError) as exc:
         print(
@@ -887,6 +890,8 @@ def train_selection(
 
     last_completed_epoch = start_epoch
     stopped_early = False
+    warned_val_gt_gpu = False
+    warned_tpu_remat = False
     try:
         for epoch in range(start_epoch, int(run_cfg.epoch)):
             last_completed_epoch = epoch + 1
@@ -1529,6 +1534,29 @@ def train_selection(
                     "increase ddcl_steps_per_chart or prefetch_size).",
                     flush=True,
                 )
+            if (
+                epoch >= 1
+                and should_eval
+                and val_s > 0.0
+                and gpu_s > 0.0
+                and val_s > gpu_s
+                and not warned_val_gt_gpu
+            ):
+                print(
+                    f"[PERF WARNING] epoch {epoch + 1}: validation {val_s:.1f}s > "
+                    f"GPU train {gpu_s:.1f}s (check eval_model compilation, "
+                    "eval_every_epochs, or eval_ema_from_epoch).",
+                    flush=True,
+                )
+                warned_val_gt_gpu = True
+            if is_tpu and epoch >= 1 and gpu_s > 110.0 and not warned_tpu_remat:
+                print(
+                    f"[PERF WARNING] epoch {epoch + 1}: TPU steady-state step time "
+                    f"{gpu_s:.1f}s > 110.0s (possible HBM remat cliff; consider "
+                    "smaller batch_size/d_model/num_layers or CUDA lane).",
+                    flush=True,
+                )
+                warned_tpu_remat = True
 
             should_save_resume = (
                 ((epoch + 1) % max(1, int(run_cfg.save_resume_every_epochs)) == 0)

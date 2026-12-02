@@ -918,6 +918,10 @@ class SelectionRunConfig:
             loss and K4-RDrop tail on native TPU with eager fallback.
         compile_model: Enable ``torch.compile`` on the training model when
             supported (with safe fallback to eager on runtime failure).
+        compile_mode: Optional ``torch.compile`` mode (``"default"``,
+            ``"reduce-overhead"``, ``"max-autotune"``,
+            ``"max-autotune-no-cudagraphs"``, or ``None``) forwarded to
+            ``runtime.compile_for_device`` on non-TPU backends.
     """
 
     epoch: int = 64
@@ -961,6 +965,7 @@ class SelectionRunConfig:
     tpu_sync_every_steps: int = 1
     tpu_compile_step_tail: bool = False
     compile_model: bool = False
+    compile_mode: str | None = None
 
     def __post_init__(self) -> None:
         self.lr_schedule = str(self.lr_schedule).strip().lower()
@@ -1073,6 +1078,24 @@ class SelectionRunConfig:
             )
         self.tpu_compile_step_tail = bool(self.tpu_compile_step_tail)
         self.compile_model = bool(self.compile_model)
+        if self.compile_mode is not None:
+            norm_cm = str(self.compile_mode).strip().lower()
+            if not norm_cm:
+                self.compile_mode = None
+            elif norm_cm not in (
+                "default",
+                "reduce-overhead",
+                "max-autotune",
+                "max-autotune-no-cudagraphs",
+            ):
+                raise ValueError(
+                    "compile_mode must be None or one of "
+                    "('default', 'reduce-overhead', 'max-autotune', "
+                    "'max-autotune-no-cudagraphs'), "
+                    f"got {self.compile_mode!r}"
+                )
+            else:
+                self.compile_mode = norm_cm
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize run settings to a JSON-compatible dict.

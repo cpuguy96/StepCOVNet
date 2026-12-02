@@ -936,79 +936,115 @@ def main(argv: list[str] | None = None) -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         out_dir_paths = _output_json_paths_for_checkpoints(ckpt_list, out_dir)
 
-    for idx, ckpt_path in enumerate(ckpt_list):
-        model, ckpt_exp, extra = models.load_selection_checkpoint(
-            ckpt_path, device="cpu"
-        )
-        experiment = override_exp if override_exp is not None else ckpt_exp
-        ds_dict = experiment.dataset.as_dict()
-        if charts is None or cached_ds_dict != ds_dict:
-            charts = datasets.load_selection_split(experiment.dataset, split=args.split)
-            cached_ds_dict = ds_dict
-            corpora = (
-                _resolve_chart_corpora(charts, experiment.dataset)
-                if args.corpus_breakdown
-                else None
-            )
+    active_model: torch.nn.Module | None = None
+    active_eval_model: torch.nn.Module | None = None
+    active_exp_fp: str | None = None
 
-        sd_fp = _state_dict_fingerprint(model.state_dict())
-        exp_fp = hashlib.sha256(
-            json.dumps(experiment.as_dict(), sort_keys=True).encode()
-        ).hexdigest()
-        dedup_key = (sd_fp, exp_fp)
-        if dedup_key in seen_reports:
-            src_ckpt, src_report = seen_reports[dedup_key]
-            del model
-            report = copy.deepcopy(src_report)
-            report["checkpoint"] = ckpt_path
-            report["checkpoint_extra"] = extra
-            report["aliased_from"] = src_ckpt
-            print(
-                f"[selection eval] alias {ckpt_path} == {src_ckpt} "
-                f"(identical state_dict, skipped inference)",
-                flush=True,
+    try:
+        for idx, ckpt_path in enumerate(ckpt_list):
+            model, ckpt_exp, extra = models.load_selection_checkpoint(
+                ckpt_path, device="cpu"
             )
-        else:
-            runtime.prepare_model_for_tpu(model, device)
-            model.to(device)
-            eval_model = _maybe_compile_eval_model(
-                model, device, enable=bool(args.compile)
+            experiment = override_exp if override_exp is not None else ckpt_exp
+            ds_dict = experiment.dataset.as_dict()
+            if charts is None or cached_ds_dict != ds_dict:
+                charts = datasets.load_selection_split(
+                    experiment.dataset, split=args.split
+                )
+                cached_ds_dict = ds_dict
+                corpora = (
+                    _resolve_chart_corpora(charts, experiment.dataset)
+                    if args.corpus_breakdown
+                    else None
+                )
+
+            sd_fp = _state_dict_fingerprint(model.state_dict())
+            exp_fp = hashlib.sha256(
+                json.dumps(experiment.as_dict(), sort_keys=True).encode()
+            ).hexdigest()
+            dedup_key = (sd_fp, exp_fp)
+            if dedup_key in seen_reports:
+                src_ckpt, src_report = seen_reports[dedup_key]
+                del model
+                report = copy.deepcopy(src_report)
+                report["checkpoint"] = ckpt_path
+                report["checkpoint_extra"] = extra
+                report["aliased_from"] = src_ckpt
+                print(
+                    f"[selection eval] alias {ckpt_path} == {src_ckpt} "
+                    f"(identical state_dict, skipped inference)",
+                    flush=True,
+                )
+            else:
+                if (
+                    device.type != "tpu"
+                    and active_exp_fp == exp_fp
+                    and active_model is not None
+                    and active_eval_model is not None
+                ):
+                    active_model.load_state_dict(model.state_dict(), strict=True)
+                    active_model.eval()
+                    del model
+                else:
+                    if active_eval_model is not None or active_model is not None:
+                        del active_eval_model, active_model
+                        active_eval_model = None
+                        active_model = None
+                        active_exp_fp = None
+                        gc.collect()
+                        if device.type == "cuda":
+                            torch.cuda.empty_cache()
+                    runtime.prepare_model_for_tpu(model, device)
+                    model.to(device)
+                    model.eval()
+                    active_eval_model = _maybe_compile_eval_model(
+                        model, device, enable=bool(args.compile)
+                    )
+                    active_model = model
+                    active_exp_fp = exp_fp
+                report = _evaluate_loaded_model(
+                    active_eval_model,
+                    charts,
+                    experiment,
+                    checkpoint_label=ckpt_path,
+                    checkpoint_extra=extra,
+                    split=args.split,
+                    device=device,
+                    seed=args.seed,
+                    precision=args.precision,
+                    diagnose_grounding=bool(args.diagnose_grounding),
+                    diagnose_freerun=bool(args.diagnose_freerun),
+                    freerun_batch_size=args.freerun_batch_size,
+                    freerun_greedy=bool(args.freerun_greedy),
+                    freerun_rep_penalty=args.freerun_rep_penalty,
+                    k4_tta=bool(args.k4_tta),
+                    k4_tta_blend_mode=args.k4_tta_blend_mode,
+                    k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
+                    corpus_breakdown=bool(args.corpus_breakdown),
+                    corpora=corpora,
+                )
+                if device.type == "tpu":
+                    del active_eval_model, active_model
+                    active_eval_model = None
+                    active_model = None
+                    active_exp_fp = None
+                    gc.collect()
+                seen_reports[dedup_key] = (ckpt_path, report)
+
+            _print_eval_report(
+                {**report, "_multi": True}, k4_tta_blend_mode=args.k4_tta_blend_mode
             )
-            report = _evaluate_loaded_model(
-                eval_model,
-                charts,
-                experiment,
-                checkpoint_label=ckpt_path,
-                checkpoint_extra=extra,
-                split=args.split,
-                device=device,
-                seed=args.seed,
-                precision=args.precision,
-                diagnose_grounding=bool(args.diagnose_grounding),
-                diagnose_freerun=bool(args.diagnose_freerun),
-                freerun_batch_size=args.freerun_batch_size,
-                freerun_greedy=bool(args.freerun_greedy),
-                freerun_rep_penalty=args.freerun_rep_penalty,
-                k4_tta=bool(args.k4_tta),
-                k4_tta_blend_mode=args.k4_tta_blend_mode,
-                k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
-                corpus_breakdown=bool(args.corpus_breakdown),
-                corpora=corpora,
-            )
-            del eval_model, model
+            all_reports[ckpt_path] = report
+            if out_dir_paths is not None:
+                with out_dir_paths[idx].open("w", encoding="utf-8") as handle:
+                    json.dump(report, handle, indent=2)
+                    handle.write("\n")
+    finally:
+        if active_eval_model is not None or active_model is not None:
+            del active_eval_model, active_model
             gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()
-            seen_reports[dedup_key] = (ckpt_path, report)
-
-        _print_eval_report(
-            {**report, "_multi": True}, k4_tta_blend_mode=args.k4_tta_blend_mode
-        )
-        all_reports[ckpt_path] = report
-        if out_dir_paths is not None:
-            with out_dir_paths[idx].open("w", encoding="utf-8") as handle:
-                json.dump(report, handle, indent=2)
-                handle.write("\n")
 
     if args.output_json:
         out_path = pathlib.Path(args.output_json)
