@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **267** logged runs (**239** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **268** logged runs (**240** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-62](EXP-20261201-62.md) | `model` + `train` + `distill` + `perf` | Does **`K4-ITGPT-512d-8L-Ctx256`** on **`KDv6`** (`V5E1`) break `KDv5` & solo Jump? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` NLL (`0.9304`), TOP-1 (`0.6727`), MACRO (`0.6752`), `49v` (`0.9976 / 0.6592`), `45v` (`0.8372 / 0.6909`), & SOLO JUMP (`0.4008`) RECS (TPU-PASS `#1110`)** | **`K4-ITGPT-512d-KDv6` (`V5E1`, `63–66s/ep`):** **`94v` `best 0.9304 / 0.6706 / 0.4008 J`, `best_acc 0.6727 / 0.6752 M`**, **`49v 0.9976 / 0.6592`**, **`45v 0.8372 / 0.6909`**; GPU FR queued |
 | [EXP-20261201-61](EXP-20261201-61.md) | `model` + `train` + `scale` + `distill` | Does widening **`K4-ITGPT`** to **`512d/8L` (`11.23M`, `V5E1`)** beat `384d` (`0.9343 / 0.6718 M`)? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` MACRO (`0.6724`), HOLD (`0.5717`), & `45v` (`0.6875 / 0.6900 M`) RECS (`FRu 11v / FRc 0v`, PASS `#1080/#1105`)** | **`K4-ITGPT-512d/8L` (`V5E1`, `65s/ep`):** **`94v` `best 0.9375 / 0.6659 / 0.5717 H`**, **`best_acc 0.6688 / 0.6724 M`**, **`45v 0.8446 / 0.6875 (0.6900 M)`**, **`FRu 11v / FRc 0v`** |
 | [EXP-20261201-60](EXP-20261201-60.md) | `model` + `train` + `scale` + `distill` + `diagnostic` | Does deepening `D13b-XL-K4Eq` to **`3L` (`10.67M`, `T4`)** beat `2L` (`0.8994 K4`)? | **Verified Diagnostic (`2L` `0.8994` Beats `3L` `0.9093`; `Δzeros -26.95 pp`, `FRu 2v`; PASS `#1067`)** | **`D13b-XL-3L` (`T4`, `26.4–28.2s/ep`):** **`94v` K4 `0.9093 / 0.6712`** (`best_acc 0.9096 / 0.6724 / 0.6757 M`), `49v 0.9726 / 0.6567`, `45v 0.8230 / 0.6932`, **`FRu 2v / FRc 0v`** |
 | [EXP-20261201-59](EXP-20261201-59.md) | `model` + `train` + `scale` + `distill` | Does scaling `ctx=512` **`K4-GLA`** to **`384d/11L`** (`9.92M`, `L4`) break `<0.930`? | **Strongly Supported & Promoted — FIRST SUB-`0.930` GLA (`0.9295 K4`) + GLA TOP-1 (`0.6689`), `49v` (`0.9990 / 0.6554`), & `45v` (`0.8354`) RECS (Verifier PASS `#1061`)** | **`K4-GLA-384d-Ctx512-KDv5` (`L4`, `34.4s/ep`):** **`94v` K4 `0.9295 / 0.6683`** (`best_acc` `0.6689 / 0.6715 M / 0.3915 J`), **`49v 0.9990 / 0.6554`**, **`45v 0.8354`**, **`FRu 6v / FRc 0v`** |
