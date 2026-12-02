@@ -142,9 +142,11 @@ class PreSubmitTest(unittest.TestCase):
                     clear=False,
                 ),
             ):
+                os.environ.pop("ONEDNN_MAX_CPU_ISA", None)
                 self.assertEqual(pre_submit._default_python(root), wsl_py)
                 env_tests = pre_submit._build_step_env(for_tests=True, allow_gpu=False)
                 self.assertEqual(env_tests["CUDA_VISIBLE_DEVICES"], "")
+                self.assertEqual(env_tests["ONEDNN_MAX_CPU_ISA"], "AVX2")
                 self.assertEqual(env_tests["STEPCOVNET_WSL_GPU_ENV"], "1")
                 self.assertEqual(env_tests["STEPCOVNET_IN_WSL"], "1")
 

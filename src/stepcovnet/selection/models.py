@@ -28,6 +28,22 @@ def _init_module(module: nn.Module) -> None:
             nn.init.zeros_(module.bias)
 
 
+def _run_lstm(
+    lstm: nn.LSTM,
+    x: torch.Tensor,
+    hidden: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    """Run ``nn.LSTM`` safely under CPU bfloat16 autocast on AVX2-only CPUs."""
+    if x.device.type == "cpu" and torch.is_autocast_cpu_enabled():
+        with torch.amp.autocast("cpu", enabled=False):
+            x_fp32 = x.float()
+            h_fp32 = (
+                (hidden[0].float(), hidden[1].float()) if hidden is not None else None
+            )
+            return lstm(x_fp32) if h_fp32 is None else lstm(x_fp32, h_fp32)
+    return lstm(x) if hidden is None else lstm(x, hidden)
+
+
 def _make_arrow_head(in_dim: int, *, use_k4: bool) -> nn.Module:
     """Create a 256-class output projection (dense Linear or K4EquivariantHead)."""
     if not use_k4:
@@ -951,7 +967,7 @@ class DdcSelectionModel(nn.Module):
             if eff_step_mert is not None
             else torch.cat([tok_feat, aux], dim=-1)
         )
-        out, next_hidden = self.lstm(x, hidden)
+        out, next_hidden = _run_lstm(self.lstm, x, hidden)
         h = self.out_drop(out)
         if self.aux_head_skip is not None:
             h = h + self.aux_head_skip(aux.to(h.dtype))
@@ -1138,7 +1154,7 @@ class _DdclStepMertBranch(nn.Module):
             post_mean = audio_seq[:, :, mid:, :].mean(dim=2)
         pooled = torch.cat([self.norm(pre_mean), self.norm(post_mean)], dim=-1)
         x = self.in_drop(nn_func.gelu(self.proj(pooled)))
-        out, _ = self.lstm(x)
+        out, _ = _run_lstm(self.lstm, x)
         return self.out_drop(out[:, -1, :])
 
 
@@ -1179,7 +1195,7 @@ class _DdclFutureRhythmBranch(nn.Module):
             Final LSTM hidden state ``(B, hidden_dim)``.
         """
         x = self.in_drop(nn_func.gelu(self.proj(future_rhythm.float())))
-        out, _ = self.lstm(x)
+        out, _ = _run_lstm(self.lstm, x)
         return self.out_drop(out[:, -1, :])
 
 
@@ -1936,7 +1952,7 @@ class DdclSelectionModel(nn.Module):
 
         tok_feat = self._embed_tokens(prev_tokens).to(aux.dtype)
         step_in = torch.cat([tok_feat, aux], dim=-1)
-        step_out, _ = self.step_lstm(step_in)
+        step_out, _ = _run_lstm(self.step_lstm, step_in)
 
         bi_ctx: torch.Tensor | None = None
         valid_m: torch.Tensor | None = None
@@ -2123,7 +2139,9 @@ class DdclSelectionModel(nn.Module):
         aux_in = aux_step.unsqueeze(1) if aux_step.ndim == 2 else aux_step
         tok_feat = self._embed_tokens(tok_in).to(aux_in.dtype)
         step_in = torch.cat([tok_feat, aux_in], dim=-1)
-        step_out, next_lstm_hidden = self.step_lstm(step_in, cache["lstm_hidden"])
+        step_out, next_lstm_hidden = _run_lstm(
+            self.step_lstm, step_in, cache["lstm_hidden"]
+        )
         step_vec = self.step_drop(step_out[:, 0, :])
 
         paf = cache["precomputed_audio_feats"]

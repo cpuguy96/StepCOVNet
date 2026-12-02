@@ -50,6 +50,7 @@ jobs:
           python scripts/ci_annotations.py pyright "${RUNNER_TEMP}/pyright.json"
 
       - name: Run Unit Tests
+        id: unit_tests
         run: |
           # Run full test suite in parallel across workers (including slow tests);
           # only Python 3.13 uploads coverage.xml to Codacy, so skip coverage on 3.14.
@@ -60,15 +61,16 @@ jobs:
           fi
 
       - name: Emit Unit Test Failure Annotations
-        if: failure()
+        if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
         run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/pytest-junit.xml"
 
       - name: Test Jupyter Notebooks
+        id: nbmake
         run: |
           pytest --nbmake notebooks --no-cov --junitxml="${RUNNER_TEMP}/nbmake-junit.xml" -o junit_family=xunit2
 
       - name: Emit Notebook Failure Annotations
-        if: failure()
+        if: ${{ failure() && steps.nbmake.outcome == 'failure' }}
         run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/nbmake-junit.xml"
 
       - name: Send coverage to Codacy

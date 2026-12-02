@@ -82,8 +82,12 @@ def _short_failure_summary(text: str, *, limit: int = 240) -> str:
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:
         return "Assertion or runtime failure"
-    # Prefer the final assertion/error line if present, else the first line.
-    picked = lines[-1] if len(lines[-1]) <= limit else lines[0]
+    err_lines = [ln for ln in lines if ln.startswith("E   ")]
+    if err_lines:
+        picked = err_lines[-1][4:].strip()
+    else:
+        # Prefer the final assertion/error line if present, else the first line.
+        picked = lines[-1] if len(lines[-1]) <= limit else lines[0]
     if len(picked) > limit:
         return picked[: limit - 3] + "..."
     return picked
@@ -112,7 +116,10 @@ def parse_junit_failures(xml_path: Path, *, repo_root: Path) -> list[dict[str, s
         )
         raw_msg = str(issue_el.attrib.get("message") or "").strip()
         raw_body = (issue_el.text or "").strip()
-        summary = _short_failure_summary(raw_msg or raw_body)
+        use_body = bool(
+            raw_body and (not raw_msg or "full report in element text" in raw_msg)
+        )
+        summary = _short_failure_summary(raw_body if use_body else raw_msg)
         failures.append(
             {
                 "kind": kind,

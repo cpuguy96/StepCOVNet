@@ -272,7 +272,7 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
                 mtp_horizons=2,
             )
             losses_seen: dict[bool, tuple[float, float]] = {}
-            weights_seen: dict[bool, list[torch.Tensor]] = {}
+            weights_seen: dict[bool, list[tuple[str, torch.Tensor]]] = {}
             for fused in (False, True):
                 out_dir = root / f"run_fused_{int(fused)}"
                 exp = config.SelectionExperimentConfig(
@@ -303,15 +303,22 @@ class PerfRsiAndDdclSpeedupTest(unittest.TestCase):
                 mdl, _, _ = models.load_selection_checkpoint(
                     out_dir / "best.pt", device="cpu"
                 )
-                weights_seen[fused] = [p.detach().clone() for p in mdl.parameters()]
+                weights_seen[fused] = [
+                    (name, p.detach().clone()) for name, p in mdl.named_parameters()
+                ]
             self.assertAlmostEqual(
                 losses_seen[False][0], losses_seen[True][0], places=5
             )
             self.assertAlmostEqual(
                 losses_seen[False][1], losses_seen[True][1], places=6
             )
-            for p_un, p_fu in zip(weights_seen[False], weights_seen[True], strict=True):
-                torch.testing.assert_close(p_un, p_fu, atol=1e-4, rtol=1e-3)
+            for (name, p_un), (_, p_fu) in zip(
+                weights_seen[False], weights_seen[True], strict=True
+            ):
+                # Softmax key-projection biases have zero mathematical gradient;
+                # AdamW can amplify ~1e-8 float32 rounding across batch layouts.
+                tol = 2.5e-3 if name.endswith("k_proj.bias") else 1e-4
+                torch.testing.assert_close(p_un, p_fu, atol=tol, rtol=1e-3)
 
     def test_trainer_telemetry_data_gpu_val_and_perf_warnings(self) -> None:
         """Verify data=/gpu=/val= telemetry and [PERF WARNING] triggers."""

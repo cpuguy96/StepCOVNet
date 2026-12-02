@@ -758,7 +758,7 @@ class K4StreamDdclSelectionModel(nn.Module):
             .reshape(b * 4, ctx_len, -1)
         )
         # Keep LSTM weight matmuls contiguous across the 4 independent K4 streams.
-        step_out_flat, _ = self.step_lstm(step_in)
+        step_out_flat, _ = models._run_lstm(self.step_lstm, step_in)
         for attn_blk in self.step_attn_blocks:
             step_out_flat = attn_blk(step_out_flat, batch_size=b)
         step_out = step_out_flat.view(b, 4, ctx_len, self.lstm_stream_dim).permute(
@@ -943,7 +943,9 @@ class K4StreamDdclSelectionModel(nn.Module):
             .permute(0, 2, 1, 3)
             .reshape(b * 4, 1, -1)
         )
-        step_out_flat, next_lstm_hidden = self.step_lstm(step_in, cache["lstm_hidden"])
+        step_out_flat, next_lstm_hidden = models._run_lstm(
+            self.step_lstm, step_in, cache["lstm_hidden"]
+        )
         attn_kv = list(cache["attn_kv_caches"])
         max_cl = cache["max_cache_len"]
         for idx, attn_blk in enumerate(self.step_attn_blocks):

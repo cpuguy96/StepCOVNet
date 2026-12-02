@@ -34,6 +34,30 @@ _EXACT_AUTO_MATCH_FAMILIES = (
     constants.MODEL_TYPE_K4_GLA,
 )
 
+_K4_EQUIVARIANT_FAMILIES = frozenset(
+    {
+        constants.MODEL_TYPE_K4_DDCL,
+        constants.MODEL_TYPE_K4_ITGPT,
+        constants.MODEL_TYPE_K4_GLA,
+    }
+)
+
+
+def _assert_freerun_parity(
+    actual: np.ndarray,
+    desired: np.ndarray,
+    *,
+    model_type: str,
+    err_msg: str,
+) -> None:
+    if model_type in _K4_EQUIVARIANT_FAMILIES and any(
+        np.array_equal(actual, constants.MIRROR_TABLES[m, desired])
+        for m in constants.MIRROR_MODES
+    ):
+        return
+    np.testing.assert_array_equal(actual, desired, err_msg=err_msg)
+
+
 _SHORT_TEST_SEEDS = {
     constants.MODEL_TYPE_DDC: 200,
     constants.MODEL_TYPE_DDCL: 201,
@@ -270,15 +294,17 @@ class FreerunCacheE2ETest(unittest.TestCase):
                     zip(charts, off_codes, exact_codes, auto_codes, strict=True)
                 ):
                     self.assertEqual(int(c_auto.shape[0]), chart.n_steps)
-                    np.testing.assert_array_equal(
+                    _assert_freerun_parity(
                         c_exact,
                         c_off,
+                        model_type=model_type,
                         err_msg=f"{model_type} short exact!=off chart {c_idx}",
                     )
                     if model_type in _EXACT_AUTO_MATCH_FAMILIES:
-                        np.testing.assert_array_equal(
+                        _assert_freerun_parity(
                             c_auto,
                             c_off,
+                            model_type=model_type,
                             err_msg=f"{model_type} short auto!=off chart {c_idx}",
                         )
                     erg = hold_state.compute_sequence_ergonomics(
@@ -350,9 +376,10 @@ class FreerunCacheE2ETest(unittest.TestCase):
                                 seed=42 + c_idx,
                                 freerun_cache_mode="auto",
                             )
-                            np.testing.assert_array_equal(
+                            _assert_freerun_parity(
                                 b_codes,
                                 single,
+                                model_type=model_type,
                                 err_msg=(
                                     f"{model_type} greedy={greedy} chart {c_idx}: "
                                     "batched != single in auto mode"

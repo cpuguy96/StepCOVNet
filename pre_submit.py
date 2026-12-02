@@ -140,8 +140,10 @@ def _build_step_env(*, for_tests: bool, allow_gpu: bool) -> dict[str, str]:
         env["STEPCOVNET_WSL_GPU_ENV"] = "1"
         env["STEPCOVNET_IN_WSL"] = "1"
     if for_tests and not allow_gpu:
-        # Mirror CPU-only ubuntu-latest CI and keep pytest -n auto workers off local VRAM.
+        # Mirror CPU-only ubuntu-latest CI (incl. non-AVX512 runners) and keep
+        # pytest -n auto workers off local VRAM.
         env["CUDA_VISIBLE_DEVICES"] = ""
+        env.setdefault("ONEDNN_MAX_CPU_ISA", "AVX2")
     return env
 
 

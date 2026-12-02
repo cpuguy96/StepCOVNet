@@ -44,6 +44,27 @@ AssertionError: 1 != 2</failure>
         )
         self.assertIn("2 additional test failures", lines[1])
 
+    def test_junit_prefers_element_text_when_message_is_subtest_stub(self) -> None:
+        xml_body = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+  <testsuite name="pytest" tests="1" failures="1">
+    <testcase classname="tests.selection.freerun_cache_e2e_test.FreerunTest" name="test_short">
+      <failure message="[+1 more line; full report in element text]">tests/selection/freerun_cache_e2e_test.py:279: AssertionError
+E   AssertionError: k4_gla short auto!=off chart 1</failure>
+    </testcase>
+  </testsuite>
+</testsuites>
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            xml_p = pathlib.Path(tmp) / "sub.xml"
+            xml_p.write_text(xml_body, encoding="utf-8")
+            lines = ci_annotations.emit_junit_annotations(
+                xml_p, repo_root=pathlib.Path(__file__).resolve().parents[1]
+            )
+        self.assertEqual(len(lines), 1)
+        self.assertIn("AssertionError: k4_gla short auto!=off chart 1", lines[0])
+        self.assertNotIn("full report in element text", lines[0])
+
     def test_junit_missing_file_returns_single_annotation(self) -> None:
         lines = ci_annotations.emit_junit_annotations(
             pathlib.Path("/nonexistent/junit.xml"),
