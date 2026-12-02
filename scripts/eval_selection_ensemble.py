@@ -5048,6 +5048,9 @@ def _collect_single_model_chart_logits(
     single_out: list[np.ndarray] | None = None
     k4_out: list[np.ndarray] | None = None
 
+    eff_ddcl_target_steps = evaluation.resolve_effective_ddcl_target_steps(
+        0, exp, device
+    )
     try:
         with torch.inference_mode():
             if k4_tta and return_single_view:
@@ -5061,6 +5064,7 @@ def _collect_single_model_chart_logits(
                         k4_tta_keep_step0=k4_tta_keep_step0,
                         eval_chart_batch_size=eval_chart_batch_size,
                         ddcl_batch_size=ddcl_batch_size,
+                        ddcl_target_steps=eff_ddcl_target_steps,
                     )
                 )
             elif k4_tta:
@@ -5074,6 +5078,7 @@ def _collect_single_model_chart_logits(
                     k4_tta_keep_step0=k4_tta_keep_step0,
                     eval_chart_batch_size=eval_chart_batch_size,
                     ddcl_batch_size=ddcl_batch_size,
+                    ddcl_target_steps=eff_ddcl_target_steps,
                 )
             else:
                 single_out = evaluation.predict_charts_logits_batched(
@@ -5084,6 +5089,7 @@ def _collect_single_model_chart_logits(
                     k4_tta=False,
                     eval_chart_batch_size=eval_chart_batch_size,
                     ddcl_batch_size=ddcl_batch_size,
+                    ddcl_target_steps=eff_ddcl_target_steps,
                 )
     finally:
         if moved:

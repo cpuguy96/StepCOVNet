@@ -1336,10 +1336,8 @@ def train_selection(
                 if is_tpu:
                     runtime.synchronize(target_device)
                 ema_report: dict[str, Any] | None = None
-                val_ddcl_target_steps = (
-                    int(ds_cfg.ddcl_target_steps)
-                    if (not is_tpu and mc_cfg.model_type in constants.DDCL_MODEL_TYPES)
-                    else 1
+                val_ddcl_target_steps = evaluation.resolve_effective_ddcl_target_steps(
+                    0, experiment, target_device
                 )
                 if ema is not None and should_eval_ema:
                     val_report, ema_report = (

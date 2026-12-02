@@ -18,9 +18,14 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import gc
+import io
 import json
 import math
+import os
 import pathlib
+import pickle
+import time
+import zipfile
 from collections.abc import Sequence
 from typing import Any
 
@@ -51,8 +56,34 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--checkpoints",
         nargs="+",
-        required=True,
+        required=False,
+        default=None,
         help="One or more Stage-2 selection .pt checkpoints.",
+    )
+    parser.add_argument(
+        "--merge_shards",
+        nargs="+",
+        default=None,
+        help=(
+            "Merge 2+ pre-computed shard teacher .npz bundles (ideally "
+            "--top_k 256) into one final bundle."
+        ),
+    )
+    parser.add_argument(
+        "--shard_weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help="Non-negative shard total weights matching --merge_shards.",
+    )
+    parser.add_argument(
+        "--shard_summaries",
+        nargs="+",
+        default=None,
+        help=(
+            "Optional summary.json paths matching --merge_shards to preserve "
+            "combined checkpoints/weights metadata."
+        ),
     )
     parser.add_argument(
         "--weights",
@@ -114,6 +145,34 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Step-row batch size for flattened DDCL inference (default 512).",
     )
     parser.add_argument(
+        "--ddcl_target_steps",
+        type=int,
+        default=0,
+        help=(
+            "DDCL multi-target steps per window (0 = auto: min(64, max(trained_t, "
+            "ctx//4)) on pure-LSTM DDCL non-TPU, trained_t when ddcl_attn_layers > 0, "
+            "1 = single-step)."
+        ),
+    )
+    parser.add_argument(
+        "--lazy_audio_cache_size",
+        type=int,
+        default=0,
+        help=(
+            "Cap per-split in-RAM song audio cache (0 = auto-cap to 48 on "
+            "hosts with <24 GiB RAM to prevent OOM)."
+        ),
+    )
+    parser.add_argument(
+        "--prewarm_workers",
+        type=int,
+        default=0,
+        help=(
+            "Worker threads for parallel song MERT/motif pre-warming "
+            "(0 = auto up to 8)."
+        ),
+    )
+    parser.add_argument(
         "--no_amp",
         action="store_true",
         default=False,
@@ -136,6 +195,75 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Optional path to write caching summary metrics JSON.",
     )
     return parser
+
+
+_LOW_RAM_BYTES = 24 * 1024**3
+_LOW_RAM_LAZY_CACHE_CAP = 48
+
+
+class _CheckpointMetaUnpickler(pickle.Unpickler):
+    """Unpickler that skips tensor storage allocation for fast metadata reads."""
+
+    def persistent_load(self, pid: Any) -> Any:
+        return None
+
+    def find_class(self, module_name: str, global_name: str) -> Any:
+        if module_name == "torch._utils":
+            return lambda *_args, **_kwargs: None
+        return super().find_class(module_name, global_name)
+
+
+def _peek_checkpoint_audio_radius(ckpt_path: str | pathlib.Path) -> int:
+    """Read dataset.audio_radius from a zip checkpoint without loading weights."""
+    try:
+        with zipfile.ZipFile(pathlib.Path(ckpt_path), "r") as zf:
+            pkl_name = next(
+                n for n in zf.namelist() if n.endswith("/data.pkl") or n == "data.pkl"
+            )
+            obj = _CheckpointMetaUnpickler(io.BytesIO(zf.read(pkl_name))).load()
+        return int(obj["experiment"]["dataset"]["audio_radius"])
+    except (
+        OSError,
+        zipfile.BadZipFile,
+        KeyError,
+        TypeError,
+        ValueError,
+        StopIteration,
+        pickle.UnpicklingError,
+        AttributeError,
+        EOFError,
+    ):
+        return -1
+
+
+def _is_low_ram_host() -> bool:
+    """Return True when total POSIX host RAM is strictly below 24 GiB."""
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        phys_pages = os.sysconf("SC_PHYS_PAGES")
+        total_ram = int(page_size) * int(phys_pages)
+    except (AttributeError, OSError, ValueError):
+        return False
+    return 0 < total_ram < _LOW_RAM_BYTES
+
+
+def _resolve_effective_ddcl_target_steps(
+    requested: int,
+    exp: config.SelectionExperimentConfig,
+    device: torch.device,
+) -> int:
+    """Resolve DDCL multi-target steps via ``evaluation.resolve_effective_ddcl_target_steps``."""
+    return evaluation.resolve_effective_ddcl_target_steps(requested, exp, device)
+
+
+def _resolve_lazy_audio_cache_size(requested: int, base_size: int) -> int:
+    """Resolve effective lazy audio cache size, capping on low-RAM hosts."""
+    if requested > 0:
+        return int(requested)
+    base = max(1, int(base_size))
+    if _is_low_ram_host():
+        return min(base, _LOW_RAM_LAZY_CACHE_CAP)
+    return base
 
 
 def _override_corpus_fields(
@@ -297,6 +425,9 @@ def cache_selection_teacher_logits(
     use_amp: bool = True,
     batch_size: int = 16,
     ddcl_batch_size: int = 512,
+    ddcl_target_steps: int = 0,
+    lazy_audio_cache_size: int = 0,
+    prewarm_workers: int = 0,
 ) -> dict[str, Any]:
     """Evaluate teacher checkpoints one at a time (model-major) and write KD bundle.
 
@@ -365,12 +496,29 @@ def cache_selection_teacher_logits(
         ).dataset
 
     chart_cache: dict[tuple[Any, ...], list[datasets.SelectionChart]] = {}
+    last_prewarmed_radius: dict[tuple[Any, ...], int] = {}
     ref_charts: list[datasets.SelectionChart] = []
     accum: list[np.ndarray] = []
+    n_models = len(checkpoint_paths)
+    t_all = time.monotonic()
 
-    for m_idx, ckpt_path in enumerate(checkpoint_paths):
+    exec_order = list(range(n_models))
+    if n_models > 2:
+        exec_order.sort(
+            key=lambda i: _peek_checkpoint_audio_radius(checkpoint_paths[i])
+        )
+
+    for step_pos, m_idx in enumerate(exec_order):
+        ckpt_path = checkpoint_paths[m_idx]
+        t_ckpt = time.monotonic()
         mdl, exp, _ = models.load_selection_checkpoint(ckpt_path, device=target_device)
         eff_ds = _override_corpus_fields(exp.dataset, override_ds)
+        eff_ds = dataclasses.replace(
+            eff_ds,
+            lazy_audio_cache_size=_resolve_lazy_audio_cache_size(
+                int(lazy_audio_cache_size), int(eff_ds.lazy_audio_cache_size)
+            ),
+        )
         cache_key = _dataset_cache_key(eff_ds, split)
         if cache_key not in chart_cache:
             loaded_charts = datasets.load_selection_split(eff_ds, split=split)
@@ -379,7 +527,7 @@ def cache_selection_teacher_logits(
             chart_cache[cache_key] = loaded_charts
         m_charts = chart_cache[cache_key]
 
-        if m_idx == 0:
+        if step_pos == 0:
             ref_charts = m_charts
             seen_keys: set[tuple[str, str]] = set()
             for ch in ref_charts:
@@ -400,7 +548,24 @@ def cache_selection_teacher_logits(
         else:
             _validate_aligned_charts(ref_charts, m_charts, m_idx)
 
+        if (
+            eff_ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+            and last_prewarmed_radius.get(cache_key) != int(eff_ds.audio_radius)
+        ):
+            datasets.precompute_selection_aux(
+                m_charts,
+                eff_ds,
+                max_aux_cache_bytes=0,
+                include_ddcl_mert_pooled=True,
+                num_workers=int(prewarm_workers),
+            )
+            last_prewarmed_radius[cache_key] = int(eff_ds.audio_radius)
+
         weight_m = float(norm_weights[m_idx])
+        eff_ddcl_target_steps = _resolve_effective_ddcl_target_steps(
+            int(ddcl_target_steps), exp, target_device
+        )
+
         per_chart_logits = evaluation.predict_charts_logits_batched(
             mdl,
             m_charts,
@@ -411,6 +576,7 @@ def cache_selection_teacher_logits(
             eval_chart_batch_size=max(1, int(batch_size)),
             ddcl_batch_size=max(1, int(ddcl_batch_size)),
             precision=eval_precision,
+            ddcl_target_steps=eff_ddcl_target_steps,
         )
         for c_idx, (ch, logits_m) in enumerate(
             zip(m_charts, per_chart_logits, strict=True)
@@ -422,18 +588,35 @@ def cache_selection_teacher_logits(
             else:
                 accum[c_idx] += weight_m * logits_m.astype(np.float32, copy=False)
 
+        if n_models > 1 and _is_low_ram_host():
+            for ch in m_charts:
+                ch._aux_cache.clear()
         del per_chart_logits, mdl
         gc.collect()
         if target_device.type == "cuda":
             torch.cuda.empty_cache()
 
+        dt = time.monotonic() - t_ckpt
+        elapsed = time.monotonic() - t_all
+        eta = (elapsed / (step_pos + 1)) * max(0, n_models - (step_pos + 1))
+        ckpt_p = pathlib.Path(ckpt_path)
+        print(
+            f"[cache teacher KD] [{step_pos + 1}/{n_models}] {exp.model.model_type} "
+            f"{ckpt_p.parent.name}/{ckpt_p.name} w={weight_m:.4f} "
+            f"ddcl_tgt={eff_ddcl_target_steps} done in {dt:.1f}s "
+            f"(elapsed={elapsed:.1f}s, eta={eta:.1f}s)",
+            flush=True,
+        )
+
     entries: list[tuple[str, str, np.ndarray | None, np.ndarray]] = []
-    total_steps = 0.0
-    total_loss_sum = 0.0
-    total_top1_hits = 0.0
-    total_top2_hits = 0.0
-    total_hold = 0.0
-    total_hold_hits = 0.0
+    totals = {
+        "n_steps": 0.0,
+        "loss_sum": 0.0,
+        "top1_hits": 0.0,
+        "top2_hits": 0.0,
+        "n_hold": 0.0,
+        "hold_hits": 0.0,
+    }
 
     for c_idx, ref_chart in enumerate(ref_charts):
         if ref_chart.n_steps == 0:
@@ -444,12 +627,8 @@ def cache_selection_teacher_logits(
             else accum[c_idx]
         )
         scores = evaluation.score_chart_logits(blended_logits, ref_chart.arrow_codes)
-        total_steps += scores["n_steps"]
-        total_loss_sum += scores["loss_sum"]
-        total_top1_hits += scores["top1_hits"]
-        total_top2_hits += scores["top2_hits"]
-        total_hold += scores["n_hold"]
-        total_hold_hits += scores["hold_hits"]
+        for key in totals:
+            totals[key] += scores[key]
 
         probs = _logits_to_probs(blended_logits, temperature=temp)
         top_idx, top_probs = _pack_chart_distribution(probs, top_k=k_val)
@@ -464,7 +643,6 @@ def cache_selection_teacher_logits(
         k4_tta=k4_tta,
         blend_mode=blend_mode,
     )
-    micro_loss = total_loss_sum / total_steps if total_steps > 0.0 else 0.0
     return {
         "output_path": str(out_p),
         "bytes": int(out_p.stat().st_size),
@@ -475,18 +653,193 @@ def cache_selection_teacher_logits(
         "amp": str(amp_dtype) if amp_dtype is not None else "fp32",
         "batch_size": max(1, int(batch_size)),
         "ddcl_batch_size": max(1, int(ddcl_batch_size)),
+        "ddcl_target_steps": int(ddcl_target_steps),
+        "split": split,
+        "top_k": k_val,
+        "temperature": temp,
+        "n_charts": len(entries),
+        "n_steps": int(totals["n_steps"]),
+        "teacher_micro": _teacher_micro_from_totals(totals),
+    }
+
+
+def _teacher_micro_from_totals(totals: dict[str, float]) -> dict[str, float]:
+    """Compute teacher micro summary metrics from accumulated score totals."""
+    steps = float(totals["n_steps"])
+    micro_loss = totals["loss_sum"] / steps if steps > 0.0 else 0.0
+    n_hold = float(totals["n_hold"])
+    return {
+        "loss": micro_loss,
+        "ppl": float(math.exp(min(micro_loss, 20.0))),
+        "top1_acc": totals["top1_hits"] / steps if steps > 0.0 else 0.0,
+        "top2_acc": totals["top2_hits"] / steps if steps > 0.0 else 0.0,
+        "hold_acc": totals["hold_hits"] / n_hold if n_hold > 0.0 else 0.0,
+    }
+
+
+def _reconstruct_chart_probs(npz_data: Any, chart_idx: int) -> np.ndarray:
+    """Reconstruct dense ``(N, 256)`` float32 probabilities from one packed chart."""
+    prob_arr = np.asarray(npz_data[f"prob_{chart_idx}"], dtype=np.float32)
+    idx_key = f"idx_{chart_idx}"
+    if idx_key not in npz_data:
+        return prob_arr
+    dense = np.zeros((prob_arr.shape[0], constants.N_ARROW_CLASSES), dtype=np.float32)
+    np.put_along_axis(
+        dense, np.asarray(npz_data[idx_key], dtype=np.int64), prob_arr, axis=1
+    )
+    return dense
+
+
+def merge_teacher_bundles(
+    shard_paths: Sequence[str | pathlib.Path],
+    output_path: str | pathlib.Path,
+    *,
+    shard_weights: Sequence[float] | None = None,
+    shard_summaries: Sequence[str | pathlib.Path] | None = None,
+    dataset_config_path: str | pathlib.Path = "",
+    split: str = "train",
+    top_k: int = 64,
+    temperature: float = 1.0,
+    max_charts: int | None = None,
+) -> dict[str, Any]:
+    """Blend multiple pre-computed shard ``.npz`` bundles into one teacher bundle."""
+    if not shard_paths:
+        raise ValueError("shard_paths must contain at least one .npz bundle")
+    k_val = int(top_k)
+    if not 1 <= k_val <= constants.N_ARROW_CLASSES:
+        raise ValueError(
+            f"top_k must be in [1, {constants.N_ARROW_CLASSES}], got {top_k}"
+        )
+    temp = float(temperature)
+    if temp <= 0.0:
+        raise ValueError(f"temperature must be > 0, got {temperature}")
+
+    norm_shard_weights = evaluation.normalize_ensemble_weights(
+        len(shard_paths), shard_weights
+    )
+    opened = [np.load(pathlib.Path(p), allow_pickle=False) for p in shard_paths]
+    try:
+        metas = [json.loads(str(d["__meta__"].item())) for d in opened]
+        ref_keys = metas[0]["keys"]
+        for s_idx, meta in enumerate(metas[1:], start=1):
+            if meta["keys"] != ref_keys:
+                raise ValueError(
+                    f"Shard {s_idx} keys do not match shard 0 "
+                    f"({len(meta['keys'])} vs {len(ref_keys)})"
+                )
+
+        ref_map: dict[tuple[str, str], datasets.SelectionChart] = {}
+        if str(dataset_config_path).strip():
+            override_ds = config.SelectionExperimentConfig.from_json(
+                dataset_config_path
+            ).dataset
+            ref_list = datasets.load_selection_split(override_ds, split=split)
+            if max_charts is not None and max_charts > 0:
+                ref_list = ref_list[: int(max_charts)]
+            for ch in ref_list:
+                if ch.n_steps > 0:
+                    ref_map[(ch.song_key, ch.difficulty)] = ch
+
+        totals = {
+            "n_steps": 0.0,
+            "loss_sum": 0.0,
+            "top1_hits": 0.0,
+            "top2_hits": 0.0,
+            "n_hold": 0.0,
+            "hold_hits": 0.0,
+        }
+        entries: list[tuple[str, str, np.ndarray | None, np.ndarray]] = []
+        total_steps = 0
+        for c_idx, key_pair in enumerate(ref_keys):
+            sk, diff = str(key_pair[0]), str(key_pair[1])
+            blended: np.ndarray | None = None
+            for s_idx, (npz_data, w_s) in enumerate(
+                zip(opened, norm_shard_weights, strict=True)
+            ):
+                p_s = _reconstruct_chart_probs(npz_data, c_idx)
+                if blended is None:
+                    blended = float(w_s) * p_s
+                else:
+                    if p_s.shape != blended.shape:
+                        raise ValueError(
+                            f"Shard {s_idx} shape mismatch on {sk}/{diff}: "
+                            f"{p_s.shape} vs {blended.shape}"
+                        )
+                    blended += float(w_s) * p_s
+            assert blended is not None
+            total_steps += int(blended.shape[0])
+
+            ref_c = ref_map.get((sk, diff))
+            if ref_c is not None:
+                logits_c = np.log(np.clip(blended, 1e-12, None)).astype(np.float32)
+                scores = evaluation.score_chart_logits(logits_c, ref_c.arrow_codes)
+                for key in totals:
+                    totals[key] += scores[key]
+            else:
+                totals["n_steps"] += float(blended.shape[0])
+
+            if not math.isclose(temp, 1.0):
+                logits_c = np.log(np.clip(blended, 1e-12, None)).astype(np.float32)
+                probs = _logits_to_probs(logits_c, temperature=temp)
+            else:
+                row_sums = np.clip(blended.sum(axis=-1, keepdims=True), 1e-12, None)
+                probs = (blended / row_sums).astype(np.float32)
+
+            top_idx, top_probs = _pack_chart_distribution(probs, top_k=k_val)
+            entries.append((sk, diff, top_idx, top_probs))
+    finally:
+        for npz_data in opened:
+            npz_data.close()
+
+    k4_tta = all(bool(m.get("k4_tta", False)) for m in metas)
+    blend_mode = str(metas[0].get("blend_mode", "probs"))
+    out_p = pathlib.Path(output_path)
+    _write_teacher_bundle(
+        out_p,
+        entries,
+        top_k=k_val,
+        temperature=temp,
+        k4_tta=k4_tta,
+        blend_mode=blend_mode,
+    )
+
+    merged_ckpts: list[str] = [str(p) for p in shard_paths]
+    merged_weights: list[float] = list(norm_shard_weights)
+    if shard_summaries:
+        if len(shard_summaries) != len(shard_paths):
+            raise ValueError(
+                f"shard_summaries length ({len(shard_summaries)}) must match "
+                f"shard_paths length ({len(shard_paths)})"
+            )
+        merged_ckpts = []
+        merged_weights = []
+        for s_path, w_s in zip(shard_summaries, norm_shard_weights, strict=True):
+            with pathlib.Path(s_path).open(encoding="utf-8") as handle:
+                sj = json.load(handle)
+            s_ckpts = list(sj.get("checkpoints", []))
+            s_wts = evaluation.normalize_ensemble_weights(
+                len(s_ckpts), sj.get("weights")
+            )
+            merged_ckpts.extend(str(c) for c in s_ckpts)
+            merged_weights.extend(float(w_s) * float(wc) for wc in s_wts)
+
+    return {
+        "output_path": str(out_p),
+        "bytes": int(out_p.stat().st_size),
+        "checkpoints": merged_ckpts,
+        "weights": merged_weights,
+        "blend_mode": blend_mode,
+        "k4_tta": k4_tta,
+        "amp": "merged_float16",
+        "batch_size": 0,
+        "ddcl_batch_size": 0,
+        "ddcl_target_steps": 0,
         "split": split,
         "top_k": k_val,
         "temperature": temp,
         "n_charts": len(entries),
         "n_steps": int(total_steps),
-        "teacher_micro": {
-            "loss": micro_loss,
-            "ppl": float(math.exp(min(micro_loss, 20.0))),
-            "top1_acc": total_top1_hits / total_steps if total_steps > 0.0 else 0.0,
-            "top2_acc": total_top2_hits / total_steps if total_steps > 0.0 else 0.0,
-            "hold_acc": total_hold_hits / total_hold if total_hold > 0.0 else 0.0,
-        },
+        "teacher_micro": _teacher_micro_from_totals(totals),
     }
 
 
@@ -499,23 +852,45 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         Process exit code.
     """
-    args = _build_parser().parse_args(argv)
-    report = cache_selection_teacher_logits(
-        args.checkpoints,
-        args.output,
-        weights=args.weights,
-        blend_mode=args.blend_mode,
-        k4_tta=bool(args.k4_tta),
-        split=args.split,
-        dataset_config_path=args.dataset_config,
-        top_k=args.top_k,
-        temperature=args.temperature,
-        device=args.device,
-        max_charts=args.max_charts,
-        use_amp=not bool(args.no_amp),
-        batch_size=args.batch_size,
-        ddcl_batch_size=args.ddcl_batch_size,
-    )
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    has_ckpts = bool(args.checkpoints)
+    has_merge = bool(args.merge_shards)
+    if has_ckpts == has_merge:
+        parser.error("Provide exactly one of --checkpoints or --merge_shards.")
+
+    if has_merge:
+        report = merge_teacher_bundles(
+            args.merge_shards,
+            args.output,
+            shard_weights=args.shard_weights,
+            shard_summaries=args.shard_summaries,
+            dataset_config_path=args.dataset_config,
+            split=args.split,
+            top_k=args.top_k,
+            temperature=args.temperature,
+            max_charts=args.max_charts,
+        )
+    else:
+        report = cache_selection_teacher_logits(
+            args.checkpoints,
+            args.output,
+            weights=args.weights,
+            blend_mode=args.blend_mode,
+            k4_tta=bool(args.k4_tta),
+            split=args.split,
+            dataset_config_path=args.dataset_config,
+            top_k=args.top_k,
+            temperature=args.temperature,
+            device=args.device,
+            max_charts=args.max_charts,
+            use_amp=not bool(args.no_amp),
+            batch_size=args.batch_size,
+            ddcl_batch_size=args.ddcl_batch_size,
+            ddcl_target_steps=args.ddcl_target_steps,
+            lazy_audio_cache_size=args.lazy_audio_cache_size,
+            prewarm_workers=args.prewarm_workers,
+        )
     tm = report["teacher_micro"]
     mb = report["bytes"] / (1024.0 * 1024.0)
     print(

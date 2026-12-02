@@ -1806,6 +1806,327 @@ def _build_unfolded_chunk_kwargs(
     return kwargs
 
 
+def resolve_effective_ddcl_target_steps(
+    requested: int,
+    experiment: config.SelectionExperimentConfig,
+    device: torch.device,
+) -> int:
+    """Return effective DDCL multi-target steps, auto-scaling pure-LSTM DDCL.
+
+    Args:
+        requested: Explicit target steps (``> 0`` wins; ``0`` enables auto).
+        experiment: Experiment config matching the model.
+        device: Target compute device (TPU always resolves to ``1``).
+    """
+    if int(requested) > 0:
+        return int(requested)
+    if (
+        experiment.model.model_type not in constants.DDCL_MODEL_TYPES
+        or runtime.is_tpu_device(device)
+    ):
+        return 1
+    trained_t = max(1, int(experiment.dataset.ddcl_target_steps))
+    if trained_t <= 1 or int(experiment.model.ddcl_attn_layers) > 0:
+        return trained_t
+    return min(64, max(trained_t, int(experiment.dataset.context_len) // 4))
+
+
+def _resolve_ddcl_unfold_anchor_batch_size(
+    device: torch.device,
+    chunk_rows: int,
+    m_cnt: int,
+    *,
+    model_config: config.SelectionModelConfig | None = None,
+    k_eff: int = 8,
+) -> int:
+    """Resolve packed anchor-batch budget for unfolded multi-target DDCL eval."""
+    target_total_rows = max(1, min(chunk_rows, max(256, chunk_rows // 2)))
+    if device.type == "cuda" and torch.cuda.is_available():
+        try:
+            total_mem = int(torch.cuda.get_device_properties(device).total_memory)
+        except (RuntimeError, TypeError, AttributeError):
+            total_mem = 12 * 1024**3
+        has_attn = model_config is not None and int(model_config.ddcl_attn_layers) > 0
+        if total_mem < 16 * 1024**3 or has_attn:
+            target_total_rows = min(target_total_rows, 256)
+        if total_mem < 10 * 1024**3:
+            target_total_rows = min(target_total_rows, 128)
+    if int(k_eff) > 8:
+        target_total_rows = min(
+            target_total_rows, max(16, (target_total_rows * 8) // int(k_eff))
+        )
+    return max(1, target_total_rows // max(1, m_cnt))
+
+
+def _eval_ddcl_unfolded_packed_charts(
+    eval_model: nn.Module,
+    non_empty: Sequence[tuple[int, datasets.SelectionChart]],
+    experiment: config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    audio_corruption: str,
+    seed: int,
+    k4_tta: bool,
+    k4_tta_blend_mode: str,
+    k4_tta_keep_step0: bool,
+    eval_amp: torch.dtype | None,
+    modes: tuple[int, ...],
+    chunk_rows: int,
+    step_bs: int,
+    include_motif_v3: bool,
+    motif_v3_k: int,
+    on_chart_logits: Callable[
+        [int, datasets.SelectionChart, np.ndarray, np.ndarray], None
+    ],
+    ddcl_target_steps: int,
+) -> list[tuple[int, datasets.SelectionChart]]:
+    """Pack unfolded multi-target DDCL anchors across charts up to ``anchor_bs``."""
+    ds = experiment.dataset
+    mc = experiment.model
+    ctx = int(ds.context_len)
+    k_steps = int(ds.ddcl_audio_steps)
+    k_tgt = min(max(1, int(ddcl_target_steps)), ctx)
+    if k_tgt <= 1:
+        fallback: list[tuple[int, datasets.SelectionChart]] = []
+        for c_idx, chart in non_empty:
+            payload = _build_ddcl_gpu_chart_payload(
+                c_idx,
+                chart,
+                experiment,
+                modes=modes,
+                device=device,
+                eval_amp=eval_amp,
+                audio_corruption=audio_corruption,
+                seed=seed,
+                include_motif_v3=include_motif_v3,
+                motif_v3_k=motif_v3_k,
+            )
+            if payload is None:
+                fallback.append((c_idx, chart))
+                continue
+            _eval_ddcl_unfolded_chart(
+                eval_model,
+                payload,
+                ctx=ctx,
+                k_steps=k_steps,
+                step_bs=step_bs,
+                modes=modes,
+                device=device,
+                eval_amp=eval_amp,
+                k4_tta=k4_tta,
+                k4_tta_blend_mode=k4_tta_blend_mode,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+                on_chart_logits=on_chart_logits,
+                ddcl_target_steps=ddcl_target_steps,
+            )
+        return fallback
+
+    m_cnt = len(modes)
+    anchor_bs = _resolve_ddcl_unfold_anchor_batch_size(
+        device, chunk_rows, m_cnt, model_config=mc, k_eff=k_tgt
+    )
+    offsets = torch.arange(-k_tgt + 1, 1, device=device, dtype=torch.long)
+
+    pending_fallback: list[tuple[int, datasets.SelectionChart]] = []
+    active_charts: dict[
+        int, tuple[int, datasets.SelectionChart, int, int, int, np.ndarray]
+    ] = {}
+    rem_anchors: dict[int, int] = {}
+
+    prev_chunks: list[torch.Tensor] = []
+    aux_chunks: list[torch.Tensor] = []
+    past_aud_chunks: list[torch.Tensor] = []
+    fut_aud_chunks: list[torch.Tensor] = []
+    fut_rhy_chunks: list[torch.Tensor] = []
+    cf_chunks: list[torch.Tensor] = []
+    ct_chunks: list[torch.Tensor] = []
+    cv_chunks: list[torch.Tensor] = []
+    slice_meta: list[tuple[int, int, int]] = []
+    pending_anchors = 0
+
+    def _repeat_modes_cat(chunks: list[torch.Tensor], total_b: int) -> torch.Tensor:
+        cat = torch.cat(chunks, dim=0).contiguous()
+        if m_cnt == 1:
+            return cat
+        return (
+            cat.unsqueeze(0)
+            .expand(m_cnt, *cat.shape)
+            .reshape(m_cnt * total_b, *cat.shape[1:])
+        )
+
+    def _flush() -> None:
+        nonlocal pending_anchors
+        total_b = pending_anchors
+        if total_b == 0:
+            return
+        prev_cat = torch.cat(prev_chunks, dim=1)
+        prev_t = prev_cat.reshape(m_cnt * total_b, *prev_cat.shape[2:]).contiguous()
+        aux_cat = torch.cat(aux_chunks, dim=1)
+        aux_t = aux_cat.reshape(m_cnt * total_b, *aux_cat.shape[2:]).contiguous()
+
+        kwargs: dict[str, Any] = {"target_steps": k_tgt}
+        if past_aud_chunks and fut_aud_chunks:
+            kwargs["past_audio"] = _repeat_modes_cat(past_aud_chunks, total_b)
+            kwargs["future_audio"] = _repeat_modes_cat(fut_aud_chunks, total_b)
+        if fut_rhy_chunks:
+            kwargs["future_rhythm"] = _repeat_modes_cat(fut_rhy_chunks, total_b)
+        if cf_chunks and ct_chunks and cv_chunks:
+            cf_cat = torch.cat(cf_chunks, dim=1)
+            ct_cat = torch.cat(ct_chunks, dim=1)
+            cv_cat = torch.cat(cv_chunks, dim=1)
+            kwargs["motif_cand_feats"] = cf_cat.reshape(
+                m_cnt * total_b, *cf_cat.shape[2:]
+            ).contiguous()
+            kwargs["motif_cand_targets"] = ct_cat.reshape(
+                m_cnt * total_b, *ct_cat.shape[2:]
+            ).contiguous()
+            kwargs["motif_cand_valid"] = cv_cat.reshape(
+                m_cnt * total_b, *cv_cat.shape[2:]
+            ).contiguous()
+
+        chunk_logits = _eval_ddcl_device_batch(
+            eval_model, prev_t, aux_t, kwargs, device, eval_amp
+        ).reshape(m_cnt, total_b, k_tgt, constants.N_ARROW_CLASSES)
+
+        col0 = 0
+        for c_pos, local_a0, local_a1 in slice_meta:
+            orig_idx, chart_fin, n, full_blocks, rem, mode_arr = active_charts[c_pos]
+            s_len = local_a1 - local_a0
+            for loc_i in range(s_len):
+                global_a = local_a0 + loc_i
+                col = col0 + loc_i
+                if global_a < full_blocks:
+                    dst0 = global_a * k_tgt
+                    mode_arr[:, dst0 : dst0 + k_tgt] = chunk_logits[:, col]
+                else:
+                    mode_arr[:, n - rem : n] = chunk_logits[:, col, -rem:]
+            col0 += s_len
+            rem_anchors[c_pos] -= s_len
+            if rem_anchors[c_pos] == 0:
+                active_charts.pop(c_pos)
+                rem_anchors.pop(c_pos)
+                final_logits = _finalize_mode_logits(
+                    mode_arr,
+                    modes,
+                    k4_tta=k4_tta,
+                    k4_tta_blend_mode=k4_tta_blend_mode,
+                    k4_tta_keep_step0=k4_tta_keep_step0,
+                )
+                on_chart_logits(orig_idx, chart_fin, final_logits, mode_arr[0])
+
+        prev_chunks.clear()
+        aux_chunks.clear()
+        past_aud_chunks.clear()
+        fut_aud_chunks.clear()
+        fut_rhy_chunks.clear()
+        cf_chunks.clear()
+        ct_chunks.clear()
+        cv_chunks.clear()
+        slice_meta.clear()
+        pending_anchors = 0
+
+    for c_pos, (c_idx, chart) in enumerate(non_empty):
+        payload = _build_ddcl_gpu_chart_payload(
+            c_idx,
+            chart,
+            experiment,
+            modes=modes,
+            device=device,
+            eval_amp=eval_amp,
+            audio_corruption=audio_corruption,
+            seed=seed,
+            include_motif_v3=include_motif_v3,
+            motif_v3_k=motif_v3_k,
+        )
+        if payload is None:
+            pending_fallback.append((c_idx, chart))
+            continue
+        n = int(payload["n_steps"])
+        if n < k_tgt or n <= 1:
+            _eval_ddcl_unfolded_chart(
+                eval_model,
+                payload,
+                ctx=ctx,
+                k_steps=k_steps,
+                step_bs=step_bs,
+                modes=modes,
+                device=device,
+                eval_amp=eval_amp,
+                k4_tta=k4_tta,
+                k4_tta_blend_mode=k4_tta_blend_mode,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+                on_chart_logits=on_chart_logits,
+                ddcl_target_steps=ddcl_target_steps,
+            )
+            del payload
+            continue
+
+        prev_wins_m = [p.unfold(0, ctx, 1) for p in payload["pad_prev"]]
+        aux_wins_m = [a.unfold(0, ctx, 1).movedim(-1, 1) for a in payload["pad_aux"]]
+        pad_aud_left = payload["pad_aud_left"]
+        pad_aud_right = payload["pad_aud_right"]
+        past_aud_all = (
+            pad_aud_left.unfold(0, k_steps, 1).movedim(-1, 1)
+            if pad_aud_left is not None
+            else None
+        )
+        fut_aud_all = (
+            torch.flip(pad_aud_right.unfold(0, k_steps, 1).movedim(-1, 1), dims=(1,))
+            if pad_aud_right is not None
+            else None
+        )
+        pad_rhy_right = payload["pad_rhy_right"]
+        fut_rhy_all = (
+            torch.flip(pad_rhy_right.unfold(0, k_steps, 1).movedim(-1, 1), dims=(1,))
+            if pad_rhy_right is not None
+            else None
+        )
+        cf_list = payload["cf"]
+        ct_list = payload["ct"]
+        cv_list = payload["cv"]
+
+        full_blocks = n // k_tgt
+        rem = n % k_tgt
+        anchors = [(j + 1) * k_tgt - 1 for j in range(full_blocks)] + (
+            [n - 1] if rem > 0 else []
+        )
+        mode_arr = np.empty((m_cnt, n, constants.N_ARROW_CLASSES), dtype=np.float32)
+        active_charts[c_pos] = (c_idx, chart, n, full_blocks, rem, mode_arr)
+        rem_anchors[c_pos] = len(anchors)
+
+        s0 = 0
+        total_anchors = len(anchors)
+        while s0 < total_anchors:
+            take = min(total_anchors - s0, anchor_bs - pending_anchors)
+            s1 = s0 + take
+            a_chunk = anchors[s0:s1]
+            a_idx = torch.tensor(a_chunk, device=device, dtype=torch.long)
+            t_grid = a_idx.unsqueeze(1) + offsets.unsqueeze(0)
+
+            prev_chunks.append(torch.stack([pw[a_idx] for pw in prev_wins_m], dim=0))
+            aux_chunks.append(torch.stack([aw[a_idx] for aw in aux_wins_m], dim=0))
+            if past_aud_all is not None and fut_aud_all is not None:
+                past_aud_chunks.append(past_aud_all[t_grid])
+                fut_aud_chunks.append(fut_aud_all[t_grid])
+            if fut_rhy_all is not None:
+                fut_rhy_chunks.append(fut_rhy_all[t_grid])
+            if cf_list is not None and ct_list is not None and cv_list is not None:
+                cf_chunks.append(torch.stack([t[t_grid] for t in cf_list], dim=0))
+                ct_chunks.append(torch.stack([t[t_grid] for t in ct_list], dim=0))
+                cv_chunks.append(torch.stack([t[t_grid] for t in cv_list], dim=0))
+
+            slice_meta.append((c_pos, s0, s1))
+            pending_anchors += take
+            s0 = s1
+            if pending_anchors >= anchor_bs:
+                _flush()
+
+        del prev_wins_m, aux_wins_m, past_aud_all, fut_aud_all, fut_rhy_all, payload
+
+    _flush()
+    return pending_fallback
+
+
 def _eval_ddcl_unfolded_chart(
     eval_model: nn.Module,
     payload: dict[str, Any],
@@ -2001,77 +2322,101 @@ def _dispatch_ddcl_charts_flattened(
     if use_unfold:
         ctx = int(ds.context_len)
         k_steps = int(ds.ddcl_audio_steps)
-        pending_gpu_charts: list[dict[str, Any]] = []
-        pending_fallback: list[tuple[int, datasets.SelectionChart]] = []
-        pending_bytes = 0
-
-        def _flush_pending_gpu_ema() -> None:
-            nonlocal pending_bytes
-            if not pending_gpu_charts:
-                return
-            assert ema_swapper is not None and on_ema_chart_logits is not None
-            with ema_swapper:
-                for p_payload in pending_gpu_charts:
-                    _eval_ddcl_unfolded_chart(
-                        eval_model,
-                        p_payload,
-                        ctx=ctx,
-                        k_steps=k_steps,
-                        step_bs=step_bs,
-                        modes=modes,
-                        device=device,
-                        eval_amp=eval_amp,
-                        k4_tta=k4_tta,
-                        k4_tta_blend_mode=k4_tta_blend_mode,
-                        k4_tta_keep_step0=k4_tta_keep_step0,
-                        on_chart_logits=on_ema_chart_logits,
-                        ddcl_target_steps=ddcl_target_steps,
-                    )
-            pending_gpu_charts.clear()
-            pending_bytes = 0
-
-        for c_idx, chart in non_empty:
-            payload = _build_ddcl_gpu_chart_payload(
-                c_idx,
-                chart,
+        if not has_dual_ema and min(max(1, int(ddcl_target_steps)), ctx) > 1:
+            pending_fallback = _eval_ddcl_unfolded_packed_charts(
+                eval_model,
+                non_empty,
                 experiment,
-                modes=modes,
                 device=device,
-                eval_amp=eval_amp,
                 audio_corruption=audio_corruption,
                 seed=seed,
-                include_motif_v3=include_motif_v3,
-                motif_v3_k=motif_v3_k,
-            )
-            if payload is None:
-                pending_fallback.append((c_idx, chart))
-                continue
-            _eval_ddcl_unfolded_chart(
-                eval_model,
-                payload,
-                ctx=ctx,
-                k_steps=k_steps,
-                step_bs=step_bs,
-                modes=modes,
-                device=device,
-                eval_amp=eval_amp,
                 k4_tta=k4_tta,
                 k4_tta_blend_mode=k4_tta_blend_mode,
                 k4_tta_keep_step0=k4_tta_keep_step0,
+                eval_amp=eval_amp,
+                modes=modes,
+                chunk_rows=chunk_rows,
+                step_bs=step_bs,
+                include_motif_v3=include_motif_v3,
+                motif_v3_k=motif_v3_k,
                 on_chart_logits=on_chart_logits,
                 ddcl_target_steps=ddcl_target_steps,
             )
-            if has_dual_ema:
-                pending_bytes += _estimate_ddcl_payload_bytes(payload)
-                pending_gpu_charts.append(payload)
-                if pending_bytes >= max_cache_bytes:
-                    _flush_pending_gpu_ema()
+            if not pending_fallback:
+                return
+            non_empty = pending_fallback
+        else:
+            pending_gpu_charts: list[dict[str, Any]] = []
+            pending_fallback = []
+            pending_bytes = 0
 
-        if has_dual_ema:
-            _flush_pending_gpu_ema()
-        if not pending_fallback:
-            return
-        non_empty = pending_fallback
+            def _flush_pending_gpu_ema() -> None:
+                nonlocal pending_bytes
+                if not pending_gpu_charts:
+                    return
+                assert ema_swapper is not None and on_ema_chart_logits is not None
+                with ema_swapper:
+                    for p_payload in pending_gpu_charts:
+                        _eval_ddcl_unfolded_chart(
+                            eval_model,
+                            p_payload,
+                            ctx=ctx,
+                            k_steps=k_steps,
+                            step_bs=step_bs,
+                            modes=modes,
+                            device=device,
+                            eval_amp=eval_amp,
+                            k4_tta=k4_tta,
+                            k4_tta_blend_mode=k4_tta_blend_mode,
+                            k4_tta_keep_step0=k4_tta_keep_step0,
+                            on_chart_logits=on_ema_chart_logits,
+                            ddcl_target_steps=ddcl_target_steps,
+                        )
+                pending_gpu_charts.clear()
+                pending_bytes = 0
+
+            for c_idx, chart in non_empty:
+                payload = _build_ddcl_gpu_chart_payload(
+                    c_idx,
+                    chart,
+                    experiment,
+                    modes=modes,
+                    device=device,
+                    eval_amp=eval_amp,
+                    audio_corruption=audio_corruption,
+                    seed=seed,
+                    include_motif_v3=include_motif_v3,
+                    motif_v3_k=motif_v3_k,
+                )
+                if payload is None:
+                    pending_fallback.append((c_idx, chart))
+                    continue
+                _eval_ddcl_unfolded_chart(
+                    eval_model,
+                    payload,
+                    ctx=ctx,
+                    k_steps=k_steps,
+                    step_bs=step_bs,
+                    modes=modes,
+                    device=device,
+                    eval_amp=eval_amp,
+                    k4_tta=k4_tta,
+                    k4_tta_blend_mode=k4_tta_blend_mode,
+                    k4_tta_keep_step0=k4_tta_keep_step0,
+                    on_chart_logits=on_chart_logits,
+                    ddcl_target_steps=ddcl_target_steps,
+                )
+                if has_dual_ema:
+                    pending_bytes += _estimate_ddcl_payload_bytes(payload)
+                    pending_gpu_charts.append(payload)
+                    if pending_bytes >= max_cache_bytes:
+                        _flush_pending_gpu_ema()
+
+            if has_dual_ema:
+                _flush_pending_gpu_ema()
+            if not pending_fallback:
+                return
+            non_empty = pending_fallback
 
     active_logits: dict[int, np.ndarray] = {}
     ema_active_logits: dict[int, np.ndarray] = {}
@@ -2651,39 +2996,74 @@ def _dispatch_charts_logits_batched(
                     emit_ema_logits(orig_idx, chart, final_logits, m0_logits)
 
     if single_pairs:
-        _emit_single_pair_logits(
-            eval_model,
-            single_pairs,
-            experiment,
-            device=device,
-            audio_corruption=audio_corruption,
-            seed=seed,
-            k4_tta=eff_k4_tta,
-            k4_tta_blend_mode=k4_tta_blend_mode,
-            k4_tta_keep_step0=k4_tta_keep_step0,
-            precision=precision,
-            ddcl_batch_size=ddcl_batch_size,
-            tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
-            on_chart_logits=emit_live_logits,
-        )
-        if has_dual_ema:
-            assert ema_swapper is not None and emit_ema_logits is not None
-            with ema_swapper:
-                _emit_single_pair_logits(
-                    eval_model,
-                    single_pairs,
-                    experiment,
-                    device=device,
-                    audio_corruption=audio_corruption,
-                    seed=seed,
-                    k4_tta=eff_k4_tta,
-                    k4_tta_blend_mode=k4_tta_blend_mode,
-                    k4_tta_keep_step0=k4_tta_keep_step0,
-                    precision=precision,
-                    ddcl_batch_size=ddcl_batch_size,
-                    tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
-                    on_chart_logits=emit_ema_logits,
-                )
+        if can_batch and mc.model_type in _SEQ_ATTN_MODEL_TYPES:
+            _dispatch_itgpt_charts_window_batched(
+                eval_model,
+                single_pairs,
+                experiment,
+                device=device,
+                audio_corruption=audio_corruption,
+                seed=seed,
+                k4_tta=eff_k4_tta,
+                k4_tta_blend_mode=k4_tta_blend_mode,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+                eval_amp=eval_amp,
+                window_batch_size=eff_bs,
+                pad_to_ctx=False,
+                on_chart_logits=emit_live_logits,
+            )
+            if has_dual_ema:
+                assert ema_swapper is not None and emit_ema_logits is not None
+                with ema_swapper:
+                    _dispatch_itgpt_charts_window_batched(
+                        eval_model,
+                        single_pairs,
+                        experiment,
+                        device=device,
+                        audio_corruption=audio_corruption,
+                        seed=seed,
+                        k4_tta=eff_k4_tta,
+                        k4_tta_blend_mode=k4_tta_blend_mode,
+                        k4_tta_keep_step0=k4_tta_keep_step0,
+                        eval_amp=eval_amp,
+                        window_batch_size=eff_bs,
+                        pad_to_ctx=False,
+                        on_chart_logits=emit_ema_logits,
+                    )
+        else:
+            _emit_single_pair_logits(
+                eval_model,
+                single_pairs,
+                experiment,
+                device=device,
+                audio_corruption=audio_corruption,
+                seed=seed,
+                k4_tta=eff_k4_tta,
+                k4_tta_blend_mode=k4_tta_blend_mode,
+                k4_tta_keep_step0=k4_tta_keep_step0,
+                precision=precision,
+                ddcl_batch_size=ddcl_batch_size,
+                tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+                on_chart_logits=emit_live_logits,
+            )
+            if has_dual_ema:
+                assert ema_swapper is not None and emit_ema_logits is not None
+                with ema_swapper:
+                    _emit_single_pair_logits(
+                        eval_model,
+                        single_pairs,
+                        experiment,
+                        device=device,
+                        audio_corruption=audio_corruption,
+                        seed=seed,
+                        k4_tta=eff_k4_tta,
+                        k4_tta_blend_mode=k4_tta_blend_mode,
+                        k4_tta_keep_step0=k4_tta_keep_step0,
+                        precision=precision,
+                        ddcl_batch_size=ddcl_batch_size,
+                        tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
+                        on_chart_logits=emit_ema_logits,
+                    )
 
 
 @torch.inference_mode()
@@ -2702,6 +3082,7 @@ def predict_charts_logits_batched(
     audio_corruption: str = constants.GROUNDING_NONE,
     seed: int = 42,
     tpu_itgpt_window_batch_size: int = 8,
+    ddcl_target_steps: int = 1,
 ) -> list[np.ndarray]:
     """Run batched teacher-forced inference across ``charts`` returning ordered logits.
 
@@ -2727,6 +3108,8 @@ def predict_charts_logits_batched(
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         seed: Base seed for deterministic per-chart ``"shuffle"``.
         tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size.
+        ddcl_target_steps: Number of trailing steps scored per DDCL window
+            (default ``1``; set ``> 1`` on non-TPU for multi-target speedup).
 
     Returns:
         List of float32 arrays, one ``(chart.n_steps, 256)`` array per chart
@@ -2757,6 +3140,7 @@ def predict_charts_logits_batched(
         ddcl_batch_size=ddcl_batch_size,
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
         on_chart_logits=_collect,
+        ddcl_target_steps=ddcl_target_steps,
     )
     resolved: list[np.ndarray] = []
     for arr in outputs:
@@ -2780,6 +3164,7 @@ def predict_charts_logits_single_and_k4_batched(
     audio_corruption: str = constants.GROUNDING_NONE,
     seed: int = 42,
     tpu_itgpt_window_batch_size: int = 8,
+    ddcl_target_steps: int = 1,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """Return both canonical ``m=0`` and K4-TTA logits in one batched pass.
 
@@ -2813,6 +3198,7 @@ def predict_charts_logits_single_and_k4_batched(
         ddcl_batch_size=ddcl_batch_size,
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
         on_chart_logits=_collect,
+        ddcl_target_steps=ddcl_target_steps,
     )
     resolved_single: list[np.ndarray] = []
     resolved_k4: list[np.ndarray] = []
@@ -3051,6 +3437,7 @@ def evaluate_selection_charts_k4_and_m0(
     eval_chart_batch_size: int = 16,
     tpu_itgpt_window_batch_size: int = 8,
     capture_logits: bool = False,
+    ddcl_target_steps: int = 1,
 ) -> tuple[
     dict[str, Any],
     dict[str, Any],
@@ -3076,6 +3463,7 @@ def evaluate_selection_charts_k4_and_m0(
         tpu_itgpt_window_batch_size: Static TPU ITGPT window batch size.
         capture_logits: When True, also return aligned per-chart ``(k4, m0)``
             logit arrays for corpus breakdown slicing.
+        ddcl_target_steps: Number of trailing steps scored per DDCL window.
 
     Returns:
         Tuple ``(k4_report, m0_report, k4_logits, m0_logits)``.
@@ -3120,6 +3508,7 @@ def evaluate_selection_charts_k4_and_m0(
         ddcl_batch_size=None,
         tpu_itgpt_window_batch_size=tpu_itgpt_window_batch_size,
         on_chart_logits=_on_chart,
+        ddcl_target_steps=ddcl_target_steps,
     )
     return k4_acc.finalize(), m0_acc.finalize(), k4_logits, m0_logits
 
@@ -3246,6 +3635,7 @@ def diagnose_selection_grounding(
     seed: int = 42,
     precision: str | None = None,
     precomputed_none: dict[str, Any] | None = None,
+    ddcl_target_steps: int = 1,
 ) -> dict[str, Any]:
     """Run ``M-grounding`` (``none``, ``shuffle``, ``zeros``) on step selection.
 
@@ -3259,6 +3649,7 @@ def diagnose_selection_grounding(
             ``"fp16"``, ``"auto"``).
         precomputed_none: Optional precomputed uncorrupted ``"none"`` report to
             reuse instead of re-evaluating clean validation logits.
+        ddcl_target_steps: Number of trailing steps scored per DDCL window.
 
     Returns:
         Dictionary containing full reports for each mode plus ``none - corrupt``
@@ -3276,6 +3667,7 @@ def diagnose_selection_grounding(
                 audio_corruption=mode,
                 seed=seed,
                 precision=precision,
+                ddcl_target_steps=ddcl_target_steps,
             )
         )
         for mode in constants.VALID_GROUNDING_MODES

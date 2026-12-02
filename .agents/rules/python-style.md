@@ -204,3 +204,4 @@ def validate_prep_config(config: PrepConfig) -> None:
 2. Run **pydoclint** and **pyright** on changed `src/stepcovnet/` packages (and modified scripts when adding types/docstrings).
 3. Before push: run `python pre_submit.py --fast` (or `--skip-install` before PR).
 4. For each new/changed function or method (public **or** `_private`): summary line; **Args** if not obvious; **Raises** when applicable; **Returns** only per table above.
+5. **Hoist & sweep shared speedups:** When landing a verified inference, eval, caching, or data-loading speedup inside a script (`scripts/`), hoist the helper/resolver into the shared `src/` module and grep all sibling call sites (`trainers.py`, `eval.py`, `scripts/eval_*.py`, `scripts/soup_*.py`, `scripts/cache_*.py`) so training validation and standalone/ensemble evals receive the win too — never leave shared optimizations trapped in a single script.

@@ -1,6 +1,6 @@
 ---
 name: agent-maintenance
-description: Handles user steering corrections ("remember this", "always/don't ...") by promoting the smallest durable artifact with a JRN receipt, runs skill-local TDD hill-climbing evals (.agents/skills/<skill>/evals/suite.json), and audits/refreshes agent rules, skills, and AGENTS.md ("refresh agent brain", "refresh all rules", "audit rules").
+description: Handles user steering corrections ("remember this", "always/don't ...") and retrospective process pushback ("why didn't you...", "you should have...") by promoting the smallest durable artifact with a JRN receipt, runs skill-local TDD hill-climbing evals (.agents/skills/<skill>/evals/suite.json), and audits/refreshes agent rules, skills, and AGENTS.md ("refresh agent brain", "refresh all rules", "audit rules").
 ---
 
 # Agent maintenance
@@ -9,7 +9,7 @@ Three workflows for keeping agent behavior aligned with repo conventions, user s
 
 ## A. Steering correction promotion (same turn)
 
-Run in the **same turn** whenever the user corrects agent *process* (how you decide, route, log, commit, or run tools) or says **remember this**.
+Run in the **same turn** whenever the user corrects agent *process* (how you decide, route, log, commit, or run tools), pushes back retrospectively on missed process improvements (`"why didn't you..."`, `"you should have..."`), or says **remember this**. Never reply with only a verbal acknowledgment (`"fair point"`); immediately promote the fix into the smallest durable artifact, add a local eval check, and prepend a `JRN-…` receipt.
 
 ### Context budget & decision tree
 

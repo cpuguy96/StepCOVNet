@@ -260,6 +260,11 @@ def soup_selection_checkpoints(
         )
 
     candidate_losses: dict[str, float] = {}
+    eff_ddcl_target_steps = (
+        evaluation.resolve_effective_ddcl_target_steps(0, eval_exp, target_device)
+        if eval_exp is not None and target_device is not None
+        else 1
+    )
     if greedy_val:
         assert (
             eval_exp is not None
@@ -281,6 +286,7 @@ def soup_selection_checkpoints(
                 k4_tta_keep_step0=k4_tta_keep_step0,
                 precision=precision,
                 eval_chart_batch_size=16,
+                ddcl_target_steps=eff_ddcl_target_steps,
             )
             loss_val = float(rep["micro"]["loss"])
             candidate_losses[str(paths[idx])] = loss_val
@@ -303,6 +309,7 @@ def soup_selection_checkpoints(
                 k4_tta_keep_step0=k4_tta_keep_step0,
                 precision=precision,
                 eval_chart_batch_size=16,
+                ddcl_target_steps=eff_ddcl_target_steps,
             )
             trial_loss = float(rep_trial["micro"]["loss"])
             if trial_loss < best_loss - 1e-6:
@@ -368,6 +375,7 @@ def soup_selection_checkpoints(
             k4_tta=False,
             precision=precision,
             eval_chart_batch_size=16,
+            ddcl_target_steps=eff_ddcl_target_steps,
         )
         eval_k4 = evaluation.evaluate_selection_charts(
             soup_model,
@@ -379,6 +387,7 @@ def soup_selection_checkpoints(
             k4_tta_keep_step0=k4_tta_keep_step0,
             precision=precision,
             eval_chart_batch_size=16,
+            ddcl_target_steps=eff_ddcl_target_steps,
         )
         summary["eval"] = eval_single
         summary["k4_tta"] = eval_k4

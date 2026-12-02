@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import concurrent.futures
 import dataclasses
 import json
 import os
@@ -1387,6 +1388,7 @@ def precompute_selection_aux(
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
     include_ddcl_mert_pooled: bool = False,
+    num_workers: int = 0,
 ) -> None:
     """Pre-warm song audio-derived caches and safe aux/Motif-v3 matrices sequentially.
 
@@ -1430,25 +1432,49 @@ def precompute_selection_aux(
     )
     motif_k = eff_v3_k if use_v3 else dataset_config.active_motif_top_k
 
+    groups_by_song: dict[str, list[SelectionChart]] = {}
     for chart in charts:
-        for mode in modes:
-            chart.get_mirrored_arrow_codes(mode)
-        if dataset_config.use_mert_accent_input:
-            chart.get_mert_accent_features(radius=dataset_config.audio_radius)
-        if dataset_config.use_sustain_to_next_input:
-            chart.get_sustain_to_next_features(radius=dataset_config.audio_radius)
-        if dataset_config.use_motif_input:
-            chart.get_motif_index(
-                min_lag_beats=dataset_config.motif_min_lag_beats,
-                min_sim=dataset_config.motif_min_sim,
-                top_k=motif_k,
-                fallback_min_lag_beats=dataset_config.active_motif_fallback_min_lag_beats,
-            )
-        if (
-            include_ddcl_mert_pooled
-            and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
-        ):
-            chart.get_ddcl_mert_pooled(radius=dataset_config.audio_radius)
+        groups_by_song.setdefault(chart.song_key, []).append(chart)
+    song_groups = list(groups_by_song.values())
+
+    def _warm_song_group(group: list[SelectionChart]) -> None:
+        for chart in group:
+            for mode in modes:
+                chart.get_mirrored_arrow_codes(mode)
+            if dataset_config.use_mert_accent_input:
+                chart.get_mert_accent_features(radius=dataset_config.audio_radius)
+            if dataset_config.use_sustain_to_next_input:
+                chart.get_sustain_to_next_features(radius=dataset_config.audio_radius)
+            if dataset_config.use_motif_input:
+                chart.get_motif_index(
+                    min_lag_beats=dataset_config.motif_min_lag_beats,
+                    min_sim=dataset_config.motif_min_sim,
+                    top_k=motif_k,
+                    fallback_min_lag_beats=(
+                        dataset_config.active_motif_fallback_min_lag_beats
+                    ),
+                )
+            if (
+                include_ddcl_mert_pooled
+                and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
+            ):
+                chart.get_ddcl_mert_pooled(radius=dataset_config.audio_radius)
+
+    if int(num_workers) > 0:
+        eff_workers = int(num_workers)
+    else:
+        eff_workers = min(
+            8,
+            max(1, os.cpu_count() or 1),
+            max(1, int(dataset_config.lazy_audio_cache_size) // 4),
+        )
+    eff_workers = min(eff_workers, len(song_groups))
+    if eff_workers > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=eff_workers) as pool:
+            list(pool.map(_warm_song_group, song_groups))
+    else:
+        for grp in song_groups:
+            _warm_song_group(grp)
 
     total_steps = sum(c.n_steps for c in charts)
     cap_bytes = max(0, int(max_aux_cache_bytes))

@@ -42,6 +42,28 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261202-03: Hoist shared speedups into `src/` and sweep all sibling call sites
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-02 16:17:47                                                                                                                 |
+| **Category**     | fix                                                                                                                                 |
+| **Summary**      | Left verified `ddcl_target_steps` pure-LSTM auto-scaling (`min(64, max(trained_t, ctx//4))`, `ddcl_attn_layers == 0`) trapped inside `scripts/cache_selection_teacher_logits.py`, missing in-training validation (`trainers.py`), standalone eval (`eval.py`), ensemble eval (`scripts/eval_selection_ensemble.py`), and souping (`scripts/soup_selection_checkpoints.py`) until user asked (*"this wasnt done? yes why didn't you do this already?"*). |
+| **Artifact**     | [evaluation.py](../../src/stepcovnet/selection/evaluation.py) · [trainers.py](../../src/stepcovnet/selection/trainers.py) · [eval.py](../../src/stepcovnet/selection/eval.py) · [eval_selection_ensemble.py](../../scripts/eval_selection_ensemble.py) · [soup_selection_checkpoints.py](../../scripts/soup_selection_checkpoints.py) · [cache_selection_teacher_logits.py](../../scripts/cache_selection_teacher_logits.py) (`Code / tests`) · [python-style.md](../../.agents/rules/python-style.md) (`Scoped rule`) |
+| **Action taken** | Hoisted `resolve_effective_ddcl_target_steps` into `evaluation.py`, wired it across all 5 training-val/eval/ensemble/soup/cache callers (with `ddcl_gpu_eval_test.py` regression coverage), added rule checklist item 5 to `.agents/rules/python-style.md` (`beh-python-style-hoist-shared-speedup`), and standardized hoisting+sweeping sibling call sites when landing speedups in `scripts/`. |
+| **Related**      | `python-style`, `beh-python-style-hoist-shared-speedup`, `NOTE-20261202-01`, `JRN-20261202-02`                                      |
+
+### JRN-20261202-02: Enforce pre-launch CUDA batching/cache check & immediate pushback promotion
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-02 12:23:30                                                                                                                 |
+| **Category**     | fix                                                                                                                                 |
+| **Summary**      | Stopped after fixing initial `ddcl_target_steps=1` and low-RAM OOM before launching `KDv7` on Colab `L4` (`kdv7-l4`), missing three exact-parity bottlenecks until L4 ran slower than desktop (`ITGPT/GLA` long charts falling back to single-chart on CUDA, unfolded multi-target `DDCL` not packing anchors across charts, and `ch._aux_cache` cleared even on `53 GiB` RAM); when user pushed back (*"why didn't you do all these imporvmetns to begin with?"* / *"not just tell me fair point"*), promoted both the code/skill fixes and immediate pushback promotion rule. |
+| **Artifact**     | [evaluation.py](../../src/stepcovnet/selection/evaluation.py) · [cache_selection_teacher_logits.py](../../scripts/cache_selection_teacher_logits.py) (`Code / tests`) · [colab-gpu-stepcovnet](../../.agents/skills/colab-gpu-stepcovnet/SKILL.md) · [agent-maintenance](../../.agents/skills/agent-maintenance/SKILL.md) (`Skill section`) |
+| **Action taken** | Enabled CUDA cross-chart `_dispatch_itgpt_charts_window_batched` for `n > ctx`, added cross-chart unfolded DDCL anchor packing (`_eval_ddcl_unfolded_packed_charts`), kept `ch._aux_cache` warm on `>=24 GiB` hosts (`_is_low_ram_host()`), added pre-launch CUDA batching/cache check to `colab-gpu-stepcovnet/SKILL.md` (`beh-colab-prelaunch-batching-audit`), and mandated immediate artifact+eval+JRN promotion on retrospective pushback in `agent-maintenance/SKILL.md` (`trig-agent-maint-pushback`, `beh-agent-maintenance-pushback-promote`). |
+| **Related**      | `colab-gpu-stepcovnet`, `agent-maintenance`, `beh-colab-prelaunch-batching-audit`, `beh-agent-maintenance-pushback-promote`, `trig-agent-maint-pushback` |
+
 ### JRN-20261202-01: Treat perf-audit WARN & Ep 1 >180s stalls as blocking auto-fix triggers
 
 | Field            | Value                                                                                                                               |
@@ -184,14 +206,3 @@ Insert **at the top** of [Entries](#entries) (below this section):
 | **Artifact**     | [colab_run_remote.sh](../../scripts/colab_run_remote.sh) · [colab-gpu-stepcovnet](../../.agents/skills/colab-gpu-stepcovnet/SKILL.md) · [itgpt-onset](../../.agents/skills/autoresearch/profiles/itgpt-onset.md) · [step-selection](../../.agents/skills/autoresearch/profiles/step-selection.md) |
 | **Action taken** | Auto-disabled `--high-mem` for `--gpu A100` in `scripts/colab_run_remote.sh` (standard-mem `A100` allowed; `A100 --high-mem` forbidden) + tightened `beh-colab-no-a100-high-mem` eval |
 | **Related**      | `colab-gpu-stepcovnet`, `autoresearch`, `beh-colab-no-a100-high-mem`                                                                |
-
-### JRN-20261130-01: Make GitHub Actions CI status polling deterministic
-
-| Field            | Value |
-| ---------------- | ----- |
-| **Timestamp**    | 2026-11-30 16:48:54 |
-| **Category**     | fix |
-| **Summary**      | Polling GitHub Actions after push previously relied on ad-hoc `gh` / `gh.exe` / `curl` guessing and hung on Windows `gh.exe` stdin inside WSL until the user intervened (`"i want this check to be deterministic for github polling. you shoulnd't e guessing on how to figure this out"`). |
-| **Artifact**     | `scripts/check_github_ci.py`, `tests/check_github_ci_test.py` (`Code / tests` layer); `.agents/rules/git-and-ci.md` (`model_decision` rule) |
-| **Action taken** | Built pure-stdlib `scripts/check_github_ci.py` (deterministic snapshot + `--wait` bounded poller via GitHub REST API, exit codes `0/1/2/3`, detached git stdin, `9` unit tests), updated `.agents/rules/git-and-ci.md` `- **Keep CI green:**` to mandate `python scripts/check_github_ci.py` / `--wait` over guessing `gh`/`gh.exe` or ad-hoc `curl`, and added local eval `beh-git-deterministic-ci-polling` in `.agents/rules/evals/git-and-ci.json`. |
-| **Related**      | `git-and-ci.md`, `JRN-20261129-02` |

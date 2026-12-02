@@ -599,6 +599,9 @@ def _evaluate_loaded_model(
     fr_con_codes: list[np.ndarray] | None = None
 
     is_exact_k4 = experiment.model.model_type in constants.EXACT_K4_MODEL_TYPES
+    eff_ddcl_target_steps = evaluation.resolve_effective_ddcl_target_steps(
+        0, experiment, device
+    )
 
     def _run_grounding(
         precomputed_none: dict[str, Any] | None = None,
@@ -614,6 +617,7 @@ def _evaluate_loaded_model(
                 seed=seed,
                 precision=precision,
                 precomputed_none=precomputed_none,
+                ddcl_target_steps=eff_ddcl_target_steps,
             )
         grounding_logits = {}
         if precomputed_none_logits is not None:
@@ -639,6 +643,7 @@ def _evaluate_loaded_model(
                 seed=seed,
                 precision=precision,
                 precomputed_none=precomputed_none,
+                ddcl_target_steps=eff_ddcl_target_steps,
             )
         finally:
             evaluation.evaluate_selection_charts = orig_eval_charts
@@ -654,6 +659,7 @@ def _evaluate_loaded_model(
             k4_tta_keep_step0=bool(k4_tta_keep_step0),
             precision=precision,
             capture_logits=corpus_breakdown,
+            ddcl_target_steps=eff_ddcl_target_steps,
         )
         report["eval"] = m0_rep
         report["k4_tta"] = k4_rep
@@ -679,6 +685,7 @@ def _evaluate_loaded_model(
                     device=device,
                     seed=seed,
                     precision=precision,
+                    ddcl_target_steps=eff_ddcl_target_steps,
                 ),
             )
         else:
@@ -689,6 +696,7 @@ def _evaluate_loaded_model(
                 device=device,
                 seed=seed,
                 precision=precision,
+                ddcl_target_steps=eff_ddcl_target_steps,
             )
 
         if k4_tta:
