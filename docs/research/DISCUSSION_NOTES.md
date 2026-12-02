@@ -8,6 +8,7 @@
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261201-13](notes/NOTE-20261201-13.md) | 2026-12-02 03:23:28 | **Mid-Ext `146m` (`62` Active) 7-Family Grand OOF (`PR #28+30` + `PR #37` Causal GRU):** **ALL-TIME `0.842310` NLL / `2.3217` PPL / `69.07%` Top-1 / `69.40%` Macro / `0.5999` Hold / `49v 0.9049` / `45v 0.7575 (71.06%)`**, `k4_ddcl` `25.25%` + `k4_itgpt` `25.99%` SLSQP (`PASS #1301`) |
 | [NOTE-20261201-12](notes/NOTE-20261201-12.md) | 2026-12-01 22:22:26 | **Wave-10/10b `106m` 6-Family OOF + PR #28 (`CandV4w`):** `k4_itgpt` jumps straight to #2 family (`14.93%` SLSQP / `18.54%` `hier6`); Stage-1 `0.860055` (`+cal 0.405779 Jump`), `candv4w+h=64` `0.853329` (`Jump 0.404523`); active-set dedup fix for Wave-11/12 `KDv6` |
 | [NOTE-20261201-11](notes/NOTE-20261201-11.md) | 2026-12-01 19:33:57 | **Wave-9 `86m` 5-Family OOF + PR #28 (`CandV4w`) Shatters `0.852967` NLL (`49v 0.9151`, `45v 0.7688`) & `0.690123` Macro (`68.73%` Top-1):** `candv4w` + `h=64` lowers NLL across every head; `k4_gla` `14.4–15.1%` supersedes `gla_hybrid` (`0.0000`) |
 | [NOTE-20261201-10](notes/NOTE-20261201-10.md) | 2026-12-01 17:18:07 | **Wave-6b `61m` 5-Family OOF + PR #20 (`hier5`) + PR #17 + PR #16 Crushes ALL-TIME `0.854718` NLL (`49v 0.9180`, `45v 0.7688`) & `68.53%` Top-1 (`0.6894` Macro, `0.4003` Jump):** All 5 families carry non-zero SLSQP weights (`ddcl .4805, itgpt .2144, ddc .1926, k4_gla .0845, gla .0280`), `oracle=0.5073 / 0.8284` |
@@ -27,4 +28,3 @@
 | [NOTE-20261130-03](notes/NOTE-20261130-03.md) | 2026-11-30 09:45:00 | Motif v2 Breaks Sub-`0.99` Loss Solo (`0.9863 / 0.6480` `94v`, `0.6608` `Fraxtil 45v`) & Per-Mirror Aux Caching Cuts DDCL Training `2.87×` |
 | [NOTE-20261130-02](notes/NOTE-20261130-02.md) | 2026-11-30 02:01:04 | Why Motif v2 (Causal Prev-Aligned Top-K Reranking + Full Klein-4 Symmetry + Prev-2 Alignment) Is the Next High-Leverage Stage-2 Leap, Plus Sub-1.00 Cached Ensemble & `T=0.90` Free-Run Calibration |
 | [NOTE-20261130-01](notes/NOTE-20261130-01.md) | 2026-11-30 01:36:47 | Causal Phrase-MERT Motif Retrieval + MERT-Native Accent Cues Shatter the Stage-2 Ceiling (`+7.64 pp` Top-1, `2×` JumpAcc, `0.6345` Single Model > `0.5760` 8-Model Ensemble) |
-| [NOTE-20261129-08](notes/NOTE-20261129-08.md) | 2026-11-29 21:02:42 | Unweighted vs. `1.5×` Note-Kind Aux, Live `2.25×` Speedups, & Final Stage-2 All-PAD Ensemble Frontier |
