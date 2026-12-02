@@ -344,6 +344,44 @@ class ChunkedGatedLinearAttention(nn.Module):
             o = torch.stack(outs, dim=2)
         return self._finish_output(o, x)
 
+    def forward_step(
+        self,
+        x_step: torch.Tensor,
+        state: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Run exact single-step ``O(1)`` GLA recurrence for free-run decoding."""
+        b = int(x_step.shape[0])
+        dev_type, is_fp16, compute_dtype = self._resolve_scan_mode(x_step)
+        q, k, v, log_a = self._prep(x_step, valid_mask=None, qkv_dtype=compute_dtype)
+        scan_cm = (
+            torch.amp.autocast(device_type=dev_type, enabled=False)
+            if is_fp16
+            else contextlib.nullcontext()
+        )
+        with scan_cm:
+            next_state = (
+                q.new_zeros(
+                    b,
+                    self.n_heads,
+                    self.head_dim,
+                    self.head_dim,
+                    dtype=torch.float32,
+                )
+                if state is None
+                else state.float()
+            )
+            a_t = torch.exp(log_a[:, :, 0, :])
+            kv_t = torch.matmul(
+                k[:, :, 0, :].unsqueeze(-1), v[:, :, 0, :].unsqueeze(-2)
+            ).float()
+            with torch.amp.autocast(device_type=dev_type, enabled=False):
+                next_state = next_state * a_t.unsqueeze(-1) + kv_t
+                o_t = torch.matmul(
+                    q[:, :, 0, :].float().unsqueeze(-2), next_state
+                ).squeeze(-2)
+            o = o_t.unsqueeze(2)
+        return self._finish_output(o, x_step), next_state
+
     def forward(
         self,
         x: torch.Tensor,
@@ -484,6 +522,35 @@ class _LocalCausalAttention(nn.Module):
         out_flat = out.transpose(1, 2).reshape(b, seq_len, self.d_model)
         return self.out_drop(self.out_proj(out_flat))
 
+    def forward_step(
+        self,
+        x_step: torch.Tensor,
+        kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        """Run exact single-step sliding-window causal attention for decoding."""
+        b, seq_len, _ = x_step.shape
+        q, k, v = (
+            self.qkv(x_step)
+            .view(b, seq_len, 3, self.n_heads, self.head_dim)
+            .permute(2, 0, 3, 1, 4)
+        )
+        if kv_cache is not None:
+            k_prev, v_prev = kv_cache
+            k = torch.cat((k_prev, k), dim=-2)
+            v = torch.cat((v_prev, v), dim=-2)
+        if int(k.shape[-2]) > self.window_size:
+            k = k[:, :, -self.window_size :, :]
+            v = v[:, :, -self.window_size :, :]
+        out = nn_func.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=None,
+            dropout_p=self.dropout if self.training else 0.0,
+        )
+        out_flat = out.transpose(1, 2).reshape(b, seq_len, self.d_model)
+        return self.out_drop(self.out_proj(out_flat)), (k, v)
+
 
 class _CausalHybridBlock(nn.Module):
     """Shared causal residual block wrapping either GLA or LocalCausalAttention."""
@@ -534,6 +601,27 @@ class _CausalHybridBlock(nn.Module):
             self.film2(x, cond) if (self.film2 is not None and cond is not None) else x
         )
         return x + self.ffn(self.norm2(h_ff))
+
+    def forward_step(
+        self,
+        x_step: torch.Tensor,
+        cond_step: torch.Tensor | None = None,
+        state: Any = None,
+    ) -> tuple[torch.Tensor, Any]:
+        """Apply single-step FiLM + cached/recurrent mixer + FiLM + FFN."""
+        h_in = (
+            self.film1(x_step, cond_step)
+            if (self.film1 is not None and cond_step is not None)
+            else x_step
+        )
+        mix, next_state = self.mixer.forward_step(self.norm1(h_in), state)
+        x = x_step + mix
+        h_ff = (
+            self.film2(x, cond_step)
+            if (self.film2 is not None and cond_step is not None)
+            else x
+        )
+        return x + self.ffn(self.norm2(h_ff)), next_state
 
 
 class LocalCausalAttentionBlock(_CausalHybridBlock):
@@ -715,6 +803,33 @@ class _K4HybridBlock(nn.Module):
             self.ffn_out(self.ffn_drop1(nn_func.silu(self.ffn_in(self.norm2(h_ff)))))
         )
         return x + ff_out
+
+    def forward_step(
+        self,
+        x_step: torch.Tensor,
+        cond_step: torch.Tensor | None = None,
+        state: Any = None,
+    ) -> tuple[torch.Tensor, Any]:
+        """Transform ``(B, 1, 4, D_g)`` equivariantly for one decoding step."""
+        b, seq_len, n_g, d_g = x_step.shape
+        h_in = (
+            self.film1(x_step, cond_step)
+            if (self.film1 is not None and cond_step is not None)
+            else x_step
+        )
+        h_flat = self.norm1(h_in).transpose(1, 2).reshape(b * n_g, seq_len, d_g)
+        mix_flat, next_state = self.mixer.forward_step(h_flat, state)
+        mix = mix_flat.view(b, n_g, seq_len, d_g).transpose(1, 2)
+        x = x_step + mix
+        h_ff = (
+            self.film2(x, cond_step)
+            if (self.film2 is not None and cond_step is not None)
+            else x
+        )
+        ff_out = self.ffn_drop2(
+            self.ffn_out(self.ffn_drop1(nn_func.silu(self.ffn_in(self.norm2(h_ff)))))
+        )
+        return x + ff_out, next_state
 
 
 class _BaseGlaSelectionModel(nn.Module):
@@ -1106,6 +1221,197 @@ class _BaseGlaSelectionModel(nn.Module):
             aux_for_audio, extra_audio_feat=audio_ctx, valid_mask=valid_mask
         )
 
+    @staticmethod
+    def _slice_state_entry(entry: Any, active_b: int) -> Any:
+        if entry is None:
+            return None
+        if isinstance(entry, tuple):
+            return tuple(t[:active_b] for t in entry)
+        return entry[:active_b]
+
+    @staticmethod
+    def _normalize_step_inputs(
+        prev_token: torch.Tensor,
+        aux_step: torch.Tensor,
+        step_aux: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        toks = prev_token if prev_token.ndim >= 2 else prev_token.unsqueeze(1)
+        toks = toks.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
+        aux_s = aux_step if aux_step.ndim >= 3 else aux_step.unsqueeze(1)
+        if step_aux is None:
+            aux_tok = aux_s
+        else:
+            aux_tok = step_aux if step_aux.ndim >= 3 else step_aux.unsqueeze(1)
+        return toks, aux_s, aux_tok
+
+    @staticmethod
+    def _step_pos_at(
+        step_pos_table: torch.Tensor | None, step_idx: int, dtype: torch.dtype
+    ) -> torch.Tensor | None:
+        if step_pos_table is None:
+            return None
+        idx = min(int(step_idx), int(step_pos_table.shape[1]) - 1)
+        return step_pos_table[:, idx : idx + 1, :].to(dtype)
+
+    def _init_base_freerun_cache(
+        self,
+        aux: torch.Tensor,
+        *,
+        step_audio: torch.Tensor | None,
+        audio_ctx: torch.Tensor | None,
+        biaudio_ctx: torch.Tensor | None,
+        valid_mask: torch.Tensor | None,
+        step_pos: nn.Parameter | None,
+        target_dtype: torch.dtype,
+    ) -> dict[str, Any]:
+        b, seq_len = int(aux.shape[0]), int(aux.shape[1])
+        resolved_audio_ctx, _ = self._resolve_audio_context(
+            step_audio,
+            aux,
+            audio_ctx=audio_ctx,
+            valid_mask=valid_mask,
+            batch_size=b,
+            rdrop_dedup_audio=False,
+        )
+        aligned_audio_delta = self._project_aligned_audio(
+            resolved_audio_ctx, seq_len, target_dtype
+        )
+        biaudio_delta, b_ctx_mem = self._compute_biaudio_fusion(
+            aux,
+            audio_ctx=resolved_audio_ctx,
+            biaudio_ctx=biaudio_ctx,
+            valid_mask=valid_mask,
+            seq_len=seq_len,
+            target_dtype=target_dtype,
+            rdrop_dedup_audio=False,
+        )
+        step_pos_table = (
+            self._slice_pos(step_pos, seq_len) if step_pos is not None else None
+        )
+        return {
+            "audio_ctx": resolved_audio_ctx,
+            "aligned_audio_delta": aligned_audio_delta,
+            "biaudio_delta": biaudio_delta,
+            "b_ctx_mem": b_ctx_mem,
+            "step_pos": step_pos_table,
+            "memory_state": None,
+        }
+
+    @classmethod
+    def _slice_base_freerun_cache(
+        cls, cache: dict[str, Any], active_b: int
+    ) -> dict[str, Any]:
+        return {
+            "audio_ctx": cls._slice_state_entry(cache.get("audio_ctx"), active_b),
+            "aligned_audio_delta": cls._slice_state_entry(
+                cache.get("aligned_audio_delta"), active_b
+            ),
+            "biaudio_delta": cls._slice_state_entry(
+                cache.get("biaudio_delta"), active_b
+            ),
+            "b_ctx_mem": cls._slice_state_entry(cache.get("b_ctx_mem"), active_b),
+            "step_pos": cache.get("step_pos"),
+            "memory_state": cls._slice_state_entry(cache.get("memory_state"), active_b),
+        }
+
+    def _apply_k4_heads_step(
+        self,
+        h: torch.Tensor,
+        toks: torch.Tensor,
+        aux_s: torch.Tensor,
+        cache: dict[str, Any],
+        *,
+        step_idx: int,
+        stream_dim: int,
+        cand_k4_perm: torch.Tensor,
+        cand_target_k4_perm: torch.Tensor,
+        k4_cls_table: torch.Tensor,
+        head: nn.Module,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, Any]:
+        b = int(h.shape[0])
+        copy_delta: torch.Tensor | None = None
+        if self.motif_v3_head is not None and motif_cand_feats is not None:
+            cf = (
+                motif_cand_feats.unsqueeze(1)
+                if motif_cand_feats.ndim == 3
+                else motif_cand_feats
+            )
+            ct = (
+                motif_cand_targets.unsqueeze(1)
+                if (motif_cand_targets is not None and motif_cand_targets.ndim == 3)
+                else motif_cand_targets
+            )
+            cv = (
+                motif_cand_valid.unsqueeze(1)
+                if (motif_cand_valid is not None and motif_cand_valid.ndim == 2)
+                else motif_cand_valid
+            )
+            k_cap = int(cf.shape[2])
+            cand_dim = int(cf.shape[-1])
+            cand_perm = cand_k4_perm[:, :cand_dim]
+            cf_streams = (
+                cf[..., cand_perm]
+                .permute(0, 3, 1, 2, 4)
+                .reshape(b * 4, 1, k_cap, cand_dim)
+            )
+            ct_streams = (
+                ct[..., cand_target_k4_perm]
+                .permute(0, 3, 1, 2, 4)
+                .reshape(b * 4, 1, k_cap, 4)
+                if ct is not None
+                else None
+            )
+            cv_streams = (
+                cv.unsqueeze(1).expand(b, 4, 1, k_cap).reshape(b * 4, 1, k_cap)
+                if cv is not None
+                else None
+            )
+            h_flat = h.permute(0, 2, 1, 3).reshape(b * 4, 1, stream_dim)
+            h_v3, raw_cd = self.motif_v3_head(
+                h_flat, cf_streams, ct_streams, cv_streams
+            )
+            h = h_v3.view(b, 4, 1, stream_dim).permute(0, 2, 1, 3)
+            if self.use_motif_v3_pointer_copy and ct is not None and k_cap > 0:
+                cd_4 = raw_cd.view(b, 4, 1, constants.N_ARROW_CLASSES)
+                gather_idx = k4_cls_table.view(
+                    1, 4, 1, constants.N_ARROW_CLASSES
+                ).expand(b, 4, 1, constants.N_ARROW_CLASSES)
+                copy_delta = torch.gather(cd_4, dim=-1, index=gather_idx).mean(dim=1)
+
+        next_mem_state = cache.get("memory_state")
+        if self.causal_song_memory_head is not None:
+            audio_ctx = cache.get("audio_ctx")
+            b_ctx_mem = cache.get("b_ctx_mem")
+            aud_ctx_step = (
+                audio_ctx[:, step_idx : step_idx + 1, :]
+                if audio_ctx is not None
+                else None
+            )
+            b_ctx_step = (
+                b_ctx_mem[:, step_idx : step_idx + 1, :]
+                if b_ctx_mem is not None
+                else None
+            )
+            aud_for_mem = self._build_mem_audio(
+                aux_s, audio_ctx=aud_ctx_step, b_ctx_mem=b_ctx_step, seq_len=1
+            )
+            h_inv = h.mean(dim=-2)
+            h_mem, mem_copy_delta, next_mem_state = self.causal_song_memory_head(
+                h_inv, aud_for_mem, toks, memory_state=next_mem_state
+            )
+            h = h + (h_mem - h_inv).unsqueeze(-2)
+            copy_delta = (
+                mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)
+            )
+
+        logits = head(h).float()
+        if copy_delta is not None:
+            logits = logits + copy_delta
+        return logits, next_mem_state
+
 
 class GlaHybridSelectionModel(_BaseGlaSelectionModel):
     """2:1 Chunked-GLA + Sliding-Window Causal Hybrid step selection model.
@@ -1437,6 +1743,139 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
             "future_logits": future_logits,
             "vq_loss": vq_loss,
         }
+
+    def init_freerun_cache(
+        self,
+        aux: torch.Tensor,
+        *,
+        step_audio: torch.Tensor | None = None,
+        audio_ctx: torch.Tensor | None = None,
+        biaudio_ctx: torch.Tensor | None = None,
+        valid_mask: torch.Tensor | None = None,
+        audio_valid_mask: torch.Tensor | None = None,
+        max_cache_len: int | None = None,
+    ) -> dict[str, Any]:
+        """Precompute non-autoregressive encoders and allocate empty recurrent states."""
+        _ = audio_valid_mask, max_cache_len
+        cache = self._init_base_freerun_cache(
+            aux,
+            step_audio=step_audio,
+            audio_ctx=audio_ctx,
+            biaudio_ctx=biaudio_ctx,
+            valid_mask=valid_mask,
+            step_pos=self.step_pos,
+            target_dtype=self.step_emb.weight.dtype,
+        )
+        cache["layer_states"] = [None] * len(self.layers)
+        return cache
+
+    def slice_freerun_cache(
+        self, cache: dict[str, Any], active_b: int
+    ) -> dict[str, Any]:
+        """Slice cached decoder and precomputed audio tensors to ``active_b``."""
+        sliced = self._slice_base_freerun_cache(cache, active_b)
+        sliced["layer_states"] = [
+            self._slice_state_entry(s, active_b) for s in cache["layer_states"]
+        ]
+        return sliced
+
+    def forward_step(
+        self,
+        prev_token: torch.Tensor,
+        aux_step: torch.Tensor,
+        cache: dict[str, Any],
+        *,
+        step_idx: int,
+        step_aux: torch.Tensor | None = None,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Run one exact ``O(1)``/sliding-window incremental decoding step."""
+        toks, aux_s, aux_tok = self._normalize_step_inputs(
+            prev_token, aux_step, step_aux
+        )
+        step_aux_emb = self.step_aux_enc(aux_tok)
+        tok_emb = self.step_emb(toks)
+        if self.bag_proj is not None:
+            bag_feat = nn_func.embedding(toks, self.bag_table).to(tok_emb.dtype)
+            tok_emb = tok_emb + self.bag_proj(bag_feat)
+        h = tok_emb
+        pos_step = self._step_pos_at(cache.get("step_pos"), step_idx, tok_emb.dtype)
+        if pos_step is not None:
+            h = h + pos_step
+        h = self.tok_drop(self.tok_ln(h))
+
+        aligned_audio_delta = cache.get("aligned_audio_delta")
+        if aligned_audio_delta is not None:
+            h = h + aligned_audio_delta[:, step_idx : step_idx + 1, :].to(h.dtype)
+
+        aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
+        next_layer_states: list[Any] = []
+        for block, state in zip(self.layers, cache["layer_states"], strict=True):
+            h, next_state = block.forward_step(h, aux_cond, state)
+            next_layer_states.append(next_state)
+
+        biaudio_delta = cache.get("biaudio_delta")
+        if biaudio_delta is not None:
+            h = h + biaudio_delta[:, step_idx : step_idx + 1, :].to(h.dtype)
+
+        h = self.final_norm(h)
+        if self.aux_head_skip is not None:
+            h = h + self.aux_head_skip(aux_tok.to(h.dtype))
+
+        copy_delta: torch.Tensor | None = None
+        if self.motif_v3_head is not None and motif_cand_feats is not None:
+            cf = (
+                motif_cand_feats.unsqueeze(1)
+                if motif_cand_feats.ndim == 3
+                else motif_cand_feats
+            )
+            ct = (
+                motif_cand_targets.unsqueeze(1)
+                if (motif_cand_targets is not None and motif_cand_targets.ndim == 3)
+                else motif_cand_targets
+            )
+            cv = (
+                motif_cand_valid.unsqueeze(1)
+                if (motif_cand_valid is not None and motif_cand_valid.ndim == 2)
+                else motif_cand_valid
+            )
+            h, copy_delta = self.motif_v3_head(h, cf, ct, cv)
+
+        next_mem_state = cache.get("memory_state")
+        if self.causal_song_memory_head is not None:
+            audio_ctx = cache.get("audio_ctx")
+            b_ctx_mem = cache.get("b_ctx_mem")
+            aud_ctx_step = (
+                audio_ctx[:, step_idx : step_idx + 1, :]
+                if audio_ctx is not None
+                else None
+            )
+            b_ctx_step = (
+                b_ctx_mem[:, step_idx : step_idx + 1, :]
+                if b_ctx_mem is not None
+                else None
+            )
+            aud_for_mem = self._build_mem_audio(
+                aux_s, audio_ctx=aud_ctx_step, b_ctx_mem=b_ctx_step, seq_len=1
+            )
+            h, mem_copy_delta, next_mem_state = self.causal_song_memory_head(
+                h, aud_for_mem, toks, memory_state=next_mem_state
+            )
+            copy_delta = (
+                mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)
+            )
+
+        logits = self.heads[0](h).float()
+        if copy_delta is not None:
+            logits = logits + copy_delta
+        next_cache = {
+            **cache,
+            "layer_states": next_layer_states,
+            "memory_state": next_mem_state,
+        }
+        return {"logits": logits}, next_cache
 
 
 class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
@@ -1854,3 +2293,156 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
             "future_logits": future_logits,
             "vq_loss": vq_loss,
         }
+
+    def init_freerun_cache(
+        self,
+        aux: torch.Tensor,
+        *,
+        step_audio: torch.Tensor | None = None,
+        audio_ctx: torch.Tensor | None = None,
+        biaudio_ctx: torch.Tensor | None = None,
+        valid_mask: torch.Tensor | None = None,
+        audio_valid_mask: torch.Tensor | None = None,
+        max_cache_len: int | None = None,
+    ) -> dict[str, Any]:
+        """Precompute encoders, cross-attention KVs, and zeroed K4 recurrent state."""
+        _ = max_cache_len
+        cache = self._init_base_freerun_cache(
+            aux,
+            step_audio=step_audio,
+            audio_ctx=audio_ctx,
+            biaudio_ctx=biaudio_ctx,
+            valid_mask=valid_mask,
+            step_pos=self.step_pos,
+            target_dtype=self.step_emb.weight.dtype,
+        )
+        cross_kv: list[tuple[torch.Tensor, torch.Tensor]] = []
+        mem_mask_streams: torch.Tensor | None = None
+        resolved_audio_ctx = cache["audio_ctx"]
+        if (
+            self.cross_audio_proj is not None
+            and resolved_audio_ctx is not None
+            and len(self.cross_layers) > 0
+        ):
+            audio_kv = self.cross_audio_proj(
+                resolved_audio_ctx.to(self.step_emb.weight.dtype)
+            )
+            audio_kv_streams = audio_kv.repeat_interleave(4, dim=0)
+            mem_mask: torch.Tensor | None = None
+            if audio_valid_mask is not None:
+                mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
+            elif valid_mask is not None:
+                mem_mask = valid_mask[:, None, None, :].to(torch.bool)
+            mem_mask_streams = (
+                mem_mask.repeat_interleave(4, dim=0) if mem_mask is not None else None
+            )
+            cross_kv = [
+                cross.precompute_kv(audio_kv_streams) for cross in self.cross_layers
+            ]
+        cache["layer_states"] = [None] * len(self.layers)
+        cache["cross_kv"] = cross_kv
+        cache["mem_mask_streams"] = mem_mask_streams
+        return cache
+
+    def slice_freerun_cache(
+        self, cache: dict[str, Any], active_b: int
+    ) -> dict[str, Any]:
+        """Slice K4 decoder, cross-attention KVs, and audio caches to ``active_b``."""
+        active_streams = int(active_b) * 4
+        sliced = self._slice_base_freerun_cache(cache, active_b)
+        sliced["layer_states"] = [
+            self._slice_state_entry(s, active_streams) for s in cache["layer_states"]
+        ]
+        sliced["cross_kv"] = [
+            (k[:active_streams], v[:active_streams]) for k, v in cache["cross_kv"]
+        ]
+        sliced["mem_mask_streams"] = self._slice_state_entry(
+            cache.get("mem_mask_streams"), active_streams
+        )
+        return sliced
+
+    def forward_step(
+        self,
+        prev_token: torch.Tensor,
+        aux_step: torch.Tensor,
+        cache: dict[str, Any],
+        *,
+        step_idx: int,
+        step_aux: torch.Tensor | None = None,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Run one exact K4-equivariant incremental decoding step."""
+        toks, aux_s, aux_tok = self._normalize_step_inputs(
+            prev_token, aux_step, step_aux
+        )
+        toks_streams = self.k4_tok_table[:, toks].permute(1, 2, 0)  # (B, 1, 4)
+        aux_streams = aux_tok[:, :, self.aux_k4_perm]  # (B, 1, 4, aux_dim)
+
+        step_aux_emb = self.step_aux_enc(aux_streams)
+        tok_emb = self.step_emb(toks_streams)
+        if self.bag_proj is not None:
+            bag_feat = nn_func.embedding(toks_streams, self.bag_table).to(tok_emb.dtype)
+            tok_emb = tok_emb + self.bag_proj(bag_feat)
+        h = tok_emb
+        pos_step = self._step_pos_at(cache.get("step_pos"), step_idx, tok_emb.dtype)
+        if pos_step is not None:
+            h = h + pos_step.unsqueeze(2)
+        h = self.tok_drop(self.tok_ln(h))
+
+        aligned_audio_delta = cache.get("aligned_audio_delta")
+        if aligned_audio_delta is not None:
+            h = h + aligned_audio_delta[:, step_idx : step_idx + 1, :].to(
+                h.dtype
+            ).unsqueeze(-2)
+
+        aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
+        cross_kv = cache["cross_kv"]
+        mem_mask_streams = cache.get("mem_mask_streams")
+        next_layer_states: list[Any] = []
+        for li, (block, state) in enumerate(
+            zip(self.layers, cache["layer_states"], strict=True)
+        ):
+            h, next_state = block.forward_step(h, aux_cond, state)
+            next_layer_states.append(next_state)
+            cross_idx = self._layer_to_cross_idx.get(li)
+            if cross_idx is not None and cross_idx < len(cross_kv):
+                h = self.cross_layers[cross_idx].forward_step(
+                    h,
+                    cross_kv[cross_idx],
+                    pos_idx=step_idx,
+                    memory_mask=mem_mask_streams,
+                )
+
+        biaudio_delta = cache.get("biaudio_delta")
+        if biaudio_delta is not None:
+            h = h + biaudio_delta[:, step_idx : step_idx + 1, :].to(h.dtype).unsqueeze(
+                -2
+            )
+
+        h = self.final_norm(h)
+        if self.aux_head_skip is not None:
+            h = h + self.aux_head_skip(aux_streams.to(h.dtype))
+
+        logits, next_mem_state = self._apply_k4_heads_step(
+            h,
+            toks,
+            aux_s,
+            cache,
+            step_idx=step_idx,
+            stream_dim=self.stream_dim,
+            cand_k4_perm=self.cand_k4_perm,
+            cand_target_k4_perm=self.cand_target_k4_perm,
+            k4_cls_table=self.k4_cls_table,
+            head=self.heads[0],
+            motif_cand_feats=motif_cand_feats,
+            motif_cand_targets=motif_cand_targets,
+            motif_cand_valid=motif_cand_valid,
+        )
+        next_cache = {
+            **cache,
+            "layer_states": next_layer_states,
+            "memory_state": next_mem_state,
+        }
+        return {"logits": logits}, next_cache
