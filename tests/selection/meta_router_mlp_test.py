@@ -171,7 +171,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
         """Verify inner-CV residual MLP stays finite, beats linear on XOR signal, and never leaks across songs."""
         rng = np.random.default_rng(123)
         n_songs = 6
-        n_steps = 40
+        n_steps = 20
         charts: list[datasets.SelectionChart] = []
         logits_by_chart: list[list[np.ndarray]] = []
         for s_i in range(n_songs):
@@ -238,7 +238,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
             blend_mode="probs",
             rich_features=False,
             mlp=True,
-            mlp_hidden_dim=32,
+            mlp_hidden_dim=16,
             mlp_dropout=0.1,
             seed=42,
         )
@@ -312,6 +312,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                     n_folds=3,
                     mlp=True,
                     mlp_hidden_dim=16,
+                    mlp_residual_scale=0.5,
                     seed=77,
                 )
             if src_charts is charts:

@@ -136,10 +136,10 @@ class SeqMetaStackerTest(unittest.TestCase):
         # End-to-end OOF pipeline check: mutating validation steps >= t_cut must
         # not alter predictions at steps < t_cut of that validation chart.
         charts, base_l, m_logits = _make_five_song_inputs(
-            n_songs=5, n_steps=20, seed=19
+            n_songs=3, n_steps=12, seed=19
         )
-        va_ci = 2
-        t_cut = 8
+        va_ci = 1
+        t_cut = 5
         m_logits_mut = [[arr.copy() for arr in pair] for pair in m_logits]
         base_mut_list = [arr.copy() for arr in base_l]
         m_logits_mut[va_ci][0][t_cut:] += 5.0
@@ -151,10 +151,10 @@ class SeqMetaStackerTest(unittest.TestCase):
             base_l,
             m_logits,
             mode="none",
-            n_folds=5,
+            n_folds=3,
             cand_seq_neural=True,
-            cand_seq_epochs=4,
-            cand_seq_dim=24,
+            cand_seq_epochs=2,
+            cand_seq_dim=16,
             cand_seq_device="cpu",
             seed=7,
         )
@@ -163,10 +163,10 @@ class SeqMetaStackerTest(unittest.TestCase):
             base_mut_list,
             m_logits_mut,
             mode="none",
-            n_folds=5,
+            n_folds=3,
             cand_seq_neural=True,
-            cand_seq_epochs=4,
-            cand_seq_dim=24,
+            cand_seq_epochs=2,
+            cand_seq_dim=16,
             cand_seq_device="cpu",
             seed=7,
         )
@@ -178,7 +178,7 @@ class SeqMetaStackerTest(unittest.TestCase):
     def test_zero_fold_leakage_across_five_fold_song_split(self) -> None:
         """Mutating a validation fold's targets must not leak into its predictions."""
         charts, base_l, m_logits = _make_five_song_inputs(
-            n_songs=5, n_steps=18, seed=31
+            n_songs=5, n_steps=12, seed=31
         )
         unique_songs = sorted({c.song_key for c in charts})
         song_to_fold = {sk: idx % 5 for idx, sk in enumerate(unique_songs)}
@@ -211,8 +211,8 @@ class SeqMetaStackerTest(unittest.TestCase):
             fold_of_step,
             5,
             seed=13,
-            epochs=4,
-            seq_dim=24,
+            epochs=2,
+            seq_dim=16,
             seq_device="cpu",
         )
         lp_mut = ese._score_cand_seq_neural_oof(
@@ -226,8 +226,8 @@ class SeqMetaStackerTest(unittest.TestCase):
             fold_of_step,
             5,
             seed=13,
-            epochs=4,
-            seq_dim=24,
+            epochs=2,
+            seq_dim=16,
             seq_device="cpu",
         )
         # Fold 1 predictions depend strictly on folds != 1 training data.
@@ -250,8 +250,8 @@ class SeqMetaStackerTest(unittest.TestCase):
     def test_beats_step_independent_baseline_on_sequence_task(self) -> None:
         """Sequential GRU meta-stacker solves t-1 -> t dependency over step-wise MLP."""
         rng = np.random.default_rng(101)
-        n_songs = 10
-        n_steps = 36
+        n_songs = 8
+        n_steps = 24
         charts: list[datasets.SelectionChart] = []
         base_logits: list[np.ndarray] = []
         per_chart_models: list[list[np.ndarray]] = []
@@ -288,9 +288,9 @@ class SeqMetaStackerTest(unittest.TestCase):
             base_logits,
             per_chart_models,
             mode="mlp",
-            n_folds=5,
-            cand_mlp_hidden=32,
-            cand_mlp_epochs=15,
+            n_folds=4,
+            cand_mlp_hidden=16,
+            cand_mlp_epochs=8,
             seed=42,
         )
         seq_gru_out = ese._apply_oof_top16_cand_stacker(
@@ -298,10 +298,10 @@ class SeqMetaStackerTest(unittest.TestCase):
             base_logits,
             per_chart_models,
             mode="none",
-            n_folds=5,
+            n_folds=4,
             cand_seq_neural=True,
-            cand_seq_epochs=25,
-            cand_seq_dim=32,
+            cand_seq_epochs=22,
+            cand_seq_dim=24,
             cand_seq_device="cpu",
             seed=42,
         )

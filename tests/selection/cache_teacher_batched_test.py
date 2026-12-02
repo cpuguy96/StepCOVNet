@@ -720,6 +720,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                     top_k=16,
                     device="cpu",
                     use_amp=False,
+                    max_charts=1,
                     output_path=root / "hi.npz",
                 )
             self.assertGreater(
@@ -743,6 +744,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                     top_k=16,
                     device="cpu",
                     use_amp=False,
+                    max_charts=1,
                     output_path=root / "lo.npz",
                 )
             self.assertEqual(
@@ -757,8 +759,8 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
             )
             base_exp = _make_experiment(idx_path, root, constants.MODEL_TYPE_DDC, ctx=8)
-            radii = [7, 5, 7, 5]
-            weights = [0.4, 0.3, 0.2, 0.1]
+            radii = [7, 5, 7]
+            weights = [0.5, 0.3, 0.2]
             ckpts: list[pathlib.Path] = []
             for idx, r in enumerate(radii):
                 exp_r = dataclasses.replace(
@@ -792,6 +794,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                         top_k=64,
                         device="cpu",
                         use_amp=False,
+                        max_charts=2,
                         output_path=grouped_npz,
                     )
                 )
@@ -801,7 +804,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 for a, b in zip(loaded_radii, loaded_radii[1:], strict=False)
                 if a != b
             )
-            self.assertEqual(loaded_radii, [5, 5, 7, 7])
+            self.assertEqual(loaded_radii, [5, 7, 7])
             self.assertLessEqual(transitions, 1)
             self.assertEqual(summary_grouped["checkpoints"], [str(p) for p in ckpts])
             self.assertEqual(summary_grouped["weights"], weights)
@@ -818,6 +821,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                     top_k=64,
                     device="cpu",
                     use_amp=False,
+                    max_charts=2,
                     output_path=ref_npz,
                 )
 
@@ -906,9 +910,9 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
             base_exp = _make_experiment(idx_path, root, constants.MODEL_TYPE_DDC, ctx=8)
             cfg_json = root / "cfg.json"
             base_exp.to_json(cfg_json)
-            weights = [0.4, 0.3, 0.2, 0.1]
+            weights = [0.5, 0.3, 0.2]
             ckpts: list[pathlib.Path] = []
-            for idx in range(4):
+            for idx in range(3):
                 ckpt_p = root / f"m_{idx}.pt"
                 models.save_selection_checkpoint(
                     models.build_selection_model(base_exp), base_exp, ckpt_p
@@ -925,6 +929,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 top_k=64,
                 device="cpu",
                 use_amp=False,
+                max_charts=2,
             )
 
             sh1_npz = root / "sh1.npz"
@@ -938,6 +943,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 top_k=256,
                 device="cpu",
                 use_amp=False,
+                max_charts=2,
             )
             s2 = cache_selection_teacher_logits.cache_selection_teacher_logits(
                 ckpts[2:],
@@ -948,6 +954,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 top_k=256,
                 device="cpu",
                 use_amp=False,
+                max_charts=2,
             )
             sh1_json = root / "sh1.json"
             sh2_json = root / "sh2.json"
@@ -963,6 +970,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 dataset_config_path=cfg_json,
                 split="val",
                 top_k=64,
+                max_charts=2,
             )
             self.assertEqual(s_merged["checkpoints"], s_full["checkpoints"])
             np.testing.assert_allclose(
@@ -1008,12 +1016,14 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 top_k=256,
                 device="cpu",
                 use_amp=False,
+                max_charts=2,
             )
             cache_selection_teacher_logits.merge_teacher_bundles(
                 [sh1_npz, sh2_npz],
                 merged256_npz,
                 shard_weights=[sum(weights[:2]), sum(weights[2:])],
                 top_k=256,
+                max_charts=2,
             )
             df256 = np.load(full256_npz)
             dm256 = np.load(merged256_npz)

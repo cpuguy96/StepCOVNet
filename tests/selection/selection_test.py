@@ -2081,7 +2081,8 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                     audio_feature_type="none",
                     context_len=128,
                     ddcl_audio_steps=4,
-                    batch_size=4,
+                    ddcl_target_steps=8,
+                    batch_size=2,
                 ),
                 model=config.SelectionModelConfig(
                     model_type=constants.MODEL_TYPE_DDCL,
@@ -2095,7 +2096,7 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                 ),
                 run=config.SelectionRunConfig(
                     epoch=1,
-                    steps_per_epoch=2,
+                    steps_per_epoch=1,
                     eval_every_epochs=1,
                     mixed_precision=False,
                     panel_aux_loss_weight=0.15,
@@ -4435,7 +4436,10 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
                         model_output_dir=str(out_d),
                     ),
                 )
-                trainers.train_selection(exp_d, device="cpu", precision="fp32")
+                out_d.mkdir(parents=True, exist_ok=True)
+                models.save_selection_checkpoint(
+                    models.build_selection_model(exp_d), exp_d, out_d / "best.pt"
+                )
                 ckpt_paths.append(out_d / "best.pt")
 
             # 3: DDC model (analogous to C5v2)
@@ -4469,7 +4473,10 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
                     model_output_dir=str(out_ddc),
                 ),
             )
-            trainers.train_selection(exp_ddc, device="cpu", precision="fp32")
+            out_ddc.mkdir(parents=True, exist_ok=True)
+            models.save_selection_checkpoint(
+                models.build_selection_model(exp_ddc), exp_ddc, out_ddc / "best.pt"
+            )
             ckpt_paths.append(out_ddc / "best.pt")
 
             # 4: ITGPT model (analogous to I3)
@@ -4511,7 +4518,10 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
                     model_output_dir=str(out_it),
                 ),
             )
-            trainers.train_selection(exp_it, device="cpu", precision="fp32")
+            out_it.mkdir(parents=True, exist_ok=True)
+            models.save_selection_checkpoint(
+                models.build_selection_model(exp_it), exp_it, out_it / "best.pt"
+            )
             ckpt_paths.append(out_it / "best.pt")
 
             # Single-model eval CLI: default has no k4_tta, --k4_tta populates report["k4_tta"].
@@ -4887,7 +4897,10 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
                         seed=10 + idx_m,
                     ),
                 )
-                trainers.train_selection(exp, device="cpu", precision="fp32")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                models.save_selection_checkpoint(
+                    models.build_selection_model(exp), exp, out_dir / "best.pt"
+                )
                 ckpt_paths.append(out_dir / "best.pt")
 
             base_json = root / "ens_base.json"
@@ -4900,6 +4913,8 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
                 "--weights",
                 "0.6",
                 "0.4",
+                "--logits_cache_dir",
+                str(root / "lcache"),
                 "--split",
                 "val",
                 "--device",

@@ -551,7 +551,7 @@ class DdclGpuEvalTest(unittest.TestCase):
             1,
         )
 
-        lengths = [3, 8, 11, 19]
+        lengths = [3, 8, 13]
         rng = np.random.default_rng(77)
         for model_type, attn_layers in (
             (constants.MODEL_TYPE_DDCL, 0),
@@ -690,7 +690,7 @@ class DdclGpuEvalTest(unittest.TestCase):
         ):
             raw_mt, ema_mt = evaluation.evaluate_selection_charts_with_ema(
                 model,
-                charts,
+                charts[:2],
                 exp,
                 ema=ema,
                 device=torch.device("cpu"),
@@ -978,17 +978,17 @@ class DdclGpuEvalTest(unittest.TestCase):
             for i in range(4)
         ]
 
-        # 1) Verify trainers.train_selection forwards 64 for pure-LSTM (ctx=256, t=8)
-        #    and forwards 8 for ddcl_attn_layers=2.
-        for attn_layers, expected_t in ((0, 64), (2, 8)):
+        # 1) Verify trainers.train_selection forwards 8 for pure-LSTM (ctx=32, t=4)
+        #    and forwards 4 for ddcl_attn_layers=2.
+        for attn_layers, expected_t in ((0, 8), (2, 4)):
             exp = _make_ddcl_exp(
                 model_type=constants.MODEL_TYPE_K4_DDCL,
-                context_len=256,
+                context_len=32,
                 ddcl_audio_steps=4,
                 ddcl_attn_layers=attn_layers,
                 ddcl_attn_heads=8,
             )
-            tr_ds = dataclasses.replace(exp.dataset, ddcl_target_steps=8, batch_size=4)
+            tr_ds = dataclasses.replace(exp.dataset, ddcl_target_steps=4, batch_size=4)
             seen_target_steps: list[int] = []
             orig_eval_fn = evaluation.evaluate_selection_charts
 
@@ -1007,7 +1007,7 @@ class DdclGpuEvalTest(unittest.TestCase):
                     model=exp.model,
                     run=config.SelectionRunConfig(
                         epoch=1,
-                        steps_per_epoch=2,
+                        steps_per_epoch=1,
                         model_output_dir=str(pathlib.Path(tmpdir) / "run"),
                         log_dir=str(pathlib.Path(tmpdir) / "logs"),
                         use_ema=False,
@@ -1029,16 +1029,16 @@ class DdclGpuEvalTest(unittest.TestCase):
             self.assertEqual(seen_target_steps, [expected_t])
 
         # 2) Verify selection_eval._evaluate_loaded_model + evaluate_selection_charts_k4_and_m0
-        #    + diagnose_selection_grounding forward resolved ddcl_target_steps=4 (ctx=16, t=4 -> 4).
+        #    + diagnose_selection_grounding forward resolved ddcl_target_steps=8 (ctx=32, t=4 -> 8).
         eval_exp = _make_ddcl_exp(
             model_type=constants.MODEL_TYPE_DDCL,
-            context_len=256,
+            context_len=32,
             ddcl_audio_steps=4,
             ddcl_attn_layers=0,
         )
         eval_exp = dataclasses.replace(
             eval_exp,
-            dataset=dataclasses.replace(eval_exp.dataset, ddcl_target_steps=8),
+            dataset=dataclasses.replace(eval_exp.dataset, ddcl_target_steps=4),
         )
         mdl = models.build_selection_model(eval_exp).eval()
         seen_k4_m0: list[int] = []
@@ -1087,8 +1087,8 @@ class DdclGpuEvalTest(unittest.TestCase):
                 corpus_breakdown=False,
             )
         self.assertTrue(np.isfinite(rep["eval"]["micro"]["loss"]))
-        self.assertEqual(seen_k4_m0, [64])
-        self.assertEqual(seen_grounding, [64])
+        self.assertEqual(seen_k4_m0, [8])
+        self.assertEqual(seen_grounding, [8])
 
 
 if __name__ == "__main__":

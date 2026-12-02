@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ast
+import functools
 import os
 import pathlib
 import re
 import shlex
+import subprocess
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -82,12 +84,48 @@ _SCRIPT_CMD_RE = re.compile(
 )
 
 
-def _living_markdown_files() -> list[pathlib.Path]:
+@functools.cache
+def _living_markdown_files() -> tuple[pathlib.Path, ...]:
     """Return sorted living Markdown paths subject to CI doc-integrity checks.
 
     Returns:
-        Sorted list of active Markdown files excluding archives and logs.
+        Sorted tuple of active Markdown files excluding archives and logs.
     """
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                "*.md",
+            ],
+            cwd=REPO_ROOT,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            git_files: list[pathlib.Path] = []
+            for rel in sorted(proc.stdout.splitlines()):
+                rel = rel.strip().replace("\\", "/")
+                if not rel or rel in _SKIP_DOC_EXACT:
+                    continue
+                if rel.startswith(_SKIP_DOC_PREFIXES):
+                    continue
+                parts = pathlib.PurePosixPath(rel).parts
+                if any(part in _SKIP_DIRS for part in parts[:-1]):
+                    continue
+                full_p = REPO_ROOT / rel
+                if full_p.is_file():
+                    git_files.append(full_p)
+            return tuple(git_files)
+    except OSError:
+        pass
+
     files: list[pathlib.Path] = []
     for root, dirs, filenames in os.walk(REPO_ROOT):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
@@ -99,7 +137,13 @@ def _living_markdown_files() -> list[pathlib.Path]:
             if rel in _SKIP_DOC_EXACT or rel.startswith(_SKIP_DOC_PREFIXES):
                 continue
             files.append(REPO_ROOT / rel)
-    return files
+    return tuple(files)
+
+
+@functools.cache
+def _read_md_text(md_path: pathlib.Path) -> str:
+    """Read and cache UTF-8 Markdown contents for integrity checks."""
+    return md_path.read_text(encoding="utf-8", errors="replace")
 
 
 def _github_slug(heading: str) -> str:
@@ -118,16 +162,17 @@ def _github_slug(heading: str) -> str:
     return re.sub(r"\s", "-", cleaned)
 
 
-def _heading_anchors(md_path: pathlib.Path) -> set[str]:
+@functools.cache
+def _heading_anchors(md_path: pathlib.Path) -> frozenset[str]:
     """Return all valid GitHub-style heading anchors in ``md_path``.
 
     Args:
         md_path: Path to a Markdown file.
 
     Returns:
-        Set of normalized anchor IDs present outside fenced code blocks.
+        Frozen set of normalized anchor IDs present outside fenced code blocks.
     """
-    text = md_path.read_text(encoding="utf-8", errors="replace")
+    text = _read_md_text(md_path)
     text = _FENCED_BLOCK_RE.sub("", text)
     counts: dict[str, int] = {}
     anchors: set[str] = set()
@@ -139,7 +184,13 @@ def _heading_anchors(md_path: pathlib.Path) -> set[str]:
         else:
             counts[slug] = 0
             anchors.add(slug)
-    return anchors
+    return frozenset(anchors)
+
+
+@functools.cache
+def _extract_script_cli_flags_cached(resolved: pathlib.Path) -> frozenset[str]:
+    """Cached wrapper around :func:`_extract_script_cli_flags`."""
+    return frozenset(_extract_script_cli_flags(resolved, set()))
 
 
 def _extract_script_cli_flags(
@@ -154,9 +205,9 @@ def _extract_script_cli_flags(
     Returns:
         Set of supported short and long CLI option strings.
     """
-    if seen is None:
-        seen = set()
     resolved = py_path.resolve()
+    if seen is None:
+        return set(_extract_script_cli_flags_cached(resolved))
     if resolved in seen or not resolved.is_file():
         return set()
     seen.add(resolved)
@@ -258,10 +309,11 @@ def _iter_script_invocations(md_text: str) -> list[tuple[str, list[str]]]:
 def test_living_markdown_relative_links_and_anchors() -> None:
     """Verify every relative link and heading anchor in living docs resolves."""
     failures: list[str] = []
-    anchors_cache: dict[pathlib.Path, set[str]] = {}
+    exists_cache: dict[pathlib.Path, bool] = {}
+    is_file_cache: dict[pathlib.Path, bool] = {}
     for md_path in _living_markdown_files():
         rel_src = md_path.relative_to(REPO_ROOT).as_posix()
-        text = _FENCED_BLOCK_RE.sub("", md_path.read_text(encoding="utf-8"))
+        text = _FENCED_BLOCK_RE.sub("", _read_md_text(md_path))
         for match in _MARKDOWN_LINK_RE.finditer(text):
             target = match.group(2).strip()
             if target.startswith(("http://", "https://", "mailto:", "file://")):
@@ -279,12 +331,18 @@ def test_living_markdown_relative_links_and_anchors() -> None:
                 dest = (md_path.parent / target).resolve()
                 anchor = ""
 
-            if not dest.exists():
+            dest_exists = exists_cache.get(dest)
+            if dest_exists is None:
+                dest_exists = dest.exists()
+                exists_cache[dest] = dest_exists
+            if not dest_exists:
                 failures.append(f"{rel_src}: broken link -> {target}")
-            elif anchor and dest.is_file() and dest.suffix == ".md":
-                if dest not in anchors_cache:
-                    anchors_cache[dest] = _heading_anchors(dest)
-                if anchor.lower() not in anchors_cache[dest]:
+            elif anchor and dest.suffix == ".md":
+                dest_is_file = is_file_cache.get(dest)
+                if dest_is_file is None:
+                    dest_is_file = dest.is_file()
+                    is_file_cache[dest] = dest_is_file
+                if dest_is_file and anchor.lower() not in _heading_anchors(dest):
                     failures.append(f"{rel_src}: missing heading anchor -> {target}")
 
     assert not failures, "Broken links or heading anchors:\n" + "\n".join(failures)
@@ -293,16 +351,21 @@ def test_living_markdown_relative_links_and_anchors() -> None:
 def test_living_markdown_backticked_repo_paths_exist() -> None:
     """Verify every backticked repo path reference in living docs exists on disk."""
     missing: list[str] = []
+    exists_cache: dict[str, bool] = {}
     for md_path in _living_markdown_files():
         rel_src = md_path.relative_to(REPO_ROOT).as_posix()
         seen: set[str] = set()
-        text = md_path.read_text(encoding="utf-8")
+        text = _read_md_text(md_path)
         for match in _BACKTICK_REPO_PATH_RE.finditer(text):
             candidate = match.group(1).rstrip(".,;:)")
             if candidate in seen or candidate in _TEMPLATE_PATHS or "..." in candidate:
                 continue
             seen.add(candidate)
-            if not (REPO_ROOT / candidate).exists():
+            ok = exists_cache.get(candidate)
+            if ok is None:
+                ok = (REPO_ROOT / candidate).exists()
+                exists_cache[candidate] = ok
+            if not ok:
                 missing.append(f"{rel_src}: `{candidate}`")
 
     assert not missing, "Missing repo paths referenced in living docs:\n" + "\n".join(
@@ -313,18 +376,15 @@ def test_living_markdown_backticked_repo_paths_exist() -> None:
 def test_living_markdown_cli_flags_match_argparse() -> None:
     """Verify CLI flags documented in fenced code blocks exist on each script."""
     errors: list[str] = []
-    flag_cache: dict[str, set[str]] = {}
     for md_path in _living_markdown_files():
         rel_src = md_path.relative_to(REPO_ROOT).as_posix()
-        text = md_path.read_text(encoding="utf-8")
+        text = _read_md_text(md_path)
         for script_rel, used_flags in _iter_script_invocations(text):
             script_path = REPO_ROOT / script_rel
             if not script_path.is_file():
                 errors.append(f"{rel_src}: missing script {script_rel}")
                 continue
-            if script_rel not in flag_cache:
-                flag_cache[script_rel] = _extract_script_cli_flags(script_path)
-            known = flag_cache[script_rel]
+            known = _extract_script_cli_flags_cached(script_path.resolve())
             unknown = [flag for flag in used_flags if flag not in known]
             if unknown:
                 errors.append(f"{rel_src}: {script_rel} unknown CLI flag(s) {unknown}")
@@ -337,9 +397,7 @@ def test_living_markdown_has_no_retired_references() -> None:
     hits: list[str] = []
     for md_path in _living_markdown_files():
         rel_src = md_path.relative_to(REPO_ROOT).as_posix()
-        for line_no, line in enumerate(
-            md_path.read_text(encoding="utf-8").splitlines(), start=1
-        ):
+        for line_no, line in enumerate(_read_md_text(md_path).splitlines(), start=1):
             for label, pattern in _RETIRED_PATTERNS:
                 if pattern.search(line):
                     hits.append(f"{rel_src}:{line_no} [{label}]: {line.strip()}")

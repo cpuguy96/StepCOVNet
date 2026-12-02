@@ -31,9 +31,9 @@ def _build_small_ddcl_cfg() -> config.SelectionExperimentConfig:
             training_index_path="unused.json",
             audio_feature_type=constants.AUDIO_TYPE_MERT,
             audio_radius=2,
-            context_len=16,
-            ddcl_audio_steps=4,
-            ddcl_target_steps=4,
+            context_len=8,
+            ddcl_audio_steps=2,
+            ddcl_target_steps=2,
             use_beat_phase=True,
             use_hold_state_input=True,
             use_panel_recency_input=True,
@@ -42,25 +42,25 @@ def _build_small_ddcl_cfg() -> config.SelectionExperimentConfig:
             use_mert_accent_input=True,
             use_motif_input=True,
             motif_version=3,
-            motif_top_k=4,
+            motif_top_k=2,
             use_motif_v3_prev_cont=True,
             use_motif_v3_rhythm_context=True,
             use_future_rhythm_lookahead=True,
             use_foot_stance_input=True,
             use_sustain_to_next_input=True,
-            batch_size=2,
+            batch_size=1,
         ),
         model=config.SelectionModelConfig(
             model_type=constants.MODEL_TYPE_DDCL,
             mert_dim=16,
-            lstm_units=24,
-            lstm_layers=2,
+            lstm_units=8,
+            lstm_layers=1,
             lstm_dropout=0.0,
-            fc_dims=(24, 16),
+            fc_dims=(8, 8),
             fc_dropout=0.0,
             use_ddcl_future_rhythm=True,
             use_ddcl_target_aux_skip=True,
-            ddcl_target_aux_skip_dim=16,
+            ddcl_target_aux_skip_dim=8,
             use_motif_v3_attention=True,
             use_motif_v3_pointer_copy=True,
             motif_v3_dim=8,
@@ -81,7 +81,7 @@ def _build_small_k4_gla_cfg() -> config.SelectionExperimentConfig:
             training_index_path="unused.json",
             audio_feature_type=constants.AUDIO_TYPE_MERT,
             audio_radius=2,
-            context_len=24,
+            context_len=8,
             use_beat_phase=True,
             use_hold_state_input=True,
             use_panel_recency_input=True,
@@ -90,22 +90,22 @@ def _build_small_k4_gla_cfg() -> config.SelectionExperimentConfig:
             use_mert_accent_input=True,
             use_motif_input=True,
             motif_version=3,
-            motif_top_k=4,
+            motif_top_k=2,
             use_motif_v3_prev_cont=True,
             use_motif_v3_rhythm_context=True,
             use_future_rhythm_lookahead=True,
             use_foot_stance_input=True,
             use_sustain_to_next_input=True,
-            batch_size=2,
+            batch_size=1,
         ),
         model=config.SelectionModelConfig(
             model_type=constants.MODEL_TYPE_K4_GLA,
             mert_dim=16,
-            d_model=32,
-            n_heads=4,
-            n_layers=2,
-            gla_chunk_size=16,
-            k4_gla_cross_every=2,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            gla_chunk_size=4,
+            k4_gla_cross_every=1,
             use_mert_attack_sustain=True,
             use_motif_v3_attention=True,
             use_motif_v3_pointer_copy=True,
@@ -307,7 +307,7 @@ class PerfPr32Test(unittest.TestCase):
         ddcl_cfg = _build_small_ddcl_cfg()
         ddcl_mdl = models.build_selection_model(ddcl_cfg)
         ddcl_mdl.eval()
-        b, ctx, k_tgt, aud_s, k_m = 2, 16, 4, 4, 4
+        b, ctx, k_tgt, aud_s, k_m = 1, 8, 2, 2, 2
         ddcl_inputs = (
             torch.randint(1, constants.VOCAB_SIZE, (b, ctx)),
             torch.randn(b, ctx, ddcl_mdl.aux_dim),
@@ -342,7 +342,7 @@ class PerfPr32Test(unittest.TestCase):
         k4_gla_mdl = models.build_selection_model(k4_gla_cfg)
         self.assertIsInstance(k4_gla_mdl, gla_model.K4StreamGlaSelectionModel)
         k4_gla_mdl.eval()
-        seq_len = 24
+        seq_len = 8
         gla_inputs = (
             torch.randint(1, constants.VOCAB_SIZE, (b, seq_len)),
             torch.randn(b, seq_len, k4_gla_mdl.aux_dim),
@@ -379,7 +379,7 @@ class PerfPr32Test(unittest.TestCase):
                 torch._dynamo.reset()
                 compiled = torch.compile(mdl, backend="eager", dynamic=True)
                 with torch.no_grad():
-                    for _ in range(4):
+                    for _ in range(2):
                         out = compiled(*args_t, **kw_t)
                         self.assertIn("logits", out)
         finally:

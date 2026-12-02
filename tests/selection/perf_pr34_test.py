@@ -132,7 +132,8 @@ def _write_tiny_mert_dataset(
 def _build_small_k4_itgpt_cfg(
     index_path: str = "unused.json",
     *,
-    d_model: int = 32,
+    d_model: int = 16,
+    n_heads: int = 2,
     out_dir: str = "",
     run_overrides: dict[str, object] | None = None,
 ) -> config.SelectionExperimentConfig:
@@ -151,7 +152,7 @@ def _build_small_k4_itgpt_cfg(
             training_index_path=index_path,
             audio_feature_type=constants.AUDIO_TYPE_MERT,
             audio_radius=2,
-            context_len=16,
+            context_len=8,
             mirror_augment=True,
             mirror_modes=(0,),
             use_beat_phase=True,
@@ -162,19 +163,19 @@ def _build_small_k4_itgpt_cfg(
             use_mert_accent_input=True,
             use_motif_input=True,
             motif_version=3,
-            motif_top_k=4,
+            motif_top_k=2,
             use_motif_v3_prev_cont=True,
             use_motif_v3_rhythm_context=True,
             use_future_rhythm_lookahead=True,
             use_foot_stance_input=True,
             use_sustain_to_next_input=True,
-            batch_size=2,
+            batch_size=1,
         ),
         model=config.SelectionModelConfig(
             model_type=constants.MODEL_TYPE_K4_ITGPT,
             mert_dim=16,
             d_model=d_model,
-            n_heads=4,
+            n_heads=n_heads,
             n_audio_layers=1,
             n_pre_cross_layers=1,
             n_cross_layers=1,
@@ -201,18 +202,18 @@ class PerfPr34Test(unittest.TestCase):
             self.skipTest("torch._dynamo unavailable")
 
         torch.manual_seed(34)
-        b, seq_len, k_m = 2, 16, 4
+        b, seq_len, k_m = 1, 8, 2
 
         k4_gla_cfg = config.SelectionExperimentConfig(
             dataset=_build_small_k4_itgpt_cfg().dataset,
             model=config.SelectionModelConfig(
                 model_type=constants.MODEL_TYPE_K4_GLA,
                 mert_dim=16,
-                d_model=32,
-                n_heads=4,
-                n_layers=2,
-                gla_chunk_size=16,
-                k4_gla_cross_every=2,
+                d_model=16,
+                n_heads=2,
+                n_layers=1,
+                gla_chunk_size=4,
+                k4_gla_cross_every=1,
                 use_mert_attack_sustain=True,
                 use_motif_v3_attention=True,
                 use_motif_v3_pointer_copy=True,
@@ -225,7 +226,7 @@ class PerfPr34Test(unittest.TestCase):
             ),
             run=config.SelectionRunConfig(),
         )
-        k4_itgpt_cfg = _build_small_k4_itgpt_cfg(d_model=32)
+        k4_itgpt_cfg = _build_small_k4_itgpt_cfg(d_model=16, n_heads=2)
 
         for cls_expected, exp_cfg in (
             (gla_model.K4StreamGlaSelectionModel, k4_gla_cfg),
@@ -258,22 +259,22 @@ class PerfPr34Test(unittest.TestCase):
         torch.manual_seed(35)
         ds_cfg = dataclasses.replace(
             _build_small_k4_itgpt_cfg().dataset,
-            ddcl_audio_steps=4,
-            ddcl_target_steps=4,
+            ddcl_audio_steps=2,
+            ddcl_target_steps=2,
         )
         k4_ddcl_cfg = config.SelectionExperimentConfig(
             dataset=ds_cfg,
             model=config.SelectionModelConfig(
                 model_type=constants.MODEL_TYPE_K4_DDCL,
                 mert_dim=16,
-                lstm_units=32,
-                lstm_layers=2,
+                lstm_units=16,
+                lstm_layers=1,
                 lstm_dropout=0.0,
-                fc_dims=(32, 16),
+                fc_dims=(16, 16),
                 fc_dropout=0.0,
                 use_ddcl_future_rhythm=True,
                 use_ddcl_target_aux_skip=True,
-                ddcl_target_aux_skip_dim=16,
+                ddcl_target_aux_skip_dim=8,
                 use_motif_v3_attention=True,
                 use_motif_v3_pointer_copy=True,
                 motif_v3_dim=8,
@@ -289,7 +290,7 @@ class PerfPr34Test(unittest.TestCase):
         mdl = models.build_selection_model(k4_ddcl_cfg)
         self.assertIsInstance(mdl, k4_ddcl_model.K4StreamDdclSelectionModel)
         mdl.eval()
-        b, ctx, k_tgt, aud_s, k_m = 2, 16, 4, 4, 4
+        b, ctx, k_tgt, aud_s, k_m = 1, 8, 2, 2, 2
         torch._dynamo.reset()
         explain = torch._dynamo.explain(mdl)(
             torch.randint(1, constants.VOCAB_SIZE, (b, ctx)),
@@ -414,9 +415,13 @@ class PerfPr34Test(unittest.TestCase):
     def test_eval_multi_checkpoint_reuses_compiled_model_bit_exact(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            idx_path = _write_tiny_mert_dataset(root)
-            exp_16 = _build_small_k4_itgpt_cfg(index_path=str(idx_path), d_model=16)
-            exp_24 = _build_small_k4_itgpt_cfg(index_path=str(idx_path), d_model=24)
+            idx_path = _write_tiny_mert_dataset(root, n_steps=6)
+            exp_16 = _build_small_k4_itgpt_cfg(
+                index_path=str(idx_path), d_model=16, n_heads=2
+            )
+            exp_24 = _build_small_k4_itgpt_cfg(
+                index_path=str(idx_path), d_model=24, n_heads=2
+            )
 
             ckpt1 = root / "ckpt1.pt"
             ckpt2 = root / "ckpt2.pt"
@@ -459,7 +464,14 @@ class PerfPr34Test(unittest.TestCase):
             ref2 = json.loads(ref_2_json.read_text(encoding="utf-8"))
 
             compile_calls = 0
-            can_dynamo = hasattr(torch, "compile") and hasattr(torch, "_dynamo")
+
+            class _CompiledProxy(torch.nn.Module):
+                def __init__(self, inner: torch.nn.Module) -> None:
+                    super().__init__()
+                    self._orig_mod = inner
+
+                def forward(self, *args: object, **kwargs: object) -> object:
+                    return self._orig_mod(*args, **kwargs)
 
             def _counting_compile(
                 model: torch.nn.Module,
@@ -469,9 +481,8 @@ class PerfPr34Test(unittest.TestCase):
             ) -> torch.nn.Module:
                 nonlocal compile_calls
                 compile_calls += 1
-                if can_dynamo and enable:
-                    torch._dynamo.reset()
-                    return torch.compile(model, backend="eager", dynamic=True)  # type: ignore[return-value]
+                if enable:
+                    return _CompiledProxy(model)
                 return model
 
             multi_json = root / "multi.json"

@@ -142,11 +142,20 @@ class PreSubmitTest(unittest.TestCase):
                     clear=False,
                 ),
             ):
-                os.environ.pop("ONEDNN_MAX_CPU_ISA", None)
+                for k in (
+                    "ONEDNN_MAX_CPU_ISA",
+                    "OMP_NUM_THREADS",
+                    "MKL_NUM_THREADS",
+                    "OPENBLAS_NUM_THREADS",
+                ):
+                    os.environ.pop(k, None)
                 self.assertEqual(pre_submit._default_python(root), wsl_py)
                 env_tests = pre_submit._build_step_env(for_tests=True, allow_gpu=False)
                 self.assertEqual(env_tests["CUDA_VISIBLE_DEVICES"], "")
                 self.assertEqual(env_tests["ONEDNN_MAX_CPU_ISA"], "AVX2")
+                self.assertEqual(env_tests["OMP_NUM_THREADS"], "1")
+                self.assertEqual(env_tests["MKL_NUM_THREADS"], "1")
+                self.assertEqual(env_tests["OPENBLAS_NUM_THREADS"], "1")
                 self.assertEqual(env_tests["STEPCOVNET_WSL_GPU_ENV"], "1")
                 self.assertEqual(env_tests["STEPCOVNET_IN_WSL"], "1")
 

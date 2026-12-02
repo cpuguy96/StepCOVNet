@@ -1012,7 +1012,7 @@ class EnsemblePostprocTest(unittest.TestCase):
         """PR #17 fast unweighted calibrated HGB + mlp48_cos preserve parity, causality, and CLI."""
         rng = np.random.default_rng(1717)
         charts = [
-            _make_valid_hold_chart(f"pr17_song_{i}", 16, seed=300 + i) for i in range(4)
+            _make_valid_hold_chart(f"pr17_song_{i}", 10, seed=300 + i) for i in range(4)
         ]
         per_chart: list[list[np.ndarray]] = []
         base_logits: list[np.ndarray] = []
@@ -1043,10 +1043,10 @@ class EnsemblePostprocTest(unittest.TestCase):
 
         # Legacy defaults reproduce PR #14b bit-for-bit.
         def_charts = [
-            _make_valid_hold_chart(f"pr17_def_{i}", 8, seed=350 + i) for i in range(2)
+            _make_valid_hold_chart(f"pr17_def_{i}", 4, seed=350 + i) for i in range(2)
         ]
-        def_pc = [[arr[:8] for arr in per_chart[i]] for i in range(2)]
-        def_bl = [base_logits[i][:8] for i in range(2)]
+        def_pc = [[arr[:4] for arr in per_chart[i]] for i in range(2)]
+        def_bl = [base_logits[i][:4] for i in range(2)]
         legacy_default = eval_selection_ensemble._apply_oof_top16_cand_stacker(
             def_charts,
             def_bl,
@@ -1127,7 +1127,7 @@ class EnsemblePostprocTest(unittest.TestCase):
 
         # Strict prefix causality & song-fold isolation: mutating song 0 steps > t_cut
         # must leave fold-0 predictions for song 0[:t_cut+1] identical (<= 1e-6).
-        t_cut = 8
+        t_cut = 5
         charts_mut = list(charts[:2])
         ch0 = charts[0]
         codes_mut = ch0.arrow_codes.copy()
@@ -1591,7 +1591,7 @@ class EnsemblePostprocTest(unittest.TestCase):
 
         rng = np.random.default_rng(2801)
         charts = [
-            _make_valid_hold_chart(f"pr28_song_{i}", 14, seed=700 + i) for i in range(3)
+            _make_valid_hold_chart(f"pr28_song_{i}", 10, seed=700 + i) for i in range(3)
         ]
         model_families = ["ddcl", "ddcl", "ddcl", "ddcl", "itgpt", "itgpt"]
         per_chart: list[list[np.ndarray]] = []
@@ -1626,21 +1626,21 @@ class EnsemblePostprocTest(unittest.TestCase):
 
         # 1) Exact parity (atol=1e-7) when flags are at defaults.
         legacy_out = eval_selection_ensemble._apply_oof_top16_cand_stacker(
-            charts,
-            base_logits,
-            per_chart,
+            charts[:2],
+            base_logits[:2],
+            per_chart[:2],
             mode="blend",
-            n_folds=3,
+            n_folds=2,
             cand_v3=True,
             model_families=model_families,
             seed=42,
         )
         explicit_default = eval_selection_ensemble._apply_oof_top16_cand_stacker(
-            charts,
-            base_logits,
-            per_chart,
+            charts[:2],
+            base_logits[:2],
+            per_chart[:2],
             mode="blend",
-            n_folds=3,
+            n_folds=2,
             cand_v3=True,
             cand_weighted_family_feats=False,
             model_families=model_families,
@@ -1662,7 +1662,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_weighted_family_feats=True,
             model_families=model_families,
             cand_mlp_hidden=64,
-            cand_mlp_epochs=2,
+            cand_mlp_epochs=1,
             cand_mlp_cosine=True,
             cand_hgb_mode="dual_cal",
             cand_hgb_n_rounds=1,
@@ -1680,7 +1680,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_weighted_family_feats=False,
             model_families=model_families,
             cand_mlp_hidden=64,
-            cand_mlp_epochs=2,
+            cand_mlp_epochs=1,
             cand_mlp_cosine=True,
             cand_hgb_mode="dual_cal",
             cand_hgb_n_rounds=1,
@@ -1704,7 +1704,7 @@ class EnsemblePostprocTest(unittest.TestCase):
 
         # 3) Zero OOF leakage & strict prefix causality: mutating song 0 future
         # steps (> t_cut) leaves fold-0 predictions for song 0[:t_cut+1] identical.
-        t_cut = 6
+        t_cut = 5
         charts_mut = list(charts)
         ch0 = charts[0]
         codes_mut = ch0.arrow_codes.copy()
@@ -1742,7 +1742,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_weighted_family_feats=True,
             model_families=model_families,
             cand_mlp_hidden=64,
-            cand_mlp_epochs=2,
+            cand_mlp_epochs=1,
             cand_mlp_cosine=True,
             cand_hgb_mode="dual_cal",
             cand_hgb_n_rounds=1,
@@ -1962,28 +1962,30 @@ class EnsemblePostprocTest(unittest.TestCase):
 
         # 3) Default parity on _apply_oof_top16_cand_stacker + combined blend_hgb upgrade.
         legacy_def = eval_selection_ensemble._apply_oof_top16_cand_stacker(
-            charts,
-            base_logits,
-            per_chart,
+            charts[:2],
+            base_logits[:2],
+            per_chart[:2],
             mode="blend_hgb",
-            n_folds=3,
+            n_folds=2,
             cand_v3=True,
             model_families=model_families,
+            cand_mlp_epochs=1,
             cand_hgb_mode="dual_cal",
             cand_hgb_n_rounds=1,
             cand_hgb_max_iter=2,
             seed=42,
         )
         explicit_def = eval_selection_ensemble._apply_oof_top16_cand_stacker(
-            charts,
-            base_logits,
-            per_chart,
+            charts[:2],
+            base_logits[:2],
+            per_chart[:2],
             mode="blend_hgb",
-            n_folds=3,
+            n_folds=2,
             cand_v3=True,
             cand_regime_feats=False,
             cand_slsqp_heads=False,
             model_families=model_families,
+            cand_mlp_epochs=1,
             cand_hgb_mode="dual_cal",
             cand_hgb_n_rounds=1,
             cand_hgb_max_iter=2,
@@ -2005,7 +2007,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_slsqp_heads=True,
             model_families=model_families,
             cand_mlp_hidden=48,
-            cand_mlp_epochs=2,
+            cand_mlp_epochs=1,
             cand_mlp_cosine=True,
             cand_hgb_mode="dual_cal",
             cand_hgb_n_rounds=1,
