@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **274** logged runs (**246** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **275** logged runs (**247** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261201-69](EXP-20261201-69.md) | `model` + `train` + `scale` + `distill` | Does deepening **`K4-ITGPT-512d-10L`** (`13.14M`, `ctx=256`, `V5E1`, `KDv6`) beat `8L` (`0.9304`)? | **Strongly Supported & Promoted — ALL-TIME `ITGPT` NLL (`0.9281`), HOLD (`0.5753`), `45v` MACRO (`0.6920`), & SOLO JUMP (`0.4020`) RECS (TPU-PASS `#1173`)** | **`K4-ITGPT-512d-10L-KDv6` (`V5E1`):** **`94v` `best` `0.9281 / 0.6697 / 0.6730 M / 0.4020 J`**, **`acc 0.6712 / 0.6745 M / 0.5753 H`**, **`45v 0.8387 / 0.6920 M`**; GPU FR queued |
 | [EXP-20261201-68](EXP-20261201-68.md) | `model` + `train` + `scale` + `distill` | Does **`D13b-XL640-Ctx384-K4Eq`** (`640u`, `11.03M`, `T4`, `KDv6`) lift Hold & `49v`? | **Strongly Supported & Promoted — SOLO ALL-FAMILY `49v` JUMP (`0.4095`) + `0.5904` HOLD + `FRc 0v` (PASS `#1167`)** | **`D13b-XL640-Ctx384-KDv6` (`T4`):** **`94v` K4 `0.9019 / 0.6737 / 0.6756 M / 0.5904 H`**, **`49v 0.9649 / 0.6618 / 0.4095 J`**, `45v 0.6151 H`, **`FRc 0v`** |
 | [EXP-20261201-67](EXP-20261201-67.md) | `model` + `train` + `scale` + `distill` | Does width-scaling **`D13b-XXXL-1280u-Ctx384-K4Eq`** (`28.22M`, `A100`, `KDv6`) lift Macro/`45v`/FR? | **Supported & Promoted — First `1280u` `DDCL` Flagship (`0.8957 K4 / 0.6760 / 45v 0.8065 / FRu 3v`; PASS `#1160`)** | **`D13b-XXXL-1280u-Ctx384-KDv6` (`A100`):** **`94v` K4 `0.8957 / 0.6760 / 0.6777 M / 0.5859 H`**, `49v 0.9615 / 0.6614`, **`45v 0.8065 / 0.6985 M / 0.6183 H`**, **`FRu 3v / FRc 0v`** |
 | [EXP-20261201-66](EXP-20261201-66.md) | `model` + `train` + `scale` + `distill` | Does **`K4-ITGPT-384d-10L-Ctx512`** (`9.37M`, `L4`, `KDv6`) break `<0.930` & lift `49v`/Hold? | **Strongly Supported & Promoted — FIRST `<0.930` `ITGPT` (`0.9283 K4`) + `ITGPT` HOLD (`0.5750`), `49v` (`0.9950`), & SOLO `49v` JUMP (`0.4088`) RECS (PASS `#1158`)** | **`K4-ITGPT-384d-10L-Ctx512-KDv6` (`L4`, `38s/ep`):** **`94v` `best` K4 `0.9283 / 0.6693 / 0.5750 H / 0.3945 J`**, `acc 0.6703 / 0.6723 M`, **`49v 0.9950 / 0.4088 J`**, **`FRc 0v`** |
