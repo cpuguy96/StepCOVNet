@@ -2095,7 +2095,7 @@ class DdclSelectionModel(nn.Module):
         bi = cache["biaudio_ctx"]
         return {
             "lstm_hidden": (
-                (lstm_h[0][:, :n, :], lstm_h[1][:, :n, :])
+                (lstm_h[0][:, :n, :].contiguous(), lstm_h[1][:, :n, :].contiguous())
                 if lstm_h is not None
                 else None
             ),

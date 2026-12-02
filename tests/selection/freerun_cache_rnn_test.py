@@ -376,6 +376,9 @@ class FreerunCacheRnnTest(unittest.TestCase):
                 while active_b > 0 and t >= lengths[active_b - 1]:
                     active_b -= 1
                     cache = model.slice_freerun_cache(cache, active_b)
+                    self.assertIsNotNone(cache["lstm_hidden"])
+                    self.assertTrue(cache["lstm_hidden"][0].is_contiguous())
+                    self.assertTrue(cache["lstm_hidden"][1].is_contiguous())
                 out_s, cache = model.forward_step(
                     prev[:active_b, t : t + 1],
                     aux[:active_b, t : t + 1, :],
@@ -388,6 +391,13 @@ class FreerunCacheRnnTest(unittest.TestCase):
                 self.assertEqual(tuple(out_s["logits"].shape), (active_b, 256))
                 for i in range(active_b):
                     preds[i].append(out_s["logits"][i : i + 1])
+
+            # Confirm exact contiguity on sliced DDCL LSTM state for cuDNN.
+            self.assertIsNotNone(cache["lstm_hidden"])
+            sliced_h = model.slice_freerun_cache(cache, 1)["lstm_hidden"]
+            self.assertIsNotNone(sliced_h)
+            self.assertTrue(sliced_h[0].is_contiguous())
+            self.assertTrue(sliced_h[1].is_contiguous())
 
             for i, ln in enumerate(lengths):
                 for t in range(ln):
@@ -524,6 +534,9 @@ class FreerunCacheRnnTest(unittest.TestCase):
                 while active_b > 0 and t >= lengths[active_b - 1]:
                     active_b -= 1
                     cache = model.slice_freerun_cache(cache, active_b)
+                    self.assertIsNotNone(cache["lstm_hidden"])
+                    self.assertTrue(cache["lstm_hidden"][0].is_contiguous())
+                    self.assertTrue(cache["lstm_hidden"][1].is_contiguous())
                 out_s, cache = model.forward_step(
                     prev[:active_b, t : t + 1],
                     aux[:active_b, t : t + 1, :],
@@ -536,6 +549,13 @@ class FreerunCacheRnnTest(unittest.TestCase):
                 self.assertEqual(tuple(out_s["logits"].shape), (active_b, 256))
                 for i in range(active_b):
                     preds[i].append(out_s["logits"][i : i + 1])
+
+            # Confirm exact contiguity on sliced DDCL LSTM state for cuDNN.
+            self.assertIsNotNone(cache["lstm_hidden"])
+            sliced_h = model.slice_freerun_cache(cache, 1)["lstm_hidden"]
+            self.assertIsNotNone(sliced_h)
+            self.assertTrue(sliced_h[0].is_contiguous())
+            self.assertTrue(sliced_h[1].is_contiguous())
 
             for i, ln in enumerate(lengths):
                 for t in range(ln):

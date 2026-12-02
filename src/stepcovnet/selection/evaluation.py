@@ -616,6 +616,8 @@ def _prefetch_iter[T](items: Iterable[T], *, maxsize: int = 2) -> Iterator[T]:
         worker.join(timeout=1.0)
 
 
+_K4_DDCL_ATTN_VERY_LOW_VRAM_THRESHOLD_BYTES = 10 * (1024**3)
+_K4_DDCL_ATTN_VERY_LOW_VRAM_BATCH_SIZE = 64
 _K4_DDCL_ATTN_LOW_VRAM_THRESHOLD_BYTES = 20 * (1024**3)
 _K4_DDCL_ATTN_LOW_VRAM_BATCH_SIZE = 256
 
@@ -626,7 +628,7 @@ def _resolve_ddcl_eval_batch_size(
     *,
     model_config: config.SelectionModelConfig | None = None,
 ) -> int:
-    """Resolve DDCL eval step-row batch size (1024 CUDA, 256 low-VRAM K4-Attn, 128 host)."""
+    """Resolve DDCL eval step-row batch size (1024 CUDA, <=256/64 low-VRAM K4-Attn, 128 host)."""
     if ddcl_batch_size is not None:
         return max(1, int(ddcl_batch_size))
     if device.type != "cuda":
@@ -642,7 +644,9 @@ def _resolve_ddcl_eval_batch_size(
             total_mem = int(torch.cuda.get_device_properties(device).total_memory)
         except (RuntimeError, TypeError, AttributeError):
             total_mem = _K4_DDCL_ATTN_LOW_VRAM_THRESHOLD_BYTES
-        if total_mem < _K4_DDCL_ATTN_LOW_VRAM_THRESHOLD_BYTES:
+        if total_mem < _K4_DDCL_ATTN_VERY_LOW_VRAM_THRESHOLD_BYTES:
+            eff = min(eff, _K4_DDCL_ATTN_VERY_LOW_VRAM_BATCH_SIZE)
+        elif total_mem < _K4_DDCL_ATTN_LOW_VRAM_THRESHOLD_BYTES:
             eff = min(eff, _K4_DDCL_ATTN_LOW_VRAM_BATCH_SIZE)
     return eff
 

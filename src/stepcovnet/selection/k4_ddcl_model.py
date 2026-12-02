@@ -898,7 +898,7 @@ class K4StreamDdclSelectionModel(nn.Module):
         bi = cache["biaudio_ctx"]
         return {
             "lstm_hidden": (
-                (lstm_h[0][:, :n4, :], lstm_h[1][:, :n4, :])
+                (lstm_h[0][:, :n4, :].contiguous(), lstm_h[1][:, :n4, :].contiguous())
                 if lstm_h is not None
                 else None
             ),
