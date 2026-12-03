@@ -1411,6 +1411,140 @@ class ArchFamiliesTest(unittest.TestCase):
         finally:
             torch._dynamo.reset()
 
+    def test_maskgit_entropy_anchor_self_cond_grounding_pad_and_compile(self) -> None:
+        # 1. Rank-exact Bernoulli entropy anchor selection + tail-pad invariance.
+        logits_64 = torch.full((1, 64, constants.N_SLOTS), -5.0)
+        # Active beats: 0..19 (20 active beats). Beats 3, 7, 11, 15, 19 are highly
+        # uncertain (~0 logits); remaining active beats are confident low-entropy.
+        uncertain_idx = [3, 7, 11, 15, 19]
+        logits_64[0, uncertain_idx, :] = 0.0
+        # Give padded tail 20..63 max entropy too; it must NOT displace active ranks.
+        logits_64[0, 20:, :] = 0.0
+        audio_64 = torch.ones((1, 64, constants.CNN_FRAMES_OUT, 16))
+        audio_64[0, 20:] = 99.0
+        bm_64 = torch.zeros((1, 64), dtype=torch.bool)
+        bm_64[0, :20] = True
+        p64, remask64 = (
+            arch_families._BaseStage1PlacementModel.build_self_cond_draft_probs(
+                logits_64,
+                {"audio": audio_64, "beat_mask": bm_64},
+                dropout_p=0.0,
+                mask_top_ratio=0.25,  # ceil(0.25 * 20) == 5 uncertain beats masked
+            )
+        )
+        assert remask64 is not None
+        self.assertEqual(int(remask64.sum().item()), 5)
+        self.assertTrue(bool(remask64[0, uncertain_idx].all()))
+        self.assertEqual(float(p64[0, uncertain_idx].abs().max().item()), 0.0)
+        self.assertEqual(float(p64[0, 20:].abs().max().item()), 0.0)
+        self.assertGreater(float(p64[0, 0].sum().item()), 0.0)
+
+        logits_128 = torch.cat(
+            [logits_64, torch.zeros((1, 64, constants.N_SLOTS))], dim=1
+        )
+        audio_128 = torch.cat(
+            [audio_64, torch.full((1, 64, constants.CNN_FRAMES_OUT, 16), -50.0)], dim=1
+        )
+        bm_128 = torch.cat([bm_64, torch.zeros((1, 64), dtype=torch.bool)], dim=1)
+        p128, remask128 = (
+            arch_families._BaseStage1PlacementModel.build_self_cond_draft_probs(
+                logits_128,
+                {"audio": audio_128, "beat_mask": bm_128},
+                dropout_p=0.0,
+                mask_top_ratio=0.25,
+            )
+        )
+        assert remask128 is not None
+        torch.testing.assert_close(p64[:, :20], p128[:, :20], atol=0.0, rtol=0.0)
+        self.assertTrue(torch.equal(remask64[:, :20], remask128[:, :20]))
+
+        # 2. Full contract on Stage1DeltaConformer + Stage1HybridUNetBiGLA:
+        # model_config roundtrip, post-training zeros grounding, and fullgraph compile.
+        zeros_in = {
+            "audio": torch.zeros(1, 32, constants.CNN_FRAMES_OUT, 16),
+            "bpm": torch.tensor([[140.0]]),
+            "difficulty": torch.tensor([[6.0]]),
+            "beat_mask": torch.ones(1, 32, dtype=torch.bool),
+        }
+        for arch in (
+            arch_families.ARCH_DELTANET_CONFORMER,
+            arch_families.ARCH_UNET_BIGLA,
+        ):
+            with self.subTest(arch=arch):
+                m = arch_families.build_arch_model(
+                    arch,
+                    **_small_model_kwargs(
+                        arch,
+                        drop_path_rate=0.0,
+                        self_cond_prob=1.0,
+                        self_cond_dropout=0.0,
+                        self_cond_mask_top_ratio=0.35,
+                    ),
+                )
+                cfg = m.model_config()
+                self.assertEqual(cfg["self_cond_mask_top_ratio"], 0.35)
+                rebuilt = arch_families.build_arch_model(**cfg)  # type: ignore[arg-type]
+                rebuilt.load_state_dict(m.state_dict(), strict=True)
+
+                with torch.no_grad():
+                    assert m.draft_proj is not None
+                    m.draft_proj.weight.normal_(0.0, 0.25)
+                    head_bias = (
+                        m.beat_resid_head.bias
+                        if hasattr(m, "beat_resid_head")
+                        else m.onset_head.bias  # type: ignore[attr-defined]
+                    )
+                    head_bias.fill_(-3.5)
+                m.eval()
+                with torch.no_grad():
+                    zp1, _ = m._forward_with_draft(zeros_in, None)  # type: ignore[attr-defined]
+                    zp2, _ = m.forward_with_aux(zeros_in)
+                self.assertLess(float((zp2 - zp1).abs().max().item()), 1e-6)
+                self.assertEqual(int((torch.sigmoid(zp2) > 0.5).sum().item()), 0)
+
+                inp = _make_inputs(batch_size=2, n_beats=32, feature_dim=16)
+                try:
+                    with mock.patch.object(
+                        torch.Tensor,
+                        "item",
+                        side_effect=AssertionError("unexpected Tensor.item()"),
+                    ):
+                        compiled_eval = torch.compile(
+                            m.forward_with_aux, backend="eager", fullgraph=True
+                        )
+                        with torch.no_grad():
+                            eval_out, _ = compiled_eval(inp)
+                        self.assertEqual(
+                            tuple(eval_out.shape), (2, 32, constants.N_SLOTS)
+                        )
+
+                        m.train()
+                        compiled_train = torch.compile(
+                            m.forward_with_aux, backend="eager", fullgraph=True
+                        )
+                        with torch.no_grad():
+                            d_logits, _ = compiled_train(inp)
+                        d_probs, _ = (
+                            arch_families._BaseStage1PlacementModel.build_self_cond_draft_probs(
+                                d_logits,
+                                inp,
+                                dropout_p=0.0,
+                                mask_top_ratio=0.35,
+                            )
+                        )
+                        train_out, _ = compiled_train(inp, draft_probs=d_probs)
+                        m.zero_grad(set_to_none=True)
+                        train_out.square().mean().backward()
+                    self.assertTrue(
+                        all(
+                            torch.isfinite(p.grad).all()
+                            for p in m.parameters()
+                            if p.grad is not None
+                        )
+                    )
+                finally:
+                    torch._dynamo.reset()
+
 
 if __name__ == "__main__":
     unittest.main()

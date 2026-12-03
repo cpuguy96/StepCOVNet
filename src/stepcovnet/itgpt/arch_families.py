@@ -1257,6 +1257,74 @@ class _BaseStage1PlacementModel(nn.Module):
     draft_proj: nn.Linear | None
     self_cond_prob: float
     self_cond_dropout: float
+    self_cond_mask_top_ratio: float
+
+    @staticmethod
+    def build_self_cond_draft_probs(
+        logits: torch.Tensor,
+        inputs: dict[str, torch.Tensor],
+        *,
+        dropout_p: float = 0.0,
+        mask_top_ratio: float = 0.0,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Compute audio-gated Pass-1 draft probabilities and MaskGIT mask.
+
+        When ``mask_top_ratio > 0.0``, ranks active (``beat_mask & audio_nonzero``)
+        beats by summed 48-slot Bernoulli entropy without ``.item()`` calls and
+        zeros the top ``ceil(mask_top_ratio * n_active)`` uncertain beats,
+        leaving only confident anchor beats unmasked.
+
+        Args:
+            logits: Pass-1 48-slot logits ``(B, T, 48)``.
+            inputs: Model input dict containing ``audio`` and optional ``beat_mask``.
+            dropout_p: Optional dropout probability applied during Pass-2 train.
+            mask_top_ratio: Fraction in ``[0, 1)`` of highest-entropy valid
+                beats to mask out (``0.0`` disables MaskGIT anchor masking).
+
+        Returns:
+            Tuple ``(draft_probs, remasked_uncertain_mask)`` where
+            ``draft_probs`` is ``(B, T, 48)`` zeroed on padded/zero-audio/masked
+            beats and ``remasked_uncertain_mask`` is boolean ``(B, T)`` when
+            ``mask_top_ratio > 0.0`` else ``None``.
+
+        Raises:
+            ValueError: If ``mask_top_ratio`` is outside ``[0, 1)``.
+        """
+        ratio = float(mask_top_ratio)
+        if not 0.0 <= ratio < 1.0:
+            raise ValueError(
+                f"self_cond_mask_top_ratio must be in [0, 1), got {mask_top_ratio}"
+            )
+        audio = inputs["audio"]
+        beat_mask, _ = audio_context.resolve_beat_mask_with_hint(inputs, audio)
+        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        active_bool = beat_mask.to(dtype=torch.bool) & audio_nonzero
+        p_raw = torch.sigmoid(logits.float()).detach()
+        remasked_uncertain: torch.Tensor | None = None
+        if ratio > 0.0:
+            p_clip = p_raw.clamp(1e-6, 1.0 - 1e-6)
+            beat_entropy = -(
+                p_clip * torch.log(p_clip) + (1.0 - p_clip) * torch.log(1.0 - p_clip)
+            ).sum(dim=-1)
+            score = torch.where(
+                active_bool,
+                beat_entropy + 1.0,
+                torch.zeros_like(beat_entropy),
+            )
+            order = torch.argsort(score, dim=-1, descending=True, stable=True)
+            rank = torch.argsort(order, dim=-1)
+            n_active = active_bool.sum(dim=-1, keepdim=True).to(dtype=torch.float32)
+            k_mask = torch.ceil(ratio * n_active).to(dtype=rank.dtype)
+            remasked_uncertain = active_bool & (rank < k_mask)
+            keep_mask = active_bool & ~remasked_uncertain
+        else:
+            keep_mask = active_bool
+        p_draft = (p_raw * keep_mask.to(dtype=torch.float32).unsqueeze(-1)).to(
+            dtype=logits.dtype
+        )
+        if dropout_p > 0.0:
+            p_draft = nn_func.dropout(p_draft, p=dropout_p, training=True)
+        return p_draft, remasked_uncertain
 
     def _init_self_conditioning(
         self,
@@ -1264,6 +1332,7 @@ class _BaseStage1PlacementModel(nn.Module):
         beat_width: int,
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
+        self_cond_mask_top_ratio: float = 0.0,
     ) -> None:
         """Initialize zero-init 2-pass draft projection only when enabled.
 
@@ -1274,21 +1343,30 @@ class _BaseStage1PlacementModel(nn.Module):
                 When ``0.0``, no extra parameters are registered.
             self_cond_dropout: Dropout rate on Pass-1 probabilities during
                 training.
+            self_cond_mask_top_ratio: Fraction in ``[0, 1)`` of highest-entropy
+                valid beats zeroed out in Pass-2 ``draft_probs`` (MaskGIT).
 
         Raises:
             ValueError: If ``self_cond_prob`` is outside ``[0, 1]`` or
-                ``self_cond_dropout`` is outside ``[0, 1)``.
+                ``self_cond_dropout`` / ``self_cond_mask_top_ratio`` is outside
+                ``[0, 1)``.
         """
         prob = float(self_cond_prob)
         drop = float(self_cond_dropout)
+        ratio = float(self_cond_mask_top_ratio)
         if not 0.0 <= prob <= 1.0:
             raise ValueError(f"self_cond_prob must be in [0, 1], got {self_cond_prob}")
         if not 0.0 <= drop < 1.0:
             raise ValueError(
                 f"self_cond_dropout must be in [0, 1), got {self_cond_dropout}"
             )
+        if not 0.0 <= ratio < 1.0:
+            raise ValueError(
+                f"self_cond_mask_top_ratio must be in [0, 1), got {self_cond_mask_top_ratio}"
+            )
         self.self_cond_prob = prob
         self.self_cond_dropout = drop
+        self.self_cond_mask_top_ratio = ratio
         if prob > 0.0:
             # 48 slot probs + [sum(p_draft), max(p_draft)] beat summary = 50 dims.
             self.draft_proj = nn.Linear(constants.N_SLOTS + 2, beat_width, bias=False)
@@ -1362,14 +1440,14 @@ class _BaseStage1PlacementModel(nn.Module):
             return forward_once(draft_probs)
         if self.training:
             return forward_once(None)
-        beat_mask, _ = audio_context.resolve_beat_mask_with_hint(
-            inputs, inputs["audio"]
-        )
         with torch.no_grad():
             logits_1, _ = forward_once(None)
-        p_draft = torch.sigmoid(logits_1).detach() * beat_mask.to(
-            dtype=logits_1.dtype
-        ).unsqueeze(-1)
+        p_draft, _ = self.build_self_cond_draft_probs(
+            logits_1,
+            inputs,
+            dropout_p=0.0,
+            mask_top_ratio=self.self_cond_mask_top_ratio,
+        )
         return forward_once(p_draft)
 
     def _validate_and_init_common(
@@ -1553,6 +1631,7 @@ class _BaseStage1PlacementModel(nn.Module):
         self.draft_proj = None
         self.self_cond_prob = 0.0
         self.self_cond_dropout = 0.40
+        self.self_cond_mask_top_ratio = 0.0
 
     def set_beat_vocab_patterns(self, patterns: torch.Tensor) -> None:
         """Populate the registered ``beat_vocab_patterns`` buffer in place.
@@ -1866,6 +1945,7 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         use_abs_pos: bool = False,
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
+        self_cond_mask_top_ratio: float = 0.0,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -2026,6 +2106,7 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             beat_width=self.d_model,
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
+            self_cond_mask_top_ratio=self_cond_mask_top_ratio,
         )
 
     def _forward_with_draft(
@@ -2194,6 +2275,8 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         if self.self_cond_prob > 0.0:
             cfg["self_cond_prob"] = self.self_cond_prob
             cfg["self_cond_dropout"] = self.self_cond_dropout
+            if self.self_cond_mask_top_ratio > 0.0:
+                cfg["self_cond_mask_top_ratio"] = self.self_cond_mask_top_ratio
         return cfg
 
 
@@ -2631,6 +2714,7 @@ class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
         beat_cardinality_head: bool = False,
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
+        self_cond_mask_top_ratio: float = 0.0,
     ) -> None:
         super().__init__()
         if n_heads < 1 or d_beat % n_heads != 0:
@@ -2683,6 +2767,7 @@ class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
             beat_width=self.d_beat,
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
+            self_cond_mask_top_ratio=self_cond_mask_top_ratio,
         )
         self.blocks = _build_bigla_conformer_blocks(
             self.d_beat,
@@ -2742,7 +2827,7 @@ class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
 
     def model_config(self) -> dict[str, object]:
         """Return JSON-serializable constructor kwargs for checkpointing."""
-        return {
+        cfg: dict[str, object] = {
             "arch": ARCH_UNET_BIGLA,
             "d_sub24": self.d_sub24,
             "d_sub6": self.d_sub6,
@@ -2756,6 +2841,9 @@ class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
             "self_cond_dropout": self.self_cond_dropout,
             **self._common_model_config(),
         }
+        if self.self_cond_prob > 0.0 and self.self_cond_mask_top_ratio > 0.0:
+            cfg["self_cond_mask_top_ratio"] = self.self_cond_mask_top_ratio
+        return cfg
 
 
 class _BaseConformerFamily(_BaseStage1PlacementModel):
@@ -2795,6 +2883,7 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         subbeat_skip_film: bool = False,
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
+        self_cond_mask_top_ratio: float = 0.0,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
     ) -> None:
@@ -2904,6 +2993,7 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
             beat_width=self.d_model,
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
+            self_cond_mask_top_ratio=self_cond_mask_top_ratio,
         )
 
     def _forward_with_draft(
@@ -3124,6 +3214,7 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         subbeat_skip_film: bool = False,
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
+        self_cond_mask_top_ratio: float = 0.0,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -3158,6 +3249,7 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             subbeat_skip_film=subbeat_skip_film,
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
+            self_cond_mask_top_ratio=self_cond_mask_top_ratio,
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
         )
@@ -3182,6 +3274,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         if self.self_cond_prob > 0.0:
             cfg["self_cond_prob"] = self.self_cond_prob
             cfg["self_cond_dropout"] = self.self_cond_dropout
+            if self.self_cond_mask_top_ratio > 0.0:
+                cfg["self_cond_mask_top_ratio"] = self.self_cond_mask_top_ratio
         return cfg
 
 
@@ -3238,6 +3332,7 @@ class Stage1DeltaConformer(_BaseConformerFamily):
         subbeat_skip_film: bool = False,
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
+        self_cond_mask_top_ratio: float = 0.0,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -3272,6 +3367,7 @@ class Stage1DeltaConformer(_BaseConformerFamily):
             subbeat_skip_film=subbeat_skip_film,
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
+            self_cond_mask_top_ratio=self_cond_mask_top_ratio,
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
         )
@@ -3296,6 +3392,8 @@ class Stage1DeltaConformer(_BaseConformerFamily):
         if self.self_cond_prob > 0.0:
             cfg["self_cond_prob"] = self.self_cond_prob
             cfg["self_cond_dropout"] = self.self_cond_dropout
+            if self.self_cond_mask_top_ratio > 0.0:
+                cfg["self_cond_mask_top_ratio"] = self.self_cond_mask_top_ratio
         return cfg
 
 

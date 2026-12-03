@@ -329,6 +329,16 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
                 vocab_temp=0.0,
             )
 
+    def test_placement_loss_beat_loss_weights_scales_per_beat(self) -> None:
+        criterion = losses.ItgptPlacementLoss(normalize_by_valid_beats=True)
+        logits = torch.zeros((1, 2, constants.N_SLOTS), dtype=torch.float32)
+        targets = torch.zeros((1, 2, constants.N_SLOTS), dtype=torch.float32)
+        mask = torch.ones((1, 2), dtype=torch.float32)
+        base = criterion(logits, targets, mask)
+        weights = torch.tensor([[1.0, 2.0]], dtype=torch.float32)
+        weighted = criterion(logits, targets, mask, beat_loss_weights=weights)
+        torch.testing.assert_close(weighted, base * 1.5, atol=1e-6, rtol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

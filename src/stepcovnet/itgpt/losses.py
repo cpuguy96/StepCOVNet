@@ -440,6 +440,8 @@ class ItgptPlacementLoss(nn.Module):
         logits: torch.Tensor,
         targets: torch.Tensor,
         beat_mask: torch.Tensor,
+        *,
+        beat_loss_weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute scalar masked slot-weighted BCE plus Dice and calibration terms.
 
@@ -447,6 +449,8 @@ class ItgptPlacementLoss(nn.Module):
             logits: Raw logits ``(batch, beats, 48)``.
             targets: Binary slot targets ``(batch, beats, 48)``.
             beat_mask: Real-beat mask ``(batch, beats)`` with 1 on real beats.
+            beat_loss_weights: Optional per-beat loss multipliers
+                ``(batch, beats)`` (e.g. MaskGIT uncertain-beat upweighting).
 
         Returns:
             Scalar float32 loss tensor.
@@ -476,6 +480,8 @@ class ItgptPlacementLoss(nn.Module):
         grid_weights: torch.Tensor = self.grid_weights  # type: ignore[assignment]
         per_beat = torch.mean(per_slot * grid_weights.to(logits_fp32.device), dim=-1)
         masked = per_beat * mask_fp32
+        if beat_loss_weights is not None:
+            masked = masked * _as_fp32(beat_loss_weights)
         if self.normalize_by_valid_beats:
             denom = torch.clamp(mask_fp32.sum(), min=1.0)
             total_loss = masked.sum() / denom

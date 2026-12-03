@@ -193,6 +193,9 @@ class ItgptModelConfig(_DataclassConfigMixin):
             refinement during training (``0.0`` disables without extra params).
         self_cond_dropout: Dropout probability applied to Pass-1 draft slot
             probabilities before Pass-2 conditioning.
+        self_cond_mask_top_ratio: Fraction in ``[0.0, 1.0)`` of valid beats with
+            highest Pass-1 Bernoulli entropy whose Pass-2 draft probabilities
+            are masked to zero (MaskGIT anchor refinement; ``0.0`` disables).
         beat_vocab_size: Number ``K`` of canonical non-empty beat-level 48-slot
             patterns to model alongside ``empty`` and ``other`` (``K + 2``
             classes, e.g. ``126 -> 128`` MXU-aligned classes; ``0`` disables).
@@ -229,6 +232,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     subbeat_skip_film: bool = False
     self_cond_prob: float = 0.0
     self_cond_dropout: float = 0.40
+    self_cond_mask_top_ratio: float = 0.0
     beat_vocab_size: int = 0
     beat_cardinality_head: bool = False
 
@@ -265,6 +269,13 @@ class ItgptModelConfig(_DataclassConfigMixin):
             inclusive_high=True,
         )
         _serde.require_in_range("self_cond_dropout", self.self_cond_dropout, 0.0, 1.0)
+        _serde.require_in_range(
+            "self_cond_mask_top_ratio",
+            self.self_cond_mask_top_ratio,
+            0.0,
+            1.0,
+            inclusive_high=False,
+        )
         _serde.require_ge(
             "mert_time_mask_max_frames", self.mert_time_mask_max_frames, 0
         )
@@ -389,6 +400,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
             disables).
         beat_cardinality_loss_weight: Weight on masked 6-class beat cardinality
             (``0..5+``) cross-entropy loss (``0.0`` disables).
+        self_cond_masked_loss_weight: Multiplicative weight ``>= 1.0`` applied
+            to Pass-2 per-beat primary loss on MaskGIT-masked uncertain beats
+            when ``model.self_cond_mask_top_ratio > 0.0`` (``1.0`` disables).
     """
 
     epoch: int = 8
@@ -439,6 +453,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
     beat_vocab_loss_weight: float = 0.0
     beat_vocab_consistency_weight: float = 0.0
     beat_cardinality_loss_weight: float = 0.0
+    self_cond_masked_loss_weight: float = 1.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -514,6 +529,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
         )
         _serde.require_ge(
             "beat_cardinality_loss_weight", self.beat_cardinality_loss_weight, 0.0
+        )
+        _serde.require_ge(
+            "self_cond_masked_loss_weight", self.self_cond_masked_loss_weight, 1.0
         )
 
 

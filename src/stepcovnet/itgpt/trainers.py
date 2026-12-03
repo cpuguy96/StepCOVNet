@@ -16,7 +16,6 @@ from typing import Any
 import numpy as np
 import torch
 from torch import nn
-from torch.nn import functional as nn_func
 
 from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
@@ -24,7 +23,6 @@ from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     arch_families,
-    audio_context,
     config,
     constants,
     datasets,
@@ -632,15 +630,18 @@ def build_model(
         "hold_event_temporal_conv": m_cfg.hold_event_temporal_conv,
     }
     arch = str(m_cfg.model_arch)
-    if float(m_cfg.self_cond_prob) > 0.0 and arch not in (
+    if (
+        float(m_cfg.self_cond_prob) > 0.0 or float(m_cfg.self_cond_mask_top_ratio) > 0.0
+    ) and arch not in (
         constants.MODEL_ARCH_ITGPT_V2,
         constants.MODEL_ARCH_BIGLA_CONFORMER,
         constants.MODEL_ARCH_DELTANET_CONFORMER,
         constants.MODEL_ARCH_UNET_BIGLA,
     ):
         raise ValueError(
-            "self_cond_prob > 0 is only supported for 'itgpt_v2', "
-            f"'bigla_conformer', 'deltanet_conformer', and 'unet_bigla', got {arch!r}"
+            "self_cond_prob / self_cond_mask_top_ratio > 0 is only supported for "
+            "'itgpt_v2', 'bigla_conformer', 'deltanet_conformer', and 'unet_bigla', "
+            f"got {arch!r}"
         )
     if arch == constants.MODEL_ARCH_ITGPT:
         if m_cfg.use_audio_context:
@@ -684,6 +685,7 @@ def build_model(
             use_abs_pos=m_cfg.use_abs_pos,
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
             **arch_common_kwargs,
         )
     if arch == constants.MODEL_ARCH_SUBBEAT_UNET_BIGRU:
@@ -727,6 +729,7 @@ def build_model(
             subbeat_skip_film=m_cfg.subbeat_skip_film,
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
             **arch_common_kwargs,
         )
     if arch == constants.MODEL_ARCH_UNET_BIGLA:
@@ -741,6 +744,7 @@ def build_model(
             use_audio_context=m_cfg.use_audio_context,
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
             **arch_common_kwargs,
         )
     raise ValueError(
@@ -767,30 +771,15 @@ def _build_self_cond_draft_probs(
     inputs: dict[str, torch.Tensor],
     *,
     dropout_p: float,
-) -> torch.Tensor:
-    """Compute audio-gated Pass-1 draft probabilities for Pass-2 conditioning.
-
-    Args:
-        logits: Pass-1 48-slot logits ``(B, T, 48)``.
-        inputs: Model input dict containing ``audio`` and optional ``beat_mask``.
-        dropout_p: Dropout probability applied during Pass-2 training.
-
-    Returns:
-        Detached probability tensor ``(B, T, 48)`` zeroed on padded and
-        exact-zero audio beats.
-    """
-    audio = inputs["audio"]
-    beat_mask, _ = audio_context.resolve_beat_mask_with_hint(inputs, audio)
-    audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
-    active_mask = (
-        (beat_mask.to(dtype=torch.bool) & audio_nonzero)
-        .to(dtype=logits.dtype)
-        .unsqueeze(-1)
+    mask_top_ratio: float = 0.0,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Delegate Pass-1 draft probability and MaskGIT masking to ``arch_families``."""
+    return arch_families._BaseStage1PlacementModel.build_self_cond_draft_probs(
+        logits,
+        inputs,
+        dropout_p=dropout_p,
+        mask_top_ratio=mask_top_ratio,
     )
-    p_draft = torch.sigmoid(logits).detach() * active_mask
-    if dropout_p > 0.0:
-        p_draft = nn_func.dropout(p_draft, p=dropout_p, training=True)
-    return p_draft
 
 
 def _load_init_weights(
@@ -1237,6 +1226,8 @@ def train_placement(
     silence_rng = random.Random(experiment.run.seed + 7919)
     self_cond_prob = float(experiment.model.self_cond_prob)
     self_cond_dropout = float(experiment.model.self_cond_dropout)
+    self_cond_mask_top_ratio = float(experiment.model.self_cond_mask_top_ratio)
+    self_cond_masked_loss_weight = float(experiment.run.self_cond_masked_loss_weight)
     self_cond_rng = random.Random(experiment.run.seed + 1337)
     es_patience = int(experiment.run.early_stopping_patience)
     backup_every = int(experiment.run.backup_every_epochs)
@@ -1252,8 +1243,18 @@ def train_placement(
         batch_hold_slots: torch.Tensor | None,
         batch_teacher_probs: torch.Tensor | None = None,
         batch_teacher_mask: torch.Tensor | None = None,
+        batch_beat_loss_weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        step_loss = criterion(logits_x, batch_slots, batch_mask)
+        step_loss = (
+            criterion(
+                logits_x,
+                batch_slots,
+                batch_mask,
+                beat_loss_weights=batch_beat_loss_weights,
+            )
+            if batch_beat_loss_weights is not None
+            else criterion(logits_x, batch_slots, batch_mask)
+        )
         if (
             use_beat_aux
             and aux_x is not None
@@ -1450,14 +1451,32 @@ def train_placement(
                             for key, val in inputs.items()
                         }
                         draft_probs_pair: torch.Tensor | None = None
+                        beat_lw1: torch.Tensor | None = None
+                        beat_lw2: torch.Tensor | None = None
                         if use_self_cond:
                             with torch.no_grad():
                                 draft_logits_p, _ = _run_step_forward(inputs_pair)
-                            draft_probs_pair = _build_self_cond_draft_probs(
-                                draft_logits_p,
-                                inputs_pair,
-                                dropout_p=self_cond_dropout,
+                            draft_probs_pair, remasked_pair = (
+                                _build_self_cond_draft_probs(
+                                    draft_logits_p,
+                                    inputs_pair,
+                                    dropout_p=self_cond_dropout,
+                                    mask_top_ratio=self_cond_mask_top_ratio,
+                                )
                             )
+                            if (
+                                remasked_pair is not None
+                                and self_cond_masked_loss_weight > 1.0
+                            ):
+                                beat_lw_pair = torch.where(
+                                    remasked_pair,
+                                    self_cond_masked_loss_weight,
+                                    1.0,
+                                )
+                                beat_lw1, beat_lw2 = beat_lw_pair.chunk(2, dim=0)
+                                if is_tpu:
+                                    beat_lw1 = beat_lw1.clone()
+                                    beat_lw2 = beat_lw2.clone()
                         logits_pair, aux_pair = _run_step_forward(
                             inputs_pair, step_draft=draft_probs_pair
                         )
@@ -1487,6 +1506,7 @@ def train_placement(
                             hold_slots,
                             teacher_probs,
                             teacher_mask,
+                            beat_lw1,
                         )
                         loss2 = loss_from_outputs_fn(
                             logits2,
@@ -1496,18 +1516,32 @@ def train_placement(
                             hold_slots,
                             teacher_probs,
                             teacher_mask,
+                            beat_lw2,
                         )
                         loss = rdrop_tail_fn(logits1, logits2, loss1, loss2, mask)
                     else:
                         draft_probs_step: torch.Tensor | None = None
+                        beat_lw_step: torch.Tensor | None = None
                         if use_self_cond:
                             with torch.no_grad():
                                 draft_logits_s, _ = _run_step_forward(inputs)
-                            draft_probs_step = _build_self_cond_draft_probs(
-                                draft_logits_s,
-                                inputs,
-                                dropout_p=self_cond_dropout,
+                            draft_probs_step, remasked_step = (
+                                _build_self_cond_draft_probs(
+                                    draft_logits_s,
+                                    inputs,
+                                    dropout_p=self_cond_dropout,
+                                    mask_top_ratio=self_cond_mask_top_ratio,
+                                )
                             )
+                            if (
+                                remasked_step is not None
+                                and self_cond_masked_loss_weight > 1.0
+                            ):
+                                beat_lw_step = torch.where(
+                                    remasked_step,
+                                    self_cond_masked_loss_weight,
+                                    1.0,
+                                )
                         logits1, aux1 = _run_step_forward(
                             inputs, step_draft=draft_probs_step
                         )
@@ -1519,6 +1553,7 @@ def train_placement(
                             hold_slots,
                             teacher_probs,
                             teacher_mask,
+                            beat_lw_step,
                         )
 
                 train_loss_accum = train_loss_accum + loss.detach().float()

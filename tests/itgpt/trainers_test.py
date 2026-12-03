@@ -2065,7 +2065,8 @@ class ItgptTrainersTest(unittest.TestCase):
                     feature_dim=16,
                 )
 
-            # Trainer-driven 2-pass self-conditioning (rdrop=0 and rdrop>0) mutates draft_proj.
+            # Trainer-driven 2-pass self-conditioning (rdrop=0 and rdrop>0) with
+            # MaskGIT entropy remasking + masked-beat loss weight mutates draft_proj.
             for rdrop_w in (0.0, 0.25):
                 out_sc = pathlib.Path(tmpdir) / f"sc_rdrop_{rdrop_w}"
                 sc_run_exp = config.ItgptExperimentConfig(
@@ -2084,7 +2085,8 @@ class ItgptTrainersTest(unittest.TestCase):
                         cnn_hidden=4,
                         dropout_rate=0.0,
                         self_cond_prob=1.0,
-                        self_cond_dropout=0.40,
+                        self_cond_dropout=0.0,
+                        self_cond_mask_top_ratio=0.35,
                     ),
                     run=config.ItgptRunConfig(
                         epoch=1,
@@ -2092,6 +2094,7 @@ class ItgptTrainersTest(unittest.TestCase):
                         validation_steps=1,
                         learning_rate=1e-2,
                         rdrop_kl_weight=rdrop_w,
+                        self_cond_masked_loss_weight=1.5,
                         model_output_dir=str(out_sc),
                         callback_root_dir="",
                         resume=False,
