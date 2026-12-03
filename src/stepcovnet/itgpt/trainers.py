@@ -637,18 +637,19 @@ def build_model(
         constants.MODEL_ARCH_BIGLA_CONFORMER,
         constants.MODEL_ARCH_DELTANET_CONFORMER,
         constants.MODEL_ARCH_UNET_BIGLA,
+        constants.MODEL_ARCH_UNET_DELTANET,
     ):
         raise ValueError(
             "self_cond_prob / self_cond_mask_top_ratio > 0 is only supported for "
-            "'itgpt_v2', 'bigla_conformer', 'deltanet_conformer', and 'unet_bigla', "
-            f"got {arch!r}"
+            "'itgpt_v2', 'bigla_conformer', 'deltanet_conformer', 'unet_bigla', "
+            f"and 'unet_deltanet', got {arch!r}"
         )
     if arch == constants.MODEL_ARCH_ITGPT:
         if m_cfg.use_audio_context:
             raise ValueError(
                 "use_audio_context=True is not supported for legacy model_arch='itgpt'; "
                 "set model_arch to 'itgpt_v2', 'subbeat_unet_bigru', 'conformer', "
-                "'bigla_conformer', 'deltanet_conformer', or 'unet_bigla'"
+                "'bigla_conformer', 'deltanet_conformer', 'unet_bigla', or 'unet_deltanet'"
             )
         if (
             int(m_cfg.beat_vocab_size) > 0
@@ -737,7 +738,10 @@ def build_model(
             self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
             **arch_common_kwargs,
         )
-    if arch == constants.MODEL_ARCH_UNET_BIGLA:
+    if arch in (
+        constants.MODEL_ARCH_UNET_BIGLA,
+        constants.MODEL_ARCH_UNET_DELTANET,
+    ):
         return arch_families.build_arch_model(
             arch,
             d_beat=m_cfg.d_model,

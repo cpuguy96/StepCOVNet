@@ -40,6 +40,7 @@ ARCH_CONFORMER = "conformer"
 ARCH_BIGLA_CONFORMER = "bigla_conformer"
 ARCH_DELTANET_CONFORMER = constants.MODEL_ARCH_DELTANET_CONFORMER
 ARCH_UNET_BIGLA = constants.MODEL_ARCH_UNET_BIGLA
+ARCH_UNET_DELTANET = constants.MODEL_ARCH_UNET_DELTANET
 SUPPORTED_ARCHES = (
     ARCH_ITGPT_V2,
     ARCH_SUBBEAT_UNET_BIGRU,
@@ -47,6 +48,7 @@ SUPPORTED_ARCHES = (
     ARCH_BIGLA_CONFORMER,
     ARCH_DELTANET_CONFORMER,
     ARCH_UNET_BIGLA,
+    ARCH_UNET_DELTANET,
 )
 
 
@@ -2715,7 +2717,188 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
         }
 
 
-class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
+class _BaseHybridUNetMixer(_BaseSubBeatUNetFamily):
+    """Shared Sub-Beat 1D U-Net + BiGLA/BiDeltaNet-Conformer bottleneck base."""
+
+    def _init_hybrid_unet_mixer(
+        self,
+        *,
+        arch_name: str,
+        use_deltanet: bool,
+        d_sub24: int,
+        d_sub6: int,
+        d_beat: int,
+        n_heads: int,
+        n_layers: int,
+        cnn_hidden: int,
+        dropout_rate: float,
+        drop_path_rate: float,
+        cond_dim: int,
+        conformer_interval: int,
+        gla_chunk_size: int,
+        audio_feature_type: str,
+        n_frames_per_beat: int,
+        feature_dim: int,
+        n_mert_layers: int,
+        mert_time_mask_max_frames: int,
+        mert_channel_dropout: float,
+        mert_time_mask_preserve_downbeat: bool,
+        beat_aux_head: bool,
+        difficulty_source: str,
+        use_song_progress: bool,
+        use_beat_this_activations: bool,
+        beat_this_channels: str,
+        hold_event_head: bool,
+        hold_event_temporal_conv: bool,
+        use_audio_context: bool,
+        beat_vocab_size: int,
+        beat_cardinality_head: bool,
+        beat_transition_head: bool,
+        self_cond_prob: float,
+        self_cond_dropout: float,
+        self_cond_mask_top_ratio: float,
+    ) -> None:
+        if n_heads < 1 or d_beat % n_heads != 0:
+            raise ValueError(f"n_heads must divide d_beat, got {n_heads}, {d_beat}")
+        if (d_beat // n_heads) % 2 != 0:
+            raise ValueError(f"head_dim must be even for RoPE, got {d_beat // n_heads}")
+        if n_layers < 1:
+            raise ValueError(f"n_layers must be >= 1, got {n_layers}")
+        if not 0.0 <= float(drop_path_rate) < 1.0:
+            raise ValueError(f"drop_path_rate must be in [0, 1), got {drop_path_rate}")
+        if conformer_interval < 0:
+            raise ValueError(
+                f"conformer_interval must be >= 0, got {conformer_interval}"
+            )
+        if gla_chunk_size < 1:
+            raise ValueError(f"gla_chunk_size must be >= 1, got {gla_chunk_size}")
+
+        self._hybrid_arch_name = arch_name
+        self.n_heads = int(n_heads)
+        self.n_layers = int(n_layers)
+        self.drop_path_rate = float(drop_path_rate)
+        self.conformer_interval = int(conformer_interval)
+        self.gla_chunk_size = int(gla_chunk_size)
+
+        self._init_subbeat_unet(
+            d_sub24=d_sub24,
+            d_sub6=d_sub6,
+            d_beat=d_beat,
+            cnn_hidden=cnn_hidden,
+            dropout_rate=dropout_rate,
+            cond_dim=cond_dim,
+            audio_feature_type=audio_feature_type,
+            n_frames_per_beat=n_frames_per_beat,
+            feature_dim=feature_dim,
+            n_mert_layers=n_mert_layers,
+            mert_time_mask_max_frames=mert_time_mask_max_frames,
+            mert_channel_dropout=mert_channel_dropout,
+            mert_time_mask_preserve_downbeat=mert_time_mask_preserve_downbeat,
+            beat_aux_head=beat_aux_head,
+            difficulty_source=difficulty_source,
+            use_song_progress=use_song_progress,
+            use_beat_this_activations=use_beat_this_activations,
+            beat_this_channels=beat_this_channels,
+            hold_event_head=hold_event_head,
+            hold_event_temporal_conv=hold_event_temporal_conv,
+            use_audio_context=use_audio_context,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
+            beat_transition_head=beat_transition_head,
+        )
+        self._init_self_conditioning(
+            beat_width=self.d_beat,
+            self_cond_prob=self_cond_prob,
+            self_cond_dropout=self_cond_dropout,
+            self_cond_mask_top_ratio=self_cond_mask_top_ratio,
+        )
+        self.blocks = _build_bigla_conformer_blocks(
+            self.d_beat,
+            self.n_heads,
+            self.cond_dim,
+            n_layers=self.n_layers,
+            conformer_interval=self.conformer_interval,
+            gla_chunk_size=self.gla_chunk_size,
+            dropout_rate=self.dropout_rate,
+            drop_path_rate=self.drop_path_rate,
+            use_deltanet=use_deltanet,
+        )
+
+    def _forward_with_draft(
+        self,
+        inputs: dict[str, torch.Tensor],
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run one Sub-Beat U-Net + BiGLA/BiDeltaNet pass with optional draft probs."""
+        hb, skip24, skip6, beat_mask, m_1, m_6, m_24, joint_cond, _ = (
+            self._encode_subbeat_unet(inputs)
+        )
+        global_h = self._apply_draft_conditioning(
+            hb, draft_probs, beat_mask, inputs["audio"]
+        )
+        attn_mask = _build_sdpa_mask(beat_mask)
+        for blk in self.blocks:
+            global_h = blk(
+                global_h,
+                joint_cond,
+                valid_mask=beat_mask,
+                attn_mask=attn_mask,
+            )
+        return self._decode_subbeat_unet(
+            global_h,
+            skip24,
+            skip6,
+            beat_mask,
+            m_1,
+            m_6,
+            m_24,
+            joint_cond,
+            audio=inputs["audio"],
+        )
+
+    def forward_with_aux(
+        self,
+        inputs: dict[str, torch.Tensor],
+        *,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run Hybrid U-Net placement model and return float32 logits plus aux.
+
+        Args:
+            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
+            draft_probs: Optional Pass-1 draft probabilities ``(B, T, 48)``.
+
+        Returns:
+            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
+        """
+        return self._run_with_self_conditioning(
+            inputs,
+            lambda draft: self._forward_with_draft(inputs, draft),
+            draft_probs=draft_probs,
+        )
+
+    def model_config(self) -> dict[str, object]:
+        """Return JSON-serializable constructor kwargs for checkpointing."""
+        cfg: dict[str, object] = {
+            "arch": self._hybrid_arch_name,
+            "d_sub24": self.d_sub24,
+            "d_sub6": self.d_sub6,
+            "d_beat": self.d_beat,
+            "n_heads": self.n_heads,
+            "n_layers": self.n_layers,
+            "drop_path_rate": self.drop_path_rate,
+            "conformer_interval": self.conformer_interval,
+            "gla_chunk_size": self.gla_chunk_size,
+            "self_cond_prob": self.self_cond_prob,
+            "self_cond_dropout": self.self_cond_dropout,
+            **self._common_model_config(),
+        }
+        if self.self_cond_prob > 0.0 and self.self_cond_mask_top_ratio > 0.0:
+            cfg["self_cond_mask_top_ratio"] = self.self_cond_mask_top_ratio
+        return cfg
+
+
+class Stage1HybridUNetBiGLA(_BaseHybridUNetMixer):
     """Hybrid Moonshot: Continuous Sub-Beat 1D U-Net + BiGLA-Conformer bottleneck.
 
     Fuses :class:`Stage1SubBeatUNetBiGRU`'s ``T * 24 -> T * 6 -> T -> T * 6 ->
@@ -2772,34 +2955,20 @@ class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
         self_cond_mask_top_ratio: float = 0.0,
     ) -> None:
         super().__init__()
-        if n_heads < 1 or d_beat % n_heads != 0:
-            raise ValueError(f"n_heads must divide d_beat, got {n_heads}, {d_beat}")
-        if (d_beat // n_heads) % 2 != 0:
-            raise ValueError(f"head_dim must be even for RoPE, got {d_beat // n_heads}")
-        if n_layers < 1:
-            raise ValueError(f"n_layers must be >= 1, got {n_layers}")
-        if not 0.0 <= float(drop_path_rate) < 1.0:
-            raise ValueError(f"drop_path_rate must be in [0, 1), got {drop_path_rate}")
-        if conformer_interval < 0:
-            raise ValueError(
-                f"conformer_interval must be >= 0, got {conformer_interval}"
-            )
-        if gla_chunk_size < 1:
-            raise ValueError(f"gla_chunk_size must be >= 1, got {gla_chunk_size}")
-
-        self.n_heads = int(n_heads)
-        self.n_layers = int(n_layers)
-        self.drop_path_rate = float(drop_path_rate)
-        self.conformer_interval = int(conformer_interval)
-        self.gla_chunk_size = int(gla_chunk_size)
-
-        self._init_subbeat_unet(
+        self._init_hybrid_unet_mixer(
+            arch_name=ARCH_UNET_BIGLA,
+            use_deltanet=False,
             d_sub24=d_sub24,
             d_sub6=d_sub6,
             d_beat=d_beat,
+            n_heads=n_heads,
+            n_layers=n_layers,
             cnn_hidden=cnn_hidden,
             dropout_rate=dropout_rate,
+            drop_path_rate=drop_path_rate,
             cond_dim=cond_dim,
+            conformer_interval=conformer_interval,
+            gla_chunk_size=gla_chunk_size,
             audio_feature_type=audio_feature_type,
             n_frames_per_beat=n_frames_per_beat,
             feature_dim=feature_dim,
@@ -2818,96 +2987,103 @@ class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
-        )
-        self._init_self_conditioning(
-            beat_width=self.d_beat,
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
         )
-        self.blocks = _build_bigla_conformer_blocks(
-            self.d_beat,
-            self.n_heads,
-            self.cond_dim,
-            n_layers=self.n_layers,
-            conformer_interval=self.conformer_interval,
-            gla_chunk_size=self.gla_chunk_size,
-            dropout_rate=self.dropout_rate,
-            drop_path_rate=self.drop_path_rate,
-        )
 
-    def _forward_with_draft(
-        self,
-        inputs: dict[str, torch.Tensor],
-        draft_probs: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run one Sub-Beat U-Net + BiGLA-Conformer pass with optional draft probs."""
-        hb, skip24, skip6, beat_mask, m_1, m_6, m_24, joint_cond, _ = (
-            self._encode_subbeat_unet(inputs)
-        )
-        global_h = self._apply_draft_conditioning(
-            hb, draft_probs, beat_mask, inputs["audio"]
-        )
-        attn_mask = _build_sdpa_mask(beat_mask)
-        for blk in self.blocks:
-            global_h = blk(
-                global_h,
-                joint_cond,
-                valid_mask=beat_mask,
-                attn_mask=attn_mask,
-            )
-        return self._decode_subbeat_unet(
-            global_h,
-            skip24,
-            skip6,
-            beat_mask,
-            m_1,
-            m_6,
-            m_24,
-            joint_cond,
-            audio=inputs["audio"],
-        )
 
-    def forward_with_aux(
+class Stage1HybridUNetDeltaNet(_BaseHybridUNetMixer):
+    """Wave-6 Moonshot #6B: Sub-Beat 1D U-Net + WY Gated DeltaNet bottleneck.
+
+    Combines :class:`Stage1SubBeatUNetBiGRU`'s continuous ``T*24 -> T*6 -> T``
+    sub-beat U-Net with interleaved :class:`_AdaLNZeroBiDeltaBlock` (default
+    ``gla_chunk_size=32``) and RoPE-Conformer (``conformer_interval=3``) layers.
+
+    Attributes:
+        d_sub24: Channel width at 24 frames/beat resolution.
+        d_sub6: Channel width at 6 frames/beat resolution.
+        d_beat: Beat-level bottleneck width.
+        n_heads: Attention/DeltaNet head count dividing ``d_beat``.
+        n_layers: Number of BiDeltaNet/Conformer bottleneck blocks.
+        drop_path_rate: Stochastic depth rate at final bottleneck block.
+        conformer_interval: Insert RoPE-Conformer every ``k`` blocks (``0`` for pure BiDeltaNet).
+        gla_chunk_size: WY chunk size for :class:`ChunkedGatedDeltaNet` (default ``32``).
+    """
+
+    def __init__(
         self,
-        inputs: dict[str, torch.Tensor],
         *,
-        draft_probs: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run Hybrid U-Net + BiGLA-Conformer and return float32 logits plus aux.
-
-        Args:
-            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
-            draft_probs: Optional Pass-1 draft probabilities ``(B, T, 48)``.
-
-        Returns:
-            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
-        """
-        return self._run_with_self_conditioning(
-            inputs,
-            lambda draft: self._forward_with_draft(inputs, draft),
-            draft_probs=draft_probs,
+        d_sub24: int = 192,
+        d_sub6: int = 256,
+        d_beat: int = constants.D_MODEL,
+        n_heads: int = constants.N_HEADS,
+        n_layers: int = constants.N_ENC_LAYERS,
+        cnn_hidden: int = constants.CNN_HIDDEN,
+        dropout_rate: float = constants.DROPOUT_RATE,
+        drop_path_rate: float = 0.10,
+        cond_dim: int = 64,
+        conformer_interval: int = 3,
+        gla_chunk_size: int = 32,
+        audio_feature_type: str = ddcl_constants.AUDIO_FEATURE_MERT,
+        n_frames_per_beat: int = constants.CNN_FRAMES_OUT,
+        feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
+        n_mert_layers: int = 1,
+        mert_time_mask_max_frames: int = 0,
+        mert_channel_dropout: float = 0.0,
+        mert_time_mask_preserve_downbeat: bool = False,
+        beat_aux_head: bool = False,
+        difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
+        use_song_progress: bool = False,
+        use_beat_this_activations: bool = False,
+        beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
+        hold_event_head: bool = False,
+        hold_event_temporal_conv: bool = False,
+        use_audio_context: bool = True,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
+        beat_transition_head: bool = False,
+        self_cond_prob: float = 0.0,
+        self_cond_dropout: float = 0.40,
+        self_cond_mask_top_ratio: float = 0.0,
+    ) -> None:
+        super().__init__()
+        self._init_hybrid_unet_mixer(
+            arch_name=ARCH_UNET_DELTANET,
+            use_deltanet=True,
+            d_sub24=d_sub24,
+            d_sub6=d_sub6,
+            d_beat=d_beat,
+            n_heads=n_heads,
+            n_layers=n_layers,
+            cnn_hidden=cnn_hidden,
+            dropout_rate=dropout_rate,
+            drop_path_rate=drop_path_rate,
+            cond_dim=cond_dim,
+            conformer_interval=conformer_interval,
+            gla_chunk_size=gla_chunk_size,
+            audio_feature_type=audio_feature_type,
+            n_frames_per_beat=n_frames_per_beat,
+            feature_dim=feature_dim,
+            n_mert_layers=n_mert_layers,
+            mert_time_mask_max_frames=mert_time_mask_max_frames,
+            mert_channel_dropout=mert_channel_dropout,
+            mert_time_mask_preserve_downbeat=mert_time_mask_preserve_downbeat,
+            beat_aux_head=beat_aux_head,
+            difficulty_source=difficulty_source,
+            use_song_progress=use_song_progress,
+            use_beat_this_activations=use_beat_this_activations,
+            beat_this_channels=beat_this_channels,
+            hold_event_head=hold_event_head,
+            hold_event_temporal_conv=hold_event_temporal_conv,
+            use_audio_context=use_audio_context,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
+            beat_transition_head=beat_transition_head,
+            self_cond_prob=self_cond_prob,
+            self_cond_dropout=self_cond_dropout,
+            self_cond_mask_top_ratio=self_cond_mask_top_ratio,
         )
-
-    def model_config(self) -> dict[str, object]:
-        """Return JSON-serializable constructor kwargs for checkpointing."""
-        cfg: dict[str, object] = {
-            "arch": ARCH_UNET_BIGLA,
-            "d_sub24": self.d_sub24,
-            "d_sub6": self.d_sub6,
-            "d_beat": self.d_beat,
-            "n_heads": self.n_heads,
-            "n_layers": self.n_layers,
-            "drop_path_rate": self.drop_path_rate,
-            "conformer_interval": self.conformer_interval,
-            "gla_chunk_size": self.gla_chunk_size,
-            "self_cond_prob": self.self_cond_prob,
-            "self_cond_dropout": self.self_cond_dropout,
-            **self._common_model_config(),
-        }
-        if self.self_cond_prob > 0.0 and self.self_cond_mask_top_ratio > 0.0:
-            cfg["self_cond_mask_top_ratio"] = self.self_cond_mask_top_ratio
-        return cfg
 
 
 class _BaseConformerFamily(_BaseStage1PlacementModel):
@@ -3476,6 +3652,7 @@ ARCH_REGISTRY: dict[str, type[_BaseStage1PlacementModel]] = {
     ARCH_BIGLA_CONFORMER: Stage1BiGLAConformer,
     ARCH_DELTANET_CONFORMER: Stage1DeltaConformer,
     ARCH_UNET_BIGLA: Stage1HybridUNetBiGLA,
+    ARCH_UNET_DELTANET: Stage1HybridUNetDeltaNet,
 }
 
 

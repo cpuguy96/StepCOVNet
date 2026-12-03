@@ -1690,6 +1690,17 @@ class ItgptTrainersTest(unittest.TestCase):
                     "self_cond_dropout": 0.15,
                 },
             ),
+            (
+                "unet_deltanet",
+                {
+                    "use_audio_context": True,
+                    "conformer_interval": 2,
+                    "gla_chunk_size": 32,
+                    "self_cond_prob": 0.5,
+                    "self_cond_dropout": 0.0,
+                    "self_cond_mask_top_ratio": 0.35,
+                },
+            ),
         ]
 
         for arch_name, model_overrides in cases:

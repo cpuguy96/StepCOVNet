@@ -156,7 +156,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
             so ``hold_end`` can condition on neighboring beats.
         model_arch: Stage-1 model family (``"itgpt"``, ``"itgpt_v2"``,
             ``"subbeat_unet_bigru"``, ``"conformer"``, ``"bigla_conformer"``,
-            ``"deltanet_conformer"``, ``"unet_bigla"``).
+            ``"deltanet_conformer"``, ``"unet_bigla"``, ``"unet_deltanet"``).
         use_audio_context: If True, fuse on-the-fly song-level self-similarity,
             motif, and flux context (supported for all non-legacy
             ``arch_families`` models).
@@ -165,17 +165,18 @@ class ItgptModelConfig(_DataclassConfigMixin):
             ``conformer``, ``bigla_conformer``, and ``deltanet_conformer``.
         drop_path_rate: Stochastic depth maximum drop rate in ``[0, 1)`` for
             ``itgpt_v2``, ``conformer``, ``bigla_conformer``,
-            ``deltanet_conformer``, and ``unet_bigla``.
+            ``deltanet_conformer``, ``unet_bigla``, and ``unet_deltanet``.
         use_rope: If True (default), enable rotary positional embeddings in
             ``itgpt_v2`` ``level6`` blocks.
         use_abs_pos: If True, retain learnable absolute positional embeddings in
             ``itgpt_v2``.
         conformer_interval: Insert a RoPE-Conformer block every ``k`` layers in
-            ``bigla_conformer``, ``deltanet_conformer``, and ``unet_bigla``
-            (``0`` for pure bidirectional recurrence).
+            ``bigla_conformer``, ``deltanet_conformer``, ``unet_bigla``, and
+            ``unet_deltanet`` (``0`` for pure bidirectional recurrence).
         gla_chunk_size: Intra-chunk block size for
             :class:`ChunkedGatedLinearAttention` / :class:`ChunkedGatedDeltaNet`
-            (default ``16`` for BiGLA, ``32`` for ``deltanet_conformer``).
+            (default ``16`` for BiGLA, ``32`` for ``deltanet_conformer`` and
+            ``unet_deltanet``).
         n_bigru_layers: Stacked bidirectional GRU layers for
             ``subbeat_unet_bigru``.
         gru_hidden: Per-direction BiGRU hidden size for ``subbeat_unet_bigru``
@@ -290,10 +291,14 @@ class ItgptModelConfig(_DataclassConfigMixin):
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ItgptModelConfig:
-        """Deserialize model config, defaulting ``deltanet_conformer`` chunks to 32."""
+        """Deserialize model config, defaulting DeltaNet chunk size to 32."""
         raw = dict(data)
         if (
-            raw.get("model_arch") == constants.MODEL_ARCH_DELTANET_CONFORMER
+            raw.get("model_arch")
+            in (
+                constants.MODEL_ARCH_DELTANET_CONFORMER,
+                constants.MODEL_ARCH_UNET_DELTANET,
+            )
             and "gla_chunk_size" not in raw
         ):
             raw["gla_chunk_size"] = 32

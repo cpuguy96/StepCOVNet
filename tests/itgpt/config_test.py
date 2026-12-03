@@ -407,15 +407,15 @@ class ItgptConfigTest(unittest.TestCase):
             self.assertAlmostEqual(wave1_loaded.run.beat_repeat_kl_weight, 0.0)
 
     def test_deltanet_conformer_defaults_chunk_size_32_on_from_dict(self) -> None:
-        defaulted = config.ItgptModelConfig.from_dict(
-            {"model_arch": "deltanet_conformer"}
-        )
-        self.assertEqual(defaulted.model_arch, "deltanet_conformer")
-        self.assertEqual(defaulted.gla_chunk_size, 32)
-        explicit = config.ItgptModelConfig.from_dict(
-            {"model_arch": "deltanet_conformer", "gla_chunk_size": 16}
-        )
-        self.assertEqual(explicit.gla_chunk_size, 16)
+        for arch in ("deltanet_conformer", "unet_deltanet"):
+            with self.subTest(arch=arch):
+                defaulted = config.ItgptModelConfig.from_dict({"model_arch": arch})
+                self.assertEqual(defaulted.model_arch, arch)
+                self.assertEqual(defaulted.gla_chunk_size, 32)
+                explicit = config.ItgptModelConfig.from_dict(
+                    {"model_arch": arch, "gla_chunk_size": 16}
+                )
+                self.assertEqual(explicit.gla_chunk_size, 16)
 
 
 if __name__ == "__main__":
