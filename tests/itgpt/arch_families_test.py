@@ -1545,6 +1545,57 @@ class ArchFamiliesTest(unittest.TestCase):
                 finally:
                     torch._dynamo.reset()
 
+    def test_deltanet_conformer_25_step_adamw_bf16_l1024_stability(self) -> None:
+        torch.manual_seed(13)
+        m = arch_families.build_arch_model(
+            arch_families.ARCH_DELTANET_CONFORMER,
+            **_small_model_kwargs(
+                arch_families.ARCH_DELTANET_CONFORMER,
+                gla_chunk_size=32,
+                drop_path_rate=0.0,
+                beat_vocab_size=126,
+                beat_cardinality_head=True,
+                use_audio_context=True,
+            ),
+        )
+        patterns = torch.zeros((127, constants.N_SLOTS))
+        patterns[1, 0] = 1.0
+        m.set_beat_vocab_patterns(patterns)
+        opt = torch.optim.AdamW(m.parameters(), lr=5e-4, weight_decay=0.01)
+        crit = losses.ItgptPlacementLoss()
+        for step in range(25):
+            opt.zero_grad()
+            audio = torch.randn((1, 1024, constants.CNN_FRAMES_OUT, 16))
+            bm = torch.ones((1, 1024), dtype=torch.bool)
+            bm[0, 777:] = False
+            audio[0, 777:] = 0.0
+            if step > 0 and step % 8 == 0:
+                audio[0, :32] = 0.0
+            inp = {
+                "audio": audio,
+                "bpm": torch.tensor([[140.0]]),
+                "difficulty": torch.tensor([[8.0]]),
+                "beat_mask": bm,
+            }
+            tgt = torch.zeros((1, 1024, constants.N_SLOTS))
+            tgt[:, :64, 0] = 1.0
+            with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+                logits, aux = m.forward_with_aux(inp)
+                assert aux is not None
+                loss = crit(logits, tgt, bm) + 0.25 * losses.compute_beat_vocab_loss(
+                    aux["beat_vocab_logits"], logits, tgt, bm, patterns
+                )
+            self.assertTrue(torch.isfinite(loss), msg=f"non-finite loss at step {step}")
+            loss.backward()
+            for name, param in m.named_parameters():
+                if param.grad is not None:
+                    self.assertTrue(
+                        torch.isfinite(param.grad).all(),
+                        msg=f"non-finite grad on {name} at step {step}",
+                    )
+            torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
+            opt.step()
+
 
 if __name__ == "__main__":
     unittest.main()

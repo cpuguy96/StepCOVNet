@@ -7,6 +7,8 @@ import torch
 
 from stepcovnet.selection.deltanet import (
     ChunkedGatedDeltaNet,
+    _block_unitriangular_inv,
+    _chunked_wy_deltanet_scan,
     bidirectional_gated_deltanet_forward,
     gated_deltanet_recurrent_ref,
 )
@@ -228,3 +230,85 @@ def test_deltanet_torch_compile_fullgraph() -> None:
     yf, yb = compiled_bi(x2, mask)
     (yf + yb).sum().backward()
     assert x2.grad is not None and torch.isfinite(x2.grad).all()
+
+
+def test_block_unitriangular_inv_adversarial_aligned_keys() -> None:
+    """Block inversion avoids A^16 cancellation at C=32/64 under aligned keys."""
+    for c in (12, 16, 32, 64):
+        k = torch.zeros((1, 1, 1, c, 32))
+        k[..., 0] = torch.tensor([(-1.0) ** i for i in range(c)])
+        kk = torch.matmul(k, k.transpose(-1, -2))
+        mask = torch.tril(torch.ones((c, c), dtype=torch.bool), diagonal=-1)
+        mat_a = torch.where(mask, 0.99 * kk, 0.0)
+        inv_t = _block_unitriangular_inv(mat_a)
+        res = (
+            (torch.matmul(inv_t, torch.eye(c) + mat_a) - torch.eye(c))
+            .abs()
+            .max()
+            .item()
+        )
+        assert res < 1e-5, f"c={c} residual {res:.2e} >= 1e-5"
+
+    # Full chunk_size=32 forward + backward parity on adversarial alternating keys.
+    b, h, seq_len, d_h = 1, 2, 96, 16
+    q = torch.randn((b, h, seq_len, d_h), requires_grad=True)
+    k_base = torch.zeros((b, h, seq_len, d_h))
+    k_base[..., 0] = torch.tensor([(-1.0) ** i for i in range(seq_len)])
+    k_base = k_base + 0.05 * torch.randn((b, h, seq_len, d_h))
+    k = (k_base / k_base.norm(dim=-1, keepdim=True)).detach().requires_grad_(True)
+    v = torch.randn((b, h, seq_len, d_h), requires_grad=True)
+    log_a = torch.full((b, h, seq_len), -0.005, requires_grad=True)
+    beta = torch.full((b, h, seq_len), 0.99, requires_grad=True)
+
+    out_wy = _chunked_wy_deltanet_scan(q, k, v, log_a, beta, chunk_size=32)
+    q_r = q.detach().clone().requires_grad_(True)
+    k_r = k.detach().clone().requires_grad_(True)
+    v_r = v.detach().clone().requires_grad_(True)
+    la_r = log_a.detach().clone().requires_grad_(True)
+    b_r = beta.detach().clone().requires_grad_(True)
+    out_ref = gated_deltanet_recurrent_ref(q_r, k_r, v_r, la_r, b_r)
+    assert (out_wy - out_ref).abs().max().item() < 1e-4
+
+    w = torch.randn_like(out_wy)
+    g_wy = torch.autograd.grad((out_wy * w).sum(), [q, k, v, log_a, beta])
+    g_ref = torch.autograd.grad((out_ref * w).sum(), [q_r, k_r, v_r, la_r, b_r])
+    for gw, gr in zip(g_wy, g_ref, strict=True):
+        assert torch.isfinite(gw).all()
+        assert (gw - gr).abs().max().item() < 1e-3
+
+
+def test_deltanet_25_step_adamw_bf16_l1024_stability() -> None:
+    """25 AdamW steps at L=1024, chunk_size=32, lr=5e-4 in bf16 stay finite."""
+    torch.manual_seed(101)
+    dn_fwd = ChunkedGatedDeltaNet(d_model=64, n_heads=4, chunk_size=32)
+    dn_bwd = ChunkedGatedDeltaNet(d_model=64, n_heads=4, chunk_size=32)
+    opt = torch.optim.AdamW(
+        list(dn_fwd.parameters()) + list(dn_bwd.parameters()), lr=5e-4
+    )
+    for step in range(25):
+        opt.zero_grad()
+        x = torch.randn((2, 1024, 64))
+        vm = torch.ones((2, 1024), dtype=torch.bool)
+        vm[0, 777:] = False
+        x[0, 777:] = 0.0
+        if step % 5 == 0:
+            x[1, :64] = 0.0
+        with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+            yf, yb = bidirectional_gated_deltanet_forward(
+                dn_fwd, dn_bwd, x, valid_mask=vm
+            )
+            loss = (0.5 * (yf + yb) - 0.1).square().mean()
+        assert torch.isfinite(loss)
+        loss.backward()
+        for p in list(dn_fwd.parameters()) + list(dn_bwd.parameters()):
+            if p.grad is not None:
+                assert torch.isfinite(p.grad).all()
+        torch.nn.utils.clip_grad_norm_(
+            list(dn_fwd.parameters()) + list(dn_bwd.parameters()), 1.0
+        )
+        opt.step()
+
+    zeros = torch.zeros((1, 64, 64))
+    zf, zb = bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, zeros)
+    assert float(zf.abs().max().item()) == 0.0
+    assert float(zb.abs().max().item()) == 0.0
