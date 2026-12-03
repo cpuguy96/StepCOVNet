@@ -1153,6 +1153,122 @@ class ArchFamiliesTest(unittest.TestCase):
                         int((torch.sigmoid(blended_z) > 0.5).sum().item()), 0
                     )
 
+    def test_bigla_block_packed_bidirectional_parity_and_fullgraph_compile(
+        self,
+    ) -> None:
+        import copy
+
+        torch.manual_seed(73)
+        block_pack = arch_families._AdaLNZeroBiGLABlock(
+            d_model=32,
+            n_heads=2,
+            cond_dim=16,
+            chunk_size=16,
+            dropout=0.0,
+            drop_path=0.0,
+        )
+        block_ref = copy.deepcopy(block_pack)
+        x_p = torch.randn(2, 48, 32, requires_grad=True)
+        x_r = x_p.detach().clone().requires_grad_(True)
+        cond = torch.randn(2, 16)
+        vm = torch.ones((2, 48), dtype=torch.bool)
+        vm[1, 35:] = False
+        am = torch.ones((2, 48, 48), dtype=torch.bool)
+
+        with torch.no_grad():
+            y_pack = block_pack(x_p, cond, valid_mask=vm, attn_mask=am)
+            vm_f = vm.to(dtype=x_r.dtype).unsqueeze(-1)
+            s1, b1, g1, s2, b2, g2, s3, b3, g3 = (
+                block_ref.ada_proj(cond.to(x_r.dtype)).unsqueeze(1).chunk(9, dim=-1)
+            )
+            h1 = (block_ref.norm_gla(x_r) * (1.0 + s1) + b1) * vm_f
+            fwd_ref = block_ref.gla_fwd(h1, valid_mask=vm)
+            bwd_ref = torch.flip(
+                block_ref.gla_bwd(
+                    torch.flip(h1, dims=[1]), valid_mask=torch.flip(vm, dims=[1])
+                ),
+                dims=[1],
+            )
+            xr_mid = (x_r + g1 * (0.5 * (fwd_ref + bwd_ref) * vm_f)) * vm_f
+            h2 = (block_ref.norm_conv(xr_mid) * (1.0 + s2) + b2) * vm_f
+            xr_conv = (xr_mid + g2 * block_ref.conv(h2, vm_f)) * vm_f
+            h3 = (block_ref.norm_ff(xr_conv) * (1.0 + s3) + b3) * vm_f
+            xr_ff = (xr_conv + g3 * (block_ref.ffn(h3) * vm_f)) * vm_f
+            y_ref = block_ref.final_norm(xr_ff) * vm_f
+        self.assertLess(float((y_pack - y_ref).abs().max().item()), 1e-5)
+
+        y_pack = block_pack(x_p, cond, valid_mask=vm, attn_mask=am)
+        y_pack.square().mean().backward()
+        vm_f = vm.to(dtype=x_r.dtype).unsqueeze(-1)
+        s1, b1, g1, s2, b2, g2, s3, b3, g3 = (
+            block_ref.ada_proj(cond.to(x_r.dtype)).unsqueeze(1).chunk(9, dim=-1)
+        )
+        h1 = (block_ref.norm_gla(x_r) * (1.0 + s1) + b1) * vm_f
+        fwd_ref = block_ref.gla_fwd(h1, valid_mask=vm)
+        bwd_ref = torch.flip(
+            block_ref.gla_bwd(
+                torch.flip(h1, dims=[1]), valid_mask=torch.flip(vm, dims=[1])
+            ),
+            dims=[1],
+        )
+        xr_mid = (x_r + g1 * (0.5 * (fwd_ref + bwd_ref) * vm_f)) * vm_f
+        h2 = (block_ref.norm_conv(xr_mid) * (1.0 + s2) + b2) * vm_f
+        xr_conv = (xr_mid + g2 * block_ref.conv(h2, vm_f)) * vm_f
+        h3 = (block_ref.norm_ff(xr_conv) * (1.0 + s3) + b3) * vm_f
+        xr_ff = (xr_conv + g3 * (block_ref.ffn(h3) * vm_f)) * vm_f
+        y_ref = block_ref.final_norm(xr_ff) * vm_f
+        y_ref.square().mean().backward()
+        assert x_p.grad is not None and x_r.grad is not None
+        self.assertLess(float((x_p.grad - x_r.grad).abs().max().item()), 1e-5)
+        for (name, pp), (_, pr) in zip(
+            block_pack.named_parameters(), block_ref.named_parameters(), strict=True
+        ):
+            assert pp.grad is not None and pr.grad is not None
+            self.assertLess(
+                float((pp.grad - pr.grad).abs().max().item()),
+                1e-5,
+                msg=f"Gradient mismatch on {name}",
+            )
+
+        for arch in (
+            arch_families.ARCH_BIGLA_CONFORMER,
+            arch_families.ARCH_UNET_BIGLA,
+        ):
+            with self.subTest(arch=arch):
+                model = arch_families.build_arch_model(
+                    arch, **_small_model_kwargs(arch, drop_path_rate=0.0)
+                )
+                keys = list(model.state_dict().keys())
+                self.assertTrue(any(".gla_fwd." in k for k in keys))
+                self.assertTrue(any(".gla_bwd." in k for k in keys))
+
+                inp = _make_inputs(batch_size=2, n_beats=32, feature_dim=16)
+                try:
+                    model.eval()
+                    compiled_eval = torch.compile(
+                        model.forward_with_aux, backend="eager", fullgraph=True
+                    )
+                    with torch.no_grad():
+                        out_eval, _ = compiled_eval(inp)
+                    self.assertEqual(tuple(out_eval.shape), (2, 32, constants.N_SLOTS))
+
+                    model.train()
+                    compiled_train = torch.compile(
+                        model.forward_with_aux, backend="eager", fullgraph=True
+                    )
+                    out_train, _ = compiled_train(inp)
+                    model.zero_grad(set_to_none=True)
+                    out_train.square().mean().backward()
+                    self.assertTrue(
+                        all(
+                            torch.isfinite(p.grad).all()
+                            for p in model.parameters()
+                            if p.grad is not None
+                        )
+                    )
+                finally:
+                    torch._dynamo.reset()
+
 
 if __name__ == "__main__":
     unittest.main()

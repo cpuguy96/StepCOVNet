@@ -1039,10 +1039,12 @@ class _AdaLNZeroBiGLABlock(nn.Module):
         )
 
         h1 = (self.norm_gla(x) * (1.0 + s1) + b1) * vm_f
-        fwd_out = self.gla_fwd(h1, valid_mask=valid_mask)
-        bwd_in = torch.flip(h1, dims=[1])
-        m_rev = torch.flip(valid_mask, dims=[1])
-        bwd_out = torch.flip(self.gla_bwd(bwd_in, valid_mask=m_rev), dims=[1])
+        fwd_out, bwd_out = gla_model.bidirectional_chunked_gla_forward(
+            self.gla_fwd,
+            self.gla_bwd,
+            h1,
+            valid_mask=valid_mask,
+        )
         bi_out = 0.5 * (fwd_out + bwd_out) * vm_f
         x = (x + self.drop_path(g1 * bi_out)) * vm_f
 
