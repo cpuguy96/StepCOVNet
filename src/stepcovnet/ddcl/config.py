@@ -3,54 +3,15 @@
 from __future__ import annotations
 
 import dataclasses
-import json
-import pathlib
 
+from stepcovnet import _serde
 from stepcovnet.ddcl import constants
 
-
-def _coerce_json_values(value: object) -> object:
-    """Recursively convert values for JSON serialization.
-
-    Args:
-        value: Nested JSON-compatible object.
-
-    Returns:
-        JSON-serializable structure.
-    """
-    if isinstance(value, dict):
-        return {key: _coerce_json_values(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_coerce_json_values(item) for item in value]
-    return value
-
-
-class _DictSerializableMixin:
-    """Mixin providing default as_dict and from_dict for dataclass configs."""
-
-    def as_dict(self) -> dict:
-        """Convert config to dictionary for JSON serialization.
-
-        Returns:
-            JSON-serializable mapping of dataclass fields.
-        """
-        return _coerce_json_values(dataclasses.asdict(self))  # type: ignore[arg-type]
-
-    @classmethod
-    def from_dict(cls, data: dict):
-        """Create config from dictionary.
-
-        Args:
-            data: Mapping of field names to values.
-
-        Returns:
-            Instance of the config class.
-        """
-        return cls(**data)
+_DataclassConfigMixin = _serde.DataclassConfigMixin
 
 
 @dataclasses.dataclass
-class DdclDatasetConfig(_DictSerializableMixin):
+class DdclDatasetConfig(_DataclassConfigMixin):
     """Dataset settings for DDCL placement.
 
     Attributes:
@@ -116,70 +77,28 @@ class DdclDatasetConfig(_DictSerializableMixin):
                 ``mert_cache_dtype``, ``beat_this_cache_suffix``, or
                 ``lazy_mert_cache_size`` is invalid.
         """
-        if self.batch_size < 1:
-            raise ValueError(f"batch_size must be at least 1, got {self.batch_size}")
-        if self.memlen < 0:
-            raise ValueError(f"memlen must be >= 0, got {self.memlen}")
-        if self.audio_feature_type not in constants.AUDIO_FEATURE_TYPES:
-            raise ValueError(
-                f"audio_feature_type must be one of {constants.AUDIO_FEATURE_TYPES}, "
-                f"got {self.audio_feature_type!r}"
-            )
-        if self.n_frames_per_beat < 1:
-            raise ValueError(
-                f"n_frames_per_beat must be at least 1, got {self.n_frames_per_beat}"
-            )
-        if not self.mert_cache_suffix.startswith(
-            "."
-        ) or not self.mert_cache_suffix.endswith(".npy"):
-            raise ValueError(
-                "mert_cache_suffix must start with '.' and end with '.npy', "
-                f"got {self.mert_cache_suffix!r}"
-            )
-        if not self.beat_this_cache_suffix.startswith(
-            "."
-        ) or not self.beat_this_cache_suffix.endswith(".npy"):
-            raise ValueError(
-                "beat_this_cache_suffix must start with '.' and end with '.npy', "
-                f"got {self.beat_this_cache_suffix!r}"
-            )
-        if self.lazy_mert_cache_size < 0:
-            raise ValueError(
-                f"lazy_mert_cache_size must be >= 0, got {self.lazy_mert_cache_size}"
-            )
-        if self.mert_cache_dtype not in constants.MERT_CACHE_DTYPES:
-            raise ValueError(
-                f"mert_cache_dtype must be one of {constants.MERT_CACHE_DTYPES}, "
-                f"got {self.mert_cache_dtype!r}"
-            )
-        normalized_sources: list[list[str]] = []
-        for item in self.extra_sources:
-            if not isinstance(item, (list, tuple)) or len(item) != 2:
-                raise ValueError(
-                    "each extra_sources item must be [training_index_path, data_root], "
-                    f"got {item!r}"
-                )
-            idx_path = str(item[0]).strip()
-            root_path = str(item[1]).strip()
-            if not idx_path:
-                raise ValueError(
-                    f"extra_sources index path must be non-empty, got {item!r}"
-                )
-            normalized_sources.append([idx_path, root_path])
-        self.extra_sources = normalized_sources
-        self.include_bundles = [
-            str(b).strip() for b in self.include_bundles if str(b).strip()
-        ]
-        self.exclude_bundles = [
-            str(b).strip() for b in self.exclude_bundles if str(b).strip()
-        ]
-        self.exclude_difficulties = [
-            str(d).strip().lower() for d in self.exclude_difficulties if str(d).strip()
-        ]
+        _serde.require_ge("batch_size", self.batch_size, 1)
+        _serde.require_ge("memlen", self.memlen, 0)
+        _serde.require_choice(
+            "audio_feature_type", self.audio_feature_type, constants.AUDIO_FEATURE_TYPES
+        )
+        _serde.require_ge("n_frames_per_beat", self.n_frames_per_beat, 1)
+        _serde.require_npy_suffix("mert_cache_suffix", self.mert_cache_suffix)
+        _serde.require_npy_suffix("beat_this_cache_suffix", self.beat_this_cache_suffix)
+        _serde.require_ge("lazy_mert_cache_size", self.lazy_mert_cache_size, 0)
+        _serde.require_choice(
+            "mert_cache_dtype", self.mert_cache_dtype, constants.MERT_CACHE_DTYPES
+        )
+        self.extra_sources = _serde.normalize_extra_sources(self.extra_sources)
+        self.include_bundles = _serde.strip_strs(self.include_bundles)
+        self.exclude_bundles = _serde.strip_strs(self.exclude_bundles)
+        self.exclude_difficulties = _serde.strip_strs(
+            self.exclude_difficulties, lower=True
+        )
 
 
 @dataclasses.dataclass
-class DdclModelConfig(_DictSerializableMixin):
+class DdclModelConfig(_DataclassConfigMixin):
     """Placement model hyperparameters for log-mel ConvLSTM or MERT LSTM.
 
     Attributes:
@@ -207,26 +126,17 @@ class DdclModelConfig(_DictSerializableMixin):
         Raises:
             ValueError: If widths, dropout, or noise stddev are out of range.
         """
-        if self.lstm_units < 1:
-            raise ValueError(f"lstm_units must be at least 1, got {self.lstm_units}")
-        if not 0.0 <= self.dropout_rate < 1.0:
-            raise ValueError(f"dropout_rate must be in [0, 1), got {self.dropout_rate}")
+        _serde.require_ge("lstm_units", self.lstm_units, 1)
+        _serde.require_in_range("dropout_rate", self.dropout_rate, 0.0, 1.0)
         if not self.dense_sizes or any(width < 1 for width in self.dense_sizes):
             raise ValueError("dense_sizes must be a non-empty list of positive ints")
-        if self.mert_proj_dim < 1:
-            raise ValueError(
-                f"mert_proj_dim must be at least 1, got {self.mert_proj_dim}"
-            )
-        if self.mert_conv_filters < 1:
-            raise ValueError(
-                f"mert_conv_filters must be at least 1, got {self.mert_conv_filters}"
-            )
-        if self.mert_noise_std < 0.0:
-            raise ValueError(f"mert_noise_std must be >= 0, got {self.mert_noise_std}")
+        _serde.require_ge("mert_proj_dim", self.mert_proj_dim, 1)
+        _serde.require_ge("mert_conv_filters", self.mert_conv_filters, 1)
+        _serde.require_ge("mert_noise_std", self.mert_noise_std, 0.0)
 
 
 @dataclasses.dataclass
-class DdclRunConfig(_DictSerializableMixin):
+class DdclRunConfig(_DataclassConfigMixin):
     """Optimization and artifact settings.
 
     Attributes:
@@ -276,25 +186,12 @@ class DdclRunConfig(_DictSerializableMixin):
             ValueError: If ``epoch``, ``learning_rate``, ``weight_decay``,
                 ``eval_slot_f1_every``, LR schedule, or EMA fields are invalid.
         """
-        if self.epoch < 1:
-            raise ValueError(f"epoch must be at least 1, got {self.epoch}")
-        if self.learning_rate <= 0.0:
-            raise ValueError(
-                f"learning_rate must be positive, got {self.learning_rate}"
-            )
-        if self.weight_decay < 0.0:
-            raise ValueError(f"weight_decay must be >= 0, got {self.weight_decay}")
-        if self.eval_slot_f1_every < 0:
-            raise ValueError(
-                f"eval_slot_f1_every must be >= 0, got {self.eval_slot_f1_every}"
-            )
-        if self.lr_schedule not in constants.LR_SCHEDULES:
-            raise ValueError(
-                f"lr_schedule must be one of {constants.LR_SCHEDULES}, "
-                f"got {self.lr_schedule!r}"
-            )
-        if self.warmup_epochs < 0:
-            raise ValueError(f"warmup_epochs must be >= 0, got {self.warmup_epochs}")
+        _serde.require_ge("epoch", self.epoch, 1)
+        _serde.require_gt("learning_rate", self.learning_rate, 0.0)
+        _serde.require_ge("weight_decay", self.weight_decay, 0.0)
+        _serde.require_ge("eval_slot_f1_every", self.eval_slot_f1_every, 0)
+        _serde.require_choice("lr_schedule", self.lr_schedule, constants.LR_SCHEDULES)
+        _serde.require_ge("warmup_epochs", self.warmup_epochs, 0)
         if (
             self.lr_schedule == constants.LR_SCHEDULE_COSINE
             and self.warmup_epochs >= self.epoch
@@ -302,17 +199,19 @@ class DdclRunConfig(_DictSerializableMixin):
             raise ValueError(
                 f"warmup_epochs ({self.warmup_epochs}) must be < epoch ({self.epoch})"
             )
-        if not 0.0 <= self.min_learning_rate <= self.learning_rate:
-            raise ValueError(
-                "min_learning_rate must be in [0, learning_rate], "
-                f"got {self.min_learning_rate} vs {self.learning_rate}"
-            )
+        _serde.require_in_range(
+            "min_learning_rate",
+            self.min_learning_rate,
+            0.0,
+            self.learning_rate,
+            inclusive_high=True,
+        )
         if not 0.0 < self.ema_momentum < 1.0:
             raise ValueError(f"ema_momentum must be in (0, 1), got {self.ema_momentum}")
 
 
 @dataclasses.dataclass
-class DdclExperimentConfig(_DictSerializableMixin):
+class DdclExperimentConfig(_DataclassConfigMixin):
     """Top-level DDCL placement experiment config.
 
     Attributes:
@@ -324,18 +223,6 @@ class DdclExperimentConfig(_DictSerializableMixin):
     dataset: DdclDatasetConfig
     model: DdclModelConfig = dataclasses.field(default_factory=DdclModelConfig)
     run: DdclRunConfig = dataclasses.field(default_factory=DdclRunConfig)
-
-    def as_dict(self) -> dict:
-        """Serialize nested configs.
-
-        Returns:
-            JSON-serializable mapping.
-        """
-        return {
-            "dataset": self.dataset.as_dict(),
-            "model": self.model.as_dict(),
-            "run": self.run.as_dict(),
-        }
 
     @classmethod
     def from_dict(cls, data: dict) -> DdclExperimentConfig:
@@ -352,17 +239,3 @@ class DdclExperimentConfig(_DictSerializableMixin):
             model=DdclModelConfig.from_dict(data.get("model") or {}),
             run=DdclRunConfig.from_dict(data.get("run") or {}),
         )
-
-    @classmethod
-    def from_json(cls, path: str | pathlib.Path) -> DdclExperimentConfig:
-        """Load an experiment config from a JSON file.
-
-        Args:
-            path: Path to a DDCL placement JSON config.
-
-        Returns:
-            Experiment config.
-        """
-        with pathlib.Path(path).open(encoding="utf-8") as handle:
-            payload = json.load(handle)
-        return cls.from_dict(payload)

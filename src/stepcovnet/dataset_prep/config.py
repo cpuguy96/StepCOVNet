@@ -7,31 +7,8 @@ import enum
 import json
 import pathlib
 
+from stepcovnet import _serde
 from stepcovnet.dataset_prep import constants
-
-
-class _DictSerializableMixin:
-    """Mixin providing default as_dict and from_dict for dataclass configs."""
-
-    def as_dict(self) -> dict:
-        """Convert config to dictionary for JSON serialization.
-
-        Returns:
-            Serializable mapping of dataclass fields.
-        """
-        return dataclasses.asdict(self)  # type: ignore[arg-type]
-
-    @classmethod
-    def from_dict(cls, data: dict):
-        """Create config from dictionary.
-
-        Args:
-            data: Serialized field values for the dataclass.
-
-        Returns:
-            Instance of the config class with fields taken from data.
-        """
-        return cls(**data)
 
 
 class ExportMode(enum.StrEnum):
@@ -45,7 +22,7 @@ class ExportMode(enum.StrEnum):
 
 
 @dataclasses.dataclass
-class PrepConfig(_DictSerializableMixin):
+class PrepConfig(_serde.DictSerializableMixin):
     """CLI and JSON settings for ``scripts/preprocess_dataset.py``.
 
     Attributes:
@@ -92,14 +69,10 @@ def validate_prep_config(config: PrepConfig) -> None:
     Raises:
         ValueError: If any field is out of range or unsupported in v1.
     """
-    if config.workers < 1:
-        raise ValueError(f"workers must be >= 1, got {config.workers}")
-    if config.max_steps_per_chart < 1:
-        raise ValueError(
-            f"max_steps_per_chart must be >= 1, got {config.max_steps_per_chart}"
-        )
-    if config.limit_packs is not None and config.limit_packs < 1:
-        raise ValueError(f"limit_packs must be >= 1, got {config.limit_packs}")
+    _serde.require_ge("workers", config.workers, 1)
+    _serde.require_ge("max_steps_per_chart", config.max_steps_per_chart, 1)
+    if config.limit_packs is not None:
+        _serde.require_ge("limit_packs", config.limit_packs, 1)
     if config.export_mode != ExportMode.EXPORT_ALL_SINGLES:
         raise ValueError(
             f"unsupported export_mode in v1: {config.export_mode!r}; "
@@ -136,8 +109,4 @@ def save_prep_config_json(config: PrepConfig, path: str) -> None:
     """
     payload = config.as_dict()
     payload["export_mode"] = str(config.export_mode)
-    path_obj = pathlib.Path(path)
-    path_obj.parent.mkdir(parents=True, exist_ok=True)
-    with path_obj.open("w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2)
-        handle.write("\n")
+    _serde.save_json(path, payload)

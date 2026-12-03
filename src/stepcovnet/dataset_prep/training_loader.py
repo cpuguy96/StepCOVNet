@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 import pathlib
 
 import numpy as np
 
+from stepcovnet import _serde
 from stepcovnet.dataset_prep import constants, models, normalize, pack_results
 
 _SKIP_DIR_NAMES = frozenset({"_staging", "__pycache__"})
@@ -55,17 +55,7 @@ def _load_pack_from_chart_json(
     Raises:
         ValueError: When ``schema_version`` is missing or unsupported.
     """
-    path = pathlib.Path(chart_path)
-    with path.open(encoding="utf-8") as handle:
-        data = json.load(handle)
-    version = data.get("schema_version")
-    if version is None:
-        raise ValueError(f"missing schema_version in {path}")
-    if version != constants.SCHEMA_VERSION:
-        raise ValueError(
-            f"unsupported schema_version {version} in {path}; "
-            f"expected {constants.SCHEMA_VERSION}"
-        )
+    data = _serde.load_versioned_json(chart_path, constants.SCHEMA_VERSION)
     return models.ParsedSongPack.from_dict(data)
 
 

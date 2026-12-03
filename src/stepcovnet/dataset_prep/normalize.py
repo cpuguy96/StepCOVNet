@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import csv
 import dataclasses
-import json
 import os
 import pathlib
 import re
 import unicodedata
 
+from stepcovnet import _serde
 from stepcovnet.dataset_prep import (
     config,
     constants,
@@ -19,29 +19,7 @@ from stepcovnet.dataset_prep import (
     simfile_adapter,
 )
 
-
-class _DictSerializableMixin:
-    """Mixin providing default as_dict and from_dict for manifest dataclasses."""
-
-    def as_dict(self) -> dict:
-        """Convert manifest object to dictionary for JSON serialization.
-
-        Returns:
-            Serializable mapping of dataclass fields.
-        """
-        return dataclasses.asdict(self)  # type: ignore[arg-type]
-
-    @classmethod
-    def from_dict(cls, data: dict):
-        """Create manifest object from dictionary.
-
-        Args:
-            data: Serialized field values for the dataclass.
-
-        Returns:
-            Instance with fields taken from ``data``.
-        """
-        return cls(**data)
+_DictSerializableMixin = _serde.DictSerializableMixin
 
 
 @dataclasses.dataclass
@@ -440,12 +418,9 @@ def save_name_map(
         The name map that was written (merged when ``merge`` is True).
     """
     path = name_map_path(output_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
     if merge and path.is_file():
         name_map = manifests.merge_name_maps(load_name_map(path), name_map)
-    with path.open("w", encoding="utf-8") as handle:
-        json.dump(name_map.as_dict(), handle, indent=2)
-        handle.write("\n")
+    _serde.save_json(path, name_map.as_dict())
     _save_name_map_csv(name_map, output_dir)
     return name_map
 
@@ -488,17 +463,7 @@ def load_name_map(path: str | os.PathLike[str]) -> NameMap:
     Raises:
         ValueError: If ``schema_version`` is missing or unsupported.
     """
-    path_obj = pathlib.Path(path)
-    with path_obj.open(encoding="utf-8") as handle:
-        data = json.load(handle)
-    version = data.get("schema_version")
-    if version is None:
-        raise ValueError(f"missing schema_version in {path_obj}")
-    if version != constants.SCHEMA_VERSION:
-        raise ValueError(
-            f"unsupported schema_version {version} in {path_obj}; "
-            f"expected {constants.SCHEMA_VERSION}"
-        )
+    data = _serde.load_versioned_json(path, constants.SCHEMA_VERSION)
     name_map = NameMap.from_dict(data)
 
     return dataclasses.replace(
