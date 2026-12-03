@@ -397,7 +397,16 @@ colab_exec_retry 3 240 --timeout 180 -f "$TMPD/setup_code.py"
 
 # 4. Stream required dataset archive(s) directly from private Google Drive -> Colab SSD
 if [[ -n "$DATASETS" ]]; then
-  DRIVE_JSON="$("$RCLONE" lsjson "${REMOTE}:${DRIVE_ROOT}/data_archives")"
+  local lsjson_rc=0
+  DRIVE_JSON="$("$RCLONE" lsjson "${REMOTE}:${DRIVE_ROOT}/data_archives" 2>"$TMPD/rclone_lsjson.err")" || lsjson_rc=$?
+  if [[ "$lsjson_rc" -ne 0 ]]; then
+    cat "$TMPD/rclone_lsjson.err" >&2
+    if grep -qiE "invalid_grant|couldn't fetch token" "$TMPD/rclone_lsjson.err"; then
+      echo "[colab-remote] HINT: Google Drive OAuth token expired/revoked (invalid_grant)." >&2
+      echo "[colab-remote] Refresh it with: bash scripts/colab_sync.sh reconnect" >&2
+    fi
+    exit "$lsjson_rc"
+  fi
   ACCESS_TOKEN="$(python3 - "$REMOTE" <<'PYEOF'
 import configparser, json, pathlib, sys
 remote = sys.argv[1]

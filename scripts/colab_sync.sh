@@ -51,6 +51,9 @@ Commands:
   check
       Verify rclone and Google Drive remote connectivity.
 
+  reconnect
+      Refresh OAuth credentials for the rclone Google Drive remote (WSL-friendly).
+
   push-code
       Sync local pyproject.toml, src/, scripts/, configs/ (~4 MB) to Drive
       and update notebooks/colab_runner.ipynb. Does NOT touch GitHub.
@@ -92,6 +95,155 @@ cmd_check() {
   ensure_remote
   "$RCLONE" about "${REMOTE}:"
   echo "OK: remote '${REMOTE}:' is ready (root: ${REMOTE_BASE})."
+}
+
+_RECONNECT_PID=""
+_RECONNECT_LOG=""
+
+_cleanup_reconnect() {
+  if [[ -n "${_RECONNECT_PID:-}" ]] && kill -0 "$_RECONNECT_PID" 2>/dev/null; then
+    kill "$_RECONNECT_PID" 2>/dev/null || true
+    wait "$_RECONNECT_PID" 2>/dev/null || true
+  fi
+  _RECONNECT_PID=""
+  if [[ -n "${_RECONNECT_LOG:-}" && -f "$_RECONNECT_LOG" ]]; then
+    rm -f "$_RECONNECT_LOG"
+  fi
+  _RECONNECT_LOG=""
+}
+
+cmd_reconnect() {
+  ensure_remote
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "ERROR: curl is required for reconnect." >&2
+    exit 1
+  fi
+
+  _RECONNECT_LOG="$(mktemp)"
+  trap _cleanup_reconnect EXIT INT TERM
+
+  local use_auto_confirm="0"
+  if "$RCLONE" help flags 2>/dev/null | grep -q -- '--auto-confirm'; then
+    use_auto_confirm="1"
+  fi
+
+  echo "Starting rclone OAuth reconnect for '${REMOTE}:'..."
+  if [[ "$use_auto_confirm" == "1" ]]; then
+    "$RCLONE" config reconnect "${REMOTE}:" --auto-confirm </dev/null >"$_RECONNECT_LOG" 2>&1 &
+  else
+    "$RCLONE" config reconnect "${REMOTE}:" <<< $'y\ny' >"$_RECONNECT_LOG" 2>&1 &
+  fi
+  _RECONNECT_PID=$!
+
+  local auth_url=""
+  local i
+  for ((i = 0; i < 75; i++)); do
+    auth_url="$(grep -oE 'https?://127\.0\.0\.1:[0-9]+/auth\?[^[:space:]]+' "$_RECONNECT_LOG" 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$auth_url" ]]; then
+      break
+    fi
+    if ! kill -0 "$_RECONNECT_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.2
+  done
+
+  if [[ -z "$auth_url" ]]; then
+    echo "ERROR: Timed out waiting for rclone local auth URL." >&2
+    cat "$_RECONNECT_LOG" >&2 || true
+    exit 1
+  fi
+
+  local google_url=""
+  google_url="$(curl -s -D - -o /dev/null "$auth_url" | awk '/^[Ll]ocation:/ {print $2; exit}' | tr -d '\r' || true)"
+  if [[ -z "$google_url" ]]; then
+    echo "ERROR: Failed to resolve Google OAuth redirect from ${auth_url}." >&2
+    cat "$_RECONNECT_LOG" >&2 || true
+    exit 1
+  fi
+
+  local opened_browser="0"
+  if command -v powershell.exe >/dev/null 2>&1; then
+    local ps_url="${google_url//\'/\'\'}"
+    if powershell.exe -NoProfile -Command "Start-Process '$ps_url'" >/dev/null 2>&1; then
+      opened_browser="1"
+    fi
+  elif command -v cmd.exe >/dev/null 2>&1; then
+    if cmd.exe /c start "" "$google_url" >/dev/null 2>&1; then
+      opened_browser="1"
+    fi
+  fi
+
+  local copied_clip="0"
+  if command -v clip.exe >/dev/null 2>&1; then
+    if printf '%s' "$google_url" | clip.exe >/dev/null 2>&1; then
+      copied_clip="1"
+    fi
+  fi
+
+  echo ""
+  echo "Google OAuth URL (remote '${REMOTE}:'):"
+  echo "  $google_url"
+  if [[ "$opened_browser" == "1" ]]; then
+    echo "(Opened in Windows browser.)"
+  fi
+  if [[ "$copied_clip" == "1" ]]; then
+    echo "(Copied to Windows clipboard.)"
+  fi
+  echo ""
+
+  local redirect_url=""
+  if kill -0 "$_RECONNECT_PID" 2>/dev/null; then
+    echo "Complete sign-in in your browser:"
+    echo "  - Mirrored WSL networking: this finishes automatically once redirected."
+    echo "  - Standard WSL / unreachable localhost: paste the http://127.0.0.1:.../?...code=... URL"
+    echo "    from your browser address bar below and press Enter."
+    printf 'Redirect URL> '
+
+    local read_rc=0
+    while kill -0 "$_RECONNECT_PID" 2>/dev/null; do
+      read_rc=0
+      IFS= read -r -t 1 redirect_url || read_rc=$?
+      if [[ "$read_rc" -eq 0 ]]; then
+        redirect_url="${redirect_url//$'\r'/}"
+        redirect_url="${redirect_url#"${redirect_url%%[![:space:]]*}"}"
+        redirect_url="${redirect_url%"${redirect_url##*[![:space:]]}"}"
+        if [[ -n "$redirect_url" ]]; then
+          break
+        fi
+        if kill -0 "$_RECONNECT_PID" 2>/dev/null; then
+          printf 'Redirect URL> '
+        fi
+      elif [[ "$read_rc" -le 128 ]]; then
+        break
+      fi
+    done
+    echo ""
+  fi
+
+  if [[ -n "$redirect_url" ]] && kill -0 "$_RECONNECT_PID" 2>/dev/null; then
+    echo "Delivering OAuth callback to rclone inside WSL..."
+    if ! curl -fsS -o /dev/null "$redirect_url"; then
+      echo "ERROR: Failed to deliver callback URL to local rclone server." >&2
+      exit 1
+    fi
+  fi
+
+  local rclone_rc=0
+  wait "$_RECONNECT_PID" || rclone_rc=$?
+  _RECONNECT_PID=""
+  if [[ "$rclone_rc" -ne 0 ]]; then
+    echo "ERROR: rclone config reconnect failed (exit ${rclone_rc})." >&2
+    cat "$_RECONNECT_LOG" >&2 || true
+    exit "$rclone_rc"
+  fi
+
+  rm -f "$_RECONNECT_LOG"
+  _RECONNECT_LOG=""
+  trap - EXIT INT TERM
+
+  echo "OAuth token refreshed; verifying Drive connectivity..."
+  cmd_check
 }
 
 cmd_push_code() {
@@ -299,6 +451,7 @@ main() {
   shift || true
   case "$cmd" in
     check) cmd_check "$@" ;;
+    reconnect) cmd_reconnect "$@" ;;
     push-code) cmd_push_code "$@" ;;
     push-data) cmd_push_data "$@" ;;
     push-data-glob) cmd_push_data_glob "$@" ;;

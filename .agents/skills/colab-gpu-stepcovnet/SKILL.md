@@ -28,6 +28,12 @@ Run StepCOVNet training and eval directly on Google Colab GPUs (`L4`, `T4`, `A10
 | `colab` (`google-colab-cli`) | `~/.local/bin/colab` (venv `~/.local/share/colab-cli-venv`, includes `keyrings.alt`) | `~/.local/bin/colab whoami` · `~/.local/bin/colab usage` |
 | `rclone` | `~/.local/bin/rclone` (remote `gdrive:StepCOVNet`) | `bash scripts/colab_sync.sh check` |
 
+If `rclone` fails with `invalid_grant` (expired or revoked OAuth token), refresh it from WSL with:
+
+```bash
+bash scripts/colab_sync.sh reconnect
+```
+
 ### Cloud VM / Fresh Linux Bootstrap (when `~/.local/bin/colab` or `rclone` is missing)
 
 Never claim you cannot launch Colab from a fresh cloud VM — run the one-command bootstrap script:
