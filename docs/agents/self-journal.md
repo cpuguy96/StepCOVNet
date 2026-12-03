@@ -42,6 +42,17 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261203-02: Hand off live mid-run watching to dedicated read-only `perf-watch` worker
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-03 11:48:36                                                                                                                 |
+| **Category**     | convention                                                                                                                          |
+| **Summary**      | Ran recurring 8–10 min watchdog timers directly inside `@coordinator` during `/swarm` Wave 2 instead of handing off live log monitoring to a dedicated worker. |
+| **Artifact**     | [.agents/skills/autoresearch/SKILL.md](../../.agents/skills/autoresearch/SKILL.md) (`Skill section`)                               |
+| **Action taken** | Required `/swarm` campaigns to delegate Ep 2–3 / 10–15 min live roofline & trajectory watching to a dedicated silent-unless-alerting `perf-watch` worker (`workspace:"inherit"`), backed by tightened `beh-autoresearch-live-midrun-perf-watch`. |
+| **Related**      | `autoresearch`, `JRN-20261203-01`, `beh-autoresearch-live-midrun-perf-watch`                                                       |
+
 ### JRN-20261203-01: Enforce active live mid-run performance & health watchdog across swarm lanes
 
 | Field            | Value                                                                                                                               |
