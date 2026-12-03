@@ -48,6 +48,16 @@ class ItgptConfigTest(unittest.TestCase):
                 silence_negative_prob=0.05,
                 early_stopping_patience=4,
                 backup_every_epochs=2,
+                chart_density_loss_weight=0.5,
+                beat_count_loss_weight=0.25,
+                soft_ece_loss_weight=0.2,
+                positive_only_smoothing=True,
+                subdiv_quarter_pos_weight=0.95,
+                subdiv_16th_off_pos_weight=1.20,
+                subdiv_24th_pos_weight=1.40,
+                kd_teacher_probs_path="teacher_probs.npz",
+                kd_loss_weight=0.35,
+                kd_temperature=1.5,
             ),
         )
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -100,6 +110,25 @@ class ItgptConfigTest(unittest.TestCase):
         self.assertEqual(config.ItgptRunConfig().early_stopping_patience, 0)
         self.assertEqual(loaded.run.backup_every_epochs, 2)
         self.assertEqual(config.ItgptRunConfig().backup_every_epochs, 0)
+        self.assertAlmostEqual(loaded.run.chart_density_loss_weight, 0.5)
+        self.assertAlmostEqual(config.ItgptRunConfig().chart_density_loss_weight, 0.0)
+        self.assertAlmostEqual(loaded.run.beat_count_loss_weight, 0.25)
+        self.assertAlmostEqual(config.ItgptRunConfig().beat_count_loss_weight, 0.0)
+        self.assertAlmostEqual(loaded.run.soft_ece_loss_weight, 0.2)
+        self.assertAlmostEqual(config.ItgptRunConfig().soft_ece_loss_weight, 0.0)
+        self.assertTrue(loaded.run.positive_only_smoothing)
+        self.assertFalse(config.ItgptRunConfig().positive_only_smoothing)
+        self.assertAlmostEqual(loaded.run.subdiv_quarter_pos_weight, 0.95)
+        self.assertAlmostEqual(config.ItgptRunConfig().subdiv_quarter_pos_weight, 1.0)
+        self.assertAlmostEqual(loaded.run.subdiv_16th_off_pos_weight, 1.20)
+        self.assertAlmostEqual(config.ItgptRunConfig().subdiv_16th_off_pos_weight, 1.0)
+        self.assertAlmostEqual(loaded.run.subdiv_24th_pos_weight, 1.40)
+        self.assertAlmostEqual(config.ItgptRunConfig().subdiv_24th_pos_weight, 1.0)
+        self.assertEqual(loaded.run.kd_teacher_probs_path, "teacher_probs.npz")
+        self.assertEqual(config.ItgptRunConfig().kd_teacher_probs_path, "")
+        self.assertAlmostEqual(loaded.run.kd_loss_weight, 0.35)
+        self.assertAlmostEqual(config.ItgptRunConfig().kd_loss_weight, 0.0)
+        self.assertAlmostEqual(loaded.run.kd_temperature, 1.5)
         self.assertFalse(loaded.run.mixed_precision)
         self.assertFalse(loaded.run.jit_compile)
 
@@ -178,6 +207,22 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptRunConfig(early_stopping_patience=-1)
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(backup_every_epochs=-1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(chart_density_loss_weight=-0.1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(beat_count_loss_weight=-0.1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(soft_ece_loss_weight=-0.1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(subdiv_quarter_pos_weight=0.0)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(subdiv_16th_off_pos_weight=-1.0)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(subdiv_24th_pos_weight=0.0)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(kd_loss_weight=-0.1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(kd_temperature=0.0)
         with self.assertRaises(ValueError):
             config.ItgptDatasetConfig(
                 training_index_path="x.json", mert_cache_suffix="bad_suffix"

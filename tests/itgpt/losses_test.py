@@ -1,0 +1,194 @@
+"""Tests for calibrated ITGPT placement losses and Stage-1 KD."""
+
+from __future__ import annotations
+
+import unittest
+
+import torch
+
+from stepcovnet.itgpt import constants, losses
+
+
+class ItgptCalibratedLossesTest(unittest.TestCase):
+    def test_chart_density_and_beat_count_losses_mask_safe(self) -> None:
+        probs = torch.zeros((2, 6, constants.N_SLOTS), dtype=torch.float32)
+        targets = torch.zeros((2, 6, constants.N_SLOTS), dtype=torch.float32)
+        mask = torch.tensor(
+            [[1.0, 1.0, 1.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]],
+            dtype=torch.float32,
+        )
+        probs[0, 0, 0] = 1.0
+        targets[0, 0, 0] = 1.0
+        probs[1, 1, 24] = 1.0
+        targets[1, 1, 24] = 1.0
+        # Arbitrary predictions on padded beats must be ignored.
+        probs[0, 4:, :] = 0.9
+        probs[1, 3:, :] = 0.8
+
+        dens_zero = losses.compute_chart_density_loss(probs, targets, mask)
+        cnt_zero = losses.compute_beat_count_loss(probs, targets, mask)
+        self.assertAlmostEqual(float(dens_zero.item()), 0.0, places=6)
+        self.assertAlmostEqual(float(cnt_zero.item()), 0.0, places=6)
+
+        logits = torch.full(
+            (2, 6, constants.N_SLOTS), -3.0, dtype=torch.float32, requires_grad=True
+        )
+        loss_fn = losses.ItgptPlacementLoss(
+            chart_density_loss_weight=0.5,
+            beat_count_loss_weight=0.25,
+        )
+        total = loss_fn(logits, targets, mask)
+        self.assertGreater(float(total.item()), 0.0)
+        total.backward()
+        assert logits.grad is not None
+        self.assertTrue(torch.isfinite(logits.grad).all())
+        self.assertEqual(float(logits.grad[0, 3:].abs().sum().item()), 0.0)
+        self.assertEqual(float(logits.grad[1, 2:].abs().sum().item()), 0.0)
+
+    def test_soft_ece_loss_calibration_and_empty_mask_safety(self) -> None:
+        targets = torch.zeros((1, 8, constants.N_SLOTS), dtype=torch.float32)
+        mask = torch.ones((1, 8), dtype=torch.float32)
+        mask[0, 6:] = 0.0
+
+        # No active slots -> exact 0.0 without NaNs.
+        quiet_probs = torch.full((1, 8, constants.N_SLOTS), 0.01, dtype=torch.float32)
+        quiet_ece = losses.compute_soft_ece_loss(quiet_probs, targets, mask)
+        self.assertAlmostEqual(float(quiet_ece.item()), 0.0, places=6)
+
+        # Overconfident predictions vs empirical accuracy incur higher Soft-ECE.
+        targets[0, :3, 0] = 1.0  # empirical accuracy on slot 0 across 6 beats = 0.5
+        cal_probs = torch.full((1, 8, constants.N_SLOTS), 0.01, dtype=torch.float32)
+        cal_probs[0, :6, 0] = 0.50
+        over_probs = torch.full((1, 8, constants.N_SLOTS), 0.01, dtype=torch.float32)
+        over_probs[0, :6, 0] = 0.85
+        over_probs[0, 6:, 0] = 0.99  # padded beats ignored
+
+        ece_cal = float(losses.compute_soft_ece_loss(cal_probs, targets, mask).item())
+        ece_over = float(losses.compute_soft_ece_loss(over_probs, targets, mask).item())
+        self.assertGreater(ece_over, ece_cal)
+
+        logits = torch.zeros(
+            (1, 8, constants.N_SLOTS), dtype=torch.float32, requires_grad=True
+        )
+        loss_fn = losses.ItgptPlacementLoss(soft_ece_loss_weight=0.2)
+        val = loss_fn(logits, targets, mask)
+        val.backward()
+        assert logits.grad is not None
+        self.assertTrue(torch.isfinite(logits.grad).all())
+        self.assertEqual(float(logits.grad[0, 6:].abs().sum().item()), 0.0)
+
+    def test_positive_only_smoothing_keeps_negatives_at_zero(self) -> None:
+        zeros = torch.zeros((1, 2, constants.N_SLOTS), dtype=torch.float32)
+        mask = torch.ones((1, 2), dtype=torch.float32)
+        very_neg = torch.full((1, 2, constants.N_SLOTS), -12.0, dtype=torch.float32)
+        mod_neg = torch.full((1, 2, constants.N_SLOTS), -3.0, dtype=torch.float32)
+
+        sym_fn = losses.ItgptPlacementLoss(
+            label_smoothing=0.05, positive_only_smoothing=False
+        )
+        pos_only_fn = losses.ItgptPlacementLoss(
+            label_smoothing=0.05, positive_only_smoothing=True
+        )
+        # Symmetric smoothing pulls y=0 to 0.025, penalizing confident negatives.
+        self.assertGreater(
+            float(sym_fn(very_neg, zeros, mask).item()),
+            float(sym_fn(mod_neg, zeros, mask).item()),
+        )
+        # Positive-only smoothing keeps y=0 at 0.0, rewarding confident negatives.
+        self.assertLess(
+            float(pos_only_fn(very_neg, zeros, mask).item()),
+            float(pos_only_fn(mod_neg, zeros, mask).item()),
+        )
+
+        # Positives are still smoothed to (1 - eps), penalizing extreme overconfidence.
+        ones = torch.zeros((1, 2, constants.N_SLOTS), dtype=torch.float32)
+        ones[0, 0, 0] = 1.0
+        cal_logits = torch.full((1, 2, constants.N_SLOTS), -10.0, dtype=torch.float32)
+        cal_logits[0, 0, 0] = 3.0
+        over_logits = cal_logits.clone()
+        over_logits[0, 0, 0] = 20.0
+        self.assertGreater(
+            float(pos_only_fn(over_logits, ones, mask).item()),
+            float(pos_only_fn(cal_logits, ones, mask).item()),
+        )
+
+    def test_subdivision_pos_weights(self) -> None:
+        w = losses.subdivision_pos_weights(
+            bce_pos_weight=1.1,
+            quarter_pos_weight=0.95,
+            off16_pos_weight=1.20,
+            triplet24_pos_weight=1.40,
+        )
+        self.assertAlmostEqual(float(w[0].item()), 1.1 * 0.95, places=5)
+        self.assertAlmostEqual(float(w[24].item()), 1.1, places=5)
+        self.assertAlmostEqual(float(w[12].item()), 1.1 * 1.20, places=5)
+        self.assertAlmostEqual(float(w[36].item()), 1.1 * 1.20, places=5)
+        for idx in constants.INDICES_24TH:
+            self.assertAlmostEqual(float(w[idx].item()), 1.1 * 1.40, places=5)
+
+        base_fn = losses.ItgptPlacementLoss(bce_pos_weight=1.0)
+        sub_fn = losses.ItgptPlacementLoss(
+            bce_pos_weight=1.0,
+            subdiv_quarter_pos_weight=0.95,
+            subdiv_16th_off_pos_weight=1.20,
+            subdiv_24th_pos_weight=1.40,
+        )
+        logits = torch.zeros((1, 1, constants.N_SLOTS), dtype=torch.float32)
+        mask = torch.ones((1, 1), dtype=torch.float32)
+        y_24 = torch.zeros((1, 1, constants.N_SLOTS), dtype=torch.float32)
+        y_24[0, 0, 8] = 1.0
+        self.assertGreater(
+            float(sub_fn(logits, y_24, mask).item()),
+            float(base_fn(logits, y_24, mask).item()),
+        )
+        y_q = torch.zeros((1, 1, constants.N_SLOTS), dtype=torch.float32)
+        y_q[0, 0, 0] = 1.0
+        self.assertLess(
+            float(sub_fn(logits, y_q, mask).item()),
+            float(base_fn(logits, y_q, mask).item()),
+        )
+
+    def test_kd_bernoulli_loss_matching_and_masking(self) -> None:
+        teacher_probs = torch.full((1, 4, constants.N_SLOTS), 0.05, dtype=torch.float32)
+        teacher_probs[0, 0, 0] = 0.80
+        teacher_probs[0, 1, 12] = 0.35
+        mask = torch.tensor([[1.0, 1.0, 0.0, 0.0]], dtype=torch.float32)
+
+        matching_logits = torch.logit(torch.clamp(teacher_probs, 1e-5, 1.0 - 1e-5))
+        kl_zero = losses.compute_kd_bernoulli_loss(
+            matching_logits, teacher_probs, mask, temperature=1.5
+        )
+        self.assertAlmostEqual(float(kl_zero.item()), 0.0, places=5)
+
+        # Perturbing masked-out beats must not change the KD loss.
+        perturbed_pad = matching_logits.clone()
+        perturbed_pad[0, 2:, :] = 5.0
+        kl_pad = losses.compute_kd_bernoulli_loss(
+            perturbed_pad, teacher_probs, mask, temperature=1.5
+        )
+        self.assertAlmostEqual(float(kl_pad.item()), 0.0, places=5)
+
+        student_logits = torch.zeros(
+            (1, 4, constants.N_SLOTS), dtype=torch.float32, requires_grad=True
+        )
+        kl_pos = losses.compute_kd_bernoulli_loss(
+            student_logits,
+            teacher_probs,
+            mask,
+            temperature=1.5,
+            grid_weights=losses.grid_importance_weights(),
+            normalize_by_valid_beats=True,
+        )
+        self.assertGreater(float(kl_pos.item()), 0.0)
+        kl_pos.backward()
+        assert student_logits.grad is not None
+        self.assertEqual(float(student_logits.grad[0, 2:].abs().sum().item()), 0.0)
+
+        with self.assertRaises(ValueError):
+            losses.compute_kd_bernoulli_loss(
+                student_logits.detach(), teacher_probs, mask, temperature=0.0
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

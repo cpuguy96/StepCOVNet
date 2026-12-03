@@ -260,6 +260,28 @@ class ItgptRunConfig(_DataclassConfigMixin):
             (``0`` disables early stopping).
         backup_every_epochs: Save ``backup/resume.pt`` every N epochs (``0``
             disables periodic per-epoch backup writes).
+        chart_density_loss_weight: Weight on masked chart expected-density
+            ``SmoothL1(beta=0.05)`` calibration loss (``0.0`` disables).
+        beat_count_loss_weight: Weight on masked per-beat expected step-count
+            ``SmoothL1(beta=0.25)`` calibration loss (``0.0`` disables).
+        soft_ece_loss_weight: Weight on differentiable Gaussian-kernel Soft-ECE
+            calibration loss over active slots (``0.0`` disables).
+        positive_only_smoothing: When True and ``label_smoothing > 0``, smooth
+            only positive targets (``1 -> 1 - eps``) while keeping negative
+            targets at ``0.0``.
+        subdiv_quarter_pos_weight: Multiplicative ``pos_weight`` override for
+            quarter-note slots ``[0]`` (``1.0`` disables).
+        subdiv_16th_off_pos_weight: Multiplicative ``pos_weight`` override for
+            16th off-beat slots ``[12, 36]`` (``1.0`` disables).
+        subdiv_24th_pos_weight: Multiplicative ``pos_weight`` override for
+            24th triplet slots ``[8, 16, 32, 40]`` (``1.0`` disables).
+        kd_teacher_probs_path: Optional ``.npz`` path containing cached teacher
+            slot probabilities keyed by ``(song_key, difficulty, meter)`` for
+            Stage-1 knowledge distillation.
+        kd_loss_weight: Weight on masked temperature-scaled Bernoulli KD KL
+            loss against ``kd_teacher_probs_path`` (``0.0`` disables).
+        kd_temperature: Distillation temperature ``T > 0`` applied to both
+            student logits and clamped teacher logits (default ``1.5``).
     """
 
     epoch: int = 8
@@ -296,6 +318,16 @@ class ItgptRunConfig(_DataclassConfigMixin):
     init_weights_path: str = ""
     early_stopping_patience: int = 0
     backup_every_epochs: int = 0
+    chart_density_loss_weight: float = 0.0
+    beat_count_loss_weight: float = 0.0
+    soft_ece_loss_weight: float = 0.0
+    positive_only_smoothing: bool = False
+    subdiv_quarter_pos_weight: float = 1.0
+    subdiv_16th_off_pos_weight: float = 1.0
+    subdiv_24th_pos_weight: float = 1.0
+    kd_teacher_probs_path: str = ""
+    kd_loss_weight: float = 0.0
+    kd_temperature: float = 1.5
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -350,6 +382,20 @@ class ItgptRunConfig(_DataclassConfigMixin):
         )
         _serde.require_ge("early_stopping_patience", self.early_stopping_patience, 0)
         _serde.require_ge("backup_every_epochs", self.backup_every_epochs, 0)
+        _serde.require_ge(
+            "chart_density_loss_weight", self.chart_density_loss_weight, 0.0
+        )
+        _serde.require_ge("beat_count_loss_weight", self.beat_count_loss_weight, 0.0)
+        _serde.require_ge("soft_ece_loss_weight", self.soft_ece_loss_weight, 0.0)
+        _serde.require_gt(
+            "subdiv_quarter_pos_weight", self.subdiv_quarter_pos_weight, 0.0
+        )
+        _serde.require_gt(
+            "subdiv_16th_off_pos_weight", self.subdiv_16th_off_pos_weight, 0.0
+        )
+        _serde.require_gt("subdiv_24th_pos_weight", self.subdiv_24th_pos_weight, 0.0)
+        _serde.require_ge("kd_loss_weight", self.kd_loss_weight, 0.0)
+        _serde.require_gt("kd_temperature", self.kd_temperature, 0.0)
 
 
 @dataclasses.dataclass

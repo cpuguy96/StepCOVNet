@@ -8,16 +8,18 @@ import random
 import shutil
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+import numpy as np
 import torch
 from torch import nn
 
 from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.itgpt import config, constants, datasets, evaluation, models
+from stepcovnet.ddcl import datasets as ddcl_datasets
+from stepcovnet.itgpt import config, constants, datasets, evaluation, losses, models
 
 ItgptPlacementLoss = models.ItgptPlacementLoss
 
@@ -215,6 +217,104 @@ def tensorboard_run_log_dir(callback_root_dir: str, model_name: str) -> pathlib.
     )
 
 
+def load_teacher_probs_bundle(
+    path: str | pathlib.Path,
+) -> dict[tuple[str, str, int], np.ndarray]:
+    """Load cached Stage-1 teacher probabilities from an ``.npz`` archive.
+
+    Supports the compact ``save_val_probs_npz`` schema (``onset_probs`` of shape
+    ``(total_beats, 48)`` plus ``n_beats`` / ``chart_offsets``) as well as
+    3D padded ``(n_charts, max_beats, 48)`` teacher caches, keyed by
+    ``(song_key, difficulty.lower(), meter)``.
+
+    Args:
+        path: Path to the cached teacher ``.npz`` file.
+
+    Returns:
+        Mapping from ``(song_key, difficulty.lower(), meter)`` to float16
+        arrays of shape ``(n_beats, 48)``.
+
+    Raises:
+        FileNotFoundError: If ``path`` does not exist.
+        ValueError: If required keys or shapes are invalid.
+    """
+    npz_path = pathlib.Path(path)
+    if not npz_path.is_file():
+        raise FileNotFoundError(f"kd_teacher_probs_path not found: {npz_path}")
+    with np.load(npz_path, allow_pickle=False) as data:
+        probs_key = (
+            "onset_probs"
+            if "onset_probs" in data
+            else ("probs" if "probs" in data else "")
+        )
+        if not probs_key:
+            raise ValueError(
+                f"Teacher bundle {npz_path} must contain 'onset_probs' or 'probs'"
+            )
+        for req_key in ("song_keys", "difficulties", "meters", "n_beats"):
+            if req_key not in data:
+                raise ValueError(
+                    f"Teacher bundle {npz_path} is missing required key {req_key!r}"
+                )
+        probs_raw = data[probs_key]
+        song_keys = data["song_keys"]
+        difficulties = data["difficulties"]
+        meters = data["meters"]
+        n_beats_arr = np.asarray(data["n_beats"], dtype=np.int64)
+        n_charts = int(n_beats_arr.shape[0])
+        bundle: dict[tuple[str, str, int], np.ndarray] = {}
+        if probs_raw.ndim == 2:
+            if "chart_offsets" in data:
+                offsets = np.asarray(data["chart_offsets"], dtype=np.int64)
+            else:
+                offsets = np.zeros(n_charts + 1, dtype=np.int64)
+                np.cumsum(n_beats_arr, out=offsets[1:])
+            for idx in range(n_charts):
+                start = int(offsets[idx])
+                end = int(offsets[idx + 1])
+                key = (
+                    str(song_keys[idx]),
+                    str(difficulties[idx]).strip().lower(),
+                    int(meters[idx]),
+                )
+                bundle[key] = np.asarray(probs_raw[start:end], dtype=np.float16)
+        elif probs_raw.ndim == 3:
+            for idx in range(n_charts):
+                n_b = int(n_beats_arr[idx])
+                key = (
+                    str(song_keys[idx]),
+                    str(difficulties[idx]).strip().lower(),
+                    int(meters[idx]),
+                )
+                bundle[key] = np.asarray(probs_raw[idx, :n_b], dtype=np.float16)
+        else:
+            raise ValueError(
+                f"Expected 2D or 3D teacher probabilities in {npz_path}, "
+                f"got shape {probs_raw.shape}"
+            )
+    return bundle
+
+
+def align_teacher_probs_to_charts(
+    charts: Sequence[ddcl_datasets.DdclChart],
+    bundle: Mapping[tuple[str, str, int], np.ndarray],
+) -> tuple[list[np.ndarray | None], int]:
+    """Align cached teacher probabilities with ``charts`` by ``(song_key, diff, meter)``."""
+    aligned: list[np.ndarray | None] = []
+    matched = 0
+    for chart in charts:
+        key = (
+            str(chart.song_key),
+            str(chart.difficulty).strip().lower(),
+            int(chart.meter),
+        )
+        t_arr = bundle.get(key)
+        if t_arr is not None:
+            matched += 1
+        aligned.append(t_arr)
+    return aligned, matched
+
+
 def _move_batch(
     batch: tuple[Any, ...],
     device: torch.device,
@@ -262,23 +362,55 @@ def _apply_silence_negative_aug_with_holds(
     prob: float,
     *,
     real_beat_counts: Sequence[int] | None = None,
+    teacher_probs: torch.Tensor | None = None,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor | None]:
     """Apply silence-negative augmentation and mirror zeroed beats to ``hold_slots``."""
+    updated, new_slots, new_hold, _ = _apply_silence_negative_aug_impl(
+        inputs,
+        slots,
+        hold_slots,
+        mask,
+        rng,
+        prob,
+        real_beat_counts=real_beat_counts,
+        teacher_probs=teacher_probs,
+    )
+    return updated, new_slots, new_hold
+
+
+def _apply_silence_negative_aug_impl(
+    inputs: dict[str, torch.Tensor],
+    slots: torch.Tensor,
+    hold_slots: torch.Tensor | None,
+    mask: torch.Tensor,
+    rng: random.Random,
+    prob: float,
+    *,
+    real_beat_counts: Sequence[int] | None = None,
+    teacher_probs: torch.Tensor | None = None,
+) -> tuple[
+    dict[str, torch.Tensor],
+    torch.Tensor,
+    torch.Tensor | None,
+    torch.Tensor | None,
+]:
+    """Apply silence-negative augmentation and optionally mirror to ``teacher_probs``."""
     if prob <= 0.0:
-        return inputs, slots, hold_slots
+        return inputs, slots, hold_slots, teacher_probs
     batch_size = int(mask.shape[0])
     if batch_size == 1:
         if rng.random() >= prob:
-            return inputs, slots, hold_slots
+            return inputs, slots, hold_slots, teacher_probs
         selected_indices = [0]
     else:
         selected_indices = [b for b in range(batch_size) if rng.random() < prob]
         if not selected_indices:
-            return inputs, slots, hold_slots
+            return inputs, slots, hold_slots, teacher_probs
 
     audio = inputs["audio"].clone()
     new_slots = slots.clone()
     new_hold = hold_slots.clone() if hold_slots is not None else None
+    new_teacher = teacher_probs.clone() if teacher_probs is not None else None
     beat_act = inputs["beat_act"].clone() if "beat_act" in inputs else None
     for b_idx in selected_indices:
         n_real = (
@@ -291,6 +423,8 @@ def _apply_silence_negative_aug_with_holds(
             new_slots[b_idx].zero_()
             if new_hold is not None:
                 new_hold[b_idx].zero_()
+            if new_teacher is not None:
+                new_teacher[b_idx].zero_()
             if beat_act is not None:
                 beat_act[b_idx].zero_()
         else:
@@ -301,12 +435,14 @@ def _apply_silence_negative_aug_with_holds(
             new_slots[b_idx, start : start + span_len].zero_()
             if new_hold is not None:
                 new_hold[b_idx, start : start + span_len].zero_()
+            if new_teacher is not None:
+                new_teacher[b_idx, start : start + span_len].zero_()
             if beat_act is not None:
                 beat_act[b_idx, start : start + span_len].zero_()
     updated = {**inputs, "audio": audio}
     if beat_act is not None:
         updated["beat_act"] = beat_act
-    return updated, new_slots, new_hold
+    return updated, new_slots, new_hold, new_teacher
 
 
 def _apply_silence_negative_aug(
@@ -661,6 +797,13 @@ def train_placement(
         dice_loss_weight=experiment.run.dice_loss_weight,
         bce_pos_weight=experiment.run.bce_pos_weight,
         dice_slot_scope=experiment.run.dice_slot_scope,
+        positive_only_smoothing=experiment.run.positive_only_smoothing,
+        chart_density_loss_weight=experiment.run.chart_density_loss_weight,
+        beat_count_loss_weight=experiment.run.beat_count_loss_weight,
+        soft_ece_loss_weight=experiment.run.soft_ece_loss_weight,
+        subdiv_quarter_pos_weight=experiment.run.subdiv_quarter_pos_weight,
+        subdiv_16th_off_pos_weight=experiment.run.subdiv_16th_off_pos_weight,
+        subdiv_24th_pos_weight=experiment.run.subdiv_24th_pos_weight,
     ).to(target_device)
     optimizer = build_optimizer(raw_model, experiment.run)
     ema = (
@@ -712,6 +855,30 @@ def train_placement(
         experiment.dataset.lazy_mert_cache_size,
     )
 
+    kd_weight = float(experiment.run.kd_loss_weight)
+    kd_temperature = float(experiment.run.kd_temperature)
+    teacher_probs_per_chart: list[np.ndarray | None] | None = None
+    if kd_weight > 0.0:
+        if not experiment.run.kd_teacher_probs_path:
+            raise ValueError(
+                "kd_teacher_probs_path must be non-empty when kd_loss_weight > 0"
+            )
+        teacher_bundle = load_teacher_probs_bundle(experiment.run.kd_teacher_probs_path)
+        teacher_probs_per_chart, matched_kd = align_teacher_probs_to_charts(
+            train_charts, teacher_bundle
+        )
+        if matched_kd == 0:
+            raise ValueError(
+                "No training charts matched kd_teacher_probs_path: "
+                f"{experiment.run.kd_teacher_probs_path}"
+            )
+        print(
+            f"Loaded Stage-1 KD teacher bundle: matched {matched_kd}/"
+            f"{len(train_charts)} train charts "
+            f"(T={kd_temperature}, weight={kd_weight})",
+            flush=True,
+        )
+
     train_iter = iter(
         datasets.build_dataloader(
             train_charts,
@@ -723,6 +890,7 @@ def train_placement(
             difficulty_source=experiment.dataset.difficulty_source,
             include_hold_targets=use_hold_event,
             pad_buckets=tpu_pad_buckets,
+            teacher_probs_per_chart=teacher_probs_per_chart,
         )
     )
     val_loader = datasets.build_dataloader(
@@ -756,6 +924,8 @@ def train_placement(
         batch_slots: torch.Tensor,
         batch_mask: torch.Tensor,
         batch_hold_slots: torch.Tensor | None,
+        batch_teacher_probs: torch.Tensor | None = None,
+        batch_teacher_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         step_loss = criterion(logits_x, batch_slots, batch_mask)
         if (
@@ -788,6 +958,20 @@ def train_placement(
                 dice_weight=hold_event_dice_weight,
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
             )
+        if (
+            kd_weight > 0.0
+            and batch_teacher_probs is not None
+            and batch_teacher_mask is not None
+        ):
+            grid_w_kd: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
+            step_loss = step_loss + kd_weight * losses.compute_kd_bernoulli_loss(
+                logits_x,
+                batch_teacher_probs,
+                batch_teacher_mask,
+                temperature=kd_temperature,
+                grid_weights=grid_w_kd,
+                normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+            )
         return step_loss
 
     try:
@@ -817,18 +1001,36 @@ def train_placement(
                     if silence_neg_prob > 0.0
                     else None
                 )
+                raw_teacher_probs = raw_batch[0].pop("_teacher_probs", None)
+                raw_teacher_mask = raw_batch[0].pop("_teacher_mask", None)
                 inputs, slots, mask, hold_slots = _move_batch(
                     raw_batch, target_device, audio_dtype=audio_dtype
                 )
+                non_blocking_kd = target_device.type == "cuda"
+                teacher_probs = (
+                    raw_teacher_probs.to(
+                        target_device, non_blocking=non_blocking_kd
+                    ).float()
+                    if raw_teacher_probs is not None
+                    else None
+                )
+                teacher_mask = (
+                    raw_teacher_mask.to(target_device, non_blocking=non_blocking_kd)
+                    if raw_teacher_mask is not None
+                    else None
+                )
                 if silence_neg_prob > 0.0:
-                    inputs, slots, hold_slots = _apply_silence_negative_aug_with_holds(
-                        inputs,
-                        slots,
-                        hold_slots,
-                        mask,
-                        silence_rng,
-                        silence_neg_prob,
-                        real_beat_counts=real_beat_counts,
+                    inputs, slots, hold_slots, teacher_probs = (
+                        _apply_silence_negative_aug_impl(
+                            inputs,
+                            slots,
+                            hold_slots,
+                            mask,
+                            silence_rng,
+                            silence_neg_prob,
+                            real_beat_counts=real_beat_counts,
+                            teacher_probs=teacher_probs,
+                        )
                     )
 
                 with runtime.autocast_context(target_device, amp_dtype):
@@ -856,10 +1058,22 @@ def train_placement(
                             logits1, logits2 = logits_pair.chunk(2, dim=0)
                             aux1_d = aux2_d = None
                         loss1 = _loss_from_outputs(
-                            logits1, aux1_d, slots, mask, hold_slots
+                            logits1,
+                            aux1_d,
+                            slots,
+                            mask,
+                            hold_slots,
+                            teacher_probs,
+                            teacher_mask,
                         )
                         loss2 = _loss_from_outputs(
-                            logits2, aux2_d, slots, mask, hold_slots
+                            logits2,
+                            aux2_d,
+                            slots,
+                            mask,
+                            hold_slots,
+                            teacher_probs,
+                            teacher_mask,
                         )
                         grid_w_kl: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
                         kl_loss = models.compute_bernoulli_rdrop_kl(
@@ -873,11 +1087,25 @@ def train_placement(
                     elif use_aux_forward:
                         logits1, aux1 = forward_aux_fn(inputs)
                         loss = _loss_from_outputs(
-                            logits1, aux1, slots, mask, hold_slots
+                            logits1,
+                            aux1,
+                            slots,
+                            mask,
+                            hold_slots,
+                            teacher_probs,
+                            teacher_mask,
                         )
                     else:
                         logits1 = forward_logits_fn(inputs)
-                        loss = criterion(logits1, slots, mask)
+                        loss = _loss_from_outputs(
+                            logits1,
+                            None,
+                            slots,
+                            mask,
+                            hold_slots,
+                            teacher_probs,
+                            teacher_mask,
+                        )
 
                 train_loss_accum = train_loss_accum + loss.detach().float()
                 scaled_loss = loss / float(grad_accum)

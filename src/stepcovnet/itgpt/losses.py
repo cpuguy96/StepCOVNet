@@ -33,6 +33,218 @@ def grid_importance_weights(
     return torch.tensor(weights, dtype=torch.float32, device=device)
 
 
+def subdivision_pos_weights(
+    bce_pos_weight: float = 1.0,
+    *,
+    quarter_pos_weight: float = 1.0,
+    off16_pos_weight: float = 1.0,
+    triplet24_pos_weight: float = 1.0,
+    n_slots: int = constants.N_SLOTS,
+    device: torch.device | None = None,
+) -> torch.Tensor:
+    """Build per-slot BCE ``pos_weight`` vector with subdivision multipliers.
+
+    Args:
+        bce_pos_weight: Base positive class weight applied to all slots.
+        quarter_pos_weight: Multiplicative override for quarter slots ``[0]``.
+        off16_pos_weight: Multiplicative override for 16th off-beat slots
+            ``[12, 36]``.
+        triplet24_pos_weight: Multiplicative override for 24th triplet slots
+            ``[8, 16, 32, 40]``.
+        n_slots: Slot count (default 48).
+        device: Optional target device.
+
+    Returns:
+        Float32 tensor of shape ``(n_slots,)``.
+    """
+    weights = torch.full(
+        (n_slots,), float(bce_pos_weight), dtype=torch.float32, device=device
+    )
+    if n_slots > 0 and float(quarter_pos_weight) != 1.0:
+        weights[0] = weights[0] * float(quarter_pos_weight)
+    if float(off16_pos_weight) != 1.0:
+        for idx in (12, 36):
+            if idx < n_slots:
+                weights[idx] = weights[idx] * float(off16_pos_weight)
+    if float(triplet24_pos_weight) != 1.0:
+        for idx in constants.INDICES_24TH:
+            if idx < n_slots:
+                weights[idx] = weights[idx] * float(triplet24_pos_weight)
+    return weights
+
+
+def compute_chart_density_loss(
+    probs: torch.Tensor,
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    beta: float = 0.05,
+) -> torch.Tensor:
+    """Compute masked chart-level expected density ``SmoothL1`` loss.
+
+    Compares ``sum(p * mask) / T_valid`` vs ``sum(y * mask) / T_valid`` per
+    chart to calibrate coarse chart-level step density.
+
+    Args:
+        probs: Predicted slot probabilities ``(B, T, 48)``.
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+        beta: SmoothL1 transition threshold (default ``0.05``).
+
+    Returns:
+        Scalar float32 calibration loss.
+    """
+    mask_fp32 = beat_mask.float()
+    m3 = mask_fp32.unsqueeze(-1)
+    valid_beats = torch.clamp(mask_fp32.sum(dim=1), min=1.0)
+    pred_density = (probs.float() * m3).sum(dim=(1, 2)) / valid_beats
+    true_density = (targets.float() * m3).sum(dim=(1, 2)) / valid_beats
+    return nn_func.smooth_l1_loss(pred_density, true_density, beta=float(beta))
+
+
+def compute_beat_count_loss(
+    probs: torch.Tensor,
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    beta: float = 0.25,
+) -> torch.Tensor:
+    """Compute masked per-beat expected step count ``SmoothL1`` loss.
+
+    Compares ``sum_slots(p)`` vs ``sum_slots(y)`` on each valid beat.
+
+    Args:
+        probs: Predicted slot probabilities ``(B, T, 48)``.
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+        beta: SmoothL1 transition threshold (default ``0.25``).
+
+    Returns:
+        Scalar float32 per-beat calibration loss averaged over valid beats.
+    """
+    mask_fp32 = beat_mask.float()
+    pred_count = probs.float().sum(dim=-1)
+    true_count = targets.float().sum(dim=-1)
+    per_beat = (
+        nn_func.smooth_l1_loss(
+            pred_count, true_count, beta=float(beta), reduction="none"
+        )
+        * mask_fp32
+    )
+    return per_beat.sum() / torch.clamp(mask_fp32.sum(), min=1.0)
+
+
+def compute_soft_ece_loss(
+    probs: torch.Tensor,
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    bin_centers: torch.Tensor | None = None,
+    sigma: float = 0.08,
+    active_prob_threshold: float = 0.05,
+) -> torch.Tensor:
+    """Compute differentiable Gaussian-kernel Soft-ECE over active slots.
+
+    Evaluates soft bin calibration over slots where ``(p >= 0.05) | (y >= 0.5)``
+    within valid beats using static tensor shapes (TPU/XLA safe) and detached
+    bin-mass denominators so gradients only pull predicted probabilities toward
+    empirical accuracy.
+
+    Args:
+        probs: Predicted slot probabilities ``(B, T, 48)``.
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+        bin_centers: Optional 1D bin center tensor (defaults to 8 centers in
+            ``[0.15, 0.85]``).
+        sigma: Gaussian kernel bandwidth (default ``0.08``).
+        active_prob_threshold: Minimum predicted probability for inclusion when
+            target is 0 (default ``0.05``).
+
+    Returns:
+        Scalar float32 Soft-ECE calibration loss.
+    """
+    p_fp32 = probs.float()
+    y_fp32 = targets.float()
+    m3 = beat_mask.float().unsqueeze(-1)
+    act_mask = (
+        ((p_fp32.detach() >= float(active_prob_threshold)) | (y_fp32 >= 0.5))
+        & (m3 > 0.5)
+    ).float()
+    centers = (
+        torch.linspace(0.15, 0.85, 8, dtype=torch.float32, device=p_fp32.device)
+        if bin_centers is None
+        else bin_centers.to(device=p_fp32.device, dtype=torch.float32)
+    )
+    p_flat = p_fp32.reshape(-1, 1)
+    y_flat = y_fp32.reshape(-1, 1)
+    m_flat = act_mask.reshape(-1, 1)
+    inv_two_var = 1.0 / (2.0 * float(sigma) * float(sigma))
+    w = (
+        torch.softmax(-((p_flat - centers.view(1, -1)) ** 2) * inv_two_var, dim=-1)
+        * m_flat
+    )
+    w_sum = w.sum(dim=0)
+    w_sum_det = torch.clamp(w_sum.detach(), min=1e-4)
+    bin_weights = w_sum.detach() / torch.clamp(w_sum.detach().sum(), min=1.0)
+    bin_prob = (w * p_flat).sum(dim=0) / w_sum_det
+    bin_acc = (w * y_flat).sum(dim=0) / w_sum_det
+    return torch.sum(bin_weights * torch.abs(bin_prob - bin_acc))
+
+
+def compute_kd_bernoulli_loss(
+    logits: torch.Tensor,
+    teacher_probs: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    temperature: float = 1.5,
+    grid_weights: torch.Tensor | None = None,
+    normalize_by_valid_beats: bool = False,
+) -> torch.Tensor:
+    """Compute masked temperature-scaled Bernoulli KD KL divergence.
+
+    Computes ``T^2 * KL_bernoulli(logits / T, teacher_probs_temp)`` where
+    ``teacher_probs_temp = sigmoid(logit(clamp(p_t, 1e-5, 1-1e-5)) / T)``.
+
+    Args:
+        logits: Student raw slot logits ``(B, T, 48)``.
+        teacher_probs: Cached teacher slot probabilities ``(B, T, 48)``.
+        beat_mask: Valid-beat mask ``(B, T)`` with 1 on beats carrying teacher
+            targets.
+        temperature: Distillation temperature ``T > 0`` (default ``1.5``).
+        grid_weights: Optional per-slot importance weights ``(48,)``.
+        normalize_by_valid_beats: Average over ``beat_mask.sum()`` when True,
+            else over all padded beats.
+
+    Returns:
+        Scalar float32 KD KL loss tensor.
+
+    Raises:
+        ValueError: If ``temperature`` is not positive.
+    """
+    tau = float(temperature)
+    if tau <= 0.0:
+        raise ValueError(f"temperature must be positive, got {temperature}")
+    z_s = logits.float() / tau
+    p_t = torch.clamp(teacher_probs.float(), 1e-5, 1.0 - 1e-5)
+    q = torch.sigmoid(torch.logit(p_t) / tau)
+    log_q = torch.log(torch.clamp(q, 1e-7, 1.0))
+    log_1mq = torch.log(torch.clamp(1.0 - q, 1e-7, 1.0))
+    kl = q * (log_q - nn_func.logsigmoid(z_s)) + (1.0 - q) * (
+        log_1mq - nn_func.logsigmoid(-z_s)
+    )
+    if grid_weights is not None:
+        per_beat = torch.mean(
+            kl * grid_weights.to(device=z_s.device, dtype=torch.float32), dim=-1
+        )
+    else:
+        per_beat = torch.mean(kl, dim=-1)
+    masked = per_beat * beat_mask.float() * (tau * tau)
+    if normalize_by_valid_beats:
+        denom = torch.clamp(beat_mask.float().sum(), min=1.0)
+        return masked.sum() / denom
+    return masked.mean()
+
+
 def compute_beat_aux_loss(
     beat_active_logit: torch.Tensor,
     beat_count_pred: torch.Tensor,
@@ -70,13 +282,14 @@ def compute_beat_aux_loss(
 
 
 class ItgptPlacementLoss(nn.Module):
-    """Masked grid-weighted slot BCE-with-logits with optional smoothing and Dice.
+    """Masked grid-weighted slot BCE-with-logits with smoothing, Dice, and calibration.
 
     Takes raw float32 logits for numerical stability under mixed precision.
 
     Args:
         label_smoothing: Binary label smoothing factor in ``[0, 1)`` mapping
-            targets ``y -> y * (1 - eps) + 0.5 * eps`` (default ``0.0``).
+            targets ``y -> y * (1 - eps) + 0.5 * eps`` (or ``y * (1 - eps)``
+            when ``positive_only_smoothing=True``; default ``0.0``).
         dice_loss_weight: Non-negative weight for an additive masked soft-Dice
             term computed on ``sigmoid(logits)`` and raw binary targets over
             real beats (``0.0`` disables).
@@ -90,11 +303,25 @@ class ItgptPlacementLoss(nn.Module):
         normalize_by_valid_beats: If True, divide masked beat losses by the
             number of real beats (``mask.sum()``). If False, divide by the
             total padded beat count (mean over batch and beat axes).
+        positive_only_smoothing: When True and ``label_smoothing > 0``, smooth
+            only positive targets (``1 -> 1 - eps``) while keeping ``0 -> 0.0``.
+        chart_density_loss_weight: Weight on masked chart expected-density
+            ``SmoothL1(beta=0.05)`` loss (``0.0`` disables).
+        beat_count_loss_weight: Weight on masked per-beat expected step count
+            ``SmoothL1(beta=0.25)`` loss (``0.0`` disables).
+        soft_ece_loss_weight: Weight on differentiable Gaussian-kernel Soft-ECE
+            calibration loss (``0.0`` disables).
+        subdiv_quarter_pos_weight: Multiplicative ``pos_weight`` override for
+            quarter slots ``[0]`` (``1.0`` disables).
+        subdiv_16th_off_pos_weight: Multiplicative ``pos_weight`` override for
+            16th off-beat slots ``[12, 36]`` (``1.0`` disables).
+        subdiv_24th_pos_weight: Multiplicative ``pos_weight`` override for
+            24th triplet slots ``[8, 16, 32, 40]`` (``1.0`` disables).
 
     Raises:
-        ValueError: If ``label_smoothing`` is outside ``[0, 1)``,
-            ``dice_loss_weight`` is negative, ``bce_pos_weight`` is not
-            positive, or ``dice_slot_scope`` is invalid.
+        ValueError: If ``label_smoothing`` is outside ``[0, 1)``, weights are
+            negative, ``pos_weight`` overrides are not positive, or
+            ``dice_slot_scope`` is invalid.
     """
 
     def __init__(
@@ -105,6 +332,13 @@ class ItgptPlacementLoss(nn.Module):
         *,
         dice_slot_scope: str = constants.DICE_SLOT_SCOPE_ALL,
         normalize_by_valid_beats: bool = False,
+        positive_only_smoothing: bool = False,
+        chart_density_loss_weight: float = 0.0,
+        beat_count_loss_weight: float = 0.0,
+        soft_ece_loss_weight: float = 0.0,
+        subdiv_quarter_pos_weight: float = 1.0,
+        subdiv_16th_off_pos_weight: float = 1.0,
+        subdiv_24th_pos_weight: float = 1.0,
     ) -> None:
         super().__init__()
         if not 0.0 <= float(label_smoothing) < 1.0:
@@ -120,14 +354,58 @@ class ItgptPlacementLoss(nn.Module):
                 f"dice_slot_scope must be one of {constants.DICE_SLOT_SCOPES}, "
                 f"got {dice_slot_scope!r}"
             )
+        for name, val in (
+            ("chart_density_loss_weight", chart_density_loss_weight),
+            ("beat_count_loss_weight", beat_count_loss_weight),
+            ("soft_ece_loss_weight", soft_ece_loss_weight),
+        ):
+            if float(val) < 0.0:
+                raise ValueError(f"{name} must be >= 0, got {val}")
+        for name, val in (
+            ("subdiv_quarter_pos_weight", subdiv_quarter_pos_weight),
+            ("subdiv_16th_off_pos_weight", subdiv_16th_off_pos_weight),
+            ("subdiv_24th_pos_weight", subdiv_24th_pos_weight),
+        ):
+            if float(val) <= 0.0:
+                raise ValueError(f"{name} must be positive, got {val}")
+
         self.label_smoothing = float(label_smoothing)
         self.dice_loss_weight = float(dice_loss_weight)
         self.bce_pos_weight = float(bce_pos_weight)
         self.dice_slot_scope = str(dice_slot_scope)
         self.normalize_by_valid_beats = bool(normalize_by_valid_beats)
+        self.positive_only_smoothing = bool(positive_only_smoothing)
+        self.chart_density_loss_weight = float(chart_density_loss_weight)
+        self.beat_count_loss_weight = float(beat_count_loss_weight)
+        self.soft_ece_loss_weight = float(soft_ece_loss_weight)
+        self.subdiv_quarter_pos_weight = float(subdiv_quarter_pos_weight)
+        self.subdiv_16th_off_pos_weight = float(subdiv_16th_off_pos_weight)
+        self.subdiv_24th_pos_weight = float(subdiv_24th_pos_weight)
+        self._use_pos_weight = (
+            self.bce_pos_weight != 1.0
+            or self.subdiv_quarter_pos_weight != 1.0
+            or self.subdiv_16th_off_pos_weight != 1.0
+            or self.subdiv_24th_pos_weight != 1.0
+        )
+
         self.register_buffer(
             "grid_weights",
             grid_importance_weights(),
+            persistent=False,
+        )
+        self.register_buffer(
+            "slot_pos_weights",
+            subdivision_pos_weights(
+                self.bce_pos_weight,
+                quarter_pos_weight=self.subdiv_quarter_pos_weight,
+                off16_pos_weight=self.subdiv_16th_off_pos_weight,
+                triplet24_pos_weight=self.subdiv_24th_pos_weight,
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
+            "soft_ece_centers",
+            torch.linspace(0.15, 0.85, 8, dtype=torch.float32),
             persistent=False,
         )
         if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
@@ -144,7 +422,7 @@ class ItgptPlacementLoss(nn.Module):
         targets: torch.Tensor,
         beat_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """Compute scalar masked slot-weighted BCE loss plus optional soft Dice.
+        """Compute scalar masked slot-weighted BCE plus Dice and calibration terms.
 
         Args:
             logits: Raw logits ``(batch, beats, 48)``.
@@ -158,17 +436,17 @@ class ItgptPlacementLoss(nn.Module):
         raw_targets_fp32 = targets.float()
         targets_fp32 = raw_targets_fp32
         if self.label_smoothing > 0.0:
-            targets_fp32 = (
-                raw_targets_fp32 * (1.0 - self.label_smoothing)
-                + 0.5 * self.label_smoothing
-            )
+            if self.positive_only_smoothing:
+                targets_fp32 = raw_targets_fp32 * (1.0 - self.label_smoothing)
+            else:
+                targets_fp32 = (
+                    raw_targets_fp32 * (1.0 - self.label_smoothing)
+                    + 0.5 * self.label_smoothing
+                )
         mask_fp32 = beat_mask.float()
+        slot_pos_weights: torch.Tensor = self.slot_pos_weights  # type: ignore[assignment]
         pos_weight = (
-            torch.tensor(
-                self.bce_pos_weight, dtype=torch.float32, device=logits_fp32.device
-            )
-            if self.bce_pos_weight != 1.0
-            else None
+            slot_pos_weights.to(logits_fp32.device) if self._use_pos_weight else None
         )
         per_slot = nn_func.binary_cross_entropy_with_logits(
             logits_fp32,
@@ -181,31 +459,57 @@ class ItgptPlacementLoss(nn.Module):
         masked = per_beat * mask_fp32
         if self.normalize_by_valid_beats:
             denom = torch.clamp(mask_fp32.sum(), min=1.0)
-            bce_loss = masked.sum() / denom
+            total_loss = masked.sum() / denom
         else:
-            bce_loss = masked.mean()
-        if self.dice_loss_weight == 0.0:
-            return bce_loss
-        dice_probs = torch.sigmoid(logits_fp32)
-        dice_slot_mask: torch.Tensor = self.dice_slot_mask  # type: ignore[assignment]
-        slot_mask = mask_fp32.unsqueeze(-1) * dice_slot_mask.to(logits_fp32.device)
-        masked_probs = dice_probs * slot_mask
-        masked_targets = raw_targets_fp32 * slot_mask
-        if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
-            target_sum = torch.sum(masked_targets)
-            smooth = 1.0
-            intersection = torch.sum(masked_probs * masked_targets)
-            dice_denom = torch.sum(masked_probs) + target_sum + smooth
-            raw_dice = 1.0 - (2.0 * intersection + smooth) / dice_denom
-            dice_loss = torch.where(
-                target_sum > 0.0, raw_dice, torch.zeros_like(raw_dice)
+            total_loss = masked.mean()
+
+        needs_probs = (
+            self.dice_loss_weight > 0.0
+            or self.chart_density_loss_weight > 0.0
+            or self.beat_count_loss_weight > 0.0
+            or self.soft_ece_loss_weight > 0.0
+        )
+        if not needs_probs:
+            return total_loss
+
+        probs = torch.sigmoid(logits_fp32)
+        if self.dice_loss_weight > 0.0:
+            dice_slot_mask: torch.Tensor = self.dice_slot_mask  # type: ignore[assignment]
+            slot_mask = mask_fp32.unsqueeze(-1) * dice_slot_mask.to(logits_fp32.device)
+            masked_probs = probs * slot_mask
+            masked_targets = raw_targets_fp32 * slot_mask
+            if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
+                target_sum = torch.sum(masked_targets)
+                smooth = 1.0
+                intersection = torch.sum(masked_probs * masked_targets)
+                dice_denom = torch.sum(masked_probs) + target_sum + smooth
+                raw_dice = 1.0 - (2.0 * intersection + smooth) / dice_denom
+                dice_loss = torch.where(
+                    target_sum > 0.0, raw_dice, torch.zeros_like(raw_dice)
+                )
+            else:
+                eps = 1e-6
+                intersection = torch.sum(masked_probs * masked_targets)
+                dice_denom = torch.sum(masked_probs) + torch.sum(masked_targets) + eps
+                dice_loss = 1.0 - (2.0 * intersection + eps) / dice_denom
+            total_loss = total_loss + self.dice_loss_weight * dice_loss
+
+        if self.chart_density_loss_weight > 0.0:
+            total_loss = total_loss + self.chart_density_loss_weight * (
+                compute_chart_density_loss(probs, raw_targets_fp32, mask_fp32)
             )
-            return bce_loss + self.dice_loss_weight * dice_loss
-        eps = 1e-6
-        intersection = torch.sum(masked_probs * masked_targets)
-        dice_denom = torch.sum(masked_probs) + torch.sum(masked_targets) + eps
-        dice_loss = 1.0 - (2.0 * intersection + eps) / dice_denom
-        return bce_loss + self.dice_loss_weight * dice_loss
+        if self.beat_count_loss_weight > 0.0:
+            total_loss = total_loss + self.beat_count_loss_weight * (
+                compute_beat_count_loss(probs, raw_targets_fp32, mask_fp32)
+            )
+        if self.soft_ece_loss_weight > 0.0:
+            centers: torch.Tensor = self.soft_ece_centers  # type: ignore[assignment]
+            total_loss = total_loss + self.soft_ece_loss_weight * (
+                compute_soft_ece_loss(
+                    probs, raw_targets_fp32, mask_fp32, bin_centers=centers
+                )
+            )
+        return total_loss
 
 
 def compute_bernoulli_rdrop_kl(

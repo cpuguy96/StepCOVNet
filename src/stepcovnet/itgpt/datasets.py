@@ -77,6 +77,7 @@ def _pack_charts_numpy(
     pad_buckets: Sequence[int] | None = None,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
+    teacher_probs: Sequence[np.ndarray | None] | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into padded NumPy batch arrays.
 
@@ -90,6 +91,10 @@ def _pack_charts_numpy(
         raise ValueError(
             "difficulty_source must be one of "
             f"{constants.DIFFICULTY_SOURCES}, got {difficulty_source!r}"
+        )
+    if teacher_probs is not None and len(teacher_probs) != len(charts):
+        raise ValueError(
+            f"teacher_probs length ({len(teacher_probs)}) != charts length ({len(charts)})"
         )
     batch_size = len(charts)
     padded = (
@@ -126,6 +131,16 @@ def _pack_charts_numpy(
         if include_hold_targets
         else None
     )
+    teacher_arr: np.ndarray | None = (
+        np.zeros((batch_size, padded, constants.N_SLOTS), dtype=np.float16)
+        if teacher_probs is not None
+        else None
+    )
+    teacher_mask: np.ndarray | None = (
+        np.zeros((batch_size, padded), dtype=np.float32)
+        if teacher_probs is not None
+        else None
+    )
 
     for idx, (chart, beat_audio) in enumerate(zip(charts, beat_audios, strict=True)):
         usable = min(chart.n_beats, padded)
@@ -150,6 +165,18 @@ def _pack_charts_numpy(
                 hold_slots[idx, :usable, :, 0] = chart.hold_start_slots[:usable]
             if chart.hold_end_slots is not None:
                 hold_slots[idx, :usable, :, 1] = chart.hold_end_slots[:usable]
+        if (
+            teacher_arr is not None
+            and teacher_mask is not None
+            and teacher_probs is not None
+            and usable > 0
+        ):
+            t_prob = teacher_probs[idx]
+            if t_prob is not None:
+                n_t = min(usable, int(t_prob.shape[0]))
+                if n_t > 0:
+                    teacher_arr[idx, :n_t] = t_prob[:n_t]
+                    teacher_mask[idx, :n_t] = 1.0
 
     inputs: dict[str, np.ndarray] = {
         "audio": audio,
@@ -159,6 +186,9 @@ def _pack_charts_numpy(
     }
     if beat_act is not None:
         inputs["beat_act"] = beat_act
+    if teacher_arr is not None and teacher_mask is not None:
+        inputs["_teacher_probs"] = teacher_arr
+        inputs["_teacher_mask"] = teacher_mask
     if hold_slots is not None:
         return inputs, slots, mask, hold_slots
     return inputs, slots, mask
@@ -270,6 +300,7 @@ def pack_charts_tensors(
     pad_buckets: Sequence[int] | None = None,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
+    teacher_probs: Sequence[np.ndarray | None] | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into PyTorch tensors with leading batch axis ``B``.
 
@@ -285,6 +316,8 @@ def pack_charts_tensors(
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
         include_hold_targets: When True, include ``hold_slots`` as 4th element.
+        teacher_probs: Optional per-chart teacher slot probabilities aligned
+            with ``charts``.
 
     Returns:
         ``(inputs, slots, beat_mask)`` (or 4-tuple with ``hold_slots``) as
@@ -297,6 +330,7 @@ def pack_charts_tensors(
         pad_buckets=pad_buckets,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
+        teacher_probs=teacher_probs,
     )
     inputs_np = packed[0]
     inputs_t = {key: torch.from_numpy(val) for key, val in inputs_np.items()}
@@ -318,6 +352,7 @@ def pack_chart_tensors(
     include_hold_targets: bool = False,
     pad_buckets: Sequence[int] | None = None,
     padded_beats: int | None = None,
+    teacher_probs: np.ndarray | None = None,
 ) -> tuple[Any, ...]:
     """Pack one chart into PyTorch tensors with leading batch axis 1.
 
@@ -333,6 +368,7 @@ def pack_chart_tensors(
         include_hold_targets: When True, include ``hold_slots`` as 4th element.
         pad_buckets: Optional static pad bucket lengths.
         padded_beats: Optional explicit padded length override.
+        teacher_probs: Optional cached teacher probabilities for ``chart``.
 
     Returns:
         ``(inputs, slots, beat_mask)`` (or 4-tuple with ``hold_slots``) as
@@ -345,6 +381,7 @@ def pack_chart_tensors(
         pad_buckets=pad_buckets,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
+        teacher_probs=[teacher_probs] if teacher_probs is not None else None,
     )
 
 
@@ -367,9 +404,12 @@ class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
             ``"density"``).
         include_hold_targets: Include ``hold_slots`` 4th tensor per batch.
         pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
+        teacher_probs_per_chart: Optional sequence aligned with ``charts``
+            holding per-chart cached teacher probabilities for Stage-1 KD.
 
     Raises:
-        ValueError: If ``charts`` is empty, ``batch_size < 1``, or
+        ValueError: If ``charts`` is empty, ``batch_size < 1``,
+            ``teacher_probs_per_chart`` length mismatches ``charts``, or
             ``difficulty_source`` is invalid.
     """
 
@@ -383,6 +423,7 @@ class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
         difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
         include_hold_targets: bool = False,
         pad_buckets: Sequence[int] | None = None,
+        teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
     ) -> None:
         super().__init__()
         if not charts:
@@ -394,6 +435,13 @@ class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
                 "difficulty_source must be one of "
                 f"{constants.DIFFICULTY_SOURCES}, got {difficulty_source!r}"
             )
+        if teacher_probs_per_chart is not None and len(teacher_probs_per_chart) != len(
+            charts
+        ):
+            raise ValueError(
+                f"teacher_probs_per_chart length ({len(teacher_probs_per_chart)}) "
+                f"!= charts length ({len(charts)})"
+            )
         self.charts = charts
         self.max_beats = int(max_beats)
         self.seed = int(seed)
@@ -401,6 +449,11 @@ class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
         self.difficulty_source = str(difficulty_source)
         self.include_hold_targets = bool(include_hold_targets)
         self.pad_buckets = tuple(int(b) for b in pad_buckets) if pad_buckets else None
+        self.teacher_probs_per_chart = (
+            list(teacher_probs_per_chart)
+            if teacher_probs_per_chart is not None
+            else None
+        )
         self._padded_lengths = [
             pad_length(chart.n_beats, self.max_beats, pad_buckets=self.pad_buckets)
             for chart in self.charts
@@ -435,13 +488,20 @@ class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
         n_charts = len(self.charts)
         if self.batch_size == 1:
             while True:
-                chart = self.charts[int(rng.integers(0, n_charts))]
-                yield pack_chart_tensors(
-                    chart,
+                chart_idx = int(rng.integers(0, n_charts))
+                chart = self.charts[chart_idx]
+                t_probs = (
+                    [self.teacher_probs_per_chart[chart_idx]]
+                    if self.teacher_probs_per_chart is not None
+                    else None
+                )
+                yield pack_charts_tensors(
+                    [chart],
                     max_beats=self.max_beats,
                     difficulty_source=self.difficulty_source,
                     include_hold_targets=self.include_hold_targets,
                     pad_buckets=self.pad_buckets,
+                    teacher_probs=t_probs,
                 )
         while True:
             anchor = int(rng.integers(0, n_charts))
@@ -450,12 +510,18 @@ class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
             indices = [anchor, *(bucket[int(offset)] for offset in other_offsets)]
             batch_charts = [self.charts[i] for i in indices]
             batch_padded = max(self._padded_lengths[i] for i in indices)
+            t_probs = (
+                [self.teacher_probs_per_chart[i] for i in indices]
+                if self.teacher_probs_per_chart is not None
+                else None
+            )
             yield pack_charts_tensors(
                 batch_charts,
                 max_beats=self.max_beats,
                 padded_beats=batch_padded,
                 difficulty_source=self.difficulty_source,
                 include_hold_targets=self.include_hold_targets,
+                teacher_probs=t_probs,
             )
 
 
@@ -470,6 +536,7 @@ def build_dataloader(
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
     pad_buckets: Sequence[int] | None = None,
+    teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
 ) -> DataLoader:
     """Build a PyTorch :class:`DataLoader` yielding pre-batched chart tuples.
 
@@ -485,6 +552,8 @@ def build_dataloader(
             ``"density"``).
         include_hold_targets: When True, include ``hold_slots`` targets.
         pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
+        teacher_probs_per_chart: Optional per-chart teacher probability list
+            aligned with ``charts`` for Stage-1 KD.
 
     Returns:
         Configured :class:`DataLoader` (``batch_size=None`` because charts are
@@ -504,6 +573,7 @@ def build_dataloader(
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
         pad_buckets=pad_buckets,
+        teacher_probs_per_chart=teacher_probs_per_chart,
     )
     if workers > 0:
         return DataLoader(

@@ -1402,6 +1402,175 @@ class ItgptTrainersTest(unittest.TestCase):
             self.assertEqual(spy_opt.call_count, 2)
             self.assertGreaterEqual(spy_sync.call_count, 2)
 
+    def test_train_placement_calibrated_losses_and_stage1_kd_npz(self) -> None:
+        from stepcovnet.itgpt import evaluation
+
+        n_beats = 10
+        charts = [
+            ddcl_datasets.DdclChart(
+                song_key=f"bundle/kd_{i}",
+                difficulty="Hard" if i == 0 else "expert",
+                meter=8 + i,
+                beat_audio=np.full((n_beats, 24, 16), 0.25, dtype=np.float16),
+                stream=np.full(
+                    (n_beats, ddcl_constants.STREAM_DIM), 140.0, dtype=np.float32
+                ),
+                slots=np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32),
+                memlen=0,
+            )
+            for i in range(2)
+        ]
+        charts[0].slots[0, 0] = 1.0
+        charts[1].slots[1, 12] = 1.0
+        report = _mock_report(0.55, 0.60)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            kd_npz = pathlib.Path(tmpdir) / "teacher_probs.npz"
+            teacher_preds = [
+                np.full((n_beats, constants.N_SLOTS), 0.1, dtype=np.float32),
+                np.full((n_beats, constants.N_SLOTS), 0.2, dtype=np.float32),
+            ]
+            teacher_preds[0][0, 0] = 0.85
+            teacher_preds[1][1, 12] = 0.75
+            evaluation.save_val_probs_npz(kd_npz, charts, teacher_preds)
+
+            loaded_bundle = trainers.load_teacher_probs_bundle(kd_npz)
+            self.assertIn(("bundle/kd_0", "hard", 8), loaded_bundle)
+            self.assertIn(("bundle/kd_1", "expert", 9), loaded_bundle)
+            self.assertEqual(
+                loaded_bundle[("bundle/kd_0", "hard", 8)].dtype, np.float16
+            )
+
+            # Also verify 3D padded teacher bundle loading.
+            kd_3d_npz = pathlib.Path(tmpdir) / "teacher_3d.npz"
+            np.savez_compressed(
+                kd_3d_npz,
+                probs=np.stack(teacher_preds, axis=0).astype(np.float16),
+                song_keys=np.asarray([c.song_key for c in charts]),
+                difficulties=np.asarray([c.difficulty for c in charts]),
+                meters=np.asarray([c.meter for c in charts], dtype=np.int32),
+                n_beats=np.asarray([n_beats, n_beats], dtype=np.int32),
+            )
+            loaded_3d = trainers.load_teacher_probs_bundle(kd_3d_npz)
+            self.assertEqual(
+                loaded_3d[("bundle/kd_1", "expert", 9)].shape, (n_beats, 48)
+            )
+
+            for rdrop_w in (0.0, 0.5):
+                with self.subTest(rdrop_kl_weight=rdrop_w):
+                    experiment = config.ItgptExperimentConfig(
+                        dataset=config.ItgptDatasetConfig(
+                            training_index_path=str(
+                                pathlib.Path(tmpdir) / "missing.json"
+                            ),
+                            max_beats=constants.CHUNK_ALIGN,
+                            batch_size=2,
+                            audio_feature_type="mert",
+                            n_frames_per_beat=24,
+                            mert_cache_dtype=ddcl_constants.MERT_CACHE_DTYPE_FLOAT16,
+                        ),
+                        model=config.ItgptModelConfig(
+                            d_model=16,
+                            n_heads=4,
+                            n_enc_layers=1,
+                            dropout_rate=0.1,
+                        ),
+                        run=config.ItgptRunConfig(
+                            epoch=1,
+                            steps_per_epoch=2,
+                            validation_steps=1,
+                            label_smoothing=0.02,
+                            positive_only_smoothing=True,
+                            chart_density_loss_weight=0.5,
+                            beat_count_loss_weight=0.25,
+                            soft_ece_loss_weight=0.2,
+                            subdiv_quarter_pos_weight=0.95,
+                            subdiv_16th_off_pos_weight=1.20,
+                            subdiv_24th_pos_weight=1.40,
+                            kd_teacher_probs_path=str(kd_npz),
+                            kd_loss_weight=0.3,
+                            kd_temperature=1.5,
+                            rdrop_kl_weight=rdrop_w,
+                            silence_negative_prob=0.5,
+                            model_output_dir=str(
+                                pathlib.Path(tmpdir) / f"kd_models_{rdrop_w}"
+                            ),
+                            callback_root_dir="",
+                            model_name=f"kd_smoke_{rdrop_w}",
+                            resume=False,
+                        ),
+                    )
+                    with (
+                        mock.patch(
+                            "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                            return_value=charts,
+                        ),
+                        mock.patch(
+                            "stepcovnet.itgpt.trainers.evaluation.evaluate_slot48",
+                            return_value=report,
+                        ),
+                        mock.patch(
+                            "stepcovnet.itgpt.trainers.evaluation.report_as_dict",
+                            side_effect=lambda r, *, weights: {
+                                **r.as_dict(),
+                                "weights": weights,
+                            },
+                        ),
+                    ):
+                        trained = trainers.train_placement(experiment, device="cpu")
+                    for param in trained.parameters():
+                        self.assertTrue(torch.isfinite(param).all())
+
+            # Validate KD configuration error checks.
+            bad_missing_path = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
+                    max_beats=constants.CHUNK_ALIGN,
+                ),
+                model=config.ItgptModelConfig(
+                    d_model=16, n_heads=4, n_enc_layers=1, dropout_rate=0.0
+                ),
+                run=config.ItgptRunConfig(
+                    kd_loss_weight=0.3,
+                    kd_teacher_probs_path="",
+                    model_output_dir=str(pathlib.Path(tmpdir) / "bad1"),
+                    callback_root_dir="",
+                    resume=False,
+                ),
+            )
+            with (
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    return_value=[_synthetic_chart()],
+                ),
+                self.assertRaises(ValueError),
+            ):
+                trainers.train_placement(bad_missing_path, device="cpu")
+
+            bad_unmatched = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
+                    max_beats=constants.CHUNK_ALIGN,
+                ),
+                model=config.ItgptModelConfig(
+                    d_model=16, n_heads=4, n_enc_layers=1, dropout_rate=0.0
+                ),
+                run=config.ItgptRunConfig(
+                    kd_loss_weight=0.3,
+                    kd_teacher_probs_path=str(kd_npz),
+                    model_output_dir=str(pathlib.Path(tmpdir) / "bad2"),
+                    callback_root_dir="",
+                    resume=False,
+                ),
+            )
+            with (
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    return_value=[_synthetic_chart()],
+                ),
+                self.assertRaises(ValueError),
+            ):
+                trainers.train_placement(bad_unmatched, device="cpu")
+
 
 if __name__ == "__main__":
     unittest.main()
