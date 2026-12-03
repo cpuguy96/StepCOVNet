@@ -747,6 +747,87 @@ def compute_beat_vocab_targets(
     return torch.where(has_match, first_idx, other_idx)
 
 
+def compute_beat_transition_weights(
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    vocab_patterns: torch.Tensor,
+    upweight: float,
+    *,
+    y_vocab: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Compute ``(B, T)`` weights upweighting pattern-transition beats ``t >= 1``.
+
+    Args:
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with ``1`` on valid beats.
+        vocab_patterns: Binary vocab patterns ``(K + 1, 48)``.
+        upweight: Non-negative additive weight ``w`` yielding ``1 + w`` on
+            valid transition beats ``v_t != v_{t-1}``.
+        y_vocab: Optional precomputed vocab target IDs ``(B, T)``.
+
+    Returns:
+        Float32 weight tensor ``(B, T)`` with ``1.0`` at ``t=0`` and repeat
+        beats, and ``1.0 + upweight`` on valid transition beats.
+    """
+    uw = float(upweight)
+    batch_size, n_beats = beat_mask.shape
+    if uw <= 0.0 or n_beats <= 1:
+        return torch.ones(
+            (batch_size, n_beats), dtype=torch.float32, device=targets.device
+        )
+    yv = (
+        y_vocab
+        if y_vocab is not None
+        else compute_beat_vocab_targets(targets, vocab_patterns)
+    )
+    valid_bool = beat_mask.to(dtype=torch.bool)
+    pair_valid = valid_bool[:, 1:] & valid_bool[:, :-1]
+    is_transition = (yv[:, 1:] != yv[:, :-1]) & pair_valid
+    w_tail = 1.0 + uw * is_transition.to(dtype=torch.float32)
+    w_t0 = torch.ones((batch_size, 1), dtype=torch.float32, device=targets.device)
+    return torch.cat([w_t0, w_tail], dim=1)
+
+
+def compute_beat_transition_loss(
+    trans_logits: torch.Tensor,
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    vocab_patterns: torch.Tensor,
+    *,
+    normalize_by_valid_beats: bool = True,
+) -> torch.Tensor:
+    """Compute masked BCE loss on ``beat_transition_logits[:, 1:]`` vs ``y_same``.
+
+    Args:
+        trans_logits: Predicted ``same_pattern`` logits ``(B, T)``.
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)``.
+        vocab_patterns: Binary vocab patterns ``(K + 1, 48)``.
+        normalize_by_valid_beats: Normalize by valid pair count when True.
+
+    Returns:
+        Scalar float32 transition BCE loss tensor.
+    """
+    logits_fp32 = _as_fp32(trans_logits)
+    if int(logits_fp32.shape[1]) <= 1:
+        return torch.zeros((), dtype=torch.float32, device=logits_fp32.device)
+    y_vocab = compute_beat_vocab_targets(targets, vocab_patterns)
+    y_same = (y_vocab[:, 1:] == y_vocab[:, :-1]).to(dtype=torch.float32)
+    mask_fp32 = _as_fp32(beat_mask)
+    mask_pair = mask_fp32[:, 1:] * mask_fp32[:, :-1]
+    per_pair = (
+        nn_func.binary_cross_entropy_with_logits(
+            logits_fp32[:, 1:],
+            y_same,
+            reduction="none",
+        )
+        * mask_pair
+    )
+    if normalize_by_valid_beats:
+        return per_pair.sum() / torch.clamp(mask_pair.sum(), min=1.0)
+    return per_pair.mean()
+
+
 def compute_beat_vocab_loss(
     vocab_logits: torch.Tensor,
     slot_logits: torch.Tensor,
@@ -756,9 +837,13 @@ def compute_beat_vocab_loss(
     *,
     vocab_weight: float = 1.0,
     consistency_weight: float = 0.0,
+    focal_gamma: float = 0.0,
+    transition_upweight: float = 0.0,
+    repeat_kl_weight: float = 0.0,
+    trans_logits: torch.Tensor | None = None,
     normalize_by_valid_beats: bool = True,
 ) -> torch.Tensor:
-    """Compute masked ``(K+2)`` beat-vocab CE + optional marginal consistency loss.
+    """Compute masked ``(K+2)`` beat-vocab CE, consistency, and transition KL.
 
     Args:
         vocab_logits: Beat-pattern logits ``(B, T, K + 2)``.
@@ -769,6 +854,13 @@ def compute_beat_vocab_loss(
         vocab_weight: Weight on the ``(K + 2)`` cross-entropy loss.
         consistency_weight: Weight on bidirectional slot-to-vocab marginal
             consistency over covered canonical beats (``y_vocab <= K``).
+        focal_gamma: Optional focal exponent ``gamma >= 0`` on vocab CE.
+        transition_upweight: Additive multiplier ``w >= 0`` on valid
+            pattern-transition beats ``t >= 1``.
+        repeat_kl_weight: Weight on adjacent-beat symmetric KL consistency gated
+            by predicted ``sigmoid(trans_logits)`` or ground-truth ``y_same``.
+        trans_logits: Optional ``beat_transition_logits`` ``(B, T)`` gating
+            repeat KL when provided.
         normalize_by_valid_beats: Normalize masked losses by real beat count.
 
     Returns:
@@ -782,15 +874,23 @@ def compute_beat_vocab_loss(
 
     total = torch.zeros((), dtype=torch.float32, device=vocab_z.device)
     vw = float(vocab_weight)
+    fg = float(focal_gamma)
+    tuw = float(transition_upweight)
     if vw > 0.0:
-        per_beat_ce = (
-            nn_func.cross_entropy(
-                vocab_z.reshape(-1, n_cls),
-                y_vocab.reshape(-1),
-                reduction="none",
-            ).reshape(batch_size, n_beats)
-            * mask_fp32
-        )
+        ce_raw = nn_func.cross_entropy(
+            vocab_z.reshape(-1, n_cls),
+            y_vocab.reshape(-1),
+            reduction="none",
+        ).reshape(batch_size, n_beats)
+        if fg > 0.0:
+            p_target = torch.exp(-ce_raw).clamp(min=0.0, max=1.0)
+            ce_raw = ce_raw * (1.0 - p_target) ** fg
+        if tuw > 0.0 and n_beats > 1:
+            trans_w = compute_beat_transition_weights(
+                targets, beat_mask, vocab_patterns, tuw, y_vocab=y_vocab
+            )
+            ce_raw = ce_raw * trans_w
+        per_beat_ce = ce_raw * mask_fp32
         ce_loss = (
             per_beat_ce.sum() / torch.clamp(mask_fp32.sum(), min=1.0)
             if normalize_by_valid_beats
@@ -799,8 +899,9 @@ def compute_beat_vocab_loss(
         total = total + vw * ce_loss
 
     cw = float(consistency_weight)
-    if cw > 0.0:
-        p_v = torch.softmax(vocab_z, dim=-1)
+    rkl_w = float(repeat_kl_weight)
+    p_v = torch.softmax(vocab_z, dim=-1) if (cw > 0.0 or rkl_w > 0.0) else None
+    if cw > 0.0 and p_v is not None:
         v_fp32 = vocab_patterns.to(device=vocab_z.device, dtype=torch.float32)
         p_slot_v = (
             torch.matmul(p_v[..., :k_canon], v_fp32) / (1.0 - p_v[..., -1:] + 1e-6)
@@ -824,6 +925,29 @@ def compute_beat_vocab_loss(
             else per_beat_cons.mean()
         )
         total = total + cw * cons_loss
+
+    if rkl_w > 0.0 and n_beats > 1 and p_v is not None:
+        p_clip = p_v.clamp(min=1e-6)
+        log_p = torch.log(p_clip)
+        p_curr, p_prev = p_clip[:, 1:], p_clip[:, :-1]
+        log_curr, log_prev = log_p[:, 1:], log_p[:, :-1]
+        sym_kl = 0.5 * (
+            torch.sum(p_curr * (log_curr - log_prev), dim=-1)
+            + torch.sum(p_prev * (log_prev - log_curr), dim=-1)
+        )
+        mask_pair = mask_fp32[:, 1:] * mask_fp32[:, :-1]
+        gate = (
+            torch.sigmoid(_as_fp32(trans_logits)[:, 1:]).detach()
+            if trans_logits is not None
+            else (y_vocab[:, 1:] == y_vocab[:, :-1]).to(dtype=torch.float32)
+        )
+        per_pair_kl = sym_kl * mask_pair * gate
+        kl_loss = (
+            per_pair_kl.sum() / torch.clamp(mask_pair.sum(), min=1.0)
+            if normalize_by_valid_beats
+            else per_pair_kl.mean()
+        )
+        total = total + rkl_w * kl_loss
     return total
 
 

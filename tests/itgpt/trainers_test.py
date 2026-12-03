@@ -2175,6 +2175,104 @@ class ItgptTrainersTest(unittest.TestCase):
             assert reloaded_v.beat_vocab_patterns is not None
             torch.testing.assert_close(reloaded_v.beat_vocab_patterns, expected_v)
 
+            # Moonshot #5: beat_transition_head + focal_gamma + transition_upweight + repeat_kl.
+            out_m5 = pathlib.Path(tmpdir) / "moonshot5_run"
+            m5_exp = config.ItgptExperimentConfig(
+                dataset=voc_exp.dataset,
+                model=config.ItgptModelConfig(
+                    model_arch="deltanet_conformer",
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=1,
+                    cnn_hidden=4,
+                    dropout_rate=0.0,
+                    gla_chunk_size=16,
+                    beat_vocab_size=6,
+                    beat_transition_head=True,
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    validation_steps=1,
+                    learning_rate=1e-2,
+                    beat_vocab_loss_weight=0.25,
+                    beat_vocab_consistency_weight=0.10,
+                    beat_cardinality_loss_weight=0.15,
+                    beat_transition_loss_weight=0.20,
+                    beat_vocab_focal_gamma=1.0,
+                    beat_transition_upweight=0.35,
+                    beat_repeat_kl_weight=0.10,
+                    model_output_dir=str(out_m5),
+                    callback_root_dir="",
+                    resume=False,
+                ),
+            )
+            with mock.patch(
+                "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                side_effect=lambda _ds, split: (
+                    [mert_chart] if split == "train" else [rare_chart]
+                ),
+            ):
+                trained_m5 = trainers.train_placement(m5_exp, device="cpu")
+            assert trained_m5.trans_head is not None
+            self.assertGreater(
+                float(trained_m5.trans_head.weight.abs().max().item()), 1e-6
+            )
+            reloaded_m5 = trainers.load_placement_model(
+                out_m5 / trainers.LAST_CHECKPOINT_FILENAME, device="cpu"
+            )
+            self.assertTrue(reloaded_m5.model_config()["beat_transition_head"])
+
+            # Compatibility validation guards for Moonshot #5 flags.
+            for bad_model_kw, bad_run_kw in (
+                (
+                    {"model_arch": "itgpt", "beat_transition_head": True},
+                    {},
+                ),
+                (
+                    {"model_arch": "unet_bigla", "beat_vocab_size": 0},
+                    {"beat_transition_loss_weight": 0.2},
+                ),
+                (
+                    {"model_arch": "unet_bigla", "beat_vocab_size": 0},
+                    {"beat_vocab_focal_gamma": 1.0},
+                ),
+                (
+                    {"model_arch": "unet_bigla", "beat_vocab_size": 0},
+                    {"beat_transition_upweight": 0.35},
+                ),
+                (
+                    {"model_arch": "unet_bigla", "beat_vocab_size": 0},
+                    {"beat_repeat_kl_weight": 0.1},
+                ),
+            ):
+                bad_exp = config.ItgptExperimentConfig(
+                    dataset=voc_exp.dataset,
+                    model=config.ItgptModelConfig(
+                        d_model=16,
+                        n_heads=2,
+                        n_enc_layers=1,
+                        **bad_model_kw,  # type: ignore[arg-type]
+                    ),
+                    run=config.ItgptRunConfig(
+                        epoch=1,
+                        steps_per_epoch=1,
+                        validation_steps=1,
+                        model_output_dir=str(pathlib.Path(tmpdir) / "bad_m5"),
+                        callback_root_dir="",
+                        resume=False,
+                        **bad_run_kw,  # type: ignore[arg-type]
+                    ),
+                )
+                with (
+                    mock.patch(
+                        "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                        return_value=[mert_chart],
+                    ),
+                    self.assertRaises(ValueError),
+                ):
+                    trainers.train_placement(bad_exp, device="cpu")
+
             with self.assertRaises(ValueError):
                 trainers.build_model(
                     config.ItgptExperimentConfig(

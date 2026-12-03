@@ -202,6 +202,9 @@ class ItgptModelConfig(_DataclassConfigMixin):
         beat_cardinality_head: Whether to enable the 6-class beat cardinality
             (``0..5+`` steps/beat) auxiliary head independently of
             ``beat_vocab_size``.
+        beat_transition_head: Whether to enable the 1-logit ``same_pattern``
+            boundary head predicting ``P(v_t == v_{t-1})`` from adjacent beat
+            states (``False`` disables without extra params).
     """
 
     d_model: int = constants.D_MODEL
@@ -235,6 +238,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     self_cond_mask_top_ratio: float = 0.0
     beat_vocab_size: int = 0
     beat_cardinality_head: bool = False
+    beat_transition_head: bool = False
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
@@ -403,6 +407,18 @@ class ItgptRunConfig(_DataclassConfigMixin):
         self_cond_masked_loss_weight: Multiplicative weight ``>= 1.0`` applied
             to Pass-2 per-beat primary loss on MaskGIT-masked uncertain beats
             when ``model.self_cond_mask_top_ratio > 0.0`` (``1.0`` disables).
+        beat_transition_loss_weight: Weight on masked ``same_pattern`` binary
+            cross-entropy loss for ``beat_transition_logits[:, 1:]``
+            (``0.0`` disables).
+        beat_vocab_focal_gamma: Focal modulating exponent ``gamma >= 0.0``
+            applied as ``(1 - p_target)^gamma`` to beat-vocab CE
+            (``0.0`` disables).
+        beat_transition_upweight: Additive weight ``w >= 0.0`` scaling both
+            beat-vocab CE and primary slot BCE by ``1.0 + w * (1 - y_same)`` on
+            valid transition beats ``t >= 1`` (``0.0`` disables).
+        beat_repeat_kl_weight: Weight on symmetric KL consistency between
+            adjacent ``vocab_probs`` gated by ``beat_transition_logits`` (or
+            ground-truth ``y_same``; ``0.0`` disables).
     """
 
     epoch: int = 8
@@ -454,6 +470,10 @@ class ItgptRunConfig(_DataclassConfigMixin):
     beat_vocab_consistency_weight: float = 0.0
     beat_cardinality_loss_weight: float = 0.0
     self_cond_masked_loss_weight: float = 1.0
+    beat_transition_loss_weight: float = 0.0
+    beat_vocab_focal_gamma: float = 0.0
+    beat_transition_upweight: float = 0.0
+    beat_repeat_kl_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -533,6 +553,14 @@ class ItgptRunConfig(_DataclassConfigMixin):
         _serde.require_ge(
             "self_cond_masked_loss_weight", self.self_cond_masked_loss_weight, 1.0
         )
+        _serde.require_ge(
+            "beat_transition_loss_weight", self.beat_transition_loss_weight, 0.0
+        )
+        _serde.require_ge("beat_vocab_focal_gamma", self.beat_vocab_focal_gamma, 0.0)
+        _serde.require_ge(
+            "beat_transition_upweight", self.beat_transition_upweight, 0.0
+        )
+        _serde.require_ge("beat_repeat_kl_weight", self.beat_repeat_kl_weight, 0.0)
 
 
 @dataclasses.dataclass

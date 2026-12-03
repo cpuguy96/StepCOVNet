@@ -339,6 +339,100 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
         weighted = criterion(logits, targets, mask, beat_loss_weights=weights)
         torch.testing.assert_close(weighted, base * 1.5, atol=1e-6, rtol=1e-6)
 
+    def test_focal_vocab_transition_upweight_repeat_kl_and_transition_loss(
+        self,
+    ) -> None:
+        patterns = torch.zeros((3, constants.N_SLOTS), dtype=torch.float32)
+        patterns[1, 0] = 1.0
+        patterns[2, 24] = 1.0
+        # t=0: pattern 0, t=1: pattern 0 (repeat), t=2: pattern 1 (transition),
+        # t=3: pattern 2 (masked padded beat).
+        targets = torch.zeros((1, 4, constants.N_SLOTS), dtype=torch.float32)
+        targets[0, 2, 0] = 1.0
+        targets[0, 3, 24] = 1.0
+        mask = torch.tensor([[1.0, 1.0, 1.0, 0.0]], dtype=torch.float32)
+        slot_logits = torch.zeros((1, 4, constants.N_SLOTS), dtype=torch.float32)
+
+        # 1. Transition weights upweight ONLY valid transition beat t=2.
+        tw = losses.compute_beat_transition_weights(
+            targets, mask, patterns, upweight=0.5
+        )
+        torch.testing.assert_close(
+            tw, torch.tensor([[1.0, 1.0, 1.5, 1.0]], dtype=torch.float32)
+        )
+
+        # 2. Focal CE shrinks loss strictly on confident targets vs gamma=0.
+        vocab_logits = torch.tensor(
+            [
+                [
+                    [4.0, 0.0, 0.0, 0.0, 0.0],
+                    [4.0, 0.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.5, 0.0, 0.0, 0.0],
+                    [0.0, 0.0, 0.0, 0.0, 0.0],
+                ]
+            ],
+            dtype=torch.float32,
+            requires_grad=True,
+        )
+        ce_base = losses.compute_beat_vocab_loss(
+            vocab_logits, slot_logits, targets, mask, patterns, focal_gamma=0.0
+        )
+        ce_focal = losses.compute_beat_vocab_loss(
+            vocab_logits, slot_logits, targets, mask, patterns, focal_gamma=1.0
+        )
+        self.assertGreater(float(ce_base.item()), float(ce_focal.item()))
+
+        ce_up = losses.compute_beat_vocab_loss(
+            vocab_logits,
+            slot_logits,
+            targets,
+            mask,
+            patterns,
+            transition_upweight=0.5,
+        )
+        self.assertGreater(float(ce_up.item()), float(ce_base.item()))
+
+        # 3. Repeat-KL vanishes on identical adjacent probs, positive on mismatch,
+        # and masks padded tail [0, 3].
+        same_vocab = torch.zeros((1, 4, 5), dtype=torch.float32, requires_grad=True)
+        kl_zero = losses.compute_beat_vocab_loss(
+            same_vocab,
+            slot_logits,
+            targets,
+            mask,
+            patterns,
+            vocab_weight=0.0,
+            repeat_kl_weight=0.5,
+        )
+        self.assertAlmostEqual(float(kl_zero.item()), 0.0, places=6)
+
+        trans_logits = torch.tensor([[0.0, 3.0, -3.0, 3.0]], requires_grad=True)
+        kl_pos = losses.compute_beat_vocab_loss(
+            vocab_logits,
+            slot_logits,
+            targets,
+            mask,
+            patterns,
+            vocab_weight=0.0,
+            repeat_kl_weight=0.5,
+            trans_logits=trans_logits,
+        )
+        self.assertGreater(float(kl_pos.item()), 0.0)
+        kl_pos.backward()
+        assert vocab_logits.grad is not None
+        self.assertEqual(float(vocab_logits.grad[0, 3].abs().sum().item()), 0.0)
+
+        # 4. Transition BCE loss masks padded beat 3 and matches y_same=[1, 0].
+        trans_logits_2 = torch.tensor([[0.0, 2.0, -2.0, 5.0]], requires_grad=True)
+        t_loss = losses.compute_beat_transition_loss(
+            trans_logits_2, targets, mask, patterns
+        )
+        t_loss.backward()
+        assert trans_logits_2.grad is not None
+        self.assertEqual(float(trans_logits_2.grad[0, 0].item()), 0.0)
+        self.assertEqual(float(trans_logits_2.grad[0, 3].item()), 0.0)
+        self.assertGreater(float(t_loss.item()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -650,10 +650,14 @@ def build_model(
                 "set model_arch to 'itgpt_v2', 'subbeat_unet_bigru', 'conformer', "
                 "'bigla_conformer', 'deltanet_conformer', or 'unet_bigla'"
             )
-        if int(m_cfg.beat_vocab_size) > 0 or m_cfg.beat_cardinality_head:
+        if (
+            int(m_cfg.beat_vocab_size) > 0
+            or m_cfg.beat_cardinality_head
+            or m_cfg.beat_transition_head
+        ):
             raise ValueError(
-                "beat_vocab_size / beat_cardinality_head are not supported for "
-                "legacy model_arch='itgpt'"
+                "beat_vocab_size / beat_cardinality_head / beat_transition_head are not "
+                "supported for legacy model_arch='itgpt'"
             )
         return models.build_itgpt_placement_model(
             d_model=m_cfg.d_model,
@@ -666,6 +670,7 @@ def build_model(
         **common_kwargs,
         "beat_vocab_size": int(m_cfg.beat_vocab_size),
         "beat_cardinality_head": bool(m_cfg.beat_cardinality_head),
+        "beat_transition_head": bool(m_cfg.beat_transition_head),
     }
     if arch == constants.MODEL_ARCH_ITGPT_V2:
         return arch_families.build_arch_model(
@@ -762,6 +767,7 @@ _OPTIONAL_WARMSTART_PREFIXES = (
     "draft_proj.",
     "vocab_head.",
     "card_head.",
+    "trans_head.",
     "beat_vocab_patterns",
 )
 
@@ -1062,9 +1068,34 @@ def train_placement(
     beat_vocab_weight = float(experiment.run.beat_vocab_loss_weight)
     beat_vocab_cons_weight = float(experiment.run.beat_vocab_consistency_weight)
     beat_card_weight = float(experiment.run.beat_cardinality_loss_weight)
+    beat_trans_weight = float(experiment.run.beat_transition_loss_weight)
+    beat_vocab_focal_gamma = float(experiment.run.beat_vocab_focal_gamma)
+    beat_trans_upweight = float(experiment.run.beat_transition_upweight)
+    beat_repeat_kl_weight = float(experiment.run.beat_repeat_kl_weight)
+    if beat_trans_weight > 0.0 and not (
+        experiment.model.beat_transition_head
+        and int(experiment.model.beat_vocab_size) > 0
+    ):
+        raise ValueError(
+            "beat_transition_loss_weight > 0 requires model.beat_transition_head=True "
+            "and model.beat_vocab_size > 0"
+        )
+    if (
+        beat_vocab_focal_gamma > 0.0
+        or beat_trans_upweight > 0.0
+        or beat_repeat_kl_weight > 0.0
+    ) and int(experiment.model.beat_vocab_size) <= 0:
+        raise ValueError(
+            "beat_vocab_focal_gamma / beat_transition_upweight / beat_repeat_kl_weight "
+            "> 0 require model.beat_vocab_size > 0"
+        )
     use_beat_vocab = bool(
         int(experiment.model.beat_vocab_size) > 0
-        and (beat_vocab_weight > 0.0 or beat_vocab_cons_weight > 0.0)
+        and (
+            beat_vocab_weight > 0.0
+            or beat_vocab_cons_weight > 0.0
+            or beat_repeat_kl_weight > 0.0
+        )
     )
     use_beat_card = bool(
         (
@@ -1073,7 +1104,18 @@ def train_placement(
         )
         and beat_card_weight > 0.0
     )
-    use_aux_forward = use_beat_aux or use_hold_event or use_beat_vocab or use_beat_card
+    use_beat_trans = bool(
+        experiment.model.beat_transition_head
+        and int(experiment.model.beat_vocab_size) > 0
+        and beat_trans_weight > 0.0
+    )
+    use_aux_forward = (
+        use_beat_aux
+        or use_hold_event
+        or use_beat_vocab
+        or use_beat_card
+        or use_beat_trans
+    )
 
     eval_model: nn.Module = raw_model
     forward_logits_fn: Any = raw_model.forward_logits
@@ -1245,14 +1287,23 @@ def train_placement(
         batch_teacher_mask: torch.Tensor | None = None,
         batch_beat_loss_weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        vocab_patterns_buf = getattr(raw_model, "beat_vocab_patterns", None)
+        eff_beat_weights = batch_beat_loss_weights
+        if beat_trans_upweight > 0.0 and isinstance(vocab_patterns_buf, torch.Tensor):
+            trans_w = losses.compute_beat_transition_weights(
+                batch_slots, batch_mask, vocab_patterns_buf, beat_trans_upweight
+            )
+            eff_beat_weights = (
+                trans_w if eff_beat_weights is None else eff_beat_weights * trans_w
+            )
         step_loss = (
             criterion(
                 logits_x,
                 batch_slots,
                 batch_mask,
-                beat_loss_weights=batch_beat_loss_weights,
+                beat_loss_weights=eff_beat_weights,
             )
-            if batch_beat_loss_weights is not None
+            if eff_beat_weights is not None
             else criterion(logits_x, batch_slots, batch_mask)
         )
         if (
@@ -1285,7 +1336,6 @@ def train_placement(
                 dice_weight=hold_event_dice_weight,
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
             )
-        vocab_patterns_buf = getattr(raw_model, "beat_vocab_patterns", None)
         if (
             use_beat_vocab
             and aux_x is not None
@@ -1300,6 +1350,10 @@ def train_placement(
                 vocab_patterns_buf,
                 vocab_weight=beat_vocab_weight,
                 consistency_weight=beat_vocab_cons_weight,
+                focal_gamma=beat_vocab_focal_gamma,
+                transition_upweight=beat_trans_upweight,
+                repeat_kl_weight=beat_repeat_kl_weight,
+                trans_logits=aux_x.get("beat_transition_logits"),
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
             )
         if use_beat_card and aux_x is not None and "beat_card_logits" in aux_x:
@@ -1310,6 +1364,23 @@ def train_placement(
                     aux_x["beat_card_logits"],
                     batch_slots,
                     batch_mask,
+                    normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+                )
+            )
+        if (
+            use_beat_trans
+            and aux_x is not None
+            and "beat_transition_logits" in aux_x
+            and isinstance(vocab_patterns_buf, torch.Tensor)
+        ):
+            step_loss = (
+                step_loss
+                + beat_trans_weight
+                * losses.compute_beat_transition_loss(
+                    aux_x["beat_transition_logits"],
+                    batch_slots,
+                    batch_mask,
+                    vocab_patterns_buf,
                     normalize_by_valid_beats=criterion.normalize_by_valid_beats,
                 )
             )
