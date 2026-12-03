@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 import torch
+from torch.nn import functional as nn_func
 
 from stepcovnet.itgpt import constants, losses
 
@@ -188,6 +189,15 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
             losses.compute_kd_bernoulli_loss(
                 student_logits.detach(), teacher_probs, mask, temperature=0.0
             )
+
+    def test_smooth_l1_matches_torch_functional_across_betas(self) -> None:
+        torch.manual_seed(0)
+        pred = torch.randn((4, 16), dtype=torch.float32) * 2.0
+        target = torch.randn((4, 16), dtype=torch.float32) * 2.0
+        for beta in (0.05, 0.25, 1.0):
+            actual = losses._smooth_l1(pred, target, beta=beta)
+            expected = nn_func.smooth_l1_loss(pred, target, beta=beta, reduction="none")
+            self.assertTrue(torch.allclose(actual, expected, atol=1e-6))
 
 
 if __name__ == "__main__":

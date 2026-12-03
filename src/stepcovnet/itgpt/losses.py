@@ -73,6 +73,24 @@ def subdivision_pos_weights(
     return weights
 
 
+def _smooth_l1(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    *,
+    beta: float = 1.0,
+) -> torch.Tensor:
+    """Compute element-wise SmoothL1 using elementary ops (TPU/XLA-safe)."""
+    beta_f = float(beta)
+    if beta_f <= 0.0:
+        raise ValueError(f"beta must be > 0, got {beta}")
+    abs_diff = (pred - target).abs()
+    return torch.where(
+        abs_diff < beta_f,
+        0.5 * abs_diff.square() / beta_f,
+        abs_diff - 0.5 * beta_f,
+    )
+
+
 def compute_chart_density_loss(
     probs: torch.Tensor,
     targets: torch.Tensor,
@@ -99,7 +117,7 @@ def compute_chart_density_loss(
     valid_beats = torch.clamp(mask_fp32.sum(dim=1), min=1.0)
     pred_density = (probs.float() * m3).sum(dim=(1, 2)) / valid_beats
     true_density = (targets.float() * m3).sum(dim=(1, 2)) / valid_beats
-    return nn_func.smooth_l1_loss(pred_density, true_density, beta=float(beta))
+    return _smooth_l1(pred_density, true_density, beta=float(beta)).mean()
 
 
 def compute_beat_count_loss(
@@ -125,12 +143,7 @@ def compute_beat_count_loss(
     mask_fp32 = beat_mask.float()
     pred_count = probs.float().sum(dim=-1)
     true_count = targets.float().sum(dim=-1)
-    per_beat = (
-        nn_func.smooth_l1_loss(
-            pred_count, true_count, beta=float(beta), reduction="none"
-        )
-        * mask_fp32
-    )
+    per_beat = _smooth_l1(pred_count, true_count, beta=float(beta)) * mask_fp32
     return per_beat.sum() / torch.clamp(mask_fp32.sum(), min=1.0)
 
 
@@ -272,11 +285,7 @@ def compute_beat_aux_loss(
         reduction="none",
     )
     count_target = torch.log1p(targets_fp32.sum(dim=-1))
-    count_l1 = nn_func.smooth_l1_loss(
-        beat_count_pred.float(),
-        count_target,
-        reduction="none",
-    )
+    count_l1 = _smooth_l1(beat_count_pred.float(), count_target)
     per_beat = 0.5 * (active_bce + count_l1)
     return (per_beat * mask_fp32).sum() / denom
 
