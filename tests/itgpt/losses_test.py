@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import types
 import unittest
+from unittest import mock
 
+import numpy as np
 import torch
 from torch.nn import functional as nn_func
 
@@ -198,6 +201,90 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
             actual = losses._smooth_l1(pred, target, beta=beta)
             expected = nn_func.smooth_l1_loss(pred, target, beta=beta, reduction="none")
             self.assertTrue(torch.allclose(actual, expected, atol=1e-6))
+
+    def test_mine_beat_vocab_patterns_and_losses_mask_safe(self) -> None:
+        # Beat patterns: empty x2, slot0 x3, slot24 x2, slot[0,24] x1.
+        s1 = np.zeros((5, constants.N_SLOTS), dtype=np.float32)
+        s1[0, 0] = 1.0
+        s1[1, 0] = 1.0
+        s1[2, 24] = 1.0
+        s1[3, 0] = 1.0
+        s1[3, 24] = 1.0
+        s2 = np.zeros((3, constants.N_SLOTS), dtype=np.float32)
+        s2[0, 0] = 1.0
+        s2[1, 24] = 1.0
+        patterns = losses.mine_beat_vocab_patterns(
+            [types.SimpleNamespace(slots=s1), types.SimpleNamespace(slots=s2)],
+            vocab_size=4,
+        )
+        self.assertEqual(tuple(patterns.shape), (5, constants.N_SLOTS))
+        self.assertEqual(float(patterns[0].abs().sum().item()), 0.0)
+        self.assertEqual(float(patterns[1, 0].item()), 1.0)
+        self.assertEqual(float(patterns[2, 24].item()), 1.0)
+        self.assertEqual(float(patterns[3, 0].item()), 1.0)
+        self.assertEqual(float(patterns[3, 24].item()), 1.0)
+        self.assertEqual(float(patterns[4].abs().sum().item()), 0.0)
+
+        # Targets: [empty, slot0, rare_unseen, padded(junk)]
+        targets = torch.zeros((1, 4, constants.N_SLOTS), dtype=torch.float32)
+        targets[0, 1, 0] = 1.0
+        targets[0, 2, 12] = 1.0  # rare unseen -> index K+1 = 5
+        targets[0, 3, :8] = 1.0  # padded beat, >5 steps
+        mask = torch.tensor([[1.0, 1.0, 1.0, 0.0]], dtype=torch.float32)
+
+        with mock.patch.object(
+            torch.Tensor,
+            "item",
+            side_effect=AssertionError(
+                "compute_beat_vocab_targets must not call .item()"
+            ),
+        ):
+            y_vocab = losses.compute_beat_vocab_targets(targets, patterns)
+        self.assertEqual(y_vocab.tolist(), [[0, 1, 5, 5]])
+
+        vocab_logits = torch.randn((1, 4, 6), requires_grad=True)
+        slot_logits = torch.randn((1, 4, constants.N_SLOTS), requires_grad=True)
+        card_logits = torch.randn((1, 4, 6), requires_grad=True)
+
+        v_loss = losses.compute_beat_vocab_loss(
+            vocab_logits,
+            slot_logits,
+            targets,
+            mask,
+            patterns,
+            vocab_weight=1.0,
+            consistency_weight=0.5,
+        )
+        c_loss = losses.compute_beat_cardinality_loss(card_logits, targets, mask)
+        self.assertTrue(torch.isfinite(v_loss))
+        self.assertTrue(torch.isfinite(c_loss))
+        (v_loss + c_loss).backward()
+        assert vocab_logits.grad is not None
+        assert slot_logits.grad is not None
+        assert card_logits.grad is not None
+        # Masked padded beat [0, 3] receives zero gradient on all three heads.
+        self.assertEqual(float(vocab_logits.grad[0, 3].abs().sum().item()), 0.0)
+        self.assertEqual(float(slot_logits.grad[0, 3].abs().sum().item()), 0.0)
+        self.assertEqual(float(card_logits.grad[0, 3].abs().sum().item()), 0.0)
+        # Uncovered rare beat [0, 2] receives zero slot_logits consistency grad.
+        self.assertEqual(float(slot_logits.grad[0, 2].abs().sum().item()), 0.0)
+        self.assertGreater(float(slot_logits.grad[0, 1].abs().sum().item()), 0.0)
+
+        # Zero-audio gate on decode blend.
+        audio = torch.zeros((1, 4, 24, 8), dtype=torch.float32)
+        audio[0, 1] = 1.0
+        blended = losses.apply_beat_vocab_decode_blend(
+            slot_logits.detach(),
+            vocab_logits.detach(),
+            patterns,
+            audio,
+            blend_weight=0.3,
+        )
+        torch.testing.assert_close(blended[0, 0], slot_logits.detach()[0, 0])
+        self.assertGreater(
+            float((blended[0, 1] - slot_logits.detach()[0, 1]).abs().max().item()),
+            1e-5,
+        )
 
 
 if __name__ == "__main__":

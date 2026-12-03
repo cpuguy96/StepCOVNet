@@ -1101,6 +1101,11 @@ class _BaseStage1PlacementModel(nn.Module):
     song_progress_proj: nn.Linear | None
     beat_aux: encoders.ItgptBeatAuxHead | None
     hold_event: encoders.ItgptHoldEventHead | None
+    vocab_head: nn.Linear | None
+    card_head: nn.Linear | None
+    beat_vocab_patterns: torch.Tensor | None
+    beat_vocab_size: int
+    beat_cardinality_head: bool
     draft_proj: nn.Linear | None
     self_cond_prob: float
     self_cond_dropout: float
@@ -1242,6 +1247,8 @@ class _BaseStage1PlacementModel(nn.Module):
         hold_event_temporal_conv: bool,
         use_audio_context: bool,
         cond_dim: int,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
     ) -> None:
         """Validate common placement arguments and build shared submodules.
 
@@ -1372,9 +1379,59 @@ class _BaseStage1PlacementModel(nn.Module):
             if self.hold_event_head
             else None
         )
+        vocab_k = int(beat_vocab_size)
+        if vocab_k < 0:
+            raise ValueError(f"beat_vocab_size must be >= 0, got {beat_vocab_size}")
+        self.beat_vocab_size = vocab_k
+        self.beat_cardinality_head = bool(beat_cardinality_head or vocab_k > 0)
+        self.vocab_head = None
+        self.card_head = None
+        if self.beat_vocab_size > 0:
+            self.vocab_head = nn.Linear(
+                beat_width, self.beat_vocab_size + 2, bias=False
+            )
+            _init_linear_or_conv(self.vocab_head)
+            self.register_buffer(
+                "beat_vocab_patterns",
+                torch.zeros(
+                    self.beat_vocab_size + 1, constants.N_SLOTS, dtype=torch.float32
+                ),
+            )
+        else:
+            self.beat_vocab_patterns = None
+        if self.beat_cardinality_head:
+            self.card_head = nn.Linear(beat_width, 6, bias=False)
+            _init_linear_or_conv(self.card_head)
         self.draft_proj = None
         self.self_cond_prob = 0.0
         self.self_cond_dropout = 0.40
+
+    def set_beat_vocab_patterns(self, patterns: torch.Tensor) -> None:
+        """Populate the registered ``beat_vocab_patterns`` buffer in place.
+
+        Args:
+            patterns: Binary tensor of shape ``(beat_vocab_size + 1, 48)``.
+
+        Raises:
+            RuntimeError: If ``beat_vocab_size == 0`` (buffer not registered).
+            ValueError: If ``patterns`` shape does not match ``(K + 1, 48)``.
+        """
+        if self.beat_vocab_patterns is None:
+            raise RuntimeError(
+                "Cannot set beat_vocab_patterns when beat_vocab_size == 0"
+            )
+        expected = tuple(self.beat_vocab_patterns.shape)
+        if tuple(patterns.shape) != expected:
+            raise ValueError(
+                f"Expected beat_vocab_patterns shape {expected}, "
+                f"got {tuple(patterns.shape)}"
+            )
+        self.beat_vocab_patterns.copy_(
+            patterns.to(
+                device=self.beat_vocab_patterns.device,
+                dtype=self.beat_vocab_patterns.dtype,
+            )
+        )
 
     def _encode_subbeat_inputs(
         self, inputs: dict[str, torch.Tensor]
@@ -1456,7 +1513,7 @@ class _BaseStage1PlacementModel(nn.Module):
 
     def _common_model_config(self) -> dict[str, object]:
         """Return common placement constructor kwargs shared by all families."""
-        return {
+        cfg: dict[str, object] = {
             "cnn_hidden": self.cnn_hidden,
             "dropout_rate": self.dropout_rate,
             "cond_dim": self.cond_dim,
@@ -1476,6 +1533,11 @@ class _BaseStage1PlacementModel(nn.Module):
             "hold_event_temporal_conv": self.hold_event_temporal_conv,
             "use_audio_context": self.use_audio_context,
         }
+        if self.beat_vocab_size > 0:
+            cfg["beat_vocab_size"] = self.beat_vocab_size
+        if self.beat_cardinality_head:
+            cfg["beat_cardinality_head"] = self.beat_cardinality_head
+        return cfg
 
     def _add_song_progress(
         self,
@@ -1521,6 +1583,14 @@ class _BaseStage1PlacementModel(nn.Module):
                     aux = {}
                 aux["hold_start_logits"] = hs_logits
                 aux["hold_end_logits"] = he_logits
+            if self.vocab_head is not None:
+                if aux is None:
+                    aux = {}
+                aux["beat_vocab_logits"] = self.vocab_head(h_fp32)
+            if self.card_head is not None:
+                if aux is None:
+                    aux = {}
+                aux["beat_card_logits"] = self.card_head(h_fp32)
         return logits_fp32, aux
 
     def forward_with_aux(
@@ -1638,6 +1708,8 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
         use_subbeat_skip: bool = True,
         subbeat_skip_multiscale: bool = False,
         subbeat_skip_film: bool = False,
@@ -1700,6 +1772,8 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
             cond_dim=cond_dim,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
         )
 
         self.early_bpm_film = _ZeroInitFiLM(self.cond_dim, self.d_model)
@@ -2006,6 +2080,8 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         hold_event_head: bool,
         hold_event_temporal_conv: bool,
         use_audio_context: bool,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
     ) -> None:
         """Validate U-Net dimensions and construct encoder/decoder layers."""
         if d_sub24 < 4 or d_sub6 < 4 or d_beat < 4 or d_beat % 2 != 0:
@@ -2038,6 +2114,8 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
             cond_dim=cond_dim,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
         )
 
         # Encoder: T*24 -> T*6 -> T
@@ -2215,6 +2293,8 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
     ) -> None:
         super().__init__()
         if gru_layers < 1:
@@ -2243,6 +2323,8 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
         )
 
         # Bottleneck: 3-layer BiGRU
@@ -2397,6 +2479,8 @@ class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
     ) -> None:
@@ -2444,6 +2528,8 @@ class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
         )
         self._init_self_conditioning(
             beat_width=self.d_beat,
@@ -2561,6 +2647,8 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         subbeat_skip_film: bool = False,
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
     ) -> None:
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
             raise ValueError(f"n_heads must divide d_model, got {n_heads}, {d_model}")
@@ -2612,6 +2700,8 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
             cond_dim=cond_dim,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
         )
 
         self.sub_frontend = nn.ModuleList(
@@ -2777,6 +2867,8 @@ class Stage1Conformer(_BaseConformerFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
         use_subbeat_skip: bool = True,
         subbeat_skip_multiscale: bool = False,
         subbeat_skip_film: bool = False,
@@ -2812,6 +2904,8 @@ class Stage1Conformer(_BaseConformerFamily):
             use_subbeat_skip=use_subbeat_skip,
             subbeat_skip_multiscale=subbeat_skip_multiscale,
             subbeat_skip_film=subbeat_skip_film,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -2874,6 +2968,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
         use_subbeat_skip: bool = True,
         subbeat_skip_multiscale: bool = False,
         subbeat_skip_film: bool = False,
@@ -2913,6 +3009,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             subbeat_skip_film=subbeat_skip_film,
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
         )
 
     def model_config(self) -> dict[str, object]:

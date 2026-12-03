@@ -1057,6 +1057,102 @@ class ArchFamiliesTest(unittest.TestCase):
                         int((torch.sigmoid(zp2_neg) > 0.5).sum().item()), 0
                     )
 
+    def test_beat_vocab_and_cardinality_heads_compat_and_grounding(self) -> None:
+        zeros_in = {
+            "audio": torch.zeros(1, 32, constants.CNN_FRAMES_OUT, 16),
+            "bpm": torch.tensor([[140.0]]),
+            "difficulty": torch.tensor([[6.0]]),
+            "beat_mask": torch.ones(1, 32, dtype=torch.bool),
+        }
+        for arch in (
+            arch_families.ARCH_ITGPT_V2,
+            arch_families.ARCH_BIGLA_CONFORMER,
+            arch_families.ARCH_UNET_BIGLA,
+        ):
+            with self.subTest(arch=arch):
+                base_m = arch_families.build_arch_model(
+                    arch, **_small_model_kwargs(arch, drop_path_rate=0.0)
+                ).eval()
+                self.assertIsNone(base_m.vocab_head)
+                self.assertIsNone(base_m.card_head)
+                self.assertIsNone(base_m.beat_vocab_patterns)
+                self.assertNotIn("beat_vocab_size", base_m.model_config())
+                self.assertNotIn("beat_cardinality_head", base_m.model_config())
+
+                torch.manual_seed(0)
+                base_m = arch_families.build_arch_model(
+                    arch, **_small_model_kwargs(arch, drop_path_rate=0.0)
+                ).eval()
+                torch.manual_seed(0)
+                vocab_m = arch_families.build_arch_model(
+                    arch,
+                    **_small_model_kwargs(
+                        arch,
+                        drop_path_rate=0.0,
+                        beat_vocab_size=126,
+                    ),
+                ).eval()
+                self.assertIsNotNone(vocab_m.vocab_head)
+                self.assertIsNotNone(vocab_m.card_head)
+                self.assertIsNotNone(vocab_m.beat_vocab_patterns)
+                assert vocab_m.vocab_head is not None
+                assert vocab_m.card_head is not None
+                assert vocab_m.beat_vocab_patterns is not None
+                self.assertEqual(vocab_m.vocab_head.out_features, 128)
+                self.assertIsNone(vocab_m.vocab_head.bias)
+                self.assertEqual(vocab_m.card_head.out_features, 6)
+                self.assertIsNone(vocab_m.card_head.bias)
+                self.assertEqual(tuple(vocab_m.beat_vocab_patterns.shape), (127, 48))
+                self.assertEqual(vocab_m.model_config()["beat_vocab_size"], 126)
+                self.assertTrue(vocab_m.model_config()["beat_cardinality_head"])
+
+                # Populate pattern buffer and verify roundtrip + purely auxiliary logits.
+                patterns = torch.zeros(127, constants.N_SLOTS)
+                patterns[1, 0] = 1.0
+                patterns[2, 24] = 1.0
+                vocab_m.set_beat_vocab_patterns(patterns)
+                rebuilt = arch_families.build_arch_model(
+                    **vocab_m.model_config()  # type: ignore[arg-type]
+                )
+                rebuilt.load_state_dict(vocab_m.state_dict(), strict=True)
+                assert rebuilt.beat_vocab_patterns is not None
+                torch.testing.assert_close(rebuilt.beat_vocab_patterns, patterns)
+
+                inp = _make_inputs(batch_size=1, n_beats=32, feature_dim=16)
+                # Copy shared weights from base_m so slot logits parity is exact.
+                vocab_m.load_state_dict(base_m.state_dict(), strict=False)
+                with torch.no_grad():
+                    base_logits, _ = base_m.forward_with_aux(inp)
+                    voc_logits, voc_aux = vocab_m.forward_with_aux(inp)
+                assert voc_aux is not None
+                self.assertEqual(
+                    tuple(voc_aux["beat_vocab_logits"].shape), (1, 32, 128)
+                )
+                self.assertEqual(tuple(voc_aux["beat_card_logits"].shape), (1, 32, 6))
+                torch.testing.assert_close(
+                    voc_logits, base_logits, atol=1e-6, rtol=1e-6
+                )
+
+                # Decode blend preserves exact zero delta on zeros_in.
+                with torch.no_grad():
+                    z_logits, z_aux = vocab_m.forward_with_aux(zeros_in)
+                    assert z_aux is not None
+                    blended_z = losses.apply_beat_vocab_decode_blend(
+                        z_logits,
+                        z_aux["beat_vocab_logits"],
+                        patterns,
+                        zeros_in["audio"],
+                        blend_weight=0.5,
+                    )
+                torch.testing.assert_close(blended_z, z_logits, atol=1e-6, rtol=1e-6)
+                if arch in (
+                    arch_families.ARCH_BIGLA_CONFORMER,
+                    arch_families.ARCH_UNET_BIGLA,
+                ):
+                    self.assertEqual(
+                        int((torch.sigmoid(blended_z) > 0.5).sum().item()), 0
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

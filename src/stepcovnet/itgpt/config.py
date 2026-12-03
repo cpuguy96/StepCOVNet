@@ -187,6 +187,12 @@ class ItgptModelConfig(_DataclassConfigMixin):
             refinement during training (``0.0`` disables without extra params).
         self_cond_dropout: Dropout probability applied to Pass-1 draft slot
             probabilities before Pass-2 conditioning.
+        beat_vocab_size: Number ``K`` of canonical non-empty beat-level 48-slot
+            patterns to model alongside ``empty`` and ``other`` (``K + 2``
+            classes, e.g. ``126 -> 128`` MXU-aligned classes; ``0`` disables).
+        beat_cardinality_head: Whether to enable the 6-class beat cardinality
+            (``0..5+`` steps/beat) auxiliary head independently of
+            ``beat_vocab_size``.
     """
 
     d_model: int = constants.D_MODEL
@@ -217,6 +223,8 @@ class ItgptModelConfig(_DataclassConfigMixin):
     subbeat_skip_film: bool = False
     self_cond_prob: float = 0.0
     self_cond_dropout: float = 0.40
+    beat_vocab_size: int = 0
+    beat_cardinality_head: bool = False
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
@@ -257,6 +265,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
         _serde.require_in_range(
             "mert_channel_dropout", self.mert_channel_dropout, 0.0, 1.0
         )
+        _serde.require_ge("beat_vocab_size", self.beat_vocab_size, 0)
 
 
 @dataclasses.dataclass
@@ -355,6 +364,14 @@ class ItgptRunConfig(_DataclassConfigMixin):
         tpu_sync_every_steps: Number of training steps between TPU/XLA barrier
             syncs (default ``1``; setting ``4`` or ``8`` batches XLA graphs to
             eliminate per-step host sync stalls on V5E1).
+        beat_vocab_loss_weight: Weight on masked ``(K+2)``-way beat-pattern
+            vocabulary cross-entropy loss when ``model.beat_vocab_size > 0``
+            (``0.0`` disables).
+        beat_vocab_consistency_weight: Weight on bidirectional slot-to-vocab
+            marginal consistency loss over canonical covered beats (``0.0``
+            disables).
+        beat_cardinality_loss_weight: Weight on masked 6-class beat cardinality
+            (``0..5+``) cross-entropy loss (``0.0`` disables).
     """
 
     epoch: int = 8
@@ -402,6 +419,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
     kd_loss_weight: float = 0.0
     kd_temperature: float = 1.5
     tpu_sync_every_steps: int = 1
+    beat_vocab_loss_weight: float = 0.0
+    beat_vocab_consistency_weight: float = 0.0
+    beat_cardinality_loss_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -471,6 +491,13 @@ class ItgptRunConfig(_DataclassConfigMixin):
         _serde.require_ge("kd_loss_weight", self.kd_loss_weight, 0.0)
         _serde.require_gt("kd_temperature", self.kd_temperature, 0.0)
         _serde.require_ge("tpu_sync_every_steps", self.tpu_sync_every_steps, 1)
+        _serde.require_ge("beat_vocab_loss_weight", self.beat_vocab_loss_weight, 0.0)
+        _serde.require_ge(
+            "beat_vocab_consistency_weight", self.beat_vocab_consistency_weight, 0.0
+        )
+        _serde.require_ge(
+            "beat_cardinality_loss_weight", self.beat_cardinality_loss_weight, 0.0
+        )
 
 
 @dataclasses.dataclass

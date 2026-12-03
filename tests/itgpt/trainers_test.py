@@ -2102,6 +2102,86 @@ class ItgptTrainersTest(unittest.TestCase):
                     float(trained_sc.draft_proj.weight.abs().max().item()), 1e-6
                 )
 
+            # Train-only vocab mining + vocab/cardinality heads + checkpoint reload.
+            rare_chart = ddcl_datasets.DdclChart(
+                song_key="bundle/val_rare",
+                difficulty="hard",
+                meter=10,
+                beat_audio=np.random.default_rng(99)
+                .normal(0.0, 1.0, size=(12, constants.CNN_FRAMES_OUT, 16))
+                .astype(np.float32),
+                stream=np.tile(np.array([[10.0, 150.0]], dtype=np.float32), (12, 1)),
+                slots=np.eye(12, constants.N_SLOTS, k=10, dtype=np.float32),
+                hold_start_slots=np.zeros((12, constants.N_SLOTS), dtype=np.float32),
+                hold_end_slots=np.zeros((12, constants.N_SLOTS), dtype=np.float32),
+                memlen=0,
+            )
+            out_voc = pathlib.Path(tmpdir) / "vocab_run"
+            voc_exp = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path="missing.json",
+                    audio_feature_type="mert",
+                    n_frames_per_beat=constants.CNN_FRAMES_OUT,
+                    max_beats=constants.CHUNK_ALIGN,
+                    batch_size=1,
+                ),
+                model=config.ItgptModelConfig(
+                    model_arch="unet_bigla",
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=1,
+                    cnn_hidden=4,
+                    dropout_rate=0.0,
+                    beat_vocab_size=6,
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    validation_steps=1,
+                    learning_rate=1e-2,
+                    beat_vocab_loss_weight=0.25,
+                    beat_vocab_consistency_weight=0.10,
+                    beat_cardinality_loss_weight=0.15,
+                    model_output_dir=str(out_voc),
+                    callback_root_dir="",
+                    resume=False,
+                ),
+            )
+            with mock.patch(
+                "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                side_effect=lambda _ds, split: (
+                    [mert_chart] if split == "train" else [rare_chart]
+                ),
+            ):
+                trained_v = trainers.train_placement(voc_exp, device="cpu")
+            expected_v = trainers.losses.mine_beat_vocab_patterns([mert_chart], 6)
+            assert trained_v.beat_vocab_patterns is not None
+            torch.testing.assert_close(trained_v.beat_vocab_patterns, expected_v)
+            assert trained_v.vocab_head is not None and trained_v.card_head is not None
+            self.assertEqual(trained_v.vocab_head.out_features, 8)
+            self.assertEqual(trained_v.card_head.out_features, 6)
+
+            reloaded_v = trainers.load_placement_model(
+                out_voc / trainers.LAST_CHECKPOINT_FILENAME, device="cpu"
+            )
+            assert reloaded_v.beat_vocab_patterns is not None
+            torch.testing.assert_close(reloaded_v.beat_vocab_patterns, expected_v)
+
+            with self.assertRaises(ValueError):
+                trainers.build_model(
+                    config.ItgptExperimentConfig(
+                        dataset=voc_exp.dataset,
+                        model=config.ItgptModelConfig(
+                            model_arch="itgpt",
+                            d_model=16,
+                            n_heads=2,
+                            n_enc_layers=1,
+                            beat_vocab_size=6,
+                        ),
+                    ),
+                    feature_dim=16,
+                )
+
     def test_should_tpu_sync_step_and_batched_tpu_sync_cadence(self) -> None:
         self.assertTrue(trainers._should_tpu_sync_step(1, 6, 1))
         self.assertFalse(trainers._should_tpu_sync_step(1, 6, 4))

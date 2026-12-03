@@ -648,6 +648,11 @@ def build_model(
                 "set model_arch to 'itgpt_v2', 'subbeat_unet_bigru', 'conformer', "
                 "'bigla_conformer', or 'unet_bigla'"
             )
+        if int(m_cfg.beat_vocab_size) > 0 or m_cfg.beat_cardinality_head:
+            raise ValueError(
+                "beat_vocab_size / beat_cardinality_head are not supported for "
+                "legacy model_arch='itgpt'"
+            )
         return models.build_itgpt_placement_model(
             d_model=m_cfg.d_model,
             n_heads=m_cfg.n_heads,
@@ -655,6 +660,11 @@ def build_model(
             max_beats=d_cfg.max_beats,
             **common_kwargs,
         )
+    arch_common_kwargs: dict[str, Any] = {
+        **common_kwargs,
+        "beat_vocab_size": int(m_cfg.beat_vocab_size),
+        "beat_cardinality_head": bool(m_cfg.beat_cardinality_head),
+    }
     if arch == constants.MODEL_ARCH_ITGPT_V2:
         return arch_families.build_arch_model(
             arch,
@@ -673,7 +683,7 @@ def build_model(
             use_abs_pos=m_cfg.use_abs_pos,
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
-            **common_kwargs,
+            **arch_common_kwargs,
         )
     if arch == constants.MODEL_ARCH_SUBBEAT_UNET_BIGRU:
         return arch_families.build_arch_model(
@@ -681,7 +691,7 @@ def build_model(
             d_beat=2 * int(m_cfg.gru_hidden),
             gru_layers=int(m_cfg.n_bigru_layers),
             use_audio_context=m_cfg.use_audio_context,
-            **common_kwargs,
+            **arch_common_kwargs,
         )
     if arch == constants.MODEL_ARCH_CONFORMER:
         return arch_families.build_arch_model(
@@ -695,7 +705,7 @@ def build_model(
             use_subbeat_skip=m_cfg.use_subbeat_skip,
             subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
             subbeat_skip_film=m_cfg.subbeat_skip_film,
-            **common_kwargs,
+            **arch_common_kwargs,
         )
     if arch == constants.MODEL_ARCH_BIGLA_CONFORMER:
         return arch_families.build_arch_model(
@@ -713,7 +723,7 @@ def build_model(
             subbeat_skip_film=m_cfg.subbeat_skip_film,
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
-            **common_kwargs,
+            **arch_common_kwargs,
         )
     if arch == constants.MODEL_ARCH_UNET_BIGLA:
         return arch_families.build_arch_model(
@@ -727,7 +737,7 @@ def build_model(
             use_audio_context=m_cfg.use_audio_context,
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
-            **common_kwargs,
+            **arch_common_kwargs,
         )
     raise ValueError(
         f"Unsupported model_arch {arch!r}; expected one of {constants.MODEL_ARCHES}"
@@ -742,6 +752,9 @@ _OPTIONAL_WARMSTART_PREFIXES = (
     "sub_ctx_proj.",
     "beat_ctx_proj.",
     "draft_proj.",
+    "vocab_head.",
+    "card_head.",
+    "beat_vocab_patterns",
 )
 
 
@@ -1031,13 +1044,43 @@ def train_placement(
             )
         _load_init_weights(raw_model, init_path)
 
+    if int(experiment.model.beat_vocab_size) > 0 and not will_resume:
+        vocab_buf = getattr(raw_model, "beat_vocab_patterns", None)
+        if (
+            isinstance(vocab_buf, torch.Tensor)
+            and float(vocab_buf.abs().sum().item()) == 0.0
+        ):
+            mined_patterns = losses.mine_beat_vocab_patterns(
+                train_charts, int(experiment.model.beat_vocab_size)
+            )
+            raw_model.set_beat_vocab_patterns(mined_patterns)
+            print(
+                f"Mined beat_vocab_patterns (K={experiment.model.beat_vocab_size}) "
+                f"from {len(train_charts)} train charts",
+                flush=True,
+            )
+
     beat_aux_weight = float(experiment.run.beat_aux_loss_weight)
     use_beat_aux = bool(experiment.model.beat_aux_head and beat_aux_weight > 0.0)
     hold_event_weight = float(experiment.run.hold_event_loss_weight)
     hold_event_pos_weight = float(experiment.run.hold_event_pos_weight)
     hold_event_dice_weight = float(experiment.run.hold_event_dice_weight)
     use_hold_event = bool(experiment.model.hold_event_head and hold_event_weight > 0.0)
-    use_aux_forward = use_beat_aux or use_hold_event
+    beat_vocab_weight = float(experiment.run.beat_vocab_loss_weight)
+    beat_vocab_cons_weight = float(experiment.run.beat_vocab_consistency_weight)
+    beat_card_weight = float(experiment.run.beat_cardinality_loss_weight)
+    use_beat_vocab = bool(
+        int(experiment.model.beat_vocab_size) > 0
+        and (beat_vocab_weight > 0.0 or beat_vocab_cons_weight > 0.0)
+    )
+    use_beat_card = bool(
+        (
+            int(experiment.model.beat_vocab_size) > 0
+            or experiment.model.beat_cardinality_head
+        )
+        and beat_card_weight > 0.0
+    )
+    use_aux_forward = use_beat_aux or use_hold_event or use_beat_vocab or use_beat_card
 
     eval_model: nn.Module = raw_model
     forward_logits_fn: Any = raw_model.forward_logits
@@ -1236,6 +1279,34 @@ def train_placement(
                 pos_weight=hold_event_pos_weight,
                 dice_weight=hold_event_dice_weight,
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+            )
+        vocab_patterns_buf = getattr(raw_model, "beat_vocab_patterns", None)
+        if (
+            use_beat_vocab
+            and aux_x is not None
+            and "beat_vocab_logits" in aux_x
+            and isinstance(vocab_patterns_buf, torch.Tensor)
+        ):
+            step_loss = step_loss + losses.compute_beat_vocab_loss(
+                aux_x["beat_vocab_logits"],
+                logits_x,
+                batch_slots,
+                batch_mask,
+                vocab_patterns_buf,
+                vocab_weight=beat_vocab_weight,
+                consistency_weight=beat_vocab_cons_weight,
+                normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+            )
+        if use_beat_card and aux_x is not None and "beat_card_logits" in aux_x:
+            step_loss = (
+                step_loss
+                + beat_card_weight
+                * losses.compute_beat_cardinality_loss(
+                    aux_x["beat_card_logits"],
+                    batch_slots,
+                    batch_mask,
+                    normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+                )
             )
         if (
             kd_weight > 0.0

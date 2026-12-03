@@ -284,6 +284,14 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptModelConfig(self_cond_prob=1.1)
         with self.assertRaises(ValueError):
             config.ItgptModelConfig(self_cond_dropout=1.0)
+        with self.assertRaises(ValueError):
+            config.ItgptModelConfig(beat_vocab_size=-1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(beat_vocab_loss_weight=-0.1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(beat_vocab_consistency_weight=-0.1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(beat_cardinality_loss_weight=-0.1)
 
     def test_wave2_and_wave4_model_fields_roundtrip_and_backward_compat(self) -> None:
         exp = config.ItgptExperimentConfig(
@@ -296,6 +304,13 @@ class ItgptConfigTest(unittest.TestCase):
                 subbeat_skip_film=True,
                 self_cond_prob=0.5,
                 self_cond_dropout=0.2,
+                beat_vocab_size=126,
+                beat_cardinality_head=True,
+            ),
+            run=config.ItgptRunConfig(
+                beat_vocab_loss_weight=0.25,
+                beat_vocab_consistency_weight=0.10,
+                beat_cardinality_loss_weight=0.15,
             ),
         )
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -309,6 +324,11 @@ class ItgptConfigTest(unittest.TestCase):
             self.assertTrue(loaded.model.subbeat_skip_film)
             self.assertAlmostEqual(loaded.model.self_cond_prob, 0.5)
             self.assertAlmostEqual(loaded.model.self_cond_dropout, 0.2)
+            self.assertEqual(loaded.model.beat_vocab_size, 126)
+            self.assertTrue(loaded.model.beat_cardinality_head)
+            self.assertAlmostEqual(loaded.run.beat_vocab_loss_weight, 0.25)
+            self.assertAlmostEqual(loaded.run.beat_vocab_consistency_weight, 0.10)
+            self.assertAlmostEqual(loaded.run.beat_cardinality_loss_weight, 0.15)
 
             raw = json.loads(cfg_path.read_text(encoding="utf-8"))
             raw["model"]["model_arch"] = "itgpt_v2"
@@ -319,8 +339,16 @@ class ItgptConfigTest(unittest.TestCase):
                 "subbeat_skip_film",
                 "self_cond_prob",
                 "self_cond_dropout",
+                "beat_vocab_size",
+                "beat_cardinality_head",
             ):
                 raw["model"].pop(key, None)
+            for key in (
+                "beat_vocab_loss_weight",
+                "beat_vocab_consistency_weight",
+                "beat_cardinality_loss_weight",
+            ):
+                raw["run"].pop(key, None)
             wave1_path = pathlib.Path(tmpdir) / "wave1.json"
             wave1_path.write_text(json.dumps(raw), encoding="utf-8")
             wave1_loaded = config.ItgptExperimentConfig.from_json(wave1_path)
@@ -330,6 +358,11 @@ class ItgptConfigTest(unittest.TestCase):
             self.assertFalse(wave1_loaded.model.subbeat_skip_film)
             self.assertAlmostEqual(wave1_loaded.model.self_cond_prob, 0.0)
             self.assertAlmostEqual(wave1_loaded.model.self_cond_dropout, 0.40)
+            self.assertEqual(wave1_loaded.model.beat_vocab_size, 0)
+            self.assertFalse(wave1_loaded.model.beat_cardinality_head)
+            self.assertAlmostEqual(wave1_loaded.run.beat_vocab_loss_weight, 0.0)
+            self.assertAlmostEqual(wave1_loaded.run.beat_vocab_consistency_weight, 0.0)
+            self.assertAlmostEqual(wave1_loaded.run.beat_cardinality_loss_weight, 0.0)
 
 
 if __name__ == "__main__":

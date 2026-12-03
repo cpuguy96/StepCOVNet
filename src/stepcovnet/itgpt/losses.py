@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as nn_func
@@ -659,3 +663,238 @@ def compute_hold_event_loss(
         he_dice = _masked_soft_dice(he_z, tgt[..., 1])
         total = total + dice_w * 0.5 * (hs_dice + he_dice)
     return total
+
+
+def mine_beat_vocab_patterns(
+    charts: Sequence[Any],
+    vocab_size: int,
+) -> torch.Tensor:
+    """Mine the top-``K`` non-empty 48-slot beat patterns from training charts.
+
+    Row ``0`` is always the canonical empty beat pattern ``0^48``; rows
+    ``1..vocab_size`` hold the most frequent non-empty binary patterns in
+    ``charts`` (zero-padded if fewer than ``vocab_size`` unique patterns exist).
+
+    Args:
+        charts: Training split chart objects exposing ``.slots`` ``(T, 48)``.
+        vocab_size: Number ``K >= 1`` of canonical non-empty beat patterns.
+
+    Returns:
+        Float32 binary pattern table of shape ``(vocab_size + 1, 48)``.
+
+    Raises:
+        ValueError: If ``vocab_size < 1`` or ``charts`` is empty.
+    """
+    k_val = int(vocab_size)
+    if k_val < 1:
+        raise ValueError(f"vocab_size must be >= 1, got {vocab_size}")
+    if not charts:
+        raise ValueError("charts must be non-empty when mining beat vocabulary")
+    slot_blocks = [
+        (np.asarray(chart.slots, dtype=np.float32) >= 0.5).astype(np.uint64)
+        for chart in charts
+        if getattr(chart, "slots", None) is not None and len(chart.slots) > 0
+    ]
+    if not slot_blocks:
+        return torch.zeros((k_val + 1, constants.N_SLOTS), dtype=torch.float32)
+    bits = np.concatenate(slot_blocks, axis=0)
+    shifts = np.arange(constants.N_SLOTS, dtype=np.uint64)
+    codes = np.asarray(
+        np.sum(bits << shifts[None, :], axis=1, dtype=np.uint64),
+        dtype=np.uint64,
+    )
+    non_empty = codes[codes != np.uint64(0)]
+    out_codes = np.zeros(k_val + 1, dtype=np.uint64)
+    if non_empty.size > 0:
+        uniq_codes, counts = np.unique(non_empty, return_counts=True)
+        # Sort by descending frequency with deterministic ascending code tiebreak.
+        order = np.lexsort((uniq_codes, -counts))
+        top_n = min(k_val, int(uniq_codes.size))
+        out_codes[1 : 1 + top_n] = uniq_codes[order[:top_n]]
+    table = ((out_codes[:, None] >> shifts[None, :]) & np.uint64(1)).astype(np.float32)
+    return torch.from_numpy(table)
+
+
+def compute_beat_vocab_targets(
+    targets: torch.Tensor,
+    vocab_patterns: torch.Tensor,
+) -> torch.Tensor:
+    """Map binary ``(B, T, 48)`` slot targets to vocab IDs ``0..K+1``.
+
+    ID ``0`` is empty, ``1..K`` are canonical patterns in ``vocab_patterns``,
+    and ``K + 1`` is the ``other`` fallback bucket. Computed with pure tensor
+    ops (no CPU sync or ``.item()``) so XLA/TPU and ``torch.compile`` succeed.
+
+    Args:
+        targets: Target slot occupancy tensor ``(B, T, 48)``.
+        vocab_patterns: Binary table ``(K + 1, 48)`` with row ``0`` empty.
+
+    Returns:
+        Int64 class index tensor ``(B, T)`` in ``[0, K + 1]``.
+    """
+    t_pm = 2.0 * (_as_fp32(targets) >= 0.5).float() - 1.0
+    v_pm = 2.0 * vocab_patterns.to(device=targets.device, dtype=torch.float32) - 1.0
+    match_mask = torch.matmul(t_pm, v_pm.t()) > float(constants.N_SLOTS - 1)
+    has_match = match_mask.any(dim=-1)
+    first_idx = match_mask.to(dtype=torch.int64).argmax(dim=-1)
+    other_idx = torch.full_like(first_idx, int(vocab_patterns.shape[0]))
+    return torch.where(has_match, first_idx, other_idx)
+
+
+def compute_beat_vocab_loss(
+    vocab_logits: torch.Tensor,
+    slot_logits: torch.Tensor,
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    vocab_patterns: torch.Tensor,
+    *,
+    vocab_weight: float = 1.0,
+    consistency_weight: float = 0.0,
+    normalize_by_valid_beats: bool = True,
+) -> torch.Tensor:
+    """Compute masked ``(K+2)`` beat-vocab CE + optional marginal consistency loss.
+
+    Args:
+        vocab_logits: Beat-pattern logits ``(B, T, K + 2)``.
+        slot_logits: Marginal 48-slot logits ``(B, T, 48)``.
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with ``1`` on valid beats.
+        vocab_patterns: Binary vocab patterns ``(K + 1, 48)`` (row 0 = empty).
+        vocab_weight: Weight on the ``(K + 2)`` cross-entropy loss.
+        consistency_weight: Weight on bidirectional slot-to-vocab marginal
+            consistency over covered canonical beats (``y_vocab <= K``).
+        normalize_by_valid_beats: Normalize masked losses by real beat count.
+
+    Returns:
+        Scalar float32 loss tensor.
+    """
+    vocab_z = _as_fp32(vocab_logits)
+    mask_fp32 = _as_fp32(beat_mask)
+    batch_size, n_beats, n_cls = vocab_z.shape
+    k_canon = int(vocab_patterns.shape[0])
+    y_vocab = compute_beat_vocab_targets(targets, vocab_patterns)
+
+    total = torch.zeros((), dtype=torch.float32, device=vocab_z.device)
+    vw = float(vocab_weight)
+    if vw > 0.0:
+        per_beat_ce = (
+            nn_func.cross_entropy(
+                vocab_z.reshape(-1, n_cls),
+                y_vocab.reshape(-1),
+                reduction="none",
+            ).reshape(batch_size, n_beats)
+            * mask_fp32
+        )
+        ce_loss = (
+            per_beat_ce.sum() / torch.clamp(mask_fp32.sum(), min=1.0)
+            if normalize_by_valid_beats
+            else per_beat_ce.mean()
+        )
+        total = total + vw * ce_loss
+
+    cw = float(consistency_weight)
+    if cw > 0.0:
+        p_v = torch.softmax(vocab_z, dim=-1)
+        v_fp32 = vocab_patterns.to(device=vocab_z.device, dtype=torch.float32)
+        p_slot_v = (
+            torch.matmul(p_v[..., :k_canon], v_fp32) / (1.0 - p_v[..., -1:] + 1e-6)
+        ).clamp(1e-6, 1.0 - 1e-6)
+        slot_z = _as_fp32(slot_logits)
+        p_48_det = torch.sigmoid(slot_z).detach()
+        bce_v_to_s = -(
+            p_48_det * torch.log(p_slot_v)
+            + (1.0 - p_48_det) * torch.log(1.0 - p_slot_v)
+        )
+        bce_s_to_v = nn_func.binary_cross_entropy_with_logits(
+            slot_z,
+            p_slot_v.detach(),
+            reduction="none",
+        )
+        covered = mask_fp32 * (y_vocab < k_canon).float()
+        per_beat_cons = 0.5 * (bce_v_to_s + bce_s_to_v).mean(dim=-1) * covered
+        cons_loss = (
+            per_beat_cons.sum() / torch.clamp(covered.sum(), min=1.0)
+            if normalize_by_valid_beats
+            else per_beat_cons.mean()
+        )
+        total = total + cw * cons_loss
+    return total
+
+
+def compute_beat_cardinality_loss(
+    card_logits: torch.Tensor,
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    normalize_by_valid_beats: bool = True,
+) -> torch.Tensor:
+    """Compute masked 6-class beat cardinality (``0..5+``) cross-entropy loss.
+
+    Args:
+        card_logits: Cardinality logits ``(B, T, 6)``.
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)``.
+        normalize_by_valid_beats: Normalize by real beat count when True.
+
+    Returns:
+        Scalar float32 cross-entropy loss.
+    """
+    card_z = _as_fp32(card_logits)
+    mask_fp32 = _as_fp32(beat_mask)
+    batch_size, n_beats, n_cls = card_z.shape
+    card_target = (_as_fp32(targets) >= 0.5).sum(dim=-1).long().clamp(max=n_cls - 1)
+    per_beat = (
+        nn_func.cross_entropy(
+            card_z.reshape(-1, n_cls),
+            card_target.reshape(-1),
+            reduction="none",
+        ).reshape(batch_size, n_beats)
+        * mask_fp32
+    )
+    if normalize_by_valid_beats:
+        return per_beat.sum() / torch.clamp(mask_fp32.sum(), min=1.0)
+    return per_beat.mean()
+
+
+def apply_beat_vocab_decode_blend(
+    slot_logits: torch.Tensor,
+    vocab_logits: torch.Tensor,
+    vocab_patterns: torch.Tensor,
+    audio: torch.Tensor,
+    *,
+    blend_weight: float = 0.25,
+) -> torch.Tensor:
+    """Blend audio-gated log-odds induced by the beat-pattern vocab into slot logits.
+
+    Strictly gates the vocab log-odds delta with ``audio_nonzero_mask`` so
+    exact-zero audio inputs receive zero logit delta (preserving ``zeros_n_pred == 0``).
+
+    Args:
+        slot_logits: Marginal 48-slot logits ``(B, T, 48)``.
+        vocab_logits: Beat-pattern logits ``(B, T, K + 2)``.
+        vocab_patterns: Binary vocab patterns ``(K + 1, 48)``.
+        audio: Input audio tensor ``(B, T, ...)``.
+        blend_weight: Non-negative weight on vocab log-odds delta.
+
+    Returns:
+        Blended float32 48-slot logits ``(B, T, 48)``.
+    """
+    bw = float(blend_weight)
+    slot_z = _as_fp32(slot_logits)
+    if bw <= 0.0:
+        return slot_z
+    vocab_z = _as_fp32(vocab_logits)
+    k_canon = int(vocab_patterns.shape[0])
+    p_v = torch.softmax(vocab_z, dim=-1)
+    v_fp32 = vocab_patterns.to(device=vocab_z.device, dtype=torch.float32)
+    p_slot_v = (
+        torch.matmul(p_v[..., :k_canon], v_fp32) / (1.0 - p_v[..., -1:] + 1e-6)
+    ).clamp(1e-6, 1.0 - 1e-6)
+    vocab_slot_logits = torch.log(p_slot_v / (1.0 - p_slot_v)).clamp(-10.0, 10.0)
+    audio_nonzero = (
+        (audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0)
+        .to(dtype=torch.float32)
+        .unsqueeze(-1)
+    )
+    delta = bw * audio_nonzero * (vocab_slot_logits - slot_z)
+    return slot_z + delta
