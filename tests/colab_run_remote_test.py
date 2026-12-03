@@ -481,6 +481,7 @@ class ColabRunRemoteTests(unittest.TestCase):
         self.assertIn("IDLE_TIMEOUT_MIN=", text)
         self.assertIn("cancel_idle_reaper", text)
         self.assertIn("XLA_PERSISTENT_CACHE_PATH", text)
+        self.assertIn("STEPCOVNET_TPU_DEFER_AND_FUSE", text)
         self.assertIn("TORCH_TPU_DEFER_AND_FUSE", text)
         self.assertIn('HIGH_MEM="0"', text)
         if (

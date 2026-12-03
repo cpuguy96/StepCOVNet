@@ -2311,8 +2311,14 @@ class ItgptTrainersTest(unittest.TestCase):
             ):
                 trainers.train_placement(experiment, device="tpu")
 
-        # Forward, loss tail, and R-Drop tail are compiled on TPU.
-        self.assertGreaterEqual(spy_tpu_fn.call_count, 3)
+        # Forward and R-Drop tail are compiled on TPU (_loss_from_outputs stays eager).
+        self.assertEqual(spy_tpu_fn.call_count, 2)
+        compiled_fn_names = [
+            getattr(call.args[0], "__name__", "") for call in spy_tpu_fn.call_args_list
+        ]
+        self.assertIn("forward_logits", compiled_fn_names)
+        self.assertIn("_rdrop_step_tail", compiled_fn_names)
+        self.assertNotIn("_loss_from_outputs", compiled_fn_names)
         # Silence-negative augmentation ran strictly on CPU before _move_batch.
         self.assertGreaterEqual(len(aug_call_devices), 3)
         self.assertTrue(all(dev == cpu_dev for dev in aug_call_devices))
@@ -2422,6 +2428,7 @@ class ItgptTrainersTest(unittest.TestCase):
 
         def _inspect_tpu_compile(fn, target_device):
             fn_name = getattr(fn, "__name__", "")
+            self.assertNotEqual(fn_name, "_loss_from_outputs")
             if fn_name == "forward_with_aux":
 
                 def _wrapped_forward(inputs_arg):
@@ -2435,34 +2442,6 @@ class ItgptTrainersTest(unittest.TestCase):
                     return logits_out, aux_out
 
                 return _wrapped_forward
-            if fn_name == "_loss_from_outputs":
-
-                def _wrapped_loss(
-                    logits_arg,
-                    aux_arg,
-                    slots_arg,
-                    mask_arg,
-                    hold_arg,
-                    tp_arg,
-                    tm_arg,
-                ):
-                    nonlocal observed_loss_checks
-                    _assert_owned_tensor(logits_arg)
-                    self.assertIsNotNone(aux_arg)
-                    for aux_tensor in aux_arg.values():
-                        _assert_owned_tensor(aux_tensor)
-                    observed_loss_checks += 1
-                    return fn(
-                        logits_arg,
-                        aux_arg,
-                        slots_arg,
-                        mask_arg,
-                        hold_arg,
-                        tp_arg,
-                        tm_arg,
-                    )
-
-                return _wrapped_loss
             if fn_name == "_rdrop_step_tail":
 
                 def _wrapped_rdrop(l1, l2, loss1, loss2, mask_arg):
@@ -2478,6 +2457,21 @@ class ItgptTrainersTest(unittest.TestCase):
 
                 return _wrapped_rdrop
             return fn
+
+        orig_criterion_forward = losses.ItgptPlacementLoss.forward
+        orig_beat_aux_loss = losses.compute_beat_aux_loss
+
+        def _spy_criterion_forward(self_crit, logits_arg, *args, **kwargs):
+            nonlocal observed_loss_checks
+            _assert_owned_tensor(logits_arg)
+            if logits_arg.requires_grad:
+                observed_loss_checks += 1
+            return orig_criterion_forward(self_crit, logits_arg, *args, **kwargs)
+
+        def _spy_beat_aux_loss(beat_act, beat_cnt, *args, **kwargs):
+            _assert_owned_tensor(beat_act)
+            _assert_owned_tensor(beat_cnt)
+            return orig_beat_aux_loss(beat_act, beat_cnt, *args, **kwargs)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             experiment = config.ItgptExperimentConfig(
@@ -2515,6 +2509,17 @@ class ItgptTrainersTest(unittest.TestCase):
                     trainers,
                     "_compile_tpu_callable",
                     side_effect=_inspect_tpu_compile,
+                ),
+                mock.patch.object(
+                    losses.ItgptPlacementLoss,
+                    "forward",
+                    autospec=True,
+                    side_effect=_spy_criterion_forward,
+                ),
+                mock.patch.object(
+                    losses,
+                    "compute_beat_aux_loss",
+                    side_effect=_spy_beat_aux_loss,
                 ),
                 mock.patch.object(
                     runtime,
@@ -2863,7 +2868,8 @@ class ItgptTrainersTest(unittest.TestCase):
             str(w.message) for w in caught if ".grad attribute" in str(w.message)
         ]
         self.assertEqual(grad_warnings, [])
-        self.assertIn("_loss_from_outputs", compiled_names)
+        self.assertIn("forward_logits", compiled_names)
+        self.assertNotIn("_loss_from_outputs", compiled_names)
         self.assertNotIn("_rdrop_step_tail", compiled_names)
         self.assertTrue(
             all(

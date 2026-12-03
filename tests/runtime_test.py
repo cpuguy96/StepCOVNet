@@ -178,8 +178,8 @@ class RuntimeTests(unittest.TestCase):
             opt.step.assert_called_once_with()
             mock_sync.assert_not_called()
 
-    def test_is_native_tpu_available_sets_defer_and_fuse_default(self) -> None:
-        """Enabling torch_tpu defaults TORCH_TPU_DEFER_AND_FUSE=1 without overriding."""
+    def test_is_native_tpu_available_leaves_defer_and_fuse_opt_in(self) -> None:
+        """is_native_tpu_available leaves experimental TORCH_TPU_DEFER_AND_FUSE opt-in."""
         fake_tpu_mod = types.ModuleType("torch_tpu")
         clean_env = {
             k: v for k, v in os.environ.items() if k != "TORCH_TPU_DEFER_AND_FUSE"
@@ -199,11 +199,11 @@ class RuntimeTests(unittest.TestCase):
             mock.patch.object(runtime, "hasattr", _fake_hasattr, create=True),
         ):
             runtime.is_native_tpu_available()
-            self.assertEqual(os.environ.get("TORCH_TPU_DEFER_AND_FUSE"), "1")
+            self.assertNotIn("TORCH_TPU_DEFER_AND_FUSE", os.environ)
 
         with (
             mock.patch.dict(
-                os.environ, {**clean_env, "TORCH_TPU_DEFER_AND_FUSE": "0"}, clear=True
+                os.environ, {**clean_env, "TORCH_TPU_DEFER_AND_FUSE": "1"}, clear=True
             ),
             mock.patch.object(
                 runtime.importlib.util, "find_spec", return_value=object()
@@ -212,7 +212,7 @@ class RuntimeTests(unittest.TestCase):
             mock.patch.object(runtime, "hasattr", _fake_hasattr, create=True),
         ):
             runtime.is_native_tpu_available()
-            self.assertEqual(os.environ.get("TORCH_TPU_DEFER_AND_FUSE"), "0")
+            self.assertEqual(os.environ.get("TORCH_TPU_DEFER_AND_FUSE"), "1")
 
 
 if __name__ == "__main__":

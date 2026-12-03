@@ -1347,10 +1347,11 @@ def train_placement(
 
     loss_from_outputs_fn: Any = _loss_from_outputs
     rdrop_tail_fn: Any = _rdrop_step_tail
-    if target_device.type == "tpu":
-        loss_from_outputs_fn = _compile_tpu_callable(_loss_from_outputs, target_device)
-        if rdrop_kl_weight > 0.0:
-            rdrop_tail_fn = _compile_tpu_callable(_rdrop_step_tail, target_device)
+    if target_device.type == "tpu" and rdrop_kl_weight > 0.0:
+        # Keep _loss_from_outputs eager on TPU (torch_tpu compiled mode fails on
+        # 1D grid_weights / packed tensors inside ItgptPlacementLoss.forward),
+        # while keeping forward passes and the R-Drop KL tail compiled.
+        rdrop_tail_fn = _compile_tpu_callable(_rdrop_step_tail, target_device)
 
     prefetch_iter: _ThreadedPrefetchIter | None = None
     try:
