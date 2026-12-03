@@ -750,8 +750,10 @@ def resolve_train_num_workers(
 ) -> int:
     """Return DataLoader worker count for training charts.
 
-    Disables multiprocessing workers when lazy MERT caching is active so each
-    forked worker does not duplicate the in-process LRU cache in host RAM.
+    Disables multiprocessing workers when lazy MERT caching is active or when
+    host RAM is below ``36.0 GiB`` (e.g. Colab Standard 12.7 GiB / WSL 15 GiB)
+    so forked DataLoader workers do not duplicate multi-GiB in-memory MERT
+    tensors and trigger ``SIGKILL (-9)`` OOM.
 
     Args:
         device: Target PyTorch device.
@@ -760,8 +762,9 @@ def resolve_train_num_workers(
         platform: Optional ``sys.platform`` override (defaults to current host).
 
     Returns:
-        ``2`` on non-Windows CUDA or TPU with at least 8 charts and eager MERT
-        loading; otherwise ``0``.
+        ``2`` on non-Windows CUDA or TPU with ``>= 8`` charts, eager MERT
+        loading (``lazy_mert_cache_size <= 0``), and ``>= 36.0 GiB`` RAM (or
+        unknown non-Linux RAM); otherwise ``0``.
     """
     active_platform = sys.platform if platform is None else platform
     if (
@@ -770,6 +773,9 @@ def resolve_train_num_workers(
         and n_train_charts >= 8
         and lazy_mert_cache_size <= 0
     ):
+        ram_gib = runtime.get_system_ram_gib()
+        if ram_gib is not None and ram_gib < 36.0:
+            return 0
         return 2
     return 0
 

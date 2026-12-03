@@ -868,36 +868,58 @@ class ItgptTrainersTest(unittest.TestCase):
         self.assertTrue(torch.isfinite(logits).all())
 
     def test_resolve_train_num_workers_disables_workers_for_lazy_cache(self) -> None:
-        self.assertEqual(
-            trainers.resolve_train_num_workers(
-                torch.device("cuda"), 8, 0, platform="linux"
-            ),
-            2,
-        )
-        self.assertEqual(
-            trainers.resolve_train_num_workers(
-                torch.device("cuda"), 8, 64, platform="linux"
-            ),
-            0,
-        )
-        self.assertEqual(
-            trainers.resolve_train_num_workers(
-                torch.device("cpu"), 8, 0, platform="linux"
-            ),
-            0,
-        )
-        self.assertEqual(
-            trainers.resolve_train_num_workers(
-                torch.device("cuda"), 8, 0, platform="win32"
-            ),
-            0,
-        )
-        self.assertEqual(
-            trainers.resolve_train_num_workers(
-                torch.device("cuda"), 7, 0, platform="linux"
-            ),
-            0,
-        )
+        with mock.patch.object(runtime, "get_system_ram_gib", return_value=51.0):
+            self.assertEqual(
+                trainers.resolve_train_num_workers(
+                    torch.device("cuda"), 8, 0, platform="linux"
+                ),
+                2,
+            )
+            self.assertEqual(
+                trainers.resolve_train_num_workers(
+                    torch.device("cuda"), 8, 64, platform="linux"
+                ),
+                0,
+            )
+            self.assertEqual(
+                trainers.resolve_train_num_workers(
+                    torch.device("cpu"), 8, 0, platform="linux"
+                ),
+                0,
+            )
+            self.assertEqual(
+                trainers.resolve_train_num_workers(
+                    torch.device("cuda"), 8, 0, platform="win32"
+                ),
+                0,
+            )
+            self.assertEqual(
+                trainers.resolve_train_num_workers(
+                    torch.device("cuda"), 7, 0, platform="linux"
+                ),
+                0,
+            )
+        with mock.patch.object(runtime, "get_system_ram_gib", return_value=12.7):
+            self.assertEqual(
+                trainers.resolve_train_num_workers(
+                    torch.device("cuda"), 8, 0, platform="linux"
+                ),
+                0,
+            )
+        with mock.patch.object(runtime, "get_system_ram_gib", return_value=36.0):
+            self.assertEqual(
+                trainers.resolve_train_num_workers(
+                    torch.device("cuda"), 8, 0, platform="linux"
+                ),
+                2,
+            )
+        with mock.patch.object(runtime, "get_system_ram_gib", return_value=None):
+            self.assertEqual(
+                trainers.resolve_train_num_workers(
+                    torch.device("cuda"), 8, 0, platform="linux"
+                ),
+                2,
+            )
 
     def test_train_placement_wires_lazy_cache_into_train_num_workers(self) -> None:
         chart = _synthetic_chart()
