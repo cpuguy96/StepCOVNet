@@ -1,0 +1,486 @@
+"""Chunked parallel WY Gated DeltaNet with zero-grounding guarantees.
+
+Implements loop-free intra-chunk WY householder factorization via nilpotent
+unitriangular inversion ``(I + A)^{-1}`` and inter-chunk Kogge-Stone affine
+prefix scan over chunk-boundary recurrence operators ``(P_c, H_c)``.
+
+Strict zero-grounding invariants (no learnable biases on Q/K/V/gate/out
+projections and zero-bias :class:`ItgptRmsNorm` before ``out_proj``)
+ensure exact ``0.00e+00`` outputs for ``x == 0`` even after training.
+"""
+
+from __future__ import annotations
+
+from typing import cast
+
+import torch
+from torch import nn
+from torch.nn import functional as nn_func
+
+from stepcovnet.itgpt.transformer import ItgptRmsNorm
+
+
+def _resolve_device_type(x: torch.Tensor) -> str:
+    """Return a PyTorch autocast-compatible device type string."""
+    dev_type = x.device.type
+    return dev_type if dev_type in ("cuda", "cpu", "tpu", "xla") else "cpu"
+
+
+def _nilpotent_unitriangular_inv(
+    strict_tril_a: torch.Tensor,
+    eye_c: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Invert ``(I + A)`` for strictly lower-triangular ``A`` via doubling.
+
+    Uses ``ceil(log2(C))`` matrix multiplications without Python loops over
+    steps or ``torch.linalg.solve``, exploiting ``A^C = 0`` for any strictly
+    lower-triangular ``C x C`` matrix.
+
+    Args:
+        strict_tril_a: Strictly lower-triangular matrix ``(..., C, C)`` in
+            floating-point precision.
+        eye_c: Optional prebuilt identity tensor broadcastable to ``(..., C, C)``.
+
+    Returns:
+        Exact inverse ``(I + A)^{-1}`` with the same shape and dtype.
+    """
+    c = int(strict_tril_a.shape[-1])
+    eye = (
+        eye_c.to(device=strict_tril_a.device, dtype=strict_tril_a.dtype)
+        if eye_c is not None
+        else torch.eye(c, device=strict_tril_a.device, dtype=strict_tril_a.dtype)
+    )
+    inv_t = eye - strict_tril_a
+    power = strict_tril_a
+    stride = 2
+    while stride < c:
+        power = torch.matmul(power, power)
+        inv_t = torch.matmul(inv_t, eye + power)
+        stride *= 2
+    return inv_t
+
+
+def _kogge_stone_affine_scan(
+    p_chunk: torch.Tensor,
+    h_chunk: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run out-of-place Kogge-Stone parallel affine prefix scan over chunks.
+
+    Computes cumulative operators for ``M_{c+1} = P_c @ M_c + H_c`` across
+    chunk dimension ``dim=2`` in ``ceil(log2(num_chunks))`` parallel steps.
+
+    Args:
+        p_chunk: Per-chunk transition matrices ``(B, H, num_chunks, D_h, D_h)``.
+        h_chunk: Per-chunk additive states ``(B, H, num_chunks, D_h, D_h)``.
+
+    Returns:
+        Tuple ``(cum_p, cum_h)`` of the same shape containing cumulative
+        transitions and states after each chunk starting from ``M_0 = 0``.
+    """
+    num_chunks = int(p_chunk.shape[2])
+    a = p_chunk
+    b = h_chunk
+    offset = 1
+    while offset < num_chunks:
+        a_left = a[:, :, :-offset]
+        b_left = b[:, :, :-offset]
+        a_right = a[:, :, offset:]
+        b_right = b[:, :, offset:]
+        a_comb = torch.matmul(a_right, a_left)
+        b_comb = torch.matmul(a_right, b_left) + b_right
+        a = torch.cat([a[:, :, :offset], a_comb], dim=2)
+        b = torch.cat([b[:, :, :offset], b_comb], dim=2)
+        offset *= 2
+    return a, b
+
+
+def gated_deltanet_recurrent_ref(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_a: torch.Tensor,
+    beta: torch.Tensor,
+) -> torch.Tensor:
+    """Compute exact step-by-step ``O(L)`` Gated DeltaNet recurrence.
+
+    Evaluates ``S_t = exp(log_a_t) * S_{t-1}`` followed by
+    ``S_t = S_t + beta_t * k_t (v_t^T - k_t^T S_t)`` and ``o_t = q_t^T S_t``
+    in ``torch.float32`` precision as the numerical ground-truth reference.
+
+    Args:
+        q: Query tensor ``(B, H, L, D_h)``.
+        k: Key tensor ``(B, H, L, D_h)``.
+        v: Value tensor ``(B, H, L, D_h)``.
+        log_a: Log-retention gates ``(B, H, L)`` with values in ``(-inf, 0]``.
+        beta: Delta write rates ``(B, H, L)`` with values in ``(0, 1)``.
+
+    Returns:
+        Recurrent output tensor ``(B, H, L, D_h)`` in ``torch.float32``.
+    """
+    b, h, seq_len, d_h = q.shape
+    dev_type = _resolve_device_type(q)
+    if seq_len == 0:
+        return q.float()
+    with torch.amp.autocast(device_type=dev_type, enabled=False):
+        qf = q.float()
+        kf = k.float()
+        vf = v.float()
+        g = torch.exp(log_a.float())
+        bf = beta.float()
+        state = q.new_zeros((b, h, d_h, d_h), dtype=torch.float32)
+        outs: list[torch.Tensor] = []
+        for t in range(seq_len):
+            s_decayed = state * g[:, :, t].unsqueeze(-1).unsqueeze(-1)
+            k_t = kf[:, :, t, :]
+            v_t = vf[:, :, t, :]
+            beta_t = bf[:, :, t].unsqueeze(-1)
+            pred_t = torch.matmul(k_t.unsqueeze(-2), s_decayed).squeeze(-2)
+            delta_t = beta_t * (v_t - pred_t)
+            state = s_decayed + torch.matmul(k_t.unsqueeze(-1), delta_t.unsqueeze(-2))
+            o_t = torch.matmul(qf[:, :, t, :].unsqueeze(-2), state).squeeze(-2)
+            outs.append(o_t)
+        return torch.stack(outs, dim=2)
+
+
+def _chunked_wy_deltanet_scan(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_a: torch.Tensor,
+    beta: torch.Tensor,
+    *,
+    chunk_size: int,
+    strict_tril_mask: torch.Tensor | None = None,
+    causal_tril_mask: torch.Tensor | None = None,
+    eye_c: torch.Tensor | None = None,
+    eye_dh: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Run loop-free chunked WY Gated DeltaNet scan in ``fp32``.
+
+    All intra-chunk WY solves, boundary transition operators ``(P_c, H_c)``,
+    and Kogge-Stone scans execute with autocast disabled in ``torch.float32``
+    to prevent ``bf16`` cumulative exponential drift.
+
+    Args:
+        q: Query tensor ``(B, H, L, D_h)``.
+        k: Key tensor ``(B, H, L, D_h)``.
+        v: Value tensor ``(B, H, L, D_h)``.
+        log_a: Log-retention gates ``(B, H, L)``.
+        beta: Delta write rates ``(B, H, L)``.
+        chunk_size: Positive chunk length ``C``.
+        strict_tril_mask: Optional boolean mask ``(1, 1, 1, C, C)`` with
+            ``j < i`` true.
+        causal_tril_mask: Optional boolean mask ``(1, 1, 1, C, C)`` with
+            ``j <= i`` true.
+        eye_c: Optional identity matrix ``(1, 1, 1, C, C)``.
+        eye_dh: Optional identity matrix ``(1, 1, 1, D_h, D_h)``.
+
+    Returns:
+        Output tensor ``(B, H, L, D_h)`` in ``torch.float32``.
+    """
+    b, h, seq_len, d_h = q.shape
+    if seq_len == 0:
+        return q.float()
+    c = int(chunk_size)
+    pad = (c - (seq_len % c)) % c
+    dev_type = _resolve_device_type(q)
+
+    with torch.amp.autocast(device_type=dev_type, enabled=False):
+        qf = q.float()
+        kf = k.float()
+        vf = v.float()
+        laf = log_a.float()
+        bf = beta.float()
+
+        if pad > 0:
+            qf = nn_func.pad(qf, (0, 0, 0, pad))
+            kf = nn_func.pad(kf, (0, 0, 0, pad))
+            vf = nn_func.pad(vf, (0, 0, 0, pad))
+            laf = nn_func.pad(laf, (0, pad))
+            bf = nn_func.pad(bf, (0, pad))
+
+        total_len = seq_len + pad
+        num_chunks = total_len // c
+        qc = qf.view(b, h, num_chunks, c, d_h)
+        kc = kf.view(b, h, num_chunks, c, d_h)
+        vc = vf.view(b, h, num_chunks, c, d_h)
+        lac = laf.view(b, h, num_chunks, c)
+        bc = bf.view(b, h, num_chunks, c)
+
+        device = q.device
+        strict_mask = (
+            strict_tril_mask.to(device=device)
+            if strict_tril_mask is not None
+            else torch.tril(
+                torch.ones((c, c), device=device, dtype=torch.bool),
+                diagonal=-1,
+            ).view(1, 1, 1, c, c)
+        )
+        causal_mask = (
+            causal_tril_mask.to(device=device)
+            if causal_tril_mask is not None
+            else torch.tril(
+                torch.ones((c, c), device=device, dtype=torch.bool),
+                diagonal=0,
+            ).view(1, 1, 1, c, c)
+        )
+        eye_dh_t = (
+            eye_dh.to(device=device, dtype=torch.float32)
+            if eye_dh is not None
+            else torch.eye(d_h, device=device, dtype=torch.float32).view(
+                1, 1, 1, d_h, d_h
+            )
+        )
+
+        g_cum = torch.cumsum(lac, dim=-1)
+        g_diff = g_cum.unsqueeze(-1) - g_cum.unsqueeze(-2)
+        g_causal = torch.exp(g_diff.clamp(min=-60.0, max=0.0))
+        g_strict = torch.where(strict_mask, g_causal, 0.0)
+        g_intra = torch.where(causal_mask, g_causal, 0.0)
+
+        kk = torch.matmul(kc, kc.transpose(-1, -2))
+        mat_a = bc.unsqueeze(-1) * kk * g_strict
+        mat_t = _nilpotent_unitriangular_inv(mat_a, eye_c=eye_c)
+
+        exp_g = torch.exp(g_cum)
+        k_scaled = kc * (bc * exp_g).unsqueeze(-1)
+        w_chunk = torch.matmul(mat_t, k_scaled)
+        u_chunk = torch.matmul(mat_t, vc * bc.unsqueeze(-1))
+
+        g_end = g_cum[..., -1:]
+        exp_g_to_end = torch.exp((g_end - g_cum).clamp(min=-60.0, max=0.0))
+        exp_g_end = exp_g[..., -1].unsqueeze(-1).unsqueeze(-1)
+        k_decay = kc * exp_g_to_end.unsqueeze(-1)
+
+        k_decay_t = k_decay.transpose(-1, -2)
+        p_chunk = exp_g_end * eye_dh_t - torch.matmul(k_decay_t, w_chunk)
+        h_chunk = torch.matmul(k_decay_t, u_chunk)
+
+        _, cum_h = _kogge_stone_affine_scan(p_chunk, h_chunk)
+        zeros_first = torch.zeros_like(cum_h[:, :, :1])
+        m_before = torch.cat([zeros_first, cum_h[:, :, :-1]], dim=2)
+
+        v_new = u_chunk - torch.matmul(w_chunk, m_before)
+        q_scaled = qc * exp_g.unsqueeze(-1)
+        attn_intra = torch.matmul(qc, kc.transpose(-1, -2)) * g_intra
+        o_chunk = torch.matmul(q_scaled, m_before) + torch.matmul(attn_intra, v_new)
+        return o_chunk.reshape(b, h, total_len, d_h)[:, :, :seq_len, :]
+
+
+class ChunkedGatedDeltaNet(nn.Module):
+    """Chunked parallel WY Gated DeltaNet with zero-grounding invariants.
+
+    All linear projections except retention log-gate ``a_proj`` and Delta rate
+    ``b_proj`` omit bias, and post-recurrence normalization uses zero-bias
+    :class:`ItgptRmsNorm` so zero inputs produce exact ``0.00e+00`` outputs.
+
+    Args:
+        d_model: Hidden feature width (divisible by ``n_heads``).
+        n_heads: Number of DeltaNet state heads.
+        chunk_size: Parallel chunk size for WY factorization.
+        dropout: Output dropout probability.
+    """
+
+    def __init__(
+        self,
+        d_model: int = 256,
+        n_heads: int = 8,
+        chunk_size: int = 32,
+        dropout: float = 0.0,
+    ) -> None:
+        super().__init__()
+        self.d_model = int(d_model)
+        self.n_heads = int(n_heads)
+        self.chunk_size = max(1, int(chunk_size))
+        if self.d_model % self.n_heads != 0:
+            raise ValueError(
+                f"d_model={self.d_model} must be divisible by n_heads={self.n_heads}"
+            )
+        self.head_dim = self.d_model // self.n_heads
+
+        self.q_proj = nn.Linear(self.d_model, self.d_model, bias=False)
+        self.k_proj = nn.Linear(self.d_model, self.d_model, bias=False)
+        self.v_proj = nn.Linear(self.d_model, self.d_model, bias=False)
+        self.a_proj = nn.Linear(self.d_model, self.n_heads, bias=True)
+        # sigmoid(2.0) ~ 0.88 per-step retention for multi-phrase memory.
+        nn.init.constant_(self.a_proj.bias, 2.0)
+        self.b_proj = nn.Linear(self.d_model, self.n_heads, bias=True)
+        nn.init.constant_(self.b_proj.bias, 0.0)
+        self.out_gate = nn.Linear(self.d_model, self.d_model, bias=False)
+        self.group_norm = ItgptRmsNorm(self.head_dim)
+        self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
+        self.out_drop = nn.Dropout(float(dropout))
+
+        c = self.chunk_size
+        self.register_buffer(
+            "_strict_tril_mask",
+            torch.tril(torch.ones((c, c), dtype=torch.bool), diagonal=-1).view(
+                1, 1, 1, c, c
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
+            "_causal_tril_mask",
+            torch.tril(torch.ones((c, c), dtype=torch.bool), diagonal=0).view(
+                1, 1, 1, c, c
+            ),
+            persistent=False,
+        )
+        self.register_buffer(
+            "_eye_c",
+            torch.eye(c, dtype=torch.float32).view(1, 1, 1, c, c),
+            persistent=False,
+        )
+        self.register_buffer(
+            "_eye_dh",
+            torch.eye(self.head_dim, dtype=torch.float32).view(
+                1, 1, 1, self.head_dim, self.head_dim
+            ),
+            persistent=False,
+        )
+
+    @staticmethod
+    def _l2_norm(x: torch.Tensor) -> torch.Tensor:
+        """L2-normalize along the last dimension safely for zero vectors."""
+        return x / x.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+
+    def _prep(
+        self,
+        x: torch.Tensor,
+        *,
+        valid_mask: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Project and mask ``(q, k, v, log_a, beta)`` for the Delta scan."""
+        b, seq_len, _ = x.shape
+        q_raw = (
+            self.q_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        )
+        k_raw = (
+            self.k_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        )
+        v = self.v_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        q = self._l2_norm(q_raw.float())
+        k = self._l2_norm(k_raw.float())
+        log_a = nn_func.logsigmoid(self.a_proj(x).float()).transpose(1, 2)
+        beta = torch.sigmoid(self.b_proj(x).float()).transpose(1, 2)
+        if valid_mask is not None:
+            vm3 = valid_mask.to(torch.bool).view(b, 1, seq_len)
+            vm4 = vm3.unsqueeze(-1)
+            q = q.masked_fill(~vm4, 0.0)
+            k = k.masked_fill(~vm4, 0.0)
+            v = v.masked_fill(~vm4, 0.0)
+            log_a = log_a.masked_fill(~vm3, 0.0)
+            beta = beta.masked_fill(~vm3, 0.0)
+        return q, k, v, log_a, beta
+
+    def _finish_output(
+        self,
+        o: torch.Tensor,
+        x: torch.Tensor,
+    ) -> torch.Tensor:
+        """Apply zero-bias RMSNorm, SiLU/sigmoid output gating, and projection."""
+        b, seq_len, _ = x.shape
+        dev_type = _resolve_device_type(x)
+        with torch.amp.autocast(device_type=dev_type, enabled=False):
+            o_norm = self.group_norm(o.float())
+        o_cast = o_norm.to(x.dtype)
+        o_flat = o_cast.transpose(1, 2).reshape(b, seq_len, self.d_model)
+        gated = o_flat * torch.sigmoid(self.out_gate(x))
+        return self.out_drop(self.out_proj(gated))
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        valid_mask: torch.Tensor | None = None,
+        recurrent: bool = False,
+    ) -> torch.Tensor:
+        """Run chunked parallel WY Gated DeltaNet or exact recurrent check.
+
+        Args:
+            x: Input sequence ``(B, L, d_model)``.
+            valid_mask: Optional boolean mask ``(B, L)`` where True denotes
+                non-padded positions.
+            recurrent: When True, execute step-by-step ``O(L)`` recurrence
+                instead of chunked WY parallel scan.
+
+        Returns:
+            Output tensor ``(B, L, d_model)`` matching ``x`` dtype and device.
+        """
+        _, seq_len, _ = x.shape
+        if seq_len == 0:
+            return x
+        q, k, v, log_a, beta = self._prep(x, valid_mask=valid_mask)
+        if recurrent:
+            o = gated_deltanet_recurrent_ref(q, k, v, log_a, beta)
+        else:
+            o = _chunked_wy_deltanet_scan(
+                q,
+                k,
+                v,
+                log_a,
+                beta,
+                chunk_size=self.chunk_size,
+                strict_tril_mask=cast(torch.Tensor, self._strict_tril_mask),
+                causal_tril_mask=cast(torch.Tensor, self._causal_tril_mask),
+                eye_c=cast(torch.Tensor, self._eye_c),
+                eye_dh=cast(torch.Tensor, self._eye_dh),
+            )
+        return self._finish_output(o, x)
+
+
+def bidirectional_gated_deltanet_forward(
+    dn_fwd: ChunkedGatedDeltaNet,
+    dn_bwd: ChunkedGatedDeltaNet,
+    x: torch.Tensor,
+    *,
+    valid_mask: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run forward and backward Gated DeltaNet scans in one head-packed pass.
+
+    Concatenates forward and reversed projections along ``2 * n_heads`` so
+    chunked WY factorization and Kogge-Stone prefix scans execute once for
+    both directions, falling back cleanly when branch configs differ.
+
+    Args:
+        dn_fwd: Forward-direction :class:`ChunkedGatedDeltaNet`.
+        dn_bwd: Backward-direction :class:`ChunkedGatedDeltaNet`.
+        x: Input sequence ``(B, L, d_model)``.
+        valid_mask: Optional boolean mask ``(B, L)`` with True for valid beats.
+
+    Returns:
+        Tuple ``(y_fwd, y_bwd)`` of tensors shaped ``(B, L, d_model)`` aligned
+        with forward sequence order.
+    """
+    _, seq_len, _ = x.shape
+    if seq_len == 0:
+        return x, x
+    bwd_in = torch.flip(x, dims=[1])
+    m_rev = torch.flip(valid_mask, dims=[1]) if valid_mask is not None else None
+    if (
+        dn_fwd.chunk_size != dn_bwd.chunk_size
+        or dn_fwd.n_heads != dn_bwd.n_heads
+        or dn_fwd.head_dim != dn_bwd.head_dim
+    ):
+        y_fwd = dn_fwd(x, valid_mask=valid_mask)
+        y_bwd = torch.flip(dn_bwd(bwd_in, valid_mask=m_rev), dims=[1])
+        return y_fwd, y_bwd
+
+    qf, kf, vf, laf, bf = dn_fwd._prep(x, valid_mask=valid_mask)
+    qb, kb, vb, lab, bb = dn_bwd._prep(bwd_in, valid_mask=m_rev)
+    o_all = _chunked_wy_deltanet_scan(
+        torch.cat([qf, qb], dim=1),
+        torch.cat([kf, kb], dim=1),
+        torch.cat([vf, vb], dim=1),
+        torch.cat([laf, lab], dim=1),
+        torch.cat([bf, bb], dim=1),
+        chunk_size=dn_fwd.chunk_size,
+        strict_tril_mask=cast(torch.Tensor, dn_fwd._strict_tril_mask),
+        causal_tril_mask=cast(torch.Tensor, dn_fwd._causal_tril_mask),
+        eye_c=cast(torch.Tensor, dn_fwd._eye_c),
+        eye_dh=cast(torch.Tensor, dn_fwd._eye_dh),
+    )
+    o_f, o_b = o_all.split(dn_fwd.n_heads, dim=1)
+    y_fwd = dn_fwd._finish_output(o_f, x)
+    y_bwd = torch.flip(dn_bwd._finish_output(o_b, bwd_in), dims=[1])
+    return y_fwd, y_bwd
