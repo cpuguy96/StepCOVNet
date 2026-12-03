@@ -39,7 +39,53 @@ Commands:
   remove <name> [--delete-branch]
       Stop any Colab session named exp-<name>, remove ../<repo>-exp-<name>,
       and optionally delete branch exp/<name>.
+
+  sync-data [worktree_dir]
+      Symlink every entry in <repo>/data/* into the target worktree (or all
+      non-main git worktrees) when missing, without overwriting existing files.
 EOF
+}
+
+cmd_sync_data() {
+  local target="${1:-}"
+  local -a worktrees=()
+  if [[ -n "$target" ]]; then
+    if [[ ! -d "$target" ]]; then
+      echo "ERROR: worktree directory not found: $target" >&2
+      exit 1
+    fi
+    worktrees+=("$target")
+  else
+    while IFS= read -r line; do
+      if [[ "$line" == worktree\ * ]]; then
+        local wt_path="${line#worktree }"
+        if [[ "$wt_path" != "$REPO_ROOT" && -d "$wt_path" ]]; then
+          worktrees+=("$wt_path")
+        fi
+      fi
+    done < <(git -C "$REPO_ROOT" worktree list --porcelain)
+  fi
+
+  if [[ ! -d "$REPO_ROOT/data" ]]; then
+    return 0
+  fi
+
+  local synced=0
+  local wt
+  for wt in "${worktrees[@]}"; do
+    mkdir -p "$wt/data"
+    local entry
+    for entry in "$REPO_ROOT/data"/*; do
+      [[ -e "$entry" || -L "$entry" ]] || continue
+      local base
+      base="$(basename "$entry")"
+      if [[ ! -e "$wt/data/$base" && ! -L "$wt/data/$base" ]]; then
+        ln -s "$entry" "$wt/data/$base"
+        synced=$((synced + 1))
+      fi
+    done
+  done
+  echo "Synced ${synced} missing data symlink(s) across ${#worktrees[@]} worktree(s)."
 }
 
 cmd_create() {
@@ -77,6 +123,8 @@ cmd_create() {
       chmod +x "$wt_dir/scripts/$helper"
     fi
   done
+
+  cmd_sync_data "$wt_dir"
 
   local safe_id="${name//[^a-zA-Z0-9]/_}"
   cat <<EOF
@@ -155,6 +203,7 @@ main() {
     create) cmd_create "$@" ;;
     list) cmd_list "$@" ;;
     remove) cmd_remove "$@" ;;
+    sync-data) cmd_sync_data "$@" ;;
     help|-h|--help) usage ;;
     *)
       echo "Unknown command: $cmd" >&2
