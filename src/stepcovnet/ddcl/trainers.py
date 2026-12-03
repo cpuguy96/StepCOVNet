@@ -3,32 +3,28 @@
 from __future__ import annotations
 
 import contextlib
-import datetime
-import json
 import pathlib
 import shutil
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import torch
 from torch import nn
 
+from stepcovnet import _placement_common as pc
 from stepcovnet import runtime, slot48_eval
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config, constants, datasets, evaluation, models
 
-if TYPE_CHECKING:
-    from torch.utils.tensorboard import SummaryWriter
-
-BEST_CHECKPOINT_FILENAME = "best.pt"
-BEST_SLOT_F1_CHECKPOINT_FILENAME = "best_slot_f1.pt"
-LAST_CHECKPOINT_FILENAME = "last.pt"
-BACKUP_DIRNAME = "backup"
-BACKUP_FILENAME = "resume.pt"
-LAST_EVAL_FILENAME = "eval_val_slot48.json"
-BEST_EVAL_FILENAME = "eval_val_slot48_best.json"
-BEST_SLOT_F1_EVAL_FILENAME = "eval_val_slot48_best_f1.json"
+BEST_CHECKPOINT_FILENAME = pc.BEST_CHECKPOINT_FILENAME
+BEST_SLOT_F1_CHECKPOINT_FILENAME = pc.BEST_SLOT_F1_CHECKPOINT_FILENAME
+LAST_CHECKPOINT_FILENAME = pc.LAST_CHECKPOINT_FILENAME
+BACKUP_DIRNAME = pc.BACKUP_DIRNAME
+BACKUP_FILENAME = pc.BACKUP_FILENAME
+LAST_EVAL_FILENAME = pc.LAST_EVAL_FILENAME
+BEST_EVAL_FILENAME = pc.BEST_EVAL_FILENAME
+BEST_SLOT_F1_EVAL_FILENAME = pc.BEST_SLOT_F1_EVAL_FILENAME
 
 DdclTorchModel = models.DdclConvLstmPlacementModel | models.DdclMertPlacementModel
 
@@ -49,18 +45,7 @@ def save_checkpoint(
     Returns:
         Saved :class:`pathlib.Path`.
     """
-    target = pathlib.Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {
-        "model_config": model.model_config(),
-        "state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
-    }
-    if extra:
-        payload.update(extra)
-    tmp = target.with_suffix(target.suffix + ".tmp")
-    torch.save(payload, tmp)
-    tmp.replace(target)
-    return target
+    return pc.save_checkpoint(model, path, extra=extra)
 
 
 def load_placement_model(
@@ -78,7 +63,7 @@ def load_placement_model(
         Loaded DDCL model in eval mode.
     """
     target_device = runtime.resolve_device(device)
-    ckpt = torch.load(pathlib.Path(path), map_location="cpu", weights_only=False)
+    ckpt = pc.load_state_payload(path)
     cfg = dict(ckpt["model_config"])
     arch = cfg.pop("arch", "convlstm")
     cfg["dense_sizes"] = tuple(cfg["dense_sizes"])
@@ -103,11 +88,9 @@ def tensorboard_run_log_dir(callback_root_dir: str, model_name: str) -> pathlib.
     Returns:
         ``{callback_root_dir}/logs/{YYYYMMDD-HHMMSS}-{model_name}``.
     """
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    safe_name = str(model_name).strip() or "ddcl_placement"
-    log_dir = pathlib.Path(callback_root_dir) / "logs" / f"{stamp}-{safe_name}"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    return log_dir
+    return pc.tensorboard_run_log_dir(
+        callback_root_dir, model_name, default_name="ddcl_placement"
+    )
 
 
 def _write_eval_report(
@@ -123,10 +106,9 @@ def _write_eval_report(
         path: Output JSON path.
         weights: Checkpoint label.
     """
-    payload = evaluation.report_as_dict(report, weights=weights)
-    text = json.dumps(payload, indent=2)
-    path.write_text(text + "\n", encoding="utf-8")
-    print(text)
+    pc.write_eval_report(
+        path, evaluation.report_as_dict(report, weights=weights), echo=True
+    )
 
 
 def train_placement(
@@ -148,23 +130,12 @@ def train_placement(
     Raises:
         ValueError: If train or val split is empty.
     """
-    runtime.set_seed(experiment.run.seed)
-    target_device = runtime.resolve_device(device)
-    runtime.configure_cuda_performance(target_device)
-    amp_dtype = runtime.resolve_amp_dtype(precision, target_device)
-    use_scaler = target_device.type == "cuda" and amp_dtype == torch.float16
-    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)  # type: ignore[attr-defined]
-
-    train_charts = datasets.load_split_charts(
-        experiment.dataset, training_index.SPLIT_TRAIN
+    target_device, amp_dtype, scaler, output_dir = pc.setup_train_env(
+        experiment.run, device, precision
     )
-    val_charts = datasets.load_split_charts(
-        experiment.dataset, training_index.SPLIT_VAL
+    train_charts, val_charts = pc.load_train_val_splits(
+        datasets, experiment.dataset, training_index
     )
-    if not train_charts:
-        raise ValueError("train split is empty")
-    if not val_charts:
-        raise ValueError("val split is empty")
 
     if experiment.dataset.audio_feature_type == constants.AUDIO_FEATURE_MERT:
         feature_dim = int(train_charts[0].beat_audio.shape[-1])
@@ -197,22 +168,11 @@ def train_placement(
         else float(experiment.run.learning_rate)
     )
     params = [param for param in model.parameters() if param.requires_grad]
-    fused = runtime.supports_fused_adam(params)
-    optimizer: torch.optim.Optimizer = (
-        torch.optim.AdamW(
-            params,
-            lr=initial_lr,
-            weight_decay=float(experiment.run.weight_decay),
-            eps=1e-7,
-            fused=fused,
-        )
-        if experiment.run.weight_decay > 0.0
-        else torch.optim.Adam(
-            params,
-            lr=initial_lr,
-            eps=1e-7,
-            fused=fused,
-        )
+    optimizer = pc.build_adam_optimizer(
+        params,
+        lr=initial_lr,
+        weight_decay=float(experiment.run.weight_decay),
+        fused=runtime.supports_fused_adam(params),
     )
     ema: runtime.ModelEMA | None = (
         runtime.ModelEMA(model, momentum=float(experiment.run.ema_momentum))
@@ -220,8 +180,6 @@ def train_placement(
         else None
     )
 
-    output_dir = pathlib.Path(experiment.run.model_output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
     backup_dir = output_dir / BACKUP_DIRNAME
     backup_path = backup_dir / BACKUP_FILENAME
     if not experiment.run.resume and backup_dir.exists():
@@ -235,7 +193,7 @@ def train_placement(
     best_val_loss: float | None = None
     best_slot_f1: float | None = None
     if experiment.run.resume and backup_path.is_file():
-        state = torch.load(backup_path, map_location="cpu", weights_only=False)
+        state = pc.load_state_payload(backup_path)
         model.load_state_dict(state["state_dict"])
         optimizer.load_state_dict(state["optimizer_state_dict"])
         if ema is not None and state.get("ema_state_dict") is not None:
@@ -244,13 +202,7 @@ def train_placement(
         best_val_loss = state.get("best_val_loss")
         best_slot_f1 = state.get("best_slot_f1")
 
-    writer: SummaryWriter | None = None
-    if experiment.run.callback_root_dir:
-        log_dir = tensorboard_run_log_dir(
-            experiment.run.callback_root_dir,
-            experiment.run.model_name,
-        )
-        writer = runtime.create_summary_writer(log_dir)
+    writer = pc.open_summary_writer(experiment.run, tensorboard_run_log_dir)
 
     train_rng = np.random.default_rng(experiment.run.seed + start_epoch)
     steps_per_epoch = max(1, int(experiment.run.steps_per_epoch))
@@ -260,6 +212,13 @@ def train_placement(
     warmup_steps = int(experiment.run.warmup_epochs) * steps_per_epoch
     global_step = start_epoch * steps_per_epoch
     clipnorm = float(experiment.run.clipnorm)
+
+    def _sample_batch(
+        charts: list[datasets.DdclChart], *, rng: np.random.Generator
+    ) -> tuple[dict[str, np.ndarray], np.ndarray]:
+        return datasets.sample_train_batch(
+            charts, batch_size=experiment.dataset.batch_size, rng=rng
+        )
 
     try:
         for epoch_idx in range(start_epoch, total_epochs):
@@ -280,17 +239,9 @@ def train_placement(
                     )
                     for group in optimizer.param_groups:
                         group["lr"] = step_lr
-                inputs_np, target_np = datasets.sample_train_batch(
-                    train_charts,
-                    batch_size=experiment.dataset.batch_size,
-                    rng=train_rng,
-                )
-                inputs = {
-                    k: torch.as_tensor(v, dtype=torch.float32, device=target_device)
-                    for k, v in inputs_np.items()
-                }
-                targets = torch.as_tensor(
-                    target_np, dtype=torch.float32, device=target_device
+                inputs_np, target_np = _sample_batch(train_charts, rng=train_rng)
+                inputs, targets = pc.to_device_batch(
+                    inputs_np, target_np, target_device
                 )
                 optimizer.zero_grad(set_to_none=True)
                 with runtime.autocast_context(target_device, amp_dtype):
@@ -314,33 +265,16 @@ def train_placement(
                 else contextlib.nullcontext()
             )
             with eval_ctx:
-                model.eval()
-                val_loss_accum = torch.zeros(
-                    (), device=target_device, dtype=torch.float32
+                mean_val = pc.eval_batch_loss(
+                    model,
+                    val_charts,
+                    val_steps,
+                    experiment.run.seed + 1,
+                    _sample_batch,
+                    criterion,
+                    target_device,
+                    amp_dtype,
                 )
-                val_rng = np.random.default_rng(experiment.run.seed + 1)
-                with torch.no_grad():
-                    for _ in range(val_steps):
-                        v_inputs_np, v_target_np = datasets.sample_train_batch(
-                            val_charts,
-                            batch_size=experiment.dataset.batch_size,
-                            rng=val_rng,
-                        )
-                        v_inputs = {
-                            k: torch.as_tensor(
-                                v, dtype=torch.float32, device=target_device
-                            )
-                            for k, v in v_inputs_np.items()
-                        }
-                        v_targets = torch.as_tensor(
-                            v_target_np, dtype=torch.float32, device=target_device
-                        )
-                        with runtime.autocast_context(target_device, amp_dtype):
-                            v_logits = model.forward_logits(v_inputs)
-                            v_loss = criterion(v_logits, v_targets)
-                        val_loss_accum += v_loss.detach().float()
-
-                mean_val = float(val_loss_accum.item()) / float(val_steps)
                 elapsed = time.perf_counter() - t0
                 current_lr = float(optimizer.param_groups[0]["lr"])
                 print(
@@ -366,11 +300,15 @@ def train_placement(
                         f"to {mean_val:.5f}, saving model to {best_path}",
                         flush=True,
                     )
-                if writer is not None:
-                    writer.add_scalar("loss/train", mean_train, epoch_num)
-                    writer.add_scalar("loss/val", mean_val, epoch_num)
-                    writer.add_scalar("lr", current_lr, epoch_num)
-                    writer.flush()
+                pc.log_tb_scalars(
+                    writer,
+                    epoch_num,
+                    {
+                        "loss/train": mean_train,
+                        "loss/val": mean_val,
+                        "lr": current_lr,
+                    },
+                )
 
                 eval_every = int(experiment.run.eval_slot_f1_every)
                 if eval_every > 0 and (
@@ -382,18 +320,14 @@ def train_placement(
                         seed=experiment.run.seed,
                         device=target_device,
                     )
-                    if writer is not None:
-                        writer.add_scalar(
-                            "val_slot_f1_at_05",
-                            float(slot_report.f1_at_05),
-                            epoch_num,
-                        )
-                        writer.add_scalar(
-                            "val_slot_f1_max",
-                            float(slot_report.f1_max),
-                            epoch_num,
-                        )
-                        writer.flush()
+                    pc.log_tb_scalars(
+                        writer,
+                        epoch_num,
+                        {
+                            "val_slot_f1_at_05": float(slot_report.f1_at_05),
+                            "val_slot_f1_max": float(slot_report.f1_max),
+                        },
+                    )
                     if best_slot_f1 is None or slot_report.f1_at_05 > best_slot_f1:
                         prev_f1 = (
                             "None" if best_slot_f1 is None else f"{best_slot_f1:.5f}"

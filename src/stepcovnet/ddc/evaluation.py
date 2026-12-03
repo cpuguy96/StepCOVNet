@@ -8,6 +8,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet import timing_match as timing_match_lib
 from stepcovnet.ddc import constants, datasets, features, peak_pick
@@ -131,13 +132,7 @@ def predict_chart_salience(
     Returns:
         Salience vector of shape ``(time,)``.
     """
-    if device is None:
-        first_param = next(model.parameters(), None)
-        target_device = (
-            first_param.device if first_param is not None else torch.device("cpu")
-        )
-    else:
-        target_device = device
+    target_device = pc.resolve_model_device(model, device)
     was_training = model.training
     model.eval()
     try:

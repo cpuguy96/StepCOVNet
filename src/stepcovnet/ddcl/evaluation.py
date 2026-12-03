@@ -12,6 +12,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from stepcovnet import _placement_common as pc
 from stepcovnet import onset_null_baseline, runtime, slot48_eval, timing_match
 from stepcovnet.ddc import peak_pick
 from stepcovnet.ddcl import constants, datasets, slots
@@ -249,13 +250,7 @@ def predict_chart_slots(
     """
     parts: list[np.ndarray] = []
     if isinstance(model, nn.Module):
-        if device is None:
-            first_param = next(model.parameters(), None)
-            target_device = (
-                first_param.device if first_param is not None else torch.device("cpu")
-            )
-        else:
-            target_device = device
+        target_device = pc.resolve_model_device(model, device)
         was_training = model.training
         model.eval()
         step = max(1, int(batch_size))

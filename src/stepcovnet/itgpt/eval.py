@@ -3,28 +3,20 @@
 from __future__ import annotations
 
 import argparse
-import json
 import pathlib
 
+from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.itgpt import config, datasets, diagnostics, evaluation, trainers
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Evaluate PyTorch ITGPT placement: M-slot48 F1, grounding, "
-            "and error breakdown."
-        ),
-    )
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--model_path", default="")
-    parser.add_argument("--output", default="")
-    parser.add_argument(
-        "--split",
-        default=training_index.SPLIT_VAL,
-        help="Manifest split to score (default: val)",
+    parser = pc.build_base_eval_parser(
+        "Evaluate PyTorch ITGPT placement: M-slot48 F1, grounding, and error breakdown.",
+        split_default=training_index.SPLIT_VAL,
+        split_help="Manifest split to score (default: val)",
+        device_help="Target device ('auto', 'cuda', 'mps', 'cpu').",
     )
     parser.add_argument(
         "--diagnose_grounding",
@@ -56,12 +48,6 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.5,
         help="Slot occupancy cutoff for diagnostic mode (default: 0.5).",
     )
-    parser.add_argument(
-        "--device",
-        type=str,
-        default="auto",
-        help="Target device ('auto', 'cuda', 'mps', 'cpu').",
-    )
     return parser
 
 
@@ -81,26 +67,12 @@ def _resolve_model_path(
     Raises:
         FileNotFoundError: If no unique checkpoint exists.
     """
-    if model_path:
-        return model_path
-    model_dir = pathlib.Path(experiment.run.model_output_dir)
-    named = model_dir / f"{experiment.run.model_name}.pt"
-    preferred = (
-        model_dir / trainers.BEST_SLOT_F1_CHECKPOINT_FILENAME,
-        model_dir / trainers.BEST_CHECKPOINT_FILENAME,
-        named,
-        model_dir / trainers.LAST_CHECKPOINT_FILENAME,
+    return pc.resolve_preferred_checkpoint(
+        experiment.run.model_output_dir,
+        experiment.run.model_name,
+        model_path,
+        require_exists=True,
     )
-    for candidate in preferred:
-        if candidate.is_file():
-            return str(candidate)
-    pt_files = sorted(path.name for path in model_dir.glob("*.pt"))
-    if len(pt_files) != 1:
-        raise FileNotFoundError(
-            f"expected best_slot_f1.pt, best.pt, {named.name}, last.pt, or one "
-            f".pt in {model_dir}, found {pt_files!r}"
-        )
-    return str(model_dir / pt_files[0])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -149,11 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         output = args.output or str(
             pathlib.Path(experiment.run.model_output_dir) / default_filename
         )
-        output_file = pathlib.Path(output)
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        text = json.dumps(payload, indent=2)
-        output_file.write_text(text + "\n", encoding="utf-8")
-        print(text)
+        pc.write_eval_report(output, payload, echo=True)
     elif not args.error_breakdown:
         report = evaluation.evaluate_slot48(
             model,
@@ -167,11 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         output = args.output or str(
             pathlib.Path(experiment.run.model_output_dir) / default_filename
         )
-        output_file = pathlib.Path(output)
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        text = json.dumps(payload, indent=2)
-        output_file.write_text(text + "\n", encoding="utf-8")
-        print(text)
+        pc.write_eval_report(output, payload, echo=True)
 
     if args.error_breakdown:
         assert none_preds is not None
@@ -197,10 +161,7 @@ def main(argv: list[str] | None = None) -> int:
                 pathlib.Path(experiment.run.model_output_dir)
                 / "eval_val_breakdown.json"
             )
-        breakdown_path.parent.mkdir(parents=True, exist_ok=True)
-        breakdown_path.write_text(
-            json.dumps(b_payload, indent=2) + "\n", encoding="utf-8"
-        )
+        pc.write_eval_report(breakdown_path, b_payload)
         print(breakdown_report.format_text())
     return 0
 

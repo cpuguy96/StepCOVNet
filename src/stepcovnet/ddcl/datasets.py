@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 
 import numpy as np
 
-from stepcovnet.dataset_prep import constants as prep_constants
+from stepcovnet import _placement_common as pc
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config, constants, features, slots
@@ -148,19 +148,13 @@ def _limit_songs(
     Returns:
         Filtered entries.
     """
-    if max_songs < 0:
-        return list(entries)
-    seen: list[str] = []
-    kept: list[training_index.TrainingIndexEntry] = []
-    for entry in entries:
-        key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
-        if key not in seen:
-            if len(seen) >= max_songs:
-                continue
-            seen.append(key)
-        if key in seen:
-            kept.append(entry)
-    return kept
+    return pc.limit_songs(
+        entries,
+        max_songs,
+        lambda entry: training_index.song_key(
+            entry.normalized_bundle, entry.normalized_id
+        ),
+    )
 
 
 def _filter_source_entries(
@@ -169,43 +163,14 @@ def _filter_source_entries(
     dataset_config: config.DdclDatasetConfig,
 ) -> list[training_index.TrainingIndexEntry]:
     """Filter one manifest to a split, obeying bundle/difficulty/ID filters."""
-    entries = [entry for entry in index.entries if entry.split == split]
-    if dataset_config.include_bundles:
-        include_set = set(dataset_config.include_bundles)
-        entries = [entry for entry in entries if entry.normalized_bundle in include_set]
-    if dataset_config.exclude_bundles:
-        exclude_set = set(dataset_config.exclude_bundles)
-        entries = [
-            entry for entry in entries if entry.normalized_bundle not in exclude_set
-        ]
-    if dataset_config.exclude_difficulties:
-        exclude_diffs = {d.strip().lower() for d in dataset_config.exclude_difficulties}
-        entries = [
-            entry
-            for entry in entries
-            if str(entry.difficulty).strip().lower() not in exclude_diffs
-        ]
-    entries.sort(
-        key=lambda entry: (
-            entry.split,
-            entry.normalized_bundle,
-            entry.normalized_id,
-            entry.chart_index,
-        )
+    return pc.filter_and_sort_entries(
+        index.entries,
+        split,
+        include_bundles=dataset_config.include_bundles,
+        exclude_bundles=dataset_config.exclude_bundles,
+        exclude_difficulties=dataset_config.exclude_difficulties,
+        exclude_normalized_ids=dataset_config.exclude_normalized_ids,
     )
-    excluded = set(prep_constants.PERMANENT_HOLDOUT_NORMALIZED_IDS) | {
-        song_id.strip()
-        for song_id in dataset_config.exclude_normalized_ids
-        if str(song_id).strip()
-    }
-    if excluded:
-        before = len(entries)
-        entries = [entry for entry in entries if entry.normalized_id not in excluded]
-        print(
-            f"excluded {before - len(entries)} {split} rows ({sorted(excluded)})",
-            flush=True,
-        )
-    return entries
 
 
 def list_split_entries(
@@ -317,12 +282,7 @@ def resolve_data_root(dataset_config: config.DdclDatasetConfig) -> str:
     Returns:
         Absolute data root as a string.
     """
-    configured = str(dataset_config.data_root).strip()
-    if configured:
-        return configured
-    index_path = dataset_config.training_index_path
-    index = training_index.load_training_index(index_path)
-    return str(training_index.resolve_output_dir(index, index_path))
+    return pc.resolve_data_root(dataset_config, training_index)
 
 
 def _make_lazy_song_loader(

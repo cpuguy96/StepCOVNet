@@ -6,19 +6,10 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import _placement_common as pc
 from stepcovnet.ddc import constants
 
-
-def _init_xavier_uniform(module: nn.Module) -> None:
-    """Apply Xavier/Glorot uniform weights and zero bias.
-
-    Args:
-        module: Layer to initialize if linear or conv.
-    """
-    if isinstance(module, (nn.Linear, nn.Conv2d)):
-        nn.init.xavier_uniform_(module.weight)
-        if module.bias is not None:
-            nn.init.zeros_(module.bias)
+_init_xavier_uniform = pc.init_xavier_uniform
 
 
 class DdcPerFrameCNN(nn.Module):
