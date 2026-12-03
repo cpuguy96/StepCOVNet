@@ -623,14 +623,111 @@ class DdclDatasetsTest(unittest.TestCase):
                     second_audio = charts_2[0].beat_audio
                 np.testing.assert_array_equal(second_audio, first_audio)
 
-            # On <=20 GiB WSL with Ext4 cache, effective LRU size is capped at 64.
+            # On <=20 GiB host with local-SSD cache, effective LRU size is capped at 64.
             with mock.patch.object(datasets, "_read_system_ram_gib", return_value=15.0):
                 self.assertEqual(
-                    datasets._effective_lazy_cache_size(250, has_ext4_cache=True), 64
+                    datasets._effective_lazy_cache_size(250, has_ssd_cache=True), 64
                 )
                 self.assertEqual(
-                    datasets._effective_lazy_cache_size(250, has_ext4_cache=False), 250
+                    datasets._effective_lazy_cache_size(250, has_ssd_cache=False), 250
                 )
+
+            # Non-DrvFS Linux/Colab lazy loading automatically uses XDG_CACHE_HOME/stepcovnet/mert_beats_cache/v1.
+            if os.name == "posix":
+                xdg_cache = root / "xdg_cache"
+                expected_v1_dir = xdg_cache / "stepcovnet" / "mert_beats_cache" / "v1"
+                clean_env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if k
+                    not in (
+                        "STEPCOVNET_BEAT_MERT_CACHE",
+                        "STEPCOVNET_WSL_EXT4_MERT_CACHE",
+                        "STEPCOVNET_BEAT_MERT_CACHE_DIR",
+                        "STEPCOVNET_EXT4_MERT_CACHE_DIR",
+                    )
+                }
+                clean_env["XDG_CACHE_HOME"] = str(xdg_cache)
+                with (
+                    mock.patch.dict(os.environ, clean_env, clear=True),
+                    mock.patch.object(
+                        features, "is_windows_drvfs_path", return_value=False
+                    ),
+                    mock.patch.object(
+                        datasets.shutil,
+                        "disk_usage",
+                        return_value=datasets.shutil._ntuple_diskusage(  # type: ignore[attr-defined]
+                            100 * 1024**3, 10 * 1024**3, 90 * 1024**3
+                        ),
+                    ),
+                    mock.patch.object(
+                        datasets, "_read_system_ram_gib", return_value=12.7
+                    ),
+                ):
+                    self.assertEqual(
+                        datasets._resolve_beat_mert_cache_dir(), expected_v1_dir
+                    )
+                    charts_col_1 = datasets.load_split_charts(cfg, "train")
+                    a1 = charts_col_1[0].beat_audio.copy()
+                    self.assertEqual(len(list(expected_v1_dir.glob("*.npy"))), 1)
+
+                    charts_col_2 = datasets.load_split_charts(cfg, "train")
+                    with mock.patch.object(
+                        features,
+                        "load_mert_features",
+                        side_effect=AssertionError("should read SSD cache"),
+                    ):
+                        a2 = charts_col_2[0].beat_audio
+                    np.testing.assert_array_equal(a2, a1)
+
+                    # Different beat_times/stream produces a distinct cache key.
+                    p_a = datasets._beat_mert_cache_path(
+                        expected_v1_dir,
+                        song_key="bundle/song",
+                        mert_path=song_dir / "song.mert.npy",
+                        n_frames=8,
+                        mert_cache_dtype="float16",
+                        beat_times=np.array([0.0, 0.5, 1.0], dtype=np.float64),
+                    )
+                    p_b = datasets._beat_mert_cache_path(
+                        expected_v1_dir,
+                        song_key="bundle/song",
+                        mert_path=song_dir / "song.mert.npy",
+                        n_frames=8,
+                        mert_cache_dtype="float16",
+                        beat_times=np.array([0.0, 0.4, 1.0], dtype=np.float64),
+                    )
+                    self.assertIsNotNone(p_a)
+                    self.assertIsNotNone(p_b)
+                    self.assertNotEqual(p_a, p_b)
+
+                # Opt-outs and <15 GiB disk disable automatic cache cleanly.
+                with mock.patch.dict(
+                    os.environ,
+                    {**clean_env, "STEPCOVNET_BEAT_MERT_CACHE": "0"},
+                    clear=True,
+                ):
+                    self.assertIsNone(datasets._resolve_beat_mert_cache_dir())
+                with mock.patch.dict(
+                    os.environ,
+                    {**clean_env, "STEPCOVNET_WSL_EXT4_MERT_CACHE": "0"},
+                    clear=True,
+                ):
+                    self.assertIsNone(datasets._resolve_beat_mert_cache_dir())
+                with (
+                    mock.patch.dict(os.environ, clean_env, clear=True),
+                    mock.patch.object(
+                        features, "is_windows_drvfs_path", return_value=False
+                    ),
+                    mock.patch.object(
+                        datasets.shutil,
+                        "disk_usage",
+                        return_value=datasets.shutil._ntuple_diskusage(  # type: ignore[attr-defined]
+                            20 * 1024**3, 10 * 1024**3, 10 * 1024**3
+                        ),
+                    ),
+                ):
+                    self.assertIsNone(datasets._resolve_beat_mert_cache_dir())
 
 
 if __name__ == "__main__":
