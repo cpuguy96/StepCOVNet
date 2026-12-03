@@ -42,6 +42,17 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261203-04: Add selective read-only `verifier` for Tier-C `src/` PRs and champion promotions
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-03 12:41:30                                                                                                                 |
+| **Category**     | convention                                                                                                                          |
+| **Summary**      | User requested handing validation of coder/researcher work off from `@coordinator` and approved the selective read-only `verifier` design. |
+| **Artifact**     | [.agents/skills/autoresearch/SKILL.md](../../.agents/skills/autoresearch/SKILL.md) (`Skill section`) · [.agents/skills/autoresearch/evals/suite.json](../../.agents/skills/autoresearch/evals/suite.json) (`Eval suite`) |
+| **Action taken** | Updated `/swarm` coordination in `autoresearch/SKILL.md` so `@coordinator` delegates Tier-C `src/` PR invariant audits and champion/teacher/E2E verification to a selective read-only `verifier` (`[PASS \| WARN \| BLOCK]`) without blocking routine Tier-A/B JSON launches or duplicating coders' already-green `pyright`/`pre_submit` runs, backed by `beh-autoresearch-selective-verifier`. |
+| **Related**      | `autoresearch`, `JRN-20261203-03`, `beh-autoresearch-selective-verifier`                                                            |
+
 ### JRN-20261203-03: Require `@researcher` (`search_web` + CPU checks) to own swarm moonshot ideation
 
 | Field            | Value                                                                                                                               |
