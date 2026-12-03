@@ -8,6 +8,7 @@ import random
 import shutil
 import sys
 import time
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import torch
@@ -217,12 +218,16 @@ def tensorboard_run_log_dir(callback_root_dir: str, model_name: str) -> pathlib.
 def _move_batch(
     batch: tuple[Any, ...],
     device: torch.device,
+    *,
+    audio_dtype: torch.dtype | None = None,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """Move a packed chart batch onto ``device``.
 
     Args:
         batch: ``(inputs, slots, mask[, hold_slots])`` CPU tensors.
         device: Target compute device.
+        audio_dtype: Optional device-side cast dtype for ``inputs["audio"]``
+            so host-cached ``float16`` MERT transfers stay compact over PCIe.
 
     Returns:
         ``(inputs_dev, slots_dev, mask_dev, hold_slots_dev)`` on ``device``.
@@ -232,10 +237,12 @@ def _move_batch(
     slots = batch[1]
     mask = batch[2]
     hold_slots = batch[3] if len(batch) > 3 else None
-    inputs_dev = {
-        key: tensor.to(device, non_blocking=non_blocking)
-        for key, tensor in inputs.items()
-    }
+    inputs_dev: dict[str, torch.Tensor] = {}
+    for key, tensor in inputs.items():
+        moved = tensor.to(device, non_blocking=non_blocking)
+        if key == "audio" and audio_dtype is not None and moved.dtype != audio_dtype:
+            moved = moved.to(dtype=audio_dtype)
+        inputs_dev[key] = moved
     return (
         inputs_dev,
         slots.to(device, non_blocking=non_blocking),
@@ -253,32 +260,49 @@ def _apply_silence_negative_aug_with_holds(
     mask: torch.Tensor,
     rng: random.Random,
     prob: float,
+    *,
+    real_beat_counts: Sequence[int] | None = None,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor | None]:
     """Apply silence-negative augmentation and mirror zeroed beats to ``hold_slots``."""
-    if prob <= 0.0 or rng.random() >= prob:
+    if prob <= 0.0:
         return inputs, slots, hold_slots
+    batch_size = int(mask.shape[0])
+    if batch_size == 1:
+        if rng.random() >= prob:
+            return inputs, slots, hold_slots
+        selected_indices = [0]
+    else:
+        selected_indices = [b for b in range(batch_size) if rng.random() < prob]
+        if not selected_indices:
+            return inputs, slots, hold_slots
+
     audio = inputs["audio"].clone()
     new_slots = slots.clone()
     new_hold = hold_slots.clone() if hold_slots is not None else None
     beat_act = inputs["beat_act"].clone() if "beat_act" in inputs else None
-    n_real = int(mask[0].sum().item())
-    if n_real < 4 or rng.random() < 0.5:
-        audio.zero_()
-        new_slots.zero_()
-        if new_hold is not None:
-            new_hold.zero_()
-        if beat_act is not None:
-            beat_act.zero_()
-    else:
-        max_span = min(32, max(4, n_real // 3))
-        span_len = rng.randint(4, max_span)
-        start = 0 if rng.random() < 0.5 else rng.randint(0, n_real - span_len)
-        audio[:, start : start + span_len].zero_()
-        new_slots[:, start : start + span_len].zero_()
-        if new_hold is not None:
-            new_hold[:, start : start + span_len].zero_()
-        if beat_act is not None:
-            beat_act[:, start : start + span_len].zero_()
+    for b_idx in selected_indices:
+        n_real = (
+            int(real_beat_counts[b_idx])
+            if real_beat_counts is not None
+            else int(mask[b_idx].sum().item())
+        )
+        if n_real < 4 or rng.random() < 0.5:
+            audio[b_idx].zero_()
+            new_slots[b_idx].zero_()
+            if new_hold is not None:
+                new_hold[b_idx].zero_()
+            if beat_act is not None:
+                beat_act[b_idx].zero_()
+        else:
+            max_span = min(32, max(4, n_real // 3))
+            span_len = rng.randint(4, max_span)
+            start = 0 if rng.random() < 0.5 else rng.randint(0, n_real - span_len)
+            audio[b_idx, start : start + span_len].zero_()
+            new_slots[b_idx, start : start + span_len].zero_()
+            if new_hold is not None:
+                new_hold[b_idx, start : start + span_len].zero_()
+            if beat_act is not None:
+                beat_act[b_idx, start : start + span_len].zero_()
     updated = {**inputs, "audio": audio}
     if beat_act is not None:
         updated["beat_act"] = beat_act
@@ -452,6 +476,24 @@ def compile_placement_blocks(model: models.ItgptPlacementModel) -> None:
         block.compile(dynamic=True)
 
 
+def _compile_tpu_callable(
+    fn: Callable[..., Any],
+    target_device: torch.device,
+) -> Callable[..., Any]:
+    """Compile a model forward callable for native ``tpu`` with eager fallback."""
+    if target_device.type != "tpu" or not hasattr(torch, "compile"):
+        return fn
+    try:
+        return torch.compile(fn, backend="tpu")
+    except (RuntimeError, TypeError) as exc:
+        print(
+            f"[WARN] torch.compile(backend='tpu') failed on {target_device}; "
+            f"falling back to eager ({exc})",
+            flush=True,
+        )
+        return fn
+
+
 def resolve_train_num_workers(
     device: torch.device,
     n_train_charts: int,
@@ -471,12 +513,12 @@ def resolve_train_num_workers(
         platform: Optional ``sys.platform`` override (defaults to current host).
 
     Returns:
-        ``2`` on non-Windows CUDA with at least 8 charts and eager MERT loading;
-        otherwise ``0``.
+        ``2`` on non-Windows CUDA or TPU with at least 8 charts and eager MERT
+        loading; otherwise ``0``.
     """
     active_platform = sys.platform if platform is None else platform
     if (
-        device.type == "cuda"
+        device.type in ("cuda", "tpu")
         and active_platform != "win32"
         and n_train_charts >= 8
         and lazy_mert_cache_size <= 0
@@ -496,13 +538,13 @@ def train_placement(
 
     Args:
         experiment: Placement experiment config (same JSON schema as TF ITGPT).
-        device: Optional device override (defaults to CUDA -> MPS -> CPU).
+        device: Optional device override (defaults to CUDA -> TPU -> MPS -> CPU).
         precision: Optional precision override (``"fp32"``, ``"bf16"``,
-            ``"fp16"``, ``"auto"``). Defaults to ``"auto"`` when
+            ``"fp16"``, ``"auto"``). Defaults to ``"auto"`` on TPU or when
             ``experiment.run.mixed_precision`` is True, else ``"fp32"``.
         compile_model: If True (or ``experiment.run.jit_compile`` is True),
             compile the model's transformer and beat-encoder blocks in-place
-            with :func:`compile_placement_blocks`.
+            with :func:`compile_placement_blocks` on non-TPU devices.
 
     Returns:
         Trained :class:`ItgptPlacementModel` (with EMA weights applied if
@@ -514,22 +556,33 @@ def train_placement(
     """
     runtime.set_seed(experiment.run.seed)
     target_device = runtime.resolve_device(device)
+    is_tpu = runtime.is_tpu_device(target_device)
     tf32_enabled = runtime.configure_cuda_performance(target_device)
     effective_precision = (
         precision
         if precision is not None
-        else ("auto" if experiment.run.mixed_precision else "fp32")
+        else ("auto" if (is_tpu or experiment.run.mixed_precision) else "fp32")
     )
     amp_dtype = runtime.resolve_amp_dtype(effective_precision, target_device)
+    audio_dtype = amp_dtype if amp_dtype is not None else torch.float32
     use_grad_scaler = target_device.type == "cuda" and amp_dtype == torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=use_grad_scaler)  # type: ignore[attr-defined]
     jit_enabled = bool(compile_model or experiment.run.jit_compile)
+    tpu_pad_buckets = (
+        datasets.resolve_tpu_pad_buckets(experiment.dataset.max_beats)
+        if is_tpu
+        else None
+    )
 
+    tpu_bucket_msg = (
+        f", tpu_pad_buckets={tpu_pad_buckets}" if tpu_pad_buckets is not None else ""
+    )
     print(
         f"PyTorch ITGPT training: device={target_device}, "
         f"precision={effective_precision} (amp_dtype={amp_dtype}), "
         f"tf32={tf32_enabled}, jit_compile={jit_enabled}, "
-        f"use_ema={experiment.run.use_ema}",
+        f"batch_size={experiment.dataset.batch_size}, "
+        f"use_ema={experiment.run.use_ema}{tpu_bucket_msg}",
         flush=True,
     )
 
@@ -555,7 +608,9 @@ def train_placement(
         experiment,
         feature_dim=feature_dim,
         n_mert_layers=n_mert_layers,
-    ).to(target_device)
+    )
+    runtime.prepare_model_for_tpu(raw_model, target_device)
+    raw_model = raw_model.to(target_device)
 
     if experiment.run.init_weights_path and not will_resume:
         init_path = pathlib.Path(experiment.run.init_weights_path)
@@ -565,9 +620,41 @@ def train_placement(
             )
         _load_init_weights(raw_model, init_path)
 
-    if jit_enabled:
-        compile_placement_blocks(raw_model)
+    beat_aux_weight = float(experiment.run.beat_aux_loss_weight)
+    use_beat_aux = bool(experiment.model.beat_aux_head and beat_aux_weight > 0.0)
+    hold_event_weight = float(experiment.run.hold_event_loss_weight)
+    hold_event_pos_weight = float(experiment.run.hold_event_pos_weight)
+    hold_event_dice_weight = float(experiment.run.hold_event_dice_weight)
+    use_hold_event = bool(experiment.model.hold_event_head and hold_event_weight > 0.0)
+    use_aux_forward = use_beat_aux or use_hold_event
+
+    eval_model: nn.Module = raw_model
     forward_logits_fn: Any = raw_model.forward_logits
+    forward_aux_fn: Any = raw_model.forward_with_aux
+    forward_hold_fn: Any = None
+    if target_device.type == "tpu":
+        try:
+            eval_model = runtime.compile_for_device(raw_model, target_device)
+        except (RuntimeError, TypeError) as exc:
+            print(
+                f"[WARN] eval torch.compile failed on {target_device}; "
+                f"falling back to eager ({exc})",
+                flush=True,
+            )
+            eval_model = raw_model
+        forward_logits_fn = _compile_tpu_callable(
+            raw_model.forward_logits, target_device
+        )
+        if use_aux_forward:
+            forward_aux_fn = _compile_tpu_callable(
+                raw_model.forward_with_aux, target_device
+            )
+        if experiment.model.hold_event_head:
+            forward_hold_fn = _compile_tpu_callable(
+                raw_model.forward_with_hold_probs, target_device
+            )
+    elif jit_enabled and not is_tpu:
+        compile_placement_blocks(raw_model)
 
     criterion = models.ItgptPlacementLoss(
         label_smoothing=experiment.run.label_smoothing,
@@ -591,6 +678,7 @@ def train_placement(
     best_val_loss: float | None = None
     best_slot_f1: float | None = None
     best_slot_f1_epoch: int | None = None
+    es_bad_evals = 0
 
     if will_resume:
         resume_state = pc.load_state_payload(backup_path)
@@ -603,6 +691,7 @@ def train_placement(
         best_val_loss = resume_state.get("best_val_loss")
         best_slot_f1 = resume_state.get("best_slot_f1")
         best_slot_f1_epoch = resume_state.get("best_slot_f1_epoch")
+        es_bad_evals = int(resume_state.get("es_bad_evals", 0))
         print(
             f"Resumed PyTorch ITGPT training from epoch {start_epoch} "
             f"(global_step={global_step})",
@@ -623,36 +712,43 @@ def train_placement(
         experiment.dataset.lazy_mert_cache_size,
     )
 
-    beat_aux_weight = float(experiment.run.beat_aux_loss_weight)
-    use_beat_aux = bool(experiment.model.beat_aux_head and beat_aux_weight > 0.0)
-    hold_event_weight = float(experiment.run.hold_event_loss_weight)
-    hold_event_pos_weight = float(experiment.run.hold_event_pos_weight)
-    hold_event_dice_weight = float(experiment.run.hold_event_dice_weight)
-    use_hold_event = bool(experiment.model.hold_event_head and hold_event_weight > 0.0)
-
     train_iter = iter(
         datasets.build_dataloader(
             train_charts,
             max_beats=experiment.dataset.max_beats,
             seed=experiment.run.seed + start_epoch,
+            batch_size=experiment.dataset.batch_size,
             pin_memory=pin_memory,
             num_workers=train_workers,
             difficulty_source=experiment.dataset.difficulty_source,
             include_hold_targets=use_hold_event,
+            pad_buckets=tpu_pad_buckets,
         )
     )
     val_loader = datasets.build_dataloader(
         val_charts,
         max_beats=experiment.dataset.max_beats,
         seed=experiment.run.seed + 1,
+        batch_size=1,
         pin_memory=pin_memory,
         difficulty_source=experiment.dataset.difficulty_source,
+        pad_buckets=tpu_pad_buckets,
     )
+    preload_val = (experiment.dataset.lazy_mert_cache_size <= 0) or (
+        validation_steps <= 64
+    )
+    prepacked_val_batches: list[tuple[Any, ...]] | None = None
+    if preload_val:
+        val_init_iter = iter(val_loader)
+        prepacked_val_batches = [next(val_init_iter) for _ in range(validation_steps)]
 
     rdrop_kl_weight = float(experiment.run.rdrop_kl_weight)
     silence_neg_prob = float(experiment.run.silence_negative_prob)
     silence_rng = random.Random(experiment.run.seed + 7919)
-    use_aux_forward = use_beat_aux or use_hold_event
+    es_patience = int(experiment.run.early_stopping_patience)
+    backup_every = int(experiment.run.backup_every_epochs)
+    val_eval_batch_size = 1 if is_tpu else 4
+    last_completed_epoch = start_epoch
 
     def _loss_from_outputs(
         logits_x: torch.Tensor,
@@ -697,6 +793,7 @@ def train_placement(
     try:
         for epoch_idx in range(start_epoch, total_epochs):
             epoch_num = epoch_idx + 1
+            last_completed_epoch = epoch_num
             t0 = time.perf_counter()
             raw_model.train()
             optimizer.zero_grad(set_to_none=True)
@@ -704,16 +801,34 @@ def train_placement(
                 (), device=target_device, dtype=torch.float32
             )
             accum_count = 0
+            data_s = 0.0
+            gpu_s = 0.0
+            t_wait0 = time.perf_counter()
 
             for step_in_epoch in range(steps_per_epoch):
+                raw_batch = next(train_iter)
+                data_s += time.perf_counter() - t_wait0
+                t_gpu0 = time.perf_counter()
+
                 current_lr = learning_rate_for_step(experiment.run, global_step)
                 _set_optimizer_lr(optimizer, current_lr)
+                real_beat_counts = (
+                    [int(v) for v in raw_batch[2].sum(dim=1).tolist()]
+                    if silence_neg_prob > 0.0
+                    else None
+                )
                 inputs, slots, mask, hold_slots = _move_batch(
-                    next(train_iter), target_device
+                    raw_batch, target_device, audio_dtype=audio_dtype
                 )
                 if silence_neg_prob > 0.0:
                     inputs, slots, hold_slots = _apply_silence_negative_aug_with_holds(
-                        inputs, slots, hold_slots, mask, silence_rng, silence_neg_prob
+                        inputs,
+                        slots,
+                        hold_slots,
+                        mask,
+                        silence_rng,
+                        silence_neg_prob,
+                        real_beat_counts=real_beat_counts,
                     )
 
                 with runtime.autocast_context(target_device, amp_dtype):
@@ -723,9 +838,7 @@ def train_placement(
                             for key, val in inputs.items()
                         }
                         if use_aux_forward:
-                            logits_pair, aux_pair = raw_model.forward_with_aux(
-                                inputs_pair
-                            )
+                            logits_pair, aux_pair = forward_aux_fn(inputs_pair)
                             logits1, logits2 = logits_pair.chunk(2, dim=0)
                             if aux_pair is not None:
                                 aux1_map: dict[str, torch.Tensor] = {}
@@ -758,7 +871,7 @@ def train_placement(
                         )
                         loss = 0.5 * (loss1 + loss2) + rdrop_kl_weight * kl_loss
                     elif use_aux_forward:
-                        logits1, aux1 = raw_model.forward_with_aux(inputs)
+                        logits1, aux1 = forward_aux_fn(inputs)
                         loss = _loss_from_outputs(
                             logits1, aux1, slots, mask, hold_slots
                         )
@@ -766,58 +879,92 @@ def train_placement(
                         logits1 = forward_logits_fn(inputs)
                         loss = criterion(logits1, slots, mask)
 
-                train_loss_accum += loss.detach().float()
+                train_loss_accum = train_loss_accum + loss.detach().float()
                 scaled_loss = loss / float(grad_accum)
-                scaler.scale(scaled_loss).backward()
+                if use_grad_scaler:
+                    scaler.scale(scaled_loss).backward()
+                else:
+                    scaled_loss.backward()
                 accum_count += 1
                 global_step += 1
 
                 is_last_step = step_in_epoch + 1 == steps_per_epoch
                 if accum_count >= grad_accum or is_last_step:
-                    if clipnorm > 0.0:
-                        scaler.unscale_(optimizer)
-                        torch.nn.utils.clip_grad_norm_(raw_model.parameters(), clipnorm)
-                    scaler.step(optimizer)
-                    scaler.update()
+                    if use_grad_scaler:
+                        if clipnorm > 0.0:
+                            scaler.unscale_(optimizer)
+                            torch.nn.utils.clip_grad_norm_(
+                                raw_model.parameters(), clipnorm
+                            )
+                        scaler.step(optimizer)
+                        scaler.update()
+                    else:
+                        if clipnorm > 0.0:
+                            torch.nn.utils.clip_grad_norm_(
+                                raw_model.parameters(), clipnorm
+                            )
+                        runtime.optimizer_step(
+                            optimizer,
+                            target_device,
+                            barrier=(ema is None),
+                        )
                     optimizer.zero_grad(set_to_none=True)
                     if ema is not None:
                         ema.update(raw_model)
+                        runtime.mark_step(target_device)
                     accum_count = 0
+                elif is_tpu:
+                    runtime.mark_step(target_device)
 
-            mean_train_loss = float(train_loss_accum.item()) / float(steps_per_epoch)
+                gpu_s += time.perf_counter() - t_gpu0
+                t_wait0 = time.perf_counter()
 
+            t_sync0 = time.perf_counter()
+            if is_tpu:
+                runtime.synchronize(target_device)
+            mean_train_loss = float(train_loss_accum.detach().cpu().item()) / float(
+                steps_per_epoch
+            )
+            gpu_s += time.perf_counter() - t_sync0
+
+            stopped_early = False
             eval_ctx = (
                 ema.average_parameters(raw_model)
                 if ema is not None
                 else contextlib.nullcontext()
             )
             with eval_ctx:
+                t_val0 = time.perf_counter()
                 raw_model.eval()
                 val_loss_accum = torch.zeros(
                     (), device=target_device, dtype=torch.float32
                 )
-                val_iter = iter(val_loader)
+                val_source: Any = (
+                    prepacked_val_batches
+                    if prepacked_val_batches is not None
+                    else iter(val_loader)
+                )
                 with torch.no_grad():
-                    for _ in range(validation_steps):
+                    for val_idx in range(validation_steps):
+                        raw_val_batch = (
+                            val_source[val_idx]
+                            if prepacked_val_batches is not None
+                            else next(val_source)
+                        )
                         val_inputs, val_slots, val_mask, _ = _move_batch(
-                            next(val_iter), target_device
+                            raw_val_batch, target_device, audio_dtype=audio_dtype
                         )
                         with runtime.autocast_context(target_device, amp_dtype):
-                            val_logits = raw_model.forward_logits(val_inputs)
+                            val_logits = forward_logits_fn(val_inputs)
                             val_loss = criterion(val_logits, val_slots, val_mask)
-                        val_loss_accum += val_loss.detach().float()
-                mean_val_loss = float(val_loss_accum.item()) / float(validation_steps)
-
-                elapsed = time.perf_counter() - t0
-                current_lr = float(optimizer.param_groups[0]["lr"])
-                print(
-                    f"Epoch {epoch_num}/{total_epochs} "
-                    f"- {elapsed:.1f}s "
-                    f"- loss: {mean_train_loss:.5f} "
-                    f"- val_loss: {mean_val_loss:.5f} "
-                    f"- lr: {current_lr:.2e}",
-                    flush=True,
+                        val_loss_accum = val_loss_accum + val_loss.detach().float()
+                if is_tpu:
+                    runtime.synchronize(target_device)
+                mean_val_loss = float(val_loss_accum.detach().cpu().item()) / float(
+                    validation_steps
                 )
+
+                current_lr = float(optimizer.param_groups[0]["lr"])
 
                 save_checkpoint(
                     raw_model,
@@ -850,27 +997,42 @@ def train_placement(
                     },
                 )
 
+                slot_f1_log_str = ""
                 eval_every = int(experiment.run.eval_slot_f1_every)
                 if eval_every > 0 and (
                     epoch_num % eval_every == 0 or epoch_num == total_epochs
                 ):
-                    slot_report = evaluation.evaluate_slot48(
-                        raw_model,
-                        val_charts,
-                        seed=experiment.run.seed,
-                        max_beats=experiment.dataset.max_beats,
-                        device=target_device,
-                    )
-                    hold_metrics = (
-                        evaluation.evaluate_hold_event_slots(
-                            raw_model,
-                            val_charts,
-                            max_beats=experiment.dataset.max_beats,
-                            difficulty_source=experiment.dataset.difficulty_source,
-                            device=target_device,
+                    if experiment.model.hold_event_head:
+                        slot_report, hold_metrics = (
+                            evaluation.evaluate_slot48_and_holds(
+                                raw_model,
+                                val_charts,
+                                seed=experiment.run.seed,
+                                max_beats=experiment.dataset.max_beats,
+                                difficulty_source=experiment.dataset.difficulty_source,
+                                device=target_device,
+                                amp_dtype=amp_dtype,
+                                batch_size=val_eval_batch_size,
+                                pad_buckets=tpu_pad_buckets,
+                                hold_forward_fn=forward_hold_fn,
+                            )
                         )
-                        if experiment.model.hold_event_head
-                        else {}
+                    else:
+                        slot_report = evaluation.evaluate_slot48(
+                            eval_model if is_tpu else raw_model,
+                            val_charts,
+                            seed=experiment.run.seed,
+                            max_beats=experiment.dataset.max_beats,
+                            device=target_device,
+                            amp_dtype=amp_dtype,
+                            batch_size=val_eval_batch_size,
+                            pad_buckets=tpu_pad_buckets,
+                        )
+                        hold_metrics = {}
+
+                    slot_f1_log_str = (
+                        f" val_slot_f1={slot_report.f1_at_05:.4f}"
+                        f"({slot_report.f1_max:.4f})"
                     )
                     hold_msg = (
                         f" hs_f1={hold_metrics['hold_start_f1']:.4f}"
@@ -906,6 +1068,7 @@ def train_placement(
                         )
                         best_slot_f1 = float(slot_report.f1_at_05)
                         best_slot_f1_epoch = epoch_num
+                        es_bad_evals = 0
                         f1_extra: dict[str, Any] = {
                             "epoch": epoch_num,
                             "val_slot_f1_at_05": best_slot_f1,
@@ -927,6 +1090,7 @@ def train_placement(
                             flush=True,
                         )
                     else:
+                        es_bad_evals += 1
                         print(
                             f"Epoch {epoch_num}: "
                             f"val_slot_f1_at_05={slot_report.f1_at_05:.5f} "
@@ -934,18 +1098,48 @@ def train_placement(
                             f"best={best_slot_f1:.5f} @ ep {best_slot_f1_epoch})",
                             flush=True,
                         )
+                    if es_patience > 0 and es_bad_evals >= es_patience:
+                        stopped_early = True
 
-            backup_extra: dict[str, Any] = {
-                "completed_epoch": epoch_num,
-                "global_step": global_step,
-                "optimizer_state_dict": optimizer.state_dict(),
-                "best_val_loss": best_val_loss,
-                "best_slot_f1": best_slot_f1,
-                "best_slot_f1_epoch": best_slot_f1_epoch,
-            }
-            if ema is not None:
-                backup_extra["ema_state_dict"] = ema.state_dict()
-            save_checkpoint(raw_model, backup_path, extra=backup_extra)
+                val_s = time.perf_counter() - t_val0
+                elapsed = time.perf_counter() - t0
+                print(
+                    f"[ep {epoch_num:03d}/{total_epochs:03d}] "
+                    f"loss={mean_train_loss:.5f} val_loss={mean_val_loss:.5f}"
+                    f"{slot_f1_log_str} lr={current_lr:.2e} "
+                    f"({elapsed:.2f}s data={data_s:.2f}s gpu={gpu_s:.2f}s "
+                    f"val={val_s:.2f}s)",
+                    flush=True,
+                )
+
+            if backup_every > 0 and (epoch_num % backup_every == 0 or stopped_early):
+                if is_tpu:
+                    runtime.synchronize(target_device)
+                backup_extra: dict[str, Any] = {
+                    "completed_epoch": epoch_num,
+                    "global_step": global_step,
+                    "optimizer_state_dict": (
+                        runtime.to_cpu_state(optimizer.state_dict())
+                        if is_tpu
+                        else optimizer.state_dict()
+                    ),
+                    "best_val_loss": best_val_loss,
+                    "best_slot_f1": best_slot_f1,
+                    "best_slot_f1_epoch": best_slot_f1_epoch,
+                    "es_bad_evals": es_bad_evals,
+                }
+                if ema is not None:
+                    backup_extra["ema_state_dict"] = ema.state_dict()
+                save_checkpoint(raw_model, backup_path, extra=backup_extra)
+
+            if stopped_early:
+                print(
+                    f"[early stop] epoch={epoch_num}/{total_epochs} "
+                    f"es_bad_evals={es_bad_evals}/{es_patience} "
+                    f"best_slot_f1={best_slot_f1:.5f} @ ep {best_slot_f1_epoch}",
+                    flush=True,
+                )
+                break
     finally:
         if writer is not None:
             writer.flush()
@@ -958,38 +1152,49 @@ def train_placement(
         ema.apply_shadow(raw_model)
 
     save_path = output_dir / f"{experiment.run.model_name}.pt"
-    save_checkpoint(raw_model, save_path, extra={"epoch": total_epochs})
+    save_checkpoint(raw_model, save_path, extra={"epoch": last_completed_epoch})
     print(f"saved {save_path}", flush=True)
 
     last_report = evaluation.evaluate_slot48(
-        raw_model,
+        eval_model if is_tpu else raw_model,
         val_charts,
         seed=experiment.run.seed,
         max_beats=experiment.dataset.max_beats,
         device=target_device,
+        amp_dtype=amp_dtype,
+        batch_size=val_eval_batch_size,
+        pad_buckets=tpu_pad_buckets,
     )
     _write_eval_report(last_report, output_dir / LAST_EVAL_FILENAME, weights="last")
 
     if best_path.is_file():
         best_model = load_placement_model(best_path, device=target_device)
+        runtime.prepare_model_for_tpu(best_model, target_device)
         best_report = evaluation.evaluate_slot48(
             best_model,
             val_charts,
             seed=experiment.run.seed,
             max_beats=experiment.dataset.max_beats,
             device=target_device,
+            amp_dtype=amp_dtype,
+            batch_size=val_eval_batch_size,
+            pad_buckets=tpu_pad_buckets,
         )
         _write_eval_report(best_report, output_dir / BEST_EVAL_FILENAME, weights="best")
         print(f"saved {best_path}", flush=True)
 
     if best_slot_f1_path.is_file():
         best_f1_model = load_placement_model(best_slot_f1_path, device=target_device)
+        runtime.prepare_model_for_tpu(best_f1_model, target_device)
         best_f1_report = evaluation.evaluate_slot48(
             best_f1_model,
             val_charts,
             seed=experiment.run.seed,
             max_beats=experiment.dataset.max_beats,
             device=target_device,
+            amp_dtype=amp_dtype,
+            batch_size=val_eval_batch_size,
+            pad_buckets=tpu_pad_buckets,
         )
         _write_eval_report(
             best_f1_report,

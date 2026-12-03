@@ -21,6 +21,24 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--steps_per_epoch", type=int, default=None)
     parser.add_argument("--model_output_dir", type=str, default=None)
     parser.add_argument(
+        "--device",
+        type=str,
+        default="auto",
+        help="Target device ('auto', 'cuda', 'tpu', 'xla', 'mps', 'cpu').",
+    )
+    parser.add_argument(
+        "--precision",
+        type=str,
+        default=None,
+        choices=("fp32", "bf16", "fp16", "auto"),
+        help="Precision policy override.",
+    )
+    parser.add_argument(
+        "--compile",
+        action="store_true",
+        help="Enable torch.compile on the training model.",
+    )
+    parser.add_argument(
         "--init_weights",
         type=str,
         default=None,
@@ -47,7 +65,9 @@ def main(argv: list[str] | None = None) -> int:
         Process exit code.
     """
     args = _build_parser().parse_args(argv)
-    wsl_gpu.guard_pytorch_gpu_job(__file__)
+    dev_norm = str(args.device).strip().lower()
+    if dev_norm in ("", "auto", "cuda") or dev_norm.startswith("cuda:"):
+        wsl_gpu.guard_pytorch_gpu_job(__file__)
     experiment = config.ItgptExperimentConfig.from_json(args.config)
     if args.epochs is not None:
         experiment.run.epoch = args.epochs
@@ -59,7 +79,12 @@ def main(argv: list[str] | None = None) -> int:
         experiment.run.init_weights_path = args.init_weights
     if args.fresh:
         experiment.run.resume = False
-    trainers.train_placement(experiment)
+    trainers.train_placement(
+        experiment,
+        device=args.device,
+        precision=args.precision,
+        compile_model=bool(args.compile),
+    )
     return 0
 
 

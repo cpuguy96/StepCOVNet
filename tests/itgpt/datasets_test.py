@@ -131,7 +131,8 @@ class ItgptDatasetsTest(unittest.TestCase):
                 mert_cache_dtype="bfloat16",
             )
 
-        # pack_chart_tensors upgrades float16 host-cached MERT to float32 model input.
+        # pack_chart / pack_chart_tensors preserve float16 host-cached MERT dtype
+        # so H2D copies avoid redundant CPU float32 upcasts.
         mert_fp16 = ddcl_datasets.DdclChart(
             song_key="bundle/fp16",
             difficulty="hard",
@@ -141,10 +142,12 @@ class ItgptDatasetsTest(unittest.TestCase):
             slots=np.zeros((6, constants.N_SLOTS), dtype=np.float32),
             memlen=0,
         )
+        np_in, _, _ = datasets.pack_chart(mert_fp16, max_beats=constants.CHUNK_ALIGN)
+        self.assertEqual(np_in["audio"].dtype, np.float16)
         t_in, _, _ = datasets.pack_chart_tensors(
             mert_fp16, max_beats=constants.CHUNK_ALIGN
         )
-        self.assertEqual(str(t_in["audio"].dtype), "torch.float32")
+        self.assertEqual(str(t_in["audio"].dtype), "torch.float16")
         self.assertAlmostEqual(float(t_in["audio"][0, 0, 0, 0].item()), 0.75, places=2)
 
     def test_build_dataloader_yields_variable_beat_lengths(self):
@@ -179,6 +182,68 @@ class ItgptDatasetsTest(unittest.TestCase):
             step_inputs, _, step_mask = next(gen)
             self.assertEqual(step_inputs["audio"].shape[1], 64)
             self.assertEqual(int(step_mask.sum()), 6)
+
+    def test_tpu_pad_buckets_and_bucketed_multichart_batching(self):
+        self.assertEqual(
+            datasets.resolve_tpu_pad_buckets(1024), (256, 384, 512, 768, 1024)
+        )
+        self.assertEqual(datasets.resolve_tpu_pad_buckets(64), (64,))
+        self.assertEqual(
+            datasets.pad_length(150, 1024, pad_buckets=(256, 384, 512, 768, 1024)),
+            256,
+        )
+        self.assertEqual(
+            datasets.pad_length(300, 1024, pad_buckets=(256, 384, 512, 768, 1024)),
+            384,
+        )
+
+        # Short (60 beats -> 64) and long (300 beats -> 320) sit in distinct
+        # 128-beat length buckets so multi-chart batches never pad short charts
+        # to 320 beats.
+        short_a = _chart(n_beats=60)
+        short_b = _chart(n_beats=100)  # -> 128 (same 128-beat bucket as 64)
+        long_a = _chart(n_beats=300)  # -> 320
+        loader = datasets.build_dataloader(
+            [short_a, short_b, long_a],
+            max_beats=512,
+            seed=123,
+            batch_size=3,
+        )
+        it = iter(loader)
+        seen_seq_lens: set[int] = set()
+        for _ in range(12):
+            b_in, b_slots, b_mask = next(it)
+            seq_len = int(b_in["audio"].shape[1])
+            seen_seq_lens.add(seq_len)
+            self.assertEqual(int(b_in["audio"].shape[0]), 3)
+            self.assertEqual(tuple(b_slots.shape), (3, seq_len, constants.N_SLOTS))
+            self.assertEqual(tuple(b_mask.shape), (3, seq_len))
+            self.assertEqual(seq_len % constants.CHUNK_ALIGN, 0)
+            row_beats = [int(b_mask[r].sum().item()) for r in range(3)]
+            if 300 in row_beats:
+                self.assertEqual(set(row_beats), {300})
+                self.assertEqual(seq_len, 320)
+            else:
+                self.assertTrue(set(row_beats).issubset({60, 100}))
+                self.assertIn(seq_len, {64, 128})
+        self.assertIn(320, seen_seq_lens)
+
+        # Static pad_buckets snaps multi-chart batches onto {256, 384, 512}.
+        tpu_loader = datasets.build_dataloader(
+            [short_a, long_a],
+            max_beats=512,
+            seed=5,
+            batch_size=2,
+            pad_buckets=(256, 384, 512),
+        )
+        tpu_it = iter(tpu_loader)
+        tpu_lens = {int(next(tpu_it)[0]["audio"].shape[1]) for _ in range(10)}
+        self.assertTrue(tpu_lens.issubset({256, 384, 512}))
+
+        with self.assertRaises(ValueError):
+            datasets.ItgptRandomChartDataset(
+                [short_a], max_beats=128, seed=0, batch_size=0
+            )
 
 
 if __name__ == "__main__":

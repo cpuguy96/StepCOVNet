@@ -46,6 +46,8 @@ class ItgptConfigTest(unittest.TestCase):
                 beat_aux_loss_weight=0.15,
                 rdrop_kl_weight=2.0,
                 silence_negative_prob=0.05,
+                early_stopping_patience=4,
+                backup_every_epochs=2,
             ),
         )
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -94,6 +96,10 @@ class ItgptConfigTest(unittest.TestCase):
         self.assertAlmostEqual(config.ItgptRunConfig().rdrop_kl_weight, 0.0)
         self.assertAlmostEqual(loaded.run.silence_negative_prob, 0.05)
         self.assertAlmostEqual(config.ItgptRunConfig().silence_negative_prob, 0.0)
+        self.assertEqual(loaded.run.early_stopping_patience, 4)
+        self.assertEqual(config.ItgptRunConfig().early_stopping_patience, 0)
+        self.assertEqual(loaded.run.backup_every_epochs, 2)
+        self.assertEqual(config.ItgptRunConfig().backup_every_epochs, 0)
         self.assertFalse(loaded.run.mixed_precision)
         self.assertFalse(loaded.run.jit_compile)
 
@@ -168,6 +174,10 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptRunConfig(silence_negative_prob=-0.01)
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(silence_negative_prob=1.0)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(early_stopping_patience=-1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(backup_every_epochs=-1)
         with self.assertRaises(ValueError):
             config.ItgptDatasetConfig(
                 training_index_path="x.json", mert_cache_suffix="bad_suffix"

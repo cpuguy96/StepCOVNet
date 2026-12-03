@@ -12,7 +12,6 @@ from stepcovnet import wsl_gpu
 wsl_gpu.bootstrap_gpu_script("scripts/eval_itgpt_placement.py")
 
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import config, datasets, diagnostics, evaluation, trainers
 
 
@@ -74,6 +73,26 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.5,
         help="Slot occupancy cutoff for diagnostic mode (default: 0.5).",
     )
+    parser.add_argument(
+        "--save_val_probs",
+        default="",
+        help=(
+            "Optional .npz path to save compact float16 per-chart onset (and "
+            "optional hold) probabilities, targets, and chart metadata."
+        ),
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="auto",
+        help="Target device ('auto', 'cuda', 'tpu', 'xla', 'mps', 'cpu').",
+    )
+    parser.add_argument(
+        "--batch_size",
+        type=int,
+        default=4,
+        help="Length-bucketed evaluation batch size for nn.Module (default: 4).",
+    )
     return parser
 
 
@@ -124,23 +143,30 @@ def main(argv: list[str] | None = None) -> int:
         Process exit code.
     """
     args = _build_parser().parse_args(argv)
-    wsl_gpu.guard_pytorch_gpu_job(__file__)
+    dev_norm = str(args.device).strip().lower()
+    if dev_norm in ("", "auto", "cuda") or dev_norm.startswith("cuda:"):
+        wsl_gpu.guard_pytorch_gpu_job(__file__)
     experiment = config.ItgptExperimentConfig.from_json(args.config)
-    experiment.dataset.mert_cache_dtype = ddcl_constants.MERT_CACHE_DTYPE_FLOAT32
     model_path = _resolve_model_path(experiment, args.model_path)
-    model = trainers.load_placement_model(model_path)
+    model = trainers.load_placement_model(model_path, device=args.device)
     charts = datasets.load_split_charts(experiment.dataset, args.split)
-    if args.diagnose_grounding or args.error_breakdown:
-        none_preds = [
-            evaluation.predict_chart_slots(
-                model,
-                chart,
-                max_beats=experiment.dataset.max_beats,
-            )
-            for chart in charts
-        ]
-    else:
-        none_preds = None
+    eval_batch_size = max(1, int(args.batch_size))
+    none_preds, hs_preds, he_preds = evaluation.predict_charts_slots_and_holds(
+        model,
+        charts,
+        max_beats=experiment.dataset.max_beats,
+        batch_size=eval_batch_size,
+        include_hold_probs=bool(args.save_val_probs),
+    )
+    if args.save_val_probs:
+        npz_path = evaluation.save_val_probs_npz(
+            args.save_val_probs,
+            charts,
+            none_preds,
+            hold_start_probs=hs_preds,
+            hold_end_probs=he_preds,
+        )
+        print(f"Saved cached val probabilities to {npz_path}", flush=True)
 
     if args.diagnose_grounding:
         grounding_report = evaluation.evaluate_audio_grounding(
@@ -169,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
             charts,
             threshold=args.threshold,
             max_beats=experiment.dataset.max_beats,
+            none_predictions=none_preds,
+            batch_size=eval_batch_size,
         )
         payload["model_path"] = model_path
         payload["config_path"] = args.config
@@ -185,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
             model,
             charts,
             max_beats=experiment.dataset.max_beats,
+            none_predictions=none_preds,
+            batch_size=eval_batch_size,
         )
         payload["model_path"] = model_path
         payload["config_path"] = args.config
@@ -202,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
             charts,
             seed=experiment.run.seed,
             max_beats=experiment.dataset.max_beats,
+            none_predictions=none_preds,
+            batch_size=eval_batch_size,
         )
         payload = evaluation.report_as_dict(report, weights="eval")
         default_filename = "eval_val_slot48.json"

@@ -255,6 +255,11 @@ class ItgptRunConfig(_DataclassConfigMixin):
             initialize model weights before fine-tuning (optimizer, schedule,
             and EMA start fresh from the loaded weights; ignored when resuming
             from an existing backup checkpoint).
+        early_stopping_patience: Number of ``eval_slot_f1_every`` evaluations
+            without improvement in ``val_slot_f1_at_05`` before stopping early
+            (``0`` disables early stopping).
+        backup_every_epochs: Save ``backup/resume.pt`` every N epochs (``0``
+            disables periodic per-epoch backup writes).
     """
 
     epoch: int = 8
@@ -289,6 +294,8 @@ class ItgptRunConfig(_DataclassConfigMixin):
     rdrop_kl_weight: float = 0.0
     silence_negative_prob: float = 0.0
     init_weights_path: str = ""
+    early_stopping_patience: int = 0
+    backup_every_epochs: int = 0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -341,6 +348,8 @@ class ItgptRunConfig(_DataclassConfigMixin):
         _serde.require_in_range(
             "silence_negative_prob", self.silence_negative_prob, 0.0, 1.0
         )
+        _serde.require_ge("early_stopping_patience", self.early_stopping_patience, 0)
+        _serde.require_ge("backup_every_epochs", self.backup_every_epochs, 0)
 
 
 @dataclasses.dataclass

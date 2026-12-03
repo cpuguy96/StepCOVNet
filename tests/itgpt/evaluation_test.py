@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import dataclasses
+import pathlib
+import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
+import torch
 
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.itgpt import constants, datasets, evaluation
+from stepcovnet.itgpt import constants, datasets, evaluation, models
 
 
 class _ConstPredictor:
@@ -328,6 +333,117 @@ class ItgptEvaluationTest(unittest.TestCase):
         self.assertAlmostEqual(
             float(strategies["topk_density"]["overall"]["density_ratio"]), 1.0
         )
+
+    def test_single_pass_evaluate_slot48_and_holds_and_batched_fp16(self):
+        n_beats = 8
+        chart_a = _mert_grounding_chart(n_beats=n_beats)
+        hs = np.zeros_like(chart_a.slots)
+        he = np.zeros_like(chart_a.slots)
+        hs[0, 0] = 1.0
+        he[2, 0] = 1.0
+        chart_a = dataclasses.replace(
+            chart_a,
+            beat_audio=chart_a.beat_audio.astype(np.float16),
+            hold_start_slots=hs,
+            hold_end_slots=he,
+        )
+        chart_b = dataclasses.replace(chart_a, song_key="bundle/mert_b")
+        model = models.build_itgpt_placement_model(
+            d_model=16,
+            n_heads=4,
+            n_enc_layers=1,
+            dropout_rate=0.0,
+            max_beats=constants.CHUNK_ALIGN,
+            audio_feature_type=ddcl_constants.AUDIO_FEATURE_MERT,
+            n_frames_per_beat=24,
+            feature_dim=4,
+            hold_event_head=True,
+        ).eval()
+
+        # TorchSlotPredictor handles float16 audio on CPU fp32 models cleanly.
+        pred_fp16 = evaluation.predict_chart_slots(
+            model, chart_a, max_beats=constants.CHUNK_ALIGN
+        )
+        self.assertEqual(pred_fp16.shape, (n_beats, constants.N_SLOTS))
+        self.assertTrue(np.isfinite(pred_fp16).all())
+
+        # Single-pass evaluate_slot48_and_holds calls forward_with_hold_probs once
+        # for a batch of 2 charts of matching bucket length (no duplicate pass!).
+        orig_hold_fwd = model.forward_with_hold_probs
+        with mock.patch.object(
+            model,
+            "forward_with_hold_probs",
+            wraps=orig_hold_fwd,
+        ) as spy_hold_fwd:
+            slot_rep_b2, hold_m_b2 = evaluation.evaluate_slot48_and_holds(
+                model,
+                [chart_a, chart_b],
+                max_beats=constants.CHUNK_ALIGN,
+                device=torch.device("cpu"),
+                batch_size=2,
+            )
+            self.assertEqual(spy_hold_fwd.call_count, 1)
+
+        slot_rep_b1, hold_m_b1 = evaluation.evaluate_slot48_and_holds(
+            model,
+            [chart_a, chart_b],
+            max_beats=constants.CHUNK_ALIGN,
+            device=torch.device("cpu"),
+            batch_size=1,
+        )
+        self.assertAlmostEqual(slot_rep_b2.f1_at_05, slot_rep_b1.f1_at_05, places=5)
+        self.assertAlmostEqual(
+            hold_m_b2["hold_start_f1"], hold_m_b1["hold_start_f1"], places=5
+        )
+        self.assertAlmostEqual(
+            hold_m_b2["hold_end_f1"], hold_m_b1["hold_end_f1"], places=5
+        )
+
+    def test_save_val_probs_npz_compact_schema(self):
+        chart_a = _mert_grounding_chart(n_beats=6)
+        chart_b = dataclasses.replace(
+            _mert_grounding_chart(n_beats=8),
+            song_key="pack_b/song_b",
+            difficulty="challenge",
+            meter=11,
+        )
+        onset_a = np.full((6, constants.N_SLOTS), 0.25, dtype=np.float32)
+        onset_b = np.full((8, constants.N_SLOTS), 0.75, dtype=np.float32)
+        hs_a = np.full((6, constants.N_SLOTS), 0.1, dtype=np.float32)
+        hs_b = np.full((8, constants.N_SLOTS), 0.2, dtype=np.float32)
+        he_a = np.full((6, constants.N_SLOTS), 0.3, dtype=np.float32)
+        he_b = np.full((8, constants.N_SLOTS), 0.4, dtype=np.float32)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            npz_path = pathlib.Path(tmpdir) / "nested" / "val_probs.npz"
+            written = evaluation.save_val_probs_npz(
+                npz_path,
+                [chart_a, chart_b],
+                [onset_a, onset_b],
+                hold_start_probs=[hs_a, hs_b],
+                hold_end_probs=[he_a, he_b],
+            )
+            self.assertTrue(written.is_file())
+            with np.load(written, allow_pickle=False) as loaded:
+                self.assertEqual(loaded["onset_probs"].dtype, np.float16)
+                self.assertEqual(loaded["onset_probs"].shape, (14, constants.N_SLOTS))
+                self.assertEqual(loaded["hold_start_probs"].dtype, np.float16)
+                self.assertEqual(loaded["hold_end_probs"].dtype, np.float16)
+                self.assertEqual(loaded["targets"].shape, (14, constants.N_SLOTS))
+                np.testing.assert_array_equal(loaded["n_beats"], [6, 8])
+                np.testing.assert_array_equal(loaded["chart_offsets"], [0, 6, 14])
+                np.testing.assert_array_equal(loaded["meters"], [8, 11])
+                self.assertEqual(
+                    list(loaded["song_keys"]),
+                    ["bundle/mert_grounding", "pack_b/song_b"],
+                )
+                self.assertEqual(list(loaded["difficulties"]), ["hard", "challenge"])
+                self.assertEqual(loaded["target_density"].dtype, np.float32)
+                self.assertAlmostEqual(
+                    float(loaded["target_density"][0]),
+                    float(chart_a.slots.sum()) / 6.0,
+                    places=5,
+                )
 
 
 if __name__ == "__main__":

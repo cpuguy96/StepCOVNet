@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import pathlib
 import typing
 
 import numpy as np
@@ -172,10 +174,23 @@ class TorchSlotPredictor:
         was_training = self.model.training
         self.model.eval()
         try:
-            tensor_inputs = {
-                str(key): torch.as_tensor(val, dtype=torch.float32, device=self.device)
-                for key, val in inputs.items()
-            }
+            target_audio_dtype = (
+                self.amp_dtype if self.amp_dtype is not None else torch.float32
+            )
+            non_blocking = self.device.type == "cuda"
+            tensor_inputs: dict[str, torch.Tensor] = {}
+            for key, val in inputs.items():
+                k = str(key)
+                raw_t = (
+                    torch.from_numpy(val)
+                    if isinstance(val, np.ndarray)
+                    else torch.as_tensor(val)
+                )
+                moved = raw_t.to(device=self.device, non_blocking=non_blocking)
+                desired = target_audio_dtype if k == "audio" else torch.float32
+                if moved.dtype != desired:
+                    moved = moved.to(dtype=desired)
+                tensor_inputs[k] = moved
             with runtime.autocast_context(self.device, self.amp_dtype):
                 probs = self.model(tensor_inputs)
             return probs.detach().float().cpu().numpy()
@@ -221,11 +236,30 @@ def _difficulty_source(model: nn.Module | SlotPredictor) -> str:
     )
 
 
+def _prepare_eval_tensor_inputs(
+    inputs_t: dict[str, torch.Tensor],
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+) -> dict[str, torch.Tensor]:
+    """Move packed CPU input tensors to ``device`` and cast ``audio`` on-device."""
+    non_blocking = device.type == "cuda"
+    target_audio_dtype = amp_dtype if amp_dtype is not None else torch.float32
+    tensor_inputs: dict[str, torch.Tensor] = {}
+    for key, val in inputs_t.items():
+        moved = val.to(device=device, non_blocking=non_blocking)
+        desired = target_audio_dtype if key == "audio" else torch.float32
+        if moved.dtype != desired:
+            moved = moved.to(dtype=desired)
+        tensor_inputs[key] = moved
+    return tensor_inputs
+
+
 def predict_chart_slots(
     model: nn.Module | SlotPredictor,
     chart: ddcl_datasets.DdclChart,
     *,
     max_beats: int | None = None,
+    pad_buckets: typing.Sequence[int] | None = None,
     device: torch.device | None = None,
     amp_dtype: torch.dtype | None = None,
 ) -> np.ndarray:
@@ -236,6 +270,7 @@ def predict_chart_slots(
         chart: Loaded beat-grid chart.
         max_beats: Optional pad cap used at train time. Defaults to the
             chart's chunk-aligned length.
+        pad_buckets: Optional static pad bucket lengths.
         device: Optional inference device.
         amp_dtype: Optional autocast dtype (default fp32 for eval parity).
 
@@ -250,7 +285,7 @@ def predict_chart_slots(
         else max(int(max_beats), constants.CHUNK_ALIGN)
     )
     inputs, _, mask = datasets.pack_chart(
-        chart, max_beats=cap, difficulty_source=diff_source
+        chart, max_beats=cap, difficulty_source=diff_source, pad_buckets=pad_buckets
     )
     pred = np.asarray(predictor.predict(inputs, verbose=0), dtype=np.float32)
     if pred.ndim == 2:
@@ -259,139 +294,190 @@ def predict_chart_slots(
     return pred[0, :n_beats]
 
 
-def evaluate_slot48(
+def predict_charts_slots_and_holds(
     model: nn.Module | SlotPredictor,
-    charts: list[ddcl_datasets.DdclChart],
-    *,
-    seed: int = 42,
-    max_beats: int = constants.MAX_BEATS,
-    device: torch.device | None = None,
-    amp_dtype: torch.dtype | None = None,
-) -> Slot48EvalReport:
-    """Pool ``M-slot48`` over full-chart ITGPT predictions.
-
-    Args:
-        model: Trained PyTorch placement model or :class:`SlotPredictor`.
-        charts: Loaded val charts.
-        seed: Null-shuffle seed.
-        max_beats: Pad cap used at train time.
-        device: Optional inference device.
-        amp_dtype: Optional autocast dtype (default ``None`` / fp32).
-
-    Returns:
-        Pooled :class:`Slot48EvalReport`.
-
-    Raises:
-        ValueError: If ``charts`` is empty.
-    """
-    if not charts:
-        raise ValueError("charts must be non-empty")
-    predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)
-    diff_source = _difficulty_source(predictor)
-    pred_parts: list[np.ndarray] = []
-    tgt_parts: list[np.ndarray] = []
-    for chart in charts:
-        inputs, _, mask = datasets.pack_chart(
-            chart, max_beats=max_beats, difficulty_source=diff_source
-        )
-        pred = np.asarray(predictor.predict(inputs, verbose=0), dtype=np.float32)
-        if pred.ndim == 2:
-            pred = pred[None, ...]
-        n_beats = int(mask[0].sum())
-        pred_parts.append(pred[0, :n_beats])
-        tgt_parts.append(chart.slots[:n_beats])
-    return slot48_eval.score_slot48_predictions(
-        pred_parts,
-        tgt_parts,
-        seed=seed,
-        threshold_primary=constants.THRESHOLD_05,
-        thresholds=DEFAULT_THRESHOLDS,
-        citation="omalley2026itgpt",
-        published_f1_at_05=constants.PUBLISHED_F1_AT_05_EXPANDED,
-        published_f1_max=constants.PUBLISHED_F1_MAX_EXPANDED,
-    )
-
-
-def evaluate_hold_event_slots(
-    model: nn.Module,
-    charts: list[ddcl_datasets.DdclChart],
+    charts: typing.Sequence[ddcl_datasets.DdclChart],
     *,
     max_beats: int = constants.MAX_BEATS,
     difficulty_source: str | None = None,
     device: torch.device | None = None,
-    threshold: float = constants.THRESHOLD_05,
-) -> dict[str, float]:
-    """Evaluate 48-slot precision/recall/F1 for ``hold_start`` and ``hold_end``.
+    amp_dtype: torch.dtype | None = None,
+    batch_size: int = 1,
+    pad_buckets: typing.Sequence[int] | None = None,
+    include_hold_probs: bool = False,
+    hold_forward_fn: typing.Callable[
+        [dict[str, torch.Tensor]],
+        tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None],
+    ]
+    | None = None,
+) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
+    """Run single-pass length-bucketed inference for onset (and optional hold) probs.
 
     Args:
-        model: Placement model (returns ``{}`` if ``hold_event_head`` is False).
-        charts: Evaluation charts.
+        model: PyTorch placement model (raw or compiled) or :class:`SlotPredictor`.
+        charts: Charts to score.
         max_beats: Pad cap used at train time.
         difficulty_source: Optional override for chart difficulty conditioning.
-        device: Inference device override.
-        threshold: Probability cutoff (default ``0.5``).
+        device: Optional inference device override.
+        amp_dtype: Optional autocast dtype.
+        batch_size: Maximum charts per length-bucketed forward pass for
+            ``nn.Module`` models (non-module ``SlotPredictor`` falls back to 1).
+        pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
+        include_hold_probs: When True and the model supports ``hold_event_head``,
+            invoke ``forward_with_hold_probs`` once to collect onset,
+            ``hold_start``, and ``hold_end`` probabilities together.
+        hold_forward_fn: Optional compiled ``forward_with_hold_probs`` callable.
 
     Returns:
-        Dictionary with ``hold_start_{f1,precision,recall,tp,fp,fn}`` and
-        ``hold_end_{f1,precision,recall,tp,fp,fn}``, or ``{}`` when disabled.
+        Tuple ``(onset_preds, hold_start_preds, hold_end_preds)`` aligned with
+        ``charts`` (with hold lists set to ``None`` when unavailable or
+        ``include_hold_probs=False``).
     """
+    if not charts:
+        return [], None, None
+    if not isinstance(model, nn.Module):
+        predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)
+        preds = [
+            predict_chart_slots(
+                predictor,
+                chart,
+                max_beats=max_beats,
+                pad_buckets=pad_buckets,
+            )
+            for chart in charts
+        ]
+        return preds, None, None
+
     unwrapped = getattr(model, "_orig_mod", model)
-    forward_fn = getattr(unwrapped, "forward_with_hold_probs", None)
-    if (
-        not charts
-        or not bool(getattr(unwrapped, "hold_event_head", False))
-        or not callable(forward_fn)
-    ):
-        return {}
     diff_src = (
         str(difficulty_source)
         if difficulty_source is not None
         else _difficulty_source(model)
     )
-    target_device = (
-        runtime.resolve_device(device)
-        if device is not None
-        else next(model.parameters()).device
+    resolved_hold_fn = (
+        hold_forward_fn
+        if hold_forward_fn is not None
+        else getattr(unwrapped, "forward_with_hold_probs", None)
     )
+    has_hold = bool(
+        include_hold_probs
+        and bool(getattr(unwrapped, "hold_event_head", False))
+        and callable(resolved_hold_fn)
+    )
+    if device is not None:
+        target_device = runtime.resolve_device(device)
+    else:
+        first_param = next(unwrapped.parameters(), None)
+        target_device = (
+            first_param.device if first_param is not None else torch.device("cpu")
+        )
+
+    eff_bs = max(1, int(batch_size))
+    buckets: dict[tuple[int, bool], list[int]] = {}
+    for idx, chart in enumerate(charts):
+        padded = datasets.pad_length(chart.n_beats, max_beats, pad_buckets=pad_buckets)
+        has_act = chart.beat_activations is not None
+        buckets.setdefault((padded, has_act), []).append(idx)
+
+    n_charts = len(charts)
+    onset_out: list[np.ndarray | None] = [None] * n_charts
+    hs_out: list[np.ndarray | None] | None = None
+    he_out: list[np.ndarray | None] | None = None
+    if has_hold:
+        hs_list: list[np.ndarray | None] = [None] * n_charts
+        he_list: list[np.ndarray | None] = [None] * n_charts
+        hs_out = hs_list
+        he_out = he_list
+
     was_training = model.training
     model.eval()
-    hs_preds: list[np.ndarray] = []
-    he_preds: list[np.ndarray] = []
-    hs_tgts: list[np.ndarray] = []
-    he_tgts: list[np.ndarray] = []
     try:
         with torch.no_grad():
-            for chart in charts:
-                inputs_np, _, mask_np = datasets.pack_chart(
-                    chart, max_beats=max_beats, difficulty_source=diff_src
-                )
-                tensor_inputs = {
-                    k: torch.from_numpy(v).to(target_device)
-                    for k, v in inputs_np.items()
-                }
-                _, hs_probs, he_probs = typing.cast(
-                    tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None],
-                    forward_fn(tensor_inputs),
-                )
-                if hs_probs is None or he_probs is None:
-                    return {}
-                n_beats = int(mask_np[0].sum())
-                hs_preds.append(hs_probs[0, :n_beats].detach().float().cpu().numpy())
-                he_preds.append(he_probs[0, :n_beats].detach().float().cpu().numpy())
-                hs_tgts.append(
-                    chart.hold_start_slots[:n_beats]
-                    if chart.hold_start_slots is not None
-                    else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
-                )
-                he_tgts.append(
-                    chart.hold_end_slots[:n_beats]
-                    if chart.hold_end_slots is not None
-                    else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
-                )
+            for (padded_len, _has_act), bucket_indices in buckets.items():
+                for start in range(0, len(bucket_indices), eff_bs):
+                    chunk_indices = bucket_indices[start : start + eff_bs]
+                    chunk_charts = [charts[i] for i in chunk_indices]
+                    inputs_t, _, mask_t = datasets.pack_charts_tensors(
+                        chunk_charts,
+                        max_beats=max_beats,
+                        padded_beats=padded_len,
+                        difficulty_source=diff_src,
+                    )
+                    tensor_inputs = _prepare_eval_tensor_inputs(
+                        inputs_t, target_device, amp_dtype
+                    )
+                    with runtime.autocast_context(target_device, amp_dtype):
+                        if has_hold and resolved_hold_fn is not None:
+                            probs, hs_probs, he_probs = typing.cast(
+                                tuple[
+                                    torch.Tensor,
+                                    torch.Tensor | None,
+                                    torch.Tensor | None,
+                                ],
+                                resolved_hold_fn(tensor_inputs),
+                            )
+                        else:
+                            probs = model(tensor_inputs)
+                            hs_probs = None
+                            he_probs = None
+
+                    probs_np = probs.detach().float().cpu().numpy()
+                    hs_np = (
+                        hs_probs.detach().float().cpu().numpy()
+                        if hs_probs is not None
+                        else None
+                    )
+                    he_np = (
+                        he_probs.detach().float().cpu().numpy()
+                        if he_probs is not None
+                        else None
+                    )
+                    if hs_np is None or he_np is None:
+                        hs_out = None
+                        he_out = None
+                    for row_idx, chart_idx in enumerate(chunk_indices):
+                        n_real = int(mask_t[row_idx].sum().item())
+                        onset_out[chart_idx] = probs_np[row_idx, :n_real]
+                        if hs_out is not None and hs_np is not None:
+                            hs_out[chart_idx] = hs_np[row_idx, :n_real]
+                        if he_out is not None and he_np is not None:
+                            he_out[chart_idx] = he_np[row_idx, :n_real]
     finally:
         if was_training:
             model.train()
 
+    final_onset = [typing.cast(np.ndarray, arr) for arr in onset_out]
+    final_hs = (
+        [typing.cast(np.ndarray, arr) for arr in hs_out] if hs_out is not None else None
+    )
+    final_he = (
+        [typing.cast(np.ndarray, arr) for arr in he_out] if he_out is not None else None
+    )
+    return final_onset, final_hs, final_he
+
+
+def _score_hold_event_predictions(
+    hs_preds: typing.Sequence[np.ndarray],
+    he_preds: typing.Sequence[np.ndarray],
+    charts: typing.Sequence[ddcl_datasets.DdclChart],
+    *,
+    threshold: float = constants.THRESHOLD_05,
+) -> dict[str, float]:
+    """Compute pooled ``hold_start`` / ``hold_end`` precision/recall/F1 metrics."""
+    hs_tgts: list[np.ndarray] = []
+    he_tgts: list[np.ndarray] = []
+    for pred, chart in zip(hs_preds, charts, strict=True):
+        n_beats = int(pred.shape[0])
+        hs_tgts.append(
+            chart.hold_start_slots[:n_beats]
+            if chart.hold_start_slots is not None
+            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+        )
+        he_tgts.append(
+            chart.hold_end_slots[:n_beats]
+            if chart.hold_end_slots is not None
+            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+        )
     hs_arr = np.concatenate(hs_preds, axis=0)
     hs_tgt_arr = np.concatenate(hs_tgts, axis=0)
     he_arr = np.concatenate(he_preds, axis=0)
@@ -442,6 +528,306 @@ def evaluate_hold_event_slots(
         "hold_end_fp": float(he_counts.false_positives),
         "hold_end_fn": float(he_counts.false_negatives),
     }
+
+
+def evaluate_slot48(
+    model: nn.Module | SlotPredictor,
+    charts: list[ddcl_datasets.DdclChart],
+    *,
+    seed: int = 42,
+    max_beats: int = constants.MAX_BEATS,
+    device: torch.device | None = None,
+    amp_dtype: torch.dtype | None = None,
+    batch_size: int = 1,
+    pad_buckets: typing.Sequence[int] | None = None,
+    none_predictions: typing.Sequence[np.ndarray] | None = None,
+) -> Slot48EvalReport:
+    """Pool ``M-slot48`` over full-chart ITGPT predictions.
+
+    Args:
+        model: Trained PyTorch placement model or :class:`SlotPredictor`.
+        charts: Loaded val charts.
+        seed: Null-shuffle seed.
+        max_beats: Pad cap used at train time.
+        device: Optional inference device.
+        amp_dtype: Optional autocast dtype (default ``None`` / fp32).
+        batch_size: Maximum charts per length-bucketed batch for ``nn.Module``.
+        pad_buckets: Optional static pad bucket lengths.
+        none_predictions: Optional precomputed predictions aligned with
+            ``charts``.
+
+    Returns:
+        Pooled :class:`Slot48EvalReport`.
+
+    Raises:
+        ValueError: If ``charts`` is empty or ``none_predictions`` length
+            mismatches ``charts``.
+    """
+    if not charts:
+        raise ValueError("charts must be non-empty")
+    if none_predictions is not None and len(none_predictions) != len(charts):
+        raise ValueError(
+            f"none_predictions length ({len(none_predictions)}) != "
+            f"charts length ({len(charts)})"
+        )
+    if none_predictions is not None:
+        pred_parts = [np.asarray(arr, dtype=np.float32) for arr in none_predictions]
+    else:
+        pred_parts, _, _ = predict_charts_slots_and_holds(
+            model,
+            charts,
+            max_beats=max_beats,
+            device=device,
+            amp_dtype=amp_dtype,
+            batch_size=batch_size,
+            pad_buckets=pad_buckets,
+            include_hold_probs=False,
+        )
+    tgt_parts = [
+        chart.slots[: int(pred.shape[0])]
+        for chart, pred in zip(charts, pred_parts, strict=True)
+    ]
+    return slot48_eval.score_slot48_predictions(
+        pred_parts,
+        tgt_parts,
+        seed=seed,
+        threshold_primary=constants.THRESHOLD_05,
+        thresholds=DEFAULT_THRESHOLDS,
+        citation="omalley2026itgpt",
+        published_f1_at_05=constants.PUBLISHED_F1_AT_05_EXPANDED,
+        published_f1_max=constants.PUBLISHED_F1_MAX_EXPANDED,
+    )
+
+
+def evaluate_slot48_and_holds(
+    model: nn.Module,
+    charts: list[ddcl_datasets.DdclChart],
+    *,
+    seed: int = 42,
+    max_beats: int = constants.MAX_BEATS,
+    difficulty_source: str | None = None,
+    device: torch.device | None = None,
+    amp_dtype: torch.dtype | None = None,
+    threshold: float = constants.THRESHOLD_05,
+    batch_size: int = 1,
+    pad_buckets: typing.Sequence[int] | None = None,
+    hold_forward_fn: typing.Callable[
+        [dict[str, torch.Tensor]],
+        tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None],
+    ]
+    | None = None,
+) -> tuple[Slot48EvalReport, dict[str, float]]:
+    """Evaluate ``M-slot48`` and hold-event metrics in a single forward pass.
+
+    Args:
+        model: Placement model (uses ``forward_with_hold_probs`` once when
+            ``hold_event_head=True``).
+        charts: Non-empty evaluation charts.
+        seed: Null-shuffle seed.
+        max_beats: Pad cap used at train time.
+        difficulty_source: Optional override for chart difficulty conditioning.
+        device: Inference device override.
+        amp_dtype: Optional autocast dtype.
+        threshold: Probability cutoff for hold-event metrics.
+        batch_size: Maximum charts per length-bucketed forward pass.
+        pad_buckets: Optional static pad bucket lengths.
+        hold_forward_fn: Optional compiled ``forward_with_hold_probs`` callable.
+
+    Returns:
+        Tuple ``(slot48_report, hold_metrics)`` where ``hold_metrics`` is
+        ``{}`` when ``hold_event_head`` is disabled.
+
+    Raises:
+        ValueError: If ``charts`` is empty.
+    """
+    if not charts:
+        raise ValueError("charts must be non-empty")
+    pred_parts, hs_preds, he_preds = predict_charts_slots_and_holds(
+        model,
+        charts,
+        max_beats=max_beats,
+        difficulty_source=difficulty_source,
+        device=device,
+        amp_dtype=amp_dtype,
+        batch_size=batch_size,
+        pad_buckets=pad_buckets,
+        include_hold_probs=True,
+        hold_forward_fn=hold_forward_fn,
+    )
+    tgt_parts = [
+        chart.slots[: int(pred.shape[0])]
+        for chart, pred in zip(charts, pred_parts, strict=True)
+    ]
+    slot_report = slot48_eval.score_slot48_predictions(
+        pred_parts,
+        tgt_parts,
+        seed=seed,
+        threshold_primary=constants.THRESHOLD_05,
+        thresholds=DEFAULT_THRESHOLDS,
+        citation="omalley2026itgpt",
+        published_f1_at_05=constants.PUBLISHED_F1_AT_05_EXPANDED,
+        published_f1_max=constants.PUBLISHED_F1_MAX_EXPANDED,
+    )
+    hold_metrics = (
+        _score_hold_event_predictions(hs_preds, he_preds, charts, threshold=threshold)
+        if hs_preds is not None and he_preds is not None
+        else {}
+    )
+    return slot_report, hold_metrics
+
+
+def evaluate_hold_event_slots(
+    model: nn.Module,
+    charts: list[ddcl_datasets.DdclChart],
+    *,
+    max_beats: int = constants.MAX_BEATS,
+    difficulty_source: str | None = None,
+    device: torch.device | None = None,
+    amp_dtype: torch.dtype | None = None,
+    threshold: float = constants.THRESHOLD_05,
+    batch_size: int = 1,
+    pad_buckets: typing.Sequence[int] | None = None,
+) -> dict[str, float]:
+    """Evaluate 48-slot precision/recall/F1 for ``hold_start`` and ``hold_end``.
+
+    Args:
+        model: Placement model (returns ``{}`` if ``hold_event_head`` is False).
+        charts: Evaluation charts.
+        max_beats: Pad cap used at train time.
+        difficulty_source: Optional override for chart difficulty conditioning.
+        device: Inference device override.
+        amp_dtype: Optional autocast dtype.
+        threshold: Probability cutoff (default ``0.5``).
+        batch_size: Maximum charts per length-bucketed forward pass.
+        pad_buckets: Optional static pad bucket lengths.
+
+    Returns:
+        Dictionary with ``hold_start_{f1,precision,recall,tp,fp,fn}`` and
+        ``hold_end_{f1,precision,recall,tp,fp,fn}``, or ``{}`` when disabled.
+    """
+    if not charts:
+        return {}
+    _, hs_preds, he_preds = predict_charts_slots_and_holds(
+        model,
+        charts,
+        max_beats=max_beats,
+        difficulty_source=difficulty_source,
+        device=device,
+        amp_dtype=amp_dtype,
+        batch_size=batch_size,
+        pad_buckets=pad_buckets,
+        include_hold_probs=True,
+    )
+    if hs_preds is None or he_preds is None:
+        return {}
+    return _score_hold_event_predictions(
+        hs_preds, he_preds, charts, threshold=threshold
+    )
+
+
+def save_val_probs_npz(
+    path: str | os.PathLike[str],
+    charts: typing.Sequence[ddcl_datasets.DdclChart],
+    onset_probs: typing.Sequence[np.ndarray],
+    *,
+    hold_start_probs: typing.Sequence[np.ndarray] | None = None,
+    hold_end_probs: typing.Sequence[np.ndarray] | None = None,
+) -> pathlib.Path:
+    """Save compact float16 per-chart probabilities and metadata to ``.npz``.
+
+    Stores concatenated per-beat arrays ``(total_beats, 48)`` alongside
+    per-chart metadata (``n_beats``, ``chart_offsets``, ``song_keys``,
+    ``difficulties``, ``meters``, ``target_density``) so ``np.load(...,
+    allow_pickle=False)`` loads cleanly without pickled object arrays.
+
+    Args:
+        path: Output ``.npz`` file path.
+        charts: Evaluated charts aligned with ``onset_probs``.
+        onset_probs: Per-chart slot probabilities ``(n_beats_i, 48)``.
+        hold_start_probs: Optional per-chart hold-start probabilities.
+        hold_end_probs: Optional per-chart hold-end probabilities.
+
+    Returns:
+        Written :class:`pathlib.Path`.
+
+    Raises:
+        ValueError: If ``charts`` is empty or sequence lengths mismatch.
+    """
+    if not charts:
+        raise ValueError("charts must be non-empty")
+    if len(onset_probs) != len(charts):
+        raise ValueError(
+            f"onset_probs length ({len(onset_probs)}) != charts length ({len(charts)})"
+        )
+    if hold_start_probs is not None and len(hold_start_probs) != len(charts):
+        raise ValueError(
+            f"hold_start_probs length ({len(hold_start_probs)}) != charts length ({len(charts)})"
+        )
+    if hold_end_probs is not None and len(hold_end_probs) != len(charts):
+        raise ValueError(
+            f"hold_end_probs length ({len(hold_end_probs)}) != charts length ({len(charts)})"
+        )
+
+    n_beats_arr = np.asarray(
+        [
+            int(min(chart.n_beats, prob.shape[0]))
+            for chart, prob in zip(charts, onset_probs, strict=True)
+        ],
+        dtype=np.int32,
+    )
+    chart_offsets = np.zeros(len(charts) + 1, dtype=np.int64)
+    np.cumsum(n_beats_arr, out=chart_offsets[1:])
+    onset_cat = np.concatenate(
+        [
+            np.asarray(prob[:n_b], dtype=np.float16)
+            for prob, n_b in zip(onset_probs, n_beats_arr, strict=True)
+        ],
+        axis=0,
+    )
+    targets_cat = np.concatenate(
+        [
+            np.asarray(chart.slots[:n_b], dtype=np.float16)
+            for chart, n_b in zip(charts, n_beats_arr, strict=True)
+        ],
+        axis=0,
+    )
+    target_density = np.asarray(
+        [
+            float(np.sum(chart.slots[:n_b])) / float(max(1, int(n_b)))
+            for chart, n_b in zip(charts, n_beats_arr, strict=True)
+        ],
+        dtype=np.float32,
+    )
+    payload: dict[str, np.ndarray] = {
+        "onset_probs": onset_cat,
+        "targets": targets_cat,
+        "song_keys": np.asarray([chart.song_key for chart in charts]),
+        "difficulties": np.asarray([chart.difficulty for chart in charts]),
+        "meters": np.asarray([int(chart.meter) for chart in charts], dtype=np.int32),
+        "n_beats": n_beats_arr,
+        "chart_offsets": chart_offsets,
+        "target_density": target_density,
+    }
+    if hold_start_probs is not None:
+        payload["hold_start_probs"] = np.concatenate(
+            [
+                np.asarray(prob[:n_b], dtype=np.float16)
+                for prob, n_b in zip(hold_start_probs, n_beats_arr, strict=True)
+            ],
+            axis=0,
+        )
+    if hold_end_probs is not None:
+        payload["hold_end_probs"] = np.concatenate(
+            [
+                np.asarray(prob[:n_b], dtype=np.float16)
+                for prob, n_b in zip(hold_end_probs, n_beats_arr, strict=True)
+            ],
+            axis=0,
+        )
+    out_path = pathlib.Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    typing.cast(typing.Any, np.savez_compressed)(out_path, **payload)
+    return out_path
 
 
 def report_as_dict(report: Slot48EvalReport, *, weights: str) -> dict[str, object]:
@@ -701,6 +1087,8 @@ def evaluate_slot48_slices(
     max_beats: int = constants.MAX_BEATS,
     device: torch.device | None = None,
     amp_dtype: torch.dtype | None = None,
+    none_predictions: typing.Sequence[np.ndarray] | None = None,
+    batch_size: int = 1,
 ) -> dict[str, object]:
     """Compute pooled ``M-slot48`` breakdowns by subdivision, pack, meter, and position.
 
@@ -711,23 +1099,42 @@ def evaluate_slot48_slices(
         max_beats: Pad cap used at train time.
         device: Optional inference device.
         amp_dtype: Optional autocast dtype (default fp32).
+        none_predictions: Optional precomputed uncorrupted predictions aligned
+            with ``charts``.
+        batch_size: Maximum charts per length-bucketed batch for ``nn.Module``.
 
     Returns:
         JSON-serializable dictionary with ``overall``, ``by_subdivision``,
         ``by_position``, ``by_meter``, and ``by_pack`` metrics.
 
     Raises:
-        ValueError: If ``charts`` is empty or any chart exceeds ``max_beats``.
+        ValueError: If ``charts`` is empty, any chart exceeds ``max_beats``, or
+            ``none_predictions`` length mismatches ``charts``.
     """
     if not charts:
         raise ValueError("charts must be non-empty")
+    if none_predictions is not None and len(none_predictions) != len(charts):
+        raise ValueError(
+            f"none_predictions length ({len(none_predictions)}) != "
+            f"charts length ({len(charts)})"
+        )
     for chart in charts:
         if chart.n_beats > max_beats:
             raise ValueError(
                 f"chart {chart.song_key} has {chart.n_beats} beats > "
                 f"max_beats={max_beats}"
             )
-    predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)
+    if none_predictions is not None:
+        preds = [np.asarray(arr, dtype=np.float32) for arr in none_predictions]
+    else:
+        preds, _, _ = predict_charts_slots_and_holds(
+            model,
+            charts,
+            max_beats=max_beats,
+            device=device,
+            amp_dtype=amp_dtype,
+            batch_size=batch_size,
+        )
 
     subdiv_slots: dict[str, list[int]] = {
         "quarter": [0],
@@ -744,8 +1151,7 @@ def evaluate_slot48_slices(
     by_meter: dict[str, list[int]] = {}
     by_pack: dict[str, list[int]] = {}
 
-    for chart in charts:
-        pred = predict_chart_slots(predictor, chart, max_beats=max_beats)
+    for chart, pred in zip(charts, preds, strict=True):
         tgt = chart.slots
         c_all = counts_at_threshold(pred, tgt, threshold)
         overall[0] += c_all.true_positives
@@ -1011,6 +1417,8 @@ def evaluate_decoding_strategies(
     tolerance_sec: float = timing_match.DEFAULT_TOLERANCE_SEC,
     device: torch.device | None = None,
     amp_dtype: torch.dtype | None = None,
+    none_predictions: typing.Sequence[np.ndarray] | None = None,
+    batch_size: int = 1,
 ) -> dict[str, object]:
     """Compare zero-training decoding strategies with leakage-free LOSO CV.
 
@@ -1029,26 +1437,42 @@ def evaluate_decoding_strategies(
         tolerance_sec: Time match window for ±20 ms ``micro_event_f1``.
         device: Optional inference device.
         amp_dtype: Optional autocast dtype (default fp32).
+        none_predictions: Optional precomputed predictions aligned with
+            ``charts``.
+        batch_size: Maximum charts per length-bucketed batch for ``nn.Module``.
 
     Returns:
         JSON-serializable comparison dictionary keyed by decoding strategy.
 
     Raises:
-        ValueError: If ``charts`` is empty or any chart exceeds ``max_beats``.
+        ValueError: If ``charts`` is empty, any chart exceeds ``max_beats``, or
+            ``none_predictions`` length mismatches ``charts``.
     """
     if not charts:
         raise ValueError("charts must be non-empty")
+    if none_predictions is not None and len(none_predictions) != len(charts):
+        raise ValueError(
+            f"none_predictions length ({len(none_predictions)}) != "
+            f"charts length ({len(charts)})"
+        )
     for chart in charts:
         if chart.n_beats > max_beats:
             raise ValueError(
                 f"chart {chart.song_key} has {chart.n_beats} beats > "
                 f"max_beats={max_beats}"
             )
-    predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)
     subdiv_slots = _subdivision_slot_map()
-    preds = [
-        predict_chart_slots(predictor, chart, max_beats=max_beats) for chart in charts
-    ]
+    if none_predictions is not None:
+        preds = [np.asarray(arr, dtype=np.float32) for arr in none_predictions]
+    else:
+        preds, _, _ = predict_charts_slots_and_holds(
+            model,
+            charts,
+            max_beats=max_beats,
+            device=device,
+            amp_dtype=amp_dtype,
+            batch_size=batch_size,
+        )
     targets = [chart.slots for chart in charts]
     target_counts = [int(round(float(chart.slots.sum()))) for chart in charts]
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import pathlib
 import sys
@@ -298,6 +299,92 @@ class ItgptDiagnosticsTest(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertEqual(pt_predictor.calls, 1)
             self.assertTrue(custom_bd.is_file())
+
+            # Verify --save_val_probs combined with --diagnose_grounding --error_breakdown
+            # reuses none_preds without extra forward passes and saves .npz cache.
+            from stepcovnet.itgpt import models as itgpt_models
+
+            mert_chart = _make_chart(n_beats=6)
+            hs = np.zeros_like(mert_chart.slots)
+            he = np.zeros_like(mert_chart.slots)
+            hs[0, 0] = 1.0
+            he[2, 0] = 1.0
+            mert_chart_holds = dataclasses.replace(
+                mert_chart,
+                beat_audio=np.zeros((6, 24, 4), dtype=np.float16),
+                hold_start_slots=hs,
+                hold_end_slots=he,
+            )
+            real_model = itgpt_models.build_itgpt_placement_model(
+                d_model=16,
+                n_heads=4,
+                n_enc_layers=1,
+                dropout_rate=0.0,
+                max_beats=constants.CHUNK_ALIGN,
+                audio_feature_type="mert",
+                n_frames_per_beat=24,
+                feature_dim=4,
+                hold_event_head=True,
+            ).eval()
+            npz_out = out_dir / "cached_val_probs.npz"
+            grounding_npz_out = out_dir / "eval_val_grounding_npz.json"
+            with (
+                mock.patch.object(
+                    eval_itgpt_placement.wsl_gpu, "guard_pytorch_gpu_job", autospec=True
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.trainers,
+                    "load_placement_model",
+                    autospec=True,
+                    return_value=real_model,
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.datasets,
+                    "load_split_charts",
+                    autospec=True,
+                    return_value=[mert_chart_holds],
+                ),
+                mock.patch.object(
+                    real_model,
+                    "forward_with_hold_probs",
+                    wraps=real_model.forward_with_hold_probs,
+                ) as spy_hold,
+                mock.patch.object(
+                    real_model,
+                    "forward",
+                    wraps=real_model.forward,
+                ) as spy_fwd,
+            ):
+                rc3 = eval_itgpt_placement.main(
+                    [
+                        "--config",
+                        str(cfg_path),
+                        "--model_path",
+                        str(model_path),
+                        "--output",
+                        str(grounding_npz_out),
+                        "--save_val_probs",
+                        str(npz_out),
+                        "--diagnose_grounding",
+                        "--error_breakdown",
+                        "--device",
+                        "cpu",
+                    ]
+                )
+            self.assertEqual(rc3, 0)
+            # 1 single-pass forward_with_hold_probs for none_preds + holds,
+            # then ONLY 2 forward calls for shuffle + zeros (none reused!).
+            self.assertEqual(spy_hold.call_count, 1)
+            self.assertEqual(spy_fwd.call_count, 2)
+            self.assertTrue(npz_out.is_file())
+            self.assertTrue(grounding_npz_out.is_file())
+            with np.load(npz_out, allow_pickle=False) as loaded_npz:
+                self.assertEqual(loaded_npz["onset_probs"].dtype, np.float16)
+                self.assertIn("hold_start_probs", loaded_npz)
+                self.assertIn("hold_end_probs", loaded_npz)
+                self.assertEqual(
+                    loaded_npz["onset_probs"].shape, (6, constants.N_SLOTS)
+                )
 
 
 if __name__ == "__main__":

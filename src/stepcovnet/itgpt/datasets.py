@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -13,18 +13,54 @@ from stepcovnet.ddcl import config as ddcl_config
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants
 
+TPU_STATIC_PAD_BUCKETS: tuple[int, ...] = (256, 384, 512, 768, 1024, 1536, 2048)
 
-def pad_length(n_beats: int, max_beats: int) -> int:
+
+def resolve_tpu_pad_buckets(max_beats: int) -> tuple[int, ...]:
+    """Return sorted static 64-beat-aligned pad buckets bounded by ``max_beats``.
+
+    Args:
+        max_beats: Dataset ``max_beats`` cap.
+
+    Returns:
+        Non-empty tuple of static pad lengths (e.g. ``(256, 384, 512, 768, 1024)``
+        when ``max_beats == 1024``).
+    """
+    aligned_max = pad_length(max_beats, max_beats)
+    buckets = [b for b in TPU_STATIC_PAD_BUCKETS if b <= aligned_max]
+    if not buckets or buckets[-1] < aligned_max:
+        buckets.append(aligned_max)
+    return tuple(buckets)
+
+
+def pad_length(
+    n_beats: int,
+    max_beats: int,
+    *,
+    pad_buckets: Sequence[int] | None = None,
+) -> int:
     """Return the padded beat count (multiple of 64, capped at ``max_beats``).
+
+    When ``pad_buckets`` is provided (e.g. static TPU compilation buckets),
+    snaps ``min(n_beats, max_beats)`` up to the smallest bucket ``>= usable``
+    (or the largest bucket if ``usable`` exceeds all buckets).
 
     Args:
         n_beats: True integer-beat count.
         max_beats: Inclusive cap (already a multiple of 64 in configs).
+        pad_buckets: Optional sorted/unsorted static bucket lengths.
 
     Returns:
         Padded length.
     """
     usable = min(int(n_beats), int(max_beats))
+    if pad_buckets:
+        sorted_buckets = sorted(int(b) for b in pad_buckets if int(b) > 0)
+        for bucket in sorted_buckets:
+            if bucket >= usable:
+                return bucket
+        if sorted_buckets:
+            return sorted_buckets[-1]
     aligned = (
         (usable + constants.CHUNK_ALIGN - 1)
         // constants.CHUNK_ALIGN
@@ -33,14 +69,114 @@ def pad_length(n_beats: int, max_beats: int) -> int:
     return max(constants.CHUNK_ALIGN, aligned)
 
 
+def _pack_charts_numpy(
+    charts: Sequence[ddcl_datasets.DdclChart],
+    *,
+    max_beats: int,
+    padded_beats: int | None = None,
+    pad_buckets: Sequence[int] | None = None,
+    difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
+    include_hold_targets: bool = False,
+) -> tuple[Any, ...]:
+    """Pack one or more charts into padded NumPy batch arrays.
+
+    Preserves ``chart.beat_audio.dtype`` (e.g. ``float16`` when cached with
+    ``mert_cache_dtype="float16"``) so callers avoid upcasting large host audio
+    tensors on CPU before H2D transfer.
+    """
+    if not charts:
+        raise ValueError("charts must be non-empty")
+    if difficulty_source not in constants.DIFFICULTY_SOURCES:
+        raise ValueError(
+            "difficulty_source must be one of "
+            f"{constants.DIFFICULTY_SOURCES}, got {difficulty_source!r}"
+        )
+    batch_size = len(charts)
+    padded = (
+        int(padded_beats)
+        if padded_beats is not None
+        else max(
+            pad_length(chart.n_beats, max_beats, pad_buckets=pad_buckets)
+            for chart in charts
+        )
+    )
+    beat_audios = [chart.beat_audio for chart in charts]
+    audio_dtype = beat_audios[0].dtype
+    audio = np.zeros(
+        (batch_size, padded) + beat_audios[0].shape[1:],
+        dtype=audio_dtype,
+    )
+    slots = np.zeros((batch_size, padded, constants.N_SLOTS), dtype=np.float32)
+    mask = np.zeros((batch_size, padded), dtype=np.float32)
+    bpm = np.zeros((batch_size, 1), dtype=np.float32)
+    difficulty = np.zeros((batch_size, 1), dtype=np.float32)
+    song_progress = np.zeros((batch_size, padded, 2), dtype=np.float32)
+
+    has_beat_act = charts[0].beat_activations is not None
+    beat_act: np.ndarray | None = None
+    if has_beat_act and charts[0].beat_activations is not None:
+        n_act_frames = int(charts[0].beat_activations.shape[1])
+        act_dim = int(charts[0].beat_activations.shape[2])
+        beat_act = np.zeros(
+            (batch_size, padded, n_act_frames, act_dim), dtype=np.float32
+        )
+
+    hold_slots: np.ndarray | None = (
+        np.zeros((batch_size, padded, constants.N_SLOTS, 2), dtype=np.float32)
+        if include_hold_targets
+        else None
+    )
+
+    for idx, (chart, beat_audio) in enumerate(zip(charts, beat_audios, strict=True)):
+        usable = min(chart.n_beats, padded)
+        if usable > 0:
+            audio[idx, :usable] = beat_audio[:usable]
+            slots[idx, :usable] = chart.slots[:usable]
+            mask[idx, :usable] = 1.0
+            bpm[idx, 0] = float(np.mean(chart.stream[:usable, 1]))
+            frac = np.arange(usable, dtype=np.float32) / float(max(usable - 1, 1))
+            song_progress[idx, :usable, 0] = frac
+            song_progress[idx, :usable, 1] = 1.0 - frac
+        if difficulty_source == constants.DIFFICULTY_SOURCE_DENSITY:
+            difficulty[idx, 0] = float(np.sum(chart.slots[:usable])) / float(
+                max(1, usable)
+            )
+        else:
+            difficulty[idx, 0] = float(chart.meter)
+        if beat_act is not None and chart.beat_activations is not None and usable > 0:
+            beat_act[idx, :usable] = chart.beat_activations[:usable]
+        if hold_slots is not None and usable > 0:
+            if chart.hold_start_slots is not None:
+                hold_slots[idx, :usable, :, 0] = chart.hold_start_slots[:usable]
+            if chart.hold_end_slots is not None:
+                hold_slots[idx, :usable, :, 1] = chart.hold_end_slots[:usable]
+
+    inputs: dict[str, np.ndarray] = {
+        "audio": audio,
+        "bpm": bpm,
+        "difficulty": difficulty,
+        "song_progress": song_progress,
+    }
+    if beat_act is not None:
+        inputs["beat_act"] = beat_act
+    if hold_slots is not None:
+        return inputs, slots, mask, hold_slots
+    return inputs, slots, mask
+
+
 def pack_chart(
     chart: ddcl_datasets.DdclChart,
     *,
     max_beats: int,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
+    pad_buckets: Sequence[int] | None = None,
+    padded_beats: int | None = None,
 ) -> tuple[Any, ...]:
-    """Pad one chart to a 64-beat multiple.
+    """Pad one chart to a 64-beat multiple (or static bucket length).
+
+    Preserves ``chart.beat_audio.dtype`` (e.g. ``float16`` when cached as
+    float16) to avoid redundant CPU float32 upcasts.
 
     Args:
         chart: Loaded DDCL beat-grid chart.
@@ -49,6 +185,8 @@ def pack_chart(
             ``"density"`` for mean steps per beat).
         include_hold_targets: When True, append a ``(1, padded, 48, 2)``
             binary tensor containing ``[hold_start_slots, hold_end_slots]``.
+        pad_buckets: Optional static pad bucket lengths.
+        padded_beats: Optional explicit padded length override.
 
     Returns:
         ``(inputs, slots, beat_mask)`` (or ``(inputs, slots, beat_mask,
@@ -58,54 +196,14 @@ def pack_chart(
     Raises:
         ValueError: If ``difficulty_source`` is unsupported.
     """
-    if difficulty_source not in constants.DIFFICULTY_SOURCES:
-        raise ValueError(
-            "difficulty_source must be one of "
-            f"{constants.DIFFICULTY_SOURCES}, got {difficulty_source!r}"
-        )
-    n_beats = chart.n_beats
-    padded = pad_length(n_beats, max_beats)
-    usable = min(n_beats, padded)
-    audio = np.zeros(
-        (1, padded) + chart.beat_audio.shape[1:],
-        dtype=np.float32,
+    return _pack_charts_numpy(
+        [chart],
+        max_beats=max_beats,
+        padded_beats=padded_beats,
+        pad_buckets=pad_buckets,
+        difficulty_source=difficulty_source,
+        include_hold_targets=include_hold_targets,
     )
-    slots = np.zeros((1, padded, constants.N_SLOTS), dtype=np.float32)
-    mask = np.zeros((1, padded), dtype=np.float32)
-    audio[0, :usable] = chart.beat_audio[:usable]
-    slots[0, :usable] = chart.slots[:usable]
-    mask[0, :usable] = 1.0
-    bpm = float(np.mean(chart.stream[:usable, 1]))
-    if difficulty_source == constants.DIFFICULTY_SOURCE_DENSITY:
-        difficulty = float(np.sum(chart.slots[:usable])) / float(max(1, usable))
-    else:
-        difficulty = float(chart.meter)
-    song_progress = np.zeros((1, padded, 2), dtype=np.float32)
-    if usable > 0:
-        frac = np.arange(usable, dtype=np.float32) / float(max(usable - 1, 1))
-        song_progress[0, :usable, 0] = frac
-        song_progress[0, :usable, 1] = 1.0 - frac
-    inputs = {
-        "audio": audio,
-        "bpm": np.array([[bpm]], dtype=np.float32),
-        "difficulty": np.array([[difficulty]], dtype=np.float32),
-        "song_progress": song_progress,
-    }
-    if chart.beat_activations is not None:
-        n_act_frames = int(chart.beat_activations.shape[1])
-        act_dim = int(chart.beat_activations.shape[2])
-        beat_act = np.zeros((1, padded, n_act_frames, act_dim), dtype=np.float32)
-        beat_act[0, :usable] = chart.beat_activations[:usable]
-        inputs["beat_act"] = beat_act
-    if include_hold_targets:
-        hold_slots = np.zeros((1, padded, constants.N_SLOTS, 2), dtype=np.float32)
-        if usable > 0:
-            if chart.hold_start_slots is not None:
-                hold_slots[0, :usable, :, 0] = chart.hold_start_slots[:usable]
-            if chart.hold_end_slots is not None:
-                hold_slots[0, :usable, :, 1] = chart.hold_end_slots[:usable]
-        return inputs, slots, mask, hold_slots
-    return inputs, slots, mask
 
 
 def load_split_charts(
@@ -164,29 +262,39 @@ def sample_weight(mask: np.ndarray) -> np.ndarray:
     return mask[..., None] * grid[None, None, :]
 
 
-def pack_chart_tensors(
-    chart: ddcl_datasets.DdclChart,
+def pack_charts_tensors(
+    charts: Sequence[ddcl_datasets.DdclChart],
     *,
     max_beats: int,
+    padded_beats: int | None = None,
+    pad_buckets: Sequence[int] | None = None,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
 ) -> tuple[Any, ...]:
-    """Pack one chart into float32 PyTorch tensors with leading batch axis 1.
+    """Pack one or more charts into PyTorch tensors with leading batch axis ``B``.
+
+    Preserves ``chart.beat_audio.dtype`` (e.g. ``float16`` when cached as
+    float16) for ``inputs["audio"]`` while storing conditioning/target/mask
+    tensors as ``float32``.
 
     Args:
-        chart: Loaded DDCL beat-grid chart.
+        charts: Non-empty sequence of loaded DDCL beat-grid charts.
         max_beats: Length cap.
+        padded_beats: Optional explicit padded length override.
+        pad_buckets: Optional static pad bucket lengths.
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
         include_hold_targets: When True, include ``hold_slots`` as 4th element.
 
     Returns:
         ``(inputs, slots, beat_mask)`` (or 4-tuple with ``hold_slots``) as
-        float32 :class:`torch.Tensor` objects.
+        :class:`torch.Tensor` objects.
     """
-    packed = pack_chart(
-        chart,
+    packed = _pack_charts_numpy(
+        charts,
         max_beats=max_beats,
+        padded_beats=padded_beats,
+        pad_buckets=pad_buckets,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
     )
@@ -202,22 +310,67 @@ def pack_chart_tensors(
     return inputs_t, torch.from_numpy(packed[1]), torch.from_numpy(packed[2])
 
 
-class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
-    """Infinite PyTorch iterable dataset sampling one padded chart per step.
+def pack_chart_tensors(
+    chart: ddcl_datasets.DdclChart,
+    *,
+    max_beats: int,
+    difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
+    include_hold_targets: bool = False,
+    pad_buckets: Sequence[int] | None = None,
+    padded_beats: int | None = None,
+) -> tuple[Any, ...]:
+    """Pack one chart into PyTorch tensors with leading batch axis 1.
 
-    Matches :func:`stepcovnet.itgpt.datasets.batch_generator` so each step
-    draws uniformly at random with replacement from ``charts``.
+    Preserves ``chart.beat_audio.dtype`` (e.g. ``float16`` when cached as
+    float16) for ``inputs["audio"]`` while storing conditioning/target/mask
+    tensors as ``float32``.
+
+    Args:
+        chart: Loaded DDCL beat-grid chart.
+        max_beats: Length cap.
+        difficulty_source: Scalar conditioning signal (``"meter"`` or
+            ``"density"``).
+        include_hold_targets: When True, include ``hold_slots`` as 4th element.
+        pad_buckets: Optional static pad bucket lengths.
+        padded_beats: Optional explicit padded length override.
+
+    Returns:
+        ``(inputs, slots, beat_mask)`` (or 4-tuple with ``hold_slots``) as
+        :class:`torch.Tensor` objects.
+    """
+    return pack_charts_tensors(
+        [chart],
+        max_beats=max_beats,
+        padded_beats=padded_beats,
+        pad_buckets=pad_buckets,
+        difficulty_source=difficulty_source,
+        include_hold_targets=include_hold_targets,
+    )
+
+
+class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
+    """Infinite PyTorch iterable dataset sampling padded chart batches per step.
+
+    When ``batch_size == 1``, matches :func:`stepcovnet.itgpt.datasets.batch_generator`
+    exactly so each step draws uniformly at random with replacement from
+    ``charts``. When ``batch_size > 1``, uses length-bucketing so charts in a
+    batch share similar lengths and pads to the batch max multiple of 64 (or
+    matching static ``pad_buckets``), capped at ``max_beats``, while keeping
+    every chart's marginal sampling probability uniform.
 
     Args:
         charts: Non-empty list of loaded charts.
         max_beats: Padded beat length cap.
         seed: Base NumPy RNG seed.
+        batch_size: Charts per yielded batch (``>= 1``).
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
         include_hold_targets: Include ``hold_slots`` 4th tensor per batch.
+        pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
 
     Raises:
-        ValueError: If ``charts`` is empty or ``difficulty_source`` is invalid.
+        ValueError: If ``charts`` is empty, ``batch_size < 1``, or
+            ``difficulty_source`` is invalid.
     """
 
     def __init__(
@@ -226,12 +379,16 @@ class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
         *,
         max_beats: int,
         seed: int,
+        batch_size: int = 1,
         difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
         include_hold_targets: bool = False,
+        pad_buckets: Sequence[int] | None = None,
     ) -> None:
         super().__init__()
         if not charts:
             raise ValueError("charts must be non-empty")
+        if int(batch_size) < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
         if difficulty_source not in constants.DIFFICULTY_SOURCES:
             raise ValueError(
                 "difficulty_source must be one of "
@@ -240,8 +397,31 @@ class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
         self.charts = charts
         self.max_beats = int(max_beats)
         self.seed = int(seed)
+        self.batch_size = int(batch_size)
         self.difficulty_source = str(difficulty_source)
         self.include_hold_targets = bool(include_hold_targets)
+        self.pad_buckets = tuple(int(b) for b in pad_buckets) if pad_buckets else None
+        self._padded_lengths = [
+            pad_length(chart.n_beats, self.max_beats, pad_buckets=self.pad_buckets)
+            for chart in self.charts
+        ]
+        self._buckets: list[list[int]] = []
+        self._chart_to_bucket: list[int] = []
+        if self.batch_size > 1:
+            grouped: dict[int, list[int]] = {}
+            for idx, padded_len in enumerate(self._padded_lengths):
+                key = (
+                    padded_len
+                    if self.pad_buckets is not None
+                    else (padded_len + 127) // 128
+                )
+                grouped.setdefault(key, []).append(idx)
+            self._chart_to_bucket = [0] * len(self.charts)
+            for bucket_id, key in enumerate(sorted(grouped)):
+                indices = grouped[key]
+                self._buckets.append(indices)
+                for idx in indices:
+                    self._chart_to_bucket[idx] = bucket_id
 
     def __iter__(self) -> Iterator[tuple[Any, ...]]:
         """Yield packed chart batches indefinitely.
@@ -253,11 +433,27 @@ class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
         worker_offset = 0 if worker_info is None else int(worker_info.id) + 1
         rng = np.random.default_rng(self.seed + worker_offset * 100003)
         n_charts = len(self.charts)
+        if self.batch_size == 1:
+            while True:
+                chart = self.charts[int(rng.integers(0, n_charts))]
+                yield pack_chart_tensors(
+                    chart,
+                    max_beats=self.max_beats,
+                    difficulty_source=self.difficulty_source,
+                    include_hold_targets=self.include_hold_targets,
+                    pad_buckets=self.pad_buckets,
+                )
         while True:
-            chart = self.charts[int(rng.integers(0, n_charts))]
-            yield pack_chart_tensors(
-                chart,
+            anchor = int(rng.integers(0, n_charts))
+            bucket = self._buckets[self._chart_to_bucket[anchor]]
+            other_offsets = rng.integers(0, len(bucket), size=self.batch_size - 1)
+            indices = [anchor, *(bucket[int(offset)] for offset in other_offsets)]
+            batch_charts = [self.charts[i] for i in indices]
+            batch_padded = max(self._padded_lengths[i] for i in indices)
+            yield pack_charts_tensors(
+                batch_charts,
                 max_beats=self.max_beats,
+                padded_beats=batch_padded,
                 difficulty_source=self.difficulty_source,
                 include_hold_targets=self.include_hold_targets,
             )
@@ -268,10 +464,12 @@ def build_dataloader(
     *,
     max_beats: int,
     seed: int,
+    batch_size: int = 1,
     pin_memory: bool = False,
     num_workers: int = 0,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
+    pad_buckets: Sequence[int] | None = None,
 ) -> DataLoader:
     """Build a PyTorch :class:`DataLoader` yielding pre-batched chart tuples.
 
@@ -279,18 +477,21 @@ def build_dataloader(
         charts: Loaded split (non-empty).
         max_beats: Padded beat length cap.
         seed: Base RNG seed.
+        batch_size: Charts per step (``1`` preserves single-chart packing;
+            ``> 1`` uses length-bucketed batching).
         pin_memory: Whether to pin CPU host memory for faster CUDA transfers.
         num_workers: Subprocess worker count (``0`` loads on the main process).
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
         include_hold_targets: When True, include ``hold_slots`` targets.
+        pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
 
     Returns:
         Configured :class:`DataLoader` (``batch_size=None`` because charts are
-        already packed with leading batch axis 1 and have dynamic beat lengths).
+        already packed with leading batch axis and have dynamic/bucketed lengths).
 
     Raises:
-        ValueError: If ``num_workers`` is negative.
+        ValueError: If ``num_workers`` is negative or ``batch_size < 1``.
     """
     workers = int(num_workers)
     if workers < 0:
@@ -299,8 +500,10 @@ def build_dataloader(
         charts,
         max_beats=max_beats,
         seed=seed,
+        batch_size=batch_size,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
+        pad_buckets=pad_buckets,
     )
     if workers > 0:
         return DataLoader(
