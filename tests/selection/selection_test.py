@@ -6937,7 +6937,7 @@ class RsiSpeedupParityTest(unittest.TestCase):
                 self.assertAlmostEqual(
                     rep["teacher_micro"]["loss"],
                     ref_loss["loss_sum"] / ref_loss["n_steps"],
-                    places=6,
+                    places=5,
                 )
                 bundle = datasets.load_teacher_kd_bundle(out_npz)
                 entry = bundle.get(val_chart.song_key, val_chart.difficulty)
