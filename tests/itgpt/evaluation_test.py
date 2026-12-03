@@ -561,6 +561,82 @@ class ItgptEvaluationTest(unittest.TestCase):
         self.assertEqual(seen_seq_lens, [128, 64])
         self.assertEqual([p.shape[0] for p in preds], [6, 70])
 
+    def test_predict_and_grounding_with_beat_vocab_decode_blend(self) -> None:
+        chart = _mert_grounding_chart(n_beats=12)
+        mdl = arch_families.build_arch_model(
+            arch_families.ARCH_DELTANET_CONFORMER,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            cnn_hidden=4,
+            dropout_rate=0.0,
+            drop_path_rate=0.0,
+            cond_dim=8,
+            d_skip=8,
+            gla_chunk_size=8,
+            audio_feature_type="mert",
+            feature_dim=int(chart.beat_audio.shape[-1]),
+            hold_event_head=True,
+            beat_vocab_size=4,
+        )
+        patterns = torch.zeros(5, constants.N_SLOTS)
+        patterns[1, 0] = 1.0
+        mdl.set_beat_vocab_patterns(patterns)
+        with torch.no_grad():
+            mdl.onset_head.bias.fill_(-3.0)
+            assert mdl.vocab_head is not None
+            mdl.vocab_head.weight.add_(0.5)
+        mdl.eval()
+
+        base_preds, _, _ = evaluation.predict_charts_slots_and_holds(
+            mdl,
+            [chart],
+            max_beats=constants.CHUNK_ALIGN,
+            device=torch.device("cpu"),
+        )
+        zero_w_preds, _, _ = evaluation.predict_charts_slots_and_holds(
+            mdl,
+            [chart],
+            max_beats=constants.CHUNK_ALIGN,
+            device=torch.device("cpu"),
+            beat_vocab_blend_weight=0.0,
+            beat_vocab_temp=0.7,
+        )
+        np.testing.assert_allclose(base_preds[0], zero_w_preds[0], atol=1e-7)
+
+        blended_preds, hs, he = evaluation.predict_charts_slots_and_holds(
+            mdl,
+            [chart],
+            max_beats=constants.CHUNK_ALIGN,
+            device=torch.device("cpu"),
+            include_hold_probs=True,
+            beat_vocab_blend_weight=0.35,
+            beat_vocab_temp=0.7,
+        )
+        self.assertIsNotNone(hs)
+        self.assertIsNotNone(he)
+        self.assertGreater(float(np.abs(blended_preds[0] - base_preds[0]).max()), 1e-4)
+
+        report = evaluation.evaluate_audio_grounding(
+            mdl,
+            [chart],
+            max_beats=constants.CHUNK_ALIGN,
+            device=torch.device("cpu"),
+            none_predictions=blended_preds,
+            beat_vocab_blend_weight=0.35,
+            beat_vocab_temp=0.7,
+        )
+        self.assertEqual(report.conditions["zeros"].n_pred, 0)
+
+        with self.assertRaises(ValueError):
+            evaluation.predict_charts_slots_and_holds(
+                mdl,
+                [chart],
+                max_beats=constants.CHUNK_ALIGN,
+                beat_vocab_blend_weight=0.25,
+                beat_vocab_temp=0.0,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

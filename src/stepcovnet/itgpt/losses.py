@@ -863,11 +863,14 @@ def apply_beat_vocab_decode_blend(
     audio: torch.Tensor,
     *,
     blend_weight: float = 0.25,
+    vocab_temp: float = 1.0,
 ) -> torch.Tensor:
     """Blend audio-gated log-odds induced by the beat-pattern vocab into slot logits.
 
-    Strictly gates the vocab log-odds delta with ``audio_nonzero_mask`` so
-    exact-zero audio inputs receive zero logit delta (preserving ``zeros_n_pred == 0``).
+    Strictly gates the vocab log-odds delta with ``audio_nonzero_mask`` (so
+    exact-zero audio inputs receive zero logit delta and preserve
+    ``zeros_n_pred == 0``) and scales by ``(1 - p_other)`` so rare uncovered
+    non-canonical patterns keep the marginal slot logits untouched.
 
     Args:
         slot_logits: Marginal 48-slot logits ``(B, T, 48)``.
@@ -875,20 +878,28 @@ def apply_beat_vocab_decode_blend(
         vocab_patterns: Binary vocab patterns ``(K + 1, 48)``.
         audio: Input audio tensor ``(B, T, ...)``.
         blend_weight: Non-negative weight on vocab log-odds delta.
+        vocab_temp: Positive softmax temperature applied to ``vocab_logits``.
 
     Returns:
         Blended float32 48-slot logits ``(B, T, 48)``.
+
+    Raises:
+        ValueError: If ``vocab_temp <= 0.0``.
     """
     bw = float(blend_weight)
+    temp = float(vocab_temp)
+    if temp <= 0.0:
+        raise ValueError(f"vocab_temp must be > 0, got {vocab_temp}")
     slot_z = _as_fp32(slot_logits)
     if bw <= 0.0:
         return slot_z
-    vocab_z = _as_fp32(vocab_logits)
+    vocab_z = _as_fp32(vocab_logits) / temp
     k_canon = int(vocab_patterns.shape[0])
     p_v = torch.softmax(vocab_z, dim=-1)
+    p_other = p_v[..., -1:]
     v_fp32 = vocab_patterns.to(device=vocab_z.device, dtype=torch.float32)
     p_slot_v = (
-        torch.matmul(p_v[..., :k_canon], v_fp32) / (1.0 - p_v[..., -1:] + 1e-6)
+        torch.matmul(p_v[..., :k_canon], v_fp32) / (1.0 - p_other + 1e-6)
     ).clamp(1e-6, 1.0 - 1e-6)
     vocab_slot_logits = torch.log(p_slot_v / (1.0 - p_slot_v)).clamp(-10.0, 10.0)
     audio_nonzero = (
@@ -896,5 +907,5 @@ def apply_beat_vocab_decode_blend(
         .to(dtype=torch.float32)
         .unsqueeze(-1)
     )
-    delta = bw * audio_nonzero * (vocab_slot_logits - slot_z)
+    delta = bw * audio_nonzero * (1.0 - p_other) * (vocab_slot_logits - slot_z)
     return slot_z + delta

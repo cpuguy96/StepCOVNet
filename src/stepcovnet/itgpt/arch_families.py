@@ -30,7 +30,7 @@ from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import audio_context, constants, encoders, transformer
-from stepcovnet.selection import gla_model
+from stepcovnet.selection import deltanet, gla_model
 
 _init_linear_or_conv = pc.init_xavier_uniform
 
@@ -38,12 +38,14 @@ ARCH_ITGPT_V2 = "itgpt_v2"
 ARCH_SUBBEAT_UNET_BIGRU = "subbeat_unet_bigru"
 ARCH_CONFORMER = "conformer"
 ARCH_BIGLA_CONFORMER = "bigla_conformer"
+ARCH_DELTANET_CONFORMER = constants.MODEL_ARCH_DELTANET_CONFORMER
 ARCH_UNET_BIGLA = constants.MODEL_ARCH_UNET_BIGLA
 SUPPORTED_ARCHES = (
     ARCH_ITGPT_V2,
     ARCH_SUBBEAT_UNET_BIGRU,
     ARCH_CONFORMER,
     ARCH_BIGLA_CONFORMER,
+    ARCH_DELTANET_CONFORMER,
     ARCH_UNET_BIGLA,
 )
 
@@ -59,20 +61,23 @@ def _build_bigla_conformer_blocks(
     dropout_rate: float,
     drop_path_rate: float,
     force_conformer: bool = False,
+    use_deltanet: bool = False,
 ) -> nn.ModuleList:
-    """Build interleaved Bidirectional GLA and RoPE-Conformer AdaLN-Zero blocks.
+    """Build interleaved Bidirectional GLA/DeltaNet and RoPE-Conformer blocks.
 
     Args:
         d_model: Beat-level hidden width.
-        n_heads: Attention/GLA head count dividing ``d_model``.
+        n_heads: Attention/recurrence head count dividing ``d_model``.
         cond_dim: Conditioning bottleneck width.
         n_layers: Total number of blocks.
         conformer_interval: Insert a RoPE-Conformer block every ``k`` layers
-            (``0`` uses BiGLA for all layers).
-        gla_chunk_size: Chunk length for Bidirectional GLA.
+            (``0`` uses bidirectional recurrence for all layers).
+        gla_chunk_size: Chunk length for Bidirectional GLA or DeltaNet.
         dropout_rate: Intra-block dropout rate.
         drop_path_rate: Linearly scaled stochastic depth rate at final block.
         force_conformer: Use RoPE-Conformer for every layer when True.
+        use_deltanet: Use Bidirectional WY Gated DeltaNet instead of GLA for
+            non-Conformer layers when True.
 
     Returns:
         :class:`torch.nn.ModuleList` of ``n_layers`` beat-level blocks.
@@ -95,6 +100,18 @@ def _build_bigla_conformer_blocks(
                     n_heads,
                     cond_dim,
                     conv_kernel_size=9,
+                    dropout=dropout_rate,
+                    drop_path=dp_rates[idx],
+                )
+            )
+        elif use_deltanet:
+            blocks.append(
+                _AdaLNZeroBiDeltaBlock(
+                    d_model,
+                    n_heads,
+                    cond_dim,
+                    conv_kernel_size=7,
+                    chunk_size=gla_chunk_size,
                     dropout=dropout_rate,
                     drop_path=dp_rates[idx],
                 )
@@ -967,35 +984,20 @@ class _AdaLNZeroConformerBlock(nn.Module):
         return self.final_norm(x) * vm_f
 
 
-class _AdaLNZeroBiGLABlock(nn.Module):
-    """Bidirectional Chunked GLA + Conformer Conv + FFN block with AdaLN-Zero."""
+class _BaseAdaLNZeroBiConformerBlock(nn.Module):
+    """Shared AdaLN-Zero bidirectional sequence mixer -> Conformer Conv -> FFN."""
 
     def __init__(
         self,
         d_model: int,
-        n_heads: int,
         cond_dim: int,
         *,
         conv_kernel_size: int = 7,
-        chunk_size: int = 16,
         dropout: float = 0.1,
         drop_path: float = 0.0,
     ) -> None:
         super().__init__()
         self.d_model = int(d_model)
-        self.norm_gla = transformer.ItgptRmsNorm(self.d_model)
-        self.gla_fwd = gla_model.ChunkedGatedLinearAttention(
-            d_model=self.d_model,
-            n_heads=n_heads,
-            chunk_size=chunk_size,
-            dropout=dropout,
-        )
-        self.gla_bwd = gla_model.ChunkedGatedLinearAttention(
-            d_model=self.d_model,
-            n_heads=n_heads,
-            chunk_size=chunk_size,
-            dropout=dropout,
-        )
         self.norm_conv = transformer.ItgptRmsNorm(self.d_model)
         self.conv = _ConformerConvModule(
             self.d_model, kernel_size=conv_kernel_size, dropout=dropout
@@ -1012,6 +1014,89 @@ class _AdaLNZeroBiGLABlock(nn.Module):
                 self.ada_proj.bias[
                     gate_idx * self.d_model : (gate_idx + 1) * self.d_model
                 ].fill_(1.0)
+
+    def _apply_bi_mixer(
+        self,
+        h1: torch.Tensor,
+        valid_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Run forward and backward sequence mixer branches on normalized input."""
+        raise NotImplementedError
+
+    def _forward_with_norm(
+        self,
+        x: torch.Tensor,
+        cond: torch.Tensor,
+        *,
+        valid_mask: torch.Tensor,
+        norm_mixer: nn.Module,
+    ) -> torch.Tensor:
+        """Apply AdaLN-Zero bidirectional mixer -> Conformer Conv -> FFN."""
+        vm_f = valid_mask.to(dtype=x.dtype).unsqueeze(-1)
+        s1, b1, g1, s2, b2, g2, s3, b3, g3 = (
+            self.ada_proj(cond.to(x.dtype)).unsqueeze(1).chunk(9, dim=-1)
+        )
+
+        h1 = (norm_mixer(x) * (1.0 + s1) + b1) * vm_f
+        fwd_out, bwd_out = self._apply_bi_mixer(h1, valid_mask)
+        bi_out = 0.5 * (fwd_out + bwd_out) * vm_f
+        x = (x + self.drop_path(g1 * bi_out)) * vm_f
+
+        h2 = (self.norm_conv(x) * (1.0 + s2) + b2) * vm_f
+        x = (x + self.drop_path(g2 * self.conv(h2, vm_f))) * vm_f
+
+        h3 = (self.norm_ff(x) * (1.0 + s3) + b3) * vm_f
+        x = (x + self.drop_path(g3 * (self.ffn(h3) * vm_f))) * vm_f
+        return self.final_norm(x) * vm_f
+
+
+class _AdaLNZeroBiGLABlock(_BaseAdaLNZeroBiConformerBlock):
+    """Bidirectional Chunked GLA + Conformer Conv + FFN block with AdaLN-Zero."""
+
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        cond_dim: int,
+        *,
+        conv_kernel_size: int = 7,
+        chunk_size: int = 16,
+        dropout: float = 0.1,
+        drop_path: float = 0.0,
+    ) -> None:
+        super().__init__(
+            d_model,
+            cond_dim,
+            conv_kernel_size=conv_kernel_size,
+            dropout=dropout,
+            drop_path=drop_path,
+        )
+        self.norm_gla = transformer.ItgptRmsNorm(self.d_model)
+        self.gla_fwd = gla_model.ChunkedGatedLinearAttention(
+            d_model=self.d_model,
+            n_heads=n_heads,
+            chunk_size=chunk_size,
+            dropout=dropout,
+        )
+        self.gla_bwd = gla_model.ChunkedGatedLinearAttention(
+            d_model=self.d_model,
+            n_heads=n_heads,
+            chunk_size=chunk_size,
+            dropout=dropout,
+        )
+
+    def _apply_bi_mixer(
+        self,
+        h1: torch.Tensor,
+        valid_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Run head-packed forward and backward GLA branches."""
+        return gla_model.bidirectional_chunked_gla_forward(
+            self.gla_fwd,
+            self.gla_bwd,
+            h1,
+            valid_mask=valid_mask,
+        )
 
     def forward(
         self,
@@ -1033,27 +1118,88 @@ class _AdaLNZeroBiGLABlock(nn.Module):
             Updated beat features ``(B, T, d_model)``.
         """
         del attn_mask
-        vm_f = valid_mask.to(dtype=x.dtype).unsqueeze(-1)
-        s1, b1, g1, s2, b2, g2, s3, b3, g3 = (
-            self.ada_proj(cond.to(x.dtype)).unsqueeze(1).chunk(9, dim=-1)
+        return self._forward_with_norm(
+            x,
+            cond,
+            valid_mask=valid_mask,
+            norm_mixer=self.norm_gla,
         )
 
-        h1 = (self.norm_gla(x) * (1.0 + s1) + b1) * vm_f
-        fwd_out, bwd_out = gla_model.bidirectional_chunked_gla_forward(
-            self.gla_fwd,
-            self.gla_bwd,
+
+class _AdaLNZeroBiDeltaBlock(_BaseAdaLNZeroBiConformerBlock):
+    """Bidirectional WY Gated DeltaNet + Conformer Conv + FFN block."""
+
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        cond_dim: int,
+        *,
+        conv_kernel_size: int = 7,
+        chunk_size: int = 32,
+        dropout: float = 0.1,
+        drop_path: float = 0.0,
+    ) -> None:
+        super().__init__(
+            d_model,
+            cond_dim,
+            conv_kernel_size=conv_kernel_size,
+            dropout=dropout,
+            drop_path=drop_path,
+        )
+        self.norm_delta = transformer.ItgptRmsNorm(self.d_model)
+        self.delta_fwd = deltanet.ChunkedGatedDeltaNet(
+            d_model=self.d_model,
+            n_heads=n_heads,
+            chunk_size=chunk_size,
+            dropout=dropout,
+        )
+        self.delta_bwd = deltanet.ChunkedGatedDeltaNet(
+            d_model=self.d_model,
+            n_heads=n_heads,
+            chunk_size=chunk_size,
+            dropout=dropout,
+        )
+
+    def _apply_bi_mixer(
+        self,
+        h1: torch.Tensor,
+        valid_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Run head-packed forward and backward WY Gated DeltaNet branches."""
+        return deltanet.bidirectional_gated_deltanet_forward(
+            self.delta_fwd,
+            self.delta_bwd,
             h1,
             valid_mask=valid_mask,
         )
-        bi_out = 0.5 * (fwd_out + bwd_out) * vm_f
-        x = (x + self.drop_path(g1 * bi_out)) * vm_f
 
-        h2 = (self.norm_conv(x) * (1.0 + s2) + b2) * vm_f
-        x = (x + self.drop_path(g2 * self.conv(h2, vm_f))) * vm_f
+    def forward(
+        self,
+        x: torch.Tensor,
+        cond: torch.Tensor,
+        *,
+        valid_mask: torch.Tensor,
+        attn_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Apply Bidirectional WY Gated DeltaNet -> Conformer Conv -> FFN.
 
-        h3 = (self.norm_ff(x) * (1.0 + s3) + b3) * vm_f
-        x = (x + self.drop_path(g3 * (self.ffn(h3) * vm_f))) * vm_f
-        return self.final_norm(x) * vm_f
+        Args:
+            x: Beat features ``(B, T, d_model)``.
+            cond: Conditioning vector ``(B, cond_dim)``.
+            valid_mask: Boolean valid-beat mask ``(B, T)``.
+            attn_mask: Unused SDPA mask (kept for uniform block dispatch).
+
+        Returns:
+            Updated beat features ``(B, T, d_model)``.
+        """
+        del attn_mask
+        return self._forward_with_norm(
+            x,
+            cond,
+            valid_mask=valid_mask,
+            norm_mixer=self.norm_delta,
+        )
 
 
 class _MaskedConvHead(nn.Module):
@@ -2736,6 +2882,7 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
             dropout_rate=self.dropout_rate,
             drop_path_rate=self.drop_path_rate,
             force_conformer=(self._arch_name == ARCH_CONFORMER),
+            use_deltanet=(self._arch_name == ARCH_DELTANET_CONFORMER),
         )
         self.conv_head = _MaskedConvHead(self.d_model, self.dropout_rate)
         self.onset_head = nn.Linear(self.d_model, constants.N_SLOTS)
@@ -3038,11 +3185,126 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         return cfg
 
 
+class Stage1DeltaConformer(_BaseConformerFamily):
+    """Orthogonal Family D: 2:1 Bidirectional WY Gated DeltaNet + Conformer.
+
+    Alternates 2 Bidirectional :class:`ChunkedGatedDeltaNet` + Conv blocks
+    (``O(L)`` Delta-rule state tracking) with 1 RoPE-Conformer block (when
+    ``conformer_interval=3``), or pure Bidirectional DeltaNet when
+    ``conformer_interval=0``.
+
+    Attributes:
+        d_model: Model hidden width.
+        n_heads: Attention/DeltaNet heads.
+        n_layers: Total block depth.
+        conformer_interval: Insert RoPE-Conformer every ``k`` blocks
+            (``0`` for pure Bi-DeltaNet).
+        gla_chunk_size: WY chunk size for :class:`ChunkedGatedDeltaNet`
+            (default ``32``).
+    """
+
+    def __init__(
+        self,
+        *,
+        d_model: int = constants.D_MODEL,
+        n_heads: int = constants.N_HEADS,
+        n_layers: int = constants.N_ENC_LAYERS,
+        cnn_hidden: int = constants.CNN_HIDDEN,
+        dropout_rate: float = constants.DROPOUT_RATE,
+        drop_path_rate: float = 0.10,
+        cond_dim: int = 64,
+        d_skip: int = 64,
+        conformer_interval: int = 3,
+        gla_chunk_size: int = 32,
+        audio_feature_type: str = ddcl_constants.AUDIO_FEATURE_MERT,
+        n_frames_per_beat: int = constants.CNN_FRAMES_OUT,
+        feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
+        n_mert_layers: int = 1,
+        mert_time_mask_max_frames: int = 0,
+        mert_channel_dropout: float = 0.0,
+        mert_time_mask_preserve_downbeat: bool = False,
+        beat_aux_head: bool = False,
+        difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
+        use_song_progress: bool = False,
+        use_beat_this_activations: bool = False,
+        beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
+        hold_event_head: bool = False,
+        hold_event_temporal_conv: bool = False,
+        use_audio_context: bool = True,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
+        use_subbeat_skip: bool = True,
+        subbeat_skip_multiscale: bool = False,
+        subbeat_skip_film: bool = False,
+        self_cond_prob: float = 0.0,
+        self_cond_dropout: float = 0.40,
+    ) -> None:
+        super().__init__()
+        self._init_conformer_family(
+            arch_name=ARCH_DELTANET_CONFORMER,
+            d_model=d_model,
+            n_heads=n_heads,
+            n_layers=n_layers,
+            cnn_hidden=cnn_hidden,
+            dropout_rate=dropout_rate,
+            drop_path_rate=drop_path_rate,
+            cond_dim=cond_dim,
+            d_skip=d_skip,
+            conformer_interval=conformer_interval,
+            gla_chunk_size=gla_chunk_size,
+            audio_feature_type=audio_feature_type,
+            n_frames_per_beat=n_frames_per_beat,
+            feature_dim=feature_dim,
+            n_mert_layers=n_mert_layers,
+            mert_time_mask_max_frames=mert_time_mask_max_frames,
+            mert_channel_dropout=mert_channel_dropout,
+            mert_time_mask_preserve_downbeat=mert_time_mask_preserve_downbeat,
+            beat_aux_head=beat_aux_head,
+            difficulty_source=difficulty_source,
+            use_song_progress=use_song_progress,
+            use_beat_this_activations=use_beat_this_activations,
+            beat_this_channels=beat_this_channels,
+            hold_event_head=hold_event_head,
+            hold_event_temporal_conv=hold_event_temporal_conv,
+            use_audio_context=use_audio_context,
+            use_subbeat_skip=use_subbeat_skip,
+            subbeat_skip_multiscale=subbeat_skip_multiscale,
+            subbeat_skip_film=subbeat_skip_film,
+            self_cond_prob=self_cond_prob,
+            self_cond_dropout=self_cond_dropout,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
+        )
+
+    def model_config(self) -> dict[str, object]:
+        """Return JSON-serializable constructor kwargs for checkpointing."""
+        cfg: dict[str, object] = {
+            "arch": ARCH_DELTANET_CONFORMER,
+            "d_model": self.d_model,
+            "n_heads": self.n_heads,
+            "n_layers": self.n_layers,
+            "drop_path_rate": self.drop_path_rate,
+            "d_skip": self.d_skip,
+            "conformer_interval": self.conformer_interval,
+            "use_subbeat_skip": self.use_subbeat_skip,
+            "subbeat_skip_multiscale": self.subbeat_skip_multiscale,
+            "subbeat_skip_film": self.subbeat_skip_film,
+            **self._common_model_config(),
+        }
+        if self.gla_chunk_size != 32:
+            cfg["gla_chunk_size"] = self.gla_chunk_size
+        if self.self_cond_prob > 0.0:
+            cfg["self_cond_prob"] = self.self_cond_prob
+            cfg["self_cond_dropout"] = self.self_cond_dropout
+        return cfg
+
+
 ARCH_REGISTRY: dict[str, type[_BaseStage1PlacementModel]] = {
     ARCH_ITGPT_V2: ItgptPlacementV2,
     ARCH_SUBBEAT_UNET_BIGRU: Stage1SubBeatUNetBiGRU,
     ARCH_CONFORMER: Stage1Conformer,
     ARCH_BIGLA_CONFORMER: Stage1BiGLAConformer,
+    ARCH_DELTANET_CONFORMER: Stage1DeltaConformer,
     ARCH_UNET_BIGLA: Stage1HybridUNetBiGLA,
 }
 

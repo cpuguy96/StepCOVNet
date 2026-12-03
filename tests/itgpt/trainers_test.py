@@ -1896,7 +1896,12 @@ class ItgptTrainersTest(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            for arch_name in ("itgpt_v2", "conformer", "bigla_conformer"):
+            for arch_name in (
+                "itgpt_v2",
+                "conformer",
+                "bigla_conformer",
+                "deltanet_conformer",
+            ):
                 with self.subTest(arch=arch_name):
                     extra_cfg: dict[str, object] = (
                         {"chunk_phase_aug_max_shift": 15}

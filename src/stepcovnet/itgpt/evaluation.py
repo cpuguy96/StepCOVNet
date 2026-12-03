@@ -15,7 +15,7 @@ from stepcovnet import runtime, slot48_eval, timing_match
 from stepcovnet.ddc import peak_pick
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import slots as ddcl_slots
-from stepcovnet.itgpt import constants, datasets
+from stepcovnet.itgpt import constants, datasets, losses
 
 CORRUPTION_KINDS = slot48_eval.CORRUPTION_KINDS
 DEFAULT_GROUNDING_SEED = slot48_eval.DEFAULT_GROUNDING_SEED
@@ -310,6 +310,8 @@ def predict_charts_slots_and_holds(
         tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None],
     ]
     | None = None,
+    beat_vocab_blend_weight: float = 0.0,
+    beat_vocab_temp: float = 1.0,
 ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
     """Run single-pass length-bucketed inference for onset (and optional hold) probs.
 
@@ -327,15 +329,31 @@ def predict_charts_slots_and_holds(
             invoke ``forward_with_hold_probs`` once to collect onset,
             ``hold_start``, and ``hold_end`` probabilities together.
         hold_forward_fn: Optional compiled ``forward_with_hold_probs`` callable.
+        beat_vocab_blend_weight: Optional decode-time beat-vocab log-odds blend
+            weight (``0.0`` disables and leaves standard eval unchanged).
+        beat_vocab_temp: Positive softmax temperature used when
+            ``beat_vocab_blend_weight > 0.0``.
 
     Returns:
         Tuple ``(onset_preds, hold_start_preds, hold_end_preds)`` aligned with
         ``charts`` (with hold lists set to ``None`` when unavailable or
         ``include_hold_probs=False``).
+
+    Raises:
+        ValueError: If ``beat_vocab_temp <= 0.0`` or ``beat_vocab_blend_weight > 0.0``
+            without a compatible ``beat_vocab_size > 0`` model.
     """
+    blend_w = float(beat_vocab_blend_weight)
+    blend_temp = float(beat_vocab_temp)
+    if blend_temp <= 0.0:
+        raise ValueError(f"beat_vocab_temp must be > 0, got {beat_vocab_temp}")
     if not charts:
         return [], None, None
     if not isinstance(model, nn.Module):
+        if blend_w > 0.0:
+            raise ValueError(
+                "beat_vocab_blend_weight > 0 requires an nn.Module placement model"
+            )
         predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)
         preds = [
             predict_chart_slots(
@@ -364,6 +382,19 @@ def predict_charts_slots_and_holds(
         and bool(getattr(unwrapped, "hold_event_head", False))
         and callable(resolved_hold_fn)
     )
+    forward_aux_fn = (
+        getattr(unwrapped, "forward_with_aux", None) if blend_w > 0.0 else None
+    )
+    vocab_patterns = (
+        getattr(unwrapped, "beat_vocab_patterns", None) if blend_w > 0.0 else None
+    )
+    if blend_w > 0.0 and (
+        not callable(forward_aux_fn) or not isinstance(vocab_patterns, torch.Tensor)
+    ):
+        raise ValueError(
+            "beat_vocab_blend_weight > 0 requires a model with beat_vocab_size > 0 "
+            "and forward_with_aux"
+        )
     if device is not None:
         target_device = runtime.resolve_device(device)
     else:
@@ -410,7 +441,40 @@ def predict_charts_slots_and_holds(
                         inputs_t, target_device, amp_dtype
                     )
                     with runtime.autocast_context(target_device, amp_dtype):
-                        if has_hold and resolved_hold_fn is not None:
+                        if (
+                            blend_w > 0.0
+                            and forward_aux_fn is not None
+                            and isinstance(vocab_patterns, torch.Tensor)
+                        ):
+                            logits, aux = typing.cast(
+                                tuple[torch.Tensor, dict[str, torch.Tensor] | None],
+                                forward_aux_fn(tensor_inputs),
+                            )
+                            if aux is None or "beat_vocab_logits" not in aux:
+                                raise ValueError(
+                                    "beat_vocab_blend_weight > 0 requires model "
+                                    "with beat_vocab_logits output"
+                                )
+                            blended_logits = losses.apply_beat_vocab_decode_blend(
+                                logits,
+                                aux["beat_vocab_logits"],
+                                vocab_patterns,
+                                tensor_inputs["audio"],
+                                blend_weight=blend_w,
+                                vocab_temp=blend_temp,
+                            )
+                            probs = torch.sigmoid(blended_logits)
+                            hs_probs = (
+                                torch.sigmoid(aux["hold_start_logits"])
+                                if has_hold and "hold_start_logits" in aux
+                                else None
+                            )
+                            he_probs = (
+                                torch.sigmoid(aux["hold_end_logits"])
+                                if has_hold and "hold_end_logits" in aux
+                                else None
+                            )
+                        elif has_hold and resolved_hold_fn is not None:
                             probs, hs_probs, he_probs = typing.cast(
                                 tuple[
                                     torch.Tensor,
@@ -864,6 +928,8 @@ def evaluate_audio_grounding(
     device: torch.device | None = None,
     amp_dtype: torch.dtype | None = None,
     none_predictions: typing.Sequence[np.ndarray] | None = None,
+    beat_vocab_blend_weight: float = 0.0,
+    beat_vocab_temp: float = 1.0,
 ) -> AudioGroundingReport:
     """Run ``none``, ``shuffle``, and ``zeros`` beat-audio grounding checks.
 
@@ -879,6 +945,9 @@ def evaluate_audio_grounding(
         amp_dtype: Optional autocast dtype (default fp32).
         none_predictions: Optional precomputed uncorrupted predictions aligned
             with ``charts`` to avoid a redundant forward pass.
+        beat_vocab_blend_weight: Optional decode-time beat-vocab log-odds blend
+            weight applied uniformly across ``none``, ``shuffle``, and ``zeros``.
+        beat_vocab_temp: Positive softmax temperature for beat-vocab blending.
 
     Returns:
         :class:`AudioGroundingReport` across all corruption modes.
@@ -900,22 +969,43 @@ def evaluate_audio_grounding(
                 f"chart {chart.song_key} has {chart.n_beats} beats > "
                 f"max_beats={max_beats}"
             )
-    predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)
     preds_by_kind: dict[str, list[np.ndarray]] = {}
-    for kind in CORRUPTION_KINDS:
-        if kind == "none" and none_predictions is not None:
-            preds_by_kind[kind] = [
-                np.asarray(arr, dtype=np.float32) for arr in none_predictions
-            ]
-        else:
-            preds_by_kind[kind] = [
-                predict_chart_slots(
-                    predictor,
-                    corrupt_chart_audio(chart, kind, seed=seed + idx),
+    if float(beat_vocab_blend_weight) > 0.0:
+        for kind in CORRUPTION_KINDS:
+            if kind == "none" and none_predictions is not None:
+                preds_by_kind[kind] = [
+                    np.asarray(arr, dtype=np.float32) for arr in none_predictions
+                ]
+            else:
+                corrupted = [
+                    corrupt_chart_audio(chart, kind, seed=seed + idx)
+                    for idx, chart in enumerate(charts)
+                ]
+                preds_by_kind[kind], _, _ = predict_charts_slots_and_holds(
+                    model,
+                    corrupted,
                     max_beats=max_beats,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                    beat_vocab_blend_weight=beat_vocab_blend_weight,
+                    beat_vocab_temp=beat_vocab_temp,
                 )
-                for idx, chart in enumerate(charts)
-            ]
+    else:
+        predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)
+        for kind in CORRUPTION_KINDS:
+            if kind == "none" and none_predictions is not None:
+                preds_by_kind[kind] = [
+                    np.asarray(arr, dtype=np.float32) for arr in none_predictions
+                ]
+            else:
+                preds_by_kind[kind] = [
+                    predict_chart_slots(
+                        predictor,
+                        corrupt_chart_audio(chart, kind, seed=seed + idx),
+                        max_beats=max_beats,
+                    )
+                    for idx, chart in enumerate(charts)
+                ]
 
     tgt_all = np.concatenate([chart.slots for chart in charts], axis=0)
     rng_null = np.random.default_rng(seed)

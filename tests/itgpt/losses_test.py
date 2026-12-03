@@ -273,6 +273,7 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
         # Zero-audio gate on decode blend.
         audio = torch.zeros((1, 4, 24, 8), dtype=torch.float32)
         audio[0, 1] = 1.0
+        audio[0, 2] = 1.0
         blended = losses.apply_beat_vocab_decode_blend(
             slot_logits.detach(),
             vocab_logits.detach(),
@@ -285,6 +286,48 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
             float((blended[0, 1] - slot_logits.detach()[0, 1]).abs().max().item()),
             1e-5,
         )
+
+        # (1 - p_other) gating preserves marginal logits when vocab predicts "other",
+        # and vocab_temp sharpens (< 1) or raises ValueError when non-positive.
+        other_dominant_vocab = torch.full((1, 4, 5), -8.0)
+        other_dominant_vocab[0, 2, -1] = 10.0  # p_other ~ 1.0
+        other_dominant_vocab[0, 1, 1] = 3.0  # canonical pattern dominant
+        blended_other = losses.apply_beat_vocab_decode_blend(
+            slot_logits.detach(),
+            other_dominant_vocab,
+            patterns,
+            audio,
+            blend_weight=0.5,
+            vocab_temp=1.0,
+        )
+        torch.testing.assert_close(
+            blended_other[0, 2], slot_logits.detach()[0, 2], atol=1e-4, rtol=1e-4
+        )
+        blended_sharp = losses.apply_beat_vocab_decode_blend(
+            slot_logits.detach(),
+            other_dominant_vocab,
+            patterns,
+            audio,
+            blend_weight=0.5,
+            vocab_temp=0.5,
+        )
+        self.assertGreater(
+            float(
+                (blended_sharp[0, 1] - slot_logits.detach()[0, 1]).abs().max().item()
+            ),
+            float(
+                (blended_other[0, 1] - slot_logits.detach()[0, 1]).abs().max().item()
+            ),
+        )
+        with self.assertRaises(ValueError):
+            losses.apply_beat_vocab_decode_blend(
+                slot_logits.detach(),
+                other_dominant_vocab,
+                patterns,
+                audio,
+                blend_weight=0.5,
+                vocab_temp=0.0,
+            )
 
 
 if __name__ == "__main__":

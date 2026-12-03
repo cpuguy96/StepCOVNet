@@ -93,6 +93,21 @@ def _build_parser() -> argparse.ArgumentParser:
         default=4,
         help="Length-bucketed evaluation batch size for nn.Module (default: 4).",
     )
+    parser.add_argument(
+        "--beat_vocab_blend_weight",
+        type=float,
+        default=0.0,
+        help=(
+            "Decode-time blend weight toward canonical beat-vocab log-odds "
+            "(default: 0.0, disabled)."
+        ),
+    )
+    parser.add_argument(
+        "--beat_vocab_temp",
+        type=float,
+        default=1.0,
+        help="Softmax temperature for beat-vocab decode blending (default: 1.0).",
+    )
     return parser
 
 
@@ -151,12 +166,16 @@ def main(argv: list[str] | None = None) -> int:
     model = trainers.load_placement_model(model_path, device=args.device)
     charts = datasets.load_split_charts(experiment.dataset, args.split)
     eval_batch_size = max(1, int(args.batch_size))
+    blend_weight = float(args.beat_vocab_blend_weight)
+    vocab_temp = float(args.beat_vocab_temp)
     none_preds, hs_preds, he_preds = evaluation.predict_charts_slots_and_holds(
         model,
         charts,
         max_beats=experiment.dataset.max_beats,
         batch_size=eval_batch_size,
         include_hold_probs=bool(args.save_val_probs),
+        beat_vocab_blend_weight=blend_weight,
+        beat_vocab_temp=vocab_temp,
     )
     if args.save_val_probs:
         npz_path = evaluation.save_val_probs_npz(
@@ -176,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
             max_beats=experiment.dataset.max_beats,
             seed=experiment.run.seed,
             none_predictions=none_preds,
+            beat_vocab_blend_weight=blend_weight,
+            beat_vocab_temp=vocab_temp,
         )
         payload = grounding_report.as_dict()
         payload["model_path"] = model_path

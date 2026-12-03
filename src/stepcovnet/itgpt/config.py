@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Mapping
+from typing import Any
 
 from stepcovnet import _serde
 from stepcovnet.ddcl import constants as ddcl_constants
@@ -153,24 +155,27 @@ class ItgptModelConfig(_DataclassConfigMixin):
             a cross-beat depthwise temporal conv inside ``ItgptHoldEventHead``
             so ``hold_end`` can condition on neighboring beats.
         model_arch: Stage-1 model family (``"itgpt"``, ``"itgpt_v2"``,
-            ``"subbeat_unet_bigru"``, ``"conformer"``, ``"bigla_conformer"``).
+            ``"subbeat_unet_bigru"``, ``"conformer"``, ``"bigla_conformer"``,
+            ``"deltanet_conformer"``, ``"unet_bigla"``).
         use_audio_context: If True, fuse on-the-fly song-level self-similarity,
             motif, and flux context (supported for all non-legacy
             ``arch_families`` models).
         use_subbeat_skip: If True (default), enable the ``24 -> 48``
             cross-conditioned sub-beat skip head on ``itgpt_v2``,
-            ``conformer``, and ``bigla_conformer``.
+            ``conformer``, ``bigla_conformer``, and ``deltanet_conformer``.
         drop_path_rate: Stochastic depth maximum drop rate in ``[0, 1)`` for
-            ``itgpt_v2``, ``conformer``, and ``bigla_conformer``.
+            ``itgpt_v2``, ``conformer``, ``bigla_conformer``,
+            ``deltanet_conformer``, and ``unet_bigla``.
         use_rope: If True (default), enable rotary positional embeddings in
             ``itgpt_v2`` ``level6`` blocks.
         use_abs_pos: If True, retain learnable absolute positional embeddings in
             ``itgpt_v2``.
         conformer_interval: Insert a RoPE-Conformer block every ``k`` layers in
-            ``bigla_conformer`` (``0`` for pure Bidirectional GLA).
+            ``bigla_conformer``, ``deltanet_conformer``, and ``unet_bigla``
+            (``0`` for pure bidirectional recurrence).
         gla_chunk_size: Intra-chunk block size for
-            :class:`ChunkedGatedLinearAttention` inside ``bigla_conformer``
-            (default ``16``).
+            :class:`ChunkedGatedLinearAttention` / :class:`ChunkedGatedDeltaNet`
+            (default ``16`` for BiGLA, ``32`` for ``deltanet_conformer``).
         n_bigru_layers: Stacked bidirectional GRU layers for
             ``subbeat_unet_bigru``.
         gru_hidden: Per-direction BiGRU hidden size for ``subbeat_unet_bigru``
@@ -178,7 +183,8 @@ class ItgptModelConfig(_DataclassConfigMixin):
         chunk_phase_aug_max_shift: Max left-shift in beats applied randomly to
             hier-encoder inputs during training on ``itgpt_v2`` (0 disables).
         subbeat_skip_dim: Channel width ``d_skip`` of ``_SubBeatSkipHead`` on
-            ``itgpt_v2``, ``conformer``, and ``bigla_conformer``.
+            ``itgpt_v2``, ``conformer``, ``bigla_conformer``, and
+            ``deltanet_conformer``.
         subbeat_skip_multiscale: Whether ``_SubBeatSkipHead`` combines dilated
             and standard depthwise convolutions.
         subbeat_skip_film: Whether ``_SubBeatSkipHead`` modulates skip features
@@ -266,6 +272,17 @@ class ItgptModelConfig(_DataclassConfigMixin):
             "mert_channel_dropout", self.mert_channel_dropout, 0.0, 1.0
         )
         _serde.require_ge("beat_vocab_size", self.beat_vocab_size, 0)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ItgptModelConfig:
+        """Deserialize model config, defaulting ``deltanet_conformer`` chunks to 32."""
+        raw = dict(data)
+        if (
+            raw.get("model_arch") == constants.MODEL_ARCH_DELTANET_CONFORMER
+            and "gla_chunk_size" not in raw
+        ):
+            raw["gla_chunk_size"] = 32
+        return super().from_dict(raw)
 
 
 @dataclasses.dataclass

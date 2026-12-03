@@ -41,6 +41,24 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 eval_itgpt_placement._resolve_model_path(experiment, "")
 
+    def test_parser_beat_vocab_blend_defaults_and_flags(self):
+        parser = eval_itgpt_placement._build_parser()
+        default_args = parser.parse_args(["--config", "cfg.json"])
+        self.assertEqual(default_args.beat_vocab_blend_weight, 0.0)
+        self.assertEqual(default_args.beat_vocab_temp, 1.0)
+        custom_args = parser.parse_args(
+            [
+                "--config",
+                "cfg.json",
+                "--beat_vocab_blend_weight",
+                "0.25",
+                "--beat_vocab_temp",
+                "0.8",
+            ]
+        )
+        self.assertAlmostEqual(custom_args.beat_vocab_blend_weight, 0.25)
+        self.assertAlmostEqual(custom_args.beat_vocab_temp, 0.8)
+
 
 if __name__ == "__main__":
     unittest.main()

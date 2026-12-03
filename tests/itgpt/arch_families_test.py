@@ -64,7 +64,10 @@ def _small_model_kwargs(arch: str, **overrides: object) -> dict[str, object]:
             "d_skip": 8,
             "feature_dim": 16,
         }
-        if arch == arch_families.ARCH_BIGLA_CONFORMER:
+        if arch in (
+            arch_families.ARCH_BIGLA_CONFORMER,
+            arch_families.ARCH_DELTANET_CONFORMER,
+        ):
             base["gla_chunk_size"] = 8
     base.update(overrides)
     return base
@@ -1268,6 +1271,145 @@ class ArchFamiliesTest(unittest.TestCase):
                     )
                 finally:
                     torch._dynamo.reset()
+
+    def test_deltanet_conformer_full_contract_grounding_pad_invariance_and_compile(
+        self,
+    ) -> None:
+        default_m = arch_families.Stage1DeltaConformer()
+        self.assertEqual(default_m.conformer_interval, 3)
+        self.assertEqual(default_m.gla_chunk_size, 32)
+        self.assertNotIn("gla_chunk_size", default_m.model_config())
+
+        custom_m = arch_families.build_arch_model(
+            arch_families.ARCH_DELTANET_CONFORMER,
+            **_small_model_kwargs(
+                arch_families.ARCH_DELTANET_CONFORMER,
+                gla_chunk_size=16,
+                beat_aux_head=True,
+                hold_event_head=True,
+                use_subbeat_skip=True,
+                use_audio_context=True,
+                self_cond_prob=0.5,
+                beat_vocab_size=126,
+                beat_cardinality_head=True,
+            ),
+        )
+        cfg = custom_m.model_config()
+        self.assertEqual(cfg["arch"], arch_families.ARCH_DELTANET_CONFORMER)
+        self.assertEqual(cfg["gla_chunk_size"], 16)
+        self.assertEqual(cfg["beat_vocab_size"], 126)
+        self.assertTrue(cfg["beat_cardinality_head"])
+        rebuilt = arch_families.build_arch_model(**cfg)  # type: ignore[arg-type]
+        rebuilt.load_state_dict(custom_m.state_dict(), strict=True)
+
+        patterns = torch.zeros(127, constants.N_SLOTS)
+        patterns[1, 0] = 1.0
+        custom_m.set_beat_vocab_patterns(patterns)
+        custom_m.eval()
+
+        zeros_in = {
+            "audio": torch.zeros(1, 32, constants.CNN_FRAMES_OUT, 16),
+            "bpm": torch.tensor([[140.0]]),
+            "difficulty": torch.tensor([[6.0]]),
+            "beat_mask": torch.ones(1, 32, dtype=torch.bool),
+        }
+        with torch.no_grad():
+            z_logits, z_aux = custom_m.forward_with_aux(zeros_in)
+            assert z_aux is not None
+            z_blended = losses.apply_beat_vocab_decode_blend(
+                z_logits,
+                z_aux["beat_vocab_logits"],
+                patterns,
+                zeros_in["audio"],
+                blend_weight=0.5,
+                vocab_temp=0.75,
+            )
+        torch.testing.assert_close(z_blended, z_logits, atol=1e-6, rtol=1e-6)
+        self.assertEqual(int((torch.sigmoid(z_blended) > 0.5).sum().item()), 0)
+
+        # Tail-padding invariance (< 1e-5) with non-zero perturbed tail.
+        torch.manual_seed(17)
+        real_audio = torch.randn(1, 40, constants.CNN_FRAMES_OUT, 16)
+        m64 = torch.zeros(1, 64, dtype=torch.bool)
+        m64[:, :40] = True
+        m128 = torch.zeros(1, 128, dtype=torch.bool)
+        m128[:, :40] = True
+        inp64 = {
+            "audio": torch.cat(
+                [real_audio, torch.randn(1, 24, constants.CNN_FRAMES_OUT, 16) * 15.0],
+                dim=1,
+            ),
+            "bpm": torch.tensor([[152.0]]),
+            "difficulty": torch.tensor([[9.0]]),
+            "beat_mask": m64,
+        }
+        inp128 = {
+            "audio": torch.cat(
+                [real_audio, torch.randn(1, 88, constants.CNN_FRAMES_OUT, 16) * 35.0],
+                dim=1,
+            ),
+            "bpm": torch.tensor([[152.0]]),
+            "difficulty": torch.tensor([[9.0]]),
+            "beat_mask": m128,
+        }
+        with torch.no_grad():
+            l64, a64 = custom_m.forward_with_aux(inp64)
+            l128, a128 = custom_m.forward_with_aux(inp128)
+        self.assertLessEqual(
+            float((l64[:, :40] - l128[:, :40]).abs().max().item()), 1e-5
+        )
+        assert a64 is not None and a128 is not None
+        self.assertLessEqual(
+            float(
+                (a64["beat_vocab_logits"][:, :40] - a128["beat_vocab_logits"][:, :40])
+                .abs()
+                .max()
+                .item()
+            ),
+            1e-5,
+        )
+
+        # Full-graph torch.compile fwd+bwd in eval & train.
+        compile_m = arch_families.build_arch_model(
+            arch_families.ARCH_DELTANET_CONFORMER,
+            **_small_model_kwargs(
+                arch_families.ARCH_DELTANET_CONFORMER,
+                drop_path_rate=0.0,
+                beat_aux_head=True,
+                hold_event_head=True,
+                beat_vocab_size=126,
+                beat_cardinality_head=True,
+            ),
+        )
+        keys = list(compile_m.state_dict().keys())
+        self.assertTrue(any(".delta_fwd." in k for k in keys))
+        self.assertTrue(any(".delta_bwd." in k for k in keys))
+        inp = _make_inputs(batch_size=2, n_beats=40, feature_dim=16)
+        try:
+            compile_m.eval()
+            compiled_eval = torch.compile(
+                compile_m.forward_with_aux, backend="eager", fullgraph=True
+            )
+            with torch.no_grad():
+                out_eval, _ = compiled_eval(inp)
+            self.assertEqual(tuple(out_eval.shape), (2, 40, constants.N_SLOTS))
+
+            compile_m.train()
+            compiled_train = torch.compile(
+                compile_m.forward_with_aux, backend="eager", fullgraph=True
+            )
+            out_train, _ = compiled_train(inp)
+            compile_m.zero_grad(set_to_none=True)
+            out_train.square().mean().backward()
+            self.assertTrue(
+                all(
+                    torch.isfinite(p.grad).all()
+                    for p in compile_m.parameters()
+                    if p.grad is not None
+                )
+            )
+        finally:
+            torch._dynamo.reset()
 
 
 if __name__ == "__main__":

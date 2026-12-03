@@ -635,18 +635,19 @@ def build_model(
     if float(m_cfg.self_cond_prob) > 0.0 and arch not in (
         constants.MODEL_ARCH_ITGPT_V2,
         constants.MODEL_ARCH_BIGLA_CONFORMER,
+        constants.MODEL_ARCH_DELTANET_CONFORMER,
         constants.MODEL_ARCH_UNET_BIGLA,
     ):
         raise ValueError(
             "self_cond_prob > 0 is only supported for 'itgpt_v2', "
-            f"'bigla_conformer', and 'unet_bigla', got {arch!r}"
+            f"'bigla_conformer', 'deltanet_conformer', and 'unet_bigla', got {arch!r}"
         )
     if arch == constants.MODEL_ARCH_ITGPT:
         if m_cfg.use_audio_context:
             raise ValueError(
                 "use_audio_context=True is not supported for legacy model_arch='itgpt'; "
                 "set model_arch to 'itgpt_v2', 'subbeat_unet_bigru', 'conformer', "
-                "'bigla_conformer', or 'unet_bigla'"
+                "'bigla_conformer', 'deltanet_conformer', or 'unet_bigla'"
             )
         if int(m_cfg.beat_vocab_size) > 0 or m_cfg.beat_cardinality_head:
             raise ValueError(
@@ -707,7 +708,10 @@ def build_model(
             subbeat_skip_film=m_cfg.subbeat_skip_film,
             **arch_common_kwargs,
         )
-    if arch == constants.MODEL_ARCH_BIGLA_CONFORMER:
+    if arch in (
+        constants.MODEL_ARCH_BIGLA_CONFORMER,
+        constants.MODEL_ARCH_DELTANET_CONFORMER,
+    ):
         return arch_families.build_arch_model(
             arch,
             d_model=m_cfg.d_model,
