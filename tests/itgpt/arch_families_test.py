@@ -552,3 +552,60 @@ class ArchFamiliesTest(unittest.TestCase):
                         g_probs, _, _ = model_gpu.forward_with_hold_probs(gpu_in)
                     self.assertEqual(tuple(g_probs.shape), (1, 512, constants.N_SLOTS))
                     self.assertTrue(torch.isfinite(g_probs).all())
+
+    def test_long_sequence_depthwise_conv_fp16_safety(self) -> None:
+        conv = torch.nn.Conv1d(16, 16, kernel_size=5, padding=2, groups=16, bias=False)
+        x_cpu = torch.randn(1, 16, 256)
+        self.assertTrue(
+            torch.allclose(arch_families._depthwise_conv1d(conv, x_cpu), conv(x_cpu))
+        )
+
+        if torch.cuda.is_available():
+            dw_gpu = torch.nn.Conv1d(
+                256, 256, kernel_size=5, padding=2, groups=256, bias=False
+            ).cuda()
+            x_long = torch.randn(1, 256, 24576, device="cuda")
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                y_eager = arch_families._depthwise_conv1d(dw_gpu, x_long.half())
+                y_eager.sum().backward()
+            self.assertEqual(y_eager.dtype, torch.float16)
+            self.assertTrue(torch.isfinite(y_eager).all())
+            dw_gpu.zero_grad(set_to_none=True)
+
+            compiled_dw = torch.compile(
+                lambda t: arch_families._depthwise_conv1d(dw_gpu, t)
+            )
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                y_comp = compiled_dw(x_long.half())
+                y_comp.sum().backward()
+            self.assertEqual(y_comp.dtype, torch.float16)
+            self.assertTrue(torch.isfinite(y_comp).all())
+
+            # Full Stage1BiGLAConformer at T=1024 (L=24576) in fp16 autocast.
+            bigla = (
+                arch_families.Stage1BiGLAConformer(
+                    d_model=256,
+                    n_heads=8,
+                    n_layers=2,
+                    cond_dim=64,
+                    d_skip=64,
+                    feature_dim=32,
+                    beat_aux_head=True,
+                    hold_event_head=True,
+                )
+                .cuda()
+                .eval()
+            )
+            inp_1024 = _make_inputs(batch_size=1, n_beats=1024, feature_dim=32)
+            inp_1024_gpu = {k: v.cuda() for k, v in inp_1024.items()}
+            with (
+                torch.no_grad(),
+                torch.amp.autocast("cuda", dtype=torch.float16),
+            ):
+                probs, hs, he = bigla.forward_with_hold_probs(inp_1024_gpu)
+            torch.cuda.synchronize()
+            self.assertEqual(tuple(probs.shape), (1, 1024, constants.N_SLOTS))
+            self.assertTrue(torch.isfinite(probs).all())
+            assert hs is not None and he is not None
+            self.assertTrue(torch.isfinite(hs).all())
+            self.assertTrue(torch.isfinite(he).all())

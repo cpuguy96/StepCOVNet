@@ -65,6 +65,38 @@ def _fp32_linear(x: torch.Tensor, layer: nn.Linear) -> torch.Tensor:
         )
 
 
+def _depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
+    """Run depthwise ``Conv1d`` safely on CUDA ``float16`` long sequences.
+
+    PyTorch/cuDNN ``float16`` depthwise ``Conv1d`` can raise
+    ``cudaErrorIllegalAddress`` on long sub-beat sequences (``L >= 16752``).
+    Disabling cuDNN in eager CUDA ``float16`` mode or executing in ``float32``
+    under ``torch.compile`` avoids the cuDNN kernel bug without graph breaks.
+
+    Args:
+        conv: Depthwise ``nn.Conv1d`` module.
+        x: Input tensor ``(B, C, L)``.
+
+    Returns:
+        Convolved tensor with the same dtype as ``x``.
+    """
+    if x.is_cuda and x.dtype == torch.float16:
+        if torch.compiler.is_compiling():
+            bias = conv.bias.float() if conv.bias is not None else None
+            return nn_func.conv1d(
+                x.float(),
+                conv.weight.float(),
+                bias,
+                stride=conv.stride,  # type: ignore[arg-type]
+                padding=conv.padding,  # type: ignore[arg-type]
+                dilation=conv.dilation,  # type: ignore[arg-type]
+                groups=conv.groups,
+            ).to(x.dtype)
+        with torch.backends.cudnn.flags(enabled=False):
+            return conv(x)
+    return conv(x)
+
+
 def _expand_beat_mask(beat_mask: torch.Tensor, factor: int) -> torch.Tensor:
     """Expand ``(B, T)`` beat mask into ``(B, T * factor, 1)`` float mask.
 
@@ -308,7 +340,7 @@ class _MaskedDilatedConvBlock(nn.Module):
         """
         m = mask.to(x.dtype)
         h = (self.norm(x) * m).transpose(1, 2)
-        h = self.dw(h) * m.transpose(1, 2)
+        h = _depthwise_conv1d(self.dw, h) * m.transpose(1, 2)
         h = nn_func.gelu(self.pw1(h))
         h = self.pw2(h).transpose(1, 2)
         return (x + self.drop(h)) * m
@@ -388,7 +420,9 @@ class _SubBeatSkipHead(nn.Module):
         fused = (sub_feat + glob_feat + phase) * m_sub
         fused_flat = fused.reshape(batch_size, n_beats * n_frames, self.d_skip)
         conv_in = (fused_flat * valid_f.to(fused_flat.dtype)).transpose(1, 2)
-        conv_out = self.dw_conv(conv_in).transpose(1, 2) * valid_f.to(fused_flat.dtype)
+        conv_out = _depthwise_conv1d(self.dw_conv, conv_in).transpose(
+            1, 2
+        ) * valid_f.to(fused_flat.dtype)
         hidden = nn_func.gelu(self.mlp(self.norm(fused_flat + conv_out)))
         hidden = hidden * valid_f.to(hidden.dtype)
         slot_pair = _fp32_linear(hidden, self.skip_head)
@@ -736,7 +770,7 @@ class _ConformerConvModule(nn.Module):
         m = mask.to(x.dtype)
         val, gate = self.pw_in(x).chunk(2, dim=-1)
         h = (val * torch.sigmoid(gate)) * m
-        h = self.dw(h.transpose(1, 2)).transpose(1, 2) * m
+        h = _depthwise_conv1d(self.dw, h.transpose(1, 2)).transpose(1, 2) * m
         h = nn_func.silu(self.norm(h)) * m
         return self.drop(self.pw_out(h)) * m
 
@@ -948,7 +982,7 @@ class _MaskedConvHead(nn.Module):
         """
         m = beat_mask.to(dtype=inputs.dtype).unsqueeze(-1)
         hidden = (self.norm(inputs) * m).transpose(1, 2)
-        hidden = self.dw(hidden) * m.transpose(1, 2)
+        hidden = _depthwise_conv1d(self.dw, hidden) * m.transpose(1, 2)
         hidden = self.pw(nn_func.gelu(hidden)).transpose(1, 2)
         return (inputs + self.drop(hidden)) * m
 
