@@ -388,81 +388,171 @@ class ChunkedGatedLinearAttention(nn.Module):
         *,
         valid_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Run chunked parallel intra-chunk + recurrent inter-chunk GLA forward."""
-        b, seq_len, _ = x.shape
+        """Run chunked parallel intra-chunk + inter-chunk GLA forward."""
+        _, seq_len, _ = x.shape
         if seq_len == 0:
             return x
-        c = self.chunk_size
-        pad = (c - (seq_len % c)) % c
         dev_type, is_fp16, compute_dtype = self._resolve_scan_mode(x)
         q, k, v, log_a = self._prep(x, valid_mask=valid_mask, qkv_dtype=compute_dtype)
-        # Disable autocast only for fp16 (to prevent exp(±30) overflow), allowing native
-        # bf16 tensor-core intra-chunk matmuls while keeping inter-chunk state scan in fp32.
-        intra_cm = (
-            torch.amp.autocast(device_type=dev_type, enabled=False)
-            if is_fp16
-            else contextlib.nullcontext()
+        o = _chunked_gla_scan(
+            q,
+            k,
+            v,
+            log_a,
+            seq_len=seq_len,
+            chunk_size=self.chunk_size,
+            n_heads=self.n_heads,
+            head_dim=self.head_dim,
+            tril_mask=cast(torch.Tensor, self._tril_mask),
+            dev_type=dev_type,
+            is_fp16=is_fp16,
+            compute_dtype=compute_dtype,
         )
-        with intra_cm:
-            if pad > 0:
-                q = nn_func.pad(q, (0, 0, 0, pad))
-                k = nn_func.pad(k, (0, 0, 0, pad))
-                v = nn_func.pad(v, (0, 0, 0, pad))
-                log_a = nn_func.pad(log_a, (0, 0, 0, pad))
-
-            n_chunks = q.shape[2] // c
-            qc = q.view(b, self.n_heads, n_chunks, c, self.head_dim)
-            kc = k.view(b, self.n_heads, n_chunks, c, self.head_dim)
-            vc = v.view(b, self.n_heads, n_chunks, c, self.head_dim)
-            lac = log_a.view(b, self.n_heads, n_chunks, c, self.head_dim)
-
-            # Midpoint-anchored exp(±30) q_scaled @ k_scaled stays fp32 so 7-bit bf16
-            # mantissas never suffer ±exp(16) cancellation; bounded-decay matmuls
-            # (o_intra, kv_chunk) use native bf16 tensor cores when outer autocast is bf16.
-            with torch.amp.autocast(device_type=dev_type, enabled=False):
-                qc_f = qc.float()
-                kc_f = kc.float()
-                g_cum = torch.cumsum(lac, dim=3)
-                g_mid = g_cum[:, :, :, c // 2 : c // 2 + 1, :].detach()
-                q_scaled = qc_f * torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
-                k_scaled = kc_f * torch.exp((g_mid - g_cum).clamp(-30.0, 30.0))
-                attn_intra = torch.matmul(q_scaled, k_scaled.transpose(-2, -1))
-                tril_mask = cast(torch.Tensor, self._tril_mask)
-                attn_intra = attn_intra.masked_fill(~tril_mask, 0.0)
-                g_end = g_cum[:, :, :, -1, :]
-                k_decay = kc_f * torch.exp(
-                    (g_end.unsqueeze(3) - g_cum).clamp(min=-60.0)
-                )
-                q_decay_f = qc_f * torch.exp(g_cum.clamp(min=-60.0))
-
-            o_intra = torch.matmul(attn_intra.to(compute_dtype), vc)
-            kv_chunk = torch.matmul(k_decay.to(compute_dtype).transpose(-2, -1), vc)
-
-        with torch.amp.autocast(device_type=dev_type, enabled=False):
-            # Parallel 1-matmul inter-chunk state scan (max tensor rank 5, zero loops):
-            # state_t = sum_{j < t} exp(sum_{m=j+1}^{t-1} g_end_m) * kv_j
-            log_d = torch.cumsum(g_end.clamp(min=-60.0), dim=2)
-            log_d_k = log_d.permute(0, 1, 3, 2)
-            log_d_prev = nn_func.pad(log_d_k[:, :, :, :-1], (1, 0))
-            diff = log_d_prev.unsqueeze(-1) - log_d_k.unsqueeze(-2)
-            inter_tril = torch.tril(
-                torch.ones((n_chunks, n_chunks), device=x.device, dtype=torch.bool),
-                diagonal=-1,
-            )
-            decay_mat = torch.where(
-                inter_tril, torch.exp(diff.clamp(min=-60.0, max=0.0)), 0.0
-            )
-            kv_p = kv_chunk.float().permute(0, 1, 3, 2, 4)
-            states = (
-                torch.matmul(decay_mat.to(compute_dtype), kv_p.to(compute_dtype))
-                .float()
-                .permute(0, 1, 3, 2, 4)
-            )
-            o_inter = torch.matmul(q_decay_f, states)
-            o = (o_intra.float() + o_inter).reshape(
-                b, self.n_heads, n_chunks * c, self.head_dim
-            )[:, :, :seq_len, :]
         return self._finish_output(o, x)
+
+
+def _chunked_gla_scan(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    log_a: torch.Tensor,
+    *,
+    seq_len: int,
+    chunk_size: int,
+    n_heads: int,
+    head_dim: int,
+    tril_mask: torch.Tensor,
+    dev_type: str,
+    is_fp16: bool,
+    compute_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Run midpoint-anchored chunked parallel GLA scan on ``(B, H_eff, L, D_h)``."""
+    b = int(q.shape[0])
+    c = int(chunk_size)
+    pad = (c - (seq_len % c)) % c
+    # Disable autocast only for fp16 (to prevent exp(±30) overflow), allowing native
+    # bf16 tensor-core intra-chunk matmuls while keeping inter-chunk state scan in fp32.
+    intra_cm = (
+        torch.amp.autocast(device_type=dev_type, enabled=False)
+        if is_fp16
+        else contextlib.nullcontext()
+    )
+    with intra_cm:
+        if pad > 0:
+            q = nn_func.pad(q, (0, 0, 0, pad))
+            k = nn_func.pad(k, (0, 0, 0, pad))
+            v = nn_func.pad(v, (0, 0, 0, pad))
+            log_a = nn_func.pad(log_a, (0, 0, 0, pad))
+
+        n_chunks = q.shape[2] // c
+        qc = q.view(b, n_heads, n_chunks, c, head_dim)
+        kc = k.view(b, n_heads, n_chunks, c, head_dim)
+        vc = v.view(b, n_heads, n_chunks, c, head_dim)
+        lac = log_a.view(b, n_heads, n_chunks, c, head_dim)
+
+        # Midpoint-anchored exp(±30) q_scaled @ k_scaled stays fp32 so 7-bit bf16
+        # mantissas never suffer ±exp(16) cancellation; bounded-decay matmuls
+        # (o_intra, kv_chunk) use native bf16 tensor cores when outer autocast is bf16.
+        with torch.amp.autocast(device_type=dev_type, enabled=False):
+            qc_f = qc.float()
+            kc_f = kc.float()
+            g_cum = torch.cumsum(lac, dim=3)
+            g_mid = g_cum[:, :, :, c // 2 : c // 2 + 1, :].detach()
+            q_scaled = qc_f * torch.exp((g_cum - g_mid).clamp(-30.0, 30.0))
+            k_scaled = kc_f * torch.exp((g_mid - g_cum).clamp(-30.0, 30.0))
+            attn_intra = torch.matmul(q_scaled, k_scaled.transpose(-2, -1))
+            attn_intra = attn_intra.masked_fill(~tril_mask, 0.0)
+            g_end = g_cum[:, :, :, -1, :]
+            k_decay = kc_f * torch.exp((g_end.unsqueeze(3) - g_cum).clamp(min=-60.0))
+            q_decay_f = qc_f * torch.exp(g_cum.clamp(min=-60.0))
+
+        o_intra = torch.matmul(attn_intra.to(compute_dtype), vc)
+        kv_chunk = torch.matmul(k_decay.to(compute_dtype).transpose(-2, -1), vc)
+
+    with torch.amp.autocast(device_type=dev_type, enabled=False):
+        # Parallel 1-matmul inter-chunk state scan (max tensor rank 5, zero loops):
+        # state_t = sum_{j < t} exp(sum_{m=j+1}^{t-1} g_end_m) * kv_j
+        log_d = torch.cumsum(g_end.clamp(min=-60.0), dim=2)
+        log_d_k = log_d.permute(0, 1, 3, 2)
+        log_d_prev = nn_func.pad(log_d_k[:, :, :, :-1], (1, 0))
+        diff = log_d_prev.unsqueeze(-1) - log_d_k.unsqueeze(-2)
+        inter_tril = torch.tril(
+            torch.ones((n_chunks, n_chunks), device=q.device, dtype=torch.bool),
+            diagonal=-1,
+        )
+        decay_mat = torch.where(
+            inter_tril, torch.exp(diff.clamp(min=-60.0, max=0.0)), 0.0
+        )
+        kv_p = kv_chunk.float().permute(0, 1, 3, 2, 4)
+        states = (
+            torch.matmul(decay_mat.to(compute_dtype), kv_p.to(compute_dtype))
+            .float()
+            .permute(0, 1, 3, 2, 4)
+        )
+        o_inter = torch.matmul(q_decay_f, states)
+        return (o_intra.float() + o_inter).reshape(b, n_heads, n_chunks * c, head_dim)[
+            :, :, :seq_len, :
+        ]
+
+
+def bidirectional_chunked_gla_forward(
+    gla_fwd: ChunkedGatedLinearAttention,
+    gla_bwd: ChunkedGatedLinearAttention,
+    x: torch.Tensor,
+    *,
+    valid_mask: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run paired forward/reverse GLA scans packed into one ``2 * H`` scan.
+
+    Preserves exact per-direction weights and LayerNorm/output projections while
+    halving chunked GLA scan kernel/XLA op launches compared to invoking
+    ``gla_fwd`` and ``gla_bwd`` separately.
+
+    Args:
+        gla_fwd: Forward-direction :class:`ChunkedGatedLinearAttention`.
+        gla_bwd: Reverse-direction :class:`ChunkedGatedLinearAttention`.
+        x: Input sequence ``(B, L, D)``.
+        valid_mask: Optional boolean mask ``(B, L)``.
+
+    Returns:
+        Tuple ``(fwd_out, bwd_out)`` both in forward sequence order ``(B, L, D)``.
+    """
+    _, seq_len, _ = x.shape
+    if seq_len == 0:
+        return x, x
+    bwd_in = torch.flip(x, dims=[1])
+    m_rev = torch.flip(valid_mask, dims=[1]) if valid_mask is not None else None
+    if (
+        gla_fwd.chunk_size != gla_bwd.chunk_size
+        or gla_fwd.n_heads != gla_bwd.n_heads
+        or gla_fwd.head_dim != gla_bwd.head_dim
+    ):
+        return (
+            gla_fwd(x, valid_mask=valid_mask),
+            torch.flip(gla_bwd(bwd_in, valid_mask=m_rev), dims=[1]),
+        )
+
+    dev_type, is_fp16, compute_dtype = gla_fwd._resolve_scan_mode(x)
+    qf, kf, vf, la_f = gla_fwd._prep(x, valid_mask=valid_mask, qkv_dtype=compute_dtype)
+    qb, kb, vb, la_b = gla_bwd._prep(bwd_in, valid_mask=m_rev, qkv_dtype=compute_dtype)
+    o_pack = _chunked_gla_scan(
+        torch.cat([qf, qb], dim=1),
+        torch.cat([kf, kb], dim=1),
+        torch.cat([vf, vb], dim=1),
+        torch.cat([la_f, la_b], dim=1),
+        seq_len=seq_len,
+        chunk_size=gla_fwd.chunk_size,
+        n_heads=2 * gla_fwd.n_heads,
+        head_dim=gla_fwd.head_dim,
+        tril_mask=cast(torch.Tensor, gla_fwd._tril_mask),
+        dev_type=dev_type,
+        is_fp16=is_fp16,
+        compute_dtype=compute_dtype,
+    )
+    o_f, o_b = o_pack.split(gla_fwd.n_heads, dim=1)
+    fwd_out = gla_fwd._finish_output(o_f, x)
+    bwd_out = torch.flip(gla_bwd._finish_output(o_b, bwd_in), dims=[1])
+    return fwd_out, bwd_out
 
 
 class _LocalCausalAttention(nn.Module):

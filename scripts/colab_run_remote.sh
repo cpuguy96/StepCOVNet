@@ -546,6 +546,7 @@ env["PYTHONUNBUFFERED"] = "1"
 if os.environ.get("TPU_ACCELERATOR_TYPE", "").strip() or os.environ.get("PJRT_DEVICE", "").strip() == "TPU":
     os.makedirs("/content/xla_cache", exist_ok=True)
     env.setdefault("XLA_PERSISTENT_CACHE_PATH", "/content/xla_cache")
+    env.setdefault("TORCH_TPU_DEFER_AND_FUSE", "1")
 
 log_path = run_dir / "train.log"
 rc = 1

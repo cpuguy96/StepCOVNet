@@ -79,6 +79,9 @@ def is_native_tpu_available() -> bool:
         ``True`` if the native ``tpu`` backend is available.
     """
     if not hasattr(torch, "tpu") and importlib.util.find_spec("torch_tpu") is not None:
+        # Enable TorchTPU DeferAndFuse for eager ops outside torch.compile graphs
+        # before torch_tpu initializes, unless the caller overrides it.
+        os.environ.setdefault("TORCH_TPU_DEFER_AND_FUSE", "1")
         try:
             __import__("torch_tpu")
         except Exception:  # noqa: BLE001

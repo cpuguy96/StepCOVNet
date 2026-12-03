@@ -101,6 +101,78 @@ class ParallelGlaParityTest(unittest.TestCase):
             )
         )
 
+    def test_bidirectional_chunked_gla_forward_parity_and_backward(self) -> None:
+        torch.manual_seed(41)
+        for chunk_size in (16, 32):
+            gla_fwd = gla_model.ChunkedGatedLinearAttention(
+                d_model=32, n_heads=2, chunk_size=chunk_size, dropout=0.0
+            ).eval()
+            gla_bwd = gla_model.ChunkedGatedLinearAttention(
+                d_model=32, n_heads=2, chunk_size=chunk_size, dropout=0.0
+            ).eval()
+            for seq_len in (0, 1, 15, 70):
+                with self.subTest(chunk_size=chunk_size, seq_len=seq_len):
+                    x = torch.randn(2, seq_len, 32, dtype=torch.float32)
+                    mask = torch.ones((2, seq_len), dtype=torch.bool)
+                    if seq_len > 3:
+                        mask[1, seq_len - 2 :] = False
+                    with torch.no_grad():
+                        f_pack, b_pack = gla_model.bidirectional_chunked_gla_forward(
+                            gla_fwd, gla_bwd, x, valid_mask=mask
+                        )
+                        f_ref = gla_fwd(x, valid_mask=mask)
+                        b_ref = torch.flip(
+                            gla_bwd(
+                                torch.flip(x, dims=[1]),
+                                valid_mask=torch.flip(mask, dims=[1]),
+                            ),
+                            dims=[1],
+                        )
+                    self.assertLess(
+                        float((f_pack - f_ref).abs().max().item()) if seq_len else 0.0,
+                        1e-5,
+                    )
+                    self.assertLess(
+                        float((b_pack - b_ref).abs().max().item()) if seq_len else 0.0,
+                        1e-5,
+                    )
+
+        # Backward gradient parity vs separate forward+reverse scans.
+        gla_fwd_p = gla_model.ChunkedGatedLinearAttention(
+            d_model=32, n_heads=2, chunk_size=16, dropout=0.0
+        )
+        gla_bwd_p = gla_model.ChunkedGatedLinearAttention(
+            d_model=32, n_heads=2, chunk_size=16, dropout=0.0
+        )
+        gla_fwd_r = copy.deepcopy(gla_fwd_p)
+        gla_bwd_r = copy.deepcopy(gla_bwd_p)
+        x_p = torch.randn(2, 48, 32, dtype=torch.float32, requires_grad=True)
+        x_r = x_p.detach().clone().requires_grad_(True)
+        m = torch.ones((2, 48), dtype=torch.bool)
+        m[0, 40:] = False
+
+        fp, bp = gla_model.bidirectional_chunked_gla_forward(
+            gla_fwd_p, gla_bwd_p, x_p, valid_mask=m
+        )
+        (0.5 * (fp + bp)).square().mean().backward()
+
+        fr = gla_fwd_r(x_r, valid_mask=m)
+        br = torch.flip(
+            gla_bwd_r(torch.flip(x_r, dims=[1]), valid_mask=torch.flip(m, dims=[1])),
+            dims=[1],
+        )
+        (0.5 * (fr + br)).square().mean().backward()
+
+        assert x_p.grad is not None and x_r.grad is not None
+        self.assertLess(float((x_p.grad - x_r.grad).abs().max().item()), 1e-5)
+        for (_, pp), (_, pr) in zip(
+            list(gla_fwd_p.named_parameters()) + list(gla_bwd_p.named_parameters()),
+            list(gla_fwd_r.named_parameters()) + list(gla_bwd_r.named_parameters()),
+            strict=True,
+        ):
+            assert pp.grad is not None and pr.grad is not None
+            self.assertLess(float((pp.grad - pr.grad).abs().max().item()), 1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()
