@@ -134,6 +134,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             split="val",
             device="cpu",
             include_freerun=False,
+            logits_cache_dir=self._logits_cache_dir,
         )
         rep_explicit = eval_selection_ensemble.evaluate_selection_ensemble(
             ckpt_paths,
@@ -142,6 +143,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             split="val",
             device="cpu",
             include_freerun=False,
+            logits_cache_dir=self._logits_cache_dir,
             meta_router_note_kind=False,
             meta_router_cal_prob=False,
             meta_router_prob_temp_alpha=0.0,
@@ -1195,13 +1197,13 @@ class EnsemblePostprocTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "pr17_cli.json"
             fast_cal_hgb = functools.partial(
-                eval_selection_ensemble._score_cand_stacker_hgb_cal_oof,
+                eval_selection_ensemble._fit_single_cal_hgb_oof,
                 n_rounds=1,
-                max_iter=3,
+                max_iter=2,
             )
             with mock.patch.object(
                 eval_selection_ensemble,
-                "_score_cand_stacker_hgb_cal_oof",
+                "_fit_single_cal_hgb_oof",
                 fast_cal_hgb,
             ):
                 rc = eval_selection_ensemble.main(
@@ -1664,7 +1666,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_mlp_hidden=64,
             cand_mlp_epochs=1,
             cand_mlp_cosine=True,
-            cand_hgb_mode="dual_cal",
+            cand_hgb_mode="sqrth_cal",
             cand_hgb_n_rounds=1,
             cand_hgb_max_iter=2,
             seed=42,
@@ -1682,7 +1684,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_mlp_hidden=64,
             cand_mlp_epochs=1,
             cand_mlp_cosine=True,
-            cand_hgb_mode="dual_cal",
+            cand_hgb_mode="sqrth_cal",
             cand_hgb_n_rounds=1,
             cand_hgb_max_iter=2,
             seed=42,
@@ -1744,7 +1746,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_mlp_hidden=64,
             cand_mlp_epochs=1,
             cand_mlp_cosine=True,
-            cand_hgb_mode="dual_cal",
+            cand_hgb_mode="sqrth_cal",
             cand_hgb_n_rounds=1,
             cand_hgb_max_iter=2,
             seed=42,
@@ -1757,13 +1759,13 @@ class EnsemblePostprocTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "pr28_cli.json"
             fast_cal_hgb = functools.partial(
-                eval_selection_ensemble._score_cand_stacker_hgb_cal_oof,
+                eval_selection_ensemble._fit_single_cal_hgb_oof,
                 n_rounds=1,
                 max_iter=2,
             )
             with mock.patch.object(
                 eval_selection_ensemble,
-                "_score_cand_stacker_hgb_cal_oof",
+                "_fit_single_cal_hgb_oof",
                 fast_cal_hgb,
             ):
                 rc = eval_selection_ensemble.main(
@@ -1970,7 +1972,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_v3=True,
             model_families=model_families,
             cand_mlp_epochs=1,
-            cand_hgb_mode="dual_cal",
+            cand_hgb_mode="sqrth_cal",
             cand_hgb_n_rounds=1,
             cand_hgb_max_iter=2,
             seed=42,
@@ -1986,7 +1988,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             cand_slsqp_heads=False,
             model_families=model_families,
             cand_mlp_epochs=1,
-            cand_hgb_mode="dual_cal",
+            cand_hgb_mode="sqrth_cal",
             cand_hgb_n_rounds=1,
             cand_hgb_max_iter=2,
             seed=42,

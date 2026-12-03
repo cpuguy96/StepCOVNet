@@ -592,7 +592,8 @@ def cache_selection_teacher_logits(
             for ch in m_charts:
                 ch._aux_cache.clear()
         del per_chart_logits, mdl
-        gc.collect()
+        if target_device.type != "cpu" or len(m_charts) >= 16:
+            gc.collect()
         if target_device.type == "cuda":
             torch.cuda.empty_cache()
 

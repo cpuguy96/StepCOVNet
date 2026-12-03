@@ -1026,7 +1026,8 @@ def main(argv: list[str] | None = None) -> int:
                         active_eval_model = None
                         active_model = None
                         active_exp_fp = None
-                        gc.collect()
+                        if device.type != "cpu" or len(ckpt_list) >= 8:
+                            gc.collect()
                         if device.type == "cuda":
                             torch.cuda.empty_cache()
                     runtime.prepare_model_for_tpu(model, device)
@@ -1078,7 +1079,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if active_eval_model is not None or active_model is not None:
             del active_eval_model, active_model
-            gc.collect()
+            if device.type != "cpu" or len(ckpt_list) >= 8:
+                gc.collect()
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 

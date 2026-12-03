@@ -19,6 +19,7 @@ import gc
 import hashlib
 import json
 import math
+import os
 import pathlib
 from collections.abc import Callable, Sequence
 from typing import Any, cast
@@ -2465,7 +2466,8 @@ def _score_cand_stacker_hgb_oof(
         )
         out_lp_all[va_idx] = lp_t.numpy()
         del x_tr_flat, x_va_flat, y_oh, f_tr, f_va_delta, lp_t
-        gc.collect()
+        if n_tot >= 4096:
+            gc.collect()
 
     assert out_lp_all.shape[0] == n_tot
     return out_lp_all
@@ -2500,8 +2502,11 @@ def _fit_cand_hgb_fast_delta(
     row_tr = np.arange(n_tr)
     eff_min_leaf = max(8, min(int(min_samples_leaf), max(8, x_tr_flat.shape[0] // 32)))
 
+    _omp_env = os.environ.get("OMP_NUM_THREADS", "").strip()
+    _omp_cap = int(_omp_env) if _omp_env.isdigit() and int(_omp_env) > 0 else 4
+    _hgb_threads = 1 if x_tr_flat.shape[0] < 4096 else min(4, _omp_cap)
     tp_ctx = (
-        threadpool_limits(limits=4)
+        threadpool_limits(limits=_hgb_threads)
         if threadpool_limits is not None
         else contextlib.nullcontext()
     )
@@ -2680,7 +2685,8 @@ def _fit_single_cal_hgb_oof(
         )
         out_lp_all[va_pos] = lp_t.numpy()
         del d_va, lp_t, x_tr_fold, x_va_fold
-        gc.collect()
+        if n_tot >= 4096:
+            gc.collect()
 
     assert out_lp_all.shape[0] == n_tot
     return out_lp_all
@@ -3098,43 +3104,65 @@ def _score_cand_seq_neural_oof(
                 opt, T_max=eff_epochs, eta_min=3e-4
             )
             mdl.train()
+            prebuilt_batches: list[
+                tuple[
+                    torch.Tensor,
+                    torch.Tensor,
+                    torch.Tensor,
+                    torch.Tensor,
+                    torch.Tensor | None,
+                ]
+                | None
+            ] = []
+            for b_list in chart_batches:
+                bsz = len(b_list)
+                t_max = max(s1 - s0 for _, s0, s1 in b_list)
+                b_base = np.zeros((bsz, t_max, k_val), dtype=np.float32)
+                b_cand = np.zeros((bsz, t_max, k_val, n_cand_feats), dtype=np.float32)
+                b_step = np.zeros((bsz, t_max, n_step_feats), dtype=np.float32)
+                b_tgt = np.full((bsz, t_max), -100, dtype=np.int64)
+                b_valid = (
+                    np.ones((bsz, t_max, k_val), dtype=bool)
+                    if cand_valid_all is not None
+                    else None
+                )
+                for r_i, (_, s0, s1) in enumerate(b_list):
+                    ln = s1 - s0
+                    b_base[r_i, :ln] = cand_all_fold[s0:s1, :, 0]
+                    b_cand[r_i, :ln] = (cand_all_fold[s0:s1, :, 1:] - mu_xf) / sd_xf
+                    b_step[r_i, :ln] = (step_ctx[s0:s1] - mu_sc) / sd_sc
+                    row_tgt = np.where(has_gt[s0:s1], gt_k[s0:s1], -100)
+                    b_tgt[r_i, :ln] = row_tgt
+                    if b_valid is not None and cand_valid_all is not None:
+                        b_valid[r_i, :ln] = cand_valid_all[s0:s1]
+                b_tgt_t = torch.from_numpy(b_tgt)
+                if not torch.any(b_tgt_t != -100):
+                    prebuilt_batches.append(None)
+                    continue
+                prebuilt_batches.append(
+                    (
+                        torch.from_numpy(b_base),
+                        torch.from_numpy(b_cand),
+                        torch.from_numpy(b_step),
+                        b_tgt_t,
+                        torch.from_numpy(b_valid) if b_valid is not None else None,
+                    )
+                )
+
             for ep in range(eff_epochs):
                 rng_ep = np.random.default_rng(int(seed) + fold_idx * 50 + ep)
-                b_order = rng_ep.permutation(len(chart_batches))
+                b_order = rng_ep.permutation(len(prebuilt_batches))
                 for b_idx in b_order:
-                    b_list = chart_batches[int(b_idx)]
-                    bsz = len(b_list)
-                    t_max = max(s1 - s0 for _, s0, s1 in b_list)
-                    b_base = np.zeros((bsz, t_max, k_val), dtype=np.float32)
-                    b_cand = np.zeros(
-                        (bsz, t_max, k_val, n_cand_feats), dtype=np.float32
-                    )
-                    b_step = np.zeros((bsz, t_max, n_step_feats), dtype=np.float32)
-                    b_tgt = np.full((bsz, t_max), -100, dtype=np.int64)
-                    b_valid = (
-                        np.ones((bsz, t_max, k_val), dtype=bool)
-                        if cand_valid_all is not None
-                        else None
-                    )
-                    for r_i, (_, s0, s1) in enumerate(b_list):
-                        ln = s1 - s0
-                        b_base[r_i, :ln] = cand_all_fold[s0:s1, :, 0]
-                        b_cand[r_i, :ln] = (cand_all_fold[s0:s1, :, 1:] - mu_xf) / sd_xf
-                        b_step[r_i, :ln] = (step_ctx[s0:s1] - mu_sc) / sd_sc
-                        row_tgt = np.where(has_gt[s0:s1], gt_k[s0:s1], -100)
-                        b_tgt[r_i, :ln] = row_tgt
-                        if b_valid is not None and cand_valid_all is not None:
-                            b_valid[r_i, :ln] = cand_valid_all[s0:s1]
-                    t_tgt = torch.from_numpy(b_tgt).to(target_device)
-                    if not torch.any(t_tgt != -100):
+                    batch_t = prebuilt_batches[int(b_idx)]
+                    if batch_t is None:
                         continue
-                    t_base = torch.from_numpy(b_base).to(target_device)
-                    t_cand = torch.from_numpy(b_cand).to(target_device)
-                    t_step = torch.from_numpy(b_step).to(target_device)
+                    b_base_t, b_cand_t, b_step_t, b_tgt_t, b_valid_t = batch_t
+                    t_base = b_base_t.to(target_device)
+                    t_cand = b_cand_t.to(target_device)
+                    t_step = b_step_t.to(target_device)
+                    t_tgt = b_tgt_t.to(target_device)
                     t_valid = (
-                        torch.from_numpy(b_valid).to(target_device)
-                        if b_valid is not None
-                        else None
+                        b_valid_t.to(target_device) if b_valid_t is not None else None
                     )
                     opt.zero_grad()
                     logits = mdl(t_base, t_cand, t_step, cand_valid_mask=t_valid)
@@ -3147,6 +3175,7 @@ def _score_cand_seq_neural_oof(
                     torch.nn.utils.clip_grad_norm_(mdl.parameters(), 1.0)
                     opt.step()
                 sched.step()
+            del prebuilt_batches
 
             mdl.eval()
             alpha_f = float(mdl.alpha.item())
@@ -5614,7 +5643,8 @@ def evaluate_selection_ensemble(
             )
             if loaded is None:
                 del mdl_m
-                gc.collect()
+                if target_device.type != "cpu" or len(charts_m) >= 16:
+                    gc.collect()
                 if target_device.type == "cuda":
                     torch.cuda.empty_cache()
 

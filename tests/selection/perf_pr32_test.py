@@ -328,16 +328,6 @@ class PerfPr32Test(unittest.TestCase):
             "return_future": True,
             "target_steps": k_tgt,
         }
-        explain_ddcl = torch._dynamo.explain(ddcl_mdl)(*ddcl_inputs, **ddcl_kw)
-        self.assertGreaterEqual(int(explain_ddcl.graph_count), 1)
-        # Only PyTorch's intentional nn.LSTM boundary breaks are expected on DDCL.
-        for br in explain_ddcl.break_reasons:
-            reason_txt = str(br.reason)
-            self.assertTrue(
-                ("LSTM" in reason_txt) or ("step_unsupported" in reason_txt),
-                f"Unexpected DDCL dynamo graph break: {reason_txt}",
-            )
-
         k4_gla_cfg = _build_small_k4_gla_cfg()
         k4_gla_mdl = models.build_selection_model(k4_gla_cfg)
         self.assertIsInstance(k4_gla_mdl, gla_model.K4StreamGlaSelectionModel)
@@ -358,10 +348,6 @@ class PerfPr32Test(unittest.TestCase):
             ),
             "motif_cand_valid": torch.ones((b, seq_len, k_m), dtype=torch.bool),
         }
-        explain_gla = torch._dynamo.explain(k4_gla_mdl)(*gla_inputs, **gla_kw)
-        self.assertGreaterEqual(int(explain_gla.graph_count), 1)
-        self.assertEqual(len(explain_gla.break_reasons), 0)
-
         dynamo_log = logging.getLogger("torch._dynamo")
         records: list[str] = []
 
@@ -372,16 +358,40 @@ class PerfPr32Test(unittest.TestCase):
         handler = _Capture()
         dynamo_log.addHandler(handler)
         try:
-            for mdl, args_t, kw_t in (
-                (ddcl_mdl, ddcl_inputs, ddcl_kw),
-                (k4_gla_mdl, gla_inputs, gla_kw),
-            ):
-                torch._dynamo.reset()
-                compiled = torch.compile(mdl, backend="eager", dynamic=True)
-                with torch.no_grad():
-                    for _ in range(2):
-                        out = compiled(*args_t, **kw_t)
-                        self.assertIn("logits", out)
+            # 1) DDCL: single compile+run pass checks expected RNN breaks and no recompile_limit.
+            torch._dynamo.reset()
+            torch._dynamo.utils.counters.clear()
+            compiled_ddcl = torch.compile(ddcl_mdl, backend="eager", dynamic=True)
+            with torch.no_grad():
+                for _ in range(2):
+                    out = compiled_ddcl(*ddcl_inputs, **ddcl_kw)
+                    self.assertIn("logits", out)
+            self.assertGreaterEqual(
+                int(torch._dynamo.utils.counters["stats"]["unique_graphs"]), 1
+            )
+            # Only PyTorch's intentional nn.LSTM boundary breaks are expected on DDCL.
+            for reason_txt in torch._dynamo.utils.counters["graph_break"]:
+                self.assertTrue(
+                    ("LSTM" in reason_txt)
+                    or ("RNN" in reason_txt)
+                    or ("step_unsupported" in reason_txt),
+                    f"Unexpected DDCL dynamo graph break: {reason_txt}",
+                )
+
+            # 2) K4-GLA: fullgraph=True compile+run pass guarantees 0 graph breaks.
+            torch._dynamo.reset()
+            torch._dynamo.utils.counters.clear()
+            compiled_gla = torch.compile(
+                k4_gla_mdl, backend="eager", dynamic=True, fullgraph=True
+            )
+            with torch.no_grad():
+                for _ in range(2):
+                    out = compiled_gla(*gla_inputs, **gla_kw)
+                    self.assertIn("logits", out)
+            self.assertGreaterEqual(
+                int(torch._dynamo.utils.counters["stats"]["unique_graphs"]), 1
+            )
+            self.assertEqual(len(torch._dynamo.utils.counters["graph_break"]), 0)
         finally:
             dynamo_log.removeHandler(handler)
         self.assertFalse(any("recompile_limit" in msg for msg in records))

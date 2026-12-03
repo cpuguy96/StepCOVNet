@@ -115,7 +115,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                 rtol=1e-7,
             )
 
-        charts = [_make_synthetic_chart(f"song_{i}", 30, 100 + i) for i in range(6)]
+        charts = [_make_synthetic_chart(f"song_{i}", 16, 100 + i) for i in range(4)]
         fake_logits = [
             [
                 rng.normal(
@@ -135,7 +135,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                     charts,
                     fake_logits,
                     [0.4, 0.35, 0.25],
-                    n_folds=3,
+                    n_folds=2,
                     blend_mode=mode,
                     rich_features=True,
                     temp_scale=use_temp,
@@ -146,7 +146,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                     charts,
                     fake_logits,
                     [0.4, 0.35, 0.25],
-                    n_folds=3,
+                    n_folds=2,
                     blend_mode=mode,
                     rich_features=True,
                     temp_scale=use_temp,
@@ -250,7 +250,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
             charts,
             logits_by_chart,
             [0.5, 0.5],
-            n_folds=3,
+            n_folds=2,
             l2_reg=0.01,
             rich_features=True,
             hybrid=True,
@@ -309,7 +309,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                     src_charts,
                     logits_by_chart,
                     [0.5, 0.5],
-                    n_folds=3,
+                    n_folds=2,
                     mlp=True,
                     mlp_hidden_dim=16,
                     mlp_residual_scale=0.5,

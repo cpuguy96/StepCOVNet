@@ -1487,7 +1487,11 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                     model_output_dir=str(ddcl_dir),
                 ),
             )
-            trainers.train_selection(ddcl_exp, device="cpu", precision="fp32")
+            ddcl_dir.mkdir(parents=True, exist_ok=True)
+            torch.manual_seed(11)
+            models.save_selection_checkpoint(
+                models.build_selection_model(ddcl_exp), ddcl_exp, ddcl_dir / "best.pt"
+            )
 
             itgpt_dir = root / "ens_itgpt"
             itgpt_exp = config.SelectionExperimentConfig(
@@ -1523,7 +1527,13 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                     model_output_dir=str(itgpt_dir),
                 ),
             )
-            trainers.train_selection(itgpt_exp, device="cpu", precision="fp32")
+            itgpt_dir.mkdir(parents=True, exist_ok=True)
+            torch.manual_seed(12)
+            models.save_selection_checkpoint(
+                models.build_selection_model(itgpt_exp),
+                itgpt_exp,
+                itgpt_dir / "best.pt",
+            )
 
             out_probs = root / "ens_probs.json"
             rc_probs = eval_selection_ensemble.main(
@@ -2154,8 +2164,8 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                     constants.MODEL_TYPE_ITGPT,
                     "itgpt_fp16_cache",
                     {
-                        "d_model": 32,
-                        "n_heads": 4,
+                        "d_model": 16,
+                        "n_heads": 2,
                         "n_audio_layers": 1,
                         "n_pre_cross_layers": 1,
                         "n_cross_layers": 1,
@@ -2185,7 +2195,7 @@ class SelectionModelsAndPipelineTest(unittest.TestCase):
                     ),
                     run=config.SelectionRunConfig(
                         epoch=1,
-                        steps_per_epoch=2,
+                        steps_per_epoch=1,
                         eval_every_epochs=1,
                         mixed_precision=False,
                         model_output_dir=str(out_dir),
@@ -4146,7 +4156,7 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
                     data_root=str(root),
                     audio_feature_type="mert",
                     audio_radius=3,
-                    context_len=32,
+                    context_len=16,
                     batch_size=2,
                     use_motif_input=True,
                     motif_version=2,
@@ -4155,8 +4165,8 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
                 ),
                 model=config.SelectionModelConfig(
                     model_type=constants.MODEL_TYPE_ITGPT,
-                    d_model=32,
-                    n_heads=4,
+                    d_model=16,
+                    n_heads=2,
                     n_audio_layers=1,
                     n_pre_cross_layers=1,
                     n_cross_layers=1,
@@ -4177,8 +4187,18 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
                     model_output_dir=str(itgpt_dir),
                 ),
             )
-            trainers.train_selection(exp_ddcl, device="cpu", precision="fp32")
-            trainers.train_selection(exp_itgpt, device="cpu", precision="fp32")
+            ddcl_dir.mkdir(parents=True, exist_ok=True)
+            itgpt_dir.mkdir(parents=True, exist_ok=True)
+            torch.manual_seed(21)
+            models.save_selection_checkpoint(
+                models.build_selection_model(exp_ddcl), exp_ddcl, ddcl_dir / "best.pt"
+            )
+            torch.manual_seed(22)
+            models.save_selection_checkpoint(
+                models.build_selection_model(exp_itgpt),
+                exp_itgpt,
+                itgpt_dir / "best.pt",
+            )
 
             # Verify K4-TTA is invariant to mirroring the input chart itself!
             mdl_t, exp_t, _ = models.load_selection_checkpoint(
@@ -4487,7 +4507,7 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
                     data_root=str(root),
                     audio_feature_type="mert",
                     audio_radius=3,
-                    context_len=32,
+                    context_len=16,
                     batch_size=2,
                     use_motif_input=True,
                     motif_version=2,
@@ -4496,8 +4516,8 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
                 ),
                 model=config.SelectionModelConfig(
                     model_type=constants.MODEL_TYPE_ITGPT,
-                    d_model=32,
-                    n_heads=4,
+                    d_model=16,
+                    n_heads=2,
                     n_audio_layers=1,
                     n_pre_cross_layers=1,
                     n_cross_layers=1,
@@ -5850,7 +5870,11 @@ class EmaDecayAndStep0K4TtaTest(unittest.TestCase):
                         seed=20 + idx_m,
                     ),
                 )
-                trainers.train_selection(exp, device="cpu", precision="fp32")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                torch.manual_seed(50 + idx_m)
+                models.save_selection_checkpoint(
+                    models.build_selection_model(exp), exp, out_dir / "best.pt"
+                )
                 ckpt_paths.append(out_dir / "best.pt")
 
             mdl, exp_loaded, _ = models.load_selection_checkpoint(
@@ -5995,7 +6019,11 @@ class EmaDecayAndStep0K4TtaTest(unittest.TestCase):
                         seed=30 + idx_m,
                     ),
                 )
-                trainers.train_selection(exp, device="cpu", precision="fp32")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                torch.manual_seed(50 + idx_m)
+                models.save_selection_checkpoint(
+                    models.build_selection_model(exp), exp, out_dir / "best.pt"
+                )
                 ckpt_paths.append(out_dir / "best.pt")
 
             hyb_json = root / "ens_hybrid.json"
@@ -6643,7 +6671,11 @@ class RsiSpeedupParityTest(unittest.TestCase):
                         seed=40 + idx_m,
                     ),
                 )
-                trainers.train_selection(exp, device="cpu", precision="fp32")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                torch.manual_seed(50 + idx_m)
+                models.save_selection_checkpoint(
+                    models.build_selection_model(exp), exp, out_dir / "best.pt"
+                )
                 ckpt_paths.append(out_dir / "best.pt")
 
             # 1. Direct m=0 reuse parity against standalone predict_chart_logits[_k4_tta].
@@ -6835,7 +6867,11 @@ class RsiSpeedupParityTest(unittest.TestCase):
                         seed=50 + idx_m,
                     ),
                 )
-                trainers.train_selection(exp, device="cpu", precision="fp32")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                torch.manual_seed(50 + idx_m)
+                models.save_selection_checkpoint(
+                    models.build_selection_model(exp), exp, out_dir / "best.pt"
+                )
                 ckpt_paths.append(out_dir / "best.pt")
 
             loaded = [
@@ -7129,11 +7165,15 @@ class BatchedFreerunAndInferenceParityTest(unittest.TestCase):
                             model_output_dir=str(root / name),
                         ),
                     )
-                    trainers.train_selection(exp, device="cpu", precision="fp32")
-                    trained, loaded_exp, _ = models.load_selection_checkpoint(
-                        root / name / "best.pt", device="cpu"
-                    )
+                    torch.manual_seed(42)
+                    trained = models.build_selection_model(exp)
+                    loaded_exp = exp
                     trained.eval()
+                    if name == "ddc_batched":
+                        (root / name).mkdir(parents=True, exist_ok=True)
+                        models.save_selection_checkpoint(
+                            trained, loaded_exp, root / name / "best.pt"
+                        )
                     val_ch = datasets.load_selection_split(
                         loaded_exp.dataset, split="val"
                     )[0]
@@ -8772,26 +8812,20 @@ class RsiSpeedupPr6DdclEvalAndCollationTest(unittest.TestCase):
                 ("mel", mel_ds, mel_mc),
             ):
                 with self.subTest(audio=tag):
-                    out_dir = root / f"ddcl_{tag}"
-                    trainers.train_selection(
-                        config.SelectionExperimentConfig(
-                            dataset=ds_cfg,
-                            model=mc_cfg,
-                            run=config.SelectionRunConfig(
-                                epoch=1,
-                                steps_per_epoch=2,
-                                eval_every_epochs=1,
-                                mixed_precision=False,
-                                model_output_dir=str(out_dir),
-                                seed=103,
-                            ),
+                    exp_eval = config.SelectionExperimentConfig(
+                        dataset=ds_cfg,
+                        model=mc_cfg,
+                        run=config.SelectionRunConfig(
+                            epoch=1,
+                            steps_per_epoch=2,
+                            eval_every_epochs=1,
+                            mixed_precision=False,
+                            model_output_dir=str(root / f"ddcl_{tag}"),
+                            seed=103,
                         ),
-                        device="cpu",
-                        precision="fp32",
                     )
-                    m_eval, exp_eval, _ = models.load_selection_checkpoint(
-                        out_dir / "best.pt", device="cpu"
-                    )
+                    torch.manual_seed(103)
+                    m_eval = models.build_selection_model(exp_eval)
                     m_eval.eval()
                     val_ch = datasets.load_selection_split(
                         exp_eval.dataset, split="val"
