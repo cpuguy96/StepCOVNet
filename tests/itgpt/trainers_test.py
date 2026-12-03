@@ -8,6 +8,8 @@ import json
 import pathlib
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import warnings
 from unittest import mock
@@ -2338,6 +2340,116 @@ class ItgptTrainersTest(unittest.TestCase):
 
         self.assertEqual(observed_loss_checks, 2)
         self.assertEqual(observed_rdrop_checks, 1)
+
+    def test_threaded_prefetch_iter_and_zero_worker_train_placement(self) -> None:
+        produced: list[int] = []
+        second_yield_gate = threading.Event()
+
+        def _slow_source():
+            for idx in range(5):
+                produced.append(idx)
+                yield idx
+                if idx == 2:
+                    second_yield_gate.set()
+
+        prefetch = trainers._ThreadedPrefetchIter(_slow_source(), max_prefetch=2)
+        try:
+            self.assertEqual(next(prefetch), 0)
+            self.assertTrue(second_yield_gate.wait(timeout=2.0))
+            time.sleep(0.05)
+            # With item 0 consumed and max_prefetch=2, at most items 1,2 (+blocked 3) run ahead.
+            self.assertLessEqual(len(produced), 4)
+            remaining = list(prefetch)
+            self.assertEqual(remaining, [1, 2, 3, 4])
+            with self.assertRaises(StopIteration):
+                next(prefetch)
+        finally:
+            prefetch.close()
+        self.assertFalse(prefetch._thread.is_alive())
+
+        # Exception raised in source iterator propagates cleanly to next().
+        def _failing_source():
+            yield 10
+            raise RuntimeError("prefetch boom")
+
+        failing = trainers._ThreadedPrefetchIter(_failing_source(), max_prefetch=1)
+        try:
+            self.assertEqual(next(failing), 10)
+            with self.assertRaisesRegex(RuntimeError, "prefetch boom"):
+                next(failing)
+        finally:
+            failing.close()
+
+        # Early close cleanly terminates daemon prefetcher on infinite iterators.
+        def _infinite_source():
+            idx = 0
+            while True:
+                yield idx
+                idx += 1
+
+        early = trainers._ThreadedPrefetchIter(_infinite_source(), max_prefetch=2)
+        self.assertEqual(next(early), 0)
+        early.close()
+        self.assertFalse(early._thread.is_alive())
+
+        # train_placement wraps train_iter with _ThreadedPrefetchIter when workers == 0.
+        charts = [_synthetic_chart(n_beats=6) for _ in range(2)]
+        report = _mock_report(0.50, 0.55)
+        closed_instances: list[trainers._ThreadedPrefetchIter] = []
+        orig_close = trainers._ThreadedPrefetchIter.close
+
+        def _spy_close(self_pref):
+            closed_instances.append(self_pref)
+            return orig_close(self_pref)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            experiment = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
+                    max_beats=constants.CHUNK_ALIGN,
+                    batch_size=1,
+                ),
+                model=config.ItgptModelConfig(
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=1,
+                    cnn_hidden=4,
+                    dropout_rate=0.0,
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1,
+                    steps_per_epoch=2,
+                    eval_slot_f1_every=1,
+                    model_output_dir=str(pathlib.Path(tmpdir) / "cpu_prefetch"),
+                ),
+            )
+            with (
+                mock.patch.object(
+                    trainers._ThreadedPrefetchIter,
+                    "close",
+                    autospec=True,
+                    side_effect=_spy_close,
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    return_value=charts,
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.evaluate_slot48",
+                    return_value=report,
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.report_as_dict",
+                    side_effect=lambda r, *, weights: {
+                        **r.as_dict(),
+                        "weights": weights,
+                    },
+                ),
+            ):
+                trainers.train_placement(experiment, device="cpu")
+
+        self.assertEqual(len(closed_instances), 1)
+        self.assertFalse(closed_instances[0]._thread.is_alive())
 
 
 if __name__ == "__main__":

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import pathlib
+import queue
 import random
 import shutil
 import sys
+import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -51,6 +53,78 @@ def _unwrap_model(model: nn.Module) -> nn.Module:
         Unwrapped ``nn.Module``.
     """
     return pc.unwrap_model(model)
+
+
+class _ThreadedPrefetchIter(Iterator[Any]):
+    """Zero-fork single-thread daemon prefetcher for ``num_workers == 0`` loaders.
+
+    Overlaps host SSD reads, lazy MERT slicing, and batch collation with
+    accelerator compute while bounding extra queued batches in host RAM.
+    """
+
+    _SENTINEL = object()
+
+    def __init__(self, source: Iterator[Any], *, max_prefetch: int = 2) -> None:
+        if max_prefetch < 1:
+            raise ValueError(f"max_prefetch must be >= 1, got {max_prefetch}")
+        self._source = source
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=int(max_prefetch))
+        self._stop_event = threading.Event()
+        self._closed = False
+        self._thread = threading.Thread(
+            target=self._producer,
+            name="itgpt-batch-prefetch",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _put_item(self, item: Any) -> bool:
+        while not self._stop_event.is_set():
+            try:
+                self._queue.put(item, timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _producer(self) -> None:
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    batch = next(self._source)
+                except StopIteration:
+                    self._put_item((self._SENTINEL, None))
+                    return
+                if not self._put_item((None, batch)):
+                    return
+        except BaseException as exc:
+            self._put_item((self._SENTINEL, exc))
+
+    def __iter__(self) -> _ThreadedPrefetchIter:
+        return self
+
+    def __next__(self) -> Any:
+        if self._closed:
+            raise StopIteration
+        marker, payload = self._queue.get()
+        if marker is self._SENTINEL:
+            self._closed = True
+            if isinstance(payload, BaseException):
+                raise payload
+            raise StopIteration
+        return payload
+
+    def close(self) -> None:
+        """Stop the background prefetcher thread and drain queued batches."""
+        self._closed = True
+        self._stop_event.set()
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=2.0)
 
 
 def save_checkpoint(
@@ -1137,7 +1211,11 @@ def train_placement(
         if rdrop_kl_weight > 0.0:
             rdrop_tail_fn = _compile_tpu_callable(_rdrop_step_tail, target_device)
 
+    prefetch_iter: _ThreadedPrefetchIter | None = None
     try:
+        if train_workers == 0:
+            prefetch_iter = _ThreadedPrefetchIter(train_iter, max_prefetch=2)
+            train_iter = prefetch_iter
         for epoch_idx in range(start_epoch, total_epochs):
             epoch_num = epoch_idx + 1
             last_completed_epoch = epoch_num
@@ -1542,6 +1620,8 @@ def train_placement(
                 )
                 break
     finally:
+        if prefetch_iter is not None:
+            prefetch_iter.close()
         if writer is not None:
             writer.flush()
             writer.close()

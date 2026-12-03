@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -728,6 +729,81 @@ class DdclDatasetsTest(unittest.TestCase):
                     ),
                 ):
                     self.assertIsNone(datasets._resolve_beat_mert_cache_dir())
+
+    def test_lazy_cache_rlock_and_concurrent_ssd_beat_cache_writes(self) -> None:
+        cache = datasets._LazyMertBeatCache(max_songs=2)
+        self.assertIsInstance(cache._lock, type(threading.RLock()))
+        with cache._lock:
+            val = cache.get_or_load(
+                "b/reentrant",
+                lambda: np.ones((2, 4, 8), dtype=np.float16),
+            )
+            self.assertEqual(cache.cached_song_count, 1)
+            self.assertEqual(val.shape, (2, 4, 8))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            beat_cache_dir = root / "ssd_cache"
+            audio_key = root / "song"
+            mert_path = audio_key.with_suffix(".mert.npy")
+            raw_mert = np.arange(32 * 16, dtype=np.float32).reshape(32, 16)
+            np.save(mert_path, raw_mert)
+            beat_times = np.array([0.0, 0.25, 0.5, 0.75], dtype=np.float64)
+
+            replace_sources: list[str] = []
+            replace_lock = threading.Lock()
+            orig_replace = pathlib.Path.replace
+
+            def _spy_replace(self_path: pathlib.Path, target: pathlib.Path):
+                with replace_lock:
+                    replace_sources.append(str(self_path))
+                return orig_replace(self_path, target)
+
+            results: list[np.ndarray] = []
+            errors: list[BaseException] = []
+            barrier = threading.Barrier(4)
+
+            def _worker() -> None:
+                try:
+                    local_cache = datasets._LazyMertBeatCache(max_songs=2)
+                    loader = datasets._make_lazy_song_loader(
+                        cache=local_cache,
+                        song_key="bundle/concurrent_song",
+                        audio_key=str(audio_key),
+                        beat_times=beat_times,
+                        n_frames=8,
+                        mert_cache_suffix=".mert.npy",
+                        mert_cache_dtype="float16",
+                        beat_cache_dir=beat_cache_dir,
+                    )
+                    barrier.wait(timeout=5.0)
+                    arr = loader(3).copy()
+                    with replace_lock:
+                        results.append(arr)
+                except BaseException as exc:
+                    with replace_lock:
+                        errors.append(exc)
+
+            with mock.patch.object(
+                pathlib.Path, "replace", autospec=True, side_effect=_spy_replace
+            ):
+                threads = [threading.Thread(target=_worker) for _ in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=10.0)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(results), 4)
+            for res in results[1:]:
+                np.testing.assert_array_equal(res, results[0])
+            self.assertTrue(
+                all(
+                    f".{os.getpid()}." in src and ".tmp.npy" in src
+                    for src in replace_sources
+                )
+            )
+            self.assertEqual(list(beat_cache_dir.glob(".*.tmp.npy")), [])
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import hashlib
 import os
@@ -35,7 +36,7 @@ class _LazyMertBeatCache:
         if max_songs < 1:
             raise ValueError(f"max_songs must be >= 1, got {max_songs}")
         self._max_songs = int(max_songs)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._cache: collections.OrderedDict[str, np.ndarray] = (
             collections.OrderedDict()
         )
@@ -442,6 +443,7 @@ def _make_lazy_song_loader(
         if mert_cache_dtype == constants.MERT_CACHE_DTYPE_FLOAT16:
             tensor = tensor.astype(np.float16, copy=False)
         if ssd_path is not None:
+            tmp_path: pathlib.Path | None = None
             try:
                 ssd_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp_path = ssd_path.with_name(
@@ -451,7 +453,9 @@ def _make_lazy_song_loader(
                     np.save(handle, tensor)
                 tmp_path.replace(ssd_path)
             except OSError:
-                pass
+                if tmp_path is not None:
+                    with contextlib.suppress(OSError):
+                        tmp_path.unlink(missing_ok=True)
         return tensor
 
     def _load_prefix(n_beats: int) -> np.ndarray:
