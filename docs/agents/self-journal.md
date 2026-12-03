@@ -42,6 +42,17 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261203-03: Require `@researcher` (`search_web` + CPU checks) to own swarm moonshot ideation
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-03 12:37:18                                                                                                                 |
+| **Category**     | convention                                                                                                                          |
+| **Summary**      | Unilaterally designed Wave-3b/4 accuracy & TPU moonshots inside `@coordinator` after `#153` forensics while `@researcher` sat idle.  |
+| **Artifact**     | [.agents/skills/autoresearch/SKILL.md](../../.agents/skills/autoresearch/SKILL.md) (`Skill section`)                               |
+| **Action taken** | Required `@researcher` (`search_web` external literature + 30s CPU checks) to own `/swarm` moonshot ideation & design critiques while `@coordinator` filters and routes cited proposals, backed by `beh-autoresearch-researcher-moonshots`. |
+| **Related**      | `autoresearch`, `JRN-20261203-02`, `beh-autoresearch-researcher-moonshots`                                                        |
+
 ### JRN-20261203-02: Hand off live mid-run watching to dedicated read-only `perf-watch` worker
 
 | Field            | Value                                                                                                                               |
