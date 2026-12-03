@@ -9,6 +9,7 @@ The underlying 80-band 3-scale log-mel is DDC PRE (`donahue2017ddc`) from
 
 from __future__ import annotations
 
+import os
 import pathlib
 
 import numpy as np
@@ -250,6 +251,32 @@ def validate_mert_features(
     return tuple(int(dim) for dim in raw.shape)
 
 
+def is_windows_drvfs_path(path: str | pathlib.Path) -> bool:
+    """Return True on POSIX/WSL when ``path`` sits on a Windows DrvFs/9P mount.
+
+    Windows DrvFs mounts under ``/mnt/<drive>/`` exhibit ~10x higher latency on
+    random ``mmap_mode="r"`` page faults than sequential ``np.load``.
+    """
+    if os.name != "posix":
+        return False
+    raw = str(path)
+    candidates = [raw]
+    with_resolved = str(pathlib.Path(raw).resolve(strict=False))
+    if with_resolved != raw:
+        candidates.append(with_resolved)
+    for cand in candidates:
+        parts = pathlib.PurePosixPath(cand).parts
+        if (
+            len(parts) >= 3
+            and parts[0] == "/"
+            and parts[1] == "mnt"
+            and len(parts[2]) == 1
+            and parts[2].isalpha()
+        ):
+            return True
+    return False
+
+
 def load_mert_features(
     audio_path: str | pathlib.Path,
     *,
@@ -266,7 +293,9 @@ def load_mert_features(
         audio_path: Path to the song audio file; resolves sibling cache file.
         cache_suffix: Sibling filename suffix (default ``.mert.npy``).
         mmap: If True, open read-only memory-mapped array when dtype already
-            matches the target dtype (avoids full-array copy before beat slicing).
+            matches the target dtype (automatically disabled on WSL ``/mnt/*``
+            9P mounts where sequential ``np.load`` is much faster than random
+            mmap page faults).
 
     Returns:
         Array of shape ``(time, feature_dim)`` or
@@ -279,7 +308,8 @@ def load_mert_features(
     mert_path = pathlib.Path(audio_path).with_suffix(cache_suffix)
     if not mert_path.is_file():
         raise FileNotFoundError(f"missing cached MERT features: {mert_path}")
-    raw = np.load(mert_path, mmap_mode="r" if mmap else None)
+    use_mmap = bool(mmap and not is_windows_drvfs_path(mert_path))
+    raw = np.load(mert_path, mmap_mode="r" if use_mmap else None)
     if raw.ndim not in (2, 3):
         raise ValueError(
             f"expected 2D or 3D MERT array in {mert_path}, got {raw.shape}"
@@ -287,7 +317,7 @@ def load_mert_features(
     target_dtype = (
         np.float16 if (raw.ndim == 3 and raw.dtype == np.float16) else np.float32
     )
-    if mmap and raw.dtype == target_dtype:
+    if use_mmap and raw.dtype == target_dtype:
         return raw
     return np.asarray(raw, dtype=target_dtype)
 
@@ -348,6 +378,9 @@ def beats_to_mert_tensor(
 ) -> np.ndarray:
     """Stack per-beat MERT tensors for ``n_beats = len(beat_times) - 1``.
 
+    Uses vectorized frame indexing identical to :func:`resample_beat_mert` to
+    avoid per-beat Python loop overhead.
+
     Args:
         mert: Precomputed 100 Hz MERT embeddings ``(time, feature_dim)`` or
             ``(time, n_layers, feature_dim)``.
@@ -358,20 +391,37 @@ def beats_to_mert_tensor(
         Array ``(n_beats, n_frames, *mert.shape[1:])`` preserving fp16/fp32 dtype.
 
     Raises:
-        ValueError: If ``beat_times`` has fewer than two entries.
+        ValueError: If ``mert`` is not rank-2/rank-3, ``n_frames < 1``, or
+            ``beat_times`` has fewer than two entries.
     """
+    if mert.ndim not in (2, 3):
+        raise ValueError(f"mert must have rank 2 or 3, got shape {mert.shape}")
+    if n_frames < 1:
+        raise ValueError(f"n_frames must be at least 1, got {n_frames}")
     times = np.asarray(beat_times, dtype=np.float64).reshape(-1)
     if times.size < 2:
         raise ValueError("beat_times must include an exclusive end time")
     n_beats = times.size - 1
-    out_dtype = mert.dtype if mert.dtype in (np.float16, np.float32) else np.float32
-    stacked = [
-        resample_beat_mert(
-            mert, float(times[i]), float(times[i + 1]), n_frames=n_frames
-        )
-        for i in range(n_beats)
-    ]
-    return np.stack(stacked, axis=0).astype(out_dtype)
+    out_dtype = np.dtype(
+        mert.dtype if mert.dtype in (np.float16, np.float32) else np.float32
+    )
+    n_mert_frames = int(mert.shape[0])
+    if n_mert_frames == 0:
+        return np.zeros((n_beats, n_frames) + mert.shape[1:], dtype=out_dtype)
+
+    starts = (times[:-1] * float(constants.FRAME_RATE)).astype(np.int64)
+    ends = np.maximum(
+        (times[1:] * float(constants.FRAME_RATE)).astype(np.int64), starts + 1
+    )
+    steps = np.arange(n_frames, dtype=np.float64)[None, :] / float(n_frames)
+    frame_idxs = (starts[:, None] + (ends - starts)[:, None] * steps).astype(np.int64)
+    valid = (frame_idxs >= 0) & (frame_idxs < n_mert_frames)
+    clipped = np.clip(frame_idxs, 0, n_mert_frames - 1)
+    out = np.asarray(mert[clipped], dtype=out_dtype)
+    if not bool(valid.all()):
+        valid_mask = valid.reshape((n_beats, n_frames) + (1,) * (mert.ndim - 1))
+        out = np.where(valid_mask, out, out_dtype.type(0))
+    return out
 
 
 def load_beat_this_activations(

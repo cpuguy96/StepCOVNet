@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import hashlib
+import os
 import pathlib
+import re
+import shutil
 import threading
 from collections.abc import Callable, Iterator
 
@@ -285,6 +289,94 @@ def resolve_data_root(dataset_config: config.DdclDatasetConfig) -> str:
     return pc.resolve_data_root(dataset_config, training_index)
 
 
+_MIN_EXT4_CACHE_FREE_BYTES = 12 * 1024 * 1024 * 1024
+_WSL_CONSTRAINED_RAM_GIB = 20.0
+_WSL_EXT4_MAX_RAM_SONGS = 64
+
+
+def _read_system_ram_gib() -> float | None:
+    """Return total Linux/POSIX host RAM in GiB from ``/proc/meminfo``."""
+    meminfo = pathlib.Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return None
+    try:
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemTotal:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return float(int(parts[1])) / (1024.0 * 1024.0)
+    except OSError:
+        return None
+    return None
+
+
+def _resolve_ext4_mert_beats_cache_dir(
+    mert_path: pathlib.Path,
+) -> pathlib.Path | None:
+    """Return local Ext4 beat-aligned MERT cache dir for WSL ``/mnt/*`` sources."""
+    if os.environ.get("STEPCOVNET_WSL_EXT4_MERT_CACHE", "").strip() == "0":
+        return None
+    override = os.environ.get("STEPCOVNET_EXT4_MERT_CACHE_DIR", "").strip()
+    if override:
+        return pathlib.Path(override)
+    if not features.is_windows_drvfs_path(mert_path):
+        return None
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    cache_root = pathlib.Path(xdg) if xdg else (pathlib.Path.home() / ".cache")
+    if features.is_windows_drvfs_path(cache_root):
+        return None
+    probe = cache_root
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        if shutil.disk_usage(probe).free < _MIN_EXT4_CACHE_FREE_BYTES:
+            return None
+    except OSError:
+        return None
+    return cache_root / "stepcovnet" / "wsl_mert_beats" / "v1"
+
+
+def _effective_lazy_cache_size(
+    requested: int,
+    *,
+    has_ext4_cache: bool,
+) -> int:
+    """Cap in-RAM LRU song count on <=20 GiB WSL hosts when Ext4 cache is active."""
+    if requested <= 0 or not has_ext4_cache:
+        return int(requested)
+    env_cap = os.environ.get("STEPCOVNET_LAZY_MERT_MAX_SONGS", "").strip()
+    if env_cap:
+        return min(int(requested), max(1, int(env_cap)))
+    mem_gib = _read_system_ram_gib()
+    if mem_gib is not None and mem_gib <= _WSL_CONSTRAINED_RAM_GIB:
+        return min(int(requested), _WSL_EXT4_MAX_RAM_SONGS)
+    return int(requested)
+
+
+def _ext4_beat_cache_path(
+    cache_dir: pathlib.Path,
+    *,
+    song_key: str,
+    mert_path: pathlib.Path,
+    n_frames: int,
+    mert_cache_dtype: str,
+    beat_times: np.ndarray,
+) -> pathlib.Path | None:
+    """Build deterministic Ext4 ``.npy`` path keyed by MERT file metadata + beat grid."""
+    try:
+        stat = mert_path.stat()
+    except OSError:
+        return None
+    raw_key = (
+        f"{mert_path.resolve(strict=False)}|{stat.st_size}|{stat.st_mtime_ns}|"
+        f"{int(n_frames)}|{mert_cache_dtype}|{int(beat_times.size)}|"
+        f"{float(beat_times[0]):.6f}|{float(beat_times[-1]):.6f}"
+    )
+    digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", song_key).strip("_")[:64] or "song"
+    return cache_dir / f"{slug}_{digest}.npy"
+
+
 def _make_lazy_song_loader(
     *,
     cache: _LazyMertBeatCache,
@@ -294,23 +386,47 @@ def _make_lazy_song_loader(
     n_frames: int,
     mert_cache_suffix: str,
     mert_cache_dtype: str = constants.MERT_CACHE_DTYPE_FLOAT32,
+    ext4_cache_dir: pathlib.Path | None = None,
 ) -> Callable[[int], np.ndarray]:
-    """Build a per-song lazy MERT loader backed by ``cache``.
-
-    Args:
-        cache: Bounded per-split LRU MERT beat cache.
-        song_key: Unique song key within the manifest.
-        audio_key: Absolute path to the song audio file.
-        beat_times: Beat boundary times in seconds.
-        n_frames: Sub-beat frames resampled per beat.
-        mert_cache_suffix: Sibling filename suffix for cached MERT arrays.
-        mert_cache_dtype: Target host-RAM dtype (``"float32"`` or ``"float16"``).
-
-    Returns:
-        Callable mapping ``n_beats`` to a sliced beat-aligned MERT tensor.
-    """
+    """Build a per-song lazy MERT loader backed by ``cache`` (and optional Ext4)."""
+    mert_path = pathlib.Path(audio_key).with_suffix(mert_cache_suffix)
+    resolved_dir = (
+        ext4_cache_dir
+        if ext4_cache_dir is not None
+        else _resolve_ext4_mert_beats_cache_dir(mert_path)
+    )
+    ext4_path = (
+        _ext4_beat_cache_path(
+            resolved_dir,
+            song_key=song_key,
+            mert_path=mert_path,
+            n_frames=n_frames,
+            mert_cache_dtype=mert_cache_dtype,
+            beat_times=beat_times,
+        )
+        if resolved_dir is not None
+        else None
+    )
+    expected_beats = max(0, int(beat_times.size) - 1)
+    expected_dtype = (
+        np.float16
+        if mert_cache_dtype == constants.MERT_CACHE_DTYPE_FLOAT16
+        else np.float32
+    )
 
     def _load_full_song() -> np.ndarray:
+        if ext4_path is not None and ext4_path.is_file():
+            try:
+                cached = np.load(ext4_path)
+                if (
+                    cached.ndim >= 3
+                    and cached.shape[0] >= expected_beats
+                    and cached.shape[1] == n_frames
+                    and cached.dtype == expected_dtype
+                ):
+                    return cached
+            except (OSError, ValueError):
+                pass
         spec = features.load_mert_features(
             audio_key,
             cache_suffix=mert_cache_suffix,
@@ -323,6 +439,17 @@ def _make_lazy_song_loader(
         )
         if mert_cache_dtype == constants.MERT_CACHE_DTYPE_FLOAT16:
             tensor = tensor.astype(np.float16, copy=False)
+        if ext4_path is not None:
+            try:
+                ext4_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = ext4_path.with_name(
+                    f".{ext4_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.npy"
+                )
+                with tmp_path.open("wb") as handle:
+                    np.save(handle, tensor)
+                tmp_path.replace(ext4_path)
+            except OSError:
+                pass
         return tensor
 
     def _load_prefix(n_beats: int) -> np.ndarray:
@@ -539,11 +666,30 @@ def load_split_charts(
         dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT
         and dataset_config.lazy_mert_cache_size > 0
     )
-    lazy_cache = (
-        _LazyMertBeatCache(dataset_config.lazy_mert_cache_size)
-        if use_lazy_mert
-        else None
+    ext4_cache_dir: pathlib.Path | None = None
+    if use_lazy_mert and sources:
+        first_root, first_entries = sources[0]
+        if first_entries:
+            first_mert = (
+                pathlib.Path(first_root) / first_entries[0].audio_relpath
+            ).with_suffix(dataset_config.mert_cache_suffix)
+            ext4_cache_dir = _resolve_ext4_mert_beats_cache_dir(first_mert)
+    effective_lazy_size = _effective_lazy_cache_size(
+        dataset_config.lazy_mert_cache_size,
+        has_ext4_cache=(ext4_cache_dir is not None),
     )
+    if (
+        use_lazy_mert
+        and ext4_cache_dir is not None
+        and effective_lazy_size < dataset_config.lazy_mert_cache_size
+    ):
+        print(
+            f"WSL Ext4 MERT beat cache active ({ext4_cache_dir}); capping {split} "
+            f"in-RAM LRU cache {dataset_config.lazy_mert_cache_size} -> "
+            f"{effective_lazy_size} songs to prevent swap on <=20 GiB host.",
+            flush=True,
+        )
+    lazy_cache = _LazyMertBeatCache(effective_lazy_size) if use_lazy_mert else None
     charts: list[DdclChart] = []
     total_songs_est = sum(
         len(
@@ -619,6 +765,7 @@ def load_split_charts(
                             n_frames=dataset_config.n_frames_per_beat,
                             mert_cache_suffix=dataset_config.mert_cache_suffix,
                             mert_cache_dtype=dataset_config.mert_cache_dtype,
+                            ext4_cache_dir=ext4_cache_dir,
                         )
                 else:
                     spec = features.load_mert_features(

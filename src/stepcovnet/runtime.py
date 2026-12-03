@@ -409,6 +409,51 @@ def prepare_model_for_tpu(model: nn.Module, device: torch.device) -> nn.Module:
     return model
 
 
+def get_system_ram_gib() -> float | None:
+    """Return total Linux/POSIX host RAM in GiB from ``/proc/meminfo``, or None."""
+    meminfo = pathlib.Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return None
+    try:
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemTotal:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    kb = int(parts[1])
+                    return float(kb) / (1024.0 * 1024.0)
+    except OSError:
+        return None
+    return None
+
+
+def configure_inductor_for_host() -> int | None:
+    """Cap TorchInductor compile worker count on constrained-RAM hosts.
+
+    On high-core / low-RAM WSL VMs (e.g. 24 cores / 15 GiB RAM), Inductor's
+    default ``compile_threads`` spawns 24 fork workers that can exhaust RAM and
+    stall in swap. Bounding ``compile_threads`` avoids OOM/swap storms while
+    preserving ``torch.compile`` speedups.
+
+    Returns:
+        Effective ``torch._inductor.config.compile_threads`` if updated, else
+        ``None``.
+    """
+    mem_gib = get_system_ram_gib()
+    if mem_gib is None or mem_gib > 36.0:
+        return None
+    max_threads = 2 if mem_gib <= 20.0 else 4
+    try:
+        import torch._inductor.config as inductor_config  # noqa: PLC0415
+
+        current = int(getattr(inductor_config, "compile_threads", max_threads))
+        if current > max_threads:
+            inductor_config.compile_threads = max_threads
+            return max_threads
+        return current
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def compile_for_device(
     model: nn.Module,
     device: torch.device,
@@ -440,6 +485,7 @@ def compile_for_device(
     if device.type == "tpu":
         return torch.compile(model, backend="tpu")  # type: ignore[return-value]
     if enable:
+        configure_inductor_for_host()
         compile_kwargs: dict[str, Any] = {}
         if dynamic is not None:
             compile_kwargs["dynamic"] = bool(dynamic)

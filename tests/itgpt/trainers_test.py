@@ -1808,6 +1808,40 @@ class ItgptTrainersTest(unittest.TestCase):
         self.assertTrue(saw_full)
         self.assertTrue(saw_span)
 
+    def test_compile_placement_blocks_caps_inductor_on_low_ram_and_skips_tpu(
+        self,
+    ) -> None:
+        model = models.build_itgpt_placement_model(
+            d_model=16,
+            n_heads=2,
+            n_enc_layers=1,
+            dropout_rate=0.0,
+            max_beats=constants.CHUNK_ALIGN,
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            feature_dim=16,
+        )
+        # TPU/XLA device must never trigger torch.compile(dynamic=True) / Inductor.
+        with (
+            mock.patch.object(runtime, "is_tpu_device", return_value=True),
+            mock.patch.object(torch.nn.Module, "compile", autospec=True) as spy_compile,
+        ):
+            trainers.compile_placement_blocks(model)
+        self.assertEqual(spy_compile.call_count, 0)
+
+        # Constrained <=20 GiB host bounds TorchInductor compile_threads to <= 2.
+        import torch._inductor.config as inductor_config  # noqa: PLC0415
+
+        orig_threads = inductor_config.compile_threads
+        try:
+            inductor_config.compile_threads = 24
+            with mock.patch.object(runtime, "get_system_ram_gib", return_value=15.0):
+                effective = runtime.configure_inductor_for_host()
+            self.assertEqual(effective, 2)
+            self.assertEqual(inductor_config.compile_threads, 2)
+        finally:
+            inductor_config.compile_threads = orig_threads
+
 
 if __name__ == "__main__":
     unittest.main()

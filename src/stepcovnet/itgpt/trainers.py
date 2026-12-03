@@ -684,6 +684,10 @@ def compile_placement_blocks(model: nn.Module) -> None:
     Args:
         model: Placement model whose submodules will be compiled in-place.
     """
+    first_param = next(model.parameters(), None)
+    if first_param is not None and runtime.is_tpu_device(first_param.device):
+        return
+    runtime.configure_inductor_for_host()
     # Hierarchical levels x {train, eval} share forward across distinct
     # ``pos_emb`` lengths; allow multiple parameter shapes and >16 specializations.
     torch._dynamo.config.cache_size_limit = max(
@@ -728,7 +732,7 @@ def _compile_tpu_callable(
         return fn
     try:
         return torch.compile(fn, backend="tpu")
-    except (RuntimeError, TypeError) as exc:
+    except (RuntimeError, TypeError, AssertionError, NotImplementedError) as exc:
         print(
             f"[WARN] torch.compile(backend='tpu') failed on {target_device}; "
             f"falling back to eager ({exc})",
