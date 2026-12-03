@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -570,3 +571,72 @@ class ColabRunRemoteTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             self.assertIn("--gpu A100", calls[0])
             self.assertNotIn("--high-mem", calls[0])
+
+    def test_small_npz_archived_and_auto_downloaded_without_download_all(self) -> None:
+        """Archive and pack <=25 MiB .npz files (e.g. val_probs*.npz) by default."""
+        text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn("MAX_SMALL_NPZ_BYTES = 25 * 1024 * 1024", text)
+        self.assertIn("max_small_npz = 25 * 1024 * 1024", text)
+
+        upload_match = re.search(
+            r"(LOG_EXTS = .*?\nreturn False\n|LOG_EXTS = .*?\n    return False\n)",
+            text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(upload_match)
+        assert upload_match is not None
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run_dir = Path(tmpdir) / "run_x"
+            run_dir.mkdir()
+            (run_dir / "train.log").write_text("ok\n", encoding="utf-8")
+            (run_dir / "eval.json").write_text("{}\n", encoding="utf-8")
+            (run_dir / "val_probs_best_slot_f1.npz").write_bytes(b"npz-small")
+            (run_dir / "best_slot_f1.pt").write_bytes(b"pt-best")
+            (run_dir / "epoch_5.pt").write_bytes(b"pt-other")
+            huge_npz = run_dir / "huge_cache.npz"
+            with huge_npz.open("wb") as f:
+                f.seek(26 * 1024 * 1024)
+                f.write(b"\x00")
+
+            ns_best: dict[str, object] = {"mode": "best", "pathlib": Path}
+            exec(upload_match.group(1), ns_best)
+            should_upload_best = ns_best["should_upload"]
+            assert callable(should_upload_best)
+            uploaded_best = sorted(
+                p.name for p in run_dir.iterdir() if should_upload_best(p)
+            )
+            self.assertEqual(
+                uploaded_best,
+                [
+                    "best_slot_f1.pt",
+                    "eval.json",
+                    "train.log",
+                    "val_probs_best_slot_f1.npz",
+                ],
+            )
+
+            # Verify the embedded _runner.py light-tar filter selects <=25 MiB .npz too.
+            tar_match = re.search(
+                r"(max_small_npz = 25 \* 1024 \* 1024\n\s+files = \[.*?\])",
+                text,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(tar_match)
+            assert tar_match is not None
+            snippet = "\n".join(
+                line[8:] if line.startswith("        ") else line
+                for line in tar_match.group(1)
+                .replace("{{", "{")
+                .replace("}}", "}")
+                .splitlines()
+            )
+            # Rewrite relative_to("/content/runs") -> relative_to(tmp_root) for test.
+            snippet = snippet.replace('"/content/runs"', repr(tmpdir))
+            ns_tar: dict[str, object] = {"run_dir": run_dir}
+            exec(snippet, ns_tar)
+            tar_files = sorted(Path(p).name for p in ns_tar["files"])  # type: ignore[arg-type]
+            self.assertEqual(
+                tar_files,
+                ["eval.json", "train.log", "val_probs_best_slot_f1.npz"],
+            )

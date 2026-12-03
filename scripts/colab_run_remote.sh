@@ -577,10 +577,15 @@ finally:
     if pack_all:
         subprocess.run(["tar", "-czf", out_tar, "-C", "/content/runs", run_name], check=False)
     else:
+        max_small_npz = 25 * 1024 * 1024
         files = [
             str(p.relative_to("/content/runs"))
             for p in run_dir.rglob("*")
-            if p.is_file() and p.suffix.lower() in {{".log", ".txt", ".json", ".csv", ".md"}}
+            if p.is_file()
+            and (
+                p.suffix.lower() in {{".log", ".txt", ".json", ".csv", ".md"}}
+                or (p.suffix.lower() == ".npz" and p.stat().st_size <= max_small_npz)
+            )
         ]
         if files:
             subprocess.run(["tar", "-czf", out_tar, "-C", "/content/runs", *files], check=False)
@@ -821,6 +826,7 @@ mode = os.environ["STEPCOVNET_ARCHIVE_MODE"]
 run_dir = pathlib.Path("/content/runs") / run_name
 LOG_EXTS = {".log", ".txt", ".json", ".csv", ".md"}
 MODEL_EXTS = {".pt", ".pth", ".ckpt", ".safetensors", ".npz"}
+MAX_SMALL_NPZ_BYTES = 25 * 1024 * 1024
 
 def should_upload(p: pathlib.Path) -> bool:
     if not p.is_file():
@@ -829,6 +835,8 @@ def should_upload(p: pathlib.Path) -> bool:
         return True
     ext = p.suffix.lower()
     if ext in LOG_EXTS:
+        return True
+    if ext == ".npz" and p.stat().st_size <= MAX_SMALL_NPZ_BYTES:
         return True
     if ext in MODEL_EXTS and p.name.lower().startswith("best"):
         return True
