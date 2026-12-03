@@ -429,12 +429,13 @@ def _apply_silence_negative_aug_impl(
     new_hold = hold_slots.clone() if hold_slots is not None else None
     new_teacher = teacher_probs.clone() if teacher_probs is not None else None
     beat_act = inputs["beat_act"].clone() if "beat_act" in inputs else None
+    computed_counts = (
+        [int(v) for v in mask.sum(dim=1).tolist()]
+        if real_beat_counts is None
+        else real_beat_counts
+    )
     for b_idx in selected_indices:
-        n_real = (
-            int(real_beat_counts[b_idx])
-            if real_beat_counts is not None
-            else int(mask[b_idx].sum().item())
-        )
+        n_real = int(computed_counts[b_idx])
         if n_real < 4 or rng.random() < 0.5:
             audio[b_idx].zero_()
             new_slots[b_idx].zero_()
@@ -731,6 +732,16 @@ def compile_placement_blocks(model: nn.Module) -> None:
         single_mod = getattr(model, single_name, None)
         if isinstance(single_mod, nn.Module):
             single_mod.compile(dynamic=True)
+
+
+def _should_tpu_sync_step(
+    step_idx: int,
+    steps_per_epoch: int,
+    sync_every_steps: int,
+) -> bool:
+    """Return True when 1-based step ``step_idx`` should emit a TPU sync barrier."""
+    eff = max(1, int(sync_every_steps))
+    return (int(step_idx) % eff == 0) or (int(step_idx) >= int(steps_per_epoch))
 
 
 def _compile_tpu_callable(
@@ -1042,6 +1053,7 @@ def train_placement(
     silence_rng = random.Random(experiment.run.seed + 7919)
     es_patience = int(experiment.run.early_stopping_patience)
     backup_every = int(experiment.run.backup_every_epochs)
+    tpu_sync_every = max(1, int(experiment.run.tpu_sync_every_steps))
     val_eval_batch_size = 1 if is_tpu else 4
     last_completed_epoch = start_epoch
 
@@ -1101,6 +1113,30 @@ def train_placement(
             )
         return step_loss
 
+    def _rdrop_step_tail(
+        logits1: torch.Tensor,
+        logits2: torch.Tensor,
+        loss1: torch.Tensor,
+        loss2: torch.Tensor,
+        batch_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        grid_w_kl: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
+        kl_loss = models.compute_bernoulli_rdrop_kl(
+            logits1,
+            logits2,
+            batch_mask,
+            grid_weights=grid_w_kl,
+            normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+        )
+        return 0.5 * (loss1 + loss2) + rdrop_kl_weight * kl_loss
+
+    loss_from_outputs_fn: Any = _loss_from_outputs
+    rdrop_tail_fn: Any = _rdrop_step_tail
+    if target_device.type == "tpu":
+        loss_from_outputs_fn = _compile_tpu_callable(_loss_from_outputs, target_device)
+        if rdrop_kl_weight > 0.0:
+            rdrop_tail_fn = _compile_tpu_callable(_rdrop_step_tail, target_device)
+
     try:
         for epoch_idx in range(start_epoch, total_epochs):
             epoch_num = epoch_idx + 1
@@ -1123,15 +1159,33 @@ def train_placement(
 
                 current_lr = learning_rate_for_step(experiment.run, global_step)
                 _set_optimizer_lr(optimizer, current_lr)
-                real_beat_counts = (
-                    [int(v) for v in raw_batch[2].sum(dim=1).tolist()]
-                    if silence_neg_prob > 0.0
-                    else None
+                raw_inputs = dict(raw_batch[0])
+                raw_slots = raw_batch[1]
+                raw_mask = raw_batch[2]
+                raw_hold_slots = raw_batch[3] if len(raw_batch) > 3 else None
+                raw_teacher_probs = raw_inputs.pop("_teacher_probs", None)
+                raw_teacher_mask = raw_inputs.pop("_teacher_mask", None)
+                if silence_neg_prob > 0.0:
+                    real_beat_counts = [int(v) for v in raw_mask.sum(dim=1).tolist()]
+                    raw_inputs, raw_slots, raw_hold_slots, raw_teacher_probs = (
+                        _apply_silence_negative_aug_impl(
+                            raw_inputs,
+                            raw_slots,
+                            raw_hold_slots,
+                            raw_mask,
+                            silence_rng,
+                            silence_neg_prob,
+                            real_beat_counts=real_beat_counts,
+                            teacher_probs=raw_teacher_probs,
+                        )
+                    )
+                aug_batch = (
+                    (raw_inputs, raw_slots, raw_mask, raw_hold_slots)
+                    if raw_hold_slots is not None
+                    else (raw_inputs, raw_slots, raw_mask)
                 )
-                raw_teacher_probs = raw_batch[0].pop("_teacher_probs", None)
-                raw_teacher_mask = raw_batch[0].pop("_teacher_mask", None)
                 inputs, slots, mask, hold_slots = _move_batch(
-                    raw_batch, target_device, audio_dtype=audio_dtype
+                    aug_batch, target_device, audio_dtype=audio_dtype
                 )
                 non_blocking_kd = target_device.type == "cuda"
                 teacher_probs = (
@@ -1146,19 +1200,6 @@ def train_placement(
                     if raw_teacher_mask is not None
                     else None
                 )
-                if silence_neg_prob > 0.0:
-                    inputs, slots, hold_slots, teacher_probs = (
-                        _apply_silence_negative_aug_impl(
-                            inputs,
-                            slots,
-                            hold_slots,
-                            mask,
-                            silence_rng,
-                            silence_neg_prob,
-                            real_beat_counts=real_beat_counts,
-                            teacher_probs=teacher_probs,
-                        )
-                    )
 
                 with runtime.autocast_context(target_device, amp_dtype):
                     if rdrop_kl_weight > 0.0:
@@ -1184,7 +1225,7 @@ def train_placement(
                             logits_pair = forward_logits_fn(inputs_pair)
                             logits1, logits2 = logits_pair.chunk(2, dim=0)
                             aux1_d = aux2_d = None
-                        loss1 = _loss_from_outputs(
+                        loss1 = loss_from_outputs_fn(
                             logits1,
                             aux1_d,
                             slots,
@@ -1193,7 +1234,7 @@ def train_placement(
                             teacher_probs,
                             teacher_mask,
                         )
-                        loss2 = _loss_from_outputs(
+                        loss2 = loss_from_outputs_fn(
                             logits2,
                             aux2_d,
                             slots,
@@ -1202,18 +1243,10 @@ def train_placement(
                             teacher_probs,
                             teacher_mask,
                         )
-                        grid_w_kl: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
-                        kl_loss = models.compute_bernoulli_rdrop_kl(
-                            logits1,
-                            logits2,
-                            mask,
-                            grid_weights=grid_w_kl,
-                            normalize_by_valid_beats=criterion.normalize_by_valid_beats,
-                        )
-                        loss = 0.5 * (loss1 + loss2) + rdrop_kl_weight * kl_loss
+                        loss = rdrop_tail_fn(logits1, logits2, loss1, loss2, mask)
                     elif use_aux_forward:
                         logits1, aux1 = forward_aux_fn(inputs)
-                        loss = _loss_from_outputs(
+                        loss = loss_from_outputs_fn(
                             logits1,
                             aux1,
                             slots,
@@ -1224,7 +1257,7 @@ def train_placement(
                         )
                     else:
                         logits1 = forward_logits_fn(inputs)
-                        loss = _loss_from_outputs(
+                        loss = loss_from_outputs_fn(
                             logits1,
                             None,
                             slots,
@@ -1244,6 +1277,13 @@ def train_placement(
                 global_step += 1
 
                 is_last_step = step_in_epoch + 1 == steps_per_epoch
+                should_sync = (
+                    _should_tpu_sync_step(
+                        step_in_epoch + 1, steps_per_epoch, tpu_sync_every
+                    )
+                    if is_tpu
+                    else True
+                )
                 if accum_count >= grad_accum or is_last_step:
                     if use_grad_scaler:
                         if clipnorm > 0.0:
@@ -1261,14 +1301,15 @@ def train_placement(
                         runtime.optimizer_step(
                             optimizer,
                             target_device,
-                            barrier=(ema is None),
+                            barrier=(should_sync and ema is None),
                         )
                     optimizer.zero_grad(set_to_none=True)
                     if ema is not None:
                         ema.update(raw_model)
-                        runtime.mark_step(target_device)
+                        if (not is_tpu) or should_sync:
+                            runtime.mark_step(target_device)
                     accum_count = 0
-                elif is_tpu:
+                elif is_tpu and should_sync:
                     runtime.mark_step(target_device)
 
                 gpu_s += time.perf_counter() - t_gpu0

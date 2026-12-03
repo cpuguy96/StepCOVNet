@@ -333,6 +333,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
             loss against ``kd_teacher_probs_path`` (``0.0`` disables).
         kd_temperature: Distillation temperature ``T > 0`` applied to both
             student logits and clamped teacher logits (default ``1.5``).
+        tpu_sync_every_steps: Number of training steps between TPU/XLA barrier
+            syncs (default ``1``; setting ``4`` or ``8`` batches XLA graphs to
+            eliminate per-step host sync stalls on V5E1).
     """
 
     epoch: int = 8
@@ -379,6 +382,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
     kd_teacher_probs_path: str = ""
     kd_loss_weight: float = 0.0
     kd_temperature: float = 1.5
+    tpu_sync_every_steps: int = 1
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -447,6 +451,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
         _serde.require_gt("subdiv_24th_pos_weight", self.subdiv_24th_pos_weight, 0.0)
         _serde.require_ge("kd_loss_weight", self.kd_loss_weight, 0.0)
         _serde.require_gt("kd_temperature", self.kd_temperature, 0.0)
+        _serde.require_ge("tpu_sync_every_steps", self.tpu_sync_every_steps, 1)
 
 
 @dataclasses.dataclass

@@ -9,6 +9,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import warnings
 from unittest import mock
 
 import numpy as np
@@ -22,6 +23,7 @@ from stepcovnet.itgpt import (
     config,
     constants,
     evaluation,
+    losses,
     models,
     trainers,
 )
@@ -1963,6 +1965,202 @@ class ItgptTrainersTest(unittest.TestCase):
                         w_a, _ = wave1_model.forward_with_aux(batched)
                         w_b, _ = wave1_reloaded.forward_with_aux(batched)
                     np.testing.assert_allclose(w_a.numpy(), w_b.numpy(), atol=1e-5)
+
+    def test_should_tpu_sync_step_and_batched_tpu_sync_cadence(self) -> None:
+        self.assertTrue(trainers._should_tpu_sync_step(1, 6, 1))
+        self.assertFalse(trainers._should_tpu_sync_step(1, 6, 4))
+        self.assertFalse(trainers._should_tpu_sync_step(3, 6, 4))
+        self.assertTrue(trainers._should_tpu_sync_step(4, 6, 4))
+        self.assertFalse(trainers._should_tpu_sync_step(5, 6, 4))
+        # Epoch boundary forces a sync even when step_idx is not divisible.
+        self.assertTrue(trainers._should_tpu_sync_step(6, 6, 4))
+
+        charts = [_synthetic_chart(n_beats=6) for _ in range(3)]
+        report = _mock_report(0.50, 0.55)
+        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu.type = "tpu"
+        cpu_dev = torch.device("cpu")
+        orig_to = torch.nn.Module.to
+        orig_move_batch = trainers._move_batch
+        orig_zeros = torch.zeros
+        aug_call_devices: list[torch.device] = []
+        orig_aug = trainers._apply_silence_negative_aug_impl
+
+        def _cpu_to(self_mod, *args, **kwargs):
+            new_args = [cpu_dev if a is fake_tpu else a for a in args]
+            if kwargs.get("device") is fake_tpu:
+                kwargs["device"] = cpu_dev
+            return orig_to(self_mod, *new_args, **kwargs)
+
+        def _tpu_sim_move_batch(batch, device, *, audio_dtype=None):
+            target = cpu_dev if device is fake_tpu else device
+            return orig_move_batch(batch, target, audio_dtype=audio_dtype)
+
+        def _cpu_zeros(*args, **kwargs):
+            if kwargs.get("device") is fake_tpu:
+                kwargs["device"] = cpu_dev
+            return orig_zeros(*args, **kwargs)
+
+        def _spy_aug(inputs, slots, mask, *args, **kwargs):
+            aug_call_devices.append(slots.device)
+            for v in inputs.values():
+                if isinstance(v, torch.Tensor):
+                    aug_call_devices.append(v.device)
+            return orig_aug(inputs, slots, mask, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            experiment = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
+                    max_beats=constants.CHUNK_ALIGN,
+                    batch_size=1,
+                ),
+                model=config.ItgptModelConfig(
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=1,
+                    cnn_hidden=4,
+                    dropout_rate=0.0,
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1,
+                    steps_per_epoch=3,
+                    eval_slot_f1_every=1,
+                    use_ema=True,
+                    rdrop_kl_weight=0.5,
+                    silence_negative_prob=0.5,
+                    tpu_sync_every_steps=2,
+                    model_output_dir=str(pathlib.Path(tmpdir) / "tpu_batched"),
+                ),
+            )
+            with (
+                mock.patch.object(runtime, "resolve_device", return_value=fake_tpu),
+                mock.patch.object(
+                    runtime, "prepare_model_for_tpu", side_effect=lambda m, d: m
+                ),
+                mock.patch.object(
+                    runtime, "compile_for_device", side_effect=lambda m, d, **kw: m
+                ),
+                mock.patch.object(
+                    trainers, "_compile_tpu_callable", side_effect=lambda fn, d: fn
+                ) as spy_tpu_fn,
+                mock.patch.object(
+                    trainers,
+                    "_apply_silence_negative_aug_impl",
+                    side_effect=_spy_aug,
+                ),
+                mock.patch.object(
+                    runtime,
+                    "autocast_context",
+                    side_effect=lambda d, dt: (
+                        torch.amp.autocast("cpu", dtype=dt)
+                        if dt is not None
+                        else contextlib.nullcontext()
+                    ),
+                ),
+                mock.patch.object(
+                    runtime,
+                    "optimizer_step",
+                    side_effect=lambda opt, d, **kw: opt.step(),
+                ) as spy_opt,
+                mock.patch.object(runtime, "mark_step") as spy_mark_step,
+                mock.patch.object(runtime, "synchronize"),
+                mock.patch.object(
+                    torch.nn.Module, "to", autospec=True, side_effect=_cpu_to
+                ),
+                mock.patch.object(
+                    trainers, "_move_batch", side_effect=_tpu_sim_move_batch
+                ),
+                mock.patch.object(torch, "zeros", side_effect=_cpu_zeros),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    return_value=charts,
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.evaluate_slot48",
+                    return_value=report,
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.report_as_dict",
+                    side_effect=lambda r, *, weights: {
+                        **r.as_dict(),
+                        "weights": weights,
+                    },
+                ),
+            ):
+                trainers.train_placement(experiment, device="tpu")
+
+        # Forward, loss tail, and R-Drop tail are compiled on TPU.
+        self.assertGreaterEqual(spy_tpu_fn.call_count, 3)
+        # Silence-negative augmentation ran strictly on CPU before _move_batch.
+        self.assertGreaterEqual(len(aug_call_devices), 3)
+        self.assertTrue(all(dev == cpu_dev for dev in aug_call_devices))
+        # 3 batches with tpu_sync_every_steps=2 -> syncs on step 1 and step 2 (epoch end).
+        self.assertEqual(spy_opt.call_count, 3)
+        self.assertTrue(
+            all(call.kwargs["barrier"] is False for call in spy_opt.call_args_list)
+        )
+        self.assertEqual(spy_mark_step.call_count, 2)
+
+    def test_fp32_losses_emit_no_non_leaf_grad_warning(self) -> None:
+        batch, seq, slots = 2, 8, constants.N_SLOTS
+        base = torch.randn(batch, seq, slots, dtype=torch.float32, requires_grad=True)
+        logits = base * 0.5
+        base2 = torch.randn(batch, seq, slots, dtype=torch.float32, requires_grad=True)
+        logits2 = base2 * 0.5
+        targets = torch.zeros(batch, seq, slots, dtype=torch.float32)
+        targets[:, 0, 0] = 1.0
+        mask = torch.ones(batch, seq, dtype=torch.float32)
+
+        beat_base = torch.randn(batch, seq, dtype=torch.float32, requires_grad=True)
+        beat_active_logit = beat_base * 0.5
+        beat_cnt_base = torch.randn(batch, seq, dtype=torch.float32, requires_grad=True)
+        beat_count_pred = beat_cnt_base * 0.5
+
+        hs_base = torch.randn(
+            batch, seq, slots, dtype=torch.float32, requires_grad=True
+        )
+        hs_logits = hs_base * 0.5
+        he_base = torch.randn(
+            batch, seq, slots, dtype=torch.float32, requires_grad=True
+        )
+        he_logits = he_base * 0.5
+        hold_targets = torch.zeros(batch, seq, slots, 2, dtype=torch.float32)
+
+        loss_fn = losses.ItgptPlacementLoss(
+            dice_loss_weight=0.2,
+            chart_density_loss_weight=0.1,
+            beat_count_loss_weight=0.1,
+            soft_ece_loss_weight=0.1,
+        )
+        teacher_probs = torch.full((batch, seq, slots), 0.25, dtype=torch.float16)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", UserWarning)
+            main_loss = loss_fn(logits, targets, mask)
+            kd_loss = losses.compute_kd_bernoulli_loss(
+                logits, teacher_probs, mask, temperature=1.5
+            )
+            aux_loss = losses.compute_beat_aux_loss(
+                beat_active_logit,
+                beat_count_pred,
+                targets,
+                mask,
+            )
+            hold_loss = losses.compute_hold_event_loss(
+                hs_logits,
+                he_logits,
+                hold_targets,
+                mask,
+            )
+            rdrop_loss = losses.compute_bernoulli_rdrop_kl(logits, logits2, mask)
+            total = main_loss + kd_loss + aux_loss + hold_loss + rdrop_loss
+            total.backward()
+
+        grad_warnings = [
+            str(w.message) for w in caught if ".grad attribute" in str(w.message)
+        ]
+        self.assertEqual(grad_warnings, [])
 
 
 if __name__ == "__main__":

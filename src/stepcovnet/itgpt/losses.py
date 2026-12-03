@@ -9,6 +9,11 @@ from torch.nn import functional as nn_func
 from stepcovnet.itgpt import constants
 
 
+def _as_fp32(tensor: torch.Tensor) -> torch.Tensor:
+    """Return ``tensor`` unchanged when already float32, else cast to float32."""
+    return tensor if tensor.dtype == torch.float32 else tensor.float()
+
+
 def grid_importance_weights(
     n_slots: int = constants.N_SLOTS,
     *,
@@ -112,11 +117,11 @@ def compute_chart_density_loss(
     Returns:
         Scalar float32 calibration loss.
     """
-    mask_fp32 = beat_mask.float()
+    mask_fp32 = _as_fp32(beat_mask)
     m3 = mask_fp32.unsqueeze(-1)
     valid_beats = torch.clamp(mask_fp32.sum(dim=1), min=1.0)
-    pred_density = (probs.float() * m3).sum(dim=(1, 2)) / valid_beats
-    true_density = (targets.float() * m3).sum(dim=(1, 2)) / valid_beats
+    pred_density = (_as_fp32(probs) * m3).sum(dim=(1, 2)) / valid_beats
+    true_density = (_as_fp32(targets) * m3).sum(dim=(1, 2)) / valid_beats
     return _smooth_l1(pred_density, true_density, beta=float(beta)).mean()
 
 
@@ -140,9 +145,9 @@ def compute_beat_count_loss(
     Returns:
         Scalar float32 per-beat calibration loss averaged over valid beats.
     """
-    mask_fp32 = beat_mask.float()
-    pred_count = probs.float().sum(dim=-1)
-    true_count = targets.float().sum(dim=-1)
+    mask_fp32 = _as_fp32(beat_mask)
+    pred_count = _as_fp32(probs).sum(dim=-1)
+    true_count = _as_fp32(targets).sum(dim=-1)
     per_beat = _smooth_l1(pred_count, true_count, beta=float(beta)) * mask_fp32
     return per_beat.sum() / torch.clamp(mask_fp32.sum(), min=1.0)
 
@@ -176,9 +181,9 @@ def compute_soft_ece_loss(
     Returns:
         Scalar float32 Soft-ECE calibration loss.
     """
-    p_fp32 = probs.float()
-    y_fp32 = targets.float()
-    m3 = beat_mask.float().unsqueeze(-1)
+    p_fp32 = _as_fp32(probs)
+    y_fp32 = _as_fp32(targets)
+    m3 = _as_fp32(beat_mask).unsqueeze(-1)
     act_mask = (
         ((p_fp32.detach() >= float(active_prob_threshold)) | (y_fp32 >= 0.5))
         & (m3 > 0.5)
@@ -237,8 +242,8 @@ def compute_kd_bernoulli_loss(
     tau = float(temperature)
     if tau <= 0.0:
         raise ValueError(f"temperature must be positive, got {temperature}")
-    z_s = logits.float() / tau
-    p_t = torch.clamp(teacher_probs.float(), 1e-5, 1.0 - 1e-5)
+    z_s = _as_fp32(logits) / tau
+    p_t = torch.clamp(_as_fp32(teacher_probs), 1e-5, 1.0 - 1e-5)
     q = torch.sigmoid(torch.logit(p_t) / tau)
     log_q = torch.log(torch.clamp(q, 1e-7, 1.0))
     log_1mq = torch.log(torch.clamp(1.0 - q, 1e-7, 1.0))
@@ -251,9 +256,10 @@ def compute_kd_bernoulli_loss(
         )
     else:
         per_beat = torch.mean(kl, dim=-1)
-    masked = per_beat * beat_mask.float() * (tau * tau)
+    mask_fp32 = _as_fp32(beat_mask)
+    masked = per_beat * mask_fp32 * (tau * tau)
     if normalize_by_valid_beats:
-        denom = torch.clamp(beat_mask.float().sum(), min=1.0)
+        denom = torch.clamp(mask_fp32.sum(), min=1.0)
         return masked.sum() / denom
     return masked.mean()
 
@@ -275,17 +281,17 @@ def compute_beat_aux_loss(
     Returns:
         Scalar float32 auxiliary loss averaged over valid beats.
     """
-    targets_fp32 = targets.float()
-    mask_fp32 = beat_mask.float()
+    targets_fp32 = _as_fp32(targets)
+    mask_fp32 = _as_fp32(beat_mask)
     denom = torch.clamp(mask_fp32.sum(), min=1.0)
     active_target = (targets_fp32.amax(dim=-1) >= 0.5).float()
     active_bce = nn_func.binary_cross_entropy_with_logits(
-        beat_active_logit.float(),
+        _as_fp32(beat_active_logit),
         active_target,
         reduction="none",
     )
     count_target = torch.log1p(targets_fp32.sum(dim=-1))
-    count_l1 = _smooth_l1(beat_count_pred.float(), count_target)
+    count_l1 = _smooth_l1(_as_fp32(beat_count_pred), count_target)
     per_beat = 0.5 * (active_bce + count_l1)
     return (per_beat * mask_fp32).sum() / denom
 
@@ -441,8 +447,8 @@ class ItgptPlacementLoss(nn.Module):
         Returns:
             Scalar float32 loss tensor.
         """
-        logits_fp32 = logits.float()
-        raw_targets_fp32 = targets.float()
+        logits_fp32 = _as_fp32(logits)
+        raw_targets_fp32 = _as_fp32(targets)
         targets_fp32 = raw_targets_fp32
         if self.label_smoothing > 0.0:
             if self.positive_only_smoothing:
@@ -452,7 +458,7 @@ class ItgptPlacementLoss(nn.Module):
                     raw_targets_fp32 * (1.0 - self.label_smoothing)
                     + 0.5 * self.label_smoothing
                 )
-        mask_fp32 = beat_mask.float()
+        mask_fp32 = _as_fp32(beat_mask)
         slot_pos_weights: torch.Tensor = self.slot_pos_weights  # type: ignore[assignment]
         pos_weight = (
             slot_pos_weights.to(logits_fp32.device) if self._use_pos_weight else None
@@ -544,8 +550,8 @@ def compute_bernoulli_rdrop_kl(
     Returns:
         Scalar float32 symmetric KL loss tensor.
     """
-    z1 = logits1.float()
-    z2 = logits2.float()
+    z1 = _as_fp32(logits1)
+    z2 = _as_fp32(logits2)
     p1 = torch.sigmoid(z1)
     p2 = torch.sigmoid(z2)
     log_p1 = nn_func.logsigmoid(z1)
@@ -561,9 +567,10 @@ def compute_bernoulli_rdrop_kl(
         else grid_weights.to(device=z1.device, dtype=torch.float32)
     )
     per_beat = torch.mean(sym_kl * weights, dim=-1)
-    masked = per_beat * beat_mask.float()
+    mask_fp32 = _as_fp32(beat_mask)
+    masked = per_beat * mask_fp32
     if normalize_by_valid_beats:
-        denom = torch.clamp(beat_mask.float().sum(), min=1.0)
+        denom = torch.clamp(mask_fp32.sum(), min=1.0)
         return masked.sum() / denom
     return masked.mean()
 
@@ -598,10 +605,10 @@ def compute_hold_event_loss(
     Returns:
         Scalar float32 mean loss.
     """
-    hs_z = hold_start_logits.float()
-    he_z = hold_end_logits.float()
-    tgt = hold_targets.float()
-    mask_fp32 = beat_mask.float()
+    hs_z = _as_fp32(hold_start_logits)
+    he_z = _as_fp32(hold_end_logits)
+    tgt = _as_fp32(hold_targets)
+    mask_fp32 = _as_fp32(beat_mask)
     weights = (
         grid_importance_weights(device=hs_z.device)
         if grid_weights is None

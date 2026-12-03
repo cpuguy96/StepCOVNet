@@ -67,6 +67,7 @@ class ItgptConfigTest(unittest.TestCase):
                 kd_teacher_probs_path="teacher_probs.npz",
                 kd_loss_weight=0.35,
                 kd_temperature=1.5,
+                tpu_sync_every_steps=4,
             ),
         )
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -156,6 +157,8 @@ class ItgptConfigTest(unittest.TestCase):
         self.assertAlmostEqual(loaded.run.kd_loss_weight, 0.35)
         self.assertAlmostEqual(config.ItgptRunConfig().kd_loss_weight, 0.0)
         self.assertAlmostEqual(loaded.run.kd_temperature, 1.5)
+        self.assertEqual(loaded.run.tpu_sync_every_steps, 4)
+        self.assertEqual(config.ItgptRunConfig().tpu_sync_every_steps, 1)
         self.assertFalse(loaded.run.mixed_precision)
         self.assertFalse(loaded.run.jit_compile)
 
@@ -250,6 +253,8 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptRunConfig(kd_loss_weight=-0.1)
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(kd_temperature=0.0)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(tpu_sync_every_steps=0)
         with self.assertRaises(ValueError):
             config.ItgptDatasetConfig(
                 training_index_path="x.json", mert_cache_suffix="bad_suffix"
