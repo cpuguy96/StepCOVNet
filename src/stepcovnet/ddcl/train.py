@@ -4,26 +4,17 @@ from __future__ import annotations
 
 import argparse
 
+from stepcovnet import _placement_common as pc
 from stepcovnet.ddcl import config, trainers
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Train PyTorch DDCL ConvLSTM/MERT placement (M-slot48)."
+    return pc.build_base_train_parser(
+        "Train PyTorch DDCL ConvLSTM/MERT placement (M-slot48).",
+        config_help="Path to DDCL JSON config",
+        precision_default="fp32",
+        include_fresh=True,
     )
-    parser.add_argument("--config", required=True, help="Path to DDCL JSON config")
-    parser.add_argument("--epochs", type=int, default=None)
-    parser.add_argument("--steps_per_epoch", type=int, default=None)
-    parser.add_argument("--model_output_dir", type=str, default=None)
-    parser.add_argument("--device", type=str, default="auto")
-    parser.add_argument(
-        "--precision",
-        type=str,
-        default="fp32",
-        choices=("fp32", "bf16", "fp16", "auto"),
-    )
-    parser.add_argument("--fresh", action="store_true")
-    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,14 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     args = _build_parser().parse_args(argv)
     experiment = config.DdclExperimentConfig.from_json(args.config)
-    if args.epochs is not None:
-        experiment.run.epoch = args.epochs
-    if args.steps_per_epoch is not None:
-        experiment.run.steps_per_epoch = args.steps_per_epoch
-    if args.model_output_dir:
-        experiment.run.model_output_dir = args.model_output_dir
-    if args.fresh:
-        experiment.run.resume = False
+    pc.apply_train_cli_overrides(experiment.run, args)
     trainers.train_placement(
         experiment,
         device=args.device,

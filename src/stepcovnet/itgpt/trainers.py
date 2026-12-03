@@ -3,35 +3,31 @@
 from __future__ import annotations
 
 import contextlib
-import datetime
-import json
 import pathlib
 import random
 import shutil
 import sys
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 from torch import nn
 
+from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import config, constants, datasets, evaluation, models
 
-if TYPE_CHECKING:
-    from torch.utils.tensorboard import SummaryWriter
-
 ItgptPlacementLoss = models.ItgptPlacementLoss
 
-BEST_CHECKPOINT_FILENAME = "best.pt"
-BEST_SLOT_F1_CHECKPOINT_FILENAME = "best_slot_f1.pt"
-LAST_CHECKPOINT_FILENAME = "last.pt"
-BACKUP_DIRNAME = "backup"
-BACKUP_FILENAME = "resume.pt"
-LAST_EVAL_FILENAME = "eval_val_slot48.json"
-BEST_EVAL_FILENAME = "eval_val_slot48_best.json"
-BEST_SLOT_F1_EVAL_FILENAME = "eval_val_slot48_best_f1.json"
+BEST_CHECKPOINT_FILENAME = pc.BEST_CHECKPOINT_FILENAME
+BEST_SLOT_F1_CHECKPOINT_FILENAME = pc.BEST_SLOT_F1_CHECKPOINT_FILENAME
+LAST_CHECKPOINT_FILENAME = pc.LAST_CHECKPOINT_FILENAME
+BACKUP_DIRNAME = pc.BACKUP_DIRNAME
+BACKUP_FILENAME = pc.BACKUP_FILENAME
+LAST_EVAL_FILENAME = pc.LAST_EVAL_FILENAME
+BEST_EVAL_FILENAME = pc.BEST_EVAL_FILENAME
+BEST_SLOT_F1_EVAL_FILENAME = pc.BEST_SLOT_F1_EVAL_FILENAME
 
 
 def _unwrap_model(model: nn.Module) -> models.ItgptPlacementModel:
@@ -43,8 +39,7 @@ def _unwrap_model(model: nn.Module) -> models.ItgptPlacementModel:
     Returns:
         Unwrapped :class:`ItgptPlacementModel`.
     """
-    orig = getattr(model, "_orig_mod", model)
-    return orig  # type: ignore[return-value]
+    return pc.unwrap_model(model)  # type: ignore[return-value]
 
 
 def save_checkpoint(
@@ -63,21 +58,7 @@ def save_checkpoint(
     Returns:
         Saved :class:`pathlib.Path`.
     """
-    unwrapped = _unwrap_model(model)
-    target = pathlib.Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {
-        "model_config": unwrapped.model_config(),
-        "state_dict": {
-            key: tensor.detach().cpu() for key, tensor in unwrapped.state_dict().items()
-        },
-    }
-    if extra:
-        payload.update(extra)
-    tmp_path = target.with_suffix(target.suffix + ".tmp")
-    torch.save(payload, tmp_path)
-    tmp_path.replace(target)
-    return target
+    return pc.save_checkpoint(model, path, extra=extra)
 
 
 _RETIRED_MODEL_CONFIG_KEYS = frozenset(
@@ -108,11 +89,7 @@ def load_placement_model(
         ValueError: If the checkpoint requires a retired ablation flag.
     """
     target_device = runtime.resolve_device(device)
-    checkpoint = torch.load(
-        pathlib.Path(path),
-        map_location="cpu",
-        weights_only=False,
-    )
+    checkpoint = pc.load_state_payload(path)
     model_cfg = dict(checkpoint["model_config"])
     for retired_key in _RETIRED_MODEL_CONFIG_KEYS:
         if bool(model_cfg.pop(retired_key, False)):
@@ -175,18 +152,10 @@ def build_optimizer(
             param_groups = params
     else:
         param_groups = params
-    if run_config.weight_decay > 0.0:
-        return torch.optim.AdamW(
-            param_groups,
-            lr=initial_lr,
-            weight_decay=float(run_config.weight_decay),
-            eps=1e-7,
-            fused=fused,
-        )
-    return torch.optim.Adam(
+    return pc.build_adam_optimizer(
         param_groups,
         lr=initial_lr,
-        eps=1e-7,
+        weight_decay=float(run_config.weight_decay),
         fused=fused,
     )
 
@@ -240,11 +209,9 @@ def tensorboard_run_log_dir(callback_root_dir: str, model_name: str) -> pathlib.
     Returns:
         ``{callback_root_dir}/logs/{YYYYMMDD-HHMMSS}-{model_name}``.
     """
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    safe_name = str(model_name).strip() or "itgpt_placement"
-    log_dir = pathlib.Path(callback_root_dir) / "logs" / f"{stamp}-{safe_name}"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    return log_dir
+    return pc.tensorboard_run_log_dir(
+        callback_root_dir, model_name, default_name="itgpt_placement"
+    )
 
 
 def _move_batch(
@@ -361,10 +328,9 @@ def _write_eval_report(
         path: Destination JSON file.
         weights: Checkpoint tag (``last``, ``best``, ``best_slot_f1``).
     """
-    payload = evaluation.report_as_dict(report, weights=weights)
-    text = json.dumps(payload, indent=2)
-    path.write_text(text + "\n", encoding="utf-8")
-    print(text)
+    pc.write_eval_report(
+        path, evaluation.report_as_dict(report, weights=weights), echo=True
+    )
 
 
 def build_model(
@@ -420,7 +386,7 @@ def _load_init_weights(
     init_path: pathlib.Path,
 ) -> int | None:
     """Load pretrained weights, allowing newly enabled optional heads to start fresh."""
-    init_payload = torch.load(init_path, map_location="cpu", weights_only=False)
+    init_payload = pc.load_state_payload(init_path)
     raw_state = (
         init_payload["state_dict"]
         if isinstance(init_payload, dict) and "state_dict" in init_payload
@@ -567,12 +533,7 @@ def train_placement(
         flush=True,
     )
 
-    train_charts = datasets.load_split_charts(experiment.dataset, "train")
-    val_charts = datasets.load_split_charts(experiment.dataset, "val")
-    if not train_charts:
-        raise ValueError("train split is empty")
-    if not val_charts:
-        raise ValueError("val split is empty")
+    train_charts, val_charts = pc.load_train_val_splits(datasets, experiment.dataset)
 
     beat_shape = train_charts[0].beat_audio.shape
     if experiment.dataset.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT:
@@ -632,7 +593,7 @@ def train_placement(
     best_slot_f1_epoch: int | None = None
 
     if will_resume:
-        resume_state = torch.load(backup_path, map_location="cpu", weights_only=False)
+        resume_state = pc.load_state_payload(backup_path)
         raw_model.load_state_dict(resume_state["state_dict"])
         optimizer.load_state_dict(resume_state["optimizer_state_dict"])
         if ema is not None and "ema_state_dict" in resume_state:
@@ -648,13 +609,7 @@ def train_placement(
             flush=True,
         )
 
-    writer: SummaryWriter | None = None
-    if experiment.run.callback_root_dir:
-        log_dir = tensorboard_run_log_dir(
-            experiment.run.callback_root_dir,
-            experiment.run.model_name,
-        )
-        writer = runtime.create_summary_writer(log_dir)
+    writer = pc.open_summary_writer(experiment.run, tensorboard_run_log_dir)
 
     steps_per_epoch = max(1, int(experiment.run.steps_per_epoch))
     validation_steps = max(1, int(experiment.run.validation_steps))
@@ -885,11 +840,15 @@ def train_placement(
                         flush=True,
                     )
 
-                if writer is not None:
-                    writer.add_scalar("loss/train", mean_train_loss, epoch_num)
-                    writer.add_scalar("loss/val", mean_val_loss, epoch_num)
-                    writer.add_scalar("lr", current_lr, epoch_num)
-                    writer.flush()
+                pc.log_tb_scalars(
+                    writer,
+                    epoch_num,
+                    {
+                        "loss/train": mean_train_loss,
+                        "loss/val": mean_val_loss,
+                        "lr": current_lr,
+                    },
+                )
 
                 eval_every = int(experiment.run.eval_slot_f1_every)
                 if eval_every > 0 and (
@@ -921,39 +880,26 @@ def train_placement(
                         if hold_metrics
                         else ""
                     )
-                    if writer is not None:
-                        writer.add_scalar(
-                            "val_slot_f1_at_05",
-                            float(slot_report.f1_at_05),
-                            epoch_num,
+                    tb_metrics: dict[str, float] = {
+                        "val_slot_f1_at_05": float(slot_report.f1_at_05),
+                        "val_slot_f1_max": float(slot_report.f1_max),
+                    }
+                    if hold_metrics:
+                        tb_metrics.update(
+                            {
+                                "val_hold_start_f1": float(
+                                    hold_metrics["hold_start_f1"]
+                                ),
+                                "val_hold_start_f1_max": float(
+                                    hold_metrics["hold_start_f1_max"]
+                                ),
+                                "val_hold_end_f1": float(hold_metrics["hold_end_f1"]),
+                                "val_hold_end_f1_max": float(
+                                    hold_metrics["hold_end_f1_max"]
+                                ),
+                            }
                         )
-                        writer.add_scalar(
-                            "val_slot_f1_max",
-                            float(slot_report.f1_max),
-                            epoch_num,
-                        )
-                        if hold_metrics:
-                            writer.add_scalar(
-                                "val_hold_start_f1",
-                                float(hold_metrics["hold_start_f1"]),
-                                epoch_num,
-                            )
-                            writer.add_scalar(
-                                "val_hold_start_f1_max",
-                                float(hold_metrics["hold_start_f1_max"]),
-                                epoch_num,
-                            )
-                            writer.add_scalar(
-                                "val_hold_end_f1",
-                                float(hold_metrics["hold_end_f1"]),
-                                epoch_num,
-                            )
-                            writer.add_scalar(
-                                "val_hold_end_f1_max",
-                                float(hold_metrics["hold_end_f1_max"]),
-                                epoch_num,
-                            )
-                        writer.flush()
+                    pc.log_tb_scalars(writer, epoch_num, tb_metrics)
                     if best_slot_f1 is None or slot_report.f1_at_05 > best_slot_f1:
                         prev_f1 = (
                             "None" if best_slot_f1 is None else f"{best_slot_f1:.5f}"

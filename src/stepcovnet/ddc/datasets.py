@@ -7,6 +7,7 @@ import pathlib
 
 import numpy as np
 
+from stepcovnet import _placement_common as pc
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index, training_loader
 from stepcovnet.ddc import config, constants, features
@@ -62,19 +63,13 @@ def _limit_songs(
     Returns:
         Filtered entries.
     """
-    if max_songs < 0:
-        return list(entries)
-    seen: list[str] = []
-    kept: list[training_index.TrainingIndexEntry] = []
-    for entry in entries:
-        key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
-        if key not in seen:
-            if len(seen) >= max_songs:
-                continue
-            seen.append(key)
-        if key in seen:
-            kept.append(entry)
-    return kept
+    return pc.limit_songs(
+        entries,
+        max_songs,
+        lambda entry: training_index.song_key(
+            entry.normalized_bundle, entry.normalized_id
+        ),
+    )
 
 
 def list_split_entries(
@@ -126,12 +121,7 @@ def resolve_data_root(
     Returns:
         Absolute data root as a string.
     """
-    configured = str(dataset_config.data_root).strip()
-    if configured:
-        return configured
-    index_path = dataset_config.training_index_path
-    index = training_index.load_training_index(index_path)
-    return str(training_index.resolve_output_dir(index, index_path))
+    return pc.resolve_data_root(dataset_config, training_index)
 
 
 def load_placement_chart(

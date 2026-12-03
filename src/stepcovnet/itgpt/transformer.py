@@ -10,17 +10,9 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import _placement_common as pc
 
-def _init_linear_or_conv(module: nn.Module) -> None:
-    """Apply Glorot/Xavier uniform weights and zero bias.
-
-    Args:
-        module: Layer to initialize if it is ``Linear``, ``Conv1d``, or ``Conv2d``.
-    """
-    if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d)):
-        nn.init.xavier_uniform_(module.weight)
-        if module.bias is not None:
-            nn.init.zeros_(module.bias)
+_init_linear_or_conv = pc.init_xavier_uniform
 
 
 class ItgptRmsNorm(nn.Module):
