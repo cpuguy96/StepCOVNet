@@ -16,8 +16,6 @@
 | **Stage-1 DDC placement** | `scripts/eval_ddc_placement.py` | `M-ddc-20ms` (`F-score_c`, `F-score_m`) + parallel `timing_match`, optional `--slot48` |
 | **Stage-2 step selection (single checkpoint)** | `scripts/eval_selection.py` | `--diagnose_grounding --diagnose_freerun`, `Top-1`, `HoldAcc`, FR violations |
 | **Stage-2 multi-family selection ensemble** | `scripts/eval_selection_ensemble.py` | Ensembles saved `DDC`/`DDCL`/`ITGPT` checkpoints with optional `--diagnose_freerun` |
-| **Dense onset baseline** | `scripts/eval_dense_onset.py` | Peak-picked ±20 ms `micro_event_f1` & `micro_timing_match`, optional `--corruption` |
-| **Spectral-flux baseline** | `scripts/eval_spectral_flux_onset.py` | Non-neural baseline event F1 (`--data_dir`) |
 | **Scoreboards** | `scripts/itgpt_scoreboard.py`, `scripts/selection_scoreboard.py` | Ranks completed runs under `experiments/colab/` and `models_wsl/` |
 
 ---

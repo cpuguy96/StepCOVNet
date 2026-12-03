@@ -84,7 +84,6 @@ audio (+ oracle simfile during training prep)
 | ----- | --------------------- | -------------------- | ----------------- |
 | **Stage 1: Step Placement** | **ITGPT** hierarchical Transformer (`src/stepcovnet/itgpt/`), **DDCL** ConvLSTM (`src/stepcovnet/ddcl/`), **DDC** C-LSTM (`src/stepcovnet/ddc/`) | Beat-aligned 48-slot MERT/mel + optional density/beat-aux conditioning (`ITGPT`/`DDCL`), or 10 ms frame features (`DDC`) | 48-slot per-beat step logits (+ optional hold-start / hold-end event heads), or frame salience probabilities |
 | **Stage 2: Step Selection** | **ITGPT** Transformer, **DDCL** ConvLSTM, **DDC** LSTM + causal motif/MERT-accent cues (`src/stepcovnet/selection/`) | Step-aligned pre/post onset MERT windows, step deltas, difficulty/meter, and causal 4-panel hold-state + prev-motif context | Per-step 256-class quaternary (`0`–`3` across 4 columns) logits (+ optional note-kind aux heads) |
-| **Legacy baselines** | Dense frame onset BiLSTM/CNN/TCN & standalone arrow LSTM (`src/stepcovnet/core/`) | 10 ms mel/MERT frames & timing deltas | Per-frame onset probabilities / arrow column codes |
 
 **Swappable:** Feature frontend (`MERT` layer mix vs log-mel), Stage-1 backbone (`DDC` / `DDCL` / `ITGPT`), loss terms (soft-Dice, `fine_subdiv` Dice, beat-aux, R-Drop, silence negatives), Stage-2 causal context window and motif retrieval heads.
 
@@ -130,7 +129,6 @@ All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies,
 | `src/stepcovnet/ddcl/trainers.py` | `scripts/train_ddcl_placement.py` | `best_slot_f1.pt` (`val_slot_f1_at_05`) |
 | `src/stepcovnet/ddc/trainers.py` | `scripts/train_ddc_placement.py` | Best validation loss |
 | `src/stepcovnet/selection/trainers.py` | `scripts/train_selection.py` | `best_acc.pt` (`val/top1_acc`) |
-| `src/stepcovnet/core/trainers.py`, `src/stepcovnet/trainers.py` | `scripts/train_onset.py`, `scripts/train_arrow.py` | Legacy dense onset & arrow baselines |
 
 ---
 
@@ -142,9 +140,8 @@ All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies,
 | **PRE (beats & features)** | `src/stepcovnet/beat_this_model.py`, `beat_tracking.py`, `ssl_features.py`, `mel_onset.py` | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
 | **MODEL Stage 1** | `src/stepcovnet/itgpt/*`, `src/stepcovnet/ddcl/*`, `src/stepcovnet/ddc/*` | `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` |
 | **MODEL Stage 2** | `src/stepcovnet/selection/*` | `scripts/train_selection.py` |
-| **MODEL Legacy** | `src/stepcovnet/core/*`, `src/stepcovnet/models.py`, `losses.py`, `datasets.py` | `scripts/train_onset.py`, `scripts/train_arrow.py` |
-| **POST (inference)** | `src/stepcovnet/generator.py`, `core/generator.py`, `selection/hold_state.py`, `selection/playability.py` | `scripts/generate.py`, `scripts/generate_ui.py` |
-| **METRICS & Scoreboards** | `src/stepcovnet/slot48_eval.py`, `timing_match.py`, `onset_events/*`, `onset_null_baseline.py`, `metrics.py`, `itgpt/scoreboard.py` | `scripts/eval_itgpt_placement.py`, `scripts/eval_raw_audio_onset.py`, `scripts/eval_ddcl_placement.py`, `scripts/eval_ddc_placement.py`, `scripts/eval_selection.py`, `scripts/eval_selection_ensemble.py`, `scripts/eval_dense_onset.py`, `scripts/itgpt_scoreboard.py`, `scripts/selection_scoreboard.py` |
+| **POST (inference)** | `src/stepcovnet/generator.py`, `selection/hold_state.py`, `selection/playability.py` | `scripts/generate.py`, `scripts/generate_ui.py` |
+| **METRICS & Scoreboards** | `src/stepcovnet/slot48_eval.py`, `timing_match.py`, `onset_events/*`, `onset_null_baseline.py`, `metrics.py`, `itgpt/scoreboard.py` | `scripts/eval_itgpt_placement.py`, `scripts/eval_raw_audio_onset.py`, `scripts/eval_ddcl_placement.py`, `scripts/eval_ddc_placement.py`, `scripts/eval_selection.py`, `scripts/eval_selection_ensemble.py`, `scripts/itgpt_scoreboard.py`, `scripts/selection_scoreboard.py` |
 
 ---
 

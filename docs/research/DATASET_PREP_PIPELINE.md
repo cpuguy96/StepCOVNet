@@ -91,11 +91,6 @@ python scripts/train_itgpt_placement.py --config configs/ddc/itgpt_mert_placemen
 python scripts/train_ddcl_placement.py --config configs/ddc/ddcl_placement_fraxtil.json
 python scripts/train_ddc_placement.py --config configs/ddc/placement_fraxtil.json
 python scripts/train_selection.py --config configs/selection/ddc_selection_256u_allpad_plateau80.json
-
-# Legacy dense onset trainer:
-python scripts/train_onset.py --config=configs/dense/baseline.json \
-  --training_index_path=data/final_data/training_index.json \
-  --model_output_dir=models/dense_final_data
 ```
 
 Legacy: `data_dir=val_data_dir=data/final_data` still auto-splits when the index sits under that root.
@@ -1184,6 +1179,6 @@ Items **deferred past v1** — all P0–P9 implementation phases are complete.
 | Post-prep feature CLIs | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
 | Tests | `tests/dataset_prep/` (16 test modules) + 3 golden fixtures in `tests/fixtures/dataset_prep/` |
 | Prepared corpora | `data/literature_fraxtil_orig/` (Dataset A: 90 songs / 463 charts, 450 standard), `data/literature_fraxtil_exp/` (Dataset B: 222 songs / 747 charts, 722 standard), `data/final_data/` (Transfer: 1120 songs / 1942 chart rows) |
-| Training hookup | Pure-PyTorch placement & selection trainers (`train_itgpt_placement.py`, `train_ddcl_placement.py`, `train_ddc_placement.py`, `train_selection.py`) + legacy `train_onset.py` consume prepared manifests and `.chart.json` blocks |
+| Training hookup | Pure-PyTorch placement & selection trainers (`train_itgpt_placement.py`, `train_ddcl_placement.py`, `train_ddc_placement.py`, `train_selection.py`) consume prepared manifests and `.chart.json` blocks |
 
 ---

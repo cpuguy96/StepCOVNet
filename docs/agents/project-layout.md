@@ -18,7 +18,6 @@ Commands assume **repository root** as the working directory. See [python-env.md
 | `src/stepcovnet/ddcl/` | DDCL ConvLSTM placement (`omalley2025ddcl`, `M-slot48`) |
 | `src/stepcovnet/itgpt/` | ITGPT hierarchical transformer placement (`transformer.py`, `encoders.py`, `losses.py`, `models.py`, `evaluation.py`, `trainers.py`) |
 | `src/stepcovnet/selection/` | Stage-2 step selection baselines & ablations (`DDC` LSTM, `DDCL` ConvLSTM, `ITGPT` Transformer + RVQ/ProphetNet, causal hold-state validity, `M-grounding`) |
-| `src/stepcovnet/core/` | PyTorch core dense onset, arrow sequence, generator, losses, ONNX export |
 | `src/stepcovnet/runtime.py` | Shared PyTorch device, seeding, AMP/TF32, EMA, LR, and lazy SummaryWriter helpers |
 | `src/stepcovnet/slot48_eval.py` | Shared ``M-slot48`` scoring, threshold sweep, null baseline, and audio-corruption helpers |
 | `src/stepcovnet/beat_this_model.py` | Self-contained pure-PyTorch Beat This! neural beat/downbeat tracker (`foscarin2024beatthis`, MIT) |
@@ -56,8 +55,6 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | `scripts/train_ddcl_placement.py` | [wsl-gpu-stepcovnet](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md) |
 | `scripts/train_ddc_placement.py` | [wsl-gpu-stepcovnet](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md) |
 | `scripts/train_selection.py` · `scripts/eval_selection.py` | [colab-gpu-stepcovnet](../../.agents/skills/colab-gpu-stepcovnet/SKILL.md) · [wsl-gpu-stepcovnet](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md) |
-| `scripts/train_onset.py` | [wsl-gpu-stepcovnet](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md) |
-| `scripts/train_arrow.py` | [wsl-gpu-stepcovnet](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md) |
 
 ---
 

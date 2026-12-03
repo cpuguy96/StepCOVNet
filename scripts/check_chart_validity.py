@@ -13,7 +13,8 @@ import argparse
 import pathlib
 import sys
 
-from stepcovnet import datasets, generator, metrics
+from stepcovnet import generator, metrics, pairing
+from stepcovnet.onset_events import charts
 
 # Chart .txt has 4 header lines (TITLE, BPM, NOTES, difficulty), then one line per step (1-based).
 _CHART_HEADER_LINES = 4
@@ -45,7 +46,7 @@ def main() -> int:
     args = PARSER.parse_args()
     data_dir = args.data_dir
     show_examples = args.show_examples
-    pairs = datasets._load_and_pair_files(data_dir)  # noqa: SLF001
+    pairs = pairing.list_audio_chart_pairs(data_dir)
     if not pairs:
         print(f"No audio-chart pairs found in {data_dir!r}.", file=sys.stderr)
         return 2
@@ -55,9 +56,7 @@ def main() -> int:
     ] = []
     for _audio_path, chart_path in pairs:
         try:
-            times, cols = datasets._parse_step_chart(  # noqa: SLF001
-                chart_path, binary_timings=False
-            )
+            times, cols = charts.parse_step_chart(chart_path, binary_timings=False)
         except Exception as e:
             print(f"Failed to parse {chart_path!r}: {e}", file=sys.stderr)
             songs_in_violation.append(

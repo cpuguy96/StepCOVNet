@@ -7,7 +7,7 @@ from unittest import mock
 import librosa
 import numpy as np
 
-from stepcovnet import config, constants, datasets, mel_onset, ssl_features
+from stepcovnet import constants, mel_onset, pairing, ssl_features
 
 _MERT_LOAD_RETURN = (mock.Mock(spec=[]), mock.Mock(spec=[]))
 
@@ -264,88 +264,10 @@ class SslFeaturesTest(unittest.TestCase):
         self.assertEqual(out.shape, (0, constants.MERT_HIDDEN_SIZE))
 
 
-class MertDatasetIntegrationTest(unittest.TestCase):
-    def test_create_dataset_with_precomputed_mert_features(self):
-        test_data_dir = pathlib.Path(__file__).resolve().parent / "testdata"
-        audio_path = None
-        for root, _, files in os.walk(test_data_dir):
-            for name in files:
-                if name.endswith((".mp3", ".ogg", ".wav")):
-                    audio_path = str(pathlib.Path(root) / name)
-                    break
-            if audio_path:
-                break
-        self.assertIsNotNone(audio_path)
-        assert audio_path is not None
-        mel_features = datasets.load_onset_features(
-            audio_path,
-            config.FeatureSource.MEL,
-        )
-        n_steps = mel_features.shape[0]
-        mert_array = np.random.randn(n_steps, constants.MERT_HIDDEN_SIZE).astype(
-            np.float32
-        )
-        with tempfile.TemporaryDirectory() as tmpdir:
-            out_path = ssl_features.mert_npy_path(
-                audio_path,
-                features_dir=tmpdir,
-                data_root=test_data_dir,
-            )
-            pathlib.Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-            np.save(out_path, mert_array)
-            ds = datasets.create_dataset(
-                test_data_dir,
-                feature_source=config.FeatureSource.MERT,
-                mert_features_dir=tmpdir,
-                n_features=constants.MERT_HIDDEN_SIZE,
-            )
-            features, targets = next(iter(ds))
-            self.assertEqual(features.shape[0], 1)
-            self.assertEqual(features.shape[2], constants.MERT_HIDDEN_SIZE)
-            self.assertEqual(features.shape[1], targets.shape[1])
-
-
-class ResolveOnsetInputFeaturesTest(unittest.TestCase):
-    def test_defaults_mel_to_n_mels(self):
-        dataset_cfg = config.OnsetDatasetConfig(
-            data_dir="train",
-            val_data_dir="val",
-        )
-        model_cfg = config.OnsetModelConfig()
-        self.assertEqual(
-            config.resolve_onset_input_features(dataset_cfg, model_cfg),
-            constants.N_MELS,
-        )
-
-    def test_defaults_mert_to_mert_hidden_size(self):
-        dataset_cfg = config.OnsetDatasetConfig(
-            data_dir="train",
-            val_data_dir="val",
-            feature_source=config.FeatureSource.MERT,
-        )
-        model_cfg = config.OnsetModelConfig()
-        self.assertEqual(
-            config.resolve_onset_input_features(dataset_cfg, model_cfg),
-            constants.MERT_HIDDEN_SIZE,
-        )
-
-    def test_explicit_input_features_override(self):
-        dataset_cfg = config.OnsetDatasetConfig(
-            data_dir="train",
-            val_data_dir="val",
-            feature_source=config.FeatureSource.MERT,
-        )
-        model_cfg = config.OnsetModelConfig(input_features=512)
-        self.assertEqual(
-            config.resolve_onset_input_features(dataset_cfg, model_cfg),
-            512,
-        )
-
-
 class ListAudioChartPairsTest(unittest.TestCase):
     def test_list_audio_chart_pairs_finds_files(self):
         test_data_dir = pathlib.Path(__file__).resolve().parent / "testdata"
-        pairs = datasets.list_audio_chart_pairs(test_data_dir)
+        pairs = pairing.list_audio_chart_pairs(test_data_dir)
         self.assertGreater(len(pairs), 0)
         for audio_path, chart_path in pairs:
             self.assertTrue(pathlib.Path(audio_path).is_file())

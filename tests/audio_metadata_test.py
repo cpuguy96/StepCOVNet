@@ -11,10 +11,13 @@ import unittest
 from unittest import mock
 
 import numpy as np
-import torch
 
-from stepcovnet import audio_metadata, beat_tracking, constants, generator, models
+from stepcovnet import audio_metadata, beat_tracking, generator
 from stepcovnet.dataset_prep import simfile_parser
+from stepcovnet.itgpt import models as itgpt_models
+from stepcovnet.selection import config as sel_config
+from stepcovnet.selection import constants as sel_constants
+from stepcovnet.selection import models as sel_models
 
 _SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
 if _SCRIPT_DIR not in sys.path:
@@ -101,17 +104,6 @@ def _build_ogg_page(packet: bytes, *, page_seq: int) -> bytes:
 
 def _build_mp4_atom(atom_type: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", 8 + len(payload)) + atom_type + payload
-
-
-class _StubDenseOnset(torch.nn.Module):
-    def __init__(self) -> None:
-        super().__init__()
-        self.dummy = torch.nn.Parameter(torch.zeros(1))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        out = torch.zeros((x.shape[0], x.shape[1], 1), dtype=torch.float32)
-        out[:, 10::20, :] = 0.9
-        return out
 
 
 class AudioMetadataReaderTest(unittest.TestCase):
@@ -310,9 +302,38 @@ class AudioMetadataReaderTest(unittest.TestCase):
             ],
             version_major=3,
         )
-        onset_model = _StubDenseOnset()
-        arrow_model = models.build_arrow_model()
-        fake_spec = np.zeros((constants.N_MELS, 120), dtype=np.float32)
+        onset_model = itgpt_models.build_itgpt_placement_model(
+            d_model=16, n_heads=2, n_enc_layers=1, dropout_rate=0.0, max_beats=32
+        ).eval()
+        exp = sel_config.SelectionExperimentConfig(
+            dataset=sel_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="none",
+                context_len=8,
+            ),
+            model=sel_config.SelectionModelConfig(
+                model_type=sel_constants.MODEL_TYPE_ITGPT,
+                d_model=16,
+                n_heads=2,
+                n_audio_layers=1,
+                n_pre_cross_layers=1,
+                n_cross_layers=1,
+                n_post_cross_layers=1,
+                dropout_rate=0.0,
+                use_abs_pos=False,
+            ),
+            run=sel_config.SelectionRunConfig(),
+        )
+        arrow_model = generator.SelectionArrowModelWrapper(
+            model=sel_models.build_selection_model(exp).eval(), experiment=exp
+        )
+        fake_onsets = np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64)
+        fake_grid = beat_tracking.BeatGrid(
+            beat_times=fake_onsets,
+            downbeat_times=np.array([0.5], dtype=np.float64),
+            bpm=132.0,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = pathlib.Path(tmpdir)
@@ -321,9 +342,9 @@ class AudioMetadataReaderTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    generator.datasets,
-                    "audio_to_spectrogram",
-                    return_value=fake_spec,
+                    generator.beat_tracking,
+                    "predict_itgpt_onsets_from_audio",
+                    return_value=(fake_onsets, fake_grid),
                     autospec=True,
                 ),
                 mock.patch.object(

@@ -17,7 +17,6 @@ Never mix incompatible metrics across tracks in one comparison table:
 | **Raw-audio end-to-end** (Beat This! vs Oracle GT beat grids) | `scripts/eval_raw_audio_onset.py` | ±20 ms event F1 across `oracle`, `beat_this_raw`, `beat_this_reg`, `beat_this_full`, `librosa` |
 | **DDCL placement** | `scripts/eval_ddcl_placement.py` | `M-slot48` F1, `--diagnose_grounding`, `--diagnose_timing` |
 | **DDC placement** | `scripts/eval_ddc_placement.py` | `M-ddc-20ms` Hamming ±20 ms `F-score_c` / `F-score_m`, optional `--slot48` |
-| **Dense frame onset** | `scripts/eval_dense_onset.py` | Peak-pick ±20 ms event F1, `--corruption` |
 | **Scoreboard ranking** | `scripts/itgpt_scoreboard.py` | Ranks `experiments/colab/` and `models_wsl/ddc/` runs by `f1_at_05` + guardrails |
 
 ## Standard diagnostics

@@ -1,6 +1,6 @@
 ---
 name: wsl-gpu-stepcovnet
-description: Runs StepCOVNet GPU training and MERT extraction on Windows via WSL with PyTorch CUDA libraries. Use for train_*_placement, train_onset, extract_mert_features with cuda, or when PyTorch sees zero GPUs in WSL.
+description: Runs StepCOVNet GPU training and MERT extraction on Windows via WSL with PyTorch CUDA libraries. Use for train_*_placement, train_selection, extract_mert_features with cuda, or when PyTorch sees zero GPUs in WSL.
 ---
 
 # WSL GPU (StepCOVNet)
@@ -65,8 +65,7 @@ Without `source wsl_gpu_env.sh`, PyTorch may silently fall back to CPU.
 | `scripts/eval_ddcl_placement.py` | `M-slot48` F1 @ 0.5 and max-F1 |
 | `scripts/train_ddc_placement.py` | DDC C-LSTM placement on Dataset A |
 | `scripts/eval_ddc_placement.py` | Hamming ±20 ms F-score_c / F-score_m |
-| `scripts/train_onset.py` | Dense onset — use `--training_index_path` for `final_data` |
-| `scripts/train_arrow.py` | Arrow model |
+| `scripts/train_selection.py` | Stage-2 step selection |
 | `scripts/extract_mert_features.py --device=cuda` | MERT feature cache |
 
 ## Already inside WSL

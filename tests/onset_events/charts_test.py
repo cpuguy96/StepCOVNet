@@ -7,7 +7,6 @@ import unittest
 
 import numpy as np
 
-from stepcovnet import datasets
 from stepcovnet.dataset_prep import constants
 from stepcovnet.onset_events import charts
 
@@ -40,8 +39,8 @@ class ChartsTest(unittest.TestCase):
             assert times is not None
             np.testing.assert_allclose(times, [0.5, 1.0, 2.0])
 
-    def test_load_onset_times_matches_datasets_parser(self):
-        times, _ = datasets._parse_step_chart(MAYU_CHART, binary_timings=True)
+    def test_load_onset_times_matches_chart_parser(self):
+        times, _ = charts.parse_step_chart(MAYU_CHART, binary_timings=True)
         loaded = charts.load_onset_times(MAYU_CHART, max_steps=None)
         self.assertIsNotNone(loaded)
         assert loaded is not None

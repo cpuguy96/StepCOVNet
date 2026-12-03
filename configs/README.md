@@ -8,12 +8,6 @@ JSON configs for training, eval, and smoke runs. Paths are repo-relative; pass t
 | -------------------------------------------- | ------------------------------------ | --------------------------------------------------- |
 | [`ddc/`](ddc/)                                 | DDC, DDCL, and ITGPT placement       | Fraxtil Dataset A, `300t/50v` ladder, All-PAD & full `final_data` |
 | [`selection/`](selection/)                     | Stage-2 step selection               | DDC LSTM, DDCL ConvLSTM, and ITGPT Transformer + motif configs |
-| [`dense/`](dense/)                           | Dense frame onset (legacy baseline)  | Baseline, `final_data` scoreboard, ladder windowed TCN / density A/B |
-| [`event/`](event/)                           | K-query event onset (retired/legacy) | Legacy historical presets only (no active trainer)  |
-| [`arrow/`](arrow/)                           | Legacy arrow model                   | Baseline, sweep, local dev configs                  |
-| [`local/`](local/)                           | Dev / e2e smoke                      | MERT e2e WSL and CPU                                |
-| [`overfit_tide/`](overfit_tide/)             | Tide single-song suites              | conv1d / mel / MERT / dense frontends               |
-| [`overfit_dense/`](overfit_dense/)           | Dense multi-song overfit             | e.g. 3-song MERT                                    |
 
 ## Common entry points
 
@@ -24,8 +18,6 @@ JSON configs for training, eval, and smoke runs. Paths are repo-relative; pass t
 | DDC placement on original Fraxtil | `configs/ddc/placement_fraxtil.json` |
 | Stage-2 DDC selection (`All-PAD`) | `configs/selection/ddc_selection_256u_allpad_plateau80.json` |
 | Stage-2 ITGPT selection (`Fraxtil`) | `configs/selection/itgpt_mert_pad_ft_fraxtil_orig.json` |
-| Dense `final_data` scoreboard | `configs/dense/final_data_mert_bilstm.json` |
-| Tide overfit suite            | `configs/overfit_tide/mert.json` (etc.)     |
 
 ## Onset timing metrics
 
