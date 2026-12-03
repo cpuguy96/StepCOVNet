@@ -42,6 +42,17 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261203-06: Automate swarm token-burn auditing (`scripts/audit_swarm_burn.py`) & context-rotation RSI
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-03 17:08:15                                                                                                                 |
+| **Category**     | fix                                                                                                                                 |
+| **Summary**      | Audited transcript telemetry after user pushback (`"why didn't you detect and do this automatically?"`): `88.5%` of `18.89M eq/hr` burn came from bloated long-lived worker contexts (`200K–474K`), cold-TTL misses (`255K–509K`), `coordinator` `mentions_only: false` (`132 calls/hr`), `analyst` rewriting ~250-line scripts per run (`48 calls/hr`), lane `schedule`/`manage_task` polling, and omitted `--no-cov` on `pytest`. |
+| **Artifact**     | [scripts/audit_swarm_burn.py](../../scripts/audit_swarm_burn.py) (`Code`) · [.agents/skills/autoresearch/SKILL.md](../../.agents/skills/autoresearch/SKILL.md) (`Skill section`) · [.agents/skills/autoresearch/evals/suite.json](../../.agents/skills/autoresearch/evals/suite.json) (`Eval suite`) |
+| **Action taken** | Added `scripts/audit_swarm_burn.py` (`[BURN-WARN]` detector) as a mandatory Meta-Loop Q4 RSI gate in `autoresearch/SKILL.md`, required `mentions_only: true` on `@coordinator` + context-bloat rotation (`avg_ctx > 150K` / cold-miss `> 100K` -> fresh `<name>-2`), replaced bloated `perf-watch` loops with in-launcher checks or `<60K` rotation, banned `schedule`/`manage_task` lane polling, mandated a single reusable `@analyst` CLI + `--no-cov -q` pytest (`beh-autoresearch-swarm-token-burn-rsi`). |
+| **Related**      | `autoresearch`, `JRN-20261203-05`, `beh-autoresearch-swarm-token-burn-rsi`                                                          |
+
 ### JRN-20261203-05: Codify swarm coordination efficiency controls and proactive RSI auto-fixing
 
 | Field            | Value                                                                                                                               |
