@@ -231,6 +231,195 @@ class BeatHmmTest(unittest.TestCase):
         )
         self.assertEqual(report.conditions["zeros"].n_pred, 0)
 
+    def test_dynamic_gamma_t_matches_brute_force_and_batch_flat(self) -> None:
+        vocab_patterns = np.zeros((3, constants.N_SLOTS), dtype=np.float64)
+        vocab_patterns[1, 0] = 1.0
+        vocab_patterns[2, 24] = 1.0
+        log_uni = np.log(np.array([0.5, 0.3, 0.2], dtype=np.float64))
+        log_trans = np.log(
+            np.array(
+                [
+                    [0.6, 0.25, 0.15],
+                    [0.2, 0.55, 0.25],
+                    [0.15, 0.35, 0.5],
+                ],
+                dtype=np.float64,
+            )
+        )
+        rng = np.random.default_rng(456)
+        seq_len = 4
+        logits = rng.normal(0.0, 1.4, size=(seq_len, constants.N_SLOTS))
+        p_same = np.array([0.5, 0.05, 0.92, 0.18], dtype=np.float64)
+        gamma0 = 0.15
+        g_min = 0.02
+        g_max = 0.35
+        gamma_t = g_min + (g_max - g_min) * p_same
+
+        emit = logits @ vocab_patterns.T
+        paths = list(itertools.product(range(3), repeat=seq_len))
+        log_scores = np.empty(len(paths), dtype=np.float64)
+        for p_idx, path in enumerate(paths):
+            score = gamma0 * log_uni[path[0]] + emit[0, path[0]]
+            for t in range(1, seq_len):
+                score += gamma_t[t] * log_trans[path[t - 1], path[t]] + emit[t, path[t]]
+            log_scores[p_idx] = score
+        log_scores -= float(np.max(log_scores))
+        path_weights = np.exp(log_scores)
+        path_weights /= float(path_weights.sum())
+
+        brute_post = np.zeros((seq_len, 3), dtype=np.float64)
+        for path, w in zip(paths, path_weights, strict=True):
+            for t, s in enumerate(path):
+                brute_post[t, s] += w
+        brute_probs = np.clip(brute_post @ vocab_patterns, 1e-6, 1.0 - 1e-6)
+
+        fast_probs = beat_hmm.soft_forward_backward_hmm_probs(
+            logits,
+            vocab_patterns,
+            log_uni,
+            log_trans,
+            gamma=gamma0,
+            same_pattern_probs=p_same,
+            gamma_min=g_min,
+            gamma_max=g_max,
+        )
+        np.testing.assert_allclose(fast_probs, brute_probs, atol=1e-12, rtol=1e-12)
+
+        # Equal bounds reduce identically to static gamma.
+        static_probs = beat_hmm.soft_forward_backward_hmm_probs(
+            logits, vocab_patterns, log_uni, log_trans, gamma=0.20
+        )
+        const_dyn = beat_hmm.soft_forward_backward_hmm_probs(
+            logits,
+            vocab_patterns,
+            log_uni,
+            log_trans,
+            gamma=0.20,
+            same_pattern_probs=p_same,
+            gamma_min=0.20,
+            gamma_max=0.20,
+        )
+        np.testing.assert_allclose(const_dyn, static_probs, atol=1e-12, rtol=1e-12)
+
+        # Torch 3D blend + flat-offset blend parity and ~audio_nonzero gating.
+        logits_2 = rng.normal(0.0, 1.0, size=(2, seq_len, constants.N_SLOTS)).astype(
+            np.float32
+        )
+        p_same_2 = np.stack([p_same, p_same[::-1]], axis=0).astype(np.float32)
+        nz_2 = np.ones((2, seq_len), dtype=bool)
+        nz_2[1, 2:] = False
+        out_t = beat_hmm.soft_forward_backward_hmm_blend(
+            torch.from_numpy(logits_2),
+            vocab_patterns,
+            log_uni,
+            log_trans,
+            gamma=gamma0,
+            alpha=0.4,
+            audio_nonzero=torch.from_numpy(nz_2),
+            same_pattern_probs=torch.from_numpy(p_same_2),
+            gamma_min=g_min,
+            gamma_max=g_max,
+        )
+        torch.testing.assert_close(
+            out_t[1, 2:], torch.from_numpy(logits_2[1, 2:]), atol=0.0, rtol=0.0
+        )
+        p_in_flat = 1.0 / (1.0 + np.exp(-logits_2.reshape(2 * seq_len, -1)))
+        p_flat = beat_hmm.apply_soft_hmm_prob_blend_flat(
+            p_in_flat,
+            np.array([0, seq_len, 2 * seq_len], dtype=np.int64),
+            vocab_patterns,
+            log_uni,
+            log_trans,
+            gamma=gamma0,
+            alpha=0.4,
+            audio_nonzero=nz_2.reshape(-1),
+            same_pattern_probs=p_same_2.reshape(-1),
+            gamma_min=g_min,
+            gamma_max=g_max,
+        )
+        np.testing.assert_allclose(
+            p_flat[seq_len + 2 :], p_in_flat[seq_len + 2 :], atol=0.0
+        )
+
+        with self.assertRaises(ValueError):
+            beat_hmm.soft_forward_backward_hmm_probs(
+                logits,
+                vocab_patterns,
+                log_uni,
+                log_trans,
+                same_pattern_probs=p_same,
+                gamma_min=0.02,
+            )
+
+    def test_dynamic_hmm_transition_head_grounding_and_npz_roundtrip(self) -> None:
+        s = np.zeros((8, constants.N_SLOTS), dtype=np.float32)
+        s[0, 0] = 1.0
+        s[1, 0] = 1.0
+        s[3, 24] = 1.0
+        chart = _synthetic_chart(s, audio_val=0.35)
+        vocab, log_uni, log_trans = beat_hmm.mine_beat_vocab_transitions(
+            [chart], vocab_size=4, smoothing=1.0
+        )
+        torch.manual_seed(11)
+        model = arch_families.build_arch_model(
+            arch_families.ARCH_BIGLA_CONFORMER,
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            cnn_hidden=4,
+            dropout_rate=0.0,
+            drop_path_rate=0.0,
+            cond_dim=8,
+            d_skip=8,
+            audio_feature_type="mert",
+            feature_dim=16,
+            beat_vocab_size=4,
+            beat_transition_head=True,
+        ).eval()
+        out_aux: dict[str, list[np.ndarray]] = {}
+        none_preds, _, _ = evaluation.predict_charts_slots_and_holds(
+            model,
+            [chart],
+            max_beats=constants.CHUNK_ALIGN,
+            beat_hmm_alpha=0.45,
+            beat_hmm_gamma=0.15,
+            beat_hmm_params=(vocab, log_uni, log_trans),
+            beat_hmm_gamma_min=0.02,
+            beat_hmm_gamma_max=0.35,
+            out_aux=out_aux,
+        )
+        self.assertIn("beat_transition_probs", out_aux)
+        trans_probs = out_aux["beat_transition_probs"]
+        self.assertEqual(len(trans_probs), 1)
+        self.assertEqual(trans_probs[0].shape, (8,))
+        self.assertTrue(np.all((trans_probs[0] >= 0.0) & (trans_probs[0] <= 1.0)))
+
+        report = evaluation.evaluate_audio_grounding(
+            model,
+            [chart],
+            max_beats=constants.CHUNK_ALIGN,
+            none_predictions=none_preds,
+            beat_hmm_alpha=0.45,
+            beat_hmm_gamma=0.15,
+            beat_hmm_params=(vocab, log_uni, log_trans),
+            beat_hmm_gamma_min=0.02,
+            beat_hmm_gamma_max=0.35,
+        )
+        self.assertEqual(report.conditions["zeros"].n_pred, 0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            npz_path = f"{tmpdir}/dyn_val.npz"
+            evaluation.save_val_probs_npz(
+                npz_path,
+                [chart],
+                none_preds,
+                beat_transition_probs=trans_probs,
+            )
+            with np.load(npz_path, allow_pickle=False) as loaded:
+                self.assertIn("beat_transition_probs", loaded)
+                self.assertEqual(loaded["beat_transition_probs"].dtype, np.float16)
+                self.assertEqual(loaded["beat_transition_probs"].shape, (8,))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -315,6 +315,9 @@ def predict_charts_slots_and_holds(
     beat_hmm_alpha: float = 0.0,
     beat_hmm_gamma: float = 0.15,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    beat_hmm_gamma_min: float | None = None,
+    beat_hmm_gamma_max: float | None = None,
+    out_aux: dict[str, list[np.ndarray]] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
     """Run single-pass length-bucketed inference for onset (and optional hold) probs.
 
@@ -341,6 +344,12 @@ def predict_charts_slots_and_holds(
         beat_hmm_gamma: Non-negative transition prior weight for HMM decoding.
         beat_hmm_params: Optional ``(vocab_patterns, log_uni, log_trans)`` mined
             from the training split (required when ``beat_hmm_alpha > 0.0``).
+        beat_hmm_gamma_min: Optional lower dynamic HMM transition exponent bound
+            used with ``sigmoid(beat_transition_logits)`` when available.
+        beat_hmm_gamma_max: Optional upper dynamic HMM transition exponent bound
+            used with ``sigmoid(beat_transition_logits)`` when available.
+        out_aux: Optional dictionary populated in-place with auxiliary per-chart
+            lists (currently ``"beat_transition_probs"`` when emitted).
 
     Returns:
         Tuple ``(onset_preds, hold_start_preds, hold_end_preds)`` aligned with
@@ -349,8 +358,9 @@ def predict_charts_slots_and_holds(
 
     Raises:
         ValueError: If ``beat_vocab_temp <= 0.0``, ``beat_vocab_blend_weight > 0.0``
-            without a compatible ``beat_vocab_size > 0`` model, or
-            ``beat_hmm_alpha > 0.0`` without valid ``beat_hmm_params``.
+            without a compatible ``beat_vocab_size > 0`` model,
+            ``beat_hmm_alpha > 0.0`` without valid ``beat_hmm_params``, or
+            ``beat_hmm_gamma_min``/``beat_hmm_gamma_max`` bounds are invalid.
     """
     blend_w = float(beat_vocab_blend_weight)
     blend_temp = float(beat_vocab_temp)
@@ -362,6 +372,7 @@ def predict_charts_slots_and_holds(
         raise ValueError(f"beat_hmm_alpha must be in [0, 1], got {beat_hmm_alpha}")
     if hmm_gamma < 0.0:
         raise ValueError(f"beat_hmm_gamma must be >= 0, got {beat_hmm_gamma}")
+    beat_hmm.resolve_gamma_bounds(beat_hmm_gamma_min, beat_hmm_gamma_max)
     if hmm_alpha > 0.0 and beat_hmm_params is None:
         raise ValueError(
             "beat_hmm_params (mined strictly from train split) must be provided "
@@ -402,9 +413,16 @@ def predict_charts_slots_and_holds(
         and bool(getattr(unwrapped, "hold_event_head", False))
         and callable(resolved_hold_fn)
     )
-    forward_aux_fn = (
-        getattr(unwrapped, "forward_with_aux", None) if blend_w > 0.0 else None
+    has_trans_head = bool(getattr(unwrapped, "beat_transition_head", False))
+    need_dyn_hmm = bool(
+        hmm_alpha > 0.0
+        and beat_hmm_gamma_min is not None
+        and beat_hmm_gamma_max is not None
+        and has_trans_head
     )
+    want_trans_aux = bool(has_trans_head and (need_dyn_hmm or out_aux is not None))
+    need_aux = bool(blend_w > 0.0 or want_trans_aux)
+    forward_aux_fn = getattr(unwrapped, "forward_with_aux", None) if need_aux else None
     vocab_patterns = (
         getattr(unwrapped, "beat_vocab_patterns", None) if blend_w > 0.0 else None
     )
@@ -439,6 +457,10 @@ def predict_charts_slots_and_holds(
         he_list: list[np.ndarray | None] = [None] * n_charts
         hs_out = hs_list
         he_out = he_list
+    trans_out: list[np.ndarray | None] | None = None
+    if want_trans_aux and callable(forward_aux_fn):
+        trans_list: list[np.ndarray | None] = [None] * n_charts
+        trans_out = trans_list
 
     was_training = model.training
     model.eval()
@@ -461,39 +483,61 @@ def predict_charts_slots_and_holds(
                         inputs_t, target_device, amp_dtype
                     )
                     with runtime.autocast_context(target_device, amp_dtype):
-                        if (
-                            blend_w > 0.0
-                            and forward_aux_fn is not None
-                            and isinstance(vocab_patterns, torch.Tensor)
-                        ):
+                        trans_probs_t: torch.Tensor | None = None
+                        if need_aux and callable(forward_aux_fn):
                             logits, aux = typing.cast(
                                 tuple[torch.Tensor, dict[str, torch.Tensor] | None],
                                 forward_aux_fn(tensor_inputs),
                             )
-                            if aux is None or "beat_vocab_logits" not in aux:
-                                raise ValueError(
-                                    "beat_vocab_blend_weight > 0 requires model "
-                                    "with beat_vocab_logits output"
+                            if blend_w > 0.0 and isinstance(
+                                vocab_patterns, torch.Tensor
+                            ):
+                                if aux is None or "beat_vocab_logits" not in aux:
+                                    raise ValueError(
+                                        "beat_vocab_blend_weight > 0 requires model "
+                                        "with beat_vocab_logits output"
+                                    )
+                                blended_logits = losses.apply_beat_vocab_decode_blend(
+                                    logits,
+                                    aux["beat_vocab_logits"],
+                                    vocab_patterns,
+                                    tensor_inputs["audio"],
+                                    blend_weight=blend_w,
+                                    vocab_temp=blend_temp,
                                 )
-                            blended_logits = losses.apply_beat_vocab_decode_blend(
-                                logits,
-                                aux["beat_vocab_logits"],
-                                vocab_patterns,
-                                tensor_inputs["audio"],
-                                blend_weight=blend_w,
-                                vocab_temp=blend_temp,
-                            )
-                            probs = torch.sigmoid(blended_logits)
+                                probs = torch.sigmoid(blended_logits)
+                            else:
+                                probs = torch.sigmoid(logits)
                             hs_probs = (
                                 torch.sigmoid(aux["hold_start_logits"])
-                                if has_hold and "hold_start_logits" in aux
+                                if has_hold
+                                and aux is not None
+                                and "hold_start_logits" in aux
                                 else None
                             )
                             he_probs = (
                                 torch.sigmoid(aux["hold_end_logits"])
-                                if has_hold and "hold_end_logits" in aux
+                                if has_hold
+                                and aux is not None
+                                and "hold_end_logits" in aux
                                 else None
                             )
+                            if (
+                                trans_out is not None
+                                and aux is not None
+                                and "beat_transition_logits" in aux
+                            ):
+                                audio_t = tensor_inputs["audio"]
+                                audio_nz_t = (
+                                    audio_t.abs().amax(
+                                        dim=tuple(range(2, audio_t.ndim))
+                                    )
+                                    > 0
+                                ).to(dtype=torch.float32)
+                                trans_probs_t = (
+                                    torch.sigmoid(aux["beat_transition_logits"])
+                                    * audio_nz_t
+                                )
                         elif has_hold and resolved_hold_fn is not None:
                             probs, hs_probs, he_probs = typing.cast(
                                 tuple[
@@ -519,9 +563,16 @@ def predict_charts_slots_and_holds(
                         if he_probs is not None
                         else None
                     )
+                    trans_np = (
+                        trans_probs_t.detach().float().cpu().numpy()
+                        if trans_probs_t is not None
+                        else None
+                    )
                     if hs_np is None or he_np is None:
                         hs_out = None
                         he_out = None
+                    if trans_np is None:
+                        trans_out = None
                     for row_idx, chart_idx in enumerate(chunk_indices):
                         n_real = int(mask_t[row_idx].sum().item())
                         onset_out[chart_idx] = probs_np[row_idx, :n_real]
@@ -529,11 +580,20 @@ def predict_charts_slots_and_holds(
                             hs_out[chart_idx] = hs_np[row_idx, :n_real]
                         if he_out is not None and he_np is not None:
                             he_out[chart_idx] = he_np[row_idx, :n_real]
+                        if trans_out is not None and trans_np is not None:
+                            trans_out[chart_idx] = trans_np[row_idx, :n_real]
     finally:
         if was_training:
             model.train()
 
     final_onset = [typing.cast(np.ndarray, arr) for arr in onset_out]
+    final_trans = (
+        [typing.cast(np.ndarray, arr) for arr in trans_out]
+        if trans_out is not None and all(arr is not None for arr in trans_out)
+        else None
+    )
+    if out_aux is not None and final_trans is not None:
+        out_aux["beat_transition_probs"] = final_trans
     if hmm_alpha > 0.0 and beat_hmm_params is not None:
         final_onset = beat_hmm.blend_chart_prob_predictions(
             charts,
@@ -541,6 +601,9 @@ def predict_charts_slots_and_holds(
             *beat_hmm_params,
             gamma=hmm_gamma,
             alpha=hmm_alpha,
+            same_pattern_probs=final_trans,
+            gamma_min=beat_hmm_gamma_min,
+            gamma_max=beat_hmm_gamma_max,
         )
     final_hs = (
         [typing.cast(np.ndarray, arr) for arr in hs_out] if hs_out is not None else None
@@ -827,12 +890,14 @@ def save_val_probs_npz(
     *,
     hold_start_probs: typing.Sequence[np.ndarray] | None = None,
     hold_end_probs: typing.Sequence[np.ndarray] | None = None,
+    beat_transition_probs: typing.Sequence[np.ndarray] | None = None,
 ) -> pathlib.Path:
     """Save compact float16 per-chart probabilities and metadata to ``.npz``.
 
     Stores concatenated per-beat arrays ``(total_beats, 48)`` alongside
     per-chart metadata (``n_beats``, ``chart_offsets``, ``song_keys``,
-    ``difficulties``, ``meters``, ``target_density``) so ``np.load(...,
+    ``difficulties``, ``meters``, ``target_density``) and optional
+    ``beat_transition_probs`` ``(total_beats,)`` so ``np.load(...,
     allow_pickle=False)`` loads cleanly without pickled object arrays.
 
     Args:
@@ -841,6 +906,8 @@ def save_val_probs_npz(
         onset_probs: Per-chart slot probabilities ``(n_beats_i, 48)``.
         hold_start_probs: Optional per-chart hold-start probabilities.
         hold_end_probs: Optional per-chart hold-end probabilities.
+        beat_transition_probs: Optional per-chart repeat-pattern probabilities
+            ``(n_beats_i,)`` (from ``sigmoid(beat_transition_logits)``).
 
     Returns:
         Written :class:`pathlib.Path`.
@@ -861,6 +928,11 @@ def save_val_probs_npz(
     if hold_end_probs is not None and len(hold_end_probs) != len(charts):
         raise ValueError(
             f"hold_end_probs length ({len(hold_end_probs)}) != charts length ({len(charts)})"
+        )
+    if beat_transition_probs is not None and len(beat_transition_probs) != len(charts):
+        raise ValueError(
+            f"beat_transition_probs length ({len(beat_transition_probs)}) != "
+            f"charts length ({len(charts)})"
         )
 
     n_beats_arr = np.asarray(
@@ -919,6 +991,14 @@ def save_val_probs_npz(
             ],
             axis=0,
         )
+    if beat_transition_probs is not None:
+        payload["beat_transition_probs"] = np.concatenate(
+            [
+                np.asarray(prob[:n_b], dtype=np.float16).reshape(int(n_b))
+                for prob, n_b in zip(beat_transition_probs, n_beats_arr, strict=True)
+            ],
+            axis=0,
+        )
     out_path = pathlib.Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     typing.cast(typing.Any, np.savez_compressed)(out_path, **payload)
@@ -961,6 +1041,8 @@ def evaluate_audio_grounding(
     beat_hmm_alpha: float = 0.0,
     beat_hmm_gamma: float = 0.15,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    beat_hmm_gamma_min: float | None = None,
+    beat_hmm_gamma_max: float | None = None,
 ) -> AudioGroundingReport:
     """Run ``none``, ``shuffle``, and ``zeros`` beat-audio grounding checks.
 
@@ -984,6 +1066,8 @@ def evaluate_audio_grounding(
         beat_hmm_gamma: Non-negative transition prior weight for HMM decoding.
         beat_hmm_params: Optional ``(vocab_patterns, log_uni, log_trans)`` mined
             from the training split (required when ``beat_hmm_alpha > 0.0``).
+        beat_hmm_gamma_min: Optional lower dynamic HMM transition exponent bound.
+        beat_hmm_gamma_max: Optional upper dynamic HMM transition exponent bound.
 
     Returns:
         :class:`AudioGroundingReport` across all corruption modes.
@@ -1028,6 +1112,8 @@ def evaluate_audio_grounding(
                     beat_hmm_alpha=beat_hmm_alpha,
                     beat_hmm_gamma=beat_hmm_gamma,
                     beat_hmm_params=beat_hmm_params,
+                    beat_hmm_gamma_min=beat_hmm_gamma_min,
+                    beat_hmm_gamma_max=beat_hmm_gamma_max,
                 )
     else:
         predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)

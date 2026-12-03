@@ -160,6 +160,127 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
         self.assertAlmostEqual(spy_pred.call_args.kwargs["beat_hmm_alpha"], 0.35)
         self.assertAlmostEqual(spy_pred.call_args.kwargs["beat_hmm_gamma"], 0.20)
         self.assertIs(spy_pred.call_args.kwargs["beat_hmm_params"], sentinel_hmm)
+        self.assertIsNone(spy_pred.call_args.kwargs["beat_hmm_gamma_min"])
+        self.assertIsNone(spy_pred.call_args.kwargs["beat_hmm_gamma_max"])
+
+    def test_dynamic_hmm_cli_args_and_npz_transition_probs(self) -> None:
+        sentinel_hmm = (
+            np.zeros((3, 48), dtype=np.float64),
+            np.zeros((3,), dtype=np.float64),
+            np.zeros((3, 3), dtype=np.float64),
+        )
+        fake_chart = mock.Mock()
+        fake_chart.n_beats = 4
+        fake_chart.song_key = "pack/song"
+        fake_chart.difficulty = "hard"
+        fake_chart.meter = 9
+        fake_chart.slots = np.zeros((4, 48), dtype=np.float32)
+
+        def _fake_predict(
+            *args: object,
+            out_aux: dict[str, list[np.ndarray]] | None = None,
+            **kwargs: object,
+        ) -> tuple[list[np.ndarray], None, None]:
+            if out_aux is not None:
+                out_aux["beat_transition_probs"] = [
+                    np.array([0.5, 0.1, 0.9, 0.2], dtype=np.float32)
+                ]
+            return ([np.full((4, 48), 0.25, dtype=np.float32)], None, None)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            cfg_path = tmp / "cfg.json"
+            out_path = tmp / "grounding.json"
+            npz_path = tmp / "val_probs.npz"
+            cfg_path.write_text("{}", encoding="utf-8")
+            exp = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(training_index_path="idx.json"),
+            )
+            fake_model = mock.Mock()
+            fake_model.beat_vocab_patterns = None
+            fake_grounding = mock.Mock()
+            fake_grounding.as_dict.return_value = {"zeros": {"n_pred": 0}}
+            with (
+                mock.patch.object(
+                    eval_itgpt_placement.config.ItgptExperimentConfig,
+                    "from_json",
+                    return_value=exp,
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement,
+                    "_resolve_model_path",
+                    return_value=str(tmp / "m.pt"),
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.trainers,
+                    "load_placement_model",
+                    return_value=fake_model,
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.datasets,
+                    "load_split_charts",
+                    return_value=[fake_chart],
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.beat_hmm,
+                    "mine_transitions_for_split",
+                    return_value=sentinel_hmm,
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.evaluation,
+                    "predict_charts_slots_and_holds",
+                    side_effect=_fake_predict,
+                ) as spy_pred,
+                mock.patch.object(
+                    eval_itgpt_placement.evaluation,
+                    "evaluate_audio_grounding",
+                    return_value=fake_grounding,
+                ) as spy_grounding,
+            ):
+                rc = eval_itgpt_placement.main(
+                    [
+                        "--config",
+                        str(cfg_path),
+                        "--device",
+                        "cpu",
+                        "--split",
+                        "val",
+                        "--beat_hmm_alpha",
+                        "0.50",
+                        "--beat_hmm_gamma",
+                        "0.20",
+                        "--beat_hmm_gamma_min",
+                        "0.02",
+                        "--beat_hmm_gamma_max",
+                        "0.35",
+                        "--save_val_probs",
+                        str(npz_path),
+                        "--diagnose_grounding",
+                        "--output",
+                        str(out_path),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertAlmostEqual(
+                spy_pred.call_args.kwargs["beat_hmm_gamma_min"], 0.02
+            )
+            self.assertAlmostEqual(
+                spy_pred.call_args.kwargs["beat_hmm_gamma_max"], 0.35
+            )
+            self.assertAlmostEqual(
+                spy_grounding.call_args.kwargs["beat_hmm_gamma_min"], 0.02
+            )
+            self.assertAlmostEqual(
+                spy_grounding.call_args.kwargs["beat_hmm_gamma_max"], 0.35
+            )
+            with np.load(npz_path, allow_pickle=False) as loaded:
+                self.assertIn("beat_transition_probs", loaded)
+                self.assertEqual(loaded["beat_transition_probs"].dtype, np.float16)
+                np.testing.assert_allclose(
+                    loaded["beat_transition_probs"].astype(np.float32),
+                    np.array([0.5, 0.1, 0.9, 0.2], dtype=np.float32),
+                    atol=1e-3,
+                )
 
 
 if __name__ == "__main__":

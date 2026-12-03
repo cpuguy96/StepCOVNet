@@ -6,6 +6,10 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import typing
+
+if typing.TYPE_CHECKING:
+    import numpy as np
 
 from stepcovnet import wsl_gpu
 
@@ -130,6 +134,24 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.15,
         help="Transition prior weight gamma >= 0 for HMM decode (default: 0.15).",
     )
+    parser.add_argument(
+        "--beat_hmm_gamma_min",
+        type=float,
+        default=None,
+        help=(
+            "Optional lower transition exponent bound gamma_min >= 0 used when "
+            "modulating HMM transitions via beat_transition_logits (default: None)."
+        ),
+    )
+    parser.add_argument(
+        "--beat_hmm_gamma_max",
+        type=float,
+        default=None,
+        help=(
+            "Optional upper transition exponent bound gamma_max >= 0 used when "
+            "modulating HMM transitions via beat_transition_logits (default: None)."
+        ),
+    )
     return parser
 
 
@@ -192,6 +214,12 @@ def main(argv: list[str] | None = None) -> int:
     vocab_temp = float(args.beat_vocab_temp)
     hmm_alpha = float(args.beat_hmm_alpha)
     hmm_gamma = float(args.beat_hmm_gamma)
+    hmm_gamma_min = (
+        float(args.beat_hmm_gamma_min) if args.beat_hmm_gamma_min is not None else None
+    )
+    hmm_gamma_max = (
+        float(args.beat_hmm_gamma_max) if args.beat_hmm_gamma_max is not None else None
+    )
     hmm_params = (
         beat_hmm.mine_transitions_for_split(
             experiment.dataset,
@@ -201,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         if hmm_alpha > 0.0
         else None
     )
+    pred_aux: dict[str, list[np.ndarray]] | None = {} if args.save_val_probs else None
     none_preds, hs_preds, he_preds = evaluation.predict_charts_slots_and_holds(
         model,
         charts,
@@ -212,14 +241,21 @@ def main(argv: list[str] | None = None) -> int:
         beat_hmm_alpha=hmm_alpha,
         beat_hmm_gamma=hmm_gamma,
         beat_hmm_params=hmm_params,
+        beat_hmm_gamma_min=hmm_gamma_min,
+        beat_hmm_gamma_max=hmm_gamma_max,
+        out_aux=pred_aux,
     )
     if args.save_val_probs:
+        trans_preds = (
+            pred_aux.get("beat_transition_probs") if pred_aux is not None else None
+        )
         npz_path = evaluation.save_val_probs_npz(
             args.save_val_probs,
             charts,
             none_preds,
             hold_start_probs=hs_preds,
             hold_end_probs=he_preds,
+            beat_transition_probs=trans_preds,
         )
         print(f"Saved cached val probabilities to {npz_path}", flush=True)
 
@@ -236,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
             beat_hmm_alpha=hmm_alpha,
             beat_hmm_gamma=hmm_gamma,
             beat_hmm_params=hmm_params,
+            beat_hmm_gamma_min=hmm_gamma_min,
+            beat_hmm_gamma_max=hmm_gamma_max,
         )
         payload = grounding_report.as_dict()
         payload["model_path"] = model_path
