@@ -19,7 +19,15 @@ from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.itgpt import config, constants, datasets, evaluation, losses, models
+from stepcovnet.itgpt import (
+    arch_families,
+    config,
+    constants,
+    datasets,
+    evaluation,
+    losses,
+    models,
+)
 
 ItgptPlacementLoss = models.ItgptPlacementLoss
 
@@ -33,16 +41,16 @@ BEST_EVAL_FILENAME = pc.BEST_EVAL_FILENAME
 BEST_SLOT_F1_EVAL_FILENAME = pc.BEST_SLOT_F1_EVAL_FILENAME
 
 
-def _unwrap_model(model: nn.Module) -> models.ItgptPlacementModel:
-    """Return the underlying :class:`ItgptPlacementModel` if wrapped by ``torch.compile``.
+def _unwrap_model(model: nn.Module) -> nn.Module:
+    """Return the underlying module if wrapped by ``torch.compile``.
 
     Args:
         model: Raw or compiled model.
 
     Returns:
-        Unwrapped :class:`ItgptPlacementModel`.
+        Unwrapped ``nn.Module``.
     """
-    return pc.unwrap_model(model)  # type: ignore[return-value]
+    return pc.unwrap_model(model)
 
 
 def save_checkpoint(
@@ -78,18 +86,23 @@ def load_placement_model(
     path: str | pathlib.Path,
     *,
     device: str | torch.device | None = None,
-) -> models.ItgptPlacementModel:
-    """Load a saved PyTorch ITGPT placement model from a ``.pt`` checkpoint.
+) -> Any:
+    """Load a saved PyTorch Stage-1 placement model from a ``.pt`` checkpoint.
+
+    Supports both legacy :class:`ItgptPlacementModel` checkpoints (with or
+    without ``"arch": "itgpt"``) and orthogonal Stage-1 checkpoints from
+    :mod:`stepcovnet.itgpt.arch_families`.
 
     Args:
         path: Path to a ``.pt`` checkpoint written by :func:`save_checkpoint`.
         device: Optional target device (defaults to auto-detected device).
 
     Returns:
-        Loaded :class:`ItgptPlacementModel` in eval mode.
+        Loaded placement model in eval mode.
 
     Raises:
-        ValueError: If the checkpoint requires a retired ablation flag.
+        ValueError: If the checkpoint requires a retired ablation flag or an
+            unsupported ``arch``.
     """
     target_device = runtime.resolve_device(device)
     checkpoint = pc.load_state_payload(path)
@@ -100,7 +113,11 @@ def load_placement_model(
                 f"Checkpoint uses retired ablation flag {retired_key}=True "
                 "which is no longer supported"
             )
-    model = models.build_itgpt_placement_model(**model_cfg)
+    arch = str(model_cfg.pop("arch", constants.MODEL_ARCH_ITGPT))
+    if arch == constants.MODEL_ARCH_ITGPT:
+        model: nn.Module = models.build_itgpt_placement_model(**model_cfg)
+    else:
+        model = arch_families.build_arch_model(arch, **model_cfg)
     model.load_state_dict(checkpoint["state_dict"])
     model.to(target_device)
     model.eval()
@@ -498,8 +515,12 @@ def build_model(
     *,
     feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
     n_mert_layers: int = 1,
-) -> models.ItgptPlacementModel:
-    """Construct an :class:`ItgptPlacementModel` from an experiment config.
+) -> Any:
+    """Construct a Stage-1 placement model from an experiment config.
+
+    Dispatches on ``experiment.model.model_arch`` between the legacy
+    :class:`ItgptPlacementModel` (``"itgpt"``) and orthogonal families from
+    :mod:`stepcovnet.itgpt.arch_families`.
 
     Args:
         experiment: Placement experiment config.
@@ -507,29 +528,94 @@ def build_model(
         n_mert_layers: Stacked MERT layer count (``1`` disables layer mixing).
 
     Returns:
-        Uncompiled :class:`ItgptPlacementModel`.
+        Uncompiled Stage-1 placement model.
+
+    Raises:
+        ValueError: If ``model_arch`` is unsupported or incompatible options are
+            enabled on legacy ``"itgpt"``.
     """
-    return models.build_itgpt_placement_model(
-        d_model=experiment.model.d_model,
-        n_heads=experiment.model.n_heads,
-        n_enc_layers=experiment.model.n_enc_layers,
-        cnn_hidden=experiment.model.cnn_hidden,
-        dropout_rate=experiment.model.dropout_rate,
-        max_beats=experiment.dataset.max_beats,
-        audio_feature_type=experiment.dataset.audio_feature_type,
-        n_frames_per_beat=experiment.dataset.n_frames_per_beat,
-        feature_dim=feature_dim,
-        n_mert_layers=n_mert_layers,
-        mert_time_mask_max_frames=experiment.model.mert_time_mask_max_frames,
-        mert_channel_dropout=experiment.model.mert_channel_dropout,
-        mert_time_mask_preserve_downbeat=experiment.model.mert_time_mask_preserve_downbeat,
-        beat_aux_head=experiment.model.beat_aux_head,
-        difficulty_source=experiment.dataset.difficulty_source,
-        use_song_progress=experiment.model.use_song_progress,
-        use_beat_this_activations=experiment.dataset.use_beat_this_activations,
-        beat_this_channels=experiment.dataset.beat_this_channels,
-        hold_event_head=experiment.model.hold_event_head,
-        hold_event_temporal_conv=experiment.model.hold_event_temporal_conv,
+    m_cfg = experiment.model
+    d_cfg = experiment.dataset
+    common_kwargs: dict[str, Any] = {
+        "cnn_hidden": m_cfg.cnn_hidden,
+        "dropout_rate": m_cfg.dropout_rate,
+        "audio_feature_type": d_cfg.audio_feature_type,
+        "n_frames_per_beat": d_cfg.n_frames_per_beat,
+        "feature_dim": feature_dim,
+        "n_mert_layers": n_mert_layers,
+        "mert_time_mask_max_frames": m_cfg.mert_time_mask_max_frames,
+        "mert_channel_dropout": m_cfg.mert_channel_dropout,
+        "mert_time_mask_preserve_downbeat": m_cfg.mert_time_mask_preserve_downbeat,
+        "beat_aux_head": m_cfg.beat_aux_head,
+        "difficulty_source": d_cfg.difficulty_source,
+        "use_song_progress": m_cfg.use_song_progress,
+        "use_beat_this_activations": d_cfg.use_beat_this_activations,
+        "beat_this_channels": d_cfg.beat_this_channels,
+        "hold_event_head": m_cfg.hold_event_head,
+        "hold_event_temporal_conv": m_cfg.hold_event_temporal_conv,
+    }
+    arch = str(m_cfg.model_arch)
+    if arch == constants.MODEL_ARCH_ITGPT:
+        if m_cfg.use_audio_context:
+            raise ValueError(
+                "use_audio_context=True is not supported for legacy model_arch='itgpt'; "
+                "set model_arch to 'itgpt_v2', 'subbeat_unet_bigru', 'conformer', or "
+                "'bigla_conformer'"
+            )
+        return models.build_itgpt_placement_model(
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_enc_layers=m_cfg.n_enc_layers,
+            max_beats=d_cfg.max_beats,
+            **common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_ITGPT_V2:
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_enc_layers=m_cfg.n_enc_layers,
+            max_beats=d_cfg.max_beats,
+            drop_path_rate=m_cfg.drop_path_rate,
+            use_audio_context=m_cfg.use_audio_context,
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            use_rope=m_cfg.use_rope,
+            use_abs_pos=m_cfg.use_abs_pos,
+            **common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_SUBBEAT_UNET_BIGRU:
+        return arch_families.build_arch_model(
+            arch,
+            d_beat=2 * int(m_cfg.gru_hidden),
+            gru_layers=int(m_cfg.n_bigru_layers),
+            use_audio_context=m_cfg.use_audio_context,
+            **common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_CONFORMER:
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            use_audio_context=m_cfg.use_audio_context,
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            **common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_BIGLA_CONFORMER:
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            conformer_interval=m_cfg.conformer_interval,
+            use_audio_context=m_cfg.use_audio_context,
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            **common_kwargs,
+        )
+    raise ValueError(
+        f"Unsupported model_arch {arch!r}; expected one of {constants.MODEL_ARCHES}"
     )
 
 
@@ -538,11 +624,13 @@ _OPTIONAL_WARMSTART_PREFIXES = (
     "beat_aux.",
     "song_progress_proj.",
     "beat_act_proj.",
+    "sub_ctx_proj.",
+    "beat_ctx_proj.",
 )
 
 
 def _load_init_weights(
-    raw_model: models.ItgptPlacementModel,
+    raw_model: nn.Module,
     init_path: pathlib.Path,
 ) -> int | None:
     """Load pretrained weights, allowing newly enabled optional heads to start fresh."""
@@ -582,19 +670,21 @@ def _load_init_weights(
     return int(init_epoch) if init_epoch is not None else None
 
 
-def compile_placement_blocks(model: models.ItgptPlacementModel) -> None:
-    """Compile repeated ITGPT transformer blocks in-place with dynamic shapes.
+def compile_placement_blocks(model: nn.Module) -> None:
+    """Compile repeated Stage-1 blocks in-place with dynamic shapes.
 
-    Compiling ``beat_mert`` / ``beat_cnn``, ``level1``–``level5``, and each
-    ``level6`` encoder block individually avoids unrolling all 13 blocks into a
-    single monolithic FX graph (~4.5x faster first-step compile with zero
+    Compiling ``beat_mert`` / ``beat_cnn`` plus repeated backbone blocks
+    (``level1``–``level5`` and ``level6`` for ITGPT/ITGPT-v2; ``enc24_blocks``,
+    ``enc6_blocks``, ``dec6_block``, ``dec24_block`` for SubBeatUNetBiGRU;
+    ``sub_frontend`` and ``blocks`` for Conformer/BiGLA-Conformer) avoids
+    monolithic FX graph unrolling (~4.5x faster first-step compile with zero
     beat-length recompiles) while preserving ``state_dict()`` keys for
     checkpointing and EMA.
 
     Args:
         model: Placement model whose submodules will be compiled in-place.
     """
-    # Five hierarchical levels x {train, eval} share forward across distinct
+    # Hierarchical levels x {train, eval} share forward across distinct
     # ``pos_emb`` lengths; allow multiple parameter shapes and >16 specializations.
     torch._dynamo.config.cache_size_limit = max(
         int(torch._dynamo.config.cache_size_limit),
@@ -602,14 +692,31 @@ def compile_placement_blocks(model: models.ItgptPlacementModel) -> None:
     )
     if hasattr(torch._dynamo.config, "force_parameter_static_shapes"):
         torch._dynamo.config.force_parameter_static_shapes = False
-    if model.beat_mert is not None:
-        model.beat_mert.compile(dynamic=True)
-    if model.beat_cnn is not None:
-        model.beat_cnn.compile(dynamic=True)
+    beat_mert = getattr(model, "beat_mert", None)
+    if isinstance(beat_mert, nn.Module):
+        beat_mert.compile(dynamic=True)
+    beat_cnn = getattr(model, "beat_cnn", None)
+    if isinstance(beat_cnn, nn.Module):
+        beat_cnn.compile(dynamic=True)
     for level_name in ("level1", "level2", "level3", "level4", "level5"):
-        getattr(model, level_name).compile(dynamic=True)
-    for block in model.level6:
-        block.compile(dynamic=True)
+        level_mod = getattr(model, level_name, None)
+        if isinstance(level_mod, nn.Module):
+            level_mod.compile(dynamic=True)
+    for list_name in (
+        "level6",
+        "enc24_blocks",
+        "enc6_blocks",
+        "sub_frontend",
+        "blocks",
+    ):
+        block_list = getattr(model, list_name, None)
+        if isinstance(block_list, nn.ModuleList):
+            for block in block_list:
+                block.compile(dynamic=True)
+    for single_name in ("dec6_block", "dec24_block"):
+        single_mod = getattr(model, single_name, None)
+        if isinstance(single_mod, nn.Module):
+            single_mod.compile(dynamic=True)
 
 
 def _compile_tpu_callable(
@@ -669,7 +776,7 @@ def train_placement(
     device: str | torch.device | None = None,
     precision: str | None = None,
     compile_model: bool = False,
-) -> models.ItgptPlacementModel:
+) -> Any:
     """Load beat-grid charts, train PyTorch ITGPT placement, and save artifacts.
 
     Args:

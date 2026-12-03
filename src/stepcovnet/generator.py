@@ -567,11 +567,15 @@ def _unpack_selection_arrow_ensemble(
 
 
 def _is_itgpt_placement_model(model: Any) -> bool:
-    """Return True if ``model`` is a beat-slot ITGPT placement model."""
+    """Return True if ``model`` is a beat-slot Stage-1 placement model."""
     return (
         callable(getattr(model, "forward_logits", None))
-        and hasattr(model, "n_enc_layers")
         and hasattr(model, "audio_feature_type")
+        and (
+            hasattr(model, "n_enc_layers")
+            or hasattr(model, "n_layers")
+            or hasattr(model, "gru_layers")
+        )
     )
 
 

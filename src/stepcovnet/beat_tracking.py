@@ -28,6 +28,7 @@ from stepcovnet import (
 )
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import features as ddcl_features
+from stepcovnet.itgpt import arch_families as itgpt_arch_families
 from stepcovnet.itgpt import constants as itgpt_constants
 from stepcovnet.itgpt import evaluation as itgpt_eval
 from stepcovnet.itgpt import trainers as itgpt_trainers
@@ -1525,7 +1526,11 @@ def is_itgpt_checkpoint(checkpoint_path: str | pathlib.Path) -> bool:
     if not isinstance(payload, dict):
         return False
     model_cfg = payload.get("model_config")
-    return isinstance(model_cfg, dict) and "n_enc_layers" in model_cfg
+    return isinstance(model_cfg, dict) and (
+        "n_enc_layers" in model_cfg
+        or model_cfg.get("arch")
+        in (itgpt_constants.MODEL_ARCH_ITGPT, *itgpt_arch_families.SUPPORTED_ARCHES)
+    )
 
 
 def load_onset_model_auto(

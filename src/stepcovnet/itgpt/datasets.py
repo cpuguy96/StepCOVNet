@@ -183,6 +183,7 @@ def _pack_charts_numpy(
         "bpm": bpm,
         "difficulty": difficulty,
         "song_progress": song_progress,
+        "beat_mask": mask,
     }
     if beat_act is not None:
         inputs["beat_act"] = beat_act

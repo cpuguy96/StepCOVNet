@@ -1368,6 +1368,7 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_subbeat_skip: bool = True,
         use_rope: bool = True,
         use_abs_pos: bool = False,
     ) -> None:
@@ -1391,6 +1392,7 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         self.drop_path_rate = float(drop_path_rate)
         self.d_skip = int(d_skip)
         self.max_beats = int(max_beats)
+        self.use_subbeat_skip = bool(use_subbeat_skip)
         self.use_rope = bool(use_rope)
         self.use_abs_pos = bool(use_abs_pos)
 
@@ -1502,11 +1504,15 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         self.conv_head = _MaskedConvHead(self.d_model, self.dropout_rate)
         self.onset_head = nn.Linear(self.d_model, constants.N_SLOTS)
         _init_linear_or_conv(self.onset_head)
-        self.subbeat_skip = _SubBeatSkipHead(
-            self.d_model,
-            self.d_model,
-            d_skip=self.d_skip,
-            n_frames=constants.CNN_FRAMES_OUT,
+        self.subbeat_skip: _SubBeatSkipHead | None = (
+            _SubBeatSkipHead(
+                self.d_model,
+                self.d_model,
+                d_skip=self.d_skip,
+                n_frames=constants.CNN_FRAMES_OUT,
+            )
+            if self.use_subbeat_skip
+            else None
         )
 
     def forward_with_aux(
@@ -1615,7 +1621,8 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         global_h = self.conv_head(global_h, beat_mask)
 
         logits = _fp32_linear(global_h, self.onset_head)
-        logits = logits + self.subbeat_skip(h_sub24, global_h, beat_mask)
+        if self.subbeat_skip is not None:
+            logits = logits + self.subbeat_skip(h_sub24, global_h, beat_mask)
         return self._apply_aux_heads(logits, global_h)
 
     def model_config(self) -> dict[str, object]:
@@ -1628,6 +1635,7 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             "d_skip": self.d_skip,
             "drop_path_rate": self.drop_path_rate,
             "max_beats": self.max_beats,
+            "use_subbeat_skip": self.use_subbeat_skip,
             "use_rope": self.use_rope,
             "use_abs_pos": self.use_abs_pos,
             **self._common_model_config(),
@@ -1933,6 +1941,7 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         hold_event_head: bool,
         hold_event_temporal_conv: bool,
         use_audio_context: bool,
+        use_subbeat_skip: bool = True,
     ) -> None:
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
             raise ValueError(f"n_heads must divide d_model, got {n_heads}, {d_model}")
@@ -1959,6 +1968,7 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         self.d_skip = int(d_skip)
         self.conformer_interval = int(conformer_interval)
         self.gla_chunk_size = int(gla_chunk_size)
+        self.use_subbeat_skip = bool(use_subbeat_skip)
 
         self._validate_and_init_common(
             sub_width=self.d_model,
@@ -2041,11 +2051,15 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         self.conv_head = _MaskedConvHead(self.d_model, self.dropout_rate)
         self.onset_head = nn.Linear(self.d_model, constants.N_SLOTS)
         _init_linear_or_conv(self.onset_head)
-        self.subbeat_skip = _SubBeatSkipHead(
-            self.d_model,
-            self.d_model,
-            d_skip=self.d_skip,
-            n_frames=constants.CNN_FRAMES_OUT,
+        self.subbeat_skip: _SubBeatSkipHead | None = (
+            _SubBeatSkipHead(
+                self.d_model,
+                self.d_model,
+                d_skip=self.d_skip,
+                n_frames=constants.CNN_FRAMES_OUT,
+            )
+            if self.use_subbeat_skip
+            else None
         )
 
     def forward_with_aux(
@@ -2095,7 +2109,8 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         global_h = self.conv_head(global_h, beat_mask)
 
         logits = _fp32_linear(global_h, self.onset_head)
-        logits = logits + self.subbeat_skip(h_sub24, global_h, beat_mask)
+        if self.subbeat_skip is not None:
+            logits = logits + self.subbeat_skip(h_sub24, global_h, beat_mask)
         return self._apply_aux_heads(logits, global_h)
 
 
@@ -2136,6 +2151,7 @@ class Stage1Conformer(_BaseConformerFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_subbeat_skip: bool = True,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -2165,6 +2181,7 @@ class Stage1Conformer(_BaseConformerFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_subbeat_skip=use_subbeat_skip,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -2176,6 +2193,7 @@ class Stage1Conformer(_BaseConformerFamily):
             "n_layers": self.n_layers,
             "drop_path_rate": self.drop_path_rate,
             "d_skip": self.d_skip,
+            "use_subbeat_skip": self.use_subbeat_skip,
             **self._common_model_config(),
         }
 
@@ -2224,6 +2242,7 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_subbeat_skip: bool = True,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -2253,6 +2272,7 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_subbeat_skip=use_subbeat_skip,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -2266,6 +2286,7 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             "d_skip": self.d_skip,
             "conformer_interval": self.conformer_interval,
             "gla_chunk_size": self.gla_chunk_size,
+            "use_subbeat_skip": self.use_subbeat_skip,
             **self._common_model_config(),
         }
 

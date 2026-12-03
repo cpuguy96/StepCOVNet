@@ -152,6 +152,26 @@ class ItgptModelConfig(_DataclassConfigMixin):
         hold_event_temporal_conv: If True (and ``hold_event_head=True``), add
             a cross-beat depthwise temporal conv inside ``ItgptHoldEventHead``
             so ``hold_end`` can condition on neighboring beats.
+        model_arch: Stage-1 model family (``"itgpt"``, ``"itgpt_v2"``,
+            ``"subbeat_unet_bigru"``, ``"conformer"``, ``"bigla_conformer"``).
+        use_audio_context: If True, fuse on-the-fly song-level self-similarity,
+            motif, and flux context (supported for all non-legacy
+            ``arch_families`` models).
+        use_subbeat_skip: If True (default), enable the ``24 -> 48``
+            cross-conditioned sub-beat skip head on ``itgpt_v2``,
+            ``conformer``, and ``bigla_conformer``.
+        drop_path_rate: Stochastic depth maximum drop rate in ``[0, 1)`` for
+            ``itgpt_v2``, ``conformer``, and ``bigla_conformer``.
+        use_rope: If True (default), enable rotary positional embeddings in
+            ``itgpt_v2`` ``level6`` blocks.
+        use_abs_pos: If True, retain learnable absolute positional embeddings in
+            ``itgpt_v2``.
+        conformer_interval: Insert a RoPE-Conformer block every ``k`` layers in
+            ``bigla_conformer`` (``0`` for pure Bidirectional GLA).
+        n_bigru_layers: Stacked bidirectional GRU layers for
+            ``subbeat_unet_bigru``.
+        gru_hidden: Per-direction BiGRU hidden size for ``subbeat_unet_bigru``
+            (``d_beat = 2 * gru_hidden``).
     """
 
     d_model: int = constants.D_MODEL
@@ -166,13 +186,24 @@ class ItgptModelConfig(_DataclassConfigMixin):
     use_song_progress: bool = False
     hold_event_head: bool = False
     hold_event_temporal_conv: bool = False
+    model_arch: str = constants.MODEL_ARCH_ITGPT
+    use_audio_context: bool = False
+    use_subbeat_skip: bool = True
+    drop_path_rate: float = 0.0
+    use_rope: bool = True
+    use_abs_pos: bool = False
+    conformer_interval: int = 3
+    n_bigru_layers: int = 3
+    gru_hidden: int = 160
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
 
         Raises:
-            ValueError: If widths or MERT SpecAugment rates are invalid.
+            ValueError: If widths, architecture options, or MERT SpecAugment
+                rates are invalid.
         """
+        _serde.require_choice("model_arch", self.model_arch, constants.MODEL_ARCHES)
         _serde.require_ge("d_model", self.d_model, 1)
         if self.n_heads < 1 or self.d_model % self.n_heads != 0:
             raise ValueError(
@@ -181,6 +212,10 @@ class ItgptModelConfig(_DataclassConfigMixin):
         _serde.require_ge("n_enc_layers", self.n_enc_layers, 1)
         _serde.require_ge("cnn_hidden", self.cnn_hidden, 1)
         _serde.require_in_range("dropout_rate", self.dropout_rate, 0.0, 1.0)
+        _serde.require_in_range("drop_path_rate", self.drop_path_rate, 0.0, 1.0)
+        _serde.require_ge("conformer_interval", self.conformer_interval, 0)
+        _serde.require_ge("n_bigru_layers", self.n_bigru_layers, 1)
+        _serde.require_ge("gru_hidden", self.gru_hidden, 2)
         _serde.require_ge(
             "mert_time_mask_max_frames", self.mert_time_mask_max_frames, 0
         )

@@ -14,7 +14,7 @@ import torch
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.itgpt import constants, datasets, evaluation, models
+from stepcovnet.itgpt import arch_families, constants, datasets, evaluation, models
 
 
 class _ConstPredictor:
@@ -444,6 +444,93 @@ class ItgptEvaluationTest(unittest.TestCase):
                     float(chart_a.slots.sum()) / 6.0,
                     places=5,
                 )
+
+    def test_evaluation_forwards_beat_mask_under_zeros_and_shuffle(self):
+        chart = _mert_grounding_chart(n_beats=10)
+        captured_masks: list[tuple[np.ndarray, float]] = []
+
+        class _MaskSpyPredictor:
+            def predict(self, inputs: object, verbose: int = 0) -> np.ndarray:
+                del verbose
+                assert isinstance(inputs, dict)
+                bm = np.asarray(inputs["beat_mask"], dtype=np.float32).copy()
+                audio_abs = float(np.abs(inputs["audio"]).max())
+                captured_masks.append((bm, audio_abs))
+                return np.full(
+                    (bm.shape[0], bm.shape[1], constants.N_SLOTS),
+                    0.25,
+                    dtype=np.float32,
+                )
+
+        # predict_chart_slots
+        _ = evaluation.predict_chart_slots(
+            _MaskSpyPredictor(), chart, max_beats=constants.CHUNK_ALIGN
+        )
+        self.assertEqual(len(captured_masks), 1)
+        bm_single, _ = captured_masks[0]
+        np.testing.assert_array_equal(bm_single[0, :10], 1.0)
+        np.testing.assert_array_equal(bm_single[0, 10:], 0.0)
+
+        # evaluate_audio_grounding: none, shuffle, and zeros must all forward
+        # beat_mask=1.0 on real beats (even when audio is all zeros!).
+        captured_masks.clear()
+        grounding = evaluation.evaluate_audio_grounding(
+            _MaskSpyPredictor(),
+            [chart],
+            max_beats=constants.CHUNK_ALIGN,
+            seed=3,
+        )
+        self.assertEqual(set(grounding.conditions.keys()), {"none", "shuffle", "zeros"})
+        self.assertEqual(len(captured_masks), 3)
+        for kind_idx, kind in enumerate(("none", "shuffle", "zeros")):
+            bm_k, audio_abs = captured_masks[kind_idx]
+            np.testing.assert_array_equal(bm_k[0, :10], 1.0)
+            np.testing.assert_array_equal(bm_k[0, 10:], 0.0)
+            if kind == "zeros":
+                self.assertEqual(audio_abs, 0.0)
+            else:
+                self.assertGreater(audio_abs, 0.0)
+
+        # Arch-family model with use_audio_context=True through predict_charts_slots_and_holds
+        arch_model = arch_families.build_arch_model(
+            "conformer",
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            cnn_hidden=4,
+            dropout_rate=0.0,
+            cond_dim=8,
+            d_skip=8,
+            audio_feature_type="mert",
+            feature_dim=int(chart.beat_audio.shape[-1]),
+            hold_event_head=True,
+            use_audio_context=True,
+        ).eval()
+        orig_fwd = arch_model.forward_with_hold_probs
+        seen_batch_masks: list[torch.Tensor] = []
+
+        def _spy_fwd(inp: dict[str, torch.Tensor]):
+            seen_batch_masks.append(inp["beat_mask"].clone())
+            return orig_fwd(inp)
+
+        with mock.patch.object(
+            arch_model, "forward_with_hold_probs", side_effect=_spy_fwd
+        ):
+            zeroed = evaluation.corrupt_chart_audio(chart, "zeros", seed=0)
+            preds, hs, he = evaluation.predict_charts_slots_and_holds(
+                arch_model,
+                [chart, zeroed],
+                max_beats=constants.CHUNK_ALIGN,
+                batch_size=2,
+                include_hold_probs=True,
+            )
+        self.assertEqual(len(seen_batch_masks), 1)
+        np.testing.assert_array_equal(seen_batch_masks[0][:, :10].numpy(), 1.0)
+        np.testing.assert_array_equal(seen_batch_masks[0][:, 10:].numpy(), 0.0)
+        self.assertEqual(len(preds), 2)
+        self.assertIsNotNone(hs)
+        self.assertIsNotNone(he)
+        self.assertFalse(np.allclose(preds[0], preds[1], atol=1e-4))
 
 
 if __name__ == "__main__":

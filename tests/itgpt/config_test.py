@@ -28,6 +28,15 @@ class ItgptConfigTest(unittest.TestCase):
                 n_enc_layers=1,
                 beat_aux_head=True,
                 use_song_progress=True,
+                model_arch="bigla_conformer",
+                use_audio_context=True,
+                use_subbeat_skip=False,
+                drop_path_rate=0.15,
+                use_rope=False,
+                use_abs_pos=True,
+                conformer_interval=2,
+                n_bigru_layers=4,
+                gru_hidden=96,
             ),
             run=config.ItgptRunConfig(
                 epoch=10,
@@ -82,6 +91,24 @@ class ItgptConfigTest(unittest.TestCase):
         self.assertFalse(config.ItgptModelConfig().beat_aux_head)
         self.assertTrue(loaded.model.use_song_progress)
         self.assertFalse(config.ItgptModelConfig().use_song_progress)
+        self.assertEqual(loaded.model.model_arch, "bigla_conformer")
+        self.assertEqual(config.ItgptModelConfig().model_arch, "itgpt")
+        self.assertTrue(loaded.model.use_audio_context)
+        self.assertFalse(config.ItgptModelConfig().use_audio_context)
+        self.assertFalse(loaded.model.use_subbeat_skip)
+        self.assertTrue(config.ItgptModelConfig().use_subbeat_skip)
+        self.assertAlmostEqual(loaded.model.drop_path_rate, 0.15)
+        self.assertAlmostEqual(config.ItgptModelConfig().drop_path_rate, 0.0)
+        self.assertFalse(loaded.model.use_rope)
+        self.assertTrue(config.ItgptModelConfig().use_rope)
+        self.assertTrue(loaded.model.use_abs_pos)
+        self.assertFalse(config.ItgptModelConfig().use_abs_pos)
+        self.assertEqual(loaded.model.conformer_interval, 2)
+        self.assertEqual(config.ItgptModelConfig().conformer_interval, 3)
+        self.assertEqual(loaded.model.n_bigru_layers, 4)
+        self.assertEqual(config.ItgptModelConfig().n_bigru_layers, 3)
+        self.assertEqual(loaded.model.gru_hidden, 96)
+        self.assertEqual(config.ItgptModelConfig().gru_hidden, 160)
         self.assertEqual(loaded.run.weight_decay, 0.0)
         self.assertEqual(loaded.run.eval_slot_f1_every, 16)
         self.assertEqual(loaded.run.lr_schedule, "cosine")
@@ -227,6 +254,16 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptDatasetConfig(
                 training_index_path="x.json", mert_cache_suffix="bad_suffix"
             )
+        with self.assertRaises(ValueError):
+            config.ItgptModelConfig(model_arch="unknown_arch")
+        with self.assertRaises(ValueError):
+            config.ItgptModelConfig(drop_path_rate=1.0)
+        with self.assertRaises(ValueError):
+            config.ItgptModelConfig(conformer_interval=-1)
+        with self.assertRaises(ValueError):
+            config.ItgptModelConfig(n_bigru_layers=0)
+        with self.assertRaises(ValueError):
+            config.ItgptModelConfig(gru_hidden=1)
 
 
 if __name__ == "__main__":

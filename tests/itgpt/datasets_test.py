@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+import torch
 
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
@@ -244,6 +245,38 @@ class ItgptDatasetsTest(unittest.TestCase):
             datasets.ItgptRandomChartDataset(
                 [short_a], max_beats=128, seed=0, batch_size=0
             )
+
+    def test_inputs_forward_beat_mask_single_and_bucketed(self):
+        short_chart = _chart(n_beats=6)
+        long_chart = _chart(n_beats=70)
+
+        np_in, _, np_mask = datasets.pack_chart(short_chart, max_beats=128)
+        self.assertIn("beat_mask", np_in)
+        np.testing.assert_array_equal(np_in["beat_mask"], np_mask)
+
+        t_in, _, t_mask = datasets.pack_chart_tensors(short_chart, max_beats=128)
+        self.assertIn("beat_mask", t_in)
+        self.assertEqual(str(t_in["beat_mask"].dtype), "torch.float32")
+        self.assertTrue(torch.equal(t_in["beat_mask"], t_mask))
+
+        it_b1 = iter(
+            datasets.build_dataloader(
+                [short_chart], max_beats=128, seed=0, batch_size=1
+            )
+        )
+        b1_in, _, b1_mask = next(it_b1)
+        self.assertIn("beat_mask", b1_in)
+        self.assertTrue(torch.equal(b1_in["beat_mask"], b1_mask))
+
+        it_b2 = iter(
+            datasets.build_dataloader(
+                [short_chart, long_chart], max_beats=128, seed=0, batch_size=2
+            )
+        )
+        for _ in range(6):
+            b2_in, _, b2_mask = next(it_b2)
+            self.assertIn("beat_mask", b2_in)
+            self.assertTrue(torch.equal(b2_in["beat_mask"], b2_mask))
 
 
 if __name__ == "__main__":
