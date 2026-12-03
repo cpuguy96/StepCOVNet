@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 import unittest
+from unittest import mock
 
 import torch
 
@@ -754,6 +755,31 @@ class ArchFamiliesTest(unittest.TestCase):
                 self.assertGreater(
                     float((skip.skip_film.proj.weight - film_before).abs().max()), 1e-6
                 )
+
+    def test_itgpt_v2_chunk_phase_aug_skipped_on_tpu(self) -> None:
+        model = arch_families.build_arch_model(
+            arch_families.ARCH_ITGPT_V2,
+            **_small_model_kwargs(
+                arch_families.ARCH_ITGPT_V2,
+                chunk_phase_aug_max_shift=15,
+                drop_path_rate=0.0,
+            ),
+        )
+        model.train()
+        inp = _make_inputs(batch_size=1, n_beats=64, feature_dim=16)
+        with (
+            mock.patch.object(runtime, "is_tpu_device", return_value=True) as spy_tpu,
+            mock.patch.object(
+                torch,
+                "randint",
+                side_effect=AssertionError("torch.randint/.item() must not run on TPU"),
+            ),
+        ):
+            logits, _ = model.forward_with_aux(inp)
+        spy_tpu.assert_called_once()
+        self.assertEqual(tuple(logits.shape), (1, 64, constants.N_SLOTS))
+        self.assertTrue(torch.isfinite(logits).all())
+        logits.square().mean().backward()
 
 
 if __name__ == "__main__":

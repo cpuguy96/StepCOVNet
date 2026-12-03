@@ -26,6 +26,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet import _placement_common as pc
+from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import audio_context, constants, encoders, transformer
 from stepcovnet.selection import gla_model
@@ -1622,9 +1623,15 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         )
 
         # Optional train-time chunk-phase randomization + internal 64-beat alignment.
+        # Guard against TPU compilation where torch.randint(...).item() forces a
+        # CPU scalar graph break.
         left_shift = (
             int(torch.randint(0, self.chunk_phase_aug_max_shift + 1, ()).item())
-            if self.training and self.chunk_phase_aug_max_shift > 0
+            if (
+                self.training
+                and self.chunk_phase_aug_max_shift > 0
+                and not runtime.is_tpu_device(hidden.device)
+            )
             else 0
         )
         total_len = left_shift + n_beats
