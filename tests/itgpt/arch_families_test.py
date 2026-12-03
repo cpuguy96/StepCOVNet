@@ -1,0 +1,554 @@
+from __future__ import annotations
+
+import json
+import time
+import unittest
+
+import torch
+
+from stepcovnet import runtime
+from stepcovnet.itgpt import arch_families, audio_context, constants, losses
+
+
+def _small_model_kwargs(arch: str, **overrides: object) -> dict[str, object]:
+    base: dict[str, object]
+    if arch == arch_families.ARCH_SUBBEAT_UNET_BIGRU:
+        base = {
+            "d_sub24": 16,
+            "d_sub6": 24,
+            "d_beat": 32,
+            "gru_layers": 2,
+            "cnn_hidden": 4,
+            "dropout_rate": 0.0,
+            "cond_dim": 8,
+            "feature_dim": 16,
+        }
+    elif arch == arch_families.ARCH_ITGPT_V2:
+        base = {
+            "d_model": 32,
+            "n_heads": 4,
+            "n_enc_layers": 2,
+            "cnn_hidden": 4,
+            "dropout_rate": 0.0,
+            "drop_path_rate": 0.1,
+            "cond_dim": 8,
+            "d_skip": 8,
+            "max_beats": 128,
+            "feature_dim": 16,
+        }
+    else:
+        base = {
+            "d_model": 32,
+            "n_heads": 4,
+            "n_layers": 3,
+            "cnn_hidden": 4,
+            "dropout_rate": 0.0,
+            "drop_path_rate": 0.1,
+            "cond_dim": 8,
+            "d_skip": 8,
+            "feature_dim": 16,
+        }
+        if arch == arch_families.ARCH_BIGLA_CONFORMER:
+            base["gla_chunk_size"] = 8
+    base.update(overrides)
+    return base
+
+
+def _make_inputs(
+    batch_size: int = 1,
+    n_beats: int = 32,
+    feature_dim: int = 16,
+    *,
+    n_mert_layers: int = 1,
+    audio_feature_type: str = "mert",
+    seed: int = 0,
+    include_beat_act: bool = False,
+    beat_mask: torch.Tensor | None = None,
+) -> dict[str, torch.Tensor]:
+    gen = torch.Generator().manual_seed(seed)
+    if audio_feature_type == "logmel":
+        audio = torch.randn(
+            batch_size,
+            n_beats,
+            constants.N_FRAMES_PER_BEAT,
+            constants.N_MELS,
+            constants.N_CHANNELS,
+            generator=gen,
+        )
+    elif n_mert_layers > 1:
+        audio = torch.randn(
+            batch_size,
+            n_beats,
+            constants.CNN_FRAMES_OUT,
+            n_mert_layers,
+            feature_dim,
+            generator=gen,
+        )
+    else:
+        audio = torch.randn(
+            batch_size, n_beats, constants.CNN_FRAMES_OUT, feature_dim, generator=gen
+        )
+    out: dict[str, torch.Tensor] = {
+        "audio": audio,
+        "bpm": torch.full((batch_size, 1), 145.0, dtype=torch.float32),
+        "difficulty": torch.full((batch_size, 1), 9.0, dtype=torch.float32),
+    }
+    if include_beat_act:
+        out["beat_act"] = torch.rand(
+            batch_size, n_beats, constants.CNN_FRAMES_OUT, 2, generator=gen
+        )
+    if beat_mask is not None:
+        out["song_progress"] = audio_context.masked_song_progress(beat_mask)
+    return out
+
+
+class ArchFamiliesTest(unittest.TestCase):
+    def test_contract_shapes_zeros_and_config_roundtrip_all_arches(self) -> None:
+        runtime.set_seed(0)
+        for arch in arch_families.SUPPORTED_ARCHES:
+            with self.subTest(arch=arch):
+                kwargs = _small_model_kwargs(
+                    arch,
+                    beat_aux_head=True,
+                    hold_event_head=True,
+                    hold_event_temporal_conv=True,
+                    use_song_progress=True,
+                )
+                model = arch_families.build_arch_model(arch, **kwargs).eval()
+                inputs = _make_inputs(batch_size=2, n_beats=40, feature_dim=16)
+                with torch.no_grad():
+                    logits, aux = model.forward_with_aux(inputs)
+                    probs, hs_probs, he_probs = model.forward_with_hold_probs(inputs)
+                    logits_direct = model.forward_logits(inputs)
+                    probs_direct = model(inputs)
+
+                self.assertEqual(tuple(logits.shape), (2, 40, constants.N_SLOTS))
+                self.assertEqual(logits.dtype, torch.float32)
+                self.assertTrue(torch.allclose(logits, logits_direct, atol=1e-6))
+                self.assertTrue(torch.allclose(probs, probs_direct, atol=1e-6))
+                assert aux is not None
+                self.assertEqual(tuple(aux["beat_active_logit"].shape), (2, 40))
+                self.assertEqual(tuple(aux["beat_count_pred"].shape), (2, 40))
+                self.assertEqual(
+                    tuple(aux["hold_start_logits"].shape), (2, 40, constants.N_SLOTS)
+                )
+                self.assertEqual(
+                    tuple(aux["hold_end_logits"].shape), (2, 40, constants.N_SLOTS)
+                )
+                assert hs_probs is not None and he_probs is not None
+                self.assertEqual(tuple(hs_probs.shape), (2, 40, constants.N_SLOTS))
+                self.assertEqual(tuple(he_probs.shape), (2, 40, constants.N_SLOTS))
+
+                # Without aux/hold heads, aux is None and hold probs are None.
+                bare_model = arch_families.build_arch_model(
+                    arch, **_small_model_kwargs(arch)
+                ).eval()
+                with torch.no_grad():
+                    bare_logits, bare_aux = bare_model.forward_with_aux(inputs)
+                    _, bare_hs, bare_he = bare_model.forward_with_hold_probs(inputs)
+                self.assertIsNone(bare_aux)
+                self.assertIsNone(bare_hs)
+                self.assertIsNone(bare_he)
+                self.assertEqual(tuple(bare_logits.shape), (2, 40, constants.N_SLOTS))
+
+                # Zeros-input sanity: finite bounded probabilities & zero AudioContext.
+                zeros_in = {
+                    "audio": torch.zeros(1, 32, constants.CNN_FRAMES_OUT, 16),
+                    "bpm": torch.tensor([[140.0]]),
+                    "difficulty": torch.tensor([[6.0]]),
+                }
+                with torch.no_grad():
+                    z_probs = model(zeros_in)
+                    z_ctx_b, z_ctx_s = audio_context.extract_audio_context(
+                        zeros_in["audio"]
+                    )
+                self.assertTrue(torch.isfinite(z_probs).all())
+                self.assertTrue(
+                    bool(((z_probs >= 0.0) & (z_probs <= 1.0)).all().item())
+                )
+                self.assertEqual(float(z_ctx_b.abs().max().item()), 0.0)
+                self.assertEqual(float(z_ctx_s.abs().max().item()), 0.0)
+
+                # JSON-serializable model_config round-trip.
+                cfg_json = json.dumps(model.model_config())
+                rebuilt = arch_families.build_arch_model(**json.loads(cfg_json)).eval()
+                rebuilt.load_state_dict(model.state_dict())
+                with torch.no_grad():
+                    rebuilt_logits, _ = rebuilt.forward_with_aux(inputs)
+                self.assertTrue(torch.allclose(logits, rebuilt_logits, atol=1e-6))
+
+    def test_mask_invariance_under_arbitrary_padding_and_mixed_batch(self) -> None:
+        torch.manual_seed(13)
+        real_audio = torch.randn(1, 40, constants.CNN_FRAMES_OUT, 16)
+        garb64 = torch.randn(1, 24, constants.CNN_FRAMES_OUT, 16) * 50.0
+        garb128 = torch.randn(1, 88, constants.CNN_FRAMES_OUT, 16) * 80.0
+        m64 = torch.zeros(1, 64, dtype=torch.bool)
+        m64[:, :40] = True
+        m128 = torch.zeros(1, 128, dtype=torch.bool)
+        m128[:, :40] = True
+        inp64 = {
+            "audio": torch.cat([real_audio, garb64], dim=1),
+            "bpm": torch.tensor([[160.0]]),
+            "difficulty": torch.tensor([[11.0]]),
+            "song_progress": audio_context.masked_song_progress(m64),
+        }
+        inp128 = {
+            "audio": torch.cat([real_audio, garb128], dim=1),
+            "bpm": torch.tensor([[160.0]]),
+            "difficulty": torch.tensor([[11.0]]),
+            "song_progress": audio_context.masked_song_progress(m128),
+        }
+
+        configs = [
+            (arch_families.ARCH_ITGPT_V2, {}),
+            (arch_families.ARCH_SUBBEAT_UNET_BIGRU, {}),
+            (arch_families.ARCH_CONFORMER, {}),
+            (arch_families.ARCH_BIGLA_CONFORMER, {}),
+            (arch_families.ARCH_BIGLA_CONFORMER, {"conformer_interval": 0}),
+        ]
+        for arch, extra in configs:
+            with self.subTest(arch=arch, extra=extra):
+                model = arch_families.build_arch_model(
+                    arch,
+                    **_small_model_kwargs(
+                        arch,
+                        use_song_progress=True,
+                        beat_aux_head=True,
+                        hold_event_head=True,
+                        **extra,
+                    ),
+                )
+                # Perturb zero-init heads slightly to verify non-zero weights still mask cleanly.
+                with torch.no_grad():
+                    for p in model.parameters():
+                        p.add_(torch.randn_like(p) * 0.02)
+                model.eval()
+                with torch.no_grad():
+                    l64, a64 = model.forward_with_aux(inp64)
+                    l128, a128 = model.forward_with_aux(inp128)
+                pad_diff = float((l64[:, :40] - l128[:, :40]).abs().max().item())
+                self.assertLessEqual(pad_diff, 1e-5)
+                assert a64 is not None and a128 is not None
+                hs_diff = float(
+                    (
+                        a64["hold_start_logits"][:, :40]
+                        - a128["hold_start_logits"][:, :40]
+                    )
+                    .abs()
+                    .max()
+                    .item()
+                )
+                self.assertLessEqual(hs_diff, 1e-5)
+
+        # Also check B=2 mixed-length packed BiGRU mask invariance.
+        bigru = arch_families.build_arch_model(
+            arch_families.ARCH_SUBBEAT_UNET_BIGRU,
+            **_small_model_kwargs(arch_families.ARCH_SUBBEAT_UNET_BIGRU),
+        ).eval()
+        r0 = torch.randn(1, 20, constants.CNN_FRAMES_OUT, 16)
+        r1 = torch.randn(1, 35, constants.CNN_FRAMES_OUT, 16)
+        b_pad48 = torch.cat(
+            [
+                torch.cat(
+                    [r0, torch.randn(1, 28, constants.CNN_FRAMES_OUT, 16) * 40.0], dim=1
+                ),
+                torch.cat(
+                    [r1, torch.randn(1, 13, constants.CNN_FRAMES_OUT, 16) * 40.0], dim=1
+                ),
+            ],
+            dim=0,
+        )
+        b_pad64 = torch.cat(
+            [
+                torch.cat(
+                    [r0, torch.randn(1, 44, constants.CNN_FRAMES_OUT, 16) * 70.0], dim=1
+                ),
+                torch.cat(
+                    [r1, torch.randn(1, 29, constants.CNN_FRAMES_OUT, 16) * 70.0], dim=1
+                ),
+            ],
+            dim=0,
+        )
+        bm48 = torch.zeros(2, 48, dtype=torch.bool)
+        bm48[0, :20] = True
+        bm48[1, :35] = True
+        bm64 = torch.zeros(2, 64, dtype=torch.bool)
+        bm64[0, :20] = True
+        bm64[1, :35] = True
+        with torch.no_grad():
+            o48 = bigru.forward_logits(
+                {
+                    "audio": b_pad48,
+                    "bpm": torch.full((2, 1), 130.0),
+                    "difficulty": torch.full((2, 1), 7.0),
+                    "beat_mask": bm48,
+                }
+            )
+            o64 = bigru.forward_logits(
+                {
+                    "audio": b_pad64,
+                    "bpm": torch.full((2, 1), 130.0),
+                    "difficulty": torch.full((2, 1), 7.0),
+                    "beat_mask": bm64,
+                }
+            )
+        self.assertLessEqual(
+            float((o48[0, :20] - o64[0, :20]).abs().max().item()), 1e-5
+        )
+        self.assertLessEqual(
+            float((o48[1, :35] - o64[1, :35]).abs().max().item()), 1e-5
+        )
+
+    def test_backward_gradients_aux_variants_and_autocast(self) -> None:
+        runtime.set_seed(5)
+        criterion = losses.ItgptPlacementLoss()
+        for arch in arch_families.SUPPORTED_ARCHES:
+            with self.subTest(arch=arch):
+                model = arch_families.build_arch_model(
+                    arch,
+                    **_small_model_kwargs(
+                        arch,
+                        n_mert_layers=3,
+                        mert_time_mask_max_frames=3,
+                        mert_channel_dropout=0.1,
+                        mert_time_mask_preserve_downbeat=True,
+                        beat_aux_head=True,
+                        hold_event_head=True,
+                        difficulty_source=constants.DIFFICULTY_SOURCE_DENSITY,
+                        use_song_progress=True,
+                        use_beat_this_activations=True,
+                        beat_this_channels=constants.BEAT_THIS_CHANNELS_BEAT,
+                    ),
+                )
+                model.train()
+                inputs = _make_inputs(
+                    batch_size=2,
+                    n_beats=32,
+                    feature_dim=16,
+                    n_mert_layers=3,
+                    include_beat_act=True,
+                )
+                targets = torch.zeros(2, 32, constants.N_SLOTS)
+                targets[:, ::2, 0] = 1.0
+                hold_targets = torch.zeros(2, 32, constants.N_SLOTS, 2)
+                hold_targets[:, 4, 12, 0] = 1.0
+                hold_targets[:, 8, 12, 1] = 1.0
+                mask = torch.ones(2, 32)
+
+                logits, aux = model.forward_with_aux(inputs)
+                assert aux is not None
+                loss = criterion(logits, targets, mask)
+                loss = loss + 0.1 * losses.compute_beat_aux_loss(
+                    aux["beat_active_logit"], aux["beat_count_pred"], targets, mask
+                )
+                loss = loss + 0.1 * losses.compute_hold_event_loss(
+                    aux["hold_start_logits"], aux["hold_end_logits"], hold_targets, mask
+                )
+                loss.backward()
+                self.assertTrue(torch.isfinite(loss))
+                missing_grads = [
+                    name
+                    for name, param in model.named_parameters()
+                    if param.requires_grad and param.grad is None
+                ]
+                self.assertEqual(missing_grads, [])
+
+                model.eval()
+                with torch.no_grad(), torch.amp.autocast("cpu", dtype=torch.bfloat16):
+                    bf16_logits = model.forward_logits(inputs)
+                self.assertEqual(bf16_logits.dtype, torch.float32)
+                self.assertTrue(torch.isfinite(bf16_logits).all())
+
+    def test_logmel_and_beat_this_channel_variants(self) -> None:
+        for arch in arch_families.SUPPORTED_ARCHES:
+            with self.subTest(arch=arch):
+                model = arch_families.build_arch_model(
+                    arch,
+                    **_small_model_kwargs(
+                        arch,
+                        audio_feature_type="logmel",
+                        n_frames_per_beat=constants.N_FRAMES_PER_BEAT,
+                        use_beat_this_activations=True,
+                        beat_this_channels=constants.BEAT_THIS_CHANNELS_DOWNBEAT,
+                    ),
+                ).eval()
+                inputs = _make_inputs(
+                    batch_size=1,
+                    n_beats=24,
+                    audio_feature_type="logmel",
+                    include_beat_act=True,
+                )
+                with torch.no_grad():
+                    probs = model(inputs)
+                self.assertEqual(tuple(probs.shape), (1, 24, constants.N_SLOTS))
+                self.assertTrue(torch.isfinite(probs).all())
+
+    def test_shift_invariance_family_b_c_and_rope_itgpt_v2(self) -> None:
+        # ITGPT-v2 defaults to RoPE without absolute level6_pos embedding.
+        v2 = arch_families.ItgptPlacementV2(
+            **_small_model_kwargs(arch_families.ARCH_ITGPT_V2)
+        )
+        self.assertTrue(v2.use_rope)
+        self.assertFalse(v2.use_abs_pos)
+        self.assertIsNone(v2.level6_pos)
+
+        # Family B has zero absolute beat embeddings -> equivariant on interior beats under roll.
+        torch.manual_seed(99)
+        base_audio = torch.randn(1, 160, constants.CNN_FRAMES_OUT, 16)
+        rolled_audio = torch.roll(base_audio, shifts=3, dims=1)
+        m_bigru = arch_families.build_arch_model(
+            arch_families.ARCH_SUBBEAT_UNET_BIGRU,
+            **_small_model_kwargs(
+                arch_families.ARCH_SUBBEAT_UNET_BIGRU, use_audio_context=False
+            ),
+        ).eval()
+        with torch.no_grad():
+            out_base = m_bigru.forward_logits(
+                {
+                    "audio": base_audio,
+                    "bpm": torch.tensor([[150.0]]),
+                    "difficulty": torch.tensor([[5.0]]),
+                }
+            )
+            out_roll = m_bigru.forward_logits(
+                {
+                    "audio": rolled_audio,
+                    "bpm": torch.tensor([[150.0]]),
+                    "difficulty": torch.tensor([[5.0]]),
+                }
+            )
+        self.assertLess(
+            float(
+                (
+                    out_roll[:, 56:104]
+                    - torch.roll(out_base, shifts=3, dims=1)[:, 56:104]
+                )
+                .abs()
+                .max()
+                .item()
+            ),
+            1e-2,
+        )
+
+        # Family C (RoPE Conformer & BiGLA-Conformer) is strictly shift-equivariant
+        # with zero boundary wrap when active beats shift inside a masked buffer.
+        clip = torch.randn(1, 24, constants.CNN_FRAMES_OUT, 16)
+        a_shift0 = torch.zeros(1, 48, constants.CNN_FRAMES_OUT, 16)
+        a_shift3 = torch.zeros(1, 48, constants.CNN_FRAMES_OUT, 16)
+        a_shift0[:, 4:28] = clip
+        a_shift3[:, 7:31] = clip
+        bm0 = torch.zeros(1, 48, dtype=torch.bool)
+        bm0[:, 4:28] = True
+        bm3 = torch.zeros(1, 48, dtype=torch.bool)
+        bm3[:, 7:31] = True
+        for arch in (
+            arch_families.ARCH_CONFORMER,
+            arch_families.ARCH_BIGLA_CONFORMER,
+        ):
+            with self.subTest(arch=arch):
+                m = arch_families.build_arch_model(
+                    arch,
+                    **_small_model_kwargs(arch),
+                ).eval()
+                with torch.no_grad():
+                    o0 = m.forward_logits(
+                        {
+                            "audio": a_shift0,
+                            "bpm": torch.tensor([[150.0]]),
+                            "difficulty": torch.tensor([[5.0]]),
+                            "beat_mask": bm0,
+                        }
+                    )
+                    o3 = m.forward_logits(
+                        {
+                            "audio": a_shift3,
+                            "bpm": torch.tensor([[150.0]]),
+                            "difficulty": torch.tensor([[5.0]]),
+                            "beat_mask": bm3,
+                        }
+                    )
+                shift_diff = float((o0[:, 4:28] - o3[:, 7:31]).abs().max().item())
+                self.assertLessEqual(shift_diff, 1e-5)
+
+    def test_validation_errors(self) -> None:
+        with self.assertRaises(ValueError):
+            arch_families.build_arch_model("unknown_arch")
+        with self.assertRaises(ValueError):
+            arch_families.DropPath(-0.1)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(d_model=32, n_heads=3)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(d_model=12, n_heads=4, use_rope=True)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(n_enc_layers=0)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(drop_path_rate=1.0)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(d_skip=2)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(cond_dim=2)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(audio_feature_type="invalid")
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(
+                audio_feature_type="mert", n_frames_per_beat=16
+            )
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(feature_dim=0)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(n_mert_layers=0)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(mert_time_mask_max_frames=-1)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(mert_channel_dropout=1.0)
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(difficulty_source="bad")
+        with self.assertRaises(ValueError):
+            arch_families.ItgptPlacementV2(beat_this_channels="bad")
+        with self.assertRaises(ValueError):
+            arch_families.Stage1SubBeatUNetBiGRU(d_beat=31)
+        with self.assertRaises(ValueError):
+            arch_families.Stage1SubBeatUNetBiGRU(gru_layers=0)
+        with self.assertRaises(ValueError):
+            arch_families.Stage1Conformer(d_model=32, n_heads=3)
+        with self.assertRaises(ValueError):
+            arch_families.Stage1Conformer(d_model=12, n_heads=4)
+        with self.assertRaises(ValueError):
+            arch_families.Stage1Conformer(n_layers=0)
+        with self.assertRaises(ValueError):
+            arch_families.Stage1Conformer(drop_path_rate=1.0)
+        with self.assertRaises(ValueError):
+            arch_families.Stage1Conformer(d_skip=2)
+        with self.assertRaises(ValueError):
+            arch_families.Stage1BiGLAConformer(conformer_interval=-1)
+
+    def test_param_counts_and_512_beat_latency_smoke(self) -> None:
+        inputs_512 = _make_inputs(batch_size=1, n_beats=512, feature_dim=16)
+        for arch in arch_families.SUPPORTED_ARCHES:
+            with self.subTest(arch=arch):
+                model = arch_families.build_arch_model(
+                    arch,
+                    **_small_model_kwargs(
+                        arch, beat_aux_head=True, hold_event_head=True
+                    ),
+                ).eval()
+                n_params = sum(p.numel() for p in model.parameters())
+                self.assertGreater(n_params, 0)
+                with torch.no_grad():
+                    t0 = time.perf_counter()
+                    probs, hs, he = model.forward_with_hold_probs(inputs_512)
+                    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertEqual(tuple(probs.shape), (1, 512, constants.N_SLOTS))
+                self.assertIsNotNone(hs)
+                self.assertIsNotNone(he)
+                self.assertLess(elapsed_ms, 5000.0)
+                if torch.cuda.is_available():
+                    model_gpu = model.cuda()
+                    gpu_in = {k: v.cuda() for k, v in inputs_512.items()}
+                    with (
+                        torch.no_grad(),
+                        torch.amp.autocast("cuda", dtype=torch.float16),
+                    ):
+                        g_probs, _, _ = model_gpu.forward_with_hold_probs(gpu_in)
+                    self.assertEqual(tuple(g_probs.shape), (1, 512, constants.N_SLOTS))
+                    self.assertTrue(torch.isfinite(g_probs).all())
