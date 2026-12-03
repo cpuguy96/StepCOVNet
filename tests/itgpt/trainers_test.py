@@ -1864,6 +1864,106 @@ class ItgptTrainersTest(unittest.TestCase):
         finally:
             inductor_config.compile_threads = orig_threads
 
+    def test_wave2_build_save_load_roundtrip_and_wave1_ckpt_compat(self) -> None:
+        mert_chart = ddcl_datasets.DdclChart(
+            song_key="bundle/mert_wave2",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.random.default_rng(11)
+            .normal(0.0, 1.0, size=(24, constants.CNN_FRAMES_OUT, 16))
+            .astype(np.float32),
+            stream=np.tile(np.array([[8.0, 145.0]], dtype=np.float32), (24, 1)),
+            slots=np.eye(24, constants.N_SLOTS, dtype=np.float32),
+            hold_start_slots=np.zeros((24, constants.N_SLOTS), dtype=np.float32),
+            hold_end_slots=np.zeros((24, constants.N_SLOTS), dtype=np.float32),
+            memlen=0,
+        )
+        batched, _, _ = trainers.datasets.pack_chart_tensors(
+            mert_chart, max_beats=constants.CHUNK_ALIGN
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for arch_name in ("itgpt_v2", "conformer", "bigla_conformer"):
+                with self.subTest(arch=arch_name):
+                    extra_cfg: dict[str, object] = (
+                        {"chunk_phase_aug_max_shift": 15}
+                        if arch_name == "itgpt_v2"
+                        else {}
+                    )
+                    exp = config.ItgptExperimentConfig(
+                        dataset=config.ItgptDatasetConfig(
+                            training_index_path="missing.json",
+                            audio_feature_type="mert",
+                            n_frames_per_beat=constants.CNN_FRAMES_OUT,
+                            max_beats=constants.CHUNK_ALIGN,
+                        ),
+                        model=config.ItgptModelConfig(
+                            model_arch=arch_name,
+                            d_model=16,
+                            n_heads=2,
+                            n_enc_layers=2,
+                            cnn_hidden=4,
+                            dropout_rate=0.0,
+                            drop_path_rate=0.0,
+                            subbeat_skip_dim=16,
+                            subbeat_skip_multiscale=True,
+                            subbeat_skip_film=True,
+                            **extra_cfg,  # type: ignore[arg-type]
+                        ),
+                    )
+                    model = trainers.build_model(exp, feature_dim=16)
+                    model.eval()
+                    ckpt = pathlib.Path(tmpdir) / f"{arch_name}_wave2.pt"
+                    trainers.save_checkpoint(model, ckpt)
+                    reloaded = trainers.load_placement_model(ckpt, device="cpu")
+                    reloaded.eval()
+                    cfg = reloaded.model_config()
+                    self.assertEqual(cfg["d_skip"], 16)
+                    self.assertTrue(cfg["subbeat_skip_multiscale"])
+                    self.assertTrue(cfg["subbeat_skip_film"])
+                    if arch_name == "itgpt_v2":
+                        self.assertEqual(cfg["chunk_phase_aug_max_shift"], 15)
+                    with torch.no_grad():
+                        out_a, _ = model.forward_with_aux(batched)
+                        out_b, _ = reloaded.forward_with_aux(batched)
+                    np.testing.assert_allclose(out_a.numpy(), out_b.numpy(), atol=1e-5)
+
+                    # Simulated Wave-1 checkpoint without Wave-2 keys in model_config.
+                    wave1_exp = config.ItgptExperimentConfig(
+                        dataset=exp.dataset,
+                        model=config.ItgptModelConfig(
+                            model_arch=arch_name,
+                            d_model=16,
+                            n_heads=2,
+                            n_enc_layers=2,
+                            cnn_hidden=4,
+                            dropout_rate=0.0,
+                            drop_path_rate=0.0,
+                        ),
+                    )
+                    wave1_model = trainers.build_model(wave1_exp, feature_dim=16)
+                    wave1_model.eval()
+                    wave1_ckpt = pathlib.Path(tmpdir) / f"{arch_name}_wave1.pt"
+                    trainers.save_checkpoint(wave1_model, wave1_ckpt)
+                    payload = torch.load(
+                        wave1_ckpt, map_location="cpu", weights_only=False
+                    )
+                    for k in (
+                        "chunk_phase_aug_max_shift",
+                        "subbeat_skip_multiscale",
+                        "subbeat_skip_film",
+                    ):
+                        payload["model_config"].pop(k, None)
+                    torch.save(payload, wave1_ckpt)
+                    wave1_reloaded = trainers.load_placement_model(
+                        wave1_ckpt, device="cpu"
+                    )
+                    wave1_reloaded.eval()
+                    with torch.no_grad():
+                        w_a, _ = wave1_model.forward_with_aux(batched)
+                        w_b, _ = wave1_reloaded.forward_with_aux(batched)
+                    np.testing.assert_allclose(w_a.numpy(), w_b.numpy(), atol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()

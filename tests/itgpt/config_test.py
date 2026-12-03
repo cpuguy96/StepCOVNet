@@ -264,6 +264,46 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptModelConfig(n_bigru_layers=0)
         with self.assertRaises(ValueError):
             config.ItgptModelConfig(gru_hidden=1)
+        with self.assertRaises(ValueError):
+            config.ItgptModelConfig(chunk_phase_aug_max_shift=-1)
+        with self.assertRaises(ValueError):
+            config.ItgptModelConfig(subbeat_skip_dim=3)
+
+    def test_wave2_model_fields_roundtrip_and_wave1_backward_compat(self) -> None:
+        exp = config.ItgptExperimentConfig(
+            dataset=config.ItgptDatasetConfig(training_index_path="train.json"),
+            model=config.ItgptModelConfig(
+                model_arch="itgpt_v2",
+                chunk_phase_aug_max_shift=15,
+                subbeat_skip_dim=96,
+                subbeat_skip_multiscale=True,
+                subbeat_skip_film=True,
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = pathlib.Path(tmpdir) / "wave2.json"
+            cfg_path.write_text(json.dumps(exp.as_dict()), encoding="utf-8")
+            loaded = config.ItgptExperimentConfig.from_json(cfg_path)
+            self.assertEqual(loaded.model.chunk_phase_aug_max_shift, 15)
+            self.assertEqual(loaded.model.subbeat_skip_dim, 96)
+            self.assertTrue(loaded.model.subbeat_skip_multiscale)
+            self.assertTrue(loaded.model.subbeat_skip_film)
+
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            for key in (
+                "chunk_phase_aug_max_shift",
+                "subbeat_skip_dim",
+                "subbeat_skip_multiscale",
+                "subbeat_skip_film",
+            ):
+                raw["model"].pop(key, None)
+            wave1_path = pathlib.Path(tmpdir) / "wave1.json"
+            wave1_path.write_text(json.dumps(raw), encoding="utf-8")
+            wave1_loaded = config.ItgptExperimentConfig.from_json(wave1_path)
+            self.assertEqual(wave1_loaded.model.chunk_phase_aug_max_shift, 0)
+            self.assertEqual(wave1_loaded.model.subbeat_skip_dim, 64)
+            self.assertFalse(wave1_loaded.model.subbeat_skip_multiscale)
+            self.assertFalse(wave1_loaded.model.subbeat_skip_film)
 
 
 if __name__ == "__main__":

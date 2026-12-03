@@ -349,14 +349,17 @@ class _MaskedDilatedConvBlock(nn.Module):
 class _SubBeatSkipHead(nn.Module):
     """Cross-conditioned ``24 -> 48`` sub-beat residual slot refinement head.
 
-    Combines 24-frame intra-beat features with global beat context and a masked
-    temporal depthwise conv across ``T * 24`` frames, ending in a zero-init
-    ``d_skip -> 2`` projection reshaped to 48 slots per beat.
+    Combines 24-frame intra-beat features with global beat context and masked
+    temporal depthwise conv(s) across ``T * 24`` frames (optionally multi-scale
+    ``d=1`` + ``d=2`` and ``[diff, bpm]`` FiLM-conditioned), ending in a
+    zero-init ``d_skip -> 2`` projection reshaped to 48 slots per beat.
 
     Attributes:
         d_sub: Input sub-beat feature width.
         d_global: Input global beat feature width.
         d_skip: Internal skip bottleneck width.
+        multiscale: Whether to combine ``dilation=1`` and ``dilation=2`` convs.
+        use_film: Whether to apply zero-init ``[diff, bpm]`` FiLM gating.
     """
 
     def __init__(
@@ -366,12 +369,17 @@ class _SubBeatSkipHead(nn.Module):
         *,
         d_skip: int = 64,
         n_frames: int = constants.CNN_FRAMES_OUT,
+        multiscale: bool = False,
+        use_film: bool = False,
+        cond_dim: int = 64,
     ) -> None:
         super().__init__()
         self.d_sub = int(d_sub)
         self.d_global = int(d_global)
         self.d_skip = int(d_skip)
         self.n_frames = int(n_frames)
+        self.multiscale = bool(multiscale)
+        self.use_film = bool(use_film)
         self.sub_proj = nn.Linear(self.d_sub, self.d_skip)
         self.global_proj = nn.Linear(self.d_global, self.d_skip)
         self.phase_emb = nn.Embedding(self.n_frames, self.d_skip)
@@ -383,6 +391,22 @@ class _SubBeatSkipHead(nn.Module):
             groups=self.d_skip,
             bias=False,
         )
+        self.dw_conv_d2: nn.Conv1d | None = (
+            nn.Conv1d(
+                self.d_skip,
+                self.d_skip,
+                kernel_size=5,
+                padding=4,
+                dilation=2,
+                groups=self.d_skip,
+                bias=False,
+            )
+            if self.multiscale
+            else None
+        )
+        self.skip_film: _ZeroInitFiLM | None = (
+            _ZeroInitFiLM(int(cond_dim), self.d_skip) if self.use_film else None
+        )
         self.norm = transformer.ItgptRmsNorm(self.d_skip)
         self.mlp = nn.Linear(self.d_skip, self.d_skip)
         self.skip_head = nn.Linear(self.d_skip, 2)
@@ -390,6 +414,8 @@ class _SubBeatSkipHead(nn.Module):
         _init_linear_or_conv(self.global_proj)
         nn.init.normal_(self.phase_emb.weight, mean=0.0, std=0.02)
         _init_linear_or_conv(self.dw_conv)
+        if self.dw_conv_d2 is not None:
+            _init_linear_or_conv(self.dw_conv_d2)
         _init_linear_or_conv(self.mlp)
         nn.init.zeros_(self.skip_head.weight)
         nn.init.zeros_(self.skip_head.bias)
@@ -399,6 +425,7 @@ class _SubBeatSkipHead(nn.Module):
         h_sub24: torch.Tensor,
         global_h: torch.Tensor,
         beat_mask: torch.Tensor,
+        cond: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute float32 ``(B, T, 48)`` sub-beat residual logits.
 
@@ -406,12 +433,14 @@ class _SubBeatSkipHead(nn.Module):
             h_sub24: Sub-beat features ``(B, T, 24, d_sub)``.
             global_h: Global beat features ``(B, T, d_global)``.
             beat_mask: Boolean valid-beat mask ``(B, T)``.
+            cond: Optional conditioning vector ``(B, cond_dim)`` for FiLM.
 
         Returns:
             Float32 residual slot logits of shape ``(B, T, 48)``.
         """
         batch_size, n_beats, n_frames, _ = h_sub24.shape
         valid_f = _expand_beat_mask(beat_mask, n_frames)
+        vf_dtype = valid_f.to(h_sub24.dtype)
         m_sub = beat_mask.to(dtype=h_sub24.dtype).view(batch_size, n_beats, 1, 1)
         phase_idx = torch.arange(n_frames, dtype=torch.long, device=h_sub24.device)
         phase = self.phase_emb(phase_idx).to(h_sub24.dtype).view(1, 1, n_frames, -1)
@@ -419,12 +448,16 @@ class _SubBeatSkipHead(nn.Module):
         glob_feat = self.global_proj(global_h.to(h_sub24.dtype)).unsqueeze(2)
         fused = (sub_feat + glob_feat + phase) * m_sub
         fused_flat = fused.reshape(batch_size, n_beats * n_frames, self.d_skip)
-        conv_in = (fused_flat * valid_f.to(fused_flat.dtype)).transpose(1, 2)
-        conv_out = _depthwise_conv1d(self.dw_conv, conv_in).transpose(
-            1, 2
-        ) * valid_f.to(fused_flat.dtype)
-        hidden = nn_func.gelu(self.mlp(self.norm(fused_flat + conv_out)))
-        hidden = hidden * valid_f.to(hidden.dtype)
+        conv_in = (fused_flat * vf_dtype).transpose(1, 2)
+        conv_sum = _depthwise_conv1d(self.dw_conv, conv_in)
+        if self.dw_conv_d2 is not None:
+            conv_sum = conv_sum + _depthwise_conv1d(self.dw_conv_d2, conv_in)
+        conv_out = conv_sum.transpose(1, 2) * vf_dtype
+        skip_feat = (fused_flat + conv_out) * vf_dtype
+        if self.skip_film is not None and cond is not None:
+            skip_feat = self.skip_film(skip_feat, cond, mask=vf_dtype)
+        hidden = nn_func.gelu(self.mlp(self.norm(skip_feat)))
+        hidden = hidden * vf_dtype.to(hidden.dtype)
         slot_pair = _fp32_linear(hidden, self.skip_head)
         return slot_pair.reshape(batch_size, n_beats, n_frames * 2)
 
@@ -1403,6 +1436,9 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
         use_subbeat_skip: bool = True,
+        subbeat_skip_multiscale: bool = False,
+        subbeat_skip_film: bool = False,
+        chunk_phase_aug_max_shift: int = 0,
         use_rope: bool = True,
         use_abs_pos: bool = False,
     ) -> None:
@@ -1419,6 +1455,11 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             raise ValueError(f"drop_path_rate must be in [0, 1), got {drop_path_rate}")
         if d_skip < 4:
             raise ValueError(f"d_skip must be >= 4, got {d_skip}")
+        if int(chunk_phase_aug_max_shift) < 0:
+            raise ValueError(
+                "chunk_phase_aug_max_shift must be >= 0, "
+                f"got {chunk_phase_aug_max_shift}"
+            )
 
         self.d_model = int(d_model)
         self.n_heads = int(n_heads)
@@ -1427,6 +1468,9 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         self.d_skip = int(d_skip)
         self.max_beats = int(max_beats)
         self.use_subbeat_skip = bool(use_subbeat_skip)
+        self.subbeat_skip_multiscale = bool(subbeat_skip_multiscale)
+        self.subbeat_skip_film = bool(subbeat_skip_film)
+        self.chunk_phase_aug_max_shift = int(chunk_phase_aug_max_shift)
         self.use_rope = bool(use_rope)
         self.use_abs_pos = bool(use_abs_pos)
 
@@ -1544,6 +1588,9 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
                 self.d_model,
                 d_skip=self.d_skip,
                 n_frames=constants.CNN_FRAMES_OUT,
+                multiscale=self.subbeat_skip_multiscale,
+                use_film=self.subbeat_skip_film,
+                cond_dim=self.cond_dim,
             )
             if self.use_subbeat_skip
             else None
@@ -1574,21 +1621,27 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             batch_size * n_beats, constants.CNN_FRAMES_OUT, self.d_model
         )
 
-        # Pad internally to multiple of 64 if needed so arbitrary T works cleanly.
-        rem = n_beats % constants.CHUNK_ALIGN
-        pad_beats = (constants.CHUNK_ALIGN - rem) if rem != 0 else 0
-        if pad_beats > 0:
+        # Optional train-time chunk-phase randomization + internal 64-beat alignment.
+        left_shift = (
+            int(torch.randint(0, self.chunk_phase_aug_max_shift + 1, ()).item())
+            if self.training and self.chunk_phase_aug_max_shift > 0
+            else 0
+        )
+        total_len = left_shift + n_beats
+        rem = total_len % constants.CHUNK_ALIGN
+        right_pad = (constants.CHUNK_ALIGN - rem) if rem != 0 else 0
+        if left_shift > 0 or right_pad > 0:
             hidden_4d = hidden.reshape(
                 batch_size, n_beats, constants.CNN_FRAMES_OUT, self.d_model
             )
-            hidden_4d = nn_func.pad(hidden_4d, (0, 0, 0, 0, 0, pad_beats))
+            hidden_4d = nn_func.pad(hidden_4d, (0, 0, 0, 0, left_shift, right_pad))
             hidden = hidden_4d.reshape(
-                batch_size * (n_beats + pad_beats),
+                batch_size * (total_len + right_pad),
                 constants.CNN_FRAMES_OUT,
                 self.d_model,
             )
-            hier_mask = nn_func.pad(beat_mask, (0, pad_beats), value=False)
-            n_hier = n_beats + pad_beats
+            hier_mask = nn_func.pad(beat_mask, (left_shift, right_pad), value=False)
+            n_hier = total_len + right_pad
         else:
             hier_mask = beat_mask
             n_hier = n_beats
@@ -1607,7 +1660,7 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         )
         h_sub24 = hidden.reshape(
             batch_size, n_hier, constants.CNN_FRAMES_OUT, self.d_model
-        )[:, :n_beats]
+        )[:, left_shift : left_shift + n_beats]
 
         hidden = hidden.reshape(batch_size * n_hier, 6, 4 * self.d_model)
         hidden = self.frame_compress(hidden)
@@ -1620,7 +1673,9 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         )
         global_h = self.beat_compress(
             hidden.reshape(batch_size * n_hier, 6 * self.d_model)
-        ).reshape(batch_size, n_hier, self.d_model)[:, :n_beats]
+        ).reshape(batch_size, n_hier, self.d_model)[
+            :, left_shift : left_shift + n_beats
+        ]
 
         m_beat = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
         global_h = global_h * m_beat
@@ -1656,7 +1711,9 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
 
         logits = _fp32_linear(global_h, self.onset_head)
         if self.subbeat_skip is not None:
-            logits = logits + self.subbeat_skip(h_sub24, global_h, beat_mask)
+            logits = logits + self.subbeat_skip(
+                h_sub24, global_h, beat_mask, cond=joint_cond
+            )
         return self._apply_aux_heads(logits, global_h)
 
     def model_config(self) -> dict[str, object]:
@@ -1670,6 +1727,9 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             "drop_path_rate": self.drop_path_rate,
             "max_beats": self.max_beats,
             "use_subbeat_skip": self.use_subbeat_skip,
+            "subbeat_skip_multiscale": self.subbeat_skip_multiscale,
+            "subbeat_skip_film": self.subbeat_skip_film,
+            "chunk_phase_aug_max_shift": self.chunk_phase_aug_max_shift,
             "use_rope": self.use_rope,
             "use_abs_pos": self.use_abs_pos,
             **self._common_model_config(),
@@ -1976,6 +2036,8 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         hold_event_temporal_conv: bool,
         use_audio_context: bool,
         use_subbeat_skip: bool = True,
+        subbeat_skip_multiscale: bool = False,
+        subbeat_skip_film: bool = False,
     ) -> None:
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
             raise ValueError(f"n_heads must divide d_model, got {n_heads}, {d_model}")
@@ -2003,6 +2065,8 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         self.conformer_interval = int(conformer_interval)
         self.gla_chunk_size = int(gla_chunk_size)
         self.use_subbeat_skip = bool(use_subbeat_skip)
+        self.subbeat_skip_multiscale = bool(subbeat_skip_multiscale)
+        self.subbeat_skip_film = bool(subbeat_skip_film)
 
         self._validate_and_init_common(
             sub_width=self.d_model,
@@ -2091,6 +2155,9 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
                 self.d_model,
                 d_skip=self.d_skip,
                 n_frames=constants.CNN_FRAMES_OUT,
+                multiscale=self.subbeat_skip_multiscale,
+                use_film=self.subbeat_skip_film,
+                cond_dim=self.cond_dim,
             )
             if self.use_subbeat_skip
             else None
@@ -2144,7 +2211,9 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
 
         logits = _fp32_linear(global_h, self.onset_head)
         if self.subbeat_skip is not None:
-            logits = logits + self.subbeat_skip(h_sub24, global_h, beat_mask)
+            logits = logits + self.subbeat_skip(
+                h_sub24, global_h, beat_mask, cond=joint_cond
+            )
         return self._apply_aux_heads(logits, global_h)
 
 
@@ -2186,6 +2255,8 @@ class Stage1Conformer(_BaseConformerFamily):
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
         use_subbeat_skip: bool = True,
+        subbeat_skip_multiscale: bool = False,
+        subbeat_skip_film: bool = False,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -2216,6 +2287,8 @@ class Stage1Conformer(_BaseConformerFamily):
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
             use_subbeat_skip=use_subbeat_skip,
+            subbeat_skip_multiscale=subbeat_skip_multiscale,
+            subbeat_skip_film=subbeat_skip_film,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -2228,6 +2301,8 @@ class Stage1Conformer(_BaseConformerFamily):
             "drop_path_rate": self.drop_path_rate,
             "d_skip": self.d_skip,
             "use_subbeat_skip": self.use_subbeat_skip,
+            "subbeat_skip_multiscale": self.subbeat_skip_multiscale,
+            "subbeat_skip_film": self.subbeat_skip_film,
             **self._common_model_config(),
         }
 
@@ -2277,6 +2352,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
         use_subbeat_skip: bool = True,
+        subbeat_skip_multiscale: bool = False,
+        subbeat_skip_film: bool = False,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -2307,6 +2384,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
             use_subbeat_skip=use_subbeat_skip,
+            subbeat_skip_multiscale=subbeat_skip_multiscale,
+            subbeat_skip_film=subbeat_skip_film,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -2321,6 +2400,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             "conformer_interval": self.conformer_interval,
             "gla_chunk_size": self.gla_chunk_size,
             "use_subbeat_skip": self.use_subbeat_skip,
+            "subbeat_skip_multiscale": self.subbeat_skip_multiscale,
+            "subbeat_skip_film": self.subbeat_skip_film,
             **self._common_model_config(),
         }
 

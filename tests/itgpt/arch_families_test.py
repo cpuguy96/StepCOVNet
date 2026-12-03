@@ -611,3 +611,150 @@ class ArchFamiliesTest(unittest.TestCase):
             self.assertEqual(tuple(logits.shape), (1, 1024, constants.N_SLOTS))
             self.assertTrue(torch.isfinite(logits).all())
             self.assertTrue(torch.isfinite(loss))
+
+    def test_wave1_backward_compat_and_state_dict_parity(self) -> None:
+        for arch in (
+            arch_families.ARCH_ITGPT_V2,
+            arch_families.ARCH_CONFORMER,
+            arch_families.ARCH_BIGLA_CONFORMER,
+        ):
+            with self.subTest(arch=arch):
+                model = arch_families.build_arch_model(
+                    arch, **_small_model_kwargs(arch, d_skip=8)
+                )
+                sd = model.state_dict()
+                self.assertFalse(any("dw_conv_d2" in k for k in sd))
+                self.assertFalse(any("skip_film" in k for k in sd))
+                wave1_cfg = dict(model.model_config())
+                for k in (
+                    "chunk_phase_aug_max_shift",
+                    "subbeat_skip_multiscale",
+                    "subbeat_skip_film",
+                ):
+                    wave1_cfg.pop(k, None)
+                rebuilt = arch_families.build_arch_model(**wave1_cfg)  # type: ignore[arg-type]
+                incompat = rebuilt.load_state_dict(sd, strict=True)
+                self.assertEqual(incompat.missing_keys, [])
+                self.assertEqual(incompat.unexpected_keys, [])
+
+    def test_chunk_phase_aug_train_vs_eval_and_mask_invariance(self) -> None:
+        model = arch_families.build_arch_model(
+            arch_families.ARCH_ITGPT_V2,
+            **_small_model_kwargs(
+                arch_families.ARCH_ITGPT_V2,
+                drop_path_rate=0.0,
+                chunk_phase_aug_max_shift=15,
+                beat_aux_head=True,
+                hold_event_head=True,
+                use_audio_context=True,
+            ),
+        )
+        cfg = model.model_config()
+        self.assertEqual(cfg["chunk_phase_aug_max_shift"], 15)
+
+        for n_beats, n_real in ((64, 64), (40, 24)):
+            with self.subTest(n_beats=n_beats, n_real=n_real):
+                mask = torch.zeros(1, n_beats, dtype=torch.float32)
+                mask[:, :n_real] = 1.0
+                inp_a = _make_inputs(
+                    batch_size=1, n_beats=n_beats, feature_dim=16, beat_mask=mask
+                )
+                inp_b = {k: v.clone() for k, v in inp_a.items()}
+                if n_real < n_beats:
+                    inp_b["audio"][:, n_real:] = 50.0
+
+                model.eval()
+                with torch.no_grad():
+                    logits_a, aux_a = model.forward_with_aux(inp_a)
+                    logits_b, aux_b = model.forward_with_aux(inp_b)
+                self.assertEqual(tuple(logits_a.shape), (1, n_beats, constants.N_SLOTS))
+                assert aux_a is not None and aux_b is not None
+                self.assertEqual(tuple(aux_a["beat_active_logit"].shape), (1, n_beats))
+                self.assertEqual(
+                    tuple(aux_a["hold_start_logits"].shape),
+                    (1, n_beats, constants.N_SLOTS),
+                )
+                self.assertLessEqual(
+                    float((logits_a[:, :n_real] - logits_b[:, :n_real]).abs().max()),
+                    1e-5,
+                )
+
+                model.train()
+                torch.manual_seed(7)
+                saw_shifted = False
+                for _ in range(16):
+                    logits_tr, aux_tr = model.forward_with_aux(inp_a)
+                    self.assertEqual(
+                        tuple(logits_tr.shape), (1, n_beats, constants.N_SLOTS)
+                    )
+                    assert aux_tr is not None
+                    if (logits_tr - logits_a).abs().max().item() > 1e-5:
+                        saw_shifted = True
+                        loss = (
+                            logits_tr[:, :n_real].square().mean()
+                            + aux_tr["beat_active_logit"][:, :n_real].square().mean()
+                            + aux_tr["hold_start_logits"][:, :n_real].square().mean()
+                        )
+                        model.zero_grad(set_to_none=True)
+                        loss.backward()
+                        self.assertTrue(
+                            all(
+                                torch.isfinite(p.grad).all()
+                                for p in model.parameters()
+                                if p.grad is not None
+                            )
+                        )
+                        break
+                self.assertTrue(saw_shifted)
+
+    def test_subbeat_skip_multiscale_and_film_grad_flow(self) -> None:
+        inp = _make_inputs(batch_size=2, n_beats=32, feature_dim=16)
+        for arch in (
+            arch_families.ARCH_ITGPT_V2,
+            arch_families.ARCH_CONFORMER,
+            arch_families.ARCH_BIGLA_CONFORMER,
+        ):
+            with self.subTest(arch=arch):
+                model = arch_families.build_arch_model(
+                    arch,
+                    **_small_model_kwargs(
+                        arch,
+                        d_skip=16,
+                        drop_path_rate=0.0,
+                        subbeat_skip_multiscale=True,
+                        subbeat_skip_film=True,
+                    ),
+                )
+                cfg = model.model_config()
+                self.assertEqual(cfg["d_skip"], 16)
+                self.assertTrue(cfg["subbeat_skip_multiscale"])
+                self.assertTrue(cfg["subbeat_skip_film"])
+
+                skip = model.subbeat_skip  # type: ignore[attr-defined]
+                assert skip is not None
+                assert skip.dw_conv_d2 is not None
+                assert skip.skip_film is not None
+                dw2_before = skip.dw_conv_d2.weight.detach().clone()
+                film_before = skip.skip_film.proj.weight.detach().clone()
+
+                opt = torch.optim.AdamW(model.parameters(), lr=1e-2)
+                model.train()
+                # Step 1 un-zeroes skip_head so step 2 propagates nonzero grads
+                # through dw_conv_d2 and zero-init skip_film.
+                for _ in range(2):
+                    opt.zero_grad(set_to_none=True)
+                    logits, _ = model.forward_with_aux(inp)
+                    loss = logits.square().mean()
+                    loss.backward()
+                    opt.step()
+
+                self.assertGreater(
+                    float((skip.dw_conv_d2.weight - dw2_before).abs().max()), 1e-6
+                )
+                self.assertGreater(
+                    float((skip.skip_film.proj.weight - film_before).abs().max()), 1e-6
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

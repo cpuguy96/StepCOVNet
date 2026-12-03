@@ -172,6 +172,14 @@ class ItgptModelConfig(_DataclassConfigMixin):
             ``subbeat_unet_bigru``.
         gru_hidden: Per-direction BiGRU hidden size for ``subbeat_unet_bigru``
             (``d_beat = 2 * gru_hidden``).
+        chunk_phase_aug_max_shift: Max left-shift in beats applied randomly to
+            hier-encoder inputs during training on ``itgpt_v2`` (0 disables).
+        subbeat_skip_dim: Channel width ``d_skip`` of ``_SubBeatSkipHead`` on
+            ``itgpt_v2``, ``conformer``, and ``bigla_conformer``.
+        subbeat_skip_multiscale: Whether ``_SubBeatSkipHead`` combines dilated
+            and standard depthwise convolutions.
+        subbeat_skip_film: Whether ``_SubBeatSkipHead`` modulates skip features
+            with difficulty/BPM FiLM conditioning.
     """
 
     d_model: int = constants.D_MODEL
@@ -195,6 +203,10 @@ class ItgptModelConfig(_DataclassConfigMixin):
     conformer_interval: int = 3
     n_bigru_layers: int = 3
     gru_hidden: int = 160
+    chunk_phase_aug_max_shift: int = 0
+    subbeat_skip_dim: int = 64
+    subbeat_skip_multiscale: bool = False
+    subbeat_skip_film: bool = False
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
@@ -216,6 +228,10 @@ class ItgptModelConfig(_DataclassConfigMixin):
         _serde.require_ge("conformer_interval", self.conformer_interval, 0)
         _serde.require_ge("n_bigru_layers", self.n_bigru_layers, 1)
         _serde.require_ge("gru_hidden", self.gru_hidden, 2)
+        _serde.require_ge(
+            "chunk_phase_aug_max_shift", self.chunk_phase_aug_max_shift, 0
+        )
+        _serde.require_ge("subbeat_skip_dim", self.subbeat_skip_dim, 4)
         _serde.require_ge(
             "mert_time_mask_max_frames", self.mert_time_mask_max_frames, 0
         )

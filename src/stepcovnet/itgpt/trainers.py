@@ -577,8 +577,12 @@ def build_model(
             n_enc_layers=m_cfg.n_enc_layers,
             max_beats=d_cfg.max_beats,
             drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
             use_audio_context=m_cfg.use_audio_context,
             use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
+            chunk_phase_aug_max_shift=int(m_cfg.chunk_phase_aug_max_shift),
             use_rope=m_cfg.use_rope,
             use_abs_pos=m_cfg.use_abs_pos,
             **common_kwargs,
@@ -598,8 +602,11 @@ def build_model(
             n_heads=m_cfg.n_heads,
             n_layers=m_cfg.n_enc_layers,
             drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
             use_audio_context=m_cfg.use_audio_context,
             use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
             **common_kwargs,
         )
     if arch == constants.MODEL_ARCH_BIGLA_CONFORMER:
@@ -609,9 +616,12 @@ def build_model(
             n_heads=m_cfg.n_heads,
             n_layers=m_cfg.n_enc_layers,
             drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
             conformer_interval=m_cfg.conformer_interval,
             use_audio_context=m_cfg.use_audio_context,
             use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
             **common_kwargs,
         )
     raise ValueError(
