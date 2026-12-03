@@ -231,8 +231,8 @@ class RunGenerationTest(unittest.TestCase):
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generate_ui.trainers,
-                    "load_onset_model",
+                    generate_ui.beat_tracking,
+                    "load_onset_model_auto",
                     return_value=_torch_model_stub(),
                     autospec=True,
                 ),
@@ -288,8 +288,8 @@ class RunGenerationTest(unittest.TestCase):
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generate_ui.trainers,
-                    "load_onset_model",
+                    generate_ui.beat_tracking,
+                    "load_onset_model_auto",
                     return_value=_torch_model_stub(),
                     autospec=True,
                 ),
@@ -347,8 +347,8 @@ class RunGenerationTest(unittest.TestCase):
                     autospec=True,
                 ),
                 mock.patch.object(
-                    generate_ui.trainers,
-                    "load_onset_model",
+                    generate_ui.beat_tracking,
+                    "load_onset_model_auto",
                     return_value=_torch_model_stub(),
                     autospec=True,
                 ),
@@ -401,8 +401,8 @@ class RunGenerationTest(unittest.TestCase):
                 side_effect=lambda p: p or "/resolved/arrow.pt",
             ),
             mock.patch.object(
-                generate_ui.trainers,
-                "load_onset_model",
+                generate_ui.beat_tracking,
+                "load_onset_model_auto",
                 side_effect=OSError("No such file"),
             ),
         ):
@@ -437,8 +437,8 @@ class RunGenerationTest(unittest.TestCase):
                 side_effect=lambda p: p or "/resolved/arrow.pt",
             ),
             mock.patch.object(
-                generate_ui.trainers,
-                "load_onset_model",
+                generate_ui.beat_tracking,
+                "load_onset_model_auto",
                 return_value=_torch_model_stub(),
                 autospec=True,
             ),
@@ -493,8 +493,8 @@ class RunGenerationTest(unittest.TestCase):
                     autospec=True,
                 ) as m_resolve_arrow,
                 mock.patch.object(
-                    generate_ui.trainers,
-                    "load_onset_model",
+                    generate_ui.beat_tracking,
+                    "load_onset_model_auto",
                     return_value=_torch_model_stub(),
                     autospec=True,
                 ),

@@ -61,7 +61,6 @@ Evaluates decoded continuous onset timestamps in seconds without requiring ident
 - Used for:
   - Decoded continuous timing from Stage-1 beat-slot checkpoints (`itgpt_mert` `evF1`, capturing fractional-beat gimmick tracks where beat grids distort `M-slot48`).
   - End-to-end raw-audio evaluation (`scripts/eval_raw_audio_onset.py`) comparing `oracle` `.sm` grids against `Beat This!` (`beat_this_raw`, `beat_this_reg`, `beat_this_full`) and offline `librosa`.
-  - Legacy dense frame onset checkpoints (`scripts/eval_dense_onset.py`, optional `--corruption`).
 
 ---
 
@@ -135,6 +134,5 @@ rate = timing_match.timing_match_rate_numpy(pred_times, ref_times, tolerance_sec
 | **Stage-1 DDC placement** | `M-ddc-20ms` (`F-score_c`, `F-score_m`) | Optional `--slot48` for POST comparison against beat-slot models |
 | **Raw-audio end-to-end eval** | `M-event-20ms` `evF1` (`eval_raw_audio_onset.py`) | Compare `oracle` vs `beat_this_raw`, `beat_this_reg`, `beat_this_full`, and `librosa` + step density ratio |
 | **Stage-2 step selection** | Val `top1_acc`, `top2_acc`, `hold_acc`, val loss / PPL | `--diagnose_grounding` (`shuffle` / `zeros`) + `--diagnose_freerun` (`0` hold violations, doublestep rate) |
-| **Legacy dense frame onset** | `micro_event_f1` @ fixed or swept threshold | Check `onset_null_baseline` floor + optional `--corruption` |
 
-**Tests:** `tests/ddc/slot48_test.py` · `tests/ddc/peak_pick_test.py` · `tests/ddcl/slots_test.py` · `tests/itgpt/evaluation_test.py` · `tests/selection/playability_test.py` · `tests/timing_match_test.py` · `tests/onset_null_baseline_test.py` · `tests/dense_overfit_eval_test.py`
+**Tests:** `tests/ddc/slot48_test.py` · `tests/ddc/peak_pick_test.py` · `tests/ddcl/slots_test.py` · `tests/itgpt/evaluation_test.py` · `tests/selection/playability_test.py` · `tests/timing_match_test.py` · `tests/onset_null_baseline_test.py`

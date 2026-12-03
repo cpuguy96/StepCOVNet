@@ -20,11 +20,40 @@ from stepcovnet import (
     beat_tracking,
     constants,
     generator,
-    models,
 )
 from stepcovnet.dataset_prep import simfile_parser
 from stepcovnet.itgpt import models as itgpt_models
 from stepcovnet.itgpt import trainers as itgpt_trainers
+from stepcovnet.selection import config as sel_config
+from stepcovnet.selection import constants as sel_constants
+from stepcovnet.selection import models as sel_models
+
+
+def _tiny_selection_arrow_wrapper() -> generator.SelectionArrowModelWrapper:
+    exp = sel_config.SelectionExperimentConfig(
+        dataset=sel_config.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type=sel_constants.AUDIO_TYPE_NONE,
+            context_len=8,
+        ),
+        model=sel_config.SelectionModelConfig(
+            model_type=sel_constants.MODEL_TYPE_ITGPT,
+            d_model=16,
+            n_heads=2,
+            n_audio_layers=1,
+            n_pre_cross_layers=1,
+            n_cross_layers=1,
+            n_post_cross_layers=1,
+            dropout_rate=0.0,
+            use_abs_pos=False,
+        ),
+        run=sel_config.SelectionRunConfig(),
+    )
+    return generator.SelectionArrowModelWrapper(
+        model=sel_models.build_selection_model(exp).eval(),
+        experiment=exp,
+    )
+
 
 _SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
 if _SCRIPT_DIR not in sys.path:
@@ -332,7 +361,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             difficulty_source="density",
             beat_aux_head=True,
         )
-        arrow_model = models.build_arrow_model()
+        arrow_model = _tiny_selection_arrow_wrapper()
         fake_grid = beat_tracking.BeatGrid(
             beat_times=np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
             downbeat_times=np.array([0.5], dtype=np.float64),
@@ -559,8 +588,8 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                     return_value="/fake/arrow.pt",
                 ),
                 mock.patch.object(
-                    generate_ui_script.trainers,
-                    "load_onset_model",
+                    generate_ui_script.beat_tracking,
+                    "load_onset_model_auto",
                     return_value=mock.Mock(),
                 ),
                 mock.patch.object(
@@ -787,7 +816,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             difficulty_source="density",
             beat_aux_head=True,
         ).eval()
-        arrow_model = models.build_arrow_model().eval()
+        arrow_model = _tiny_selection_arrow_wrapper()
 
         fake_pack = {
             "Beginner": np.array([0.5, 1.5], dtype=np.float64),
@@ -836,42 +865,6 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
         )
         for chart in parsed.charts:
             self.assertGreater(len(list(simfile_parser.iter_chart_notes(chart))), 0)
-
-        # Also verify legacy dense onset model supports all_difficulties=True in one pass.
-        probs = np.zeros((1, 400, 1), dtype=np.float32)
-        for idx in range(10, 380, 10):
-            probs[0, idx, 0] = 0.9 if idx % 40 == 0 else 0.7
-        dense_onset = mock.Mock(return_value=probs)
-        del dense_onset.forward_logits
-        del dense_onset.predict
-        fake_spec = np.zeros((constants.N_MELS, 400), dtype=np.float32)
-        with (
-            mock.patch.object(
-                generator.datasets, "audio_to_spectrogram", return_value=fake_spec
-            ),
-            mock.patch.object(
-                generator.datasets,
-                "normalize_onset_spectrogram",
-                side_effect=lambda x: x,
-            ),
-        ):
-            dense_out = generator.generate_output_data(
-                audio_path="/songs/demo.ogg",
-                song_title="Dense Pack",
-                bpm=128,
-                onset_model=dense_onset,
-                arrow_model=arrow_model,
-                all_difficulties=True,
-                use_post_processing=True,
-            )
-        dense_onset.assert_called_once()
-        self.assertEqual(
-            list(dense_out.notes.keys()),
-            ["Beginner", "Easy", "Medium", "Hard", "Challenge"],
-        )
-        dense_counts = [len(dense_out.notes[d]) for d in dense_out.notes]
-        self.assertGreater(dense_counts[0], 0)
-        self.assertLessEqual(dense_counts[0], dense_counts[-1])
 
     def test_cli_and_ui_forward_all_difficulties_flag(self) -> None:
         fake_out = generator.OutputData(
@@ -964,8 +957,8 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                     return_value="/fake/arrow.pt",
                 ),
                 mock.patch.object(
-                    generate_ui_script.trainers,
-                    "load_onset_model",
+                    generate_ui_script.beat_tracking,
+                    "load_onset_model_auto",
                     return_value=mock.Mock(),
                 ),
                 mock.patch.object(

@@ -15,10 +15,36 @@ def _is_chart_json(chart_path: str | pathlib.Path) -> bool:
     return pathlib.Path(chart_path).suffix.lower() == ".json"
 
 
-def _parse_step_times(chart_path: str, *, chart_index: int = 0) -> np.ndarray:
-    """Parse a StepMania chart file and return step times in seconds."""
+def parse_step_chart(
+    chart_path: str | pathlib.Path,
+    binary_timings: bool = False,
+    *,
+    chart_index: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Parse step times and arrow codes from a StepMania chart file.
+
+    Args:
+        chart_path: Path to a ``.chart.json`` or legacy text StepMania chart.
+        binary_timings: If True, return zeroed arrow column codes instead of
+            decoding base-4 arrow strings.
+        chart_index: Block index when ``chart_path`` is ``.chart.json``.
+
+    Returns:
+        Tuple ``(times_sec, column_codes)`` of float64 step times and int32
+        arrow codes.
+
+    Raises:
+        ValueError: If a base-4 arrow token contains characters outside ``0..3``.
+    """
     if _is_chart_json(chart_path):
-        return training_loader.load_chart_times_sec(chart_path, chart_index)
+        return (
+            training_loader.load_chart_times_sec(chart_path, chart_index),
+            training_loader.load_chart_column_codes(
+                chart_path,
+                chart_index,
+                binary_timings=binary_timings,
+            ),
+        )
 
     with pathlib.Path(chart_path).open() as f:
         f.readline()  # TITLE
@@ -26,13 +52,32 @@ def _parse_step_times(chart_path: str, *, chart_index: int = 0) -> np.ndarray:
         f.readline()  # NOTES
         difficulty_level = f.readline().strip().lower().split(" ")[1]
         _ = _DIFFICULTY_MAP.get(difficulty_level, 2)
-        times = []
+        times: list[float] = []
+        cols: list[int] = []
         for line in f:
             if line.startswith("DIFFICULTY"):
                 break
-            _arrows, timing = line.strip().split(" ")
+            arrows, timing = line.strip().split(" ")
             times.append(float(timing))
-    return np.sort(np.asarray(times, dtype=np.float64))
+            if binary_timings:
+                cols.append(0)
+            else:
+                if not arrows or not set(arrows).issubset({"0", "1", "2", "3"}):
+                    raise ValueError(
+                        f"Invalid character found in base 4 string: '{arrows}'. Only '0', '1', '2', '3' are allowed."
+                    )
+                cols.append(int(arrows, 4))
+    return np.asarray(times, dtype=np.float64), np.asarray(cols, dtype=np.int32)
+
+
+def _parse_step_times(chart_path: str, *, chart_index: int = 0) -> np.ndarray:
+    """Parse a StepMania chart file and return step times in seconds."""
+    times, _cols = parse_step_chart(
+        chart_path,
+        binary_timings=True,
+        chart_index=chart_index,
+    )
+    return np.sort(times)
 
 
 def count_steps(chart_path: str, *, chart_index: int = 0) -> int:

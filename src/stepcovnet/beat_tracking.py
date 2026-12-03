@@ -25,7 +25,6 @@ from stepcovnet import (
     pretrained,
     runtime,
     ssl_features,
-    trainers,
 )
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import features as ddcl_features
@@ -1534,7 +1533,7 @@ def load_onset_model_auto(
     *,
     device: str | torch.device | None = None,
 ) -> Any:
-    """Load either an ITGPT placement checkpoint or a legacy dense onset model.
+    """Load an ITGPT placement checkpoint for onset prediction.
 
     Args:
         checkpoint_path: Path to a ``.pt`` onset model checkpoint.
@@ -1542,11 +1541,17 @@ def load_onset_model_auto(
 
     Returns:
         Loaded PyTorch onset model ready for inference.
+
+    Raises:
+        ValueError: If ``checkpoint_path`` is not an ITGPT placement checkpoint.
     """
     target = runtime.resolve_device(device)
-    if is_itgpt_checkpoint(checkpoint_path):
-        return itgpt_trainers.load_placement_model(str(checkpoint_path), device=target)
-    return trainers.load_onset_model(str(checkpoint_path), device=target)
+    if not is_itgpt_checkpoint(checkpoint_path):
+        raise ValueError(
+            "Expected an ITGPT placement checkpoint, got unsupported checkpoint: "
+            f"{checkpoint_path}"
+        )
+    return itgpt_trainers.load_placement_model(str(checkpoint_path), device=target)
 
 
 SLOTS_8TH: frozenset[int] = frozenset({0, 24})

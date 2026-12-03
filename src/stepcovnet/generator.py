@@ -10,13 +10,10 @@ import re
 import shutil
 from typing import Any
 
-import librosa
 import numpy as np
-import scipy.signal
 import torch
 
-from stepcovnet import audio_metadata, beat_tracking, constants, datasets
-from stepcovnet.core import trainers as core_trainers
+from stepcovnet import audio_metadata, beat_tracking
 from stepcovnet.ddc import features as ddc_features
 from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import constants as selection_constants
@@ -414,82 +411,6 @@ def _int_to_base4_string(n: int, min_digits: int = 1) -> str:
     return "".join(reversed(base4_digits)).zfill(min_digits)
 
 
-def _post_process_predictions(
-    probabilities: np.ndarray,
-    threshold: float = 0.5,
-    min_distance_ms: float = 50.0,
-) -> np.ndarray:
-    """Peak-pick raw per-frame onset probabilities into timestamps in seconds.
-
-    Args:
-        probabilities: Raw sigmoid output for one song, shape ``(T,)`` or ``(T, 1)``.
-        threshold: Minimum peak height.
-        min_distance_ms: Minimum time separation between peaks in milliseconds.
-
-    Returns:
-        Numpy array of detected onset timestamps in seconds.
-    """
-    probs = np.asarray(probabilities, dtype=np.float64).reshape(-1)
-    min_distance_frames = max(
-        1, int(round((min_distance_ms / 1000.0) / datasets.HOP_COEFF))
-    )
-    peak_indices, _ = scipy.signal.find_peaks(
-        probs, height=threshold, distance=min_distance_frames
-    )
-    return peak_indices * datasets.HOP_COEFF
-
-
-def _create_txt_mapping(onsets: list, arrows: list) -> list[tuple[str, str]]:
-    """Map onset timestamps to base-4 arrow strings, skipping padding arrows.
-
-    Args:
-        onsets: Sequence of onset timestamps.
-        arrows: Sequence of integer arrow pattern IDs.
-
-    Returns:
-        List of ``(timestamp_str, base4_arrow_str)`` tuples.
-    """
-    note_data: list[tuple[str, str]] = []
-    assert len(onsets) == len(arrows)
-    for onset, arrow in zip(onsets, arrows, strict=False):
-        int_arrow = int(arrow)
-        if int_arrow == constants.ARROW_PADDING_CLASS:
-            continue
-        binary_arrow = _int_to_base4_string(int_arrow, min_digits=4)
-        note_data.append((str(onset), str(binary_arrow)))
-    return note_data
-
-
-def _estimate_bpm_from_audio(
-    audio_path: str,
-    *,
-    beat_tracker: str = beat_tracking.TRACKER_LIBROSA,
-) -> int:
-    """Estimate BPM from an audio file using the configured beat tracker.
-
-    Args:
-        audio_path: Path to the input audio file.
-        beat_tracker: Beat tracker backend (``"librosa"``, ``"beat_this"``, or
-            ``"auto"``). Defaults to ``"librosa"`` when called directly for
-            backwards compatibility.
-
-    Returns:
-        Estimated integer BPM clamped to ``[1, 9999]``.
-
-    Raises:
-        ValueError: If tempo cannot be estimated.
-    """
-    if beat_tracker != beat_tracking.TRACKER_LIBROSA:
-        grid = beat_tracking.estimate_beats(audio_path, tracker=beat_tracker)
-        return max(1, min(9999, int(round(grid.bpm))))
-    y, sr = librosa.load(audio_path, sr=constants.TARGET_SR)
-    tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
-    tempo_f = float(np.atleast_1d(tempo)[0])
-    if not (tempo_f > 0 and np.isfinite(tempo_f)):
-        raise ValueError("Could not estimate BPM from audio; please provide --bpm.")
-    return max(1, min(9999, int(round(tempo_f))))
-
-
 @dataclasses.dataclass(frozen=True)
 class SelectionArrowModelWrapper:
     """Loaded Stage-2 selection model paired with its experiment configuration.
@@ -523,28 +444,33 @@ def load_arrow_model_auto(
     path: str | pathlib.Path,
     *,
     device: str | torch.device | None = None,
-) -> Any:
-    """Load either a Stage-2 selection checkpoint or a legacy arrow sequence model.
+) -> SelectionArrowModelWrapper:
+    """Load a Stage-2 selection checkpoint into :class:`SelectionArrowModelWrapper`.
 
     Args:
-        path: Path to a saved ``.pt`` arrow/selection checkpoint.
+        path: Path to a saved ``.pt`` selection checkpoint.
         device: Optional compute device override.
 
     Returns:
-        :class:`SelectionArrowModelWrapper` for ``stepcovnet_selection_v1``
-        checkpoints, or a legacy ``ArrowSequenceModel``.
-    """
-    if selection_models.is_selection_checkpoint(path):
-        target = device if device is not None else "auto"
-        if isinstance(target, str):
-            from stepcovnet import runtime  # noqa: PLC0415
+        Loaded :class:`SelectionArrowModelWrapper`.
 
-            target = runtime.resolve_device(target)
-        model, experiment, _extra = selection_models.load_selection_checkpoint(
-            path, device=target
+    Raises:
+        ValueError: If ``path`` is not a Stage-2 selection checkpoint.
+    """
+    if not selection_models.is_selection_checkpoint(path):
+        raise ValueError(
+            "Expected a Stage-2 selection checkpoint ('stepcovnet_selection_v1'), "
+            f"got unsupported checkpoint: {path}"
         )
-        return SelectionArrowModelWrapper(model=model, experiment=experiment)
-    return core_trainers.load_arrow_model(path, device=device)
+    target = device if device is not None else "auto"
+    if isinstance(target, str):
+        from stepcovnet import runtime  # noqa: PLC0415
+
+        target = runtime.resolve_device(target)
+    model, experiment, _extra = selection_models.load_selection_checkpoint(
+        path, device=target
+    )
+    return SelectionArrowModelWrapper(model=model, experiment=experiment)
 
 
 def load_arrow_models_auto(
@@ -661,106 +587,6 @@ def _model_device(model: Any) -> torch.device:
         if param is not None:
             return param.device
     return torch.device("cpu")
-
-
-def _run_onset_inference(onset_model: Any, normalized_spec: np.ndarray) -> np.ndarray:
-    batch_np = np.expand_dims(normalized_spec.astype(np.float32), axis=0)
-    if isinstance(onset_model, torch.nn.Module):
-        device = _model_device(onset_model)
-        onset_model.eval()
-        with torch.no_grad():
-            out = onset_model(torch.from_numpy(batch_np).to(device))
-        return out.detach().cpu().numpy()
-    if hasattr(onset_model, "predict"):
-        return np.asarray(onset_model.predict(batch_np))
-    return np.asarray(onset_model(batch_np))
-
-
-def _required_arrow_inputs(arrow_model: Any) -> list[str]:
-    req_fn = getattr(arrow_model, "required_input_names", None)
-    if callable(req_fn):
-        names: Any = req_fn()
-        return [str(name) for name in names]
-    return ["timing_input"]
-
-
-def _run_arrow_inference(
-    arrow_model: Any,
-    arrow_feed_np: dict[str, np.ndarray],
-) -> np.ndarray:
-    if isinstance(arrow_model, torch.nn.Module):
-        device = _model_device(arrow_model)
-        arrow_model.eval()
-        feed_t = {
-            k: torch.from_numpy(np.asarray(v, dtype=np.float32)).to(device)
-            for k, v in arrow_feed_np.items()
-        }
-        with torch.no_grad():
-            out = arrow_model(feed_t)
-        if isinstance(out, dict):
-            out = out["output_probabilities"]
-        return out.detach().cpu().numpy()
-    if hasattr(arrow_model, "predict"):
-        if len(arrow_feed_np) == 1:
-            return np.asarray(arrow_model.predict(next(iter(arrow_feed_np.values()))))
-        return np.asarray(arrow_model.predict(arrow_feed_np))
-    out = arrow_model(arrow_feed_np)
-    if isinstance(out, dict):
-        out = out["output_probabilities"]
-    return np.asarray(out)
-
-
-def _predict_arrows_for_onsets(
-    onsets: np.ndarray,
-    *,
-    arrow_model: Any,
-    required_arrow: list[str],
-    bpm: int,
-    beat_grid: beat_tracking.BeatGrid | None,
-    normalized_spec: np.ndarray | None,
-) -> list[tuple[str, str]]:
-    """Build arrow-model feature inputs for ``onsets`` and decode arrow rows."""
-    max_onset = float(np.max(onsets))
-    denom = max_onset if max_onset > 0.0 else 1.0
-    normalized_onsets = np.expand_dims(
-        (onsets / denom).astype(np.float32), axis=(0, -1)
-    )
-
-    arrow_feed: dict[str, np.ndarray] = {}
-    for base in required_arrow:
-        if base == "timing_input":
-            arrow_feed[base] = normalized_onsets
-        elif base == "interval_input":
-            intervals_norm = datasets.normalized_intervals_from_times(onsets)
-            arrow_feed[base] = np.expand_dims(intervals_norm, axis=(0, -1))
-        elif base == "interval_log_input":
-            interval_log = datasets.log_normalized_intervals_from_times(onsets)
-            arrow_feed[base] = np.expand_dims(interval_log, axis=(0, -1))
-        elif base == "interval_next_input":
-            interval_next = datasets.next_interval_normalized_from_times(onsets)
-            arrow_feed[base] = np.expand_dims(interval_next, axis=(0, -1))
-        elif base == "step_index_input":
-            step_idx = datasets.step_index_normalized(len(onsets))
-            arrow_feed[base] = np.expand_dims(step_idx, axis=(0, -1))
-        elif base == "beat_phase_input":
-            beat_ph = (
-                beat_grid.beat_phase_for_times(onsets)
-                if beat_grid is not None
-                else datasets.beat_phase_from_times_bpm(onsets, float(bpm))
-            )
-            arrow_feed[base] = np.expand_dims(beat_ph, axis=(0, -1))
-        elif base == "snippet_input":
-            assert normalized_spec is not None
-            in_opts = getattr(arrow_model, "input_options", None)
-            half_frames = int(getattr(in_opts, "snippet_half_frames", 0))
-            snippets = datasets.extract_snippets_from_spec(
-                normalized_spec, onsets, half_frames
-            )
-            arrow_feed[base] = np.expand_dims(snippets, axis=0)
-
-    arrows_pred = _run_arrow_inference(arrow_model, arrow_feed)
-    arrows = np.argmax(arrows_pred[0], axis=-1)
-    return _create_txt_mapping(onsets=list(onsets), arrows=list(arrows))
 
 
 def _load_selection_song_audio(
@@ -1046,51 +872,6 @@ def _predict_selection_ensemble_arrows_for_onsets(
     return _codes_to_note_rows(charts[0].times_sec, codes)
 
 
-def _decode_dense_onsets_for_preset(
-    probs_1d: np.ndarray,
-    preset: beat_tracking.DifficultyPreset,
-    *,
-    bpm: float,
-    base_threshold: float,
-    use_post_processing: bool,
-) -> np.ndarray:
-    """Decode legacy frame-level onset probabilities for one difficulty preset."""
-    probs = np.asarray(probs_1d, dtype=np.float64).reshape(-1)
-    if probs.size == 0:
-        return np.zeros(0, dtype=np.float64)
-
-    eff_density = preset.resolve_target_density(bpm)
-    ratio = min(1.0, max(0.1, float(eff_density) / 2.5))
-    eff_threshold = min(
-        0.95,
-        float(base_threshold) + (1.0 - float(base_threshold)) * (1.0 - ratio) * 0.5,
-    )
-    min_dist_ms = 50.0 / ratio
-
-    if use_post_processing:
-        onsets = _post_process_predictions(
-            probs, threshold=eff_threshold, min_distance_ms=min_dist_ms
-        )
-    else:
-        min_distance_frames = max(
-            1, int(round((min_dist_ms / 1000.0) / datasets.HOP_COEFF))
-        )
-        raw_indices = np.where(probs > eff_threshold)[0]
-        kept: list[int] = []
-        last_idx = -min_distance_frames
-        for idx in raw_indices:
-            idx_i = int(idx)
-            if idx_i - last_idx >= min_distance_frames:
-                kept.append(idx_i)
-                last_idx = idx_i
-        onsets = np.asarray(kept, dtype=np.float64) * datasets.HOP_COEFF
-
-    if onsets.size == 0 and float(np.max(probs)) > 0.0:
-        best_idx = int(np.argmax(probs))
-        onsets = np.asarray([best_idx * datasets.HOP_COEFF], dtype=np.float64)
-    return onsets
-
-
 def _safe_estimate_sample_preview(
     audio_path: str,
     beat_grid: beat_tracking.BeatGrid | None,
@@ -1111,15 +892,12 @@ def _predict_notes_for_onsets(
     sel_ens: SelectionEnsembleArrowModelWrapper | None,
     selection_song_audio: np.ndarray | None,
     selection_song_audio_map: dict[tuple[str, str], np.ndarray | None] | None,
-    arrow_model: Any,
-    required_arrow: list[str],
     audio_path: str,
     bpm: int,
     beat_grid: beat_tracking.BeatGrid | None,
     difficulty: str,
     meter: int,
     target_density: float,
-    normalized_spec: np.ndarray | None,
     selection_greedy: bool,
     selection_temperature: float,
     selection_top_p: float,
@@ -1128,7 +906,7 @@ def _predict_notes_for_onsets(
     selection_rep_penalty: float,
     seed: int,
 ) -> list[tuple[str, str]]:
-    """Dispatch arrow decoding for one difficulty across ensemble, Stage-2, or legacy."""
+    """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
     if sel_ens is not None:
         assert selection_song_audio_map is not None
         return _predict_selection_ensemble_arrows_for_onsets(
@@ -1149,33 +927,25 @@ def _predict_notes_for_onsets(
             repetition_penalty_base=selection_rep_penalty,
             seed=seed,
         )
-    if sel_pair is not None:
-        return _predict_selection_arrows_for_onsets(
-            onsets,
-            selection_model=sel_pair[0],
-            selection_exp=sel_pair[1],
-            audio_path=audio_path,
-            bpm=bpm,
-            beat_grid=beat_grid,
-            difficulty=difficulty,
-            meter=meter,
-            target_density=target_density,
-            song_audio=selection_song_audio,
-            greedy=selection_greedy,
-            temperature=selection_temperature,
-            top_p=selection_top_p,
-            kind_preserving_top_p=selection_kind_preserving_top_p,
-            hold_start_bias=selection_hold_bias,
-            repetition_penalty_base=selection_rep_penalty,
-            seed=seed,
-        )
-    return _predict_arrows_for_onsets(
+    assert sel_pair is not None
+    return _predict_selection_arrows_for_onsets(
         onsets,
-        arrow_model=arrow_model,
-        required_arrow=required_arrow,
+        selection_model=sel_pair[0],
+        selection_exp=sel_pair[1],
+        audio_path=audio_path,
         bpm=bpm,
         beat_grid=beat_grid,
-        normalized_spec=normalized_spec,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        song_audio=selection_song_audio,
+        greedy=selection_greedy,
+        temperature=selection_temperature,
+        top_p=selection_top_p,
+        kind_preserving_top_p=selection_kind_preserving_top_p,
+        hold_start_bias=selection_hold_bias,
+        repetition_penalty_base=selection_rep_penalty,
+        seed=seed,
     )
 
 
@@ -1204,21 +974,22 @@ def generate_output_data(
     selection_rep_penalty: float = 1.07,
     seed: int = 42,
 ) -> OutputData:
-    """Generate step chart data for an audio file using PyTorch models.
+    """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
 
-    Supports both legacy frame-level dense onset models and beat-slot
-    ITGPT-MERT placement models (using the built-in pure-PyTorch ``beat_this``
-    tracker by default, with a ``librosa`` fallback, to extract the beat grid
-    from raw audio).
+    Uses a beat-slot ITGPT-MERT placement model (with the built-in ``beat_this``
+    tracker by default, or ``librosa`` fallback) to place step onsets, then
+    decodes arrow patterns via a Stage-2 selection checkpoint or ensemble.
 
     Args:
         audio_path: Path to the input audio file.
         song_title: Song title written into the output header. Optional; when
             empty, uses the embedded audio title tag or audio filename stem.
-        bpm: Optional song BPM; estimated from audio when omitted.
-        onset_model: Trained PyTorch dense onset or ITGPT placement model.
-        arrow_model: Trained PyTorch arrow sequence model.
-        use_post_processing: Whether to apply peak picking to dense onset probabilities.
+        bpm: Optional song BPM; derived from the tracked beat grid when omitted.
+        onset_model: Trained PyTorch ITGPT placement model.
+        arrow_model: Loaded Stage-2 selection wrapper, ``(model, config)``
+            pair, or :class:`SelectionEnsembleArrowModelWrapper`.
+        use_post_processing: Deprecated legacy parameter retained for CLI
+            compatibility (unused by ITGPT placement models).
         beat_tracker: Beat tracker backend (``"auto"``, ``"beat_this"``, ``"librosa"``).
         snap_beats: Align estimated beats to audio onset-strength peaks via a
             constant song-level phase offset.
@@ -1251,17 +1022,25 @@ def generate_output_data(
         Populated :class:`OutputData`.
 
     Raises:
-        ValueError: If no onsets are predicted, ``difficulties`` is empty, or BPM
-            cannot be estimated.
+        ValueError: If ``onset_model`` or ``arrow_model`` is unsupported,
+            ``difficulties`` is empty, or no onsets are predicted.
     """
+    del use_post_processing
+    if not _is_itgpt_placement_model(onset_model):
+        raise ValueError(
+            "Expected a beat-slot ITGPT placement onset model, got "
+            f"{type(onset_model).__name__}"
+        )
     sel_ens = _unpack_selection_arrow_ensemble(arrow_model)
     sel_pair = (
         None if sel_ens is not None else _unpack_selection_arrow_model(arrow_model)
     )
-    is_selection = sel_ens is not None or sel_pair is not None
-    required_arrow = [] if is_selection else _required_arrow_inputs(arrow_model)
-    normalized_spec: np.ndarray | None = None
-    beat_grid: beat_tracking.BeatGrid | None = None
+    if sel_ens is None and sel_pair is None:
+        raise ValueError(
+            "Expected a Stage-2 selection wrapper, (model, config) pair, or "
+            f"ensemble, got {type(arrow_model).__name__}"
+        )
+
     pack_mode = bool(all_difficulties or difficulties is not None)
     meta = audio_metadata.read_audio_metadata(audio_path)
     resolved_title = (
@@ -1277,49 +1056,18 @@ def generate_output_data(
         if not presets:
             raise ValueError("difficulties must contain at least one DifficultyPreset")
 
-        if _is_itgpt_placement_model(onset_model):
-            onsets_by_diff, beat_grid = beat_tracking.predict_itgpt_pack_from_audio(
-                audio_path,
-                onset_model,
-                difficulties=presets,
-                beat_tracker=beat_tracker,
-                snap_beats=snap_beats,
-                threshold=threshold,
-                use_mert_cache=use_mert_cache,
-                device=_model_device(onset_model),
-            )
-            if bpm is None:
-                bpm = max(1, min(9999, int(round(beat_grid.bpm))))
-            if not is_selection and "snippet_input" in required_arrow:
-                spec = datasets.audio_to_spectrogram(audio_path).T
-                normalized_spec = datasets.normalize_onset_spectrogram(spec)
-        else:
-            if bpm is None:
-                if beat_tracker != beat_tracking.TRACKER_LIBROSA:
-                    beat_grid = beat_tracking.estimate_beats(
-                        audio_path,
-                        tracker=beat_tracker,
-                        snap_to_onsets=snap_beats,
-                    )
-                    bpm = max(1, min(9999, int(round(beat_grid.bpm))))
-                else:
-                    bpm = _estimate_bpm_from_audio(
-                        audio_path, beat_tracker=beat_tracker
-                    )
-            spec = datasets.audio_to_spectrogram(audio_path).T
-            normalized_spec = datasets.normalize_onset_spectrogram(spec)
-            onset_pred = _run_onset_inference(onset_model, normalized_spec)
-            probs_1d = np.asarray(onset_pred[0]).reshape(-1)
-            onsets_by_diff = {
-                preset.name: _decode_dense_onsets_for_preset(
-                    probs_1d,
-                    preset,
-                    bpm=float(bpm),
-                    base_threshold=threshold,
-                    use_post_processing=use_post_processing,
-                )
-                for preset in presets
-            }
+        onsets_by_diff, beat_grid = beat_tracking.predict_itgpt_pack_from_audio(
+            audio_path,
+            onset_model,
+            difficulties=presets,
+            beat_tracker=beat_tracker,
+            snap_beats=snap_beats,
+            threshold=threshold,
+            use_mert_cache=use_mert_cache,
+            device=_model_device(onset_model),
+        )
+        if bpm is None:
+            bpm = max(1, min(9999, int(round(beat_grid.bpm))))
 
         selection_song_audio = (
             _load_selection_song_audio(
@@ -1352,15 +1100,12 @@ def generate_output_data(
                 sel_ens=sel_ens,
                 selection_song_audio=selection_song_audio,
                 selection_song_audio_map=selection_song_audio_map,
-                arrow_model=arrow_model,
-                required_arrow=required_arrow,
                 audio_path=audio_path,
                 bpm=int(bpm),
                 beat_grid=beat_grid,
                 difficulty=preset.name,
                 meter=int(preset.meter),
                 target_density=preset.resolve_target_density(float(bpm)),
-                normalized_spec=normalized_spec,
                 selection_greedy=selection_greedy,
                 selection_temperature=selection_temperature,
                 selection_top_p=selection_top_p,
@@ -1377,7 +1122,7 @@ def generate_output_data(
             title=resolved_title,
             bpm=int(bpm),
             notes=notes_by_diff,
-            offset=beat_grid.sm_offset_sec if beat_grid is not None else 0.0,
+            offset=beat_grid.sm_offset_sec,
             beat_grid=beat_grid,
             meters={preset.name: int(preset.meter) for preset in presets},
             sample_start=sample_start,
@@ -1389,43 +1134,19 @@ def generate_output_data(
             cover_art_ext=meta.cover_art_ext,
         )
 
-    if _is_itgpt_placement_model(onset_model):
-        onsets, beat_grid = beat_tracking.predict_itgpt_onsets_from_audio(
-            audio_path,
-            onset_model,
-            beat_tracker=beat_tracker,
-            snap_beats=snap_beats,
-            target_density=target_density,
-            meter=meter,
-            threshold=threshold,
-            use_mert_cache=use_mert_cache,
-            device=_model_device(onset_model),
-        )
-        if bpm is None:
-            bpm = max(1, min(9999, int(round(beat_grid.bpm))))
-        if not is_selection and "snippet_input" in required_arrow:
-            spec = datasets.audio_to_spectrogram(audio_path).T
-            normalized_spec = datasets.normalize_onset_spectrogram(spec)
-    else:
-        if bpm is None:
-            if beat_tracker != beat_tracking.TRACKER_LIBROSA:
-                beat_grid = beat_tracking.estimate_beats(
-                    audio_path,
-                    tracker=beat_tracker,
-                    snap_to_onsets=snap_beats,
-                )
-                bpm = max(1, min(9999, int(round(beat_grid.bpm))))
-            else:
-                bpm = _estimate_bpm_from_audio(audio_path, beat_tracker=beat_tracker)
-        spec = datasets.audio_to_spectrogram(audio_path).T
-        normalized_spec = datasets.normalize_onset_spectrogram(spec)
-        onset_pred = _run_onset_inference(onset_model, normalized_spec)
-
-        if use_post_processing:
-            onsets = _post_process_predictions(onset_pred[0], threshold=threshold)
-        else:
-            probs_1d = np.asarray(onset_pred[0]).reshape(-1)
-            onsets = np.where(probs_1d > threshold)[0] * datasets.HOP_COEFF
+    onsets, beat_grid = beat_tracking.predict_itgpt_onsets_from_audio(
+        audio_path,
+        onset_model,
+        beat_tracker=beat_tracker,
+        snap_beats=snap_beats,
+        target_density=target_density,
+        meter=meter,
+        threshold=threshold,
+        use_mert_cache=use_mert_cache,
+        device=_model_device(onset_model),
+    )
+    if bpm is None:
+        bpm = max(1, min(9999, int(round(beat_grid.bpm))))
 
     if not onsets.shape[0]:
         raise ValueError("Failed to predict any onsets for the audio file.")
@@ -1456,15 +1177,12 @@ def generate_output_data(
         sel_ens=sel_ens,
         selection_song_audio=selection_song_audio,
         selection_song_audio_map=selection_song_audio_map,
-        arrow_model=arrow_model,
-        required_arrow=required_arrow,
         audio_path=audio_path,
         bpm=int(bpm),
         beat_grid=beat_grid,
         difficulty="challenge",
         meter=int(meter),
         target_density=float(target_density),
-        normalized_spec=normalized_spec,
         selection_greedy=selection_greedy,
         selection_temperature=selection_temperature,
         selection_top_p=selection_top_p,
@@ -1479,7 +1197,7 @@ def generate_output_data(
         title=resolved_title,
         bpm=int(bpm),
         notes={"Challenge": challenge_notes},
-        offset=beat_grid.sm_offset_sec if beat_grid is not None else 0.0,
+        offset=beat_grid.sm_offset_sec,
         beat_grid=beat_grid,
         sample_start=sample_start,
         sample_length=sample_length,
@@ -1496,10 +1214,7 @@ __all__ = [
     "SelectionArrowModelWrapper",
     "SelectionEnsembleArrowModelWrapper",
     "StepManiaFolderExport",
-    "_create_txt_mapping",
-    "_estimate_bpm_from_audio",
     "_int_to_base4_string",
-    "_post_process_predictions",
     "export_stepmania_song_folder",
     "generate_output_data",
     "load_arrow_model_auto",

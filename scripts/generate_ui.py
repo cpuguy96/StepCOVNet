@@ -24,7 +24,6 @@ from stepcovnet import (
     beat_tracking,
     generator,
     pretrained,
-    trainers,
 )
 
 AUDIO_TYPES = [
@@ -154,10 +153,7 @@ def _run_generation(
     try:
         onset_path = pretrained.resolve_onset_model_path(onset_model_path)
         arrow_path = pretrained.resolve_arrow_model_path(arrow_model_path)
-        if beat_tracking.is_itgpt_checkpoint(onset_path):
-            onset_model = beat_tracking.load_onset_model_auto(onset_path)
-        else:
-            onset_model = trainers.load_onset_model(onset_path)
+        onset_model = beat_tracking.load_onset_model_auto(onset_path)
         arrow_model = generator.load_arrow_model_auto(arrow_path)
         output_data = generator.generate_output_data(
             audio_path=audio_path,

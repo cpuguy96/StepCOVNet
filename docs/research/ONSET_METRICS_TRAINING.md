@@ -7,7 +7,6 @@
 - **Stage-1 DDCL placement:** [`src/stepcovnet/ddcl/trainers.py`](../../src/stepcovnet/ddcl/trainers.py) (`scripts/train_ddcl_placement.py`)
 - **Stage-1 DDC placement:** [`src/stepcovnet/ddc/trainers.py`](../../src/stepcovnet/ddc/trainers.py) (`scripts/train_ddc_placement.py`)
 - **Stage-2 Step selection:** [`src/stepcovnet/selection/trainers.py`](../../src/stepcovnet/selection/trainers.py) (`scripts/train_selection.py`)
-- **Legacy dense / arrow:** [`src/stepcovnet/core/trainers.py`](../../src/stepcovnet/core/trainers.py) · [`src/stepcovnet/trainers.py`](../../src/stepcovnet/trainers.py) (`scripts/train_onset.py`, `scripts/train_arrow.py`)
 
 ---
 
@@ -51,9 +50,3 @@ Logged every epoch across `DDC` LSTM, `DDCL` ConvLSTM, and `ITGPT` Transformer s
 | `train/total_loss`, `train/step0_ce`, `train/lr` | **Loss / Debug** | Training loss terms (CE + optional R-Drop / note-kind aux) and LR |
 
 Audio grounding (`shuffle` / `zeros`) and free-run chart generation validity (`0` hold violations, doublesteps) are run offline after training via `scripts/eval_selection.py`.
-
----
-
-## Legacy dense frame onset (`train_onset.py`)
-
-Logs frame-level binary F1 and BCE/focal loss (`loss/train`, `loss/val`) per epoch and optionally exports post-hoc event F1 checkpoints when configured. Authoritative ±20 ms peak-picked validation event F1 comes from running `scripts/eval_dense_onset.py` offline.

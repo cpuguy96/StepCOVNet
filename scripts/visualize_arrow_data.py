@@ -13,7 +13,8 @@ import sys
 import matplotlib.pyplot as plt
 import numpy as np
 
-from stepcovnet import constants, datasets, generator, metrics
+from stepcovnet import constants, generator, metrics, pairing
+from stepcovnet.onset_events import charts
 
 # Note-kind labels: 0=empty, 1=single, 2=chord, 3=hold_start, 4=hold_end, 5=hold_both
 NOTE_KIND_LABELS = [
@@ -159,7 +160,7 @@ def _chord_sizes(cols: np.ndarray) -> np.ndarray:
 
 def collect_aggregates(data_dir: str):
     """Load all charts, aggregate arrow codes, note kinds, chart validity, etc."""
-    pairs = datasets._load_and_pair_files(data_dir)  # noqa: SLF001
+    pairs = pairing.list_audio_chart_pairs(data_dir)
     if not pairs:
         return None
 
@@ -184,9 +185,7 @@ def collect_aggregates(data_dir: str):
 
     for _audio_path, chart_path in pairs:
         try:
-            times, cols = datasets._parse_step_chart(  # noqa: SLF001
-                chart_path, binary_timings=False
-            )
+            times, cols = charts.parse_step_chart(chart_path, binary_timings=False)
         except Exception:
             continue
         times = np.asarray(times, dtype=np.float64)

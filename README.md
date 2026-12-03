@@ -150,18 +150,6 @@ bash scripts/colab_run_remote.sh \
 
 Pass `--tpu V5E1` (or `V6E1`) with `--extra-args "--device tpu"` to target Colab TPUs. On Windows, scripts with GPU dispatch automatically forward CUDA jobs to WSL (`bash scripts/wsl_ensure_env.sh`).
 
-<details>
-<summary>Legacy <code>data/v2</code> layout & dense frame baselines</summary>
-
-Pre-converted audio + `.txt` charts (`train/` / `val/`) are available on [Google Drive](https://drive.google.com/file/d/1YszVRR82hH3nRpp5zAeLrApjiWSxtxvD/view?usp=drive_link), or can be converted with [`SMDataTools`](https://github.com/jhaco/SMDataTools).
-
-```bash
-python scripts/train_onset.py --train_data_dir data/v2/train --val_data_dir data/v2/val --model_output_dir models/onset --epochs 20
-python scripts/train_arrow.py --config configs/arrow/baseline.json --set run.epoch=20
-```
-
-</details>
-
 ## Project Layout
 
 ```text

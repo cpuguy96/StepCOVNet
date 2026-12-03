@@ -221,7 +221,6 @@ venv\Scripts\python.exe -c "from stepcovnet import pairing; rows=pairing.list_tr
 Active PyTorch placement & selection trainers (`--training_index_path` or `--config` presets):
 - **Stage 1 placement:** `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` (see `configs/ddc/`)
 - **Stage 2 selection:** `scripts/train_selection.py` (see `configs/selection/`)
-- **Legacy dense onset:** `configs/dense/final_data_mert_bilstm.json` with `--training_index_path=data/final_data/training_index.json`
 
 ---
 
@@ -253,7 +252,7 @@ venv\Scripts\python.exe scripts/extract_mert_features.py `
   --beside_audio --device=cuda --skip_existing
 ```
 
-For legacy dense smoke baselines on that subset, pass `configs/dense/final_data_mert_bilstm_scoreboard_50t_100v.json` or `configs/dense/final_data_mert_bilstm.json`; for active placement and selection runs, see `configs/ddc/` and `configs/selection/` and [wsl-gpu-stepcovnet skill](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md).
+For active placement and selection runs, see `configs/ddc/` and `configs/selection/` and [wsl-gpu-stepcovnet skill](../../.agents/skills/wsl-gpu-stepcovnet/SKILL.md).
 
 ---
 

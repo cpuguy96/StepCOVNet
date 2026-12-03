@@ -10,7 +10,6 @@ import unittest
 
 import numpy as np
 
-from stepcovnet import datasets
 from stepcovnet.dataset_prep import (
     config,
     constants,
@@ -19,6 +18,7 @@ from stepcovnet.dataset_prep import (
     normalize,
     pipeline,
 )
+from stepcovnet.onset_events import charts
 
 _FIXTURES_ROOT = (
     pathlib.Path(__file__).resolve().parent.parent / "fixtures" / "dataset_prep"
@@ -37,7 +37,7 @@ def _assert_default_chart_round_trips(pack: models.ParsedSongPack) -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         txt_path = pathlib.Path(tmpdir) / f"{pack.normalized_id}.txt"
         txt_path.write_text(_legacy_txt_for_default_chart(pack), encoding="utf-8")
-        times, cols = datasets._parse_step_chart(str(txt_path), binary_timings=False)
+        times, cols = charts.parse_step_chart(str(txt_path), binary_timings=False)
     np.testing.assert_allclose(times, np.asarray(chart.times_sec, dtype=float))
     np.testing.assert_array_equal(
         cols,
@@ -144,9 +144,7 @@ class GoldenFixturesTest(unittest.TestCase):
             song_dir = out_dir / "itl_challenge_ssc" / "golden_song"
             txt_path = song_dir / "golden_song.txt"
             self.assertTrue(txt_path.is_file())
-            times, cols = datasets._parse_step_chart(
-                str(txt_path), binary_timings=False
-            )
+            times, cols = charts.parse_step_chart(str(txt_path), binary_timings=False)
             default = pack.charts[pack.default_chart_index]
             np.testing.assert_allclose(
                 times,
