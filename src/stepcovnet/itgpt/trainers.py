@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as nn_func
 
 from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
@@ -23,6 +24,7 @@ from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     arch_families,
+    audio_context,
     config,
     constants,
     datasets,
@@ -630,12 +632,21 @@ def build_model(
         "hold_event_temporal_conv": m_cfg.hold_event_temporal_conv,
     }
     arch = str(m_cfg.model_arch)
+    if float(m_cfg.self_cond_prob) > 0.0 and arch not in (
+        constants.MODEL_ARCH_ITGPT_V2,
+        constants.MODEL_ARCH_BIGLA_CONFORMER,
+        constants.MODEL_ARCH_UNET_BIGLA,
+    ):
+        raise ValueError(
+            "self_cond_prob > 0 is only supported for 'itgpt_v2', "
+            f"'bigla_conformer', and 'unet_bigla', got {arch!r}"
+        )
     if arch == constants.MODEL_ARCH_ITGPT:
         if m_cfg.use_audio_context:
             raise ValueError(
                 "use_audio_context=True is not supported for legacy model_arch='itgpt'; "
-                "set model_arch to 'itgpt_v2', 'subbeat_unet_bigru', 'conformer', or "
-                "'bigla_conformer'"
+                "set model_arch to 'itgpt_v2', 'subbeat_unet_bigru', 'conformer', "
+                "'bigla_conformer', or 'unet_bigla'"
             )
         return models.build_itgpt_placement_model(
             d_model=m_cfg.d_model,
@@ -660,6 +671,8 @@ def build_model(
             chunk_phase_aug_max_shift=int(m_cfg.chunk_phase_aug_max_shift),
             use_rope=m_cfg.use_rope,
             use_abs_pos=m_cfg.use_abs_pos,
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
             **common_kwargs,
         )
     if arch == constants.MODEL_ARCH_SUBBEAT_UNET_BIGRU:
@@ -698,6 +711,22 @@ def build_model(
             use_subbeat_skip=m_cfg.use_subbeat_skip,
             subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
             subbeat_skip_film=m_cfg.subbeat_skip_film,
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
+            **common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_UNET_BIGLA:
+        return arch_families.build_arch_model(
+            arch,
+            d_beat=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            conformer_interval=m_cfg.conformer_interval,
+            gla_chunk_size=int(m_cfg.gla_chunk_size),
+            use_audio_context=m_cfg.use_audio_context,
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
             **common_kwargs,
         )
     raise ValueError(
@@ -712,7 +741,39 @@ _OPTIONAL_WARMSTART_PREFIXES = (
     "beat_act_proj.",
     "sub_ctx_proj.",
     "beat_ctx_proj.",
+    "draft_proj.",
 )
+
+
+def _build_self_cond_draft_probs(
+    logits: torch.Tensor,
+    inputs: dict[str, torch.Tensor],
+    *,
+    dropout_p: float,
+) -> torch.Tensor:
+    """Compute audio-gated Pass-1 draft probabilities for Pass-2 conditioning.
+
+    Args:
+        logits: Pass-1 48-slot logits ``(B, T, 48)``.
+        inputs: Model input dict containing ``audio`` and optional ``beat_mask``.
+        dropout_p: Dropout probability applied during Pass-2 training.
+
+    Returns:
+        Detached probability tensor ``(B, T, 48)`` zeroed on padded and
+        exact-zero audio beats.
+    """
+    audio = inputs["audio"]
+    beat_mask, _ = audio_context.resolve_beat_mask_with_hint(inputs, audio)
+    audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+    active_mask = (
+        (beat_mask.to(dtype=torch.bool) & audio_nonzero)
+        .to(dtype=logits.dtype)
+        .unsqueeze(-1)
+    )
+    p_draft = torch.sigmoid(logits).detach() * active_mask
+    if dropout_p > 0.0:
+        p_draft = nn_func.dropout(p_draft, p=dropout_p, training=True)
+    return p_draft
 
 
 def _load_init_weights(
@@ -761,8 +822,9 @@ def compile_placement_blocks(model: nn.Module) -> None:
 
     Compiling ``beat_mert`` / ``beat_cnn`` plus repeated backbone blocks
     (``level1``–``level5`` and ``level6`` for ITGPT/ITGPT-v2; ``enc24_blocks``,
-    ``enc6_blocks``, ``dec6_block``, ``dec24_block`` for SubBeatUNetBiGRU;
-    ``sub_frontend`` and ``blocks`` for Conformer/BiGLA-Conformer) avoids
+    ``enc6_blocks``, ``dec6_block``, ``dec24_block`` for SubBeatUNetBiGRU /
+    HybridUNetBiGLA; ``sub_frontend`` and ``blocks`` for
+    Conformer/BiGLA-Conformer/HybridUNetBiGLA) avoids
     monolithic FX graph unrolling (~4.5x faster first-step compile with zero
     beat-length recompiles) while preserving ``state_dict()`` keys for
     checkpointing and EMA.
@@ -1126,6 +1188,9 @@ def train_placement(
     rdrop_kl_weight = float(experiment.run.rdrop_kl_weight)
     silence_neg_prob = float(experiment.run.silence_negative_prob)
     silence_rng = random.Random(experiment.run.seed + 7919)
+    self_cond_prob = float(experiment.model.self_cond_prob)
+    self_cond_dropout = float(experiment.model.self_cond_dropout)
+    self_cond_rng = random.Random(experiment.run.seed + 1337)
     es_patience = int(experiment.run.early_stopping_patience)
     backup_every = int(experiment.run.backup_every_epochs)
     tpu_sync_every = max(1, int(experiment.run.tpu_sync_every_steps))
@@ -1281,16 +1346,45 @@ def train_placement(
                 )
 
                 with runtime.autocast_context(target_device, amp_dtype):
+
+                    def _run_step_forward(
+                        step_inputs: dict[str, torch.Tensor],
+                        *,
+                        step_draft: torch.Tensor | None = None,
+                    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+                        if use_aux_forward:
+                            return (
+                                forward_aux_fn(step_inputs, draft_probs=step_draft)
+                                if step_draft is not None
+                                else forward_aux_fn(step_inputs)
+                            )
+                        step_logits = (
+                            forward_logits_fn(step_inputs, draft_probs=step_draft)
+                            if step_draft is not None
+                            else forward_logits_fn(step_inputs)
+                        )
+                        return step_logits, None
+
+                    use_self_cond = (
+                        self_cond_prob > 0.0 and self_cond_rng.random() < self_cond_prob
+                    )
                     if rdrop_kl_weight > 0.0:
                         inputs_pair = {
                             key: torch.cat([val, val], dim=0)
                             for key, val in inputs.items()
                         }
-                        if use_aux_forward:
-                            logits_pair, aux_pair = forward_aux_fn(inputs_pair)
-                        else:
-                            logits_pair = forward_logits_fn(inputs_pair)
-                            aux_pair = None
+                        draft_probs_pair: torch.Tensor | None = None
+                        if use_self_cond:
+                            with torch.no_grad():
+                                draft_logits_p, _ = _run_step_forward(inputs_pair)
+                            draft_probs_pair = _build_self_cond_draft_probs(
+                                draft_logits_p,
+                                inputs_pair,
+                                dropout_p=self_cond_dropout,
+                            )
+                        logits_pair, aux_pair = _run_step_forward(
+                            inputs_pair, step_draft=draft_probs_pair
+                        )
                         logits1, logits2 = logits_pair.chunk(2, dim=0)
                         if is_tpu:
                             # Materialize owned B-sized buffers: torch_tpu rejects
@@ -1328,22 +1422,22 @@ def train_placement(
                             teacher_mask,
                         )
                         loss = rdrop_tail_fn(logits1, logits2, loss1, loss2, mask)
-                    elif use_aux_forward:
-                        logits1, aux1 = forward_aux_fn(inputs)
+                    else:
+                        draft_probs_step: torch.Tensor | None = None
+                        if use_self_cond:
+                            with torch.no_grad():
+                                draft_logits_s, _ = _run_step_forward(inputs)
+                            draft_probs_step = _build_self_cond_draft_probs(
+                                draft_logits_s,
+                                inputs,
+                                dropout_p=self_cond_dropout,
+                            )
+                        logits1, aux1 = _run_step_forward(
+                            inputs, step_draft=draft_probs_step
+                        )
                         loss = loss_from_outputs_fn(
                             logits1,
                             aux1,
-                            slots,
-                            mask,
-                            hold_slots,
-                            teacher_probs,
-                            teacher_mask,
-                        )
-                    else:
-                        logits1 = forward_logits_fn(inputs)
-                        loss = loss_from_outputs_fn(
-                            logits1,
-                            None,
                             slots,
                             mask,
                             hold_slots,

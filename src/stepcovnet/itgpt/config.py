@@ -183,6 +183,10 @@ class ItgptModelConfig(_DataclassConfigMixin):
             and standard depthwise convolutions.
         subbeat_skip_film: Whether ``_SubBeatSkipHead`` modulates skip features
             with difficulty/BPM FiLM conditioning.
+        self_cond_prob: Probability of running 2-pass self-conditioned
+            refinement during training (``0.0`` disables without extra params).
+        self_cond_dropout: Dropout probability applied to Pass-1 draft slot
+            probabilities before Pass-2 conditioning.
     """
 
     d_model: int = constants.D_MODEL
@@ -211,6 +215,8 @@ class ItgptModelConfig(_DataclassConfigMixin):
     subbeat_skip_dim: int = 64
     subbeat_skip_multiscale: bool = False
     subbeat_skip_film: bool = False
+    self_cond_prob: float = 0.0
+    self_cond_dropout: float = 0.40
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
@@ -237,6 +243,14 @@ class ItgptModelConfig(_DataclassConfigMixin):
             "chunk_phase_aug_max_shift", self.chunk_phase_aug_max_shift, 0
         )
         _serde.require_ge("subbeat_skip_dim", self.subbeat_skip_dim, 4)
+        _serde.require_in_range(
+            "self_cond_prob",
+            self.self_cond_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
+        _serde.require_in_range("self_cond_dropout", self.self_cond_dropout, 0.0, 1.0)
         _serde.require_ge(
             "mert_time_mask_max_frames", self.mert_time_mask_max_frames, 0
         )

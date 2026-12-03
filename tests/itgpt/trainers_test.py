@@ -1681,6 +1681,15 @@ class ItgptTrainersTest(unittest.TestCase):
                     "conformer_interval": 2,
                 },
             ),
+            (
+                "unet_bigla",
+                {
+                    "use_audio_context": True,
+                    "conformer_interval": 2,
+                    "self_cond_prob": 0.5,
+                    "self_cond_dropout": 0.15,
+                },
+            ),
         ]
 
         for arch_name, model_overrides in cases:
@@ -1967,6 +1976,131 @@ class ItgptTrainersTest(unittest.TestCase):
                         w_a, _ = wave1_model.forward_with_aux(batched)
                         w_b, _ = wave1_reloaded.forward_with_aux(batched)
                     np.testing.assert_allclose(w_a.numpy(), w_b.numpy(), atol=1e-5)
+
+            # Warm-starting Wave-1 checkpoint into self_cond_prob > 0.0 skips
+            # missing draft_proj cleanly via _OPTIONAL_WARMSTART_PREFIXES.
+            w1_itgpt = trainers.build_model(
+                config.ItgptExperimentConfig(
+                    dataset=config.ItgptDatasetConfig(
+                        training_index_path="missing.json",
+                        audio_feature_type="mert",
+                        n_frames_per_beat=constants.CNN_FRAMES_OUT,
+                        max_beats=constants.CHUNK_ALIGN,
+                    ),
+                    model=config.ItgptModelConfig(
+                        model_arch="itgpt_v2",
+                        d_model=16,
+                        n_heads=2,
+                        n_enc_layers=2,
+                        cnn_hidden=4,
+                    ),
+                ),
+                feature_dim=16,
+            )
+            w1_ckpt = pathlib.Path(tmpdir) / "warm_src.pt"
+            trainers.save_checkpoint(w1_itgpt, w1_ckpt, extra={"epoch": 3})
+            sc_target = trainers.build_model(
+                config.ItgptExperimentConfig(
+                    dataset=w1_itgpt.model_config()  # type: ignore[arg-type]
+                    and config.ItgptDatasetConfig(
+                        training_index_path="missing.json",
+                        audio_feature_type="mert",
+                        n_frames_per_beat=constants.CNN_FRAMES_OUT,
+                        max_beats=constants.CHUNK_ALIGN,
+                    ),
+                    model=config.ItgptModelConfig(
+                        model_arch="itgpt_v2",
+                        d_model=16,
+                        n_heads=2,
+                        n_enc_layers=2,
+                        cnn_hidden=4,
+                        self_cond_prob=0.5,
+                        self_cond_dropout=0.15,
+                    ),
+                ),
+                feature_dim=16,
+            )
+            loaded_ep = trainers._load_init_weights(sc_target, w1_ckpt)
+            self.assertEqual(loaded_ep, 3)
+
+            # gla_chunk_size wiring on unet_bigla + unsupported self_cond guard.
+            unet_cfg = config.ItgptExperimentConfig(
+                dataset=w1_itgpt.model_config()  # type: ignore[arg-type]
+                and config.ItgptDatasetConfig(
+                    training_index_path="missing.json",
+                    audio_feature_type="mert",
+                    n_frames_per_beat=constants.CNN_FRAMES_OUT,
+                    max_beats=constants.CHUNK_ALIGN,
+                ),
+                model=config.ItgptModelConfig(
+                    model_arch="unet_bigla",
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=2,
+                    cnn_hidden=4,
+                    gla_chunk_size=32,
+                    self_cond_prob=1.0,
+                    self_cond_dropout=0.40,
+                ),
+            )
+            unet_m = trainers.build_model(unet_cfg, feature_dim=16)
+            self.assertEqual(unet_m.model_config()["gla_chunk_size"], 32)
+            with self.assertRaises(ValueError):
+                trainers.build_model(
+                    config.ItgptExperimentConfig(
+                        dataset=unet_cfg.dataset,
+                        model=config.ItgptModelConfig(
+                            model_arch="itgpt",
+                            d_model=16,
+                            n_heads=2,
+                            n_enc_layers=1,
+                            self_cond_prob=0.5,
+                        ),
+                    ),
+                    feature_dim=16,
+                )
+
+            # Trainer-driven 2-pass self-conditioning (rdrop=0 and rdrop>0) mutates draft_proj.
+            for rdrop_w in (0.0, 0.25):
+                out_sc = pathlib.Path(tmpdir) / f"sc_rdrop_{rdrop_w}"
+                sc_run_exp = config.ItgptExperimentConfig(
+                    dataset=config.ItgptDatasetConfig(
+                        training_index_path="missing.json",
+                        audio_feature_type="mert",
+                        n_frames_per_beat=constants.CNN_FRAMES_OUT,
+                        max_beats=constants.CHUNK_ALIGN,
+                        batch_size=1,
+                    ),
+                    model=config.ItgptModelConfig(
+                        model_arch="unet_bigla",
+                        d_model=16,
+                        n_heads=2,
+                        n_enc_layers=1,
+                        cnn_hidden=4,
+                        dropout_rate=0.0,
+                        self_cond_prob=1.0,
+                        self_cond_dropout=0.40,
+                    ),
+                    run=config.ItgptRunConfig(
+                        epoch=1,
+                        steps_per_epoch=2,
+                        validation_steps=1,
+                        learning_rate=1e-2,
+                        rdrop_kl_weight=rdrop_w,
+                        model_output_dir=str(out_sc),
+                        callback_root_dir="",
+                        resume=False,
+                    ),
+                )
+                with mock.patch(
+                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    return_value=[mert_chart],
+                ):
+                    trained_sc = trainers.train_placement(sc_run_exp, device="cpu")
+                assert trained_sc.draft_proj is not None
+                self.assertGreater(
+                    float(trained_sc.draft_proj.weight.abs().max().item()), 1e-6
+                )
 
     def test_should_tpu_sync_step_and_batched_tpu_sync_cadence(self) -> None:
         self.assertTrue(trainers._should_tpu_sync_step(1, 6, 1))

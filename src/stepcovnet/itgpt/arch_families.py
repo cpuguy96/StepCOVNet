@@ -19,6 +19,7 @@ sharing the exact :meth:`forward_with_aux`, :meth:`forward_with_hold_probs`,
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import cast
 
 import torch
@@ -37,12 +38,80 @@ ARCH_ITGPT_V2 = "itgpt_v2"
 ARCH_SUBBEAT_UNET_BIGRU = "subbeat_unet_bigru"
 ARCH_CONFORMER = "conformer"
 ARCH_BIGLA_CONFORMER = "bigla_conformer"
+ARCH_UNET_BIGLA = constants.MODEL_ARCH_UNET_BIGLA
 SUPPORTED_ARCHES = (
     ARCH_ITGPT_V2,
     ARCH_SUBBEAT_UNET_BIGRU,
     ARCH_CONFORMER,
     ARCH_BIGLA_CONFORMER,
+    ARCH_UNET_BIGLA,
 )
+
+
+def _build_bigla_conformer_blocks(
+    d_model: int,
+    n_heads: int,
+    cond_dim: int,
+    *,
+    n_layers: int,
+    conformer_interval: int,
+    gla_chunk_size: int,
+    dropout_rate: float,
+    drop_path_rate: float,
+    force_conformer: bool = False,
+) -> nn.ModuleList:
+    """Build interleaved Bidirectional GLA and RoPE-Conformer AdaLN-Zero blocks.
+
+    Args:
+        d_model: Beat-level hidden width.
+        n_heads: Attention/GLA head count dividing ``d_model``.
+        cond_dim: Conditioning bottleneck width.
+        n_layers: Total number of blocks.
+        conformer_interval: Insert a RoPE-Conformer block every ``k`` layers
+            (``0`` uses BiGLA for all layers).
+        gla_chunk_size: Chunk length for Bidirectional GLA.
+        dropout_rate: Intra-block dropout rate.
+        drop_path_rate: Linearly scaled stochastic depth rate at final block.
+        force_conformer: Use RoPE-Conformer for every layer when True.
+
+    Returns:
+        :class:`torch.nn.ModuleList` of ``n_layers`` beat-level blocks.
+    """
+    dp_rates = [
+        drop_path_rate * float(idx) / float(max(1, n_layers - 1))
+        if n_layers > 1
+        else drop_path_rate
+        for idx in range(n_layers)
+    ]
+    blocks: list[nn.Module] = []
+    for idx in range(n_layers):
+        use_conformer = force_conformer or (
+            conformer_interval > 0 and (idx + 1) % conformer_interval == 0
+        )
+        if use_conformer:
+            blocks.append(
+                _AdaLNZeroConformerBlock(
+                    d_model,
+                    n_heads,
+                    cond_dim,
+                    conv_kernel_size=9,
+                    dropout=dropout_rate,
+                    drop_path=dp_rates[idx],
+                )
+            )
+        else:
+            blocks.append(
+                _AdaLNZeroBiGLABlock(
+                    d_model,
+                    n_heads,
+                    cond_dim,
+                    conv_kernel_size=7,
+                    chunk_size=gla_chunk_size,
+                    dropout=dropout_rate,
+                    drop_path=dp_rates[idx],
+                )
+            )
+    return nn.ModuleList(blocks)
 
 
 def _fp32_linear(x: torch.Tensor, layer: nn.Linear) -> torch.Tensor:
@@ -1032,6 +1101,123 @@ class _BaseStage1PlacementModel(nn.Module):
     song_progress_proj: nn.Linear | None
     beat_aux: encoders.ItgptBeatAuxHead | None
     hold_event: encoders.ItgptHoldEventHead | None
+    draft_proj: nn.Linear | None
+    self_cond_prob: float
+    self_cond_dropout: float
+
+    def _init_self_conditioning(
+        self,
+        *,
+        beat_width: int,
+        self_cond_prob: float = 0.0,
+        self_cond_dropout: float = 0.40,
+    ) -> None:
+        """Initialize zero-init 2-pass draft projection only when enabled.
+
+        Args:
+            beat_width: Beat-resolution hidden width injected before the
+                beat backbone.
+            self_cond_prob: Probability of 2-pass refinement during training.
+                When ``0.0``, no extra parameters are registered.
+            self_cond_dropout: Dropout rate on Pass-1 probabilities during
+                training.
+
+        Raises:
+            ValueError: If ``self_cond_prob`` is outside ``[0, 1]`` or
+                ``self_cond_dropout`` is outside ``[0, 1)``.
+        """
+        prob = float(self_cond_prob)
+        drop = float(self_cond_dropout)
+        if not 0.0 <= prob <= 1.0:
+            raise ValueError(f"self_cond_prob must be in [0, 1], got {self_cond_prob}")
+        if not 0.0 <= drop < 1.0:
+            raise ValueError(
+                f"self_cond_dropout must be in [0, 1), got {self_cond_dropout}"
+            )
+        self.self_cond_prob = prob
+        self.self_cond_dropout = drop
+        if prob > 0.0:
+            # 48 slot probs + [sum(p_draft), max(p_draft)] beat summary = 50 dims.
+            self.draft_proj = nn.Linear(constants.N_SLOTS + 2, beat_width, bias=False)
+            nn.init.zeros_(self.draft_proj.weight)
+        else:
+            self.draft_proj = None
+
+    def _apply_draft_conditioning(
+        self,
+        global_h: torch.Tensor,
+        draft_probs: torch.Tensor | None,
+        beat_mask: torch.Tensor,
+        audio: torch.Tensor,
+    ) -> torch.Tensor:
+        """Add audio-gated projected draft slot probabilities + beat summary.
+
+        Args:
+            global_h: Beat hidden states ``(B, T, beat_width)``.
+            draft_probs: Optional Pass-1 slot probabilities ``(B, T, 48)``.
+            beat_mask: Boolean valid-beat mask ``(B, T)``.
+            audio: Input audio tensor ``(B, T, ...)`` used to zero-gate
+                ``draft_probs`` on exact-zero beats so post-training ``zeros``
+                grounding remains exact.
+
+        Returns:
+            Conditioned hidden states masked on padded beats.
+        """
+        if self.draft_proj is None or draft_probs is None:
+            return global_h
+        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        m_beat = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
+        active_mask = (
+            (beat_mask.to(dtype=torch.bool) & audio_nonzero)
+            .to(dtype=global_h.dtype)
+            .unsqueeze(-1)
+        )
+        p_masked = draft_probs.to(dtype=global_h.dtype) * active_mask
+        p_sum = p_masked.sum(dim=-1, keepdim=True)
+        p_max = p_masked.amax(dim=-1, keepdim=True)
+        draft_feat = torch.cat([p_masked, p_sum, p_max], dim=-1)
+        return (global_h + self.draft_proj(draft_feat)) * m_beat
+
+    def _run_with_self_conditioning(
+        self,
+        inputs: dict[str, torch.Tensor],
+        forward_once: Callable[
+            [torch.Tensor | None], tuple[torch.Tensor, dict[str, torch.Tensor] | None]
+        ],
+        *,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run 1-pass or deterministic eval 2-pass self-conditioned forward.
+
+        During training, callers (such as ``trainers.train_placement``) pass
+        ``draft_probs`` explicitly on Pass 2 outside ``torch.compile`` so
+        Dynamo compiles single static graphs with zero RNG graph breaks. During
+        eval (``not self.training``), ``draft_probs=None`` automatically executes
+        deterministic Pass 1 -> Pass 2.
+
+        Args:
+            inputs: Model input dictionary containing ``audio`` and optional mask.
+            forward_once: Single-pass callable taking optional ``draft_probs``.
+            draft_probs: Optional explicit Pass-1 probability tensor ``(B, T, 48)``.
+
+        Returns:
+            Final ``(logits, aux)`` tuple from Pass 1 or Pass 2.
+        """
+        if self.self_cond_prob <= 0.0 or self.draft_proj is None:
+            return forward_once(None)
+        if draft_probs is not None:
+            return forward_once(draft_probs)
+        if self.training:
+            return forward_once(None)
+        beat_mask, _ = audio_context.resolve_beat_mask_with_hint(
+            inputs, inputs["audio"]
+        )
+        with torch.no_grad():
+            logits_1, _ = forward_once(None)
+        p_draft = torch.sigmoid(logits_1).detach() * beat_mask.to(
+            dtype=logits_1.dtype
+        ).unsqueeze(-1)
+        return forward_once(p_draft)
 
     def _validate_and_init_common(
         self,
@@ -1186,6 +1372,9 @@ class _BaseStage1PlacementModel(nn.Module):
             if self.hold_event_head
             else None
         )
+        self.draft_proj = None
+        self.self_cond_prob = 0.0
+        self.self_cond_dropout = 0.40
 
     def _encode_subbeat_inputs(
         self, inputs: dict[str, torch.Tensor]
@@ -1335,7 +1524,10 @@ class _BaseStage1PlacementModel(nn.Module):
         return logits_fp32, aux
 
     def forward_with_aux(
-        self, inputs: dict[str, torch.Tensor]
+        self,
+        inputs: dict[str, torch.Tensor],
+        *,
+        draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run model and return float32 logits plus optional aux dictionary."""
         raise NotImplementedError
@@ -1363,16 +1555,26 @@ class _BaseStage1PlacementModel(nn.Module):
             torch.sigmoid(aux["hold_end_logits"]),
         )
 
-    def forward_logits(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+    def forward_logits(
+        self,
+        inputs: dict[str, torch.Tensor],
+        *,
+        draft_probs: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """Run encoder and return float32 48-slot logits.
 
         Args:
             inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
+            draft_probs: Optional Pass-1 draft probabilities ``(B, T, 48)``.
 
         Returns:
             Float32 logits tensor of shape ``(batch, beats, 48)``.
         """
-        logits, _ = self.forward_with_aux(inputs)
+        logits, _ = (
+            self.forward_with_aux(inputs, draft_probs=draft_probs)
+            if draft_probs is not None
+            else self.forward_with_aux(inputs)
+        )
         return logits
 
     def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -1442,6 +1644,8 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         chunk_phase_aug_max_shift: int = 0,
         use_rope: bool = True,
         use_abs_pos: bool = False,
+        self_cond_prob: float = 0.0,
+        self_cond_dropout: float = 0.40,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -1596,18 +1800,18 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             if self.use_subbeat_skip
             else None
         )
+        self._init_self_conditioning(
+            beat_width=self.d_model,
+            self_cond_prob=self_cond_prob,
+            self_cond_dropout=self_cond_dropout,
+        )
 
-    def forward_with_aux(
-        self, inputs: dict[str, torch.Tensor]
+    def _forward_with_draft(
+        self,
+        inputs: dict[str, torch.Tensor],
+        draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run ITGPT-v2 and return float32 logits plus optional aux.
-
-        Args:
-            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
-
-        Returns:
-            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
-        """
+        """Run one ITGPT-v2 pass conditioned on optional Pass-1 draft probs."""
         hidden, beat_ctx, beat_mask, _ = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
         bpm_cond, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
@@ -1697,6 +1901,9 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
                 global_h + self.level6_pos(beat_idx).to(global_h.dtype).unsqueeze(0)
             ) * m_beat
         global_h = self._add_song_progress(global_h, inputs, beat_mask)
+        global_h = self._apply_draft_conditioning(
+            global_h, draft_probs, beat_mask, inputs["audio"]
+        )
 
         diff_tok = self.diff_proj(inputs["difficulty"]).to(global_h.dtype)
         bpm_tok = self.bpm_proj(inputs["bpm"]).to(global_h.dtype)
@@ -1723,9 +1930,30 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             )
         return self._apply_aux_heads(logits, global_h)
 
+    def forward_with_aux(
+        self,
+        inputs: dict[str, torch.Tensor],
+        *,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run forward pass (with optional draft probabilities) and return logits + aux.
+
+        Args:
+            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
+            draft_probs: Optional Pass-1 draft probabilities ``(B, T, 48)``.
+
+        Returns:
+            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
+        """
+        return self._run_with_self_conditioning(
+            inputs,
+            lambda draft: self._forward_with_draft(inputs, draft),
+            draft_probs=draft_probs,
+        )
+
     def model_config(self) -> dict[str, object]:
         """Return JSON-serializable constructor kwargs for checkpointing."""
-        return {
+        cfg: dict[str, object] = {
             "arch": ARCH_ITGPT_V2,
             "d_model": self.d_model,
             "n_heads": self.n_heads,
@@ -1741,62 +1969,53 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             "use_abs_pos": self.use_abs_pos,
             **self._common_model_config(),
         }
+        if self.self_cond_prob > 0.0:
+            cfg["self_cond_prob"] = self.self_cond_prob
+            cfg["self_cond_dropout"] = self.self_cond_dropout
+        return cfg
 
 
-class Stage1SubBeatUNetBiGRU(_BaseStage1PlacementModel):
-    """Orthogonal Family B: Continuous sub-beat 1D U-Net + 3-layer BiGRU.
+class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
+    """Shared continuous ``T*24 -> T*6 -> T -> T*6 -> T*24`` Sub-Beat U-Net base."""
 
-    Operates continuously across ``T * 24 -> T * 6 -> T -> T * 6 -> T * 24``
-    without chunk boundaries, pairing dilated sub-beat convs with a packed
-    3-layer bidirectional GRU bottleneck and ``[diff, bpm]`` FiLM conditioning.
+    d_sub24: int
+    d_sub6: int
+    d_beat: int
 
-    Attributes:
-        d_sub24: Channel width at 24 frames/beat resolution.
-        d_sub6: Channel width at 6 frames/beat resolution.
-        d_beat: Bottleneck beat width (``2 * gru_hidden``).
-        gru_layers: Number of stacked bidirectional GRU layers.
-        cond_dim: Conditioning bottleneck width.
-    """
-
-    def __init__(
+    def _init_subbeat_unet(
         self,
         *,
-        d_sub24: int = 192,
-        d_sub6: int = 256,
-        d_beat: int = 320,
-        gru_layers: int = 3,
-        cnn_hidden: int = constants.CNN_HIDDEN,
-        dropout_rate: float = constants.DROPOUT_RATE,
-        cond_dim: int = 64,
-        audio_feature_type: str = ddcl_constants.AUDIO_FEATURE_MERT,
-        n_frames_per_beat: int = constants.CNN_FRAMES_OUT,
-        feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
-        n_mert_layers: int = 1,
-        mert_time_mask_max_frames: int = 0,
-        mert_channel_dropout: float = 0.0,
-        mert_time_mask_preserve_downbeat: bool = False,
-        beat_aux_head: bool = False,
-        difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
-        use_song_progress: bool = False,
-        use_beat_this_activations: bool = False,
-        beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
-        hold_event_head: bool = False,
-        hold_event_temporal_conv: bool = False,
-        use_audio_context: bool = True,
+        d_sub24: int,
+        d_sub6: int,
+        d_beat: int,
+        cnn_hidden: int,
+        dropout_rate: float,
+        cond_dim: int,
+        audio_feature_type: str,
+        n_frames_per_beat: int,
+        feature_dim: int,
+        n_mert_layers: int,
+        mert_time_mask_max_frames: int,
+        mert_channel_dropout: float,
+        mert_time_mask_preserve_downbeat: bool,
+        beat_aux_head: bool,
+        difficulty_source: str,
+        use_song_progress: bool,
+        use_beat_this_activations: bool,
+        beat_this_channels: str,
+        hold_event_head: bool,
+        hold_event_temporal_conv: bool,
+        use_audio_context: bool,
     ) -> None:
-        super().__init__()
+        """Validate U-Net dimensions and construct encoder/decoder layers."""
         if d_sub24 < 4 or d_sub6 < 4 or d_beat < 4 or d_beat % 2 != 0:
             raise ValueError(
                 f"d_sub24/d_sub6/d_beat must be >= 4 and d_beat even, got "
                 f"{d_sub24}, {d_sub6}, {d_beat}"
             )
-        if gru_layers < 1:
-            raise ValueError(f"gru_layers must be >= 1, got {gru_layers}")
-
         self.d_sub24 = int(d_sub24)
         self.d_sub6 = int(d_sub6)
         self.d_beat = int(d_beat)
-        self.gru_layers = int(gru_layers)
 
         self._validate_and_init_common(
             sub_width=self.d_sub24,
@@ -1848,19 +2067,7 @@ class Stage1SubBeatUNetBiGRU(_BaseStage1PlacementModel):
         self.down6_to_1 = nn.Conv1d(
             self.d_sub6, self.d_beat, kernel_size=6, stride=6, bias=False
         )
-
-        # Bottleneck: FiLM + 3-layer BiGRU
         self.bottleneck_film = _ZeroInitFiLM(self.cond_dim, self.d_beat)
-        self.gru = nn.GRU(
-            self.d_beat,
-            self.d_beat // 2,
-            num_layers=self.gru_layers,
-            batch_first=True,
-            bidirectional=True,
-            dropout=self.dropout_rate if self.gru_layers > 1 else 0.0,
-        )
-        self.bottleneck_norm = transformer.ItgptRmsNorm(self.d_beat)
-        self.bottleneck_proj = nn.Linear(self.d_beat, self.d_beat)
 
         # Decoder: T -> T*6 -> T*24
         self.up1_to_6 = nn.ConvTranspose1d(
@@ -1870,7 +2077,6 @@ class Stage1SubBeatUNetBiGRU(_BaseStage1PlacementModel):
         self.dec6_block = _MaskedDilatedConvBlock(
             self.d_sub6, kernel_size=5, dilation=1, dropout=self.dropout_rate
         )
-
         self.up6_to_24 = nn.ConvTranspose1d(
             self.d_sub6, self.d_sub24, kernel_size=4, stride=4, bias=False
         )
@@ -1885,7 +2091,6 @@ class Stage1SubBeatUNetBiGRU(_BaseStage1PlacementModel):
         for layer in (
             self.down24_to_6,
             self.down6_to_1,
-            self.bottleneck_proj,
             self.up1_to_6,
             self.fuse6,
             self.up6_to_24,
@@ -1895,6 +2100,163 @@ class Stage1SubBeatUNetBiGRU(_BaseStage1PlacementModel):
             _init_linear_or_conv(layer)
         nn.init.zeros_(self.beat_resid_head.weight)
         nn.init.zeros_(self.beat_resid_head.bias)
+
+    def _encode_subbeat_unet(
+        self, inputs: dict[str, torch.Tensor]
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        bool,
+    ]:
+        """Run U-Net encoder down to beat resolution and return skip tensors."""
+        hidden, beat_ctx, beat_mask, all_valid_hint = self._encode_subbeat_inputs(
+            inputs
+        )
+        batch_size, n_beats = beat_mask.shape
+        _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
+
+        m_24 = _expand_beat_mask(beat_mask, constants.CNN_FRAMES_OUT).to(hidden.dtype)
+        m_6 = _expand_beat_mask(beat_mask, 6).to(hidden.dtype)
+        m_1 = beat_mask.to(dtype=hidden.dtype).unsqueeze(-1)
+
+        h24 = hidden.reshape(
+            batch_size, n_beats * constants.CNN_FRAMES_OUT, self.d_sub24
+        )
+        for blk in self.enc24_blocks:
+            h24 = blk(h24, m_24)
+        skip24 = h24
+
+        h6 = self.down24_to_6((h24 * m_24).transpose(1, 2)).transpose(1, 2) * m_6
+        for blk in self.enc6_blocks:
+            h6 = blk(h6, m_6)
+        skip6 = h6
+
+        hb = self.down6_to_1((h6 * m_6).transpose(1, 2)).transpose(1, 2) * m_1
+        if self.beat_ctx_proj is not None and beat_ctx is not None:
+            hb = (hb + self.beat_ctx_proj(beat_ctx.to(hb.dtype))) * m_1
+        hb = self._add_song_progress(hb, inputs, beat_mask)
+        hb = self.bottleneck_film(hb, joint_cond, mask=m_1)
+        return hb, skip24, skip6, beat_mask, m_1, m_6, m_24, joint_cond, all_valid_hint
+
+    def _decode_subbeat_unet(
+        self,
+        global_h: torch.Tensor,
+        skip24: torch.Tensor,
+        skip6: torch.Tensor,
+        beat_mask: torch.Tensor,
+        m_1: torch.Tensor,
+        m_6: torch.Tensor,
+        m_24: torch.Tensor,
+        joint_cond: torch.Tensor,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run U-Net decoder from beat bottleneck back to 48-slot logits + aux."""
+        batch_size, n_beats = beat_mask.shape
+        d6 = self.up1_to_6((global_h * m_1).transpose(1, 2)).transpose(1, 2) * m_6
+        d6 = self.fuse6(torch.cat([d6, skip6], dim=-1)) * m_6
+        d6 = self.dec6_block(d6, m_6)
+
+        d24 = self.up6_to_24((d6 * m_6).transpose(1, 2)).transpose(1, 2) * m_24
+        d24 = self.fuse24(torch.cat([d24, skip24], dim=-1)) * m_24
+        d24 = self.dec24_film(d24, joint_cond, mask=m_24)
+        d24 = self.dec24_block(d24, m_24)
+        d24 = self.dec24_norm(d24) * m_24
+
+        sub_logits = _fp32_linear(d24, self.subbeat_head).reshape(
+            batch_size, n_beats, constants.N_SLOTS
+        )
+        beat_resid = _fp32_linear(global_h, self.beat_resid_head)
+        logits = sub_logits + beat_resid
+        return self._apply_aux_heads(logits, global_h)
+
+
+class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
+    """Orthogonal Family B: Continuous sub-beat 1D U-Net + 3-layer BiGRU.
+
+    Operates continuously across ``T * 24 -> T * 6 -> T -> T * 6 -> T * 24``
+    without chunk boundaries, pairing dilated sub-beat convs with a packed
+    3-layer bidirectional GRU bottleneck and ``[diff, bpm]`` FiLM conditioning.
+
+    Attributes:
+        d_sub24: Channel width at 24 frames/beat resolution.
+        d_sub6: Channel width at 6 frames/beat resolution.
+        d_beat: Bottleneck beat width (``2 * gru_hidden``).
+        gru_layers: Number of stacked bidirectional GRU layers.
+        cond_dim: Conditioning bottleneck width.
+    """
+
+    def __init__(
+        self,
+        *,
+        d_sub24: int = 192,
+        d_sub6: int = 256,
+        d_beat: int = 320,
+        gru_layers: int = 3,
+        cnn_hidden: int = constants.CNN_HIDDEN,
+        dropout_rate: float = constants.DROPOUT_RATE,
+        cond_dim: int = 64,
+        audio_feature_type: str = ddcl_constants.AUDIO_FEATURE_MERT,
+        n_frames_per_beat: int = constants.CNN_FRAMES_OUT,
+        feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
+        n_mert_layers: int = 1,
+        mert_time_mask_max_frames: int = 0,
+        mert_channel_dropout: float = 0.0,
+        mert_time_mask_preserve_downbeat: bool = False,
+        beat_aux_head: bool = False,
+        difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
+        use_song_progress: bool = False,
+        use_beat_this_activations: bool = False,
+        beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
+        hold_event_head: bool = False,
+        hold_event_temporal_conv: bool = False,
+        use_audio_context: bool = True,
+    ) -> None:
+        super().__init__()
+        if gru_layers < 1:
+            raise ValueError(f"gru_layers must be >= 1, got {gru_layers}")
+        self.gru_layers = int(gru_layers)
+
+        self._init_subbeat_unet(
+            d_sub24=d_sub24,
+            d_sub6=d_sub6,
+            d_beat=d_beat,
+            cnn_hidden=cnn_hidden,
+            dropout_rate=dropout_rate,
+            cond_dim=cond_dim,
+            audio_feature_type=audio_feature_type,
+            n_frames_per_beat=n_frames_per_beat,
+            feature_dim=feature_dim,
+            n_mert_layers=n_mert_layers,
+            mert_time_mask_max_frames=mert_time_mask_max_frames,
+            mert_channel_dropout=mert_channel_dropout,
+            mert_time_mask_preserve_downbeat=mert_time_mask_preserve_downbeat,
+            beat_aux_head=beat_aux_head,
+            difficulty_source=difficulty_source,
+            use_song_progress=use_song_progress,
+            use_beat_this_activations=use_beat_this_activations,
+            beat_this_channels=beat_this_channels,
+            hold_event_head=hold_event_head,
+            hold_event_temporal_conv=hold_event_temporal_conv,
+            use_audio_context=use_audio_context,
+        )
+
+        # Bottleneck: 3-layer BiGRU
+        self.gru = nn.GRU(
+            self.d_beat,
+            self.d_beat // 2,
+            num_layers=self.gru_layers,
+            batch_first=True,
+            bidirectional=True,
+            dropout=self.dropout_rate if self.gru_layers > 1 else 0.0,
+        )
+        self.bottleneck_norm = transformer.ItgptRmsNorm(self.d_beat)
+        self.bottleneck_proj = nn.Linear(self.d_beat, self.d_beat)
+        _init_linear_or_conv(self.bottleneck_proj)
 
     def _run_masked_bigru(
         self,
@@ -1938,65 +2300,41 @@ class Stage1SubBeatUNetBiGRU(_BaseStage1PlacementModel):
         return out * m_beat
 
     def forward_with_aux(
-        self, inputs: dict[str, torch.Tensor]
+        self,
+        inputs: dict[str, torch.Tensor],
+        *,
+        draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run Sub-Beat U-Net + BiGRU and return float32 logits plus aux.
 
         Args:
             inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
+            draft_probs: Unused optional draft probabilities (for API parity).
 
         Returns:
             Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
         """
-        hidden, beat_ctx, beat_mask, all_valid_hint = self._encode_subbeat_inputs(
-            inputs
-        )
-        batch_size, n_beats = beat_mask.shape
-        _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
-
-        m_24 = _expand_beat_mask(beat_mask, constants.CNN_FRAMES_OUT).to(hidden.dtype)
-        m_6 = _expand_beat_mask(beat_mask, 6).to(hidden.dtype)
-        m_1 = beat_mask.to(dtype=hidden.dtype).unsqueeze(-1)
-
-        h24 = hidden.reshape(
-            batch_size, n_beats * constants.CNN_FRAMES_OUT, self.d_sub24
-        )
-        for blk in self.enc24_blocks:
-            h24 = blk(h24, m_24)
-        skip24 = h24
-
-        h6 = self.down24_to_6((h24 * m_24).transpose(1, 2)).transpose(1, 2) * m_6
-        for blk in self.enc6_blocks:
-            h6 = blk(h6, m_6)
-        skip6 = h6
-
-        hb = self.down6_to_1((h6 * m_6).transpose(1, 2)).transpose(1, 2) * m_1
-        if self.beat_ctx_proj is not None and beat_ctx is not None:
-            hb = (hb + self.beat_ctx_proj(beat_ctx.to(hb.dtype))) * m_1
-        hb = self._add_song_progress(hb, inputs, beat_mask)
-        hb = self.bottleneck_film(hb, joint_cond, mask=m_1)
+        del draft_probs
+        (
+            hb,
+            skip24,
+            skip6,
+            beat_mask,
+            m_1,
+            m_6,
+            m_24,
+            joint_cond,
+            all_valid_hint,
+        ) = self._encode_subbeat_unet(inputs)
 
         gru_out = self._run_masked_bigru(hb, beat_mask, all_valid_hint=all_valid_hint)
         global_h = (
             hb + nn_func.gelu(self.bottleneck_proj(self.bottleneck_norm(gru_out)))
         ) * m_1
 
-        d6 = self.up1_to_6((global_h * m_1).transpose(1, 2)).transpose(1, 2) * m_6
-        d6 = self.fuse6(torch.cat([d6, skip6], dim=-1)) * m_6
-        d6 = self.dec6_block(d6, m_6)
-
-        d24 = self.up6_to_24((d6 * m_6).transpose(1, 2)).transpose(1, 2) * m_24
-        d24 = self.fuse24(torch.cat([d24, skip24], dim=-1)) * m_24
-        d24 = self.dec24_film(d24, joint_cond, mask=m_24)
-        d24 = self.dec24_block(d24, m_24)
-        d24 = self.dec24_norm(d24) * m_24
-
-        sub_logits = _fp32_linear(d24, self.subbeat_head).reshape(
-            batch_size, n_beats, constants.N_SLOTS
+        return self._decode_subbeat_unet(
+            global_h, skip24, skip6, beat_mask, m_1, m_6, m_24, joint_cond
         )
-        beat_resid = _fp32_linear(global_h, self.beat_resid_head)
-        logits = sub_logits + beat_resid
-        return self._apply_aux_heads(logits, global_h)
 
     def model_config(self) -> dict[str, object]:
         """Return JSON-serializable constructor kwargs for checkpointing."""
@@ -2006,6 +2344,182 @@ class Stage1SubBeatUNetBiGRU(_BaseStage1PlacementModel):
             "d_sub6": self.d_sub6,
             "d_beat": self.d_beat,
             "gru_layers": self.gru_layers,
+            **self._common_model_config(),
+        }
+
+
+class Stage1HybridUNetBiGLA(_BaseSubBeatUNetFamily):
+    """Hybrid Moonshot: Continuous Sub-Beat 1D U-Net + BiGLA-Conformer bottleneck.
+
+    Fuses :class:`Stage1SubBeatUNetBiGRU`'s ``T * 24 -> T * 6 -> T -> T * 6 ->
+    T * 24`` dilated depthwise-separable U-Net (exact translation equivariance
+    and full 24-frame onset/hold decoder) with ``n_layers`` interleaved
+    ``_AdaLNZeroBiGLABlock`` / ``_AdaLNZeroConformerBlock`` layers at beat
+    resolution ``T``, plus optional 2-pass self-conditioned refinement.
+
+    Attributes:
+        d_sub24: Channel width at 24 frames/beat resolution.
+        d_sub6: Channel width at 6 frames/beat resolution.
+        d_beat: Beat-level bottleneck width.
+        n_heads: Attention/GLA head count dividing ``d_beat``.
+        n_layers: Number of BiGLA/Conformer bottleneck blocks.
+        drop_path_rate: Stochastic depth rate at final bottleneck block.
+        conformer_interval: Insert RoPE-Conformer every ``k`` blocks (``0`` for pure BiGLA).
+        gla_chunk_size: Chunk size for :class:`ChunkedGatedLinearAttention`.
+    """
+
+    def __init__(
+        self,
+        *,
+        d_sub24: int = 192,
+        d_sub6: int = 256,
+        d_beat: int = constants.D_MODEL,
+        n_heads: int = constants.N_HEADS,
+        n_layers: int = constants.N_ENC_LAYERS,
+        cnn_hidden: int = constants.CNN_HIDDEN,
+        dropout_rate: float = constants.DROPOUT_RATE,
+        drop_path_rate: float = 0.10,
+        cond_dim: int = 64,
+        conformer_interval: int = 3,
+        gla_chunk_size: int = 16,
+        audio_feature_type: str = ddcl_constants.AUDIO_FEATURE_MERT,
+        n_frames_per_beat: int = constants.CNN_FRAMES_OUT,
+        feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
+        n_mert_layers: int = 1,
+        mert_time_mask_max_frames: int = 0,
+        mert_channel_dropout: float = 0.0,
+        mert_time_mask_preserve_downbeat: bool = False,
+        beat_aux_head: bool = False,
+        difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
+        use_song_progress: bool = False,
+        use_beat_this_activations: bool = False,
+        beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
+        hold_event_head: bool = False,
+        hold_event_temporal_conv: bool = False,
+        use_audio_context: bool = True,
+        self_cond_prob: float = 0.0,
+        self_cond_dropout: float = 0.40,
+    ) -> None:
+        super().__init__()
+        if n_heads < 1 or d_beat % n_heads != 0:
+            raise ValueError(f"n_heads must divide d_beat, got {n_heads}, {d_beat}")
+        if (d_beat // n_heads) % 2 != 0:
+            raise ValueError(f"head_dim must be even for RoPE, got {d_beat // n_heads}")
+        if n_layers < 1:
+            raise ValueError(f"n_layers must be >= 1, got {n_layers}")
+        if not 0.0 <= float(drop_path_rate) < 1.0:
+            raise ValueError(f"drop_path_rate must be in [0, 1), got {drop_path_rate}")
+        if conformer_interval < 0:
+            raise ValueError(
+                f"conformer_interval must be >= 0, got {conformer_interval}"
+            )
+        if gla_chunk_size < 1:
+            raise ValueError(f"gla_chunk_size must be >= 1, got {gla_chunk_size}")
+
+        self.n_heads = int(n_heads)
+        self.n_layers = int(n_layers)
+        self.drop_path_rate = float(drop_path_rate)
+        self.conformer_interval = int(conformer_interval)
+        self.gla_chunk_size = int(gla_chunk_size)
+
+        self._init_subbeat_unet(
+            d_sub24=d_sub24,
+            d_sub6=d_sub6,
+            d_beat=d_beat,
+            cnn_hidden=cnn_hidden,
+            dropout_rate=dropout_rate,
+            cond_dim=cond_dim,
+            audio_feature_type=audio_feature_type,
+            n_frames_per_beat=n_frames_per_beat,
+            feature_dim=feature_dim,
+            n_mert_layers=n_mert_layers,
+            mert_time_mask_max_frames=mert_time_mask_max_frames,
+            mert_channel_dropout=mert_channel_dropout,
+            mert_time_mask_preserve_downbeat=mert_time_mask_preserve_downbeat,
+            beat_aux_head=beat_aux_head,
+            difficulty_source=difficulty_source,
+            use_song_progress=use_song_progress,
+            use_beat_this_activations=use_beat_this_activations,
+            beat_this_channels=beat_this_channels,
+            hold_event_head=hold_event_head,
+            hold_event_temporal_conv=hold_event_temporal_conv,
+            use_audio_context=use_audio_context,
+        )
+        self._init_self_conditioning(
+            beat_width=self.d_beat,
+            self_cond_prob=self_cond_prob,
+            self_cond_dropout=self_cond_dropout,
+        )
+        self.blocks = _build_bigla_conformer_blocks(
+            self.d_beat,
+            self.n_heads,
+            self.cond_dim,
+            n_layers=self.n_layers,
+            conformer_interval=self.conformer_interval,
+            gla_chunk_size=self.gla_chunk_size,
+            dropout_rate=self.dropout_rate,
+            drop_path_rate=self.drop_path_rate,
+        )
+
+    def _forward_with_draft(
+        self,
+        inputs: dict[str, torch.Tensor],
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run one Sub-Beat U-Net + BiGLA-Conformer pass with optional draft probs."""
+        hb, skip24, skip6, beat_mask, m_1, m_6, m_24, joint_cond, _ = (
+            self._encode_subbeat_unet(inputs)
+        )
+        global_h = self._apply_draft_conditioning(
+            hb, draft_probs, beat_mask, inputs["audio"]
+        )
+        attn_mask = _build_sdpa_mask(beat_mask)
+        for blk in self.blocks:
+            global_h = blk(
+                global_h,
+                joint_cond,
+                valid_mask=beat_mask,
+                attn_mask=attn_mask,
+            )
+        return self._decode_subbeat_unet(
+            global_h, skip24, skip6, beat_mask, m_1, m_6, m_24, joint_cond
+        )
+
+    def forward_with_aux(
+        self,
+        inputs: dict[str, torch.Tensor],
+        *,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run Hybrid U-Net + BiGLA-Conformer and return float32 logits plus aux.
+
+        Args:
+            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
+            draft_probs: Optional Pass-1 draft probabilities ``(B, T, 48)``.
+
+        Returns:
+            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
+        """
+        return self._run_with_self_conditioning(
+            inputs,
+            lambda draft: self._forward_with_draft(inputs, draft),
+            draft_probs=draft_probs,
+        )
+
+    def model_config(self) -> dict[str, object]:
+        """Return JSON-serializable constructor kwargs for checkpointing."""
+        return {
+            "arch": ARCH_UNET_BIGLA,
+            "d_sub24": self.d_sub24,
+            "d_sub6": self.d_sub6,
+            "d_beat": self.d_beat,
+            "n_heads": self.n_heads,
+            "n_layers": self.n_layers,
+            "drop_path_rate": self.drop_path_rate,
+            "conformer_interval": self.conformer_interval,
+            "gla_chunk_size": self.gla_chunk_size,
+            "self_cond_prob": self.self_cond_prob,
+            "self_cond_dropout": self.self_cond_dropout,
             **self._common_model_config(),
         }
 
@@ -2045,6 +2559,8 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         use_subbeat_skip: bool = True,
         subbeat_skip_multiscale: bool = False,
         subbeat_skip_film: bool = False,
+        self_cond_prob: float = 0.0,
+        self_cond_dropout: float = 0.40,
     ) -> None:
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
             raise ValueError(f"n_heads must divide d_model, got {n_heads}, {d_model}")
@@ -2118,41 +2634,17 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         _init_linear_or_conv(self.pool24)
         self.pool_norm = transformer.ItgptRmsNorm(self.d_model)
 
-        dp_rates = [
-            self.drop_path_rate * float(idx) / float(max(1, self.n_layers - 1))
-            if self.n_layers > 1
-            else self.drop_path_rate
-            for idx in range(self.n_layers)
-        ]
-        blocks: list[nn.Module] = []
-        for idx in range(self.n_layers):
-            use_conformer = self._arch_name == ARCH_CONFORMER or (
-                self.conformer_interval > 0 and (idx + 1) % self.conformer_interval == 0
-            )
-            if use_conformer:
-                blocks.append(
-                    _AdaLNZeroConformerBlock(
-                        self.d_model,
-                        self.n_heads,
-                        self.cond_dim,
-                        conv_kernel_size=9,
-                        dropout=self.dropout_rate,
-                        drop_path=dp_rates[idx],
-                    )
-                )
-            else:
-                blocks.append(
-                    _AdaLNZeroBiGLABlock(
-                        self.d_model,
-                        self.n_heads,
-                        self.cond_dim,
-                        conv_kernel_size=7,
-                        chunk_size=self.gla_chunk_size,
-                        dropout=self.dropout_rate,
-                        drop_path=dp_rates[idx],
-                    )
-                )
-        self.blocks = nn.ModuleList(blocks)
+        self.blocks = _build_bigla_conformer_blocks(
+            self.d_model,
+            self.n_heads,
+            self.cond_dim,
+            n_layers=self.n_layers,
+            conformer_interval=self.conformer_interval,
+            gla_chunk_size=self.gla_chunk_size,
+            dropout_rate=self.dropout_rate,
+            drop_path_rate=self.drop_path_rate,
+            force_conformer=(self._arch_name == ARCH_CONFORMER),
+        )
         self.conv_head = _MaskedConvHead(self.d_model, self.dropout_rate)
         self.onset_head = nn.Linear(self.d_model, constants.N_SLOTS)
         _init_linear_or_conv(self.onset_head)
@@ -2169,18 +2661,18 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
             if self.use_subbeat_skip
             else None
         )
+        self._init_self_conditioning(
+            beat_width=self.d_model,
+            self_cond_prob=self_cond_prob,
+            self_cond_dropout=self_cond_dropout,
+        )
 
-    def forward_with_aux(
-        self, inputs: dict[str, torch.Tensor]
+    def _forward_with_draft(
+        self,
+        inputs: dict[str, torch.Tensor],
+        draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run Conformer / BiGLA-Conformer and return float32 logits plus aux.
-
-        Args:
-            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
-
-        Returns:
-            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
-        """
+        """Run one Conformer / BiGLA-Conformer pass with optional draft probs."""
         hidden, beat_ctx, beat_mask, _ = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
         _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
@@ -2205,6 +2697,9 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
                 global_h + self.beat_ctx_proj(beat_ctx.to(global_h.dtype))
             ) * m_1
         global_h = self._add_song_progress(global_h, inputs, beat_mask)
+        global_h = self._apply_draft_conditioning(
+            global_h, draft_probs, beat_mask, inputs["audio"]
+        )
 
         attn_mask = _build_sdpa_mask(beat_mask)
         for blk in self.blocks:
@@ -2222,6 +2717,27 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
                 h_sub24, global_h, beat_mask, cond=joint_cond
             )
         return self._apply_aux_heads(logits, global_h)
+
+    def forward_with_aux(
+        self,
+        inputs: dict[str, torch.Tensor],
+        *,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run Conformer / BiGLA-Conformer and return float32 logits plus aux.
+
+        Args:
+            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
+            draft_probs: Optional Pass-1 draft probabilities ``(B, T, 48)``.
+
+        Returns:
+            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
+        """
+        return self._run_with_self_conditioning(
+            inputs,
+            lambda draft: self._forward_with_draft(inputs, draft),
+            draft_probs=draft_probs,
+        )
 
 
 class Stage1Conformer(_BaseConformerFamily):
@@ -2361,6 +2877,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         use_subbeat_skip: bool = True,
         subbeat_skip_multiscale: bool = False,
         subbeat_skip_film: bool = False,
+        self_cond_prob: float = 0.0,
+        self_cond_dropout: float = 0.40,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -2393,6 +2911,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             use_subbeat_skip=use_subbeat_skip,
             subbeat_skip_multiscale=subbeat_skip_multiscale,
             subbeat_skip_film=subbeat_skip_film,
+            self_cond_prob=self_cond_prob,
+            self_cond_dropout=self_cond_dropout,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -2412,6 +2932,9 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         }
         if self.gla_chunk_size != 16:
             cfg["gla_chunk_size"] = self.gla_chunk_size
+        if self.self_cond_prob > 0.0:
+            cfg["self_cond_prob"] = self.self_cond_prob
+            cfg["self_cond_dropout"] = self.self_cond_dropout
         return cfg
 
 
@@ -2420,6 +2943,7 @@ ARCH_REGISTRY: dict[str, type[_BaseStage1PlacementModel]] = {
     ARCH_SUBBEAT_UNET_BIGRU: Stage1SubBeatUNetBiGRU,
     ARCH_CONFORMER: Stage1Conformer,
     ARCH_BIGLA_CONFORMER: Stage1BiGLAConformer,
+    ARCH_UNET_BIGLA: Stage1HybridUNetBiGLA,
 }
 
 
