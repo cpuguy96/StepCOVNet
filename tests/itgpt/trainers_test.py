@@ -2162,6 +2162,183 @@ class ItgptTrainersTest(unittest.TestCase):
         ]
         self.assertEqual(grad_warnings, [])
 
+    def test_tpu_rdrop_clones_chunk_views_to_owned_storage(self) -> None:
+        charts = [_synthetic_chart(n_beats=6) for _ in range(2)]
+        report = _mock_report(0.50, 0.55)
+        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu.type = "tpu"
+        cpu_dev = torch.device("cpu")
+        orig_to = torch.nn.Module.to
+        orig_move_batch = trainers._move_batch
+        orig_zeros = torch.zeros
+
+        def _cpu_to(self_mod, *args, **kwargs):
+            new_args = [cpu_dev if a is fake_tpu else a for a in args]
+            if kwargs.get("device") is fake_tpu:
+                kwargs["device"] = cpu_dev
+            return orig_to(self_mod, *new_args, **kwargs)
+
+        def _tpu_sim_move_batch(batch, device, *, audio_dtype=None):
+            target = cpu_dev if device is fake_tpu else device
+            return orig_move_batch(batch, target, audio_dtype=audio_dtype)
+
+        def _cpu_zeros(*args, **kwargs):
+            if kwargs.get("device") is fake_tpu:
+                kwargs["device"] = cpu_dev
+            return orig_zeros(*args, **kwargs)
+
+        pair_storage_ptrs: list[int] = []
+        observed_loss_checks = 0
+        observed_rdrop_checks = 0
+
+        def _assert_owned_tensor(tensor: torch.Tensor) -> None:
+            self.assertTrue(tensor.is_contiguous())
+            self.assertEqual(
+                tensor.untyped_storage().nbytes(),
+                tensor.numel() * tensor.element_size(),
+            )
+            self.assertNotIn(tensor.untyped_storage().data_ptr(), pair_storage_ptrs)
+
+        def _inspect_tpu_compile(fn, target_device):
+            fn_name = getattr(fn, "__name__", "")
+            if fn_name == "forward_with_aux":
+
+                def _wrapped_forward(inputs_arg):
+                    logits_out, aux_out = fn(inputs_arg)
+                    pair_storage_ptrs.append(logits_out.untyped_storage().data_ptr())
+                    if aux_out is not None:
+                        for aux_val in aux_out.values():
+                            pair_storage_ptrs.append(
+                                aux_val.untyped_storage().data_ptr()
+                            )
+                    return logits_out, aux_out
+
+                return _wrapped_forward
+            if fn_name == "_loss_from_outputs":
+
+                def _wrapped_loss(
+                    logits_arg,
+                    aux_arg,
+                    slots_arg,
+                    mask_arg,
+                    hold_arg,
+                    tp_arg,
+                    tm_arg,
+                ):
+                    nonlocal observed_loss_checks
+                    _assert_owned_tensor(logits_arg)
+                    self.assertIsNotNone(aux_arg)
+                    for aux_tensor in aux_arg.values():
+                        _assert_owned_tensor(aux_tensor)
+                    observed_loss_checks += 1
+                    return fn(
+                        logits_arg,
+                        aux_arg,
+                        slots_arg,
+                        mask_arg,
+                        hold_arg,
+                        tp_arg,
+                        tm_arg,
+                    )
+
+                return _wrapped_loss
+            if fn_name == "_rdrop_step_tail":
+
+                def _wrapped_rdrop(l1, l2, loss1, loss2, mask_arg):
+                    nonlocal observed_rdrop_checks
+                    _assert_owned_tensor(l1)
+                    _assert_owned_tensor(l2)
+                    self.assertNotEqual(
+                        l1.untyped_storage().data_ptr(),
+                        l2.untyped_storage().data_ptr(),
+                    )
+                    observed_rdrop_checks += 1
+                    return fn(l1, l2, loss1, loss2, mask_arg)
+
+                return _wrapped_rdrop
+            return fn
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            experiment = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
+                    max_beats=constants.CHUNK_ALIGN,
+                    batch_size=1,
+                ),
+                model=config.ItgptModelConfig(
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=1,
+                    cnn_hidden=4,
+                    dropout_rate=0.0,
+                    beat_aux_head=True,
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    eval_slot_f1_every=1,
+                    beat_aux_loss_weight=0.1,
+                    rdrop_kl_weight=0.5,
+                    model_output_dir=str(pathlib.Path(tmpdir) / "tpu_rdrop_owned"),
+                ),
+            )
+            with (
+                mock.patch.object(runtime, "resolve_device", return_value=fake_tpu),
+                mock.patch.object(
+                    runtime, "prepare_model_for_tpu", side_effect=lambda m, d: m
+                ),
+                mock.patch.object(
+                    runtime, "compile_for_device", side_effect=lambda m, d, **kw: m
+                ),
+                mock.patch.object(
+                    trainers,
+                    "_compile_tpu_callable",
+                    side_effect=_inspect_tpu_compile,
+                ),
+                mock.patch.object(
+                    runtime,
+                    "autocast_context",
+                    side_effect=lambda d, dt: (
+                        torch.amp.autocast("cpu", dtype=dt)
+                        if dt is not None
+                        else contextlib.nullcontext()
+                    ),
+                ),
+                mock.patch.object(
+                    runtime,
+                    "optimizer_step",
+                    side_effect=lambda opt, d, **kw: opt.step(),
+                ),
+                mock.patch.object(runtime, "mark_step"),
+                mock.patch.object(runtime, "synchronize"),
+                mock.patch.object(
+                    torch.nn.Module, "to", autospec=True, side_effect=_cpu_to
+                ),
+                mock.patch.object(
+                    trainers, "_move_batch", side_effect=_tpu_sim_move_batch
+                ),
+                mock.patch.object(torch, "zeros", side_effect=_cpu_zeros),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    return_value=charts,
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.evaluate_slot48",
+                    return_value=report,
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.report_as_dict",
+                    side_effect=lambda r, *, weights: {
+                        **r.as_dict(),
+                        "weights": weights,
+                    },
+                ),
+            ):
+                trainers.train_placement(experiment, device="tpu")
+
+        self.assertEqual(observed_loss_checks, 2)
+        self.assertEqual(observed_rdrop_checks, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

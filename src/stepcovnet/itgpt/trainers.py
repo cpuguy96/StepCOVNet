@@ -1209,21 +1209,26 @@ def train_placement(
                         }
                         if use_aux_forward:
                             logits_pair, aux_pair = forward_aux_fn(inputs_pair)
-                            logits1, logits2 = logits_pair.chunk(2, dim=0)
-                            if aux_pair is not None:
-                                aux1_map: dict[str, torch.Tensor] = {}
-                                aux2_map: dict[str, torch.Tensor] = {}
-                                for k_aux, v_aux in aux_pair.items():
-                                    a1, a2 = v_aux.chunk(2, dim=0)
-                                    aux1_map[k_aux] = a1
-                                    aux2_map[k_aux] = a2
-                                aux1_d: dict[str, torch.Tensor] | None = aux1_map
-                                aux2_d: dict[str, torch.Tensor] | None = aux2_map
-                            else:
-                                aux1_d = aux2_d = None
                         else:
                             logits_pair = forward_logits_fn(inputs_pair)
-                            logits1, logits2 = logits_pair.chunk(2, dim=0)
+                            aux_pair = None
+                        logits1, logits2 = logits_pair.chunk(2, dim=0)
+                        if is_tpu:
+                            # Materialize owned B-sized buffers: torch_tpu rejects
+                            # non-owning chunk views backed by the 2*B storage.
+                            logits1, logits2 = logits1.clone(), logits2.clone()
+                        if aux_pair is not None:
+                            aux1_map: dict[str, torch.Tensor] = {}
+                            aux2_map: dict[str, torch.Tensor] = {}
+                            for k_aux, v_aux in aux_pair.items():
+                                a1, a2 = v_aux.chunk(2, dim=0)
+                                if is_tpu:
+                                    a1, a2 = a1.clone(), a2.clone()
+                                aux1_map[k_aux] = a1
+                                aux2_map[k_aux] = a2
+                            aux1_d: dict[str, torch.Tensor] | None = aux1_map
+                            aux2_d: dict[str, torch.Tensor] | None = aux2_map
+                        else:
                             aux1_d = aux2_d = None
                         loss1 = loss_from_outputs_fn(
                             logits1,
