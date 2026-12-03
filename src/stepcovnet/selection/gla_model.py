@@ -434,26 +434,31 @@ class ChunkedGatedLinearAttention(nn.Module):
                     (g_end.unsqueeze(3) - g_cum).clamp(min=-60.0)
                 )
                 q_decay_f = qc_f * torch.exp(g_cum.clamp(min=-60.0))
-                chunk_decay = torch.exp(g_end.clamp(min=-60.0))
 
             o_intra = torch.matmul(attn_intra.to(compute_dtype), vc)
             kv_chunk = torch.matmul(k_decay.to(compute_dtype).transpose(-2, -1), vc)
 
         with torch.amp.autocast(device_type=dev_type, enabled=False):
-            kv_chunk_f = kv_chunk.float()
-            state = q_decay_f.new_zeros(
-                b, self.n_heads, self.head_dim, self.head_dim, dtype=torch.float32
+            # Parallel 1-matmul inter-chunk state scan (max tensor rank 5, zero loops):
+            # state_t = sum_{j < t} exp(sum_{m=j+1}^{t-1} g_end_m) * kv_j
+            log_d = torch.cumsum(g_end.clamp(min=-60.0), dim=2)
+            log_d_k = log_d.permute(0, 1, 3, 2)
+            log_d_prev = nn_func.pad(log_d_k[:, :, :, :-1], (1, 0))
+            diff = log_d_prev.unsqueeze(-1) - log_d_k.unsqueeze(-2)
+            inter_tril = torch.tril(
+                torch.ones((n_chunks, n_chunks), device=x.device, dtype=torch.bool),
+                diagonal=-1,
             )
-            inter_outs: list[torch.Tensor] = []
-            for q_c, d_c, kv_c in zip(
-                q_decay_f.unbind(dim=2),
-                chunk_decay.unbind(dim=2),
-                kv_chunk_f.unbind(dim=2),
-                strict=True,
-            ):
-                inter_outs.append(torch.matmul(q_c, state))
-                state = state * d_c.unsqueeze(-1) + kv_c
-            o_inter = torch.stack(inter_outs, dim=2)
+            decay_mat = torch.where(
+                inter_tril, torch.exp(diff.clamp(min=-60.0, max=0.0)), 0.0
+            )
+            kv_p = kv_chunk.float().permute(0, 1, 3, 2, 4)
+            states = (
+                torch.matmul(decay_mat.to(compute_dtype), kv_p.to(compute_dtype))
+                .float()
+                .permute(0, 1, 3, 2, 4)
+            )
+            o_inter = torch.matmul(q_decay_f, states)
             o = (o_intra.float() + o_inter).reshape(
                 b, self.n_heads, n_chunks * c, self.head_dim
             )[:, :, :seq_len, :]

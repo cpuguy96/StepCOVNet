@@ -781,6 +781,22 @@ class ArchFamiliesTest(unittest.TestCase):
         self.assertTrue(torch.isfinite(logits).all())
         logits.square().mean().backward()
 
+    def test_bigla_gla_chunk_size_optional_model_config(self) -> None:
+        m_default = arch_families.build_arch_model(
+            arch_families.ARCH_BIGLA_CONFORMER,
+            **_small_model_kwargs(
+                arch_families.ARCH_BIGLA_CONFORMER, gla_chunk_size=16
+            ),
+        )
+        self.assertNotIn("gla_chunk_size", m_default.model_config())
+        m_custom = arch_families.build_arch_model(
+            arch_families.ARCH_BIGLA_CONFORMER,
+            **_small_model_kwargs(
+                arch_families.ARCH_BIGLA_CONFORMER, gla_chunk_size=32
+            ),
+        )
+        self.assertEqual(m_custom.model_config().get("gla_chunk_size"), 32)
+
 
 if __name__ == "__main__":
     unittest.main()

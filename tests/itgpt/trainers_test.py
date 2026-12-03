@@ -2451,6 +2451,209 @@ class ItgptTrainersTest(unittest.TestCase):
         self.assertEqual(len(closed_instances), 1)
         self.assertFalse(closed_instances[0]._thread.is_alive())
 
+    def test_tpu_eval_batch_size_8_compact_buckets_and_kd_only_no_grad_warning(
+        self,
+    ) -> None:
+        from stepcovnet.itgpt import evaluation
+
+        self.assertEqual(
+            trainers.datasets.resolve_tpu_pad_buckets(1024), (384, 512, 1024)
+        )
+        bigla_exp = config.ItgptExperimentConfig(
+            dataset=config.ItgptDatasetConfig(training_index_path="m.json"),
+            model=config.ItgptModelConfig(
+                model_arch="bigla_conformer",
+                d_model=16,
+                n_heads=2,
+                n_enc_layers=1,
+                cnn_hidden=4,
+                gla_chunk_size=32,
+            ),
+        )
+        built = trainers.build_model(bigla_exp)
+        self.assertEqual(built.gla_chunk_size, 32)
+
+        n_beats = 10
+        charts = [
+            ddcl_datasets.DdclChart(
+                song_key=f"bundle/tpu_kd_{i}",
+                difficulty="hard",
+                meter=8 + i,
+                beat_audio=np.full((n_beats, 24, 16), 0.25, dtype=np.float16),
+                stream=np.full(
+                    (n_beats, ddcl_constants.STREAM_DIM), 140.0, dtype=np.float32
+                ),
+                slots=np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32),
+                memlen=0,
+            )
+            for i in range(2)
+        ]
+        charts[0].slots[0, 0] = 1.0
+        charts[1].slots[1, 12] = 1.0
+        report = _mock_report(0.55, 0.60)
+
+        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu.type = "tpu"
+        cpu_dev = torch.device("cpu")
+        orig_to = torch.nn.Module.to
+        orig_tensor_to = torch.Tensor.to
+        orig_move_batch = trainers._move_batch
+        orig_zeros = torch.zeros
+
+        def _cpu_to(self_mod, *args, **kwargs):
+            new_args = [cpu_dev if a is fake_tpu else a for a in args]
+            if kwargs.get("device") is fake_tpu:
+                kwargs["device"] = cpu_dev
+            return orig_to(self_mod, *new_args, **kwargs)
+
+        def _cpu_tensor_to(self_tensor, *args, **kwargs):
+            new_args = [cpu_dev if a is fake_tpu else a for a in args]
+            if kwargs.get("device") is fake_tpu:
+                kwargs["device"] = cpu_dev
+            return orig_tensor_to(self_tensor, *new_args, **kwargs)
+
+        def _tpu_sim_move_batch(batch, device, *, audio_dtype=None):
+            target = cpu_dev if device is fake_tpu else device
+            return orig_move_batch(batch, target, audio_dtype=audio_dtype)
+
+        def _cpu_zeros(*args, **kwargs):
+            if kwargs.get("device") is fake_tpu:
+                kwargs["device"] = cpu_dev
+            return orig_zeros(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            kd_npz = pathlib.Path(tmpdir) / "teacher_probs.npz"
+            teacher_preds = [
+                np.full((n_beats, constants.N_SLOTS), 0.1, dtype=np.float32),
+                np.full((n_beats, constants.N_SLOTS), 0.2, dtype=np.float32),
+            ]
+            evaluation.save_val_probs_npz(kd_npz, charts, teacher_preds)
+
+            experiment = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
+                    audio_feature_type="mert",
+                    n_frames_per_beat=constants.CNN_FRAMES_OUT,
+                    max_beats=1024,
+                    batch_size=1,
+                ),
+                model=config.ItgptModelConfig(
+                    model_arch="itgpt_v2",
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=1,
+                    cnn_hidden=4,
+                    dropout_rate=0.0,
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    validation_steps=1,
+                    eval_slot_f1_every=1,
+                    rdrop_kl_weight=0.0,
+                    kd_teacher_probs_path=str(kd_npz),
+                    kd_loss_weight=0.25,
+                    model_output_dir=str(pathlib.Path(tmpdir) / "tpu_kd_only"),
+                ),
+            )
+            compiled_names: list[str] = []
+
+            def _spy_tpu_compile(fn, target_device):
+                compiled_names.append(getattr(fn, "__name__", ""))
+                if getattr(fn, "__name__", "") == "_loss_from_outputs":
+
+                    def _check_loss(
+                        logits_arg,
+                        aux_arg,
+                        slots_arg,
+                        mask_arg,
+                        hold_arg,
+                        tp_arg,
+                        tm_arg,
+                    ):
+                        self.assertEqual(logits_arg.shape[0], 1)
+                        return fn(
+                            logits_arg,
+                            aux_arg,
+                            slots_arg,
+                            mask_arg,
+                            hold_arg,
+                            tp_arg,
+                            tm_arg,
+                        )
+
+                    return _check_loss
+                return fn
+
+            with (
+                warnings.catch_warnings(record=True) as caught,
+                mock.patch.object(runtime, "resolve_device", return_value=fake_tpu),
+                mock.patch.object(
+                    runtime, "prepare_model_for_tpu", side_effect=lambda m, d: m
+                ),
+                mock.patch.object(
+                    runtime, "compile_for_device", side_effect=lambda m, d, **kw: m
+                ),
+                mock.patch.object(
+                    trainers, "_compile_tpu_callable", side_effect=_spy_tpu_compile
+                ),
+                mock.patch.object(
+                    runtime,
+                    "autocast_context",
+                    side_effect=lambda d, dt: (
+                        torch.amp.autocast("cpu", dtype=dt)
+                        if dt is not None
+                        else contextlib.nullcontext()
+                    ),
+                ),
+                mock.patch.object(
+                    runtime,
+                    "optimizer_step",
+                    side_effect=lambda opt, d, **kw: opt.step(),
+                ),
+                mock.patch.object(runtime, "mark_step"),
+                mock.patch.object(runtime, "synchronize"),
+                mock.patch.object(
+                    torch.nn.Module, "to", autospec=True, side_effect=_cpu_to
+                ),
+                mock.patch.object(torch.Tensor, "to", new=_cpu_tensor_to),
+                mock.patch.object(
+                    trainers, "_move_batch", side_effect=_tpu_sim_move_batch
+                ),
+                mock.patch.object(torch, "zeros", side_effect=_cpu_zeros),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    return_value=charts,
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.evaluate_slot48",
+                    return_value=report,
+                ) as spy_eval,
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.report_as_dict",
+                    side_effect=lambda r, *, weights: {
+                        **r.as_dict(),
+                        "weights": weights,
+                    },
+                ),
+            ):
+                warnings.simplefilter("always", UserWarning)
+                trainers.train_placement(experiment, device="tpu")
+
+        grad_warnings = [
+            str(w.message) for w in caught if ".grad attribute" in str(w.message)
+        ]
+        self.assertEqual(grad_warnings, [])
+        self.assertIn("_loss_from_outputs", compiled_names)
+        self.assertNotIn("_rdrop_step_tail", compiled_names)
+        self.assertTrue(
+            all(
+                call.kwargs.get("batch_size") == 8
+                and call.kwargs.get("pad_buckets") == (384, 512, 1024)
+                for call in spy_eval.call_args_list
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

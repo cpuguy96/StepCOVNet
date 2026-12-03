@@ -13,7 +13,7 @@ from stepcovnet.ddcl import config as ddcl_config
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants
 
-TPU_STATIC_PAD_BUCKETS: tuple[int, ...] = (256, 384, 512, 768, 1024, 1536, 2048)
+TPU_STATIC_PAD_BUCKETS: tuple[int, ...] = (384, 512, 1024, 1536, 2048)
 
 
 def resolve_tpu_pad_buckets(max_beats: int) -> tuple[int, ...]:
@@ -23,7 +23,7 @@ def resolve_tpu_pad_buckets(max_beats: int) -> tuple[int, ...]:
         max_beats: Dataset ``max_beats`` cap.
 
     Returns:
-        Non-empty tuple of static pad lengths (e.g. ``(256, 384, 512, 768, 1024)``
+        Non-empty tuple of static pad lengths (e.g. ``(384, 512, 1024)``
         when ``max_beats == 1024``).
     """
     aligned_max = pad_length(max_beats, max_beats)

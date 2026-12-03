@@ -693,6 +693,7 @@ def build_model(
             drop_path_rate=m_cfg.drop_path_rate,
             d_skip=int(m_cfg.subbeat_skip_dim),
             conformer_interval=m_cfg.conformer_interval,
+            gla_chunk_size=int(m_cfg.gla_chunk_size),
             use_audio_context=m_cfg.use_audio_context,
             use_subbeat_skip=m_cfg.use_subbeat_skip,
             subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
@@ -1128,7 +1129,7 @@ def train_placement(
     es_patience = int(experiment.run.early_stopping_patience)
     backup_every = int(experiment.run.backup_every_epochs)
     tpu_sync_every = max(1, int(experiment.run.tpu_sync_every_steps))
-    val_eval_batch_size = 1 if is_tpu else 4
+    val_eval_batch_size = 8 if is_tpu else 4
     last_completed_epoch = start_epoch
 
     def _loss_from_outputs(

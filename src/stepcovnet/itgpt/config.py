@@ -168,6 +168,9 @@ class ItgptModelConfig(_DataclassConfigMixin):
             ``itgpt_v2``.
         conformer_interval: Insert a RoPE-Conformer block every ``k`` layers in
             ``bigla_conformer`` (``0`` for pure Bidirectional GLA).
+        gla_chunk_size: Intra-chunk block size for
+            :class:`ChunkedGatedLinearAttention` inside ``bigla_conformer``
+            (default ``16``).
         n_bigru_layers: Stacked bidirectional GRU layers for
             ``subbeat_unet_bigru``.
         gru_hidden: Per-direction BiGRU hidden size for ``subbeat_unet_bigru``
@@ -201,6 +204,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     use_rope: bool = True
     use_abs_pos: bool = False
     conformer_interval: int = 3
+    gla_chunk_size: int = 16
     n_bigru_layers: int = 3
     gru_hidden: int = 160
     chunk_phase_aug_max_shift: int = 0
@@ -226,6 +230,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
         _serde.require_in_range("dropout_rate", self.dropout_rate, 0.0, 1.0)
         _serde.require_in_range("drop_path_rate", self.drop_path_rate, 0.0, 1.0)
         _serde.require_ge("conformer_interval", self.conformer_interval, 0)
+        _serde.require_ge("gla_chunk_size", self.gla_chunk_size, 1)
         _serde.require_ge("n_bigru_layers", self.n_bigru_layers, 1)
         _serde.require_ge("gru_hidden", self.gru_hidden, 2)
         _serde.require_ge(

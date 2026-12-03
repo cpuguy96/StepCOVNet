@@ -185,17 +185,16 @@ class ItgptDatasetsTest(unittest.TestCase):
             self.assertEqual(int(step_mask.sum()), 6)
 
     def test_tpu_pad_buckets_and_bucketed_multichart_batching(self):
-        self.assertEqual(
-            datasets.resolve_tpu_pad_buckets(1024), (256, 384, 512, 768, 1024)
-        )
+        self.assertEqual(datasets.resolve_tpu_pad_buckets(1024), (384, 512, 1024))
+        self.assertEqual(datasets.resolve_tpu_pad_buckets(768), (384, 512, 768))
         self.assertEqual(datasets.resolve_tpu_pad_buckets(64), (64,))
         self.assertEqual(
-            datasets.pad_length(150, 1024, pad_buckets=(256, 384, 512, 768, 1024)),
-            256,
+            datasets.pad_length(150, 1024, pad_buckets=(384, 512, 1024)),
+            384,
         )
         self.assertEqual(
-            datasets.pad_length(300, 1024, pad_buckets=(256, 384, 512, 768, 1024)),
-            384,
+            datasets.pad_length(400, 1024, pad_buckets=(384, 512, 1024)),
+            512,
         )
 
         # Short (60 beats -> 64) and long (300 beats -> 320) sit in distinct

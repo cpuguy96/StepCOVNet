@@ -35,6 +35,7 @@ class ItgptConfigTest(unittest.TestCase):
                 use_rope=False,
                 use_abs_pos=True,
                 conformer_interval=2,
+                gla_chunk_size=32,
                 n_bigru_layers=4,
                 gru_hidden=96,
             ),
@@ -106,6 +107,8 @@ class ItgptConfigTest(unittest.TestCase):
         self.assertFalse(config.ItgptModelConfig().use_abs_pos)
         self.assertEqual(loaded.model.conformer_interval, 2)
         self.assertEqual(config.ItgptModelConfig().conformer_interval, 3)
+        self.assertEqual(loaded.model.gla_chunk_size, 32)
+        self.assertEqual(config.ItgptModelConfig().gla_chunk_size, 16)
         self.assertEqual(loaded.model.n_bigru_layers, 4)
         self.assertEqual(config.ItgptModelConfig().n_bigru_layers, 3)
         self.assertEqual(loaded.model.gru_hidden, 96)
@@ -265,6 +268,8 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptModelConfig(drop_path_rate=1.0)
         with self.assertRaises(ValueError):
             config.ItgptModelConfig(conformer_interval=-1)
+        with self.assertRaises(ValueError):
+            config.ItgptModelConfig(gla_chunk_size=0)
         with self.assertRaises(ValueError):
             config.ItgptModelConfig(n_bigru_layers=0)
         with self.assertRaises(ValueError):

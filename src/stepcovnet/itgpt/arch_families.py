@@ -2397,7 +2397,7 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
 
     def model_config(self) -> dict[str, object]:
         """Return JSON-serializable constructor kwargs for checkpointing."""
-        return {
+        cfg: dict[str, object] = {
             "arch": ARCH_BIGLA_CONFORMER,
             "d_model": self.d_model,
             "n_heads": self.n_heads,
@@ -2405,12 +2405,14 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             "drop_path_rate": self.drop_path_rate,
             "d_skip": self.d_skip,
             "conformer_interval": self.conformer_interval,
-            "gla_chunk_size": self.gla_chunk_size,
             "use_subbeat_skip": self.use_subbeat_skip,
             "subbeat_skip_multiscale": self.subbeat_skip_multiscale,
             "subbeat_skip_film": self.subbeat_skip_film,
             **self._common_model_config(),
         }
+        if self.gla_chunk_size != 16:
+            cfg["gla_chunk_size"] = self.gla_chunk_size
+        return cfg
 
 
 ARCH_REGISTRY: dict[str, type[_BaseStage1PlacementModel]] = {
