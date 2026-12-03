@@ -3,55 +3,16 @@
 from __future__ import annotations
 
 import dataclasses
-import json
-import pathlib
 
+from stepcovnet import _serde
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import constants
 
-
-def _coerce_json_values(value: object) -> object:
-    """Recursively convert values for JSON serialization.
-
-    Args:
-        value: Nested JSON-compatible object.
-
-    Returns:
-        JSON-serializable structure.
-    """
-    if isinstance(value, dict):
-        return {key: _coerce_json_values(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_coerce_json_values(item) for item in value]
-    return value
-
-
-class _DictSerializableMixin:
-    """Mixin providing default as_dict and from_dict for dataclass configs."""
-
-    def as_dict(self) -> dict:
-        """Convert config to dictionary for JSON serialization.
-
-        Returns:
-            JSON-serializable mapping of dataclass fields.
-        """
-        return _coerce_json_values(dataclasses.asdict(self))  # type: ignore[arg-type]
-
-    @classmethod
-    def from_dict(cls, data: dict):
-        """Create config from dictionary.
-
-        Args:
-            data: Mapping of field names to values.
-
-        Returns:
-            Instance of the config class.
-        """
-        return cls(**data)
+_DataclassConfigMixin = _serde.DataclassConfigMixin
 
 
 @dataclasses.dataclass
-class ItgptDatasetConfig(_DictSerializableMixin):
+class ItgptDatasetConfig(_DataclassConfigMixin):
     """Dataset settings for ITGPT placement.
 
     Attributes:
@@ -123,21 +84,14 @@ class ItgptDatasetConfig(_DictSerializableMixin):
                 ``beat_this_channels``, ``difficulty_source``, or
                 ``lazy_mert_cache_size`` are invalid.
         """
-        if self.batch_size < 1:
-            raise ValueError(f"batch_size must be at least 1, got {self.batch_size}")
-        if self.max_beats < constants.CHUNK_ALIGN:
-            raise ValueError(
-                f"max_beats must be >= {constants.CHUNK_ALIGN}, got {self.max_beats}"
-            )
-        if self.audio_feature_type not in ddcl_constants.AUDIO_FEATURE_TYPES:
-            raise ValueError(
-                "audio_feature_type must be one of "
-                f"{ddcl_constants.AUDIO_FEATURE_TYPES}, got {self.audio_feature_type!r}"
-            )
-        if self.n_frames_per_beat < 1:
-            raise ValueError(
-                f"n_frames_per_beat must be at least 1, got {self.n_frames_per_beat}"
-            )
+        _serde.require_ge("batch_size", self.batch_size, 1)
+        _serde.require_ge("max_beats", self.max_beats, constants.CHUNK_ALIGN)
+        _serde.require_choice(
+            "audio_feature_type",
+            self.audio_feature_type,
+            ddcl_constants.AUDIO_FEATURE_TYPES,
+        )
+        _serde.require_ge("n_frames_per_beat", self.n_frames_per_beat, 1)
         if (
             self.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
             and self.n_frames_per_beat != constants.CNN_FRAMES_OUT
@@ -146,67 +100,30 @@ class ItgptDatasetConfig(_DictSerializableMixin):
                 "MERT ITGPT requires n_frames_per_beat == "
                 f"{constants.CNN_FRAMES_OUT}, got {self.n_frames_per_beat}"
             )
-        if not self.mert_cache_suffix.startswith(
-            "."
-        ) or not self.mert_cache_suffix.endswith(".npy"):
-            raise ValueError(
-                "mert_cache_suffix must start with '.' and end with '.npy', "
-                f"got {self.mert_cache_suffix!r}"
-            )
-        if self.mert_cache_dtype not in ddcl_constants.MERT_CACHE_DTYPES:
-            raise ValueError(
-                f"mert_cache_dtype must be one of {ddcl_constants.MERT_CACHE_DTYPES}, "
-                f"got {self.mert_cache_dtype!r}"
-            )
-        if not self.beat_this_cache_suffix.startswith(
-            "."
-        ) or not self.beat_this_cache_suffix.endswith(".npy"):
-            raise ValueError(
-                "beat_this_cache_suffix must start with '.' and end with '.npy', "
-                f"got {self.beat_this_cache_suffix!r}"
-            )
-        if self.beat_this_channels not in constants.BEAT_THIS_CHANNEL_MODES:
-            raise ValueError(
-                "beat_this_channels must be one of "
-                f"{constants.BEAT_THIS_CHANNEL_MODES}, got {self.beat_this_channels!r}"
-            )
-        if self.difficulty_source not in constants.DIFFICULTY_SOURCES:
-            raise ValueError(
-                "difficulty_source must be one of "
-                f"{constants.DIFFICULTY_SOURCES}, got {self.difficulty_source!r}"
-            )
-        if self.lazy_mert_cache_size < 0:
-            raise ValueError(
-                f"lazy_mert_cache_size must be >= 0, got {self.lazy_mert_cache_size}"
-            )
-        normalized_sources: list[list[str]] = []
-        for item in self.extra_sources:
-            if not isinstance(item, (list, tuple)) or len(item) != 2:
-                raise ValueError(
-                    "each extra_sources item must be [training_index_path, data_root], "
-                    f"got {item!r}"
-                )
-            idx_path = str(item[0]).strip()
-            root_path = str(item[1]).strip()
-            if not idx_path:
-                raise ValueError(
-                    f"extra_sources index path must be non-empty, got {item!r}"
-                )
-            normalized_sources.append([idx_path, root_path])
-        self.extra_sources = normalized_sources
-        self.include_bundles = [
-            str(b).strip() for b in self.include_bundles if str(b).strip()
-        ]
-        self.exclude_bundles = [
-            str(b).strip() for b in self.exclude_bundles if str(b).strip()
-        ]
-        self.exclude_difficulties = [
-            str(d).strip().lower() for d in self.exclude_difficulties if str(d).strip()
-        ]
+        _serde.require_npy_suffix("mert_cache_suffix", self.mert_cache_suffix)
+        _serde.require_choice(
+            "mert_cache_dtype", self.mert_cache_dtype, ddcl_constants.MERT_CACHE_DTYPES
+        )
+        _serde.require_npy_suffix("beat_this_cache_suffix", self.beat_this_cache_suffix)
+        _serde.require_choice(
+            "beat_this_channels",
+            self.beat_this_channels,
+            constants.BEAT_THIS_CHANNEL_MODES,
+        )
+        _serde.require_choice(
+            "difficulty_source", self.difficulty_source, constants.DIFFICULTY_SOURCES
+        )
+        _serde.require_ge("lazy_mert_cache_size", self.lazy_mert_cache_size, 0)
+        self.extra_sources = _serde.normalize_extra_sources(self.extra_sources)
+        self.include_bundles = _serde.strip_strs(self.include_bundles)
+        self.exclude_bundles = _serde.strip_strs(self.exclude_bundles)
+        self.exclude_difficulties = _serde.strip_strs(
+            self.exclude_difficulties, lower=True
+        )
 
 
 @dataclasses.dataclass
-class ItgptModelConfig(_DictSerializableMixin):
+class ItgptModelConfig(_DataclassConfigMixin):
     """Hierarchical transformer widths from ITGPT ``OnsetConfig``.
 
     Attributes:
@@ -256,34 +173,24 @@ class ItgptModelConfig(_DictSerializableMixin):
         Raises:
             ValueError: If widths or MERT SpecAugment rates are invalid.
         """
-        if self.d_model < 1:
-            raise ValueError(f"d_model must be at least 1, got {self.d_model}")
+        _serde.require_ge("d_model", self.d_model, 1)
         if self.n_heads < 1 or self.d_model % self.n_heads != 0:
             raise ValueError(
                 f"n_heads must divide d_model, got {self.n_heads} and {self.d_model}"
             )
-        if self.n_enc_layers < 1:
-            raise ValueError(
-                f"n_enc_layers must be at least 1, got {self.n_enc_layers}"
-            )
-        if self.cnn_hidden < 1:
-            raise ValueError(f"cnn_hidden must be at least 1, got {self.cnn_hidden}")
-        if not 0.0 <= self.dropout_rate < 1.0:
-            raise ValueError(f"dropout_rate must be in [0, 1), got {self.dropout_rate}")
-        if self.mert_time_mask_max_frames < 0:
-            raise ValueError(
-                "mert_time_mask_max_frames must be >= 0, "
-                f"got {self.mert_time_mask_max_frames}"
-            )
-        if not 0.0 <= self.mert_channel_dropout < 1.0:
-            raise ValueError(
-                "mert_channel_dropout must be in [0, 1), "
-                f"got {self.mert_channel_dropout}"
-            )
+        _serde.require_ge("n_enc_layers", self.n_enc_layers, 1)
+        _serde.require_ge("cnn_hidden", self.cnn_hidden, 1)
+        _serde.require_in_range("dropout_rate", self.dropout_rate, 0.0, 1.0)
+        _serde.require_ge(
+            "mert_time_mask_max_frames", self.mert_time_mask_max_frames, 0
+        )
+        _serde.require_in_range(
+            "mert_channel_dropout", self.mert_channel_dropout, 0.0, 1.0
+        )
 
 
 @dataclasses.dataclass
-class ItgptRunConfig(_DictSerializableMixin):
+class ItgptRunConfig(_DataclassConfigMixin):
     """Optimization and artifact settings.
 
     Attributes:
@@ -394,25 +301,12 @@ class ItgptRunConfig(_DictSerializableMixin):
                 ``beat_aux_loss_weight``, ``rdrop_kl_weight``, or
                 ``silence_negative_prob`` fields are invalid.
         """
-        if self.epoch < 1:
-            raise ValueError(f"epoch must be at least 1, got {self.epoch}")
-        if self.learning_rate <= 0.0:
-            raise ValueError(
-                f"learning_rate must be positive, got {self.learning_rate}"
-            )
-        if self.weight_decay < 0.0:
-            raise ValueError(f"weight_decay must be >= 0, got {self.weight_decay}")
-        if self.eval_slot_f1_every < 0:
-            raise ValueError(
-                f"eval_slot_f1_every must be >= 0, got {self.eval_slot_f1_every}"
-            )
-        if self.lr_schedule not in constants.LR_SCHEDULES:
-            raise ValueError(
-                f"lr_schedule must be one of {constants.LR_SCHEDULES}, "
-                f"got {self.lr_schedule!r}"
-            )
-        if self.warmup_epochs < 0:
-            raise ValueError(f"warmup_epochs must be >= 0, got {self.warmup_epochs}")
+        _serde.require_ge("epoch", self.epoch, 1)
+        _serde.require_gt("learning_rate", self.learning_rate, 0.0)
+        _serde.require_ge("weight_decay", self.weight_decay, 0.0)
+        _serde.require_ge("eval_slot_f1_every", self.eval_slot_f1_every, 0)
+        _serde.require_choice("lr_schedule", self.lr_schedule, constants.LR_SCHEDULES)
+        _serde.require_ge("warmup_epochs", self.warmup_epochs, 0)
         if (
             self.lr_schedule == constants.LR_SCHEDULE_COSINE
             and self.warmup_epochs >= self.epoch
@@ -420,71 +314,37 @@ class ItgptRunConfig(_DictSerializableMixin):
             raise ValueError(
                 f"warmup_epochs ({self.warmup_epochs}) must be < epoch ({self.epoch})"
             )
-        if not 0.0 <= self.min_learning_rate <= self.learning_rate:
-            raise ValueError(
-                "min_learning_rate must be in [0, learning_rate], "
-                f"got {self.min_learning_rate} vs {self.learning_rate}"
-            )
-        if not 0.0 <= self.label_smoothing < 1.0:
-            raise ValueError(
-                f"label_smoothing must be in [0, 1), got {self.label_smoothing}"
-            )
-        if self.dice_loss_weight < 0.0:
-            raise ValueError(
-                f"dice_loss_weight must be >= 0, got {self.dice_loss_weight}"
-            )
-        if self.dice_slot_scope not in constants.DICE_SLOT_SCOPES:
-            raise ValueError(
-                f"dice_slot_scope must be one of {constants.DICE_SLOT_SCOPES}, "
-                f"got {self.dice_slot_scope!r}"
-            )
-        if self.bce_pos_weight <= 0.0:
-            raise ValueError(
-                f"bce_pos_weight must be positive, got {self.bce_pos_weight}"
-            )
-        if self.gradient_accumulation_steps < 1:
-            raise ValueError(
-                "gradient_accumulation_steps must be at least 1, "
-                f"got {self.gradient_accumulation_steps}"
-            )
+        _serde.require_in_range(
+            "min_learning_rate",
+            self.min_learning_rate,
+            0.0,
+            self.learning_rate,
+            inclusive_high=True,
+        )
+        _serde.require_in_range("label_smoothing", self.label_smoothing, 0.0, 1.0)
+        _serde.require_ge("dice_loss_weight", self.dice_loss_weight, 0.0)
+        _serde.require_choice(
+            "dice_slot_scope", self.dice_slot_scope, constants.DICE_SLOT_SCOPES
+        )
+        _serde.require_gt("bce_pos_weight", self.bce_pos_weight, 0.0)
+        _serde.require_ge(
+            "gradient_accumulation_steps", self.gradient_accumulation_steps, 1
+        )
         if not 0.0 < self.ema_momentum < 1.0:
             raise ValueError(f"ema_momentum must be in (0, 1), got {self.ema_momentum}")
-        if self.beat_aux_loss_weight < 0.0:
-            raise ValueError(
-                f"beat_aux_loss_weight must be >= 0, got {self.beat_aux_loss_weight}"
-            )
-        if self.hold_event_loss_weight < 0.0:
-            raise ValueError(
-                "hold_event_loss_weight must be >= 0, "
-                f"got {self.hold_event_loss_weight}"
-            )
-        if self.hold_event_pos_weight <= 0.0:
-            raise ValueError(
-                "hold_event_pos_weight must be positive, "
-                f"got {self.hold_event_pos_weight}"
-            )
-        if self.hold_event_dice_weight < 0.0:
-            raise ValueError(
-                "hold_event_dice_weight must be >= 0, "
-                f"got {self.hold_event_dice_weight}"
-            )
-        if self.hold_event_lr_mult <= 0.0:
-            raise ValueError(
-                f"hold_event_lr_mult must be positive, got {self.hold_event_lr_mult}"
-            )
-        if self.rdrop_kl_weight < 0.0:
-            raise ValueError(
-                f"rdrop_kl_weight must be >= 0, got {self.rdrop_kl_weight}"
-            )
-        if not 0.0 <= self.silence_negative_prob < 1.0:
-            raise ValueError(
-                "silence_negative_prob must be in [0, 1), "
-                f"got {self.silence_negative_prob}"
-            )
+        _serde.require_ge("beat_aux_loss_weight", self.beat_aux_loss_weight, 0.0)
+        _serde.require_ge("hold_event_loss_weight", self.hold_event_loss_weight, 0.0)
+        _serde.require_gt("hold_event_pos_weight", self.hold_event_pos_weight, 0.0)
+        _serde.require_ge("hold_event_dice_weight", self.hold_event_dice_weight, 0.0)
+        _serde.require_gt("hold_event_lr_mult", self.hold_event_lr_mult, 0.0)
+        _serde.require_ge("rdrop_kl_weight", self.rdrop_kl_weight, 0.0)
+        _serde.require_in_range(
+            "silence_negative_prob", self.silence_negative_prob, 0.0, 1.0
+        )
 
 
 @dataclasses.dataclass
-class ItgptExperimentConfig(_DictSerializableMixin):
+class ItgptExperimentConfig(_DataclassConfigMixin):
     """Top-level ITGPT placement experiment config.
 
     Attributes:
@@ -496,18 +356,6 @@ class ItgptExperimentConfig(_DictSerializableMixin):
     dataset: ItgptDatasetConfig
     model: ItgptModelConfig = dataclasses.field(default_factory=ItgptModelConfig)
     run: ItgptRunConfig = dataclasses.field(default_factory=ItgptRunConfig)
-
-    def as_dict(self) -> dict:
-        """Serialize nested configs.
-
-        Returns:
-            JSON-serializable mapping.
-        """
-        return {
-            "dataset": self.dataset.as_dict(),
-            "model": self.model.as_dict(),
-            "run": self.run.as_dict(),
-        }
 
     @classmethod
     def from_dict(cls, data: dict) -> ItgptExperimentConfig:
@@ -524,17 +372,3 @@ class ItgptExperimentConfig(_DictSerializableMixin):
             model=ItgptModelConfig.from_dict(data.get("model") or {}),
             run=ItgptRunConfig.from_dict(data.get("run") or {}),
         )
-
-    @classmethod
-    def from_json(cls, path: str | pathlib.Path) -> ItgptExperimentConfig:
-        """Load an experiment config from a JSON file.
-
-        Args:
-            path: Path to an ITGPT placement JSON config.
-
-        Returns:
-            Experiment config.
-        """
-        with pathlib.Path(path).open(encoding="utf-8") as handle:
-            payload = json.load(handle)
-        return cls.from_dict(payload)

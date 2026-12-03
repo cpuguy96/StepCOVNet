@@ -3,36 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 import pathlib
 import shutil
 
+from stepcovnet import _serde
 from stepcovnet.dataset_prep import config, models
 
-
-class _DictSerializableMixin:
-    """Mixin providing default as_dict and from_dict for export dataclasses."""
-
-    def as_dict(self) -> dict:
-        """Convert object to dictionary for JSON serialization.
-
-        Returns:
-            Serializable mapping of dataclass fields.
-        """
-        return dataclasses.asdict(self)  # type: ignore[arg-type]
-
-    @classmethod
-    def from_dict(cls, data: dict):
-        """Create object from dictionary.
-
-        Args:
-            data: Serialized field values for the dataclass.
-
-        Returns:
-            Instance with fields taken from ``data``.
-        """
-        return cls(**data)
+_DictSerializableMixin = _serde.DictSerializableMixin
 
 
 @dataclasses.dataclass
@@ -173,9 +151,7 @@ def write_song_pack(
     shutil.copy2(audio_src, audio_dst)
 
     chart_path = tmp_dir / f"{pack.normalized_id}.chart.json"
-    with chart_path.open("w", encoding="utf-8") as handle:
-        json.dump(pack.as_dict(), handle, indent=2)
-        handle.write("\n")
+    _serde.save_json(chart_path, pack.as_dict())
 
     if prep_config.export_legacy_txt:
         txt_path = tmp_dir / f"{pack.normalized_id}.txt"
@@ -225,8 +201,4 @@ def save_worker_result(
         result.normalized_bundle,
         result.normalized_id,
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
-        json.dump(result.as_dict(), handle, indent=2)
-        handle.write("\n")
-    return path
+    return _serde.save_json(path, result.as_dict())

@@ -3,35 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 import pathlib
 
+from stepcovnet import _serde
 from stepcovnet.dataset_prep import constants
 
-
-class _DictSerializableMixin:
-    """Mixin providing default as_dict and from_dict for dataclass models."""
-
-    def as_dict(self) -> dict:
-        """Convert model to dictionary for JSON serialization.
-
-        Returns:
-            Serializable mapping of dataclass fields.
-        """
-        return dataclasses.asdict(self)  # type: ignore[arg-type]
-
-    @classmethod
-    def from_dict(cls, data: dict):
-        """Create model from dictionary.
-
-        Args:
-            data: Serialized field values for the dataclass.
-
-        Returns:
-            Instance of the model class with fields taken from data.
-        """
-        return cls(**data)
+_DictSerializableMixin = _serde.DictSerializableMixin
 
 
 @dataclasses.dataclass
@@ -232,14 +210,5 @@ def load_parsed_song(
         ValueError: If ``schema_version`` is missing or unsupported.
     """
     path = chart_json_path(output_dir, normalized_bundle, normalized_id)
-    with path.open(encoding="utf-8") as handle:
-        data = json.load(handle)
-    version = data.get("schema_version")
-    if version is None:
-        raise ValueError(f"missing schema_version in {path}")
-    if version != constants.SCHEMA_VERSION:
-        raise ValueError(
-            f"unsupported schema_version {version} in {path}; "
-            f"expected {constants.SCHEMA_VERSION}"
-        )
+    data = _serde.load_versioned_json(path, constants.SCHEMA_VERSION)
     return ParsedSongPack.from_dict(data)

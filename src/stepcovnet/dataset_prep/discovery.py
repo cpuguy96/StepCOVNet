@@ -4,35 +4,13 @@ from __future__ import annotations
 
 import dataclasses
 import enum
-import json
 import os
 import pathlib
 
+from stepcovnet import _serde
 from stepcovnet.dataset_prep import config, constants, manifests
 
-
-class _DictSerializableMixin:
-    """Mixin providing default as_dict and from_dict for manifest dataclasses."""
-
-    def as_dict(self) -> dict:
-        """Convert manifest object to dictionary for JSON serialization.
-
-        Returns:
-            Serializable mapping of dataclass fields.
-        """
-        return dataclasses.asdict(self)  # type: ignore[arg-type]
-
-    @classmethod
-    def from_dict(cls, data: dict):
-        """Create manifest object from dictionary.
-
-        Args:
-            data: Serialized field values for the dataclass.
-
-        Returns:
-            Instance of the manifest class with fields taken from data.
-        """
-        return cls(**data)
+_DictSerializableMixin = _serde.DictSerializableMixin
 
 
 class DiscoveryMode(enum.StrEnum):
@@ -322,10 +300,7 @@ def save_packs_manifest(
         )
     payload = manifest.as_dict()
     payload["discovery_mode"] = str(manifest.discovery_mode)
-    with path.open("w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2)
-        handle.write("\n")
-    return path
+    return _serde.save_json(path, payload)
 
 
 def load_packs_manifest(path: str | os.PathLike[str]) -> PacksManifest:
@@ -340,17 +315,7 @@ def load_packs_manifest(path: str | os.PathLike[str]) -> PacksManifest:
     Raises:
         ValueError: If ``schema_version`` is missing or unsupported.
     """
-    path_obj = pathlib.Path(path)
-    with path_obj.open(encoding="utf-8") as handle:
-        data = json.load(handle)
-    version = data.get("schema_version")
-    if version is None:
-        raise ValueError(f"missing schema_version in {path_obj}")
-    if version != constants.SCHEMA_VERSION:
-        raise ValueError(
-            f"unsupported schema_version {version} in {path_obj}; "
-            f"expected {constants.SCHEMA_VERSION}"
-        )
+    data = _serde.load_versioned_json(path, constants.SCHEMA_VERSION)
     manifest = PacksManifest.from_dict(data)
 
     return dataclasses.replace(

@@ -5,12 +5,12 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import hashlib
-import json
 import os
 import pathlib
 import random
 from typing import Literal
 
+from stepcovnet import _serde
 from stepcovnet.dataset_prep import constants, training_loader
 
 SplitName = Literal["train", "val"]
@@ -581,11 +581,7 @@ def save_training_index(
         if path is not None
         else training_index_path(index.output_dir)
     )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("w", encoding="utf-8") as handle:
-        json.dump(_index_to_dict(index), handle, indent=2)
-        handle.write("\n")
-    return target
+    return _serde.save_json(target, _index_to_dict(index))
 
 
 def load_training_index(
@@ -610,8 +606,9 @@ def load_training_index(
         ValueError: When schema version is unsupported or validation fails.
     """
     target = pathlib.Path(path)
-    with target.open(encoding="utf-8") as handle:
-        data = json.load(handle)
+    data = _serde.load_versioned_json(
+        target, constants.SCHEMA_VERSION, label="training_index.json"
+    )
     index = _index_from_dict(data)
     errors = validate_training_index(index)
     if errors:

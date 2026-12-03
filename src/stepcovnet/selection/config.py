@@ -3,16 +3,43 @@
 from __future__ import annotations
 
 import dataclasses
-import json
-import os
-import pathlib
 from typing import Any
 
+from stepcovnet import _serde
 from stepcovnet.selection import constants
 
 
+def _coerce_and_check_bounds(
+    target: Any,
+    caster: type[int] | type[float],
+    checker: Any,
+    rules: tuple[tuple[Any, ...], ...],
+) -> None:
+    """Cast numeric fields on ``target`` and apply ``checker(name, val, *args)``."""
+    for field_name, *bounds in rules:
+        value = caster(getattr(target, field_name))
+        setattr(target, field_name, value)
+        checker(field_name, value, *bounds)
+
+
+def _normalize_optional_choice(
+    raw: str | None,
+    *,
+    field_name: str,
+    choices: tuple[str, ...],
+) -> str | None:
+    """Normalize an optional lowercase string choice, returning ``None`` when blank."""
+    if raw is None:
+        return None
+    normalized = str(raw).strip().lower()
+    if not normalized:
+        return None
+    _serde.require_choice(field_name, normalized, choices)
+    return normalized
+
+
 @dataclasses.dataclass
-class SelectionDatasetConfig:
+class SelectionDatasetConfig(_serde.DataclassConfigMixin):
     """Dataset and feature settings for step selection training and eval.
 
     Attributes:
@@ -132,93 +159,56 @@ class SelectionDatasetConfig:
     audio_cache_dtype: str = "float16"
 
     def __post_init__(self) -> None:
-        coerced_sources: list[tuple[str, str]] = []
-        for item in self.extra_sources:
-            if isinstance(item, str) or len(item) != 2:
-                raise ValueError(
-                    "each extra_sources item must be a (training_index_path, "
-                    f"data_root) pair, got {item!r}"
-                )
-            idx_p, root_p = str(item[0]).strip(), str(item[1]).strip()
-            if not idx_p or not root_p:
-                raise ValueError(
-                    "extra_sources pairs must contain two non-empty strings, "
-                    f"got {item!r}"
-                )
-            coerced_sources.append((idx_p, root_p))
-        self.extra_sources = tuple(coerced_sources)
+        self.extra_sources = _serde.normalize_extra_sources(
+            self.extra_sources, as_tuples=True, require_nonempty_root=True
+        )
         self.audio_feature_type = str(self.audio_feature_type).strip().lower()
-        if self.audio_feature_type not in constants.VALID_AUDIO_TYPES:
-            raise ValueError(
-                f"audio_feature_type must be in {constants.VALID_AUDIO_TYPES}, "
-                f"got {self.audio_feature_type!r}"
-            )
-        self.audio_radius = int(self.audio_radius)
-        if self.audio_radius < 0:
-            raise ValueError(f"audio_radius must be >= 0, got {self.audio_radius}")
-        self.context_len = int(self.context_len)
-        if self.context_len < 1:
-            raise ValueError(f"context_len must be >= 1, got {self.context_len}")
-        self.mirror_modes = tuple(int(m) for m in self.mirror_modes)
+        _serde.require_choice(
+            "audio_feature_type", self.audio_feature_type, constants.VALID_AUDIO_TYPES
+        )
+        _coerce_and_check_bounds(
+            self,
+            int,
+            _serde.require_ge,
+            (
+                ("audio_radius", 0),
+                ("context_len", 1),
+                ("ddcl_audio_steps", 1),
+                ("ddcl_steps_per_chart", 1),
+                ("ddcl_target_steps", 1),
+                ("batch_size", 1),
+            ),
+        )
+        self.mirror_modes = tuple(int(mode) for mode in self.mirror_modes)
         if not self.mirror_modes or any(
-            m not in constants.MIRROR_MODES for m in self.mirror_modes
+            mode not in constants.MIRROR_MODES for mode in self.mirror_modes
         ):
             raise ValueError(
                 f"mirror_modes must be non-empty subset of {constants.MIRROR_MODES}, "
                 f"got {self.mirror_modes!r}"
             )
-        self.include_bundles = tuple(
-            str(b).strip() for b in self.include_bundles if str(b).strip()
+        self.include_bundles = _serde.strip_strs(self.include_bundles, as_tuple=True)
+        self.exclude_bundles = _serde.strip_strs(self.exclude_bundles, as_tuple=True)
+        self.exclude_difficulties = _serde.strip_strs(
+            self.exclude_difficulties, lower=True, as_tuple=True
         )
-        self.exclude_bundles = tuple(
-            str(b).strip() for b in self.exclude_bundles if str(b).strip()
+        self.exclude_normalized_ids = _serde.strip_strs(
+            self.exclude_normalized_ids, as_tuple=True
         )
-        self.exclude_difficulties = tuple(
-            str(d).strip().lower() for d in self.exclude_difficulties if str(d).strip()
-        )
-        self.exclude_normalized_ids = tuple(
-            str(i).strip() for i in self.exclude_normalized_ids if str(i).strip()
-        )
-        self.ddcl_audio_steps = int(self.ddcl_audio_steps)
-        if self.ddcl_audio_steps < 1:
-            raise ValueError(
-                f"ddcl_audio_steps must be >= 1, got {self.ddcl_audio_steps}"
-            )
-        self.ddcl_steps_per_chart = int(self.ddcl_steps_per_chart)
-        if self.ddcl_steps_per_chart < 1:
-            raise ValueError(
-                f"ddcl_steps_per_chart must be >= 1, got {self.ddcl_steps_per_chart}"
-            )
-        self.ddcl_target_steps = int(self.ddcl_target_steps)
-        if self.ddcl_target_steps < 1:
-            raise ValueError(
-                f"ddcl_target_steps must be >= 1, got {self.ddcl_target_steps}"
-            )
-        self.batch_size = int(self.batch_size)
-        if self.batch_size < 1:
-            raise ValueError(f"batch_size must be >= 1, got {self.batch_size}")
         self.audio_cache_dtype = str(self.audio_cache_dtype).strip().lower()
-        if self.audio_cache_dtype not in ("float16", "float32"):
-            raise ValueError(
-                f"audio_cache_dtype must be 'float16' or 'float32', "
-                f"got {self.audio_cache_dtype!r}"
-            )
+        _serde.require_choice(
+            "audio_cache_dtype", self.audio_cache_dtype, ("float16", "float32")
+        )
         self.motif_version = int(self.motif_version)
-        if self.motif_version not in constants.VALID_MOTIF_VERSIONS:
-            raise ValueError(
-                f"motif_version must be in {constants.VALID_MOTIF_VERSIONS}, "
-                f"got {self.motif_version}"
-            )
-        self.motif_min_lag_beats = float(self.motif_min_lag_beats)
-        if self.motif_min_lag_beats <= 0.0:
-            raise ValueError(
-                f"motif_min_lag_beats must be > 0, got {self.motif_min_lag_beats}"
-            )
-        self.motif_min_sim = float(self.motif_min_sim)
-        if not 0.0 <= self.motif_min_sim < 1.0:
-            raise ValueError(
-                f"motif_min_sim must be in [0, 1), got {self.motif_min_sim}"
-            )
+        _serde.require_choice(
+            "motif_version", self.motif_version, constants.VALID_MOTIF_VERSIONS
+        )
+        _coerce_and_check_bounds(
+            self, float, _serde.require_gt, (("motif_min_lag_beats", 0.0),)
+        )
+        _coerce_and_check_bounds(
+            self, float, _serde.require_in_range, (("motif_min_sim", 0.0, 1.0),)
+        )
         if self.motif_top_k is None:
             self.motif_top_k = (
                 constants.DEFAULT_MOTIF_V3_TOP_K
@@ -227,19 +217,21 @@ class SelectionDatasetConfig:
             )
         else:
             self.motif_top_k = int(self.motif_top_k)
-        if self.motif_top_k < 1:
-            raise ValueError(f"motif_top_k must be >= 1, got {self.motif_top_k}")
-        self.motif_fallback_min_lag_beats = float(self.motif_fallback_min_lag_beats)
-        if self.motif_fallback_min_lag_beats < 0.0:
-            raise ValueError(
-                "motif_fallback_min_lag_beats must be >= 0, "
-                f"got {self.motif_fallback_min_lag_beats}"
-            )
+        _serde.require_ge("motif_top_k", self.motif_top_k, 1)
+        _coerce_and_check_bounds(
+            self,
+            float,
+            _serde.require_ge,
+            (("motif_fallback_min_lag_beats", 0.0),),
+        )
         self.motif_dropout_prob = float(self.motif_dropout_prob)
-        if not 0.0 <= self.motif_dropout_prob <= 1.0:
-            raise ValueError(
-                f"motif_dropout_prob must be in [0, 1], got {self.motif_dropout_prob}"
-            )
+        _serde.require_in_range(
+            "motif_dropout_prob",
+            self.motif_dropout_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
 
     @property
     def motif_feature_dim(self) -> int:
@@ -425,69 +417,9 @@ class SelectionDatasetConfig:
                 excluded.update(range(sl[0], sl[1]))
         return tuple(i for i in range(self.aux_dim) if i not in excluded)
 
-    def as_dict(self) -> dict[str, Any]:
-        """Serialize dataset settings to a JSON-compatible dict.
-
-        Returns:
-            Serialized dataset configuration mapping.
-        """
-        data = dataclasses.asdict(self)
-        data["extra_sources"] = [list(pair) for pair in self.extra_sources]
-        data["mirror_modes"] = list(self.mirror_modes)
-        data["include_bundles"] = list(self.include_bundles)
-        data["exclude_bundles"] = list(self.exclude_bundles)
-        data["exclude_difficulties"] = list(self.exclude_difficulties)
-        data["exclude_normalized_ids"] = list(self.exclude_normalized_ids)
-        return data
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> SelectionDatasetConfig:
-        """Deserialize dataset settings from a dictionary.
-
-        Args:
-            data: Raw configuration dictionary.
-
-        Returns:
-            Validated :class:`SelectionDatasetConfig`.
-
-        Raises:
-            ValueError: If ``extra_sources`` contains a malformed pair or an
-                invalid config field value is provided.
-        """
-        payload = dict(data)
-        if "extra_sources" in payload:
-            coerced_sources: list[tuple[str, str]] = []
-            for item in payload["extra_sources"]:
-                if isinstance(item, str) or len(item) != 2:
-                    raise ValueError(
-                        "each extra_sources item must be a (training_index_path, "
-                        f"data_root) pair, got {item!r}"
-                    )
-                coerced_sources.append((str(item[0]), str(item[1])))
-            payload["extra_sources"] = tuple(coerced_sources)
-        if "mirror_modes" in payload:
-            payload["mirror_modes"] = tuple(int(m) for m in payload["mirror_modes"])
-        if "include_bundles" in payload:
-            payload["include_bundles"] = tuple(
-                str(b) for b in payload["include_bundles"]
-            )
-        if "exclude_bundles" in payload:
-            payload["exclude_bundles"] = tuple(
-                str(b) for b in payload["exclude_bundles"]
-            )
-        if "exclude_difficulties" in payload:
-            payload["exclude_difficulties"] = tuple(
-                str(d) for d in payload["exclude_difficulties"]
-            )
-        if "exclude_normalized_ids" in payload:
-            payload["exclude_normalized_ids"] = tuple(
-                str(i) for i in payload["exclude_normalized_ids"]
-            )
-        return cls(**payload)
-
 
 @dataclasses.dataclass
-class SelectionModelConfig:
+class SelectionModelConfig(_serde.DataclassConfigMixin):
     """Architecture hyperparameters for DDC, DDCL, and ITGPT step selection.
 
     Attributes:
@@ -684,119 +616,57 @@ class SelectionModelConfig:
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
-        if self.model_type not in constants.VALID_MODEL_TYPES:
-            raise ValueError(
-                f"model_type must be in {constants.VALID_MODEL_TYPES}, "
-                f"got {self.model_type!r}"
-            )
+        _serde.require_choice(
+            "model_type", self.model_type, constants.VALID_MODEL_TYPES
+        )
         self.convlstm_filters = (
             int(self.convlstm_filters[0]),
             int(self.convlstm_filters[1]),
         )
         self.fc_dims = (int(self.fc_dims[0]), int(self.fc_dims[1]))
-        self.ddc_aux_head_skip_dim = int(self.ddc_aux_head_skip_dim)
-        if self.ddc_aux_head_skip_dim < 1:
-            raise ValueError(
-                f"ddc_aux_head_skip_dim must be >= 1, got {self.ddc_aux_head_skip_dim}"
-            )
-        self.ddcl_target_aux_skip_dim = int(self.ddcl_target_aux_skip_dim)
-        if self.ddcl_target_aux_skip_dim < 1:
-            raise ValueError(
-                "ddcl_target_aux_skip_dim must be >= 1, "
-                f"got {self.ddcl_target_aux_skip_dim}"
-            )
-        self.itgpt_aux_head_skip_dim = int(self.itgpt_aux_head_skip_dim)
-        if self.itgpt_aux_head_skip_dim < 1:
-            raise ValueError(
-                "itgpt_aux_head_skip_dim must be >= 1, "
-                f"got {self.itgpt_aux_head_skip_dim}"
-            )
         if self.d_model % self.n_heads != 0:
             raise ValueError(
                 f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})"
             )
-        if self.prophetnet_horizons < 1:
-            raise ValueError(
-                f"prophetnet_horizons must be >= 1, got {self.prophetnet_horizons}"
-            )
-        if not 0.0 <= self.history_dropout_max < 1.0:
-            raise ValueError(
-                f"history_dropout_max must be in [0, 1), got {self.history_dropout_max}"
-            )
-        if self.mert_dim < 1:
-            raise ValueError(f"mert_dim must be >= 1, got {self.mert_dim}")
-        if self.ddcl_mert_hidden_dim < 1:
-            raise ValueError(
-                f"ddcl_mert_hidden_dim must be >= 1, got {self.ddcl_mert_hidden_dim}"
-            )
-        self.motif_v3_dim = int(self.motif_v3_dim)
-        if self.motif_v3_dim < 1:
-            raise ValueError(f"motif_v3_dim must be >= 1, got {self.motif_v3_dim}")
-        self.biaudio_layers = int(self.biaudio_layers)
-        if self.biaudio_layers < 1:
-            raise ValueError(f"biaudio_layers must be >= 1, got {self.biaudio_layers}")
-        self.biaudio_dim = int(self.biaudio_dim)
-        if self.biaudio_dim < 0:
-            raise ValueError(f"biaudio_dim must be >= 0, got {self.biaudio_dim}")
         self.use_ddc_step_mert = bool(self.use_ddc_step_mert)
-        self.ddc_step_mert_dim = int(self.ddc_step_mert_dim)
-        if self.ddc_step_mert_dim < 1:
-            raise ValueError(
-                f"ddc_step_mert_dim must be >= 1, got {self.ddc_step_mert_dim}"
-            )
-        self.ddc_step_mert_bottleneck_dim = int(self.ddc_step_mert_bottleneck_dim)
-        if self.ddc_step_mert_bottleneck_dim < 0:
-            raise ValueError(
-                "ddc_step_mert_bottleneck_dim must be >= 0, got "
-                f"{self.ddc_step_mert_bottleneck_dim}"
-            )
-        self.ddc_step_mert_dropout = float(self.ddc_step_mert_dropout)
-        if not 0.0 <= self.ddc_step_mert_dropout < 1.0:
-            raise ValueError(
-                "ddc_step_mert_dropout must be in [0, 1), "
-                f"got {self.ddc_step_mert_dropout}"
-            )
         self.use_causal_song_memory = bool(self.use_causal_song_memory)
-        self.causal_song_memory_dim = int(self.causal_song_memory_dim)
-        if self.causal_song_memory_dim < 1:
-            raise ValueError(
-                f"causal_song_memory_dim must be >= 1, got {self.causal_song_memory_dim}"
-            )
-        self.mtp_horizons = int(self.mtp_horizons)
-        if self.mtp_horizons < 0:
-            raise ValueError(f"mtp_horizons must be >= 0, got {self.mtp_horizons}")
         self.use_k4_equivariant_head = bool(self.use_k4_equivariant_head)
-        self.n_layers = int(self.n_layers)
-        if self.n_layers < 1:
-            raise ValueError(f"n_layers must be >= 1, got {self.n_layers}")
-        self.gla_chunk_size = int(self.gla_chunk_size)
-        if self.gla_chunk_size < 1:
-            raise ValueError(f"gla_chunk_size must be >= 1, got {self.gla_chunk_size}")
-        self.gla_local_window = int(self.gla_local_window)
-        if self.gla_local_window < 1:
-            raise ValueError(
-                f"gla_local_window must be >= 1, got {self.gla_local_window}"
-            )
-        self.gla_local_every = int(self.gla_local_every)
-        if self.gla_local_every < 1:
-            raise ValueError(
-                f"gla_local_every must be >= 1, got {self.gla_local_every}"
-            )
-        self.k4_gla_cross_every = int(self.k4_gla_cross_every)
-        if self.k4_gla_cross_every < 0:
-            raise ValueError(
-                f"k4_gla_cross_every must be >= 0, got {self.k4_gla_cross_every}"
-            )
-        self.ddcl_attn_layers = int(self.ddcl_attn_layers)
-        if self.ddcl_attn_layers < 0:
-            raise ValueError(
-                f"ddcl_attn_layers must be >= 0, got {self.ddcl_attn_layers}"
-            )
-        self.ddcl_attn_heads = int(self.ddcl_attn_heads)
-        if self.ddcl_attn_heads < 1:
-            raise ValueError(
-                f"ddcl_attn_heads must be >= 1, got {self.ddcl_attn_heads}"
-            )
+        _coerce_and_check_bounds(
+            self,
+            int,
+            _serde.require_ge,
+            (
+                ("ddc_aux_head_skip_dim", 1),
+                ("ddcl_target_aux_skip_dim", 1),
+                ("itgpt_aux_head_skip_dim", 1),
+                ("prophetnet_horizons", 1),
+                ("mert_dim", 1),
+                ("ddcl_mert_hidden_dim", 1),
+                ("motif_v3_dim", 1),
+                ("biaudio_layers", 1),
+                ("biaudio_dim", 0),
+                ("ddc_step_mert_dim", 1),
+                ("ddc_step_mert_bottleneck_dim", 0),
+                ("causal_song_memory_dim", 1),
+                ("mtp_horizons", 0),
+                ("n_layers", 1),
+                ("gla_chunk_size", 1),
+                ("gla_local_window", 1),
+                ("gla_local_every", 1),
+                ("k4_gla_cross_every", 0),
+                ("ddcl_attn_layers", 0),
+                ("ddcl_attn_heads", 1),
+            ),
+        )
+        _coerce_and_check_bounds(
+            self,
+            float,
+            _serde.require_in_range,
+            (
+                ("history_dropout_max", 0.0, 1.0),
+                ("ddc_step_mert_dropout", 0.0, 1.0),
+            ),
+        )
         if self.model_type in (
             constants.MODEL_TYPE_K4_GLA,
             constants.MODEL_TYPE_K4_ITGPT,
@@ -831,39 +701,9 @@ class SelectionModelConfig:
                     f"got {self.fc_dims}"
                 )
 
-    def as_dict(self) -> dict[str, Any]:
-        """Serialize model settings to a JSON-compatible dict.
-
-        Returns:
-            Serialized model configuration mapping.
-        """
-        data = dataclasses.asdict(self)
-        data["convlstm_filters"] = list(self.convlstm_filters)
-        data["fc_dims"] = list(self.fc_dims)
-        return data
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> SelectionModelConfig:
-        """Deserialize model settings from a dictionary.
-
-        Args:
-            data: Raw configuration dictionary.
-
-        Returns:
-            Validated :class:`SelectionModelConfig`.
-        """
-        payload = dict(data)
-        if "convlstm_filters" in payload:
-            vals = payload["convlstm_filters"]
-            payload["convlstm_filters"] = (int(vals[0]), int(vals[1]))
-        if "fc_dims" in payload:
-            vals = payload["fc_dims"]
-            payload["fc_dims"] = (int(vals[0]), int(vals[1]))
-        return cls(**payload)
-
 
 @dataclasses.dataclass
-class SelectionRunConfig:
+class SelectionRunConfig(_serde.DataclassConfigMixin):
     """Training loop, optimizer, scheduling, and checkpoint settings.
 
     Attributes:
@@ -995,36 +835,51 @@ class SelectionRunConfig:
 
     def __post_init__(self) -> None:
         self.lr_schedule = str(self.lr_schedule).strip().lower()
-        if self.lr_schedule not in constants.VALID_LR_SCHEDULES:
-            raise ValueError(
-                f"lr_schedule must be in {constants.VALID_LR_SCHEDULES}, "
-                f"got {self.lr_schedule!r}"
-            )
-        if self.epoch < 1:
-            raise ValueError(f"epoch must be >= 1, got {self.epoch}")
-        if self.steps_per_epoch < 0:
-            raise ValueError(
-                f"steps_per_epoch must be >= 0, got {self.steps_per_epoch}"
-            )
-        if not 0.0 <= self.label_smoothing < 1.0:
-            raise ValueError(
-                f"label_smoothing must be in [0, 1), got {self.label_smoothing}"
-            )
-        if self.rdrop_kl_weight < 0.0:
-            raise ValueError(
-                f"rdrop_kl_weight must be >= 0, got {self.rdrop_kl_weight}"
-            )
-        if self.panel_aux_loss_weight < 0.0:
-            raise ValueError(
-                f"panel_aux_loss_weight must be >= 0, got {self.panel_aux_loss_weight}"
-            )
-        if self.note_kind_aux_loss_weight < 0.0:
-            raise ValueError(
-                "note_kind_aux_loss_weight must be >= 0, got "
-                f"{self.note_kind_aux_loss_weight}"
-            )
+        _serde.require_choice(
+            "lr_schedule", self.lr_schedule, constants.VALID_LR_SCHEDULES
+        )
+        _coerce_and_check_bounds(
+            self,
+            int,
+            _serde.require_ge,
+            (
+                ("epoch", 1),
+                ("steps_per_epoch", 0),
+                ("eval_ema_from_epoch", 1),
+                ("save_resume_every_epochs", 1),
+                ("early_stopping_patience", 0),
+                ("early_stopping_min_epochs", 0),
+                ("tpu_sync_every_steps", 1),
+            ),
+        )
+        _coerce_and_check_bounds(
+            self,
+            float,
+            _serde.require_ge,
+            (
+                ("rdrop_kl_weight", 0.0),
+                ("panel_aux_loss_weight", 0.0),
+                ("note_kind_aux_loss_weight", 0.0),
+                ("kd_kl_weight", 0.0),
+                ("mtp_loss_weight", 0.0),
+                ("polyloss_eps", 0.0),
+                ("logit_adjust_tau", 0.0),
+            ),
+        )
+        _coerce_and_check_bounds(
+            self, float, _serde.require_gt, (("kd_temperature", 0.0),)
+        )
+        _coerce_and_check_bounds(
+            self,
+            float,
+            _serde.require_in_range,
+            (
+                ("label_smoothing", 0.0, 1.0),
+                ("ema_decay", 0.0, 1.0),
+            ),
+        )
         self.note_kind_class_weights = tuple(
-            float(w) for w in self.note_kind_class_weights
+            float(weight) for weight in self.note_kind_class_weights
         )
         if self.note_kind_class_weights:
             if len(self.note_kind_class_weights) != constants.N_NOTE_KINDS:
@@ -1033,126 +888,35 @@ class SelectionRunConfig:
                     f"{constants.N_NOTE_KINDS}, got "
                     f"{len(self.note_kind_class_weights)}"
                 )
-            if any(w <= 0.0 for w in self.note_kind_class_weights):
+            if any(weight <= 0.0 for weight in self.note_kind_class_weights):
                 raise ValueError(
                     "note_kind_class_weights entries must be > 0, got "
                     f"{self.note_kind_class_weights!r}"
                 )
         self.kd_teacher_logits_path = str(self.kd_teacher_logits_path).strip()
-        self.kd_kl_weight = float(self.kd_kl_weight)
-        if self.kd_kl_weight < 0.0:
-            raise ValueError(f"kd_kl_weight must be >= 0, got {self.kd_kl_weight}")
-        self.kd_temperature = float(self.kd_temperature)
-        if self.kd_temperature <= 0.0:
-            raise ValueError(f"kd_temperature must be > 0, got {self.kd_temperature}")
-        self.mtp_loss_weight = float(self.mtp_loss_weight)
-        if self.mtp_loss_weight < 0.0:
-            raise ValueError(
-                f"mtp_loss_weight must be >= 0, got {self.mtp_loss_weight}"
-            )
-        self.polyloss_eps = float(self.polyloss_eps)
-        if self.polyloss_eps < 0.0:
-            raise ValueError(f"polyloss_eps must be >= 0, got {self.polyloss_eps}")
-        self.logit_adjust_tau = float(self.logit_adjust_tau)
-        if self.logit_adjust_tau < 0.0:
-            raise ValueError(
-                f"logit_adjust_tau must be >= 0, got {self.logit_adjust_tau}"
-            )
-        self.ema_decay = float(self.ema_decay)
-        if not 0.0 <= self.ema_decay < 1.0:
-            raise ValueError(f"ema_decay must be in [0, 1), got {self.ema_decay}")
         self.k4_rdrop = bool(self.k4_rdrop)
         self.fuse_rdrop_batch = bool(self.fuse_rdrop_batch)
-        self.eval_ema_from_epoch = int(self.eval_ema_from_epoch)
-        if self.eval_ema_from_epoch < 1:
-            raise ValueError(
-                f"eval_ema_from_epoch must be >= 1, got {self.eval_ema_from_epoch}"
-            )
-        self.save_resume_every_epochs = int(self.save_resume_every_epochs)
-        if self.save_resume_every_epochs < 1:
-            raise ValueError(
-                "save_resume_every_epochs must be >= 1, got "
-                f"{self.save_resume_every_epochs}"
-            )
-        self.early_stopping_patience = int(self.early_stopping_patience)
-        if self.early_stopping_patience < 0:
-            raise ValueError(
-                "early_stopping_patience must be >= 0, got "
-                f"{self.early_stopping_patience}"
-            )
-        self.early_stopping_min_epochs = int(self.early_stopping_min_epochs)
-        if self.early_stopping_min_epochs < 0:
-            raise ValueError(
-                "early_stopping_min_epochs must be >= 0, got "
-                f"{self.early_stopping_min_epochs}"
-            )
-        if self.eval_precision is not None:
-            norm_prec = str(self.eval_precision).strip().lower()
-            if not norm_prec:
-                self.eval_precision = None
-            elif norm_prec not in ("fp32", "bf16", "fp16", "auto"):
-                raise ValueError(
-                    "eval_precision must be None or one of "
-                    f"('fp32', 'bf16', 'fp16', 'auto'), got {self.eval_precision!r}"
-                )
-            else:
-                self.eval_precision = norm_prec
-        self.tpu_sync_every_steps = int(self.tpu_sync_every_steps)
-        if self.tpu_sync_every_steps < 1:
-            raise ValueError(
-                f"tpu_sync_every_steps must be >= 1, got {self.tpu_sync_every_steps}"
-            )
         self.tpu_compile_step_tail = bool(self.tpu_compile_step_tail)
         self.compile_model = bool(self.compile_model)
-        if self.compile_mode is not None:
-            norm_cm = str(self.compile_mode).strip().lower()
-            if not norm_cm:
-                self.compile_mode = None
-            elif norm_cm not in (
+        self.eval_precision = _normalize_optional_choice(
+            self.eval_precision,
+            field_name="eval_precision",
+            choices=("fp32", "bf16", "fp16", "auto"),
+        )
+        self.compile_mode = _normalize_optional_choice(
+            self.compile_mode,
+            field_name="compile_mode",
+            choices=(
                 "default",
                 "reduce-overhead",
                 "max-autotune",
                 "max-autotune-no-cudagraphs",
-            ):
-                raise ValueError(
-                    "compile_mode must be None or one of "
-                    "('default', 'reduce-overhead', 'max-autotune', "
-                    "'max-autotune-no-cudagraphs'), "
-                    f"got {self.compile_mode!r}"
-                )
-            else:
-                self.compile_mode = norm_cm
-
-    def as_dict(self) -> dict[str, Any]:
-        """Serialize run settings to a JSON-compatible dict.
-
-        Returns:
-            Serialized run configuration mapping.
-        """
-        data = dataclasses.asdict(self)
-        data["note_kind_class_weights"] = list(self.note_kind_class_weights)
-        return data
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> SelectionRunConfig:
-        """Deserialize run settings from a dictionary.
-
-        Args:
-            data: Raw configuration dictionary.
-
-        Returns:
-            Validated :class:`SelectionRunConfig`.
-        """
-        payload = dict(data)
-        if "note_kind_class_weights" in payload:
-            payload["note_kind_class_weights"] = tuple(
-                float(w) for w in payload["note_kind_class_weights"]
-            )
-        return cls(**payload)
+            ),
+        )
 
 
 @dataclasses.dataclass
-class SelectionExperimentConfig:
+class SelectionExperimentConfig(_serde.DataclassConfigMixin):
     """Top-level configuration bundle for a Stage-2 step selection run.
 
     Attributes:
@@ -1174,18 +938,6 @@ class SelectionExperimentConfig:
                 "use_ddc_step_mert=True requires dataset.audio_feature_type == 'mert'"
             )
 
-    def as_dict(self) -> dict[str, Any]:
-        """Serialize the full experiment config to a nested dictionary.
-
-        Returns:
-            Nested configuration dictionary.
-        """
-        return {
-            "dataset": self.dataset.as_dict(),
-            "model": self.model.as_dict(),
-            "run": self.run.as_dict(),
-        }
-
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SelectionExperimentConfig:
         """Deserialize an experiment config from a nested dictionary.
@@ -1201,31 +953,6 @@ class SelectionExperimentConfig:
             model=SelectionModelConfig.from_dict(data.get("model", {})),
             run=SelectionRunConfig.from_dict(data.get("run", {})),
         )
-
-    @classmethod
-    def from_json(cls, path: str | os.PathLike[str]) -> SelectionExperimentConfig:
-        """Load an experiment config from a JSON file.
-
-        Args:
-            path: Path to a JSON config file.
-
-        Returns:
-            Validated :class:`SelectionExperimentConfig`.
-        """
-        with pathlib.Path(path).open(encoding="utf-8") as handle:
-            return cls.from_dict(json.load(handle))
-
-    def to_json(self, path: str | os.PathLike[str]) -> None:
-        """Write this experiment config to disk as formatted JSON.
-
-        Args:
-            path: Destination JSON file path.
-        """
-        out = pathlib.Path(path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with out.open("w", encoding="utf-8") as handle:
-            json.dump(self.as_dict(), handle, indent=2)
-            handle.write("\n")
 
 
 def uses_motif_v3(

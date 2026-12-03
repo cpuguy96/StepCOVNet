@@ -3,54 +3,15 @@
 from __future__ import annotations
 
 import dataclasses
-import json
-import pathlib
 
+from stepcovnet import _serde
 from stepcovnet.ddc import constants
 
-
-def _coerce_json_values(value: object) -> object:
-    """Recursively convert Path values for JSON serialization.
-
-    Args:
-        value: Nested JSON-compatible object.
-
-    Returns:
-        JSON-serializable structure.
-    """
-    if isinstance(value, dict):
-        return {key: _coerce_json_values(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_coerce_json_values(item) for item in value]
-    return value
-
-
-class _DictSerializableMixin:
-    """Mixin providing default as_dict and from_dict for dataclass configs."""
-
-    def as_dict(self) -> dict:
-        """Convert config to dictionary for JSON serialization.
-
-        Returns:
-            JSON-serializable mapping of dataclass fields.
-        """
-        return _coerce_json_values(dataclasses.asdict(self))  # type: ignore[arg-type]
-
-    @classmethod
-    def from_dict(cls, data: dict):
-        """Create config from dictionary.
-
-        Args:
-            data: Mapping of field names to values.
-
-        Returns:
-            Instance of the config class.
-        """
-        return cls(**data)
+_DataclassConfigMixin = _serde.DataclassConfigMixin
 
 
 @dataclasses.dataclass
-class PlacementDatasetConfig(_DictSerializableMixin):
+class PlacementDatasetConfig(_DataclassConfigMixin):
     """Dataset settings for DDC placement.
 
     Attributes:
@@ -77,14 +38,12 @@ class PlacementDatasetConfig(_DictSerializableMixin):
         Raises:
             ValueError: If ``batch_size`` or ``nunroll`` is not positive.
         """
-        if self.batch_size < 1:
-            raise ValueError(f"batch_size must be at least 1, got {self.batch_size}")
-        if self.nunroll < 1:
-            raise ValueError(f"nunroll must be at least 1, got {self.nunroll}")
+        _serde.require_ge("batch_size", self.batch_size, 1)
+        _serde.require_ge("nunroll", self.nunroll, 1)
 
 
 @dataclasses.dataclass
-class PlacementModelConfig(_DictSerializableMixin):
+class PlacementModelConfig(_DataclassConfigMixin):
     """C-LSTM hyperparameters.
 
     Attributes:
@@ -107,18 +66,15 @@ class PlacementModelConfig(_DictSerializableMixin):
         Raises:
             ValueError: If layer counts or dropout are out of range.
         """
-        if self.lstm_units < 1:
-            raise ValueError(f"lstm_units must be at least 1, got {self.lstm_units}")
-        if self.lstm_layers < 1:
-            raise ValueError(f"lstm_layers must be at least 1, got {self.lstm_layers}")
-        if not 0.0 <= self.dropout_rate < 1.0:
-            raise ValueError(f"dropout_rate must be in [0, 1), got {self.dropout_rate}")
+        _serde.require_ge("lstm_units", self.lstm_units, 1)
+        _serde.require_ge("lstm_layers", self.lstm_layers, 1)
+        _serde.require_in_range("dropout_rate", self.dropout_rate, 0.0, 1.0)
         if not self.dnn_sizes or any(width < 1 for width in self.dnn_sizes):
             raise ValueError("dnn_sizes must be a non-empty list of positive ints")
 
 
 @dataclasses.dataclass
-class PlacementRunConfig(_DictSerializableMixin):
+class PlacementRunConfig(_DataclassConfigMixin):
     """Optimization and artifact settings.
 
     Attributes:
@@ -149,16 +105,12 @@ class PlacementRunConfig(_DictSerializableMixin):
         Raises:
             ValueError: If ``epoch`` is not positive.
         """
-        if self.epoch < 1:
-            raise ValueError(f"epoch must be at least 1, got {self.epoch}")
-        if self.learning_rate <= 0.0:
-            raise ValueError(
-                f"learning_rate must be positive, got {self.learning_rate}"
-            )
+        _serde.require_ge("epoch", self.epoch, 1)
+        _serde.require_gt("learning_rate", self.learning_rate, 0.0)
 
 
 @dataclasses.dataclass
-class PlacementExperimentConfig(_DictSerializableMixin):
+class PlacementExperimentConfig(_DataclassConfigMixin):
     """Top-level DDC placement experiment config.
 
     Attributes:
@@ -172,18 +124,6 @@ class PlacementExperimentConfig(_DictSerializableMixin):
         default_factory=PlacementModelConfig
     )
     run: PlacementRunConfig = dataclasses.field(default_factory=PlacementRunConfig)
-
-    def as_dict(self) -> dict:
-        """Serialize nested configs.
-
-        Returns:
-            JSON-serializable mapping.
-        """
-        return {
-            "dataset": self.dataset.as_dict(),
-            "model": self.model.as_dict(),
-            "run": self.run.as_dict(),
-        }
 
     @classmethod
     def from_dict(cls, data: dict) -> PlacementExperimentConfig:
@@ -200,17 +140,3 @@ class PlacementExperimentConfig(_DictSerializableMixin):
             model=PlacementModelConfig.from_dict(data.get("model") or {}),
             run=PlacementRunConfig.from_dict(data.get("run") or {}),
         )
-
-    @classmethod
-    def from_json(cls, path: str | pathlib.Path) -> PlacementExperimentConfig:
-        """Load an experiment config from a JSON file.
-
-        Args:
-            path: Path to a placement JSON config.
-
-        Returns:
-            Experiment config.
-        """
-        with pathlib.Path(path).open(encoding="utf-8") as handle:
-            payload = json.load(handle)
-        return cls.from_dict(payload)
