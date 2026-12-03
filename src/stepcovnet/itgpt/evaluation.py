@@ -15,7 +15,7 @@ from stepcovnet import runtime, slot48_eval, timing_match
 from stepcovnet.ddc import peak_pick
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import slots as ddcl_slots
-from stepcovnet.itgpt import constants, datasets, losses
+from stepcovnet.itgpt import beat_hmm, constants, datasets, losses
 
 CORRUPTION_KINDS = slot48_eval.CORRUPTION_KINDS
 DEFAULT_GROUNDING_SEED = slot48_eval.DEFAULT_GROUNDING_SEED
@@ -312,6 +312,9 @@ def predict_charts_slots_and_holds(
     | None = None,
     beat_vocab_blend_weight: float = 0.0,
     beat_vocab_temp: float = 1.0,
+    beat_hmm_alpha: float = 0.0,
+    beat_hmm_gamma: float = 0.15,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
     """Run single-pass length-bucketed inference for onset (and optional hold) probs.
 
@@ -333,6 +336,11 @@ def predict_charts_slots_and_holds(
             weight (``0.0`` disables and leaves standard eval unchanged).
         beat_vocab_temp: Positive softmax temperature used when
             ``beat_vocab_blend_weight > 0.0``.
+        beat_hmm_alpha: Optional Soft Forward-Backward HMM marginal blend weight
+            in ``[0, 1]`` (``0.0`` disables).
+        beat_hmm_gamma: Non-negative transition prior weight for HMM decoding.
+        beat_hmm_params: Optional ``(vocab_patterns, log_uni, log_trans)`` mined
+            from the training split (required when ``beat_hmm_alpha > 0.0``).
 
     Returns:
         Tuple ``(onset_preds, hold_start_preds, hold_end_preds)`` aligned with
@@ -340,13 +348,25 @@ def predict_charts_slots_and_holds(
         ``include_hold_probs=False``).
 
     Raises:
-        ValueError: If ``beat_vocab_temp <= 0.0`` or ``beat_vocab_blend_weight > 0.0``
-            without a compatible ``beat_vocab_size > 0`` model.
+        ValueError: If ``beat_vocab_temp <= 0.0``, ``beat_vocab_blend_weight > 0.0``
+            without a compatible ``beat_vocab_size > 0`` model, or
+            ``beat_hmm_alpha > 0.0`` without valid ``beat_hmm_params``.
     """
     blend_w = float(beat_vocab_blend_weight)
     blend_temp = float(beat_vocab_temp)
     if blend_temp <= 0.0:
         raise ValueError(f"beat_vocab_temp must be > 0, got {beat_vocab_temp}")
+    hmm_alpha = float(beat_hmm_alpha)
+    hmm_gamma = float(beat_hmm_gamma)
+    if not 0.0 <= hmm_alpha <= 1.0:
+        raise ValueError(f"beat_hmm_alpha must be in [0, 1], got {beat_hmm_alpha}")
+    if hmm_gamma < 0.0:
+        raise ValueError(f"beat_hmm_gamma must be >= 0, got {beat_hmm_gamma}")
+    if hmm_alpha > 0.0 and beat_hmm_params is None:
+        raise ValueError(
+            "beat_hmm_params (mined strictly from train split) must be provided "
+            "when beat_hmm_alpha > 0"
+        )
     if not charts:
         return [], None, None
     if not isinstance(model, nn.Module):
@@ -514,6 +534,14 @@ def predict_charts_slots_and_holds(
             model.train()
 
     final_onset = [typing.cast(np.ndarray, arr) for arr in onset_out]
+    if hmm_alpha > 0.0 and beat_hmm_params is not None:
+        final_onset = beat_hmm.blend_chart_prob_predictions(
+            charts,
+            final_onset,
+            *beat_hmm_params,
+            gamma=hmm_gamma,
+            alpha=hmm_alpha,
+        )
     final_hs = (
         [typing.cast(np.ndarray, arr) for arr in hs_out] if hs_out is not None else None
     )
@@ -930,6 +958,9 @@ def evaluate_audio_grounding(
     none_predictions: typing.Sequence[np.ndarray] | None = None,
     beat_vocab_blend_weight: float = 0.0,
     beat_vocab_temp: float = 1.0,
+    beat_hmm_alpha: float = 0.0,
+    beat_hmm_gamma: float = 0.15,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> AudioGroundingReport:
     """Run ``none``, ``shuffle``, and ``zeros`` beat-audio grounding checks.
 
@@ -948,6 +979,11 @@ def evaluate_audio_grounding(
         beat_vocab_blend_weight: Optional decode-time beat-vocab log-odds blend
             weight applied uniformly across ``none``, ``shuffle``, and ``zeros``.
         beat_vocab_temp: Positive softmax temperature for beat-vocab blending.
+        beat_hmm_alpha: Optional Soft Forward-Backward HMM marginal blend weight
+            in ``[0, 1]`` (``0.0`` disables).
+        beat_hmm_gamma: Non-negative transition prior weight for HMM decoding.
+        beat_hmm_params: Optional ``(vocab_patterns, log_uni, log_trans)`` mined
+            from the training split (required when ``beat_hmm_alpha > 0.0``).
 
     Returns:
         :class:`AudioGroundingReport` across all corruption modes.
@@ -970,7 +1006,7 @@ def evaluate_audio_grounding(
                 f"max_beats={max_beats}"
             )
     preds_by_kind: dict[str, list[np.ndarray]] = {}
-    if float(beat_vocab_blend_weight) > 0.0:
+    if float(beat_vocab_blend_weight) > 0.0 or float(beat_hmm_alpha) > 0.0:
         for kind in CORRUPTION_KINDS:
             if kind == "none" and none_predictions is not None:
                 preds_by_kind[kind] = [
@@ -989,6 +1025,9 @@ def evaluate_audio_grounding(
                     amp_dtype=amp_dtype,
                     beat_vocab_blend_weight=beat_vocab_blend_weight,
                     beat_vocab_temp=beat_vocab_temp,
+                    beat_hmm_alpha=beat_hmm_alpha,
+                    beat_hmm_gamma=beat_hmm_gamma,
+                    beat_hmm_params=beat_hmm_params,
                 )
     else:
         predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)

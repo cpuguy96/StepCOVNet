@@ -12,7 +12,14 @@ from stepcovnet import wsl_gpu
 wsl_gpu.bootstrap_gpu_script("scripts/eval_itgpt_placement.py")
 
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.itgpt import config, datasets, diagnostics, evaluation, trainers
+from stepcovnet.itgpt import (
+    beat_hmm,
+    config,
+    datasets,
+    diagnostics,
+    evaluation,
+    trainers,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -108,6 +115,21 @@ def _build_parser() -> argparse.ArgumentParser:
         default=1.0,
         help="Softmax temperature for beat-vocab decode blending (default: 1.0).",
     )
+    parser.add_argument(
+        "--beat_hmm_alpha",
+        type=float,
+        default=0.0,
+        help=(
+            "Opt-in Soft Forward-Backward HMM marginal blend weight in [0, 1] "
+            "(default: 0.0, disabled; mines transitions strictly from train split)."
+        ),
+    )
+    parser.add_argument(
+        "--beat_hmm_gamma",
+        type=float,
+        default=0.15,
+        help="Transition prior weight gamma >= 0 for HMM decode (default: 0.15).",
+    )
     return parser
 
 
@@ -168,6 +190,17 @@ def main(argv: list[str] | None = None) -> int:
     eval_batch_size = max(1, int(args.batch_size))
     blend_weight = float(args.beat_vocab_blend_weight)
     vocab_temp = float(args.beat_vocab_temp)
+    hmm_alpha = float(args.beat_hmm_alpha)
+    hmm_gamma = float(args.beat_hmm_gamma)
+    hmm_params = (
+        beat_hmm.mine_transitions_for_split(
+            experiment.dataset,
+            split=training_index.SPLIT_TRAIN,
+            vocab_patterns=getattr(model, "beat_vocab_patterns", None),
+        )
+        if hmm_alpha > 0.0
+        else None
+    )
     none_preds, hs_preds, he_preds = evaluation.predict_charts_slots_and_holds(
         model,
         charts,
@@ -176,6 +209,9 @@ def main(argv: list[str] | None = None) -> int:
         include_hold_probs=bool(args.save_val_probs),
         beat_vocab_blend_weight=blend_weight,
         beat_vocab_temp=vocab_temp,
+        beat_hmm_alpha=hmm_alpha,
+        beat_hmm_gamma=hmm_gamma,
+        beat_hmm_params=hmm_params,
     )
     if args.save_val_probs:
         npz_path = evaluation.save_val_probs_npz(
@@ -197,6 +233,9 @@ def main(argv: list[str] | None = None) -> int:
             none_predictions=none_preds,
             beat_vocab_blend_weight=blend_weight,
             beat_vocab_temp=vocab_temp,
+            beat_hmm_alpha=hmm_alpha,
+            beat_hmm_gamma=hmm_gamma,
+            beat_hmm_params=hmm_params,
         )
         payload = grounding_report.as_dict()
         payload["model_path"] = model_path

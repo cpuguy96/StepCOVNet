@@ -6,6 +6,9 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
+
+import numpy as np
 
 _SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
 if _SCRIPT_DIR not in sys.path:
@@ -58,6 +61,105 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
         )
         self.assertAlmostEqual(custom_args.beat_vocab_blend_weight, 0.25)
         self.assertAlmostEqual(custom_args.beat_vocab_temp, 0.8)
+        self.assertEqual(default_args.beat_hmm_alpha, 0.0)
+        self.assertAlmostEqual(default_args.beat_hmm_gamma, 0.15)
+        hmm_args = parser.parse_args(
+            [
+                "--config",
+                "cfg.json",
+                "--beat_hmm_alpha",
+                "0.35",
+                "--beat_hmm_gamma",
+                "0.20",
+            ]
+        )
+        self.assertAlmostEqual(hmm_args.beat_hmm_alpha, 0.35)
+        self.assertAlmostEqual(hmm_args.beat_hmm_gamma, 0.20)
+
+    def test_main_mines_hmm_strictly_from_train_split_when_enabled(self) -> None:
+        sentinel_hmm = (
+            np.zeros((3, 48), dtype=np.float64),
+            np.zeros((3,), dtype=np.float64),
+            np.zeros((3, 3), dtype=np.float64),
+        )
+        fake_chart = mock.Mock()
+        fake_chart.slots = np.zeros((4, 48), dtype=np.float32)
+        fake_report = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            cfg_path = tmp / "cfg.json"
+            out_path = tmp / "out.json"
+            cfg_path.write_text("{}", encoding="utf-8")
+            exp = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(training_index_path="idx.json"),
+            )
+            fake_model = mock.Mock()
+            fake_model.beat_vocab_patterns = None
+            with (
+                mock.patch.object(
+                    eval_itgpt_placement.config.ItgptExperimentConfig,
+                    "from_json",
+                    return_value=exp,
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement,
+                    "_resolve_model_path",
+                    return_value=str(tmp / "m.pt"),
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.trainers,
+                    "load_placement_model",
+                    return_value=fake_model,
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.datasets,
+                    "load_split_charts",
+                    return_value=[fake_chart],
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.beat_hmm,
+                    "mine_transitions_for_split",
+                    return_value=sentinel_hmm,
+                ) as spy_mine,
+                mock.patch.object(
+                    eval_itgpt_placement.evaluation,
+                    "predict_charts_slots_and_holds",
+                    return_value=([np.zeros((4, 48), dtype=np.float32)], None, None),
+                ) as spy_pred,
+                mock.patch.object(
+                    eval_itgpt_placement.evaluation,
+                    "evaluate_slot48",
+                    return_value=fake_report,
+                ),
+                mock.patch.object(
+                    eval_itgpt_placement.evaluation,
+                    "report_as_dict",
+                    return_value={"f1_at_05": 0.5},
+                ),
+            ):
+                rc = eval_itgpt_placement.main(
+                    [
+                        "--config",
+                        str(cfg_path),
+                        "--device",
+                        "cpu",
+                        "--split",
+                        "val",
+                        "--beat_hmm_alpha",
+                        "0.35",
+                        "--beat_hmm_gamma",
+                        "0.20",
+                        "--output",
+                        str(out_path),
+                    ]
+                )
+        self.assertEqual(rc, 0)
+        spy_mine.assert_called_once_with(
+            exp.dataset, split="train", vocab_patterns=None
+        )
+        self.assertAlmostEqual(spy_pred.call_args.kwargs["beat_hmm_alpha"], 0.35)
+        self.assertAlmostEqual(spy_pred.call_args.kwargs["beat_hmm_gamma"], 0.20)
+        self.assertIs(spy_pred.call_args.kwargs["beat_hmm_params"], sentinel_hmm)
 
 
 if __name__ == "__main__":
