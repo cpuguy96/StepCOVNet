@@ -42,6 +42,17 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261202-04: Persist Stage-2 → Stage-1 carryover playbook in `itgpt-onset.md`
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-02 21:38:05                                                                                                                 |
+| **Category**     | skill-gap                                                                                                                           |
+| **Summary**      | Stage-2 autoresearch learnings (`83` runs) and the *Zombie Maker* GT audit (flattened `16th_off`/`12th` bursts, orthogonal Stage-1 families + Run-1 `.npz` caching, full-song phrasing & audio motif self-similarity, 30s CPU subdivision calibration, Stage-1 KD, and `V5E1` TPU lane) existed only in chat context and were missing from the persistent `itgpt-onset` profile. |
+| **Artifact**     | [itgpt-onset.md](../../.agents/skills/autoresearch/profiles/itgpt-onset.md) (`Skill profile`)                                        |
+| **Action taken** | Added the `zeros_n_pred == 0` silence guardrail, subdivision/hold-head slice audit, `Stage-2 → Stage-1 Carryover Playbook`, and `V5E1` TPU / `--idle-timeout 25` lane updates to `itgpt-onset.md`, backed by `beh-autoresearch-stage1-carryover`. |
+| **Related**      | `autoresearch`, `itgpt-onset`, `beh-autoresearch-stage1-carryover`, `EXP-20261130-07`, `NOTE-20261201-14`                          |
+
 ### JRN-20261202-03: Hoist shared speedups into `src/` and sweep all sibling call sites
 
 | Field            | Value                                                                                                                               |

@@ -14,22 +14,33 @@ Use when optimizing onset detection via config tweaks (Tier A), architecture/dat
 | ---- | ----------- | --- |
 | **Audio grounding (shuffle)** | `slot_f1_drop_shuffle >= 0.08` (healthy: `~0.14+`) | Blocks audio-blind rhythmic-prior shortcuts |
 | **Audio grounding (zeros)** | `slot_f1_drop_zeros >= 0.10` (healthy: `~0.15–0.73`) | Confirms audio conditioning is active |
-| **Slice audit (`eval_val_breakdown.json`)** | No unmotivated catastrophic slice collapse (e.g. `intro` drop `> 3 pp` or `16th_off` drop `> 1.5 pp`) | Catches regressions hidden behind aggregate F1 (like `max_bar_shift=15`) |
+| **Silence hallucinations (`zeros`)** | `zeros_n_pred == 0` on pure-pad `AllPAD 94v` runs | Blocks silence FPs on raw audio |
+| **Slice & head audit (`eval_val_breakdown.json`)** | Track `16th_off`, `12th`/`24th` triplets, `intro`, total errors, and calibrated auxiliary hold heads (`hs_F1` / `he_F1`) with no slice collapse (`intro` drop `<= 3 pp`, `16th_off` drop `<= 1.5 pp`) | Catches flattened bursts/triplets and hidden slice regressions without hurting `any_event` `F1@0.5` |
 
 Do **not** change evaluation splits, thresholds, or grounding criteria mid-session.
 
 ## Two-stage promotion funnel (Screen → 2-Seed / Soup → Transfer)
 
-Never crown a new champion solely from a single Dataset A seed: Dataset A (`81/9`) has `~±0.34 pp` seed variance, so a `+0.20 pp` single-run delta is within noise.
+Check [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md) § Current phase for the live champion on the active **AllPAD `94v`** pure-pad track (or legacy Dataset A `81/9` → `300t/50v` literature tracks). Never crown a new champion solely from a single Dataset A seed: Dataset A (`81/9`) has `~±0.34 pp` seed variance, so a `+0.20 pp` single-run delta is within noise.
 
 1. **Stage 1 — Fast Screen & Fine-Tuning (`literature_fraxtil_orig`, `81/9`):**
    - **From-scratch mode:** 64-epoch run on Colab `L4` (`~13.5 s/ep`, ~16 min) or `T4` (~20 min); optional **32-epoch early screen** (`~8 min` on `L4`) discarding runs clearly behind by `> 1.5 pp`.
    - **Fine-tuning mode (`--init_weights`, `Cosine-16`):** ~4 min/run on `L4` from a converged `1,713t` checkpoint (`EXP-20261127-05`); evaluate calibration (`pw=1.0` vs `1.25`) without forgetting.
    - **Single-seed screen bar:** `f1_at_05 > champion + 0.0020` (`+0.20 pp`) OR a targeted error-slice win with lower total errors and clean guardrails (`Δshuf >= 0.08`, `Δzero >= 0.10`, no slice collapse).
    - **Multi-seed & Zero-Cost Model Soup gate:** Before spending Stage-2 compute (or crowning a Dataset A champion), require **2-seed confirmation** (e.g. `seed=42` + `seed=123`) OR paired per-song wins on **≥6/9 songs** with lower total errors, AND test zero-cost uniform weight averaging (**Model Soup**, e.g. `Soup_F_H_I`) plus an end-to-end **raw-audio cross-check** (`scripts/eval_raw_audio_onset.py`) alongside [onset-evaluation](../../onset-evaluation/SKILL.md).
-2. **Stage 2 — Transfer Promotion Gate (`final_data` `300t/50v`):**
-   - Run the confirmed Stage-1 winner against the `300t/50v` champion using `final_data__meta,final_data_300t_50v__mert_l2_6_10_16` (~20–25 min on Colab `L4`).
-   - Only after Stage 2 beats (or matches with clear diagnostic improvement) the `300t/50v` champion does the recipe/code replace the champion on `master`.
+2. **Stage 2 — Transfer Promotion Gate (`final_data` `300t/50v` or `AllPAD 94v`):**
+   - Run the confirmed Stage-1 winner against the live target-track champion using `final_data__meta,final_data_300t_50v__mert_l2_6_10_16` or pure-pad `AllPAD` datasets (~20–25 min on Colab `L4`).
+   - Only after Stage 2 beats (or matches with clear diagnostic improvement) the target champion does the recipe/code replace the champion on `master`.
+
+## Stage-2 → Stage-1 Carryover Playbook (High-EV Levers)
+
+Lessons transferred from the Stage-2 multi-family campaign and real-song GT audits:
+
+- **Orthogonal Stage-1 families + Run-1 val probability caching (`.npz`):** Cache val onset probabilities from Wave 1 onward so 30s CPU OOF blends / SLSQP oracle checks quantify ensemble headroom and prune `0%`-weight directions early. Pair distinct inductive biases alongside `ITGPT-MERT` Transformer (e.g., multi-scale **Conv-BiLSTM** for sharp `16th_off`/`12th` bursts + **Linear-Attention / GLA or Conformer** for full-song phrasing).
+- **Full-song phrasing & audio self-similarity (motif) features:** Stage-1 real-song errors center on flattened `16th` bursts / `12th` triplets and flat section contrast. Prioritize song-level bidirectional audio context and cross-phrase audio self-similarity so repeated sections (Chorus 1 → Chorus 2) preserve burst texture and energy drops.
+- **30s CPU per-subdivision calibration:** Test separate temperature/threshold calibration per subdivision (`4th`, `8th`, `16th_off`, `12th`/`24th`) on cached val logits before launching GPU training.
+- **Multi-family Stage-1 KD + verified recipes:** Human onset agreement on 16ths/triplets has label ambiguity; once 2–3 orthogonal Stage-1 families exist, mint an OOF soft-target Stage-1 KD teacher to distill back into a fast student. Carry over `R-Drop` + `EMA` and soup only mode-connected checkpoints from the same trajectory (never blindly soup independent random initializations).
+- **Stage-1 → Stage-2 handoff & real-song `.sm` audits:** Track calibrated hold-event heads (`hs_F1` / `he_F1`) without hurting `any_event` `F1@0.50` to unlock downstream Stage-2 conditioning, and periodically audit generated `.sm` subdivision/burst structure alongside teacher-forced slot F1.
 
 ## Preflight
 
@@ -44,13 +55,14 @@ Never crown a new champion solely from a single Dataset A seed: Dataset A (`81/9
 
 ## Multi-GPU portfolio lanes & parallel coding
 
-GPU priority: **`L4 → T4 → local GPU → A100 (standard-mem only, never --high-mem)`**.
+GPU/TPU priority: **`L4 → T4 → TPU (V5E1/V6E1 for Transformers) → local GPU → A100 (standard-mem only, never --high-mem)`**.
 
-Assign concurrent compute as an **Explore / Exploit / CPU portfolio** so GPUs never run redundant tweaks or sit idle:
+Assign concurrent compute as an **Explore / Exploit / CPU portfolio** so accelerators never run redundant tweaks or sit idle:
 
-- **`L4` (Exploit / Verify):** highest-EV refinement on champion, 2nd-seed confirmation, or Stage-2 `300t/50v` transfer gate.
-- **`T4` (Orthogonal Explore):** distinct Tier-B/C hypothesis class attacking the #1 remaining error slice (`16th_off`, `24th`, `intro`, worst songs).
-- **`CPU` / Zero-GPU (continuous while GPUs train):** run `scripts/eval_raw_audio_onset.py`, `--diagnose_decoding`, model soups, worst-song audits, pre-GPU headroom/mechanism checks, and Wave N+1 Tier-C coding/tests (`local WSL GPU` via `lane-local` as optional 3rd GPU lane).
+- **`L4` (Exploit / Verify):** highest-EV refinement on champion, Conv-BiLSTM / GLA runs, or transfer gates.
+- **`T4` (Orthogonal Explore):** distinct Tier-B/C hypothesis class attacking the #1 remaining error slice (`16th_off`, `12th`/`24th`, `intro`, worst songs).
+- **`TPU` (`V5E1` / `V6E1`, Colab Transformer lane):** Transformer Stage-1 scaling (`--tpu V5E1 --extra-args "--device tpu"`, `bf16` + compile); keep Conv/BiLSTM families on GPUs.
+- **`CPU` / Zero-GPU (continuous while GPUs train):** run `scripts/eval_raw_audio_onset.py`, `--diagnose_decoding`, model soups, cached-logit OOF / per-subdivision calibration checks, worst-song audits, pre-GPU headroom/mechanism checks, and Wave N+1 Tier-C coding/tests (`local WSL GPU` via `lane-local` as optional parallel lane).
 - **Fail-fast mid-run abort:** check early val epochs (Ep 8–10 for `Cosine-16` fine-tuning, Ep 16–24 for 64-ep scratch); abort clearly dominated runs instead of waiting to epoch 64.
 
 ### Isolation rules (mandatory for parallel lanes & parallel coding)
@@ -66,8 +78,8 @@ Assign concurrent compute as an **Explore / Exploit / CPU portfolio** so GPUs ne
    - **Never** let two parallel coding subagents edit the same working tree or `docs/research/EXPERIMENT_LOG.md` concurrently.
 3. **Unique Colab session & state per lane:**
    - Pass unique `--session exp-<idea> --state-config /tmp/colab_exp_<idea>.json --run-name <run_name>` per lane.
-   - Within a sequential lane on the same GPU type, pass `--keep` on run 1 and `--reuse-session` on runs 2..N to keep the streamed MERT archive warm on Colab SSD (~2 min saved per run).
-   - Drop `--keep` on the final run of a lane and verify `colab --auth=oauth2 sessions` reports **0 active VMs** before ending the session.
+   - Within a sequential lane on the same accelerator type, pass `--idle-timeout 25` on run 1 and `--reuse-session --idle-timeout 25` on runs `2..N` to keep the streamed MERT archive warm on Colab SSD.
+   - Drop `--keep` / stop every lane explicitly (`colab --auth=oauth2 --config /tmp/colab_<lane>.json stop -s exp-<lane>`) and verify `colab --auth=oauth2 sessions` reports **0 active VMs** before ending the session.
 4. **Serialized integration onto `master` (coordinator only):**
    - The coordinator collects results into `scripts/itgpt_scoreboard.py`, picks winners, and merges/cherry-picks **one** promoted branch onto `master` at a time, re-running `pre_submit.py --fast` + unit tests + updating `EXPERIMENT_LOG.md`.
 
@@ -92,7 +104,7 @@ Run at the start of every iteration (takes ~1 second):
 
 ## Run
 
-### Colab GPU (L4 / T4 — preferred)
+### Colab GPU / TPU (`L4` / `T4` / `V5E1` — preferred)
 
 Run from inside the hypothesis worktree (or main repo for Tier A config-only runs):
 
@@ -107,12 +119,13 @@ bash scripts/colab_run_remote.sh \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
   --eval-cmd "python scripts/eval_itgpt_placement.py --config {CONFIG} --model_path {RUN_DIR}/best.pt --output {RUN_DIR}/eval_val_grounding_best.json --diagnose_grounding --error_breakdown" \
   --max-poll-seconds 420 \
-  --keep
+  --idle-timeout 25
 ```
 
 - Single `--eval-cmd` with `--diagnose_grounding --error_breakdown` reuses the uncorrupted forward pass for both grounding and `eval_val_breakdown.json` (zero redundant inference) and auto-downloads both JSONs to `experiments/colab/<run_name>/`.
+- For Transformer scaling on Colab TPU, pass `--tpu V5E1 --extra-args "--device tpu"` (runs `2..N` pass `--reuse-session --idle-timeout 25`).
 - Re-attach with `--attach` when exit code `75` fires.
-- Stage-2 transfer datasets: `--datasets final_data__meta,final_data_300t_50v__mert_l2_6_10_16`.
+- Stage-2 transfer datasets: `--datasets final_data__meta,final_data_300t_50v__mert_l2_6_10_16` (or live AllPAD datasets).
 - Live TensorBoard: off by default; pass `--live-tb` (or serve `experiments/colab/` locally) only if requested.
 
 ### Local WSL GPU (third parallel lane)

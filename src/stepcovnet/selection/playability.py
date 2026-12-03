@@ -19,6 +19,8 @@ _CANDLE_TRIPLES: frozenset[tuple[int, int, int]] = frozenset(
 )
 _FAST_JACK_MAX_BEATS = 0.25 + 1e-6
 _FAST_JACK_MAX_SEC = 0.15 + 1e-6
+_OUTER_JACK_MAX_BEATS = 0.5 + 1e-6
+_OUTER_JACK_MAX_SEC = 0.30 + 1e-6
 
 
 def _as_valid_codes(arrow_codes: typing.Sequence[int] | np.ndarray) -> np.ndarray:
@@ -96,6 +98,22 @@ def _step_gap(
     return db, dt
 
 
+def _within_repeat_window(
+    delta_beats: float | None,
+    delta_times: float | None,
+    *,
+    max_beats: float,
+    max_sec: float,
+    default_if_untimed: bool,
+) -> bool:
+    """Return True when a repeat gap falls inside a beat or second threshold."""
+    if delta_beats is not None:
+        return delta_beats <= max_beats
+    if delta_times is not None:
+        return delta_times <= max_sec
+    return default_if_untimed
+
+
 def _is_fast_jack_repeat(
     panel: int,
     delta_beats: float | None,
@@ -114,15 +132,55 @@ def _is_fast_jack_repeat(
         delta_times: Time gap in seconds since the previous single step, or ``None``.
 
     Returns:
-        True for same-foot jack, False for alternating footswitch.
+        True for same-foot attribution, False for alternating footswitch.
     """
     if panel in (0, 3):
         return True
-    if delta_beats is not None:
-        return delta_beats <= _FAST_JACK_MAX_BEATS
-    if delta_times is not None:
-        return delta_times <= _FAST_JACK_MAX_SEC
-    return False
+    return _within_repeat_window(
+        delta_beats,
+        delta_times,
+        max_beats=_FAST_JACK_MAX_BEATS,
+        max_sec=_FAST_JACK_MAX_SEC,
+        default_if_untimed=False,
+    )
+
+
+def _is_jack_repeat(
+    panel: int,
+    delta_beats: float | None,
+    delta_times: float | None,
+) -> bool:
+    """Return True when a same-foot repeat is fast enough to count as a jack.
+
+    Outer panels (Left/Right) count as jacks at 8th-note pace or faster
+    (``<= 0.5`` beats or ``<= 0.30`` seconds when beats are absent); slower
+    repeats are tracked separately as slow repeats rather than jacks. Center
+    panels (Down/Up) count as jacks only at 16th-note pace or faster
+    (``<= 0.25`` beats or ``<= 0.15`` seconds).
+
+    Args:
+        panel: Panel index in ``0..3``.
+        delta_beats: Beat gap since the previous single step, or ``None``.
+        delta_times: Time gap in seconds since the previous single step, or ``None``.
+
+    Returns:
+        True if the repeat qualifies as a jack, False otherwise.
+    """
+    if panel in (0, 3):
+        return _within_repeat_window(
+            delta_beats,
+            delta_times,
+            max_beats=_OUTER_JACK_MAX_BEATS,
+            max_sec=_OUTER_JACK_MAX_SEC,
+            default_if_untimed=True,
+        )
+    return _within_repeat_window(
+        delta_beats,
+        delta_times,
+        max_beats=_FAST_JACK_MAX_BEATS,
+        max_sec=_FAST_JACK_MAX_SEC,
+        default_if_untimed=False,
+    )
 
 
 def _choose_single_foot(
@@ -207,7 +265,7 @@ def analyze_choreography(
 
     Returns:
         Dictionary with step counts and rates for doublesteps, footswitches,
-        jacks, crossovers, candles, jumps, and hands.
+        jacks, slow outer-panel repeats, crossovers, candles, jumps, and hands.
     """
     codes = _as_valid_codes(arrow_codes)
     n_steps = int(codes.shape[0])
@@ -224,6 +282,7 @@ def analyze_choreography(
             "n_doublesteps": 0,
             "n_footswitches": 0,
             "n_jacks": 0,
+            "n_slow_repeats": 0,
             "n_crossovers": 0,
             "n_candles": 0,
             "n_jumps": 0,
@@ -231,6 +290,7 @@ def analyze_choreography(
             "doublestep_rate": 0.0,
             "footswitch_rate": 0.0,
             "jack_rate": 0.0,
+            "slow_repeat_rate": 0.0,
             "crossover_rate": 0.0,
             "candle_rate": 0.0,
             "jump_rate": 0.0,
@@ -252,6 +312,7 @@ def analyze_choreography(
     n_doublesteps = 0
     n_footswitches = 0
     n_jacks = 0
+    n_slow_repeats = 0
     n_crossovers = 0
     n_candles = 0
     n_jumps = 0
@@ -300,7 +361,10 @@ def analyze_choreography(
             n_single_transitions += 1
             if chosen == last_foot:
                 if panel == prev_panel:
-                    n_jacks += 1
+                    if _is_jack_repeat(panel, delta_beats, delta_times):
+                        n_jacks += 1
+                    else:
+                        n_slow_repeats += 1
                 else:
                     n_doublesteps += 1
             elif panel == prev_panel:
@@ -332,6 +396,7 @@ def analyze_choreography(
         "n_doublesteps": n_doublesteps,
         "n_footswitches": n_footswitches,
         "n_jacks": n_jacks,
+        "n_slow_repeats": n_slow_repeats,
         "n_crossovers": n_crossovers,
         "n_candles": n_candles,
         "n_jumps": n_jumps,
@@ -343,6 +408,9 @@ def analyze_choreography(
         if n_single_transitions > 0
         else 0.0,
         "jack_rate": float(n_jacks / n_single_transitions)
+        if n_single_transitions > 0
+        else 0.0,
+        "slow_repeat_rate": float(n_slow_repeats / n_single_transitions)
         if n_single_transitions > 0
         else 0.0,
         "crossover_rate": float(n_crossovers / n_single_steps)

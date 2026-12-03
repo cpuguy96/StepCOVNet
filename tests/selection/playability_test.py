@@ -94,9 +94,51 @@ class PlayabilityTest(unittest.TestCase):
         )
         self.assertEqual(times_jack["n_jacks"], 1)
 
-        # No timing provided -> center repeat defaults to footswitch.
+        # No timing provided -> center repeat defaults to footswitch, outer repeat to jack.
         untimed_fs = playability.analyze_choreography([_code(up=1), _code(up=1)])
         self.assertEqual(untimed_fs["n_footswitches"], 1)
+        untimed_outer = playability.analyze_choreography([_code(left=1), _code(left=1)])
+        self.assertEqual(untimed_outer["n_jacks"], 1)
+        self.assertEqual(untimed_outer["n_slow_repeats"], 0)
+
+    def test_slow_outer_panel_repeats_excluded_from_jacks(self) -> None:
+        # Quarter-note Left->Left and Right->Right repeats (1.0 beat apart) stay
+        # on the same foot naturally, so they are slow repeats rather than jacks.
+        slow_codes = [
+            _code(left=1),
+            _code(left=1),
+            _code(right=1),
+            _code(right=1),
+        ]
+        slow_res = playability.analyze_choreography(
+            slow_codes, beats=[0.0, 1.0, 2.0, 3.0]
+        )
+        self.assertEqual(slow_res["n_jacks"], 0)
+        self.assertEqual(slow_res["jack_rate"], 0.0)
+        self.assertEqual(slow_res["n_slow_repeats"], 2)
+        self.assertAlmostEqual(float(slow_res["slow_repeat_rate"]), 2.0 / 3.0)
+        self.assertEqual(slow_res["n_doublesteps"], 0)
+        self.assertEqual(slow_res["n_footswitches"], 0)
+
+        # Fast outer repeats (0.5 beat on Left, 0.25 beat on Right) still count as jacks.
+        fast_res = playability.analyze_choreography(
+            slow_codes, beats=[0.0, 0.5, 1.5, 1.75]
+        )
+        self.assertEqual(fast_res["n_jacks"], 2)
+        self.assertEqual(fast_res["n_slow_repeats"], 0)
+
+        # Times-only fallback: 0.5s outer repeat is slow; 0.25s outer repeat is a jack.
+        slow_sec = playability.analyze_choreography(
+            [_code(left=1), _code(left=1)], times=[0.0, 0.5]
+        )
+        self.assertEqual(slow_sec["n_jacks"], 0)
+        self.assertEqual(slow_sec["n_slow_repeats"], 1)
+
+        fast_sec = playability.analyze_choreography(
+            [_code(right=1), _code(right=1)], times=[0.0, 0.25]
+        )
+        self.assertEqual(fast_sec["n_jacks"], 1)
+        self.assertEqual(fast_sec["n_slow_repeats"], 0)
 
     def test_hold_duration_distribution_and_edge_cases(self) -> None:
         codes = [
@@ -157,6 +199,8 @@ class PlayabilityTest(unittest.TestCase):
         empty = playability.analyze_choreography([])
         self.assertEqual(empty["n_steps"], 0)
         self.assertEqual(empty["doublestep_rate"], 0.0)
+        self.assertEqual(empty["n_slow_repeats"], 0)
+        self.assertEqual(empty["slow_repeat_rate"], 0.0)
         empty_holds = playability.compute_hold_duration_distribution([])
         self.assertEqual(empty_holds["steps"]["count"], 0)
 
@@ -293,6 +337,186 @@ class PlayabilityTest(unittest.TestCase):
             playability.analyze_choreography([1, 2], beats=[0.0])
         with self.assertRaises(ValueError):
             playability.compute_note_confusion([1], [1, 2])
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("torch") is not None,
+        "torch required for stepcovnet.selection.evaluation",
+    )
+    def test_short_hold_chain_guard_blocks_mini_hold_loops_and_preserves_normal_holds(
+        self,
+    ) -> None:
+        import torch
+
+        from stepcovnet import metrics
+        from stepcovnet.selection import config as sel_config
+        from stepcovnet.selection import datasets as sel_datasets
+        from stepcovnet.selection import evaluation
+
+        base = np.zeros((sel_constants.N_ARROW_CLASSES,), dtype=np.float32)
+        penalty = 3.0
+
+        # 1. Active <=0.5b hold penalizes immediate hold-release+hold-start handoffs
+        # while leaving clean hold releases intact.
+        out_handoff = evaluation._apply_short_hold_chain_guard(
+            base,
+            generated=[_code(up=2)],
+            beats=np.array([0.0, 0.5], dtype=np.float64),
+            t_idx=1,
+            holding=np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32),
+            penalty=penalty,
+        )
+        self.assertAlmostEqual(
+            float(out_handoff[_code(up=3, right=2)] - base[_code(up=3, right=2)]),
+            -penalty,
+        )
+        self.assertAlmostEqual(
+            float(out_handoff[_code(up=3, right=1)] - base[_code(up=3, right=1)]),
+            0.0,
+        )
+        self.assertAlmostEqual(
+            float(out_handoff[_code(up=3)] - base[_code(up=3)]),
+            0.0,
+        )
+
+        # 2. Normal >=1.0b hold leaves all 256 logits completely unchanged.
+        out_normal_active = evaluation._apply_short_hold_chain_guard(
+            base,
+            generated=[_code(up=2)],
+            beats=np.array([0.0, 1.0], dtype=np.float64),
+            t_idx=1,
+            holding=np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32),
+            penalty=penalty,
+        )
+        np.testing.assert_array_equal(out_normal_active, base)
+        out_normal_done = evaluation._apply_short_hold_chain_guard(
+            base,
+            generated=[_code(up=2), _code(up=3)],
+            beats=np.array([0.0, 1.0, 1.5], dtype=np.float64),
+            t_idx=2,
+            holding=np.zeros((sel_constants.N_PANELS,), dtype=np.float32),
+            penalty=penalty,
+        )
+        np.testing.assert_array_equal(out_normal_done, base)
+
+        # 3. Escalating penalty across 3 consecutive <=0.5b holds damps all hold-starts.
+        chain_gen = [
+            _code(up=2),
+            _code(up=3, right=2),
+            _code(down=2, right=3),
+            _code(down=3),
+        ]
+        out_chain = evaluation._apply_short_hold_chain_guard(
+            base,
+            generated=chain_gen,
+            beats=np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+            t_idx=4,
+            holding=np.zeros((sel_constants.N_PANELS,), dtype=np.float32),
+            penalty=penalty,
+        )
+        self.assertAlmostEqual(
+            float(out_chain[_code(left=2)] - base[_code(left=2)]),
+            -3.0 * penalty,
+        )
+        self.assertAlmostEqual(
+            float(out_chain[_code(left=1)] - base[_code(left=1)]),
+            0.0,
+        )
+
+        # 4. Penalty <= 0 disables guard completely.
+        out_disabled = evaluation._apply_short_hold_chain_guard(
+            base,
+            generated=[_code(up=2)],
+            beats=np.array([0.0, 0.5], dtype=np.float64),
+            t_idx=1,
+            holding=np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32),
+            penalty=0.0,
+        )
+        np.testing.assert_array_equal(out_disabled, base)
+
+        # 5. End-to-end greedy decoding breaks a synthetic 0.5b mini-hold loop.
+        class _MiniHoldLoopDdcModel(torch.nn.Module):
+            def forward(self, prev_t, aux_t, hidden=None):  # noqa: ARG002
+                logits = torch.full(
+                    (prev_t.shape[0], prev_t.shape[1], sel_constants.N_ARROW_CLASSES),
+                    -10.0,
+                    dtype=torch.float32,
+                    device=prev_t.device,
+                )
+                # Strongly prefer a cyclic 0.5b Up<->Down hold handoff if unguarded,
+                # with initial up=2 (1.5) above left=1 (1.0) so handoffs beat both.
+                logits[:, :, _code(up=2)] = 1.5
+                logits[:, :, _code(up=3, down=2)] = 2.0
+                logits[:, :, _code(down=3, up=2)] = 2.0
+                logits[:, :, _code(up=3)] = 0.5
+                logits[:, :, _code(down=3)] = 0.5
+                logits[:, :, _code(left=1)] = 1.0
+                return {"logits": logits, "hidden": None}
+
+        n_steps = 16
+        beats_half = np.arange(n_steps, dtype=np.float64) * 0.5
+        chart = sel_datasets.SelectionChart(
+            song_key="hold_loop",
+            difficulty="hard",
+            meter=9,
+            bpm=120.0,
+            density=2.0,
+            times_sec=beats_half * 0.5,
+            beats=beats_half,
+            arrow_codes=np.zeros((n_steps,), dtype=np.int64),
+            delta_beat_prev=np.full((n_steps,), 0.5, dtype=np.float32),
+            delta_beat_next=np.full((n_steps,), 0.5, dtype=np.float32),
+            beat_phase=np.mod(beats_half, 1.0).astype(np.float32),
+            hold_states=np.zeros((n_steps, sel_constants.N_PANELS), dtype=np.float32),
+            audio_path="",
+            panel_recency=np.ones((n_steps, sel_constants.N_PANELS), dtype=np.float32),
+        )
+        exp = sel_config.SelectionExperimentConfig(
+            dataset=sel_config.SelectionDatasetConfig(
+                training_index_path="unused",
+                audio_feature_type=sel_constants.AUDIO_TYPE_NONE,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+            ),
+            model=sel_config.SelectionModelConfig(
+                model_type=sel_constants.MODEL_TYPE_DDC
+            ),
+            run=sel_config.SelectionRunConfig(),
+        )
+        mdl = _MiniHoldLoopDdcModel()
+        unguarded = evaluation.generate_chart_autoregressive(
+            mdl,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=True,
+            enforce_validity=True,
+            hold_chain_penalty=0.0,
+        )
+        guarded = evaluation.generate_chart_autoregressive(
+            mdl,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=True,
+            enforce_validity=True,
+            hold_chain_penalty=evaluation.DEFAULT_HOLD_CHAIN_PENALTY,
+        )
+        unguarded_hs = int(np.sum(sel_constants.ARROW_TO_DIGITS[unguarded] == 2))
+        guarded_hs = int(np.sum(sel_constants.ARROW_TO_DIGITS[guarded] == 2))
+        unguarded_dur = playability.compute_hold_duration_distribution(
+            unguarded, beats=beats_half
+        )
+        guarded_dur = playability.compute_hold_duration_distribution(
+            guarded, beats=beats_half
+        )
+        viol_g, _, _ = metrics.compute_chart_validity_violations(guarded)
+        self.assertEqual(viol_g, 0)
+        self.assertGreaterEqual(unguarded_hs, 10)
+        self.assertGreaterEqual(int(unguarded_dur["beats"]["buckets"]["<=0.5"]), 10)
+        self.assertLess(guarded_hs, unguarded_hs)
+        self.assertEqual(int(guarded_dur["beats"]["buckets"]["<=0.5"]), 0)
 
 
 if __name__ == "__main__":
