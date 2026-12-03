@@ -532,6 +532,35 @@ class ItgptEvaluationTest(unittest.TestCase):
         self.assertIsNotNone(he)
         self.assertFalse(np.allclose(preds[0], preds[1], atol=1e-4))
 
+    def test_predict_charts_largest_bucket_first_preserves_order(self) -> None:
+        short_chart = _mert_grounding_chart(n_beats=6)
+        long_chart = dataclasses.replace(
+            _mert_grounding_chart(n_beats=70),
+            song_key="bundle/long_song",
+        )
+        seen_seq_lens: list[int] = []
+
+        class _SeqLenRecordingModel(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                b, seq_len = inputs["audio"].shape[:2]
+                seen_seq_lens.append(int(seq_len))
+                return torch.zeros((b, seq_len, constants.N_SLOTS), dtype=torch.float32)
+
+        mdl = _SeqLenRecordingModel()
+        preds, _, _ = evaluation.predict_charts_slots_and_holds(
+            mdl,
+            [short_chart, long_chart],
+            max_beats=128,
+            device=torch.device("cpu"),
+            batch_size=4,
+        )
+        self.assertEqual(seen_seq_lens, [128, 64])
+        self.assertEqual([p.shape[0] for p in preds], [6, 70])
+
 
 if __name__ == "__main__":
     unittest.main()

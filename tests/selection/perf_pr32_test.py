@@ -299,6 +299,69 @@ class PerfPr32Test(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 audit_train_log_perf.audit_train_log_perf(root / "missing.log")
 
+            # First val_slot_f1 epoch (e.g. eval_slot_f1_every=2) compile warmup passes
+            # when later eval epochs confirm steady val <= gpu, yet still warns if >180s
+            # or if steady val remains slower than gpu.
+            first_eval_compile_log = root / "first_eval_compile" / "train.log"
+            first_eval_compile_log.parent.mkdir(parents=True, exist_ok=True)
+            first_eval_compile_log.write_text(
+                "\n".join(
+                    [
+                        "[ep 001/004] loss=1.00000 val_loss=0.20907 lr=1.00e-04 (367.62s data=0.03s gpu=321.97s val=45.59s)",
+                        "[ep 002/004] loss=0.63990 val_loss=0.23301 val_slot_f1=0.6692(0.7071) lr=2.20e-04 (89.51s data=0.03s gpu=35.43s val=54.04s)",
+                        "[ep 003/004] loss=0.53988 val_loss=0.21348 lr=2.19e-04 (37.10s data=0.03s gpu=35.64s val=1.42s)",
+                        "[ep 004/004] loss=0.40532 val_loss=0.19183 val_slot_f1=0.7341(0.7415) lr=2.18e-04 (40.01s data=0.03s gpu=35.73s val=4.23s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rep_first_eval = audit_train_log_perf.audit_train_log_perf(
+                first_eval_compile_log
+            )
+            self.assertEqual(rep_first_eval["status"], "PASS")
+            self.assertEqual(rep_first_eval["val_gt_gpu_epochs"], [])
+
+            huge_first_eval_log = root / "huge_first_eval" / "train.log"
+            huge_first_eval_log.parent.mkdir(parents=True, exist_ok=True)
+            huge_first_eval_log.write_text(
+                "\n".join(
+                    [
+                        "[ep 001/004] loss=1.00000 val_loss=0.20907 lr=1.00e-04 (367.62s data=0.03s gpu=321.97s val=45.59s)",
+                        "[ep 002/004] loss=0.63990 val_loss=0.23301 val_slot_f1=0.6692(0.7071) lr=2.20e-04 (255.00s data=0.03s gpu=35.00s val=219.97s)",
+                        "[ep 004/004] loss=0.40532 val_loss=0.19183 val_slot_f1=0.7341(0.7415) lr=2.18e-04 (40.01s data=0.03s gpu=35.73s val=4.23s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rep_huge = audit_train_log_perf.audit_train_log_perf(huge_first_eval_log)
+            self.assertEqual(rep_huge["status"], "WARN")
+            self.assertTrue(
+                any(
+                    r.startswith("first_slot_f1_val>180s(") for r in rep_huge["reasons"]
+                )
+            )
+
+            persistent_slow_eval_log = root / "persistent_slow_eval" / "train.log"
+            persistent_slow_eval_log.parent.mkdir(parents=True, exist_ok=True)
+            persistent_slow_eval_log.write_text(
+                "\n".join(
+                    [
+                        "[ep 001/004] loss=1.00000 val_loss=0.20907 lr=1.00e-04 (120.0s data=0.03s gpu=100.0s val=19.97s)",
+                        "[ep 002/004] loss=0.63990 val_loss=0.23301 val_slot_f1=0.6692(0.7071) lr=2.20e-04 (85.00s data=0.03s gpu=35.00s val=49.97s)",
+                        "[ep 004/004] loss=0.40532 val_loss=0.19183 val_slot_f1=0.7341(0.7415) lr=2.18e-04 (80.00s data=0.03s gpu=35.00s val=44.97s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rep_slow = audit_train_log_perf.audit_train_log_perf(
+                persistent_slow_eval_log
+            )
+            self.assertEqual(rep_slow["status"], "WARN")
+            self.assertEqual(rep_slow["val_gt_gpu_epochs"], [2, 4])
+
     def test_dynamo_explain_zero_unexpected_recompile_limit(self) -> None:
         if not hasattr(torch, "_dynamo"):
             self.skipTest("torch._dynamo unavailable")

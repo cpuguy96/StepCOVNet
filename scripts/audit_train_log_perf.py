@@ -67,18 +67,31 @@ def audit_train_log_perf(
     recompile_hits = len(_RECOMPILE_RE.findall(text))
     eager_fallbacks = len(_EAGER_FALLBACK_RE.findall(text))
 
-    parsed_epochs: list[tuple[int, float, float, float, float]] = []
+    parsed_epochs: list[tuple[int, float, float, float, float, bool]] = []
     for match in _EPOCH_TIMING_RE.finditer(text):
         ep_num = int(match.group(1))
         ep_total = float(match.group(3))
         data_s = float(match.group(4))
         gpu_s = float(match.group(5))
         val_s = float(match.group(6))
-        parsed_epochs.append((ep_num, ep_total, data_s, gpu_s, val_s))
+        has_slot_f1 = "val_slot_f1=" in match.group(0)
+        parsed_epochs.append((ep_num, ep_total, data_s, gpu_s, val_s, has_slot_f1))
 
     ep1_rows = [row for row in parsed_epochs if row[0] == 1]
     ep1_gpu_s = float(ep1_rows[0][3]) if ep1_rows else 0.0
     ep1_val_s = float(ep1_rows[0][4]) if ep1_rows else 0.0
+
+    slot_f1_epochs = [row[0] for row in parsed_epochs if row[5]]
+    first_slot_f1_ep = min(slot_f1_epochs) if slot_f1_epochs else None
+    has_steady_slot_f1_recovery = bool(
+        first_slot_f1_ep is not None
+        and first_slot_f1_ep >= 2
+        and any(
+            row[5] and row[0] > first_slot_f1_ep and row[4] <= row[3]
+            for row in parsed_epochs
+        )
+    )
+    first_slot_f1_val_s = 0.0
 
     steady = [row for row in parsed_epochs if row[0] >= 2]
     val_gt_gpu_epochs: list[int] = []
@@ -87,12 +100,18 @@ def audit_train_log_perf(
     steady_val: list[float] = []
     max_data_ratio = 0.0
 
-    for ep_num, ep_total, data_s, gpu_s, val_s in steady:
+    for ep_num, ep_total, data_s, gpu_s, val_s, _has_slot_f1 in steady:
         steady_gpu.append(gpu_s)
         if val_s > 0.0:
             steady_val.append(val_s)
             if val_s > gpu_s:
-                val_gt_gpu_epochs.append(ep_num)
+                # When eval_slot_f1_every >= 2, the first val_slot_f1 epoch runs initial
+                # full-val Inductor/XLA compilation; exempt val>gpu only when later
+                # val_slot_f1 epochs prove steady val <= gpu (still bounded by ep1_val).
+                if has_steady_slot_f1_recovery and ep_num == first_slot_f1_ep:
+                    first_slot_f1_val_s = val_s
+                else:
+                    val_gt_gpu_epochs.append(ep_num)
         if ep_total > 0.0:
             ratio = data_s / ep_total
             if ratio > max_data_ratio:
@@ -108,6 +127,11 @@ def audit_train_log_perf(
     if ep1_rows and ep1_val_s > float(ep1_val_threshold_s):
         reasons.append(
             f"ep1_val>{int(round(float(ep1_val_threshold_s)))}s({ep1_val_s:.1f}s)"
+        )
+    if has_steady_slot_f1_recovery and first_slot_f1_val_s > float(ep1_val_threshold_s):
+        reasons.append(
+            f"first_slot_f1_val>{int(round(float(ep1_val_threshold_s)))}s"
+            f"({first_slot_f1_val_s:.1f}s)"
         )
     if ep1_rows and ep1_gpu_s > float(ep1_gpu_threshold_s):
         reasons.append(

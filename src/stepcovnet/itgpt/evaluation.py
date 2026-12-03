@@ -393,7 +393,10 @@ def predict_charts_slots_and_holds(
     model.eval()
     try:
         with torch.no_grad():
-            for (padded_len, _has_act), bucket_indices in buckets.items():
+            # Score largest padded-length buckets first to warm peak allocator/compile caches.
+            for (padded_len, _has_act), bucket_indices in sorted(
+                buckets.items(), key=lambda kv: kv[0], reverse=True
+            ):
                 for start in range(0, len(bucket_indices), eff_bs):
                     chunk_indices = bucket_indices[start : start + eff_bs]
                     chunk_charts = [charts[i] for i in chunk_indices]
