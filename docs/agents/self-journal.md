@@ -42,6 +42,17 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261203-01: Enforce active live mid-run performance & health watchdog across swarm lanes
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-03 11:18:04                                                                                                                 |
+| **Category**     | mistake                                                                                                                             |
+| **Summary**      | Parked passively on `swarm_wait` while Wave-1 `exp-tpu` (`248s/ep`, `val_loss` climbing `0.162 -> 0.201` at `0.769`) and `exp-t4` (`169s/ep` w/ `data=109s/ep` missing `fb15298` SSD cache) wasted compute until the user flagged them. |
+| **Artifact**     | [.agents/skills/autoresearch/SKILL.md](../../.agents/skills/autoresearch/SKILL.md) (`Skill section`)                               |
+| **Action taken** | Added the Live Mid-Run Performance & Health Watchdog (inspect live `train.log` at Ep 2–3 and every 10–15 min across active lanes, abort dominated/overfitting runs, hot-resume slow runs onto perf PRs when saving >10 min, dispatch `coder-perf` mid-run), backed by `beh-autoresearch-live-midrun-perf-watch`. |
+| **Related**      | `autoresearch`, `beh-autoresearch-live-midrun-perf-watch`, `fb15298`                                                                |
+
 ### JRN-20261202-04: Persist Stage-2 → Stage-1 carryover playbook in `itgpt-onset.md`
 
 | Field            | Value                                                                                                                               |
