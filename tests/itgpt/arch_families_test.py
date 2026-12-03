@@ -581,7 +581,7 @@ class ArchFamiliesTest(unittest.TestCase):
             self.assertEqual(y_comp.dtype, torch.float16)
             self.assertTrue(torch.isfinite(y_comp).all())
 
-            # Full Stage1BiGLAConformer at T=1024 (L=24576) in fp16 autocast.
+            # Full Stage1BiGLAConformer at T=1024 (L=24576) fwd+bwd in fp16 autocast.
             bigla = (
                 arch_families.Stage1BiGLAConformer(
                     d_model=256,
@@ -594,18 +594,20 @@ class ArchFamiliesTest(unittest.TestCase):
                     hold_event_head=True,
                 )
                 .cuda()
-                .eval()
+                .train()
             )
             inp_1024 = _make_inputs(batch_size=1, n_beats=1024, feature_dim=32)
             inp_1024_gpu = {k: v.cuda() for k, v in inp_1024.items()}
-            with (
-                torch.no_grad(),
-                torch.amp.autocast("cuda", dtype=torch.float16),
-            ):
-                probs, hs, he = bigla.forward_with_hold_probs(inp_1024_gpu)
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                logits, aux = bigla.forward_with_aux(inp_1024_gpu)
+                assert aux is not None
+                loss = (
+                    logits.sum()
+                    + aux["beat_active_logit"].sum()
+                    + aux["hold_start_logits"].sum()
+                )
+            loss.backward()
             torch.cuda.synchronize()
-            self.assertEqual(tuple(probs.shape), (1, 1024, constants.N_SLOTS))
-            self.assertTrue(torch.isfinite(probs).all())
-            assert hs is not None and he is not None
-            self.assertTrue(torch.isfinite(hs).all())
-            self.assertTrue(torch.isfinite(he).all())
+            self.assertEqual(tuple(logits.shape), (1, 1024, constants.N_SLOTS))
+            self.assertTrue(torch.isfinite(logits).all())
+            self.assertTrue(torch.isfinite(loss))

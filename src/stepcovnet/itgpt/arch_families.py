@@ -69,9 +69,10 @@ def _depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
     """Run depthwise ``Conv1d`` safely on CUDA ``float16`` long sequences.
 
     PyTorch/cuDNN ``float16`` depthwise ``Conv1d`` can raise
-    ``cudaErrorIllegalAddress`` on long sub-beat sequences (``L >= 16752``).
-    Disabling cuDNN in eager CUDA ``float16`` mode or executing in ``float32``
-    under ``torch.compile`` avoids the cuDNN kernel bug without graph breaks.
+    ``cudaErrorIllegalAddress`` during forward or backward on long sub-beat
+    sequences (``L >= 16752``). Running ``nn_func.conv1d`` in ``float32`` with
+    CUDA autocast disabled works uniformly for both eager and ``torch.compile``
+    (forward and backward) without graph breaks.
 
     Args:
         conv: Depthwise ``nn.Conv1d`` module.
@@ -81,9 +82,9 @@ def _depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
         Convolved tensor with the same dtype as ``x``.
     """
     if x.is_cuda and x.dtype == torch.float16:
-        if torch.compiler.is_compiling():
+        with torch.amp.autocast(device_type="cuda", enabled=False):
             bias = conv.bias.float() if conv.bias is not None else None
-            return nn_func.conv1d(
+            out = nn_func.conv1d(
                 x.float(),
                 conv.weight.float(),
                 bias,
@@ -91,9 +92,8 @@ def _depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
                 padding=conv.padding,  # type: ignore[arg-type]
                 dilation=conv.dilation,  # type: ignore[arg-type]
                 groups=conv.groups,
-            ).to(x.dtype)
-        with torch.backends.cudnn.flags(enabled=False):
-            return conv(x)
+            )
+        return out.to(x.dtype)
     return conv(x)
 
 
