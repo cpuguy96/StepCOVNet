@@ -57,11 +57,11 @@ jobs:
           OPENBLAS_NUM_THREADS: "1"
         run: |
           # Run full test suite in parallel across workers (including slow tests);
-          # only Python 3.13 uploads coverage.xml to Codacy, so skip coverage on 3.14.
-          if [[ "${{ matrix.python-version }}" == "3.13" ]]; then
-            pytest -n auto tests/ --cov-report=term --cov-report=xml --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
+          # Python 3.14 supports branch coverage via PEP 669 sysmon and uploads coverage.xml to Codacy, so skip coverage on 3.13.
+          if [[ "${{ matrix.python-version }}" == "3.14" ]]; then
+            pytest -n auto --dist=worksteal tests/ --cov-report=term --cov-report=xml --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
           else
-            pytest -n auto --no-cov tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
+            pytest -n auto --dist=worksteal --no-cov tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
           fi
 
       - name: Emit Unit Test Failure Annotations
@@ -78,7 +78,7 @@ jobs:
         run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/nbmake-junit.xml"
 
       - name: Send coverage to Codacy
-        if: matrix.python-version == '3.13'
+        if: matrix.python-version == '3.14'
         continue-on-error: true
         env:
           CODACY_PROJECT_TOKEN: ${{ secrets.CODACY_PROJECT_TOKEN }}

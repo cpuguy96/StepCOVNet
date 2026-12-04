@@ -6,6 +6,7 @@ import ast
 import functools
 import os
 import pathlib
+import posixpath
 import re
 import shlex
 import subprocess
@@ -84,6 +85,29 @@ _BACKTICK_REPO_PATH_RE = re.compile(
 _SCRIPT_CMD_RE = re.compile(
     r"(?:python3?|venv[/\\]Scripts[/\\]python\.exe)\s+(scripts/[A-Za-z0-9_]+\.py)(.*)"
 )
+
+
+@functools.cache
+def _repo_files_rel_posix() -> frozenset[str]:
+    """Return cached repo-relative POSIX paths for tracked and untracked files."""
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            cwd=REPO_ROOT,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return frozenset(
+                line.strip().replace("\\", "/")
+                for line in proc.stdout.splitlines()
+                if line.strip()
+            )
+    except OSError:
+        pass
+    return frozenset()
 
 
 @functools.cache
@@ -311,10 +335,12 @@ def _iter_script_invocations(md_text: str) -> list[tuple[str, list[str]]]:
 def test_living_markdown_relative_links_and_anchors() -> None:
     """Verify every relative link and heading anchor in living docs resolves."""
     failures: list[str] = []
-    exists_cache: dict[pathlib.Path, bool] = {}
-    is_file_cache: dict[pathlib.Path, bool] = {}
+    known_files = _repo_files_rel_posix()
+    exists_cache: dict[str, bool] = {}
+    is_file_cache: dict[str, bool] = {}
     for md_path in _living_markdown_files():
         rel_src = md_path.relative_to(REPO_ROOT).as_posix()
+        rel_src_dir = posixpath.dirname(rel_src)
         text = _FENCED_BLOCK_RE.sub("", _read_md_text(md_path))
         for match in _MARKDOWN_LINK_RE.finditer(text):
             target = match.group(2).strip()
@@ -324,27 +350,41 @@ def test_living_markdown_relative_links_and_anchors() -> None:
                 continue
             if "#" in target:
                 path_part, anchor = target.split("#", 1)
-                dest = (
-                    (md_path.parent / path_part).resolve()
-                    if path_part
-                    else md_path.resolve()
-                )
             else:
-                dest = (md_path.parent / target).resolve()
-                anchor = ""
+                path_part, anchor = target, ""
 
-            dest_exists = exists_cache.get(dest)
-            if dest_exists is None:
-                dest_exists = dest.exists()
-                exists_cache[dest] = dest_exists
+            target_rel = (
+                posixpath.normpath(posixpath.join(rel_src_dir, path_part))
+                if path_part
+                else rel_src
+            )
+            in_index = not target_rel.startswith("..") and target_rel in known_files
+            norm_fs = os.path.normpath(
+                str(md_path.parent / path_part) if path_part else str(md_path)
+            )
+
+            if in_index:
+                dest_exists = True
+                dest_is_file = True
+            else:
+                dest_exists = exists_cache.get(norm_fs)
+                if dest_exists is None:
+                    dest_exists = pathlib.Path(norm_fs).exists()
+                    exists_cache[norm_fs] = dest_exists
+                dest_is_file = False
+
             if not dest_exists:
                 failures.append(f"{rel_src}: broken link -> {target}")
-            elif anchor and dest.suffix == ".md":
-                dest_is_file = is_file_cache.get(dest)
-                if dest_is_file is None:
-                    dest_is_file = dest.is_file()
-                    is_file_cache[dest] = dest_is_file
-                if dest_is_file and anchor.lower() not in _heading_anchors(dest):
+            elif anchor and norm_fs.endswith(".md"):
+                if not dest_is_file:
+                    cached_file = is_file_cache.get(norm_fs)
+                    if cached_file is None:
+                        cached_file = pathlib.Path(norm_fs).is_file()
+                        is_file_cache[norm_fs] = cached_file
+                    dest_is_file = cached_file
+                if dest_is_file and anchor.lower() not in _heading_anchors(
+                    pathlib.Path(norm_fs)
+                ):
                     failures.append(f"{rel_src}: missing heading anchor -> {target}")
 
     assert not failures, "Broken links or heading anchors:\n" + "\n".join(failures)
@@ -353,6 +393,7 @@ def test_living_markdown_relative_links_and_anchors() -> None:
 def test_living_markdown_backticked_repo_paths_exist() -> None:
     """Verify every backticked repo path reference in living docs exists on disk."""
     missing: list[str] = []
+    known_files = _repo_files_rel_posix()
     exists_cache: dict[str, bool] = {}
     for md_path in _living_markdown_files():
         rel_src = md_path.relative_to(REPO_ROOT).as_posix()
@@ -363,6 +404,8 @@ def test_living_markdown_backticked_repo_paths_exist() -> None:
             if candidate in seen or candidate in _TEMPLATE_PATHS or "..." in candidate:
                 continue
             seen.add(candidate)
+            if candidate in known_files:
+                continue
             ok = exists_cache.get(candidate)
             if ok is None:
                 ok = (REPO_ROOT / candidate).exists()
@@ -450,42 +493,60 @@ def test_sharded_docs_grouped_by_date_and_archive_links_valid() -> None:
         (REPO_ROOT / "docs" / "research" / "notes", "NOTE"),
         (REPO_ROOT / "docs" / "agents" / "journal", "JRN"),
     )
+    known_files = _repo_files_rel_posix()
     errors: list[str] = []
 
     for sharded_dir, kind in sharded_roots:
         assert sharded_dir.is_dir(), f"Missing sharded directory: {sharded_dir}"
+        sharded_rel_posix = sharded_dir.relative_to(REPO_ROOT).as_posix()
 
-        for root_md in sorted(sharded_dir.glob("*.md")):
-            if root_md.name != "INDEX_ARCHIVE.md":
+        root_mds: list[str] = []
+        nested_rels: list[tuple[str, ...]] = []
+        known_sharded: set[str] = set()
+        for dirpath, dirnames, filenames in os.walk(sharded_dir):
+            dirnames.sort()
+            rel_dir = os.path.relpath(dirpath, sharded_dir).replace("\\", "/")
+            for fname in sorted(filenames):
+                if rel_dir == ".":
+                    known_sharded.add(fname)
+                    if fname.endswith(".md"):
+                        root_mds.append(fname)
+                else:
+                    rel_posix = f"{rel_dir}/{fname}"
+                    known_sharded.add(rel_posix)
+                    if fname.endswith(".md"):
+                        nested_rels.append(tuple(rel_posix.split("/")))
+
+        for root_name in root_mds:
+            if root_name != "INDEX_ARCHIVE.md":
                 errors.append(
-                    f"{root_md.relative_to(REPO_ROOT).as_posix()}: unexpected root markdown file"
+                    f"{sharded_rel_posix}/{root_name}: unexpected root markdown file"
                 )
 
-        for md_path in sorted(sharded_dir.rglob("*.md")):
-            if md_path.parent == sharded_dir:
-                continue
-            rel = md_path.relative_to(sharded_dir)
-            if len(rel.parts) != 2:
+        for parts in nested_rels:
+            rel_posix = "/".join(parts)
+            if len(parts) != 2:
                 errors.append(
-                    f"{md_path.relative_to(REPO_ROOT).as_posix()}: expected <YYYY-MM-DD>/<file>.md"
+                    f"{sharded_rel_posix}/{rel_posix}: expected <YYYY-MM-DD>/<file>.md"
                 )
                 continue
-            date_dir, filename = rel.parts
+            date_dir, filename = parts
             match = entry_re.match(filename)
             if match is None or match.group(1) != kind:
                 errors.append(
-                    f"{md_path.relative_to(REPO_ROOT).as_posix()}: invalid {kind} filename"
+                    f"{sharded_rel_posix}/{rel_posix}: invalid {kind} filename"
                 )
                 continue
             expected_dir = f"{match.group(2)}-{match.group(3)}-{match.group(4)}"
             if date_dir != expected_dir:
                 errors.append(
-                    f"{md_path.relative_to(REPO_ROOT).as_posix()}: expected folder {expected_dir}"
+                    f"{sharded_rel_posix}/{rel_posix}: expected folder {expected_dir}"
                 )
 
         archive_path = sharded_dir / "INDEX_ARCHIVE.md"
         assert archive_path.is_file(), f"Missing archive index: {archive_path}"
         archive_text = _FENCED_BLOCK_RE.sub("", _read_md_text(archive_path))
+        ext_file_cache: dict[str, bool] = {}
         for link_match in _MARKDOWN_LINK_RE.finditer(archive_text):
             target = link_match.group(2).strip()
             if target.startswith(("http://", "https://", "mailto:", "file://", "#")):
@@ -496,9 +557,25 @@ def test_sharded_docs_grouped_by_date_and_archive_links_valid() -> None:
                 path_part,
             ):
                 continue
-            if not (archive_path.parent / path_part).resolve().is_file():
+            norm_target = posixpath.normpath(path_part)
+            if not norm_target.startswith(".."):
+                ok = norm_target in known_sharded
+            else:
+                repo_rel = posixpath.normpath(
+                    posixpath.join(sharded_rel_posix, path_part)
+                )
+                if not repo_rel.startswith("..") and repo_rel in known_files:
+                    ok = True
+                else:
+                    ok = ext_file_cache.get(norm_target)
+                    if ok is None:
+                        ok = pathlib.Path(
+                            os.path.normpath(str(archive_path.parent / path_part))
+                        ).is_file()
+                        ext_file_cache[norm_target] = ok
+            if not ok:
                 errors.append(
-                    f"{archive_path.relative_to(REPO_ROOT).as_posix()}: broken link -> {target}"
+                    f"{sharded_rel_posix}/INDEX_ARCHIVE.md: broken link -> {target}"
                 )
 
     assert not errors, "Sharded doc layout errors:\n" + "\n".join(errors)

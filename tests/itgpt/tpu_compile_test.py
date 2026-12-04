@@ -340,21 +340,21 @@ def test_bigla_conformer_transient_novelty_and_loss_fullgraph_compile() -> None:
     torch.manual_seed(19)
     model = arch_families.build_arch_model(
         arch_families.ARCH_BIGLA_CONFORMER,
-        d_model=32,
+        d_model=16,
         n_heads=2,
         n_layers=2,
-        cnn_hidden=8,
-        cond_dim=16,
+        cnn_hidden=4,
+        cond_dim=8,
         dropout_rate=0.0,
         drop_path_rate=0.0,
-        gla_chunk_size=16,
+        gla_chunk_size=4,
         conformer_interval=2,
         feature_dim=16,
         use_audio_context=True,
         use_transient_stream=True,
         use_acoustic_novelty=True,
         use_subbeat_skip=True,
-        d_skip=16,
+        d_skip=8,
         subbeat_skip_multiscale=True,
         subbeat_skip_film=True,
         beat_aux_head=True,
@@ -377,15 +377,15 @@ def test_bigla_conformer_transient_novelty_and_loss_fullgraph_compile() -> None:
     )
 
     inputs = {
-        "audio": torch.randn(1, 16, 24, 16),
-        "transient": torch.randn(1, 16, 24, 32),
+        "audio": torch.randn(1, 8, 24, 16),
+        "transient": torch.randn(1, 8, 24, 32),
         "bpm": torch.full((1, 1), 130.0),
         "difficulty": torch.full((1, 1), 10.0),
-        "beat_mask": torch.ones(1, 16),
+        "beat_mask": torch.ones(1, 8),
     }
-    targets = torch.zeros(1, 16, constants.N_SLOTS)
+    targets = torch.zeros(1, 8, constants.N_SLOTS)
     targets[0, 0, 0] = 1.0
-    mask = torch.ones(1, 16)
+    mask = torch.ones(1, 8)
 
     def _full_forward_and_loss(
         inp: dict[str, torch.Tensor],
@@ -430,30 +430,25 @@ def test_bigla_conformer_transient_novelty_and_loss_fullgraph_compile() -> None:
         criterion._soft_ece_centers_2d,
     )
     torch._dynamo.reset()
-    explain_full = torch._dynamo.explain(_full_forward_and_loss)(
-        inputs,
-        targets,
-        mask,
-        criterion._grid_weights_3d,
-        criterion._slot_pos_weights_3d,
-        criterion._dice_slot_mask_3d,
-        criterion._soft_ece_centers_2d,
-    )
-    assert explain_full.graph_count == 1
-    assert explain_full.break_reasons == []
-
-    torch._dynamo.reset()
-    compiled_fn = torch.compile(_full_forward_and_loss, backend="eager", fullgraph=True)
-    comp_val = compiled_fn(
-        inputs,
-        targets,
-        mask,
-        criterion._grid_weights_3d,
-        criterion._slot_pos_weights_3d,
-        criterion._dice_slot_mask_3d,
-        criterion._soft_ece_centers_2d,
-    )
-    torch.testing.assert_close(comp_val, eager_val, atol=1e-5, rtol=1e-5)
+    torch._dynamo.utils.counters.clear()
+    try:
+        compiled_fn = torch.compile(
+            _full_forward_and_loss, backend="eager", fullgraph=True
+        )
+        comp_val = compiled_fn(
+            inputs,
+            targets,
+            mask,
+            criterion._grid_weights_3d,
+            criterion._slot_pos_weights_3d,
+            criterion._dice_slot_mask_3d,
+            criterion._soft_ece_centers_2d,
+        )
+        assert int(torch._dynamo.utils.counters["stats"]["unique_graphs"]) == 1
+        assert len(torch._dynamo.utils.counters["graph_break"]) == 0
+        torch.testing.assert_close(comp_val, eager_val, atol=1e-5, rtol=1e-5)
+    finally:
+        torch._dynamo.reset()
 
 
 def test_tpu_clip_opt_ema_kernels_fullgraph_compile_and_parity() -> None:

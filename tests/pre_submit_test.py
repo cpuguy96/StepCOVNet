@@ -224,6 +224,38 @@ class PreSubmitTest(unittest.TestCase):
             ],
         )
 
+        seen_cmds.clear()
+        with (
+            mock.patch.object(pre_submit, "_has_module", return_value=True),
+            mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
+        ):
+            pre_submit.main(
+                [
+                    "--skip-install",
+                    "--skip-ruff",
+                    "--skip-pyright",
+                    "--skip-nbmake",
+                    "--skip-test-diff-check",
+                    "--no-cov",
+                    "--python",
+                    "/usr/bin/python3",
+                ]
+            )
+        self.assertEqual(len(seen_cmds), 1)
+        self.assertEqual(
+            seen_cmds[0],
+            [
+                "/usr/bin/python3",
+                "-m",
+                "pytest",
+                "-n",
+                "auto",
+                "--dist=worksteal",
+                "tests/",
+                "--no-cov",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

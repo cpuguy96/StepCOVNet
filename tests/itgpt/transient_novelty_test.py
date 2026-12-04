@@ -428,8 +428,8 @@ def test_all_stage1_families_transient_and_novelty_invariance(arch: str) -> None
     assert enh.transient_stem.res_scale.grad is not None
 
 
-def test_trainer_config_builder_and_compile_fullgraph() -> None:
-    """Verify build_model_from_config wiring, legacy guard, and fullgraph torch.compile."""
+def test_trainer_config_builder_rejects_legacy_transient_stream() -> None:
+    """Verify legacy itgpt rejects use_transient_stream=True."""
     legacy_exp = config.ItgptExperimentConfig(
         dataset=config.ItgptDatasetConfig(
             training_index_path="idx.json",
@@ -444,43 +444,52 @@ def test_trainer_config_builder_and_compile_fullgraph() -> None:
     with pytest.raises(ValueError, match="use_transient_stream"):
         trainers.build_model(legacy_exp, feature_dim=16)
 
-    for arch in (
+
+@pytest.mark.parametrize(
+    "arch",
+    [
         arch_families.ARCH_UNET_DELTANET,
         arch_families.ARCH_DELTANET_CONFORMER,
-    ):
-        exp = config.ItgptExperimentConfig(
-            dataset=config.ItgptDatasetConfig(
-                training_index_path="idx.json",
-                audio_feature_type=ddcl_constants.AUDIO_FEATURE_MERT,
-                n_frames_per_beat=24,
-                transient_cache_suffix=ddcl_constants.TRANSIENT_CACHE_SUFFIX,
-            ),
-            model=config.ItgptModelConfig(
-                model_arch=arch,
-                d_model=32,
-                n_heads=2,
-                n_enc_layers=2,
-                cnn_hidden=8,
-                dropout_rate=0.0,
-                use_audio_context=True,
-                use_transient_stream=True,
-                use_acoustic_novelty=True,
-            ),
-        )
-        model = trainers.build_model(exp, feature_dim=16)
-        assert model.use_transient_stream is True
-        assert model.use_acoustic_novelty is True
-        model.eval()
+    ],
+)
+def test_trainer_config_builder_and_compile_fullgraph(arch: str) -> None:
+    """Verify build_model_from_config wiring and fullgraph torch.compile."""
+    exp = config.ItgptExperimentConfig(
+        dataset=config.ItgptDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=ddcl_constants.AUDIO_FEATURE_MERT,
+            n_frames_per_beat=24,
+            transient_cache_suffix=ddcl_constants.TRANSIENT_CACHE_SUFFIX,
+        ),
+        model=config.ItgptModelConfig(
+            model_arch=arch,
+            d_model=32,
+            n_heads=2,
+            n_enc_layers=2,
+            cnn_hidden=8,
+            dropout_rate=0.0,
+            use_audio_context=True,
+            use_transient_stream=True,
+            use_acoustic_novelty=True,
+        ),
+    )
+    model = trainers.build_model(exp, feature_dim=16)
+    assert model.use_transient_stream is True
+    assert model.use_acoustic_novelty is True
+    model.eval()
 
+    inputs = {
+        "audio": torch.randn(1, 16, 24, 16),
+        "transient": torch.randn(1, 16, 24, 32),
+        "bpm": torch.full((1, 1), 120.0),
+        "difficulty": torch.full((1, 1), 8.0),
+        "beat_mask": torch.ones(1, 16),
+    }
+    try:
         compiled = torch.compile(model, backend="eager", fullgraph=True)
-        inputs = {
-            "audio": torch.randn(1, 16, 24, 16),
-            "transient": torch.randn(1, 16, 24, 32),
-            "bpm": torch.full((1, 1), 120.0),
-            "difficulty": torch.full((1, 1), 8.0),
-            "beat_mask": torch.ones(1, 16),
-        }
         with torch.no_grad():
             eager_out = model(inputs)
             comp_out = compiled(inputs)
         assert torch.allclose(eager_out, comp_out, atol=1e-5, rtol=1e-5)
+    finally:
+        torch._dynamo.reset()

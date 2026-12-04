@@ -431,7 +431,33 @@ def test_all_six_families_spectral48_silence_invariance_and_slot_resolution(
 def test_all_six_families_spectral48_compile_fullgraph(arch: str) -> None:
     """All 6 modern families compile with fullgraph=True on 48-slot inputs."""
     torch.manual_seed(0)
-    kwargs = _small_arch_kwargs(arch)
+    kwargs = dict(_small_arch_kwargs(arch))
+    kwargs["cnn_hidden"] = 4
+    kwargs["cond_dim"] = 8
+    kwargs["n_layers"] = 2
+    if arch == arch_families.ARCH_UNET_DELTANET:
+        kwargs.update(
+            {
+                "d_sub24": 8,
+                "d_sub6": 12,
+                "d_beat": 16,
+                "conformer_interval": 2,
+                "gla_chunk_size": 4,
+            }
+        )
+    else:
+        kwargs["d_model"] = 16
+        kwargs["d_skip"] = 8
+        if arch in (
+            arch_families.ARCH_STAGE1_AXIAL_2D,
+            arch_families.ARCH_DELTANET_CONFORMER,
+            arch_families.ARCH_BIGLA_CONFORMER,
+        ):
+            kwargs["conformer_interval"] = 2
+            kwargs["gla_chunk_size"] = 4
+        elif arch == arch_families.ARCH_STAGE1_SELECTIVE_SSM:
+            kwargs["ssm_d_state"] = 4
+            kwargs["ssm_chunk_size"] = 4
     model = arch_families.build_arch_model(
         arch,
         use_transient_stream=True,
@@ -439,18 +465,21 @@ def test_all_six_families_spectral48_compile_fullgraph(arch: str) -> None:
         **kwargs,
     )
     model.eval()
-    compiled = torch.compile(model, backend="eager", fullgraph=True)
     inputs = {
-        "audio": torch.randn(1, 16, 24, 16),
-        "transient": torch.randn(1, 16, 48, 32),
+        "audio": torch.randn(1, 8, 24, 16),
+        "transient": torch.randn(1, 8, 48, 32),
         "bpm": torch.full((1, 1), 120.0),
         "difficulty": torch.full((1, 1), 8.0),
-        "beat_mask": torch.ones(1, 16),
+        "beat_mask": torch.ones(1, 8),
     }
-    with torch.no_grad():
-        eager_out = model(inputs)
-        comp_out = compiled(inputs)
-    assert torch.allclose(eager_out, comp_out, atol=1e-5, rtol=1e-5)
+    try:
+        compiled = torch.compile(model, backend="eager", fullgraph=True)
+        with torch.no_grad():
+            eager_out = model(inputs)
+            comp_out = compiled(inputs)
+        assert torch.allclose(eager_out, comp_out, atol=1e-5, rtol=1e-5)
+    finally:
+        torch._dynamo.reset()
 
 
 def test_legacy_transient_checkpoint_load_placement_model_backwards_compat(

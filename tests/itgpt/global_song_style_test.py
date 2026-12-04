@@ -227,7 +227,33 @@ def test_refiner_fullgraph_compile_and_two_step_grad_flow() -> None:
 def test_modern_six_families_global_song_style_contract(arch: str) -> None:
     """All 6 modern families wire GlobalSongStyleRefiner cleanly with exact invariance."""
     torch.manual_seed(42)
-    kwargs = _small_kwargs(arch)
+    kwargs = dict(_small_kwargs(arch))
+    kwargs["cnn_hidden"] = 4
+    kwargs["cond_dim"] = 8
+    kwargs["n_layers"] = 2
+    if arch == arch_families.ARCH_UNET_DELTANET:
+        kwargs.update(
+            {
+                "d_sub24": 8,
+                "d_sub6": 12,
+                "d_beat": 16,
+                "conformer_interval": 2,
+                "gla_chunk_size": 4,
+            }
+        )
+    else:
+        kwargs["d_model"] = 16
+        kwargs["d_skip"] = 8
+        if arch in (
+            arch_families.ARCH_DELTANET_CONFORMER,
+            arch_families.ARCH_BIGLA_CONFORMER,
+            arch_families.ARCH_STAGE1_AXIAL_2D,
+        ):
+            kwargs["conformer_interval"] = 2
+            kwargs["gla_chunk_size"] = 4
+        elif arch == arch_families.ARCH_STAGE1_SELECTIVE_SSM:
+            kwargs["ssm_d_state"] = 4
+            kwargs["ssm_chunk_size"] = 4
 
     base = arch_families.build_arch_model(arch, **kwargs)
     assert base.global_style_refiner is None
@@ -253,7 +279,7 @@ def test_modern_six_families_global_song_style_contract(arch: str) -> None:
     assert rebuilt.model_config() == cfg
 
     styled.eval()
-    bsz, t_real, t_pad = 1, 12, 20
+    bsz, t_real, t_pad = 1, 8, 16
     zeros_in = {
         "audio": torch.zeros(bsz, t_real, 24, 16),
         "bpm": torch.full((bsz, 1), 132.0),
@@ -301,14 +327,17 @@ def test_modern_six_families_global_song_style_contract(arch: str) -> None:
     )
 
     # Fullgraph torch.compile succeeds.
-    torch._dynamo.reset()
-    compiled_fn = torch.compile(
-        styled.forward_with_aux, backend="eager", fullgraph=True
-    )
-    with torch.no_grad():
-        c_final, c_aux = compiled_fn(in_short)
-    assert c_aux is not None and "draft_slot_logits" in c_aux
-    torch.testing.assert_close(c_final, s_final, atol=1e-5, rtol=1e-5)
+    try:
+        torch._dynamo.reset()
+        compiled_fn = torch.compile(
+            styled.forward_with_aux, backend="eager", fullgraph=True
+        )
+        with torch.no_grad():
+            c_final, c_aux = compiled_fn(in_short)
+        assert c_aux is not None and "draft_slot_logits" in c_aux
+        torch.testing.assert_close(c_final, s_final, atol=1e-5, rtol=1e-5)
+    finally:
+        torch._dynamo.reset()
 
 
 def test_config_and_trainer_warmstart_and_tpu_full_step() -> None:

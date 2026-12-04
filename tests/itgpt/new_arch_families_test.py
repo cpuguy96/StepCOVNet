@@ -306,6 +306,14 @@ def test_tail_padding_invariance_gradients_bf16_and_fullgraph_compile(
         arch,
         **_small_kwargs(
             arch,
+            d_model=16,
+            n_heads=2,
+            n_layers=2,
+            **(
+                {"conformer_interval": 2, "gla_chunk_size": 4}
+                if arch == arch_families.ARCH_STAGE1_AXIAL_2D
+                else {"ssm_d_state": 4, "ssm_chunk_size": 4}
+            ),
             use_audio_context=True,
             use_transient_stream=True,
             use_acoustic_novelty=True,
@@ -436,21 +444,22 @@ def test_tail_padding_invariance_gradients_bf16_and_fullgraph_compile(
         torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None
     )
 
+    inp_comp = _make_inputs(batch_size=1, n_beats=8, feature_dim=16)
     try:
         model.eval()
         compiled_eval = torch.compile(
             model.forward_with_aux, backend="eager", fullgraph=True
         )
         with torch.no_grad():
-            eager_out, _ = model.forward_with_aux(inp_tr)
-            comp_out, _ = compiled_eval(inp_tr)
+            eager_out, _ = model.forward_with_aux(inp_comp)
+            comp_out, _ = compiled_eval(inp_comp)
         torch.testing.assert_close(comp_out, eager_out, atol=1e-5, rtol=1e-5)
 
         model.train()
         compiled_train = torch.compile(
             model.forward_with_aux, backend="eager", fullgraph=True
         )
-        tr_out, _ = compiled_train(inp_tr)
+        tr_out, _ = compiled_train(inp_comp)
         model.zero_grad(set_to_none=True)
         tr_out.square().mean().backward()
         assert all(

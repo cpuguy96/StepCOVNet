@@ -229,7 +229,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--no-cov",
         action="store_true",
-        help="Pass --no-cov to pytest (faster iteration and matches Python 3.14 CI).",
+        help="Pass --no-cov to pytest (faster iteration and matches Python 3.13 CI).",
     )
     parser.add_argument(
         "--allow-gpu",
@@ -330,7 +330,7 @@ def main(argv: list[str] | None = None) -> None:
         test_targets = list(args.tests) if args.tests else ["tests/"]
         pytest_cmd = [str(python), "-m", "pytest"]
         if has_xdist and not args.tests:
-            pytest_cmd.extend(["-n", "auto"])
+            pytest_cmd.extend(["-n", "auto", "--dist=worksteal"])
         elif not has_xdist and not args.tests:
             print(
                 "[warn] pytest-xdist not installed; running single-process (install pytest-xdist for CI -n auto parity).",

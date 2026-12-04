@@ -362,7 +362,24 @@ class PerfPr32Test(unittest.TestCase):
             self.assertEqual(rep_slow["status"], "WARN")
             self.assertEqual(rep_slow["val_gt_gpu_epochs"], [2, 4])
 
-    def test_dynamo_explain_zero_unexpected_recompile_limit(self) -> None:
+    @contextlib.contextmanager
+    def _capture_dynamo_logs(self):
+        dynamo_log = logging.getLogger("torch._dynamo")
+        records: list[str] = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record.getMessage())
+
+        handler = _Capture()
+        dynamo_log.addHandler(handler)
+        try:
+            yield records
+        finally:
+            dynamo_log.removeHandler(handler)
+            torch._dynamo.reset()
+
+    def test_ddcl_dynamo_zero_unexpected_recompile_limit(self) -> None:
         if not hasattr(torch, "_dynamo"):
             self.skipTest("torch._dynamo unavailable")
 
@@ -391,37 +408,7 @@ class PerfPr32Test(unittest.TestCase):
             "return_future": True,
             "target_steps": k_tgt,
         }
-        k4_gla_cfg = _build_small_k4_gla_cfg()
-        k4_gla_mdl = models.build_selection_model(k4_gla_cfg)
-        self.assertIsInstance(k4_gla_mdl, gla_model.K4StreamGlaSelectionModel)
-        k4_gla_mdl.eval()
-        seq_len = 8
-        gla_inputs = (
-            torch.randint(1, constants.VOCAB_SIZE, (b, seq_len)),
-            torch.randn(b, seq_len, k4_gla_mdl.aux_dim),
-        )
-        gla_kw = {
-            "step_audio": torch.randn(b, seq_len, 2, 16),
-            "valid_mask": torch.ones((b, seq_len), dtype=torch.bool),
-            "motif_cand_feats": torch.randn(
-                b, seq_len, k_m, constants.MOTIF_V3_CAND_PLUS_DIM
-            ),
-            "motif_cand_targets": torch.randint(
-                0, constants.VOCAB_SIZE, (b, seq_len, k_m, 4)
-            ),
-            "motif_cand_valid": torch.ones((b, seq_len, k_m), dtype=torch.bool),
-        }
-        dynamo_log = logging.getLogger("torch._dynamo")
-        records: list[str] = []
-
-        class _Capture(logging.Handler):
-            def emit(self, record: logging.LogRecord) -> None:
-                records.append(record.getMessage())
-
-        handler = _Capture()
-        dynamo_log.addHandler(handler)
-        try:
-            # 1) DDCL: single compile+run pass checks expected RNN breaks and no recompile_limit.
+        with self._capture_dynamo_logs() as records:
             torch._dynamo.reset()
             torch._dynamo.utils.counters.clear()
             compiled_ddcl = torch.compile(ddcl_mdl, backend="eager", dynamic=True)
@@ -440,8 +427,34 @@ class PerfPr32Test(unittest.TestCase):
                     or ("step_unsupported" in reason_txt),
                     f"Unexpected DDCL dynamo graph break: {reason_txt}",
                 )
+        self.assertFalse(any("recompile_limit" in msg for msg in records))
 
-            # 2) K4-GLA: fullgraph=True compile+run pass guarantees 0 graph breaks.
+    def test_k4_gla_dynamo_fullgraph_zero_graph_breaks(self) -> None:
+        if not hasattr(torch, "_dynamo"):
+            self.skipTest("torch._dynamo unavailable")
+
+        torch.manual_seed(13)
+        b, seq_len, k_m = 1, 8, 2
+        k4_gla_cfg = _build_small_k4_gla_cfg()
+        k4_gla_mdl = models.build_selection_model(k4_gla_cfg)
+        self.assertIsInstance(k4_gla_mdl, gla_model.K4StreamGlaSelectionModel)
+        k4_gla_mdl.eval()
+        gla_inputs = (
+            torch.randint(1, constants.VOCAB_SIZE, (b, seq_len)),
+            torch.randn(b, seq_len, k4_gla_mdl.aux_dim),
+        )
+        gla_kw = {
+            "step_audio": torch.randn(b, seq_len, 2, 16),
+            "valid_mask": torch.ones((b, seq_len), dtype=torch.bool),
+            "motif_cand_feats": torch.randn(
+                b, seq_len, k_m, constants.MOTIF_V3_CAND_PLUS_DIM
+            ),
+            "motif_cand_targets": torch.randint(
+                0, constants.VOCAB_SIZE, (b, seq_len, k_m, 4)
+            ),
+            "motif_cand_valid": torch.ones((b, seq_len, k_m), dtype=torch.bool),
+        }
+        with self._capture_dynamo_logs() as records:
             torch._dynamo.reset()
             torch._dynamo.utils.counters.clear()
             compiled_gla = torch.compile(
@@ -455,8 +468,6 @@ class PerfPr32Test(unittest.TestCase):
                 int(torch._dynamo.utils.counters["stats"]["unique_graphs"]), 1
             )
             self.assertEqual(len(torch._dynamo.utils.counters["graph_break"]), 0)
-        finally:
-            dynamo_log.removeHandler(handler)
         self.assertFalse(any("recompile_limit" in msg for msg in records))
 
 
