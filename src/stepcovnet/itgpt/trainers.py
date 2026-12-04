@@ -658,11 +658,14 @@ def build_model(
         constants.MODEL_ARCH_DELTANET_CONFORMER,
         constants.MODEL_ARCH_UNET_BIGLA,
         constants.MODEL_ARCH_UNET_DELTANET,
+        constants.MODEL_ARCH_STAGE1_AXIAL_2D,
+        constants.MODEL_ARCH_STAGE1_SELECTIVE_SSM,
     ):
         raise ValueError(
             "self_cond_prob / self_cond_mask_top_ratio > 0 is only supported for "
             "'itgpt_v2', 'bigla_conformer', 'deltanet_conformer', 'unet_bigla', "
-            f"and 'unet_deltanet', got {arch!r}"
+            "'unet_deltanet', 'stage1_axial_2d', and 'stage1_selective_ssm', "
+            f"got {arch!r}"
         )
     if arch == constants.MODEL_ARCH_ITGPT:
         if (
@@ -674,7 +677,8 @@ def build_model(
                 "use_audio_context / use_transient_stream / use_acoustic_novelty "
                 "are not supported for legacy model_arch='itgpt'; set model_arch to "
                 "'itgpt_v2', 'subbeat_unet_bigru', 'conformer', 'bigla_conformer', "
-                "'deltanet_conformer', 'unet_bigla', or 'unet_deltanet'"
+                "'deltanet_conformer', 'unet_bigla', 'unet_deltanet', "
+                "'stage1_axial_2d', or 'stage1_selective_ssm'"
             )
         if (
             int(m_cfg.beat_vocab_size) > 0
@@ -765,6 +769,43 @@ def build_model(
             drop_path_rate=m_cfg.drop_path_rate,
             conformer_interval=m_cfg.conformer_interval,
             gla_chunk_size=int(m_cfg.gla_chunk_size),
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            **arch_common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_STAGE1_AXIAL_2D:
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
+            conformer_interval=m_cfg.conformer_interval,
+            gla_chunk_size=int(m_cfg.gla_chunk_size),
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            **arch_common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_STAGE1_SELECTIVE_SSM:
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
+            ssm_d_state=int(m_cfg.ssm_d_state),
+            ssm_expand=int(m_cfg.ssm_expand),
+            ssm_chunk_size=int(m_cfg.ssm_chunk_size),
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
             self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),

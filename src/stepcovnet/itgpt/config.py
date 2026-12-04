@@ -164,7 +164,8 @@ class ItgptModelConfig(_DataclassConfigMixin):
             so ``hold_end`` can condition on neighboring beats.
         model_arch: Stage-1 model family (``"itgpt"``, ``"itgpt_v2"``,
             ``"subbeat_unet_bigru"``, ``"conformer"``, ``"bigla_conformer"``,
-            ``"deltanet_conformer"``, ``"unet_bigla"``, ``"unet_deltanet"``).
+            ``"deltanet_conformer"``, ``"unet_bigla"``, ``"unet_deltanet"``,
+            ``"stage1_axial_2d"``, ``"stage1_selective_ssm"``).
         use_audio_context: If True, fuse on-the-fly song-level self-similarity,
             motif, and flux context (supported for all non-legacy
             ``arch_families`` models).
@@ -178,21 +179,29 @@ class ItgptModelConfig(_DataclassConfigMixin):
             ``arch_families`` models (``False`` disables with zero extra params).
         use_subbeat_skip: If True (default), enable the ``24 -> 48``
             cross-conditioned sub-beat skip head on ``itgpt_v2``,
-            ``conformer``, ``bigla_conformer``, and ``deltanet_conformer``.
+            ``conformer``, ``bigla_conformer``, ``deltanet_conformer``,
+            ``stage1_axial_2d``, and ``stage1_selective_ssm``.
         drop_path_rate: Stochastic depth maximum drop rate in ``[0, 1)`` for
             ``itgpt_v2``, ``conformer``, ``bigla_conformer``,
-            ``deltanet_conformer``, ``unet_bigla``, and ``unet_deltanet``.
+            ``deltanet_conformer``, ``unet_bigla``, ``unet_deltanet``,
+            ``stage1_axial_2d``, and ``stage1_selective_ssm``.
         use_rope: If True (default), enable rotary positional embeddings in
             ``itgpt_v2`` ``level6`` blocks.
         use_abs_pos: If True, retain learnable absolute positional embeddings in
             ``itgpt_v2``.
         conformer_interval: Insert a RoPE-Conformer block every ``k`` layers in
-            ``bigla_conformer``, ``deltanet_conformer``, ``unet_bigla``, and
-            ``unet_deltanet`` (``0`` for pure bidirectional recurrence).
+            ``bigla_conformer``, ``deltanet_conformer``, ``unet_bigla``,
+            ``unet_deltanet``, and ``stage1_axial_2d`` (``0`` for pure
+            bidirectional recurrence).
         gla_chunk_size: Intra-chunk block size for
             :class:`ChunkedGatedLinearAttention` / :class:`ChunkedGatedDeltaNet`
-            (default ``16`` for BiGLA, ``32`` for ``deltanet_conformer`` and
-            ``unet_deltanet``).
+            (default ``16`` for BiGLA, ``32`` for ``deltanet_conformer``,
+            ``unet_deltanet``, and ``stage1_axial_2d``).
+        ssm_d_state: Diagonal state dimension per channel for
+            ``stage1_selective_ssm``.
+        ssm_expand: Inner channel expansion factor for ``stage1_selective_ssm``.
+        ssm_chunk_size: Associative scan chunk size for
+            ``stage1_selective_ssm``.
         n_bigru_layers: Stacked bidirectional GRU layers for
             ``subbeat_unet_bigru``.
         gru_hidden: Per-direction BiGRU hidden size for ``subbeat_unet_bigru``
@@ -200,8 +209,9 @@ class ItgptModelConfig(_DataclassConfigMixin):
         chunk_phase_aug_max_shift: Max left-shift in beats applied randomly to
             hier-encoder inputs during training on ``itgpt_v2`` (0 disables).
         subbeat_skip_dim: Channel width ``d_skip`` of ``_SubBeatSkipHead`` on
-            ``itgpt_v2``, ``conformer``, ``bigla_conformer``, and
-            ``deltanet_conformer``.
+            ``itgpt_v2``, ``conformer``, ``bigla_conformer``,
+            ``deltanet_conformer``, ``stage1_axial_2d``, and
+            ``stage1_selective_ssm``.
         subbeat_skip_multiscale: Whether ``_SubBeatSkipHead`` combines dilated
             and standard depthwise convolutions.
         subbeat_skip_film: Whether ``_SubBeatSkipHead`` modulates skip features
@@ -246,6 +256,9 @@ class ItgptModelConfig(_DataclassConfigMixin):
     use_abs_pos: bool = False
     conformer_interval: int = 3
     gla_chunk_size: int = 16
+    ssm_d_state: int = 16
+    ssm_expand: int = 2
+    ssm_chunk_size: int = 16
     n_bigru_layers: int = 3
     gru_hidden: int = 160
     chunk_phase_aug_max_shift: int = 0
@@ -278,6 +291,9 @@ class ItgptModelConfig(_DataclassConfigMixin):
         _serde.require_in_range("drop_path_rate", self.drop_path_rate, 0.0, 1.0)
         _serde.require_ge("conformer_interval", self.conformer_interval, 0)
         _serde.require_ge("gla_chunk_size", self.gla_chunk_size, 1)
+        _serde.require_ge("ssm_d_state", self.ssm_d_state, 1)
+        _serde.require_ge("ssm_expand", self.ssm_expand, 1)
+        _serde.require_ge("ssm_chunk_size", self.ssm_chunk_size, 1)
         _serde.require_ge("n_bigru_layers", self.n_bigru_layers, 1)
         _serde.require_ge("gru_hidden", self.gru_hidden, 2)
         _serde.require_ge(
@@ -316,6 +332,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
             in (
                 constants.MODEL_ARCH_DELTANET_CONFORMER,
                 constants.MODEL_ARCH_UNET_DELTANET,
+                constants.MODEL_ARCH_STAGE1_AXIAL_2D,
             )
             and "gla_chunk_size" not in raw
         ):

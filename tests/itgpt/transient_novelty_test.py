@@ -298,6 +298,8 @@ def test_extract_acoustic_novelty_properties_and_compile() -> None:
         arch_families.ARCH_DELTANET_CONFORMER,
         arch_families.ARCH_UNET_BIGLA,
         arch_families.ARCH_UNET_DELTANET,
+        arch_families.ARCH_STAGE1_AXIAL_2D,
+        arch_families.ARCH_STAGE1_SELECTIVE_SSM,
     ],
 )
 def test_all_stage1_families_transient_and_novelty_invariance(arch: str) -> None:
