@@ -210,7 +210,11 @@ Do **not** stop because a pre-seeded experiment list finished while `now < deadl
 ### Live-truth resume & Handoff Packet
 
 - **No separate session state file:** On compaction or resume (*continue autoresearch*), orient directly from live disk truth (`docs/research/EXPERIMENT_LOG.md`, `scripts/itgpt_scoreboard.py`, `bash scripts/colab_worktree.sh list`, `colab sessions`).
-- **Termination Handoff Packet:** At stop, report: (1) current champion commit/config + metrics, (2) top-3 causal findings from this session, (3) remaining open hypotheses ranked by measured headroom, and (4) confirmed `0` active Colab VMs (or active local jobs).
+- **Mandatory Before vs. After Scorecard:** Every mid-run checkpoint summary and final **Termination Handoff Packet** MUST include a **Before vs. After Scorecard** covering **both**:
+  1. **Model & Pipeline Quality** (`Baseline` vs. `Best 1x Solo`, `1x Solo + Cal`, `<=8`-Shard OOF Ensemble, and E2E raw-audio `.sm` quality, with exact `Δ`s), and
+  2. **Autoresearch & Swarm Behavior** (weighted token burn `eq/hr`, `calls/hr`, `avgCtx`, watcher share, lane polling count, `EXP`/`NOTE` throughput, `audit_train_log_perf.py` pass rate, and active VM count).
+  For `itgpt-onset`, generate both tables in one command via `scripts/compare_autoresearch_run.py --out-md _tmp/s1_forensics/before_after_scorecard.md --out-json _tmp/s1_forensics/before_after_scorecard.json`.
+- **Termination Handoff Packet:** At stop, report: (1) current champion commit/config + metrics, (2) full **Before vs. After Scorecard** (Model + Autoresearch Behavior), (3) top-3 causal findings from this session, (4) remaining open hypotheses ranked by measured headroom, and (5) confirmed `0` active Colab VMs (or active local jobs).
 
 ## Gotchas (all profiles)
 

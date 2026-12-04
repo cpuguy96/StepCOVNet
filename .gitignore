@@ -240,6 +240,7 @@ scripts/*
 !scripts/audit_agent_brain.py
 !scripts/audit_swarm_burn.py
 !scripts/audit_train_log_perf.py
+!scripts/compare_autoresearch_run.py
 !scripts/eval_agent_setup.py
 !scripts/run_agent_eval.py
 !scripts/project_status.py
