@@ -1127,6 +1127,9 @@ def train_placement(
     beat_vocab_focal_gamma = float(experiment.run.beat_vocab_focal_gamma)
     beat_trans_upweight = float(experiment.run.beat_transition_upweight)
     beat_repeat_kl_weight = float(experiment.run.beat_repeat_kl_weight)
+    timing_kernel_dice_weight = float(experiment.run.timing_kernel_dice_weight)
+    timing_emd_loss_weight = float(experiment.run.timing_emd_loss_weight)
+    timing_peak_sharpness_weight = float(experiment.run.timing_peak_sharpness_weight)
     if beat_trans_weight > 0.0 and not (
         experiment.model.beat_transition_head
         and int(experiment.model.beat_vocab_size) > 0
@@ -1474,6 +1477,28 @@ def train_placement(
                 temperature=kd_temperature,
                 grid_weights=eff_grid_w,
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+            )
+        if timing_kernel_dice_weight > 0.0:
+            step_loss = (
+                step_loss
+                + timing_kernel_dice_weight
+                * losses.compute_timing_kernel_dice_loss(
+                    logits_x, batch_slots, batch_mask
+                )
+            )
+        if timing_emd_loss_weight > 0.0:
+            step_loss = (
+                step_loss
+                + timing_emd_loss_weight
+                * losses.compute_timing_emd_loss(logits_x, batch_slots, batch_mask)
+            )
+        if timing_peak_sharpness_weight > 0.0:
+            step_loss = (
+                step_loss
+                + timing_peak_sharpness_weight
+                * losses.compute_timing_peak_sharpness_loss(
+                    logits_x, batch_slots, batch_mask
+                )
             )
         return step_loss
 

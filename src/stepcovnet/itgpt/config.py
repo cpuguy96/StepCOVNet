@@ -459,6 +459,13 @@ class ItgptRunConfig(_DataclassConfigMixin):
         beat_repeat_kl_weight: Weight on symmetric KL consistency between
             adjacent ``vocab_probs`` gated by ``beat_transition_logits`` (or
             ground-truth ``y_same``; ``0.0`` disables).
+        timing_kernel_dice_weight: Weight on multi-scale Gaussian-blurred
+            Soft-Dice timing loss over flattened 48-slot streams (``0.0``
+            disables).
+        timing_emd_loss_weight: Weight on quarter-beat 12-slot 1D Earth Mover's
+            Distance timing loss (``0.0`` disables).
+        timing_peak_sharpness_weight: Weight on isolated-peak sharpness margin
+            loss over flattened 48-slot streams (``0.0`` disables).
     """
 
     epoch: int = 8
@@ -514,6 +521,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
     beat_vocab_focal_gamma: float = 0.0
     beat_transition_upweight: float = 0.0
     beat_repeat_kl_weight: float = 0.0
+    timing_kernel_dice_weight: float = 0.0
+    timing_emd_loss_weight: float = 0.0
+    timing_peak_sharpness_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -601,6 +611,13 @@ class ItgptRunConfig(_DataclassConfigMixin):
             "beat_transition_upweight", self.beat_transition_upweight, 0.0
         )
         _serde.require_ge("beat_repeat_kl_weight", self.beat_repeat_kl_weight, 0.0)
+        _serde.require_ge(
+            "timing_kernel_dice_weight", self.timing_kernel_dice_weight, 0.0
+        )
+        _serde.require_ge("timing_emd_loss_weight", self.timing_emd_loss_weight, 0.0)
+        _serde.require_ge(
+            "timing_peak_sharpness_weight", self.timing_peak_sharpness_weight, 0.0
+        )
 
 
 @dataclasses.dataclass
