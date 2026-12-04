@@ -14,7 +14,7 @@ Fast CPU / local-GPU RSI loop for **end-to-end raw-audio beat tracking & onset d
 
 1. Read [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md) § Current phase and recent raw-audio `EXP-…` runs.
 2. Run [eval_raw_audio_onset.py](../../../../scripts/eval_raw_audio_onset.py) on the active baseline checkpoint (reuse existing JSON on disk if unchanged).
-3. Inspect the **worst failing songs and failure modes** (`kokeshi_neko_medley`, `west`, `goin_under`, `isis`, `right_osiris`: BPM drift, octave `0.5×/2×` flicker, `#BPMS` segmentation errors, bar-phase modulo-4 alignment, attack-snap phase offset).
+3. Inspect the **worst failing songs and failure modes** across **both** `fraxtil_orig` (`45v`) **and** `final_data` pure-PAD (`49v`, combined `94v`) (`kokeshi_neko_medley`, `west`, `stay_awake`, `6914_12_1_78`, `3382_09_s_o_m_e_o_n_e_s_p_e_c_i_a_l`, `2378_08_cry_for_you_medium`, `a_rendezvous_with_sleep_paralysis`: BPM drift, octave `0.5×/2×` flicker, `#BPMS` segmentation errors, bar-phase modulo-4 alignment, attack-snap phase offset) — `45v` alone can clear `100%` of Oracle while hiding large `49v` outliers.
 
 ## Iteration loop (Headroom → Mechanism → Test → Multi-Model Check)
 
@@ -28,6 +28,6 @@ Fast CPU / local-GPU RSI loop for **end-to-end raw-audio beat tracking & onset d
      --split val \
      --output logs/eval_raw_audio_<tag>.json
    ```
-   Confirm steady-BPM songs remain `+0.0000`, worst medley/outlier songs improve, and `pytest tests/beat_tracking_test.py` passes.
+   Confirm steady-BPM songs remain `+0.0000`, worst medley/outlier songs across both `45v` and active `final_data` `49v` (`94v`) improve with `0` regressions elsewhere, and `pytest tests/beat_tracking_test.py` passes.
 4. **Log same turn:** Prepend `EXP-…` in [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md) via [research-session-workflow](../../research-session-workflow/SKILL.md).
 5. **Outer meta-loop every 3–5 iterations:** Synthesize structural causal beliefs in `DISCUSSION_NOTES.md`, add missing diagnostics, and promote reusable workflow lessons via [agent-maintenance](../../agent-maintenance/SKILL.md).
