@@ -443,8 +443,13 @@ class _MaskedDilatedConvBlock(nn.Module):
 class _TransientSubBeatEncoder(nn.Module):
     """Depthwise-separable Sub-Beat Conv1D + FiLM encoder for ``inputs["transient"]``.
 
-    Zero-bias projections and ``transient_nz`` masking guarantee exact ``0.0``
-    output modulation whenever ``transient == 0`` or ``~beat_mask``.
+    Supports both 24-frame (``(B, T, 24, 32)``) and beat-phase-synced 48-slot
+    (``(B, T, 48, 32)``) sidecars. For 48-slot inputs, downsamples ``48 -> 24``
+    via an avg/max stride-2 blend into the 24-frame stem AND encodes native
+    48-slot features via a dedicated Depthwise-Separable Conv1D + zero-biased
+    FiLM/residual logit head. Zero-bias projections and ``transient_nz`` masking
+    guarantee exact ``0.0`` output modulation whenever ``transient == 0`` or
+    ``~beat_mask``.
 
     Attributes:
         sub_width: Output channel width matching the 24-frame sub-beat stem.
@@ -481,46 +486,207 @@ class _TransientSubBeatEncoder(nn.Module):
         _init_linear_or_conv(self.res_proj)
         nn.init.zeros_(self.film_proj.weight)
 
+        # Native 48-slot Depthwise-Separable Conv1D + zero-biased FiLM/residual head.
+        self.slot48_in_proj = nn.Linear(self.transient_dim, self.sub_width, bias=False)
+        self.slot48_dw_conv = nn.Conv1d(
+            self.sub_width,
+            self.sub_width,
+            kernel_size=int(kernel_size),
+            padding=int(kernel_size) // 2,
+            groups=self.sub_width,
+            bias=False,
+        )
+        self.slot48_pw_proj = nn.Linear(self.sub_width, self.sub_width, bias=False)
+        self.slot48_norm = transformer.ItgptRmsNorm(self.sub_width)
+        self.slot48_film_proj = nn.Linear(self.sub_width, self.sub_width, bias=False)
+        self.slot48_res_proj = nn.Linear(self.sub_width, self.sub_width, bias=False)
+        self.slot48_logit_head = nn.Linear(self.sub_width, 1, bias=False)
+        _init_linear_or_conv(self.slot48_in_proj)
+        _init_linear_or_conv(self.slot48_dw_conv)
+        _init_linear_or_conv(self.slot48_pw_proj)
+        _init_linear_or_conv(self.slot48_res_proj)
+        nn.init.zeros_(self.slot48_film_proj.weight)
+        nn.init.zeros_(self.slot48_logit_head.weight)
+
+    @staticmethod
+    def _downsample_48_to_24(transient: torch.Tensor) -> torch.Tensor:
+        """Downsample ``(B, T, 48, C)`` to ``(B, T, 24, C)`` via avg/max stride-2."""
+        batch_size, n_beats, _, feat_dim = transient.shape
+        pairs = transient.reshape(
+            batch_size, n_beats, constants.CNN_FRAMES_OUT, 2, feat_dim
+        )
+        return 0.5 * (pairs.mean(dim=3) + pairs.amax(dim=3))
+
+    def _encode_dws_conv(
+        self,
+        transient: torch.Tensor,
+        *,
+        in_proj: nn.Linear,
+        dw_conv: nn.Conv1d,
+        pw_proj: nn.Linear,
+        norm: transformer.ItgptRmsNorm,
+        active_b: torch.Tensor,
+        out_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        """Run masked zero-bias depthwise-separable Conv1D on ``(B, T, F, C)``."""
+        batch_size, n_beats, n_frames, _ = transient.shape
+        active_f = _expand_beat_mask(active_b, n_frames).to(dtype=out_dtype)
+        t_in = in_proj(transient.to(dtype=out_dtype)).reshape(
+            batch_size, n_beats * n_frames, self.sub_width
+        )
+        t_in = t_in * active_f
+        t_conv = _depthwise_conv1d(dw_conv, t_in.transpose(1, 2)).transpose(1, 2)
+        t_conv = t_conv * active_f
+        t_flat = norm(t_in + nn_func.gelu(pw_proj(t_conv))) * active_f
+        return t_flat.reshape(batch_size, n_beats, n_frames, self.sub_width)
+
     def forward(
         self,
         h_sub: torch.Tensor,
         transient: torch.Tensor,
         beat_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Fuse ``(B, T, 24, 32)`` transients into ``(B*T, 24, sub_width)``.
+        """Fuse ``(B, T, 24|48, 32)`` transients into ``(B*T, 24, sub_width)``.
 
         Args:
             h_sub: Sub-beat stem hidden features ``(B * T, 24, sub_width)``.
-            transient: Beat-aligned transient features ``(B, T, 24, 32)``.
+            transient: Beat-aligned transient features ``(B, T, 24|48, 32)``.
             beat_mask: Boolean valid-beat mask ``(B, T)``.
 
         Returns:
             Tuple ``(h_fused, t_feat)`` where ``h_fused`` has shape
             ``(B * T, 24, sub_width)`` and ``t_feat`` has shape
             ``(B, T, 24, sub_width)`` (exact ``0.0`` where ``transient == 0``).
+
+        Raises:
+            ValueError: If ``transient.shape[2]`` is neither 24 nor 48.
         """
-        batch_size, n_beats, n_frames, _ = transient.shape
+        n_frames_in = int(transient.shape[2])
+        if n_frames_in == constants.N_SLOTS:
+            t_24 = self._downsample_48_to_24(transient)
+        elif n_frames_in == constants.CNN_FRAMES_OUT:
+            t_24 = transient
+        else:
+            raise ValueError(f"Expected transient frames 24 or 48, got {n_frames_in}")
+        batch_size, n_beats, n_frames, _ = t_24.shape
         n_rows = batch_size * n_beats
         m_b = beat_mask.to(dtype=torch.bool)
-        t_nz = transient.abs().amax(dim=(-2, -1)) > 0.0
+        t_nz = t_24.abs().amax(dim=(-2, -1)) > 0.0
         active_b = m_b & t_nz
-        active_f = _expand_beat_mask(active_b, n_frames).to(dtype=h_sub.dtype)
         m_sub = _expand_beat_mask(m_b, 1).reshape(n_rows, 1, 1).to(dtype=h_sub.dtype)
         active_row = active_b.reshape(n_rows, 1, 1).to(dtype=h_sub.dtype)
 
-        t_in = self.in_proj(transient.to(dtype=h_sub.dtype)).reshape(
-            batch_size, n_beats * n_frames, self.sub_width
+        t_feat = self._encode_dws_conv(
+            t_24,
+            in_proj=self.in_proj,
+            dw_conv=self.dw_conv,
+            pw_proj=self.pw_proj,
+            norm=self.norm,
+            active_b=active_b,
+            out_dtype=h_sub.dtype,
         )
-        t_in = t_in * active_f
-        t_conv = _depthwise_conv1d(self.dw_conv, t_in.transpose(1, 2)).transpose(1, 2)
-        t_conv = t_conv * active_f
-        t_flat = self.norm(t_in + nn_func.gelu(self.pw_proj(t_conv))) * active_f
-        t_rows = t_flat.reshape(n_rows, n_frames, self.sub_width) * active_row
+        t_rows = t_feat.reshape(n_rows, n_frames, self.sub_width) * active_row
 
         gamma, beta = self.film_proj(t_rows).chunk(2, dim=-1)
         res = self.res_scale.to(dtype=h_sub.dtype) * self.res_proj(t_rows)
         fused = (h_sub * (1.0 + torch.tanh(gamma)) + beta + res) * m_sub
-        return fused, t_flat.reshape(batch_size, n_beats, n_frames, self.sub_width)
+        return fused, t_feat
+
+    def encode_with_slot48(
+        self,
+        h_sub: torch.Tensor,
+        transient: torch.Tensor,
+        beat_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Encode 24-frame stem fusion and optional native 48-slot features.
+
+        Args:
+            h_sub: Sub-beat stem hidden features ``(B * T, 24, sub_width)``.
+            transient: Beat-aligned features ``(B, T, 24|48, 32)``.
+            beat_mask: Boolean valid-beat mask ``(B, T)``.
+
+        Returns:
+            Tuple ``(h_fused, t_feat24, t_feat48)`` where ``t_feat48`` has shape
+            ``(B, T, 48, sub_width)`` when ``transient.shape[2] == 48`` and
+            ``None`` otherwise.
+        """
+        fused, t_feat24 = self.forward(h_sub, transient, beat_mask)
+        if int(transient.shape[2]) != constants.N_SLOTS:
+            return fused, t_feat24, None
+        m_b = beat_mask.to(dtype=torch.bool)
+        t_nz = transient.abs().amax(dim=(-2, -1)) > 0.0
+        active_b = m_b & t_nz
+        t_feat48 = self._encode_dws_conv(
+            transient,
+            in_proj=self.slot48_in_proj,
+            dw_conv=self.slot48_dw_conv,
+            pw_proj=self.slot48_pw_proj,
+            norm=self.slot48_norm,
+            active_b=active_b,
+            out_dtype=h_sub.dtype,
+        )
+        return fused, t_feat24, t_feat48
+
+    def slot48_zero_grad_tie(self) -> torch.Tensor:
+        """Return a scalar ``0.0`` tensor tying all native 48-slot parameters.
+
+        Ensures DDP / gradient-completeness checks see finite gradients on
+        ``slot48_*`` weights during 24-frame runs without altering logits.
+        """
+        acc = (
+            self.slot48_in_proj.weight.float().sum()
+            + self.slot48_dw_conv.weight.float().sum()
+            + self.slot48_pw_proj.weight.float().sum()
+            + self.slot48_norm.scale.float().sum()
+            + self.slot48_film_proj.weight.float().sum()
+            + self.slot48_res_proj.weight.float().sum()
+            + self.slot48_logit_head.weight.float().sum()
+        )
+        return acc * 0.0
+
+    def slot48_logit_delta(
+        self,
+        h_sub24: torch.Tensor,
+        transient_feat48: torch.Tensor,
+        beat_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Compute native 48-slot zero-biased FiLM + residual logit delta.
+
+        Args:
+            h_sub24: Sub-beat hidden features ``(B, T, 24, sub_width)``.
+            transient_feat48: Encoded 48-slot features ``(B, T, 48, sub_width)``.
+            beat_mask: Boolean valid-beat mask ``(B, T)``.
+
+        Returns:
+            Float32 logit delta ``(B, T, 48)``, exact ``0.0`` when
+            ``transient_feat48 == 0`` or ``~beat_mask``.
+        """
+        batch_size, n_beats, _, _ = transient_feat48.shape
+        m_b = beat_mask.to(dtype=torch.bool)
+        t_nz = transient_feat48.abs().amax(dim=(-2, -1)) > 0.0
+        active_b = m_b & t_nz
+        active_48 = _expand_beat_mask(active_b, constants.N_SLOTS).reshape(
+            batch_size, n_beats, constants.N_SLOTS, 1
+        )
+        active_48_dtype = active_48.to(dtype=h_sub24.dtype)
+        h_up48 = (
+            h_sub24.unsqueeze(3)
+            .expand(
+                batch_size,
+                n_beats,
+                constants.CNN_FRAMES_OUT,
+                2,
+                self.sub_width,
+            )
+            .reshape(batch_size, n_beats, constants.N_SLOTS, self.sub_width)
+        )
+        t48 = transient_feat48.to(dtype=h_sub24.dtype) * active_48_dtype
+        gamma48 = torch.tanh(self.slot48_film_proj(t48))
+        res48 = self.slot48_res_proj(t48)
+        mod48 = nn_func.gelu((h_up48 * gamma48 + res48) * active_48_dtype)
+        mod48 = mod48 * active_48_dtype
+        delta = _fp32_linear(mod48, self.slot48_logit_head).squeeze(-1)
+        return delta * active_48.squeeze(-1).float()
 
 
 class _SubBeatSkipHead(nn.Module):
@@ -614,6 +780,7 @@ class _SubBeatSkipHead(nn.Module):
         beat_mask: torch.Tensor,
         cond: torch.Tensor | None = None,
         transient_feat: torch.Tensor | None = None,
+        transient_feat48: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute float32 ``(B, T, 48)`` sub-beat residual logits.
 
@@ -622,8 +789,10 @@ class _SubBeatSkipHead(nn.Module):
             global_h: Global beat features ``(B, T, d_global)``.
             beat_mask: Boolean valid-beat mask ``(B, T)``.
             cond: Optional conditioning vector ``(B, cond_dim)`` for FiLM.
-            transient_feat: Optional encoded transient features
+            transient_feat: Optional encoded 24-frame transient features
                 ``(B, T, 24, transient_dim)``.
+            transient_feat48: Optional encoded 48-slot transient features
+                ``(B, T, 48, transient_dim)``.
 
         Returns:
             Float32 residual slot logits of shape ``(B, T, 48)``.
@@ -661,8 +830,47 @@ class _SubBeatSkipHead(nn.Module):
             skip_feat = self.skip_film(skip_feat, cond, mask=vf_dtype)
         hidden = nn_func.gelu(self.mlp(self.norm(skip_feat)))
         hidden = hidden * vf_dtype.to(hidden.dtype)
-        slot_pair = _fp32_linear(hidden, self.skip_head)
-        return slot_pair.reshape(batch_size, n_beats, n_frames * 2)
+        slot_logits = _fp32_linear(hidden, self.skip_head).reshape(
+            batch_size, n_beats, n_frames * 2
+        )
+        if (
+            self.transient_proj is not None
+            and self.transient_film is not None
+            and transient_feat48 is not None
+        ):
+            t48 = transient_feat48.to(dtype=hidden.dtype)
+            active_48_b = (t48.abs().amax(dim=(-2, -1)) > 0.0) & beat_mask.to(
+                dtype=torch.bool
+            )
+            active_48 = _expand_beat_mask(active_48_b, constants.N_SLOTS).reshape(
+                batch_size, n_beats, constants.N_SLOTS, 1
+            )
+            active_48_dtype = active_48.to(dtype=hidden.dtype)
+            t48_masked = t48 * active_48_dtype
+            hidden_48 = (
+                hidden.reshape(batch_size, n_beats, n_frames, 1, self.d_skip)
+                .expand(batch_size, n_beats, n_frames, 2, self.d_skip)
+                .reshape(batch_size, n_beats, constants.N_SLOTS, self.d_skip)
+            )
+            delta_h48 = (
+                hidden_48 * torch.tanh(self.transient_film(t48_masked))
+                + self.transient_proj(t48_masked)
+            ) * active_48_dtype
+            delta_pair = delta_h48.reshape(
+                batch_size, n_beats, n_frames, 2, self.d_skip
+            )
+            dev_type = (
+                hidden.device.type
+                if hidden.device.type in ("cuda", "cpu", "tpu", "xla")
+                else "cpu"
+            )
+            with torch.amp.autocast(device_type=dev_type, enabled=False):
+                skip_w = self.skip_head.weight.float().view(1, 1, 1, 2, self.d_skip)
+                delta_logits48 = (delta_pair.float() * skip_w).sum(dim=-1).reshape(
+                    batch_size, n_beats, constants.N_SLOTS
+                ) * active_48.squeeze(-1).float()
+            slot_logits = slot_logits + delta_logits48
+        return slot_logits
 
 
 class _MaskedMultiHeadSelfAttention(nn.Module):
@@ -1806,6 +2014,7 @@ class _BaseStage1PlacementModel(nn.Module):
         torch.Tensor,
         bool,
         torch.Tensor | None,
+        torch.Tensor | None,
     ]:
         """Encode sub-beat audio frames, optional audio context, and transient stream.
 
@@ -1814,12 +2023,13 @@ class _BaseStage1PlacementModel(nn.Module):
                 and ``difficulty`` (and optional ``transient``).
 
         Returns:
-            Tuple ``(h_sub, beat_ctx, beat_mask, all_valid_hint, transient_feat)``
-            where ``h_sub`` has shape ``(B * T, 24, sub_width)`` (masked to 0 on
-            padded beats), ``beat_ctx`` is ``(B, T, 16)`` or ``None``,
-            ``beat_mask`` is boolean ``(B, T)``, ``all_valid_hint`` indicates
-            whether all beats are guaranteed valid without syncing, and
-            ``transient_feat`` is ``(B, T, 24, sub_width)`` or ``None``.
+            Tuple ``(h_sub, beat_ctx, beat_mask, all_valid_hint, transient_feat,
+            transient_feat48)`` where ``h_sub`` has shape ``(B * T, 24, sub_width)``
+            (masked to 0 on padded beats), ``beat_ctx`` is ``(B, T, 16)`` or
+            ``None``, ``beat_mask`` is boolean ``(B, T)``, ``all_valid_hint``
+            indicates whether all beats are guaranteed valid without syncing,
+            ``transient_feat`` is ``(B, T, 24, sub_width)`` or ``None``, and
+            ``transient_feat48`` is ``(B, T, 48, sub_width)`` or ``None``.
 
         Raises:
             RuntimeError: If the configured audio encoder is missing.
@@ -1881,13 +2091,40 @@ class _BaseStage1PlacementModel(nn.Module):
             hidden = hidden + self.sub_ctx_proj(sub_flat.to(hidden.dtype))
 
         transient_feat: torch.Tensor | None = None
+        transient_feat48: torch.Tensor | None = None
         if self.transient_stem is not None and "transient" in inputs:
-            hidden, transient_feat = self.transient_stem(
-                hidden, inputs["transient"], beat_mask
+            hidden, transient_feat, transient_feat48 = (
+                self.transient_stem.encode_with_slot48(
+                    hidden, inputs["transient"], beat_mask
+                )
             )
 
         hidden = hidden * m_sub.to(hidden.dtype)
-        return hidden, beat_ctx, beat_mask, all_valid_hint, transient_feat
+        return (
+            hidden,
+            beat_ctx,
+            beat_mask,
+            all_valid_hint,
+            transient_feat,
+            transient_feat48,
+        )
+
+    def _add_slot48_transient_logits(
+        self,
+        logits: torch.Tensor,
+        h_sub24: torch.Tensor,
+        transient_feat48: torch.Tensor | None,
+        beat_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Inject native 48-slot transient FiLM/residual delta into final slot logits."""
+        if self.transient_stem is not None:
+            if transient_feat48 is not None:
+                logits = logits + self.transient_stem.slot48_logit_delta(
+                    h_sub24, transient_feat48, beat_mask
+                )
+            else:
+                logits = logits + self.transient_stem.slot48_zero_grad_tie()
+        return logits
 
     def _add_beat_audio_context(
         self,
@@ -2331,9 +2568,14 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run one ITGPT-v2 pass conditioned on optional Pass-1 draft probs."""
-        hidden, beat_ctx, beat_mask, _, transient_feat = self._encode_subbeat_inputs(
-            inputs
-        )
+        (
+            hidden,
+            beat_ctx,
+            beat_mask,
+            _,
+            transient_feat,
+            transient_feat48,
+        ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
         bpm_cond, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
@@ -2449,7 +2691,11 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
                 beat_mask,
                 cond=joint_cond,
                 transient_feat=transient_feat,
+                transient_feat48=transient_feat48,
             )
+        logits = self._add_slot48_transient_logits(
+            logits, h_sub24, transient_feat48, beat_mask
+        )
         return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
 
     def forward_with_aux(
@@ -2655,11 +2901,17 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         torch.Tensor,
         bool,
         torch.Tensor | None,
+        torch.Tensor | None,
     ]:
         """Run U-Net encoder down to beat resolution and return skip tensors."""
-        hidden, beat_ctx, beat_mask, all_valid_hint, transient_feat = (
-            self._encode_subbeat_inputs(inputs)
-        )
+        (
+            hidden,
+            beat_ctx,
+            beat_mask,
+            all_valid_hint,
+            transient_feat,
+            transient_feat48,
+        ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
         _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
@@ -2694,6 +2946,7 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
             joint_cond,
             all_valid_hint,
             transient_feat,
+            transient_feat48,
         )
 
     def _decode_subbeat_unet(
@@ -2709,6 +2962,7 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         *,
         audio: torch.Tensor | None = None,
         transient_feat: torch.Tensor | None = None,
+        transient_feat48: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run U-Net decoder from beat bottleneck back to 48-slot logits + aux."""
         batch_size, n_beats = beat_mask.shape
@@ -2742,6 +2996,12 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         )
         beat_resid = _fp32_linear(global_h, self.beat_resid_head)
         logits = sub_logits + beat_resid
+        logits = self._add_slot48_transient_logits(
+            logits,
+            d24.reshape(batch_size, n_beats, constants.CNN_FRAMES_OUT, self.d_sub24),
+            transient_feat48,
+            beat_mask,
+        )
         return self._apply_aux_heads(logits, global_h, audio=audio)
 
 
@@ -2906,6 +3166,7 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
             joint_cond,
             all_valid_hint,
             transient_feat,
+            transient_feat48,
         ) = self._encode_subbeat_unet(inputs)
 
         gru_out = self._run_masked_bigru(hb, beat_mask, all_valid_hint=all_valid_hint)
@@ -2924,6 +3185,7 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
             joint_cond,
             audio=inputs["audio"],
             transient_feat=transient_feat,
+            transient_feat48=transient_feat48,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -3066,6 +3328,7 @@ class _BaseHybridUNetMixer(_BaseSubBeatUNetFamily):
             joint_cond,
             _,
             transient_feat,
+            transient_feat48,
         ) = self._encode_subbeat_unet(inputs)
         global_h = self._apply_draft_conditioning(
             hb, draft_probs, beat_mask, inputs["audio"]
@@ -3089,6 +3352,7 @@ class _BaseHybridUNetMixer(_BaseSubBeatUNetFamily):
             joint_cond,
             audio=inputs["audio"],
             transient_feat=transient_feat,
+            transient_feat48=transient_feat48,
         )
 
     def forward_with_aux(
@@ -3492,9 +3756,14 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run one Conformer / BiGLA-Conformer pass with optional draft probs."""
-        hidden, beat_ctx, beat_mask, _, transient_feat = self._encode_subbeat_inputs(
-            inputs
-        )
+        (
+            hidden,
+            beat_ctx,
+            beat_mask,
+            _,
+            transient_feat,
+            transient_feat48,
+        ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
         _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
@@ -3537,7 +3806,11 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
                 beat_mask,
                 cond=joint_cond,
                 transient_feat=transient_feat,
+                transient_feat48=transient_feat48,
             )
+        logits = self._add_slot48_transient_logits(
+            logits, h_sub24, transient_feat48, beat_mask
+        )
         return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
 
     def forward_with_aux(
@@ -4463,9 +4736,14 @@ class Stage1Axial2DNet(_BaseStage1PlacementModel):
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run one 2D Axial pass conditioned on optional Pass-1 draft probs."""
-        hidden, beat_ctx, beat_mask, _, transient_feat = self._encode_subbeat_inputs(
-            inputs
-        )
+        (
+            hidden,
+            beat_ctx,
+            beat_mask,
+            _,
+            transient_feat,
+            transient_feat48,
+        ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
         n_f = constants.CNN_FRAMES_OUT
         bpm_cond, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
@@ -4521,7 +4799,11 @@ class Stage1Axial2DNet(_BaseStage1PlacementModel):
                 beat_mask,
                 cond=joint_cond,
                 transient_feat=transient_feat,
+                transient_feat48=transient_feat48,
             )
+        logits = self._add_slot48_transient_logits(
+            logits, h_2d, transient_feat48, beat_mask
+        )
         return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
 
     def forward_with_aux(
@@ -5236,9 +5518,14 @@ class Stage1SelectiveSSM(_BaseStage1PlacementModel):
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run one Selective SSM pass conditioned on optional Pass-1 draft probs."""
-        hidden, beat_ctx, beat_mask, _, transient_feat = self._encode_subbeat_inputs(
-            inputs
-        )
+        (
+            hidden,
+            beat_ctx,
+            beat_mask,
+            _,
+            transient_feat,
+            transient_feat48,
+        ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
         n_f = constants.CNN_FRAMES_OUT
         _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
@@ -5278,7 +5565,11 @@ class Stage1SelectiveSSM(_BaseStage1PlacementModel):
                 beat_mask,
                 cond=joint_cond,
                 transient_feat=transient_feat,
+                transient_feat48=transient_feat48,
             )
+        logits = self._add_slot48_transient_logits(
+            logits, h_sub24, transient_feat48, beat_mask
+        )
         return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
 
     def forward_with_aux(
