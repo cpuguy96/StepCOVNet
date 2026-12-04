@@ -467,6 +467,13 @@ class ItgptRunConfig(_DataclassConfigMixin):
         draft_slot_loss_weight: Weight on the masked Pass-1
             ``draft_slot_logits`` BCE auxiliary loss when
             ``model.use_global_song_style`` is True (``0.0`` disables).
+        timing_kernel_dice_weight: Weight on multi-scale Gaussian-blurred
+            Soft-Dice timing loss over flattened 48-slot streams (``0.0``
+            disables).
+        timing_emd_loss_weight: Weight on quarter-beat 12-slot 1D Earth Mover's
+            Distance timing loss (``0.0`` disables).
+        timing_peak_sharpness_weight: Weight on isolated-peak sharpness margin
+            loss over flattened 48-slot streams (``0.0`` disables).
     """
 
     epoch: int = 8
@@ -523,6 +530,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
     beat_transition_upweight: float = 0.0
     beat_repeat_kl_weight: float = 0.0
     draft_slot_loss_weight: float = 0.30
+    timing_kernel_dice_weight: float = 0.0
+    timing_emd_loss_weight: float = 0.0
+    timing_peak_sharpness_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -611,6 +621,13 @@ class ItgptRunConfig(_DataclassConfigMixin):
         )
         _serde.require_ge("beat_repeat_kl_weight", self.beat_repeat_kl_weight, 0.0)
         _serde.require_ge("draft_slot_loss_weight", self.draft_slot_loss_weight, 0.0)
+        _serde.require_ge(
+            "timing_kernel_dice_weight", self.timing_kernel_dice_weight, 0.0
+        )
+        _serde.require_ge("timing_emd_loss_weight", self.timing_emd_loss_weight, 0.0)
+        _serde.require_ge(
+            "timing_peak_sharpness_weight", self.timing_peak_sharpness_weight, 0.0
+        )
 
 
 @dataclasses.dataclass
