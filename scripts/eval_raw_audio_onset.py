@@ -40,6 +40,7 @@ from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddc import peak_pick
 from stepcovnet.ddcl import features as ddcl_features
 from stepcovnet.ddcl import slots as ddcl_slots
+from stepcovnet.ddcl import spectral48
 from stepcovnet.itgpt import trainers as itgpt_trainers
 
 VALID_MODES: tuple[str, ...] = (
@@ -352,13 +353,19 @@ def evaluate_raw_audio_modes(
     n_frames = int(getattr(model, "n_frames_per_beat", 24))
     max_beats = int(getattr(model, "max_beats", 1024))
 
-    # Preload per-song MERT once across all modes.
+    # Preload per-song MERT (and spectral48 frames when required) once across modes.
     mert_by_song: dict[str, np.ndarray] = {}
+    use_spectral48 = beat_tracking._needs_spectral48_transient(model)
+    spectral48_by_song: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     for song in song_groups:
         mert_by_song[song.song_key] = beat_tracking._load_or_extract_mert_for_audio(
             song.audio_path,
             device="cuda" if target_device.type == "cuda" else "cpu",
         )
+        if use_spectral48:
+            spectral48_by_song[song.song_key] = (
+                spectral48.extract_spectral48_frame_features(song.audio_path)
+            )
 
     # Cache Beat This! raw grid so beat_this_raw / reg / full only run neural
     # inference ONCE per song!
@@ -416,6 +423,14 @@ def evaluate_raw_audio_modes(
                 grid.beat_times_with_end,
                 n_frames=n_frames,
             ).astype(np.float32)
+            beat_transient: np.ndarray | None = None
+            if use_spectral48:
+                s_feats, s_times = spectral48_by_song[song.song_key]
+                beat_transient = spectral48.align_spectral48_features_to_beats(
+                    s_feats,
+                    s_times,
+                    grid.beat_times_with_end,
+                ).astype(np.float32)
 
             song_c20 = peak_pick.OnsetMatchCounts(0, 0, 0)
             song_c50 = peak_pick.OnsetMatchCounts(0, 0, 0)
@@ -438,6 +453,7 @@ def evaluate_raw_audio_modes(
                     device=target_device,
                     fallback_top_k=False,
                     allowed_slots=allowed_slots,
+                    beat_transient=beat_transient,
                 )
                 c20 = peak_pick.match_onsets(
                     pred_times, chart.gt_times_sec, tolerance_sec=0.020

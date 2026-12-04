@@ -28,6 +28,7 @@ from stepcovnet import (
 )
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import features as ddcl_features
+from stepcovnet.ddcl import spectral48
 from stepcovnet.itgpt import arch_families as itgpt_arch_families
 from stepcovnet.itgpt import constants as itgpt_constants
 from stepcovnet.itgpt import evaluation as itgpt_eval
@@ -1891,6 +1892,73 @@ DEFAULT_DIFFICULTY_PACK: tuple[DifficultyPreset, ...] = (
 )
 
 
+def _single_needs_spectral48_transient(model: Any) -> bool:
+    """Return True if a single Stage-1 model uses 32-ch spectral48 transients."""
+    return (
+        bool(getattr(model, "use_transient_stream", False))
+        and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 32
+    )
+
+
+def _needs_spectral48_transient(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an ensemble member) needs spectral48."""
+    if _single_needs_spectral48_transient(itgpt_model):
+        return True
+    members = getattr(itgpt_model, "models", ())
+    if isinstance(members, collections.abc.Iterable) and not isinstance(
+        members, (str, bytes, dict)
+    ):
+        return any(_single_needs_spectral48_transient(m) for m in members)
+    return False
+
+
+def _compute_downbeat_phase_adjustment(
+    n_beats: int,
+    grid: BeatGrid,
+) -> tuple[int, int, BeatGrid, float | None]:
+    """Compute downbeat bar-phase trim or left-pad counts and aligned BeatGrid."""
+    if grid.downbeat_times.size == 0 or n_beats < 8 or grid.n_beats < n_beats:
+        return 0, 0, grid, None
+    bt = grid.beat_times[:n_beats]
+    db0_idx = int(np.argmin(np.abs(bt - float(grid.downbeat_times[0]))))
+    rem = db0_idx % 4
+    if rem == 0:
+        return 0, 0, grid, None
+    if 1 <= db0_idx <= 3 and n_beats - db0_idx >= 4:
+        trimmed_grid = BeatGrid(
+            beat_times=grid.beat_times[db0_idx:],
+            downbeat_times=grid.downbeat_times,
+            bpm=grid.bpm,
+            tracker=grid.tracker,
+        )
+        return db0_idx, 0, trimmed_grid, None
+    pad = 4 - rem
+    ibi0 = max(float(grid.beat_times[1] - grid.beat_times[0]), 1e-3)
+    pad_bt = float(grid.beat_times[0]) - np.arange(pad, 0, -1, dtype=np.float64) * ibi0
+    pad_grid = BeatGrid(
+        beat_times=np.concatenate([pad_bt, grid.beat_times]),
+        downbeat_times=grid.downbeat_times,
+        bpm=grid.bpm,
+        tracker=grid.tracker,
+    )
+    return 0, pad, pad_grid, float(grid.beat_times[0]) - 1e-6
+
+
+def _apply_beat_trim_or_pad(
+    arr: np.ndarray,
+    *,
+    trim_start: int,
+    left_pad: int,
+) -> np.ndarray:
+    """Apply downbeat-phase leading trim or zero left-padding along axis 0."""
+    if trim_start > 0:
+        return arr[trim_start:]
+    if left_pad > 0:
+        zeros = np.zeros((left_pad, *arr.shape[1:]), dtype=arr.dtype)
+        return np.concatenate([zeros, arr], axis=0)
+    return arr
+
+
 def _align_inputs_to_downbeat_phase(
     beat_mert: np.ndarray,
     grid: BeatGrid,
@@ -1915,41 +1983,13 @@ def _align_inputs_to_downbeat_phase(
         ``min_time_sec`` filters out any decoded onset inside synthetic
         left-padding (or ``None`` if no padding was added).
     """
-    n_beats = int(beat_mert.shape[0])
-    if grid.downbeat_times.size == 0 or n_beats < 8 or grid.n_beats < n_beats:
-        return beat_mert, grid, None
-    bt = grid.beat_times[:n_beats]
-    db0_idx = int(np.argmin(np.abs(bt - float(grid.downbeat_times[0]))))
-    rem = db0_idx % 4
-    if rem == 0:
-        return beat_mert, grid, None
-    if 1 <= db0_idx <= 3 and n_beats - db0_idx >= 4:
-        trimmed_grid = BeatGrid(
-            beat_times=grid.beat_times[db0_idx:],
-            downbeat_times=grid.downbeat_times,
-            bpm=grid.bpm,
-            tracker=grid.tracker,
-        )
-        return beat_mert[db0_idx:], trimmed_grid, None
-    pad = 4 - rem
-    ibi0 = max(float(grid.beat_times[1] - grid.beat_times[0]), 1e-3)
-    pad_bt = float(grid.beat_times[0]) - np.arange(pad, 0, -1, dtype=np.float64) * ibi0
-    pad_grid = BeatGrid(
-        beat_times=np.concatenate([pad_bt, grid.beat_times]),
-        downbeat_times=grid.downbeat_times,
-        bpm=grid.bpm,
-        tracker=grid.tracker,
+    trim_start, left_pad, aligned_grid, min_time_sec = (
+        _compute_downbeat_phase_adjustment(int(beat_mert.shape[0]), grid)
     )
-    pad_mert = np.concatenate(
-        [
-            np.zeros(
-                (pad, beat_mert.shape[1], beat_mert.shape[2]), dtype=beat_mert.dtype
-            ),
-            beat_mert,
-        ],
-        axis=0,
+    aligned_mert = _apply_beat_trim_or_pad(
+        beat_mert, trim_start=trim_start, left_pad=left_pad
     )
-    return pad_mert, pad_grid, float(grid.beat_times[0]) - 1e-6
+    return aligned_mert, aligned_grid, min_time_sec
 
 
 def _predict_itgpt_onsets_for_mert(
@@ -1967,6 +2007,7 @@ def _predict_itgpt_onsets_for_mert(
     fallback_top_k: bool = False,
     allowed_slots: collections.abc.Collection[int] | None = SLOTS_16TH_24TH,
     align_downbeat: bool = True,
+    beat_transient: np.ndarray | None = None,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -1985,6 +2026,8 @@ def _predict_itgpt_onsets_for_mert(
         allowed_slots: Optional subset of 48-slot indices permitted during decoding.
         align_downbeat: If True, align beat 0 to ``grid.downbeat_times[0]`` before
             ITGPT bar/phrase chunking.
+        beat_transient: Optional beat-synced 48-slot spectral transient features
+            of shape ``(n_beats, 48, 32)``.
 
     Returns:
         Sorted 1-D float64 array of predicted onset timestamps in seconds.
@@ -1992,7 +2035,16 @@ def _predict_itgpt_onsets_for_mert(
     orig_n_beats = int(beat_mert.shape[0])
     min_time_sec: float | None = None
     if align_downbeat:
-        beat_mert, grid, min_time_sec = _align_inputs_to_downbeat_phase(beat_mert, grid)
+        trim_start, left_pad, grid, min_time_sec = _compute_downbeat_phase_adjustment(
+            orig_n_beats, grid
+        )
+        beat_mert = _apply_beat_trim_or_pad(
+            beat_mert, trim_start=trim_start, left_pad=left_pad
+        )
+        if beat_transient is not None:
+            beat_transient = _apply_beat_trim_or_pad(
+                beat_transient, trim_start=trim_start, left_pad=left_pad
+            )
     n_beats = int(beat_mert.shape[0])
     stream = np.zeros((n_beats, 2), dtype=np.float32)
     stream[:, 0] = float(meter)
@@ -2015,6 +2067,7 @@ def _predict_itgpt_onsets_for_mert(
         stream=stream,
         slots=dummy_slots,
         memlen=0,
+        transient_features=beat_transient,
     )
 
     effective_max_beats = int(
@@ -2060,6 +2113,19 @@ def _predict_itgpt_onsets_for_mert(
         if min_time_sec is not None and onset_times.size > 0:
             onset_times = onset_times[onset_times >= min_time_sec]
     return onset_times
+
+
+def _extract_optional_spectral48(
+    audio_path: str,
+    grid: BeatGrid,
+    itgpt_model: Any,
+) -> np.ndarray | None:
+    """Compute beat-synced 32-ch spectral48 features iff ``itgpt_model`` requires them."""
+    if not _needs_spectral48_transient(itgpt_model):
+        return None
+    return spectral48.compute_beat_synced_spectral48_features(
+        audio_path, grid.beat_times_with_end
+    ).astype(np.float32)
 
 
 def predict_itgpt_onsets_from_audio(
@@ -2135,6 +2201,7 @@ def predict_itgpt_onsets_from_audio(
     beat_mert = ddcl_features.beats_to_mert_tensor(
         mert_100hz, grid.beat_times_with_end, n_frames=n_frames
     ).astype(np.float32)
+    beat_transient = _extract_optional_spectral48(audio_path, grid, itgpt_model)
 
     onset_times = _predict_itgpt_onsets_for_mert(
         pathlib.Path(audio_path).stem,
@@ -2148,6 +2215,7 @@ def predict_itgpt_onsets_from_audio(
         max_beats=max_beats,
         device=target_device,
         allowed_slots=allowed_slots,
+        beat_transient=beat_transient,
     )
     if filter_silence:
         onset_times = filter_silent_onsets(onset_times, audio_path, rms_env=rms_env)
@@ -2222,6 +2290,7 @@ def predict_itgpt_pack_from_audio(
     beat_mert = ddcl_features.beats_to_mert_tensor(
         mert_100hz, grid.beat_times_with_end, n_frames=n_frames
     ).astype(np.float32)
+    beat_transient = _extract_optional_spectral48(audio_path, grid, itgpt_model)
 
     song_key = pathlib.Path(audio_path).stem
     onsets_by_difficulty: dict[str, np.ndarray] = {}
@@ -2240,6 +2309,7 @@ def predict_itgpt_pack_from_audio(
             device=target_device,
             fallback_top_k=True,
             allowed_slots=preset.allowed_slots,
+            beat_transient=beat_transient,
         )
         if filter_silence:
             onsets = filter_silent_onsets(onsets, audio_path, rms_env=rms_env)

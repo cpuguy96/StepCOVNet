@@ -17,6 +17,7 @@ from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import spectral48
 from stepcovnet.itgpt import arch_families, config, datasets, trainers
 
 
@@ -179,6 +180,19 @@ def test_extract_spectral48_cli_zeros_clicks_and_corrupt_skip(
             ["--data_dir", str(tmp_path), "--workers", "1", "--skip_existing"]
         )
         == 0
+    )
+
+    assert (
+        extract_beat_sync_48slot_features.extract_spectral48_frame_features
+        is spectral48.extract_spectral48_frame_features
+    )
+    assert (
+        extract_beat_sync_48slot_features.align_spectral48_features_to_beats
+        is spectral48.align_spectral48_features_to_beats
+    )
+    assert (
+        extract_beat_sync_48slot_features.compute_beat_synced_spectral48_features
+        is spectral48.compute_beat_synced_spectral48_features
     )
 
     with pytest.raises(ValueError, match="beat_times"):
