@@ -23,7 +23,7 @@
     "n_frames_per_beat": 24,
     "mert_cache_suffix": ".mert_l2_6_10_16.npy",
     "difficulty_source": "density",
-    "lazy_mert_cache_size": 64,
+    "lazy_mert_cache_size": 16,
     "mert_cache_dtype": "float16",
     "exclude_normalized_ids": [
       "hold_release_rakshasa_and_carcasses",
