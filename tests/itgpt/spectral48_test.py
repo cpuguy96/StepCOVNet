@@ -437,3 +437,48 @@ def test_all_six_families_spectral48_compile_fullgraph(arch: str) -> None:
         eager_out = model(inputs)
         comp_out = compiled(inputs)
     assert torch.allclose(eager_out, comp_out, atol=1e-5, rtol=1e-5)
+
+
+def test_legacy_transient_checkpoint_load_placement_model_backwards_compat(
+    tmp_path: pathlib.Path,
+) -> None:
+    """trainers.load_placement_model loads legacy 24f transient checkpoints with strict=True."""
+    torch.manual_seed(11)
+    kwargs = _small_arch_kwargs(arch_families.ARCH_CONFORMER)
+    model = arch_families.build_arch_model(
+        arch_families.ARCH_CONFORMER,
+        use_transient_stream=True,
+        use_acoustic_novelty=True,
+        **kwargs,
+    )
+    model.eval()
+    legacy_state = {
+        key: val
+        for key, val in model.state_dict().items()
+        if not key.startswith("transient_stem.slot48_")
+    }
+    ckpt_path = tmp_path / "legacy_24f.pt"
+    torch.save(
+        {"model_config": model.model_config(), "state_dict": legacy_state},
+        ckpt_path,
+    )
+
+    loaded = trainers.load_placement_model(ckpt_path, device="cpu")
+    in_24 = {
+        "audio": torch.randn(1, 12, 24, 16),
+        "transient": torch.randn(1, 12, 24, 32),
+        "bpm": torch.full((1, 1), 125.0),
+        "difficulty": torch.full((1, 1), 8.0),
+        "beat_mask": torch.ones(1, 12),
+    }
+    with torch.no_grad():
+        assert torch.allclose(loaded(in_24), model(in_24), atol=1e-6, rtol=1e-6)
+
+    # Genuinely truncated state_dicts (missing only part of slot48_*) must still fail strict load.
+    partial_state = {
+        key: val
+        for key, val in model.state_dict().items()
+        if key != "transient_stem.slot48_logit_head.weight"
+    }
+    with pytest.raises(RuntimeError, match="Missing key"):
+        model.load_state_dict(partial_state, strict=True)

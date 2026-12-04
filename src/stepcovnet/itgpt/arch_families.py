@@ -456,6 +456,16 @@ class _TransientSubBeatEncoder(nn.Module):
         transient_dim: Input channel width of precomputed transient sidecars.
     """
 
+    _SLOT48_PARAM_KEYS: tuple[str, ...] = (
+        "slot48_in_proj.weight",
+        "slot48_dw_conv.weight",
+        "slot48_pw_proj.weight",
+        "slot48_norm.scale",
+        "slot48_film_proj.weight",
+        "slot48_res_proj.weight",
+        "slot48_logit_head.weight",
+    )
+
     def __init__(
         self,
         sub_width: int,
@@ -507,6 +517,31 @@ class _TransientSubBeatEncoder(nn.Module):
         _init_linear_or_conv(self.slot48_res_proj)
         nn.init.zeros_(self.slot48_film_proj.weight)
         nn.init.zeros_(self.slot48_logit_head.weight)
+        self.register_load_state_dict_pre_hook(self._backfill_legacy_slot48_state_dict)
+
+    @staticmethod
+    def _backfill_legacy_slot48_state_dict(
+        module: nn.Module,
+        state_dict: dict[str, torch.Tensor],
+        prefix: str,
+        local_metadata: dict[str, object],
+        strict: bool,
+        missing_keys: list[str],
+        unexpected_keys: list[str],
+        error_msgs: list[str],
+    ) -> None:
+        """Backfill ``slot48_*`` keys when loading legacy 24-frame checkpoints."""
+        del local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        if f"{prefix}in_proj.weight" not in state_dict:
+            return
+        if any(
+            f"{prefix}{key}" in state_dict
+            for key in _TransientSubBeatEncoder._SLOT48_PARAM_KEYS
+        ):
+            return
+        own_state = module.state_dict()
+        for key in _TransientSubBeatEncoder._SLOT48_PARAM_KEYS:
+            state_dict[f"{prefix}{key}"] = own_state[key].detach().clone()
 
     @staticmethod
     def _downsample_48_to_24(transient: torch.Tensor) -> torch.Tensor:
