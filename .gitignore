@@ -197,6 +197,7 @@ scripts/*
 !scripts/eval_onset_event_f1.py
 !scripts/eval_raw_audio_onset.py
 !scripts/eval_spectral_flux_onset.py
+!scripts/extract_beat_sync_48slot_features.py
 !scripts/extract_beat_this_features.py
 !scripts/extract_mert_features.py
 !scripts/extract_transient_features.py

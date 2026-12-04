@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import pathlib
 from collections.abc import Iterator, Sequence
 from typing import Any
 
@@ -9,11 +11,15 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, IterableDataset
 
+from stepcovnet import slot48_eval
+from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config as ddcl_config
+from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants
 
 TPU_STATIC_PAD_BUCKETS: tuple[int, ...] = (384, 512, 1024, 1536, 2048)
+corrupt_chart_audio = slot48_eval.corrupt_chart_audio
 
 
 def resolve_tpu_pad_buckets(max_beats: int) -> tuple[int, ...]:
@@ -177,6 +183,11 @@ def _pack_charts_numpy(
             beat_act[idx, :usable] = chart.beat_activations[:usable]
         chart_transient = getattr(chart, "transient_features", None)
         if transient is not None and chart_transient is not None and usable > 0:
+            if chart_transient.shape[1:] != transient.shape[2:]:
+                raise ValueError(
+                    f"Mismatched transient_features shape {chart_transient.shape[1:]} "
+                    f"!= expected {transient.shape[2:]}"
+                )
             n_tr = min(usable, int(chart_transient.shape[0]))
             if n_tr > 0:
                 transient[idx, :n_tr] = chart_transient[:n_tr]
@@ -259,11 +270,54 @@ def pack_chart(
     )
 
 
+def _load_transient_or_spectral48_array(
+    audio_path: str | pathlib.Path,
+    cache_suffix: str,
+) -> np.ndarray:
+    """Load precomputed 24-frame transient or 48-slot spectral sidecar features.
+
+    Args:
+        audio_path: Song audio path used to resolve sibling sidecar filename.
+        cache_suffix: Sibling ``.npy`` suffix (e.g. ``.transient_24f.npy`` or
+            ``.spectral48.npy``).
+
+    Returns:
+        Array of shape ``(n_beats, 24, 32)`` or ``(n_beats, 48, 32)``.
+
+    Raises:
+        FileNotFoundError: If the sidecar cache file does not exist.
+        ValueError: If the loaded array does not match ``(n_beats, 24|48, 32)``.
+    """
+    sidecar_path = pathlib.Path(audio_path).with_suffix(cache_suffix)
+    if not sidecar_path.is_file():
+        raise FileNotFoundError(
+            f"Transient/spectral sidecar file not found: {sidecar_path} "
+            "(run scripts/extract_transient_features.py or "
+            "scripts/extract_beat_sync_48slot_features.py first)"
+        )
+    arr = np.load(sidecar_path, allow_pickle=False)
+    valid_frames = (ddcl_constants.TRANSIENT_FRAMES_PER_BEAT, constants.N_SLOTS)
+    if (
+        arr.ndim != 3
+        or arr.shape[1] not in valid_frames
+        or arr.shape[2] != ddcl_constants.TRANSIENT_FEATURE_DIM
+    ):
+        raise ValueError(
+            f"Transient/spectral sidecar {sidecar_path} expected shape "
+            f"(n_beats, 24|48, {ddcl_constants.TRANSIENT_FEATURE_DIM}), "
+            f"got {arr.shape}"
+        )
+    return arr
+
+
 def load_split_charts(
     dataset_config: config.ItgptDatasetConfig,
     split: str,
 ) -> list[ddcl_datasets.DdclChart]:
     """Load charts via the pure-NumPy DDCL beat-grid loader (log-mel or MERT).
+
+    Supports both 24-frame (``*.transient_24f.npy``) and 48-slot
+    (``*.spectral48.npy``) sidecars when ``transient_cache_suffix`` is set.
 
     Args:
         dataset_config: ITGPT dataset config.
@@ -271,6 +325,9 @@ def load_split_charts(
 
     Returns:
         Loaded charts.
+
+    Raises:
+        RuntimeError: If loaded chart count diverges from split manifest rows.
     """
     ddcl_dataset = ddcl_config.DdclDatasetConfig(
         training_index_path=dataset_config.training_index_path,
@@ -294,7 +351,45 @@ def load_split_charts(
         beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
         transient_cache_suffix=dataset_config.transient_cache_suffix,
     )
-    return ddcl_datasets.load_split_charts(ddcl_dataset, split)
+    if not dataset_config.transient_cache_suffix:
+        return ddcl_datasets.load_split_charts(ddcl_dataset, split)
+
+    ddcl_no_tr = dataclasses.replace(ddcl_dataset, transient_cache_suffix="")
+    charts = ddcl_datasets.load_split_charts(ddcl_no_tr, split)
+    sources = ddcl_datasets.list_split_sources(ddcl_dataset, split)
+    chart_idx = 0
+    for data_root, entries in sources:
+        grouped: dict[str, list[training_index.TrainingIndexEntry]] = {}
+        song_order: list[str] = []
+        for entry in entries:
+            key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
+            if key not in grouped:
+                grouped[key] = []
+                song_order.append(key)
+            grouped[key].append(entry)
+        for song_key in song_order:
+            group = grouped[song_key]
+            audio_key = pathlib.Path(data_root) / group[0].audio_relpath
+            shared_tr = _load_transient_or_spectral48_array(
+                audio_key, dataset_config.transient_cache_suffix
+            )
+            shared_tr.setflags(write=False)
+            for _ in group:
+                if chart_idx >= len(charts):
+                    raise RuntimeError(
+                        "Loaded chart count mismatch while attaching transient sidecars"
+                    )
+                charts[
+                    chart_idx
+                ].transient_features = ddcl_datasets._slice_or_pad_transient(
+                    shared_tr, charts[chart_idx].n_beats
+                )
+                chart_idx += 1
+    if chart_idx != len(charts):
+        raise RuntimeError(
+            f"Loaded chart count ({len(charts)}) != split manifest rows ({chart_idx})"
+        )
+    return charts
 
 
 def sample_weight(mask: np.ndarray) -> np.ndarray:
