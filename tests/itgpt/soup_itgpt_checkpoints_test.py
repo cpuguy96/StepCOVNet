@@ -363,6 +363,12 @@ class SoupItgptCheckpointsTest(unittest.TestCase):
                         "cpu",
                         "--batch_size",
                         "2",
+                        "--self_cond_passes",
+                        "2",
+                        "--self_cond_mask_ratio",
+                        "0.30",
+                        "--self_cond_blend",
+                        "0.80",
                         "--report_json",
                         str(report_json),
                     ]

@@ -306,6 +306,9 @@ def soup_itgpt_checkpoints(
     device: str = "auto",
     batch_size: int = 4,
     report_json: str | pathlib.Path | None = None,
+    self_cond_passes: int = 1,
+    self_cond_mask_ratio: float = 0.0,
+    self_cond_blend: float = 1.0,
 ) -> dict[str, Any]:
     """Average 2+ compatible Stage-1 checkpoints and optionally evaluate the soup.
 
@@ -326,6 +329,11 @@ def soup_itgpt_checkpoints(
         device: Inference device (``"auto"``, ``"cpu"``, ``"cuda"``, ``"tpu"``).
         batch_size: Length-bucketed evaluation batch size.
         report_json: Optional JSON path to write summary and evaluation report.
+        self_cond_passes: Number of eval refinement passes (``1`` = baseline).
+        self_cond_mask_ratio: Fraction in ``[0, 1)`` of highest-entropy beats
+            masked between iterative refinement passes.
+        self_cond_blend: Logit blend weight in ``[0, 1]`` between Pass-1 and
+            Pass-K logits.
 
     Returns:
         Summary dictionary containing ``output_path``, ``model_arch``,
@@ -435,6 +443,9 @@ def soup_itgpt_checkpoints(
             max_beats=experiment.dataset.max_beats,
             batch_size=eval_batch_size,
             include_hold_probs=bool(save_probs_str),
+            self_cond_passes=int(self_cond_passes),
+            self_cond_mask_ratio=float(self_cond_mask_ratio),
+            self_cond_blend=float(self_cond_blend),
         )
         if save_probs_str:
             npz_path = evaluation.save_val_probs_npz(
@@ -464,6 +475,9 @@ def soup_itgpt_checkpoints(
                 max_beats=experiment.dataset.max_beats,
                 seed=experiment.run.seed,
                 none_predictions=none_preds,
+                self_cond_passes=int(self_cond_passes),
+                self_cond_mask_ratio=float(self_cond_mask_ratio),
+                self_cond_blend=float(self_cond_blend),
             )
             summary["grounding"] = grounding_report.as_dict()
 
@@ -565,6 +579,24 @@ def _build_parser() -> argparse.ArgumentParser:
         default="",
         help="Optional JSON path to write soup summary and evaluation metrics.",
     )
+    parser.add_argument(
+        "--self_cond_passes",
+        type=int,
+        default=1,
+        help="Iterative eval MaskGIT refinement passes (>= 1; default: 1).",
+    )
+    parser.add_argument(
+        "--self_cond_mask_ratio",
+        type=float,
+        default=0.0,
+        help="Fraction in [0, 1) of uncertain beats masked between passes.",
+    )
+    parser.add_argument(
+        "--self_cond_blend",
+        type=float,
+        default=1.0,
+        help="Logit blend weight in [0, 1] between Pass-1 and Pass-K logits.",
+    )
     return parser
 
 
@@ -602,6 +634,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         device=str(args.device),
         batch_size=int(args.batch_size),
         report_json=args.report_json or None,
+        self_cond_passes=int(args.self_cond_passes),
+        self_cond_mask_ratio=float(args.self_cond_mask_ratio),
+        self_cond_blend=float(args.self_cond_blend),
     )
     print(
         f"[soup-itgpt] arch={summary['model_arch']} mode={summary['soup_mode']} "

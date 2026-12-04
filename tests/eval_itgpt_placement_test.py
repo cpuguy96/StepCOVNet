@@ -253,6 +253,12 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
                         "0.02",
                         "--beat_hmm_gamma_max",
                         "0.35",
+                        "--self_cond_passes",
+                        "2",
+                        "--self_cond_mask_ratio",
+                        "0.40",
+                        "--self_cond_blend",
+                        "0.75",
                         "--save_val_probs",
                         str(npz_path),
                         "--diagnose_grounding",
@@ -267,11 +273,23 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             self.assertAlmostEqual(
                 spy_pred.call_args.kwargs["beat_hmm_gamma_max"], 0.35
             )
+            self.assertEqual(spy_pred.call_args.kwargs["self_cond_passes"], 2)
+            self.assertAlmostEqual(
+                spy_pred.call_args.kwargs["self_cond_mask_ratio"], 0.40
+            )
+            self.assertAlmostEqual(spy_pred.call_args.kwargs["self_cond_blend"], 0.75)
             self.assertAlmostEqual(
                 spy_grounding.call_args.kwargs["beat_hmm_gamma_min"], 0.02
             )
             self.assertAlmostEqual(
                 spy_grounding.call_args.kwargs["beat_hmm_gamma_max"], 0.35
+            )
+            self.assertEqual(spy_grounding.call_args.kwargs["self_cond_passes"], 2)
+            self.assertAlmostEqual(
+                spy_grounding.call_args.kwargs["self_cond_mask_ratio"], 0.40
+            )
+            self.assertAlmostEqual(
+                spy_grounding.call_args.kwargs["self_cond_blend"], 0.75
             )
             with np.load(npz_path, allow_pickle=False) as loaded:
                 self.assertIn("beat_transition_probs", loaded)

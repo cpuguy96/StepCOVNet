@@ -152,6 +152,33 @@ def _build_parser() -> argparse.ArgumentParser:
             "modulating HMM transitions via beat_transition_logits (default: None)."
         ),
     )
+    parser.add_argument(
+        "--self_cond_passes",
+        type=int,
+        default=1,
+        help=(
+            "Iterative eval MaskGIT refinement passes (>= 1; default 1 keeps exact "
+            "baseline behavior, >= 2 runs iterative draft_probs passes)."
+        ),
+    )
+    parser.add_argument(
+        "--self_cond_mask_ratio",
+        type=float,
+        default=0.0,
+        help=(
+            "Fraction in [0, 1) of highest-entropy active beats masked out between "
+            "iterative self-conditioning passes (default: 0.0)."
+        ),
+    )
+    parser.add_argument(
+        "--self_cond_blend",
+        type=float,
+        default=1.0,
+        help=(
+            "Logit blend weight in [0, 1] between Pass-1 logits and final Pass-K "
+            "logits when --self_cond_passes >= 2 (default: 1.0)."
+        ),
+    )
     return parser
 
 
@@ -220,6 +247,9 @@ def main(argv: list[str] | None = None) -> int:
     hmm_gamma_max = (
         float(args.beat_hmm_gamma_max) if args.beat_hmm_gamma_max is not None else None
     )
+    self_cond_passes = int(args.self_cond_passes)
+    self_cond_mask_ratio = float(args.self_cond_mask_ratio)
+    self_cond_blend = float(args.self_cond_blend)
     hmm_params = (
         beat_hmm.mine_transitions_for_split(
             experiment.dataset,
@@ -243,6 +273,9 @@ def main(argv: list[str] | None = None) -> int:
         beat_hmm_params=hmm_params,
         beat_hmm_gamma_min=hmm_gamma_min,
         beat_hmm_gamma_max=hmm_gamma_max,
+        self_cond_passes=self_cond_passes,
+        self_cond_mask_ratio=self_cond_mask_ratio,
+        self_cond_blend=self_cond_blend,
         out_aux=pred_aux,
     )
     if args.save_val_probs:
@@ -274,6 +307,9 @@ def main(argv: list[str] | None = None) -> int:
             beat_hmm_params=hmm_params,
             beat_hmm_gamma_min=hmm_gamma_min,
             beat_hmm_gamma_max=hmm_gamma_max,
+            self_cond_passes=self_cond_passes,
+            self_cond_mask_ratio=self_cond_mask_ratio,
+            self_cond_blend=self_cond_blend,
         )
         payload = grounding_report.as_dict()
         payload["model_path"] = model_path

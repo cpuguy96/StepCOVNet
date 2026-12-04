@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import os
 import pathlib
 import typing
@@ -15,7 +16,7 @@ from stepcovnet import runtime, slot48_eval, timing_match
 from stepcovnet.ddc import peak_pick
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import slots as ddcl_slots
-from stepcovnet.itgpt import beat_hmm, constants, datasets, losses
+from stepcovnet.itgpt import arch_families, beat_hmm, constants, datasets, losses
 
 CORRUPTION_KINDS = slot48_eval.CORRUPTION_KINDS
 DEFAULT_GROUNDING_SEED = slot48_eval.DEFAULT_GROUNDING_SEED
@@ -294,6 +295,88 @@ def predict_chart_slots(
     return pred[0, :n_beats]
 
 
+def _resolve_self_cond_args(
+    self_cond_passes: int,
+    self_cond_mask_ratio: float,
+    self_cond_blend: float,
+) -> tuple[int, float, float]:
+    """Validate iterative eval-time MaskGIT refinement hyperparameters."""
+    passes = int(self_cond_passes)
+    mask_ratio = float(self_cond_mask_ratio)
+    cond_blend = float(self_cond_blend)
+    if passes < 1:
+        raise ValueError(f"self_cond_passes must be >= 1, got {self_cond_passes}")
+    if not 0.0 <= mask_ratio < 1.0:
+        raise ValueError(
+            f"self_cond_mask_ratio must be in [0, 1), got {self_cond_mask_ratio}"
+        )
+    if not 0.0 <= cond_blend <= 1.0:
+        raise ValueError(f"self_cond_blend must be in [0, 1], got {self_cond_blend}")
+    return passes, mask_ratio, cond_blend
+
+
+def _supports_draft_probs(fn: object) -> bool:
+    """Return True if ``fn`` accepts a ``draft_probs`` keyword argument."""
+    if not callable(fn):
+        return False
+    sig = inspect.signature(fn)
+    return "draft_probs" in sig.parameters or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+    )
+
+
+def _forward_aux_with_self_cond(
+    forward_aux_fn: typing.Callable[..., typing.Any],
+    tensor_inputs: dict[str, torch.Tensor],
+    *,
+    passes: int,
+    mask_ratio: float,
+    cond_blend: float,
+) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+    """Run baseline (passes=1) or iterative MaskGIT refinement via ``draft_probs``."""
+    if passes <= 1:
+        return typing.cast(
+            tuple[torch.Tensor, dict[str, torch.Tensor] | None],
+            forward_aux_fn(tensor_inputs),
+        )
+    audio_t = tensor_inputs["audio"]
+    zero_draft = torch.zeros(
+        (int(audio_t.shape[0]), int(audio_t.shape[1]), constants.N_SLOTS),
+        dtype=torch.float32,
+        device=audio_t.device,
+    )
+    logits_1, aux = typing.cast(
+        tuple[torch.Tensor, dict[str, torch.Tensor] | None],
+        forward_aux_fn(tensor_inputs, draft_probs=zero_draft),
+    )
+    logits_curr = logits_1
+    for step_idx in range(1, passes):
+        step_mask_ratio = (
+            mask_ratio * float(passes - step_idx) / float(passes - 1)
+            if mask_ratio > 0.0
+            else 0.0
+        )
+        draft_probs, _ = (
+            arch_families._BaseStage1PlacementModel.build_self_cond_draft_probs(
+                logits_curr,
+                tensor_inputs,
+                dropout_p=0.0,
+                mask_top_ratio=step_mask_ratio,
+            )
+        )
+        logits_curr, aux = typing.cast(
+            tuple[torch.Tensor, dict[str, torch.Tensor] | None],
+            forward_aux_fn(tensor_inputs, draft_probs=draft_probs),
+        )
+    if cond_blend < 1.0:
+        final_logits = (
+            1.0 - cond_blend
+        ) * logits_1.float() + cond_blend * logits_curr.float()
+    else:
+        final_logits = logits_curr
+    return final_logits, aux
+
+
 def predict_charts_slots_and_holds(
     model: nn.Module | SlotPredictor,
     charts: typing.Sequence[ddcl_datasets.DdclChart],
@@ -317,9 +400,12 @@ def predict_charts_slots_and_holds(
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     beat_hmm_gamma_min: float | None = None,
     beat_hmm_gamma_max: float | None = None,
+    self_cond_passes: int = 1,
+    self_cond_mask_ratio: float = 0.0,
+    self_cond_blend: float = 1.0,
     out_aux: dict[str, list[np.ndarray]] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
-    """Run single-pass length-bucketed inference for onset (and optional hold) probs.
+    """Run single-pass or iterative length-bucketed inference for onset/hold probs.
 
     Args:
         model: PyTorch placement model (raw or compiled) or :class:`SlotPredictor`.
@@ -348,6 +434,13 @@ def predict_charts_slots_and_holds(
             used with ``sigmoid(beat_transition_logits)`` when available.
         beat_hmm_gamma_max: Optional upper dynamic HMM transition exponent bound
             used with ``sigmoid(beat_transition_logits)`` when available.
+        self_cond_passes: Number of eval refinement passes (default ``1`` preserves
+            exact baseline behavior; ``>= 2`` passes audio-gated ``draft_probs``
+            iteratively to ``forward_with_aux``).
+        self_cond_mask_ratio: Fraction in ``[0, 1)`` of highest-entropy active
+            beats masked out between iterative passes (``0.0`` keeps all active).
+        self_cond_blend: Logit blend weight in ``[0, 1]`` between Pass-1 logits
+            and final Pass-K logits (default ``1.0`` uses Pass-K logits directly).
         out_aux: Optional dictionary populated in-place with auxiliary per-chart
             lists (currently ``"beat_transition_probs"`` when emitted).
 
@@ -359,8 +452,9 @@ def predict_charts_slots_and_holds(
     Raises:
         ValueError: If ``beat_vocab_temp <= 0.0``, ``beat_vocab_blend_weight > 0.0``
             without a compatible ``beat_vocab_size > 0`` model,
-            ``beat_hmm_alpha > 0.0`` without valid ``beat_hmm_params``, or
-            ``beat_hmm_gamma_min``/``beat_hmm_gamma_max`` bounds are invalid.
+            ``beat_hmm_alpha > 0.0`` without valid ``beat_hmm_params``,
+            ``beat_hmm_gamma_min``/``beat_hmm_gamma_max`` bounds are invalid, or
+            iterative ``self_cond_*`` settings are invalid/unsupported.
     """
     blend_w = float(beat_vocab_blend_weight)
     blend_temp = float(beat_vocab_temp)
@@ -378,12 +472,19 @@ def predict_charts_slots_and_holds(
             "beat_hmm_params (mined strictly from train split) must be provided "
             "when beat_hmm_alpha > 0"
         )
+    sc_passes, sc_mask_ratio, sc_blend = _resolve_self_cond_args(
+        self_cond_passes, self_cond_mask_ratio, self_cond_blend
+    )
     if not charts:
         return [], None, None
     if not isinstance(model, nn.Module):
         if blend_w > 0.0:
             raise ValueError(
                 "beat_vocab_blend_weight > 0 requires an nn.Module placement model"
+            )
+        if sc_passes > 1:
+            raise ValueError(
+                "self_cond_passes >= 2 requires an nn.Module placement model"
             )
         predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)
         preds = [
@@ -421,11 +522,15 @@ def predict_charts_slots_and_holds(
         and has_trans_head
     )
     want_trans_aux = bool(has_trans_head and (need_dyn_hmm or out_aux is not None))
-    need_aux = bool(blend_w > 0.0 or want_trans_aux)
+    need_aux = bool(blend_w > 0.0 or want_trans_aux or sc_passes > 1)
     forward_aux_fn = getattr(unwrapped, "forward_with_aux", None) if need_aux else None
     vocab_patterns = (
         getattr(unwrapped, "beat_vocab_patterns", None) if blend_w > 0.0 else None
     )
+    if sc_passes > 1 and not _supports_draft_probs(forward_aux_fn):
+        raise ValueError(
+            "self_cond_passes >= 2 requires a model with forward_with_aux(..., draft_probs=...)"
+        )
     if blend_w > 0.0 and (
         not callable(forward_aux_fn) or not isinstance(vocab_patterns, torch.Tensor)
     ):
@@ -485,9 +590,12 @@ def predict_charts_slots_and_holds(
                     with runtime.autocast_context(target_device, amp_dtype):
                         trans_probs_t: torch.Tensor | None = None
                         if need_aux and callable(forward_aux_fn):
-                            logits, aux = typing.cast(
-                                tuple[torch.Tensor, dict[str, torch.Tensor] | None],
-                                forward_aux_fn(tensor_inputs),
+                            logits, aux = _forward_aux_with_self_cond(
+                                forward_aux_fn,
+                                tensor_inputs,
+                                passes=sc_passes,
+                                mask_ratio=sc_mask_ratio,
+                                cond_blend=sc_blend,
                             )
                             if blend_w > 0.0 and isinstance(
                                 vocab_patterns, torch.Tensor
@@ -1043,6 +1151,9 @@ def evaluate_audio_grounding(
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     beat_hmm_gamma_min: float | None = None,
     beat_hmm_gamma_max: float | None = None,
+    self_cond_passes: int = 1,
+    self_cond_mask_ratio: float = 0.0,
+    self_cond_blend: float = 1.0,
 ) -> AudioGroundingReport:
     """Run ``none``, ``shuffle``, and ``zeros`` beat-audio grounding checks.
 
@@ -1068,6 +1179,11 @@ def evaluate_audio_grounding(
             from the training split (required when ``beat_hmm_alpha > 0.0``).
         beat_hmm_gamma_min: Optional lower dynamic HMM transition exponent bound.
         beat_hmm_gamma_max: Optional upper dynamic HMM transition exponent bound.
+        self_cond_passes: Number of eval refinement passes (``1`` = baseline).
+        self_cond_mask_ratio: Fraction in ``[0, 1)`` of highest-entropy beats
+            masked between iterative refinement passes.
+        self_cond_blend: Logit blend weight in ``[0, 1]`` between Pass-1 and
+            Pass-K logits.
 
     Returns:
         :class:`AudioGroundingReport` across all corruption modes.
@@ -1089,8 +1205,15 @@ def evaluate_audio_grounding(
                 f"chart {chart.song_key} has {chart.n_beats} beats > "
                 f"max_beats={max_beats}"
             )
+    sc_passes, sc_mask_ratio, sc_blend = _resolve_self_cond_args(
+        self_cond_passes, self_cond_mask_ratio, self_cond_blend
+    )
     preds_by_kind: dict[str, list[np.ndarray]] = {}
-    if float(beat_vocab_blend_weight) > 0.0 or float(beat_hmm_alpha) > 0.0:
+    if (
+        float(beat_vocab_blend_weight) > 0.0
+        or float(beat_hmm_alpha) > 0.0
+        or sc_passes > 1
+    ):
         for kind in CORRUPTION_KINDS:
             if kind == "none" and none_predictions is not None:
                 preds_by_kind[kind] = [
@@ -1114,6 +1237,9 @@ def evaluate_audio_grounding(
                     beat_hmm_params=beat_hmm_params,
                     beat_hmm_gamma_min=beat_hmm_gamma_min,
                     beat_hmm_gamma_max=beat_hmm_gamma_max,
+                    self_cond_passes=sc_passes,
+                    self_cond_mask_ratio=sc_mask_ratio,
+                    self_cond_blend=sc_blend,
                 )
     else:
         predictor = _as_predictor(model, device=device, amp_dtype=amp_dtype)
