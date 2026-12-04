@@ -54,3 +54,5 @@ Agents: do **not** skip script tests for “ops helpers” when they match the f
 **Flat tests:** `with mock.patch("a"), mock.patch("b"):` or stacked `@mock.patch` — avoid deep nesting.
 
 **Test module docstrings:** omit unless documenting non-obvious setup.
+
+**Test speed & CPU CI budget:** keep each test under a few seconds on CPU; use tiny toy dims (e.g. `d_model <= 32`, `seq_len <= 32`, `chunk_size <= 64`) and parametrize slow multi-case loops instead of serial `subTest` loops so `pytest-xdist` can distribute them; never loop `torch.compile` across multiple architectures in one test.

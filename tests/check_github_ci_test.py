@@ -457,6 +457,194 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
         self.assertEqual(rep_err["exit_code"], check_github_ci.EXIT_FAILURE)
         self.assertNotIn("annotations", rep_err["runs"][0]["jobs"][0])
 
+    def test_duration_telemetry_and_slow_ci_warnings(self):
+        sha_full = "1" * 40
+        runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        jobs_url = "https://api.github.com/repos/o/r/actions/runs/600/jobs"
+
+        def _fake_json(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            if url == runs_url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 600,
+                            "run_number": 60,
+                            "name": "Pre-Submit Checks",
+                            "head_sha": sha_full,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "html_url": "https://github.com/o/r/actions/runs/600",
+                            "jobs_url": jobs_url,
+                        }
+                    ]
+                }
+            if url == jobs_url:
+                return {
+                    "jobs": [
+                        {
+                            "id": 0,
+                            "name": "static-checks",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2026-12-04T10:00:00Z",
+                            "completed_at": "2026-12-04T10:00:44Z",
+                            "steps": [],
+                        },
+                        {
+                            "id": 0,
+                            "name": "unit-tests (3.14, 1)",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2026-12-04T10:00:10Z",
+                            "completed_at": "2026-12-04T10:02:32Z",
+                            "steps": [],
+                        },
+                    ]
+                }
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        rep = check_github_ci.inspect_ci_status(
+            repo="o/r", sha=sha_full, fetcher=_fake_json
+        )
+        run = rep["runs"][0]
+        self.assertEqual(run["wall_clock_sec"], 152.0)
+        self.assertEqual(run["jobs"][0]["duration_sec"], 44.0)
+        self.assertEqual(run["jobs"][1]["duration_sec"], 142.0)
+
+        rendered_default = check_github_ci.format_status_report(rep)
+        self.assertIn("completed/success [2m 32s]", rendered_default)
+        self.assertIn("static-checks: completed/success (44s)", rendered_default)
+        self.assertIn(
+            "unit-tests (3.14, 1): completed/success (2m 22s)", rendered_default
+        )
+        self.assertNotIn("[WARN] slow CI run", rendered_default)
+        self.assertIn(
+            "[WARN] slow CI job unit-tests (3.14, 1): 2m 22s > 2m 0s budget",
+            rendered_default,
+        )
+
+        rendered_strict = check_github_ci.format_status_report(
+            rep, warn_run_seconds=100.0, warn_job_seconds=150.0
+        )
+        self.assertIn("[WARN] slow CI run: 2m 32s > 1m 40s budget", rendered_strict)
+        self.assertNotIn("[WARN] slow CI job", rendered_strict)
+
+        rendered_disabled = check_github_ci.format_status_report(
+            rep, warn_run_seconds=0.0, warn_job_seconds=0.0
+        )
+        self.assertNotIn("[WARN]", rendered_disabled)
+
+    def test_green_run_warning_annotations_deduped_and_resilient(self):
+        sha_full = "2" * 40
+        runs_url = f"https://api.github.com/repos/o/r/actions/runs?head_sha={sha_full}&per_page=20"
+        jobs_url = "https://api.github.com/repos/o/r/actions/runs/700/jobs"
+        node_warn = "Node.js 20 is deprecated. Actions: astral-sh/setup-uv@v6."
+        single_warn = "Single job cache miss notice."
+
+        def _fake_json(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            if url == runs_url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 700,
+                            "run_number": 70,
+                            "name": "Pre-Submit Checks",
+                            "head_sha": sha_full,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "run_started_at": "2026-12-04T10:00:00Z",
+                            "updated_at": "2026-12-04T10:01:05Z",
+                            "html_url": "https://github.com/o/r/actions/runs/700",
+                            "jobs_url": jobs_url,
+                        }
+                    ]
+                }
+            if url == jobs_url:
+                return {
+                    "jobs": [
+                        {
+                            "id": 801,
+                            "name": "static-checks",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "steps": [],
+                        },
+                        {
+                            "id": 802,
+                            "name": "notebooks",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "steps": [],
+                        },
+                        {
+                            "id": 803,
+                            "name": "coverage",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "steps": [],
+                        },
+                    ]
+                }
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        def _fake_anns(url: str, *, timeout: float = 15.0, token: str | None = None):
+            del timeout, token
+            if "/801/" in url:
+                return [
+                    {
+                        "annotation_level": "warning",
+                        "path": ".github",
+                        "start_line": 1,
+                        "title": "",
+                        "message": node_warn,
+                    },
+                    {
+                        "annotation_level": "notice",
+                        "path": ".github",
+                        "start_line": 1,
+                        "title": "",
+                        "message": "Ignored notice",
+                    },
+                ]
+            if "/802/" in url:
+                return [
+                    {
+                        "annotation_level": "warning",
+                        "path": ".github",
+                        "start_line": 1,
+                        "title": "",
+                        "message": node_warn,
+                    },
+                    {
+                        "annotation_level": "warning",
+                        "path": ".github",
+                        "start_line": 1,
+                        "title": "",
+                        "message": single_warn,
+                    },
+                ]
+            if "/803/" in url:
+                raise urllib.error.URLError("transient network glitch")
+            raise AssertionError(f"Unexpected annotations URL: {url}")
+
+        rep = check_github_ci.inspect_ci_status(
+            repo="o/r",
+            sha=sha_full,
+            fetcher=_fake_json,
+            annotations_fetcher=_fake_anns,
+        )
+        self.assertEqual(rep["exit_code"], check_github_ci.EXIT_SUCCESS)
+        self.assertEqual(rep["runs"][0]["wall_clock_sec"], 65.0)
+        self.assertEqual(len(rep["runs"][0]["jobs"][0]["warnings"]), 1)
+        self.assertNotIn("warnings", rep["runs"][0]["jobs"][2])
+
+        rendered = check_github_ci.format_status_report(rep)
+        self.assertIn(f"[WARN] (2 jobs) {node_warn}", rendered)
+        self.assertIn(f"[WARN] (notebooks) {single_warn}", rendered)
+        self.assertNotIn("Ignored notice", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

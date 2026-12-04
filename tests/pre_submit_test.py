@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import pathlib
 import subprocess
 import sys
@@ -252,9 +254,55 @@ class PreSubmitTest(unittest.TestCase):
                 "auto",
                 "--dist=worksteal",
                 "tests/",
+                "--durations=5",
                 "--no-cov",
             ],
         )
+
+    def test_slow_unit_test_warning_budget(self) -> None:
+        base_args = [
+            "--skip-install",
+            "--skip-ruff",
+            "--skip-pyright",
+            "--skip-nbmake",
+            "--skip-test-diff-check",
+            "--no-cov",
+            "--python",
+            "/usr/bin/python3",
+        ]
+
+        err_slow = io.StringIO()
+        with (
+            mock.patch.object(pre_submit, "_has_module", return_value=True),
+            mock.patch.object(pre_submit, "_run_step"),
+            mock.patch.object(pre_submit.time, "monotonic", side_effect=[10.0, 71.5]),
+            contextlib.redirect_stderr(err_slow),
+        ):
+            pre_submit.main(base_args)
+        self.assertIn(
+            "[WARN] Unit tests took 61.5s (> 60s budget); inspect slowest tests above.",
+            err_slow.getvalue(),
+        )
+
+        err_fast = io.StringIO()
+        with (
+            mock.patch.object(pre_submit, "_has_module", return_value=True),
+            mock.patch.object(pre_submit, "_run_step"),
+            mock.patch.object(pre_submit.time, "monotonic", side_effect=[10.0, 69.0]),
+            contextlib.redirect_stderr(err_fast),
+        ):
+            pre_submit.main(base_args)
+        self.assertNotIn("[WARN]", err_fast.getvalue())
+
+        err_disabled = io.StringIO()
+        with (
+            mock.patch.object(pre_submit, "_has_module", return_value=True),
+            mock.patch.object(pre_submit, "_run_step"),
+            mock.patch.object(pre_submit.time, "monotonic", side_effect=[10.0, 200.0]),
+            contextlib.redirect_stderr(err_disabled),
+        ):
+            pre_submit.main([*base_args, "--warn-test-seconds", "0"])
+        self.assertNotIn("[WARN]", err_disabled.getvalue())
 
     def test_conftest_sharding_partition_and_validation(self) -> None:
         from types import SimpleNamespace

@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261204-02](journal/2026-12-04/JRN-20261204-02.md) | 2026-12-04 11:40:15 | fix | Surface CI durations, slow local tests, and green-run action warnings; upgrade workflow actions to Node 24 |
 | [JRN-20261204-01](journal/2026-12-04/JRN-20261204-01.md) | 2026-12-04 00:12:10 | fix | Gate live audit_agent_brain in CI, tighten hot-log cap to 25 KB, and block inline/flat log drift |
 | [JRN-20261203-07](journal/2026-12-03/JRN-20261203-07.md) | 2026-12-03 18:24:55 | convention | Generalize accelerator routing by workload properties & `audit_train_log_perf` feedback |
 | [JRN-20261203-06](journal/2026-12-03/JRN-20261203-06.md) | 2026-12-03 17:08:15 | fix | Automate swarm token-burn auditing (`scripts/audit_swarm_burn.py`) & context-rotation RSI |
@@ -63,6 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261201-08](journal/2026-12-01/JRN-20261201-08.md) | 2026-12-01 08:23:55 | convention | Enforce hard wave-boundary adversarial process interrogation even when metrics improve |
 | [JRN-20261201-07](journal/2026-12-01/JRN-20261201-07.md) | 2026-12-01 08:20:58 | convention | Codify 3-way idea engine (analyst + researcher + coordinator) in swarm autoresearch |
 | [JRN-20261201-06](journal/2026-12-01/JRN-20261201-06.md) | 2026-12-01 08:09:02 | skill-gap | Mandate per-wave end-to-end wall-clock utilization audit across inner loops and outer infra |
-| [JRN-20261201-05](journal/2026-12-01/JRN-20261201-05.md) | 2026-12-01 08:06:11 | convention | Keep Colab sessions warm via --idle-timeout 25 and persist TPU XLA cache |
-
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

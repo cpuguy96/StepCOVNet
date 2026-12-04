@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **73** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **74** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261201-05](2026-12-01/JRN-20261201-05.md) | 2026-12-01 08:06:11 | convention | Keep Colab sessions warm via --idle-timeout 25 and persist TPU XLA cache |
 | [JRN-20261201-04](2026-12-01/JRN-20261201-04.md) | 2026-12-01 07:49:16 | fix | Apply RSI speedup-first profiling equally to both GPU and TPU lanes |
 | [JRN-20261201-03](2026-12-01/JRN-20261201-03.md) | 2026-12-01 06:55:06 | convention | Lock each swarm worker to a fixed accelerator matching its roster name (`lane-local` for local GPU) |
 | [JRN-20261201-02](2026-12-01/JRN-20261201-02.md) | 2026-12-01 06:42:56 | convention | Enforce RSI speedup-first continuous profiling for >5 min bottlenecks |

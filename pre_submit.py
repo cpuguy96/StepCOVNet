@@ -6,8 +6,11 @@ import argparse
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
+
+DEFAULT_WARN_TEST_SECONDS = 60.0
 
 
 def _repo_root() -> Path:
@@ -256,6 +259,15 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Skip checking that src/ or scripts/ Python changes include tests/ changes.",
     )
+    parser.add_argument(
+        "--warn-test-seconds",
+        type=float,
+        default=DEFAULT_WARN_TEST_SECONDS,
+        help=(
+            "Warn on stderr if full-suite --no-cov unit tests exceed this many "
+            "seconds (0 disables)."
+        ),
+    )
     args = parser.parse_args(argv)
     if args.fast:
         args.skip_install = True
@@ -338,18 +350,30 @@ def main(argv: list[str] | None = None) -> None:
                 flush=True,
             )
         pytest_cmd.extend(test_targets)
+        if not args.tests:
+            pytest_cmd.append("--durations=5")
         if args.test_expr:
             pytest_cmd.extend(["-k", str(args.test_expr)])
         if args.no_cov:
             pytest_cmd.append("--no-cov")
         else:
             pytest_cmd.extend(["--cov-report=term", "--cov-report=xml"])
+        t0 = time.monotonic()
         _run_step(
             f"Unit tests ({' '.join(test_targets)})",
             pytest_cmd,
             cwd=root,
             env=test_env,
         )
+        elapsed = time.monotonic() - t0
+        warn_limit = float(args.warn_test_seconds)
+        if not args.tests and args.no_cov and warn_limit > 0 and elapsed > warn_limit:
+            print(
+                f"[WARN] Unit tests took {elapsed:.1f}s (> {warn_limit:.0f}s budget); "
+                "inspect slowest tests above.",
+                file=sys.stderr,
+                flush=True,
+            )
 
     if not args.skip_nbmake:
         if not _has_module(python, "nbmake"):
