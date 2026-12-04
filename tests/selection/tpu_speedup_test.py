@@ -626,6 +626,92 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
                     self.assertFalse(ev.dataset.mirror_augment)
                     self.assertEqual(ev.run.kd_kl_weight, 0.0)
 
+    def test_selection_tpu_step_uses_compiled_clip_and_eager_opt(self) -> None:
+        """Verify Stage-2 TPU path calls runtime.clip_grad_norm and compile_tpu=False."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=3,
+                context_len=16,
+                batch_size=2,
+            )
+            mc_cfg = config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDC,
+                lstm_units=16,
+                lstm_layers=1,
+                dropout_rate=0.0,
+                use_ddc_step_mert=True,
+                mert_dim=_SMALL_MERT_DIM,
+                ddc_step_mert_bottleneck_dim=8,
+            )
+            captured_opt_kwargs: list[dict] = []
+
+            def _spy_opt(opt, dev, **kw):
+                captured_opt_kwargs.append(dict(kw))
+                opt.step()
+
+            with (
+                _mock.patch.object(
+                    trainers.runtime, "is_tpu_device", return_value=True
+                ),
+                _mock.patch.object(
+                    trainers.runtime, "resolve_amp_dtype", return_value=torch.bfloat16
+                ),
+                _mock.patch.object(trainers.runtime, "prepare_model_for_tpu"),
+                _mock.patch.object(trainers.runtime, "synchronize"),
+                _mock.patch.object(
+                    trainers.runtime,
+                    "clip_grad_norm",
+                    wraps=trainers.runtime.clip_grad_norm,
+                ) as spy_clip,
+                _mock.patch.object(
+                    trainers.runtime, "optimizer_step", side_effect=_spy_opt
+                ) as spy_opt,
+                _mock.patch.object(
+                    trainers.evaluation,
+                    "evaluate_selection_charts",
+                    return_value={
+                        "micro": {
+                            "loss": 2.0,
+                            "ppl": 7.389,
+                            "top1_acc": 0.5,
+                            "top2_acc": 0.5,
+                            "hold_acc": 0.5,
+                            "step_acc": 0.5,
+                        },
+                        "macro": {"top1_acc": 0.5},
+                    },
+                ),
+            ):
+                trainers.train_selection(
+                    config.SelectionExperimentConfig(
+                        dataset=ds_cfg,
+                        model=mc_cfg,
+                        run=config.SelectionRunConfig(
+                            epoch=1,
+                            steps_per_epoch=2,
+                            eval_every_epochs=1,
+                            clipnorm=1.5,
+                            mixed_precision=True,
+                            model_output_dir=str(root / "tpu_step_mock"),
+                            seed=17,
+                        ),
+                    ),
+                    device="cpu",
+                )
+            self.assertEqual(spy_clip.call_count, 2)
+            for call in spy_clip.call_args_list:
+                self.assertEqual(call.args[1], 1.5)
+            self.assertEqual(spy_opt.call_count, 2)
+            for kw in captured_opt_kwargs:
+                self.assertFalse(kw["compile_tpu"])
+
 
 if __name__ == "__main__":
     unittest.main()

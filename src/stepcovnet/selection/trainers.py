@@ -1267,16 +1267,22 @@ def train_selection(
                 else:
                     total_loss.backward()
                     if run_cfg.clipnorm > 0.0:
-                        nn.utils.clip_grad_norm_(model.parameters(), run_cfg.clipnorm)
+                        runtime.clip_grad_norm(
+                            model.parameters(), run_cfg.clipnorm, target_device
+                        )
                     should_sync = (
                         _should_tpu_sync_step(step_idx, steps_per_epoch, tpu_sync_every)
                         if is_tpu
                         else True
                     )
+                    # Mode D TPU v5e-1 micro-benchmark on K4-ITGPT (359.6ms/step vs
+                    # 376.8ms compiled AdamW and 410.2ms eager clip) avoids the ~90s
+                    # Ep 1 1,250-tensor AdamW compile while keeping compiled clip/EMA.
                     runtime.optimizer_step(
                         optimizer,
                         target_device,
                         barrier=(should_sync and ema is None),
+                        compile_tpu=False,
                     )
 
                 if ema is not None:

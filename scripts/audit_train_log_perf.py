@@ -24,6 +24,7 @@ _EPOCH_TIMING_RE = re.compile(
 )
 _RECOMPILE_RE = re.compile(r"recompile_limit", re.IGNORECASE)
 _EAGER_FALLBACK_RE = re.compile(r"falling back to eager", re.IGNORECASE)
+_PERF_WARNING_RE = re.compile(r"\[PERF WARNING\]", re.IGNORECASE)
 
 
 def audit_train_log_perf(
@@ -66,6 +67,7 @@ def audit_train_log_perf(
     text = path.read_text(encoding="utf-8", errors="replace")
     recompile_hits = len(_RECOMPILE_RE.findall(text))
     eager_fallbacks = len(_EAGER_FALLBACK_RE.findall(text))
+    perf_warnings = len(_PERF_WARNING_RE.findall(text))
 
     parsed_epochs: list[tuple[int, float, float, float, float, bool]] = []
     for match in _EPOCH_TIMING_RE.finditer(text):
@@ -124,6 +126,8 @@ def audit_train_log_perf(
         reasons.append(f"recompile_limit={recompile_hits}")
     if eager_fallbacks > 0:
         reasons.append(f"eager_fallback={eager_fallbacks}")
+    if perf_warnings > 0:
+        reasons.append(f"perf_warning={perf_warnings}")
     if ep1_rows and ep1_val_s > float(ep1_val_threshold_s):
         reasons.append(
             f"ep1_val>{int(round(float(ep1_val_threshold_s)))}s({ep1_val_s:.1f}s)"
@@ -161,6 +165,7 @@ def audit_train_log_perf(
         "ep1_val_s": ep1_val_s,
         "recompile_limit_count": recompile_hits,
         "eager_fallback_count": eager_fallbacks,
+        "perf_warning_count": perf_warnings,
         "val_gt_gpu_epochs": val_gt_gpu_epochs,
         "data_stall_epochs": data_stall_epochs,
         "median_steady_gpu_s": float(statistics.median(steady_gpu))
@@ -183,7 +188,8 @@ def format_perf_audit_line(report: dict[str, Any]) -> str:
         f"med_val={report['median_steady_val_s']:.2f}s "
         f"max_data={100.0 * float(report['max_data_ratio']):.1f}% "
         f"recompile={report['recompile_limit_count']} "
-        f"eager_fallback={report['eager_fallback_count']}"
+        f"eager_fallback={report['eager_fallback_count']} "
+        f"perf_warning={report['perf_warning_count']}"
     )
     if report["reasons"]:
         base += f" reasons=[{', '.join(report['reasons'])}]"

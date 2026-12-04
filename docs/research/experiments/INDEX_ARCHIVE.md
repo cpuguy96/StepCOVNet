@@ -1,11 +1,13 @@
 # Experiment index archive
 
-Complete historical index of all **323** logged runs (**328** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **325** logged runs (**330** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261203-50](2026-12-03/EXP-20261203-50.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does clean `192d/6L unet_deltanet+MG+bt` (no M5) + Wave-8 `subdiv+pw=1.12+kdw=0.40` (`W8-A100-1`, `A100`, `56.6s/ep`) break `0.8032` raw? | **NEW SOLO RECORD (`#463` PASS) — `0.8038` Raw (`0.8051` Max) → `0.8062` Static HMM (`0.8079` OOF-Cal, `AUROC 0.8048`, `17.3%` OOF Wt); Roll Wave-8** | **`UNet-DeltaNet W8` (`A100`):** **`94v` `0.8038` raw / `0.8062` HMM (`0.8079` Cal)**, **`AUROC 0.8048`** |
+| [EXP-20261203-49](2026-12-03/EXP-20261203-49.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does `DeltaConformer + bt_head + T=1.5 pw=1.06 s101` (`W7b-T4-2`, `T4`, `55.0s/ep`) lift `W7-T4-1`? | **Supported (`T4 PASS`) — All-Time `p_same AUROC 0.8034`, `+0.21 pp` Raw (`0.7990 -> 0.8014` Cal), `0.8059` Pair (`max 0.8074`); Roll `W8-T4-1`** | **`DeltaConf RC KDv3` (`T4`):** `94v` `0.7990` (**`AUROC 0.8034`**), **`0.8059` Pair** |
 | [EXP-20261203-48](2026-12-03/EXP-20261203-48.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does `unet_deltanet+MG+bt` clean (`no M5`) + `pw=1.10 T=1.0 s77` (`W7c-LOCAL-3`, `2080`) lift calibration & `SLSQP`? | **Supported (`42.7s/ep`) — `0.8008` Raw → `0.8040` Cal+HMM (`AUROC 0.8010`, `15.7%` `SLSQP`, `8C 0.8133`)** | **`UNet-DeltaNet Clean` (`2080`):** `94v` `0.8008` (**`0.8040` Cal**), **`15.7% SLSQP`** |
 | [EXP-20261203-47](2026-12-03/EXP-20261203-47.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does `NOTE-05` recall fix (`T=1.5, pw=1.06, s101`) on `unet_bigla+MG+M5 KD v3` (`W7c-A100-3`, `A100`) cure FN skew & lift 2-seed pair? | **Completed (`44.1s/ep PASS`) — `0.7999 -> 0.8023` Cal+HMM (`±20ms 0.8239`), `-53%` FN Deficit (`41,620`), `8C 0.8129`; Roll `W8-A100-1`** | **`UNet-BiGLA RC KDv3` (`A100`):** `94v` `0.7999` (`0.8023` Cal), **`-53%` FN**, `8C 0.8129` |
 | [EXP-20261203-46](2026-12-03/EXP-20261203-46.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does dropping `focal/trans_up/repeat_kl` (`ga=1, bt_head`) on `BiGLAConformer c64 KD v3` (`W7-TPU-1`, `V5E1`) recover `24th`/`Intro`? | **Supported (`V5E1 PASS`) — `24th +4.05 pp` (`0.4336`), `Intro +3.04 pp` (`0.7376`), `0.8010` Cal+HMM, `0.8025` Pair (`AUROC 0.7993`)** | **`BiGLA c64 KDv3` (`V5E1`):** `94v` `0.7975` (`0.8010` Cal), **`24th 0.4336`**, **`Intro 0.7376`** |

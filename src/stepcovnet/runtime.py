@@ -582,17 +582,22 @@ def optimizer_step(
     device: torch.device,
     *,
     barrier: bool = True,
+    compile_tpu: bool = True,
 ) -> None:
     """Run an optimizer step cleanly across CUDA, CPU, native TPU, and XLA.
 
     Uses a static-shape compiled Adam/AdamW update on real native ``tpu``
-    devices with clean fallback to ``optimizer.step()``.
+    devices when ``compile_tpu=True``, with clean fallback to
+    ``optimizer.step()``.
 
     Args:
         optimizer: Optimizer instance.
         device: Target compute device.
         barrier: Synchronize after the step on ``xla`` and native ``tpu``
             devices (set ``False`` when EMA update runs immediately afterward).
+        compile_tpu: Allow static-shape compiled AdamW update on native ``tpu``
+            (Stage-2 models with ~250+ parameter tensors run faster with eager
+            ``optimizer.step()`` alongside compiled clip and EMA).
     """
     if is_xla_device(device):
         import torch_xla.core.xla_model as xm  # type: ignore[import-not-found]  # noqa: PLC0415
@@ -600,7 +605,7 @@ def optimizer_step(
         xm.optimizer_step(optimizer, barrier=barrier)
         return
     if device.type == "tpu":
-        if not _try_tpu_compiled_adam_step(optimizer, device):
+        if not (compile_tpu and _try_tpu_compiled_adam_step(optimizer, device)):
             optimizer.step()
         if barrier:
             synchronize(device)

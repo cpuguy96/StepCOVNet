@@ -688,3 +688,29 @@ def test_tpu_full_step_cadence_transient_self_cond_and_fallback() -> None:
     assert spy_clip.call_count == 2
     assert spy_opt.call_count == 2
     assert spy_mark_step.call_count == 2
+
+
+def test_optimizer_step_compile_tpu_flag() -> None:
+    """Verify compile_tpu=False bypasses compiled AdamW while Stage-1 default enables it."""
+    param = torch.nn.Parameter(torch.tensor([1.0, 2.0]))
+    param.grad = torch.tensor([0.1, 0.2])
+    opt = torch.optim.AdamW([param], lr=1e-3)
+    fake_tpu = mock.Mock(spec=torch.device)
+    fake_tpu.type = "tpu"
+
+    with (
+        mock.patch.object(
+            runtime, "_try_tpu_compiled_adam_step", return_value=True
+        ) as spy_compiled,
+        mock.patch.object(opt, "step", wraps=opt.step) as spy_eager_step,
+        mock.patch.object(runtime, "synchronize") as spy_sync,
+    ):
+        runtime.optimizer_step(opt, fake_tpu, barrier=False, compile_tpu=False)
+        assert spy_compiled.call_count == 0
+        assert spy_eager_step.call_count == 1
+        assert spy_sync.call_count == 0
+
+        runtime.optimizer_step(opt, fake_tpu, barrier=True)
+        assert spy_compiled.call_count == 1
+        assert spy_eager_step.call_count == 1
+        assert spy_sync.call_count == 1
