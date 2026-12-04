@@ -1,6 +1,6 @@
 ---
 name: colab-gpu-stepcovnet
-description: Launches and manages StepCOVNet accelerated training runs on Google Colab GPUs and TPUs (GPUs L4 → T4 → local GPU → A100 standard-mem only, never A100 --high-mem, plus TPU V5E1/V6E1 for Transformer runs) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
+description: Launches and manages StepCOVNet accelerated training runs on Google Colab GPUs and TPUs (GPUs L4 → T4 → local GPU → A100 standard-mem only, never A100 --high-mem, plus TPU V5E1/V6E1 for static-shape dense-matmul workloads, routed by general workload properties & perf-audit feedback) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
 ---
 
 # Colab GPU / TPU (StepCOVNet)
@@ -9,9 +9,17 @@ Run StepCOVNet training and eval directly on Google Colab GPUs (`L4`, `T4`, `A10
 
 ## Policies
 
-- **Accelerator selection & workload fit:**
+- **Accelerator selection & generalized workload routing:**
   - **GPU priority (default):** **`L4 → T4 → local GPU → A100 (standard-mem only)`**. Prefer Colab `L4` first (then `T4`) so the user's local GPU stays free for other work. **`A100` is fine when needed, but NEVER request `A100 --high-mem`** — high-memory `A100` is overkill (`scripts/colab_run_remote.sh` automatically disables `--high-mem` for `A100`, and direct `colab new --gpu A100` calls must omit `--high-mem`).
-  - **TPU lane (`--tpu V5E1` / `--tpu V6E1`):** Stack as a dedicated parallel accelerator for **dense Transformer workloads** (`itgpt_transformer` in Stage-1 / Stage-2), where `--extra-args "--device tpu"` triggers native `torch_tpu` `bfloat16` (`fp32` LayerNorm wrapper + `torch.compile(backend="tpu")`, ~`8.5s` steady state per 20-step `bs=16` R-Drop epoch on `V5E1` with `47 GiB` host RAM). Keep sequential LSTM models (`ddc_lstm`, `ddcl_convlstm`) on GPUs.
+  - **Generalized routing by workload properties (never hardcode arch names for future models):**
+    | Workload Profile (measurable properties) | Target Accelerator | Why & Routing Rule |
+    | --- | --- | --- |
+    | **Static-shape, uniform control flow, large-chunk (`>=64`) dense matmuls** (no cuDNN RNNs, no dynamic shape branching per batch) | **`TPU V5E1` / `V6E1`** (`--extra-args "--device tpu"`) | `torch_tpu` `bfloat16` + `torch.compile(backend="tpu")` (`47 GiB` RAM) excels when XLA compiles once (`recompile=0, eager_fallback=0`). Keep cuDNN/short-step sequential recurrences off TPU. |
+    | **Compute-dense or medium-VRAM graphs (`<=20 GiB`), dynamic control flow, multi-pass, or cuDNN RNNs** | **`Colab L4`** (`24 GiB`, `bf16`, default) | Highest accuracy-per-CU ROI; keeps dataset features cached in RAM (`max_data=0%`). Default home for steady-state compute-bound architectures & seeds. |
+    | **Compact `fp16`-safe graphs (`<=12 GiB` peak VRAM)** | **`Colab T4`** (`--high-mem` default) | Lowest CU/hr (`1.24 CU/hr`) with high host RAM; ideal for compact `<=10–15M` `fp16` models without overflow. |
+    | **`>20 GiB` VRAM scaling OR latency-critical exploratory first tests** | **`Colab A100`** (`--standard-mem` only) | Use for large-batch/wide scaling or fastest turnaround on brand-new hypotheses; once steady-state `med_gpu` on `A100` is within `~1.15×` of `L4`, reroute follow-up seeds to `L4`/`T4`. |
+    | **Short (`<5m`) eval/soup/inference OR compute-dense `<=6.5 GiB` runs (`data <= 15%`, `0` WDDM spill)** | **Local WSL GPU** | Keep light, low-FLOP I/O-bound models (which hit `data > 15%` waiting on `/mnt/c` NTFS reads) and `>7 GiB` VRAM models (WDDM shared-memory spill) off local WSL onto RAM-cached Colab `L4`/`T4`. |
+  - **Closed-loop rerouting (`audit_train_log_perf.py --strict`):** After the first run of any new architecture/shape, inspect `audit_train_log_perf.py --strict`: reroute immediately if `data > 15%` (move off `/mnt/c` to Colab RAM or increase FLOP/IO density), `recompile > 0` / `eager_fallback > 0` (move off TPU or pad/static-shape), or `A100` is under-saturated (`med_gpu` within `~1.15×` of `L4` -> shift follow-up seeds to `L4`/`T4`).
   - **Exclusive TPU device lock:** Never run interactive PyTorch TPU code in the Jupyter kernel on a Colab TPU session if reusing that session for detached training — `colab_run_remote.sh` spawns a detached worker process that fails with `/dev/accel0` busy if Jupyter holds PJRT open.
 - **High-RAM default (`--high-mem`):** `scripts/colab_run_remote.sh` requests `--high-mem` by default for `T4` (pass `--standard-mem` only to opt out; `colab-cli` safely ignores `--high-mem` on single-shape accelerators like `L4`, and `colab_run_remote.sh` **automatically turns off `--high-mem` on `A100`**). Always keep high-RAM enabled on `T4` for >12 GB datasets (such as `300t/50v` at 16.5 GB) so features stay in RAM (~`21.5–22.0 s/ep` vs ~`71–75 s/ep` with lazy disk caching — ~3.3× faster) instead of adding `lazy_mert_cache_size` workarounds.
 - **Launch autonomously (do not hand commands back):** Whenever `colab` (`~/.local/bin/colab`) and `rclone` (`~/.local/bin/rclone`) are present in the environment, sync datasets/code and launch Colab jobs directly yourself via `scripts/colab_run_remote.sh` without waiting to be asked or asking the user to run the command.

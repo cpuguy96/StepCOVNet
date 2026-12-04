@@ -42,6 +42,17 @@ Insert **at the top** of [Entries](#entries) (below this section):
 
 ## Entries (recent 15)
 
+### JRN-20261203-07: Generalize accelerator routing by workload properties & `audit_train_log_perf` feedback
+
+| Field            | Value                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Timestamp**    | 2026-12-03 18:24:55                                                                                                                 |
+| **Category**     | convention                                                                                                                          |
+| **Summary**      | User directed generalizing accelerator-selection heuristics (`"make the rule generalized to new model architectures in teh futrure"`) rather than tying `TPU`/`L4`/`T4`/`A100`/local WSL routing rules to current model names. |
+| **Artifact**     | [.agents/skills/colab-gpu-stepcovnet/SKILL.md](../../.agents/skills/colab-gpu-stepcovnet/SKILL.md) (`Skill section`) · [.agents/skills/colab-gpu-stepcovnet/evals/suite.json](../../.agents/skills/colab-gpu-stepcovnet/evals/suite.json) (`Eval suite`) |
+| **Action taken** | Replaced arch-name routing hints with a 4-property workload routing table (`XLA static-shape + chunk>=64`, `<=20 GiB compute-dense/dynamic L4`, `<=12 GiB fp16-safe T4`, `>20 GiB/exploratory A100 --standard-mem`, and `<5m` eval or `<=6.5 GiB` non-IO-stalled local WSL GPU) paired with closed-loop `audit_train_log_perf.py --strict` rerouting (`beh-colab-generalized-accelerator-routing`). |
+| **Related**      | `colab-gpu-stepcovnet`, `JRN-20261203-06`, `beh-colab-generalized-accelerator-routing`                                              |
+
 ### JRN-20261203-06: Automate swarm token-burn auditing (`scripts/audit_swarm_burn.py`) & context-rotation RSI
 
 | Field            | Value                                                                                                                               |
