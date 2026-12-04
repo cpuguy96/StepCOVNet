@@ -232,6 +232,10 @@ class ItgptModelConfig(_DataclassConfigMixin):
         beat_transition_head: Whether to enable the 1-logit ``same_pattern``
             boundary head predicting ``P(v_t == v_{t-1})`` from adjacent beat
             states (``False`` disables without extra params).
+        use_global_song_style: Whether to enable the 2-pass
+            :class:`stepcovnet.itgpt.global_style.GlobalSongStyleRefiner`
+            residual head conditioning on whole-song subdivision/density
+            statistics (``False`` disables without extra params).
     """
 
     d_model: int = constants.D_MODEL
@@ -271,6 +275,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     beat_vocab_size: int = 0
     beat_cardinality_head: bool = False
     beat_transition_head: bool = False
+    use_global_song_style: bool = False
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
@@ -459,6 +464,9 @@ class ItgptRunConfig(_DataclassConfigMixin):
         beat_repeat_kl_weight: Weight on symmetric KL consistency between
             adjacent ``vocab_probs`` gated by ``beat_transition_logits`` (or
             ground-truth ``y_same``; ``0.0`` disables).
+        draft_slot_loss_weight: Weight on the masked Pass-1
+            ``draft_slot_logits`` BCE auxiliary loss when
+            ``model.use_global_song_style`` is True (``0.0`` disables).
     """
 
     epoch: int = 8
@@ -514,6 +522,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
     beat_vocab_focal_gamma: float = 0.0
     beat_transition_upweight: float = 0.0
     beat_repeat_kl_weight: float = 0.0
+    draft_slot_loss_weight: float = 0.30
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -601,6 +610,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
             "beat_transition_upweight", self.beat_transition_upweight, 0.0
         )
         _serde.require_ge("beat_repeat_kl_weight", self.beat_repeat_kl_weight, 0.0)
+        _serde.require_ge("draft_slot_loss_weight", self.draft_slot_loss_weight, 0.0)
 
 
 @dataclasses.dataclass
