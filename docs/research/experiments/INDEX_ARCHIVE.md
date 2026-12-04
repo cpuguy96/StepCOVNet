@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **289** logged runs (**261** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **290** logged runs (**262** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261203-45](EXP-20261203-45.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does `NOTE-05` recall fix (`T=1.5, pw=1.06, s101`) on `192d/6L ItgptV2 KD v3` (`W7b-LOCAL-2`, `2080`) cure FN skew & lift HMM? | **Completed (`54.0s/ep`) — `0.7968 -> 0.8017` Cal+HMM, `0.8055` 2-Fam Pair (`C86 0.8384`), `13.3%` `SLSQP`; Shows `T=1.5` Preserved FN Skew (`n_pred=40,706`)** | **`ItgptV2 RC KDv3` (`2080`):** `94v` `0.7968` (`0.8017` Cal), **`0.8055` Pair**, `13.3% SLSQP` |
 | [EXP-20261203-44](EXP-20261203-44.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does upgrading Family B **`UNet-BiGRU 4L/192h + M5`** (`W7b-L4-2`, `L4`, `42.2s/ep`) to **`KD v3`** lift `SLSQP`/OOF? | **Completed (`PASS`) — `0.7932 -> 0.7974` Cal+HMM (`04_13+ 0.8588`, `14.4%` `SLSQP`, `8C 0.8133`, `-1,333` FN skew); Roll `W7c-L4-3`** | **`BiGRU KDv3` (`L4`):** `94v` `0.7932` (`0.7974` Cal+HMM), **`04_13+ 0.8588`**, `14.4% SLSQP` |
 | [EXP-20261203-43](EXP-20261203-43.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does adding `MaskGIT 0.40/1.5` onto `192d/6L unet_bigla + M5 + KD v3` (`W7b-A100-2`, `A100`, `44.9s/ep`) beat `W7-A100-1`? | **Supported (`PASS`) — `0.8012` Raw → `0.8045` Cal+HMM (`AUROC 0.8022`, `0.8053` 2-Wave Pair, `10.6%` `SLSQP`); Roll `W7c-A100-3` Recall Fix** | **`UNet-BiGLA+MG KDv3` (`A100`):** `94v` `0.8012` (**`0.8045` Cal+HMM**), **`AUROC 0.8022`** |
 | [EXP-20261203-42](EXP-20261203-42.md) | `model` + `post` + `calib` + `metric` + `distill` | Does `1×` soup65 + B+HMM on `W7-L4-1` break `0.8058`, & what does `W7-T4-1` (`DeltaConformer KD v3`) score? | **VERIFIED `1×` SOLO RECORD `0.8060` (`15,992` Err, `0.8089` OOF-Cal, `#421` PASS); `W7-T4-1` `24th 0.4379` (`0.8053` Pair)** | **`1× W7-L4 Soup65`:** **`0.8060` (`15,992`, `0.8089` Cal)**; `W7-T4 0.8014` Cal (`0.8053` Pair) |
