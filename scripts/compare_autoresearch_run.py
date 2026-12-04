@@ -134,7 +134,10 @@ def _collect_stage1_best(forensics_dir: pathlib.Path) -> dict[str, Any]:
     best_soup: dict[str, Any] = {}
 
     for report_path in sorted(forensics_dir.glob("*_score_report.json")):
-        rep = _read_json(report_path)
+        raw_obj = json.loads(report_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_obj, dict):
+            continue
+        rep = dict(raw_obj)
         run_tag = str(rep.get("tag") or report_path.stem.replace("_score_report", ""))
         for row in rep.get("solo", []):
             tag = str(row.get("tag", ""))
