@@ -30,16 +30,16 @@ Plan docs with JSON/schemas: [docs-and-research.md](../../rules/docs-and-researc
 
 **Before suggesting a new experiment / loss / architecture probe:** gather **evidence first** (existing ckpt metrics, ablation, cheap analysis). Do not recommend a train because Current phase named a lever — that line is a candidate until measurements support it. See [whats-next § Evidence before recommending a run](../whats-next/SKILL.md#evidence-before-recommending-a-run).
 
-Write new entries in the **sharded layout** (keeps hot indexes under `45 KB` while preserving one-click links):
+Write new entries in the **sharded layout** (keeps hot indexes under `25 KB` while preserving one-click links):
 
-- Create `docs/research/experiments/EXP-YYYYMMDD-NN.md` (title `# EXP-YYYYMMDD-NN: ...`) and prepend 1 summary row to `## Experiment index` in [EXPERIMENT_LOG.md](../../../docs/research/EXPERIMENT_LOG.md) linking `[EXP-YYYYMMDD-NN](experiments/EXP-YYYYMMDD-NN.md)` (roll rows beyond the newest 20 into `docs/research/experiments/INDEX_ARCHIVE.md`).
+- Create `docs/research/experiments/YYYY-MM-DD/EXP-YYYYMMDD-NN.md` (title `# EXP-YYYYMMDD-NN: ...`) and prepend 1 summary row to `## Experiment index` in [EXPERIMENT_LOG.md](../../../docs/research/EXPERIMENT_LOG.md) linking `[EXP-YYYYMMDD-NN](experiments/YYYY-MM-DD/EXP-YYYYMMDD-NN.md)` (roll rows beyond the newest 20 into `docs/research/experiments/INDEX_ARCHIVE.md`).
 - **Timestamp:** `YYYY-MM-DD HH:MM:SS` from system clock (`Get-Date -Format "yyyy-MM-dd HH:mm:ss"` / `date +"%Y-%m-%d %H:%M:%S"`). No approximate suffixes.
 - Track, status, config paths, key numbers (`F1@0.5`, `F1_max`, grounding drops, error slices), and conclusion
 - Increment `NN` per calendar day; check latest ID before prepending
 
 ## Log discussion (`NOTE-YYYYMMDD-NN`)
 
-Create `docs/research/notes/NOTE-YYYYMMDD-NN.md` (title `# NOTE-YYYYMMDD-NN: ...`) and prepend 1 row linking `[NOTE-YYYYMMDD-NN](notes/NOTE-YYYYMMDD-NN.md)` to `## Recent notes` in [DISCUSSION_NOTES.md](../../../docs/research/DISCUSSION_NOTES.md) for design insights, Q&A, or failure analysis — even without a new run (roll rows beyond 20 into `docs/research/notes/INDEX_ARCHIVE.md`). Match existing entry format:
+Create `docs/research/notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md` (title `# NOTE-YYYYMMDD-NN: ...`) and prepend 1 row linking `[NOTE-YYYYMMDD-NN](notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md)` to `## Recent notes` in [DISCUSSION_NOTES.md](../../../docs/research/DISCUSSION_NOTES.md) for design insights, Q&A, or failure analysis — even without a new run (roll rows beyond 20 into `docs/research/notes/INDEX_ARCHIVE.md`). Match existing entry format:
 
 - Fields: Timestamp (`YYYY-MM-DD HH:MM:SS`), Topic, Context, Discovery, Implication, Open (optional), Related.
 

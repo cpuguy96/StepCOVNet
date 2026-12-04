@@ -32,7 +32,7 @@ Keep **one** enforcement home (do not duplicate the same rule across `AGENTS.md`
 1. **Red/green eval (Workflow C below):** Add or tighten a failing eval case inside the target's local suite (`.agents/skills/<skill>/evals/suite.json` or `.agents/rules/evals/<rule>.json` — **local-only and gitignored; never commit or force-add prompt suites to git**).
 2. **Implement & dedupe** in the chosen artifact (plus tests/code if applicable).
 3. **Verify:** Run `python scripts/audit_agent_brain.py`, `python scripts/eval_agent_setup.py validate`, and run `python scripts/run_agent_eval.py` (or `eval_agent_setup.py score` with a harness-produced `predictions.json`) against the baseline to confirm `FAIL -> PASS` with zero regressions.
-4. **Prepend receipt** to [self-journal.md](../../../docs/agents/self-journal.md) with `Timestamp` (`YYYY-MM-DD HH:MM:SS` from system clock), `Artifact` path + layer, eval case ID(s), and one-line `Action taken` (keep ~15 entries hot; roll older receipts into `docs/agents/archive/self-journal-2026.md`). Journal-only entries without an artifact are incomplete.
+4. **Prepend receipt** by creating `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMDD-NN: ...`) with `Timestamp` (`YYYY-MM-DD HH:MM:SS` from system clock), `Artifact` path + layer, eval case ID(s), and one-line `Action taken`, and prepending 1 summary row linking `[JRN-YYYYMMDD-NN](journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md)` to [self-journal.md](../../../docs/agents/self-journal.md) (keep newest 20 rows hot; roll older rows into `docs/agents/journal/INDEX_ARCHIVE.md`). Journal-only entries without an artifact are incomplete.
 5. **Confirm in chat**: artifact updated, eval delta, `JRN-…` ID, and layer chosen.
 
 ## B. Brain refresh / audit
@@ -41,7 +41,7 @@ Run on **refresh agent brain**, **refresh all rules**, **audit rules**, or after
 
 1. Refresh state (`git status`, `git ls-files`) and read each `.agents/rules/*.md` from disk to inspect scope, trigger fit (`model_decision` vs `glob` vs `always_on`), staleness, and overlap with skills or `AGENTS.md`.
 2. Run `python scripts/audit_agent_brain.py` and `python scripts/eval_agent_setup.py validate` from repo root.
-3. Fix any drift, broken links, dead-track references, bloated `always_on` rules, missing local eval suites, or runbooks sitting in rules instead of skills.
+3. Fix any drift, broken links, dead-track references, bloated `always_on` rules, inline hot-log bloat, unsharded sibling logs / flat sharded-doc sprawl, missing local eval suites, or runbooks sitting in rules instead of skills.
 4. Re-run both checks until exit code `0`.
 5. Prepend a `JRN-…` entry in [self-journal.md](../../../docs/agents/self-journal.md) only if material edits were made; otherwise report **clean — no edits**.
 

@@ -41,20 +41,22 @@ _SKIP_DOC_PREFIXES = (
     "docs/research/experiments/",
     "docs/research/notes/",
     "docs/research/archive/",
-    "docs/agents/archive/",
+    "docs/agents/journal/",
 )
-_SKIP_DOC_EXACT = frozenset({"docs/agents/self-journal.md"})
+_SKIP_DOC_EXACT: frozenset[str] = frozenset()
 
 _TEMPLATE_LINKS = frozenset(
     {
-        "experiments/EXP-YYYYMMDD-NN.md",
-        "notes/NOTE-YYYYMMDD-NN.md",
+        "experiments/YYYY-MM-DD/EXP-YYYYMMDD-NN.md",
+        "notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md",
+        "journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md",
     }
 )
 _TEMPLATE_PATHS = frozenset(
     {
-        "docs/research/experiments/EXP-YYYYMMDD-NN.md",
-        "docs/research/notes/NOTE-YYYYMMDD-NN.md",
+        "docs/research/experiments/YYYY-MM-DD/EXP-YYYYMMDD-NN.md",
+        "docs/research/notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md",
+        "docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md",
         "tests/foo_test.py",
         "scripts/bar.py",
         "tests/bar_test.py",
@@ -438,3 +440,65 @@ def test_cli_flag_helpers_handle_wrappers_and_quoted_commands() -> None:
         ("scripts/eval_selection.py", ["--checkpoint", "--diagnose_grounding"])
     ]
     assert _github_slug("Anti-spam (all profiles)") == "anti-spam-all-profiles"
+
+
+def test_sharded_docs_grouped_by_date_and_archive_links_valid() -> None:
+    """Verify sharded EXP/NOTE/JRN docs live in YYYY-MM-DD folders and archives resolve."""
+    entry_re = re.compile(r"^(EXP|NOTE|JRN)-(\d{4})(\d{2})(\d{2})-([A-Za-z0-9]+)\.md$")
+    sharded_roots = (
+        (REPO_ROOT / "docs" / "research" / "experiments", "EXP"),
+        (REPO_ROOT / "docs" / "research" / "notes", "NOTE"),
+        (REPO_ROOT / "docs" / "agents" / "journal", "JRN"),
+    )
+    errors: list[str] = []
+
+    for sharded_dir, kind in sharded_roots:
+        assert sharded_dir.is_dir(), f"Missing sharded directory: {sharded_dir}"
+
+        for root_md in sorted(sharded_dir.glob("*.md")):
+            if root_md.name != "INDEX_ARCHIVE.md":
+                errors.append(
+                    f"{root_md.relative_to(REPO_ROOT).as_posix()}: unexpected root markdown file"
+                )
+
+        for md_path in sorted(sharded_dir.rglob("*.md")):
+            if md_path.parent == sharded_dir:
+                continue
+            rel = md_path.relative_to(sharded_dir)
+            if len(rel.parts) != 2:
+                errors.append(
+                    f"{md_path.relative_to(REPO_ROOT).as_posix()}: expected <YYYY-MM-DD>/<file>.md"
+                )
+                continue
+            date_dir, filename = rel.parts
+            match = entry_re.match(filename)
+            if match is None or match.group(1) != kind:
+                errors.append(
+                    f"{md_path.relative_to(REPO_ROOT).as_posix()}: invalid {kind} filename"
+                )
+                continue
+            expected_dir = f"{match.group(2)}-{match.group(3)}-{match.group(4)}"
+            if date_dir != expected_dir:
+                errors.append(
+                    f"{md_path.relative_to(REPO_ROOT).as_posix()}: expected folder {expected_dir}"
+                )
+
+        archive_path = sharded_dir / "INDEX_ARCHIVE.md"
+        assert archive_path.is_file(), f"Missing archive index: {archive_path}"
+        archive_text = _FENCED_BLOCK_RE.sub("", _read_md_text(archive_path))
+        for link_match in _MARKDOWN_LINK_RE.finditer(archive_text):
+            target = link_match.group(2).strip()
+            if target.startswith(("http://", "https://", "mailto:", "file://", "#")):
+                continue
+            path_part = target.split("#", 1)[0]
+            if not re.search(
+                r"(?:(?:EXP|NOTE|JRN)-[^/]+\.md|EXPERIMENT_LOG\.md|DISCUSSION_NOTES\.md|self-journal\.md)$",
+                path_part,
+            ):
+                continue
+            if not (archive_path.parent / path_part).resolve().is_file():
+                errors.append(
+                    f"{archive_path.relative_to(REPO_ROOT).as_posix()}: broken link -> {target}"
+                )
+
+    assert not errors, "Sharded doc layout errors:\n" + "\n".join(errors)
