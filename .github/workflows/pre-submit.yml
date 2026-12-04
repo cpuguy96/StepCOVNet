@@ -14,29 +14,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  validation:
+  static-checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.13", "3.14"]
-
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - name: Set up Python 3.14
         uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python-version }}
-          cache: "pip"
-          cache-dependency-path: pyproject.toml
+          python-version: "3.14"
+
+      - name: Set up uv & cache
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
 
       - name: Install Dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install --index-url https://download.pytorch.org/whl/cpu torch
-          pip install -e ".[dev]"
+          uv venv .venv --python "$(which python)"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+          uv pip install --python .venv/bin/python -e ".[dev]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Ruff check
         run: ruff check --output-format=github .
@@ -49,24 +49,29 @@ jobs:
           pyright --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true
           python scripts/ci_annotations.py pyright "${RUNNER_TEMP}/pyright.json"
 
-      - name: Run Unit Tests
-        id: unit_tests
-        env:
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-          OPENBLAS_NUM_THREADS: "1"
-        run: |
-          # Run full test suite in parallel across workers (including slow tests);
-          # Python 3.14 supports branch coverage via PEP 669 sysmon and uploads coverage.xml to Codacy, so skip coverage on 3.13.
-          if [[ "${{ matrix.python-version }}" == "3.14" ]]; then
-            pytest -n auto --dist=worksteal tests/ --cov-report=term --cov-report=xml --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
-          else
-            pytest -n auto --dist=worksteal --no-cov tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
-          fi
+  notebooks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
 
-      - name: Emit Unit Test Failure Annotations
-        if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
-        run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/pytest-junit.xml"
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Set up uv & cache
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Install Dependencies
+        run: |
+          uv venv .venv --python "$(which python)"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+          uv pip install --python .venv/bin/python -e ".[dev]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Test Jupyter Notebooks
         id: nbmake
@@ -77,8 +82,98 @@ jobs:
         if: ${{ failure() && steps.nbmake.outcome == 'failure' }}
         run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/nbmake-junit.xml"
 
-      - name: Send coverage to Codacy
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14"]
+        shard: [1, 2, 3, 4]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up uv & cache
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "pyproject.toml"
+
+      - name: Install Dependencies
+        run: |
+          uv venv .venv --python "$(which python)"
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch
+          uv pip install --python .venv/bin/python -e ".[dev]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Run Unit Tests (shard ${{ matrix.shard }}/4)
+        id: unit_tests
+        env:
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          if [[ "${{ matrix.python-version }}" == "3.14" ]]; then
+            COVERAGE_FILE="coverage_shard_${{ matrix.shard }}.dat" pytest -n auto --dist=worksteal --shard-index=${{ matrix.shard }} --shard-count=4 tests/ --cov-report= --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
+          else
+            pytest -n auto --dist=worksteal --no-cov --shard-index=${{ matrix.shard }} --shard-count=4 tests/ --junitxml="${RUNNER_TEMP}/pytest-junit.xml" -o junit_family=xunit2
+          fi
+
+      - name: Emit Unit Test Failure Annotations
+        if: ${{ failure() && steps.unit_tests.outcome == 'failure' }}
+        run: python scripts/ci_annotations.py junit "${RUNNER_TEMP}/pytest-junit.xml"
+
+      - name: Upload Coverage Shard
         if: matrix.python-version == '3.14'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: coverage_shard_${{ matrix.shard }}.dat
+          retention-days: 1
+          if-no-files-found: error
+
+  coverage:
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Set up uv & cache
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install coverage
+        run: |
+          uv venv .venv --python "$(which python)"
+          uv pip install --python .venv/bin/python coverage
+
+      - name: Download Coverage Shards
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-shard-*
+          merge-multiple: true
+          path: cov_shards
+
+      - name: Combine & Report Coverage
+        run: |
+          .venv/bin/coverage combine cov_shards/coverage_shard_*.dat
+          .venv/bin/coverage report
+          .venv/bin/coverage xml
+
+      - name: Send coverage to Codacy
         continue-on-error: true
         env:
           CODACY_PROJECT_TOKEN: ${{ secrets.CODACY_PROJECT_TOKEN }}

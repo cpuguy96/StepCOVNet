@@ -1268,7 +1268,7 @@ class ArchFamiliesTest(unittest.TestCase):
                 n_heads=2,
                 n_layers=2,
                 conformer_interval=2,
-                gla_chunk_size=256,
+                gla_chunk_size=64,
                 drop_path_rate=0.0,
                 beat_vocab_size=126,
                 beat_cardinality_head=True,

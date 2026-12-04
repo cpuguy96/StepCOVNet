@@ -256,6 +256,46 @@ class PreSubmitTest(unittest.TestCase):
             ],
         )
 
+    def test_conftest_sharding_partition_and_validation(self) -> None:
+        from types import SimpleNamespace
+
+        import pytest
+
+        from tests import conftest as tests_conftest
+
+        items = [
+            *(
+                SimpleNamespace(nodeid=f"tests/itgpt/arch_families_test.py::t{i}")
+                for i in range(9)
+            ),
+            *(SimpleNamespace(nodeid=f"tests/serde_test.py::s{i}") for i in range(15)),
+        ]
+        shards = [
+            tests_conftest.partition_and_interleave_items(
+                items,  # type: ignore[arg-type]
+                n_buckets=4,
+                shard_index=idx,
+                shard_count=4,
+            )
+            for idx in range(1, 5)
+        ]
+        seen = [it.nodeid for shard in shards for it in shard]
+        self.assertEqual(len(seen), len(items))
+        self.assertEqual(set(seen), {it.nodeid for it in items})
+        heavy_counts = [
+            sum(1 for it in shard if "arch_families_test.py" in it.nodeid)
+            for shard in shards
+        ]
+        self.assertEqual(max(heavy_counts) - min(heavy_counts), 1)
+        self.assertEqual(sum(heavy_counts), 9)
+
+        with self.assertRaises(pytest.UsageError):
+            tests_conftest.partition_and_interleave_items(
+                items,  # type: ignore[arg-type]
+                shard_index=5,
+                shard_count=4,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

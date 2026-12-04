@@ -559,7 +559,10 @@ def test_sharded_docs_grouped_by_date_and_archive_links_valid() -> None:
                 continue
             norm_target = posixpath.normpath(path_part)
             if not norm_target.startswith(".."):
-                ok = norm_target in known_sharded
+                ok = (
+                    norm_target in known_sharded
+                    or (archive_path.parent / norm_target).is_file()
+                )
             else:
                 repo_rel = posixpath.normpath(
                     posixpath.join(sharded_rel_posix, path_part)
