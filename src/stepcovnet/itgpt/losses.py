@@ -18,6 +18,38 @@ def _as_fp32(tensor: torch.Tensor) -> torch.Tensor:
     return tensor if tensor.dtype == torch.float32 else tensor.float()
 
 
+def _match_fp32_device(tensor: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
+    """Return ``tensor`` as float32 on ``ref.device`` without redundant copies."""
+    if tensor.device == ref.device and tensor.dtype == torch.float32:
+        return tensor
+    return tensor.to(device=ref.device, dtype=torch.float32)
+
+
+def _as_3d_slot_weights(weights: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
+    """Return slot weights broadcast-shaped ``(1, 1, n_slots)`` on ``ref.device``."""
+    w = _match_fp32_device(weights, ref)
+    return w.view(1, 1, -1) if w.ndim == 1 else w
+
+
+def _bce_with_logits_elem(
+    logits_fp32: torch.Tensor,
+    targets_fp32: torch.Tensor,
+    *,
+    pos_weight: torch.Tensor | float | None = None,
+) -> torch.Tensor:
+    """Compute elementwise BCE-with-logits using elementary ``logsigmoid`` ops.
+
+    Equivalent to ``nn_func.binary_cross_entropy_with_logits(..., reduction="none")``
+    for ``targets_fp32 in [0, 1]`` without 1D ``pos_weight`` constant-sinking issues
+    under ``torch.compile`` / ``torch_tpu``.
+    """
+    pos_term = targets_fp32 * nn_func.logsigmoid(logits_fp32)
+    if pos_weight is not None:
+        pos_term = pos_term * pos_weight
+    neg_term = (1.0 - targets_fp32) * nn_func.logsigmoid(-logits_fp32)
+    return -(pos_term + neg_term)
+
+
 def grid_importance_weights(
     n_slots: int = constants.N_SLOTS,
     *,
@@ -192,19 +224,19 @@ def compute_soft_ece_loss(
         ((p_fp32.detach() >= float(active_prob_threshold)) | (y_fp32 >= 0.5))
         & (m3 > 0.5)
     ).float()
-    centers = (
-        torch.linspace(0.15, 0.85, 8, dtype=torch.float32, device=p_fp32.device)
-        if bin_centers is None
-        else bin_centers.to(device=p_fp32.device, dtype=torch.float32)
-    )
+    if bin_centers is None:
+        centers = torch.linspace(
+            0.15, 0.85, 8, dtype=torch.float32, device=p_fp32.device
+        ).view(1, -1)
+    else:
+        centers = _match_fp32_device(bin_centers, p_fp32)
+        if centers.ndim == 1:
+            centers = centers.view(1, -1)
     p_flat = p_fp32.reshape(-1, 1)
     y_flat = y_fp32.reshape(-1, 1)
     m_flat = act_mask.reshape(-1, 1)
     inv_two_var = 1.0 / (2.0 * float(sigma) * float(sigma))
-    w = (
-        torch.softmax(-((p_flat - centers.view(1, -1)) ** 2) * inv_two_var, dim=-1)
-        * m_flat
-    )
+    w = torch.softmax(-((p_flat - centers) ** 2) * inv_two_var, dim=-1) * m_flat
     w_sum = w.sum(dim=0)
     w_sum_det = torch.clamp(w_sum.detach(), min=1e-4)
     bin_weights = w_sum.detach() / torch.clamp(w_sum.detach().sum(), min=1.0)
@@ -255,9 +287,7 @@ def compute_kd_bernoulli_loss(
         log_1mq - nn_func.logsigmoid(-z_s)
     )
     if grid_weights is not None:
-        per_beat = torch.mean(
-            kl * grid_weights.to(device=z_s.device, dtype=torch.float32), dim=-1
-        )
+        per_beat = torch.mean(kl * _as_3d_slot_weights(grid_weights, z_s), dim=-1)
     else:
         per_beat = torch.mean(kl, dim=-1)
     mask_fp32 = _as_fp32(beat_mask)
@@ -289,11 +319,7 @@ def compute_beat_aux_loss(
     mask_fp32 = _as_fp32(beat_mask)
     denom = torch.clamp(mask_fp32.sum(), min=1.0)
     active_target = (targets_fp32.amax(dim=-1) >= 0.5).float()
-    active_bce = nn_func.binary_cross_entropy_with_logits(
-        _as_fp32(beat_active_logit),
-        active_target,
-        reduction="none",
-    )
+    active_bce = _bce_with_logits_elem(_as_fp32(beat_active_logit), active_target)
     count_target = torch.log1p(targets_fp32.sum(dim=-1))
     count_l1 = _smooth_l1(_as_fp32(beat_count_pred), count_target)
     per_beat = 0.5 * (active_bce + count_l1)
@@ -407,33 +433,45 @@ class ItgptPlacementLoss(nn.Module):
             or self.subdiv_24th_pos_weight != 1.0
         )
 
-        self.register_buffer(
-            "grid_weights",
-            grid_importance_weights(),
-            persistent=False,
+        grid_w = grid_importance_weights()
+        slot_pos_w = subdivision_pos_weights(
+            self.bce_pos_weight,
+            quarter_pos_weight=self.subdiv_quarter_pos_weight,
+            off16_pos_weight=self.subdiv_16th_off_pos_weight,
+            triplet24_pos_weight=self.subdiv_24th_pos_weight,
         )
-        self.register_buffer(
-            "slot_pos_weights",
-            subdivision_pos_weights(
-                self.bce_pos_weight,
-                quarter_pos_weight=self.subdiv_quarter_pos_weight,
-                off16_pos_weight=self.subdiv_16th_off_pos_weight,
-                triplet24_pos_weight=self.subdiv_24th_pos_weight,
-            ),
-            persistent=False,
-        )
-        self.register_buffer(
-            "soft_ece_centers",
-            torch.linspace(0.15, 0.85, 8, dtype=torch.float32),
-            persistent=False,
-        )
+        ece_centers = torch.linspace(0.15, 0.85, 8, dtype=torch.float32)
         if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
             dice_mask = torch.zeros(constants.N_SLOTS, dtype=torch.float32)
             for slot_idx in constants.INDICES_FINE_SUBDIV:
                 dice_mask[slot_idx] = 1.0
         else:
             dice_mask = torch.ones(constants.N_SLOTS, dtype=torch.float32)
+
+        self.register_buffer("grid_weights", grid_w, persistent=False)
+        self.register_buffer("slot_pos_weights", slot_pos_w, persistent=False)
+        self.register_buffer("soft_ece_centers", ece_centers, persistent=False)
         self.register_buffer("dice_slot_mask", dice_mask, persistent=False)
+        # Pre-shaped broadcast buffers avoid 1D get_attr constant-sinking crashes
+        # in torch_tpu / XLA compiled graphs.
+        self.register_buffer(
+            "_grid_weights_3d", grid_w.view(1, 1, -1).clone(), persistent=False
+        )
+        self.register_buffer(
+            "_slot_pos_weights_3d",
+            slot_pos_w.view(1, 1, -1).clone(),
+            persistent=False,
+        )
+        self.register_buffer(
+            "_soft_ece_centers_2d",
+            ece_centers.view(1, -1).clone(),
+            persistent=False,
+        )
+        self.register_buffer(
+            "_dice_slot_mask_3d",
+            dice_mask.view(1, 1, -1).clone(),
+            persistent=False,
+        )
 
     def forward(
         self,
@@ -442,6 +480,10 @@ class ItgptPlacementLoss(nn.Module):
         beat_mask: torch.Tensor,
         *,
         beat_loss_weights: torch.Tensor | None = None,
+        grid_weights_3d: torch.Tensor | None = None,
+        slot_pos_weights_3d: torch.Tensor | None = None,
+        dice_slot_mask_3d: torch.Tensor | None = None,
+        soft_ece_centers_2d: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute scalar masked slot-weighted BCE plus Dice and calibration terms.
 
@@ -451,6 +493,12 @@ class ItgptPlacementLoss(nn.Module):
             beat_mask: Real-beat mask ``(batch, beats)`` with 1 on real beats.
             beat_loss_weights: Optional per-beat loss multipliers
                 ``(batch, beats)`` (e.g. MaskGIT uncertain-beat upweighting).
+            grid_weights_3d: Optional pre-shaped ``(1, 1, 48)`` grid weights
+                buffer passed explicitly to avoid FX ``get_attr`` nodes.
+            slot_pos_weights_3d: Optional pre-shaped ``(1, 1, 48)`` positive
+                class weights buffer.
+            dice_slot_mask_3d: Optional pre-shaped ``(1, 1, 48)`` Dice slot mask.
+            soft_ece_centers_2d: Optional pre-shaped ``(1, 8)`` Soft-ECE centers.
 
         Returns:
             Scalar float32 loss tensor.
@@ -467,18 +515,25 @@ class ItgptPlacementLoss(nn.Module):
                     + 0.5 * self.label_smoothing
                 )
         mask_fp32 = _as_fp32(beat_mask)
-        slot_pos_weights: torch.Tensor = self.slot_pos_weights  # type: ignore[assignment]
+        pos_w_buf: torch.Tensor = (
+            slot_pos_weights_3d
+            if slot_pos_weights_3d is not None
+            else self._slot_pos_weights_3d  # type: ignore[assignment]
+        )
         pos_weight = (
-            slot_pos_weights.to(logits_fp32.device) if self._use_pos_weight else None
+            _as_3d_slot_weights(pos_w_buf, logits_fp32)
+            if self._use_pos_weight
+            else None
         )
-        per_slot = nn_func.binary_cross_entropy_with_logits(
-            logits_fp32,
-            targets_fp32,
-            pos_weight=pos_weight,
-            reduction="none",
+        per_slot = _bce_with_logits_elem(
+            logits_fp32, targets_fp32, pos_weight=pos_weight
         )
-        grid_weights: torch.Tensor = self.grid_weights  # type: ignore[assignment]
-        per_beat = torch.mean(per_slot * grid_weights.to(logits_fp32.device), dim=-1)
+        grid_w_buf: torch.Tensor = (
+            grid_weights_3d if grid_weights_3d is not None else self._grid_weights_3d  # type: ignore[assignment]
+        )
+        per_beat = torch.mean(
+            per_slot * _as_3d_slot_weights(grid_w_buf, logits_fp32), dim=-1
+        )
         masked = per_beat * mask_fp32
         if beat_loss_weights is not None:
             masked = masked * _as_fp32(beat_loss_weights)
@@ -499,8 +554,14 @@ class ItgptPlacementLoss(nn.Module):
 
         probs = torch.sigmoid(logits_fp32)
         if self.dice_loss_weight > 0.0:
-            dice_slot_mask: torch.Tensor = self.dice_slot_mask  # type: ignore[assignment]
-            slot_mask = mask_fp32.unsqueeze(-1) * dice_slot_mask.to(logits_fp32.device)
+            dice_mask_buf: torch.Tensor = (
+                dice_slot_mask_3d
+                if dice_slot_mask_3d is not None
+                else self._dice_slot_mask_3d  # type: ignore[assignment]
+            )
+            slot_mask = mask_fp32.unsqueeze(-1) * _as_3d_slot_weights(
+                dice_mask_buf, logits_fp32
+            )
             masked_probs = probs * slot_mask
             masked_targets = raw_targets_fp32 * slot_mask
             if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
@@ -509,9 +570,7 @@ class ItgptPlacementLoss(nn.Module):
                 intersection = torch.sum(masked_probs * masked_targets)
                 dice_denom = torch.sum(masked_probs) + target_sum + smooth
                 raw_dice = 1.0 - (2.0 * intersection + smooth) / dice_denom
-                dice_loss = torch.where(
-                    target_sum > 0.0, raw_dice, torch.zeros_like(raw_dice)
-                )
+                dice_loss = raw_dice * (target_sum > 0.0).to(dtype=raw_dice.dtype)
             else:
                 eps = 1e-6
                 intersection = torch.sum(masked_probs * masked_targets)
@@ -528,10 +587,14 @@ class ItgptPlacementLoss(nn.Module):
                 compute_beat_count_loss(probs, raw_targets_fp32, mask_fp32)
             )
         if self.soft_ece_loss_weight > 0.0:
-            centers: torch.Tensor = self.soft_ece_centers  # type: ignore[assignment]
+            centers_buf: torch.Tensor = (
+                soft_ece_centers_2d
+                if soft_ece_centers_2d is not None
+                else self._soft_ece_centers_2d  # type: ignore[assignment]
+            )
             total_loss = total_loss + self.soft_ece_loss_weight * (
                 compute_soft_ece_loss(
-                    probs, raw_targets_fp32, mask_fp32, bin_centers=centers
+                    probs, raw_targets_fp32, mask_fp32, bin_centers=centers_buf
                 )
             )
         return total_loss
@@ -572,9 +635,9 @@ def compute_bernoulli_rdrop_kl(
     kl_21 = p2 * (log_p2 - log_p1) + (1.0 - p2) * (log_1mp2 - log_1mp1)
     sym_kl = 0.5 * (kl_12 + kl_21)
     weights = (
-        grid_importance_weights(device=z1.device)
+        grid_importance_weights(device=z1.device).view(1, 1, -1)
         if grid_weights is None
-        else grid_weights.to(device=z1.device, dtype=torch.float32)
+        else _as_3d_slot_weights(grid_weights, z1)
     )
     per_beat = torch.mean(sym_kl * weights, dim=-1)
     mask_fp32 = _as_fp32(beat_mask)
@@ -620,25 +683,16 @@ def compute_hold_event_loss(
     tgt = _as_fp32(hold_targets)
     mask_fp32 = _as_fp32(beat_mask)
     weights = (
-        grid_importance_weights(device=hs_z.device)
+        grid_importance_weights(device=hs_z.device).view(1, 1, -1)
         if grid_weights is None
-        else grid_weights.to(device=hs_z.device, dtype=torch.float32)
+        else _as_3d_slot_weights(grid_weights, hs_z)
     )
-    pw_tensor = (
-        torch.tensor(float(pos_weight), dtype=torch.float32, device=hs_z.device)
-        if float(pos_weight) != 1.0
-        else None
-    )
+    pos_w = float(pos_weight) if float(pos_weight) != 1.0 else None
 
     def _masked_slot_bce(
         logits_fp32: torch.Tensor, target_fp32: torch.Tensor
     ) -> torch.Tensor:
-        per_slot = nn_func.binary_cross_entropy_with_logits(
-            logits_fp32,
-            target_fp32,
-            pos_weight=pw_tensor,
-            reduction="none",
-        )
+        per_slot = _bce_with_logits_elem(logits_fp32, target_fp32, pos_weight=pos_w)
         per_beat = torch.mean(per_slot * weights, dim=-1)
         masked = per_beat * mask_fp32
         if normalize_by_valid_beats:
@@ -663,7 +717,7 @@ def compute_hold_event_loss(
             intersection = torch.sum(probs * targets)
             denom = torch.sum(probs) + target_sum + smooth
             raw_dice = 1.0 - (2.0 * intersection + smooth) / denom
-            return torch.where(target_sum > 0.0, raw_dice, torch.zeros_like(raw_dice))
+            return raw_dice * (target_sum > 0.0).to(dtype=raw_dice.dtype)
 
         hs_dice = _masked_soft_dice(hs_z, tgt[..., 0])
         he_dice = _masked_soft_dice(he_z, tgt[..., 1])
@@ -739,7 +793,7 @@ def compute_beat_vocab_targets(
         Int64 class index tensor ``(B, T)`` in ``[0, K + 1]``.
     """
     t_pm = 2.0 * (_as_fp32(targets) >= 0.5).float() - 1.0
-    v_pm = 2.0 * vocab_patterns.to(device=targets.device, dtype=torch.float32) - 1.0
+    v_pm = 2.0 * _match_fp32_device(vocab_patterns, targets) - 1.0
     match_mask = torch.matmul(t_pm, v_pm.t()) > float(constants.N_SLOTS - 1)
     has_match = match_mask.any(dim=-1)
     first_idx = match_mask.to(dtype=torch.int64).argmax(dim=-1)
@@ -815,14 +869,7 @@ def compute_beat_transition_loss(
     y_same = (y_vocab[:, 1:] == y_vocab[:, :-1]).to(dtype=torch.float32)
     mask_fp32 = _as_fp32(beat_mask)
     mask_pair = mask_fp32[:, 1:] * mask_fp32[:, :-1]
-    per_pair = (
-        nn_func.binary_cross_entropy_with_logits(
-            logits_fp32[:, 1:],
-            y_same,
-            reduction="none",
-        )
-        * mask_pair
-    )
+    per_pair = _bce_with_logits_elem(logits_fp32[:, 1:], y_same) * mask_pair
     if normalize_by_valid_beats:
         return per_pair.sum() / torch.clamp(mask_pair.sum(), min=1.0)
     return per_pair.mean()
@@ -902,7 +949,7 @@ def compute_beat_vocab_loss(
     rkl_w = float(repeat_kl_weight)
     p_v = torch.softmax(vocab_z, dim=-1) if (cw > 0.0 or rkl_w > 0.0) else None
     if cw > 0.0 and p_v is not None:
-        v_fp32 = vocab_patterns.to(device=vocab_z.device, dtype=torch.float32)
+        v_fp32 = _match_fp32_device(vocab_patterns, vocab_z)
         p_slot_v = (
             torch.matmul(p_v[..., :k_canon], v_fp32) / (1.0 - p_v[..., -1:] + 1e-6)
         ).clamp(1e-6, 1.0 - 1e-6)
@@ -912,11 +959,7 @@ def compute_beat_vocab_loss(
             p_48_det * torch.log(p_slot_v)
             + (1.0 - p_48_det) * torch.log(1.0 - p_slot_v)
         )
-        bce_s_to_v = nn_func.binary_cross_entropy_with_logits(
-            slot_z,
-            p_slot_v.detach(),
-            reduction="none",
-        )
+        bce_s_to_v = _bce_with_logits_elem(slot_z, p_slot_v.detach())
         covered = mask_fp32 * (y_vocab < k_canon).float()
         per_beat_cons = 0.5 * (bce_v_to_s + bce_s_to_v).mean(dim=-1) * covered
         cons_loss = (

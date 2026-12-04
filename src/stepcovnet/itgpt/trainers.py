@@ -962,18 +962,8 @@ def _compile_tpu_callable(
     fn: Callable[..., Any],
     target_device: torch.device,
 ) -> Callable[..., Any]:
-    """Compile a model forward callable for native ``tpu`` with eager fallback."""
-    if target_device.type != "tpu" or not hasattr(torch, "compile"):
-        return fn
-    try:
-        return torch.compile(fn, backend="tpu")
-    except (RuntimeError, TypeError, AssertionError, NotImplementedError) as exc:
-        print(
-            f"[WARN] torch.compile(backend='tpu') failed on {target_device}; "
-            f"falling back to eager ({exc})",
-            flush=True,
-        )
-        return fn
+    """Compile a model or loss callable for native ``tpu`` with eager fallback."""
+    return runtime.compile_tpu_callable(fn, target_device)
 
 
 def resolve_train_num_workers(
@@ -1342,6 +1332,14 @@ def train_placement(
     val_eval_batch_size = 8 if is_tpu else 4
     last_completed_epoch = start_epoch
 
+    grid_w_3d_buf: torch.Tensor = criterion._grid_weights_3d  # type: ignore[assignment]
+    pos_w_3d_buf: torch.Tensor = criterion._slot_pos_weights_3d  # type: ignore[assignment]
+    dice_mask_3d_buf: torch.Tensor = criterion._dice_slot_mask_3d  # type: ignore[assignment]
+    ece_centers_2d_buf: torch.Tensor = criterion._soft_ece_centers_2d  # type: ignore[assignment]
+    vocab_patterns_t: torch.Tensor | None = getattr(
+        raw_model, "beat_vocab_patterns", None
+    )
+
     def _loss_from_outputs(
         logits_x: torch.Tensor,
         aux_x: dict[str, torch.Tensor] | None,
@@ -1351,8 +1349,20 @@ def train_placement(
         batch_teacher_probs: torch.Tensor | None = None,
         batch_teacher_mask: torch.Tensor | None = None,
         batch_beat_loss_weights: torch.Tensor | None = None,
+        *,
+        grid_w_3d: torch.Tensor | None = None,
+        pos_w_3d: torch.Tensor | None = None,
+        dice_mask_3d: torch.Tensor | None = None,
+        ece_centers_2d: torch.Tensor | None = None,
+        vocab_patterns: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        vocab_patterns_buf = getattr(raw_model, "beat_vocab_patterns", None)
+        eff_grid_w = grid_w_3d if grid_w_3d is not None else grid_w_3d_buf
+        eff_pos_w = pos_w_3d if pos_w_3d is not None else pos_w_3d_buf
+        eff_dice_m = dice_mask_3d if dice_mask_3d is not None else dice_mask_3d_buf
+        eff_ece_c = ece_centers_2d if ece_centers_2d is not None else ece_centers_2d_buf
+        vocab_patterns_buf = (
+            vocab_patterns if vocab_patterns is not None else vocab_patterns_t
+        )
         eff_beat_weights = batch_beat_loss_weights
         if beat_trans_upweight > 0.0 and isinstance(vocab_patterns_buf, torch.Tensor):
             trans_w = losses.compute_beat_transition_weights(
@@ -1361,15 +1371,19 @@ def train_placement(
             eff_beat_weights = (
                 trans_w if eff_beat_weights is None else eff_beat_weights * trans_w
             )
-        step_loss = (
-            criterion(
-                logits_x,
-                batch_slots,
-                batch_mask,
-                beat_loss_weights=eff_beat_weights,
-            )
-            if eff_beat_weights is not None
-            else criterion(logits_x, batch_slots, batch_mask)
+        crit_kwargs: dict[str, Any] = {
+            "grid_weights_3d": eff_grid_w,
+            "slot_pos_weights_3d": eff_pos_w,
+            "dice_slot_mask_3d": eff_dice_m,
+            "soft_ece_centers_2d": eff_ece_c,
+        }
+        if eff_beat_weights is not None:
+            crit_kwargs["beat_loss_weights"] = eff_beat_weights
+        step_loss = criterion(
+            logits_x,
+            batch_slots,
+            batch_mask,
+            **crit_kwargs,
         )
         if (
             use_beat_aux
@@ -1390,13 +1404,12 @@ def train_placement(
             and "hold_end_logits" in aux_x
             and batch_hold_slots is not None
         ):
-            grid_w: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
             step_loss = step_loss + hold_event_weight * models.compute_hold_event_loss(
                 aux_x["hold_start_logits"],
                 aux_x["hold_end_logits"],
                 batch_hold_slots,
                 batch_mask,
-                grid_weights=grid_w,
+                grid_weights=eff_grid_w,
                 pos_weight=hold_event_pos_weight,
                 dice_weight=hold_event_dice_weight,
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
@@ -1454,13 +1467,12 @@ def train_placement(
             and batch_teacher_probs is not None
             and batch_teacher_mask is not None
         ):
-            grid_w_kd: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
             step_loss = step_loss + kd_weight * losses.compute_kd_bernoulli_loss(
                 logits_x,
                 batch_teacher_probs,
                 batch_teacher_mask,
                 temperature=kd_temperature,
-                grid_weights=grid_w_kd,
+                grid_weights=eff_grid_w,
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
             )
         return step_loss
@@ -1471,24 +1483,101 @@ def train_placement(
         loss1: torch.Tensor,
         loss2: torch.Tensor,
         batch_mask: torch.Tensor,
+        *,
+        grid_w_3d: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        grid_w_kl: torch.Tensor = criterion.grid_weights  # type: ignore[assignment]
+        eff_grid_w = grid_w_3d if grid_w_3d is not None else grid_w_3d_buf
         kl_loss = models.compute_bernoulli_rdrop_kl(
             logits1,
             logits2,
             batch_mask,
-            grid_weights=grid_w_kl,
+            grid_weights=eff_grid_w,
             normalize_by_valid_beats=criterion.normalize_by_valid_beats,
         )
         return 0.5 * (loss1 + loss2) + rdrop_kl_weight * kl_loss
 
+    def _forward_and_loss(
+        step_inputs: dict[str, torch.Tensor],
+        batch_slots: torch.Tensor,
+        batch_mask: torch.Tensor,
+        batch_hold_slots: torch.Tensor | None,
+        batch_teacher_probs: torch.Tensor | None,
+        batch_teacher_mask: torch.Tensor | None,
+        batch_beat_loss_weights: torch.Tensor | None,
+        step_draft: torch.Tensor | None,
+        *,
+        grid_w_3d: torch.Tensor | None = None,
+        pos_w_3d: torch.Tensor | None = None,
+        dice_mask_3d: torch.Tensor | None = None,
+        ece_centers_2d: torch.Tensor | None = None,
+        vocab_patterns: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if use_aux_forward:
+            step_logits, step_aux = (
+                raw_model.forward_with_aux(step_inputs, draft_probs=step_draft)
+                if step_draft is not None
+                else raw_model.forward_with_aux(step_inputs)
+            )
+        else:
+            step_logits = (
+                raw_model.forward_logits(step_inputs, draft_probs=step_draft)
+                if step_draft is not None
+                else raw_model.forward_logits(step_inputs)
+            )
+            step_aux = None
+        return _loss_from_outputs(
+            step_logits,
+            step_aux,
+            batch_slots,
+            batch_mask,
+            batch_hold_slots,
+            batch_teacher_probs,
+            batch_teacher_mask,
+            batch_beat_loss_weights,
+            grid_w_3d=grid_w_3d,
+            pos_w_3d=pos_w_3d,
+            dice_mask_3d=dice_mask_3d,
+            ece_centers_2d=ece_centers_2d,
+            vocab_patterns=vocab_patterns,
+        )
+
+    def _build_self_cond_step(
+        draft_logits: torch.Tensor,
+        step_inputs: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        draft_probs_out, remasked_out = _build_self_cond_draft_probs(
+            draft_logits,
+            step_inputs,
+            dropout_p=self_cond_dropout,
+            mask_top_ratio=self_cond_mask_top_ratio,
+        )
+        beat_lw_out: torch.Tensor | None = None
+        if remasked_out is not None and self_cond_masked_loss_weight > 1.0:
+            beat_lw_out = torch.where(
+                remasked_out,
+                self_cond_masked_loss_weight,
+                1.0,
+            )
+        return draft_probs_out, beat_lw_out
+
     loss_from_outputs_fn: Any = _loss_from_outputs
     rdrop_tail_fn: Any = _rdrop_step_tail
-    if target_device.type == "tpu" and rdrop_kl_weight > 0.0:
-        # Keep _loss_from_outputs eager on TPU (torch_tpu compiled mode fails on
-        # 1D grid_weights / packed tensors inside ItgptPlacementLoss.forward),
-        # while keeping forward passes and the R-Drop KL tail compiled.
-        rdrop_tail_fn = _compile_tpu_callable(_rdrop_step_tail, target_device)
+    forward_and_loss_fn: Any = None
+    self_cond_step_fn: Any = _build_self_cond_step
+    val_criterion_fn: Any = criterion
+    if target_device.type == "tpu":
+        loss_from_outputs_fn = _compile_tpu_callable(_loss_from_outputs, target_device)
+        val_criterion_fn = _compile_tpu_callable(criterion, target_device)
+        if rdrop_kl_weight > 0.0:
+            rdrop_tail_fn = _compile_tpu_callable(_rdrop_step_tail, target_device)
+        else:
+            forward_and_loss_fn = _compile_tpu_callable(
+                _forward_and_loss, target_device
+            )
+        if self_cond_prob > 0.0:
+            self_cond_step_fn = _compile_tpu_callable(
+                _build_self_cond_step, target_device
+            )
 
     prefetch_iter: _ThreadedPrefetchIter | None = None
     try:
@@ -1634,6 +1723,17 @@ def train_placement(
                             aux2_d: dict[str, torch.Tensor] | None = aux2_map
                         else:
                             aux1_d = aux2_d = None
+                        loss_kw: dict[str, Any] = (
+                            {
+                                "grid_w_3d": grid_w_3d_buf,
+                                "pos_w_3d": pos_w_3d_buf,
+                                "dice_mask_3d": dice_mask_3d_buf,
+                                "ece_centers_2d": ece_centers_2d_buf,
+                                "vocab_patterns": vocab_patterns_t,
+                            }
+                            if target_device.type == "tpu"
+                            else {}
+                        )
                         loss1 = loss_from_outputs_fn(
                             logits1,
                             aux1_d,
@@ -1643,6 +1743,7 @@ def train_placement(
                             teacher_probs,
                             teacher_mask,
                             beat_lw1,
+                            **loss_kw,
                         )
                         loss2 = loss_from_outputs_fn(
                             logits2,
@@ -1653,47 +1754,97 @@ def train_placement(
                             teacher_probs,
                             teacher_mask,
                             beat_lw2,
+                            **loss_kw,
                         )
-                        loss = rdrop_tail_fn(logits1, logits2, loss1, loss2, mask)
+                        loss = (
+                            rdrop_tail_fn(
+                                logits1,
+                                logits2,
+                                loss1,
+                                loss2,
+                                mask,
+                                grid_w_3d=grid_w_3d_buf,
+                            )
+                            if target_device.type == "tpu"
+                            else rdrop_tail_fn(logits1, logits2, loss1, loss2, mask)
+                        )
                     else:
                         draft_probs_step: torch.Tensor | None = None
                         beat_lw_step: torch.Tensor | None = None
                         if use_self_cond:
                             with torch.no_grad():
                                 draft_logits_s, _ = _run_step_forward(inputs)
-                            draft_probs_step, remasked_step = (
-                                _build_self_cond_draft_probs(
-                                    draft_logits_s,
-                                    inputs,
-                                    dropout_p=self_cond_dropout,
-                                    mask_top_ratio=self_cond_mask_top_ratio,
-                                )
+                            draft_probs_step, beat_lw_step = self_cond_step_fn(
+                                draft_logits_s, inputs
                             )
-                            if (
-                                remasked_step is not None
-                                and self_cond_masked_loss_weight > 1.0
-                            ):
-                                beat_lw_step = torch.where(
-                                    remasked_step,
-                                    self_cond_masked_loss_weight,
-                                    1.0,
+                        tpu_loss_kw: dict[str, Any] = (
+                            {
+                                "grid_w_3d": grid_w_3d_buf,
+                                "pos_w_3d": pos_w_3d_buf,
+                                "dice_mask_3d": dice_mask_3d_buf,
+                                "ece_centers_2d": ece_centers_2d_buf,
+                                "vocab_patterns": vocab_patterns_t,
+                            }
+                            if target_device.type == "tpu"
+                            else {}
+                        )
+                        if forward_and_loss_fn is not None:
+                            try:
+                                loss = forward_and_loss_fn(
+                                    inputs,
+                                    slots,
+                                    mask,
+                                    hold_slots,
+                                    teacher_probs,
+                                    teacher_mask,
+                                    beat_lw_step,
+                                    draft_probs_step,
+                                    **tpu_loss_kw,
                                 )
-                        logits1, aux1 = _run_step_forward(
-                            inputs, step_draft=draft_probs_step
-                        )
-                        loss = loss_from_outputs_fn(
-                            logits1,
-                            aux1,
-                            slots,
-                            mask,
-                            hold_slots,
-                            teacher_probs,
-                            teacher_mask,
-                            beat_lw_step,
-                        )
+                            except (
+                                RuntimeError,
+                                TypeError,
+                                AssertionError,
+                                NotImplementedError,
+                            ) as exc:
+                                print(
+                                    f"[WARN] fused TPU forward+loss failed ({exc}); "
+                                    "falling back to split forward + loss",
+                                    flush=True,
+                                )
+                                forward_and_loss_fn = None
+                                logits1, aux1 = _run_step_forward(
+                                    inputs, step_draft=draft_probs_step
+                                )
+                                loss = loss_from_outputs_fn(
+                                    logits1,
+                                    aux1,
+                                    slots,
+                                    mask,
+                                    hold_slots,
+                                    teacher_probs,
+                                    teacher_mask,
+                                    beat_lw_step,
+                                    **tpu_loss_kw,
+                                )
+                        else:
+                            logits1, aux1 = _run_step_forward(
+                                inputs, step_draft=draft_probs_step
+                            )
+                            loss = loss_from_outputs_fn(
+                                logits1,
+                                aux1,
+                                slots,
+                                mask,
+                                hold_slots,
+                                teacher_probs,
+                                teacher_mask,
+                                beat_lw_step,
+                                **tpu_loss_kw,
+                            )
 
                 train_loss_accum = train_loss_accum + loss.detach().float()
-                scaled_loss = loss / float(grad_accum)
+                scaled_loss = loss if grad_accum == 1 else loss / float(grad_accum)
                 if use_grad_scaler:
                     scaler.scale(scaled_loss).backward()
                 else:
@@ -1720,8 +1871,8 @@ def train_placement(
                         scaler.update()
                     else:
                         if clipnorm > 0.0:
-                            torch.nn.utils.clip_grad_norm_(
-                                raw_model.parameters(), clipnorm
+                            runtime.clip_grad_norm(
+                                raw_model.parameters(), clipnorm, target_device
                             )
                         runtime.optimizer_step(
                             optimizer,
@@ -1777,7 +1928,19 @@ def train_placement(
                         )
                         with runtime.autocast_context(target_device, amp_dtype):
                             val_logits = forward_logits_fn(val_inputs)
-                            val_loss = criterion(val_logits, val_slots, val_mask)
+                            val_loss = (
+                                val_criterion_fn(
+                                    val_logits,
+                                    val_slots,
+                                    val_mask,
+                                    grid_weights_3d=grid_w_3d_buf,
+                                    slot_pos_weights_3d=pos_w_3d_buf,
+                                    dice_slot_mask_3d=dice_mask_3d_buf,
+                                    soft_ece_centers_2d=ece_centers_2d_buf,
+                                )
+                                if target_device.type == "tpu"
+                                else val_criterion_fn(val_logits, val_slots, val_mask)
+                            )
                         val_loss_accum = val_loss_accum + val_loss.detach().float()
                 if is_tpu:
                     runtime.synchronize(target_device)

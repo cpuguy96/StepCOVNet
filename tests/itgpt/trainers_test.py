@@ -2423,14 +2423,14 @@ class ItgptTrainersTest(unittest.TestCase):
             ):
                 trainers.train_placement(experiment, device="tpu")
 
-        # Forward and R-Drop tail are compiled on TPU (_loss_from_outputs stays eager).
-        self.assertEqual(spy_tpu_fn.call_count, 2)
+        # Forward, loss tail, R-Drop tail, and validation criterion are compiled on TPU.
+        self.assertGreaterEqual(spy_tpu_fn.call_count, 3)
         compiled_fn_names = [
             getattr(call.args[0], "__name__", "") for call in spy_tpu_fn.call_args_list
         ]
         self.assertIn("forward_logits", compiled_fn_names)
+        self.assertIn("_loss_from_outputs", compiled_fn_names)
         self.assertIn("_rdrop_step_tail", compiled_fn_names)
-        self.assertNotIn("_loss_from_outputs", compiled_fn_names)
         # Silence-negative augmentation ran strictly on CPU before _move_batch.
         self.assertGreaterEqual(len(aug_call_devices), 3)
         self.assertTrue(all(dev == cpu_dev for dev in aug_call_devices))
@@ -2540,7 +2540,6 @@ class ItgptTrainersTest(unittest.TestCase):
 
         def _inspect_tpu_compile(fn, target_device):
             fn_name = getattr(fn, "__name__", "")
-            self.assertNotEqual(fn_name, "_loss_from_outputs")
             if fn_name == "forward_with_aux":
 
                 def _wrapped_forward(inputs_arg):
@@ -2556,7 +2555,7 @@ class ItgptTrainersTest(unittest.TestCase):
                 return _wrapped_forward
             if fn_name == "_rdrop_step_tail":
 
-                def _wrapped_rdrop(l1, l2, loss1, loss2, mask_arg):
+                def _wrapped_rdrop(l1, l2, loss1, loss2, mask_arg, *args, **kwargs):
                     nonlocal observed_rdrop_checks
                     _assert_owned_tensor(l1)
                     _assert_owned_tensor(l2)
@@ -2565,7 +2564,7 @@ class ItgptTrainersTest(unittest.TestCase):
                         l2.untyped_storage().data_ptr(),
                     )
                     observed_rdrop_checks += 1
-                    return fn(l1, l2, loss1, loss2, mask_arg)
+                    return fn(l1, l2, loss1, loss2, mask_arg, *args, **kwargs)
 
                 return _wrapped_rdrop
             return fn
@@ -2906,6 +2905,8 @@ class ItgptTrainersTest(unittest.TestCase):
                         hold_arg,
                         tp_arg,
                         tm_arg,
+                        *args,
+                        **kwargs,
                     ):
                         self.assertEqual(logits_arg.shape[0], 1)
                         return fn(
@@ -2916,6 +2917,8 @@ class ItgptTrainersTest(unittest.TestCase):
                             hold_arg,
                             tp_arg,
                             tm_arg,
+                            *args,
+                            **kwargs,
                         )
 
                     return _check_loss
@@ -2981,7 +2984,8 @@ class ItgptTrainersTest(unittest.TestCase):
         ]
         self.assertEqual(grad_warnings, [])
         self.assertIn("forward_logits", compiled_names)
-        self.assertNotIn("_loss_from_outputs", compiled_names)
+        self.assertIn("_loss_from_outputs", compiled_names)
+        self.assertIn("_forward_and_loss", compiled_names)
         self.assertNotIn("_rdrop_step_tail", compiled_names)
         self.assertTrue(
             all(

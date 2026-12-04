@@ -327,6 +327,256 @@ def mark_step(device: torch.device) -> None:
     xm.mark_step()
 
 
+def compile_tpu_callable(
+    fn: Any,
+    device: torch.device,
+    *,
+    backend: str = "tpu",
+) -> Any:
+    """Compile ``fn`` on native ``tpu`` with clean eager fallback.
+
+    Args:
+        fn: Callable or module to compile.
+        device: Target compute device.
+        backend: ``torch.compile`` backend name (default ``"tpu"``).
+
+    Returns:
+        Compiled callable when supported on ``tpu``, else ``fn`` unchanged.
+    """
+    if device.type != "tpu" or not hasattr(torch, "compile"):
+        return fn
+    try:
+        return torch.compile(fn, backend=backend)
+    except (RuntimeError, TypeError, AssertionError, NotImplementedError) as exc:
+        print(
+            f"[WARN] torch.compile(backend={backend!r}) failed on {device}; "
+            f"falling back to eager ({exc})",
+            flush=True,
+        )
+        return fn
+
+
+def _clip_grads_by_norm_kernel(
+    max_norm: float,
+    *grads: torch.Tensor,
+) -> torch.Tensor:
+    """Clip ``grads`` in-place by global L2 norm using pure static tensor ops."""
+    sq_norms = torch.stack([torch.sum(g.float() * g.float()) for g in grads])
+    total_norm = torch.sqrt(sq_norms.sum())
+    scale = torch.clamp(float(max_norm) / (total_norm + 1e-6), max=1.0)
+    for g in grads:
+        g.mul_(scale.to(dtype=g.dtype))
+    return total_norm
+
+
+_TPU_CLIP_CACHE: dict[tuple[torch.device, int], Any] = {}
+
+
+@torch.no_grad()
+def clip_grad_norm(
+    parameters: Any,
+    max_norm: float,
+    device: torch.device,
+) -> torch.Tensor:
+    """Clip parameter gradients by global L2 norm, compiled on native ``tpu``.
+
+    Uses a static-shape compiled kernel when parameters reside on a native
+    ``tpu`` device, with automatic fallback to
+    ``torch.nn.utils.clip_grad_norm_`` on non-TPU devices, CPU-mocked tests,
+    or unsupported backends.
+
+    Args:
+        parameters: Iterable of model parameters.
+        max_norm: Maximum global L2 gradient norm.
+        device: Target compute device.
+
+    Returns:
+        Scalar total gradient norm tensor before clipping.
+    """
+    params = list(parameters)
+    if device.type != "tpu" or not hasattr(torch, "compile"):
+        return torch.nn.utils.clip_grad_norm_(params, max_norm)
+    grads = [p.grad for p in params if p.grad is not None]
+    if not grads or grads[0].device.type != "tpu":
+        return torch.nn.utils.clip_grad_norm_(params, max_norm)
+    cache_key = (grads[0].device, len(grads))
+    compiled_fn = _TPU_CLIP_CACHE.get(cache_key)
+    if compiled_fn is False:
+        return torch.nn.utils.clip_grad_norm_(params, max_norm)
+    if compiled_fn is None:
+        compiled_fn = compile_tpu_callable(_clip_grads_by_norm_kernel, device)
+        if compiled_fn is _clip_grads_by_norm_kernel:
+            _TPU_CLIP_CACHE[cache_key] = False
+            return torch.nn.utils.clip_grad_norm_(params, max_norm)
+        _TPU_CLIP_CACHE[cache_key] = compiled_fn
+    try:
+        return compiled_fn(float(max_norm), *grads)
+    except (RuntimeError, TypeError, AssertionError, NotImplementedError) as exc:
+        print(
+            f"[WARN] compiled TPU clip_grad_norm failed on {device}; "
+            f"falling back to eager ({exc})",
+            flush=True,
+        )
+        _TPU_CLIP_CACHE[cache_key] = False
+        return torch.nn.utils.clip_grad_norm_(params, max_norm)
+
+
+def _adam_step_kernel(
+    decoupled_wd: bool,
+    group_specs: tuple[tuple[int, float, float, float, float], ...],
+    *tensors: torch.Tensor,
+) -> None:
+    """Run one fused static-shape Adam/AdamW step across all parameter groups.
+
+    ``tensors`` layout: ``(*lr_tensors, *params, *grads, *exp_avgs, *exp_avg_sqs, *steps)``.
+    """
+    n_groups = len(group_specs)
+    n_params = sum(spec[0] for spec in group_specs)
+    lr_tensors = tensors[:n_groups]
+    body = tensors[n_groups:]
+    idx = 0
+    for g_idx, (g_size, beta1, beta2, eps, weight_decay) in enumerate(group_specs):
+        lr_t = lr_tensors[g_idx]
+        one_minus_b1 = 1.0 - beta1
+        one_minus_b2 = 1.0 - beta2
+        for _ in range(g_size):
+            p = body[idx]
+            g = body[n_params + idx]
+            m = body[2 * n_params + idx]
+            v = body[3 * n_params + idx]
+            s = body[4 * n_params + idx]
+            s.add_(1.0)
+            bias_corr1 = 1.0 - beta1**s
+            bias_corr2_sqrt = torch.sqrt(1.0 - beta2**s)
+            step_size = lr_t / bias_corr1
+            if weight_decay != 0.0:
+                if decoupled_wd:
+                    p.mul_(1.0 - lr_t * weight_decay)
+                else:
+                    g = g + weight_decay * p
+            m.mul_(beta1).add_(g, alpha=one_minus_b1)
+            v.mul_(beta2).addcmul_(g, g, value=one_minus_b2)
+            denom = (torch.sqrt(v) / bias_corr2_sqrt) + eps
+            p.sub_(step_size * (m / denom))
+            idx += 1
+
+
+@torch.no_grad()
+def _try_tpu_compiled_adam_step(
+    optimizer: torch.optim.Optimizer,
+    device: torch.device,
+) -> bool:
+    """Execute a compiled Adam/AdamW step on real native ``tpu`` tensors."""
+    if getattr(optimizer, "_stepcovnet_tpu_opt_disabled", False):
+        return False
+    if not isinstance(optimizer, (torch.optim.Adam, torch.optim.AdamW)):
+        return False
+    if not hasattr(torch, "compile"):
+        return False
+
+    decoupled_wd = isinstance(optimizer, torch.optim.AdamW)
+    lr_tensors: list[torch.Tensor] = []
+    group_specs: list[tuple[int, float, float, float, float]] = []
+    params_list: list[torch.Tensor] = []
+    grads_list: list[torch.Tensor] = []
+    m_list: list[torch.Tensor] = []
+    v_list: list[torch.Tensor] = []
+    s_list: list[torch.Tensor] = []
+    active_sig: list[int] = []
+
+    lr_cache: dict[int, tuple[torch.Tensor, float | None]] = getattr(
+        optimizer, "_stepcovnet_tpu_lr_tensors", {}
+    )
+    optimizer._stepcovnet_tpu_lr_tensors = lr_cache  # type: ignore[attr-defined]
+
+    for g_idx, group in enumerate(optimizer.param_groups):
+        if group.get("amsgrad", False) or group.get("maximize", False):
+            return False
+        beta1, beta2 = group["betas"]
+        eps = float(group["eps"])
+        wd = float(group["weight_decay"])
+        lr_val = float(group["lr"])
+        count = 0
+        group_dev: torch.device | None = None
+        for p in group["params"]:
+            if p.grad is None:
+                continue
+            if p.device.type != "tpu" or not p.is_floating_point() or p.grad.is_sparse:
+                return False
+            group_dev = p.device
+            state = optimizer.state[p]
+            if not state:
+                state["step"] = torch.zeros((), dtype=torch.float32, device=p.device)
+                state["exp_avg"] = torch.zeros_like(p)
+                state["exp_avg_sq"] = torch.zeros_like(p)
+            else:
+                step_t = state["step"]
+                if not isinstance(step_t, torch.Tensor):
+                    state["step"] = torch.tensor(
+                        float(step_t), dtype=torch.float32, device=p.device
+                    )
+                elif step_t.device != p.device or step_t.dtype != torch.float32:
+                    state["step"] = step_t.to(device=p.device, dtype=torch.float32)
+            params_list.append(p)
+            grads_list.append(p.grad)
+            m_list.append(state["exp_avg"])
+            v_list.append(state["exp_avg_sq"])
+            s_list.append(state["step"])
+            active_sig.append(id(p))
+            count += 1
+        if count == 0:
+            continue
+        assert group_dev is not None
+        cached_lr = lr_cache.get(g_idx)
+        if cached_lr is None or cached_lr[0].device != group_dev:
+            lr_t = torch.tensor(lr_val, dtype=torch.float32, device=group_dev)
+            lr_cache[g_idx] = (lr_t, lr_val)
+        else:
+            lr_t, prev_lr = cached_lr
+            if prev_lr != lr_val:
+                lr_t.fill_(lr_val)
+                lr_cache[g_idx] = (lr_t, lr_val)
+        lr_tensors.append(lr_t)
+        group_specs.append((count, float(beta1), float(beta2), eps, wd))
+
+    if not params_list:
+        return True
+
+    compiled_cache: dict[tuple[int, ...], Any] = getattr(
+        optimizer, "_stepcovnet_tpu_step_cache", {}
+    )
+    optimizer._stepcovnet_tpu_step_cache = compiled_cache  # type: ignore[attr-defined]
+    sig_key = tuple(active_sig)
+    compiled_fn = compiled_cache.get(sig_key)
+    if compiled_fn is None:
+        compiled_fn = compile_tpu_callable(_adam_step_kernel, device)
+        if compiled_fn is _adam_step_kernel:
+            optimizer._stepcovnet_tpu_opt_disabled = True  # type: ignore[attr-defined]
+            return False
+        compiled_cache[sig_key] = compiled_fn
+
+    try:
+        compiled_fn(
+            decoupled_wd,
+            tuple(group_specs),
+            *lr_tensors,
+            *params_list,
+            *grads_list,
+            *m_list,
+            *v_list,
+            *s_list,
+        )
+        return True
+    except (RuntimeError, TypeError, AssertionError, NotImplementedError) as exc:
+        print(
+            f"[WARN] compiled TPU optimizer_step failed on {device}; "
+            f"falling back to eager ({exc})",
+            flush=True,
+        )
+        optimizer._stepcovnet_tpu_opt_disabled = True  # type: ignore[attr-defined]
+        return False
+
+
 def optimizer_step(
     optimizer: torch.optim.Optimizer,
     device: torch.device,
@@ -334,6 +584,9 @@ def optimizer_step(
     barrier: bool = True,
 ) -> None:
     """Run an optimizer step cleanly across CUDA, CPU, native TPU, and XLA.
+
+    Uses a static-shape compiled Adam/AdamW update on real native ``tpu``
+    devices with clean fallback to ``optimizer.step()``.
 
     Args:
         optimizer: Optimizer instance.
@@ -346,9 +599,13 @@ def optimizer_step(
 
         xm.optimizer_step(optimizer, barrier=barrier)
         return
+    if device.type == "tpu":
+        if not _try_tpu_compiled_adam_step(optimizer, device):
+            optimizer.step()
+        if barrier:
+            synchronize(device)
+        return
     optimizer.step()
-    if device.type == "tpu" and barrier:
-        synchronize(device)
 
 
 def synchronize(device: torch.device) -> None:
@@ -518,6 +775,20 @@ def to_cpu_state(obj: Any) -> Any:
     return obj
 
 
+def _ema_update_kernel(
+    momentum: float,
+    *shadows_and_srcs: torch.Tensor,
+) -> None:
+    """Update EMA shadow buffers in-place from detached model parameters."""
+    n = len(shadows_and_srcs) // 2
+    one_minus = 1.0 - momentum
+    for idx in range(n):
+        sh = shadows_and_srcs[idx]
+        src = shadows_and_srcs[n + idx]
+        src_cast = src if src.dtype == sh.dtype else src.to(dtype=sh.dtype)
+        sh.mul_(momentum).add_(src_cast, alpha=one_minus)
+
+
 class ModelEMA:
     """Exponential moving average tracker for trainable model parameters.
 
@@ -543,13 +814,16 @@ class ModelEMA:
             if param.requires_grad
         }
         self._backup: dict[str, torch.Tensor] = {}
+        self._tpu_update_cache: dict[tuple[torch.device, torch.dtype, int], Any] = {}
+        self._tpu_compile_disabled = False
 
     @torch.no_grad()
     def update(self, model: nn.Module) -> None:
         """Update shadow weights from ``model`` parameters.
 
-        Uses multi-tensor ``torch._foreach_mul_`` and ``torch._foreach_add_``
-        per ``(device, dtype)`` bucket on CPU/CUDA so eager training avoids
+        Uses a compiled static-shape kernel on native ``tpu``, multi-tensor
+        ``torch._foreach_mul_`` and ``torch._foreach_add_`` per
+        ``(device, dtype)`` bucket on CPU/CUDA so eager training avoids
         per-parameter Python kernel-launch overhead, falling back cleanly to
         scalar updates on mismatched devices or unsupported backends.
 
@@ -570,8 +844,8 @@ class ModelEMA:
             if sh is None:
                 self.shadow[name] = p_det.float().clone()
                 continue
-            src = p_det if p_det.dtype == sh.dtype else p_det.to(dtype=sh.dtype)
-            if src.device != sh.device:
+            if p_det.device != sh.device:
+                src = p_det if p_det.dtype == sh.dtype else p_det.to(dtype=sh.dtype)
                 scalar_pairs.append((sh, src.to(device=sh.device)))
             else:
                 key = (sh.device, sh.dtype)
@@ -580,11 +854,46 @@ class ModelEMA:
                     pair_lists = ([], [])
                     buckets[key] = pair_lists
                 pair_lists[0].append(sh)
-                pair_lists[1].append(src)
+                pair_lists[1].append(p_det)
 
         foreach_mul = getattr(torch, "_foreach_mul_", None)
         foreach_add = getattr(torch, "_foreach_add_", None)
-        for (dev, _dt), (shadows, srcs) in buckets.items():
+        for (dev, dt), (shadows, raw_srcs) in buckets.items():
+            if (
+                dev.type == "tpu"
+                and not self._tpu_compile_disabled
+                and len(shadows) > 1
+                and hasattr(torch, "compile")
+            ):
+                cache_key = (dev, dt, len(shadows))
+                compiled_ema = self._tpu_update_cache.get(cache_key)
+                if compiled_ema is None:
+                    compiled_ema = compile_tpu_callable(_ema_update_kernel, dev)
+                    if compiled_ema is _ema_update_kernel:
+                        self._tpu_compile_disabled = True
+                    else:
+                        self._tpu_update_cache[cache_key] = compiled_ema
+                if not self._tpu_compile_disabled and compiled_ema is not None:
+                    try:
+                        compiled_ema(self.momentum, *shadows, *raw_srcs)
+                        continue
+                    except (
+                        RuntimeError,
+                        TypeError,
+                        AssertionError,
+                        NotImplementedError,
+                    ) as exc:
+                        print(
+                            f"[WARN] compiled TPU EMA update failed on {dev}; "
+                            f"falling back to eager ({exc})",
+                            flush=True,
+                        )
+                        self._tpu_compile_disabled = True
+
+            srcs = [
+                p_d if p_d.dtype == sh.dtype else p_d.to(dtype=sh.dtype)
+                for sh, p_d in zip(shadows, raw_srcs, strict=True)
+            ]
             if (
                 dev.type in ("cpu", "cuda", "tpu")
                 and foreach_mul is not None
