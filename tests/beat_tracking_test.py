@@ -1925,6 +1925,177 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                     assert chart_i.transient_features is not None
                     self.assertEqual(chart_i.transient_features.shape, (14, 48, 32))
 
+    def test_regularize_beat_grid_rescues_halftime_with_doubletime_tail(self) -> None:
+        rng = np.random.default_rng(123)
+        ibi_216 = 60.0 / 216.0
+        base_216 = 0.25 + np.arange(200, dtype=np.float64) * ibi_216
+        # First 160 beats (80 beats at 108 BPM) + last 40 beats at full 216 BPM (~14% tail).
+        raw_bt = np.concatenate([base_216[:160:2], base_216[160:]])
+        raw_bt = np.sort(raw_bt + rng.normal(0.0, 0.002, size=raw_bt.size))
+        grid = beat_tracking.BeatGrid(
+            beat_times=raw_bt,
+            downbeat_times=base_216[::4],
+            bpm=108.0,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
+        reg = beat_tracking.regularize_beat_grid(grid)
+        self.assertAlmostEqual(reg.bpm, 216.0, places=2)
+
+    def test_snap_beats_to_onsets_refines_drift_and_skips_medley(self) -> None:
+        sr = constants.TARGET_SR
+        dt = 0.005
+        dur = 40.0
+        env_times = np.arange(0.0, dur, dt, dtype=np.float64)
+        ibi_200 = 60.0 / 200.0
+        beats_200 = np.arange(0.02, dur - 0.1, ibi_200, dtype=np.float64)
+        # Sharp percussive peaks at exact 200.00 BPM across the full track.
+        dist_200 = np.abs(
+            ((env_times[:, None] - 0.02 + 0.5 * ibi_200) % ibi_200) - 0.5 * ibi_200
+        )
+        onset_env = 0.10 + 4.0 * np.exp(-((dist_200[:, 0] / 0.006) ** 2))
+        y_dummy = np.zeros(int(dur * 100), dtype=np.float32)
+
+        # Drifted initial grid at 200.65 BPM.
+        ibi_bad = 60.0 / 200.65
+        bad_beats = np.arange(0.04, dur - 0.1, ibi_bad, dtype=np.float64)
+        drifted_grid = beat_tracking.BeatGrid(
+            beat_times=bad_beats,
+            downbeat_times=bad_beats[::4],
+            bpm=200.65,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
+        with (
+            mock.patch.object(
+                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_compute_attack_onset_envelope",
+                return_value=(onset_env, env_times),
+            ),
+        ):
+            refined = beat_tracking.snap_beats_to_onsets(drifted_grid, "song.ogg")
+        self.assertAlmostEqual(refined.bpm, 200.0, delta=0.02)
+        resid_ms = float(
+            np.median(
+                np.min(np.abs(refined.beat_times[:, None] - beats_200[None, :]), axis=1)
+            )
+            * 1000.0
+        )
+        self.assertLess(resid_ms, 5.0)
+
+        # Two-tempo medley (140 BPM first half, 180 BPM second half) must NOT be rewritten.
+        env_medley = np.full_like(env_times, 0.10)
+        half_m = env_times < 20.0
+        ibi_140 = 60.0 / 140.0
+        ibi_180 = 60.0 / 180.0
+        d1 = np.abs(
+            ((env_times[half_m] - 0.1 + 0.5 * ibi_140) % ibi_140) - 0.5 * ibi_140
+        )
+        d2 = np.abs(
+            ((env_times[~half_m] - 0.1 + 0.5 * ibi_180) % ibi_180) - 0.5 * ibi_180
+        )
+        env_medley[half_m] += 4.0 * np.exp(-((d1 / 0.006) ** 2))
+        env_medley[~half_m] += 4.0 * np.exp(-((d2 / 0.006) ** 2))
+        grid_142 = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.1, dur - 0.1, 60.0 / 142.0, dtype=np.float64),
+            downbeat_times=np.arange(
+                0.1, dur - 0.1, 4.0 * 60.0 / 142.0, dtype=np.float64
+            ),
+            bpm=142.0,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
+        with (
+            mock.patch.object(
+                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_compute_attack_onset_envelope",
+                return_value=(env_medley, env_times),
+            ),
+        ):
+            medley_out = beat_tracking.snap_beats_to_onsets(grid_142, "medley.ogg")
+        self.assertAlmostEqual(medley_out.bpm, 142.0, places=2)
+
+    def test_snap_beats_to_onsets_halftime_double_pulse_guard(self) -> None:
+        sr = constants.TARGET_SR
+        dt = 0.005
+        dur = 30.0
+        env_times = np.arange(0.0, dur, dt, dtype=np.float64)
+        y_dummy = np.zeros(int(dur * 100), dtype=np.float32)
+
+        def _make_pulse_env(bpm: float, half_scale: float) -> np.ndarray:
+            ibi = 60.0 / bpm
+            d_full = np.abs(((env_times - 0.1 + 0.5 * ibi) % ibi) - 0.5 * ibi)
+            d_half = np.abs(
+                ((env_times - (0.1 + 0.5 * ibi) + 0.5 * ibi) % ibi) - 0.5 * ibi
+            )
+            return (
+                0.05
+                + 4.0 * np.exp(-((d_full / 0.006) ** 2))
+                + 4.0 * half_scale * np.exp(-((d_half / 0.006) ** 2))
+            )
+
+        # Case A: 100 BPM grid with equal half-beat attacks doubles to 200 BPM.
+        bt_100 = np.arange(0.1, dur - 0.1, 0.6, dtype=np.float64)
+        g_100 = beat_tracking.BeatGrid(
+            beat_times=bt_100,
+            downbeat_times=bt_100[::4],
+            bpm=100.0,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
+        with (
+            mock.patch.object(
+                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_compute_attack_onset_envelope",
+                return_value=(_make_pulse_env(100.0, 1.0), env_times),
+            ),
+        ):
+            out_a = beat_tracking.snap_beats_to_onsets(g_100, "a.ogg")
+        self.assertAlmostEqual(out_a.bpm, 200.0, places=1)
+        self.assertAlmostEqual(
+            float(np.median(np.diff(out_a.downbeat_times))), 1.2, places=2
+        )
+
+        # Case B: 100 BPM grid with weak half-beat attacks stays 100 BPM.
+        with (
+            mock.patch.object(
+                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_compute_attack_onset_envelope",
+                return_value=(_make_pulse_env(100.0, 0.35), env_times),
+            ),
+        ):
+            out_b = beat_tracking.snap_beats_to_onsets(g_100, "b.ogg")
+        self.assertAlmostEqual(out_b.bpm, 100.0, places=1)
+
+        # Case C: 128 BPM (> 110 BPM cap) with strong 8th-note hi-hats stays 128 BPM.
+        bt_128 = np.arange(0.1, dur - 0.1, 60.0 / 128.0, dtype=np.float64)
+        g_128 = beat_tracking.BeatGrid(
+            beat_times=bt_128,
+            downbeat_times=bt_128[::4],
+            bpm=128.0,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
+        with (
+            mock.patch.object(
+                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_compute_attack_onset_envelope",
+                return_value=(_make_pulse_env(128.0, 1.0), env_times),
+            ),
+        ):
+            out_c = beat_tracking.snap_beats_to_onsets(g_128, "c.ogg")
+        self.assertAlmostEqual(out_c.bpm, 128.0, places=1)
+
 
 if __name__ == "__main__":
     unittest.main()

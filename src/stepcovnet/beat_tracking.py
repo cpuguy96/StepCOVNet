@@ -771,6 +771,269 @@ def _optimal_attack_shift_sec(
     return best_shift
 
 
+def _onset_comb_profile(
+    onset_env: np.ndarray,
+    env_times: np.ndarray,
+    dt: float,
+    bpm: float,
+) -> tuple[np.ndarray, float]:
+    """Fold an onset envelope modulo ``60 / bpm`` and apply 3-bin smoothing.
+
+    Args:
+        onset_env: 1-D attack-onset envelope array.
+        env_times: 1-D timestamp grid corresponding to ``onset_env``.
+        dt: Frame spacing of ``env_times`` in seconds.
+        bpm: Candidate constant tempo in beats per minute.
+
+    Returns:
+        Tuple ``(smoothed_profile, ibi_sec)``.
+    """
+    ibi = 60.0 / max(float(bpm), 1e-6)
+    n_bins = max(16, int(round(ibi / max(dt, 1e-6))))
+    bins = np.clip(
+        (np.mod(env_times, ibi) / ibi * n_bins).astype(np.int64), 0, n_bins - 1
+    )
+    counts = np.maximum(1, np.bincount(bins, minlength=n_bins))
+    acc = np.bincount(bins, weights=onset_env, minlength=n_bins) / counts
+    acc_s = 0.5 * acc + 0.25 * np.roll(acc, 1) + 0.25 * np.roll(acc, -1)
+    return acc_s, ibi
+
+
+def _onset_comb_score(
+    onset_env: np.ndarray,
+    env_times: np.ndarray,
+    dt: float,
+    bpm: float,
+    dur: float,
+    *,
+    check_quarters: bool = True,
+) -> tuple[float, float, int, float]:
+    """Score phase-coherent comb alignment of an onset envelope at ``bpm``.
+
+    Args:
+        onset_env: 1-D attack-onset envelope array.
+        env_times: 1-D timestamp grid corresponding to ``onset_env``.
+        dt: Frame spacing of ``env_times`` in seconds.
+        bpm: Candidate constant tempo in beats per minute.
+        dur: Total duration of ``env_times`` in seconds.
+        check_quarters: When True, also measure peak phase agreement and
+            peak-to-mean contrast across all four track quarters.
+
+    Returns:
+        Tuple ``(peak_to_mean_ratio, anchor_sec, quarters_aligned, min_quarter_ratio)``.
+    """
+    acc_s, ibi = _onset_comb_profile(onset_env, env_times, dt, bpm)
+    n_bins = acc_s.size
+    best_bin = int(np.argmax(acc_s))
+    ratio = float(acc_s[best_bin]) / max(float(np.mean(acc_s)), 1e-6)
+    anchor = (best_bin + 0.5) / n_bins * ibi
+    if not check_quarters:
+        return ratio, anchor, 0, 0.0
+
+    q_ok = 0
+    q_ratios: list[float] = []
+    for qi in range(4):
+        m_q = (env_times >= qi * dur / 4.0) & (env_times < (qi + 1) * dur / 4.0)
+        if not np.any(m_q):
+            continue
+        bq = np.clip(
+            (np.mod(env_times[m_q], ibi) / ibi * n_bins).astype(np.int64),
+            0,
+            n_bins - 1,
+        )
+        cq = np.maximum(1, np.bincount(bq, minlength=n_bins))
+        aq = np.bincount(bq, weights=onset_env[m_q], minlength=n_bins) / cq
+        aq_s = 0.5 * aq + 0.25 * np.roll(aq, 1) + 0.25 * np.roll(aq, -1)
+        q_ratios.append(float(aq_s[best_bin]) / max(float(np.mean(aq_s)), 1e-6))
+        pk = (int(np.argmax(aq_s)) + 0.5) / n_bins * ibi
+        diff = abs(((pk - anchor + 0.5 * ibi) % ibi) - 0.5 * ibi)
+        if diff <= 0.015:
+            q_ok += 1
+    return ratio, anchor, q_ok, min(q_ratios) if q_ratios else 0.0
+
+
+def _build_regularized_beat_grid(
+    beat_grid: BeatGrid,
+    ibi: float,
+    anchor: float,
+    *,
+    audio_duration_sec: float | None = None,
+    inlier_tol_sec: float = 0.035,
+) -> BeatGrid:
+    """Build a uniform-BPM :class:`BeatGrid` with mod-4 downbeat bar alignment.
+
+    Args:
+        beat_grid: Source :class:`BeatGrid` supplying fallback range, downbeats,
+            and tracker name.
+        ibi: Inter-beat interval in seconds.
+        anchor: Lattice origin timestamp in seconds.
+        audio_duration_sec: Optional audio length to extend beats through quiet endings.
+        inlier_tol_sec: Tolerance in seconds when aligning ``beat_grid.downbeat_times``.
+
+    Returns:
+        Uniform-BPM :class:`BeatGrid` spanning ``[0, end_time]``.
+    """
+    bt = np.asarray(beat_grid.beat_times, dtype=np.float64).reshape(-1)
+    bt_end = float(bt[-1]) if bt.size > 0 else 0.0
+    end_time = (
+        max(bt_end, float(audio_duration_sec) - 0.5 * ibi)
+        if audio_duration_sec is not None and audio_duration_sec > 0.0
+        else bt_end
+    )
+    k_start = int(np.ceil(-anchor / ibi))
+    k_end = int(np.floor((end_time - anchor) / ibi))
+    if k_end - k_start < 1:
+        return beat_grid
+    ks = np.arange(k_start, k_end + 1, dtype=np.int64)
+    reg_beats = anchor + ks.astype(np.float64) * ibi
+
+    db = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
+    if db.size > 0:
+        db_k = np.rint((db - anchor) / ibi).astype(np.int64)
+        db_resid = np.abs(db - (anchor + db_k * ibi))
+        valid_db_k = db_k[db_resid <= float(inlier_tol_sec)]
+        if valid_db_k.size > 0:
+            counts = np.bincount(np.mod(valid_db_k, 4), minlength=4)
+            bar_phase = int(np.argmax(counts))
+            reg_downbeats = reg_beats[np.mod(ks, 4) == bar_phase]
+        else:
+            reg_downbeats = reg_beats[::4]
+    else:
+        reg_downbeats = np.zeros(0, dtype=np.float64)
+
+    return BeatGrid(
+        beat_times=reg_beats,
+        downbeat_times=reg_downbeats,
+        bpm=60.0 / max(ibi, 1e-6),
+        tracker=beat_grid.tracker,
+    )
+
+
+def _refine_constant_bpm_from_onset_envelope(
+    beat_grid: BeatGrid,
+    onset_env: np.ndarray,
+    env_times: np.ndarray,
+) -> BeatGrid:
+    """Correct sub-BPM tracker drift via phase-coherent onset-envelope comb search.
+
+    Only overrides ``beat_grid`` when a candidate constant tempo within
+    ``±2.5%`` aligns consistently across all four quarters of the audio with a
+    decisive improvement in comb contrast.
+
+    Args:
+        beat_grid: Input :class:`BeatGrid`.
+        onset_env: 1-D attack-onset envelope array.
+        env_times: 1-D timestamp grid corresponding to ``onset_env``.
+
+    Returns:
+        Refined constant-BPM :class:`BeatGrid`, or ``beat_grid`` unchanged.
+    """
+    bt = np.asarray(beat_grid.beat_times, dtype=np.float64).reshape(-1)
+    if bt.size < 16 or env_times.size < 64:
+        return beat_grid
+    dur = float(env_times[-1])
+    cur_bpm = float(beat_grid.bpm)
+    if dur < 20.0 or not (60.0 <= cur_bpm <= 250.0):
+        return beat_grid
+    dt = float(env_times[1] - env_times[0])
+    if dt <= 0.0:
+        return beat_grid
+
+    cur_ratio, _, _, _ = _onset_comb_score(
+        onset_env, env_times, dt, cur_bpm, dur, check_quarters=False
+    )
+    lo = max(60.0, cur_bpm * 0.975)
+    hi = min(260.0, cur_bpm * 1.025)
+    best_c_ratio, best_c_bpm = cur_ratio, cur_bpm
+    for b in np.arange(lo, hi + 1e-6, 0.05):
+        r, _, _, _ = _onset_comb_score(
+            onset_env, env_times, dt, float(b), dur, check_quarters=False
+        )
+        if r > best_c_ratio:
+            best_c_ratio, best_c_bpm = r, float(b)
+
+    best_f_ratio, best_f_bpm = best_c_ratio, best_c_bpm
+    for b in np.arange(best_c_bpm - 0.08, best_c_bpm + 0.081, 0.005):
+        r, _, _, _ = _onset_comb_score(
+            onset_env, env_times, dt, float(b), dur, check_quarters=False
+        )
+        if r > best_f_ratio:
+            best_f_ratio, best_f_bpm = r, float(b)
+
+    int_bpm = float(round(best_f_bpm))
+    if int_bpm >= 60.0 and abs(best_f_bpm - int_bpm) <= 0.03:
+        int_ratio, _, _, _ = _onset_comb_score(
+            onset_env, env_times, dt, int_bpm, dur, check_quarters=False
+        )
+        if int_ratio >= 0.97 * best_f_ratio:
+            best_f_bpm = int_bpm
+
+    best_ratio, best_anchor, best_q_ok, best_min_q = _onset_comb_score(
+        onset_env, env_times, dt, best_f_bpm, dur, check_quarters=True
+    )
+    if not (
+        abs(best_f_bpm - cur_bpm) > 0.015
+        and best_q_ok == 4
+        and best_min_q >= 2.0
+        and best_ratio >= max(3.0, cur_ratio * 1.25)
+    ):
+        return beat_grid
+
+    return _build_regularized_beat_grid(
+        beat_grid,
+        60.0 / best_f_bpm,
+        best_anchor,
+        audio_duration_sec=dur,
+    )
+
+
+def _maybe_double_halftime_from_onset_envelope(
+    beat_grid: BeatGrid,
+    onset_env: np.ndarray,
+    env_times: np.ndarray,
+) -> BeatGrid:
+    """Double a steady half-time grid when half-beats carry equal percussive energy.
+
+    Args:
+        beat_grid: Input :class:`BeatGrid`.
+        onset_env: 1-D attack-onset envelope array.
+        env_times: 1-D timestamp grid corresponding to ``onset_env``.
+
+    Returns:
+        Doubled :class:`BeatGrid` if steady half-time acoustic double-pulse is
+        detected, otherwise ``beat_grid`` unchanged.
+    """
+    bt = np.asarray(beat_grid.beat_times, dtype=np.float64).reshape(-1)
+    if bt.size < 16 or env_times.size < 64:
+        return beat_grid
+    ibis = np.diff(bt)
+    if ibis.size < 15 or float(np.max(ibis) - np.min(ibis)) > 0.005:
+        return beat_grid
+    dur = float(env_times[-1])
+    cur_bpm = float(beat_grid.bpm)
+    if dur < 20.0 or not (60.0 <= cur_bpm <= 110.0):
+        return beat_grid
+    dt = float(env_times[1] - env_times[0])
+    if dt <= 0.0:
+        return beat_grid
+
+    acc_s, _ = _onset_comb_profile(onset_env, env_times, dt, cur_bpm)
+    n_bins = acc_s.size
+    b0 = int(np.argmax(acc_s))
+    b_half = (b0 + n_bins // 2) % n_bins
+    half_win = max(float(acc_s[(b_half + d) % n_bins]) for d in (-2, -1, 0, 1, 2))
+    if half_win / max(float(acc_s[b0]), 1e-6) < 0.90:
+        return beat_grid
+
+    ibi_2x = 60.0 / (2.0 * cur_bpm)
+    return _build_regularized_beat_grid(
+        beat_grid,
+        ibi_2x,
+        float(bt[0]),
+        audio_duration_sec=dur,
+    )
+
+
 def snap_beats_to_onsets(
     beat_grid: BeatGrid,
     audio_path: str,
@@ -778,6 +1041,7 @@ def snap_beats_to_onsets(
     max_shift_ms: float = 35.0,
     step_ms: float = 0.5,
     per_section: bool = True,
+    refine_tempo: bool = True,
 ) -> BeatGrid:
     """Align beats to audio attacks via global (steady) or per-section phase snap.
 
@@ -797,6 +1061,8 @@ def snap_beats_to_onsets(
         step_ms: Grid search resolution in milliseconds (default ``0.5``).
         per_section: When True (default), snap each detected tempo section
             independently on variable-tempo tracks/medleys.
+        refine_tempo: When True (default), fix sub-BPM drift and half-time
+            octave errors via phase-coherent onset-envelope scoring before snapping.
 
     Returns:
         New :class:`BeatGrid` shifted onto audio attack transients.
@@ -807,6 +1073,14 @@ def snap_beats_to_onsets(
     onset_env, env_times = _compute_attack_onset_envelope(y, int(sr))
     if onset_env.size == 0 or float(np.max(onset_env)) <= 0.0:
         return beat_grid
+
+    if refine_tempo:
+        beat_grid = _refine_constant_bpm_from_onset_envelope(
+            beat_grid, onset_env, env_times
+        )
+        beat_grid = _maybe_double_halftime_from_onset_envelope(
+            beat_grid, onset_env, env_times
+        )
 
     max_shift_sec = float(max_shift_ms) / 1000.0
     shifts_sec = (
@@ -1367,6 +1641,27 @@ def regularize_beat_grid(
                 bpm=_robust_bpm_from_beats(merged_bt),
                 tracker=beat_grid.tracker,
             )
+    elif (
+        octave_aware
+        and inlier_fraction < 0.95
+        and float(np.mean(ibis <= 0.60 * ibi)) >= 0.08
+    ):
+        db_all = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
+        oct_fit = _fit_octave_aware_global_lattice(
+            bt,
+            db_all,
+            inlier_tol_sec=inlier_tol_sec,
+            min_inlier_fraction=min_inlier_fraction,
+        )
+        if oct_fit is not None and oct_fit[0] < 0.75 * ibi:
+            oct_ibi, oct_anchor = oct_fit
+            oct_k = np.rint((bt - oct_anchor) / oct_ibi)
+            oct_resid = np.abs(bt - (oct_anchor + oct_k * oct_ibi))
+            oct_mask = oct_resid <= float(inlier_tol_sec)
+            if float(np.mean(oct_mask)) > inlier_fraction + 0.03:
+                ibi, anchor_t = oct_ibi, oct_anchor
+                k_all, resid_all, inlier_mask = oct_k, oct_resid, oct_mask
+                octave_global_used = True
 
     # Safe integer-BPM lock: eliminate ~0.01–0.02 BPM estimation drift on
     # steady studio/electronic tracks while preserving genuinely fractional BPMs.
@@ -1404,38 +1699,12 @@ def regularize_beat_grid(
             ibi = ibi_int
             anchor_t = anchor_int
 
-    end_time = (
-        max(float(bt[-1]), float(audio_duration_sec) - 0.5 * ibi)
-        if audio_duration_sec is not None and audio_duration_sec > 0.0
-        else float(bt[-1])
-    )
-    k_start = int(np.ceil(-anchor_t / ibi))
-    k_end = int(np.floor((end_time - anchor_t) / ibi))
-    if k_end - k_start < 1:
-        return beat_grid
-    ks = np.arange(k_start, k_end + 1, dtype=np.int64)
-    reg_beats = anchor_t + ks.astype(np.float64) * ibi
-
-    # Align downbeats to the dominant 4-beat bar phase modulo 4.
-    db = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
-    if db.size > 0:
-        db_k = np.rint((db - anchor_t) / ibi).astype(np.int64)
-        db_resid = np.abs(db - (anchor_t + db_k * ibi))
-        valid_db_k = db_k[db_resid <= float(inlier_tol_sec)]
-        if valid_db_k.size > 0:
-            counts = np.bincount(np.mod(valid_db_k, 4), minlength=4)
-            bar_phase = int(np.argmax(counts))
-            reg_downbeats = reg_beats[np.mod(ks, 4) == bar_phase]
-        else:
-            reg_downbeats = reg_beats[::4]
-    else:
-        reg_downbeats = np.zeros(0, dtype=np.float64)
-
-    return BeatGrid(
-        beat_times=reg_beats,
-        downbeat_times=reg_downbeats,
-        bpm=60.0 / max(ibi, 1e-6),
-        tracker=beat_grid.tracker,
+    return _build_regularized_beat_grid(
+        beat_grid,
+        ibi,
+        anchor_t,
+        audio_duration_sec=audio_duration_sec,
+        inlier_tol_sec=inlier_tol_sec,
     )
 
 
