@@ -3,7 +3,7 @@
 
 # AR tide overfit iteration log (agent session)
 
-Goal: free-run ordered **634/634 @ 20 ms** vs **`target_times`**. **Gate closed 2026-06-30** ([EXP-20260630-01](experiments/EXP-20260630-01.md)). Machine logs: `logs/ar_tide_iter/` (gitignored).
+Goal: free-run ordered **634/634 @ 20 ms** vs **`target_times`**. **Gate closed 2026-06-30** ([EXP-20260630-01](../experiments/2026-06-30/EXP-20260630-01.md)). Machine logs: `logs/ar_tide_iter/` (gitignored).
 
 Started: 2026-06-28T19:37:03 · **Last updated:** 2026-06-30 (gate **PASS** — iter175 → champion v8)
 
@@ -14,7 +14,7 @@ Started: 2026-06-28T19:37:03 · **Last updated:** 2026-06-30 (gate **PASS** — 
 | **Winner** | **iter175** (scratch) — `lambda_residual=30` on iter169/`d_model=384` base |
 | **Champion** | [`configs/ar/tide_overfit.json`](../../configs/ar/tide_overfit.json) **v8** · `models_wsl/ar/tide_overfit/ar_onset_model.keras` |
 | **Primary eval** | Teacher **634/634** · free-run **634/634** vs `target_times` (iter175 attempt 3) |
-| **Chart aux** | **633/634** — hop-quant vs raw `gt_times` ([NOTE-20260630-01](notes/NOTE-20260630-01.md)) |
+| **Chart aux** | **633/634** — hop-quant vs raw `gt_times` ([NOTE-20260630-01](../notes/2026-06-30/NOTE-20260630-01.md)) |
 | **Next** | **`gate-10song-smoke`** — do not resume tide iter autoresearch |
 
 ## Autoresearch session (2026-06-30, 7h)

@@ -1,0 +1,74 @@
+# Agent self-journal archive
+
+Historical index of **66** older `JRN-…` receipts stored under `docs/agents/journal/`.
+
+Back to [self-journal.md](../self-journal.md).
+
+| ID | Timestamp | Category | Title |
+| -- | --------- | -------- | ----- |
+| [JRN-20261129-02](2026-11-29/JRN-20261129-02.md) | 2026-11-29 18:05:09 | convention | Never leave GitHub repo CI tests failing on origin/master |
+| [JRN-20261129-01](2026-11-29/JRN-20261129-01.md) | 2026-11-29 02:37:46 | skill-gap | Add generic Swarm mode and Stage-2 step-selection profile to autoresearch skill |
+| [JRN-20261128-11](2026-11-28/JRN-20261128-11.md) | 2026-11-28 13:26:07 | convention | Make TensorBoard opt-in and stop auto-starting it |
+| [JRN-20261128-10](2026-11-28/JRN-20261128-10.md) | 2026-11-28 12:12:43 | convention | Default colab_run_remote.sh and colab-gpu-stepcovnet to --high-mem |
+| [JRN-20261128-09](2026-11-28/JRN-20261128-09.md) | 2026-11-28 10:30:00 | convention | Make agent entrypoints, eval runner, and cloud bootstrap harness-agnostic |
+| [JRN-20261128-08](2026-11-28/JRN-20261128-08.md) | 2026-11-28 10:09:42 | mistake | Enforce test-diff gate in pre_submit, add c8c5435 worker tests, and fix 27 Codacy ErrorProne issues |
+| [JRN-20261128-07](2026-11-28/JRN-20261128-07.md) | 2026-11-28 07:08:00 | skill-gap | Upgrade autoresearch skill and profiles for RSI loop (validated via skill-local TDD eval) |
+| [JRN-20261128-06](2026-11-28/JRN-20261128-06.md) | 2026-11-28 06:22:55 | convention | Keep local skill and rule eval prompts untracked and gitignored |
+| [JRN-20261128-05](2026-11-28/JRN-20261128-05.md) | 2026-11-28 01:33:17 | skill-gap | Add skill-local and rule-local TDD evals and hill-climbing runner |
+| [JRN-20261128-04](2026-11-28/JRN-20261128-04.md) | 2026-11-28 01:18:22 | skill-gap | Add dedicated onset-evaluation skill and router entry |
+| [JRN-20261128-03](2026-11-28/JRN-20261128-03.md) | 2026-11-28 01:11:54 | convention | Replace always_on caps and scripts-execution rule with model_decision rules and skill runbooks |
+| [JRN-20261128-02](2026-11-28/JRN-20261128-02.md) | 2026-11-28 00:47:42 | convention | Restructure agent setup for progressive disclosure and single-source-of-truth rules |
+| [JRN-20261128-01](2026-11-28/JRN-20261128-01.md) | 2026-11-28 00:35:29 | convention | Commit and push to the remote after each verified phase on multi-phase tasks |
+| [JRN-20261127-01](2026-11-27/JRN-20261127-01.md) | 2026-11-27 21:58:00 | mistake | Never declare a stage saturated or nudge to move on without auditing worst error slices first |
+| [JRN-20261126-03](2026-11-26/JRN-20261126-03.md) | 2026-11-26 11:32:00 | convention | Sync live Colab TensorBoard to `MyDrive/StepCOVNet/live_tb/` + enforce cloud-VM defaults in `AGENTS.md` |
+| [JRN-20261126-02](2026-11-26/JRN-20261126-02.md) | 2026-11-26 09:46:00 | mistake | Remember cloud-VM google-colab-cli bootstrap (never claim Colab can't be launched from cloud VMs) |
+| [JRN-20261126-01](2026-11-26/JRN-20261126-01.md) | 2026-11-26 09:33:30 | convention | GPU priority order is L4 → T4 → local → A100 and agent launches Colab autonomously |
+| [JRN-20260817-02](2026-08-17/JRN-20260817-02.md) | 2026-08-17 00:25:58 | convention | Whats-next skill is how to choose, not the scoreboard |
+| [JRN-20260817-01](2026-08-17/JRN-20260817-01.md) | 2026-08-17 00:23:06 | convention | Stay on onset — no selection until asked |
+| [JRN-20260816-02](2026-08-16/JRN-20260816-02.md) | 2026-08-16 23:41:37 | fix | DDCL full-split must not pre-stack memlen windows |
+| [JRN-20260816-01](2026-08-16/JRN-20260816-01.md) | 2026-08-16 18:16:53 | convention | Literature chain DDCL then ITGPT, not `final_data` |
+| [JRN-20260815-03](2026-08-15/JRN-20260815-03.md) | 2026-08-15 14:53:03 | convention | Stop DDC placement eval unless asked |
+| [JRN-20260815-02](2026-08-15/JRN-20260815-02.md) | 2026-08-15 02:43:38 | convention | Onset/placement only — no DDC step selection unless asked |
+| [JRN-20260815-01](2026-08-15/JRN-20260815-01.md) | 2026-08-15 02:30:19 | convention | DDC TensorBoard uses one stage logs tree with per-run folders |
+| [JRN-20260814-01](2026-08-14/JRN-20260814-01.md) | 2026-08-14 22:15:45 | convention | Cite prior art; paper ledger is the citation home |
+| [JRN-20260807-03](2026-08-07/JRN-20260807-03.md) | 2026-08-07 12:39:00 | convention | Hard locality masks are diagnostic, not the product path |
+| [JRN-20260807-02](2026-08-07/JRN-20260807-02.md) | 2026-08-07 10:19:30 | convention | Do not recommend ladder scale-up unless asked |
+| [JRN-20260807-01](2026-08-07/JRN-20260807-01.md) | 2026-08-07 00:18:48 | convention | Evidence before suggesting the next train |
+| [JRN-20260802-04](2026-08-02/JRN-20260802-04.md) | 2026-08-02 23:12:05 | fix | A green test suite hid a dead feature for months |
+| [JRN-20260802-03](2026-08-02/JRN-20260802-03.md) | 2026-08-02 14:52:40 | mistake | Warm start on a ladder run contradicted a standing scratch-only rule |
+| [JRN-20260802-02](2026-08-02/JRN-20260802-02.md) | 2026-08-02 14:40:12 | convention | Fix the directory layout, not the launcher |
+| [JRN-20260802-01](2026-08-02/JRN-20260802-01.md) | 2026-08-02 12:52:20 | mistake | PowerShell `1>` + Tee hides console |
+| [JRN-20260801-02](2026-08-01/JRN-20260801-02.md) | 2026-08-01 21:35:00 | convention | whats-next "do it" contract |
+| [JRN-20260801-01](2026-08-01/JRN-20260801-01.md) | 2026-08-01 21:30:00 | skill-gap | whats-next orientation stack |
+| [JRN-20260725-04](2026-07-25/JRN-20260725-04.md) | 2026-07-25 22:34:00 | mistake | Check for uncommitted work before renormalizing line endings |
+| [JRN-20260725-03](2026-07-25/JRN-20260725-03.md) | 2026-07-25 22:33:00 | mistake | STEPCOVNET_NO_WSL=1 silently forces Windows CPU |
+| [JRN-20260725-02](2026-07-25/JRN-20260725-02.md) | 2026-07-25 22:32:00 | fix | WSL shell scripts must be checked out LF |
+| [JRN-20260725-01](2026-07-25/JRN-20260725-01.md) | 2026-07-25 01:14:00 | convention | Commit messages via repeated -m, never a scratch file |
+| [JRN-20260724-01](2026-07-24/JRN-20260724-01.md) | 2026-07-24 03:17:32 | convention | Scale-up naming + TB run suffixes |
+| [JRN-20260723-02](2026-07-23/JRN-20260723-02.md) | 2026-07-23 22:55:36 | mistake | Do not fork artifact dirs on hyperparam reruns |
+| [JRN-20260723-01](2026-07-23/JRN-20260723-01.md) | 2026-07-23 22:43:34 | mistake | Start TensorBoard with training |
+| [JRN-20260716-01](2026-07-16/JRN-20260716-01.md) | 2026-07-16 01:22:37 | mistake | Training output must remain live |
+| [JRN-20260703-02](2026-07-03/JRN-20260703-02.md) | 2026-07-03 | convention | Prefer create_autospec and patch autospec in tests |
+| [JRN-20260630-03](2026-06-30/JRN-20260630-03.md) | 2026-06-30 | mistake | Repo-root `_tmp_*` scratch + same-turn self-improvement |
+| [JRN-20260630-02](2026-06-30/JRN-20260630-02.md) | 2026-06-30 | convention | Autoresearch must consume full time budget |
+| [JRN-20260630-01](2026-06-30/JRN-20260630-01.md) | 2026-06-30 | convention | Clean up commit scope before committing |
+| [JRN-20260628-07b](2026-06-28/JRN-20260628-07b.md) | 2026-06-28 | convention | Audit script read-only; no alwaysApply budget |
+| [JRN-20260628-06b](2026-06-28/JRN-20260628-06b.md) | 2026-06-28 | convention | Agent brain refresh skill and canonical catalog |
+| [JRN-20260628-05b](2026-06-28/JRN-20260628-05b.md) | 2026-06-28 | convention | Context-efficient agent brain — promotion skill |
+| [JRN-20260628-08](2026-06-28/JRN-20260628-08.md) | 2026-06-28 | convention | WSL GPU — one job at a time |
+| [JRN-20260628-07](2026-06-28/JRN-20260628-07.md) | 2026-06-28 | convention | Log full run series; check before re-run suggestions |
+| [JRN-20260628-06](2026-06-28/JRN-20260628-06.md) | 2026-06-28 | convention | Tide overfit free-run bar = 1.0 |
+| [JRN-20260628-05](2026-06-28/JRN-20260628-05.md) | 2026-06-28 | convention | Auto-log EXP after offline eval — no ask |
+| [JRN-20260628-04](2026-06-28/JRN-20260628-04.md) | 2026-06-28 | convention | Systematic temp file handling |
+| [JRN-20260628-03](2026-06-28/JRN-20260628-03.md) | 2026-06-28 | convention | Same-turn promotion — artifact before journal |
+| [JRN-20260628-02](2026-06-28/JRN-20260628-02.md) | 2026-06-28 | convention | Journal on steering corrections, not only long sessions |
+| [JRN-20260628-01](2026-06-28/JRN-20260628-01.md) | 2026-06-28 12:00:00 | convention | Training output hidden in log files |
+| [JRN-20260606-09](2026-06-06/JRN-20260606-09.md) | 2026-06-06 16:54:25 | mistake | Dense seed after model init caused train lottery |
+| [JRN-20260606-08](2026-06-06/JRN-20260606-08.md) | 2026-06-06 16:37:35 | convention | Timestamps from system clock only |
+| [JRN-20260606-07](2026-06-06/JRN-20260606-07.md) | 2026-06-06 18:00:00 | convention | Newest-first research logs |
+| [JRN-20260606-06](2026-06-06/JRN-20260606-06.md) | 2026-06-06 16:45:00 | skill-gap | Skills index without SKILL.md files |
+| [JRN-20260606-05](2026-06-06/JRN-20260606-05.md) | 2026-06-06 15:00:00 | fix | Ablation threshold sweep None min_gap TypeError |
+| [JRN-20260606-04](2026-06-06/JRN-20260606-04.md) | 2026-06-06 14:30:00 | convention | F1=0 without running diagnostics first |
+| [JRN-20260606-03](2026-06-06/JRN-20260606-03.md) | 2026-06-06 13:00:00 | mistake | WSL GPU env not sourced — silent CPU fallback |
+| [JRN-20260606-02](2026-06-06/JRN-20260606-02.md) | 2026-06-06 14:12:41 | mistake | Ordered training vs Hungarian eval collapsed conv1d F1 |
+| [JRN-20260606-01](2026-06-06/JRN-20260606-01.md) | 2026-06-06 10:30:00 | mistake | Wrong calendar dates in research logs |

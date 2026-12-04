@@ -307,6 +307,67 @@ class AuditFixtureTest(unittest.TestCase):
             self.assertIn("broken relative link (missing.md)", out.getvalue())
             self.assertIn("disallowed legacy/path token (.cursor/)", out.getvalue())
 
+    def test_validate_hot_log_sizes_rejects_inline_entry_outside_fences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            jrn_log = root / "docs" / "agents" / "self-journal.md"
+            jrn_log.parent.mkdir(parents=True)
+            jrn_log.write_text(
+                "# Journal\n\n```markdown\n### JRN-20261204-01: Template\n```\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(brain._validate_hot_log_sizes(root), [])
+
+            jrn_log.write_text(
+                "# Journal\n\n### JRN-20261204-01: Inline entry\n",
+                encoding="utf-8",
+            )
+            errs = brain._validate_hot_log_sizes(root)
+            self.assertTrue(
+                any("inline full entry heading" in e for e in errs),
+                errs,
+            )
+
+    def test_validate_sharded_log_dirs_flags_flat_mismatched_and_legacy_monolith(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            jrn_dir = root / "docs" / "agents" / "journal"
+            (jrn_dir / "2026-12-04").mkdir(parents=True)
+            (jrn_dir / "INDEX_ARCHIVE.md").write_text("# Arch\n", encoding="utf-8")
+            (jrn_dir / "2026-12-04" / "JRN-20261204-01.md").write_text(
+                "# JRN-20261204-01\n", encoding="utf-8"
+            )
+            self.assertEqual(brain._validate_sharded_log_dirs(root), [])
+
+            exp_dir = root / "docs" / "research" / "experiments"
+            exp_dir.mkdir(parents=True)
+            (exp_dir / "EXP-20261204-01.md").write_text("# Flat\n", encoding="utf-8")
+            (jrn_dir / "2026-12-03").mkdir(parents=True)
+            (jrn_dir / "2026-12-03" / "JRN-20261204-02.md").write_text(
+                "# Wrong date\n", encoding="utf-8"
+            )
+            arch_dir = root / "docs" / "agents" / "archive"
+            arch_dir.mkdir(parents=True)
+            (arch_dir / "self-journal-2026.md").write_text("# Old\n", encoding="utf-8")
+
+            errs = brain._validate_sharded_log_dirs(root)
+            self.assertTrue(any("stray flat file" in e for e in errs), errs)
+            self.assertTrue(
+                any("expected date folder 2026-12-04" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("unsharded legacy journal monolith" in e for e in errs), errs
+            )
+
+    def test_live_repo_passes_audit_agent_brain(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = brain.audit()
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("OK - agent setup clean.", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@
 
 **Related:** [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md) · [DISCUSSION_NOTES.md](DISCUSSION_NOTES.md) · [PAPER_LEDGER.md](PAPER_LEDGER.md) · [PAPER_OUTLINE.md](PAPER_OUTLINE.md) · [ONSET_METRICS.md](ONSET_METRICS.md) · [DATASET_PREP_PIPELINE.md](DATASET_PREP_PIPELINE.md) · archived [DECISIONS_CHECKLIST.md](archive/DECISIONS_CHECKLIST.md) · archived [AR_ONSET_DESIGN.md](archive/AR_ONSET_DESIGN.md)
 
-**Origin:** First structured in [NOTE-20260606-10](notes/NOTE-20260606-10.md) and evolved into the current two-stage DDR/ITG architecture (`donahue2017ddc`, `omalley2025ddcl`, `omalley2026itgpt`).
+**Origin:** First structured in [NOTE-20260606-10](notes/2026-06-06/NOTE-20260606-10.md) and evolved into the current two-stage DDR/ITG architecture (`donahue2017ddc`, `omalley2025ddcl`, `omalley2026itgpt`).
 
 ---
 

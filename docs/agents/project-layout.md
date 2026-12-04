@@ -81,7 +81,7 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | `docs/research/` | Lab notebook (`EXPERIMENT_LOG.md`, `DISCUSSION_NOTES.md`, `PAPER_LEDGER.md`, `PIPELINE_ARCHITECTURE.md`) |
 | `docs/research/archive/` | Superseded research plans |
 | `docs/agents/project-layout.md` | Repo layout (this file) |
-| `docs/agents/self-journal.md` | Agent process receipt journal (`JRN-…`) |
+| `docs/agents/self-journal.md` | Agent process receipt journal hot index (`JRN-…`; sharded under `docs/agents/journal/`) |
 | `.agents/rules/` | Declarative rules (`model_decision` and file-scoped `glob` / `paths`) |
 | `.agents/skills/` | Agent Skills playbooks (`SKILL.md`) + local `evals/suite.json` (gitignored; scored by `scripts/eval_agent_setup.py`) |
 | `AGENTS.md` · `CLAUDE.md` (repo root) | Harness-neutral entry router (`CLAUDE.md` delegates via `@AGENTS.md`) |

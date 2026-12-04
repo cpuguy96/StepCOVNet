@@ -25,8 +25,17 @@ HOT_LOG_REL_PATHS: tuple[pathlib.Path, ...] = (
     pathlib.Path("docs/research/DISCUSSION_NOTES.md"),
     pathlib.Path("docs/agents/self-journal.md"),
 )
-MAX_HOT_LOG_BYTES = 45_000
+MAX_HOT_LOG_BYTES = 25_000
 MAX_CURRENT_PHASE_LINES = 80
+INLINE_HOT_LOG_ENTRY_RE = re.compile(r"^#{2,6}\s+(?:EXP|NOTE|JRN)-\d{8}-", re.MULTILINE)
+SHARDED_LOG_DIRS: tuple[tuple[pathlib.Path, str], ...] = (
+    (pathlib.Path("docs/research/experiments"), "EXP"),
+    (pathlib.Path("docs/research/notes"), "NOTE"),
+    (pathlib.Path("docs/agents/journal"), "JRN"),
+)
+SHARDED_ENTRY_RE = re.compile(
+    r"^(EXP|NOTE|JRN)-(\d{4})(\d{2})(\d{2})-([A-Za-z0-9]+)\.md$"
+)
 
 VALID_RULE_TRIGGERS = {"always_on", "glob", "model_decision"}
 
@@ -331,6 +340,11 @@ def _validate_hot_log_sizes(repo_root: pathlib.Path) -> list[str]:
                 f"({len(raw_bytes)} bytes) — shard older entries into archive"
             )
         text = raw_bytes.decode("utf-8")
+        stripped = FENCED_CODE_RE.sub("", text)
+        if INLINE_HOT_LOG_ENTRY_RE.search(stripped):
+            errors.append(
+                f"{rel}: contains inline full entry heading(s) — shard entries into YYYY-MM-DD/ files and keep only index rows"
+            )
         for href in _broken_relative_links(path, text, repo_root):
             errors.append(f"{rel}: broken relative link ({href})")
         if rel == "docs/research/EXPERIMENT_LOG.md":
@@ -347,6 +361,51 @@ def _validate_hot_log_sizes(repo_root: pathlib.Path) -> list[str]:
     return errors
 
 
+def _validate_sharded_log_dirs(repo_root: pathlib.Path) -> list[str]:
+    """Ensure sharded EXP/NOTE/JRN logs are grouped by date without legacy monoliths.
+
+    Args:
+        repo_root: Repository root boundary for resolving sharded directories.
+
+    Returns:
+        Human-readable validation error strings.
+    """
+    errors: list[str] = []
+    for rel_dir, kind in SHARDED_LOG_DIRS:
+        sharded_dir = repo_root / rel_dir
+        if not sharded_dir.is_dir():
+            continue
+        for root_md in sorted(sharded_dir.glob("*.md")):
+            if root_md.name != "INDEX_ARCHIVE.md":
+                errors.append(
+                    f"{root_md.relative_to(repo_root).as_posix()}: stray flat file — move into YYYY-MM-DD/"
+                )
+        for md_path in sorted(sharded_dir.rglob("*.md")):
+            if md_path.parent == sharded_dir:
+                continue
+            rel = md_path.relative_to(sharded_dir)
+            rel_posix = md_path.relative_to(repo_root).as_posix()
+            if len(rel.parts) != 2:
+                errors.append(f"{rel_posix}: expected <YYYY-MM-DD>/<file>.md")
+                continue
+            date_dir, filename = rel.parts
+            match = SHARDED_ENTRY_RE.match(filename)
+            if match is None or match.group(1) != kind:
+                errors.append(f"{rel_posix}: invalid {kind} filename")
+                continue
+            expected_dir = f"{match.group(2)}-{match.group(3)}-{match.group(4)}"
+            if date_dir != expected_dir:
+                errors.append(f"{rel_posix}: expected date folder {expected_dir}")
+
+    legacy_archive_dir = repo_root / "docs" / "agents" / "archive"
+    if legacy_archive_dir.is_dir():
+        for legacy_jrn in sorted(legacy_archive_dir.glob("self-journal-*.md")):
+            errors.append(
+                f"{legacy_jrn.relative_to(repo_root).as_posix()}: unsharded legacy journal monolith — shard into docs/agents/journal/YYYY-MM-DD/"
+            )
+    return errors
+
+
 def audit() -> int:
     """Print inventory and validation errors for the agent setup.
 
@@ -359,6 +418,7 @@ def audit() -> int:
     errors.extend(_validate_rules(rules))
     errors.extend(_validate_skills(skills))
     errors.extend(_validate_hot_log_sizes(REPO))
+    errors.extend(_validate_sharded_log_dirs(REPO))
 
     repo_resolved = REPO.resolve()
     for path in _active_markdown_files():
