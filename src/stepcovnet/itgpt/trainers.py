@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as nn_func
 
 from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
@@ -667,6 +668,20 @@ def build_model(
             "'unet_deltanet', 'stage1_axial_2d', and 'stage1_selective_ssm', "
             f"got {arch!r}"
         )
+    if m_cfg.use_global_song_style and arch not in (
+        constants.MODEL_ARCH_UNET_DELTANET,
+        constants.MODEL_ARCH_DELTANET_CONFORMER,
+        constants.MODEL_ARCH_STAGE1_AXIAL_2D,
+        constants.MODEL_ARCH_BIGLA_CONFORMER,
+        constants.MODEL_ARCH_CONFORMER,
+        constants.MODEL_ARCH_STAGE1_SELECTIVE_SSM,
+    ):
+        raise ValueError(
+            "use_global_song_style=True is only supported for "
+            "'unet_deltanet', 'deltanet_conformer', 'stage1_axial_2d', "
+            "'bigla_conformer', 'conformer', and 'stage1_selective_ssm', "
+            f"got {arch!r}"
+        )
     if arch == constants.MODEL_ARCH_ITGPT:
         if (
             m_cfg.use_audio_context
@@ -734,6 +749,7 @@ def build_model(
             use_subbeat_skip=m_cfg.use_subbeat_skip,
             subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
             subbeat_skip_film=m_cfg.subbeat_skip_film,
+            use_global_song_style=bool(m_cfg.use_global_song_style),
             **arch_common_kwargs,
         )
     if arch in (
@@ -755,12 +771,18 @@ def build_model(
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
             self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            use_global_song_style=bool(m_cfg.use_global_song_style),
             **arch_common_kwargs,
         )
     if arch in (
         constants.MODEL_ARCH_UNET_BIGLA,
         constants.MODEL_ARCH_UNET_DELTANET,
     ):
+        unet_extra = (
+            {"use_global_song_style": bool(m_cfg.use_global_song_style)}
+            if arch == constants.MODEL_ARCH_UNET_DELTANET
+            else {}
+        )
         return arch_families.build_arch_model(
             arch,
             d_beat=m_cfg.d_model,
@@ -772,6 +794,7 @@ def build_model(
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
             self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            **unet_extra,
             **arch_common_kwargs,
         )
     if arch == constants.MODEL_ARCH_STAGE1_AXIAL_2D:
@@ -790,6 +813,7 @@ def build_model(
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
             self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            use_global_song_style=bool(m_cfg.use_global_song_style),
             **arch_common_kwargs,
         )
     if arch == constants.MODEL_ARCH_STAGE1_SELECTIVE_SSM:
@@ -809,6 +833,7 @@ def build_model(
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
             self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            use_global_song_style=bool(m_cfg.use_global_song_style),
             **arch_common_kwargs,
         )
     raise ValueError(
@@ -834,6 +859,7 @@ _OPTIONAL_WARMSTART_PREFIXES = (
     "card_head.",
     "trans_head.",
     "beat_vocab_patterns",
+    "global_style_refiner.",
 )
 
 
@@ -1164,12 +1190,17 @@ def train_placement(
         and int(experiment.model.beat_vocab_size) > 0
         and beat_trans_weight > 0.0
     )
+    draft_slot_loss_weight = float(experiment.run.draft_slot_loss_weight)
+    use_global_song_style_loss = bool(
+        experiment.model.use_global_song_style and draft_slot_loss_weight > 0.0
+    )
     use_aux_forward = (
         use_beat_aux
         or use_hold_event
         or use_beat_vocab
         or use_beat_card
         or use_beat_trans
+        or use_global_song_style_loss
     )
 
     eval_model: nn.Module = raw_model
@@ -1475,6 +1506,25 @@ def train_placement(
                 grid_weights=eff_grid_w,
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
             )
+        if (
+            use_global_song_style_loss
+            and aux_x is not None
+            and "draft_slot_logits" in aux_x
+        ):
+            draft_bce = nn_func.binary_cross_entropy_with_logits(
+                aux_x["draft_slot_logits"].float(),
+                batch_slots.float(),
+                reduction="none",
+            )
+            per_beat_draft = (draft_bce * eff_grid_w).mean(dim=-1)
+            mask_fp32 = batch_mask.float()
+            if criterion.normalize_by_valid_beats:
+                draft_loss = (per_beat_draft * mask_fp32).sum() / torch.clamp(
+                    mask_fp32.sum(), min=1.0
+                )
+            else:
+                draft_loss = (per_beat_draft * mask_fp32).mean()
+            step_loss = step_loss + draft_slot_loss_weight * draft_loss
         return step_loss
 
     def _rdrop_step_tail(

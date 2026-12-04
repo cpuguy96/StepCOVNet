@@ -30,7 +30,13 @@ from torch.nn import functional as nn_func
 from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.itgpt import audio_context, constants, encoders, transformer
+from stepcovnet.itgpt import (
+    audio_context,
+    constants,
+    encoders,
+    global_style,
+    transformer,
+)
 from stepcovnet.selection import deltanet, gla_model
 
 _init_linear_or_conv = pc.init_xavier_uniform
@@ -1376,6 +1382,8 @@ class _BaseStage1PlacementModel(nn.Module):
     self_cond_prob: float
     self_cond_dropout: float
     self_cond_mask_top_ratio: float
+    use_global_song_style: bool
+    global_style_refiner: global_style.GlobalSongStyleRefiner | None
 
     @staticmethod
     def build_self_cond_draft_probs(
@@ -1770,6 +1778,30 @@ class _BaseStage1PlacementModel(nn.Module):
         self.self_cond_prob = 0.0
         self.self_cond_dropout = 0.40
         self.self_cond_mask_top_ratio = 0.0
+        self.use_global_song_style = False
+        self.global_style_refiner = None
+
+    def _init_global_song_style(
+        self,
+        *,
+        beat_width: int,
+        use_global_song_style: bool = False,
+    ) -> None:
+        """Initialize optional Moonshot #14C whole-song style refiner.
+
+        Args:
+            beat_width: Beat-resolution hidden width ``d_model`` or ``d_beat``.
+            use_global_song_style: Enable :class:`GlobalSongStyleRefiner` when
+                True (``False`` registers zero extra parameters).
+        """
+        self.use_global_song_style = bool(use_global_song_style)
+        if self.use_global_song_style:
+            self.global_style_refiner = global_style.GlobalSongStyleRefiner(
+                beat_width,
+                n_slots=constants.N_SLOTS,
+            )
+        else:
+            self.global_style_refiner = None
 
     def set_beat_vocab_patterns(self, patterns: torch.Tensor) -> None:
         """Populate the registered ``beat_vocab_patterns`` buffer in place.
@@ -1941,6 +1973,8 @@ class _BaseStage1PlacementModel(nn.Module):
             cfg["beat_cardinality_head"] = self.beat_cardinality_head
         if self.beat_transition_head:
             cfg["beat_transition_head"] = self.beat_transition_head
+        if self.use_global_song_style:
+            cfg["use_global_song_style"] = self.use_global_song_style
         return cfg
 
     def _add_song_progress(
@@ -1964,8 +1998,9 @@ class _BaseStage1PlacementModel(nn.Module):
         global_h: torch.Tensor,
         *,
         audio: torch.Tensor | None = None,
+        beat_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Apply optional ``beat_aux``, ``hold_event``, vocab, card, and transition heads."""
+        """Apply optional aux heads and whole-song style refinement."""
         aux: dict[str, torch.Tensor] | None = None
         dev_type = (
             global_h.device.type
@@ -2023,6 +2058,30 @@ class _BaseStage1PlacementModel(nn.Module):
                     ).to(dtype=torch.float32)
                     trans_logits = trans_logits * audio_nz
                 aux["beat_transition_logits"] = trans_logits
+            if self.global_style_refiner is not None:
+                beat_mask_eff = (
+                    beat_mask.to(dtype=torch.bool)
+                    if beat_mask is not None
+                    else torch.ones(
+                        logits_fp32.shape[:2],
+                        dtype=torch.bool,
+                        device=logits_fp32.device,
+                    )
+                )
+                audio_nz = (
+                    audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+                    if audio is not None
+                    else beat_mask_eff
+                )
+                logits_fp32, draft_slot_logits = self.global_style_refiner(
+                    h_fp32,
+                    logits_fp32,
+                    beat_mask_eff,
+                    audio_nz,
+                )
+                if aux is None:
+                    aux = {}
+                aux["draft_slot_logits"] = draft_slot_logits
         return logits_fp32, aux
 
     def model_config(self) -> dict[str, object]:
@@ -2450,7 +2509,9 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
                 cond=joint_cond,
                 transient_feat=transient_feat,
             )
-        return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
+        return self._apply_aux_heads(
+            logits, global_h, audio=inputs["audio"], beat_mask=beat_mask
+        )
 
     def forward_with_aux(
         self,
@@ -2535,6 +2596,7 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
+        use_global_song_style: bool = False,
     ) -> None:
         """Validate U-Net dimensions and construct encoder/decoder layers."""
         if d_sub24 < 4 or d_sub6 < 4 or d_beat < 4 or d_beat % 2 != 0:
@@ -2742,7 +2804,7 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         )
         beat_resid = _fp32_linear(global_h, self.beat_resid_head)
         logits = sub_logits + beat_resid
-        return self._apply_aux_heads(logits, global_h, audio=audio)
+        return self._apply_aux_heads(logits, global_h, audio=audio, beat_mask=beat_mask)
 
 
 class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
@@ -2790,6 +2852,7 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
+        use_global_song_style: bool = False,
     ) -> None:
         super().__init__()
         if gru_layers < 1:
@@ -2980,6 +3043,7 @@ class _BaseHybridUNetMixer(_BaseSubBeatUNetFamily):
         self_cond_mask_top_ratio: float,
         use_transient_stream: bool = False,
         use_acoustic_novelty: bool = False,
+        use_global_song_style: bool = False,
     ) -> None:
         if n_heads < 1 or d_beat % n_heads != 0:
             raise ValueError(f"n_heads must divide d_beat, got {n_heads}, {d_beat}")
@@ -3036,6 +3100,10 @@ class _BaseHybridUNetMixer(_BaseSubBeatUNetFamily):
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
+        )
+        self._init_global_song_style(
+            beat_width=self.d_beat,
+            use_global_song_style=use_global_song_style,
         )
         self.blocks = _build_bigla_conformer_blocks(
             self.d_beat,
@@ -3287,6 +3355,7 @@ class Stage1HybridUNetDeltaNet(_BaseHybridUNetMixer):
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
+        use_global_song_style: bool = False,
     ) -> None:
         super().__init__()
         self._init_hybrid_unet_mixer(
@@ -3326,6 +3395,7 @@ class Stage1HybridUNetDeltaNet(_BaseHybridUNetMixer):
             self_cond_prob=self_cond_prob,
             self_cond_dropout=self_cond_dropout,
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
+            use_global_song_style=use_global_song_style,
         )
 
 
@@ -3372,6 +3442,7 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
+        use_global_song_style: bool = False,
     ) -> None:
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
             raise ValueError(f"n_heads must divide d_model, got {n_heads}, {d_model}")
@@ -3485,6 +3556,10 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
             self_cond_dropout=self_cond_dropout,
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
         )
+        self._init_global_song_style(
+            beat_width=self.d_model,
+            use_global_song_style=use_global_song_style,
+        )
 
     def _forward_with_draft(
         self,
@@ -3538,7 +3613,9 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
                 cond=joint_cond,
                 transient_feat=transient_feat,
             )
-        return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
+        return self._apply_aux_heads(
+            logits, global_h, audio=inputs["audio"], beat_mask=beat_mask
+        )
 
     def forward_with_aux(
         self,
@@ -3607,6 +3684,7 @@ class Stage1Conformer(_BaseConformerFamily):
         use_subbeat_skip: bool = True,
         subbeat_skip_multiscale: bool = False,
         subbeat_skip_film: bool = False,
+        use_global_song_style: bool = False,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -3644,6 +3722,7 @@ class Stage1Conformer(_BaseConformerFamily):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            use_global_song_style=use_global_song_style,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -3717,6 +3796,7 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
+        use_global_song_style: bool = False,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -3757,6 +3837,7 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            use_global_song_style=use_global_song_style,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -3841,6 +3922,7 @@ class Stage1DeltaConformer(_BaseConformerFamily):
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
+        use_global_song_style: bool = False,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -3881,6 +3963,7 @@ class Stage1DeltaConformer(_BaseConformerFamily):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            use_global_song_style=use_global_song_style,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -4300,6 +4383,7 @@ class Stage1Axial2DNet(_BaseStage1PlacementModel):
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
+        use_global_song_style: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
@@ -4423,6 +4507,10 @@ class Stage1Axial2DNet(_BaseStage1PlacementModel):
             self_cond_dropout=self_cond_dropout,
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
         )
+        self._init_global_song_style(
+            beat_width=self.d_model,
+            use_global_song_style=use_global_song_style,
+        )
         n_f = constants.CNN_FRAMES_OUT
         win_self_diag = torch.cat(
             [
@@ -4522,7 +4610,9 @@ class Stage1Axial2DNet(_BaseStage1PlacementModel):
                 cond=joint_cond,
                 transient_feat=transient_feat,
             )
-        return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
+        return self._apply_aux_heads(
+            logits, global_h, audio=inputs["audio"], beat_mask=beat_mask
+        )
 
     def forward_with_aux(
         self,
@@ -5103,6 +5193,7 @@ class Stage1SelectiveSSM(_BaseStage1PlacementModel):
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
+        use_global_song_style: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 4 or n_heads < 1:
@@ -5229,6 +5320,10 @@ class Stage1SelectiveSSM(_BaseStage1PlacementModel):
             self_cond_dropout=self_cond_dropout,
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
         )
+        self._init_global_song_style(
+            beat_width=self.d_model,
+            use_global_song_style=use_global_song_style,
+        )
 
     def _forward_with_draft(
         self,
@@ -5279,7 +5374,9 @@ class Stage1SelectiveSSM(_BaseStage1PlacementModel):
                 cond=joint_cond,
                 transient_feat=transient_feat,
             )
-        return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
+        return self._apply_aux_heads(
+            logits, global_h, audio=inputs["audio"], beat_mask=beat_mask
+        )
 
     def forward_with_aux(
         self,
