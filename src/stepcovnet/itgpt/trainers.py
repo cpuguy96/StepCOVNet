@@ -431,7 +431,11 @@ def _move_batch(
     inputs_dev: dict[str, torch.Tensor] = {}
     for key, tensor in inputs.items():
         moved = tensor.to(device, non_blocking=non_blocking)
-        if key == "audio" and audio_dtype is not None and moved.dtype != audio_dtype:
+        if (
+            key in ("audio", "transient")
+            and audio_dtype is not None
+            and moved.dtype != audio_dtype
+        ):
             moved = moved.to(dtype=audio_dtype)
         inputs_dev[key] = moved
     return (
@@ -503,6 +507,7 @@ def _apply_silence_negative_aug_impl(
     new_hold = hold_slots.clone() if hold_slots is not None else None
     new_teacher = teacher_probs.clone() if teacher_probs is not None else None
     beat_act = inputs["beat_act"].clone() if "beat_act" in inputs else None
+    transient = inputs["transient"].clone() if "transient" in inputs else None
     computed_counts = (
         [int(v) for v in mask.sum(dim=1).tolist()]
         if real_beat_counts is None
@@ -519,6 +524,8 @@ def _apply_silence_negative_aug_impl(
                 new_teacher[b_idx].zero_()
             if beat_act is not None:
                 beat_act[b_idx].zero_()
+            if transient is not None:
+                transient[b_idx].zero_()
         else:
             max_span = min(32, max(4, n_real // 3))
             span_len = rng.randint(4, max_span)
@@ -531,9 +538,13 @@ def _apply_silence_negative_aug_impl(
                 new_teacher[b_idx, start : start + span_len].zero_()
             if beat_act is not None:
                 beat_act[b_idx, start : start + span_len].zero_()
+            if transient is not None:
+                transient[b_idx, start : start + span_len].zero_()
     updated = {**inputs, "audio": audio}
     if beat_act is not None:
         updated["beat_act"] = beat_act
+    if transient is not None:
+        updated["transient"] = transient
     return updated, new_slots, new_hold, new_teacher
 
 
@@ -629,6 +640,15 @@ def build_model(
         "hold_event_head": m_cfg.hold_event_head,
         "hold_event_temporal_conv": m_cfg.hold_event_temporal_conv,
     }
+    arch_common_kwargs: dict[str, Any] = {
+        **common_kwargs,
+        "use_audio_context": m_cfg.use_audio_context,
+        "use_transient_stream": m_cfg.use_transient_stream,
+        "use_acoustic_novelty": m_cfg.use_acoustic_novelty,
+        "beat_vocab_size": int(m_cfg.beat_vocab_size),
+        "beat_cardinality_head": bool(m_cfg.beat_cardinality_head),
+        "beat_transition_head": bool(m_cfg.beat_transition_head),
+    }
     arch = str(m_cfg.model_arch)
     if (
         float(m_cfg.self_cond_prob) > 0.0 or float(m_cfg.self_cond_mask_top_ratio) > 0.0
@@ -645,11 +665,16 @@ def build_model(
             f"and 'unet_deltanet', got {arch!r}"
         )
     if arch == constants.MODEL_ARCH_ITGPT:
-        if m_cfg.use_audio_context:
+        if (
+            m_cfg.use_audio_context
+            or m_cfg.use_transient_stream
+            or m_cfg.use_acoustic_novelty
+        ):
             raise ValueError(
-                "use_audio_context=True is not supported for legacy model_arch='itgpt'; "
-                "set model_arch to 'itgpt_v2', 'subbeat_unet_bigru', 'conformer', "
-                "'bigla_conformer', 'deltanet_conformer', 'unet_bigla', or 'unet_deltanet'"
+                "use_audio_context / use_transient_stream / use_acoustic_novelty "
+                "are not supported for legacy model_arch='itgpt'; set model_arch to "
+                "'itgpt_v2', 'subbeat_unet_bigru', 'conformer', 'bigla_conformer', "
+                "'deltanet_conformer', 'unet_bigla', or 'unet_deltanet'"
             )
         if (
             int(m_cfg.beat_vocab_size) > 0
@@ -667,12 +692,6 @@ def build_model(
             max_beats=d_cfg.max_beats,
             **common_kwargs,
         )
-    arch_common_kwargs: dict[str, Any] = {
-        **common_kwargs,
-        "beat_vocab_size": int(m_cfg.beat_vocab_size),
-        "beat_cardinality_head": bool(m_cfg.beat_cardinality_head),
-        "beat_transition_head": bool(m_cfg.beat_transition_head),
-    }
     if arch == constants.MODEL_ARCH_ITGPT_V2:
         return arch_families.build_arch_model(
             arch,
@@ -682,7 +701,6 @@ def build_model(
             max_beats=d_cfg.max_beats,
             drop_path_rate=m_cfg.drop_path_rate,
             d_skip=int(m_cfg.subbeat_skip_dim),
-            use_audio_context=m_cfg.use_audio_context,
             use_subbeat_skip=m_cfg.use_subbeat_skip,
             subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
             subbeat_skip_film=m_cfg.subbeat_skip_film,
@@ -699,7 +717,6 @@ def build_model(
             arch,
             d_beat=2 * int(m_cfg.gru_hidden),
             gru_layers=int(m_cfg.n_bigru_layers),
-            use_audio_context=m_cfg.use_audio_context,
             **arch_common_kwargs,
         )
     if arch == constants.MODEL_ARCH_CONFORMER:
@@ -710,7 +727,6 @@ def build_model(
             n_layers=m_cfg.n_enc_layers,
             drop_path_rate=m_cfg.drop_path_rate,
             d_skip=int(m_cfg.subbeat_skip_dim),
-            use_audio_context=m_cfg.use_audio_context,
             use_subbeat_skip=m_cfg.use_subbeat_skip,
             subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
             subbeat_skip_film=m_cfg.subbeat_skip_film,
@@ -729,7 +745,6 @@ def build_model(
             d_skip=int(m_cfg.subbeat_skip_dim),
             conformer_interval=m_cfg.conformer_interval,
             gla_chunk_size=int(m_cfg.gla_chunk_size),
-            use_audio_context=m_cfg.use_audio_context,
             use_subbeat_skip=m_cfg.use_subbeat_skip,
             subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
             subbeat_skip_film=m_cfg.subbeat_skip_film,
@@ -750,7 +765,6 @@ def build_model(
             drop_path_rate=m_cfg.drop_path_rate,
             conformer_interval=m_cfg.conformer_interval,
             gla_chunk_size=int(m_cfg.gla_chunk_size),
-            use_audio_context=m_cfg.use_audio_context,
             self_cond_prob=float(m_cfg.self_cond_prob),
             self_cond_dropout=float(m_cfg.self_cond_dropout),
             self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
@@ -768,6 +782,12 @@ _OPTIONAL_WARMSTART_PREFIXES = (
     "beat_act_proj.",
     "sub_ctx_proj.",
     "beat_ctx_proj.",
+    "novelty_proj.",
+    "transient_stem.",
+    "transient_skip_proj.",
+    "transient_skip_film.",
+    "subbeat_skip.transient_proj.",
+    "subbeat_skip.transient_film.",
     "draft_proj.",
     "vocab_head.",
     "card_head.",

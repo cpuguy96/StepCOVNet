@@ -199,6 +199,7 @@ scripts/*
 !scripts/eval_spectral_flux_onset.py
 !scripts/extract_beat_this_features.py
 !scripts/extract_mert_features.py
+!scripts/extract_transient_features.py
 !scripts/generate.py
 !scripts/generate_ui.py
 !scripts/generate_ui.spec

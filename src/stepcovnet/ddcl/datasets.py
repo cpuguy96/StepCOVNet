@@ -115,6 +115,7 @@ class DdclChart:
         default_factory=lambda: np.zeros(0, dtype=np.float64)
     )
     beat_activations: np.ndarray | None = None
+    transient_features: np.ndarray | None = None
     hold_start_slots: np.ndarray | None = None
     hold_end_slots: np.ndarray | None = None
     _beat_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
@@ -464,6 +465,54 @@ def _make_lazy_song_loader(
     return _load_prefix
 
 
+def _load_transient_features_array(
+    audio_path: str | pathlib.Path,
+    cache_suffix: str,
+) -> np.ndarray:
+    """Load precomputed ``(n_beats, 24, 32)`` transient sidecar features.
+
+    Args:
+        audio_path: Song audio path used to resolve sibling sidecar filename.
+        cache_suffix: Sibling ``.npy`` suffix (e.g. ``.transient_24f.npy``).
+
+    Returns:
+        Array of shape ``(n_beats, 24, 32)``.
+
+    Raises:
+        FileNotFoundError: If the transient cache file does not exist.
+        ValueError: If the loaded array does not match ``(n_beats, 24, 32)``.
+    """
+    sidecar_path = pathlib.Path(audio_path).with_suffix(cache_suffix)
+    if not sidecar_path.is_file():
+        raise FileNotFoundError(
+            f"Transient sidecar file not found: {sidecar_path} "
+            "(run scripts/extract_transient_features.py first)"
+        )
+    arr = np.load(sidecar_path, allow_pickle=False)
+    if (
+        arr.ndim != 3
+        or arr.shape[1] != constants.TRANSIENT_FRAMES_PER_BEAT
+        or arr.shape[2] != constants.TRANSIENT_FEATURE_DIM
+    ):
+        raise ValueError(
+            f"Transient sidecar {sidecar_path} expected shape "
+            f"(n_beats, {constants.TRANSIENT_FRAMES_PER_BEAT}, "
+            f"{constants.TRANSIENT_FEATURE_DIM}), got {arr.shape}"
+        )
+    return arr
+
+
+def _slice_or_pad_transient(arr: np.ndarray, n_beats: int) -> np.ndarray:
+    """Slice ``arr`` to ``n_beats`` or zero-pad tail when chart is longer."""
+    if arr.shape[0] >= n_beats:
+        return arr[:n_beats]
+    pad = np.zeros(
+        (n_beats - arr.shape[0], arr.shape[1], arr.shape[2]),
+        dtype=arr.dtype,
+    )
+    return np.concatenate([arr, pad], axis=0)
+
+
 def load_ddcl_chart(
     entry: training_index.TrainingIndexEntry,
     data_root: str,
@@ -480,6 +529,8 @@ def load_ddcl_chart(
     mert_cache_suffix: str = constants.MERT_CACHE_SUFFIX,
     use_beat_this_activations: bool = False,
     beat_this_cache_suffix: str = constants.BEAT_THIS_ACT_CACHE_SUFFIX,
+    transient_cache_suffix: str = "",
+    shared_transient_features: np.ndarray | None = None,
 ) -> DdclChart:
     """Load beat-grid features and ``M-slot48`` targets for one chart.
 
@@ -602,6 +653,18 @@ def load_ddcl_chart(
                 n_frames=n_frames_per_beat,
             )
 
+    transient_features: np.ndarray | None = None
+    if transient_cache_suffix:
+        if shared_transient_features is not None:
+            transient_features = _slice_or_pad_transient(
+                shared_transient_features, n_beats
+            )
+        else:
+            transient_features = _slice_or_pad_transient(
+                _load_transient_features_array(audio_path, transient_cache_suffix),
+                n_beats,
+            )
+
     stream = slots.stream_features(
         n_beats,
         int(chart_block.summary.meter),
@@ -648,6 +711,7 @@ def load_ddcl_chart(
         bpm_segments=tuple(pack.metadata.bpm_segments),
         gt_times_sec=np.sort(times),
         beat_activations=beat_activations,
+        transient_features=transient_features,
         hold_start_slots=hold_start_slots,
         hold_end_slots=hold_end_slots,
         _beat_audio_loader=beat_audio_loader,
@@ -750,6 +814,7 @@ def load_split_charts(
             shared_beat_audio: np.ndarray | None = None
             lazy_loader: Callable[[int], np.ndarray] | None = None
             shared_beat_activations: np.ndarray | None = None
+            shared_transient_features: np.ndarray | None = None
             if dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT:
                 if lazy_cache is not None:
                     features.validate_mert_features(
@@ -802,6 +867,13 @@ def load_split_charts(
                 )
                 shared_beat_activations.setflags(write=False)
 
+            if dataset_config.transient_cache_suffix:
+                shared_transient_features = _load_transient_features_array(
+                    audio_key,
+                    dataset_config.transient_cache_suffix,
+                )
+                shared_transient_features.setflags(write=False)
+
             for entry in group:
                 charts.append(
                     load_ddcl_chart(
@@ -819,6 +891,8 @@ def load_split_charts(
                         mert_cache_suffix=dataset_config.mert_cache_suffix,
                         use_beat_this_activations=dataset_config.use_beat_this_activations,
                         beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
+                        transient_cache_suffix=dataset_config.transient_cache_suffix,
+                        shared_transient_features=shared_transient_features,
                     )
                 )
             del spec

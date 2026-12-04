@@ -312,10 +312,16 @@ def corrupt_chart_audio(
             if chart.beat_activations is not None
             else None
         )
+        zeroed_transient = (
+            np.zeros_like(chart.transient_features)
+            if chart.transient_features is not None
+            else None
+        )
         return dataclasses.replace(
             chart,
             beat_audio=np.zeros_like(chart.beat_audio),
             beat_activations=zeroed_act,
+            transient_features=zeroed_transient,
         )
     if corruption == "shuffle":
         rng = np.random.default_rng(seed)
@@ -325,10 +331,16 @@ def corrupt_chart_audio(
             if chart.beat_activations is not None
             else None
         )
+        shuffled_transient = (
+            chart.transient_features[order].copy()
+            if chart.transient_features is not None
+            else None
+        )
         return dataclasses.replace(
             chart,
             beat_audio=chart.beat_audio[order].copy(),
             beat_activations=shuffled_act,
+            transient_features=shuffled_transient,
         )
     raise ValueError(f"unsupported corruption kind: {corruption!r}")
 

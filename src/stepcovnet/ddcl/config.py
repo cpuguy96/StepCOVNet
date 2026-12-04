@@ -46,6 +46,9 @@ class DdclDatasetConfig(_DataclassConfigMixin):
             frame activations and resample per beat.
         beat_this_cache_suffix: Sibling filename suffix for cached Beat This!
             activation arrays (default ``.beat_this_act.npy``).
+        transient_cache_suffix: Optional sibling filename suffix for cached
+            beat-aligned ``(n_beats, 24, 32)`` transient sidecar arrays
+            (empty string disables).
     """
 
     training_index_path: str
@@ -67,6 +70,7 @@ class DdclDatasetConfig(_DataclassConfigMixin):
     mert_cache_dtype: str = constants.MERT_CACHE_DTYPE_FLOAT32
     use_beat_this_activations: bool = False
     beat_this_cache_suffix: str = constants.BEAT_THIS_ACT_CACHE_SUFFIX
+    transient_cache_suffix: str = ""
 
     def __post_init__(self) -> None:
         """Validate dataset hyperparameters.
@@ -74,8 +78,9 @@ class DdclDatasetConfig(_DataclassConfigMixin):
         Raises:
             ValueError: If ``batch_size``, ``memlen``, ``n_frames_per_beat``,
                 ``audio_feature_type``, ``mert_cache_suffix``,
-                ``mert_cache_dtype``, ``beat_this_cache_suffix``, or
-                ``lazy_mert_cache_size`` is invalid.
+                ``mert_cache_dtype``, ``beat_this_cache_suffix``,
+                ``transient_cache_suffix``, or ``lazy_mert_cache_size`` is
+                invalid.
         """
         _serde.require_ge("batch_size", self.batch_size, 1)
         _serde.require_ge("memlen", self.memlen, 0)
@@ -85,6 +90,10 @@ class DdclDatasetConfig(_DataclassConfigMixin):
         _serde.require_ge("n_frames_per_beat", self.n_frames_per_beat, 1)
         _serde.require_npy_suffix("mert_cache_suffix", self.mert_cache_suffix)
         _serde.require_npy_suffix("beat_this_cache_suffix", self.beat_this_cache_suffix)
+        if self.transient_cache_suffix:
+            _serde.require_npy_suffix(
+                "transient_cache_suffix", self.transient_cache_suffix
+            )
         _serde.require_ge("lazy_mert_cache_size", self.lazy_mert_cache_size, 0)
         _serde.require_choice(
             "mert_cache_dtype", self.mert_cache_dtype, constants.MERT_CACHE_DTYPES

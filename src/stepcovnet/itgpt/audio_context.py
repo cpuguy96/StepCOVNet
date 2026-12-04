@@ -9,6 +9,8 @@ from stepcovnet.itgpt import constants
 
 SUBBEAT_CONTEXT_DIM = 4
 BEAT_CONTEXT_DIM = 16
+NOVELTY_LAGS = (1, 2, 4, 8, 16)
+NOVELTY_CONTEXT_DIM = len(NOVELTY_LAGS) * 5
 MOTIF_MIN_LAG_BEATS = 4
 _NORM_EPS = 1e-6
 _ZSCORE_CLIP = 4.0
@@ -479,3 +481,79 @@ def extract_audio_context(
     )
     beat_ctx = beat_ctx * valid_b_f.unsqueeze(-1)
     return beat_ctx, subbeat_ctx
+
+
+def extract_acoustic_novelty(
+    audio: torch.Tensor,
+    beat_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Compute bidirectional multi-lag self-similarity & energy novelty features.
+
+    For each lag ``k`` in ``{1, 2, 4, 8, 16}`` (representing ``±k`` beat
+    offsets), computes mask-centered beat cosine similarity (past ``t-k`` and
+    future ``t+k``), normalized energy deltas (past and future), and past
+    log-energy ratio (``25`` channels total).
+
+    Compile-safe, TPU/XLA-safe (no ``.item()`` or data-dependent branching),
+    mask-safe against padded beats, and strictly ``0.0`` wherever
+    ``audio == 0`` or ``~beat_mask``.
+
+    Args:
+        audio: Input audio tensor of shape ``(B, T, ...)``.
+        beat_mask: Boolean valid-beat mask of shape ``(B, T)``.
+
+    Returns:
+        Float32 novelty tensor of shape ``(B, T, NOVELTY_CONTEXT_DIM)``.
+    """
+    x = audio.float()
+    batch_size = int(x.shape[0])
+    n_beats = int(x.shape[1])
+    if n_beats <= 0:
+        return torch.zeros(
+            (batch_size, 0, NOVELTY_CONTEXT_DIM),
+            dtype=torch.float32,
+            device=x.device,
+        )
+
+    valid_b = beat_mask.to(dtype=torch.bool)
+    reduce_dims = tuple(range(2, x.ndim))
+    audio_nz = x.abs().amax(dim=reduce_dims) > 0.0
+    active = valid_b & audio_nz
+    active_f = active.to(dtype=torch.float32)
+
+    rms = torch.sqrt(x.pow(2).mean(dim=reduce_dims) + 1e-12) * active_f
+    beat_feat = x.mean(dim=2).reshape(batch_size, n_beats, -1)
+
+    denom = active_f.sum(dim=1, keepdim=True).clamp(min=1.0)
+    mean_feat = (beat_feat * active_f.unsqueeze(-1)).sum(dim=1, keepdim=True) / (
+        denom.unsqueeze(-1)
+    )
+    centered = (beat_feat - mean_feat) * active_f.unsqueeze(-1)
+    feat_norm = (
+        centered / centered.norm(dim=-1, keepdim=True).clamp(min=1e-6)
+    ) * active_f.unsqueeze(-1)
+    rms_mean = (rms.sum(dim=1, keepdim=True) / denom).clamp(min=1e-6)
+
+    channels: list[torch.Tensor] = []
+    for lag in NOVELTY_LAGS:
+        e_past = nn_func.pad(feat_norm, (0, 0, lag, 0))[:, :n_beats, :]
+        r_past = nn_func.pad(rms, (lag, 0))[:, :n_beats]
+        a_past = nn_func.pad(active_f, (lag, 0))[:, :n_beats]
+        pair_past = active_f * a_past
+        sim_past = (feat_norm * e_past).sum(dim=-1).clamp(-1.0, 1.0) * pair_past
+        delta_past = ((rms - r_past) / rms_mean).clamp(-4.0, 4.0) * pair_past
+        ratio_past = (
+            torch.log((rms + 1e-6) / (r_past + 1e-6)).clamp(-4.0, 4.0) * pair_past
+        )
+
+        e_fut = nn_func.pad(feat_norm, (0, 0, 0, lag))[:, lag : lag + n_beats, :]
+        r_fut = nn_func.pad(rms, (0, lag))[:, lag : lag + n_beats]
+        a_fut = nn_func.pad(active_f, (0, lag))[:, lag : lag + n_beats]
+        pair_fut = active_f * a_fut
+        sim_fut = (feat_norm * e_fut).sum(dim=-1).clamp(-1.0, 1.0) * pair_fut
+        delta_fut = ((r_fut - rms) / rms_mean).clamp(-4.0, 4.0) * pair_fut
+
+        channels.extend([sim_past, sim_fut, delta_past, delta_fut, ratio_past])
+
+    novelty = torch.stack(channels, dim=-1) * active_f.unsqueeze(-1)
+    return novelty.to(dtype=torch.float32)

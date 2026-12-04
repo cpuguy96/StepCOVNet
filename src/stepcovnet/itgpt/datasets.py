@@ -126,6 +126,21 @@ def _pack_charts_numpy(
             (batch_size, padded, n_act_frames, act_dim), dtype=np.float32
         )
 
+    first_transient = next(
+        (
+            getattr(chart, "transient_features", None)
+            for chart in charts
+            if getattr(chart, "transient_features", None) is not None
+        ),
+        None,
+    )
+    transient: np.ndarray | None = None
+    if first_transient is not None:
+        transient = np.zeros(
+            (batch_size, padded) + first_transient.shape[1:],
+            dtype=first_transient.dtype,
+        )
+
     hold_slots: np.ndarray | None = (
         np.zeros((batch_size, padded, constants.N_SLOTS, 2), dtype=np.float32)
         if include_hold_targets
@@ -160,6 +175,11 @@ def _pack_charts_numpy(
             difficulty[idx, 0] = float(chart.meter)
         if beat_act is not None and chart.beat_activations is not None and usable > 0:
             beat_act[idx, :usable] = chart.beat_activations[:usable]
+        chart_transient = getattr(chart, "transient_features", None)
+        if transient is not None and chart_transient is not None and usable > 0:
+            n_tr = min(usable, int(chart_transient.shape[0]))
+            if n_tr > 0:
+                transient[idx, :n_tr] = chart_transient[:n_tr]
         if hold_slots is not None and usable > 0:
             if chart.hold_start_slots is not None:
                 hold_slots[idx, :usable, :, 0] = chart.hold_start_slots[:usable]
@@ -187,6 +207,8 @@ def _pack_charts_numpy(
     }
     if beat_act is not None:
         inputs["beat_act"] = beat_act
+    if transient is not None:
+        inputs["transient"] = transient
     if teacher_arr is not None and teacher_mask is not None:
         inputs["_teacher_probs"] = teacher_arr
         inputs["_teacher_mask"] = teacher_mask
@@ -270,6 +292,7 @@ def load_split_charts(
         mert_cache_dtype=dataset_config.mert_cache_dtype,
         use_beat_this_activations=dataset_config.use_beat_this_activations,
         beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
+        transient_cache_suffix=dataset_config.transient_cache_suffix,
     )
     return ddcl_datasets.load_split_charts(ddcl_dataset, split)
 

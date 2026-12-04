@@ -53,6 +53,9 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         beat_this_channels: Which Beat This! activation channels to project into
             the beat encoder when ``use_beat_this_activations`` is True
             (``"both"``, ``"beat"``, or ``"downbeat"``).
+        transient_cache_suffix: Optional sibling filename suffix for cached
+            beat-aligned ``(n_beats, 24, 32)`` transient sidecar arrays
+            (empty string disables).
     """
 
     training_index_path: str
@@ -76,6 +79,7 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
     use_beat_this_activations: bool = False
     beat_this_cache_suffix: str = ddcl_constants.BEAT_THIS_ACT_CACHE_SUFFIX
     beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH
+    transient_cache_suffix: str = ""
 
     def __post_init__(self) -> None:
         """Validate dataset hyperparameters.
@@ -83,8 +87,8 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         Raises:
             ValueError: If sizes, ``audio_feature_type``, ``mert_cache_suffix``,
                 ``mert_cache_dtype``, ``beat_this_cache_suffix``,
-                ``beat_this_channels``, ``difficulty_source``, or
-                ``lazy_mert_cache_size`` are invalid.
+                ``beat_this_channels``, ``transient_cache_suffix``,
+                ``difficulty_source``, or ``lazy_mert_cache_size`` are invalid.
         """
         _serde.require_ge("batch_size", self.batch_size, 1)
         _serde.require_ge("max_beats", self.max_beats, constants.CHUNK_ALIGN)
@@ -107,6 +111,10 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
             "mert_cache_dtype", self.mert_cache_dtype, ddcl_constants.MERT_CACHE_DTYPES
         )
         _serde.require_npy_suffix("beat_this_cache_suffix", self.beat_this_cache_suffix)
+        if self.transient_cache_suffix:
+            _serde.require_npy_suffix(
+                "transient_cache_suffix", self.transient_cache_suffix
+            )
         _serde.require_choice(
             "beat_this_channels",
             self.beat_this_channels,
@@ -160,6 +168,14 @@ class ItgptModelConfig(_DataclassConfigMixin):
         use_audio_context: If True, fuse on-the-fly song-level self-similarity,
             motif, and flux context (supported for all non-legacy
             ``arch_families`` models).
+        use_transient_stream: If True, enable the lightweight depthwise-
+            separable Sub-Beat Conv1D + FiLM gate fusing ``inputs["transient"]``
+            into the 24-frame stem and sub-beat skip across non-legacy
+            ``arch_families`` models (``False`` disables with zero extra params).
+        use_acoustic_novelty: If True, fuse bidirectional multi-lag
+            (``±1, ±2, ±4, ±8, ±16`` beats) acoustic self-similarity and energy
+            delta/ratio novelty features at beat resolution across non-legacy
+            ``arch_families`` models (``False`` disables with zero extra params).
         use_subbeat_skip: If True (default), enable the ``24 -> 48``
             cross-conditioned sub-beat skip head on ``itgpt_v2``,
             ``conformer``, ``bigla_conformer``, and ``deltanet_conformer``.
@@ -222,6 +238,8 @@ class ItgptModelConfig(_DataclassConfigMixin):
     hold_event_temporal_conv: bool = False
     model_arch: str = constants.MODEL_ARCH_ITGPT
     use_audio_context: bool = False
+    use_transient_stream: bool = False
+    use_acoustic_novelty: bool = False
     use_subbeat_skip: bool = True
     drop_path_rate: float = 0.0
     use_rope: bool = True

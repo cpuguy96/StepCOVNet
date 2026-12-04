@@ -435,6 +435,89 @@ class _MaskedDilatedConvBlock(nn.Module):
         return (x + self.drop(h)) * m
 
 
+class _TransientSubBeatEncoder(nn.Module):
+    """Depthwise-separable Sub-Beat Conv1D + FiLM encoder for ``inputs["transient"]``.
+
+    Zero-bias projections and ``transient_nz`` masking guarantee exact ``0.0``
+    output modulation whenever ``transient == 0`` or ``~beat_mask``.
+
+    Attributes:
+        sub_width: Output channel width matching the 24-frame sub-beat stem.
+        transient_dim: Input channel width of precomputed transient sidecars.
+    """
+
+    def __init__(
+        self,
+        sub_width: int,
+        *,
+        transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
+        kernel_size: int = 5,
+    ) -> None:
+        super().__init__()
+        self.sub_width = int(sub_width)
+        self.transient_dim = int(transient_dim)
+        self.in_proj = nn.Linear(self.transient_dim, self.sub_width, bias=False)
+        self.dw_conv = nn.Conv1d(
+            self.sub_width,
+            self.sub_width,
+            kernel_size=int(kernel_size),
+            padding=int(kernel_size) // 2,
+            groups=self.sub_width,
+            bias=False,
+        )
+        self.pw_proj = nn.Linear(self.sub_width, self.sub_width, bias=False)
+        self.norm = transformer.ItgptRmsNorm(self.sub_width)
+        self.film_proj = nn.Linear(self.sub_width, 2 * self.sub_width, bias=False)
+        self.res_proj = nn.Linear(self.sub_width, self.sub_width, bias=False)
+        self.res_scale = nn.Parameter(torch.zeros(()))
+        _init_linear_or_conv(self.in_proj)
+        _init_linear_or_conv(self.dw_conv)
+        _init_linear_or_conv(self.pw_proj)
+        _init_linear_or_conv(self.res_proj)
+        nn.init.zeros_(self.film_proj.weight)
+
+    def forward(
+        self,
+        h_sub: torch.Tensor,
+        transient: torch.Tensor,
+        beat_mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Fuse ``(B, T, 24, 32)`` transients into ``(B*T, 24, sub_width)``.
+
+        Args:
+            h_sub: Sub-beat stem hidden features ``(B * T, 24, sub_width)``.
+            transient: Beat-aligned transient features ``(B, T, 24, 32)``.
+            beat_mask: Boolean valid-beat mask ``(B, T)``.
+
+        Returns:
+            Tuple ``(h_fused, t_feat)`` where ``h_fused`` has shape
+            ``(B * T, 24, sub_width)`` and ``t_feat`` has shape
+            ``(B, T, 24, sub_width)`` (exact ``0.0`` where ``transient == 0``).
+        """
+        batch_size, n_beats, n_frames, _ = transient.shape
+        n_rows = batch_size * n_beats
+        m_b = beat_mask.to(dtype=torch.bool)
+        t_nz = transient.abs().amax(dim=(-2, -1)) > 0.0
+        active_b = m_b & t_nz
+        active_f = _expand_beat_mask(active_b, n_frames).to(dtype=h_sub.dtype)
+        m_sub = _expand_beat_mask(m_b, 1).reshape(n_rows, 1, 1).to(dtype=h_sub.dtype)
+        active_row = active_b.reshape(n_rows, 1, 1).to(dtype=h_sub.dtype)
+
+        t_in = self.in_proj(transient.to(dtype=h_sub.dtype)).reshape(
+            batch_size, n_beats * n_frames, self.sub_width
+        )
+        t_in = t_in * active_f
+        t_conv = _depthwise_conv1d(self.dw_conv, t_in.transpose(1, 2)).transpose(1, 2)
+        t_conv = t_conv * active_f
+        t_flat = self.norm(t_in + nn_func.gelu(self.pw_proj(t_conv))) * active_f
+        t_rows = t_flat.reshape(n_rows, n_frames, self.sub_width) * active_row
+
+        gamma, beta = self.film_proj(t_rows).chunk(2, dim=-1)
+        res = self.res_scale.to(dtype=h_sub.dtype) * self.res_proj(t_rows)
+        fused = (h_sub * (1.0 + torch.tanh(gamma)) + beta + res) * m_sub
+        return fused, t_flat.reshape(batch_size, n_beats, n_frames, self.sub_width)
+
+
 class _SubBeatSkipHead(nn.Module):
     """Cross-conditioned ``24 -> 48`` sub-beat residual slot refinement head.
 
@@ -449,6 +532,7 @@ class _SubBeatSkipHead(nn.Module):
         d_skip: Internal skip bottleneck width.
         multiscale: Whether to combine ``dilation=1`` and ``dilation=2`` convs.
         use_film: Whether to apply zero-init ``[diff, bpm]`` FiLM gating.
+        transient_dim: Optional transient feature width fused before skip head.
     """
 
     def __init__(
@@ -461,6 +545,7 @@ class _SubBeatSkipHead(nn.Module):
         multiscale: bool = False,
         use_film: bool = False,
         cond_dim: int = 64,
+        transient_dim: int = 0,
     ) -> None:
         super().__init__()
         self.d_sub = int(d_sub)
@@ -469,6 +554,7 @@ class _SubBeatSkipHead(nn.Module):
         self.n_frames = int(n_frames)
         self.multiscale = bool(multiscale)
         self.use_film = bool(use_film)
+        self.transient_dim = int(transient_dim)
         self.sub_proj = nn.Linear(self.d_sub, self.d_skip)
         self.global_proj = nn.Linear(self.d_global, self.d_skip)
         self.phase_emb = nn.Embedding(self.n_frames, self.d_skip)
@@ -496,6 +582,13 @@ class _SubBeatSkipHead(nn.Module):
         self.skip_film: _ZeroInitFiLM | None = (
             _ZeroInitFiLM(int(cond_dim), self.d_skip) if self.use_film else None
         )
+        self.transient_proj: nn.Linear | None = None
+        self.transient_film: nn.Linear | None = None
+        if self.transient_dim > 0:
+            self.transient_proj = nn.Linear(self.transient_dim, self.d_skip, bias=False)
+            self.transient_film = nn.Linear(self.transient_dim, self.d_skip, bias=False)
+            nn.init.zeros_(self.transient_proj.weight)
+            nn.init.zeros_(self.transient_film.weight)
         self.norm = transformer.ItgptRmsNorm(self.d_skip)
         self.mlp = nn.Linear(self.d_skip, self.d_skip)
         self.skip_head = nn.Linear(self.d_skip, 2)
@@ -515,6 +608,7 @@ class _SubBeatSkipHead(nn.Module):
         global_h: torch.Tensor,
         beat_mask: torch.Tensor,
         cond: torch.Tensor | None = None,
+        transient_feat: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute float32 ``(B, T, 48)`` sub-beat residual logits.
 
@@ -523,6 +617,8 @@ class _SubBeatSkipHead(nn.Module):
             global_h: Global beat features ``(B, T, d_global)``.
             beat_mask: Boolean valid-beat mask ``(B, T)``.
             cond: Optional conditioning vector ``(B, cond_dim)`` for FiLM.
+            transient_feat: Optional encoded transient features
+                ``(B, T, 24, transient_dim)``.
 
         Returns:
             Float32 residual slot logits of shape ``(B, T, 48)``.
@@ -535,7 +631,10 @@ class _SubBeatSkipHead(nn.Module):
         phase = self.phase_emb(phase_idx).to(h_sub24.dtype).view(1, 1, n_frames, -1)
         sub_feat = self.sub_proj(h_sub24)
         glob_feat = self.global_proj(global_h.to(h_sub24.dtype)).unsqueeze(2)
-        fused = (sub_feat + glob_feat + phase) * m_sub
+        fused = sub_feat + glob_feat + phase
+        if self.transient_proj is not None and transient_feat is not None:
+            fused = fused + self.transient_proj(transient_feat.to(h_sub24.dtype))
+        fused = fused * m_sub
         fused_flat = fused.reshape(batch_size, n_beats * n_frames, self.d_skip)
         conv_in = (fused_flat * vf_dtype).transpose(1, 2)
         conv_sum = _depthwise_conv1d(self.dw_conv, conv_in)
@@ -543,6 +642,16 @@ class _SubBeatSkipHead(nn.Module):
             conv_sum = conv_sum + _depthwise_conv1d(self.dw_conv_d2, conv_in)
         conv_out = conv_sum.transpose(1, 2) * vf_dtype
         skip_feat = (fused_flat + conv_out) * vf_dtype
+        if self.transient_film is not None and transient_feat is not None:
+            t_flat = (
+                transient_feat.to(skip_feat.dtype).reshape(
+                    batch_size, n_beats * n_frames, self.transient_dim
+                )
+                * vf_dtype
+            )
+            skip_feat = (
+                skip_feat * (1.0 + torch.tanh(self.transient_film(t_flat))) * vf_dtype
+            )
         if self.skip_film is not None and cond is not None:
             skip_feat = self.skip_film(skip_feat, cond, mask=vf_dtype)
         hidden = nn_func.gelu(self.mlp(self.norm(skip_feat)))
@@ -1477,6 +1586,8 @@ class _BaseStage1PlacementModel(nn.Module):
         hold_event_temporal_conv: bool,
         use_audio_context: bool,
         cond_dim: int,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -1542,6 +1653,8 @@ class _BaseStage1PlacementModel(nn.Module):
         self.hold_event_head = bool(hold_event_head)
         self.hold_event_temporal_conv = bool(hold_event_temporal_conv)
         self.use_audio_context = bool(use_audio_context)
+        self.use_transient_stream = bool(use_transient_stream)
+        self.use_acoustic_novelty = bool(use_acoustic_novelty)
         self.cond_dim = int(cond_dim)
 
         self.beat_cnn = None
@@ -1579,6 +1692,16 @@ class _BaseStage1PlacementModel(nn.Module):
             self.beat_ctx_proj = nn.Linear(audio_context.BEAT_CONTEXT_DIM, beat_width)
             nn.init.zeros_(self.beat_ctx_proj.weight)
             nn.init.zeros_(self.beat_ctx_proj.bias)
+
+        self.transient_stem: _TransientSubBeatEncoder | None = (
+            _TransientSubBeatEncoder(sub_width) if self.use_transient_stream else None
+        )
+        self.novelty_proj: nn.Linear | None = None
+        if self.use_acoustic_novelty:
+            self.novelty_proj = nn.Linear(
+                audio_context.NOVELTY_CONTEXT_DIM, beat_width, bias=False
+            )
+            nn.init.zeros_(self.novelty_proj.weight)
 
         self.song_progress_proj = None
         if self.use_song_progress:
@@ -1672,19 +1795,26 @@ class _BaseStage1PlacementModel(nn.Module):
 
     def _encode_subbeat_inputs(
         self, inputs: dict[str, torch.Tensor]
-    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, bool]:
-        """Encode sub-beat audio frames and optional on-the-fly context.
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor | None,
+        torch.Tensor,
+        bool,
+        torch.Tensor | None,
+    ]:
+        """Encode sub-beat audio frames, optional audio context, and transient stream.
 
         Args:
             inputs: Model input dictionary containing ``audio``, ``bpm``,
-                and ``difficulty``.
+                and ``difficulty`` (and optional ``transient``).
 
         Returns:
-            Tuple ``(h_sub, beat_ctx, beat_mask, all_valid_hint)`` where
-            ``h_sub`` has shape ``(B * T, 24, sub_width)`` (masked to 0 on
+            Tuple ``(h_sub, beat_ctx, beat_mask, all_valid_hint, transient_feat)``
+            where ``h_sub`` has shape ``(B * T, 24, sub_width)`` (masked to 0 on
             padded beats), ``beat_ctx`` is ``(B, T, 16)`` or ``None``,
-            ``beat_mask`` is boolean ``(B, T)``, and ``all_valid_hint``
-            indicates whether all beats are guaranteed valid without syncing.
+            ``beat_mask`` is boolean ``(B, T)``, ``all_valid_hint`` indicates
+            whether all beats are guaranteed valid without syncing, and
+            ``transient_feat`` is ``(B, T, 24, sub_width)`` or ``None``.
 
         Raises:
             RuntimeError: If the configured audio encoder is missing.
@@ -1745,8 +1875,34 @@ class _BaseStage1PlacementModel(nn.Module):
             )
             hidden = hidden + self.sub_ctx_proj(sub_flat.to(hidden.dtype))
 
+        transient_feat: torch.Tensor | None = None
+        if self.transient_stem is not None and "transient" in inputs:
+            hidden, transient_feat = self.transient_stem(
+                hidden, inputs["transient"], beat_mask
+            )
+
         hidden = hidden * m_sub.to(hidden.dtype)
-        return hidden, beat_ctx, beat_mask, all_valid_hint
+        return hidden, beat_ctx, beat_mask, all_valid_hint, transient_feat
+
+    def _add_beat_audio_context(
+        self,
+        global_h: torch.Tensor,
+        inputs: dict[str, torch.Tensor],
+        beat_ctx: torch.Tensor | None,
+        beat_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Fuse beat-level audio context and optional multi-lag novelty."""
+        m_beat = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
+        if self.beat_ctx_proj is not None and beat_ctx is not None:
+            global_h = (
+                global_h + self.beat_ctx_proj(beat_ctx.to(global_h.dtype))
+            ) * m_beat
+        if self.use_acoustic_novelty and self.novelty_proj is not None:
+            novelty = audio_context.extract_acoustic_novelty(inputs["audio"], beat_mask)
+            global_h = (
+                global_h + self.novelty_proj(novelty.to(global_h.dtype))
+            ) * m_beat
+        return global_h
 
     def _common_model_config(self) -> dict[str, object]:
         """Return common placement constructor kwargs shared by all families."""
@@ -1770,6 +1926,10 @@ class _BaseStage1PlacementModel(nn.Module):
             "hold_event_temporal_conv": self.hold_event_temporal_conv,
             "use_audio_context": self.use_audio_context,
         }
+        if self.use_transient_stream:
+            cfg["use_transient_stream"] = self.use_transient_stream
+        if self.use_acoustic_novelty:
+            cfg["use_acoustic_novelty"] = self.use_acoustic_novelty
         if self.beat_vocab_size > 0:
             cfg["beat_vocab_size"] = self.beat_vocab_size
         if self.beat_cardinality_head:
@@ -1859,6 +2019,10 @@ class _BaseStage1PlacementModel(nn.Module):
                     trans_logits = trans_logits * audio_nz
                 aux["beat_transition_logits"] = trans_logits
         return logits_fp32, aux
+
+    def model_config(self) -> dict[str, object]:
+        """Return JSON-serializable constructor kwargs for checkpointing."""
+        raise NotImplementedError
 
     def forward_with_aux(
         self,
@@ -1975,6 +2139,8 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -2040,6 +2206,8 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             cond_dim=cond_dim,
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
@@ -2140,6 +2308,7 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
                 multiscale=self.subbeat_skip_multiscale,
                 use_film=self.subbeat_skip_film,
                 cond_dim=self.cond_dim,
+                transient_dim=(self.d_model if self.use_transient_stream else 0),
             )
             if self.use_subbeat_skip
             else None
@@ -2157,7 +2326,9 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run one ITGPT-v2 pass conditioned on optional Pass-1 draft probs."""
-        hidden, beat_ctx, beat_mask, _ = self._encode_subbeat_inputs(inputs)
+        hidden, beat_ctx, beat_mask, _, transient_feat = self._encode_subbeat_inputs(
+            inputs
+        )
         batch_size, n_beats = beat_mask.shape
         bpm_cond, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
@@ -2235,10 +2406,7 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
 
         m_beat = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
         global_h = global_h * m_beat
-        if self.beat_ctx_proj is not None and beat_ctx is not None:
-            global_h = (
-                global_h + self.beat_ctx_proj(beat_ctx.to(global_h.dtype))
-            ) * m_beat
+        global_h = self._add_beat_audio_context(global_h, inputs, beat_ctx, beat_mask)
 
         if self.level6_pos is not None:
             beat_idx = torch.arange(n_beats, dtype=torch.long, device=global_h.device)
@@ -2271,7 +2439,11 @@ class ItgptPlacementV2(_BaseStage1PlacementModel):
         logits = _fp32_linear(global_h, self.onset_head)
         if self.subbeat_skip is not None:
             logits = logits + self.subbeat_skip(
-                h_sub24, global_h, beat_mask, cond=joint_cond
+                h_sub24,
+                global_h,
+                beat_mask,
+                cond=joint_cond,
+                transient_feat=transient_feat,
             )
         return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
 
@@ -2353,6 +2525,8 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         hold_event_head: bool,
         hold_event_temporal_conv: bool,
         use_audio_context: bool,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -2387,6 +2561,8 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             cond_dim=cond_dim,
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
@@ -2434,6 +2610,13 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
             self.d_sub6, self.d_sub24, kernel_size=4, stride=4, bias=False
         )
         self.fuse24 = nn.Linear(2 * self.d_sub24, self.d_sub24)
+        self.transient_skip_proj: nn.Linear | None = None
+        self.transient_skip_film: nn.Linear | None = None
+        if self.use_transient_stream:
+            self.transient_skip_proj = nn.Linear(self.d_sub24, self.d_sub24, bias=False)
+            self.transient_skip_film = nn.Linear(self.d_sub24, self.d_sub24, bias=False)
+            nn.init.zeros_(self.transient_skip_proj.weight)
+            nn.init.zeros_(self.transient_skip_film.weight)
         self.dec24_film = _ZeroInitFiLM(self.cond_dim, self.d_sub24)
         self.dec24_block = _MaskedDilatedConvBlock(
             self.d_sub24, kernel_size=5, dilation=1, dropout=self.dropout_rate
@@ -2466,10 +2649,11 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         torch.Tensor,
         torch.Tensor,
         bool,
+        torch.Tensor | None,
     ]:
         """Run U-Net encoder down to beat resolution and return skip tensors."""
-        hidden, beat_ctx, beat_mask, all_valid_hint = self._encode_subbeat_inputs(
-            inputs
+        hidden, beat_ctx, beat_mask, all_valid_hint, transient_feat = (
+            self._encode_subbeat_inputs(inputs)
         )
         batch_size, n_beats = beat_mask.shape
         _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
@@ -2491,11 +2675,21 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         skip6 = h6
 
         hb = self.down6_to_1((h6 * m_6).transpose(1, 2)).transpose(1, 2) * m_1
-        if self.beat_ctx_proj is not None and beat_ctx is not None:
-            hb = (hb + self.beat_ctx_proj(beat_ctx.to(hb.dtype))) * m_1
+        hb = self._add_beat_audio_context(hb, inputs, beat_ctx, beat_mask)
         hb = self._add_song_progress(hb, inputs, beat_mask)
         hb = self.bottleneck_film(hb, joint_cond, mask=m_1)
-        return hb, skip24, skip6, beat_mask, m_1, m_6, m_24, joint_cond, all_valid_hint
+        return (
+            hb,
+            skip24,
+            skip6,
+            beat_mask,
+            m_1,
+            m_6,
+            m_24,
+            joint_cond,
+            all_valid_hint,
+            transient_feat,
+        )
 
     def _decode_subbeat_unet(
         self,
@@ -2509,6 +2703,7 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
         joint_cond: torch.Tensor,
         *,
         audio: torch.Tensor | None = None,
+        transient_feat: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run U-Net decoder from beat bottleneck back to 48-slot logits + aux."""
         batch_size, n_beats = beat_mask.shape
@@ -2518,6 +2713,21 @@ class _BaseSubBeatUNetFamily(_BaseStage1PlacementModel):
 
         d24 = self.up6_to_24((d6 * m_6).transpose(1, 2)).transpose(1, 2) * m_24
         d24 = self.fuse24(torch.cat([d24, skip24], dim=-1)) * m_24
+        if (
+            self.transient_skip_proj is not None
+            and self.transient_skip_film is not None
+            and transient_feat is not None
+        ):
+            t_flat = (
+                transient_feat.to(dtype=d24.dtype).reshape(
+                    batch_size, n_beats * constants.CNN_FRAMES_OUT, self.d_sub24
+                )
+                * m_24
+            )
+            d24 = (
+                d24 * (1.0 + torch.tanh(self.transient_skip_film(t_flat)))
+                + self.transient_skip_proj(t_flat)
+            ) * m_24
         d24 = self.dec24_film(d24, joint_cond, mask=m_24)
         d24 = self.dec24_block(d24, m_24)
         d24 = self.dec24_norm(d24) * m_24
@@ -2570,6 +2780,8 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -2601,6 +2813,8 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
@@ -2686,6 +2900,7 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
             m_24,
             joint_cond,
             all_valid_hint,
+            transient_feat,
         ) = self._encode_subbeat_unet(inputs)
 
         gru_out = self._run_masked_bigru(hb, beat_mask, all_valid_hint=all_valid_hint)
@@ -2703,6 +2918,7 @@ class Stage1SubBeatUNetBiGRU(_BaseSubBeatUNetFamily):
             m_24,
             joint_cond,
             audio=inputs["audio"],
+            transient_feat=transient_feat,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -2757,6 +2973,8 @@ class _BaseHybridUNetMixer(_BaseSubBeatUNetFamily):
         self_cond_prob: float,
         self_cond_dropout: float,
         self_cond_mask_top_ratio: float,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
     ) -> None:
         if n_heads < 1 or d_beat % n_heads != 0:
             raise ValueError(f"n_heads must divide d_beat, got {n_heads}, {d_beat}")
@@ -2802,6 +3020,8 @@ class _BaseHybridUNetMixer(_BaseSubBeatUNetFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
@@ -2830,9 +3050,18 @@ class _BaseHybridUNetMixer(_BaseSubBeatUNetFamily):
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run one Sub-Beat U-Net + BiGLA/BiDeltaNet pass with optional draft probs."""
-        hb, skip24, skip6, beat_mask, m_1, m_6, m_24, joint_cond, _ = (
-            self._encode_subbeat_unet(inputs)
-        )
+        (
+            hb,
+            skip24,
+            skip6,
+            beat_mask,
+            m_1,
+            m_6,
+            m_24,
+            joint_cond,
+            _,
+            transient_feat,
+        ) = self._encode_subbeat_unet(inputs)
         global_h = self._apply_draft_conditioning(
             hb, draft_probs, beat_mask, inputs["audio"]
         )
@@ -2854,6 +3083,7 @@ class _BaseHybridUNetMixer(_BaseSubBeatUNetFamily):
             m_24,
             joint_cond,
             audio=inputs["audio"],
+            transient_feat=transient_feat,
         )
 
     def forward_with_aux(
@@ -2947,6 +3177,8 @@ class Stage1HybridUNetBiGLA(_BaseHybridUNetMixer):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -2984,6 +3216,8 @@ class Stage1HybridUNetBiGLA(_BaseHybridUNetMixer):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
@@ -3040,6 +3274,8 @@ class Stage1HybridUNetDeltaNet(_BaseHybridUNetMixer):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -3077,6 +3313,8 @@ class Stage1HybridUNetDeltaNet(_BaseHybridUNetMixer):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
@@ -3124,6 +3362,8 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -3177,6 +3417,8 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             cond_dim=cond_dim,
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
@@ -3227,6 +3469,7 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
                 multiscale=self.subbeat_skip_multiscale,
                 use_film=self.subbeat_skip_film,
                 cond_dim=self.cond_dim,
+                transient_dim=(self.d_model if self.use_transient_stream else 0),
             )
             if self.use_subbeat_skip
             else None
@@ -3244,7 +3487,9 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run one Conformer / BiGLA-Conformer pass with optional draft probs."""
-        hidden, beat_ctx, beat_mask, _ = self._encode_subbeat_inputs(inputs)
+        hidden, beat_ctx, beat_mask, _, transient_feat = self._encode_subbeat_inputs(
+            inputs
+        )
         batch_size, n_beats = beat_mask.shape
         _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
@@ -3263,10 +3508,7 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
             self.pool_norm(self.pool24((h24 * m_24).transpose(1, 2)).transpose(1, 2))
             * m_1
         )
-        if self.beat_ctx_proj is not None and beat_ctx is not None:
-            global_h = (
-                global_h + self.beat_ctx_proj(beat_ctx.to(global_h.dtype))
-            ) * m_1
+        global_h = self._add_beat_audio_context(global_h, inputs, beat_ctx, beat_mask)
         global_h = self._add_song_progress(global_h, inputs, beat_mask)
         global_h = self._apply_draft_conditioning(
             global_h, draft_probs, beat_mask, inputs["audio"]
@@ -3285,7 +3527,11 @@ class _BaseConformerFamily(_BaseStage1PlacementModel):
         logits = _fp32_linear(global_h, self.onset_head)
         if self.subbeat_skip is not None:
             logits = logits + self.subbeat_skip(
-                h_sub24, global_h, beat_mask, cond=joint_cond
+                h_sub24,
+                global_h,
+                beat_mask,
+                cond=joint_cond,
+                transient_feat=transient_feat,
             )
         return self._apply_aux_heads(logits, global_h, audio=inputs["audio"])
 
@@ -3348,6 +3594,8 @@ class Stage1Conformer(_BaseConformerFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -3383,6 +3631,8 @@ class Stage1Conformer(_BaseConformerFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             use_subbeat_skip=use_subbeat_skip,
             subbeat_skip_multiscale=subbeat_skip_multiscale,
             subbeat_skip_film=subbeat_skip_film,
@@ -3451,6 +3701,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -3489,6 +3741,8 @@ class Stage1BiGLAConformer(_BaseConformerFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             use_subbeat_skip=use_subbeat_skip,
             subbeat_skip_multiscale=subbeat_skip_multiscale,
             subbeat_skip_film=subbeat_skip_film,
@@ -3571,6 +3825,8 @@ class Stage1DeltaConformer(_BaseConformerFamily):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
@@ -3609,6 +3865,8 @@ class Stage1DeltaConformer(_BaseConformerFamily):
             hold_event_head=hold_event_head,
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
             use_subbeat_skip=use_subbeat_skip,
             subbeat_skip_multiscale=subbeat_skip_multiscale,
             subbeat_skip_film=subbeat_skip_film,
