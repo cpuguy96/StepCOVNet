@@ -51,7 +51,9 @@ def _detect_coordinator_id(brain_root: pathlib.Path, explicit: str) -> str:
         if '"name": "swarm"' in txt or '"name":"swarm"' in txt:
             candidates.append((tp.stat().st_mtime, d.name))
     if not candidates:
-        raise FileNotFoundError(f"No coordinator transcript calling `swarm` found in {brain_root}")
+        raise FileNotFoundError(
+            f"No coordinator transcript calling `swarm` found in {brain_root}"
+        )
     candidates.sort(reverse=True)
     return candidates[0][1]
 
@@ -102,7 +104,12 @@ def _discover_swarm_cids(
                 cid = cid_m.group(1)
                 if cid not in cid_map and pending_add_names:
                     low = content.lower()
-                    if '"board"' in content or '"state"' in content or "added" in low or "member" in low:
+                    if (
+                        '"board"' in content
+                        or '"state"' in content
+                        or "added" in low
+                        or "member" in low
+                    ):
                         cid_map[cid] = pending_add_names.pop(0)
 
     margin = since_dt - datetime.timedelta(minutes=5)
@@ -117,8 +124,15 @@ def _discover_swarm_cids(
             continue
         head_txt = "\n".join(tp.read_text(errors="ignore").splitlines()[:8])
         if "Swarm" in head_txt or "swarm" in head_txt or "StepCOVNet" in head_txt:
-            m_name = re.search(r"You are `([^`]+)`|roster name `([^`]+)`|Swarm Worker \(([^)]+)\)", head_txt)
-            label = (m_name.group(1) or m_name.group(2) or m_name.group(3)) if m_name else f"worker-{d.name[:8]}"
+            m_name = re.search(
+                r"You are `([^`]+)`|roster name `([^`]+)`|Swarm Worker \(([^)]+)\)",
+                head_txt,
+            )
+            label = (
+                (m_name.group(1) or m_name.group(2) or m_name.group(3))
+                if m_name
+                else f"worker-{d.name[:8]}"
+            )
             cid_map[d.name] = label
 
     return cid_map
@@ -173,7 +187,10 @@ def audit_window(
                 misses += 1
             if name.startswith("lane-") or name.startswith("coder-"):
                 for tc in o.get("tool_calls") or []:
-                    if isinstance(tc, dict) and tc.get("name") in ("schedule", "manage_task"):
+                    if isinstance(tc, dict) and tc.get("name") in (
+                        "schedule",
+                        "manage_task",
+                    ):
                         poll_calls += 1
             models[m] += 1
             by_model[m][0] += 1
@@ -208,15 +225,25 @@ def audit_window(
         share = 100.0 * a["eq_per_hr"] / max(1.0, tot_eq_hr)
         a["eq_share_pct"] = round(share, 1)
         if a["avg_ctx"] > 150000 and name != "coordinator":
-            warnings.append(f"[BURN-WARN] {name} avg_ctx={a['avg_ctx'] // 1000}K > 150K (rotate worker)")
+            warnings.append(
+                f"[BURN-WARN] {name} avg_ctx={a['avg_ctx'] // 1000}K > 150K (rotate worker)"
+            )
         if a["max_single_fresh_in"] > 100000:
-            warnings.append(f"[BURN-WARN] {name} cold_miss={a['max_single_fresh_in'] // 1000}K > 100K")
-        if (name.startswith("monitor") or name.startswith("perf-watch")) and share > 5.0:
+            warnings.append(
+                f"[BURN-WARN] {name} cold_miss={a['max_single_fresh_in'] // 1000}K > 100K"
+            )
+        if (
+            name.startswith("monitor") or name.startswith("perf-watch")
+        ) and share > 5.0:
             warnings.append(f"[BURN-WARN] {name} watcher share={share:.1f}% > 5.0%")
         if name == "coordinator" and a["calls_per_hr"] > 80.0:
-            warnings.append(f"[BURN-WARN] coordinator calls={a['calls_per_hr']:.0f}/h > 80/h (use mentions_only=true)")
+            warnings.append(
+                f"[BURN-WARN] coordinator calls={a['calls_per_hr']:.0f}/h > 80/h (use mentions_only=true)"
+            )
         if a["poll_calls"] > 0:
-            warnings.append(f"[BURN-WARN] {name} used {a['poll_calls']} schedule/manage_task polling call(s)")
+            warnings.append(
+                f"[BURN-WARN] {name} used {a['poll_calls']} schedule/manage_task polling call(s)"
+            )
 
     hit_pct = 100.0 * tot[2] / max(1, tot[1] + tot[2])
     return {
@@ -244,13 +271,17 @@ def audit_window(
                 "output_per_hr": round(v[3] * scale_to_hr),
                 "eq_per_hr": round(_eq(v[1], v[2], v[3]) * scale_to_hr),
             }
-            for m, v in sorted(by_model.items(), key=lambda kv: -_eq(kv[1][1], kv[1][2], kv[1][3]))
+            for m, v in sorted(
+                by_model.items(), key=lambda kv: -_eq(kv[1][1], kv[1][2], kv[1][3])
+            )
         },
     }
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Audit swarm token burn rate from transcripts.")
+    p = argparse.ArgumentParser(
+        description="Audit swarm token burn rate from transcripts."
+    )
     p.add_argument("--brain-root", type=pathlib.Path, default=DEFAULT_BRAIN_ROOT)
     p.add_argument("--coordinator-id", default="", help="Auto-detected if omitted.")
     p.add_argument("--window_min", type=float, default=60.0)
@@ -264,24 +295,32 @@ def _build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = _build_parser().parse_args()
     coord_id = _detect_coordinator_id(args.brain_root, args.coordinator_id)
-    until_dt = _parse_iso(args.until_iso) if args.until_iso else datetime.datetime.now(datetime.UTC)
+    until_dt = (
+        _parse_iso(args.until_iso)
+        if args.until_iso
+        else datetime.datetime.now(datetime.UTC)
+    )
     assert until_dt is not None
-    since_dt = _parse_iso(args.since_iso) if args.since_iso else until_dt - datetime.timedelta(minutes=args.window_min)
+    since_dt = (
+        _parse_iso(args.since_iso)
+        if args.since_iso
+        else until_dt - datetime.timedelta(minutes=args.window_min)
+    )
     assert since_dt is not None
 
     rep = audit_window(args.brain_root, coord_id, since_dt, until_dt)
     t = rep["totals"]
     print(
         f"SWARM BURN {rep['since_utc']} -> {rep['until_utc']} ({rep['elapsed_min']:.1f}m, cids={rep['discovered_cids']}): "
-        f"calls={t['calls_per_hr']:.0f}/h | fresh={t['fresh_in_per_hr']/1e6:.2f}M/h | "
-        f"cache={t['cache_read_per_hr']/1e6:.2f}M/h ({t['cache_hit_pct']:.1f}%) | "
-        f"out={t['output_per_hr']/1e3:.1f}K/h | eq={t['eq_per_hr']/1e6:.2f}M/h"
+        f"calls={t['calls_per_hr']:.0f}/h | fresh={t['fresh_in_per_hr'] / 1e6:.2f}M/h | "
+        f"cache={t['cache_read_per_hr'] / 1e6:.2f}M/h ({t['cache_hit_pct']:.1f}%) | "
+        f"out={t['output_per_hr'] / 1e3:.1f}K/h | eq={t['eq_per_hr'] / 1e6:.2f}M/h"
     )
     for name, a in rep["by_agent"].items():
         print(
-            f"  {name:14s} calls={a['calls_per_hr']:5.1f}/h | fi={a['fresh_in_per_hr']/1e6:4.2f}M/h | "
-            f"cr={a['cache_read_per_hr']/1e6:5.1f}M/h | out={a['output_per_hr']/1e3:5.1f}K/h | "
-            f"avgCtx={a['avg_ctx']/1e3:5.1f}K | eq={a['eq_per_hr']/1e6:4.2f}M/h ({a['eq_share_pct']:4.1f}%)"
+            f"  {name:14s} calls={a['calls_per_hr']:5.1f}/h | fi={a['fresh_in_per_hr'] / 1e6:4.2f}M/h | "
+            f"cr={a['cache_read_per_hr'] / 1e6:5.1f}M/h | out={a['output_per_hr'] / 1e3:5.1f}K/h | "
+            f"avgCtx={a['avg_ctx'] / 1e3:5.1f}K | eq={a['eq_per_hr'] / 1e6:4.2f}M/h ({a['eq_share_pct']:4.1f}%)"
         )
     for w in rep["warnings"]:
         print(w)
@@ -289,7 +328,13 @@ def main() -> int:
     if args.compare_json:
         prev = json.loads(pathlib.Path(args.compare_json).read_text())["totals"]
         print("VS BASELINE:")
-        for k in ("calls_per_hr", "fresh_in_per_hr", "cache_read_per_hr", "output_per_hr", "eq_per_hr"):
+        for k in (
+            "calls_per_hr",
+            "fresh_in_per_hr",
+            "cache_read_per_hr",
+            "output_per_hr",
+            "eq_per_hr",
+        ):
             delta = 100.0 * (t[k] - prev[k]) / max(1e-9, float(prev[k]))
             print(f"  {k:18s}: {prev[k]:.0f} -> {t[k]:.0f} ({delta:+.1f}%)")
 
