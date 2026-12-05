@@ -963,3 +963,93 @@ class K4StreamGlaTest(unittest.TestCase):
                     self.assertIsNotNone(param.grad, f"missing grad for {name}")
                     assert param.grad is not None
                     self.assertTrue(torch.isfinite(param.grad).all(), name)
+
+    def test_k4_gla_rdrop_dedup_cross_and_unmasked_grad_parity(self) -> None:
+        """Verify K4StreamGlaSelectionModel rdrop_dedup_audio & valid_mask=None parity."""
+        torch.manual_seed(97)
+        ds_cfg = _make_full_feature_dataset_cfg(context_len=16)
+        mc = config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_K4_GLA,
+            d_model=64,
+            n_heads=4,
+            n_audio_layers=1,
+            n_layers=6,
+            gla_chunk_size=8,
+            gla_local_window=8,
+            gla_local_every=3,
+            k4_gla_cross_every=3,
+            mert_dim=16,
+            use_rvq=False,
+            use_aligned_audio_fusion=True,
+            use_factored_step_input=True,
+            use_itgpt_aux_head_skip=True,
+            itgpt_aux_head_skip_dim=32,
+            use_mert_attack_sustain=True,
+            use_abs_pos=False,
+            prophetnet_horizons=1,
+            dropout_rate=0.0,
+            audio_dropout=0.0,
+            use_motif_v3_attention=True,
+            use_motif_v3_pointer_copy=True,
+            use_biaudio_encoder=True,
+            biaudio_layers=1,
+            use_causal_song_memory=True,
+            use_k4_equivariant_head=True,
+        )
+        model = models.build_selection_model(
+            config.SelectionExperimentConfig(
+                dataset=ds_cfg, model=mc, run=config.SelectionRunConfig()
+            )
+        ).eval()
+        assert isinstance(model, gla_model.K4StreamGlaSelectionModel)
+
+        b, seq_len, k_cap = 4, 16, 4
+        prev_tokens = torch.randint(0, constants.N_ARROW_CLASSES, (b, seq_len))
+        prev_tokens[:, 0] = constants.START_TOKEN_ID
+        aux_half = torch.randn(b // 2, seq_len, ds_cfg.aux_dim)
+        aux = torch.cat((aux_half, aux_half), dim=0)
+        aud_half = torch.randn(b // 2, seq_len, 2 * ds_cfg.audio_radius + 1, 16)
+        step_audio = torch.cat((aud_half, aud_half), dim=0)
+        vm_ones = torch.ones((b, seq_len), dtype=torch.bool)
+        cf = torch.randn(b, seq_len, k_cap, constants.MOTIF_V3_CAND_PLUS_DIM)
+        ct = torch.randint(0, constants.N_ARROW_CLASSES, (b, seq_len, k_cap, 4))
+        cv = torch.ones((b, seq_len, k_cap), dtype=torch.bool)
+
+        model.zero_grad(set_to_none=True)
+        out_full = model(
+            prev_tokens,
+            aux,
+            step_audio=step_audio,
+            valid_mask=vm_ones,
+            motif_cand_feats=cf,
+            motif_cand_targets=ct,
+            motif_cand_valid=cv,
+            rdrop_dedup_audio=False,
+        )
+        out_full["logits"].square().mean().backward()
+        grads_full = {
+            n: p.grad.detach().clone()
+            for n, p in model.named_parameters()
+            if p.grad is not None
+        }
+
+        model.zero_grad(set_to_none=True)
+        out_fast = model(
+            prev_tokens,
+            aux,
+            step_audio=step_audio,
+            valid_mask=None,
+            motif_cand_feats=cf,
+            motif_cand_targets=ct,
+            motif_cand_valid=cv,
+            rdrop_dedup_audio=True,
+        )
+        out_fast["logits"].square().mean().backward()
+
+        self.assertLess(
+            float((out_fast["logits"] - out_full["logits"]).abs().max().item()), 1e-5
+        )
+        for name, param in model.named_parameters():
+            if name in grads_full and param.grad is not None:
+                diff = float((param.grad - grads_full[name]).abs().max().item())
+                self.assertLess(diff, 1e-5, f"grad mismatch for {name}: {diff}")

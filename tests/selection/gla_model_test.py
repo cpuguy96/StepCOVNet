@@ -6,8 +6,9 @@ import copy
 import unittest
 
 import torch
+from torch.nn import functional as nn_func
 
-from stepcovnet.selection import gla_model
+from stepcovnet.selection import gla_model, models
 
 
 class ParallelGlaParityTest(unittest.TestCase):
@@ -172,6 +173,134 @@ class ParallelGlaParityTest(unittest.TestCase):
         ):
             assert pp.grad is not None and pr.grad is not None
             self.assertLess(float((pp.grad - pr.grad).abs().max().item()), 1e-5)
+
+    def test_fused_qkv_and_shared_inter_tril_parity(self) -> None:
+        torch.manual_seed(53)
+        gla = gla_model.ChunkedGatedLinearAttention(
+            d_model=48, n_heads=4, chunk_size=16, dropout=0.0
+        ).eval()
+        seq_len = 70
+        x = torch.randn(2, seq_len, 48, dtype=torch.float32)
+        n_chunks = (seq_len + 16 - 1) // 16
+        inter_tril = torch.tril(
+            torch.ones((n_chunks, n_chunks), dtype=torch.bool), diagonal=-1
+        )
+        with torch.no_grad():
+            y_inter = gla(x, inter_tril=inter_tril)
+            y_rec = gla.forward_recurrent(x)
+        self.assertLess(float((y_inter - y_rec).abs().max().item()), 1e-5)
+
+    def test_local_causal_attention_chunked_vs_dense_parity_and_grads(self) -> None:
+        torch.manual_seed(71)
+        w = 16
+        for seq_len, use_mask in ((96, False), (85, False), (85, True)):
+            with self.subTest(seq_len=seq_len, use_mask=use_mask):
+                attn = gla_model._LocalCausalAttention(
+                    64, 4, window_size=w, dropout=0.0
+                ).eval()
+                x_chunk = torch.randn(
+                    2, seq_len, 64, dtype=torch.float32, requires_grad=True
+                )
+                x_ref = x_chunk.detach().clone().requires_grad_(True)
+                valid_mask = None
+                if use_mask:
+                    valid_mask = torch.ones((2, seq_len), dtype=torch.bool)
+                    valid_mask[1, seq_len - 19 :] = False
+
+                y_chunk = attn(x_chunk, valid_mask=valid_mask)
+                # Explicit dense sliding-window reference matching O(L^2) attention.
+                b = int(x_ref.shape[0])
+                q, k, v = (
+                    attn.qkv(x_ref)
+                    .view(b, seq_len, 3, attn.n_heads, attn.head_dim)
+                    .permute(2, 0, 3, 1, 4)
+                )
+                idx = torch.arange(seq_len)
+                diff = idx[:, None] - idx[None, :]
+                keep = (diff >= 0) & (diff < w)
+                if valid_mask is not None:
+                    vm = valid_mask
+                    diag = torch.eye(seq_len, dtype=torch.bool).view(
+                        1, 1, seq_len, seq_len
+                    )
+                    dense_mask = (
+                        keep.view(1, 1, seq_len, seq_len) & vm.view(b, 1, 1, seq_len)
+                    ) | (diag & (~vm.view(b, 1, seq_len, 1)))
+                else:
+                    dense_mask = keep
+                out_ref = nn_func.scaled_dot_product_attention(
+                    q, k, v, attn_mask=dense_mask, dropout_p=0.0
+                )
+                y_ref = attn.out_drop(
+                    attn.out_proj(out_ref.transpose(1, 2).reshape(b, seq_len, 64))
+                )
+
+                self.assertTrue(torch.isfinite(y_chunk).all())
+                self.assertLess(float((y_chunk - y_ref).abs().max().item()), 1e-5)
+
+                attn_ref = copy.deepcopy(attn)
+                y_chunk.square().mean().backward()
+                # Re-run dense with cloned params for clean param-grad comparison.
+                q_r, k_r, v_r = (
+                    attn_ref.qkv(x_ref)
+                    .view(b, seq_len, 3, attn_ref.n_heads, attn_ref.head_dim)
+                    .permute(2, 0, 3, 1, 4)
+                )
+                y_ref2 = attn_ref.out_drop(
+                    attn_ref.out_proj(
+                        nn_func.scaled_dot_product_attention(
+                            q_r, k_r, v_r, attn_mask=dense_mask, dropout_p=0.0
+                        )
+                        .transpose(1, 2)
+                        .reshape(b, seq_len, 64)
+                    )
+                )
+                y_ref2.square().mean().backward()
+
+                assert x_chunk.grad is not None and x_ref.grad is not None
+                self.assertTrue(torch.isfinite(x_chunk.grad).all())
+                self.assertLess(
+                    float((x_chunk.grad - x_ref.grad).abs().max().item()), 1e-5
+                )
+                for (name, p_c), (_, p_r) in zip(
+                    attn.named_parameters(), attn_ref.named_parameters(), strict=True
+                ):
+                    assert p_c.grad is not None and p_r.grad is not None
+                    self.assertTrue(torch.isfinite(p_c.grad).all(), name)
+                    self.assertLess(
+                        float((p_c.grad - p_r.grad).abs().max().item()),
+                        1e-5,
+                        msg=f"Local causal grad mismatch on {name}",
+                    )
+
+    @unittest.skipUnless(
+        torch.cuda.is_available(), "CUDA required for head_dim pad test"
+    )
+    def test_cuda_sdpa_head_dim_20_pad_parity(self) -> None:
+        torch.manual_seed(83)
+        device = torch.device("cuda")
+        q_f32 = torch.randn(2, 4, 32, 20, device=device, dtype=torch.float32)
+        k_f32 = torch.randn(2, 4, 32, 20, device=device, dtype=torch.float32)
+        v_f32 = torch.randn(2, 4, 32, 20, device=device, dtype=torch.float32)
+        bias_f32 = torch.randn(1, 4, 32, 32, device=device, dtype=torch.float32) * 0.25
+        with torch.no_grad():
+            ref = nn_func.scaled_dot_product_attention(
+                q_f32, k_f32, v_f32, attn_mask=bias_f32, dropout_p=0.0
+            )
+            dtypes = [torch.float16]
+            if torch.cuda.is_bf16_supported():
+                dtypes.append(torch.bfloat16)
+            for dt, tol in ((d, 2e-3 if d == torch.float16 else 1e-2) for d in dtypes):
+                out = models._tpu_or_sdpa_attention(
+                    q_f32.to(dt),
+                    k_f32.to(dt),
+                    v_f32.to(dt),
+                    attn_mask=bias_f32.to(dt),
+                    dropout_p=0.0,
+                    training=False,
+                )
+                self.assertEqual(tuple(out.shape), (2, 4, 32, 20))
+                self.assertLess(float((out.float() - ref).abs().max().item()), tol)
 
 
 if __name__ == "__main__":

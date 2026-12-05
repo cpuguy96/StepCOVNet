@@ -2953,6 +2953,27 @@ def _tpu_or_sdpa_attention(
     """
     eff_drop = float(dropout_p) if training else 0.0
     if not runtime.is_tpu_device(q.device):
+        head_dim = int(q.shape[-1])
+        # CUDA Flash/MemEfficient SDPA rejects head_dim not divisible by 8 (e.g. d=20
+        # in 320d K4 streams) and silently falls back to slow O(L^2) MATH attention.
+        if (
+            q.device.type == "cuda"
+            and q.dtype in (torch.float16, torch.bfloat16)
+            and (head_dim % 8) != 0
+            and int(k.shape[-1]) == head_dim
+            and int(v.shape[-1]) == head_dim
+        ):
+            pad_d = 8 - (head_dim % 8)
+            out_pad = nn_func.scaled_dot_product_attention(
+                nn_func.pad(q, (0, pad_d)),
+                nn_func.pad(k, (0, pad_d)),
+                nn_func.pad(v, (0, pad_d)),
+                attn_mask=attn_mask,
+                dropout_p=eff_drop,
+                is_causal=bool(is_causal and attn_mask is None),
+                scale=1.0 / math.sqrt(float(head_dim)),
+            )
+            return out_pad[..., :head_dim]
         return nn_func.scaled_dot_product_attention(
             q,
             k,

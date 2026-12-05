@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **81** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **82** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261202-01](2026-12-02/JRN-20261202-01.md) | 2026-12-02 01:59:23 | fix | Treat perf-audit WARN & Ep 1 >180s stalls as blocking auto-fix triggers |
 | [JRN-20261201-12](2026-12-01/JRN-20261201-12.md) | 2026-12-01 16:47:39 | fix | Enforce universal pre-launch Evidence-ROI gate across all tiers (ban habit/filler runs and unverified folklore) |
 | [JRN-20261201-11](2026-12-01/JRN-20261201-11.md) | 2026-12-01 15:03:00 | fix | Audit training speed against hardware rooflines (MFU, H2D GB/ep, compile, supervised-token ratio) |
 | [JRN-20261201-10](2026-12-01/JRN-20261201-10.md) | 2026-12-01 14:23:00 | fix | Flag >15s single-module unit tests and enforce host CPU mutex during OOF sweeps |

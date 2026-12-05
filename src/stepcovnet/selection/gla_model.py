@@ -261,9 +261,14 @@ class ChunkedGatedLinearAttention(nn.Module):
         qkv_dtype: torch.dtype = torch.float32,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         b, seq_len, _ = x.shape
-        q = self.q_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
-        k = self.k_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
-        v = self.v_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        qkv_w = torch.cat(
+            (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), dim=0
+        )
+        q, k, v = (
+            nn_func.linear(x, qkv_w)
+            .view(b, seq_len, 3, self.n_heads, self.head_dim)
+            .permute(2, 0, 3, 1, 4)
+        )
         log_a = (
             nn_func.logsigmoid(self.g_proj(x).float())
             .view(b, seq_len, self.n_heads, self.head_dim)
@@ -387,6 +392,7 @@ class ChunkedGatedLinearAttention(nn.Module):
         x: torch.Tensor,
         *,
         valid_mask: torch.Tensor | None = None,
+        inter_tril: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Run chunked parallel intra-chunk + inter-chunk GLA forward."""
         _, seq_len, _ = x.shape
@@ -407,6 +413,7 @@ class ChunkedGatedLinearAttention(nn.Module):
             dev_type=dev_type,
             is_fp16=is_fp16,
             compute_dtype=compute_dtype,
+            inter_tril=inter_tril,
         )
         return self._finish_output(o, x)
 
@@ -425,6 +432,7 @@ def _chunked_gla_scan(
     dev_type: str,
     is_fp16: bool,
     compute_dtype: torch.dtype,
+    inter_tril: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Run midpoint-anchored chunked parallel GLA scan on ``(B, H_eff, L, D_h)``."""
     b = int(q.shape[0])
@@ -476,20 +484,30 @@ def _chunked_gla_scan(
         log_d_k = log_d.permute(0, 1, 3, 2)
         log_d_prev = nn_func.pad(log_d_k[:, :, :, :-1], (1, 0))
         diff = log_d_prev.unsqueeze(-1) - log_d_k.unsqueeze(-2)
-        inter_tril = torch.tril(
-            torch.ones((n_chunks, n_chunks), device=q.device, dtype=torch.bool),
-            diagonal=-1,
+        inter_mask = (
+            inter_tril
+            if inter_tril is not None
+            else torch.tril(
+                torch.ones((n_chunks, n_chunks), device=q.device, dtype=torch.bool),
+                diagonal=-1,
+            )
         )
         decay_mat = torch.where(
-            inter_tril, torch.exp(diff.clamp(min=-60.0, max=0.0)), 0.0
+            inter_mask, torch.exp(diff.clamp(min=-60.0, max=0.0)), 0.0
         )
         kv_p = kv_chunk.float().permute(0, 1, 3, 2, 4)
-        states = (
-            torch.matmul(decay_mat.to(compute_dtype), kv_p.to(compute_dtype))
-            .float()
-            .permute(0, 1, 3, 2, 4)
-        )
-        o_inter = torch.matmul(q_decay_f, states)
+        if compute_dtype == torch.bfloat16:
+            states_c = torch.matmul(
+                decay_mat.to(compute_dtype), kv_p.to(compute_dtype)
+            ).permute(0, 1, 3, 2, 4)
+            o_inter = torch.matmul(q_decay_f.to(compute_dtype), states_c).float()
+        else:
+            states = (
+                torch.matmul(decay_mat.to(compute_dtype), kv_p.to(compute_dtype))
+                .float()
+                .permute(0, 1, 3, 2, 4)
+            )
+            o_inter = torch.matmul(q_decay_f, states)
         return (o_intra.float() + o_inter).reshape(b, n_heads, n_chunks * c, head_dim)[
             :, :, :seq_len, :
         ]
@@ -558,6 +576,9 @@ def bidirectional_chunked_gla_forward(
 class _LocalCausalAttention(nn.Module):
     """Sliding-window causal multi-head self-attention."""
 
+    _win_mask: torch.Tensor
+    _win_self_mask: torch.Tensor
+
     def __init__(
         self,
         d_model: int,
@@ -579,6 +600,20 @@ class _LocalCausalAttention(nn.Module):
         self.qkv = nn.Linear(self.d_model, 3 * self.d_model, bias=False)
         self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
         self.out_drop = nn.Dropout(self.dropout)
+        w = self.window_size
+        qi = torch.arange(w)[:, None]
+        kj = torch.arange(2 * w)[None, :]
+        diff = w + qi - kj
+        self.register_buffer(
+            "_win_mask",
+            ((diff >= 0) & (diff < w)).view(1, 1, 1, w, 2 * w),
+            persistent=False,
+        )
+        self.register_buffer(
+            "_win_self_mask",
+            (diff == 0).view(1, 1, 1, w, 2 * w),
+            persistent=False,
+        )
 
     def forward(
         self,
@@ -594,27 +629,67 @@ class _LocalCausalAttention(nn.Module):
             .view(b, seq_len, 3, self.n_heads, self.head_dim)
             .permute(2, 0, 3, 1, 4)
         )
-        idx = torch.arange(seq_len, device=x.device)
-        diff = idx[:, None] - idx[None, :]
-        keep = (diff >= 0) & (diff < self.window_size)
-        if valid_mask is not None:
-            vm = valid_mask.to(torch.bool)
-            diag = torch.eye(seq_len, device=x.device, dtype=torch.bool).view(
-                1, 1, seq_len, seq_len
+        w = self.window_size
+        if seq_len > 2 * w:
+            pad_r = (w - (seq_len % w)) % w
+            padded_len = seq_len + pad_r
+            n_chunks = padded_len // w
+            q_pad = nn_func.pad(q, (0, 0, 0, pad_r)) if pad_r > 0 else q
+            q_c = q_pad.view(b, self.n_heads, n_chunks, w, self.head_dim)
+            k_w = nn_func.pad(k, (0, 0, w, pad_r)).unfold(2, 2 * w, w).transpose(-2, -1)
+            v_w = nn_func.pad(v, (0, 0, w, pad_r)).unfold(2, 2 * w, w).transpose(-2, -1)
+            key_pos = (torch.arange(n_chunks, device=x.device) * w)[
+                :, None
+            ] + torch.arange(2 * w, device=x.device)[None, :]
+            key_in_bounds = ((key_pos >= w) & (key_pos < (w + seq_len))).view(
+                1, 1, n_chunks, 1, 2 * w
             )
-            # Ensure padded query rows keep self-attention slot so softmax never NaNs.
-            attn_mask = (
-                keep.view(1, 1, seq_len, seq_len) & vm.view(b, 1, 1, seq_len)
-            ) | (diag & (~vm.view(b, 1, seq_len, 1)))
+            mask_c = self._win_mask & key_in_bounds
+            if valid_mask is not None:
+                vm_pad = nn_func.pad(valid_mask.to(torch.bool), (w, pad_r), value=False)
+                vm_k = vm_pad.unfold(1, 2 * w, w).view(b, 1, n_chunks, 1, 2 * w)
+                vm_q = vm_pad[:, w:].view(b, 1, n_chunks, w, 1)
+                mask_c = (mask_c & vm_k) | (self._win_self_mask & (~vm_q))
+            elif pad_r > 0:
+                q_in_bounds = (
+                    torch.arange(padded_len, device=x.device) < seq_len
+                ).view(1, 1, n_chunks, w, 1)
+                mask_c = mask_c | (self._win_self_mask & (~q_in_bounds))
+            scores = torch.matmul(q_c, k_w.transpose(-2, -1)) * (
+                float(self.head_dim) ** -0.5
+            )
+            scores = scores.float().masked_fill(~mask_c, -1e9)
+            probs = nn_func.softmax(scores, dim=-1).to(q.dtype)
+            if self.training and self.dropout > 0.0:
+                probs = nn_func.dropout(probs, p=self.dropout, training=True)
+            out = torch.matmul(probs, v_w).reshape(
+                b, self.n_heads, padded_len, self.head_dim
+            )
+            if pad_r > 0:
+                out = out[:, :, :seq_len, :]
         else:
-            attn_mask = keep
-        out = nn_func.scaled_dot_product_attention(
-            q,
-            k,
-            v,
-            attn_mask=attn_mask,
-            dropout_p=self.dropout if self.training else 0.0,
-        )
+            idx = torch.arange(seq_len, device=x.device)
+            diff = idx[:, None] - idx[None, :]
+            keep = (diff >= 0) & (diff < w)
+            if valid_mask is not None:
+                vm = valid_mask.to(torch.bool)
+                diag = torch.eye(seq_len, device=x.device, dtype=torch.bool).view(
+                    1, 1, seq_len, seq_len
+                )
+                # Ensure padded query rows keep self-attention slot so softmax never NaNs.
+                attn_mask = (
+                    keep.view(1, 1, seq_len, seq_len) & vm.view(b, 1, 1, seq_len)
+                ) | (diag & (~vm.view(b, 1, seq_len, 1)))
+            else:
+                attn_mask = keep
+            out = models._tpu_or_sdpa_attention(
+                q,
+                k,
+                v,
+                attn_mask=attn_mask,
+                dropout_p=self.dropout,
+                training=self.training,
+            )
         out_flat = out.transpose(1, 2).reshape(b, seq_len, self.d_model)
         return self.out_drop(self.out_proj(out_flat))
 
@@ -687,12 +762,19 @@ class _CausalHybridBlock(nn.Module):
         cond: torch.Tensor | None = None,
         *,
         valid_mask: torch.Tensor | None = None,
+        inter_tril: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Apply pre-norm FiLM + causal mixer + pre-norm FiLM + FFN."""
         h_in = (
             self.film1(x, cond) if (self.film1 is not None and cond is not None) else x
         )
-        x = x + self.mixer(self.norm1(h_in), valid_mask=valid_mask)
+        if isinstance(self.mixer, ChunkedGatedLinearAttention):
+            mix = self.mixer(
+                self.norm1(h_in), valid_mask=valid_mask, inter_tril=inter_tril
+            )
+        else:
+            mix = self.mixer(self.norm1(h_in), valid_mask=valid_mask)
+        x = x + mix
         h_ff = (
             self.film2(x, cond) if (self.film2 is not None and cond is not None) else x
         )
@@ -872,6 +954,7 @@ class _K4HybridBlock(nn.Module):
         cond: torch.Tensor | None = None,
         *,
         valid_mask: torch.Tensor | None = None,
+        inter_tril: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Transform ``(B, L, 4, D_g)`` equivariantly and causally."""
         b, seq_len, n_g, d_g = x.shape
@@ -886,11 +969,11 @@ class _K4HybridBlock(nn.Module):
             if valid_mask is not None
             else None
         )
-        mix = (
-            self.mixer(h_flat, valid_mask=vm_flat)
-            .view(b, n_g, seq_len, d_g)
-            .transpose(1, 2)
-        )
+        if isinstance(self.mixer, ChunkedGatedLinearAttention):
+            mix_flat = self.mixer(h_flat, valid_mask=vm_flat, inter_tril=inter_tril)
+        else:
+            mix_flat = self.mixer(h_flat, valid_mask=vm_flat)
+        mix = mix_flat.view(b, n_g, seq_len, d_g).transpose(1, 2)
         x = x + mix
         h_ff = (
             self.film2(x, cond) if (self.film2 is not None and cond is not None) else x
@@ -1556,8 +1639,31 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
             h = h + audio_delta
 
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
+        shared_inter_tril: torch.Tensor | None = None
+        if seq_len > 0:
+            gla_chunks = [
+                block.mixer.chunk_size
+                for block in self.layers
+                if isinstance(block.mixer, ChunkedGatedLinearAttention)
+            ]
+            if gla_chunks:
+                c = gla_chunks[0]
+                n_chunks = (seq_len + c - 1) // c
+                shared_inter_tril = torch.tril(
+                    torch.ones((n_chunks, n_chunks), device=h.device, dtype=torch.bool),
+                    diagonal=-1,
+                )
         for block in self.layers:
-            h = block(h, aux_cond, valid_mask=valid_mask)
+            if (
+                shared_inter_tril is not None
+                and isinstance(block.mixer, ChunkedGatedLinearAttention)
+                and block.mixer.chunk_size == gla_chunks[0]
+            ):
+                h = block(
+                    h, aux_cond, valid_mask=valid_mask, inter_tril=shared_inter_tril
+                )
+            else:
+                h = block(h, aux_cond, valid_mask=valid_mask)
 
         bi_delta, b_ctx_mem = self._compute_biaudio_fusion(
             aux,
@@ -2011,31 +2117,76 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         if audio_delta is not None:
             h = h + audio_delta.unsqueeze(-2)
 
-        audio_kv_streams: torch.Tensor | None = None
-        mem_mask_streams: torch.Tensor | None = None
+        audio_kv: torch.Tensor | None = None
+        mem_mask: torch.Tensor | None = None
+        shared_rel_buckets: torch.Tensor | None = None
         if (
             self.cross_audio_proj is not None
             and audio_ctx is not None
             and len(self.cross_layers) > 0
         ):
-            audio_kv = self.cross_audio_proj(audio_ctx.to(h.dtype))
-            audio_kv_streams = audio_kv.repeat_interleave(4, dim=0)
-            mem_mask: torch.Tensor | None = None
+            if rdrop_dedup_audio and b > 1 and b % 2 == 0:
+                half = b // 2
+                audio_kv_half = self.cross_audio_proj(audio_ctx[:half].to(h.dtype))
+                audio_kv_t = torch.cat((audio_kv_half, audio_kv_half), dim=0)
+            else:
+                audio_kv_t = self.cross_audio_proj(audio_ctx.to(h.dtype))
+            audio_kv = audio_kv_t
             if audio_valid_mask is not None:
                 mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
             elif valid_mask is not None:
                 mem_mask = valid_mask[:, None, None, :].to(torch.bool)
-            mem_mask_streams = (
-                mem_mask.repeat_interleave(4, dim=0) if mem_mask is not None else None
-            )
+
+            kv_len = int(audio_kv_t.shape[1])
+            first_cross = self.cross_layers[0]
+            if (
+                getattr(first_cross, "rel_pos_bias", None) is not None
+                and seq_len > 0
+                and kv_len > 0
+            ):
+                q_pos = torch.arange(seq_len, device=h.device)
+                k_pos = torch.arange(kv_len, device=h.device)
+                shared_rel_buckets = models._t5_relative_position_bucket(
+                    k_pos[None, :] - q_pos[:, None],
+                    num_buckets=int(first_cross.num_buckets),  # type: ignore[arg-type]
+                    max_distance=int(first_cross.max_distance),  # type: ignore[arg-type]
+                )
+
+        shared_inter_tril: torch.Tensor | None = None
+        gla_chunk_ref: int | None = None
+        if seq_len > 0:
+            for block in self.layers:
+                if isinstance(block.mixer, ChunkedGatedLinearAttention):
+                    gla_chunk_ref = block.mixer.chunk_size
+                    n_chunks = (seq_len + gla_chunk_ref - 1) // gla_chunk_ref
+                    shared_inter_tril = torch.tril(
+                        torch.ones(
+                            (n_chunks, n_chunks), device=h.device, dtype=torch.bool
+                        ),
+                        diagonal=-1,
+                    )
+                    break
 
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
         for li, block in enumerate(self.layers):
-            h = block(h, aux_cond, valid_mask=valid_mask)
+            if (
+                shared_inter_tril is not None
+                and isinstance(block.mixer, ChunkedGatedLinearAttention)
+                and block.mixer.chunk_size == gla_chunk_ref
+            ):
+                h = block(
+                    h, aux_cond, valid_mask=valid_mask, inter_tril=shared_inter_tril
+                )
+            else:
+                h = block(h, aux_cond, valid_mask=valid_mask)
             cross_idx = self._layer_to_cross_idx.get(li)
-            if cross_idx is not None and audio_kv_streams is not None:
+            if cross_idx is not None and audio_kv is not None:
                 h = self.cross_layers[cross_idx](
-                    h, audio_kv_streams, memory_mask=mem_mask_streams
+                    h,
+                    audio_kv,
+                    memory_mask=mem_mask,
+                    rdrop_dedup_audio=rdrop_dedup_audio,
+                    rel_buckets=shared_rel_buckets,
                 )
 
         bi_delta, b_ctx_mem = self._compute_biaudio_fusion(
