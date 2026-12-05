@@ -3807,39 +3807,88 @@ def _apply_short_hold_chain_guard(
     return out
 
 
-DEFAULT_PAD_NOTE_KIND_TARGETS: dict[str, tuple[float, float]] = {
-    "beginner": (0.0, 0.025),
-    "easy": (0.035, 0.035),
-    "medium": (0.055, 0.045),
-    "hard": (0.075, 0.050),
-    "challenge": (0.075, 0.060),
+DEFAULT_PAD_NOTE_KIND_BANDS: dict[
+    str, tuple[tuple[float, float], tuple[float, float]]
+] = {
+    "beginner": ((0.0, 0.010), (0.010, 0.040)),
+    "easy": ((0.015, 0.045), (0.015, 0.050)),
+    "medium": ((0.035, 0.080), (0.030, 0.065)),
+    "hard": ((0.045, 0.095), (0.035, 0.075)),
+    "challenge": ((0.025, 0.085), (0.040, 0.085)),
 }
-
-
-def resolve_pad_note_kind_targets(difficulty: str) -> tuple[float, float]:
-    """Return target ``(hold_start_rate, jump_rate)`` for a PAD ``difficulty``."""
-    return DEFAULT_PAD_NOTE_KIND_TARGETS.get(
-        str(difficulty).strip().lower(), (0.065, 0.050)
-    )
-
-
+DEFAULT_PAD_HOLD_TAP_CAPS: dict[str, int] = {
+    "beginner": 1,
+    "easy": 1,
+    "medium": 2,
+    "hard": 3,
+    "challenge": 3,
+}
 _PURE_JUMP_CLASS: np.ndarray = constants.IS_JUMP_CLASS & ~constants.IS_HOLD_START_CLASS
+_SINGLE_HOLD_START_CLASS: np.ndarray = (
+    constants.IS_HOLD_START_CLASS
+    & ~constants.IS_JUMP_CLASS
+    & ~constants.IS_HOLD_END_CLASS
+)
+
+
+def resolve_pad_rate_control_spec(
+    difficulty: str,
+) -> tuple[tuple[float, float], tuple[float, float], int]:
+    """Return ``((hold_min, hold_max), (jump_min, jump_max), tap_cap)``."""
+    key = str(difficulty).strip().lower()
+    hold_band, jump_band = DEFAULT_PAD_NOTE_KIND_BANDS.get(
+        key, ((0.030, 0.085), (0.035, 0.075))
+    )
+    tap_cap = DEFAULT_PAD_HOLD_TAP_CAPS.get(key, 3)
+    return hold_band, jump_band, tap_cap
 
 
 @dataclasses.dataclass
 class _NoteKindRateController:
-    """Bounded proportional controller countering autoregressive 0-hold/0-jump lock-in."""
+    """Deadband note-kind rate controller and active-hold tap-cap release guard."""
 
-    target_hold_rate: float
-    target_jump_rate: float
-    gain: float = 30.0
+    hold_min: float
+    hold_max: float
+    jump_min: float
+    jump_max: float
+    max_taps_while_held: int = 2
+    gain: float = 80.0
     prior_steps: float = 25.0
     min_bias: float = -1.5
-    max_bias: float = 2.0
-    min_hold_gap_beats: float = 0.5
+    max_bias: float = 2.5
+    min_hold_gap_beats: float = 0.75
+    min_raw_hold_prob: float = 0.005
+    min_raw_jump_prob: float = 0.005
     steps: int = 0
     n_holds: int = 0
     n_jumps: int = 0
+    active_holds: np.ndarray = dataclasses.field(
+        default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=bool)
+    )
+    taps_while_held: np.ndarray = dataclasses.field(
+        default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=np.int32)
+    )
+
+    @classmethod
+    def for_difficulty(cls, difficulty: str) -> _NoteKindRateController:
+        """Construct a controller configured for ``difficulty``."""
+        (h_min, h_max), (j_min, j_max), tap_cap = resolve_pad_rate_control_spec(
+            difficulty
+        )
+        return cls(
+            hold_min=h_min,
+            hold_max=h_max,
+            jump_min=j_min,
+            jump_max=j_max,
+            max_taps_while_held=tap_cap,
+        )
+
+    def _deadband_delta(self, rate: float, lo: float, hi: float) -> float:
+        if lo > 0.0 and rate < lo:
+            return float(np.clip((lo - rate) * self.gain, 0.0, self.max_bias))
+        if rate > hi:
+            return float(np.clip((hi - rate) * self.gain, self.min_bias, 0.0))
+        return 0.0
 
     def apply(
         self,
@@ -3848,57 +3897,87 @@ class _NoteKindRateController:
         holding: np.ndarray,
         delta_beat_next: float,
     ) -> np.ndarray:
-        """Apply bounded hold-start and jump logit adjustments at one decoding step."""
+        """Apply deadband hold/jump logit adjustments and active-hold release pressure."""
         denom = float(self.steps) + self.prior_steps
-        h_rate = (
-            float(self.n_holds) + self.prior_steps * self.target_hold_rate * 0.5
-        ) / denom
-        j_rate = (
-            float(self.n_jumps) + self.prior_steps * self.target_jump_rate * 0.5
-        ) / denom
-        h_delta = (
-            float(
-                np.clip(
-                    (self.target_hold_rate - h_rate) * self.gain,
-                    self.min_bias,
-                    self.max_bias,
-                )
-            )
-            if self.target_hold_rate > 0.0
-            else 0.0
-        )
-        j_delta = (
-            float(
-                np.clip(
-                    (self.target_jump_rate - j_rate) * self.gain,
-                    self.min_bias,
-                    self.max_bias,
-                )
-            )
-            if self.target_jump_rate > 0.0
-            else 0.0
-        )
+        h_rate = (float(self.n_holds) + self.prior_steps * self.hold_min * 0.5) / denom
+        j_rate = (float(self.n_jumps) + self.prior_steps * self.jump_min * 0.5) / denom
+        h_delta = self._deadband_delta(h_rate, self.hold_min, self.hold_max)
+        j_delta = self._deadband_delta(j_rate, self.jump_min, self.jump_max)
+
         if h_delta > 0.0 and (
             float(np.sum(holding)) > 0.5
             or float(delta_beat_next) < self.min_hold_gap_beats
         ):
             h_delta = 0.0
-        if h_delta == 0.0 and j_delta == 0.0:
+
+        if h_delta > 0.0 or j_delta > 0.0:
+            finite = logits > -1e8
+            if np.any(finite):
+                scaled = np.where(finite, logits.astype(np.float64), -np.inf)
+                scaled -= float(np.max(scaled[finite]))
+                raw_probs = np.exp(scaled)
+                raw_total = float(raw_probs.sum())
+                if np.isfinite(raw_total) and raw_total > 0.0:
+                    raw_probs /= raw_total
+                    if (
+                        h_delta > 0.0
+                        and float(raw_probs[constants.IS_HOLD_START_CLASS].sum())
+                        < self.min_raw_hold_prob
+                    ):
+                        h_delta = 0.0
+                    if (
+                        j_delta > 0.0
+                        and float(raw_probs[constants.IS_JUMP_CLASS].sum())
+                        < self.min_raw_jump_prob
+                    ):
+                        j_delta = 0.0
+
+        overheld_panels = [
+            p
+            for p in range(constants.N_PANELS)
+            if holding[p] > 0.5
+            and int(self.taps_while_held[p]) >= self.max_taps_while_held
+        ]
+        if h_delta == 0.0 and j_delta == 0.0 and not overheld_panels:
             return logits
+
         out = logits.copy()
-        if h_delta != 0.0:
+        if h_delta > 0.0:
+            out[_SINGLE_HOLD_START_CLASS] += h_delta
+        elif h_delta < 0.0:
             out[constants.IS_HOLD_START_CLASS] += h_delta
         if j_delta != 0.0:
             out[_PURE_JUMP_CLASS] += j_delta
+        for p in overheld_panels:
+            not_release = constants.ARROW_TO_DIGITS[:, p] != 3
+            pen = (
+                20.0 if int(self.taps_while_held[p]) > self.max_taps_while_held else 4.0
+            )
+            out[not_release] -= pen
         return out
 
     def update(self, code: int) -> None:
-        """Advance step, hold-start, and jump counters from emitted ``code``."""
+        """Advance step, note-kind, and taps-while-held counters from ``code``."""
         self.steps += 1
         if constants.IS_HOLD_START_CLASS[code]:
             self.n_holds += 1
         if constants.IS_JUMP_CLASS[code]:
             self.n_jumps += 1
+        digits = constants.ARROW_TO_DIGITS[int(code)]
+        for p in range(constants.N_PANELS):
+            if int(digits[p]) == 3:
+                self.active_holds[p] = False
+                self.taps_while_held[p] = 0
+        if bool(np.any(self.active_holds)) and bool(
+            np.any((digits == 1) | (digits == 2))
+        ):
+            for p in range(constants.N_PANELS):
+                if bool(self.active_holds[p]):
+                    self.taps_while_held[p] += 1
+        for p in range(constants.N_PANELS):
+            if int(digits[p]) == 2:
+                self.active_holds[p] = True
+                self.taps_while_held[p] = 0
 
 
 def _finalize_step_choice(
@@ -4731,7 +4810,7 @@ def generate_chart_ensemble_autoregressive(
     ]
     rng = np.random.default_rng(int(seed))
     rate_ctrl = (
-        _NoteKindRateController(*resolve_pad_note_kind_targets(ref_chart.difficulty))
+        _NoteKindRateController.for_difficulty(ref_chart.difficulty)
         if (note_kind_rate_control and not greedy)
         else None
     )
@@ -4893,7 +4972,7 @@ def _prepare_freerun_chart_state(
         ),
         ddcl_future_rhythm=ddcl_fr,
         rate_ctrl=(
-            _NoteKindRateController(*resolve_pad_note_kind_targets(chart.difficulty))
+            _NoteKindRateController.for_difficulty(chart.difficulty)
             if note_kind_rate_control
             else None
         ),
