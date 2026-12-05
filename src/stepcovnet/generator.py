@@ -568,6 +568,10 @@ def _unpack_selection_arrow_ensemble(
 
 def _is_itgpt_placement_model(model: Any) -> bool:
     """Return True if ``model`` is a beat-slot Stage-1 placement model."""
+    if isinstance(model, beat_tracking.OnsetEnsembleModelWrapper):
+        return bool(model.models) and all(
+            _is_itgpt_placement_model(member) for member in model.models
+        )
     return (
         callable(getattr(model, "forward_logits", None))
         and hasattr(model, "audio_feature_type")
@@ -580,12 +584,15 @@ def _is_itgpt_placement_model(model: Any) -> bool:
 
 
 def _model_device(model: Any) -> torch.device:
-    sel_ens = _unpack_selection_arrow_ensemble(model)
-    if sel_ens is not None and sel_ens.members:
-        target_model: Any = sel_ens.members[0].model
+    if isinstance(model, beat_tracking.OnsetEnsembleModelWrapper):
+        target_model: Any = model.models[0] if model.models else model
     else:
-        sel_pair = _unpack_selection_arrow_model(model)
-        target_model = sel_pair[0] if sel_pair is not None else model
+        sel_ens = _unpack_selection_arrow_ensemble(model)
+        if sel_ens is not None and sel_ens.members:
+            target_model = sel_ens.members[0].model
+        else:
+            sel_pair = _unpack_selection_arrow_model(model)
+            target_model = sel_pair[0] if sel_pair is not None else model
     if isinstance(target_model, torch.nn.Module):
         param = next(target_model.parameters(), None)
         if param is not None:
@@ -771,6 +778,7 @@ def _predict_selection_arrows_for_onsets(
     hold_start_bias: float,
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
+    crossover_penalty: float = 0.0,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 autoregressive decoding and format note rows.
@@ -793,6 +801,9 @@ def _predict_selection_arrows_for_onsets(
             ``top_p`` truncation during stochastic sampling.
         hold_start_bias: Additive logit bias applied to legal hold-start classes.
         repetition_penalty_base: N-gram repetition penalty base.
+        note_kind_rate_control: Apply bounded hold/jump rate control when True.
+        crossover_penalty: Optional additive logit penalty on
+            crossover-completing single steps.
         seed: Sampling RNG seed.
 
     Returns:
@@ -820,6 +831,7 @@ def _predict_selection_arrows_for_onsets(
         hold_start_bias=hold_start_bias,
         enforce_validity=True,
         repetition_penalty_base=repetition_penalty_base,
+        crossover_penalty=crossover_penalty,
         note_kind_rate_control=note_kind_rate_control,
         seed=seed,
     )
@@ -844,6 +856,7 @@ def _predict_selection_ensemble_arrows_for_onsets(
     hold_start_bias: float,
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
+    crossover_penalty: float = 0.0,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 ensemble autoregressive decoding and format note rows."""
@@ -874,6 +887,7 @@ def _predict_selection_ensemble_arrows_for_onsets(
         hold_start_bias=hold_start_bias,
         enforce_validity=True,
         repetition_penalty_base=repetition_penalty_base,
+        crossover_penalty=crossover_penalty,
         note_kind_rate_control=note_kind_rate_control,
         seed=seed,
     )
@@ -913,6 +927,7 @@ def _predict_notes_for_onsets(
     selection_hold_bias: float,
     selection_rep_penalty: float,
     selection_rate_control: bool,
+    selection_crossover_penalty: float = 0.0,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
@@ -935,6 +950,7 @@ def _predict_notes_for_onsets(
             hold_start_bias=selection_hold_bias,
             repetition_penalty_base=selection_rep_penalty,
             note_kind_rate_control=selection_rate_control,
+            crossover_penalty=selection_crossover_penalty,
             seed=seed,
         )
     assert sel_pair is not None
@@ -956,6 +972,7 @@ def _predict_notes_for_onsets(
         hold_start_bias=selection_hold_bias,
         repetition_penalty_base=selection_rep_penalty,
         note_kind_rate_control=selection_rate_control,
+        crossover_penalty=selection_crossover_penalty,
         seed=seed,
     )
 
@@ -984,6 +1001,7 @@ def generate_output_data(
     selection_hold_bias: float = 0.0,
     selection_rep_penalty: float = 1.07,
     selection_rate_control: bool = True,
+    selection_crossover_penalty: float = 0.0,
     seed: int = 42,
 ) -> OutputData:
     """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
@@ -997,7 +1015,8 @@ def generate_output_data(
         song_title: Song title written into the output header. Optional; when
             empty, uses the embedded audio title tag or audio filename stem.
         bpm: Optional song BPM; derived from the tracked beat grid when omitted.
-        onset_model: Trained PyTorch ITGPT placement model.
+        onset_model: Trained PyTorch ITGPT placement model or
+            :class:`stepcovnet.beat_tracking.OnsetEnsembleModelWrapper`.
         arrow_model: Loaded Stage-2 selection wrapper, ``(model, config)``
             pair, or :class:`SelectionEnsembleArrowModelWrapper`.
         use_post_processing: Deprecated legacy parameter retained for CLI
@@ -1031,6 +1050,9 @@ def generate_output_data(
         selection_rate_control: When True and ``selection_greedy=False``, apply
             bounded difficulty-conditioned proportional control over hold-start
             and jump rates to avoid zero-hold/zero-jump style lock-in.
+        selection_crossover_penalty: Optional additive logit penalty on
+            crossover-completing single steps during Stage-2 decoding
+            (``0.0`` keeps default ITG-tech footwork).
         seed: Sampling seed for Stage-2 selection decoding.
 
     Returns:
@@ -1128,6 +1150,7 @@ def generate_output_data(
                 selection_hold_bias=selection_hold_bias,
                 selection_rep_penalty=selection_rep_penalty,
                 selection_rate_control=selection_rate_control,
+                selection_crossover_penalty=selection_crossover_penalty,
                 seed=int(seed) + p_idx,
             )
 
@@ -1206,6 +1229,7 @@ def generate_output_data(
         selection_hold_bias=selection_hold_bias,
         selection_rep_penalty=selection_rep_penalty,
         selection_rate_control=selection_rate_control,
+        selection_crossover_penalty=selection_crossover_penalty,
         seed=int(seed),
     )
 

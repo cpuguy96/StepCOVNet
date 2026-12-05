@@ -2096,6 +2096,141 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             out_c = beat_tracking.snap_beats_to_onsets(g_128, "c.ogg")
         self.assertAlmostEqual(out_c.bpm, 128.0, places=1)
 
+    def test_onset_ensemble_blends_slots_once_and_gates_spectral48(self) -> None:
+        self.assertEqual(
+            beat_tracking.normalize_onset_weights(3, None), (1.0 / 3.0,) * 3
+        )
+        self.assertEqual(
+            beat_tracking.normalize_onset_weights(2, [3.0, 1.0]), (0.75, 0.25)
+        )
+        for bad_n, bad_w in [
+            (0, None),
+            (2, [1.0]),
+            (2, [-0.1, 1.0]),
+            (2, [0.0, 0.0]),
+            (2, [float("nan"), 1.0]),
+        ]:
+            with self.assertRaises(ValueError):
+                beat_tracking.normalize_onset_weights(bad_n, bad_w)
+
+        with self.assertRaises(ValueError):
+            beat_tracking.load_onset_models_auto([], device="cpu")
+        with self.assertRaises(ValueError):
+            beat_tracking.load_onset_models_auto(["missing_ckpt.pt"], device="cpu")
+
+        m_tr = types.SimpleNamespace(
+            n_frames_per_beat=24,
+            max_beats=64,
+            use_transient_stream=True,
+            transient_stem=types.SimpleNamespace(transient_dim=32),
+        )
+        m_base = types.SimpleNamespace(
+            n_frames_per_beat=16,
+            max_beats=48,
+            use_transient_stream=False,
+            transient_stem=None,
+        )
+        with (
+            mock.patch.object(beat_tracking, "is_itgpt_checkpoint", return_value=True),
+            mock.patch.object(
+                beat_tracking.itgpt_trainers,
+                "load_placement_model",
+                side_effect=[m_tr, m_tr, m_base],
+            ),
+        ):
+            single = beat_tracking.load_onset_models_auto(["a.pt"], device="cpu")
+            self.assertIs(single, m_tr)
+            ens = beat_tracking.load_onset_models_auto(
+                ["a.pt", "b.pt"], weights=[3.0, 1.0], device="cpu"
+            )
+        self.assertIsInstance(ens, beat_tracking.OnsetEnsembleModelWrapper)
+        self.assertEqual(ens.weights, (0.75, 0.25))
+        self.assertTrue(beat_tracking._needs_spectral48_transient(ens))
+
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]),
+            downbeat_times=np.array([0.0, 2.0]),
+            bpm=120.0,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
+        fake_mert = np.ones((400, 16), dtype=np.float32)
+        fake_tr = np.full((8, 48, 32), 2.0, dtype=np.float32)
+        calls: list[tuple[object, tuple[int, ...], bool]] = []
+
+        def _fake_predict(model, synth_chart, **_kwargs) -> np.ndarray:
+            calls.append(
+                (
+                    model,
+                    tuple(synth_chart.beat_audio.shape),
+                    synth_chart.transient_features is not None,
+                )
+            )
+            probs = np.zeros((synth_chart.n_beats, 48), dtype=np.float32)
+            if model is m_tr:
+                probs[1, 0] = 0.80  # 0.75*0.80 + 0.25*0.40 = 0.70 >= 0.5
+                probs[2, 0] = 0.20  # 0.75*0.20 + 0.25*0.80 = 0.35 < 0.5
+            else:
+                probs[1, 0] = 0.40
+                probs[2, 0] = 0.80
+            return probs
+
+        with (
+            mock.patch.object(
+                beat_tracking, "estimate_beats", return_value=grid
+            ) as mock_eb,
+            mock.patch.object(
+                beat_tracking,
+                "_load_or_extract_mert_for_audio",
+                return_value=fake_mert,
+            ) as mock_mert,
+            mock.patch.object(
+                beat_tracking.spectral48,
+                "compute_beat_synced_spectral48_features",
+                return_value=fake_tr,
+            ) as mock_spec,
+            mock.patch.object(
+                beat_tracking.itgpt_eval,
+                "predict_chart_slots",
+                side_effect=_fake_predict,
+            ),
+        ):
+            onsets, out_grid = beat_tracking.predict_itgpt_onsets_from_audio(
+                "ens_test.ogg",
+                ens,
+                threshold=0.5,
+                device="cpu",
+                filter_silence=False,
+            )
+            self.assertEqual(mock_eb.call_count, 1)
+            self.assertEqual(mock_mert.call_count, 1)
+            self.assertEqual(mock_spec.call_count, 1)
+            self.assertIs(out_grid, grid)
+            np.testing.assert_allclose(onsets, [0.5])
+            self.assertEqual(
+                calls,
+                [
+                    (m_tr, (8, 24, 16), True),
+                    (m_base, (8, 16, 16), False),
+                ],
+            )
+
+            mock_eb.reset_mock()
+            mock_mert.reset_mock()
+            mock_spec.reset_mock()
+            pack_onsets, _ = beat_tracking.predict_itgpt_pack_from_audio(
+                "ens_test.ogg",
+                ens,
+                difficulties=beat_tracking.DEFAULT_DIFFICULTY_PACK[:2],
+                threshold=0.5,
+                device="cpu",
+                filter_silence=False,
+            )
+            self.assertEqual(mock_eb.call_count, 1)
+            self.assertEqual(mock_mert.call_count, 1)
+            self.assertEqual(mock_spec.call_count, 1)
+            for diff_name in ("Beginner", "Easy"):
+                np.testing.assert_allclose(pack_onsets[diff_name], [0.5])
+
 
 if __name__ == "__main__":
     unittest.main()

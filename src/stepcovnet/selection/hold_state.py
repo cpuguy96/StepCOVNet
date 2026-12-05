@@ -450,6 +450,22 @@ def _is_fast_jack_repeat(
     return False
 
 
+def is_crossed_stance(state: FootStanceState) -> bool:
+    """Return True when the left foot rests strictly right of the right foot.
+
+    Args:
+        state: Causal 2-foot stance state.
+
+    Returns:
+        True iff both feet have known panels and ``x(L) > x(R)``.
+    """
+    return (
+        state.foot_l_panel is not None
+        and state.foot_r_panel is not None
+        and _PANEL_X[int(state.foot_l_panel)] > _PANEL_X[int(state.foot_r_panel)]
+    )
+
+
 def foot_stance_features(state: FootStanceState) -> np.ndarray:
     """Encode a causal :class:`FootStanceState` into a 15-dim float32 vector.
 
@@ -481,11 +497,7 @@ def foot_stance_features(state: FootStanceState) -> np.ndarray:
     if state.foot_r_panel is not None:
         out[7 + int(state.foot_r_panel)] = 1.0
 
-    if (
-        state.foot_l_panel is not None
-        and state.foot_r_panel is not None
-        and _PANEL_X[int(state.foot_l_panel)] > _PANEL_X[int(state.foot_r_panel)]
-    ):
+    if is_crossed_stance(state):
         out[11] = 1.0
 
     du_clipped = min(float(max(0, state.consec_du_count)), _MAX_DU_STREAK)

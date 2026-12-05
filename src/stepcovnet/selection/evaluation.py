@@ -3829,6 +3829,72 @@ _SINGLE_HOLD_START_CLASS: np.ndarray = (
     & ~constants.IS_JUMP_CLASS
     & ~constants.IS_HOLD_END_CLASS
 )
+_PRESS_DIGITS_MASK: np.ndarray = (constants.ARROW_TO_DIGITS == 1) | (
+    constants.ARROW_TO_DIGITS == 2
+)
+_SINGLE_PRESS_MASK: np.ndarray = np.sum(_PRESS_DIGITS_MASK, axis=-1) == 1
+_SINGLE_PRESS_CODES: np.ndarray = np.flatnonzero(_SINGLE_PRESS_MASK)
+_SINGLE_PRESS_CODES_BY_PANEL: tuple[np.ndarray, ...] = tuple(
+    np.flatnonzero(_SINGLE_PRESS_MASK & _PRESS_DIGITS_MASK[:, p])
+    for p in range(constants.N_PANELS)
+)
+_SINGLE_TAP_CODE_BY_PANEL: tuple[int, ...] = (64, 16, 4, 1)
+
+
+def _apply_crossover_penalty(
+    logits: np.ndarray,
+    foot_state: hold_state.FootStanceState,
+    *,
+    penalty: float = 0.0,
+    step_beat: float | None = None,
+    step_time_sec: float | None = None,
+) -> np.ndarray:
+    """Subtract ``penalty`` from single-panel presses resulting in a crossed stance.
+
+    Evaluates causal next-foot placement via
+    :func:`stepcovnet.selection.hold_state.update_foot_stance_state` and
+    penalizes single-panel actions (taps or hold-starts, including simultaneous
+    hold releases) where ``x(L) > x(R)`` after the step.
+
+    Args:
+        logits: 1D float32 logit array of shape ``(256,)``.
+        foot_state: Causal 2-foot stance prior to the current step.
+        penalty: Non-negative additive logit penalty (``<= 0`` disables).
+        step_beat: Optional beat position of the current step for jack checks.
+        step_time_sec: Optional timestamp in seconds of the current step.
+
+    Returns:
+        Penalized copy of ``logits``, or ``logits`` unchanged when inactive or
+        when no single-panel action induces a crossed stance.
+    """
+    if penalty <= 0.0:
+        return logits
+    penalized_codes: list[int] = []
+    if not foot_state.held_owner:
+        for panel in range(constants.N_PANELS):
+            nxt = hold_state.update_foot_stance_state(
+                foot_state,
+                _SINGLE_TAP_CODE_BY_PANEL[panel],
+                step_beat,
+                step_time_sec,
+            )
+            if hold_state.is_crossed_stance(nxt):
+                penalized_codes.extend(_SINGLE_PRESS_CODES_BY_PANEL[panel].tolist())
+    else:
+        for code_i in _SINGLE_PRESS_CODES.tolist():
+            nxt = hold_state.update_foot_stance_state(
+                foot_state,
+                code_i,
+                step_beat,
+                step_time_sec,
+            )
+            if hold_state.is_crossed_stance(nxt):
+                penalized_codes.append(code_i)
+    if not penalized_codes:
+        return logits
+    out = logits.copy()
+    out[penalized_codes] -= float(penalty)
+    return out
 
 
 def resolve_pad_rate_control_spec(
@@ -3997,8 +4063,11 @@ def _finalize_step_choice(
     beats: np.ndarray | None = None,
     t_idx: int = 0,
     hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    foot_state: hold_state.FootStanceState | None = None,
+    times_sec: np.ndarray | None = None,
+    crossover_penalty: float = 0.0,
 ) -> int:
-    """Apply repetition penalty, hold guards, legality mask, and sample one token."""
+    """Apply repetition penalty, hold guards, crossover penalty, legality mask, and sample one token."""
     logits_v = _apply_itgpt_repetition_penalty(
         raw_logits, generated, base=repetition_penalty_base
     )
@@ -4013,6 +4082,24 @@ def _finalize_step_choice(
         holding,
         penalty=hold_chain_penalty,
     )
+    if crossover_penalty > 0.0 and foot_state is not None:
+        step_beat = (
+            float(beats[t_idx])
+            if beats is not None and 0 <= t_idx < int(beats.shape[0])
+            else None
+        )
+        step_time = (
+            float(times_sec[t_idx])
+            if times_sec is not None and 0 <= t_idx < int(times_sec.shape[0])
+            else None
+        )
+        logits_v = _apply_crossover_penalty(
+            logits_v,
+            foot_state,
+            penalty=crossover_penalty,
+            step_beat=step_beat,
+            step_time_sec=step_time,
+        )
     if enforce_validity:
         legal = hold_state.valid_action_mask(holding, is_last_step=is_last_step)
         logits_v = np.where(legal, logits_v, -1e9)
@@ -4756,6 +4843,7 @@ def generate_chart_ensemble_autoregressive(
     enforce_validity: bool = True,
     repetition_penalty_base: float = 1.07,
     hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    crossover_penalty: float = 0.0,
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
@@ -4779,6 +4867,8 @@ def generate_chart_ensemble_autoregressive(
         repetition_penalty_base: N-gram repetition penalty base.
         hold_chain_penalty: Logit penalty curbing ``<= 0.5``-beat alternating
             hold-chain loops (``<= 0`` disables).
+        crossover_penalty: Optional additive logit penalty on
+            crossover-completing single steps (``<= 0`` disables).
         seed: Sampling RNG seed.
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
@@ -4857,6 +4947,9 @@ def generate_chart_ensemble_autoregressive(
             beats=ref_chart.beats,
             t_idx=t,
             hold_chain_penalty=hold_chain_penalty,
+            foot_state=foot_state,
+            times_sec=ref_chart.times_sec,
+            crossover_penalty=crossover_penalty,
         )
         generated.append(code)
         if rate_ctrl is not None:
@@ -5092,6 +5185,7 @@ def _commit_freerun_step_choices(
     enforce_validity: bool,
     repetition_penalty_base: float,
     hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    crossover_penalty: float = 0.0,
     prev_hist: np.ndarray | None = None,
     prev_tokens: np.ndarray | None = None,
 ) -> None:
@@ -5121,6 +5215,9 @@ def _commit_freerun_step_choices(
             beats=st.chart.beats,
             t_idx=t_idx,
             hold_chain_penalty=hold_chain_penalty,
+            foot_state=st.foot_state,
+            times_sec=st.chart.times_sec,
+            crossover_penalty=crossover_penalty,
         )
         _advance_freerun_state(st, code, t_idx)
         if prev_hist is not None:
@@ -5147,6 +5244,7 @@ def _decode_freerun_ddc_batch(
     enforce_validity: bool,
     repetition_penalty_base: float,
     hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    crossover_penalty: float = 0.0,
     freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of DDC charts autoregressively."""
@@ -5251,6 +5349,7 @@ def _decode_freerun_ddc_batch(
             enforce_validity=enforce_validity,
             repetition_penalty_base=repetition_penalty_base,
             hold_chain_penalty=hold_chain_penalty,
+            crossover_penalty=crossover_penalty,
             prev_tokens=prev_tokens,
         )
 
@@ -5338,6 +5437,7 @@ def _decode_freerun_ddcl_batch(
     enforce_validity: bool,
     repetition_penalty_base: float,
     hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    crossover_penalty: float = 0.0,
     freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of DDCL charts autoregressively."""
@@ -5542,6 +5642,7 @@ def _decode_freerun_ddcl_batch(
             enforce_validity=enforce_validity,
             repetition_penalty_base=repetition_penalty_base,
             hold_chain_penalty=hold_chain_penalty,
+            crossover_penalty=crossover_penalty,
             prev_hist=prev_hist,
         )
 
@@ -5628,6 +5729,7 @@ def _decode_freerun_itgpt_batch(
     enforce_validity: bool,
     repetition_penalty_base: float,
     hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    crossover_penalty: float = 0.0,
     freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of ITGPT charts autoregressively."""
@@ -5847,6 +5949,7 @@ def _decode_freerun_itgpt_batch(
             enforce_validity=enforce_validity,
             repetition_penalty_base=repetition_penalty_base,
             hold_chain_penalty=hold_chain_penalty,
+            crossover_penalty=crossover_penalty,
             prev_hist=prev_hist,
         )
 
@@ -5867,6 +5970,7 @@ def generate_charts_autoregressive_batched(
     enforce_validity: bool = True,
     repetition_penalty_base: float = 1.0,
     hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    crossover_penalty: float = 0.0,
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
@@ -5894,6 +5998,8 @@ def generate_charts_autoregressive_batched(
         repetition_penalty_base: ITGPT n-gram repetition penalty base.
         hold_chain_penalty: Logit penalty curbing ``<= 0.5``-beat alternating
             hold-chain loops (``<= 0`` disables).
+        crossover_penalty: Optional additive logit penalty on
+            crossover-completing single steps (``<= 0`` disables).
         seed: Base sampling RNG seed (per-chart seed ``seed + orig_idx``).
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
@@ -5963,6 +6069,7 @@ def generate_charts_autoregressive_batched(
         "enforce_validity": enforce_validity,
         "repetition_penalty_base": repetition_penalty_base,
         "hold_chain_penalty": hold_chain_penalty,
+        "crossover_penalty": crossover_penalty,
         "freerun_cache_mode": cache_mode,
     }
     nonempty.sort(key=lambda s: s.n_steps, reverse=True)
@@ -6024,6 +6131,7 @@ def generate_chart_autoregressive(
     enforce_validity: bool = True,
     repetition_penalty_base: float = 1.0,
     hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    crossover_penalty: float = 0.0,
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
@@ -6049,6 +6157,8 @@ def generate_chart_autoregressive(
             (``1.07`` in ITGPT §5.1; ``1.0`` disables).
         hold_chain_penalty: Logit penalty curbing ``<= 0.5``-beat alternating
             hold-chain loops (``<= 0`` disables).
+        crossover_penalty: Optional additive logit penalty on
+            crossover-completing single steps (``<= 0`` disables).
         seed: Sampling RNG seed.
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
@@ -6075,6 +6185,7 @@ def generate_chart_autoregressive(
         enforce_validity=enforce_validity,
         repetition_penalty_base=repetition_penalty_base,
         hold_chain_penalty=hold_chain_penalty,
+        crossover_penalty=crossover_penalty,
         seed=seed,
         precision=precision,
         freerun_cache_mode=freerun_cache_mode,

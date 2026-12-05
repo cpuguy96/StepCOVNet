@@ -859,6 +859,149 @@ class PlayabilityTest(unittest.TestCase):
         self.assertLessEqual(_max_taps_while_held(guarded), 3)
         self.assertEqual(metrics.compute_chart_validity_violations(guarded)[0], 0)
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("torch") is not None,
+        "torch required for stepcovnet.selection.evaluation",
+    )
+    def test_crossover_penalty_reduces_crossovers_with_zero_default_drift(
+        self,
+    ) -> None:
+        import torch
+
+        from stepcovnet import metrics
+        from stepcovnet.selection import config as sel_config
+        from stepcovnet.selection import datasets as sel_datasets
+        from stepcovnet.selection import evaluation, hold_state
+
+        self.assertFalse(hold_state.is_crossed_stance(hold_state.FootStanceState()))
+        self.assertFalse(
+            hold_state.is_crossed_stance(
+                hold_state.FootStanceState(foot_l_panel=0, foot_r_panel=3)
+            )
+        )
+        self.assertTrue(
+            hold_state.is_crossed_stance(
+                hold_state.FootStanceState(foot_l_panel=3, foot_r_panel=0)
+            )
+        )
+
+        class _CrossBiasDdcModel(torch.nn.Module):
+            def forward(self, prev_t, aux_t, hidden=None, **_kwargs):  # noqa: ARG002
+                step_idx = 0 if hidden is None else int(hidden[0][0, 0, 0].item())
+                logits = torch.full(
+                    (prev_t.shape[0], prev_t.shape[1], sel_constants.N_ARROW_CLASSES),
+                    -10.0,
+                    dtype=torch.float32,
+                    device=prev_t.device,
+                )
+                for b_idx in range(prev_t.shape[1]):
+                    phase = (step_idx + b_idx) % 4
+                    if phase == 0:
+                        logits[:, b_idx, 64] = 4.0  # L
+                    elif phase == 1:
+                        logits[:, b_idx, 4] = 4.0  # U (R foot; L=0, R=2)
+                    elif phase == 2:
+                        logits[:, b_idx, 1] = 3.0  # R (with alt L foot -> crosses!)
+                        logits[:, b_idx, 64] = 2.4  # L (no crossover)
+                        logits[:, b_idx, 16] = 2.0  # D (no crossover)
+                    else:
+                        logits[:, b_idx, 16] = 4.0  # D
+                next_h = torch.full(
+                    (1, prev_t.shape[0], 1),
+                    float(step_idx + int(prev_t.shape[1])),
+                    dtype=torch.float32,
+                    device=prev_t.device,
+                )
+                return {"logits": logits, "hidden": (next_h, next_h)}
+
+        n_steps = 32
+        times = np.arange(n_steps, dtype=np.float64) * 0.25
+        beats = np.arange(n_steps, dtype=np.float64) * 0.5
+        chart = sel_datasets.SelectionChart(
+            song_key="dummy_cross",
+            difficulty="hard",
+            meter=9,
+            bpm=120.0,
+            density=2.0,
+            times_sec=times,
+            beats=beats,
+            arrow_codes=np.zeros((n_steps,), dtype=np.int64),
+            delta_beat_prev=np.full((n_steps,), 0.5, dtype=np.float32),
+            delta_beat_next=np.full((n_steps,), 0.5, dtype=np.float32),
+            beat_phase=np.zeros((n_steps,), dtype=np.float32),
+            hold_states=np.zeros((n_steps, sel_constants.N_PANELS), dtype=np.float32),
+            audio_path="",
+            panel_recency=np.ones((n_steps, sel_constants.N_PANELS), dtype=np.float32),
+        )
+        exp = sel_config.SelectionExperimentConfig(
+            dataset=sel_config.SelectionDatasetConfig(
+                training_index_path="unused",
+                audio_feature_type=sel_constants.AUDIO_TYPE_NONE,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+            ),
+            model=sel_config.SelectionModelConfig(
+                model_type=sel_constants.MODEL_TYPE_DDC
+            ),
+            run=sel_config.SelectionRunConfig(),
+        )
+        mdl = _CrossBiasDdcModel()
+        base_default = evaluation.generate_chart_autoregressive(
+            mdl,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=True,
+            enforce_validity=True,
+        )
+        base_zero = evaluation.generate_chart_autoregressive(
+            mdl,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=True,
+            enforce_validity=True,
+            crossover_penalty=0.0,
+        )
+        self.assertTrue(np.array_equal(base_default, base_zero))
+
+        penalized_solo = evaluation.generate_chart_autoregressive(
+            mdl,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=True,
+            enforce_validity=True,
+            crossover_penalty=2.0,
+        )
+        penalized_ens = evaluation.generate_chart_ensemble_autoregressive(
+            [(mdl, exp)],
+            [chart],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            enforce_validity=True,
+            crossover_penalty=2.0,
+        )
+        base_stats = playability.analyze_choreography(
+            base_default, beats=beats, times=times
+        )
+        solo_stats = playability.analyze_choreography(
+            penalized_solo, beats=beats, times=times
+        )
+        ens_stats = playability.analyze_choreography(
+            penalized_ens, beats=beats, times=times
+        )
+        self.assertGreater(base_stats["crossover_rate"], 0.15)
+        self.assertEqual(solo_stats["crossover_rate"], 0.0)
+        self.assertEqual(ens_stats["crossover_rate"], 0.0)
+        self.assertEqual(
+            metrics.compute_chart_validity_violations(penalized_solo)[0], 0
+        )
+        self.assertEqual(metrics.compute_chart_validity_violations(penalized_ens)[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

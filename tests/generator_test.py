@@ -540,6 +540,97 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     ]
                 )
 
+            with self.assertRaises(SystemExit):
+                generate_script.main(
+                    [
+                        "--audio_path",
+                        "dummy.ogg",
+                        "--onset_model_path",
+                        "a.pt",
+                        "--onset_model_paths",
+                        "a.pt",
+                        "b.pt",
+                        "--output_file",
+                        str(out_sm),
+                    ]
+                )
+
+            with self.assertRaises(SystemExit):
+                generate_script.main(
+                    [
+                        "--audio_path",
+                        "dummy.ogg",
+                        "--onset_weights",
+                        "0.5",
+                        "0.5",
+                        "--output_file",
+                        str(out_sm),
+                    ]
+                )
+
+            onset_ens = generator.beat_tracking.OnsetEnsembleModelWrapper(
+                models=(onset_model, onset_model),
+                weights=(0.6, 0.4),
+            )
+            self.assertTrue(generator._is_itgpt_placement_model(onset_ens))
+            self.assertEqual(generator._model_device(onset_ens), torch.device("cpu"))
+
+            out_ens_sm = root / "onset_ens.sm"
+            with (
+                mock.patch.object(
+                    generate_script.beat_tracking,
+                    "load_onset_models_auto",
+                    return_value=onset_ens,
+                ) as mock_load_onset_ens,
+                mock.patch.object(
+                    generator.beat_tracking,
+                    "predict_itgpt_onsets_from_audio",
+                    return_value=(fake_onsets, grid),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator.beat_tracking,
+                    "_load_or_extract_mert_for_audio",
+                    return_value=fake_mert,
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator,
+                    "generate_output_data",
+                    wraps=generator.generate_output_data,
+                ) as mock_gen_out,
+            ):
+                generate_script.main(
+                    [
+                        "--audio_path",
+                        "dummy.ogg",
+                        "--bpm",
+                        "128",
+                        "--onset_model_paths",
+                        "s1_a.pt",
+                        "s1_b.pt",
+                        "--onset_weights",
+                        "0.6",
+                        "0.4",
+                        "--arrow_model_paths",
+                        *(str(p) for p in paths),
+                        "--selection_crossover_penalty",
+                        "1.25",
+                        "--device",
+                        "cpu",
+                        "--output_file",
+                        str(out_ens_sm),
+                    ]
+                )
+            mock_load_onset_ens.assert_called_once()
+            self.assertEqual(
+                mock_load_onset_ens.call_args.kwargs["weights"], [0.6, 0.4]
+            )
+            self.assertAlmostEqual(
+                mock_gen_out.call_args.kwargs["selection_crossover_penalty"], 1.25
+            )
+            self.assertTrue(out_ens_sm.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,6 +48,23 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--onset_model_paths",
+    nargs="+",
+    type=str,
+    default=None,
+    help=(
+        "Two or more Stage-1 ITGPT onset .pt checkpoints to ensemble during "
+        "placement (overrides --onset_model_path)."
+    ),
+)
+PARSER.add_argument(
+    "--onset_weights",
+    nargs="+",
+    type=float,
+    default=None,
+    help="Optional non-negative ensemble weights matching --onset_model_paths.",
+)
+PARSER.add_argument(
     "--arrow_model_path",
     type=str,
     default=None,
@@ -219,6 +236,15 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_crossover_penalty",
+    type=float,
+    default=0.0,
+    help=(
+        "Optional additive logit penalty on crossover-completing single steps "
+        "during Stage-2 decoding (0.0 keeps default ITG-tech footwork)."
+    ),
+)
+PARSER.add_argument(
     "--seed",
     type=int,
     default=42,
@@ -241,13 +267,24 @@ def main(argv: list[str] | None = None) -> None:
     if not args.output_file and not args.output_dir:
         PARSER.error("Provide --output_file and/or --output_dir.")
 
+    if args.onset_model_paths and args.onset_model_path:
+        PARSER.error("Pass either --onset_model_path or --onset_model_paths, not both.")
+    if args.onset_weights and not args.onset_model_paths:
+        PARSER.error("--onset_weights requires --onset_model_paths.")
     if args.arrow_model_paths and args.arrow_model_path:
         PARSER.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
 
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
-    onset_path = pretrained.resolve_onset_model_path(args.onset_model_path)
-    onset_model = _load_onset_model_auto(onset_path, device=device)
+    if args.onset_model_paths:
+        onset_model = beat_tracking.load_onset_models_auto(
+            args.onset_model_paths,
+            weights=args.onset_weights,
+            device=device,
+        )
+    else:
+        onset_path = pretrained.resolve_onset_model_path(args.onset_model_path)
+        onset_model = _load_onset_model_auto(onset_path, device=device)
     if args.arrow_model_paths:
         arrow_model = generator.load_arrow_models_auto(
             args.arrow_model_paths,
@@ -280,6 +317,7 @@ def main(argv: list[str] | None = None) -> None:
         selection_hold_bias=args.selection_hold_bias,
         selection_rep_penalty=args.selection_rep_penalty,
         selection_rate_control=args.selection_rate_control,
+        selection_crossover_penalty=args.selection_crossover_penalty,
         seed=args.seed,
     )
 

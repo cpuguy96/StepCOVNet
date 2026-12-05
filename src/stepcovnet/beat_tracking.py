@@ -1803,6 +1803,53 @@ def is_itgpt_checkpoint(checkpoint_path: str | pathlib.Path) -> bool:
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class OnsetEnsembleModelWrapper:
+    """Weighted ensemble of loaded Stage-1 ITGPT onset placement models.
+
+    Attributes:
+        models: Tuple of loaded ITGPT onset placement models.
+        weights: Normalized positive ensemble weights summing to 1.0.
+    """
+
+    models: tuple[Any, ...]
+    weights: tuple[float, ...]
+
+
+def normalize_onset_weights(
+    n_models: int,
+    weights: collections.abc.Sequence[float] | None,
+) -> tuple[float, ...]:
+    """Validate and normalize Stage-1 onset ensemble weights to sum to 1.0.
+
+    Args:
+        n_models: Number of onset models in the ensemble.
+        weights: Optional sequence of non-negative weights matching ``n_models``.
+
+    Returns:
+        Normalized tuple of floats summing to 1.0.
+
+    Raises:
+        ValueError: If ``n_models < 1``, weight counts mismatch, any weight is
+            negative/non-finite, or the sum is non-positive.
+    """
+    if n_models < 1:
+        raise ValueError(f"Expected at least 1 onset model, got {n_models}")
+    if weights is None:
+        return tuple(1.0 / float(n_models) for _ in range(n_models))
+    if len(weights) != n_models:
+        raise ValueError(
+            f"onset_weights length ({len(weights)}) must match checkpoints ({n_models})"
+        )
+    vals = [float(w) for w in weights]
+    if any(w < 0.0 or not np.isfinite(w) for w in vals):
+        raise ValueError(f"onset_weights must be finite non-negative, got {vals!r}")
+    total = sum(vals)
+    if total <= 0.0:
+        raise ValueError(f"onset_weights must have positive sum, got {vals!r}")
+    return tuple(w / total for w in vals)
+
+
 def load_onset_model_auto(
     checkpoint_path: str | pathlib.Path,
     *,
@@ -1827,6 +1874,44 @@ def load_onset_model_auto(
             f"{checkpoint_path}"
         )
     return itgpt_trainers.load_placement_model(str(checkpoint_path), device=target)
+
+
+def load_onset_models_auto(
+    checkpoint_paths: (
+        str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path]
+    ),
+    *,
+    weights: collections.abc.Sequence[float] | None = None,
+    device: str | torch.device | None = None,
+) -> Any:
+    """Load a single ITGPT onset checkpoint or a weighted Stage-1 ensemble.
+
+    Args:
+        checkpoint_paths: Checkpoint path or non-empty sequence of checkpoint paths.
+        weights: Optional non-negative ensemble weights matching
+            ``checkpoint_paths``.
+        device: Optional target compute device.
+
+    Returns:
+        Loaded single ITGPT placement model when given one path, or
+        :class:`OnsetEnsembleModelWrapper` when given two or more paths.
+
+    Raises:
+        ValueError: If ``checkpoint_paths`` is empty, ``weights`` are invalid,
+            or any path is not an ITGPT placement checkpoint.
+    """
+    if isinstance(checkpoint_paths, (str, pathlib.Path)):
+        normalize_onset_weights(1, weights)
+        return load_onset_model_auto(checkpoint_paths, device=device)
+    path_list = list(checkpoint_paths)
+    if not path_list:
+        raise ValueError("Expected at least one onset checkpoint path")
+    norm_weights = normalize_onset_weights(len(path_list), weights)
+    if len(path_list) == 1:
+        return load_onset_model_auto(path_list[0], device=device)
+    target = runtime.resolve_device(device)
+    models = tuple(load_onset_model_auto(p, device=target) for p in path_list)
+    return OnsetEnsembleModelWrapper(models=models, weights=norm_weights)
 
 
 SLOTS_8TH: frozenset[int] = frozenset({0, 24})
@@ -2277,6 +2362,7 @@ def _predict_itgpt_onsets_for_mert(
     allowed_slots: collections.abc.Collection[int] | None = SLOTS_16TH_24TH,
     align_downbeat: bool = True,
     beat_transient: np.ndarray | None = None,
+    beat_mert_by_n_frames: dict[int, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -2284,7 +2370,8 @@ def _predict_itgpt_onsets_for_mert(
         song_key: Identifier for the synthetic chart metadata.
         beat_mert: Beat-aligned MERT features of shape ``(n_beats, frames, dim)``.
         grid: Estimated or regularized beat grid for the song.
-        itgpt_model: Loaded ITGPT placement model.
+        itgpt_model: Loaded ITGPT placement model or
+            :class:`OnsetEnsembleModelWrapper`.
         difficulty: Chart difficulty label (for metadata only).
         target_density: Desired average steps per beat for density conditioning.
         meter: StepMania integer difficulty rating for metadata conditioning.
@@ -2297,12 +2384,17 @@ def _predict_itgpt_onsets_for_mert(
             ITGPT bar/phrase chunking.
         beat_transient: Optional beat-synced 48-slot spectral transient features
             of shape ``(n_beats, 48, 32)``.
+        beat_mert_by_n_frames: Optional mapping from ``n_frames_per_beat`` to
+            precomputed beat-aligned MERT arrays when ensembling heterogeneous models.
 
     Returns:
         Sorted 1-D float64 array of predicted onset timestamps in seconds.
     """
     orig_n_beats = int(beat_mert.shape[0])
     min_time_sec: float | None = None
+    aligned_by_nf: dict[int, np.ndarray] = (
+        dict(beat_mert_by_n_frames) if beat_mert_by_n_frames is not None else {}
+    )
     if align_downbeat:
         trim_start, left_pad, grid, min_time_sec = _compute_downbeat_phase_adjustment(
             orig_n_beats, grid
@@ -2310,6 +2402,13 @@ def _predict_itgpt_onsets_for_mert(
         beat_mert = _apply_beat_trim_or_pad(
             beat_mert, trim_start=trim_start, left_pad=left_pad
         )
+        if aligned_by_nf:
+            aligned_by_nf = {
+                nf: _apply_beat_trim_or_pad(
+                    arr, trim_start=trim_start, left_pad=left_pad
+                )
+                for nf, arr in aligned_by_nf.items()
+            }
         if beat_transient is not None:
             beat_transient = _apply_beat_trim_or_pad(
                 beat_transient, trim_start=trim_start, left_pad=left_pad
@@ -2328,28 +2427,61 @@ def _predict_itgpt_onsets_for_mert(
     flat_slots = dummy_slots.reshape(-1)
     flat_slots[: min(target_n_steps, flat_slots.size)] = 1.0
 
-    synth_chart = ddcl_datasets.DdclChart(
-        song_key=song_key,
-        difficulty=difficulty,
-        meter=int(meter),
-        beat_audio=beat_mert,
-        stream=stream,
-        slots=dummy_slots,
-        memlen=0,
-        transient_features=beat_transient,
-    )
+    def _predict_single_member(
+        member_model: Any,
+        member_mert: np.ndarray,
+        member_transient: np.ndarray | None,
+    ) -> np.ndarray:
+        synth_chart = ddcl_datasets.DdclChart(
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=int(meter),
+            beat_audio=member_mert,
+            stream=stream,
+            slots=dummy_slots,
+            memlen=0,
+            transient_features=member_transient,
+        )
+        effective_max_beats = int(
+            max_beats
+            if max_beats is not None
+            else getattr(member_model, "max_beats", itgpt_constants.MAX_BEATS)
+        )
+        return itgpt_eval.predict_chart_slots(
+            member_model,
+            synth_chart,
+            max_beats=effective_max_beats,
+            device=device,
+        )
 
-    effective_max_beats = int(
-        max_beats
-        if max_beats is not None
-        else getattr(itgpt_model, "max_beats", itgpt_constants.MAX_BEATS)
-    )
-    probs = itgpt_eval.predict_chart_slots(
-        itgpt_model,
-        synth_chart,
-        max_beats=effective_max_beats,
-        device=device,
-    )
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        if not itgpt_model.models or len(itgpt_model.models) != len(
+            itgpt_model.weights
+        ):
+            raise ValueError(
+                "OnsetEnsembleModelWrapper must have matching non-empty models and weights"
+            )
+        probs_acc: np.ndarray | None = None
+        for member, weight in zip(itgpt_model.models, itgpt_model.weights, strict=True):
+            member_nf = int(
+                getattr(member, "n_frames_per_beat", int(beat_mert.shape[1]))
+            )
+            member_mert = aligned_by_nf.get(member_nf, beat_mert)
+            member_transient = (
+                beat_transient if _single_needs_spectral48_transient(member) else None
+            )
+            member_probs = np.asarray(
+                _predict_single_member(member, member_mert, member_transient),
+                dtype=np.float64,
+            )
+            if probs_acc is None:
+                probs_acc = float(weight) * member_probs
+            else:
+                probs_acc += float(weight) * member_probs
+        assert probs_acc is not None
+        probs = probs_acc.astype(np.float32)
+    else:
+        probs = _predict_single_member(itgpt_model, beat_mert, beat_transient)
     onset_times = decode_itgpt_slots_to_times(
         probs,
         grid,
@@ -2395,6 +2527,27 @@ def _extract_optional_spectral48(
     return spectral48.compute_beat_synced_spectral48_features(
         audio_path, grid.beat_times_with_end
     ).astype(np.float32)
+
+
+def _prepare_beat_mert_for_onset_model(
+    mert_100hz: np.ndarray,
+    grid: BeatGrid,
+    itgpt_model: Any,
+) -> tuple[np.ndarray, dict[int, np.ndarray]]:
+    """Build primary beat MERT tensor and a per-``n_frames`` cache once."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper) and itgpt_model.models:
+        frame_counts = [
+            int(getattr(m, "n_frames_per_beat", 24)) for m in itgpt_model.models
+        ]
+    else:
+        frame_counts = [int(getattr(itgpt_model, "n_frames_per_beat", 24))]
+    by_nf: dict[int, np.ndarray] = {}
+    for nf in frame_counts:
+        if nf not in by_nf:
+            by_nf[nf] = ddcl_features.beats_to_mert_tensor(
+                mert_100hz, grid.beat_times_with_end, n_frames=nf
+            ).astype(np.float32)
+    return by_nf[frame_counts[0]], by_nf
 
 
 def predict_itgpt_onsets_from_audio(
@@ -2466,10 +2619,9 @@ def predict_itgpt_onsets_from_audio(
         use_mert_cache=use_mert_cache,
     )
     rms_env = _load_audio_rms_envelope(audio_path) if filter_silence else None
-    n_frames = int(getattr(itgpt_model, "n_frames_per_beat", 24))
-    beat_mert = ddcl_features.beats_to_mert_tensor(
-        mert_100hz, grid.beat_times_with_end, n_frames=n_frames
-    ).astype(np.float32)
+    beat_mert, beat_mert_by_nf = _prepare_beat_mert_for_onset_model(
+        mert_100hz, grid, itgpt_model
+    )
     beat_transient = _extract_optional_spectral48(audio_path, grid, itgpt_model)
 
     onset_times = _predict_itgpt_onsets_for_mert(
@@ -2485,6 +2637,7 @@ def predict_itgpt_onsets_from_audio(
         device=target_device,
         allowed_slots=allowed_slots,
         beat_transient=beat_transient,
+        beat_mert_by_n_frames=beat_mert_by_nf,
     )
     if filter_silence:
         onset_times = filter_silent_onsets(onset_times, audio_path, rms_env=rms_env)
@@ -2555,10 +2708,9 @@ def predict_itgpt_pack_from_audio(
         use_mert_cache=use_mert_cache,
     )
     rms_env = _load_audio_rms_envelope(audio_path) if filter_silence else None
-    n_frames = int(getattr(itgpt_model, "n_frames_per_beat", 24))
-    beat_mert = ddcl_features.beats_to_mert_tensor(
-        mert_100hz, grid.beat_times_with_end, n_frames=n_frames
-    ).astype(np.float32)
+    beat_mert, beat_mert_by_nf = _prepare_beat_mert_for_onset_model(
+        mert_100hz, grid, itgpt_model
+    )
     beat_transient = _extract_optional_spectral48(audio_path, grid, itgpt_model)
 
     song_key = pathlib.Path(audio_path).stem
@@ -2579,6 +2731,7 @@ def predict_itgpt_pack_from_audio(
             fallback_top_k=True,
             allowed_slots=preset.allowed_slots,
             beat_transient=beat_transient,
+            beat_mert_by_n_frames=beat_mert_by_nf,
         )
         if filter_silence:
             onsets = filter_silent_onsets(onsets, audio_path, rms_env=rms_env)
