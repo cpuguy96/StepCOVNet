@@ -344,6 +344,27 @@ class PreSubmitTest(unittest.TestCase):
                 shard_count=4,
             )
 
+        periodic_heavy = [
+            SimpleNamespace(nodeid=f"tests/itgpt/arch_families_test.py::case{i}")
+            for i in range(16)
+        ]
+        periodic_shards = [
+            tests_conftest.partition_and_interleave_items(
+                periodic_heavy,  # type: ignore[arg-type]
+                n_buckets=4,
+                shard_index=idx,
+                shard_count=4,
+            )
+            for idx in range(1, 5)
+        ]
+        stride4_shards = [
+            idx
+            for idx, shard in enumerate(periodic_shards)
+            for it in shard
+            if it.nodeid.endswith(("case3", "case7", "case11", "case15"))
+        ]
+        self.assertGreater(len(set(stride4_shards)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

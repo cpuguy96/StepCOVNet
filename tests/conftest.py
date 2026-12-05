@@ -19,7 +19,33 @@ _HEAVY_NODEID_PREFIXES = (
     "tests/selection/k4_ddcl_test.py",
     "tests/itgpt/spectral48_test.py",
     "tests/itgpt/global_song_style_test.py",
+    "tests/selection/ddcl_causalmem_test.py",
+    "tests/selection/selection_test.py",
+    "tests/docs_integrity_test.py",
+    "tests/pytorch/itgpt_trainers_test.py",
+    "tests/selection/perf_pr34_test.py",
+    "tests/selection/ensemble_postproc_test.py",
+    "tests/itgpt/trainers_test.py",
+    "tests/itgpt/models_test.py",
 )
+
+
+def _snake_shard_index(idx: int, shard_count: int) -> int:
+    """Map an item index to a 0-based shard using snake round-robin.
+
+    Snake folding alternates sweep direction on every row of ``shard_count``
+    items so fixed-stride parametrized test families (e.g., 4-architecture
+    parametrized matrices on 4 CI shards) do not repeatedly land on one shard.
+
+    Args:
+        idx: 0-based index of the test item within its bucket list.
+        shard_count: Total number of shards (``> 1``).
+
+    Returns:
+        0-based target shard index in ``0 .. shard_count - 1``.
+    """
+    row, col = divmod(idx, shard_count)
+    return col if row % 2 == 0 else shard_count - 1 - col
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -58,10 +84,14 @@ def partition_and_interleave_items(
                 f"--shard-index must be in 1..{shard_count}, got {shard_index}"
             )
         heavy = [
-            it for idx, it in enumerate(heavy) if idx % shard_count == shard_index - 1
+            it
+            for idx, it in enumerate(heavy)
+            if _snake_shard_index(idx, shard_count) == shard_index - 1
         ]
         light = [
-            it for idx, it in enumerate(light) if idx % shard_count == shard_index - 1
+            it
+            for idx, it in enumerate(light)
+            if _snake_shard_index(idx, shard_count) == shard_index - 1
         ]
     elif shard_count == 1 and shard_index not in (0, 1):
         raise pytest.UsageError(
@@ -106,3 +136,11 @@ with contextlib.suppress(ImportError, RuntimeError):
     # Tiny CPU test tensors run faster without multi-thread OpenMP barriers and
     # avoid oversubscribing CPU cores when running under pytest-xdist.
     torch.set_num_threads(1)
+
+    # Warm TorchDynamo's C-binding rule lookup table before any test runs so
+    # tests that temporarily mock torch.zeros cannot poison lazy initialization
+    # for downstream torch.compile(..., fullgraph=True) checks in the same worker.
+    with contextlib.suppress(ImportError, AttributeError, RuntimeError):
+        from torch._dynamo import trace_rules as _dynamo_trace_rules
+
+        _dynamo_trace_rules.lookup(torch.zeros)
