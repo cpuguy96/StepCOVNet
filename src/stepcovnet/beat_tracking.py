@@ -2010,10 +2010,11 @@ def _load_or_extract_mert_for_audio(
             if mert_cache_dir is not None
             else pretrained.get_default_mert_cache_dir()
         )
-    return ssl_features.load_or_extract_mert_features_cached(
+    return ssl_features.load_or_extract_ssl_features_cached(
         audio_path,
+        cache_suffix=mert_cache_suffix,
         cache_dir=cache_dir,
-        layers=mert_layers,
+        mert_layers=mert_layers,
         device=device,
     )
 
@@ -2363,6 +2364,10 @@ def _predict_itgpt_onsets_for_mert(
     align_downbeat: bool = True,
     beat_transient: np.ndarray | None = None,
     beat_mert_by_n_frames: dict[int, np.ndarray] | None = None,
+    beat_mert_by_suffix_n_frames: (
+        collections.abc.Mapping[tuple[str, int], np.ndarray] | None
+    ) = None,
+    default_mert_cache_suffix: str = DEFAULT_MERT_CACHE_SUFFIX,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -2386,6 +2391,11 @@ def _predict_itgpt_onsets_for_mert(
             of shape ``(n_beats, 48, 32)``.
         beat_mert_by_n_frames: Optional mapping from ``n_frames_per_beat`` to
             precomputed beat-aligned MERT arrays when ensembling heterogeneous models.
+        beat_mert_by_suffix_n_frames: Optional mapping from
+            ``(mert_cache_suffix, n_frames_per_beat)`` to precomputed beat-aligned
+            feature arrays for cross-backbone ensembles.
+        default_mert_cache_suffix: Fallback suffix when an ensemble member does
+            not declare ``mert_cache_suffix``.
 
     Returns:
         Sorted 1-D float64 array of predicted onset timestamps in seconds.
@@ -2394,6 +2404,11 @@ def _predict_itgpt_onsets_for_mert(
     min_time_sec: float | None = None
     aligned_by_nf: dict[int, np.ndarray] = (
         dict(beat_mert_by_n_frames) if beat_mert_by_n_frames is not None else {}
+    )
+    aligned_by_suffix_nf: dict[tuple[str, int], np.ndarray] = (
+        dict(beat_mert_by_suffix_n_frames)
+        if beat_mert_by_suffix_n_frames is not None
+        else {}
     )
     if align_downbeat:
         trim_start, left_pad, grid, min_time_sec = _compute_downbeat_phase_adjustment(
@@ -2408,6 +2423,13 @@ def _predict_itgpt_onsets_for_mert(
                     arr, trim_start=trim_start, left_pad=left_pad
                 )
                 for nf, arr in aligned_by_nf.items()
+            }
+        if aligned_by_suffix_nf:
+            aligned_by_suffix_nf = {
+                key: _apply_beat_trim_or_pad(
+                    arr, trim_start=trim_start, left_pad=left_pad
+                )
+                for key, arr in aligned_by_suffix_nf.items()
             }
         if beat_transient is not None:
             beat_transient = _apply_beat_trim_or_pad(
@@ -2466,7 +2488,13 @@ def _predict_itgpt_onsets_for_mert(
             member_nf = int(
                 getattr(member, "n_frames_per_beat", int(beat_mert.shape[1]))
             )
-            member_mert = aligned_by_nf.get(member_nf, beat_mert)
+            member_suffix = _resolve_member_mert_suffix(
+                member, default_mert_cache_suffix
+            )
+            member_mert = aligned_by_suffix_nf.get(
+                (member_suffix, member_nf),
+                aligned_by_nf.get(member_nf, beat_mert),
+            )
             member_transient = (
                 beat_transient if _single_needs_spectral48_transient(member) else None
             )
@@ -2527,6 +2555,82 @@ def _extract_optional_spectral48(
     return spectral48.compute_beat_synced_spectral48_features(
         audio_path, grid.beat_times_with_end
     ).astype(np.float32)
+
+
+def _resolve_member_mert_suffix(model: Any, default_suffix: str) -> str:
+    """Return the SSL feature suffix requested by ``model``, else ``default_suffix``.
+
+    Args:
+        model: Loaded onset placement model object.
+        default_suffix: Fallback SSL cache suffix when ``model`` omits it.
+
+    Returns:
+        Resolved cache filename suffix string.
+    """
+    raw = getattr(model, "mert_cache_suffix", None)
+    text = str(raw).strip() if raw is not None else ""
+    return text or default_suffix
+
+
+def _prepare_beat_ssl_for_onset_model(
+    audio_path: str,
+    grid: BeatGrid,
+    itgpt_model: Any,
+    *,
+    mert_layers: tuple[int, ...],
+    mert_cache_suffix: str,
+    device: str,
+    use_mert_cache: bool,
+) -> tuple[np.ndarray, dict[int, np.ndarray], dict[tuple[str, int], np.ndarray]]:
+    """Load/extract each unique SSL backbone suffix once and beat-sync per ``n_frames``.
+
+    Args:
+        audio_path: Path to the source audio file.
+        grid: Estimated song :class:`BeatGrid`.
+        itgpt_model: Loaded placement model or :class:`OnsetEnsembleModelWrapper`.
+        mert_layers: MERT transformer layer indices for fallback MERT extraction.
+        mert_cache_suffix: Default SSL cache suffix.
+        device: Compute device string for on-demand SSL extraction.
+        use_mert_cache: Whether to read/write the shared SHA-256 disk cache.
+
+    Returns:
+        Tuple ``(primary_beat_features, by_n_frames, by_suffix_and_n_frames)``.
+    """
+    members = (
+        list(itgpt_model.models)
+        if isinstance(itgpt_model, OnsetEnsembleModelWrapper) and itgpt_model.models
+        else [itgpt_model]
+    )
+    pair_order: list[tuple[str, int]] = []
+    seen_pairs: set[tuple[str, int]] = set()
+    for m in members:
+        sfx = _resolve_member_mert_suffix(m, mert_cache_suffix)
+        nf = int(getattr(m, "n_frames_per_beat", 24))
+        pair = (sfx, nf)
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            pair_order.append(pair)
+
+    raw_by_suffix: dict[str, np.ndarray] = {}
+    by_suffix_nf: dict[tuple[str, int], np.ndarray] = {}
+    primary_suffix = pair_order[0][0]
+    by_nf_primary: dict[int, np.ndarray] = {}
+    for sfx, nf in pair_order:
+        if sfx not in raw_by_suffix:
+            raw_by_suffix[sfx] = _load_or_extract_mert_for_audio(
+                audio_path,
+                mert_layers=mert_layers,
+                mert_cache_suffix=sfx,
+                device=device,
+                use_mert_cache=use_mert_cache,
+            )
+        beat_arr = ddcl_features.beats_to_mert_tensor(
+            raw_by_suffix[sfx], grid.beat_times_with_end, n_frames=nf
+        ).astype(np.float32)
+        by_suffix_nf[(sfx, nf)] = beat_arr
+        if sfx == primary_suffix:
+            by_nf_primary[nf] = beat_arr
+    return by_suffix_nf[pair_order[0]], by_nf_primary, by_suffix_nf
 
 
 def _prepare_beat_mert_for_onset_model(
@@ -2611,16 +2715,17 @@ def predict_itgpt_onsets_from_audio(
             snap_to_onsets=snap_beats,
         )
     )
-    mert_100hz = _load_or_extract_mert_for_audio(
-        audio_path,
-        mert_layers=mert_layers,
-        mert_cache_suffix=mert_cache_suffix,
-        device="cuda" if target_device.type == "cuda" else "cpu",
-        use_mert_cache=use_mert_cache,
-    )
     rms_env = _load_audio_rms_envelope(audio_path) if filter_silence else None
-    beat_mert, beat_mert_by_nf = _prepare_beat_mert_for_onset_model(
-        mert_100hz, grid, itgpt_model
+    beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
+        _prepare_beat_ssl_for_onset_model(
+            audio_path,
+            grid,
+            itgpt_model,
+            mert_layers=mert_layers,
+            mert_cache_suffix=mert_cache_suffix,
+            device="cuda" if target_device.type == "cuda" else "cpu",
+            use_mert_cache=use_mert_cache,
+        )
     )
     beat_transient = _extract_optional_spectral48(audio_path, grid, itgpt_model)
 
@@ -2638,6 +2743,8 @@ def predict_itgpt_onsets_from_audio(
         allowed_slots=allowed_slots,
         beat_transient=beat_transient,
         beat_mert_by_n_frames=beat_mert_by_nf,
+        beat_mert_by_suffix_n_frames=beat_mert_by_suffix_nf,
+        default_mert_cache_suffix=mert_cache_suffix,
     )
     if filter_silence:
         onset_times = filter_silent_onsets(onset_times, audio_path, rms_env=rms_env)
@@ -2700,16 +2807,17 @@ def predict_itgpt_pack_from_audio(
             snap_to_onsets=snap_beats,
         )
     )
-    mert_100hz = _load_or_extract_mert_for_audio(
-        audio_path,
-        mert_layers=mert_layers,
-        mert_cache_suffix=mert_cache_suffix,
-        device="cuda" if target_device.type == "cuda" else "cpu",
-        use_mert_cache=use_mert_cache,
-    )
     rms_env = _load_audio_rms_envelope(audio_path) if filter_silence else None
-    beat_mert, beat_mert_by_nf = _prepare_beat_mert_for_onset_model(
-        mert_100hz, grid, itgpt_model
+    beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
+        _prepare_beat_ssl_for_onset_model(
+            audio_path,
+            grid,
+            itgpt_model,
+            mert_layers=mert_layers,
+            mert_cache_suffix=mert_cache_suffix,
+            device="cuda" if target_device.type == "cuda" else "cpu",
+            use_mert_cache=use_mert_cache,
+        )
     )
     beat_transient = _extract_optional_spectral48(audio_path, grid, itgpt_model)
 
@@ -2732,6 +2840,8 @@ def predict_itgpt_pack_from_audio(
             allowed_slots=preset.allowed_slots,
             beat_transient=beat_transient,
             beat_mert_by_n_frames=beat_mert_by_nf,
+            beat_mert_by_suffix_n_frames=beat_mert_by_suffix_nf,
+            default_mert_cache_suffix=mert_cache_suffix,
         )
         if filter_silence:
             onsets = filter_silent_onsets(onsets, audio_path, rms_env=rms_env)

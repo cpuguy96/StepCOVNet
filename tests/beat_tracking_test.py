@@ -2231,6 +2231,64 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             for diff_name in ("Beginner", "Easy"):
                 np.testing.assert_allclose(pack_onsets[diff_name], [0.5])
 
+    def test_cross_backbone_onset_ensemble_loads_each_suffix_once(self):
+        m_mert = mock.Mock(
+            n_frames_per_beat=24,
+            max_beats=1024,
+            use_transient_stream=False,
+            mert_cache_suffix=".mert_l2_6_10_16.npy",
+        )
+        m_omar = mock.Mock(
+            n_frames_per_beat=24,
+            max_beats=1024,
+            use_transient_stream=False,
+            mert_cache_suffix=".omar_rq.npy",
+        )
+        ens = beat_tracking.OnsetEnsembleModelWrapper(
+            models=(m_mert, m_omar), weights=(0.6, 0.4)
+        )
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]),
+            downbeat_times=np.array([0.0, 2.0]),
+            bpm=120.0,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
+        seen_audio_vals: list[tuple[object, float]] = []
+
+        def _fake_load_ssl(_audio_path, *, mert_cache_suffix, **_kwargs):
+            val = 7.0 if "omar" in mert_cache_suffix else 3.0
+            return np.full((400, 16), val, dtype=np.float32)
+
+        def _fake_predict(model, synth_chart, **_kwargs) -> np.ndarray:
+            seen_audio_vals.append((model, float(synth_chart.beat_audio[0, 0, 0])))
+            probs = np.zeros((synth_chart.n_beats, 48), dtype=np.float32)
+            probs[1, 0] = 0.8
+            return probs
+
+        with (
+            mock.patch.object(beat_tracking, "estimate_beats", return_value=grid),
+            mock.patch.object(
+                beat_tracking,
+                "_load_or_extract_mert_for_audio",
+                side_effect=_fake_load_ssl,
+            ) as mock_ssl,
+            mock.patch.object(
+                beat_tracking.itgpt_eval,
+                "predict_chart_slots",
+                side_effect=_fake_predict,
+            ),
+        ):
+            onsets, _ = beat_tracking.predict_itgpt_onsets_from_audio(
+                "hybrid_test.ogg",
+                ens,
+                threshold=0.5,
+                device="cpu",
+                filter_silence=False,
+            )
+        self.assertEqual(mock_ssl.call_count, 2)
+        self.assertEqual(seen_audio_vals, [(m_mert, 3.0), (m_omar, 7.0)])
+        np.testing.assert_allclose(onsets, [0.5])
+
 
 if __name__ == "__main__":
     unittest.main()

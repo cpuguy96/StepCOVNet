@@ -194,6 +194,9 @@ def load_placement_model(
     else:
         model = arch_families.build_arch_model(arch, **model_cfg)
     model.load_state_dict(checkpoint["state_dict"])
+    model.mert_cache_suffix = str(  # type: ignore[attr-defined]
+        checkpoint.get("mert_cache_suffix") or ".mert_l2_6_10_16.npy"
+    )
     model.to(target_device)
     model.eval()
     return model
@@ -2028,7 +2031,11 @@ def train_placement(
                 save_checkpoint(
                     raw_model,
                     last_path,
-                    extra={"epoch": epoch_num, "val_loss": mean_val_loss},
+                    extra={
+                        "epoch": epoch_num,
+                        "val_loss": mean_val_loss,
+                        "mert_cache_suffix": str(experiment.dataset.mert_cache_suffix),
+                    },
                 )
                 if best_val_loss is None or mean_val_loss < best_val_loss:
                     prev_str = (
@@ -2038,7 +2045,13 @@ def train_placement(
                     save_checkpoint(
                         raw_model,
                         best_path,
-                        extra={"epoch": epoch_num, "val_loss": mean_val_loss},
+                        extra={
+                            "epoch": epoch_num,
+                            "val_loss": mean_val_loss,
+                            "mert_cache_suffix": str(
+                                experiment.dataset.mert_cache_suffix
+                            ),
+                        },
                     )
                     print(
                         f"Epoch {epoch_num}: val_loss improved from {prev_str} "
@@ -2132,6 +2145,9 @@ def train_placement(
                             "epoch": epoch_num,
                             "val_slot_f1_at_05": best_slot_f1,
                             "val_slot_f1_max": float(slot_report.f1_max),
+                            "mert_cache_suffix": str(
+                                experiment.dataset.mert_cache_suffix
+                            ),
                         }
                         if hold_metrics:
                             f1_extra["hold_event_metrics"] = hold_metrics
@@ -2213,7 +2229,14 @@ def train_placement(
         ema.apply_shadow(raw_model)
 
     save_path = output_dir / f"{experiment.run.model_name}.pt"
-    save_checkpoint(raw_model, save_path, extra={"epoch": last_completed_epoch})
+    save_checkpoint(
+        raw_model,
+        save_path,
+        extra={
+            "epoch": last_completed_epoch,
+            "mert_cache_suffix": str(experiment.dataset.mert_cache_suffix),
+        },
+    )
     print(f"saved {save_path}", flush=True)
 
     last_report = evaluation.evaluate_slot48(

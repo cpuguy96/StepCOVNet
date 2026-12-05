@@ -394,3 +394,112 @@ class MertHashCacheTest(unittest.TestCase):
                 removed = pretrained.clear_mert_cache()
                 self.assertEqual(removed, 1)
                 self.assertFalse(cached_file.exists())
+
+
+class OmarRqAndMuQBackbonesTest(unittest.TestCase):
+    def test_infer_ssl_backbone_from_suffix(self):
+        self.assertEqual(
+            ssl_features.infer_ssl_backbone_from_suffix(".omar_rq.npy"),
+            ssl_features.SSL_BACKBONE_OMAR_RQ,
+        )
+        self.assertEqual(
+            ssl_features.infer_ssl_backbone_from_suffix(".muq.npy"),
+            ssl_features.SSL_BACKBONE_MUQ,
+        )
+        self.assertEqual(
+            ssl_features.infer_ssl_backbone_from_suffix(".mert_l2_6_10_16.npy"),
+            ssl_features.SSL_BACKBONE_MERT,
+        )
+
+    def test_extract_omar_rq_and_muq_features_with_mocks(self):
+        import torch  # noqa: PLC0415
+
+        fake_wave = np.random.randn(48000).astype(np.float32)
+
+        class _FakeOmarModel:
+            sr = 24000
+
+            def extract_embeddings(self, x, layers):
+                return torch.ones(
+                    (len(layers), int(x.shape[0]), 25, 16), dtype=torch.float32
+                )
+
+        class _FakeMuQModel:
+            def __call__(self, x, output_hidden_states=True):
+                assert output_hidden_states
+                states = tuple(
+                    torch.full(
+                        (int(x.shape[0]), 25, 16), float(idx + 1), dtype=torch.float32
+                    )
+                    for idx in range(13)
+                )
+                return mock.Mock(hidden_states=states)
+
+        with (
+            mock.patch.object(
+                librosa, "load", return_value=(fake_wave, 24000), autospec=True
+            ),
+            mock.patch.object(
+                mel_onset, "onset_frame_count", return_value=200, autospec=True
+            ),
+        ):
+            omar_out = ssl_features.extract_omar_rq_features_from_audio(
+                "/fake/track.ogg",
+                model=_FakeOmarModel(),
+                device="cpu",
+            )
+            muq_out = ssl_features.extract_muq_features_from_audio(
+                "/fake/track.ogg",
+                model=_FakeMuQModel(),
+                device="cpu",
+            )
+        self.assertEqual(omar_out.shape, (200, 16))
+        self.assertEqual(omar_out.dtype, np.float32)
+        self.assertEqual(muq_out.shape, (200, 16))
+        self.assertEqual(muq_out.dtype, np.float32)
+
+    def test_load_or_extract_ssl_features_cached_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            audio = pathlib.Path(tmpdir) / "song.ogg"
+            audio.write_bytes(b"abc")
+            omar_arr = np.full((10, 4), 2.0, dtype=np.float32)
+            muq_arr = np.full((10, 4), 3.0, dtype=np.float32)
+            mert_arr = np.full((10, 4), 1.0, dtype=np.float32)
+            with (
+                mock.patch.object(
+                    ssl_features,
+                    "load_or_extract_omar_rq_features_cached",
+                    return_value=omar_arr,
+                ) as mock_omar,
+                mock.patch.object(
+                    ssl_features,
+                    "load_or_extract_muq_features_cached",
+                    return_value=muq_arr,
+                ) as mock_muq,
+                mock.patch.object(
+                    ssl_features,
+                    "load_or_extract_mert_features_cached",
+                    return_value=mert_arr,
+                ) as mock_mert,
+            ):
+                np.testing.assert_allclose(
+                    ssl_features.load_or_extract_ssl_features_cached(
+                        str(audio), cache_suffix=".omar_rq.npy"
+                    ),
+                    omar_arr,
+                )
+                np.testing.assert_allclose(
+                    ssl_features.load_or_extract_ssl_features_cached(
+                        str(audio), cache_suffix=".muq.npy"
+                    ),
+                    muq_arr,
+                )
+                np.testing.assert_allclose(
+                    ssl_features.load_or_extract_ssl_features_cached(
+                        str(audio), cache_suffix=".mert_l2_6_10_16.npy"
+                    ),
+                    mert_arr,
+                )
+            self.assertEqual(mock_omar.call_count, 1)
+            self.assertEqual(mock_muq.call_count, 1)
+            self.assertEqual(mock_mert.call_count, 1)
