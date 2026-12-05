@@ -15,6 +15,7 @@ Open **one** relevant doc or skill below per task. Do not load multiple index fi
 | **Repo layout** (`src/`, `scripts/`, `configs/`, data) | [project-layout.md](docs/agents/project-layout.md) |
 | **Git, commits, CI & PR hygiene** | [git-and-ci.md](.agents/rules/git-and-ci.md) |
 | **Python env, style & tests** | [python-env.md](.agents/rules/python-env.md) · [python-style.md](.agents/rules/python-style.md) · [python-tests.md](.agents/rules/python-tests.md) |
+| **Command / log warnings & anomaly triage** | [command-log-hygiene.md](.agents/rules/command-log-hygiene.md) |
 | **Research doc schemas** | [docs-and-research.md](.agents/rules/docs-and-research.md) |
 | **Steering correction / brain audit / evals** | [agent-maintenance](.agents/skills/agent-maintenance/SKILL.md) · `scripts/audit_agent_brain.py` · `scripts/eval_agent_setup.py` |
 

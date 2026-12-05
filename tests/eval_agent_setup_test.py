@@ -111,7 +111,9 @@ class LiveSuiteAndCatalogTest(unittest.TestCase):
         cat = eval_mod.load_live_catalog()
         rule_ids = {r["id"] for r in cat["rules"]}
         skill_ids = {s["id"] for s in cat["skills"]}
-        self.assertEqual(rule_ids, {"git-and-ci.md", "python-env.md"})
+        self.assertEqual(
+            rule_ids, {"command-log-hygiene.md", "git-and-ci.md", "python-env.md"}
+        )
         self.assertIn("onset-evaluation", skill_ids)
         self.assertIn("autoresearch", skill_ids)
         autoresearch_desc = next(
