@@ -14,11 +14,14 @@ Use when improving 4-panel StepMania arrow sequence modeling (placement-conditio
 | Gate | Requirement | Why |
 | ---- | ----------- | --- |
 | **Audio grounding (`--diagnose_grounding`)** | `hold_acc_drop_shuffle >= 0.05` and positive `top1_drop_shuffle` on audio-conditioned models | Blocks audio-blind symbolic shortcuts |
-| **Free-run validity & pattern fidelity (`--diagnose_freerun`)** | Constrained `hard_validity == 1.0000` (`0` viol); track unconstrained validity (target `>= 0.999` / `0` viol with `use_hold_state_input`), plus `arrow_dist_match`, `note_kind_dist_match`, `pred_hold_start_rate`, `pred_jump_rate`, `pred_fast_jack_rate` vs GT | Catches hold grammar bugs and expressive-pattern collapse hidden behind argmax accuracy |
+| **Free-run validity & pattern fidelity (`--diagnose_freerun`)** | Constrained `hard_validity == 1.0000` (`0` viol); track unconstrained validity (target `>= 0.999` / `0` viol with `use_hold_state_input`), plus `arrow_dist_match >= 0.98` (on `94v` / matching healthy peers), `note_kind_dist_match`, `pred_hold_start_rate`, `pred_jump_rate`, `pred_fast_jack_rate <= 2.5x` GT (no jack-loop streaks), and balanced `pred_panel_entropy` | Catches hold grammar bugs, free-run jack loops, and expressive-pattern collapse hidden behind strong teacher-forced NLL |
 | **Causal integrity & baseline reproducibility (Tier C)** | Keep new flags `default=False`; `tests/selection/selection_test.py` (including strict `1e-6` autoregressive causality & `pre_audio_ctx` parity) + `python pre_submit.py --fast` green before GPU launch | Prevents future hold/step leakage and preserves paper baselines |
 | **`final_data` play-style hygiene** | `Fraxtil-Orig` (`463`), `itl_online_2026` (`245`), and `vocaloid_project_pad_pack_4th` (`386`) are 2-foot PAD packs (`~93%` singles, `~5%` jumps, `0.01–0.03%` hands), whereas `mizuki_s_simfiles` (`1,310`) is 4K keyboard (`31.4%` jumps, `19.43%` hands) — filter to pad packs or explicitly condition on play style/pack | Prevents keyboard chord/hand statistics from corrupting 2-foot pad pattern priors |
 
 Do **not** change evaluation splits, causal hold rules, or grounding criteria mid-session.
+
+- **Blocking free-run anomaly & cache-parity triage:** Never promote or ensemble a Stage-2 checkpoint whose `pred_fast_jack_rate > 2.5x` GT or `arrow_dist_match < 0.98` (even with strong teacher-forced NLL and `FRc 0` viol). Whenever free-run `jack`, `dist`, or `entropy` collapses despite healthy teacher-forced metrics, immediately diff `freerun_cache_mode="exact"` (or `"off"`) vs `"auto"` before blaming or shipping weights to isolate incremental-cache or padding mismatches.
+- **Generated `.sm` handoff playability gate:** Before handing any `scripts/generate.py` `.sm` chart to the user, audit every difficulty for `0` hold violations, panel balance (`L/D/U/R`), hold/jump rates, fast-jack rate (`<= 0.5`-beat same-panel repeats), and max consecutive same-panel streak — and compare against human GT when the song exists under `data/` — flagging and fixing anomalies proactively rather than reporting them passively.
 
 ## Preflight & Orient
 

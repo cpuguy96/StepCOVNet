@@ -865,6 +865,21 @@ class K4StreamDdclSelectionModel(nn.Module):
             res["future_logits"] = future_logits
         return res
 
+    @property
+    def supports_freerun_cache(self) -> bool:
+        """Return True when incremental unpadded ``forward_step`` matches training.
+
+        DDCL training always feeds a fixed ``context_len`` window left-padded
+        with ``BLANK_TOKEN_ID`` and supervises only the final ``k_tgt`` slots.
+        When ``ddcl_attn_layers > 0``, causal attention layers can store
+        unsupervised large-norm states at early positions that collapse into
+        jack loops if decoded unpadded from ``step_idx=0`` via ``forward_step``.
+        Returning ``False`` routes ``freerun_cache_mode="auto"`` to exact
+        left-padded sliding-window decoding while still reusing precomputed
+        audio features.
+        """
+        return self.ddcl_attn_layers == 0
+
     def init_freerun_cache(
         self,
         batch_size: int,

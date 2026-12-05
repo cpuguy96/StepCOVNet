@@ -36,6 +36,15 @@ def _validate_freerun_cache_mode(freerun_cache_mode: str) -> str:
     return freerun_cache_mode
 
 
+def _supports_incremental_freerun_cache(model: torch.nn.Module) -> bool:
+    """Return True when ``model`` supports ``freerun_cache_mode='auto'`` stepping."""
+    return (
+        hasattr(model, "forward_step")
+        and hasattr(model, "init_freerun_cache")
+        and bool(getattr(model, "supports_freerun_cache", True))
+    )
+
+
 def _apply_itgpt_repetition_penalty(
     logits: np.ndarray,
     history: list[int],
@@ -4162,11 +4171,7 @@ def _init_ensemble_member_state(
                         aud_dtype=aud_dtype,
                         chunk_steps=128,
                     )
-            if (
-                cache_mode == "auto"
-                and hasattr(model, "forward_step")
-                and hasattr(model, "init_freerun_cache")
-            ):
+            if cache_mode == "auto" and _supports_incremental_freerun_cache(model):
                 cache_model: Any = model
                 if mc.use_biaudio_encoder and hasattr(model, "encode_biaudio_context"):
                     with torch.no_grad(), runtime.autocast_context(device, amp_dtype):
@@ -4182,11 +4187,7 @@ def _init_ensemble_member_state(
                     )
                 use_freerun_cache = True
         elif mc.model_type in _SEQ_ATTN_MODEL_TYPES:
-            if (
-                cache_mode == "auto"
-                and hasattr(model, "forward_step")
-                and hasattr(model, "init_freerun_cache")
-            ):
+            if cache_mode == "auto" and _supports_incremental_freerun_cache(model):
                 proxy = _make_single_freerun_proxy(chart, aux_base, step_audio_full)
                 with torch.no_grad():
                     pre_audio_ctx, pre_biaudio_ctx, aux_pad_t, valid_pad_t = (
@@ -5153,11 +5154,7 @@ def _decode_freerun_ddcl_batch(
             chunk_steps=128,
         )
 
-    if (
-        freerun_cache_mode == "auto"
-        and hasattr(model, "forward_step")
-        and hasattr(model, "init_freerun_cache")
-    ):
+    if freerun_cache_mode == "auto" and _supports_incremental_freerun_cache(model):
         cache_model: Any = model
         pre_biaudio_ctx: torch.Tensor | None = None
         if mc.use_biaudio_encoder and hasattr(model, "encode_biaudio_context"):
@@ -5419,9 +5416,7 @@ def _decode_freerun_itgpt_batch(
     ctx = int(ds.context_len)
     is_short = max_n <= ctx
     use_seq_cache = (
-        freerun_cache_mode == "auto"
-        and hasattr(model, "forward_step")
-        and hasattr(model, "init_freerun_cache")
+        freerun_cache_mode == "auto" and _supports_incremental_freerun_cache(model)
     )
 
     prev_hist = np.full((b_cnt, max_n + 1), constants.START_TOKEN_ID, dtype=np.int64)
@@ -5746,10 +5741,8 @@ def generate_charts_autoregressive_batched(
         "freerun_cache_mode": cache_mode,
     }
     nonempty.sort(key=lambda s: s.n_steps, reverse=True)
-    use_seq_step_cache = (
-        cache_mode == "auto"
-        and hasattr(model, "forward_step")
-        and hasattr(model, "init_freerun_cache")
+    use_seq_step_cache = cache_mode == "auto" and _supports_incremental_freerun_cache(
+        model
     )
     if mc.model_type in _SEQ_ATTN_MODEL_TYPES and not use_seq_step_cache:
         ctx = int(ds.context_len)

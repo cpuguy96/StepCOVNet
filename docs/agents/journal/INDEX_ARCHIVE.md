@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **76** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **77** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261201-08](2026-12-01/JRN-20261201-08.md) | 2026-12-01 08:23:55 | convention | Enforce hard wave-boundary adversarial process interrogation even when metrics improve |
 | [JRN-20261201-07](2026-12-01/JRN-20261201-07.md) | 2026-12-01 08:20:58 | convention | Codify 3-way idea engine (analyst + researcher + coordinator) in swarm autoresearch |
 | [JRN-20261201-06](2026-12-01/JRN-20261201-06.md) | 2026-12-01 08:09:02 | skill-gap | Mandate per-wave end-to-end wall-clock utilization audit across inner loops and outer infra |
 | [JRN-20261201-05](2026-12-01/JRN-20261201-05.md) | 2026-12-01 08:06:11 | convention | Keep Colab sessions warm via --idle-timeout 25 and persist TPU XLA cache |

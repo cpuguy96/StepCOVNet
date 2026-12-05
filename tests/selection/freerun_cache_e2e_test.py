@@ -579,6 +579,125 @@ class FreerunCacheE2ETest(unittest.TestCase):
         finally:
             torch.set_num_threads(prev_threads)
 
+    def test_k4_ddcl_with_attn_disables_incremental_auto_cache(self) -> None:
+        """k4_ddcl with ddcl_attn_layers>0 uses exact left-padded windows in auto."""
+        prev_threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            cpu = torch.device("cpu")
+            # ddcl_attn_layers == 0 keeps incremental caching enabled.
+            torch.manual_seed(700)
+            ds0 = _make_ds_cfg(context_len=16)
+            mc0 = _make_model_cfg(constants.MODEL_TYPE_K4_DDCL)
+            mc0_no_attn = config.SelectionModelConfig(
+                **{**mc0.__dict__, "ddcl_attn_layers": 0}
+            )
+            exp0 = config.SelectionExperimentConfig(
+                dataset=ds0, model=mc0_no_attn, run=config.SelectionRunConfig()
+            )
+            mdl0 = models.build_selection_model(exp0).eval()
+            self.assertTrue(getattr(mdl0, "supports_freerun_cache", False))
+            self.assertTrue(evaluation._supports_incremental_freerun_cache(mdl0))
+
+            # ddcl_attn_layers > 0 disables incremental auto stepping across all paths.
+            for label, n_steps, ctx_len in (("short", 12, 16), ("long", 22, 8)):
+                with self.subTest(regime=label):
+                    mdl_attn, exp_attn = _build_model_and_exp(
+                        constants.MODEL_TYPE_K4_DDCL,
+                        context_len=ctx_len,
+                        seed=710 + n_steps,
+                    )
+                    self.assertFalse(getattr(mdl_attn, "supports_freerun_cache", True))
+                    self.assertFalse(
+                        evaluation._supports_incremental_freerun_cache(mdl_attn)
+                    )
+                    chart = _make_synthetic_chart(
+                        n_steps, seed=720 + n_steps, song_key=f"k4attn/{label}"
+                    )
+                    batched_off = evaluation.generate_charts_autoregressive_batched(
+                        mdl_attn,
+                        [chart],
+                        exp_attn,
+                        device=cpu,
+                        batch_size=1,
+                        greedy=True,
+                        enforce_validity=True,
+                        freerun_cache_mode="off",
+                    )[0]
+                    batched_exact = evaluation.generate_charts_autoregressive_batched(
+                        mdl_attn,
+                        [chart],
+                        exp_attn,
+                        device=cpu,
+                        batch_size=1,
+                        greedy=True,
+                        enforce_validity=True,
+                        freerun_cache_mode="exact",
+                    )[0]
+                    batched_auto = evaluation.generate_charts_autoregressive_batched(
+                        mdl_attn,
+                        [chart],
+                        exp_attn,
+                        device=cpu,
+                        batch_size=1,
+                        greedy=True,
+                        enforce_validity=True,
+                        freerun_cache_mode="auto",
+                    )[0]
+                    solo_auto = evaluation.generate_chart_autoregressive(
+                        mdl_attn,
+                        chart,
+                        exp_attn,
+                        device=cpu,
+                        greedy=True,
+                        enforce_validity=True,
+                        freerun_cache_mode="auto",
+                    )
+                    ens_off = evaluation.generate_chart_ensemble_autoregressive(
+                        [(mdl_attn, exp_attn)],
+                        [chart],
+                        [1.0],
+                        device=cpu,
+                        greedy=True,
+                        enforce_validity=True,
+                        freerun_cache_mode="off",
+                    )
+                    ens_auto = evaluation.generate_chart_ensemble_autoregressive(
+                        [(mdl_attn, exp_attn)],
+                        [chart],
+                        [1.0],
+                        device=cpu,
+                        greedy=True,
+                        enforce_validity=True,
+                        freerun_cache_mode="auto",
+                    )
+                    _assert_freerun_parity(
+                        batched_exact,
+                        batched_off,
+                        model_type=constants.MODEL_TYPE_K4_DDCL,
+                        err_msg=f"{label} k4_ddcl attn exact != off",
+                    )
+                    _assert_freerun_parity(
+                        batched_auto,
+                        batched_off,
+                        model_type=constants.MODEL_TYPE_K4_DDCL,
+                        err_msg=f"{label} k4_ddcl attn auto != off",
+                    )
+                    _assert_freerun_parity(
+                        solo_auto,
+                        batched_off,
+                        model_type=constants.MODEL_TYPE_K4_DDCL,
+                        err_msg=f"{label} k4_ddcl attn solo auto != off",
+                    )
+                    _assert_freerun_parity(
+                        ens_auto,
+                        ens_off,
+                        model_type=constants.MODEL_TYPE_K4_DDCL,
+                        err_msg=f"{label} k4_ddcl attn ensemble auto != off",
+                    )
+        finally:
+            torch.set_num_threads(prev_threads)
+
 
 if __name__ == "__main__":
     unittest.main()

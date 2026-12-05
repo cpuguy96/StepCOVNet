@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261204-05](journal/2026-12-04/JRN-20261204-05.md) | 2026-12-04 22:27:28 | skill-gap | Enforce Stage-2 free-run jack/dist ceiling, `freerun_cache_mode` parity triage, and `.sm` handoff playability gate |
 | [JRN-20261204-04](journal/2026-12-04/JRN-20261204-04.md) | 2026-12-04 15:18:46 | skill-gap | Enforce cross-stage accelerator hot-path parity, Stage-2 TPU clip+eager-opt fix, and `[PERF WARNING]` perf-audit gate |
 | [JRN-20261204-03](journal/2026-12-04/JRN-20261204-03.md) | 2026-12-04 12:32:01 | skill-gap | Gate autoresearch on full-corpus timestamp-matched E2E raw-audio outlier audits (`45v + 49v`) |
 | [JRN-20261204-02](journal/2026-12-04/JRN-20261204-02.md) | 2026-12-04 11:40:15 | fix | Surface CI durations, slow local tests, and green-run action warnings; upgrade workflow actions to Node 24 |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261201-11](journal/2026-12-01/JRN-20261201-11.md) | 2026-12-01 15:03:00 | fix | Audit training speed against hardware rooflines (MFU, H2D GB/ep, compile, supervised-token ratio) |
 | [JRN-20261201-10](journal/2026-12-01/JRN-20261201-10.md) | 2026-12-01 14:23:00 | fix | Flag >15s single-module unit tests and enforce host CPU mutex during OOF sweeps |
 | [JRN-20261201-09](journal/2026-12-01/JRN-20261201-09.md) | 2026-12-01 13:08:00 | fix | Audit inner `data_wait_s` vs `gpu_compute_s`, cross-tier GPU scaling, and speedup-flag propagation on cloned configs |
-| [JRN-20261201-08](journal/2026-12-01/JRN-20261201-08.md) | 2026-12-01 08:23:55 | convention | Enforce hard wave-boundary adversarial process interrogation even when metrics improve |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
