@@ -17,7 +17,7 @@ Open **one** relevant doc or skill below per task. Do not load multiple index fi
 | **Python env, style & tests** | [python-env.md](.agents/rules/python-env.md) · [python-style.md](.agents/rules/python-style.md) · [python-tests.md](.agents/rules/python-tests.md) |
 | **Command / log warnings & anomaly triage** | [command-log-hygiene.md](.agents/rules/command-log-hygiene.md) |
 | **Research doc schemas** | [docs-and-research.md](.agents/rules/docs-and-research.md) |
-| **Steering correction / brain audit / evals** | [agent-maintenance](.agents/skills/agent-maintenance/SKILL.md) · `scripts/audit_agent_brain.py` · `scripts/eval_agent_setup.py` |
+| **Steering correction / brain audit / evals** | [steering-capture.md](.agents/rules/steering-capture.md) · [agent-maintenance](.agents/skills/agent-maintenance/SKILL.md) · `scripts/audit_agent_brain.py` · `scripts/eval_agent_setup.py` |
 
 - **North star:** [PIPELINE_ARCHITECTURE.md](docs/research/PIPELINE_ARCHITECTURE.md)
 - **Pre-submit gate (CI mirror):** `python pre_submit.py --fast` (quick static checks) · `python pre_submit.py --skip-install` (full suite; see [pre-submit.yml](.github/workflows/pre-submit.yml))

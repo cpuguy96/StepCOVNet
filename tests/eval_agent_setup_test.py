@@ -112,7 +112,13 @@ class LiveSuiteAndCatalogTest(unittest.TestCase):
         rule_ids = {r["id"] for r in cat["rules"]}
         skill_ids = {s["id"] for s in cat["skills"]}
         self.assertEqual(
-            rule_ids, {"command-log-hygiene.md", "git-and-ci.md", "python-env.md"}
+            rule_ids,
+            {
+                "command-log-hygiene.md",
+                "git-and-ci.md",
+                "python-env.md",
+                "steering-capture.md",
+            },
         )
         self.assertIn("onset-evaluation", skill_ids)
         self.assertIn("autoresearch", skill_ids)

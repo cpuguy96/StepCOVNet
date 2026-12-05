@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261205-04](journal/2026-12-05/JRN-20261205-04.md) | 2026-12-05 17:14:32 | mistake | Fix missed automatic steering capture on terse pushback & Plan-Execute hand-offs |
 | [JRN-20261205-03](journal/2026-12-05/JRN-20261205-03.md) | 2026-12-05 17:07:35 | mistake | Persist 0-CU Colab 503 provisioning retries & always schedule real timers |
 | [JRN-20261205-02](journal/2026-12-05/JRN-20261205-02.md) | 2026-12-05 15:30:12 | convention | Generalize proactive command-log warning and anomaly triage into `model_decision` rule |
 | [JRN-20261205-01](journal/2026-12-05/JRN-20261205-01.md) | 2026-12-05 15:10:28 | mistake | Act proactively on `google-colab-cli` version update banners |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261202-03](journal/2026-12-02/JRN-20261202-03.md) | 2026-12-02 16:17:47 | fix | Hoist shared speedups into `src/` and sweep all sibling call sites |
 | [JRN-20261202-02](journal/2026-12-02/JRN-20261202-02.md) | 2026-12-02 12:23:30 | fix | Enforce pre-launch CUDA batching/cache check & immediate pushback promotion |
 | [JRN-20261202-01](journal/2026-12-02/JRN-20261202-01.md) | 2026-12-02 01:59:23 | fix | Treat perf-audit WARN & Ep 1 >180s stalls as blocking auto-fix triggers |
-| [JRN-20261201-12](journal/2026-12-01/JRN-20261201-12.md) | 2026-12-01 16:47:39 | fix | Enforce universal pre-launch Evidence-ROI gate across all tiers (ban habit/filler runs and unverified folklore) |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
