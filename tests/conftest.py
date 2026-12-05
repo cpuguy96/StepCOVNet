@@ -27,15 +27,19 @@ _HEAVY_NODEID_PREFIXES = (
     "tests/selection/ensemble_postproc_test.py",
     "tests/itgpt/trainers_test.py",
     "tests/itgpt/models_test.py",
+    "tests/selection/seq_meta_stacker_test.py",
+    "tests/audit_agent_brain_test.py",
+    "tests/selection/meta_router_mlp_test.py",
 )
 
 
-def _snake_shard_index(idx: int, shard_count: int) -> int:
-    """Map an item index to a 0-based shard using snake round-robin.
+def _rotated_shard_index(idx: int, shard_count: int) -> int:
+    """Map an item index to a 0-based shard using cyclic row-shift rotation.
 
-    Snake folding alternates sweep direction on every row of ``shard_count``
-    items so fixed-stride parametrized test families (e.g., 4-architecture
-    parametrized matrices on 4 CI shards) do not repeatedly land on one shard.
+    Shifting each row of ``shard_count`` items by ``row`` guarantees that
+    fixed-stride parametrized test families (e.g., 4-architecture parametrized
+    matrices on 4 CI shards) cycle uniformly across all shards instead of
+    repeatedly hitting a subset.
 
     Args:
         idx: 0-based index of the test item within its bucket list.
@@ -45,7 +49,7 @@ def _snake_shard_index(idx: int, shard_count: int) -> int:
         0-based target shard index in ``0 .. shard_count - 1``.
     """
     row, col = divmod(idx, shard_count)
-    return col if row % 2 == 0 else shard_count - 1 - col
+    return (col + row) % shard_count
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -86,12 +90,12 @@ def partition_and_interleave_items(
         heavy = [
             it
             for idx, it in enumerate(heavy)
-            if _snake_shard_index(idx, shard_count) == shard_index - 1
+            if _rotated_shard_index(idx, shard_count) == shard_index - 1
         ]
         light = [
             it
             for idx, it in enumerate(light)
-            if _snake_shard_index(idx, shard_count) == shard_index - 1
+            if _rotated_shard_index(idx, shard_count) == shard_index - 1
         ]
     elif shard_count == 1 and shard_index not in (0, 1):
         raise pytest.UsageError(

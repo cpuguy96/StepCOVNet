@@ -363,7 +363,7 @@ class PreSubmitTest(unittest.TestCase):
             for it in shard
             if it.nodeid.endswith(("case3", "case7", "case11", "case15"))
         ]
-        self.assertGreater(len(set(stride4_shards)), 1)
+        self.assertEqual(len(set(stride4_shards)), 4)
 
 
 if __name__ == "__main__":
