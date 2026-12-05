@@ -309,6 +309,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertTrue(parsed_defaults.selection_kind_preserving_top_p)
         self.assertTrue(parsed_defaults.selection_rate_control)
         self.assertAlmostEqual(parsed_defaults.selection_hold_bias, 0.0)
+        self.assertAlmostEqual(parsed_defaults.selection_crossover_penalty, 1.0)
 
         parsed_no_rc = generate_script.PARSER.parse_args(
             [
@@ -317,9 +318,12 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 "--output_file",
                 "out.sm",
                 "--no-selection_rate_control",
+                "--selection_crossover_penalty",
+                "0.0",
             ]
         )
         self.assertFalse(parsed_no_rc.selection_rate_control)
+        self.assertAlmostEqual(parsed_no_rc.selection_crossover_penalty, 0.0)
 
     def test_stage2_3family_motif_v2_ensemble_generate_and_cli(self):
         onset_model = _tiny_itgpt_onset_model()
@@ -630,6 +634,87 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 mock_gen_out.call_args.kwargs["selection_crossover_penalty"], 1.25
             )
             self.assertTrue(out_ens_sm.is_file())
+
+            with self.assertRaises(SystemExit):
+                generate_script.main(
+                    [
+                        "--audio_path",
+                        "dummy.ogg",
+                        "--arrow_meta_stacker_path",
+                        "meta.pt",
+                        "--output_file",
+                        str(out_sm),
+                    ]
+                )
+
+            from stepcovnet.selection import meta_stacker as sel_meta_stacker
+
+            meta_ckpt = root / "meta_3m.pt"
+            meta_mdl = sel_meta_stacker.CausalEnsembleMetaStacker(
+                n_models=3,
+                top_k=16,
+                seq_dim=16,
+                model_families=("ddcl_convlstm", "ddc_lstm", "itgpt_transformer"),
+                weights=(0.5, 0.25, 0.25),
+            )
+            sel_meta_stacker.save_meta_stacker_checkpoint(meta_ckpt, meta_mdl)
+            with self.assertRaises(ValueError):
+                generator.load_arrow_models_auto(
+                    paths[:2], meta_stacker_path=meta_ckpt, device="cpu"
+                )
+            ens_meta = generator.load_arrow_models_auto(
+                paths,
+                weights=[0.5, 0.25, 0.25],
+                meta_stacker_path=meta_ckpt,
+                device="cpu",
+            )
+            self.assertIsNotNone(ens_meta.meta_stacker)
+            self.assertEqual(ens_meta.meta_stacker.n_models, 3)
+
+            with (
+                mock.patch.object(
+                    generate_script.beat_tracking,
+                    "load_onset_models_auto",
+                    return_value=onset_ens,
+                ),
+                mock.patch.object(
+                    generator.beat_tracking,
+                    "predict_itgpt_onsets_from_audio",
+                    return_value=(fake_onsets, grid),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator.beat_tracking,
+                    "_load_or_extract_mert_for_audio",
+                    return_value=fake_mert,
+                    autospec=True,
+                ),
+            ):
+                out_meta_sm = root / "ens_meta.sm"
+                generate_script.main(
+                    [
+                        "--audio_path",
+                        "dummy.ogg",
+                        "--bpm",
+                        "128",
+                        "--onset_model_paths",
+                        "s1_a.pt",
+                        "s1_b.pt",
+                        "--arrow_model_paths",
+                        *(str(p) for p in paths),
+                        "--arrow_weights",
+                        "0.5",
+                        "0.25",
+                        "0.25",
+                        "--arrow_meta_stacker_path",
+                        str(meta_ckpt),
+                        "--device",
+                        "cpu",
+                        "--output_file",
+                        str(out_meta_sm),
+                    ]
+                )
+                self.assertTrue(out_meta_sm.is_file())
 
 
 if __name__ == "__main__":

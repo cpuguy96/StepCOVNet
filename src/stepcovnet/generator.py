@@ -19,6 +19,7 @@ from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import constants as selection_constants
 from stepcovnet.selection import datasets as selection_datasets
 from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.selection import meta_stacker as selection_meta_stacker
 from stepcovnet.selection import models as selection_models
 
 _SM_TICKS_PER_MEASURE = 192
@@ -433,11 +434,13 @@ class SelectionEnsembleArrowModelWrapper:
         members: Tuple of loaded :class:`SelectionArrowModelWrapper` members.
         weights: Normalized positive ensemble weights summing to 1.0.
         blend_mode: Per-step combination mode (``"probs"`` or ``"logits"``).
+        meta_stacker: Optional trained causal GRU meta-stacker module.
     """
 
     members: tuple[SelectionArrowModelWrapper, ...]
     weights: tuple[float, ...]
     blend_mode: str = "probs"
+    meta_stacker: selection_meta_stacker.CausalEnsembleMetaStacker | None = None
 
 
 def load_arrow_model_auto(
@@ -478,6 +481,7 @@ def load_arrow_models_auto(
     *,
     weights: collections.abc.Sequence[float] | None = None,
     blend_mode: str = "probs",
+    meta_stacker_path: str | pathlib.Path | None = None,
     device: str | torch.device | None = None,
 ) -> Any:
     """Load a single arrow checkpoint or a weighted Stage-2 selection ensemble.
@@ -486,6 +490,8 @@ def load_arrow_models_auto(
         paths: Checkpoint path or sequence of checkpoint paths.
         weights: Optional non-negative ensemble weights matching ``paths``.
         blend_mode: Combination mode (``"probs"`` or ``"logits"``).
+        meta_stacker_path: Optional path to a trained
+            :class:`selection_meta_stacker.CausalEnsembleMetaStacker` checkpoint.
         device: Optional compute device override.
 
     Returns:
@@ -494,15 +500,19 @@ def load_arrow_models_auto(
 
     Raises:
         ValueError: If ``paths`` is empty, ``blend_mode`` is invalid, weights
-            are invalid, or any ensemble member is not a Stage-2 selection
-            checkpoint.
+            are invalid, any ensemble member is not a Stage-2 selection
+            checkpoint, or ``meta_stacker_path`` disagrees with member count.
     """
     if isinstance(paths, (str, pathlib.Path)):
+        if meta_stacker_path is not None:
+            raise ValueError("meta_stacker_path requires >= 2 ensemble checkpoints")
         return load_arrow_model_auto(paths, device=device)
     path_list = list(paths)
     if not path_list:
         raise ValueError("Expected at least one arrow checkpoint path")
     if len(path_list) == 1:
+        if meta_stacker_path is not None:
+            raise ValueError("meta_stacker_path requires >= 2 ensemble checkpoints")
         return load_arrow_model_auto(path_list[0], device=device)
     if blend_mode not in selection_eval.VALID_ENSEMBLE_BLEND_MODES:
         raise ValueError(
@@ -527,10 +537,21 @@ def load_arrow_models_auto(
             ckpt_path, device=target
         )
         members.append(SelectionArrowModelWrapper(model=model, experiment=experiment))
+    meta_stacker: selection_meta_stacker.CausalEnsembleMetaStacker | None = None
+    if meta_stacker_path is not None:
+        meta_stacker, _ = selection_meta_stacker.load_meta_stacker_checkpoint(
+            meta_stacker_path, device=target
+        )
+        if meta_stacker.n_models != len(members):
+            raise ValueError(
+                f"meta_stacker expects {meta_stacker.n_models} models, "
+                f"got {len(members)}"
+            )
     return SelectionEnsembleArrowModelWrapper(
         members=tuple(members),
         weights=norm_weights,
         blend_mode=blend_mode,
+        meta_stacker=meta_stacker,
     )
 
 
@@ -889,6 +910,7 @@ def _predict_selection_ensemble_arrows_for_onsets(
         repetition_penalty_base=repetition_penalty_base,
         crossover_penalty=crossover_penalty,
         note_kind_rate_control=note_kind_rate_control,
+        meta_stacker=ensemble.meta_stacker,
         seed=seed,
     )
     return _codes_to_note_rows(charts[0].times_sec, codes)
@@ -1001,7 +1023,7 @@ def generate_output_data(
     selection_hold_bias: float = 0.0,
     selection_rep_penalty: float = 1.07,
     selection_rate_control: bool = True,
-    selection_crossover_penalty: float = 0.0,
+    selection_crossover_penalty: float = 1.0,
     seed: int = 42,
 ) -> OutputData:
     """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
@@ -1050,9 +1072,10 @@ def generate_output_data(
         selection_rate_control: When True and ``selection_greedy=False``, apply
             bounded difficulty-conditioned proportional control over hold-start
             and jump rates to avoid zero-hold/zero-jump style lock-in.
-        selection_crossover_penalty: Optional additive logit penalty on
+        selection_crossover_penalty: Additive logit penalty on
             crossover-completing single steps during Stage-2 decoding
-            (``0.0`` keeps default ITG-tech footwork).
+            (default ``1.0`` for balanced pad flow; ``0.0`` keeps unrestricted
+            ITG-tech footwork).
         seed: Sampling seed for Stage-2 selection decoding.
 
     Returns:

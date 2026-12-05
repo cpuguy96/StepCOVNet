@@ -16,6 +16,7 @@ from torch.nn import functional as nn_func
 
 from stepcovnet import metrics, runtime
 from stepcovnet.selection import config, constants, datasets, hold_state, models, motif
+from stepcovnet.selection import meta_stacker as meta_stacker_mod
 
 _SEQ_ATTN_MODEL_TYPES = (
     constants.MODEL_TYPE_ITGPT,
@@ -4848,6 +4849,7 @@ def generate_chart_ensemble_autoregressive(
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
     note_kind_rate_control: bool = False,
+    meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
 ) -> np.ndarray:
     """Autoregressively decode one chart with a weighted multi-model ensemble.
 
@@ -4877,11 +4879,22 @@ def generate_chart_ensemble_autoregressive(
         note_kind_rate_control: When True and ``greedy=False``, apply bounded
             difficulty-conditioned proportional control over hold-start and
             jump rates to avoid zero-hold/zero-jump lock-in.
+        meta_stacker: Optional trained :class:`CausalEnsembleMetaStacker` that
+            replaces ``blend_selection_logits`` with causal Top-K residual
+            refinement per step.
 
     Returns:
         Generated int64 arrow codes of shape ``(N,)``.
+
+    Raises:
+        ValueError: If ``meta_stacker`` expects a different number of models.
     """
     cache_mode = _validate_freerun_cache_mode(freerun_cache_mode)
+    if meta_stacker is not None and meta_stacker.n_models != len(loaded_models):
+        raise ValueError(
+            f"meta_stacker expects {meta_stacker.n_models} models, "
+            f"got {len(loaded_models)}"
+        )
     ref_chart = chart_variants[0]
     n = ref_chart.n_steps
     if n == 0:
@@ -4909,6 +4922,7 @@ def generate_chart_ensemble_autoregressive(
     last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
     has_active = np.zeros((constants.N_PANELS,), dtype=bool)
     foot_state = hold_state.FootStanceState()
+    meta_hidden: torch.Tensor | None = None
 
     for t in range(n):
         step_logits = [
@@ -4924,7 +4938,25 @@ def generate_chart_ensemble_autoregressive(
             )
             for st in states
         ]
-        ens_logits = blend_selection_logits(step_logits, weights, mode=blend_mode)
+        if meta_stacker is not None:
+            progress = float(t) / float(max(1, n - 1)) if n > 1 else 0.0
+            ens_logits, meta_hidden = meta_stacker.refine_step_logits(
+                step_logits,
+                weights=weights,
+                holding=holding,
+                is_last_step=(t == n - 1),
+                progress=progress,
+                delta_beat_prev=float(ref_chart.delta_beat_prev[t]),
+                delta_beat_next=float(ref_chart.delta_beat_next[t]),
+                difficulty=ref_chart.difficulty,
+                foot_state=foot_state,
+                step_beat=float(ref_chart.beats[t]),
+                step_time_sec=float(ref_chart.times_sec[t]),
+                hidden=meta_hidden,
+                device=device,
+            )
+        else:
+            ens_logits = blend_selection_logits(step_logits, weights, mode=blend_mode)
         if rate_ctrl is not None:
             ens_logits = rate_ctrl.apply(
                 ens_logits,

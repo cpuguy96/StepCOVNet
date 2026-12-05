@@ -234,6 +234,7 @@ scripts/*
 !scripts/soup_itgpt_checkpoints.py
 !scripts/soup_selection_checkpoints.py
 !scripts/train_selection.py
+!scripts/train_selection_meta_stacker.py
 !scripts/audio_ablation_ar_onset.py
 !scripts/graduate_ar_tide_overfit.py
 !scripts/ar_tide_iter/

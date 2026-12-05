@@ -95,6 +95,15 @@ PARSER.add_argument(
     help="Blend mode for --arrow_model_paths ('probs' or 'logits').",
 )
 PARSER.add_argument(
+    "--arrow_meta_stacker_path",
+    type=str,
+    default=None,
+    help=(
+        "Optional trained CausalEnsembleMetaStacker checkpoint (.pt) refining "
+        "per-step Stage-2 logits across --arrow_model_paths."
+    ),
+)
+PARSER.add_argument(
     "--output_file",
     type=str,
     default=None,
@@ -238,10 +247,11 @@ PARSER.add_argument(
 PARSER.add_argument(
     "--selection_crossover_penalty",
     type=float,
-    default=0.0,
+    default=1.0,
     help=(
-        "Optional additive logit penalty on crossover-completing single steps "
-        "during Stage-2 decoding (0.0 keeps default ITG-tech footwork)."
+        "Additive logit penalty on crossover-completing single steps during "
+        "Stage-2 decoding (default 1.0 for balanced pad flow; 0.0 keeps "
+        "unrestricted ITG-tech crossovers)."
     ),
 )
 PARSER.add_argument(
@@ -273,6 +283,8 @@ def main(argv: list[str] | None = None) -> None:
         PARSER.error("--onset_weights requires --onset_model_paths.")
     if args.arrow_model_paths and args.arrow_model_path:
         PARSER.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
+    if args.arrow_meta_stacker_path and not args.arrow_model_paths:
+        PARSER.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
 
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
@@ -290,6 +302,7 @@ def main(argv: list[str] | None = None) -> None:
             args.arrow_model_paths,
             weights=args.arrow_weights,
             blend_mode=args.arrow_blend_mode,
+            meta_stacker_path=args.arrow_meta_stacker_path,
             device=device,
         )
     else:
