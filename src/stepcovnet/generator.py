@@ -770,6 +770,7 @@ def _predict_selection_arrows_for_onsets(
     kind_preserving_top_p: bool,
     hold_start_bias: float,
     repetition_penalty_base: float,
+    note_kind_rate_control: bool,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 autoregressive decoding and format note rows.
@@ -819,6 +820,7 @@ def _predict_selection_arrows_for_onsets(
         hold_start_bias=hold_start_bias,
         enforce_validity=True,
         repetition_penalty_base=repetition_penalty_base,
+        note_kind_rate_control=note_kind_rate_control,
         seed=seed,
     )
     return _codes_to_note_rows(chart.times_sec, codes)
@@ -841,6 +843,7 @@ def _predict_selection_ensemble_arrows_for_onsets(
     kind_preserving_top_p: bool,
     hold_start_bias: float,
     repetition_penalty_base: float,
+    note_kind_rate_control: bool,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 ensemble autoregressive decoding and format note rows."""
@@ -871,6 +874,7 @@ def _predict_selection_ensemble_arrows_for_onsets(
         hold_start_bias=hold_start_bias,
         enforce_validity=True,
         repetition_penalty_base=repetition_penalty_base,
+        note_kind_rate_control=note_kind_rate_control,
         seed=seed,
     )
     return _codes_to_note_rows(charts[0].times_sec, codes)
@@ -908,6 +912,7 @@ def _predict_notes_for_onsets(
     selection_kind_preserving_top_p: bool,
     selection_hold_bias: float,
     selection_rep_penalty: float,
+    selection_rate_control: bool,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
@@ -929,6 +934,7 @@ def _predict_notes_for_onsets(
             kind_preserving_top_p=selection_kind_preserving_top_p,
             hold_start_bias=selection_hold_bias,
             repetition_penalty_base=selection_rep_penalty,
+            note_kind_rate_control=selection_rate_control,
             seed=seed,
         )
     assert sel_pair is not None
@@ -949,6 +955,7 @@ def _predict_notes_for_onsets(
         kind_preserving_top_p=selection_kind_preserving_top_p,
         hold_start_bias=selection_hold_bias,
         repetition_penalty_base=selection_rep_penalty,
+        note_kind_rate_control=selection_rate_control,
         seed=seed,
     )
 
@@ -971,11 +978,12 @@ def generate_output_data(
     | None = None,
     use_mert_cache: bool = True,
     selection_greedy: bool = False,
-    selection_temperature: float = 0.9,
-    selection_top_p: float = 0.9,
+    selection_temperature: float = 1.0,
+    selection_top_p: float = 0.95,
     selection_kind_preserving_top_p: bool = True,
     selection_hold_bias: float = 0.0,
     selection_rep_penalty: float = 1.07,
+    selection_rate_control: bool = True,
     seed: int = 42,
 ) -> OutputData:
     """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
@@ -1020,6 +1028,9 @@ def generate_output_data(
             classes during Stage-2 selection decoding.
         selection_rep_penalty: N-gram repetition penalty base for Stage-2
             selection decoding (``1.0`` disables).
+        selection_rate_control: When True and ``selection_greedy=False``, apply
+            bounded difficulty-conditioned proportional control over hold-start
+            and jump rates to avoid zero-hold/zero-jump style lock-in.
         seed: Sampling seed for Stage-2 selection decoding.
 
     Returns:
@@ -1116,6 +1127,7 @@ def generate_output_data(
                 selection_kind_preserving_top_p=selection_kind_preserving_top_p,
                 selection_hold_bias=selection_hold_bias,
                 selection_rep_penalty=selection_rep_penalty,
+                selection_rate_control=selection_rate_control,
                 seed=int(seed) + p_idx,
             )
 
@@ -1193,6 +1205,7 @@ def generate_output_data(
         selection_kind_preserving_top_p=selection_kind_preserving_top_p,
         selection_hold_bias=selection_hold_bias,
         selection_rep_penalty=selection_rep_penalty,
+        selection_rate_control=selection_rate_control,
         seed=int(seed),
     )
 

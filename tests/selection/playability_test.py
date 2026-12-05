@@ -518,6 +518,208 @@ class PlayabilityTest(unittest.TestCase):
         self.assertLess(guarded_hs, unguarded_hs)
         self.assertEqual(int(guarded_dur["beats"]["buckets"]["<=0.5"]), 0)
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("torch") is not None,
+        "torch required for stepcovnet.selection.evaluation",
+    )
+    def test_kind_preserving_top_p_keeps_unsharpened_kind_marginals_under_low_temperature(
+        self,
+    ) -> None:
+        from stepcovnet.selection import evaluation
+
+        logits = np.full((sel_constants.N_ARROW_CLASSES,), -1e9, dtype=np.float32)
+        tap_codes = [64, 16, 4, 1]
+        hold_codes = [128, 32, 8, 2]
+        for code in tap_codes:
+            logits[code] = float(np.log(0.225))
+        for code in hold_codes:
+            logits[code] = float(np.log(0.025))
+
+        rng = np.random.default_rng(17)
+        draws = [
+            evaluation._sample_from_logits(
+                logits,
+                rng,
+                greedy=False,
+                temperature=0.5,
+                top_p=0.9,
+                kind_preserving_top_p=True,
+            )
+            for _ in range(3000)
+        ]
+        hs_frac = sum(1 for c in draws if sel_constants.IS_HOLD_START_CLASS[c]) / len(
+            draws
+        )
+        # Under T=0.5 flattening without unsharpened kind marginals, hold_start ~1.3%.
+        # With unsharpened T=1.0 kind marginals, hold_start remains ~10%.
+        self.assertGreaterEqual(hs_frac, 0.07)
+        self.assertLessEqual(hs_frac, 0.13)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("torch") is not None,
+        "torch required for stepcovnet.selection.evaluation",
+    )
+    def test_note_kind_rate_controller_prevents_zero_hold_collapse_and_respects_guards(
+        self,
+    ) -> None:
+        import torch
+
+        from stepcovnet import metrics
+        from stepcovnet.selection import config as sel_config
+        from stepcovnet.selection import datasets as sel_datasets
+        from stepcovnet.selection import evaluation
+
+        raw = np.zeros((sel_constants.N_ARROW_CLASSES,), dtype=np.float32)
+        beg_ctrl = evaluation._NoteKindRateController(
+            *evaluation.resolve_pad_note_kind_targets("beginner")
+        )
+        beg_out = beg_ctrl.apply(
+            raw,
+            holding=np.zeros((sel_constants.N_PANELS,), dtype=np.float32),
+            delta_beat_next=1.0,
+        )
+        self.assertTrue(np.allclose(beg_out[sel_constants.IS_HOLD_START_CLASS], 0.0))
+
+        med_ctrl = evaluation._NoteKindRateController(
+            *evaluation.resolve_pad_note_kind_targets("medium")
+        )
+        # Guard blocks positive hold boost when gap < 0.5 beats or hold active.
+        short_out = med_ctrl.apply(
+            raw,
+            holding=np.zeros((sel_constants.N_PANELS,), dtype=np.float32),
+            delta_beat_next=0.25,
+        )
+        self.assertTrue(np.allclose(short_out[sel_constants.IS_HOLD_START_CLASS], 0.0))
+        active_h = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        held_out = med_ctrl.apply(raw, holding=active_h, delta_beat_next=1.0)
+        self.assertTrue(np.allclose(held_out[sel_constants.IS_HOLD_START_CLASS], 0.0))
+        # Normal gap boosts holds/jumps when running rate is below target.
+        pure_jumps = sel_constants.IS_JUMP_CLASS & ~sel_constants.IS_HOLD_START_CLASS
+        boosted = med_ctrl.apply(
+            raw,
+            holding=np.zeros((sel_constants.N_PANELS,), dtype=np.float32),
+            delta_beat_next=1.0,
+        )
+        self.assertGreater(float(boosted[sel_constants.IS_HOLD_START_CLASS][0]), 0.5)
+        self.assertGreater(float(boosted[pure_jumps][0]), 0.5)
+        # Negative damping applies if holds/jumps over-fire.
+        med_ctrl.steps = 20
+        med_ctrl.n_holds = 10
+        med_ctrl.n_jumps = 10
+        damped = med_ctrl.apply(
+            raw,
+            holding=np.zeros((sel_constants.N_PANELS,), dtype=np.float32),
+            delta_beat_next=1.0,
+        )
+        self.assertLess(float(damped[sel_constants.IS_HOLD_START_CLASS][0]), -0.5)
+        self.assertLess(float(damped[pure_jumps][0]), -0.5)
+
+        class _TapBiasedDdcModel(torch.nn.Module):
+            def forward(self, prev_t, aux_t, hidden=None, **_kwargs):  # noqa: ARG002
+                logits = torch.full(
+                    (prev_t.shape[0], prev_t.shape[1], sel_constants.N_ARROW_CLASSES),
+                    -10.0,
+                    dtype=torch.float32,
+                    device=prev_t.device,
+                )
+                for tap in (64, 16, 4, 1):
+                    logits[..., tap] = 3.0
+                for hold_s in (128, 32, 8, 2):
+                    logits[..., hold_s] = -2.5
+                for hold_e in (192, 48, 12, 3):
+                    logits[..., hold_e] = 0.0
+                for jmp in (80, 68, 65, 20, 17, 5):
+                    logits[..., jmp] = -2.5
+                return {"logits": logits, "hidden": None}
+
+        n_steps = 120
+        times = np.arange(n_steps, dtype=np.float64) * 0.5
+        beats = np.arange(n_steps, dtype=np.float64)
+        chart = sel_datasets.SelectionChart(
+            song_key="dummy_tap_bias",
+            difficulty="medium",
+            meter=6,
+            bpm=120.0,
+            density=1.0,
+            times_sec=times,
+            beats=beats,
+            arrow_codes=np.zeros((n_steps,), dtype=np.int64),
+            delta_beat_prev=np.ones((n_steps,), dtype=np.float32),
+            delta_beat_next=np.ones((n_steps,), dtype=np.float32),
+            beat_phase=np.zeros((n_steps,), dtype=np.float32),
+            hold_states=np.zeros((n_steps, sel_constants.N_PANELS), dtype=np.float32),
+            audio_path="",
+            panel_recency=np.ones((n_steps, sel_constants.N_PANELS), dtype=np.float32),
+        )
+        exp = sel_config.SelectionExperimentConfig(
+            dataset=sel_config.SelectionDatasetConfig(
+                training_index_path="unused",
+                audio_feature_type=sel_constants.AUDIO_TYPE_NONE,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+            ),
+            model=sel_config.SelectionModelConfig(
+                model_type=sel_constants.MODEL_TYPE_DDC
+            ),
+            run=sel_config.SelectionRunConfig(),
+        )
+        mdl = _TapBiasedDdcModel()
+        uncontrolled = evaluation.generate_chart_autoregressive(
+            mdl,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=False,
+            temperature=1.0,
+            top_p=0.95,
+            kind_preserving_top_p=True,
+            enforce_validity=True,
+            seed=7,
+        )
+        controlled_solo = evaluation.generate_chart_autoregressive(
+            mdl,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=False,
+            temperature=1.0,
+            top_p=0.95,
+            kind_preserving_top_p=True,
+            enforce_validity=True,
+            note_kind_rate_control=True,
+            seed=7,
+        )
+        controlled_ens = evaluation.generate_chart_ensemble_autoregressive(
+            [(mdl, exp)],
+            [chart],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=False,
+            temperature=1.0,
+            top_p=0.95,
+            kind_preserving_top_p=True,
+            enforce_validity=True,
+            note_kind_rate_control=True,
+            seed=7,
+        )
+        h_unctrl = int(np.sum(sel_constants.IS_HOLD_START_CLASS[uncontrolled]))
+        h_solo = int(np.sum(sel_constants.IS_HOLD_START_CLASS[controlled_solo]))
+        j_solo = int(np.sum(sel_constants.IS_JUMP_CLASS[controlled_solo]))
+        h_ens = int(np.sum(sel_constants.IS_HOLD_START_CLASS[controlled_ens]))
+        j_ens = int(np.sum(sel_constants.IS_JUMP_CLASS[controlled_ens]))
+        self.assertGreater(h_solo, h_unctrl)
+        self.assertGreater(h_ens, h_unctrl)
+        self.assertGreater(j_solo, 0)
+        self.assertGreater(j_ens, 0)
+        self.assertEqual(
+            metrics.compute_chart_validity_violations(controlled_solo)[0], 0
+        )
+        self.assertEqual(
+            metrics.compute_chart_validity_violations(controlled_ens)[0], 0
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -176,13 +176,13 @@ PARSER.add_argument(
 PARSER.add_argument(
     "--selection_temperature",
     type=float,
-    default=0.9,
+    default=1.0,
     help="Sampling temperature for Stage-2 selection models.",
 )
 PARSER.add_argument(
     "--selection_top_p",
     type=float,
-    default=0.9,
+    default=0.95,
     help="Nucleus sampling top-p for Stage-2 selection models.",
 )
 PARSER.add_argument(
@@ -208,6 +208,15 @@ PARSER.add_argument(
     type=float,
     default=1.07,
     help="ITGPT n-gram repetition penalty base for Stage-2 selection (1.0 disables).",
+)
+PARSER.add_argument(
+    "--selection_rate_control",
+    action=argparse.BooleanOptionalAction,
+    default=True,
+    help=(
+        "Apply bounded difficulty-conditioned hold/jump rate control during "
+        "Stage-2 decoding to prevent 0-hold/0-jump style lock-in."
+    ),
 )
 PARSER.add_argument(
     "--seed",
@@ -270,6 +279,7 @@ def main(argv: list[str] | None = None) -> None:
         selection_kind_preserving_top_p=args.selection_kind_preserving_top_p,
         selection_hold_bias=args.selection_hold_bias,
         selection_rep_penalty=args.selection_rep_penalty,
+        selection_rate_control=args.selection_rate_control,
         seed=args.seed,
     )
 

@@ -112,31 +112,43 @@ def _sample_from_logits(
         greedy: When True, return ``argmax(logits)``.
         temperature: Softmax sampling temperature (``<= 0`` falls back to greedy).
         top_p: Cumulative probability mass kept for nucleus sampling.
-        kind_preserving_top_p: When True and ``0 < top_p < 1``, first sample
+        kind_preserving_top_p: When True and ``top_p > 0``, first sample
             note kind (``single_tap``, ``jump_or_hand``, ``hold_start``,
-            ``hold_end``, ``empty``) from its unclipped marginal distribution,
-            then apply ``top_p`` nucleus truncation within that note kind.
-            Prevents ``top_p`` from clipping hold-start and jump tails under
-            sharp single-tap peaks.
+            ``hold_end``, ``empty``) from its unsharpened ``T=1.0`` marginal
+            distribution, then apply ``temperature`` and ``top_p`` nucleus
+            truncation within that note kind. Prevents ``temperature < 1`` and
+            ``top_p`` from suppressing hold-start and jump tails under sharp
+            single-tap peaks.
 
     Returns:
         Sampled arrow class integer in ``0..255``.
     """
     if greedy or temperature <= 0.0:
         return int(np.argmax(logits))
-    scaled = logits.astype(np.float64) / float(temperature)
+    logits_f64 = logits.astype(np.float64)
+    invalid_mask = logits <= -1e8
+    raw_scaled = logits_f64 - float(np.max(logits_f64))
+    raw_probs = np.exp(raw_scaled)
+    raw_probs[~np.isfinite(raw_probs) | invalid_mask] = 0.0
+    raw_total = float(raw_probs.sum())
+    scaled = logits_f64 / float(temperature)
     scaled -= float(np.max(scaled))
     probs = np.exp(scaled)
-    probs[~np.isfinite(probs) | (logits <= -1e8)] = 0.0
+    probs[~np.isfinite(probs) | invalid_mask] = 0.0
     total = float(probs.sum())
     if not np.isfinite(total) or total <= 0.0:
         return int(np.argmax(logits))
     probs /= total
 
-    if kind_preserving_top_p and 0.0 < top_p < 1.0:
+    if kind_preserving_top_p and top_p > 0.0:
+        kind_src = (
+            raw_probs / raw_total
+            if (np.isfinite(raw_total) and raw_total > 0.0)
+            else probs
+        )
         kind_probs = np.array(
             [
-                float(probs[list(idx)].sum())
+                float(kind_src[list(idx)].sum())
                 for idx in constants.NOTE_KIND_CLASS_INDICES
             ],
             dtype=np.float64,
@@ -152,15 +164,17 @@ def _sample_from_logits(
             sub_total = float(sub_probs.sum())
             if np.isfinite(sub_total) and sub_total > 0.0:
                 sub_probs = sub_probs / sub_total
-                order = np.argsort(sub_probs)[::-1]
-                sorted_sub = sub_probs[order]
-                cum = np.cumsum(sorted_sub)
-                cutoff = int(np.searchsorted(cum, top_p, side="left")) + 1
-                cutoff = max(1, min(cutoff, class_idx.shape[0]))
-                kept_idx = class_idx[order[:cutoff]]
-                kept_probs = sorted_sub[:cutoff]
-                kept_probs = kept_probs / float(kept_probs.sum())
-                return int(rng.choice(kept_idx, p=kept_probs))
+                if top_p < 1.0:
+                    order = np.argsort(sub_probs)[::-1]
+                    sorted_sub = sub_probs[order]
+                    cum = np.cumsum(sorted_sub)
+                    cutoff = int(np.searchsorted(cum, top_p, side="left")) + 1
+                    cutoff = max(1, min(cutoff, class_idx.shape[0]))
+                    kept_idx = class_idx[order[:cutoff]]
+                    kept_probs = sorted_sub[:cutoff]
+                    kept_probs = kept_probs / float(kept_probs.sum())
+                    return int(rng.choice(kept_idx, p=kept_probs))
+                return int(rng.choice(class_idx, p=sub_probs))
 
     if 0.0 < top_p < 1.0:
         order = np.argsort(probs)[::-1]
@@ -3793,6 +3807,100 @@ def _apply_short_hold_chain_guard(
     return out
 
 
+DEFAULT_PAD_NOTE_KIND_TARGETS: dict[str, tuple[float, float]] = {
+    "beginner": (0.0, 0.025),
+    "easy": (0.035, 0.035),
+    "medium": (0.055, 0.045),
+    "hard": (0.075, 0.050),
+    "challenge": (0.075, 0.060),
+}
+
+
+def resolve_pad_note_kind_targets(difficulty: str) -> tuple[float, float]:
+    """Return target ``(hold_start_rate, jump_rate)`` for a PAD ``difficulty``."""
+    return DEFAULT_PAD_NOTE_KIND_TARGETS.get(
+        str(difficulty).strip().lower(), (0.065, 0.050)
+    )
+
+
+_PURE_JUMP_CLASS: np.ndarray = constants.IS_JUMP_CLASS & ~constants.IS_HOLD_START_CLASS
+
+
+@dataclasses.dataclass
+class _NoteKindRateController:
+    """Bounded proportional controller countering autoregressive 0-hold/0-jump lock-in."""
+
+    target_hold_rate: float
+    target_jump_rate: float
+    gain: float = 30.0
+    prior_steps: float = 25.0
+    min_bias: float = -1.5
+    max_bias: float = 2.0
+    min_hold_gap_beats: float = 0.5
+    steps: int = 0
+    n_holds: int = 0
+    n_jumps: int = 0
+
+    def apply(
+        self,
+        logits: np.ndarray,
+        *,
+        holding: np.ndarray,
+        delta_beat_next: float,
+    ) -> np.ndarray:
+        """Apply bounded hold-start and jump logit adjustments at one decoding step."""
+        denom = float(self.steps) + self.prior_steps
+        h_rate = (
+            float(self.n_holds) + self.prior_steps * self.target_hold_rate * 0.5
+        ) / denom
+        j_rate = (
+            float(self.n_jumps) + self.prior_steps * self.target_jump_rate * 0.5
+        ) / denom
+        h_delta = (
+            float(
+                np.clip(
+                    (self.target_hold_rate - h_rate) * self.gain,
+                    self.min_bias,
+                    self.max_bias,
+                )
+            )
+            if self.target_hold_rate > 0.0
+            else 0.0
+        )
+        j_delta = (
+            float(
+                np.clip(
+                    (self.target_jump_rate - j_rate) * self.gain,
+                    self.min_bias,
+                    self.max_bias,
+                )
+            )
+            if self.target_jump_rate > 0.0
+            else 0.0
+        )
+        if h_delta > 0.0 and (
+            float(np.sum(holding)) > 0.5
+            or float(delta_beat_next) < self.min_hold_gap_beats
+        ):
+            h_delta = 0.0
+        if h_delta == 0.0 and j_delta == 0.0:
+            return logits
+        out = logits.copy()
+        if h_delta != 0.0:
+            out[constants.IS_HOLD_START_CLASS] += h_delta
+        if j_delta != 0.0:
+            out[_PURE_JUMP_CLASS] += j_delta
+        return out
+
+    def update(self, code: int) -> None:
+        """Advance step, hold-start, and jump counters from emitted ``code``."""
+        self.steps += 1
+        if constants.IS_HOLD_START_CLASS[code]:
+            self.n_holds += 1
+        if constants.IS_JUMP_CLASS[code]:
+            self.n_jumps += 1
+
+
 def _finalize_step_choice(
     raw_logits: np.ndarray,
     *,
@@ -4572,6 +4680,7 @@ def generate_chart_ensemble_autoregressive(
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
+    note_kind_rate_control: bool = False,
 ) -> np.ndarray:
     """Autoregressively decode one chart with a weighted multi-model ensemble.
 
@@ -4596,6 +4705,9 @@ def generate_chart_ensemble_autoregressive(
             ``"fp16"``, ``"auto"``).
         freerun_cache_mode: Incremental caching mode (``"auto"``, ``"exact"``,
             or ``"off"``).
+        note_kind_rate_control: When True and ``greedy=False``, apply bounded
+            difficulty-conditioned proportional control over hold-start and
+            jump rates to avoid zero-hold/zero-jump lock-in.
 
     Returns:
         Generated int64 arrow codes of shape ``(N,)``.
@@ -4618,6 +4730,11 @@ def generate_chart_ensemble_autoregressive(
         for (mdl, exp), ch in zip(loaded_models, chart_variants, strict=True)
     ]
     rng = np.random.default_rng(int(seed))
+    rate_ctrl = (
+        _NoteKindRateController(*resolve_pad_note_kind_targets(ref_chart.difficulty))
+        if (note_kind_rate_control and not greedy)
+        else None
+    )
     generated: list[int] = []
     holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
     last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
@@ -4639,6 +4756,12 @@ def generate_chart_ensemble_autoregressive(
             for st in states
         ]
         ens_logits = blend_selection_logits(step_logits, weights, mode=blend_mode)
+        if rate_ctrl is not None:
+            ens_logits = rate_ctrl.apply(
+                ens_logits,
+                holding=holding,
+                delta_beat_next=float(ref_chart.delta_beat_next[t]),
+            )
         code = _finalize_step_choice(
             ens_logits,
             generated=generated,
@@ -4657,6 +4780,8 @@ def generate_chart_ensemble_autoregressive(
             hold_chain_penalty=hold_chain_penalty,
         )
         generated.append(code)
+        if rate_ctrl is not None:
+            rate_ctrl.update(code)
         holding = hold_state.update_hold_state(holding, code)
         last_active_beat, has_active = hold_state.update_panel_recency_state(
             last_active_beat, has_active, code, float(ref_chart.beats[t])
@@ -4688,6 +4813,7 @@ class _FreeRunChartState:
     cand_targets_hist: np.ndarray | None
     cand_valid_hist: np.ndarray | None
     ddcl_future_rhythm: np.ndarray | None = None
+    rate_ctrl: _NoteKindRateController | None = None
 
 
 def _prepare_freerun_chart_state(
@@ -4703,6 +4829,7 @@ def _prepare_freerun_chart_state(
     cand_slots: int,
     cand_dim: int,
     seed: int,
+    note_kind_rate_control: bool = False,
 ) -> _FreeRunChartState:
     """Build per-chart non-autoregressive caches and initial causal AR state."""
     n = chart.n_steps
@@ -4765,6 +4892,11 @@ def _prepare_freerun_chart_state(
             np.zeros((n, cand_slots), dtype=bool) if include_motif_v3 else None
         ),
         ddcl_future_rhythm=ddcl_fr,
+        rate_ctrl=(
+            _NoteKindRateController(*resolve_pad_note_kind_targets(chart.difficulty))
+            if note_kind_rate_control
+            else None
+        ),
     )
 
 
@@ -4834,6 +4966,8 @@ def _advance_freerun_state(st: _FreeRunChartState, code: int, t_idx: int) -> Non
         float(st.chart.beats[t_idx]),
         float(st.chart.times_sec[t_idx]),
     )
+    if st.rate_ctrl is not None:
+        st.rate_ctrl.update(code)
 
 
 def _freerun_motif_cand_kwargs(
@@ -4885,8 +5019,15 @@ def _commit_freerun_step_choices(
     """Select tokens, advance causal chart state, and record history at ``t_idx``."""
     for b in range(active_b):
         st = mb[b]
+        step_logits = logits_np[b]
+        if st.rate_ctrl is not None and not greedy:
+            step_logits = st.rate_ctrl.apply(
+                step_logits,
+                holding=st.holding,
+                delta_beat_next=float(st.chart.delta_beat_next[t_idx]),
+            )
         code = _finalize_step_choice(
-            logits_np[b],
+            step_logits,
             generated=st.generated,
             holding=st.holding,
             is_last_step=(t_idx == st.n_steps - 1),
@@ -5650,6 +5791,7 @@ def generate_charts_autoregressive_batched(
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
+    note_kind_rate_control: bool = False,
 ) -> list[np.ndarray]:
     """Autoregressively decode a batch of charts in length-grouped mini-batches.
 
@@ -5678,6 +5820,9 @@ def generate_charts_autoregressive_batched(
             ``"fp16"``, ``"auto"``).
         freerun_cache_mode: Incremental caching mode (``"auto"``, ``"exact"``,
             or ``"off"``).
+        note_kind_rate_control: When True and ``greedy=False``, apply bounded
+            difficulty-conditioned proportional control over hold-start and
+            jump rates to avoid zero-hold/zero-jump lock-in.
 
     Returns:
         List of generated int64 arrays aligned with ``charts``.
@@ -5722,6 +5867,7 @@ def generate_charts_autoregressive_batched(
                 cand_slots=cand_slots,
                 cand_dim=cand_dim,
                 seed=seed,
+                note_kind_rate_control=(note_kind_rate_control and not greedy),
             )
         )
 
@@ -5802,6 +5948,7 @@ def generate_chart_autoregressive(
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
+    note_kind_rate_control: bool = False,
 ) -> np.ndarray:
     """Autoregressively generate a full arrow sequence for ``chart`` timings.
 
@@ -5828,6 +5975,9 @@ def generate_chart_autoregressive(
             ``"fp16"``, ``"auto"``).
         freerun_cache_mode: Incremental caching mode (``"auto"``, ``"exact"``,
             or ``"off"``).
+        note_kind_rate_control: When True and ``greedy=False``, apply bounded
+            difficulty-conditioned proportional control over hold-start and
+            jump rates to avoid zero-hold/zero-jump lock-in.
 
     Returns:
         Generated int64 arrow codes of shape ``(chart.n_steps,)``.
@@ -5849,6 +5999,7 @@ def generate_chart_autoregressive(
         seed=seed,
         precision=precision,
         freerun_cache_mode=freerun_cache_mode,
+        note_kind_rate_control=note_kind_rate_control,
     )[0]
 
 

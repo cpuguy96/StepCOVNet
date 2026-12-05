@@ -304,8 +304,22 @@ class GeneratorEndToEndTest(unittest.TestCase):
         parsed_defaults = generate_script.PARSER.parse_args(
             ["--audio_path", "a.ogg", "--output_file", "out.sm"]
         )
+        self.assertAlmostEqual(parsed_defaults.selection_temperature, 1.0)
+        self.assertAlmostEqual(parsed_defaults.selection_top_p, 0.95)
         self.assertTrue(parsed_defaults.selection_kind_preserving_top_p)
+        self.assertTrue(parsed_defaults.selection_rate_control)
         self.assertAlmostEqual(parsed_defaults.selection_hold_bias, 0.0)
+
+        parsed_no_rc = generate_script.PARSER.parse_args(
+            [
+                "--audio_path",
+                "a.ogg",
+                "--output_file",
+                "out.sm",
+                "--no-selection_rate_control",
+            ]
+        )
+        self.assertFalse(parsed_no_rc.selection_rate_control)
 
     def test_stage2_3family_motif_v2_ensemble_generate_and_cli(self):
         onset_model = _tiny_itgpt_onset_model()
@@ -431,6 +445,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     selection_top_p=0.9,
                     selection_kind_preserving_top_p=True,
                     selection_hold_bias=0.5,
+                    selection_rate_control=True,
                     seed=42,
                 )
                 self.assertEqual(mock_mert.call_count, 1)
