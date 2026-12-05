@@ -2935,6 +2935,7 @@ def _tpu_or_sdpa_attention(
     attn_mask: torch.Tensor | None,
     dropout_p: float,
     training: bool,
+    is_causal: bool = False,
 ) -> torch.Tensor:
     """Compute scaled dot-product attention with a TPU-friendly matmul path.
 
@@ -2945,6 +2946,7 @@ def _tpu_or_sdpa_attention(
         attn_mask: Optional boolean keep-mask or additive float bias.
         dropout_p: Attention dropout probability when ``training`` is True.
         training: Whether the module is in training mode.
+        is_causal: Use causal lower-triangular masking when ``attn_mask`` is None.
 
     Returns:
         Attention output tensor ``(B, H, S, D)``.
@@ -2957,7 +2959,7 @@ def _tpu_or_sdpa_attention(
             v,
             attn_mask=attn_mask,
             dropout_p=eff_drop,
-            is_causal=False,
+            is_causal=bool(is_causal and attn_mask is None),
         )
     scale = 1.0 / math.sqrt(float(q.shape[-1]))
     scores = torch.matmul(q, k.transpose(-2, -1)) * scale
@@ -2966,6 +2968,13 @@ def _tpu_or_sdpa_attention(
             scores = scores.masked_fill(~attn_mask, -1e4)
         else:
             scores = scores + attn_mask.to(scores.dtype)
+    elif is_causal:
+        q_len = int(q.shape[-2])
+        k_len = int(k.shape[-2])
+        q_pos = torch.arange(q_len, device=q.device)
+        k_pos = torch.arange(k_len, device=q.device)
+        keep = (q_pos[:, None] >= k_pos[None, :]).view(1, 1, q_len, k_len)
+        scores = scores.masked_fill(~keep, -1e4)
     probs = nn_func.softmax(scores.float(), dim=-1).to(q.dtype)
     if eff_drop > 0.0:
         probs = nn_func.dropout(probs, p=eff_drop, training=True)

@@ -6,10 +6,12 @@ import dataclasses
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
 
+from stepcovnet import runtime
 from stepcovnet.selection import (
     config,
     constants,
@@ -421,6 +423,193 @@ class K4StreamItgptTest(unittest.TestCase):
         self.assertEqual(sorted(families), report["family_names"])
         self.assertIn(constants.MODEL_TYPE_K4_ITGPT, report["family_names"])
         self.assertEqual(len(report["family_names"]), 6)
+
+    def test_causal_sdpa_and_tpu_attention_parity(self) -> None:
+        """Verify is_causal=True matches explicit lower-triangular mask on CPU & TPU."""
+        torch.manual_seed(101)
+        b, h, s, d = 2, 4, 12, 16
+        q = torch.randn(b, h, s, d)
+        k = torch.randn(b, h, s, d)
+        v = torch.randn(b, h, s, d)
+        pos = torch.arange(s)
+        explicit_mask = (pos[:, None] >= pos[None, :]).view(1, 1, s, s)
+
+        ref = models._tpu_or_sdpa_attention(
+            q, k, v, attn_mask=explicit_mask, dropout_p=0.0, training=False
+        )
+        sdpa_causal = models._tpu_or_sdpa_attention(
+            q, k, v, attn_mask=None, dropout_p=0.0, training=False, is_causal=True
+        )
+        self.assertLess(float((sdpa_causal - ref).abs().max().item()), 1e-5)
+
+        with mock.patch.object(runtime, "is_tpu_device", return_value=True):
+            tpu_explicit = models._tpu_or_sdpa_attention(
+                q, k, v, attn_mask=explicit_mask, dropout_p=0.0, training=False
+            )
+            tpu_causal = models._tpu_or_sdpa_attention(
+                q, k, v, attn_mask=None, dropout_p=0.0, training=False, is_causal=True
+            )
+            self.assertLess(float((tpu_causal - tpu_explicit).abs().max().item()), 1e-5)
+
+        inv_freq = torch.ones((4,), dtype=torch.float32)
+        self.assertIsNone(
+            k4_itgpt_model._build_rope_cos_sin(0, inv_freq, torch.device("cpu"))
+        )
+        self.assertIsNone(
+            k4_itgpt_model._build_rope_cos_sin(
+                4, torch.empty((0,), dtype=torch.float32), torch.device("cpu")
+            )
+        )
+        cs = k4_itgpt_model._build_rope_cos_sin(8, inv_freq, torch.device("cpu"))
+        self.assertIsNotNone(cs)
+
+    def test_k4_itgpt_unmasked_valid_mask_and_cross_kv_dedup_parity(self) -> None:
+        """Verify valid_mask=None and deduped cross-attn K/V match legacy forward & grads."""
+        torch.manual_seed(102)
+        ds_cfg = _make_full_feature_dataset_cfg(context_len=12)
+        mc = config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_K4_ITGPT,
+            d_model=64,
+            n_heads=4,
+            n_audio_layers=1,
+            n_pre_cross_layers=1,
+            n_cross_layers=1,
+            n_post_cross_layers=1,
+            mert_dim=16,
+            use_rvq=False,
+            use_aligned_audio_fusion=True,
+            use_factored_step_input=True,
+            use_itgpt_aux_head_skip=True,
+            itgpt_aux_head_skip_dim=32,
+            use_mert_attack_sustain=True,
+            use_abs_pos=False,
+            prophetnet_horizons=1,
+            dropout_rate=0.0,
+            audio_dropout=0.0,
+            use_motif_v3_attention=True,
+            use_motif_v3_pointer_copy=True,
+            use_biaudio_encoder=True,
+            biaudio_layers=1,
+            use_causal_song_memory=True,
+            use_k4_equivariant_head=True,
+        )
+        model = models.build_selection_model(
+            config.SelectionExperimentConfig(
+                dataset=ds_cfg, model=mc, run=config.SelectionRunConfig()
+            )
+        ).eval()
+        assert isinstance(model, k4_itgpt_model.K4StreamItgptSelectionModel)
+
+        b, seq_len, k_cap = 4, 12, 4
+        prev_tokens = torch.randint(0, constants.N_ARROW_CLASSES, (b, seq_len))
+        prev_tokens[:, 0] = constants.START_TOKEN_ID
+        aux_half = torch.randn(b // 2, seq_len, ds_cfg.aux_dim)
+        aux = torch.cat((aux_half, aux_half), dim=0)
+        aud_half = torch.randn(b // 2, seq_len, 2, 16)
+        step_audio = torch.cat((aud_half, aud_half), dim=0)
+        vm_ones = torch.ones((b, seq_len), dtype=torch.bool)
+        cf = torch.randn(b, seq_len, k_cap, constants.MOTIF_V3_CAND_PLUS_DIM)
+        ct = torch.randint(0, constants.N_ARROW_CLASSES, (b, seq_len, k_cap, 4))
+        cv = torch.ones((b, seq_len, k_cap), dtype=torch.bool)
+
+        model.zero_grad(set_to_none=True)
+        out_ones = model(
+            prev_tokens,
+            aux,
+            step_audio=step_audio,
+            valid_mask=vm_ones,
+            return_future=False,
+            motif_cand_feats=cf,
+            motif_cand_targets=ct,
+            motif_cand_valid=cv,
+            rdrop_dedup_audio=True,
+        )
+        out_ones["logits"].sum().backward()
+        grads_ones = {
+            n: p.grad.detach().clone()
+            for n, p in model.named_parameters()
+            if p.grad is not None
+        }
+
+        model.zero_grad(set_to_none=True)
+        out_none = model(
+            prev_tokens,
+            aux,
+            step_audio=step_audio,
+            valid_mask=None,
+            return_future=False,
+            motif_cand_feats=cf,
+            motif_cand_targets=ct,
+            motif_cand_valid=cv,
+            rdrop_dedup_audio=True,
+        )
+        out_none["logits"].sum().backward()
+        self.assertLess(
+            float((out_none["logits"] - out_ones["logits"]).abs().max().item()), 1e-5
+        )
+        for name, param in model.named_parameters():
+            if name in grads_ones and param.grad is not None:
+                diff = float((param.grad - grads_ones[name]).abs().max().item())
+                self.assertLess(diff, 1e-5, f"grad mismatch for {name}: {diff}")
+
+        # Direct _K4ItgptCrossBlock deduped (B, T, D_g) vs legacy (B*4, T, D_g) parity.
+        for use_rel in (True, False):
+            blk = k4_itgpt_model._K4ItgptCrossBlock(
+                16, 4, dropout=0.0, use_rel_pos_bias=use_rel
+            ).eval()
+            q_in = torch.randn(b, seq_len, 4, 16, requires_grad=True)
+            kv_half = torch.randn(b // 2, seq_len, 16)
+            kv_b = torch.cat((kv_half, kv_half), dim=0)
+            kv_4 = kv_b.repeat_interleave(4, dim=0)
+            mm = torch.ones((b, 1, 1, seq_len), dtype=torch.bool)
+            mm[1, 0, 0, -2:] = False
+            mm[3, 0, 0, -2:] = False
+            mm_4 = mm.repeat_interleave(4, dim=0)
+
+            y_leg = blk(q_in, kv_4, memory_mask=mm_4)
+            y_leg.sum().backward()
+            assert q_in.grad is not None
+            gq_leg = q_in.grad.detach().clone()
+            gw_leg = blk.k_proj.weight.grad.detach().clone()  # type: ignore[union-attr]
+
+            for dedup_rdrop in (False, True):
+                q_in.grad = None
+                blk.zero_grad(set_to_none=True)
+                y_fast = blk(q_in, kv_b, memory_mask=mm, rdrop_dedup_audio=dedup_rdrop)
+                y_fast.sum().backward()
+                assert q_in.grad is not None
+                self.assertLess(float((y_fast - y_leg).abs().max().item()), 1e-5)
+                self.assertLess(float((q_in.grad - gq_leg).abs().max().item()), 1e-5)
+                assert blk.k_proj.weight.grad is not None
+                self.assertLess(
+                    float((blk.k_proj.weight.grad - gw_leg).abs().max().item()), 1e-4
+                )
+
+    def test_resolve_train_valid_mask_fast_path(self) -> None:
+        """Verify non-TPU all-valid batches skip valid_mask while padded & TPU keep it."""
+        cpu = torch.device("cpu")
+        all_true = {"valid_mask": torch.ones((2, 8), dtype=torch.bool)}
+        padded = {"valid_mask": torch.ones((2, 8), dtype=torch.bool)}
+        padded["valid_mask"][1, -2:] = False
+
+        self.assertIsNone(
+            trainers._resolve_train_valid_mask(
+                all_true, need_valid=False, is_tpu=False, target_device=cpu
+            )
+        )
+        self.assertIsNone(
+            trainers._resolve_train_valid_mask(
+                all_true, need_valid=True, is_tpu=False, target_device=cpu
+            )
+        )
+        kept_pad = trainers._resolve_train_valid_mask(
+            padded, need_valid=True, is_tpu=False, target_device=cpu
+        )
+        self.assertIsNotNone(kept_pad)
+        kept_tpu = trainers._resolve_train_valid_mask(
+            all_true, need_valid=True, is_tpu=True, target_device=cpu
+        )
+        self.assertIsNotNone(kept_tpu)
 
 
 if __name__ == "__main__":

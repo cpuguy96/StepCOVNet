@@ -624,6 +624,33 @@ def _forward_step_loss(
     return out["logits"], t_loss, s0_loss
 
 
+def _resolve_train_valid_mask(
+    batch: dict[str, torch.Tensor],
+    *,
+    need_valid: bool,
+    is_tpu: bool,
+    target_device: torch.device,
+) -> torch.Tensor | None:
+    """Transfer ``valid_mask`` only when needed, skipping unpadded CUDA batches.
+
+    Args:
+        batch: Collated CPU batch dictionary containing ``"valid_mask"``.
+        need_valid: Whether the active model uses ``valid_mask``.
+        is_tpu: True when executing on TPU/XLA (keeps mask to avoid recompiles).
+        target_device: Target accelerator device.
+
+    Returns:
+        Mask tensor moved to ``target_device``, or ``None`` when unneeded or
+        all tokens are valid on a non-TPU device.
+    """
+    if not need_valid:
+        return None
+    vm = batch["valid_mask"]
+    if not is_tpu and bool(vm.all()):
+        return None
+    return vm.to(target_device, non_blocking=True)
+
+
 def train_selection(
     experiment: config.SelectionExperimentConfig,
     *,
@@ -1007,19 +1034,20 @@ def train_selection(
                         ddcl_kwargs["future_rhythm"] = batch["future_rhythm"].to(
                             target_device, non_blocking=True
                         )
-                valid_t = (
-                    batch["valid_mask"].to(target_device, non_blocking=True)
-                    if (
-                        is_itgpt
-                        or (
-                            not is_ddcl
-                            and (
-                                mc_cfg.use_biaudio_encoder
-                                or mc_cfg.use_causal_song_memory
-                            )
+                need_valid = bool(
+                    is_itgpt
+                    or (
+                        not is_ddcl
+                        and (
+                            mc_cfg.use_biaudio_encoder or mc_cfg.use_causal_song_memory
                         )
                     )
-                    else None
+                )
+                valid_t = _resolve_train_valid_mask(
+                    batch,
+                    need_valid=need_valid,
+                    is_tpu=is_tpu,
+                    target_device=target_device,
                 )
                 aud_t: torch.Tensor | None = None
                 if include_seq_audio and "step_audio" in batch:

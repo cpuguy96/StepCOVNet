@@ -118,6 +118,7 @@
     "save_resume_every_epochs": 6,
     "mixed_precision": true,
     "seed": 777,
+    "compile_model": true,
     "eval_every_epochs": 2,
     "model_output_dir": "models/selection/k4_itgpt_muq_allpad_384d_12l_ctx256_motifv3plus_futrhythm_causalmem_biaudio_rdrop05_ema_kdv7_w60_s777_bs24_s180_cos34",
     "fuse_rdrop_batch": true,

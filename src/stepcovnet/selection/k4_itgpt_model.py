@@ -30,17 +30,37 @@ class _Bf16SafeLayerNorm(nn.LayerNorm):
         return out.to(input.dtype)
 
 
-def _apply_rope(x: torch.Tensor, inv_freq: torch.Tensor) -> torch.Tensor:
+def _build_rope_cos_sin(
+    seq_len: int, inv_freq: torch.Tensor, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Precompute ``(cos, sin)`` rotary tables for ``seq_len`` positions."""
+    rot_pairs = int(inv_freq.numel())
+    if rot_pairs == 0 or seq_len <= 0:
+        return None
+    pos = torch.arange(seq_len, device=device, dtype=inv_freq.dtype)
+    angles = torch.outer(pos, inv_freq)
+    return angles.cos(), angles.sin()
+
+
+def _apply_rope(
+    x: torch.Tensor,
+    inv_freq: torch.Tensor,
+    *,
+    rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> torch.Tensor:
     """Apply rotary position embeddings along sequence axis ``-2`` in float32."""
     rot_pairs = int(inv_freq.numel())
     if rot_pairs == 0:
         return x
     rot_dim = rot_pairs * 2
-    seq_len = int(x.shape[-2])
-    pos = torch.arange(seq_len, device=x.device, dtype=inv_freq.dtype)
-    angles = torch.outer(pos, inv_freq)
-    cos = angles.cos()
-    sin = angles.sin()
+    if rope_cos_sin is not None:
+        cos, sin = rope_cos_sin
+    else:
+        seq_len = int(x.shape[-2])
+        pos = torch.arange(seq_len, device=x.device, dtype=inv_freq.dtype)
+        angles = torch.outer(pos, inv_freq)
+        cos = angles.cos()
+        sin = angles.sin()
     x_rot = x[..., :rot_dim].float().unflatten(-1, (rot_pairs, 2))
     x1, x2 = x_rot.unbind(dim=-1)
     out_rot = torch.stack((x1 * cos - x2 * sin, x1 * sin + x2 * cos), dim=-1).flatten(
@@ -117,6 +137,8 @@ class _K4RoPECausalSelfAttention(nn.Module):
         x: torch.Tensor,
         *,
         valid_mask: torch.Tensor | None = None,
+        rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
+        self_attn_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Apply causal RoPE self-attention on flattened stream batch ``(B*4, L, D_g)``."""
         b, seq_len, _ = x.shape
@@ -127,12 +149,14 @@ class _K4RoPECausalSelfAttention(nn.Module):
             .view(b, seq_len, 3, self.n_heads, self.head_dim)
             .permute(2, 0, 3, 1, 4)
         )
-        q = _apply_rope(q, self.inv_freq)
-        k = _apply_rope(k, self.inv_freq)
+        q = _apply_rope(q, self.inv_freq, rope_cos_sin=rope_cos_sin)
+        k = _apply_rope(k, self.inv_freq, rope_cos_sin=rope_cos_sin)
 
-        pos = torch.arange(seq_len, device=x.device)
-        keep = pos[:, None] >= pos[None, :]
-        if valid_mask is not None:
+        attn_mask = self_attn_mask
+        use_is_causal = attn_mask is None and valid_mask is None
+        if attn_mask is None and valid_mask is not None:
+            pos = torch.arange(seq_len, device=x.device)
+            keep = pos[:, None] >= pos[None, :]
             vm = valid_mask.to(torch.bool)
             diag = torch.eye(seq_len, device=x.device, dtype=torch.bool).view(
                 1, 1, seq_len, seq_len
@@ -140,8 +164,6 @@ class _K4RoPECausalSelfAttention(nn.Module):
             attn_mask = (
                 keep.view(1, 1, seq_len, seq_len) & vm.view(b, 1, 1, seq_len)
             ) | (diag & (~vm.view(b, 1, seq_len, 1)))
-        else:
-            attn_mask = keep.view(1, 1, seq_len, seq_len)
 
         out = models._tpu_or_sdpa_attention(
             q,
@@ -150,6 +172,7 @@ class _K4RoPECausalSelfAttention(nn.Module):
             attn_mask=attn_mask,
             dropout_p=self.dropout,
             training=self.training,
+            is_causal=use_is_causal,
         )
         merged = out.transpose(1, 2).contiguous().view(b, seq_len, self.d_model)
         return self.out_drop(self.out_proj(merged))
@@ -236,6 +259,8 @@ class _K4ItgptSelfBlock(nn.Module):
         cond: torch.Tensor | None = None,
         *,
         valid_mask: torch.Tensor | None = None,
+        rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
+        self_attn_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Transform ``(B, L, 4, D_g)`` causally and Klein-4 equivariantly."""
         b, seq_len, n_g, d_g = x.shape
@@ -247,11 +272,16 @@ class _K4ItgptSelfBlock(nn.Module):
         h_flat = self.norm1(h_in).transpose(1, 2).reshape(b * n_g, seq_len, d_g)
         vm_flat = (
             valid_mask.unsqueeze(1).expand(b, n_g, seq_len).reshape(b * n_g, seq_len)
-            if valid_mask is not None
+            if (self_attn_mask is None and valid_mask is not None)
             else None
         )
         mix = (
-            self.attn(h_flat, valid_mask=vm_flat)
+            self.attn(
+                h_flat,
+                valid_mask=vm_flat,
+                rope_cos_sin=rope_cos_sin,
+                self_attn_mask=self_attn_mask,
+            )
             .view(b, n_g, seq_len, d_g)
             .transpose(1, 2)
         )
@@ -352,12 +382,98 @@ class _K4ItgptCrossBlock(nn.Module):
         kv_streams: torch.Tensor,
         *,
         memory_mask: torch.Tensor | None = None,
+        rdrop_dedup_audio: bool = False,
+        rel_buckets: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Cross-attend ``(B, L, 4, D_g)`` queries to shared ``(B*4, T, D_g)`` audio."""
+        """Cross-attend ``(B, L, 4, D_g)`` queries to shared audio KVs."""
         b, q_len, n_g, d_g = queries.shape
         kv_len = int(kv_streams.shape[1])
         if q_len == 0 or kv_len == 0:
             return queries
+
+        buckets: torch.Tensor | None = rel_buckets
+        if self.rel_pos_bias is not None and buckets is None:
+            q_pos = torch.arange(q_len, device=queries.device)
+            k_pos = torch.arange(kv_len, device=kv_streams.device)
+            rel_pos = k_pos[None, :] - q_pos[:, None]
+            buckets = models._t5_relative_position_bucket(
+                rel_pos,
+                num_buckets=self.num_buckets,
+                max_distance=self.max_distance,
+            )
+
+        if int(kv_streams.shape[0]) == b:
+            # Shared-audio fast path: project K/V once per audio item (or B//2 on
+            # fused R-Drop) and fold the K4 query streams along SDPA sequence dim.
+            qn_5d = self.norm_q(queries)
+            q_4d = (
+                self.q_proj(qn_5d)
+                .view(b, q_len, n_g, self.n_heads, self.head_dim)
+                .permute(0, 3, 2, 1, 4)
+                .reshape(b, self.n_heads, n_g * q_len, self.head_dim)
+            )
+            if rdrop_dedup_audio and b > 1 and b % 2 == 0:
+                half = b // 2
+                kvn_half = self.norm_kv(kv_streams[:half])
+                k_half = (
+                    self.k_proj(kvn_half)
+                    .view(half, kv_len, self.n_heads, self.head_dim)
+                    .transpose(1, 2)
+                )
+                v_half = (
+                    self.v_proj(kvn_half)
+                    .view(half, kv_len, self.n_heads, self.head_dim)
+                    .transpose(1, 2)
+                )
+                k_base = torch.cat((k_half, k_half), dim=0)
+                v_base = torch.cat((v_half, v_half), dim=0)
+            else:
+                kvn = self.norm_kv(kv_streams)
+                k_base = (
+                    self.k_proj(kvn)
+                    .view(b, kv_len, self.n_heads, self.head_dim)
+                    .transpose(1, 2)
+                )
+                v_base = (
+                    self.v_proj(kvn)
+                    .view(b, kv_len, self.n_heads, self.head_dim)
+                    .transpose(1, 2)
+                )
+
+            attn_mask: torch.Tensor | None = memory_mask
+            if self.rel_pos_bias is not None and buckets is not None:
+                bias = (
+                    self.rel_pos_bias(buckets)
+                    .permute(2, 0, 1)
+                    .unsqueeze(0)
+                    .to(q_4d.dtype)
+                    .repeat(1, 1, n_g, 1)
+                )
+                if memory_mask is not None:
+                    bias = bias.masked_fill(~memory_mask.to(torch.bool), -1e4)
+                attn_mask = bias
+
+            attn_out = models._tpu_or_sdpa_attention(
+                q_4d,
+                k_base,
+                v_base,
+                attn_mask=attn_mask,
+                dropout_p=self.dropout,
+                training=self.training,
+            )
+            merged = (
+                attn_out.view(b, self.n_heads, n_g, q_len, self.head_dim)
+                .permute(0, 3, 2, 1, 4)
+                .reshape(b, q_len, n_g, d_g)
+            )
+            x = queries + self.attn_drop(self.out_proj(merged))
+            ff_out = self.ffn_drop2(
+                self.ffn_out(
+                    self.ffn_drop1(nn_func.gelu(self.ffn_in(self.norm_ffn(x))))
+                )
+            )
+            return x + ff_out
+
         qn = self.norm_q(queries).transpose(1, 2).reshape(b * n_g, q_len, d_g)
         kvn = self.norm_kv(kv_streams)
         q = (
@@ -376,26 +492,20 @@ class _K4ItgptCrossBlock(nn.Module):
             .transpose(1, 2)
         )
 
-        attn_mask: torch.Tensor | None = memory_mask
-        if self.rel_pos_bias is not None:
-            q_pos = torch.arange(q_len, device=queries.device)
-            k_pos = torch.arange(kv_len, device=kv_streams.device)
-            rel_pos = k_pos[None, :] - q_pos[:, None]
-            buckets = models._t5_relative_position_bucket(
-                rel_pos,
-                num_buckets=self.num_buckets,
-                max_distance=self.max_distance,
+        attn_mask_leg: torch.Tensor | None = memory_mask
+        if self.rel_pos_bias is not None and buckets is not None:
+            bias_leg = (
+                self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
             )
-            bias = self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
             if memory_mask is not None:
-                bias = bias.masked_fill(~memory_mask.to(torch.bool), -1e4)
-            attn_mask = bias
+                bias_leg = bias_leg.masked_fill(~memory_mask.to(torch.bool), -1e4)
+            attn_mask_leg = bias_leg
 
         attn_out = models._tpu_or_sdpa_attention(
             q,
             k,
             v,
-            attn_mask=attn_mask,
+            attn_mask=attn_mask_leg,
             dropout_p=self.dropout,
             training=self.training,
         )
@@ -785,9 +895,54 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
             )
         h = self.tok_drop(self.tok_ln(h))
 
+        ref_self_block = (
+            self.pre_cross_layers[0]
+            if len(self.pre_cross_layers) > 0
+            else (
+                self.cross_interleaved_self[0]
+                if len(self.cross_interleaved_self) > 0
+                else (
+                    self.post_cross_layers[0]
+                    if len(self.post_cross_layers) > 0
+                    else None
+                )
+            )
+        )
+        rope_cos_sin = (
+            _build_rope_cos_sin(
+                seq_len,
+                cast(_K4ItgptSelfBlock, ref_self_block).attn.inv_freq,
+                h.device,
+            )
+            if ref_self_block is not None
+            else None
+        )
+        shared_self_mask: torch.Tensor | None = None
+        if valid_mask is not None and seq_len > 0 and ref_self_block is not None:
+            pos = torch.arange(seq_len, device=h.device)
+            keep = (pos[:, None] >= pos[None, :]).view(1, 1, seq_len, seq_len)
+            vm = valid_mask.to(torch.bool)
+            diag = torch.eye(seq_len, device=h.device, dtype=torch.bool).view(
+                1, 1, seq_len, seq_len
+            )
+            base_mask = (keep & vm.view(b, 1, 1, seq_len)) | (
+                diag & (~vm.view(b, 1, seq_len, 1))
+            )
+            shared_self_mask = (
+                base_mask.unsqueeze(1)
+                .expand(b, 4, 1, seq_len, seq_len)
+                .reshape(b * 4, 1, seq_len, seq_len)
+            )
+
         pre_cond = step_aux_emb.to(h.dtype)
         for block in self.pre_cross_layers:
-            h = block(h, pre_cond, valid_mask=valid_mask)
+            h = block(
+                h,
+                pre_cond,
+                valid_mask=valid_mask,
+                rope_cos_sin=rope_cos_sin,
+                self_attn_mask=shared_self_mask,
+            )
 
         post_cond = pre_cond if self.use_factored_step_input else None
         if self.has_audio and audio_ctx is not None:
@@ -795,26 +950,56 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
             if audio_delta is not None:
                 h = h + audio_delta.unsqueeze(-2)
             if self.cross_audio_proj is not None and len(self.cross_layers) > 0:
-                audio_kv = self.cross_audio_proj(audio_ctx.to(h.dtype))
-                audio_kv_streams = audio_kv.repeat_interleave(4, dim=0)
+                if rdrop_dedup_audio and b > 1 and b % 2 == 0:
+                    half = b // 2
+                    audio_kv_half = self.cross_audio_proj(audio_ctx[:half].to(h.dtype))
+                    audio_kv = torch.cat((audio_kv_half, audio_kv_half), dim=0)
+                else:
+                    audio_kv = self.cross_audio_proj(audio_ctx.to(h.dtype))
                 mem_mask: torch.Tensor | None = None
                 if audio_valid_mask is not None:
                     mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
                 elif valid_mask is not None:
                     mem_mask = valid_mask[:, None, None, :].to(torch.bool)
-                mem_mask_streams = (
-                    mem_mask.repeat_interleave(4, dim=0)
-                    if mem_mask is not None
-                    else None
-                )
+
+                kv_len = int(audio_kv.shape[1])
+                first_cross = cast(_K4ItgptCrossBlock, self.cross_layers[0])
+                shared_rel_buckets: torch.Tensor | None = None
+                if first_cross.rel_pos_bias is not None and seq_len > 0 and kv_len > 0:
+                    q_pos = torch.arange(seq_len, device=h.device)
+                    k_pos = torch.arange(kv_len, device=h.device)
+                    shared_rel_buckets = models._t5_relative_position_bucket(
+                        k_pos[None, :] - q_pos[:, None],
+                        num_buckets=first_cross.num_buckets,
+                        max_distance=first_cross.max_distance,
+                    )
+
                 for cross, self_blk in zip(
                     self.cross_layers, self.cross_interleaved_self, strict=True
                 ):
-                    h = cross(h, audio_kv_streams, memory_mask=mem_mask_streams)
-                    h = self_blk(h, post_cond, valid_mask=valid_mask)
+                    h = cross(
+                        h,
+                        audio_kv,
+                        memory_mask=mem_mask,
+                        rdrop_dedup_audio=rdrop_dedup_audio,
+                        rel_buckets=shared_rel_buckets,
+                    )
+                    h = self_blk(
+                        h,
+                        post_cond,
+                        valid_mask=valid_mask,
+                        rope_cos_sin=rope_cos_sin,
+                        self_attn_mask=shared_self_mask,
+                    )
 
         for block in self.post_cross_layers:
-            h = block(h, post_cond, valid_mask=valid_mask)
+            h = block(
+                h,
+                post_cond,
+                valid_mask=valid_mask,
+                rope_cos_sin=rope_cos_sin,
+                self_attn_mask=shared_self_mask,
+            )
 
         bi_delta, b_ctx_mem = self._compute_biaudio_fusion(
             aux,
