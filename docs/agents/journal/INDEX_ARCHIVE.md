@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **79** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **80** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261201-11](2026-12-01/JRN-20261201-11.md) | 2026-12-01 15:03:00 | fix | Audit training speed against hardware rooflines (MFU, H2D GB/ep, compile, supervised-token ratio) |
 | [JRN-20261201-10](2026-12-01/JRN-20261201-10.md) | 2026-12-01 14:23:00 | fix | Flag >15s single-module unit tests and enforce host CPU mutex during OOF sweeps |
 | [JRN-20261201-09](2026-12-01/JRN-20261201-09.md) | 2026-12-01 13:08:00 | fix | Audit inner `data_wait_s` vs `gpu_compute_s`, cross-tier GPU scaling, and speedup-flag propagation on cloned configs |
 | [JRN-20261201-08](2026-12-01/JRN-20261201-08.md) | 2026-12-01 08:23:55 | convention | Enforce hard wave-boundary adversarial process interrogation even when metrics improve |
