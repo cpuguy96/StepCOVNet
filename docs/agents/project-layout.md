@@ -34,11 +34,12 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 
 ---
 
-## Scripts and configs
+## Scripts, tools, and configs
 
 | Path | Role |
 | ---- | ---- |
-| `scripts/` | CLI entry points (train, eval, extract, generate) |
+| `scripts/` | Thin CLI launchers delegating to `src/stepcovnet/` or `tools/` (never imported by tests) |
+| `tools/` | Repo-only dev/CI/scoreboard utilities (tested under `tests/tools/`, not packaged in the wheel) |
 | `scripts/preprocess_dataset.py` | Raw simfile packs → nested prepared corpora |
 | `scripts/build_training_index.py` | Train/val split manifest (`training_index.json`) |
 | `scripts/build_training_index_standard.py` | Filter manifest to standard difficulties (`training_index_standard.json`) |

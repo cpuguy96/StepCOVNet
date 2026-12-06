@@ -115,11 +115,11 @@ exclude_lines = [
     "if TYPE_CHECKING:",
 ]
 
-# Type checkers: resolve script imports from tests
+# Type checkers
 [tool.pyright]
 pythonVersion = "3.13"
 include = ["src/stepcovnet", "scripts", "tools"]
-extraPaths = ["scripts", "src"]
+extraPaths = ["src"]
 typeCheckingMode = "basic"
 reportMissingImports = true
 reportMissingTypeStubs = false

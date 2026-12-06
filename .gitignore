@@ -188,7 +188,6 @@ configs/**
 
 # scripts/: ignore by default; only portable entrypoints are tracked (add ! when checking in a new script).
 scripts/*
-!scripts/__init__.py
 !scripts/_common.py
 !scripts/_feature_extract.py
 !scripts/backfill_timing_segments.py

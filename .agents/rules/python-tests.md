@@ -1,14 +1,14 @@
 ---
-description: Tests and coverage when changing src/, scripts/, or tests/
-globs: "{src,scripts,tests}/**/*"
+description: Tests and coverage when changing src/, tools/, scripts/, or tests/
+globs: "{src,tools,scripts,tests}/**/*"
 trigger: glob
 ---
 
 # Tests and coverage
 
-When you add or modify code under `src/`, `scripts/`, or `tests/`:
+When you add or modify code under `src/`, `tools/`, `scripts/`, or `tests/`:
 
-1. **Update tests** in `tests/` (one test file per module: `stepcovnet/foo.py` -> `tests/foo_test.py`; `scripts/bar.py` -> `tests/scripts/bar_test.py` per script rule below). When splitting a monolith into a package (`stepcovnet/<pkg>/<subpkg>/<mod>.py`), immediately mirror its layout (`tests/<pkg>/<subpkg>/<mod>_test.py`) in the same change with direct per-submodule tests for newly isolated branches — never lump submodules into 1–2 flat files or defer per-submodule tests to later.
+1. **Update tests** in `tests/` (one test file per module: `stepcovnet/foo.py` -> `tests/foo_test.py`; `tools/bar.py` -> `tests/tools/bar_test.py`). When splitting a monolith into a package (`stepcovnet/<pkg>/<subpkg>/<mod>.py`), immediately mirror its layout (`tests/<pkg>/<subpkg>/<mod>_test.py`) in the same change with direct per-submodule tests for newly isolated branches — never lump submodules into 1–2 flat files or defer per-submodule tests to later.
 2. **Delta coverage** — aim for **100%** of changed/new code via **public API** tests; high 90s only as last resort. Do not test private helpers solely for coverage.
 3. **Lint & type checks:** Run Ruff, pydoclint, and pyright per [python-style.md](python-style.md) (`pyproject.toml` — import order, Google docstrings, pathlib, types).
 4. **Verify** from repo root using the project venv (see [python-env.md](python-env.md)) with fast targeted runs (`--no-cov -q`) during iteration, reserving full `pre_submit.py --skip-install --skip-nbmake --no-cov` (or `--cov`) for final parity checks:
@@ -19,19 +19,17 @@ python pre_submit.py --tests tests/<module>_test.py --no-cov
 
 Import conventions beyond Ruff: [python-style.md](python-style.md).
 
-## Scripts (`scripts/` -> `tests/scripts/`)
+## CLIs (`src/`, `tools/`, `scripts/`)
 
-**Default:** add `tests/scripts/<script>_test.py` in the **same change** when the script contains non-trivial **parsing, discovery, path resolution, or CLI argument assembly** (even if helpers are `_private`).
+**Rule:** Never import `scripts/` from `tests/` (`tests/import_hygiene_test.py` enforces this, and never create `tests/<pkg>/__init__.py` because it shadows top-level packages under `--import-mode=importlib`).
 
-| Script shape | Tests required? | Where logic is covered |
-| ------------ | --------------- | ---------------------- |
-| Parsing / discovery / path logic (`argparse`, manifest walks, logdir specs, JSON config reads) | **Yes** — `tests/scripts/<script>_test.py` | Script tests + temp dirs; pass `argv`/`repo_root` directly |
-| Thin CLI that only calls `src/stepcovnet` with no local logic | No dedicated script test | Existing `tests/` for the imported package |
-| Mixed (local helpers + `src/` calls) | Yes for the local helpers | Script tests for discovery/paths; package tests for core behavior |
+| Logic home | Where tests live | Pattern |
+| --- | --- | --- |
+| Product/ML CLIs (`src/stepcovnet/` + `[project.scripts]`, thin launcher in `scripts/`) | `tests/<pkg>/<mod>_test.py` | Hoist parsing/logic into `src/stepcovnet/`; test package API + CLI |
+| Repo-only dev/ops tooling (`tools/`, thin launcher in `scripts/`) | `tests/tools/<tool>_test.py` | Pass `argv` / `repo_root` directly instead of patching globals |
+| Standalone shell/subprocess scripts (`scripts/*.sh`) | `tests/scripts/<name>_test.py` | Subprocess/fixture tests only |
 
-Examples: `audit_agent_brain.py` -> `tests/tools/audit_agent_brain_test.py`. Import with `from tools import <bar>` (never `sys.path.insert` on `scripts/`; `STEPCOVNET_NO_WSL=1` is set in `tests/conftest.py`) and accept `argv` / `repo_root` on `main()` instead of patching globals.
-
-Agents: do **not** skip script tests for “ops helpers” when they match the first row — that is the default, not optional.
+Examples: `tools/audit_agent_brain.py` -> `tests/tools/audit_agent_brain_test.py` (imported via `from tools import audit_agent_brain`). `STEPCOVNET_NO_WSL=1` is set in `tests/conftest.py`.
 
 ## Test patterns
 

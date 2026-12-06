@@ -6,9 +6,9 @@ trigger: glob
 
 # Python style
 
-Applies to `src/`, `scripts/`, `tests/` per [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) unless `pyproject.toml` overrides it.
+Applies to `src/`, `tools/`, `scripts/`, `tests/` per [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) unless `pyproject.toml` overrides it.
 
-**Checks:** `ruff check .`, `ruff format src scripts tests`, `pydoclint` + `pyright` on changed `src/stepcovnet/<pkg>/`, `python pre_submit.py --fast`.
+**Checks:** `ruff check .`, `ruff format src tools scripts tests`, `pydoclint` + `pyright` on changed `src/stepcovnet/<pkg>/`, `python pre_submit.py --fast`.
 
 ## Google mapping
 
@@ -42,12 +42,12 @@ Google style (`"""Summary."""`, blank line pre-sections, trailing colons, hangin
 
 ## File size & modularity
 
-- **Soft hints (non-blocking):** Aim **200–450 lines**/module; **600L** (`src/`, `scripts/`, root `*.py`) & **800L** (`tests/`) are non-blocking soft hints (`python scripts/audit_file_sizes.py --changed` in `pre_submit.py --fast`; `--report` for backlog) — never hard-block CI or split cohesive units artificially.
+- **Soft hints (non-blocking):** Aim **200–450 lines**/module; **600L** (`src/`, `tools/`, `scripts/`, root `*.py`) & **800L** (`tests/`) are non-blocking soft hints (`python scripts/audit_file_sizes.py --changed` in `pre_submit.py --fast`; `--report` for backlog) — never hard-block CI or split cohesive units artificially.
 - **Reducing monoliths:** (1) prune dead code/duplication first; (2) split by cohesion (leaf `config`/`types`/`constants` for circular imports, core, I/O, eval, CLI); (3) **flat by default** — sibling modules for 2–4 file splits; package (`foo/__init__.py` re-exporting public API + submodules, max depth 3 under `stepcovnet/`) for 5+ files in a busy package; (4) hoist fat `scripts/*.py` logic into `src/stepcovnet/` (thin CLI); (5) refactor `src/` first so `tests/` mirror `src/` (`tests/<pkg>/<topic>_test.py` + shared fixtures) — never split mega-tests ahead of `src/` into ad-hoc PR buckets (pick a clean `src/` monolith if another has active WIP).
 - **Public module APIs:** Extracted modules must own clean public names — promote cross-module contracts (drop leading `_`) instead of exporting `_private` helpers, restrict `__all__` strictly to public symbols (non-`__all__` compat aliases only for legacy callers), and test submodules via their public API.
 
 ## Engineering & perf parity checks
 
-1. Run `ruff check .`, `ruff format src scripts tests`, `pydoclint`, `pyright`, and `python pre_submit.py --fast`.
+1. Run `ruff check .`, `ruff format src tools scripts tests`, `pydoclint`, `pyright`, and `python pre_submit.py --fast`.
 2. **Hoist & sweep speedups:** Hoist verified speedups from `scripts/` into `src/` & sweep sibling call sites + families (`gla_model.py`, `k4_itgpt_model.py`, `k4_ddcl_model.py`, `models.py`, `trainers.py`, `eval.py`, `scripts/{eval,soup,cache}_*.py`).
 3. **Cross-stage runtime parity:** Changing compile/clip/optimizer/EMA paths in `src/stepcovnet/runtime/` requires sweeping & testing both Stage-1 (`itgpt/trainers/`) and Stage-2 (`selection/trainers.py`), running an isolated target-accelerator micro-benchmark, and gating `[PERF WARNING]` via `scripts/audit_train_log_perf.py`.
