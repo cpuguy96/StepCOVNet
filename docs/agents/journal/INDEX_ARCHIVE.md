@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **97** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **98** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261205-01](2026-12-05/JRN-20261205-01.md) | 2026-12-05 15:10:28 | mistake | Act proactively on `google-colab-cli` version update banners |
 | [JRN-20261204-05](2026-12-04/JRN-20261204-05.md) | 2026-12-04 22:27:28 | skill-gap | Enforce Stage-2 free-run jack/dist ceiling, `freerun_cache_mode` parity triage, and `.sm` handoff playability gate |
 | [JRN-20261204-04](2026-12-04/JRN-20261204-04.md) | 2026-12-04 15:18:46 | skill-gap | Enforce cross-stage accelerator hot-path parity, Stage-2 TPU clip+eager-opt fix, and `[PERF WARNING]` perf-audit gate |
 | [JRN-20261204-03](2026-12-04/JRN-20261204-03.md) | 2026-12-04 12:32:01 | skill-gap | Gate autoresearch on full-corpus timestamp-matched E2E raw-audio outlier audits (`45v + 49v`) |
