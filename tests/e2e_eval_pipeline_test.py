@@ -221,6 +221,7 @@ def test_evaluate_e2e_two_phase_and_bucket_sort_ordering() -> None:
             tracker="beat_this",
         )
         events: list[tuple[str, str]] = []
+        s2_temps: list[list[float]] = []
 
         def _fake_s1(
             audio_path: str, *_args: object, **_kwargs: object
@@ -237,10 +238,13 @@ def test_evaluate_e2e_two_phase_and_bucket_sort_ordering() -> None:
             chart_specs: list[tuple[np.ndarray, str, int, float]],
             *,
             audio_path: str,
-            **_kwargs: object,
+            **kwargs: object,
         ) -> list[tuple[np.ndarray, np.ndarray]]:
             sid = pathlib.Path(audio_path).stem
             events.append(("s2", sid))
+            pcd = kwargs.get("per_chart_decoding")
+            if isinstance(pcd, list):
+                s2_temps.append([float(d["temperature"]) for d in pcd])
             out: list[tuple[np.ndarray, np.ndarray]] = []
             for onsets, *_ in chart_specs:
                 arr = np.asarray(onsets, dtype=np.float64)
@@ -299,10 +303,9 @@ def test_evaluate_e2e_two_phase_and_bucket_sort_ordering() -> None:
             assert events[:2] == [("s1", "song_long"), ("s1", "song_short")]
             assert [sid for stage, sid in events[2:] if stage == "s2"] == [
                 "song_short",
-                "song_short",
-                "song_long",
                 "song_long",
             ]
+            assert s2_temps == [[0.8, 1.0], [0.8, 1.0]]
 
 
 def test_evaluate_e2e_live_telemetry_spike_quality_and_fail_fast(
