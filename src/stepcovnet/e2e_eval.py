@@ -1590,6 +1590,28 @@ def _resolve_grid_for_mode(
     return grid
 
 
+def _resolve_grid_target_density(
+    chart_target_density: float,
+    *,
+    oracle_grid: beat_tracking.BeatGrid,
+    active_grid: beat_tracking.BeatGrid,
+) -> float:
+    """Scale oracle steps-per-beat when ``active_grid`` sits in another tempo octave."""
+    base_density = float(chart_target_density)
+    ora_bt = np.asarray(oracle_grid.beat_times, dtype=np.float64).reshape(-1)
+    act_bt = np.asarray(active_grid.beat_times, dtype=np.float64).reshape(-1)
+    if ora_bt.size < 2 or act_bt.size < 2:
+        return base_density
+    ora_ibi = float(np.median(np.diff(ora_bt)))
+    act_ibi = float(np.median(np.diff(act_bt)))
+    if not (ora_ibi > 1e-4 and act_ibi > 1e-4):
+        return base_density
+    ratio = act_ibi / ora_ibi
+    if abs(ratio - 1.0) <= 0.15:
+        return base_density
+    return float(np.clip(base_density * ratio, 0.05, 4.0))
+
+
 def _resolve_song_onsets_for_mode(
     song: E2eSongGroup,
     *,
@@ -1607,12 +1629,19 @@ def _resolve_song_onsets_for_mode(
     resolved: list[np.ndarray | None] = []
     missed_indices: list[int] = []
     missed_presets: list[beat_tracking.DifficultyPreset] = []
+    eff_densities: list[float] = []
     for idx, chart in enumerate(song.charts):
+        eff_td = _resolve_grid_target_density(
+            chart.target_density,
+            oracle_grid=song.oracle_grid,
+            active_grid=grid,
+        )
+        eff_densities.append(eff_td)
         cached = cache.load_onsets(
             song_key=song.song_key,
             difficulty=chart.difficulty,
             meter=chart.meter,
-            target_density=chart.target_density,
+            target_density=eff_td,
             beat_mode=mode,
         )
         if cached is not None:
@@ -1624,7 +1653,7 @@ def _resolve_song_onsets_for_mode(
                 beat_tracking.DifficultyPreset(
                     name=f"{chart.difficulty}:{chart.meter}:{idx}",
                     meter=int(chart.meter),
-                    target_density=float(chart.target_density),
+                    target_density=eff_td,
                     allowed_slots=beat_tracking.SLOTS_16TH_24TH,
                 )
             )
@@ -1651,7 +1680,7 @@ def _resolve_song_onsets_for_mode(
                 song_key=song.song_key,
                 difficulty=chart.difficulty,
                 meter=chart.meter,
-                target_density=chart.target_density,
+                target_density=eff_densities[chart_idx],
                 beat_mode=mode,
             )
             resolved[chart_idx] = onset_arr

@@ -2385,6 +2385,60 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                 )
                 np.testing.assert_allclose(pack_out[p.name], single_out, atol=1e-6)
 
+    def test_maybe_double_halftime_highband_backbeat_80_to_160_and_no_false_positive(
+        self,
+    ) -> None:
+        """Slow 80 BPM grids double to 160 only when high-band (>2kHz) backbeats exist."""
+        sr = 22050
+        dur = 24.0
+        n_samp = int(sr * dur)
+        t = np.arange(n_samp, dtype=np.float32) / float(sr)
+        # Case A: Kick at 80 BPM (every 0.75s), crisp 4kHz snare/hat backbeats on half-beats.
+        y_backbeat = np.zeros(n_samp, dtype=np.float32)
+        ibi_80 = 60.0 / 80.0
+        ibi_160 = 60.0 / 160.0
+        for k in range(int(dur / ibi_80)):
+            i0 = int(round((k * ibi_80 + 0.1) * sr))
+            if i0 + 800 < n_samp:
+                tk = np.arange(800, dtype=np.float32) / float(sr)
+                y_backbeat[i0 : i0 + 800] += (
+                    0.9 * np.sin(2.0 * np.pi * 80.0 * tk) * np.exp(-tk / 0.02)
+                )
+            ih = int(round((k * ibi_80 + ibi_160 + 0.1) * sr))
+            if ih + 400 < n_samp:
+                th = np.arange(400, dtype=np.float32) / float(sr)
+                y_backbeat[ih : ih + 400] += (
+                    0.45 * np.sin(2.0 * np.pi * 4500.0 * th) * np.exp(-th / 0.006)
+                )
+        bt_80 = np.arange(0.1, dur - 0.5, ibi_80, dtype=np.float64)
+        grid_80 = beat_tracking.BeatGrid(
+            beat_times=bt_80,
+            downbeat_times=bt_80[::4],
+            bpm=80.0,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
+        env_bb, t_bb = beat_tracking._compute_attack_onset_envelope(y_backbeat, sr)
+        doubled = beat_tracking._maybe_double_halftime_from_onset_envelope(
+            grid_80, env_bb, t_bb, y=y_backbeat, sr=sr
+        )
+        self.assertAlmostEqual(float(doubled.bpm), 160.0, delta=0.5)
+
+        # Case B: True 80 BPM pulses with no half-beat attacks must NOT double.
+        y_slow = np.zeros(n_samp, dtype=np.float32)
+        for k in range(int(dur / ibi_80)):
+            i0 = int(round((k * ibi_80 + 0.1) * sr))
+            if i0 + 400 < n_samp:
+                th = np.arange(400, dtype=np.float32) / float(sr)
+                y_slow[i0 : i0 + 400] += (
+                    0.7 * np.sin(2.0 * np.pi * 3500.0 * th) * np.exp(-th / 0.008)
+                )
+        env_sl, t_sl = beat_tracking._compute_attack_onset_envelope(y_slow, sr)
+        unchanged = beat_tracking._maybe_double_halftime_from_onset_envelope(
+            grid_80, env_sl, t_sl, y=y_slow, sr=sr
+        )
+        self.assertAlmostEqual(float(unchanged.bpm), 80.0, delta=0.5)
+        del t
+
 
 if __name__ == "__main__":
     unittest.main()

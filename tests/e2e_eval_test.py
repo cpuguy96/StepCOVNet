@@ -1195,3 +1195,27 @@ def test_evaluate_e2e_superbatch_cross_song_and_onset_offload() -> None:
             assert rep_sb["modes"]["e2e"]["e2e_score"] == pytest.approx(
                 rep_single["modes"]["e2e"]["e2e_score"]
             )
+
+
+def test_resolve_grid_target_density_scales_across_tempo_octaves() -> None:
+    """Target density stays exact on matched grids and scales on octave mismatches."""
+    bt_280 = np.arange(0.0, 20.0, 60.0 / 280.0, dtype=np.float64)
+    bt_140 = np.arange(0.0, 20.0, 60.0 / 140.0, dtype=np.float64)
+    ora_280 = beat_tracking.BeatGrid(
+        beat_times=bt_280, downbeat_times=bt_280[::4], bpm=280.0, tracker="oracle"
+    )
+    act_140 = beat_tracking.BeatGrid(
+        beat_times=bt_140, downbeat_times=bt_140[::4], bpm=140.0, tracker="beat_this"
+    )
+    # Matched grid leaves target_density untouched.
+    assert e2e_eval._resolve_grid_target_density(
+        1.15, oracle_grid=ora_280, active_grid=ora_280
+    ) == pytest.approx(1.15)
+    # Half-tempo active grid (140 vs 280 oracle) doubles target steps per active beat.
+    assert e2e_eval._resolve_grid_target_density(
+        1.15, oracle_grid=ora_280, active_grid=act_140
+    ) == pytest.approx(2.30)
+    # Double-tempo active grid halves target steps per active beat, clamped at [0.05, 4.0].
+    assert e2e_eval._resolve_grid_target_density(
+        2.0, oracle_grid=act_140, active_grid=ora_280
+    ) == pytest.approx(1.0)

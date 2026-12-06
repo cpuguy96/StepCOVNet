@@ -1069,17 +1069,69 @@ def _refine_constant_bpm_from_onset_envelope(
     )
 
 
+def _compute_highband_onset_envelope(
+    y: np.ndarray,
+    sr: int,
+    *,
+    min_hz: float = 2000.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute centered log-STFT attack flux above ``min_hz`` for backbeat checks."""
+    y_arr = np.asarray(y, dtype=np.float32).reshape(-1)
+    if y_arr.size < 512 or int(sr) <= 0:
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+    stft_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    _fb_t, win_t = _attack_mel_tensors(int(sr), 512, 64, stft_dev)
+    freqs = np.fft.rfftfreq(512, d=1.0 / float(sr))
+    hi_mask = torch.from_numpy(freqs > float(min_hz)).to(stft_dev)
+    if not bool(hi_mask.any()):
+        return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+    with torch.inference_mode():
+        y_t = torch.from_numpy(np.ascontiguousarray(y_arr, dtype=np.float32)).to(
+            stft_dev
+        )
+        spec_mag = torch.stft(
+            y_t,
+            n_fft=512,
+            hop_length=128,
+            win_length=512,
+            window=win_t,
+            center=True,
+            pad_mode="constant",
+            return_complex=True,
+        ).abs()
+        spec_hi = spec_mag[hi_mask]
+        if int(spec_hi.shape[1]) < 3:
+            return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
+        log_hi = torch.log1p(10.0 * spec_hi.double())
+        e_hi = (
+            torch.clamp(log_hi[:, 2:] - log_hi[:, :-2], min=0.0)
+            .mean(dim=0)
+            .cpu()
+            .numpy()
+        )
+    t_hi = librosa.frames_to_time(
+        np.arange(1, 1 + e_hi.size), sr=int(sr), hop_length=128
+    )
+    return np.asarray(e_hi, dtype=np.float64), np.asarray(t_hi, dtype=np.float64)
+
+
 def _maybe_double_halftime_from_onset_envelope(
     beat_grid: BeatGrid,
     onset_env: np.ndarray,
     env_times: np.ndarray,
+    *,
+    y: np.ndarray | None = None,
+    sr: int | None = None,
 ) -> BeatGrid:
-    """Double a steady half-time grid when half-beats carry equal percussive energy.
+    """Double a steady half-time grid when half-beats carry strong percussive energy.
 
     Args:
         beat_grid: Input :class:`BeatGrid`.
         onset_env: 1-D attack-onset envelope array.
         env_times: 1-D timestamp grid corresponding to ``onset_env``.
+        y: Optional mono audio waveform used for high-band (``> 2 kHz``) snare/hat
+            backbeat verification on slow ``60–95 BPM`` half-time tracks.
+        sr: Optional audio sample rate paired with ``y``.
 
     Returns:
         Doubled :class:`BeatGrid` if steady half-time acoustic double-pulse is
@@ -1104,7 +1156,30 @@ def _maybe_double_halftime_from_onset_envelope(
     b0 = int(np.argmax(acc_s))
     b_half = (b0 + n_bins // 2) % n_bins
     half_win = max(float(acc_s[(b_half + d) % n_bins]) for d in (-2, -1, 0, 1, 2))
-    if half_win / max(float(acc_s[b0]), 1e-6) < 0.90:
+    full_ratio = half_win / max(float(acc_s[b0]), 1e-6)
+    should_double = full_ratio >= 0.90
+    if (
+        not should_double
+        and cur_bpm <= 95.0
+        and full_ratio >= 0.35
+        and y is not None
+        and sr is not None
+    ):
+        env_hi, t_hi = _compute_highband_onset_envelope(y, int(sr))
+        if t_hi.size >= 64:
+            dt_hi = float(t_hi[1] - t_hi[0])
+            if dt_hi > 0.0:
+                acc_hi, _ = _onset_comb_profile(env_hi, t_hi, dt_hi, cur_bpm)
+                nb_hi = acc_hi.size
+                bh_hi = (int(round(b0 * nb_hi / n_bins)) + nb_hi // 2) % nb_hi
+                h_bh = max(
+                    float(acc_hi[(bh_hi + d) % nb_hi]) for d in (-2, -1, 0, 1, 2)
+                )
+                h_max = float(np.max(acc_hi))
+                h_med = float(np.median(acc_hi))
+                if h_max > 1e-6 and (h_bh / h_max) >= 0.78 and h_bh > 1.5 * h_med:
+                    should_double = True
+    if not should_double:
         return beat_grid
 
     ibi_2x = 60.0 / (2.0 * cur_bpm)
@@ -1161,7 +1236,7 @@ def snap_beats_to_onsets(
             beat_grid, onset_env, env_times
         )
         beat_grid = _maybe_double_halftime_from_onset_envelope(
-            beat_grid, onset_env, env_times
+            beat_grid, onset_env, env_times, y=y, sr=int(sr)
         )
 
     max_shift_sec = float(max_shift_ms) / 1000.0
