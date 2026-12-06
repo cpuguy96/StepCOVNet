@@ -362,6 +362,11 @@ def print_summary(report: dict[str, Any]) -> None:
     )
     perf = report.get("perf_profile", {})
     if perf:
+        chart_info = (
+            f", s/chart={perf.get('sec_per_chart_decode', 0.0):.2f}s"
+            if int(perf.get("n_chart_decodes", 0)) > 0
+            else ""
+        )
         print(
             f"  Perf ({perf.get('status', 'PASS')}): "
             f"total={perf.get('total_eval_s', 0.0):.2f}s "
@@ -370,10 +375,12 @@ def print_summary(report: dict[str, Any]) -> None:
             f"s1={perf.get('stage1_s', 0.0):.2f}s, "
             f"s2={perf.get('stage2_s', 0.0):.2f}s, "
             f"score={perf.get('scoring_s', 0.0):.2f}s, "
-            f"cache_hit={perf.get('cache_hit_pct', 0.0):.1f}%)"
+            f"cache_hit={perf.get('cache_hit_pct', 0.0):.1f}%{chart_info})"
         )
         for warn in perf.get("warnings", []):
             print(f"  {warn}")
+        for note in perf.get("notes", []):
+            print(f"  {note}")
     sil = report.get("silence_grounding", {})
     if sil.get("checked"):
         print(

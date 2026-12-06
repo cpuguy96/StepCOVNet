@@ -220,6 +220,8 @@ def evaluate_e2e_pipeline(
     timings["scoring_s"] += time.monotonic() - t_agg
     total_eval_s = time.monotonic() - t_total_start
 
+    n_total_charts = sum(len(s.charts) for s in song_groups)
+    watchdog_summary = watchdog.summary()
     perf_profile = diagnostics.build_perf_profile(
         total_eval_s=total_eval_s,
         audio_load_s=timings["audio_load_s"],
@@ -230,17 +232,19 @@ def evaluate_e2e_pipeline(
         cache_hits=cache.cache_hits,
         cache_misses=cache.cache_misses,
         n_songs=len(song_groups),
+        n_charts=n_total_charts,
         n_stage1_passes=max(1, sum(1 for m in modes if m != types.MODE_ORACLE_ONSETS)),
         n_stage2_passes=max(1, len(modes) * len(seed_list)),
+        live_watchdog=watchdog_summary,
     )
-    perf_profile["live_watchdog"] = watchdog.summary()
+    perf_profile["live_watchdog"] = watchdog_summary
     started_utc = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "schema_version": types.SCHEMA_VERSION,
         "run_name": run_name,
         "started_utc": started_utc,
         "n_songs": len(song_groups),
-        "n_charts": sum(len(s.charts) for s in song_groups),
+        "n_charts": n_total_charts,
         "modes": mode_summaries,
         "attribution": attribution,
         "silence_grounding": silence_grounding,
@@ -427,6 +431,7 @@ def evaluate_e2e_decoding_sweep(
             stage_helpers.set_onset_model_device(onset_model, target_device)
 
     total_wall = time.monotonic() - t_start
+    n_total_charts = sum(len(s.charts) for s in song_groups)
     watchdog_summary = watchdog.summary()
     started_utc = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     reports: list[dict[str, Any]] = []
@@ -455,7 +460,7 @@ def evaluate_e2e_decoding_sweep(
                 "run_name": f"{run_name_prefix}_{c_idx}",
                 "started_utc": started_utc,
                 "n_songs": len(song_groups),
-                "n_charts": sum(len(s.charts) for s in song_groups),
+                "n_charts": n_total_charts,
                 "modes": mode_summaries,
                 "attribution": diagnostics.compute_stage_attribution(mode_summaries),
                 "silence_grounding": {
@@ -474,10 +479,12 @@ def evaluate_e2e_decoding_sweep(
                         cache_hits=cache.cache_hits,
                         cache_misses=cache.cache_misses,
                         n_songs=len(song_groups),
+                        n_charts=n_total_charts,
                         n_stage1_passes=max(
                             1, sum(1 for m in modes if m != types.MODE_ORACLE_ONSETS)
                         ),
                         n_stage2_passes=max(1, len(modes) * len(cand_seeds)),
+                        live_watchdog=watchdog_summary,
                     ),
                     "live_watchdog": watchdog_summary,
                 },

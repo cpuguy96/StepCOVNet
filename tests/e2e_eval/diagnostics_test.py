@@ -61,3 +61,127 @@ class DiagnosticsTest(unittest.TestCase):
             n_songs=2,
         )
         self.assertEqual(prof["status"], "PASS")
+
+    def test_build_perf_profile_workload_scaled_budget_and_info_note(self) -> None:
+        large_healthy = diagnostics.build_perf_profile(
+            total_eval_s=672.35,
+            audio_load_s=14.61,
+            beat_track_s=0.23,
+            stage1_s=1.21,
+            stage2_s=649.56,
+            scoring_s=5.27,
+            cache_hits=100,
+            cache_misses=0,
+            n_songs=40,
+            n_charts=104,
+            n_stage1_passes=2,
+            n_stage2_passes=6,
+            live_watchdog={
+                "slow_events": 0,
+                "vram_low_events": 0,
+                "vram_guard_flushes": 0,
+                "nonfinite_events": 0,
+                "graph_captures": 30,
+                "graph_hits": 190,
+            },
+        )
+        self.assertEqual(large_healthy["status"], "PASS")
+        self.assertEqual(large_healthy["warnings"], [])
+        self.assertEqual(large_healthy["n_chart_decodes"], 624)
+        self.assertAlmostEqual(large_healthy["eval_budget_s"], 966.0)
+        self.assertAlmostEqual(
+            large_healthy["sec_per_chart_decode"], 649.56 / 624.0, places=4
+        )
+        self.assertTrue(
+            any(n.startswith("[PERF INFO]") for n in large_healthy["notes"])
+        )
+
+        small_regression = diagnostics.build_perf_profile(
+            total_eval_s=95.0,
+            audio_load_s=2.0,
+            beat_track_s=1.0,
+            stage1_s=5.0,
+            stage2_s=85.0,
+            scoring_s=2.0,
+            cache_hits=5,
+            cache_misses=0,
+            n_songs=5,
+            n_charts=10,
+            n_stage1_passes=1,
+            n_stage2_passes=1,
+        )
+        self.assertEqual(small_regression["status"], "WARN")
+        self.assertAlmostEqual(small_regression["eval_budget_s"], 60.0)
+        joined = "\n".join(small_regression["warnings"])
+        self.assertIn("eval_total>60s", joined)
+        self.assertIn("gen_sec_per_song>15s", joined)
+        self.assertIn("sec_per_chart_decode>2.0s", joined)
+
+    def test_build_perf_profile_promotes_watchdog_and_graph_thrashing(self) -> None:
+        clean_wd = {
+            "slow_events": 0,
+            "vram_low_events": 0,
+            "vram_guard_flushes": 0,
+            "nonfinite_events": 0,
+            "graph_captures": 10,
+            "graph_hits": 40,
+        }
+        clean = diagnostics.build_perf_profile(
+            total_eval_s=20.0,
+            audio_load_s=1.0,
+            beat_track_s=0.5,
+            stage1_s=1.0,
+            stage2_s=15.0,
+            scoring_s=0.5,
+            cache_hits=10,
+            cache_misses=0,
+            n_songs=10,
+            n_charts=20,
+            live_watchdog=clean_wd,
+        )
+        self.assertEqual(clean["status"], "PASS")
+        self.assertEqual(clean["warnings"], [])
+
+        for key in (
+            "slow_events",
+            "vram_low_events",
+            "vram_guard_flushes",
+            "nonfinite_events",
+        ):
+            bad = diagnostics.build_perf_profile(
+                total_eval_s=20.0,
+                audio_load_s=1.0,
+                beat_track_s=0.5,
+                stage1_s=1.0,
+                stage2_s=15.0,
+                scoring_s=0.5,
+                cache_hits=10,
+                cache_misses=0,
+                n_songs=10,
+                n_charts=20,
+                live_watchdog={**clean_wd, key: 2},
+            )
+            self.assertEqual(bad["status"], "WARN")
+            self.assertTrue(
+                any(f"live_watchdog {key}=2" in w for w in bad["warnings"]),
+                bad["warnings"],
+            )
+
+        thrash = diagnostics.build_perf_profile(
+            total_eval_s=20.0,
+            audio_load_s=1.0,
+            beat_track_s=0.5,
+            stage1_s=1.0,
+            stage2_s=15.0,
+            scoring_s=0.5,
+            cache_hits=10,
+            cache_misses=0,
+            n_songs=10,
+            n_charts=20,
+            live_watchdog={**clean_wd, "graph_captures": 10, "graph_hits": 2},
+        )
+        self.assertEqual(thrash["status"], "WARN")
+        self.assertTrue(
+            any("cuda_graph_thrashing" in w for w in thrash["warnings"]),
+            thrash["warnings"],
+        )

@@ -260,6 +260,22 @@ def check_stage1_silence_fp(
     }
 
 
+_DEFAULT_EVAL_TOTAL_BUDGET_S = 300.0
+_EVAL_BUDGET_MIN_S = 60.0
+_EVAL_BUDGET_BASE_S = 30.0
+_EVAL_BUDGET_PER_CHART_DECODE_S = 1.5
+_DEFAULT_SEC_PER_SONG_THRESHOLD_S = 15.0
+_DEFAULT_SEC_PER_CHART_DECODE_THRESHOLD_S = 2.0
+_CUDA_GRAPH_MIN_CAPTURES_FOR_THRASH = 5
+_CUDA_GRAPH_MIN_HIT_RATE = 0.5
+_WATCHDOG_PERF_WARNING_KEYS = (
+    "slow_events",
+    "vram_low_events",
+    "vram_guard_flushes",
+    "nonfinite_events",
+)
+
+
 def build_perf_profile(
     *,
     total_eval_s: float,
@@ -271,9 +287,12 @@ def build_perf_profile(
     cache_hits: int,
     cache_misses: int,
     n_songs: int = 0,
+    n_charts: int = 0,
     n_stage1_passes: int = 1,
     n_stage2_passes: int = 1,
-    sec_per_song_threshold_s: float = 30.0,
+    sec_per_song_threshold_s: float = _DEFAULT_SEC_PER_SONG_THRESHOLD_S,
+    sec_per_chart_decode_threshold_s: float = _DEFAULT_SEC_PER_CHART_DECODE_THRESHOLD_S,
+    live_watchdog: collections.abc.Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Summarize E2E evaluator wall-clock stage timings and ``[PERF WARNING]`` flags.
 
@@ -287,14 +306,21 @@ def build_perf_profile(
         cache_hits: Total Stage-1 / beat-grid cache hits.
         cache_misses: Total Stage-1 / beat-grid cache misses.
         n_songs: Number of evaluated songs for per-song latency check.
+        n_charts: Number of evaluated charts for per-chart-decode budget and
+            latency checks.
         n_stage1_passes: Number of Stage-1 passes per song across active modes.
         n_stage2_passes: Number of Stage-2 passes per song across modes and seeds.
         sec_per_song_threshold_s: Per-song Stage-1+Stage-2 inference ceiling
             before emitting ``[PERF WARNING] gen_sec_per_song>...``.
+        sec_per_chart_decode_threshold_s: Per-chart Stage-2 decode latency
+            ceiling before emitting ``[PERF WARNING] sec_per_chart_decode>...``.
+        live_watchdog: Optional watchdog telemetry summary dict inspected for
+            runtime stalls, VRAM flushes, non-finite events, and CUDA Graph
+            thrashing.
 
     Returns:
-        Structured profiling dict with ``status`` (``"PASS"`` or ``"WARN"``)
-        and ``warnings``.
+        Structured profiling dict with ``status`` (``"PASS"`` or ``"WARN"``),
+        ``warnings``, and ``notes``.
     """
     denom = max(float(total_eval_s), 1e-6)
     overhead_pct = 100.0 * (float(audio_load_s) + float(scoring_s)) / denom
@@ -305,15 +331,77 @@ def build_perf_profile(
     gen_sec_per_song = (
         (s1_per_pass + s2_per_pass) / float(n_songs) if n_songs > 0 else 0.0
     )
+    n_chart_decodes = (
+        int(n_charts) * max(int(n_stage2_passes), 1) if int(n_charts) > 0 else 0
+    )
+    sec_per_chart_decode = (
+        float(stage2_s) / float(n_chart_decodes) if n_chart_decodes > 0 else 0.0
+    )
+    eval_budget_s = (
+        max(
+            _EVAL_BUDGET_MIN_S,
+            _EVAL_BUDGET_BASE_S
+            + _EVAL_BUDGET_PER_CHART_DECODE_S * float(n_chart_decodes),
+        )
+        if n_chart_decodes > 0
+        else _DEFAULT_EVAL_TOTAL_BUDGET_S
+    )
     warnings: list[str] = []
-    if float(total_eval_s) > 300.0:
-        warnings.append(f"[PERF WARNING] eval_total>{300}s ({total_eval_s:.1f}s)")
+    notes: list[str] = []
+    if float(total_eval_s) > eval_budget_s:
+        if n_chart_decodes > 0:
+            warnings.append(
+                f"[PERF WARNING] eval_total>{eval_budget_s:.0f}s "
+                f"({total_eval_s:.1f}s for {n_chart_decodes} chart decodes)"
+            )
+        else:
+            warnings.append(
+                f"[PERF WARNING] eval_total>{int(round(eval_budget_s))}s "
+                f"({total_eval_s:.1f}s)"
+            )
     if float(total_eval_s) > 10.0 and overhead_pct > 30.0:
         warnings.append(f"[PERF WARNING] overhead>30pct ({overhead_pct:.1f}%)")
     if n_songs > 0 and gen_sec_per_song > float(sec_per_song_threshold_s):
         warnings.append(
-            f"[PERF WARNING] gen_sec_per_song>{int(round(float(sec_per_song_threshold_s)))}s "
+            f"[PERF WARNING] gen_sec_per_song>"
+            f"{int(round(float(sec_per_song_threshold_s)))}s "
             f"({gen_sec_per_song:.1f}s/song)"
+        )
+    if n_chart_decodes > 0 and sec_per_chart_decode > float(
+        sec_per_chart_decode_threshold_s
+    ):
+        warnings.append(
+            f"[PERF WARNING] sec_per_chart_decode>"
+            f"{float(sec_per_chart_decode_threshold_s):.1f}s "
+            f"({sec_per_chart_decode:.2f}s/chart across {n_chart_decodes} decodes)"
+        )
+    if live_watchdog is not None:
+        for key in _WATCHDOG_PERF_WARNING_KEYS:
+            val = int(live_watchdog.get(key, 0))
+            if val > 0:
+                warnings.append(f"[PERF WARNING] live_watchdog {key}={val}")
+        captures = int(live_watchdog.get("graph_captures", 0))
+        hits = int(live_watchdog.get("graph_hits", 0))
+        total_ops = captures + hits
+        if (
+            captures >= _CUDA_GRAPH_MIN_CAPTURES_FOR_THRASH
+            and total_ops > 0
+            and (hits / total_ops) < _CUDA_GRAPH_MIN_HIT_RATE
+        ):
+            warnings.append(
+                f"[PERF WARNING] cuda_graph_thrashing "
+                f"(hits={hits}, captures={captures}, "
+                f"hit_rate={100.0 * hits / total_ops:.1f}%)"
+            )
+    if (
+        not warnings
+        and float(total_eval_s) > _DEFAULT_EVAL_TOTAL_BUDGET_S
+        and n_chart_decodes > 0
+    ):
+        notes.append(
+            f"[PERF INFO] large eval run ({total_eval_s:.1f}s <= "
+            f"{eval_budget_s:.0f}s budget for {n_chart_decodes} chart decodes; "
+            f"{sec_per_chart_decode:.2f}s/chart)"
         )
     return {
         "total_eval_s": float(total_eval_s),
@@ -323,9 +411,13 @@ def build_perf_profile(
         "stage2_s": float(stage2_s),
         "scoring_s": float(scoring_s),
         "gen_sec_per_song": float(gen_sec_per_song),
+        "n_chart_decodes": int(n_chart_decodes),
+        "sec_per_chart_decode": float(sec_per_chart_decode),
+        "eval_budget_s": float(eval_budget_s),
         "overhead_pct": float(overhead_pct),
         "cache_hit_pct": float(cache_hit_pct),
         "warnings": warnings,
+        "notes": notes,
         "status": "PASS" if not warnings else "WARN",
     }
 

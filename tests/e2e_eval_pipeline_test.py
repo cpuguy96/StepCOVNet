@@ -175,7 +175,7 @@ def test_build_perf_profile_warns_on_slow_per_song_generation() -> None:
     )
     assert prof["status"] == "WARN"
     assert prof["gen_sec_per_song"] == pytest.approx(35.0)
-    assert any("gen_sec_per_song>30s" in w for w in prof["warnings"])
+    assert any("gen_sec_per_song>15s" in w for w in prof["warnings"])
 
     multi_pass = e2e_eval.build_perf_profile(
         total_eval_s=100.0,
