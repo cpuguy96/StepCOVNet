@@ -368,6 +368,7 @@ class AudioMetadataReaderTest(unittest.TestCase):
             self.assertEqual(out.genre, "Eurodance")
             self.assertEqual(out.cover_art_bytes, _FAKE_JPEG)
             self.assertEqual(out.cover_art_ext, ".jpg")
+            self.assertEqual((out.sample_start, out.sample_length), (30.0, 15.0))
 
             exported = generator.export_stepmania_song_folder(
                 out,

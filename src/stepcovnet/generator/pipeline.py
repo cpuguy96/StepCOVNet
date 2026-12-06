@@ -220,6 +220,11 @@ def generate_output_data(
         "preload_selection_audio_for_song",
         selection_audio.preload_selection_audio_for_song,
     )
+    sample_preview_fn = arrow_models.resolve_facade_hook(
+        "safe_estimate_sample_preview",
+        safe_estimate_sample_preview,
+        legacy_name="_safe_estimate_sample_preview",
+    )
 
     sel_ens = arrow_models.unpack_selection_arrow_ensemble(arrow_model)
     sel_pair = (
@@ -361,9 +366,7 @@ def generate_output_data(
                     charts[p_idx].times_sec, codes_list[p_idx]
                 )
 
-        sample_start, sample_length = safe_estimate_sample_preview(
-            audio_path, beat_grid
-        )
+        sample_start, sample_length = sample_preview_fn(audio_path, beat_grid)
         return sm_format.OutputData(
             title=resolved_title,
             bpm=int(bpm),
@@ -424,7 +427,7 @@ def generate_output_data(
         seed=int(seed),
     )
 
-    sample_start, sample_length = safe_estimate_sample_preview(audio_path, beat_grid)
+    sample_start, sample_length = sample_preview_fn(audio_path, beat_grid)
     return sm_format.OutputData(
         title=resolved_title,
         bpm=int(bpm),
