@@ -186,7 +186,7 @@ python pre_submit.py --skip-install  # Full CI mirror before push
 ```
 
 Optional commit hook: `pre-commit install --install-hooks --hook-type pre-commit`.
-WSL GPU setup (Windows): `bash scripts/wsl_ensure_env.sh && source scripts/wsl_gpu_env.sh`.
+WSL GPU & fast ext4 workspace (Windows/WSL2): `bash scripts/wsl_setup_ext4_workspace.sh` (or `bash scripts/wsl_ensure_env.sh && source scripts/wsl_gpu_env.sh`).
 
 ## Credits
 

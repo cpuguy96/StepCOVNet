@@ -17,4 +17,5 @@ trigger: model_decision
 ## Portable paths & scratch hygiene
 
 - **Never commit machine-specific paths** (absolute Windows or WSL user-home / drive-mount paths) in tracked files; use repo-relative paths (`data/final_data`, `models_wsl/`, `callbacks/`).
+- **WSL2 fast native ext4 workspace:** On WSL2, clone/migrate the repo to native ext4 (`$HOME/StepCOVNet`) via `bash scripts/wsl_setup_ext4_workspace.sh` (avoids `/mnt/*` 9P overhead and auto-symlinks shared heavy asset dirs).
 - **Temp & capture paths:** Put disposable scratch under `_tmp/<topic>/` (delete when done) and command captures under `logs/<topic>_<run>.log`. Never create `tmp_*` or `_tmp_*` files at repo root or commit scratch artifacts.

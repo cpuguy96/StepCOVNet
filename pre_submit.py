@@ -47,6 +47,20 @@ def _repo_root() -> pathlib.Path:
     return pathlib.Path(__file__).resolve().parent
 
 
+def _is_wsl_drvfs(path: pathlib.Path) -> bool:
+    """Return True when ``path`` lives on a WSL Windows drive mount (``/mnt/<drive>``)."""
+    if sys.platform != "linux":
+        return False
+    posix = path.resolve().as_posix()
+    return (
+        len(posix) >= 6
+        and posix.startswith("/mnt/")
+        and posix[5].isascii()
+        and posix[5].isalpha()
+        and (len(posix) == 6 or posix[6] == "/")
+    )
+
+
 def find_code_changes_without_tests(changed_paths: Sequence[str]) -> list[str]:
     """Return ``src/``, ``scripts/``, or ``tools/`` Python paths when no ``tests/`` file changed.
 
@@ -438,6 +452,13 @@ def main(argv: list[str] | None = None) -> None:
                 file=sys.stderr,
                 flush=True,
             )
+            if _is_wsl_drvfs(root):
+                print(
+                    "[HINT] Repo is on WSL /mnt/* (9P/v9fs); run "
+                    "`bash scripts/wsl_setup_ext4_workspace.sh` for native ext4 speed.",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
     if not args.skip_nbmake:
         if not _has_module(python, "nbmake"):

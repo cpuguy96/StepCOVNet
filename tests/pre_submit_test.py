@@ -542,6 +542,42 @@ class PreSubmitTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"STEPCOVNET_PYTEST_WORKERS": "3"}):
             self.assertEqual(pre_submit._resolve_xdist_workers(), "3")
 
+    def test_is_wsl_drvfs_and_slow_test_mnt_hint(self) -> None:
+        with mock.patch.object(pre_submit.sys, "platform", "linux"):
+            self.assertTrue(
+                pre_submit._is_wsl_drvfs(pathlib.Path("/mnt/c/Users/dev/StepCOVNet"))
+            )
+            self.assertTrue(pre_submit._is_wsl_drvfs(pathlib.Path("/mnt/d")))
+            self.assertFalse(pre_submit._is_wsl_drvfs(pathlib.Path("/home/user/repo")))
+            self.assertFalse(pre_submit._is_wsl_drvfs(pathlib.Path("/mnt/wsl/repo")))
+        with mock.patch.object(pre_submit.sys, "platform", "win32"):
+            self.assertFalse(
+                pre_submit._is_wsl_drvfs(pathlib.Path("/mnt/c/Users/dev/StepCOVNet"))
+            )
+
+        base_args = [
+            "--skip-install",
+            "--skip-ruff",
+            "--skip-file-size",
+            "--skip-pyright",
+            "--skip-nbmake",
+            "--skip-test-diff-check",
+            "--no-cov",
+            "--python",
+            "/usr/bin/python3",
+        ]
+        err = io.StringIO()
+        with (
+            mock.patch.object(pre_submit, "_has_module", return_value=True),
+            mock.patch.object(pre_submit, "_run_step"),
+            mock.patch.object(pre_submit, "_is_wsl_drvfs", return_value=True),
+            mock.patch.object(pre_submit.time, "monotonic", side_effect=[0.0, 75.0]),
+            contextlib.redirect_stderr(err),
+        ):
+            pre_submit.main(base_args)
+        self.assertIn("[HINT] Repo is on WSL /mnt/* (9P/v9fs)", err.getvalue())
+        self.assertIn("bash scripts/wsl_setup_ext4_workspace.sh", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

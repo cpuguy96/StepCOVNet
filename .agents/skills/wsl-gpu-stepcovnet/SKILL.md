@@ -55,6 +55,21 @@ python scripts/<script>.py <args>
 
 Without `source wsl_gpu_env.sh`, PyTorch may silently fall back to CPU.
 
+## Fast native ext4 workspace (recommended on WSL2)
+
+For maximum `git`, `pytest`, and I/O speed on WSL2, keep the repo on native ext4 (`$HOME/StepCOVNet`) instead of running tools directly on a `/mnt/*` Windows drive mount:
+
+```bash
+# Option 1 — migrate an existing Windows checkout and symlink heavy assets:
+bash scripts/wsl_setup_ext4_workspace.sh
+
+# Option 2 — fresh machine directly inside WSL ext4:
+git clone https://github.com/cpuguy96/StepCOVNet.git "$HOME/StepCOVNet"
+cd "$HOME/StepCOVNet" && bash scripts/wsl_setup_ext4_workspace.sh
+```
+
+`scripts/wsl_setup_ext4_workspace.sh` links any existing `data/`, `models/`, `models_wsl/`, `experiments/`, `output/`, and `callbacks/` dirs (keeping them hidden via `.git/info/exclude`), configures `core.hookspath`, sets up the WSL venv, and prints the `\\wsl$\...` path for your Windows IDE.
+
 ## Placement & onset scripts
 
 | Script | Track |
