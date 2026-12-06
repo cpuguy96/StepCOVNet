@@ -77,14 +77,14 @@ class _K4DdclCausalAttnBlock(nn.Module):
             inv_freq = torch.empty((0,), dtype=torch.float32)
         self.register_buffer("inv_freq", inv_freq, persistent=False)
 
-        self.norm1 = k4_itgpt_model._Bf16SafeLayerNorm(self.d_model)
+        self.norm1 = k4_itgpt_model.Bf16SafeLayerNorm(self.d_model)
         self.qkv = nn.Linear(self.d_model, 3 * self.d_model, bias=False)
         self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
         self.attn_drop = nn.Dropout(self.dropout)
         models._init_module(self.qkv)
         models._init_module(self.out_proj)
 
-        self.norm_cross = k4_itgpt_model._Bf16SafeLayerNorm(self.d_model)
+        self.norm_cross = k4_itgpt_model.Bf16SafeLayerNorm(self.d_model)
         self.cross_proj = nn.Linear(self.d_model, self.d_model)
         self.cross_drop = nn.Dropout(self.dropout)
         models._init_module(self.cross_proj)
@@ -92,7 +92,7 @@ class _K4DdclCausalAttnBlock(nn.Module):
             torch.zeros((self.d_model,), dtype=torch.float32)
         )
 
-        self.norm2 = k4_itgpt_model._Bf16SafeLayerNorm(self.d_model)
+        self.norm2 = k4_itgpt_model.Bf16SafeLayerNorm(self.d_model)
         self.ffn_in = nn.Linear(self.d_model, 4 * self.d_model)
         self.ffn_drop1 = nn.Dropout(self.dropout)
         self.ffn_out = nn.Linear(4 * self.d_model, self.d_model)
@@ -116,8 +116,8 @@ class _K4DdclCausalAttnBlock(nn.Module):
             .view(b_flat, seq_len, 3, self.n_heads, self.head_dim)
             .permute(2, 0, 3, 1, 4)
         )
-        q = k4_itgpt_model._apply_rope(q, self.inv_freq)
-        k = k4_itgpt_model._apply_rope(k, self.inv_freq)
+        q = k4_itgpt_model.apply_rope(q, self.inv_freq)
+        k = k4_itgpt_model.apply_rope(k, self.inv_freq)
         attn_out = nn_func.scaled_dot_product_attention(
             q,
             k,

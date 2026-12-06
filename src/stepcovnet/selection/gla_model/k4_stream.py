@@ -247,7 +247,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
             ]
             if cross_indices:
                 from stepcovnet.selection.k4_itgpt_model import (  # noqa: PLC0415
-                    _K4ItgptCrossBlock,
+                    K4ItgptCrossBlock,
                 )
 
                 self.cross_audio_proj = nn.Linear(self.d_audio, self.stream_dim)
@@ -255,7 +255,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
                 max_rel = max(2048, self.context_len)
                 self.cross_layers = nn.ModuleList(
                     [
-                        _K4ItgptCrossBlock(
+                        K4ItgptCrossBlock(
                             self.stream_dim,
                             self.stream_heads,
                             dropout=float(dropout),
