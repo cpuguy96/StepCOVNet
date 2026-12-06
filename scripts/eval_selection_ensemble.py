@@ -15,9 +15,8 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     HistGradientBoostingRegressor = None  # type: ignore[assignment,misc]
 
-from stepcovnet.selection import datasets as datasets  # noqa: E402
-from stepcovnet.selection import evaluation  # noqa: E402
-from stepcovnet.selection.ensemble import (  # noqa: E402
+from stepcovnet.selection import datasets, evaluation
+from stepcovnet.selection.ensemble import (
     cache,
     cand_features,
     cand_hgb,
@@ -31,15 +30,15 @@ from stepcovnet.selection.ensemble import (  # noqa: E402
     router_features,
     runner,
 )
-from stepcovnet.selection.ensemble.cli import main  # noqa: E402
-from stepcovnet.selection.ensemble.common import (  # noqa: E402
+from stepcovnet.selection.ensemble.cli import main
+from stepcovnet.selection.ensemble.common import (
     VALID_BLEND_MODES,
     VALID_CAND_HGB_MODES,
     VALID_CAND_STACKER_MODES,
     blend_logits,
 )
-from stepcovnet.selection.ensemble.oof_router import evaluate_oof_meta_router  # noqa: E402
-from stepcovnet.selection.ensemble.runner import (  # noqa: E402
+from stepcovnet.selection.ensemble.oof_router import evaluate_oof_meta_router
+from stepcovnet.selection.ensemble.runner import (
     evaluate_freerun_ensemble,
     evaluate_selection_ensemble,
     evaluate_teacher_forced_ensemble,
@@ -131,6 +130,7 @@ __all__ = [
     "VALID_CAND_HGB_MODES",
     "VALID_CAND_STACKER_MODES",
     "blend_logits",
+    "datasets",
     "evaluate_freerun_ensemble",
     "evaluate_oof_meta_router",
     "evaluate_selection_ensemble",
