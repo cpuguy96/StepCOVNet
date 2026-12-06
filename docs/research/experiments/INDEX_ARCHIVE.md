@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **332** logged runs (**337** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **333** logged runs (**338** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261203-58](2026-12-03/EXP-20261203-58.md) | `post` + `model` + `perf` + `metric` + `calib` + `distill` | Does Moonshot #7 `MaskGIT` (`PR #11`) lift `1×` solo above `0.8064`, & how do `PR #13/#14` + `W8-TPU-1` perform? | **NEW `1×` SOLO RECORD `0.806513` (`MaskGIT p=2`, `#550` PASS); `PR #13/#14` merged (`f61ffd9`/`d9f1954`); `W8-TPU-1` `0.7980 -> 0.8019`** | **`MaskGIT 1×`:** **`0.806513`** · **`PR #13/#14` merged** |
 | [EXP-20261203-57](2026-12-03/EXP-20261203-57.md) | `post` + `model` + `metric` + `calib` + `ensemble` | Does Moonshot #11a Stage-1.5 Beat-Sequence Meta-Refiner beat `0.8135` `8D` greedy base under strict 5-fold Song-CV & `zeros_invariance`? | **NEW ALL-TIME OOF PEAK `0.8159` (`#517` PASS, `C86 0.8472`, `zeros=0`); Pure `8`-Raw `0.8155` (`+0.22 pp`)** | **`Stage-1.5 BiGRU/TCN`:** **`0.8159`** (`+0.24 pp` vs `0.8135`) |
 | [EXP-20261203-56](2026-12-03/EXP-20261203-56.md) | `model` + `train` + `post` + `metric` + `calib` + `distill` + `perf` | Does clean `BiGLAConformer` `pw=1.08, T=1.0` (`W7b-TPU-2`, `V5E1`) break solo/pair/`8C` peaks & how does `W9-T4-1` score? | **NEW RAW SOLO RECORD `0.8045` (`0.8070` Cal, `0.8088` Pair, `0.8123` `48P`, `0.8135` `8C`, `#513` PASS); `W9-T4-1` `0.7978 -> 0.8002`** | **`W7b-TPU-2`:** **`0.8045` raw / `0.8135` `8C`**; **`0.8088` Pair** |
 | [EXP-20261203-55](2026-12-03/EXP-20261203-55.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does `pw=1.16, kdw=0.35` (`W9-A100-1`, `W9-L4-1`) cure `KD v3` FN skew & beat `W8-A100-1` (`0.8038`)? | **Falsified for Solo `F1` (`0.7987 / 0.7997` vs `0.8038`); Strong Transition/Pair (`W9-L4-1 AUROC 0.8064`, `0.8068` Pair) — Pivot to Moonshots** | **`UNet-DeltaNet pw116`:** `94v` `0.7997 -> 0.8029` Cal (**`AUROC 0.8064`**, **`0.8068` Pair**) |

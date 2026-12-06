@@ -20,8 +20,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 from typing import Any
+
+os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+os.environ.setdefault(
+    "TORCHINDUCTOR_CACHE_DIR",
+    str(
+        pathlib.Path(__file__).resolve().parent.parent / "_tmp" / "torchinductor_cache"
+    ),
+)
 
 from stepcovnet import wsl_gpu
 
@@ -54,6 +64,18 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="*",
         default=[],
         help="Normalized song IDs to exclude (space- or comma-separated).",
+    )
+    parser.add_argument(
+        "--exclude_bundles",
+        nargs="*",
+        default=[],
+        help="Bundle directory names to exclude (space- or comma-separated).",
+    )
+    parser.add_argument(
+        "--exclude_difficulties",
+        nargs="*",
+        default=[],
+        help="Lowercase difficulty names to exclude (space- or comma-separated).",
     )
     parser.add_argument(
         "--max_songs",
@@ -270,6 +292,24 @@ def _build_parser() -> argparse.ArgumentParser:
         default="",
         help="Optional JSON file listing candidate decoding override dicts to sweep in memory.",
     )
+    parser.add_argument(
+        "--progress",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Stream per-song phase, timing, graph, and VRAM telemetry live during evaluation.",
+    )
+    parser.add_argument(
+        "--max_sec_per_song",
+        type=float,
+        default=0.0,
+        help="Optional fail-fast abort threshold in seconds for warm Stage-2 songs (0 disables).",
+    )
+    parser.add_argument(
+        "--stage2_batch_size",
+        type=int,
+        default=0,
+        help="Stage-2 max batch size (0 = auto B=32 on >=7.5 GiB CUDA for L=1024, B=16 for L>=2048).",
+    )
     return parser
 
 
@@ -456,10 +496,14 @@ def main(argv: list[str] | None = None) -> int:
         arrow_model = generator.load_arrow_model_auto(resolved_arrow, device=device)
 
     excluded = _parse_excluded_ids(args.exclude_normalized_ids)
+    excluded_bundles = _parse_excluded_ids(args.exclude_bundles)
+    excluded_difficulties = _parse_excluded_ids(args.exclude_difficulties)
     song_groups = e2e_eval.load_e2e_song_groups(
         args.training_index_paths,
         split=args.split,
         exclude_normalized_ids=excluded,
+        exclude_bundles=excluded_bundles,
+        exclude_difficulties=excluded_difficulties,
         max_songs=int(args.max_songs),
         difficulties=args.difficulties,
     )
@@ -511,6 +555,8 @@ def main(argv: list[str] | None = None) -> int:
             cache_dir=args.cache_dir if args.cache_dir else None,
             onset_fingerprint=fingerprint,
             run_name_prefix=run_name or "sweep",
+            progress=bool(args.progress),
+            max_sec_per_song=float(args.max_sec_per_song),
         )
         ranked_reports = sorted(
             reports,
@@ -545,9 +591,15 @@ def main(argv: list[str] | None = None) -> int:
         cache_dir=args.cache_dir if args.cache_dir else None,
         onset_fingerprint=fingerprint,
         run_name=run_name,
+        progress=bool(args.progress),
+        max_sec_per_song=float(args.max_sec_per_song),
+        stage2_batch_size=int(args.stage2_batch_size),
         metadata={
             "training_index_paths": list(args.training_index_paths),
             "split": args.split,
+            "exclude_normalized_ids": sorted(excluded),
+            "exclude_bundles": sorted(excluded_bundles),
+            "exclude_difficulties": sorted(excluded_difficulties),
             "onset_model_paths": onset_paths,
             "onset_weights": list(args.onset_weights) if args.onset_weights else None,
             "arrow_model_paths": arrow_paths,

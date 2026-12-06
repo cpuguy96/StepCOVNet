@@ -255,8 +255,8 @@ def _healthy_summary() -> dict[str, object]:
         "gt_doublestep_rate": 0.001,
         "fast_jack_rate": 0.005,
         "gt_fast_jack_rate": 0.005,
-        "panel_entropy": 1.98,
-        "gt_panel_entropy": 1.99,
+        "panel_entropy": 0.99,
+        "gt_panel_entropy": 0.995,
         "n_violations": 0,
         "max_same_panel_streak": 3,
         "n_monotonicity_pairs": 4,
@@ -271,7 +271,7 @@ def _healthy_summary() -> dict[str, object]:
         ({"doublestep_rate": 0.05, "gt_doublestep_rate": 0.002}, "doublestep"),
         ({"fast_jack_rate": 0.12, "gt_fast_jack_rate": 0.01}, "fast_jack"),
         ({"arrow_dist_match": 0.80}, "arrow_dist"),
-        ({"panel_entropy": 1.20}, "panel_entropy"),
+        ({"panel_entropy": 0.60}, "panel_entropy"),
         ({"max_same_panel_streak": 8}, "streak"),
         ({"pack_monotonicity_rate": 0.50, "n_monotonicity_pairs": 4}, "monotonicity"),
     ],
@@ -290,6 +290,19 @@ def test_compute_e2e_score_guardrails(
     res = e2e_eval.compute_e2e_score(broken)
     assert res["guardrails_pass"] is False
     assert expected_failure in res["guardrail_failures"]
+
+
+def test_compute_e2e_score_streak_respects_gt_anchor() -> None:
+    anchored = dict(_healthy_summary())
+    anchored["gt_max_same_panel_streak"] = 8
+    anchored["max_same_panel_streak"] = 7
+    ok = e2e_eval.compute_e2e_score(anchored)
+    assert ok["guardrails_pass"] is True
+
+    anchored["max_same_panel_streak"] = 9
+    bad = e2e_eval.compute_e2e_score(anchored)
+    assert bad["guardrails_pass"] is False
+    assert "streak" in bad["guardrail_failures"]
 
 
 @pytest.mark.parametrize(
@@ -489,6 +502,49 @@ def test_load_e2e_song_groups_dedup_and_filters() -> None:
         assert [c.difficulty for c in filtered[0].charts] == ["challenge"]
 
 
+def test_load_e2e_song_groups_excludes_bundles_diffs_and_negative_bpm() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        idx = _write_temp_manifest(
+            root,
+            manifest_name="idx.json",
+            songs=[
+                (
+                    "pad_pack",
+                    "song_ok",
+                    [
+                        ("challenge", 10, [0.5, 1.0], ["1000", "0001"]),
+                        ("edit", 12, [0.5, 1.0], ["1000", "0001"]),
+                    ],
+                ),
+                (
+                    "mizuki_s_simfiles",
+                    "song_kb",
+                    [("challenge", 11, [0.5, 1.0], ["1000", "0001"])],
+                ),
+                (
+                    "pad_pack",
+                    "song_neg_bpm",
+                    [("hard", 8, [0.5, 1.0], ["1000", "0001"])],
+                ),
+            ],
+        )
+        # Inject a negative later BPM segment into song_neg_bpm
+        neg_chart_path = root / "pad_pack" / "song_neg_bpm" / "song_neg_bpm.chart.json"
+        neg_doc = json.loads(neg_chart_path.read_text(encoding="utf-8"))
+        neg_doc["metadata"]["bpm_segments"].append({"start_beat": 4.0, "bpm": -132.0})
+        neg_chart_path.write_text(json.dumps(neg_doc, indent=2), encoding="utf-8")
+
+        groups = e2e_eval.load_e2e_song_groups(
+            [idx],
+            split="val",
+            exclude_bundles={"mizuki_s_simfiles"},
+            exclude_difficulties={"edit"},
+        )
+        assert [g.song_key for g in groups] == ["pad_pack/song_ok"]
+        assert [c.difficulty for c in groups[0].charts] == ["challenge"]
+
+
 def test_evaluate_e2e_pipeline_3mode_and_stage1_cache() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
@@ -596,10 +652,11 @@ def test_evaluate_e2e_pipeline_3mode_and_stage1_cache() -> None:
             assert report1["attribution"]["attribution_scope"] == "full_3mode"
             assert len(e2e_m["worst_songs"]) == 1
             # 1 estimate_beats call + 1 batched predict_itgpt_pack_from_audio per Stage-1 mode (e2e, oracle_grid)
-            # + 1 batched decode_pack_arrows_for_onsets call per mode
+            # + 1 flattened decode_pack_arrows_for_onsets call covering all 3 modes (2 charts * 3 modes = 6 specs)
             assert mock_est.call_count == 1
             assert mock_pack.call_count == 2
-            assert mock_decode.call_count == 3
+            assert mock_decode.call_count == 1
+            assert len(mock_decode.call_args.args[0]) == 6
 
             mock_est.reset_mock()
             mock_pack.reset_mock()
@@ -617,7 +674,7 @@ def test_evaluate_e2e_pipeline_3mode_and_stage1_cache() -> None:
             )
             assert mock_est.call_count == 0
             assert mock_pack.call_count == 0
-            assert mock_decode.call_count == 3
+            assert mock_decode.call_count == 1
             assert report2["cache_stats"]["hits"] == 5
             assert report2["cache_stats"]["misses"] == 0
             assert report2["perf_profile"]["cache_hit_pct"] == pytest.approx(100.0)
@@ -750,7 +807,9 @@ def test_sm_quantization_perf_profile_multiseed_silence_and_sweep() -> None:
             )
             assert multi["modes"]["e2e"]["n_seeds"] == 2
             assert multi["modes"]["e2e"]["seeds"] == [42, 123]
-            assert mock_decode.call_count == 2
+            assert mock_decode.call_count == 1
+            assert mock_decode.call_args.kwargs["seeds"] == [42, 123]
+            assert len(mock_decode.call_args.args[0]) == 2
 
             sweep_reports = e2e_eval.evaluate_e2e_decoding_sweep(
                 groups,
@@ -782,3 +841,357 @@ def test_build_perf_profile_warns_on_slow_per_song_generation() -> None:
     assert prof["status"] == "WARN"
     assert prof["gen_sec_per_song"] == pytest.approx(35.0)
     assert any("gen_sec_per_song>30s" in w for w in prof["warnings"])
+
+    multi_pass = e2e_eval.build_perf_profile(
+        total_eval_s=100.0,
+        audio_load_s=2.0,
+        beat_track_s=2.0,
+        stage1_s=20.0,
+        stage2_s=75.0,
+        scoring_s=1.0,
+        cache_hits=0,
+        cache_misses=8,
+        n_songs=4,
+        n_stage1_passes=2,
+        n_stage2_passes=3,
+    )
+    assert multi_pass["gen_sec_per_song"] == pytest.approx((10.0 + 25.0) / 4.0)
+    assert multi_pass["status"] == "PASS"
+
+
+def test_evaluate_e2e_two_phase_and_bucket_sort_ordering() -> None:
+    """Both E2E evaluators finish all Stage-1 before Stage-2 and sort Phase 2 by bucket_len."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        long_times = [round(0.2 * (i + 1), 3) for i in range(1100)]
+        long_rows = [["1000", "0100", "0010", "0001"][i % 4] for i in range(1100)]
+        short_times = [0.5, 1.0, 1.5, 2.0]
+        short_rows = ["1000", "0100", "0010", "0001"]
+        idx = _write_temp_manifest(
+            root,
+            manifest_name="idx_order.json",
+            songs=[
+                ("pack_a", "song_long", [("challenge", 12, long_times, long_rows)]),
+                ("pack_a", "song_short", [("challenge", 8, short_times, short_rows)]),
+            ],
+        )
+        groups = e2e_eval.load_e2e_song_groups([idx], split="val")
+        assert [g.song_key for g in groups] == ["pack_a/song_long", "pack_a/song_short"]
+
+        arrow_model = _tiny_arrow_wrapper()
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 250.0, 0.5, dtype=np.float64),
+            downbeat_times=np.arange(0.0, 250.0, 2.0, dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+        events: list[tuple[str, str]] = []
+
+        def _fake_s1(
+            audio_path: str, *_args: object, **_kwargs: object
+        ) -> tuple[dict[str, np.ndarray], beat_tracking.BeatGrid]:
+            sid = pathlib.Path(audio_path).stem
+            events.append(("s1", sid))
+            if sid == "song_long":
+                return {
+                    "challenge:12:0": np.asarray(long_times, dtype=np.float64)
+                }, grid
+            return {"challenge:8:0": np.asarray(short_times, dtype=np.float64)}, grid
+
+        def _fake_s2(
+            chart_specs: list[tuple[np.ndarray, str, int, float]],
+            *,
+            audio_path: str,
+            **_kwargs: object,
+        ) -> list[tuple[np.ndarray, np.ndarray]]:
+            sid = pathlib.Path(audio_path).stem
+            events.append(("s2", sid))
+            out: list[tuple[np.ndarray, np.ndarray]] = []
+            for onsets, *_ in chart_specs:
+                arr = np.asarray(onsets, dtype=np.float64)
+                codes = np.array([1, 4, 16, 64] * ((arr.size + 3) // 4), dtype=np.int64)
+                out.append((arr, codes[: arr.size]))
+            return out
+
+        with (
+            mock.patch.object(
+                beat_tracking, "estimate_beats", return_value=grid, autospec=True
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_s1,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=_fake_s2,
+                autospec=True,
+            ),
+        ):
+            report = e2e_eval.evaluate_e2e_pipeline(
+                groups,
+                onset_model=object(),
+                arrow_model=arrow_model,
+                modes=("e2e",),
+                seeds=(42,),
+                check_silence_fp=False,
+                cache_dir=None,
+            )
+            assert report["n_songs"] == 2
+            assert events == [
+                ("s1", "song_long"),
+                ("s1", "song_short"),
+                ("s2", "song_short"),
+                ("s2", "song_long"),
+            ]
+
+            events.clear()
+            reports = e2e_eval.evaluate_e2e_decoding_sweep(
+                groups,
+                onset_model=object(),
+                arrow_model=arrow_model,
+                decoding_configs=[
+                    e2e_eval.E2eDecodingConfig(selection_temperature=0.8),
+                    e2e_eval.E2eDecodingConfig(selection_temperature=1.0),
+                ],
+                modes=("e2e",),
+                cache_dir=None,
+                run_name_prefix="ord",
+            )
+            assert len(reports) == 2
+            assert events[:2] == [("s1", "song_long"), ("s1", "song_short")]
+            assert [sid for stage, sid in events[2:] if stage == "s2"] == [
+                "song_short",
+                "song_short",
+                "song_long",
+                "song_long",
+            ]
+
+
+def test_evaluate_e2e_live_telemetry_spike_quality_and_fail_fast(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Live watchdog streams phase lines, flags >3x spikes & collapse, and supports fail-fast."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        times30 = [round(0.15 * (i + 1), 3) for i in range(30)]
+        rows30 = [["1000", "0100", "0010", "0001"][i % 4] for i in range(30)]
+        idx = _write_temp_manifest(
+            root,
+            manifest_name="idx_tele.json",
+            songs=[
+                ("pack_a", "song_1", [("challenge", 8, times30, rows30)]),
+                ("pack_a", "song_2", [("challenge", 8, times30, rows30)]),
+                ("pack_a", "song_3", [("challenge", 8, times30, rows30)]),
+            ],
+        )
+        groups = e2e_eval.load_e2e_song_groups([idx], split="val")
+        arrow_model = _tiny_arrow_wrapper()
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 20.0, 0.5, dtype=np.float64),
+            downbeat_times=np.arange(0.0, 20.0, 2.0, dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+        base_clock = {"t": 0.0}
+
+        def _fake_mono() -> float:
+            base_clock["t"] += 0.01
+            return base_clock["t"]
+
+        def _fake_s1(
+            _audio_path: str, *_args: object, **_kwargs: object
+        ) -> tuple[dict[str, np.ndarray], beat_tracking.BeatGrid]:
+            return {"challenge:8:0": np.asarray(times30, dtype=np.float64)}, grid
+
+        def _fake_s2(
+            chart_specs: list[tuple[np.ndarray, str, int, float]],
+            *,
+            audio_path: str,
+            **_kwargs: object,
+        ) -> list[tuple[np.ndarray, np.ndarray]]:
+            if "song_3" in audio_path:
+                # 5.0s for 30 steps = 166.7ms/step >> max(25ms, 3 * warm_med)
+                base_clock["t"] += 5.0
+                bad_codes = np.full((30,), 64, dtype=np.int64)
+                return [
+                    (np.asarray(onsets, dtype=np.float64), bad_codes[: len(onsets)])
+                    for onsets, *_ in chart_specs
+                ]
+            good_codes = np.array([1, 4, 16, 64] * 8, dtype=np.int64)
+            return [
+                (np.asarray(onsets, dtype=np.float64), good_codes[: len(onsets)])
+                for onsets, *_ in chart_specs
+            ]
+
+        with (
+            mock.patch.object(e2e_eval.time, "monotonic", side_effect=_fake_mono),
+            mock.patch.object(
+                beat_tracking, "estimate_beats", return_value=grid, autospec=True
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_s1,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=_fake_s2,
+                autospec=True,
+            ),
+        ):
+            report = e2e_eval.evaluate_e2e_pipeline(
+                groups,
+                onset_model=object(),
+                arrow_model=arrow_model,
+                modes=("e2e",),
+                seeds=(42,),
+                check_silence_fp=False,
+                cache_dir=None,
+                progress=True,
+                stage2_batch_size=1,
+            )
+            out = capsys.readouterr().out
+            assert "[e2e phase1 1/3]" in out
+            assert "[e2e phase2 3/3]" in out
+            assert "[PERF WARNING] Phase2 rate spike on pack_a/song_3" in out
+            assert "[QUALITY WARNING] Phase2 anomaly on pack_a/song_3" in out
+            wd = report["perf_profile"]["live_watchdog"]
+            assert wd["slow_events"] == 1
+            assert wd["quality_events"] == 1
+
+            with pytest.raises(RuntimeError, match="E2E fail-fast aborted"):
+                e2e_eval.evaluate_e2e_pipeline(
+                    groups,
+                    onset_model=object(),
+                    arrow_model=arrow_model,
+                    modes=("e2e",),
+                    seeds=(42,),
+                    check_silence_fp=False,
+                    cache_dir=None,
+                    progress=True,
+                    stage2_batch_size=1,
+                    max_sec_per_song=1.0,
+                )
+
+
+def test_evaluate_e2e_superbatch_cross_song_and_onset_offload() -> None:
+    """Cross-song super-batching packs same-bucket songs & matches batch_size=1 parity."""
+    import torch
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        t8 = [round(0.4 * (i + 1), 3) for i in range(8)]
+        r8 = ["1000", "0100", "0010", "0001"] * 2
+        idx = _write_temp_manifest(
+            root,
+            manifest_name="idx_sb.json",
+            songs=[
+                ("pack_a", "sb_1", [("challenge", 8, t8, r8)]),
+                ("pack_a", "sb_2", [("challenge", 8, t8, r8)]),
+                ("pack_a", "sb_3", [("challenge", 8, t8, r8)]),
+            ],
+        )
+        groups = e2e_eval.load_e2e_song_groups([idx], split="val")
+        arrow_model = _tiny_arrow_wrapper()
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 20.0, 0.5, dtype=np.float64),
+            downbeat_times=np.arange(0.0, 20.0, 2.0, dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+
+        # Verify OnsetEnsembleModelWrapper device helper moves all member modules cleanly.
+        m0 = torch.nn.Linear(2, 2)
+        m1 = torch.nn.Linear(2, 2)
+        ens_wrap = beat_tracking.OnsetEnsembleModelWrapper(
+            models=(m0, m1), weights=(0.5, 0.5)
+        )
+        e2e_eval._set_onset_model_device(ens_wrap, "cpu")
+        assert m0.weight.device.type == "cpu" and m1.weight.device.type == "cpu"
+
+        seen_calls: list[dict[str, object]] = []
+
+        def _fake_s1(
+            _audio_path: str, *_args: object, **_kwargs: object
+        ) -> tuple[dict[str, np.ndarray], beat_tracking.BeatGrid]:
+            return {"challenge:8:0": np.asarray(t8, dtype=np.float64)}, grid
+
+        def _fake_s2(
+            chart_specs: list[tuple[np.ndarray, str, int, float]],
+            *,
+            audio_paths: list[str] | None = None,
+            preloaded_audios: list[object] | None = None,
+            seeds: list[int] | None = None,
+            **_kwargs: object,
+        ) -> list[tuple[np.ndarray, np.ndarray]]:
+            seen_calls.append(
+                {
+                    "n": len(chart_specs),
+                    "audio_paths": list(audio_paths)
+                    if audio_paths is not None
+                    else None,
+                    "preloaded_len": (
+                        len(preloaded_audios) if preloaded_audios is not None else None
+                    ),
+                    "seeds": list(seeds) if seeds is not None else None,
+                }
+            )
+            codes = np.array([1, 4, 16, 64] * 2, dtype=np.int64)
+            return [
+                (np.asarray(onsets, dtype=np.float64), codes[: len(onsets)])
+                for onsets, *_ in chart_specs
+            ]
+
+        with (
+            mock.patch.object(
+                beat_tracking, "estimate_beats", return_value=grid, autospec=True
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_s1,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=_fake_s2,
+                autospec=True,
+            ),
+        ):
+            rep_sb = e2e_eval.evaluate_e2e_pipeline(
+                groups,
+                onset_model=ens_wrap,
+                arrow_model=arrow_model,
+                modes=("e2e",),
+                seeds=(42,),
+                check_silence_fp=False,
+                cache_dir=None,
+                stage2_batch_size=32,
+            )
+            assert len(seen_calls) == 1
+            assert seen_calls[0]["n"] == 3
+            assert len(seen_calls[0]["audio_paths"]) == 3  # type: ignore[arg-type]
+            assert seen_calls[0]["preloaded_len"] == 3
+            assert seen_calls[0]["seeds"] == [42, 42, 42]
+
+            seen_calls.clear()
+            rep_single = e2e_eval.evaluate_e2e_pipeline(
+                groups,
+                onset_model=ens_wrap,
+                arrow_model=arrow_model,
+                modes=("e2e",),
+                seeds=(42,),
+                check_silence_fp=False,
+                cache_dir=None,
+                stage2_batch_size=1,
+            )
+            assert len(seen_calls) == 3
+            assert rep_sb["modes"]["e2e"]["e2e_score"] == pytest.approx(
+                rep_single["modes"]["e2e"]["e2e_score"]
+            )

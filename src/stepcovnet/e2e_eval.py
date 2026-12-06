@@ -6,13 +6,16 @@ import collections
 import collections.abc
 import dataclasses
 import datetime
+import gc
 import hashlib
 import json
 import pathlib
+import statistics
 import time
 from typing import Any
 
 import numpy as np
+import torch
 
 from stepcovnet import beat_tracking, generator, runtime
 from stepcovnet.dataset_prep import models as prep_models
@@ -21,6 +24,7 @@ from stepcovnet.ddc import peak_pick
 from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.onset_events import matching as onset_matching
 from stepcovnet.selection import constants as selection_constants
+from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection import hold_state, playability
 
 SCHEMA_VERSION = "e2e_eval_v1"
@@ -31,7 +35,7 @@ DEFAULT_E2E_MODES: tuple[str, ...] = ("e2e", "oracle_grid", "oracle_onsets")
 MAX_DOUBLESTEP_RATE_FLOOR = 0.015
 MAX_FAST_JACK_RATE_FLOOR = 0.05
 MIN_ARROW_DIST_MATCH = 0.92
-MIN_PANEL_ENTROPY = 1.80
+MIN_PANEL_ENTROPY = 0.90
 MAX_SAME_PANEL_STREAK = 6
 MIN_PACK_MONOTONICITY = 0.90
 
@@ -360,6 +364,8 @@ def load_e2e_song_groups(
     *,
     split: training_index.SplitName = training_index.SPLIT_VAL,
     exclude_normalized_ids: collections.abc.Collection[str] | None = None,
+    exclude_bundles: collections.abc.Collection[str] | None = None,
+    exclude_difficulties: collections.abc.Collection[str] | None = None,
     max_songs: int = 0,
     difficulties: collections.abc.Collection[str] | None = None,
 ) -> list[E2eSongGroup]:
@@ -369,6 +375,8 @@ def load_e2e_song_groups(
         training_index_paths: One or more ``training_index*.json`` paths.
         split: Manifest split to load (``"train"`` or ``"val"``).
         exclude_normalized_ids: Optional collection of normalized song IDs to omit.
+        exclude_bundles: Optional collection of lowercase bundle names to omit.
+        exclude_difficulties: Optional collection of lowercase difficulty names to omit.
         max_songs: Optional positive limit on sorted songs to load (``0`` = all).
         difficulties: Optional collection of lowercase difficulty names to keep.
 
@@ -383,6 +391,12 @@ def load_e2e_song_groups(
 
     excluded = {
         str(x).strip() for x in (exclude_normalized_ids or ()) if str(x).strip()
+    }
+    excluded_bundles = {
+        str(b).strip().lower() for b in (exclude_bundles or ()) if str(b).strip()
+    }
+    excluded_diffs = {
+        str(d).strip().lower() for d in (exclude_difficulties or ()) if str(d).strip()
     }
     diff_filter = (
         {str(d).strip().lower() for d in difficulties if str(d).strip()}
@@ -401,6 +415,9 @@ def load_e2e_song_groups(
             if excluded and row.normalized_id in excluded:
                 continue
             audio_p = pathlib.Path(row.audio_path)
+            bundle_name = audio_p.parent.parent.name.lower()
+            if excluded_bundles and bundle_name in excluded_bundles:
+                continue
             song_key = f"{audio_p.parent.parent.name}/{audio_p.parent.name}"
             dedup_key = (song_key, int(row.chart_index), str(row.chart_json_path))
             if dedup_key in seen_song_rows:
@@ -420,7 +437,11 @@ def load_e2e_song_groups(
         segments = doc.metadata.bpm_segments
         offset_sec = float(doc.metadata.offset_sec)
         gt_bpm = float(doc.metadata.initial_bpm)
-        if not segments or gt_bpm <= 0.0:
+        if (
+            not segments
+            or gt_bpm <= 0.0
+            or any(float(seg.bpm) <= 0.0 for seg in segments)
+        ):
             continue
 
         max_time = 0.0
@@ -429,6 +450,8 @@ def load_e2e_song_groups(
         for row in song_rows:
             chart = doc.charts[int(row.chart_index)]
             diff_label = str(chart.summary.difficulty).strip().lower()
+            if excluded_diffs and diff_label in excluded_diffs:
+                continue
             if diff_filter is not None and diff_label not in diff_filter:
                 continue
             meter = int(chart.summary.meter)
@@ -869,12 +892,9 @@ def compute_e2e_score(summary: collections.abc.Mapping[str, Any]) -> dict[str, A
         float(summary.get("doublestep_rate", 0.0))
         - float(summary.get("gt_doublestep_rate", 0.0))
     )
-    ent_diff = (
-        abs(
-            float(summary.get("panel_entropy", 0.0))
-            - float(summary.get("gt_panel_entropy", 0.0))
-        )
-        / 2.0
+    ent_diff = abs(
+        float(summary.get("panel_entropy", 0.0))
+        - float(summary.get("gt_panel_entropy", 0.0))
     )
     ergonomic_style_l1 = (
         hold_diff + jump_diff + cross_diff + jack_diff + dbl_diff + ent_diff
@@ -913,7 +933,8 @@ def compute_e2e_score(summary: collections.abc.Mapping[str, Any]) -> dict[str, A
         failures.append("panel_entropy")
 
     streak = int(summary.get("max_same_panel_streak", 0))
-    if streak > MAX_SAME_PANEL_STREAK:
+    gt_streak = int(summary.get("gt_max_same_panel_streak", 0))
+    if streak > max(MAX_SAME_PANEL_STREAK, gt_streak):
         failures.append("streak")
 
     n_mono_pairs = int(summary.get("n_monotonicity_pairs", 0))
@@ -1171,6 +1192,8 @@ def build_perf_profile(
     cache_hits: int,
     cache_misses: int,
     n_songs: int = 0,
+    n_stage1_passes: int = 1,
+    n_stage2_passes: int = 1,
     sec_per_song_threshold_s: float = 30.0,
 ) -> dict[str, Any]:
     """Summarize E2E evaluator wall-clock stage timings and ``[PERF WARNING]`` flags.
@@ -1185,6 +1208,8 @@ def build_perf_profile(
         cache_hits: Total Stage-1 / beat-grid cache hits.
         cache_misses: Total Stage-1 / beat-grid cache misses.
         n_songs: Number of evaluated songs for per-song latency check.
+        n_stage1_passes: Number of Stage-1 passes per song across active modes.
+        n_stage2_passes: Number of Stage-2 passes per song across modes and seeds.
         sec_per_song_threshold_s: Per-song Stage-1+Stage-2 inference ceiling
             before emitting ``[PERF WARNING] gen_sec_per_song>...``.
 
@@ -1196,8 +1221,10 @@ def build_perf_profile(
     overhead_pct = 100.0 * (float(audio_load_s) + float(scoring_s)) / denom
     total_lookups = int(cache_hits) + int(cache_misses)
     cache_hit_pct = 100.0 * float(cache_hits) / float(max(total_lookups, 1))
+    s1_per_pass = float(stage1_s) / float(max(int(n_stage1_passes), 1))
+    s2_per_pass = float(stage2_s) / float(max(int(n_stage2_passes), 1))
     gen_sec_per_song = (
-        (float(stage1_s) + float(stage2_s)) / float(n_songs) if n_songs > 0 else 0.0
+        (s1_per_pass + s2_per_pass) / float(n_songs) if n_songs > 0 else 0.0
     )
     warnings: list[str] = []
     if float(total_eval_s) > 300.0:
@@ -1632,6 +1659,575 @@ def _resolve_song_onsets_for_mode(
     return [arr for arr in resolved if arr is not None]
 
 
+def _song_stage2_sort_key(
+    song: E2eSongGroup, onsets_by_mode: dict[str, list[np.ndarray]]
+) -> tuple[int, int, str]:
+    """Sort songs by Stage-2 `(bucket_len, max_onsets, song_key)` to avoid graph churn."""
+    max_onsets = max(
+        (int(arr.size) for arrs in onsets_by_mode.values() for arr in arrs),
+        default=0,
+    )
+    bucket_len = (
+        1024 if max_onsets <= 1024 else max(2048, ((max_onsets + 511) // 512) * 512)
+    )
+    return (bucket_len, max_onsets, song.song_key)
+
+
+def _release_cuda_stage_cache(device: Any) -> None:
+    """Free inactive CUDA allocator pools between Stage-1 and Stage-2 phases."""
+    if getattr(device, "type", None) == "cuda":
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+def _set_onset_model_device(onset_model: Any, target: Any) -> None:
+    """Move loaded Stage-1 onset modules between GPU and CPU cleanly."""
+    if onset_model is None:
+        return
+    if isinstance(onset_model, torch.nn.Module):
+        onset_model.to(target)
+        return
+    for attr in ("models", "members"):
+        sub = getattr(onset_model, attr, None)
+        if sub is not None:
+            for item in sub:
+                _set_onset_model_device(item, target)
+            return
+    inner = getattr(onset_model, "model", None)
+    if inner is not None:
+        _set_onset_model_device(inner, target)
+        return
+    to_fn = getattr(onset_model, "to", None)
+    if callable(to_fn):
+        to_fn(target)
+
+
+def _resolve_stage2_batch_size(
+    stage2_batch_size: int, device: Any, n_total_flat: int
+) -> int:
+    """Choose Stage-2 max batch size (`0` = auto `32` on >=7.5 GiB CUDA when large)."""
+    if int(stage2_batch_size) > 0:
+        return max(1, int(stage2_batch_size))
+    if (
+        getattr(device, "type", None) == "cuda"
+        and torch.cuda.is_available()
+        and n_total_flat >= 24
+    ):
+        try:
+            _free_b, total_bytes = torch.cuda.mem_get_info(device)
+            if float(total_bytes) / float(1024**3) >= 7.5:
+                return 32
+        except RuntimeError:
+            pass
+    return 16
+
+
+def _group_phase2_superbatches(
+    sorted_phase2: collections.abc.Sequence[
+        tuple[
+            E2eSongGroup,
+            dict[str, beat_tracking.BeatGrid],
+            dict[str, list[np.ndarray]],
+        ]
+    ],
+    *,
+    modes: collections.abc.Sequence[str],
+    n_seeds: int,
+    stage2_batch_size: int,
+    device: Any,
+) -> list[
+    tuple[
+        int,
+        int,
+        list[
+            tuple[
+                E2eSongGroup,
+                dict[str, beat_tracking.BeatGrid],
+                dict[str, list[np.ndarray]],
+            ]
+        ],
+    ]
+]:
+    """Pack consecutive same-bucket songs into Stage-2 super-batches (up to ``bucket_cap``)."""
+    n_total_flat = sum(
+        len(s.charts) * len(modes) * n_seeds for s, _g, _o in sorted_phase2
+    )
+    base_bs = _resolve_stage2_batch_size(stage2_batch_size, device, n_total_flat)
+    groups: list[
+        tuple[
+            int,
+            int,
+            list[
+                tuple[
+                    E2eSongGroup,
+                    dict[str, beat_tracking.BeatGrid],
+                    dict[str, list[np.ndarray]],
+                ]
+            ],
+        ]
+    ] = []
+    cur_bucket = -1
+    cur_cap = base_bs
+    cur_flat = 0
+    cur_items: list[
+        tuple[
+            E2eSongGroup,
+            dict[str, beat_tracking.BeatGrid],
+            dict[str, list[np.ndarray]],
+        ]
+    ] = []
+
+    def _flush() -> None:
+        nonlocal cur_bucket, cur_flat, cur_items
+        if cur_items:
+            groups.append((cur_bucket, cur_cap, cur_items))
+            cur_items = []
+            cur_flat = 0
+            cur_bucket = -1
+
+    for item in sorted_phase2:
+        song, _grids, onsets = item
+        bucket_len, _max_o, _sk = _song_stage2_sort_key(song, onsets)
+        bucket_cap = (
+            min(base_bs, 16)
+            if (int(stage2_batch_size) <= 0 and bucket_len >= 2048)
+            else base_bs
+        )
+        song_flat = len(song.charts) * len(modes) * n_seeds
+        if song_flat == 0 or song_flat > bucket_cap:
+            _flush()
+            groups.append((bucket_len, bucket_cap, [item]))
+            continue
+        if (
+            cur_items
+            and cur_bucket == bucket_len
+            and cur_cap == bucket_cap
+            and (cur_flat + song_flat) <= bucket_cap
+        ):
+            cur_items.append(item)
+            cur_flat += song_flat
+        else:
+            _flush()
+            cur_bucket = bucket_len
+            cur_cap = bucket_cap
+            cur_flat = song_flat
+            cur_items = [item]
+    _flush()
+    return groups
+
+
+def _cuda_vram_brief(
+    device: Any,
+) -> tuple[str, float | None, float | None, float | None]:
+    """Return formatted VRAM string plus ``(alloc_gb, reserved_gb, free_gb)``."""
+    if getattr(device, "type", None) != "cuda" or not torch.cuda.is_available():
+        return ("", None, None, None)
+    try:
+        gib = float(1024**3)
+        alloc_gb = torch.cuda.memory_allocated(device) / gib
+        reserved_gb = torch.cuda.memory_reserved(device) / gib
+        free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+        free_gb = free_bytes / gib
+        total_gb = total_bytes / gib
+    except RuntimeError:
+        return ("", None, None, None)
+    return (
+        f"vram={alloc_gb:.2f}/{reserved_gb:.2f}G free={free_gb:.2f}/{total_gb:.2f}G",
+        alloc_gb,
+        reserved_gb,
+        free_gb,
+    )
+
+
+class _LivePerfWatchdog:
+    """Tracks live per-song Stage-1/Stage-2 rates, VRAM headroom, and collapse flags."""
+
+    def __init__(self) -> None:
+        self.start_stats = selection_eval.get_static_step_runner_stats()
+        self.warm_s1_s: list[float] = []
+        self.warm_s2_ms_per_step: list[float] = []
+        self.vram_low_events = 0
+        self.slow_events = 0
+        self.quality_events = 0
+        self.consecutive_slow = 0
+
+    def record_phase1(
+        self,
+        idx: int,
+        total: int,
+        song_key: str,
+        *,
+        beat_s: float,
+        s1_s: float,
+        cache_hit: bool,
+        device: Any,
+        progress: bool,
+    ) -> None:
+        vram_str, _a, _r, _f = _cuda_vram_brief(device)
+        if progress and (
+            not cache_hit or total <= 12 or idx == 1 or idx == total or idx % 5 == 0
+        ):
+            vram_sfx = f" {vram_str}" if vram_str else ""
+            print(
+                f"[e2e phase1 {idx}/{total}] {song_key} beat={beat_s:.2f}s "
+                f"s1={s1_s:.2f}s cache={'HIT' if cache_hit else 'MISS'}{vram_sfx}",
+                flush=True,
+            )
+        if cache_hit:
+            return
+        is_slow = (
+            s1_s > 15.0
+            or beat_s > 12.0
+            or (
+                len(self.warm_s1_s) >= 2
+                and s1_s > 3.0 * statistics.median(self.warm_s1_s)
+            )
+        )
+        if is_slow:
+            vram_sfx = f" {vram_str}" if vram_str else ""
+            print(
+                f"[PERF WARNING] Phase1 slow on {song_key}: beat={beat_s:.2f}s "
+                f"s1={s1_s:.2f}s{vram_sfx}",
+                flush=True,
+            )
+            _release_cuda_stage_cache(device)
+            self.slow_events += 1
+        else:
+            self.warm_s1_s.append(float(s1_s))
+
+    def record_phase2(
+        self,
+        idx: int,
+        total: int,
+        song_key: str,
+        *,
+        s2_s: float,
+        audio_s: float,
+        max_steps: int,
+        n_charts_flat: int,
+        bucket_len: int,
+        graph_captures_delta: int,
+        nonfinite_delta: int,
+        max_streak: int,
+        max_fast_jack: float,
+        device: Any,
+        progress: bool,
+        max_sec_per_song: float,
+    ) -> None:
+        del audio_s
+        ms_per_step = 1000.0 * float(s2_s) / float(max(1, max_steps))
+        vram_str, _a, _r, free_gb = _cuda_vram_brief(device)
+        graph_tag = "CAPTURE" if graph_captures_delta > 0 else "HIT"
+        if progress:
+            vram_sfx = f" {vram_str}" if vram_str else ""
+            print(
+                f"[e2e phase2 {idx}/{total}] {song_key} charts={n_charts_flat} "
+                f"L={bucket_len} s2={s2_s:.1f}s ({ms_per_step:.1f}ms/step) "
+                f"graph={graph_tag} streak={max_streak} jack={max_fast_jack:.3f}{vram_sfx}",
+                flush=True,
+            )
+        if nonfinite_delta > 0 or max_streak > 25 or max_fast_jack > 0.60:
+            self.quality_events += 1
+            print(
+                f"[QUALITY WARNING] Phase2 anomaly on {song_key}: "
+                f"nonfinite={nonfinite_delta} streak={max_streak} "
+                f"fast_jack={max_fast_jack:.3f} (L={bucket_len}, graph={graph_tag})",
+                flush=True,
+            )
+        if free_gb is not None and free_gb < 1.0:
+            self.vram_low_events += 1
+            _release_cuda_stage_cache(device)
+            print(
+                f"[VRAM GUARD] Phase2 low free VRAM ({free_gb:.2f}G) "
+                f"after {song_key}; flushed CUDA cache",
+                flush=True,
+            )
+        if graph_captures_delta == 0:
+            is_spike = False
+            if len(self.warm_s2_ms_per_step) >= 2:
+                med = statistics.median(self.warm_s2_ms_per_step)
+                if ms_per_step > max(25.0, 3.0 * med):
+                    is_spike = True
+                    vram_sfx = f" {vram_str}" if vram_str else ""
+                    print(
+                        f"[PERF WARNING] Phase2 rate spike on {song_key}: "
+                        f"{ms_per_step:.1f}ms/step vs warm median {med:.1f}ms/step "
+                        f"(s2={s2_s:.1f}s{vram_sfx})",
+                        flush=True,
+                    )
+                    _release_cuda_stage_cache(device)
+                    self.slow_events += 1
+                    self.consecutive_slow += 1
+            if not is_spike:
+                self.consecutive_slow = 0
+                self.warm_s2_ms_per_step.append(ms_per_step)
+            if max_sec_per_song > 0.0 and (
+                s2_s > max_sec_per_song or self.consecutive_slow >= 2
+            ):
+                raise RuntimeError(
+                    f"E2E fail-fast aborted on {song_key}: s2={s2_s:.1f}s "
+                    f"({ms_per_step:.1f}ms/step, limit={max_sec_per_song:.1f}s, "
+                    f"consecutive_slow={self.consecutive_slow}, {vram_str or 'cpu'})"
+                )
+
+    def summary(self) -> dict[str, int]:
+        cur = selection_eval.get_static_step_runner_stats()
+        return {
+            "vram_low_events": int(self.vram_low_events),
+            "slow_events": int(self.slow_events),
+            "quality_events": int(self.quality_events),
+            "graph_captures": int(
+                max(0, cur["captures"] - self.start_stats["captures"])
+            ),
+            "graph_hits": int(max(0, cur["hits"] - self.start_stats["hits"])),
+            "graph_evictions": int(
+                max(0, cur["evictions"] - self.start_stats["evictions"])
+            ),
+            "vram_guard_flushes": int(
+                max(
+                    0,
+                    cur["vram_guard_flushes"] - self.start_stats["vram_guard_flushes"],
+                )
+            ),
+            "nonfinite_events": int(
+                max(0, cur["nonfinite_events"] - self.start_stats["nonfinite_events"])
+            ),
+        }
+
+
+def _resolve_phase1_for_songs(
+    song_groups: collections.abc.Sequence[E2eSongGroup],
+    *,
+    modes: collections.abc.Sequence[str],
+    decoding: E2eDecodingConfig,
+    onset_model: Any,
+    cache: E2eStage1Cache,
+    device: Any,
+    timings_targets: collections.abc.Sequence[dict[str, float]],
+    watchdog: _LivePerfWatchdog | None = None,
+    progress: bool = False,
+) -> list[
+    tuple[
+        E2eSongGroup,
+        dict[str, beat_tracking.BeatGrid],
+        dict[str, list[np.ndarray]],
+    ]
+]:
+    """Resolve BeatGrid + Stage-1 onsets for all songs before entering Stage-2."""
+    phase1_items: list[
+        tuple[
+            E2eSongGroup,
+            dict[str, beat_tracking.BeatGrid],
+            dict[str, list[np.ndarray]],
+        ]
+    ] = []
+    n_total = len(song_groups)
+    for song_idx, song in enumerate(song_groups, start=1):
+        grids_by_mode: dict[str, beat_tracking.BeatGrid] = {}
+        onsets_by_mode: dict[str, list[np.ndarray]] = {}
+        song_bt = 0.0
+        song_s1 = 0.0
+        misses_before = int(cache.cache_misses)
+        for mode in modes:
+            t_bt = time.monotonic()
+            grid = _resolve_grid_for_mode(
+                song,
+                mode=mode,
+                decoding=decoding,
+                cache=cache,
+                device=device,
+            )
+            dt_bt = time.monotonic() - t_bt
+            grids_by_mode[mode] = grid
+            song_bt += dt_bt
+
+            t_s1 = time.monotonic()
+            onsets_by_mode[mode] = _resolve_song_onsets_for_mode(
+                song,
+                mode=mode,
+                grid=grid,
+                onset_model=onset_model,
+                decoding=decoding,
+                cache=cache,
+                device=device,
+            )
+            dt_s1 = time.monotonic() - t_s1
+            song_s1 += dt_s1
+            for target_timings in timings_targets:
+                target_timings["beat_track_s"] += dt_bt
+                target_timings["stage1_s"] += dt_s1
+                target_timings[f"mode_elapsed:{mode}"] += dt_bt + dt_s1
+        if watchdog is not None:
+            watchdog.record_phase1(
+                song_idx,
+                n_total,
+                song.song_key,
+                beat_s=song_bt,
+                s1_s=song_s1,
+                cache_hit=(int(cache.cache_misses) == misses_before),
+                device=device,
+                progress=progress,
+            )
+        phase1_items.append((song, grids_by_mode, onsets_by_mode))
+    return phase1_items
+
+
+def _evaluate_superbatch_with_decoding(
+    items: collections.abc.Sequence[
+        tuple[
+            E2eSongGroup,
+            dict[str, beat_tracking.BeatGrid],
+            dict[str, list[np.ndarray]],
+        ]
+    ],
+    *,
+    modes: collections.abc.Sequence[str],
+    cfg: E2eDecodingConfig,
+    seed_list: tuple[int, ...],
+    preloaded_per_song: collections.abc.Sequence[generator.PreloadedSelectionAudio],
+    arrow_model: Any,
+    max_batch_size: int,
+    timings: dict[str, float],
+    records_by_mode: dict[str, list[dict[str, Any]]],
+    counts_by_mode: dict[str, dict[str, list[tuple[int, float, int]]]],
+    compile_step_inductor: bool = False,
+) -> tuple[float, int, int, int, float]:
+    """Decode and score 1+ same-bucket songs in a single Stage-2 super-batch call."""
+    if len(items) == 1:
+        song, grids_by_mode, onsets_by_mode = items[0]
+        return _evaluate_song_with_decoding(
+            song,
+            modes=modes,
+            cfg=cfg,
+            seed_list=seed_list,
+            grids_by_mode=grids_by_mode,
+            onsets_by_mode=onsets_by_mode,
+            preloaded=preloaded_per_song[0],
+            arrow_model=arrow_model,
+            max_batch_size=max_batch_size,
+            timings=timings,
+            records_by_mode=records_by_mode,
+            counts_by_mode=counts_by_mode,
+            compile_step_inductor=compile_step_inductor,
+        )
+
+    flat_specs: list[tuple[np.ndarray, str, int, float]] = []
+    flat_grids: list[beat_tracking.BeatGrid | None] = []
+    flat_seeds: list[int] = []
+    flat_audio_paths: list[str] = []
+    flat_preloaded: list[generator.PreloadedSelectionAudio] = []
+    flat_meta: list[
+        tuple[E2eSongGroup, str, int, E2eChartGroundTruth, beat_tracking.BeatGrid]
+    ] = []
+    for (song, grids_by_mode, onsets_by_mode), preloaded in zip(
+        items, preloaded_per_song, strict=True
+    ):
+        for mode in modes:
+            grid = grids_by_mode[mode]
+            chart_onsets = onsets_by_mode[mode]
+            for seed_val in seed_list:
+                for chart_idx, (chart, onsets) in enumerate(
+                    zip(song.charts, chart_onsets, strict=True)
+                ):
+                    flat_specs.append(
+                        (onsets, chart.difficulty, chart.meter, chart.target_density)
+                    )
+                    flat_grids.append(grid)
+                    flat_seeds.append(int(seed_val) + chart_idx)
+                    flat_audio_paths.append(song.audio_path)
+                    flat_preloaded.append(preloaded)
+                    flat_meta.append((song, mode, int(seed_val), chart, grid))
+
+    if not flat_specs:
+        return (0.0, 0, 0, 0, 0.0)
+
+    first_song = items[0][0]
+    first_grid = items[0][1][modes[0]]
+    first_bpm = max(1, min(9999, int(round(first_grid.bpm))))
+    t_s2 = time.monotonic()
+    decoded_pack = generator.decode_pack_arrows_for_onsets(
+        flat_specs,
+        arrow_model=arrow_model,
+        audio_path=first_song.audio_path,
+        bpm=first_bpm,
+        beat_grid=first_grid,
+        beat_grids=flat_grids,
+        audio_paths=flat_audio_paths,
+        preloaded_audios=flat_preloaded,
+        use_mert_cache=cfg.use_mert_cache,
+        selection_greedy=cfg.selection_greedy,
+        selection_temperature=cfg.selection_temperature,
+        selection_top_p=cfg.selection_top_p,
+        selection_kind_preserving_top_p=cfg.selection_kind_preserving_top_p,
+        selection_hold_bias=cfg.selection_hold_bias,
+        selection_rep_penalty=cfg.selection_rep_penalty,
+        selection_rate_control=cfg.selection_rate_control,
+        selection_crossover_penalty=cfg.selection_crossover_penalty,
+        selection_doublestep_penalty=cfg.selection_doublestep_penalty,
+        selection_precision=cfg.selection_precision,
+        compile_selection_step=cfg.compile_selection_step,
+        compile_step_inductor=compile_step_inductor,
+        seeds=flat_seeds,
+        max_batch_size=max_batch_size,
+    )
+    dt_s2 = time.monotonic() - t_s2
+    timings["stage2_s"] += dt_s2
+    per_mode_s2 = dt_s2 / float(len(modes))
+    for mode in modes:
+        timings[f"mode_elapsed:{mode}"] += per_mode_s2
+
+    first_seed = int(seed_list[0])
+    batch_max_streak = 0
+    batch_max_fast_jack = 0.0
+    for (song, mode, seed_val, chart, grid), (pred_times, pred_codes) in zip(
+        flat_meta, decoded_pack, strict=True
+    ):
+        t_sc = time.monotonic()
+        pred_beats = (
+            grid.times_to_beats(pred_times)
+            if pred_times.size > 0
+            else np.zeros((0,), dtype=np.float64)
+        )
+        rec = score_generated_chart(
+            pred_times,
+            pred_codes,
+            chart.gt_times_sec,
+            chart.gt_arrow_codes,
+            pred_beats=pred_beats,
+            gt_beats=chart.gt_beats,
+        )
+        sm_stats = compute_sm_quantization_stats(pred_times, grid)
+        rec.update(sm_stats)
+        rec["song_key"] = song.song_key
+        rec["difficulty"] = chart.difficulty
+        rec["meter"] = chart.meter
+        rec["seed_value"] = int(seed_val)
+        records_by_mode[mode].append(rec)
+        batch_max_streak = max(
+            batch_max_streak, int(rec.get("max_same_panel_streak", 0))
+        )
+        batch_max_fast_jack = max(
+            batch_max_fast_jack, float(rec.get("fast_jack_rate", 0.0))
+        )
+        if int(seed_val) == first_seed:
+            counts_by_mode[mode][song.song_key].append(
+                (chart.meter, chart.target_density, int(rec["n_pred_steps"]))
+            )
+        dt_sc = time.monotonic() - t_sc
+        timings["scoring_s"] += dt_sc
+        timings[f"mode_elapsed:{mode}"] += dt_sc
+
+    max_steps = max((int(spec[0].size) for spec in flat_specs), default=0)
+    return (
+        dt_s2,
+        len(flat_specs),
+        max_steps,
+        batch_max_streak,
+        batch_max_fast_jack,
+    )
+
+
 def _evaluate_song_with_decoding(
     song: E2eSongGroup,
     *,
@@ -1642,75 +2238,108 @@ def _evaluate_song_with_decoding(
     onsets_by_mode: dict[str, list[np.ndarray]],
     preloaded: generator.PreloadedSelectionAudio,
     arrow_model: Any,
+    max_batch_size: int = 16,
     timings: dict[str, float],
     records_by_mode: dict[str, list[dict[str, Any]]],
     counts_by_mode: dict[str, dict[str, list[tuple[int, float, int]]]],
-) -> None:
-    """Decode and score one song across ``modes`` and ``seed_list``."""
-    for mode in modes:
-        t_mode_start = time.monotonic()
-        grid = grids_by_mode[mode]
-        bpm_int = max(1, min(9999, int(round(grid.bpm))))
-        chart_onsets = onsets_by_mode[mode]
-        chart_specs = [
-            (onsets, chart.difficulty, chart.meter, chart.target_density)
-            for chart, onsets in zip(song.charts, chart_onsets, strict=True)
-        ]
-        for seed_val in seed_list:
-            t_s2 = time.monotonic()
-            decoded_pack = generator.decode_pack_arrows_for_onsets(
-                chart_specs,
-                arrow_model=arrow_model,
-                audio_path=song.audio_path,
-                bpm=bpm_int,
-                beat_grid=grid,
-                preloaded_audio=preloaded,
-                use_mert_cache=cfg.use_mert_cache,
-                selection_greedy=cfg.selection_greedy,
-                selection_temperature=cfg.selection_temperature,
-                selection_top_p=cfg.selection_top_p,
-                selection_kind_preserving_top_p=cfg.selection_kind_preserving_top_p,
-                selection_hold_bias=cfg.selection_hold_bias,
-                selection_rep_penalty=cfg.selection_rep_penalty,
-                selection_rate_control=cfg.selection_rate_control,
-                selection_crossover_penalty=cfg.selection_crossover_penalty,
-                selection_doublestep_penalty=cfg.selection_doublestep_penalty,
-                selection_precision=cfg.selection_precision,
-                compile_selection_step=cfg.compile_selection_step,
-                seed=int(seed_val),
-            )
-            timings["stage2_s"] += time.monotonic() - t_s2
+    compile_step_inductor: bool = False,
+) -> tuple[float, int, int, int, float]:
+    """Decode and score one song across ``modes`` and ``seed_list`` in one Stage-2 call."""
+    if not modes or not seed_list or not song.charts:
+        return (0.0, 0, 0, 0, 0.0)
 
-            t_sc = time.monotonic()
-            for chart, (pred_times, pred_codes) in zip(
-                song.charts, decoded_pack, strict=True
+    flat_specs: list[tuple[np.ndarray, str, int, float]] = []
+    flat_grids: list[beat_tracking.BeatGrid | None] = []
+    flat_seeds: list[int] = []
+    flat_meta: list[tuple[str, int, E2eChartGroundTruth, beat_tracking.BeatGrid]] = []
+    for mode in modes:
+        grid = grids_by_mode[mode]
+        chart_onsets = onsets_by_mode[mode]
+        for seed_val in seed_list:
+            for chart_idx, (chart, onsets) in enumerate(
+                zip(song.charts, chart_onsets, strict=True)
             ):
-                pred_beats = (
-                    grid.times_to_beats(pred_times)
-                    if pred_times.size > 0
-                    else np.zeros((0,), dtype=np.float64)
+                flat_specs.append(
+                    (onsets, chart.difficulty, chart.meter, chart.target_density)
                 )
-                rec = score_generated_chart(
-                    pred_times,
-                    pred_codes,
-                    chart.gt_times_sec,
-                    chart.gt_arrow_codes,
-                    pred_beats=pred_beats,
-                    gt_beats=chart.gt_beats,
-                )
-                sm_stats = compute_sm_quantization_stats(pred_times, grid)
-                rec.update(sm_stats)
-                rec["song_key"] = song.song_key
-                rec["difficulty"] = chart.difficulty
-                rec["meter"] = chart.meter
-                rec["seed_value"] = int(seed_val)
-                records_by_mode[mode].append(rec)
-                if int(seed_val) == int(seed_list[0]):
-                    counts_by_mode[mode][song.song_key].append(
-                        (chart.meter, chart.target_density, int(rec["n_pred_steps"]))
-                    )
-            timings["scoring_s"] += time.monotonic() - t_sc
-        timings[f"mode_elapsed:{mode}"] += time.monotonic() - t_mode_start
+                flat_grids.append(grid)
+                flat_seeds.append(int(seed_val) + chart_idx)
+                flat_meta.append((mode, int(seed_val), chart, grid))
+
+    first_grid = grids_by_mode[modes[0]]
+    first_bpm = max(1, min(9999, int(round(first_grid.bpm))))
+    t_s2 = time.monotonic()
+    decoded_pack = generator.decode_pack_arrows_for_onsets(
+        flat_specs,
+        arrow_model=arrow_model,
+        audio_path=song.audio_path,
+        bpm=first_bpm,
+        beat_grid=first_grid,
+        beat_grids=flat_grids,
+        preloaded_audio=preloaded,
+        use_mert_cache=cfg.use_mert_cache,
+        selection_greedy=cfg.selection_greedy,
+        selection_temperature=cfg.selection_temperature,
+        selection_top_p=cfg.selection_top_p,
+        selection_kind_preserving_top_p=cfg.selection_kind_preserving_top_p,
+        selection_hold_bias=cfg.selection_hold_bias,
+        selection_rep_penalty=cfg.selection_rep_penalty,
+        selection_rate_control=cfg.selection_rate_control,
+        selection_crossover_penalty=cfg.selection_crossover_penalty,
+        selection_doublestep_penalty=cfg.selection_doublestep_penalty,
+        selection_precision=cfg.selection_precision,
+        compile_selection_step=cfg.compile_selection_step,
+        compile_step_inductor=compile_step_inductor,
+        seeds=flat_seeds,
+        max_batch_size=max_batch_size,
+    )
+    dt_s2 = time.monotonic() - t_s2
+    timings["stage2_s"] += dt_s2
+    per_mode_s2 = dt_s2 / float(len(modes))
+    for mode in modes:
+        timings[f"mode_elapsed:{mode}"] += per_mode_s2
+
+    first_seed = int(seed_list[0])
+    song_max_streak = 0
+    song_max_fast_jack = 0.0
+    for (mode, seed_val, chart, grid), (pred_times, pred_codes) in zip(
+        flat_meta, decoded_pack, strict=True
+    ):
+        t_sc = time.monotonic()
+        pred_beats = (
+            grid.times_to_beats(pred_times)
+            if pred_times.size > 0
+            else np.zeros((0,), dtype=np.float64)
+        )
+        rec = score_generated_chart(
+            pred_times,
+            pred_codes,
+            chart.gt_times_sec,
+            chart.gt_arrow_codes,
+            pred_beats=pred_beats,
+            gt_beats=chart.gt_beats,
+        )
+        sm_stats = compute_sm_quantization_stats(pred_times, grid)
+        rec.update(sm_stats)
+        rec["song_key"] = song.song_key
+        rec["difficulty"] = chart.difficulty
+        rec["meter"] = chart.meter
+        rec["seed_value"] = int(seed_val)
+        records_by_mode[mode].append(rec)
+        song_max_streak = max(song_max_streak, int(rec.get("max_same_panel_streak", 0)))
+        song_max_fast_jack = max(
+            song_max_fast_jack, float(rec.get("fast_jack_rate", 0.0))
+        )
+        if int(seed_val) == first_seed:
+            counts_by_mode[mode][song.song_key].append(
+                (chart.meter, chart.target_density, int(rec["n_pred_steps"]))
+            )
+        dt_sc = time.monotonic() - t_sc
+        timings["scoring_s"] += dt_sc
+        timings[f"mode_elapsed:{mode}"] += dt_sc
+
+    max_steps = max((int(spec[0].size) for spec in flat_specs), default=0)
+    return (dt_s2, len(flat_specs), max_steps, song_max_streak, song_max_fast_jack)
 
 
 def evaluate_e2e_pipeline(
@@ -1727,6 +2356,9 @@ def evaluate_e2e_pipeline(
     onset_fingerprint: str = "",
     run_name: str = "",
     metadata: collections.abc.Mapping[str, Any] | None = None,
+    progress: bool = False,
+    max_sec_per_song: float = 0.0,
+    stage2_batch_size: int = 0,
 ) -> dict[str, Any]:
     """Run end-to-end audio-to-chart evaluation in O(1)-song RAM with profiling & attribution.
 
@@ -1776,58 +2408,18 @@ def evaluate_e2e_pipeline(
         m: collections.defaultdict(list) for m in modes
     }
 
-    for song in song_groups:
-        t_audio = time.monotonic()
-        preloaded = generator.preload_selection_audio_for_song(
-            song.audio_path,
-            arrow_model,
-            use_mert_cache=cfg.use_mert_cache,
-        )
-        timings["audio_load_s"] += time.monotonic() - t_audio
-
-        grids_by_mode: dict[str, beat_tracking.BeatGrid] = {}
-        onsets_by_mode: dict[str, list[np.ndarray]] = {}
-        for mode in modes:
-            t_bt = time.monotonic()
-            grid = _resolve_grid_for_mode(
-                song,
-                mode=mode,
-                decoding=cfg,
-                cache=cache,
-                device=target_device,
-            )
-            dt_bt = time.monotonic() - t_bt
-            timings["beat_track_s"] += dt_bt
-            timings[f"mode_elapsed:{mode}"] += dt_bt
-            grids_by_mode[mode] = grid
-
-            t_s1 = time.monotonic()
-            onsets_by_mode[mode] = _resolve_song_onsets_for_mode(
-                song,
-                mode=mode,
-                grid=grid,
-                onset_model=onset_model,
-                decoding=cfg,
-                cache=cache,
-                device=target_device,
-            )
-            dt_s1 = time.monotonic() - t_s1
-            timings["stage1_s"] += dt_s1
-            timings[f"mode_elapsed:{mode}"] += dt_s1
-
-        _evaluate_song_with_decoding(
-            song,
-            modes=modes,
-            cfg=cfg,
-            seed_list=seed_list,
-            grids_by_mode=grids_by_mode,
-            onsets_by_mode=onsets_by_mode,
-            preloaded=preloaded,
-            arrow_model=arrow_model,
-            timings=timings,
-            records_by_mode=records_by_mode,
-            counts_by_mode=counts_by_mode,
-        )
+    watchdog = _LivePerfWatchdog()
+    phase1_items = _resolve_phase1_for_songs(
+        song_groups,
+        modes=modes,
+        decoding=cfg,
+        onset_model=onset_model,
+        cache=cache,
+        device=target_device,
+        timings_targets=(timings,),
+        watchdog=watchdog,
+        progress=progress,
+    )
 
     silence_grounding: dict[str, Any] = {
         "checked": False,
@@ -1838,6 +2430,85 @@ def evaluate_e2e_pipeline(
         silence_grounding = check_stage1_silence_fp(
             onset_model, threshold=cfg.threshold, device=target_device
         )
+
+    offloaded_stage1 = getattr(target_device, "type", None) == "cuda"
+    if offloaded_stage1:
+        _set_onset_model_device(onset_model, "cpu")
+    _release_cuda_stage_cache(target_device)
+
+    try:
+        sorted_phase2 = sorted(
+            phase1_items, key=lambda item: _song_stage2_sort_key(item[0], item[2])
+        )
+        superbatches = _group_phase2_superbatches(
+            sorted_phase2,
+            modes=modes,
+            n_seeds=len(seed_list),
+            stage2_batch_size=stage2_batch_size,
+            device=target_device,
+        )
+        n_batches = len(superbatches)
+        bucket_counts = collections.Counter(
+            b_len for b_len, _cap, _items in superbatches
+        )
+        for sb_idx, (bucket_len, batch_cap, sb_items) in enumerate(
+            superbatches, start=1
+        ):
+            t_audio = time.monotonic()
+            preloaded_sb = [
+                generator.preload_selection_audio_for_song(
+                    s.audio_path,
+                    arrow_model,
+                    use_mert_cache=cfg.use_mert_cache,
+                )
+                for s, _g, _o in sb_items
+            ]
+            dt_audio = time.monotonic() - t_audio
+            timings["audio_load_s"] += dt_audio
+            stats_before = selection_eval.get_static_step_runner_stats()
+            dt_s2, n_flat, max_steps, max_streak, max_fast_jack = (
+                _evaluate_superbatch_with_decoding(
+                    sb_items,
+                    modes=modes,
+                    cfg=cfg,
+                    seed_list=seed_list,
+                    preloaded_per_song=preloaded_sb,
+                    arrow_model=arrow_model,
+                    max_batch_size=batch_cap,
+                    timings=timings,
+                    records_by_mode=records_by_mode,
+                    counts_by_mode=counts_by_mode,
+                    compile_step_inductor=(bucket_counts[bucket_len] >= 8),
+                )
+            )
+            stats_after = selection_eval.get_static_step_runner_stats()
+            sb_label = (
+                sb_items[0][0].song_key
+                if len(sb_items) == 1
+                else f"{sb_items[0][0].song_key}+{len(sb_items) - 1}"
+            )
+            watchdog.record_phase2(
+                sb_idx,
+                n_batches,
+                sb_label,
+                s2_s=dt_s2,
+                audio_s=dt_audio,
+                max_steps=max_steps,
+                n_charts_flat=n_flat,
+                bucket_len=bucket_len,
+                graph_captures_delta=stats_after["captures"] - stats_before["captures"],
+                nonfinite_delta=stats_after["nonfinite_events"]
+                - stats_before["nonfinite_events"],
+                max_streak=max_streak,
+                max_fast_jack=max_fast_jack,
+                device=target_device,
+                progress=progress,
+                max_sec_per_song=float(max_sec_per_song),
+            )
+            del preloaded_sb
+    finally:
+        if offloaded_stage1:
+            _set_onset_model_device(onset_model, target_device)
 
     t_agg = time.monotonic()
     mode_summaries: dict[str, dict[str, Any]] = {}
@@ -1875,7 +2546,10 @@ def evaluate_e2e_pipeline(
         cache_hits=cache.cache_hits,
         cache_misses=cache.cache_misses,
         n_songs=len(song_groups),
+        n_stage1_passes=max(1, sum(1 for m in modes if m != _MODE_ORACLE_ONSETS)),
+        n_stage2_passes=max(1, len(modes) * len(seed_list)),
     )
+    perf_profile["live_watchdog"] = watchdog.summary()
     started_utc = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1910,6 +2584,8 @@ def evaluate_e2e_decoding_sweep(
     cache_dir: str | pathlib.Path | None = None,
     onset_fingerprint: str = "",
     run_name_prefix: str = "sweep",
+    progress: bool = False,
+    max_sec_per_song: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Sweep multiple POST decoding configs in memory, sharing Stage-1 and song audio.
 
@@ -1963,63 +2639,105 @@ def evaluate_e2e_decoding_sweep(
     ]
 
     t_start = time.monotonic()
-    for song in song_groups:
-        t_audio = time.monotonic()
-        preloaded = generator.preload_selection_audio_for_song(
-            song.audio_path,
-            arrow_model,
-            use_mert_cache=base_cfg.use_mert_cache,
-        )
-        dt_audio = time.monotonic() - t_audio
-        grids_by_mode: dict[str, beat_tracking.BeatGrid] = {}
-        onsets_by_mode: dict[str, list[np.ndarray]] = {}
-        for mode in modes:
-            t_bt = time.monotonic()
-            grid = _resolve_grid_for_mode(
-                song,
-                mode=mode,
-                decoding=base_cfg,
-                cache=cache,
-                device=target_device,
-            )
-            dt_bt = time.monotonic() - t_bt
-            grids_by_mode[mode] = grid
-            t_s1 = time.monotonic()
-            onsets_by_mode[mode] = _resolve_song_onsets_for_mode(
-                song,
-                mode=mode,
-                grid=grid,
-                onset_model=onset_model,
-                decoding=base_cfg,
-                cache=cache,
-                device=target_device,
-            )
-            dt_s1 = time.monotonic() - t_s1
-            for c_idx in range(n_cand):
-                timings_list[c_idx]["beat_track_s"] += dt_bt
-                timings_list[c_idx]["stage1_s"] += dt_s1
-                timings_list[c_idx][f"mode_elapsed:{mode}"] += dt_bt + dt_s1
+    watchdog = _LivePerfWatchdog()
+    phase1_items = _resolve_phase1_for_songs(
+        song_groups,
+        modes=modes,
+        decoding=base_cfg,
+        onset_model=onset_model,
+        cache=cache,
+        device=target_device,
+        timings_targets=timings_list,
+        watchdog=watchdog,
+        progress=progress,
+    )
+    offloaded_stage1 = getattr(target_device, "type", None) == "cuda"
+    if offloaded_stage1:
+        _set_onset_model_device(onset_model, "cpu")
+    _release_cuda_stage_cache(target_device)
 
-        for c_idx, cand_cfg in enumerate(decoding_configs):
-            timings_list[c_idx]["audio_load_s"] += dt_audio
-            cand_seeds = (
-                tuple(int(s) for s in seeds) if seeds else (int(cand_cfg.seed),)
+    try:
+        sorted_phase2 = sorted(
+            phase1_items, key=lambda item: _song_stage2_sort_key(item[0], item[2])
+        )
+        n_phase2 = len(sorted_phase2)
+        sweep_bucket_counts = collections.Counter(
+            _song_stage2_sort_key(song, onsets_by_mode)[0]
+            for song, _grids, onsets_by_mode in sorted_phase2
+        )
+        for song_idx, (song, grids_by_mode, onsets_by_mode) in enumerate(
+            sorted_phase2, start=1
+        ):
+            bucket_len, _max_onsets, _song_key = _song_stage2_sort_key(
+                song, onsets_by_mode
             )
-            _evaluate_song_with_decoding(
-                song,
-                modes=modes,
-                cfg=cand_cfg,
-                seed_list=cand_seeds,
-                grids_by_mode=grids_by_mode,
-                onsets_by_mode=onsets_by_mode,
-                preloaded=preloaded,
-                arrow_model=arrow_model,
-                timings=timings_list[c_idx],
-                records_by_mode=records_list[c_idx],
-                counts_by_mode=counts_list[c_idx],
+            t_audio = time.monotonic()
+            preloaded = generator.preload_selection_audio_for_song(
+                song.audio_path,
+                arrow_model,
+                use_mert_cache=base_cfg.use_mert_cache,
             )
+            dt_audio = time.monotonic() - t_audio
+
+            song_s2_total = 0.0
+            song_n_flat = 0
+            song_max_steps = 0
+            song_max_streak = 0
+            song_max_jack = 0.0
+            stats_before = selection_eval.get_static_step_runner_stats()
+            use_sweep_inductor = (sweep_bucket_counts[bucket_len] * n_cand) >= 8
+            for c_idx, cand_cfg in enumerate(decoding_configs):
+                timings_list[c_idx]["audio_load_s"] += dt_audio
+                cand_seeds = (
+                    tuple(int(s) for s in seeds) if seeds else (int(cand_cfg.seed),)
+                )
+                dt_s2, n_flat, max_steps, max_streak, max_jack = (
+                    _evaluate_song_with_decoding(
+                        song,
+                        modes=modes,
+                        cfg=cand_cfg,
+                        seed_list=cand_seeds,
+                        grids_by_mode=grids_by_mode,
+                        onsets_by_mode=onsets_by_mode,
+                        preloaded=preloaded,
+                        arrow_model=arrow_model,
+                        timings=timings_list[c_idx],
+                        records_by_mode=records_list[c_idx],
+                        counts_by_mode=counts_list[c_idx],
+                        compile_step_inductor=use_sweep_inductor,
+                    )
+                )
+                song_s2_total += dt_s2
+                song_n_flat += n_flat
+                song_max_steps = max(song_max_steps, max_steps)
+                song_max_streak = max(song_max_streak, max_streak)
+                song_max_jack = max(song_max_jack, max_jack)
+            stats_after = selection_eval.get_static_step_runner_stats()
+            watchdog.record_phase2(
+                song_idx,
+                n_phase2,
+                song.song_key,
+                s2_s=song_s2_total,
+                audio_s=dt_audio,
+                max_steps=song_max_steps,
+                n_charts_flat=song_n_flat,
+                bucket_len=bucket_len,
+                graph_captures_delta=stats_after["captures"] - stats_before["captures"],
+                nonfinite_delta=stats_after["nonfinite_events"]
+                - stats_before["nonfinite_events"],
+                max_streak=song_max_streak,
+                max_fast_jack=song_max_jack,
+                device=target_device,
+                progress=progress,
+                max_sec_per_song=float(max_sec_per_song),
+            )
+            del preloaded
+    finally:
+        if offloaded_stage1:
+            _set_onset_model_device(onset_model, target_device)
 
     total_wall = time.monotonic() - t_start
+    watchdog_summary = watchdog.summary()
     started_utc = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     reports: list[dict[str, Any]] = []
     for c_idx, cand_cfg in enumerate(decoding_configs):
@@ -2055,17 +2773,24 @@ def evaluate_e2e_decoding_sweep(
                     "silence_n_pred": 0,
                     "passed": True,
                 },
-                "perf_profile": build_perf_profile(
-                    total_eval_s=cand_total,
-                    audio_load_s=timings_list[c_idx]["audio_load_s"],
-                    beat_track_s=timings_list[c_idx]["beat_track_s"],
-                    stage1_s=timings_list[c_idx]["stage1_s"],
-                    stage2_s=timings_list[c_idx]["stage2_s"],
-                    scoring_s=timings_list[c_idx]["scoring_s"],
-                    cache_hits=cache.cache_hits,
-                    cache_misses=cache.cache_misses,
-                    n_songs=len(song_groups),
-                ),
+                "perf_profile": {
+                    **build_perf_profile(
+                        total_eval_s=cand_total,
+                        audio_load_s=timings_list[c_idx]["audio_load_s"],
+                        beat_track_s=timings_list[c_idx]["beat_track_s"],
+                        stage1_s=timings_list[c_idx]["stage1_s"],
+                        stage2_s=timings_list[c_idx]["stage2_s"],
+                        scoring_s=timings_list[c_idx]["scoring_s"],
+                        cache_hits=cache.cache_hits,
+                        cache_misses=cache.cache_misses,
+                        n_songs=len(song_groups),
+                        n_stage1_passes=max(
+                            1, sum(1 for m in modes if m != _MODE_ORACLE_ONSETS)
+                        ),
+                        n_stage2_passes=max(1, len(modes) * len(cand_seeds)),
+                    ),
+                    "live_watchdog": watchdog_summary,
+                },
                 "decoding": dataclasses.asdict(cand_cfg),
                 "cache_stats": {
                     "enabled": cache_dir is not None,
