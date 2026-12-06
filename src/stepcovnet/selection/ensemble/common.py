@@ -145,7 +145,7 @@ def resolve_chart_corpora_safe(
     if str(dataset_config.data_root or "").strip() or (
         idx_path and pathlib.Path(idx_path).is_file()
     ):
-        return selection_eval._resolve_chart_corpora(ref_charts, dataset_config)
+        return selection_eval.resolve_chart_corpora(ref_charts, dataset_config)
     corpora: list[str] = []
     for ch in ref_charts:
         ap = str(ch.audio_path).replace("\\", "/").lower()
