@@ -627,7 +627,7 @@ fi
 # Poll remote detached process, streaming concise epoch/eval lines (filtering \r progress-bar spam).
 # TensorBoard tfevents sync to experiments/colab/<RUN_NAME>/tb/ (+ MyDrive live_tb/) only with --live-tb; final tfevents are always pulled once at completion.
 cat > "$TMPD/poll_train.py" <<'PYEOF'
-import glob, json, os, pathlib, re, tarfile
+import glob, importlib.util, json, os, pathlib, re, tarfile
 
 run_dir = pathlib.Path("/content/runs") / os.environ["STEPCOVNET_RUN_NAME"]
 offset = int(os.environ.get("STEPCOVNET_LOG_OFFSET", "0"))
@@ -680,6 +680,22 @@ if sync_tb or state == "done":
         tb_count = len(tb_files)
 
 print("__POLL_HEADER__" + json.dumps({"state": state, "rc": rc, "offset": new_offset, "tb": tb_count}))
+ep2_marker = run_dir / ".ep2_perf_audited"
+if state == "running" and log_path.is_file() and not ep2_marker.is_file():
+    try:
+        full_log = log_path.read_text(encoding="utf-8", errors="replace")
+        if len(re.findall(r"^\[ep\s+\d+/", full_log, re.MULTILINE)) >= 2:
+            audit_script = pathlib.Path("/content/StepCOVNet/scripts/audit_train_log_perf.py")
+            if audit_script.is_file():
+                spec = importlib.util.spec_from_file_location("_audit_perf", str(audit_script))
+                if spec is not None and spec.loader is not None:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    rep = mod.audit_train_log_perf(log_path)
+                    out_lines.append("[colab-remote] Ep-2 live audit: " + mod.format_perf_audit_line(rep))
+            ep2_marker.write_text("1", encoding="utf-8")
+    except Exception:
+        pass
 if out_lines:
     print("\n".join(out_lines), flush=True)
 PYEOF
@@ -933,6 +949,9 @@ timeout 120 "$COLAB" "${COLAB_GLOBAL[@]}" download -s "$SESSION" "/content/${RUN
 tar -xzf "$LOCAL_TAR" -C "$LOCAL_RUNS_DIR"
 echo "[colab-remote] Saved locally: ${LOCAL_RUNS_DIR}/${RUN_NAME}/"
 ls -la "${LOCAL_RUNS_DIR}/${RUN_NAME}/"
+if [[ -f "${LOCAL_RUNS_DIR}/${RUN_NAME}/train.log" && -f "${REPO_ROOT}/scripts/audit_train_log_perf.py" ]]; then
+  python3 "${REPO_ROOT}/scripts/audit_train_log_perf.py" "${LOCAL_RUNS_DIR}/${RUN_NAME}/train.log" || true
+fi
 
 # 8. Stop VM unless --keep (or arm --idle-timeout auto-stop reaper)
 if [[ "$KEEP_SESSION" == "0" ]]; then

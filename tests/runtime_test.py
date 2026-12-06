@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import types
 import unittest
@@ -213,6 +214,133 @@ class RuntimeTests(unittest.TestCase):
         ):
             runtime.is_native_tpu_available()
             self.assertEqual(os.environ.get("TORCH_TPU_DEFER_AND_FUSE"), "1")
+
+    def test_format_perf_meta_and_steady_lines(self) -> None:
+        """Format startup [perf-meta] and epoch-2 [perf-steady] lines cleanly."""
+        fake_cuda = mock.Mock(spec=torch.device)
+        fake_cuda.type = "cuda"
+        fake_cuda.index = 0
+        with mock.patch.object(torch.cuda, "get_device_name", return_value="NVIDIA L4"):
+            meta = runtime.format_perf_meta_line(
+                stage="itgpt",
+                device=fake_cuda,
+                amp_dtype=torch.bfloat16,
+                compiled=True,
+                batch_size=8,
+                steps_per_epoch=50,
+                n_params=12345,
+            )
+        self.assertIn("[perf-meta]", meta)
+        self.assertIn("stage=itgpt", meta)
+        self.assertIn("device=cuda", meta)
+        self.assertIn("gpu_name=NVIDIA_L4", meta)
+        self.assertIn("amp=bf16", meta)
+        self.assertIn("compile=true", meta)
+        self.assertIn("steps_per_epoch=50", meta)
+
+        steady = runtime.format_steady_perf_line(
+            epoch_num=2,
+            gpu_s=25.0,
+            steps_per_epoch=50,
+            batch_size=8,
+            gpu_util_pct=82.0,
+            gpu_mem_pct=41.0,
+        )
+        self.assertIn("[perf-steady]", steady)
+        self.assertIn("ep=2", steady)
+        self.assertIn("ms_per_step=500.0", steady)
+        self.assertIn("samples_per_s=16.0", steady)
+        self.assertIn("gpu_util_pct=82", steady)
+        self.assertIn("gpu_mem_pct=41", steady)
+
+    def test_query_cuda_utilization_and_sampler(self) -> None:
+        """Query nvidia-smi utilization on CUDA and stay no-op on CPU."""
+        cpu_dev = torch.device("cpu")
+        self.assertEqual(runtime.query_cuda_utilization(cpu_dev), (None, None))
+        with runtime.GpuUtilSampler(cpu_dev, enabled=True) as cpu_sampler:
+            self.assertIsNone(cpu_sampler.peak_gpu_util_pct)
+
+        fake_cuda = mock.Mock(spec=torch.device)
+        fake_cuda.type = "cuda"
+        fake_cuda.index = 0
+        proc_ok = subprocess.CompletedProcess(
+            args=["nvidia-smi"], returncode=0, stdout="74, 38\n", stderr=""
+        )
+        with mock.patch.object(subprocess, "run", return_value=proc_ok):
+            self.assertEqual(runtime.query_cuda_utilization(fake_cuda), (74.0, 38.0))
+
+        with mock.patch.object(
+            runtime, "query_cuda_utilization", return_value=(64.0, 29.0)
+        ):
+            with runtime.GpuUtilSampler(
+                fake_cuda,
+                enabled=True,
+                initial_delay_s=0.0,
+                interval_s=0.0,
+                max_samples=2,
+            ) as sampler:
+                sampler._stop_event.wait(0.05)
+            self.assertEqual(sampler.peak_gpu_util_pct, 64.0)
+            self.assertEqual(sampler.peak_mem_util_pct, 29.0)
+
+    def test_collect_epoch_perf_warnings_covers_gt60_and_sub60_roofline(self) -> None:
+        """Emit [PERF WARNING]s for >60s CUDA, fp32, uncompiled, <50% util, val>gpu, data stall, and TPU."""
+        fake_cuda = mock.Mock(spec=torch.device)
+        fake_cuda.type = "cuda"
+        warned: set[str] = set()
+        msgs = runtime.collect_epoch_perf_warnings(
+            epoch_num=2,
+            device=fake_cuda,
+            data_s=40.0,
+            gpu_s=65.0,
+            val_s=70.0,
+            steps_per_epoch=50,
+            amp_dtype=None,
+            compiled=False,
+            should_eval=True,
+            gpu_util_pct=25.0,
+            warned_flags=warned,
+        )
+        joined = "\n".join(msgs)
+        self.assertIn("CPU data stall", joined)
+        self.assertIn("validation 70.0s > GPU train 65.0s", joined)
+        self.assertIn("CUDA steady-state GPU time 65.0s > 60.0s", joined)
+        self.assertIn("running in fp32", joined)
+        self.assertIn("uncompiled eager", joined)
+        self.assertIn("low CUDA GPU utilization 25% < 50%", joined)
+
+        # Once-per-run flags do not repeat on epoch 3
+        msgs_ep3 = runtime.collect_epoch_perf_warnings(
+            epoch_num=3,
+            device=fake_cuda,
+            data_s=1.0,
+            gpu_s=65.0,
+            val_s=70.0,
+            steps_per_epoch=50,
+            amp_dtype=None,
+            compiled=False,
+            should_eval=True,
+            warned_flags=warned,
+        )
+        self.assertEqual(msgs_ep3, [])
+
+        # TPU remat cliff warning works without CUDA warnings
+        fake_tpu = mock.Mock(spec=torch.device)
+        fake_tpu.type = "tpu"
+        tpu_msgs = runtime.collect_epoch_perf_warnings(
+            epoch_num=2,
+            device=fake_tpu,
+            data_s=0.1,
+            gpu_s=120.0,
+            val_s=10.0,
+            steps_per_epoch=50,
+            amp_dtype=None,
+            compiled=False,
+            should_eval=True,
+            warned_flags=set(),
+        )
+        self.assertEqual(len(tpu_msgs), 1)
+        self.assertIn("TPU steady-state step time 120.0s > 110.0s", tpu_msgs[0])
 
 
 if __name__ == "__main__":

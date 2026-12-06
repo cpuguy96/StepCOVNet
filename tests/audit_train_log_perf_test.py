@@ -98,6 +98,236 @@ class AuditTrainLogPerfTest(unittest.TestCase):
             self.assertEqual(report["data_stall_epochs"], [2])
             self.assertEqual(report["val_gt_gpu_epochs"], [3])
 
+    def test_steady_cuda_gpu_over_60s_warns_and_fails_strict(self) -> None:
+        """Steady CUDA gpu>60s must warn even without [PERF WARNING] or val>gpu."""
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = pathlib.Path(tmp) / "slow_cuda" / "train.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=itgpt device=cuda gpu_name=T4 amp=fp16 compile=true batch_size=8 steps_per_epoch=50 params=1000",
+                        "[ep 001/003] loss=1.50 val_loss=1.30 (90.0s data=0.1s gpu=75.0s val=14.9s)",
+                        "[ep 002/003] loss=1.20 val_loss=1.10 (78.2s data=0.1s gpu=68.0s val=10.1s)",
+                        "[ep 003/003] loss=1.00 val_loss=0.95 (78.0s data=0.1s gpu=67.5s val=10.4s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            report = audit_train_log_perf.audit_train_log_perf(log_path)
+            self.assertEqual(report["status"], "WARN")
+            self.assertTrue(
+                any(r.startswith("steady_gpu>60s(") for r in report["reasons"]),
+                report["reasons"],
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    audit_train_log_perf.main([str(log_path), "--strict"]), 1
+                )
+
+    def test_sub60_cuda_roofline_checks_warn_only_on_cuda(self) -> None:
+        """Flag sub-60s CUDA fp32/uncompiled/low_gpu_util while ignoring CPU or clean CUDA."""
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_cuda = pathlib.Path(tmp) / "sub60_bad" / "train.log"
+            bad_cuda.parent.mkdir(parents=True, exist_ok=True)
+            bad_cuda.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=selection device=cuda gpu_name=L4 amp=fp32 compile=false batch_size=8 steps_per_epoch=100 params=2000",
+                        "[ep 001/003] tr_ce=1.4 val_loss=1.2 (40.0s data=0.1s gpu=35.0s val=4.9s)",
+                        "[ep 002/003] tr_ce=1.2 val_loss=1.1 (26.0s data=0.1s gpu=22.0s val=3.9s)",
+                        "[perf-steady] ep=2 gpu_s=22.00 steps=100 ms_per_step=220.0 samples_per_s=36.4 gpu_util_pct=28 gpu_mem_pct=15",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            bad_report = audit_train_log_perf.audit_train_log_perf(bad_cuda)
+            self.assertEqual(bad_report["status"], "WARN")
+            self.assertIn("cuda_fp32", bad_report["reasons"])
+            self.assertIn("cuda_uncompiled", bad_report["reasons"])
+            self.assertTrue(
+                any(
+                    r.startswith("low_gpu_util<50%(28%)") for r in bad_report["reasons"]
+                ),
+                bad_report["reasons"],
+            )
+            line = audit_train_log_perf.format_perf_audit_line(bad_report)
+            self.assertIn("ms/step=220.0", line)
+            self.assertIn("gpu_util=28%", line)
+
+            good_cuda = pathlib.Path(tmp) / "sub60_good" / "train.log"
+            good_cuda.parent.mkdir(parents=True, exist_ok=True)
+            good_cuda.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=selection device=cuda gpu_name=L4 amp=bf16 compile=true batch_size=16 steps_per_epoch=100 params=2000",
+                        "[ep 001/003] tr_ce=1.4 val_loss=1.2 (40.0s data=0.1s gpu=35.0s val=4.9s)",
+                        "[ep 002/003] tr_ce=1.2 val_loss=1.1 (26.0s data=0.1s gpu=22.0s val=3.9s)",
+                        "[perf-steady] ep=2 gpu_s=22.00 steps=100 ms_per_step=220.0 samples_per_s=72.7 gpu_util_pct=86 gpu_mem_pct=44",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                audit_train_log_perf.audit_train_log_perf(good_cuda)["status"], "PASS"
+            )
+
+            cpu_log = pathlib.Path(tmp) / "cpu_ok" / "train.log"
+            cpu_log.parent.mkdir(parents=True, exist_ok=True)
+            cpu_log.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=itgpt device=cpu gpu_name=cpu amp=fp32 compile=false batch_size=4 steps_per_epoch=50 params=2000",
+                        "[ep 001/002] loss=1.4 val_loss=1.2 (25.0s data=0.1s gpu=22.0s val=2.9s)",
+                        "[ep 002/002] loss=1.2 val_loss=1.1 (25.0s data=0.1s gpu=22.0s val=2.9s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                audit_train_log_perf.audit_train_log_perf(cpu_log)["status"], "PASS"
+            )
+
+    def test_dynamic_ratchet_catches_sub60_tick_up_and_allows_faster_runs(
+        self,
+    ) -> None:
+        """Catch >20% sub-60s tick-up vs comparable floor while letting faster runs pass."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fast_log = root / "run_fast" / "train.log"
+            regressed_log = root / "run_regressed" / "train.log"
+            faster_log = root / "run_faster" / "train.log"
+            other_gpu_log = root / "run_a100_big" / "train.log"
+            for p in (fast_log, regressed_log, faster_log, other_gpu_log):
+                p.parent.mkdir(parents=True, exist_ok=True)
+
+            fast_log.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=itgpt device=cuda gpu_name=L4 amp=bf16 compile=true batch_size=8 steps_per_epoch=50 params=2000",
+                        "[ep 001/002] loss=1.5 val_loss=1.3 (20.0s data=0.1s gpu=15.0s val=4.9s)",
+                        "[ep 002/002] loss=1.2 val_loss=1.1 (14.0s data=0.1s gpu=10.0s val=3.9s)",
+                        "[perf-steady] ep=2 gpu_s=10.00 steps=50 ms_per_step=200.0 samples_per_s=40.0 gpu_util_pct=85 gpu_mem_pct=40",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            regressed_log.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=itgpt device=cuda gpu_name=L4 amp=bf16 compile=true batch_size=8 steps_per_epoch=50 params=2200",
+                        "[ep 001/002] loss=1.5 val_loss=1.3 (28.0s data=0.1s gpu=22.0s val=5.9s)",
+                        "[ep 002/002] loss=1.2 val_loss=1.1 (23.0s data=0.1s gpu=18.0s val=4.9s)",
+                        "[perf-steady] ep=2 gpu_s=18.00 steps=50 ms_per_step=360.0 samples_per_s=22.2222 gpu_util_pct=78 gpu_mem_pct=38",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            faster_log.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=itgpt device=cuda gpu_name=L4 amp=bf16 compile=true batch_size=8 steps_per_epoch=50 params=2000",
+                        "[ep 001/002] loss=1.5 val_loss=1.3 (16.0s data=0.1s gpu=12.0s val=3.9s)",
+                        "[ep 002/002] loss=1.2 val_loss=1.1 (11.5s data=0.1s gpu=8.0s val=3.4s)",
+                        "[perf-steady] ep=2 gpu_s=8.00 steps=50 ms_per_step=160.0 samples_per_s=50.0 gpu_util_pct=90 gpu_mem_pct=45",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            # Incomparable fast A100/tiny sibling should NOT create false floor against L4
+            other_gpu_log.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=itgpt device=cuda gpu_name=A100 amp=bf16 compile=true batch_size=32 steps_per_epoch=50 params=200",
+                        "[ep 001/002] loss=1.5 val_loss=1.3 (5.0s data=0.1s gpu=3.0s val=1.9s)",
+                        "[ep 002/002] loss=1.2 val_loss=1.1 (5.0s data=0.1s gpu=3.0s val=1.9s)",
+                        "[perf-steady] ep=2 gpu_s=3.00 steps=50 ms_per_step=60.0 samples_per_s=533.3 gpu_util_pct=95 gpu_mem_pct=60",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # New faster floor beats run_fast cleanly and updates the best floor to 8.0s
+            fast_only_dir = root / "isolated_pair"
+            fast_only_dir.mkdir()
+            sub_fast = fast_only_dir / "run_fast" / "train.log"
+            sub_faster = fast_only_dir / "run_faster" / "train.log"
+            sub_fast.parent.mkdir()
+            sub_faster.parent.mkdir()
+            sub_fast.write_text(fast_log.read_text(encoding="utf-8"), encoding="utf-8")
+            sub_faster.write_text(
+                faster_log.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+
+            faster_rep = audit_train_log_perf.audit_train_log_perf(sub_faster)
+            self.assertEqual(faster_rep["status"], "PASS")
+            self.assertEqual(faster_rep["ratchet_best_run"], "run_fast")
+            self.assertAlmostEqual(float(faster_rep["ratchet_ratio"]), 0.80, places=2)
+            self.assertIn(
+                "vs_best=0.80x(run_fast)",
+                audit_train_log_perf.format_perf_audit_line(faster_rep),
+            )
+
+            # Sub-60s tick-up (18s vs 10s fast floor when only run_fast exists alongside) fails --strict
+            reg_dir = root / "isolated_reg"
+            reg_dir.mkdir()
+            (reg_dir / "run_fast").mkdir()
+            (reg_dir / "run_regressed").mkdir()
+            (reg_dir / "run_a100_big").mkdir()
+            (reg_dir / "run_fast" / "train.log").write_text(
+                fast_log.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            r_log = reg_dir / "run_regressed" / "train.log"
+            r_log.write_text(
+                regressed_log.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            (reg_dir / "run_a100_big" / "train.log").write_text(
+                other_gpu_log.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+
+            reg_rep = audit_train_log_perf.audit_train_log_perf(r_log)
+            self.assertEqual(reg_rep["status"], "WARN")
+            self.assertEqual(reg_rep["ratchet_best_run"], "run_fast")
+            self.assertIn("perf_regression(+80%_vs_run_fast)", reg_rep["reasons"])
+            self.assertIn(
+                "vs_best=1.80x(run_fast)",
+                audit_train_log_perf.format_perf_audit_line(reg_rep),
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(audit_train_log_perf.main([str(r_log), "--strict"]), 1)
+
+    def test_explicit_baseline_works_on_legacy_logs(self) -> None:
+        """Explicit --baseline catches regressions even without [perf-meta] lines."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            base_log = root / "legacy_fast" / "train.log"
+            slow_log = root / "legacy_slow" / "train.log"
+            base_log.parent.mkdir(parents=True, exist_ok=True)
+            slow_log.parent.mkdir(parents=True, exist_ok=True)
+            base_log.write_text(
+                "[ep 001/002] loss=1.4 (15.0s data=0.1s gpu=12.0s val=2.9s)\n"
+                "[ep 002/002] loss=1.1 (13.0s data=0.1s gpu=10.0s val=2.9s)\n",
+                encoding="utf-8",
+            )
+            slow_log.write_text(
+                "[ep 001/002] loss=1.4 (22.0s data=0.1s gpu=18.0s val=3.9s)\n"
+                "[ep 002/002] loss=1.1 (20.0s data=0.1s gpu=16.0s val=3.9s)\n",
+                encoding="utf-8",
+            )
+            rep = audit_train_log_perf.audit_train_log_perf(
+                slow_log, baseline_log_path=base_log
+            )
+            self.assertEqual(rep["status"], "WARN")
+            self.assertIn("perf_regression(+60%_vs_legacy_fast)", rep["reasons"])
+
 
 if __name__ == "__main__":
     unittest.main()

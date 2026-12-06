@@ -861,6 +861,18 @@ def train_selection(
         f"device={target_device} amp={amp_dtype} compile={train_model is not model}",
         flush=True,
     )
+    print(
+        runtime.format_perf_meta_line(
+            stage="selection",
+            device=target_device,
+            amp_dtype=amp_dtype,
+            compiled=(train_model is not model),
+            batch_size=int(ds_cfg.batch_size),
+            steps_per_epoch=steps_per_epoch,
+            n_params=n_params,
+        ),
+        flush=True,
+    )
 
     rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009)
     rdrop_rng = np.random.default_rng(int(run_cfg.seed) + start_epoch * 1009 + 7919)
@@ -908,8 +920,7 @@ def train_selection(
 
     last_completed_epoch = start_epoch
     stopped_early = False
-    warned_val_gt_gpu = False
-    warned_tpu_remat = False
+    perf_warned: set[str] = set()
     try:
         for epoch in range(start_epoch, int(run_cfg.epoch)):
             last_completed_epoch = epoch + 1
@@ -950,267 +961,343 @@ def train_selection(
             data_s = 0.0
             gpu_s = 0.0
             t_wait0 = time.perf_counter()
-            for step_idx, batch in enumerate(batch_iter, start=1):
-                data_s += time.perf_counter() - t_wait0
-                t_gpu0 = time.perf_counter()
-                prev_t = batch["prev_tokens"].to(target_device, non_blocking=True)
-                aux_t = batch["aux"].to(target_device, non_blocking=True)
-                targets_t = batch["targets"].to(target_device, non_blocking=True)
+            with runtime.GpuUtilSampler(
+                target_device, enabled=((epoch + 1) == 2)
+            ) as gpu_sampler:
+                for step_idx, batch in enumerate(batch_iter, start=1):
+                    data_s += time.perf_counter() - t_wait0
+                    t_gpu0 = time.perf_counter()
+                    prev_t = batch["prev_tokens"].to(target_device, non_blocking=True)
+                    aux_t = batch["aux"].to(target_device, non_blocking=True)
+                    targets_t = batch["targets"].to(target_device, non_blocking=True)
 
-                motif_cand_kwargs: dict[str, torch.Tensor] = {}
-                if "motif_cand_feats" in batch:
-                    motif_cand_kwargs["motif_cand_feats"] = batch[
-                        "motif_cand_feats"
-                    ].to(target_device, non_blocking=True)
-                    motif_cand_kwargs["motif_cand_targets"] = batch[
-                        "motif_cand_targets"
-                    ].to(target_device, non_blocking=True)
-                    motif_cand_kwargs["motif_cand_valid"] = batch[
-                        "motif_cand_valid"
-                    ].to(target_device, non_blocking=True)
+                    motif_cand_kwargs: dict[str, torch.Tensor] = {}
+                    if "motif_cand_feats" in batch:
+                        motif_cand_kwargs["motif_cand_feats"] = batch[
+                            "motif_cand_feats"
+                        ].to(target_device, non_blocking=True)
+                        motif_cand_kwargs["motif_cand_targets"] = batch[
+                            "motif_cand_targets"
+                        ].to(target_device, non_blocking=True)
+                        motif_cand_kwargs["motif_cand_valid"] = batch[
+                            "motif_cand_valid"
+                        ].to(target_device, non_blocking=True)
 
-                motif_sl = ds_cfg.motif_slice
-                if motif_sl is not None and ds_cfg.motif_dropout_prob > 0.0:
-                    m_keep = (
-                        torch.rand((aux_t.shape[0], 1, 1), device=target_device)
-                        >= float(ds_cfg.motif_dropout_prob)
-                    ).to(aux_t.dtype)
-                    aux_t = aux_t.clone()
-                    aux_t[:, :, motif_sl[0] : motif_sl[1]] *= m_keep
-                    if "motif_cand_feats" in motif_cand_kwargs:
-                        cf = motif_cand_kwargs["motif_cand_feats"]
-                        cv = motif_cand_kwargs["motif_cand_valid"]
-                        if cf.ndim == 4:
-                            motif_cand_kwargs["motif_cand_feats"] = (
-                                cf * m_keep.unsqueeze(-1)
-                            )
-                            motif_cand_kwargs["motif_cand_valid"] = cv & m_keep.bool()
-                        else:
-                            m_keep_2d = m_keep.squeeze(-1)
-                            motif_cand_kwargs["motif_cand_feats"] = (
-                                cf * m_keep_2d.unsqueeze(-1)
-                            )
-                            motif_cand_kwargs["motif_cand_valid"] = (
-                                cv & m_keep_2d.bool()
-                            )
-
-                step_aux_t = aux_t
-                if is_itgpt and mc_cfg.history_dropout_max > 0.0:
-                    warm = max(1, int(mc_cfg.history_dropout_warmup_steps))
-                    drop_p = float(mc_cfg.history_dropout_max) * min(
-                        1.0, float(global_step) / float(warm)
-                    )
-                    if drop_p > 0.0 and int(prev_t.shape[1]) > 1:
-                        drop_mask = (
-                            torch.rand(prev_t.shape, device=target_device) < drop_p
-                        )
-                        drop_mask[:, 0] = False
-                        drop_mask = drop_mask & (prev_t != constants.START_TOKEN_ID)
-                        prev_t = prev_t.masked_fill(drop_mask, constants.START_TOKEN_ID)
-                        step_aux_t = aux_t.masked_fill(drop_mask.unsqueeze(-1), 0.0)
+                    motif_sl = ds_cfg.motif_slice
+                    if motif_sl is not None and ds_cfg.motif_dropout_prob > 0.0:
+                        m_keep = (
+                            torch.rand((aux_t.shape[0], 1, 1), device=target_device)
+                            >= float(ds_cfg.motif_dropout_prob)
+                        ).to(aux_t.dtype)
+                        aux_t = aux_t.clone()
+                        aux_t[:, :, motif_sl[0] : motif_sl[1]] *= m_keep
                         if "motif_cand_feats" in motif_cand_kwargs:
-                            motif_cand_kwargs["motif_cand_feats"] = motif_cand_kwargs[
-                                "motif_cand_feats"
-                            ].masked_fill(drop_mask[:, :, None, None], 0.0)
-                            motif_cand_kwargs["motif_cand_valid"] = motif_cand_kwargs[
-                                "motif_cand_valid"
-                            ] & (~drop_mask.unsqueeze(-1))
+                            cf = motif_cand_kwargs["motif_cand_feats"]
+                            cv = motif_cand_kwargs["motif_cand_valid"]
+                            if cf.ndim == 4:
+                                motif_cand_kwargs["motif_cand_feats"] = (
+                                    cf * m_keep.unsqueeze(-1)
+                                )
+                                motif_cand_kwargs["motif_cand_valid"] = (
+                                    cv & m_keep.bool()
+                                )
+                            else:
+                                m_keep_2d = m_keep.squeeze(-1)
+                                motif_cand_kwargs["motif_cand_feats"] = (
+                                    cf * m_keep_2d.unsqueeze(-1)
+                                )
+                                motif_cand_kwargs["motif_cand_valid"] = (
+                                    cv & m_keep_2d.bool()
+                                )
 
-                ddcl_kwargs: dict[str, Any] = {}
-                if is_ddcl:
-                    if "past_audio" in batch:
-                        past_t = batch["past_audio"].to(
-                            target_device, non_blocking=True
+                    step_aux_t = aux_t
+                    if is_itgpt and mc_cfg.history_dropout_max > 0.0:
+                        warm = max(1, int(mc_cfg.history_dropout_warmup_steps))
+                        drop_p = float(mc_cfg.history_dropout_max) * min(
+                            1.0, float(global_step) / float(warm)
                         )
-                        fut_t = batch["future_audio"].to(
-                            target_device, non_blocking=True
-                        )
-                        if amp_dtype is None:
-                            past_t = past_t.float()
-                            fut_t = fut_t.float()
-                        ddcl_kwargs["past_audio"] = past_t
-                        ddcl_kwargs["future_audio"] = fut_t
-                    if "future_rhythm" in batch:
-                        ddcl_kwargs["future_rhythm"] = batch["future_rhythm"].to(
-                            target_device, non_blocking=True
-                        )
-                need_valid = bool(
-                    is_itgpt
-                    or (
-                        not is_ddcl
-                        and (
-                            mc_cfg.use_biaudio_encoder or mc_cfg.use_causal_song_memory
+                        if drop_p > 0.0 and int(prev_t.shape[1]) > 1:
+                            drop_mask = (
+                                torch.rand(prev_t.shape, device=target_device) < drop_p
+                            )
+                            drop_mask[:, 0] = False
+                            drop_mask = drop_mask & (prev_t != constants.START_TOKEN_ID)
+                            prev_t = prev_t.masked_fill(
+                                drop_mask, constants.START_TOKEN_ID
+                            )
+                            step_aux_t = aux_t.masked_fill(drop_mask.unsqueeze(-1), 0.0)
+                            if "motif_cand_feats" in motif_cand_kwargs:
+                                motif_cand_kwargs["motif_cand_feats"] = (
+                                    motif_cand_kwargs["motif_cand_feats"].masked_fill(
+                                        drop_mask[:, :, None, None], 0.0
+                                    )
+                                )
+                                motif_cand_kwargs["motif_cand_valid"] = (
+                                    motif_cand_kwargs["motif_cand_valid"]
+                                    & (~drop_mask.unsqueeze(-1))
+                                )
+
+                    ddcl_kwargs: dict[str, Any] = {}
+                    if is_ddcl:
+                        if "past_audio" in batch:
+                            past_t = batch["past_audio"].to(
+                                target_device, non_blocking=True
+                            )
+                            fut_t = batch["future_audio"].to(
+                                target_device, non_blocking=True
+                            )
+                            if amp_dtype is None:
+                                past_t = past_t.float()
+                                fut_t = fut_t.float()
+                            ddcl_kwargs["past_audio"] = past_t
+                            ddcl_kwargs["future_audio"] = fut_t
+                        if "future_rhythm" in batch:
+                            ddcl_kwargs["future_rhythm"] = batch["future_rhythm"].to(
+                                target_device, non_blocking=True
+                            )
+                    need_valid = bool(
+                        is_itgpt
+                        or (
+                            not is_ddcl
+                            and (
+                                mc_cfg.use_biaudio_encoder
+                                or mc_cfg.use_causal_song_memory
+                            )
                         )
                     )
-                )
-                valid_t = _resolve_train_valid_mask(
-                    batch,
-                    need_valid=need_valid,
-                    is_tpu=is_tpu,
-                    target_device=target_device,
-                )
-                aud_t: torch.Tensor | None = None
-                if include_seq_audio and "step_audio" in batch:
-                    aud_cpu = batch["step_audio"]
-                    if (
-                        is_tpu
-                        and amp_dtype == torch.bfloat16
-                        and aud_cpu.dtype != torch.bfloat16
-                    ):
-                        aud_cpu = aud_cpu.to(dtype=torch.bfloat16)
-                    aud_dev = aud_cpu.to(target_device, non_blocking=True)
-                    if amp_dtype is None:
-                        aud_dev = aud_dev.float()
-                    aud_t = aud_dev
-                teacher_probs_t = (
-                    batch["teacher_probs"].to(target_device, non_blocking=True)
-                    if "teacher_probs" in batch
-                    else None
-                )
-                future_targets_t = (
-                    batch["future_targets"].to(target_device, non_blocking=True)
-                    if (is_ddcl and eff_mtp_horizons > 0 and "future_targets" in batch)
-                    else None
-                )
+                    valid_t = _resolve_train_valid_mask(
+                        batch,
+                        need_valid=need_valid,
+                        is_tpu=is_tpu,
+                        target_device=target_device,
+                    )
+                    aud_t: torch.Tensor | None = None
+                    if include_seq_audio and "step_audio" in batch:
+                        aud_cpu = batch["step_audio"]
+                        if (
+                            is_tpu
+                            and amp_dtype == torch.bfloat16
+                            and aud_cpu.dtype != torch.bfloat16
+                        ):
+                            aud_cpu = aud_cpu.to(dtype=torch.bfloat16)
+                        aud_dev = aud_cpu.to(target_device, non_blocking=True)
+                        if amp_dtype is None:
+                            aud_dev = aud_dev.float()
+                        aud_t = aud_dev
+                    teacher_probs_t = (
+                        batch["teacher_probs"].to(target_device, non_blocking=True)
+                        if "teacher_probs" in batch
+                        else None
+                    )
+                    future_targets_t = (
+                        batch["future_targets"].to(target_device, non_blocking=True)
+                        if (
+                            is_ddcl
+                            and eff_mtp_horizons > 0
+                            and "future_targets" in batch
+                        )
+                        else None
+                    )
 
-                optimizer.zero_grad(set_to_none=True)
-                with runtime.autocast_context(target_device, amp_dtype):
-                    if rdrop_w > 0.0:
-                        if k4_mirror is not None:
-                            m_rdrop = int(rdrop_rng.integers(1, 4))
-                            prev_t2 = k4_mirror.tok_perms[m_rdrop][
-                                prev_t.clamp(0, constants.VOCAB_SIZE - 1)
-                            ]
-                            aux_t2 = k4_mirror.mirror_aux(aux_t, m_rdrop)
-                            step_aux_t2 = (
-                                aux_t2
-                                if step_aux_t is aux_t
-                                else k4_mirror.mirror_aux(step_aux_t, m_rdrop)
-                            )
-                            targets_t2 = k4_mirror.mirror_targets(targets_t, m_rdrop)
-                            future_targets_t2 = (
-                                k4_mirror.mirror_targets(future_targets_t, m_rdrop)
-                                if future_targets_t is not None
-                                else None
-                            )
-                            teacher_probs_t2 = (
-                                teacher_probs_t[..., k4_mirror.cls_perms[m_rdrop]]
-                                if teacher_probs_t is not None
-                                else None
-                            )
-                            cand_kw2 = k4_mirror.mirror_motif_cands(
-                                motif_cand_kwargs, m_rdrop
-                            )
-                            start_mask = (
-                                (
-                                    prev_t[:, -int(targets_t.shape[1]) :]
-                                    == constants.START_TOKEN_ID
-                                    if targets_t.ndim == 2
-                                    else prev_t[:, -1] == constants.START_TOKEN_ID
+                    optimizer.zero_grad(set_to_none=True)
+                    with runtime.autocast_context(target_device, amp_dtype):
+                        if rdrop_w > 0.0:
+                            if k4_mirror is not None:
+                                m_rdrop = int(rdrop_rng.integers(1, 4))
+                                prev_t2 = k4_mirror.tok_perms[m_rdrop][
+                                    prev_t.clamp(0, constants.VOCAB_SIZE - 1)
+                                ]
+                                aux_t2 = k4_mirror.mirror_aux(aux_t, m_rdrop)
+                                step_aux_t2 = (
+                                    aux_t2
+                                    if step_aux_t is aux_t
+                                    else k4_mirror.mirror_aux(step_aux_t, m_rdrop)
                                 )
-                                if is_ddcl
-                                else (prev_t == constants.START_TOKEN_ID)
-                            )
-                            kl_targets = torch.where(
-                                start_mask,
-                                torch.full_like(targets_t, -100),
-                                targets_t,
-                            )
-                        else:
-                            m_rdrop = 0
-                            prev_t2 = prev_t
-                            aux_t2 = aux_t
-                            step_aux_t2 = step_aux_t
-                            targets_t2 = targets_t
-                            future_targets_t2 = future_targets_t
-                            teacher_probs_t2 = teacher_probs_t
-                            cand_kw2 = motif_cand_kwargs
-                            kl_targets = targets_t
-
-                        if run_cfg.fuse_rdrop_batch:
-                            b_sz = int(prev_t.shape[0])
-                            prev_cat = torch.cat([prev_t, prev_t2], dim=0)
-                            aux_cat = torch.cat([aux_t, aux_t2], dim=0)
-                            step_aux_cat = (
-                                aux_cat
-                                if (step_aux_t is aux_t and step_aux_t2 is aux_t2)
-                                else torch.cat([step_aux_t, step_aux_t2], dim=0)
-                            )
-                            targets_cat = torch.cat([targets_t, targets_t2], dim=0)
-                            future_targets_cat = (
-                                torch.cat([future_targets_t, future_targets_t2], dim=0)
-                                if (
-                                    future_targets_t is not None
-                                    and future_targets_t2 is not None
+                                targets_t2 = k4_mirror.mirror_targets(
+                                    targets_t, m_rdrop
                                 )
-                                else None
-                            )
-                            valid_cat = (
-                                torch.cat([valid_t, valid_t], dim=0)
-                                if valid_t is not None
-                                else None
-                            )
-                            aud_cat = (
-                                aud_t
-                                if (is_itgpt and aud_t is not None)
-                                else (
-                                    torch.cat([aud_t, aud_t], dim=0)
-                                    if aud_t is not None
+                                future_targets_t2 = (
+                                    k4_mirror.mirror_targets(future_targets_t, m_rdrop)
+                                    if future_targets_t is not None
                                     else None
                                 )
-                            )
-                            teacher_cat = (
-                                torch.cat([teacher_probs_t, teacher_probs_t2], dim=0)
-                                if (
-                                    teacher_probs_t is not None
-                                    and teacher_probs_t2 is not None
+                                teacher_probs_t2 = (
+                                    teacher_probs_t[..., k4_mirror.cls_perms[m_rdrop]]
+                                    if teacher_probs_t is not None
+                                    else None
                                 )
-                                else None
-                            )
-                            ddcl_kw_cat = {
-                                k: torch.cat([v, v], dim=0)
-                                for k, v in ddcl_kwargs.items()
-                            }
-                            cand_kw_cat = {
-                                k: torch.cat([motif_cand_kwargs[k], cand_kw2[k]], dim=0)
-                                for k in motif_cand_kwargs
-                            }
-                            logits_cat, fused_loss, fused_ce = _forward_step_loss(
-                                train_model,
-                                is_ddcl=is_ddcl,
-                                is_itgpt=is_itgpt,
-                                prev_t=prev_cat,
-                                aux_t=aux_cat,
-                                step_aux_t=step_aux_cat,
-                                targets_t=targets_cat,
-                                ddcl_kwargs=ddcl_kw_cat,
-                                valid_t=valid_cat,
-                                aud_t=aud_cat,
-                                teacher_probs_t=teacher_cat,
-                                motif_cand_kwargs=cand_kw_cat,
-                                future_targets_t=future_targets_cat,
-                                logit_bias_t=logit_bias_t,
-                                mc_cfg=mc_cfg,
-                                run_cfg=run_cfg,
-                                global_step=global_step,
-                                total_opt_steps=total_opt_steps,
-                                loss_tail_fn=loss_tail_fn,
-                                rdrop_dedup_audio=is_itgpt,
-                            )
-                            logits1 = logits_cat[:b_sz]
-                            logits2_raw = logits_cat[b_sz:]
-                            cls_perm = (
-                                k4_mirror.cls_perms[m_rdrop]
-                                if k4_mirror is not None
-                                else None
-                            )
-                            kl_term = rdrop_tail_fn(
-                                logits1, logits2_raw, kl_targets, cls_perm, rdrop_w
-                            )
-                            total_loss = fused_loss + kl_term
-                            step0_loss = fused_ce
+                                cand_kw2 = k4_mirror.mirror_motif_cands(
+                                    motif_cand_kwargs, m_rdrop
+                                )
+                                start_mask = (
+                                    (
+                                        prev_t[:, -int(targets_t.shape[1]) :]
+                                        == constants.START_TOKEN_ID
+                                        if targets_t.ndim == 2
+                                        else prev_t[:, -1] == constants.START_TOKEN_ID
+                                    )
+                                    if is_ddcl
+                                    else (prev_t == constants.START_TOKEN_ID)
+                                )
+                                kl_targets = torch.where(
+                                    start_mask,
+                                    torch.full_like(targets_t, -100),
+                                    targets_t,
+                                )
+                            else:
+                                m_rdrop = 0
+                                prev_t2 = prev_t
+                                aux_t2 = aux_t
+                                step_aux_t2 = step_aux_t
+                                targets_t2 = targets_t
+                                future_targets_t2 = future_targets_t
+                                teacher_probs_t2 = teacher_probs_t
+                                cand_kw2 = motif_cand_kwargs
+                                kl_targets = targets_t
+
+                            if run_cfg.fuse_rdrop_batch:
+                                b_sz = int(prev_t.shape[0])
+                                prev_cat = torch.cat([prev_t, prev_t2], dim=0)
+                                aux_cat = torch.cat([aux_t, aux_t2], dim=0)
+                                step_aux_cat = (
+                                    aux_cat
+                                    if (step_aux_t is aux_t and step_aux_t2 is aux_t2)
+                                    else torch.cat([step_aux_t, step_aux_t2], dim=0)
+                                )
+                                targets_cat = torch.cat([targets_t, targets_t2], dim=0)
+                                future_targets_cat = (
+                                    torch.cat(
+                                        [future_targets_t, future_targets_t2], dim=0
+                                    )
+                                    if (
+                                        future_targets_t is not None
+                                        and future_targets_t2 is not None
+                                    )
+                                    else None
+                                )
+                                valid_cat = (
+                                    torch.cat([valid_t, valid_t], dim=0)
+                                    if valid_t is not None
+                                    else None
+                                )
+                                aud_cat = (
+                                    aud_t
+                                    if (is_itgpt and aud_t is not None)
+                                    else (
+                                        torch.cat([aud_t, aud_t], dim=0)
+                                        if aud_t is not None
+                                        else None
+                                    )
+                                )
+                                teacher_cat = (
+                                    torch.cat(
+                                        [teacher_probs_t, teacher_probs_t2], dim=0
+                                    )
+                                    if (
+                                        teacher_probs_t is not None
+                                        and teacher_probs_t2 is not None
+                                    )
+                                    else None
+                                )
+                                ddcl_kw_cat = {
+                                    k: torch.cat([v, v], dim=0)
+                                    for k, v in ddcl_kwargs.items()
+                                }
+                                cand_kw_cat = {
+                                    k: torch.cat(
+                                        [motif_cand_kwargs[k], cand_kw2[k]], dim=0
+                                    )
+                                    for k in motif_cand_kwargs
+                                }
+                                logits_cat, fused_loss, fused_ce = _forward_step_loss(
+                                    train_model,
+                                    is_ddcl=is_ddcl,
+                                    is_itgpt=is_itgpt,
+                                    prev_t=prev_cat,
+                                    aux_t=aux_cat,
+                                    step_aux_t=step_aux_cat,
+                                    targets_t=targets_cat,
+                                    ddcl_kwargs=ddcl_kw_cat,
+                                    valid_t=valid_cat,
+                                    aud_t=aud_cat,
+                                    teacher_probs_t=teacher_cat,
+                                    motif_cand_kwargs=cand_kw_cat,
+                                    future_targets_t=future_targets_cat,
+                                    logit_bias_t=logit_bias_t,
+                                    mc_cfg=mc_cfg,
+                                    run_cfg=run_cfg,
+                                    global_step=global_step,
+                                    total_opt_steps=total_opt_steps,
+                                    loss_tail_fn=loss_tail_fn,
+                                    rdrop_dedup_audio=is_itgpt,
+                                )
+                                logits1 = logits_cat[:b_sz]
+                                logits2_raw = logits_cat[b_sz:]
+                                cls_perm = (
+                                    k4_mirror.cls_perms[m_rdrop]
+                                    if k4_mirror is not None
+                                    else None
+                                )
+                                kl_term = rdrop_tail_fn(
+                                    logits1, logits2_raw, kl_targets, cls_perm, rdrop_w
+                                )
+                                total_loss = fused_loss + kl_term
+                                step0_loss = fused_ce
+                            else:
+                                logits1, loss1, ce1 = _forward_step_loss(
+                                    train_model,
+                                    is_ddcl=is_ddcl,
+                                    is_itgpt=is_itgpt,
+                                    prev_t=prev_t,
+                                    aux_t=aux_t,
+                                    step_aux_t=step_aux_t,
+                                    targets_t=targets_t,
+                                    ddcl_kwargs=ddcl_kwargs,
+                                    valid_t=valid_t,
+                                    aud_t=aud_t,
+                                    teacher_probs_t=teacher_probs_t,
+                                    motif_cand_kwargs=motif_cand_kwargs,
+                                    future_targets_t=future_targets_t,
+                                    logit_bias_t=logit_bias_t,
+                                    mc_cfg=mc_cfg,
+                                    run_cfg=run_cfg,
+                                    global_step=global_step,
+                                    total_opt_steps=total_opt_steps,
+                                    loss_tail_fn=loss_tail_fn,
+                                )
+                                logits2_raw, loss2, ce2 = _forward_step_loss(
+                                    train_model,
+                                    is_ddcl=is_ddcl,
+                                    is_itgpt=is_itgpt,
+                                    prev_t=prev_t2,
+                                    aux_t=aux_t2,
+                                    step_aux_t=step_aux_t2,
+                                    targets_t=targets_t2,
+                                    ddcl_kwargs=ddcl_kwargs,
+                                    valid_t=valid_t,
+                                    aud_t=aud_t,
+                                    teacher_probs_t=teacher_probs_t2,
+                                    motif_cand_kwargs=cand_kw2,
+                                    future_targets_t=future_targets_t2,
+                                    logit_bias_t=logit_bias_t,
+                                    mc_cfg=mc_cfg,
+                                    run_cfg=run_cfg,
+                                    global_step=global_step,
+                                    total_opt_steps=total_opt_steps,
+                                    loss_tail_fn=loss_tail_fn,
+                                )
+                                cls_perm = (
+                                    k4_mirror.cls_perms[m_rdrop]
+                                    if k4_mirror is not None
+                                    else None
+                                )
+                                kl_term = rdrop_tail_fn(
+                                    logits1, logits2_raw, kl_targets, cls_perm, rdrop_w
+                                )
+                                total_loss = 0.5 * (loss1 + loss2) + kl_term
+                                step0_loss = 0.5 * (ce1 + ce2)
                         else:
-                            logits1, loss1, ce1 = _forward_step_loss(
+                            _logits, total_loss, step0_loss = _forward_step_loss(
                                 train_model,
                                 is_ddcl=is_ddcl,
                                 is_itgpt=is_itgpt,
@@ -1231,112 +1318,63 @@ def train_selection(
                                 total_opt_steps=total_opt_steps,
                                 loss_tail_fn=loss_tail_fn,
                             )
-                            logits2_raw, loss2, ce2 = _forward_step_loss(
-                                train_model,
-                                is_ddcl=is_ddcl,
-                                is_itgpt=is_itgpt,
-                                prev_t=prev_t2,
-                                aux_t=aux_t2,
-                                step_aux_t=step_aux_t2,
-                                targets_t=targets_t2,
-                                ddcl_kwargs=ddcl_kwargs,
-                                valid_t=valid_t,
-                                aud_t=aud_t,
-                                teacher_probs_t=teacher_probs_t2,
-                                motif_cand_kwargs=cand_kw2,
-                                future_targets_t=future_targets_t2,
-                                logit_bias_t=logit_bias_t,
-                                mc_cfg=mc_cfg,
-                                run_cfg=run_cfg,
-                                global_step=global_step,
-                                total_opt_steps=total_opt_steps,
-                                loss_tail_fn=loss_tail_fn,
+
+                    if use_scaler:
+                        scaler.scale(total_loss).backward()
+                        scaler.unscale_(optimizer)
+                        if run_cfg.clipnorm > 0.0:
+                            nn.utils.clip_grad_norm_(
+                                model.parameters(), run_cfg.clipnorm
                             )
-                            cls_perm = (
-                                k4_mirror.cls_perms[m_rdrop]
-                                if k4_mirror is not None
-                                else None
-                            )
-                            kl_term = rdrop_tail_fn(
-                                logits1, logits2_raw, kl_targets, cls_perm, rdrop_w
-                            )
-                            total_loss = 0.5 * (loss1 + loss2) + kl_term
-                            step0_loss = 0.5 * (ce1 + ce2)
+                        scaler.step(optimizer)
+                        scaler.update()
                     else:
-                        _logits, total_loss, step0_loss = _forward_step_loss(
-                            train_model,
-                            is_ddcl=is_ddcl,
-                            is_itgpt=is_itgpt,
-                            prev_t=prev_t,
-                            aux_t=aux_t,
-                            step_aux_t=step_aux_t,
-                            targets_t=targets_t,
-                            ddcl_kwargs=ddcl_kwargs,
-                            valid_t=valid_t,
-                            aud_t=aud_t,
-                            teacher_probs_t=teacher_probs_t,
-                            motif_cand_kwargs=motif_cand_kwargs,
-                            future_targets_t=future_targets_t,
-                            logit_bias_t=logit_bias_t,
-                            mc_cfg=mc_cfg,
-                            run_cfg=run_cfg,
-                            global_step=global_step,
-                            total_opt_steps=total_opt_steps,
-                            loss_tail_fn=loss_tail_fn,
+                        total_loss.backward()
+                        if run_cfg.clipnorm > 0.0:
+                            runtime.clip_grad_norm(
+                                model.parameters(), run_cfg.clipnorm, target_device
+                            )
+                        should_sync = (
+                            _should_tpu_sync_step(
+                                step_idx, steps_per_epoch, tpu_sync_every
+                            )
+                            if is_tpu
+                            else True
+                        )
+                        # Mode D TPU v5e-1 micro-benchmark on K4-ITGPT (359.6ms/step vs
+                        # 376.8ms compiled AdamW and 410.2ms eager clip) avoids the ~90s
+                        # Ep 1 1,250-tensor AdamW compile while keeping compiled clip/EMA.
+                        runtime.optimizer_step(
+                            optimizer,
+                            target_device,
+                            barrier=(should_sync and ema is None),
+                            compile_tpu=False,
                         )
 
-                if use_scaler:
-                    scaler.scale(total_loss).backward()
-                    scaler.unscale_(optimizer)
-                    if run_cfg.clipnorm > 0.0:
-                        nn.utils.clip_grad_norm_(model.parameters(), run_cfg.clipnorm)
-                    scaler.step(optimizer)
-                    scaler.update()
-                else:
-                    total_loss.backward()
-                    if run_cfg.clipnorm > 0.0:
-                        runtime.clip_grad_norm(
-                            model.parameters(), run_cfg.clipnorm, target_device
+                    if ema is not None:
+                        ema.update(model)
+                        if (not is_tpu) or _should_tpu_sync_step(
+                            step_idx, steps_per_epoch, tpu_sync_every
+                        ):
+                            runtime.mark_step(target_device)
+
+                    tr_total_acc = tr_total_acc + total_loss.detach().float()
+                    tr_ce_acc = tr_ce_acc + step0_loss.detach().float()
+                    global_step += 1
+                    if is_tpu:
+                        del (
+                            prev_t,
+                            aux_t,
+                            step_aux_t,
+                            targets_t,
+                            ddcl_kwargs,
+                            valid_t,
+                            aud_t,
+                            teacher_probs_t,
+                            future_targets_t,
                         )
-                    should_sync = (
-                        _should_tpu_sync_step(step_idx, steps_per_epoch, tpu_sync_every)
-                        if is_tpu
-                        else True
-                    )
-                    # Mode D TPU v5e-1 micro-benchmark on K4-ITGPT (359.6ms/step vs
-                    # 376.8ms compiled AdamW and 410.2ms eager clip) avoids the ~90s
-                    # Ep 1 1,250-tensor AdamW compile while keeping compiled clip/EMA.
-                    runtime.optimizer_step(
-                        optimizer,
-                        target_device,
-                        barrier=(should_sync and ema is None),
-                        compile_tpu=False,
-                    )
-
-                if ema is not None:
-                    ema.update(model)
-                    if (not is_tpu) or _should_tpu_sync_step(
-                        step_idx, steps_per_epoch, tpu_sync_every
-                    ):
-                        runtime.mark_step(target_device)
-
-                tr_total_acc = tr_total_acc + total_loss.detach().float()
-                tr_ce_acc = tr_ce_acc + step0_loss.detach().float()
-                global_step += 1
-                if is_tpu:
-                    del (
-                        prev_t,
-                        aux_t,
-                        step_aux_t,
-                        targets_t,
-                        ddcl_kwargs,
-                        valid_t,
-                        aud_t,
-                        teacher_probs_t,
-                        future_targets_t,
-                    )
-                gpu_s += time.perf_counter() - t_gpu0
-                t_wait0 = time.perf_counter()
+                    gpu_s += time.perf_counter() - t_gpu0
+                    t_wait0 = time.perf_counter()
 
             t_sync0 = time.perf_counter()
             if is_tpu:
@@ -1555,39 +1593,34 @@ def train_selection(
                     flush=True,
                 )
 
-            train_step_s = data_s + gpu_s
-            if train_step_s >= 5.0 and (data_s / max(train_step_s, 1e-6)) > 0.30:
-                stall_pct = 100.0 * data_s / train_step_s
+            if (epoch + 1) == 2:
                 print(
-                    f"[PERF WARNING] epoch {epoch + 1}: CPU data stall "
-                    f"{data_s:.1f}s/{train_step_s:.1f}s ({stall_pct:.1f}% > 30%; "
-                    "increase ddcl_steps_per_chart or prefetch_size).",
+                    runtime.format_steady_perf_line(
+                        epoch_num=epoch + 1,
+                        gpu_s=gpu_s,
+                        steps_per_epoch=steps_per_epoch,
+                        batch_size=int(ds_cfg.batch_size),
+                        gpu_util_pct=gpu_sampler.peak_gpu_util_pct,
+                        gpu_mem_pct=gpu_sampler.peak_mem_util_pct,
+                    ),
                     flush=True,
                 )
-            if (
-                (
-                    (epoch >= 1 and gpu_s > 0.0 and val_s > gpu_s)
-                    or (epoch == 0 and val_s > 180.0)
-                )
-                and should_eval
-                and val_s > 0.0
-                and not warned_val_gt_gpu
+            for perf_msg in runtime.collect_epoch_perf_warnings(
+                epoch_num=epoch + 1,
+                device=target_device,
+                data_s=data_s,
+                gpu_s=gpu_s,
+                val_s=val_s,
+                steps_per_epoch=steps_per_epoch,
+                amp_dtype=amp_dtype,
+                compiled=(train_model is not model),
+                should_eval=should_eval,
+                gpu_util_pct=gpu_sampler.peak_gpu_util_pct
+                if (epoch + 1) == 2
+                else None,
+                warned_flags=perf_warned,
             ):
-                print(
-                    f"[PERF WARNING] epoch {epoch + 1}: validation {val_s:.1f}s > "
-                    f"GPU train {gpu_s:.1f}s (check eval_model compilation, "
-                    "eval_every_epochs, or eval_ema_from_epoch).",
-                    flush=True,
-                )
-                warned_val_gt_gpu = True
-            if is_tpu and epoch >= 1 and gpu_s > 110.0 and not warned_tpu_remat:
-                print(
-                    f"[PERF WARNING] epoch {epoch + 1}: TPU steady-state step time "
-                    f"{gpu_s:.1f}s > 110.0s (possible HBM remat cliff; consider "
-                    "smaller batch_size/d_model/num_layers or CUDA lane).",
-                    flush=True,
-                )
-                warned_tpu_remat = True
+                print(perf_msg, flush=True)
 
             should_save_resume = (
                 ((epoch + 1) % max(1, int(run_cfg.save_resume_every_epochs)) == 0)

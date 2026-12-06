@@ -25,6 +25,174 @@ _EPOCH_TIMING_RE = re.compile(
 _RECOMPILE_RE = re.compile(r"recompile_limit", re.IGNORECASE)
 _EAGER_FALLBACK_RE = re.compile(r"falling back to eager", re.IGNORECASE)
 _PERF_WARNING_RE = re.compile(r"\[PERF WARNING\]", re.IGNORECASE)
+_PERF_META_RE = re.compile(r"^\[perf-meta\]\s+(.*)$", re.MULTILINE)
+_PERF_STEADY_RE = re.compile(r"^\[perf-steady\]\s+(.*)$", re.MULTILINE)
+
+
+def _parse_kv_tokens(blob: str) -> dict[str, str]:
+    """Parse space-separated ``key=value`` tokens from a perf telemetry line."""
+    parsed: dict[str, str] = {}
+    for token in blob.split():
+        key, sep, val = token.partition("=")
+        if sep and key:
+            parsed[key.strip()] = val.strip()
+    return parsed
+
+
+def _parse_optional_float(raw: str | None) -> float | None:
+    """Parse a float value or return ``None`` for missing/``na`` strings."""
+    if raw is None or raw.lower() == "na":
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def _parse_optional_int(raw: str | None) -> int | None:
+    """Parse an integer value or return ``None`` for missing/``na`` strings."""
+    if raw is None or raw.lower() == "na":
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _compute_ms_per_sample(
+    *,
+    med_gpu_s: float,
+    ms_per_step: float | None,
+    samples_per_s: float | None,
+    batch_size: int | None,
+    steps_per_epoch: int | None,
+) -> float | None:
+    """Compute steady-state milliseconds per training sample when metrics allow."""
+    if samples_per_s is not None and samples_per_s > 0.0:
+        return 1000.0 / float(samples_per_s)
+    if ms_per_step is not None and batch_size is not None and batch_size > 0:
+        return float(ms_per_step) / float(batch_size)
+    if (
+        med_gpu_s > 0.0
+        and batch_size is not None
+        and batch_size > 0
+        and steps_per_epoch is not None
+        and steps_per_epoch > 0
+    ):
+        return 1000.0 * float(med_gpu_s) / float(batch_size * steps_per_epoch)
+    return None
+
+
+def _find_ratchet_baseline(
+    log_path: pathlib.Path,
+    *,
+    meta_stage: str | None,
+    meta_device: str | None,
+    meta_gpu_name: str | None,
+    cur_params: int | None,
+    cur_med_gpu_s: float,
+    cur_ms_per_sample: float | None,
+    baseline_log_path: str | pathlib.Path | None,
+    compare_dir: str | pathlib.Path | None,
+    auto_ratchet: bool,
+) -> tuple[str | None, float | None, float | None]:
+    """Compare a run against an explicit baseline or fastest comparable sibling.
+
+    Args:
+        log_path: Current audited ``train.log`` path.
+        meta_stage: Parsed ``[perf-meta]`` stage label.
+        meta_device: Parsed ``[perf-meta]`` device type.
+        meta_gpu_name: Parsed ``[perf-meta]`` GPU device name.
+        cur_params: Parsed parameter count of the current model.
+        cur_med_gpu_s: Median steady-state GPU seconds for the current log.
+        cur_ms_per_sample: Current milliseconds per training sample, if known.
+        baseline_log_path: Optional explicit baseline ``train.log`` path.
+        compare_dir: Optional directory containing sibling ``<run>/train.log`` dirs.
+        auto_ratchet: Whether to scan comparable siblings when no baseline is given.
+
+    Returns:
+        ``(best_run_name, best_metric_val, cur_over_best_ratio)`` tuple.
+    """
+    resolved_cur = log_path.resolve()
+    if baseline_log_path is not None:
+        base_p = pathlib.Path(baseline_log_path)
+        if not base_p.is_file() or base_p.resolve() == resolved_cur:
+            return None, None, None
+        base_rep = audit_train_log_perf(base_p, auto_ratchet=False)
+        base_name = base_p.parent.name or base_p.name
+        base_ms = base_rep.get("ms_per_sample")
+        if (
+            cur_ms_per_sample is not None
+            and isinstance(base_ms, (int, float))
+            and float(base_ms) > 0.0
+        ):
+            ratio = float(cur_ms_per_sample) / float(base_ms)
+            return base_name, float(base_ms), ratio
+        base_gpu = float(base_rep.get("median_steady_gpu_s", 0.0))
+        if (
+            int(base_rep.get("steady_epochs", 0)) > 0
+            and base_gpu > 0.0
+            and cur_med_gpu_s > 0.0
+        ):
+            ratio = float(cur_med_gpu_s) / base_gpu
+            return base_name, base_gpu, ratio
+        return None, None, None
+
+    if (
+        not auto_ratchet
+        or not meta_stage
+        or not meta_device
+        or not meta_gpu_name
+        or cur_ms_per_sample is None
+        or cur_med_gpu_s < 2.0
+    ):
+        return None, None, None
+
+    scan_root = (
+        pathlib.Path(compare_dir) if compare_dir is not None else log_path.parent.parent
+    )
+    if not scan_root.is_dir():
+        return None, None, None
+
+    best_name: str | None = None
+    best_ms: float | None = None
+    for sib_log in sorted(scan_root.glob("*/train.log")):
+        try:
+            if sib_log.resolve() == resolved_cur or not sib_log.is_file():
+                continue
+            sib_rep = audit_train_log_perf(sib_log, auto_ratchet=False)
+        except OSError:
+            continue
+        if (
+            sib_rep.get("stage") != meta_stage
+            or sib_rep.get("device") != meta_device
+            or sib_rep.get("gpu_name") != meta_gpu_name
+        ):
+            continue
+        if int(sib_rep.get("steady_epochs", 0)) < 1:
+            continue
+        if float(sib_rep.get("median_steady_gpu_s", 0.0)) < 2.0:
+            continue
+        sib_ms = sib_rep.get("ms_per_sample")
+        if not isinstance(sib_ms, (int, float)) or float(sib_ms) <= 0.0:
+            continue
+        sib_params = sib_rep.get("params")
+        if (
+            cur_params is not None
+            and cur_params > 0
+            and isinstance(sib_params, int)
+            and sib_params > 0
+            and not (0.5 * cur_params <= sib_params <= 2.0 * cur_params)
+        ):
+            continue
+        sib_ms_f = float(sib_ms)
+        if best_ms is None or sib_ms_f < best_ms:
+            best_ms = sib_ms_f
+            best_name = sib_log.parent.name or sib_log.name
+
+    if best_name is None or best_ms is None or best_ms <= 0.0:
+        return None, None, None
+    return best_name, best_ms, float(cur_ms_per_sample) / best_ms
 
 
 def audit_train_log_perf(
@@ -33,15 +201,24 @@ def audit_train_log_perf(
     data_ratio_threshold: float = 0.15,
     ep1_val_threshold_s: float = 180.0,
     ep1_gpu_threshold_s: float = 600.0,
+    steady_gpu_threshold_s: float = 60.0,
+    tpu_steady_gpu_threshold_s: float = 110.0,
+    low_gpu_util_threshold_pct: float = 50.0,
+    baseline_log_path: str | pathlib.Path | None = None,
+    compare_dir: str | pathlib.Path | None = None,
+    auto_ratchet: bool = True,
+    regression_ratio_threshold: float = 1.20,
 ) -> dict[str, Any]:
     """Scan a training ``train.log`` for silent performance regressions.
 
-    Steady-state checks (``ep >= 2``) flag ``val > gpu`` and
-    ``data > data_ratio_threshold * epoch_total``. Epoch 1 compile/warmup is
-    also audited against ``ep1_val_threshold_s`` and ``ep1_gpu_threshold_s`` so
-    multi-minute compilation stalls (e.g. dynamic GLA ``n_chunks`` val
-    recompiles) are caught instead of ignored. ``recompile_limit`` and
-    ``falling back to eager`` are flagged anywhere.
+    Steady-state checks (``ep >= 2``) flag ``val > gpu``,
+    ``data > data_ratio_threshold * epoch_total``, steady-state GPU time above
+    ``steady_gpu_threshold_s`` (``tpu_steady_gpu_threshold_s`` on TPU), CUDA
+    roofline issues (``cuda_fp32``, ``cuda_uncompiled``, ``low_gpu_util``), and
+    a dynamic performance ratchet comparing against ``baseline_log_path`` or the
+    fastest comparable sibling run under ``compare_dir`` (catching slowdowns even
+    well below 60s). Epoch 1 compile/warmup and ``recompile_limit`` /
+    ``falling back to eager`` / ``[PERF WARNING]`` are also checked.
 
     Args:
         log_path: Path to ``train.log`` file.
@@ -51,11 +228,24 @@ def audit_train_log_perf(
             ``ep1_val>...`` (default ``180.0``).
         ep1_gpu_threshold_s: Maximum Epoch 1 GPU seconds before flagging
             ``ep1_gpu>...`` (default ``600.0``).
+        steady_gpu_threshold_s: Maximum steady-state CUDA GPU seconds per epoch
+            before flagging ``steady_gpu>...`` (default ``60.0``).
+        tpu_steady_gpu_threshold_s: Maximum steady-state TPU seconds per epoch
+            before flagging ``steady_gpu>...`` (default ``110.0``).
+        low_gpu_util_threshold_pct: Minimum healthy CUDA GPU compute utilization
+            percent when ``[perf-steady]`` reports ``gpu_util_pct`` (default ``50.0``).
+        baseline_log_path: Optional explicit baseline ``train.log`` to compare against.
+        compare_dir: Optional directory containing sibling ``<run>/train.log`` dirs.
+        auto_ratchet: Automatically compare against the fastest comparable sibling
+            when ``baseline_log_path`` is omitted (default ``True``).
+        regression_ratio_threshold: Maximum allowed slowdown ratio vs baseline/floor
+            before flagging ``perf_regression(...)`` (default ``1.20``).
 
     Returns:
         Structured dictionary with ``status`` (``"PASS"`` or ``"WARN"``),
-        ``reasons``, epoch timing counts, Epoch 1 timings, and median
-        steady-state timings.
+        ``reasons``, epoch timing counts, Epoch 1 timings, median steady-state
+        timings, parsed ``[perf-meta]``/``[perf-steady]`` fields, and dynamic
+        ratchet comparison fields.
 
     Raises:
         FileNotFoundError: If ``log_path`` does not exist or is not a file.
@@ -68,6 +258,21 @@ def audit_train_log_perf(
     recompile_hits = len(_RECOMPILE_RE.findall(text))
     eager_fallbacks = len(_EAGER_FALLBACK_RE.findall(text))
     perf_warnings = len(_PERF_WARNING_RE.findall(text))
+    meta_matches = _PERF_META_RE.findall(text)
+    meta = _parse_kv_tokens(meta_matches[-1]) if meta_matches else {}
+    steady_matches = _PERF_STEADY_RE.findall(text)
+    steady_meta = _parse_kv_tokens(steady_matches[-1]) if steady_matches else {}
+    meta_stage = meta.get("stage")
+    meta_device = meta.get("device")
+    meta_gpu_name = meta.get("gpu_name")
+    meta_amp = meta.get("amp")
+    meta_compile = meta.get("compile")
+    meta_batch_size = _parse_optional_int(meta.get("batch_size"))
+    meta_steps_per_epoch = _parse_optional_int(meta.get("steps_per_epoch"))
+    meta_params = _parse_optional_int(meta.get("params"))
+    ms_per_step = _parse_optional_float(steady_meta.get("ms_per_step"))
+    samples_per_s = _parse_optional_float(steady_meta.get("samples_per_s"))
+    gpu_util_pct = _parse_optional_float(steady_meta.get("gpu_util_pct"))
 
     parsed_epochs: list[tuple[int, float, float, float, float, bool]] = []
     for match in _EPOCH_TIMING_RE.finditer(text):
@@ -154,6 +359,58 @@ def audit_train_log_perf(
             f"data>{int(round(float(data_ratio_threshold) * 100))}%(ep={ep_str})"
         )
 
+    med_gpu_s = float(statistics.median(steady_gpu)) if steady_gpu else 0.0
+    med_val_s = float(statistics.median(steady_val)) if steady_val else 0.0
+    is_tpu_log = (meta_device in ("tpu", "xla")) or ("TPU steady-state" in text)
+    eff_steady_gpu_threshold_s = float(
+        tpu_steady_gpu_threshold_s if is_tpu_log else steady_gpu_threshold_s
+    )
+    if steady_gpu and med_gpu_s > eff_steady_gpu_threshold_s:
+        reasons.append(
+            f"steady_gpu>{int(round(eff_steady_gpu_threshold_s))}s({med_gpu_s:.1f}s)"
+        )
+    if meta_device == "cuda" and med_gpu_s >= 5.0 and meta_amp == "fp32":
+        reasons.append("cuda_fp32")
+    if meta_device == "cuda" and med_gpu_s >= 10.0 and meta_compile == "false":
+        reasons.append("cuda_uncompiled")
+    if (
+        gpu_util_pct is not None
+        and gpu_util_pct < float(low_gpu_util_threshold_pct)
+        and med_gpu_s >= 5.0
+    ):
+        reasons.append(
+            f"low_gpu_util<{int(round(float(low_gpu_util_threshold_pct)))}%"
+            f"({gpu_util_pct:.0f}%)"
+        )
+
+    ms_per_sample = _compute_ms_per_sample(
+        med_gpu_s=med_gpu_s,
+        ms_per_step=ms_per_step,
+        samples_per_s=samples_per_s,
+        batch_size=meta_batch_size,
+        steps_per_epoch=meta_steps_per_epoch,
+    )
+    ratchet_best_run, ratchet_best_metric, ratchet_ratio = _find_ratchet_baseline(
+        path,
+        meta_stage=meta_stage,
+        meta_device=meta_device,
+        meta_gpu_name=meta_gpu_name,
+        cur_params=meta_params,
+        cur_med_gpu_s=med_gpu_s,
+        cur_ms_per_sample=ms_per_sample,
+        baseline_log_path=baseline_log_path,
+        compare_dir=compare_dir,
+        auto_ratchet=auto_ratchet,
+    )
+    if (
+        ratchet_best_run is not None
+        and ratchet_ratio is not None
+        and ratchet_ratio > float(regression_ratio_threshold)
+    ):
+        reasons.append(
+            f"perf_regression(+{(ratchet_ratio - 1.0) * 100.0:.0f}%_vs_{ratchet_best_run})"
+        )
+
     status = "WARN" if reasons else "PASS"
     return {
         "log_path": str(path),
@@ -168,13 +425,21 @@ def audit_train_log_perf(
         "perf_warning_count": perf_warnings,
         "val_gt_gpu_epochs": val_gt_gpu_epochs,
         "data_stall_epochs": data_stall_epochs,
-        "median_steady_gpu_s": float(statistics.median(steady_gpu))
-        if steady_gpu
-        else 0.0,
-        "median_steady_val_s": float(statistics.median(steady_val))
-        if steady_val
-        else 0.0,
+        "median_steady_gpu_s": med_gpu_s,
+        "median_steady_val_s": med_val_s,
         "max_data_ratio": float(max_data_ratio),
+        "stage": meta_stage,
+        "device": meta_device,
+        "gpu_name": meta_gpu_name,
+        "amp": meta_amp,
+        "compile": meta_compile,
+        "params": meta_params,
+        "ms_per_step": ms_per_step,
+        "ms_per_sample": ms_per_sample,
+        "gpu_util_pct": gpu_util_pct,
+        "ratchet_best_run": ratchet_best_run,
+        "ratchet_best_metric": ratchet_best_metric,
+        "ratchet_ratio": ratchet_ratio,
     }
 
 
@@ -191,6 +456,15 @@ def format_perf_audit_line(report: dict[str, Any]) -> str:
         f"eager_fallback={report['eager_fallback_count']} "
         f"perf_warning={report['perf_warning_count']}"
     )
+    if report.get("ms_per_step") is not None:
+        base += f" ms/step={float(report['ms_per_step']):.1f}"
+    if report.get("gpu_util_pct") is not None:
+        base += f" gpu_util={float(report['gpu_util_pct']):.0f}%"
+    if report.get("ratchet_ratio") is not None and report.get("ratchet_best_run"):
+        base += (
+            f" vs_best={float(report['ratchet_ratio']):.2f}x"
+            f"({report['ratchet_best_run']})"
+        )
     if report["reasons"]:
         base += f" reasons=[{', '.join(report['reasons'])}]"
     return f"{base} | {name}"
@@ -206,6 +480,34 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.15,
         help="Steady-state data/epoch_total warning threshold (default: 0.15).",
+    )
+    parser.add_argument(
+        "--steady_gpu_threshold_s",
+        type=float,
+        default=60.0,
+        help="Steady-state CUDA GPU seconds/epoch warning threshold (default: 60.0).",
+    )
+    parser.add_argument(
+        "--baseline",
+        default=None,
+        help="Optional explicit baseline train.log path for slowdown comparison.",
+    )
+    parser.add_argument(
+        "--compare_dir",
+        default=None,
+        help="Optional directory of <run>/train.log siblings for dynamic ratchet comparison.",
+    )
+    parser.add_argument(
+        "--no_ratchet",
+        action="store_true",
+        default=False,
+        help="Disable automatic comparison against fastest comparable sibling run.",
+    )
+    parser.add_argument(
+        "--regression_ratio",
+        type=float,
+        default=1.20,
+        help="Warn when slowdown ratio vs baseline/floor exceeds this multiple (default: 1.20).",
     )
     parser.add_argument(
         "--json",
@@ -226,7 +528,13 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint printing a 1-line perf summary (or JSON) for ``train.log``."""
     args = _build_parser().parse_args(argv)
     report = audit_train_log_perf(
-        args.log_path, data_ratio_threshold=float(args.data_ratio_threshold)
+        args.log_path,
+        data_ratio_threshold=float(args.data_ratio_threshold),
+        steady_gpu_threshold_s=float(args.steady_gpu_threshold_s),
+        baseline_log_path=args.baseline,
+        compare_dir=args.compare_dir,
+        auto_ratchet=not bool(args.no_ratchet),
+        regression_ratio_threshold=float(args.regression_ratio),
     )
     if args.json:
         print(json.dumps(report, indent=2), flush=True)

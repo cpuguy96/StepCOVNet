@@ -1291,6 +1291,22 @@ def train_placement(
     steps_per_epoch = max(1, int(experiment.run.steps_per_epoch))
     validation_steps = max(1, int(experiment.run.validation_steps))
     total_epochs = int(experiment.run.epoch)
+    is_compiled = bool(
+        (target_device.type == "tpu" and eval_model is not raw_model)
+        or (jit_enabled and not is_tpu)
+    )
+    print(
+        runtime.format_perf_meta_line(
+            stage="itgpt",
+            device=target_device,
+            amp_dtype=amp_dtype,
+            compiled=is_compiled,
+            batch_size=int(experiment.dataset.batch_size),
+            steps_per_epoch=steps_per_epoch,
+            n_params=sum(p.numel() for p in raw_model.parameters()),
+        ),
+        flush=True,
+    )
     grad_accum = max(1, int(experiment.run.gradient_accumulation_steps))
     clipnorm = float(experiment.run.clipnorm)
     pin_memory = target_device.type == "cuda"
@@ -1658,6 +1674,7 @@ def train_placement(
             )
 
     prefetch_iter: _ThreadedPrefetchIter | None = None
+    perf_warned: set[str] = set()
     try:
         if train_workers == 0:
             prefetch_iter = _ThreadedPrefetchIter(train_iter, max_prefetch=2)
@@ -1676,221 +1693,242 @@ def train_placement(
             gpu_s = 0.0
             t_wait0 = time.perf_counter()
 
-            for step_in_epoch in range(steps_per_epoch):
-                raw_batch = next(train_iter)
-                data_s += time.perf_counter() - t_wait0
-                t_gpu0 = time.perf_counter()
+            with runtime.GpuUtilSampler(
+                target_device, enabled=(epoch_num == 2)
+            ) as gpu_sampler:
+                for step_in_epoch in range(steps_per_epoch):
+                    raw_batch = next(train_iter)
+                    data_s += time.perf_counter() - t_wait0
+                    t_gpu0 = time.perf_counter()
 
-                current_lr = learning_rate_for_step(experiment.run, global_step)
-                _set_optimizer_lr(optimizer, current_lr)
-                raw_inputs = dict(raw_batch[0])
-                raw_slots = raw_batch[1]
-                raw_mask = raw_batch[2]
-                raw_hold_slots = raw_batch[3] if len(raw_batch) > 3 else None
-                raw_teacher_probs = raw_inputs.pop("_teacher_probs", None)
-                raw_teacher_mask = raw_inputs.pop("_teacher_mask", None)
-                if silence_neg_prob > 0.0:
-                    real_beat_counts = [int(v) for v in raw_mask.sum(dim=1).tolist()]
-                    raw_inputs, raw_slots, raw_hold_slots, raw_teacher_probs = (
-                        _apply_silence_negative_aug_impl(
-                            raw_inputs,
-                            raw_slots,
-                            raw_hold_slots,
-                            raw_mask,
-                            silence_rng,
-                            silence_neg_prob,
-                            real_beat_counts=real_beat_counts,
-                            teacher_probs=raw_teacher_probs,
+                    current_lr = learning_rate_for_step(experiment.run, global_step)
+                    _set_optimizer_lr(optimizer, current_lr)
+                    raw_inputs = dict(raw_batch[0])
+                    raw_slots = raw_batch[1]
+                    raw_mask = raw_batch[2]
+                    raw_hold_slots = raw_batch[3] if len(raw_batch) > 3 else None
+                    raw_teacher_probs = raw_inputs.pop("_teacher_probs", None)
+                    raw_teacher_mask = raw_inputs.pop("_teacher_mask", None)
+                    if silence_neg_prob > 0.0:
+                        real_beat_counts = [
+                            int(v) for v in raw_mask.sum(dim=1).tolist()
+                        ]
+                        raw_inputs, raw_slots, raw_hold_slots, raw_teacher_probs = (
+                            _apply_silence_negative_aug_impl(
+                                raw_inputs,
+                                raw_slots,
+                                raw_hold_slots,
+                                raw_mask,
+                                silence_rng,
+                                silence_neg_prob,
+                                real_beat_counts=real_beat_counts,
+                                teacher_probs=raw_teacher_probs,
+                            )
                         )
+                    aug_batch = (
+                        (raw_inputs, raw_slots, raw_mask, raw_hold_slots)
+                        if raw_hold_slots is not None
+                        else (raw_inputs, raw_slots, raw_mask)
                     )
-                aug_batch = (
-                    (raw_inputs, raw_slots, raw_mask, raw_hold_slots)
-                    if raw_hold_slots is not None
-                    else (raw_inputs, raw_slots, raw_mask)
-                )
-                inputs, slots, mask, hold_slots = _move_batch(
-                    aug_batch, target_device, audio_dtype=audio_dtype
-                )
-                non_blocking_kd = target_device.type == "cuda"
-                teacher_probs = (
-                    raw_teacher_probs.to(
-                        target_device, non_blocking=non_blocking_kd
-                    ).float()
-                    if raw_teacher_probs is not None
-                    else None
-                )
-                teacher_mask = (
-                    raw_teacher_mask.to(target_device, non_blocking=non_blocking_kd)
-                    if raw_teacher_mask is not None
-                    else None
-                )
+                    inputs, slots, mask, hold_slots = _move_batch(
+                        aug_batch, target_device, audio_dtype=audio_dtype
+                    )
+                    non_blocking_kd = target_device.type == "cuda"
+                    teacher_probs = (
+                        raw_teacher_probs.to(
+                            target_device, non_blocking=non_blocking_kd
+                        ).float()
+                        if raw_teacher_probs is not None
+                        else None
+                    )
+                    teacher_mask = (
+                        raw_teacher_mask.to(target_device, non_blocking=non_blocking_kd)
+                        if raw_teacher_mask is not None
+                        else None
+                    )
 
-                with runtime.autocast_context(target_device, amp_dtype):
+                    with runtime.autocast_context(target_device, amp_dtype):
 
-                    def _run_step_forward(
-                        step_inputs: dict[str, torch.Tensor],
-                        *,
-                        step_draft: torch.Tensor | None = None,
-                    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-                        if use_aux_forward:
-                            return (
-                                forward_aux_fn(step_inputs, draft_probs=step_draft)
+                        def _run_step_forward(
+                            step_inputs: dict[str, torch.Tensor],
+                            *,
+                            step_draft: torch.Tensor | None = None,
+                        ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+                            if use_aux_forward:
+                                return (
+                                    forward_aux_fn(step_inputs, draft_probs=step_draft)
+                                    if step_draft is not None
+                                    else forward_aux_fn(step_inputs)
+                                )
+                            step_logits = (
+                                forward_logits_fn(step_inputs, draft_probs=step_draft)
                                 if step_draft is not None
-                                else forward_aux_fn(step_inputs)
+                                else forward_logits_fn(step_inputs)
                             )
-                        step_logits = (
-                            forward_logits_fn(step_inputs, draft_probs=step_draft)
-                            if step_draft is not None
-                            else forward_logits_fn(step_inputs)
-                        )
-                        return step_logits, None
+                            return step_logits, None
 
-                    use_self_cond = (
-                        self_cond_prob > 0.0 and self_cond_rng.random() < self_cond_prob
-                    )
-                    if rdrop_kl_weight > 0.0:
-                        inputs_pair = {
-                            key: torch.cat([val, val], dim=0)
-                            for key, val in inputs.items()
-                        }
-                        draft_probs_pair: torch.Tensor | None = None
-                        beat_lw1: torch.Tensor | None = None
-                        beat_lw2: torch.Tensor | None = None
-                        if use_self_cond:
-                            with torch.no_grad():
-                                draft_logits_p, _ = _run_step_forward(inputs_pair)
-                            draft_probs_pair, remasked_pair = (
-                                _build_self_cond_draft_probs(
-                                    draft_logits_p,
-                                    inputs_pair,
-                                    dropout_p=self_cond_dropout,
-                                    mask_top_ratio=self_cond_mask_top_ratio,
-                                )
-                            )
-                            if (
-                                remasked_pair is not None
-                                and self_cond_masked_loss_weight > 1.0
-                            ):
-                                beat_lw_pair = torch.where(
-                                    remasked_pair,
-                                    self_cond_masked_loss_weight,
-                                    1.0,
-                                )
-                                beat_lw1, beat_lw2 = beat_lw_pair.chunk(2, dim=0)
-                                if is_tpu:
-                                    beat_lw1 = beat_lw1.clone()
-                                    beat_lw2 = beat_lw2.clone()
-                        logits_pair, aux_pair = _run_step_forward(
-                            inputs_pair, step_draft=draft_probs_pair
+                        use_self_cond = (
+                            self_cond_prob > 0.0
+                            and self_cond_rng.random() < self_cond_prob
                         )
-                        logits1, logits2 = logits_pair.chunk(2, dim=0)
-                        if is_tpu:
-                            # Materialize owned B-sized buffers: torch_tpu rejects
-                            # non-owning chunk views backed by the 2*B storage.
-                            logits1, logits2 = logits1.clone(), logits2.clone()
-                        if aux_pair is not None:
-                            aux1_map: dict[str, torch.Tensor] = {}
-                            aux2_map: dict[str, torch.Tensor] = {}
-                            for k_aux, v_aux in aux_pair.items():
-                                a1, a2 = v_aux.chunk(2, dim=0)
-                                if is_tpu:
-                                    a1, a2 = a1.clone(), a2.clone()
-                                aux1_map[k_aux] = a1
-                                aux2_map[k_aux] = a2
-                            aux1_d: dict[str, torch.Tensor] | None = aux1_map
-                            aux2_d: dict[str, torch.Tensor] | None = aux2_map
-                        else:
-                            aux1_d = aux2_d = None
-                        loss_kw: dict[str, Any] = (
-                            {
-                                "grid_w_3d": grid_w_3d_buf,
-                                "pos_w_3d": pos_w_3d_buf,
-                                "dice_mask_3d": dice_mask_3d_buf,
-                                "ece_centers_2d": ece_centers_2d_buf,
-                                "vocab_patterns": vocab_patterns_t,
+                        if rdrop_kl_weight > 0.0:
+                            inputs_pair = {
+                                key: torch.cat([val, val], dim=0)
+                                for key, val in inputs.items()
                             }
-                            if target_device.type == "tpu"
-                            else {}
-                        )
-                        loss1 = loss_from_outputs_fn(
-                            logits1,
-                            aux1_d,
-                            slots,
-                            mask,
-                            hold_slots,
-                            teacher_probs,
-                            teacher_mask,
-                            beat_lw1,
-                            **loss_kw,
-                        )
-                        loss2 = loss_from_outputs_fn(
-                            logits2,
-                            aux2_d,
-                            slots,
-                            mask,
-                            hold_slots,
-                            teacher_probs,
-                            teacher_mask,
-                            beat_lw2,
-                            **loss_kw,
-                        )
-                        loss = (
-                            rdrop_tail_fn(
+                            draft_probs_pair: torch.Tensor | None = None
+                            beat_lw1: torch.Tensor | None = None
+                            beat_lw2: torch.Tensor | None = None
+                            if use_self_cond:
+                                with torch.no_grad():
+                                    draft_logits_p, _ = _run_step_forward(inputs_pair)
+                                draft_probs_pair, remasked_pair = (
+                                    _build_self_cond_draft_probs(
+                                        draft_logits_p,
+                                        inputs_pair,
+                                        dropout_p=self_cond_dropout,
+                                        mask_top_ratio=self_cond_mask_top_ratio,
+                                    )
+                                )
+                                if (
+                                    remasked_pair is not None
+                                    and self_cond_masked_loss_weight > 1.0
+                                ):
+                                    beat_lw_pair = torch.where(
+                                        remasked_pair,
+                                        self_cond_masked_loss_weight,
+                                        1.0,
+                                    )
+                                    beat_lw1, beat_lw2 = beat_lw_pair.chunk(2, dim=0)
+                                    if is_tpu:
+                                        beat_lw1 = beat_lw1.clone()
+                                        beat_lw2 = beat_lw2.clone()
+                            logits_pair, aux_pair = _run_step_forward(
+                                inputs_pair, step_draft=draft_probs_pair
+                            )
+                            logits1, logits2 = logits_pair.chunk(2, dim=0)
+                            if is_tpu:
+                                # Materialize owned B-sized buffers: torch_tpu rejects
+                                # non-owning chunk views backed by the 2*B storage.
+                                logits1, logits2 = logits1.clone(), logits2.clone()
+                            if aux_pair is not None:
+                                aux1_map: dict[str, torch.Tensor] = {}
+                                aux2_map: dict[str, torch.Tensor] = {}
+                                for k_aux, v_aux in aux_pair.items():
+                                    a1, a2 = v_aux.chunk(2, dim=0)
+                                    if is_tpu:
+                                        a1, a2 = a1.clone(), a2.clone()
+                                    aux1_map[k_aux] = a1
+                                    aux2_map[k_aux] = a2
+                                aux1_d: dict[str, torch.Tensor] | None = aux1_map
+                                aux2_d: dict[str, torch.Tensor] | None = aux2_map
+                            else:
+                                aux1_d = aux2_d = None
+                            loss_kw: dict[str, Any] = (
+                                {
+                                    "grid_w_3d": grid_w_3d_buf,
+                                    "pos_w_3d": pos_w_3d_buf,
+                                    "dice_mask_3d": dice_mask_3d_buf,
+                                    "ece_centers_2d": ece_centers_2d_buf,
+                                    "vocab_patterns": vocab_patterns_t,
+                                }
+                                if target_device.type == "tpu"
+                                else {}
+                            )
+                            loss1 = loss_from_outputs_fn(
                                 logits1,
-                                logits2,
-                                loss1,
-                                loss2,
+                                aux1_d,
+                                slots,
                                 mask,
-                                grid_w_3d=grid_w_3d_buf,
+                                hold_slots,
+                                teacher_probs,
+                                teacher_mask,
+                                beat_lw1,
+                                **loss_kw,
                             )
-                            if target_device.type == "tpu"
-                            else rdrop_tail_fn(logits1, logits2, loss1, loss2, mask)
-                        )
-                    else:
-                        draft_probs_step: torch.Tensor | None = None
-                        beat_lw_step: torch.Tensor | None = None
-                        if use_self_cond:
-                            with torch.no_grad():
-                                draft_logits_s, _ = _run_step_forward(inputs)
-                            draft_probs_step, beat_lw_step = self_cond_step_fn(
-                                draft_logits_s, inputs
+                            loss2 = loss_from_outputs_fn(
+                                logits2,
+                                aux2_d,
+                                slots,
+                                mask,
+                                hold_slots,
+                                teacher_probs,
+                                teacher_mask,
+                                beat_lw2,
+                                **loss_kw,
                             )
-                        tpu_loss_kw: dict[str, Any] = (
-                            {
-                                "grid_w_3d": grid_w_3d_buf,
-                                "pos_w_3d": pos_w_3d_buf,
-                                "dice_mask_3d": dice_mask_3d_buf,
-                                "ece_centers_2d": ece_centers_2d_buf,
-                                "vocab_patterns": vocab_patterns_t,
-                            }
-                            if target_device.type == "tpu"
-                            else {}
-                        )
-                        if forward_and_loss_fn is not None:
-                            try:
-                                loss = forward_and_loss_fn(
-                                    inputs,
-                                    slots,
+                            loss = (
+                                rdrop_tail_fn(
+                                    logits1,
+                                    logits2,
+                                    loss1,
+                                    loss2,
                                     mask,
-                                    hold_slots,
-                                    teacher_probs,
-                                    teacher_mask,
-                                    beat_lw_step,
-                                    draft_probs_step,
-                                    **tpu_loss_kw,
+                                    grid_w_3d=grid_w_3d_buf,
                                 )
-                            except (
-                                RuntimeError,
-                                TypeError,
-                                AssertionError,
-                                NotImplementedError,
-                            ) as exc:
-                                print(
-                                    f"[WARN] fused TPU forward+loss failed ({exc}); "
-                                    "falling back to split forward + loss",
-                                    flush=True,
+                                if target_device.type == "tpu"
+                                else rdrop_tail_fn(logits1, logits2, loss1, loss2, mask)
+                            )
+                        else:
+                            draft_probs_step: torch.Tensor | None = None
+                            beat_lw_step: torch.Tensor | None = None
+                            if use_self_cond:
+                                with torch.no_grad():
+                                    draft_logits_s, _ = _run_step_forward(inputs)
+                                draft_probs_step, beat_lw_step = self_cond_step_fn(
+                                    draft_logits_s, inputs
                                 )
-                                forward_and_loss_fn = None
+                            tpu_loss_kw: dict[str, Any] = (
+                                {
+                                    "grid_w_3d": grid_w_3d_buf,
+                                    "pos_w_3d": pos_w_3d_buf,
+                                    "dice_mask_3d": dice_mask_3d_buf,
+                                    "ece_centers_2d": ece_centers_2d_buf,
+                                    "vocab_patterns": vocab_patterns_t,
+                                }
+                                if target_device.type == "tpu"
+                                else {}
+                            )
+                            if forward_and_loss_fn is not None:
+                                try:
+                                    loss = forward_and_loss_fn(
+                                        inputs,
+                                        slots,
+                                        mask,
+                                        hold_slots,
+                                        teacher_probs,
+                                        teacher_mask,
+                                        beat_lw_step,
+                                        draft_probs_step,
+                                        **tpu_loss_kw,
+                                    )
+                                except (
+                                    RuntimeError,
+                                    TypeError,
+                                    AssertionError,
+                                    NotImplementedError,
+                                ) as exc:
+                                    print(
+                                        f"[WARN] fused TPU forward+loss failed ({exc}); "
+                                        "falling back to split forward + loss",
+                                        flush=True,
+                                    )
+                                    forward_and_loss_fn = None
+                                    logits1, aux1 = _run_step_forward(
+                                        inputs, step_draft=draft_probs_step
+                                    )
+                                    loss = loss_from_outputs_fn(
+                                        logits1,
+                                        aux1,
+                                        slots,
+                                        mask,
+                                        hold_slots,
+                                        teacher_probs,
+                                        teacher_mask,
+                                        beat_lw_step,
+                                        **tpu_loss_kw,
+                                    )
+                            else:
                                 logits1, aux1 = _run_step_forward(
                                     inputs, step_draft=draft_probs_step
                                 )
@@ -1905,69 +1943,54 @@ def train_placement(
                                     beat_lw_step,
                                     **tpu_loss_kw,
                                 )
-                        else:
-                            logits1, aux1 = _run_step_forward(
-                                inputs, step_draft=draft_probs_step
-                            )
-                            loss = loss_from_outputs_fn(
-                                logits1,
-                                aux1,
-                                slots,
-                                mask,
-                                hold_slots,
-                                teacher_probs,
-                                teacher_mask,
-                                beat_lw_step,
-                                **tpu_loss_kw,
-                            )
 
-                train_loss_accum = train_loss_accum + loss.detach().float()
-                scaled_loss = loss if grad_accum == 1 else loss / float(grad_accum)
-                if use_grad_scaler:
-                    scaler.scale(scaled_loss).backward()
-                else:
-                    scaled_loss.backward()
-                accum_count += 1
-                global_step += 1
-
-                is_last_step = step_in_epoch + 1 == steps_per_epoch
-                should_sync = (
-                    _should_tpu_sync_step(
-                        step_in_epoch + 1, steps_per_epoch, tpu_sync_every
-                    )
-                    if is_tpu
-                    else True
-                )
-                if accum_count >= grad_accum or is_last_step:
+                    train_loss_accum = train_loss_accum + loss.detach().float()
+                    scaled_loss = loss if grad_accum == 1 else loss / float(grad_accum)
                     if use_grad_scaler:
-                        if clipnorm > 0.0:
-                            scaler.unscale_(optimizer)
-                            torch.nn.utils.clip_grad_norm_(
-                                raw_model.parameters(), clipnorm
-                            )
-                        scaler.step(optimizer)
-                        scaler.update()
+                        scaler.scale(scaled_loss).backward()
                     else:
-                        if clipnorm > 0.0:
-                            runtime.clip_grad_norm(
-                                raw_model.parameters(), clipnorm, target_device
-                            )
-                        runtime.optimizer_step(
-                            optimizer,
-                            target_device,
-                            barrier=(should_sync and ema is None),
-                        )
-                    optimizer.zero_grad(set_to_none=True)
-                    if ema is not None:
-                        ema.update(raw_model)
-                        if (not is_tpu) or should_sync:
-                            runtime.mark_step(target_device)
-                    accum_count = 0
-                elif is_tpu and should_sync:
-                    runtime.mark_step(target_device)
+                        scaled_loss.backward()
+                    accum_count += 1
+                    global_step += 1
 
-                gpu_s += time.perf_counter() - t_gpu0
-                t_wait0 = time.perf_counter()
+                    is_last_step = step_in_epoch + 1 == steps_per_epoch
+                    should_sync = (
+                        _should_tpu_sync_step(
+                            step_in_epoch + 1, steps_per_epoch, tpu_sync_every
+                        )
+                        if is_tpu
+                        else True
+                    )
+                    if accum_count >= grad_accum or is_last_step:
+                        if use_grad_scaler:
+                            if clipnorm > 0.0:
+                                scaler.unscale_(optimizer)
+                                torch.nn.utils.clip_grad_norm_(
+                                    raw_model.parameters(), clipnorm
+                                )
+                            scaler.step(optimizer)
+                            scaler.update()
+                        else:
+                            if clipnorm > 0.0:
+                                runtime.clip_grad_norm(
+                                    raw_model.parameters(), clipnorm, target_device
+                                )
+                            runtime.optimizer_step(
+                                optimizer,
+                                target_device,
+                                barrier=(should_sync and ema is None),
+                            )
+                        optimizer.zero_grad(set_to_none=True)
+                        if ema is not None:
+                            ema.update(raw_model)
+                            if (not is_tpu) or should_sync:
+                                runtime.mark_step(target_device)
+                        accum_count = 0
+                    elif is_tpu and should_sync:
+                        runtime.mark_step(target_device)
+
+                    gpu_s += time.perf_counter() - t_gpu0
+                    t_wait0 = time.perf_counter()
 
             t_sync0 = time.perf_counter()
             if is_tpu:
@@ -2186,6 +2209,34 @@ def train_placement(
                     f"val={val_s:.2f}s)",
                     flush=True,
                 )
+                if epoch_num == 2:
+                    print(
+                        runtime.format_steady_perf_line(
+                            epoch_num=epoch_num,
+                            gpu_s=gpu_s,
+                            steps_per_epoch=steps_per_epoch,
+                            batch_size=int(experiment.dataset.batch_size),
+                            gpu_util_pct=gpu_sampler.peak_gpu_util_pct,
+                            gpu_mem_pct=gpu_sampler.peak_mem_util_pct,
+                        ),
+                        flush=True,
+                    )
+                for perf_msg in runtime.collect_epoch_perf_warnings(
+                    epoch_num=epoch_num,
+                    device=target_device,
+                    data_s=data_s,
+                    gpu_s=gpu_s,
+                    val_s=val_s,
+                    steps_per_epoch=steps_per_epoch,
+                    amp_dtype=amp_dtype,
+                    compiled=is_compiled,
+                    should_eval=True,
+                    gpu_util_pct=gpu_sampler.peak_gpu_util_pct
+                    if epoch_num == 2
+                    else None,
+                    warned_flags=perf_warned,
+                ):
+                    print(perf_msg, flush=True)
 
             if backup_every > 0 and (epoch_num % backup_every == 0 or stopped_early):
                 if is_tpu:
