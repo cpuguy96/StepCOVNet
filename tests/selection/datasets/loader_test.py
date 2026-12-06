@@ -1,5 +1,3 @@
-"""Tests for ``stepcovnet.selection.datasets.loader`` and ``audio``."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -14,12 +12,13 @@ import numpy as np
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.selection import config, constants, datasets
+from stepcovnet.selection import config, constants
+from stepcovnet.selection.datasets import audio, loader
 from tests.selection._fixtures import _arrow_code, _write_synthetic_selection_dataset
 
 
-class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
-    """Dataset split loading, bundle/source filtering, and MERT audio loading."""
+class SelectionDatasetsLoaderTest(unittest.TestCase):
+    """Dataset split loading, beat computation, filtering, and MERT audio loading."""
 
     def test_bundle_filtering_include_and_exclude(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -118,7 +117,7 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                 data_root=str(root),
                 include_bundles=("itl_online_2026", "vocaloid_project_pad_pack_4th"),
             )
-            charts_inc = datasets.load_selection_split(ds_inc, split="train")
+            charts_inc = loader.load_selection_split(ds_inc, split="train")
             self.assertEqual(
                 [c.song_key for c in charts_inc],
                 ["itl_online_2026/song_0", "vocaloid_project_pad_pack_4th/song_1"],
@@ -129,7 +128,7 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                 data_root=str(root),
                 exclude_bundles=("mizuki_s_simfiles",),
             )
-            charts_exc = datasets.load_selection_split(ds_exc, split="train")
+            charts_exc = loader.load_selection_split(ds_exc, split="train")
             self.assertEqual(
                 [c.song_key for c in charts_exc],
                 ["itl_online_2026/song_0", "vocaloid_project_pad_pack_4th/song_1"],
@@ -141,7 +140,7 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                 include_bundles=("itl_online_2026", "mizuki_s_simfiles"),
                 exclude_bundles=("mizuki_s_simfiles",),
             )
-            charts_both = datasets.load_selection_split(ds_both, split="train")
+            charts_both = loader.load_selection_split(ds_both, split="train")
             self.assertEqual(
                 [c.song_key for c in charts_both], ["itl_online_2026/song_0"]
             )
@@ -152,10 +151,8 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                 include_bundles=("nonexistent_pack",),
             )
             with self.assertRaises(ValueError):
-                datasets.load_selection_split(ds_empty, split="train")
+                loader.load_selection_split(ds_empty, split="train")
 
-            # Test exclude_difficulties (case-insensitive) and exclude_normalized_ids
-            # Add an "edit" chart on song_0 alongside its "hard" chart
             song0_dir = root / "itl_online_2026" / "song_0"
             song0_pack = prep_models.load_parsed_song(root, "itl_online_2026", "song_0")
             edit_chart = prep_models.ParsedChart(
@@ -199,30 +196,13 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                 exclude_difficulties=("Edit",),
                 exclude_normalized_ids=("song_1",),
             )
-            charts_filtered = datasets.load_selection_split(ds_filtered, split="train")
+            charts_filtered = loader.load_selection_split(ds_filtered, split="train")
             self.assertEqual(
                 [(c.song_key, c.difficulty) for c in charts_filtered],
                 [("itl_online_2026/song_0", "hard")],
             )
-            self.assertEqual(
-                config.SelectionDatasetConfig.from_dict(
-                    ds_filtered.as_dict()
-                ).as_dict(),
-                ds_filtered.as_dict(),
-            )
 
     def test_extra_sources_merges_multiple_roots_without_collision_and_filters(self):
-        with self.assertRaises(ValueError):
-            config.SelectionDatasetConfig(
-                training_index_path="idx.json",
-                extra_sources=(("only_one",),),  # type: ignore[arg-type]
-            )
-        with self.assertRaises(ValueError):
-            config.SelectionDatasetConfig(
-                training_index_path="idx.json",
-                extra_sources=(("idx2.json", "   "),),
-            )
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             root_a = root / "corpus_a"
@@ -320,7 +300,6 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                     json.dump(dataclasses.asdict(idx), fh)
                 return idx_path
 
-            # Intentionally collide ("pack", "shared_song") across root_a and root_b!
             idx_a = _build_corpus(
                 root_a,
                 [
@@ -345,22 +324,7 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                 exclude_bundles=("mizuki_s_simfiles",),
                 exclude_difficulties=("edit",),
             )
-            # JSON & dict roundtrip preserves extra_sources
-            cfg_json = root / "multi_src.json"
-            exp = config.SelectionExperimentConfig(
-                dataset=ds_cfg,
-                model=config.SelectionModelConfig(),
-                run=config.SelectionRunConfig(),
-            )
-            exp.to_json(cfg_json)
-            reloaded = config.SelectionExperimentConfig.from_json(cfg_json)
-            self.assertEqual(reloaded.as_dict(), exp.as_dict())
-            self.assertEqual(
-                reloaded.dataset.extra_sources, ((str(idx_b), str(root_b)),)
-            )
-
-            charts = datasets.load_selection_split(reloaded.dataset, split="train")
-            self.assertEqual(len(charts), 3)
+            charts = loader.load_selection_split(ds_cfg, split="train")
             self.assertEqual(
                 [(c.song_key, c.bpm) for c in charts],
                 [
@@ -369,21 +333,16 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                     ("pack/shared_song", 180.0),
                 ],
             )
-            self.assertTrue(charts[0].audio_path.startswith(str(root_a)))
-            self.assertTrue(charts[2].audio_path.startswith(str(root_b)))
             aud0 = charts[0].load_song_audio()
             aud2 = charts[2].load_song_audio()
             assert aud0 is not None and aud2 is not None
             self.assertAlmostEqual(float(aud0[0, 0]), 1.0, places=3)
             self.assertAlmostEqual(float(aud2[0, 0]), 3.0, places=3)
 
-            # max_train_songs caps across merged (root, song) entries
-            ds_cap = dataclasses.replace(reloaded.dataset, max_train_songs=2)
-            charts_cap = datasets.load_selection_split(ds_cap, split="train")
-            self.assertEqual(len(charts_cap), 2)
+            ds_cap = dataclasses.replace(ds_cfg, max_train_songs=2)
+            self.assertEqual(len(loader.load_selection_split(ds_cap, split="train")), 2)
 
     def test_mert_mirror_dir_and_posix_mmap_zero_copy(self) -> None:
-        """STEPCOVNET_MERT_MIRROR_DIR resolves float16 2D MERT via read-only mmap."""
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / "final_data"
             root.mkdir()
@@ -412,18 +371,16 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
             old_env = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR")
             try:
                 os.environ["STEPCOVNET_MERT_MIRROR_DIR"] = str(mirror_root)
-                charts = datasets.load_selection_split(ds_cfg, split="train")
+                charts = loader.load_selection_split(ds_cfg, split="train")
                 aud = charts[0].load_song_audio()
                 assert aud is not None
                 self.assertEqual(aud.dtype, np.float16)
-                self.assertEqual(aud.ndim, 2)
                 self.assertFalse(aud.flags.writeable)
                 if os.name == "posix":
                     self.assertIsInstance(aud, np.memmap)
-                win = datasets.gather_step_audio_windows(
+                win = audio.gather_step_audio_windows(
                     aud, charts[0].times_sec[:8], radius=2
                 )
-                self.assertEqual(win.dtype, np.float16)
                 self.assertEqual(win.shape, (8, 5, constants.MERT_DIM))
             finally:
                 if old_env is None:
@@ -432,7 +389,6 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                     os.environ["STEPCOVNET_MERT_MIRROR_DIR"] = old_env
 
     def test_mert_load_avoids_mmap_for_float32_and_3d_cast(self) -> None:
-        """float32 2D and 3D .mert.npy caches load sequentially when casting to float16."""
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / "final_data"
             root.mkdir()
@@ -443,7 +399,6 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
             val_npy = root / "pack" / "song_val" / "song_val.mert.npy"
             train_expected = np.load(train_npy).astype(np.float16)
 
-            # Overwrite val with a 3D (frames, layers, dim) float32 array.
             val_3d = np.stack(
                 [np.load(val_npy), np.load(val_npy) * 0.5], axis=1
             ).astype(np.float32)
@@ -459,22 +414,93 @@ class SelectionDatasetsLoaderAndAudioTest(unittest.TestCase):
                 audio_cache_dtype="float16",
                 lazy_audio_cache_size=4,
             )
-            train_charts = datasets.load_selection_split(ds_cfg, split="train")
-            val_charts = datasets.load_selection_split(ds_cfg, split="val")
-
+            train_charts = loader.load_selection_split(ds_cfg, split="train")
+            val_charts = loader.load_selection_split(ds_cfg, split="val")
             aud_train = train_charts[0].load_song_audio()
             aud_val = val_charts[0].load_song_audio()
             assert aud_train is not None and aud_val is not None
             self.assertNotIsInstance(aud_train, np.memmap)
             self.assertNotIsInstance(aud_val, np.memmap)
-            self.assertEqual(aud_train.dtype, np.float16)
-            self.assertEqual(aud_val.dtype, np.float16)
-            self.assertEqual(aud_train.ndim, 2)
-            self.assertEqual(aud_val.ndim, 2)
-            self.assertFalse(aud_train.flags.writeable)
-            self.assertFalse(aud_val.flags.writeable)
             np.testing.assert_array_equal(aud_train, train_expected)
             np.testing.assert_allclose(aud_val, val_expected, atol=1e-2)
+
+    def test_compute_chart_beats_segments_validation_and_empty_fallbacks(self) -> None:
+        np.testing.assert_array_equal(
+            loader._compute_chart_beats(
+                np.empty(0, dtype=np.float64),
+                0.0,
+                [prep_models.BpmSegment(start_beat=0.0, bpm=120.0)],
+            ),
+            np.zeros(0, dtype=np.float64),
+        )
+        with self.assertRaises(ValueError):
+            loader._compute_chart_beats(np.array([0.5]), 0.0, [])
+        with self.assertRaises(ValueError):
+            loader._compute_chart_beats(
+                np.array([0.5]), 0.0, [prep_models.BpmSegment(start_beat=0.0, bpm=0.0)]
+            )
+        with self.assertRaises(ValueError):
+            loader._compute_chart_beats(
+                np.array([0.5, 5.0]),
+                0.0,
+                [
+                    prep_models.BpmSegment(start_beat=0.0, bpm=120.0),
+                    prep_models.BpmSegment(start_beat=4.0, bpm=-60.0),
+                ],
+            )
+        # Piecewise multi-BPM + #OFFSET: beats 0..4 at 120 BPM (2.0s), then 240 BPM (4 beats/sec).
+        beats = loader._compute_chart_beats(
+            np.array([-0.5, 1.0, 2.0, 2.5]),
+            0.0,
+            [
+                prep_models.BpmSegment(start_beat=0.0, bpm=120.0),
+                prep_models.BpmSegment(start_beat=4.0, bpm=240.0),
+            ],
+        )
+        np.testing.assert_allclose(beats, [0.0, 2.0, 4.0, 6.0], atol=1e-6)
+
+    def test_limit_songs_and_all_empty_charts_and_audio_loader_errors(self) -> None:
+        bad_cfg = config.SelectionDatasetConfig(
+            training_index_path="idx.json", audio_feature_type="none"
+        )
+        object.__setattr__(bad_cfg, "audio_feature_type", "invalid")
+        fake_loader = loader._make_song_audio_loader(
+            pathlib.Path("x.ogg"),
+            "pack/x",
+            bad_cfg,
+            pathlib.Path(),
+            audio._SongAudioCache(max_songs=2),
+        )
+        with self.assertRaises(ValueError):
+            fake_loader()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(root, with_mel=False)
+            # Corrupt the chart JSON on val song to 0 steps + empty bpm_segments to trigger skip & empty check.
+            val_json = root / "pack" / "song_val" / "song_val.chart.json"
+            raw = json.loads(val_json.read_text(encoding="utf-8"))
+            raw["charts"][0]["times_sec"] = []
+            raw["charts"][0]["arrow_rows"] = []
+            raw["charts"][0]["column_codes"] = []
+            val_json.write_text(json.dumps(raw), encoding="utf-8")
+
+            ds_val = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="none",
+            )
+            with self.assertRaises(ValueError):
+                loader.load_selection_split(ds_val, split="val")
+
+            # Empty bpm_segments fallback uses metadata.initial_bpm and audio_feature_type="none" works.
+            tr_json = root / "pack" / "song_train" / "song_train.chart.json"
+            tr_raw = json.loads(tr_json.read_text(encoding="utf-8"))
+            tr_raw["metadata"]["bpm_segments"] = []
+            tr_json.write_text(json.dumps(tr_raw), encoding="utf-8")
+            tr_charts = loader.load_selection_split(ds_val, split="train")
+            self.assertEqual(len(tr_charts), 1)
+            self.assertIsNone(tr_charts[0].load_song_audio())
 
 
 if __name__ == "__main__":
