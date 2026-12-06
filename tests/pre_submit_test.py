@@ -232,6 +232,9 @@ class PreSubmitTest(unittest.TestCase):
 
         with (
             mock.patch.object(pre_submit, "_has_module", return_value=True),
+            mock.patch.object(
+                pre_submit, "_resolve_xdist_workers", return_value="auto"
+            ),
             mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
         ):
             pre_submit.main(
@@ -268,6 +271,9 @@ class PreSubmitTest(unittest.TestCase):
         seen_cmds.clear()
         with (
             mock.patch.object(pre_submit, "_has_module", return_value=True),
+            mock.patch.object(
+                pre_submit, "_resolve_xdist_workers", return_value="auto"
+            ),
             mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
         ):
             pre_submit.main(
@@ -443,6 +449,38 @@ class PreSubmitTest(unittest.TestCase):
                 ]
             )
         self.assertEqual(seen_cmds, [])
+
+    def test_resolve_xdist_workers_caps_high_core_low_ram_host(self) -> None:
+        base_env = {
+            k: v for k, v in os.environ.items() if k != "STEPCOVNET_PYTEST_WORKERS"
+        }
+        with mock.patch.dict(os.environ, base_env, clear=True):
+            with (
+                mock.patch.object(os, "cpu_count", return_value=12),
+                mock.patch.object(
+                    pre_submit, "_get_total_memory_bytes", return_value=15 * 1024**3
+                ),
+            ):
+                self.assertEqual(pre_submit._resolve_xdist_workers(), "6")
+
+            with (
+                mock.patch.object(os, "cpu_count", return_value=4),
+                mock.patch.object(
+                    pre_submit, "_get_total_memory_bytes", return_value=16 * 1024**3
+                ),
+            ):
+                self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
+
+            with (
+                mock.patch.object(os, "cpu_count", return_value=12),
+                mock.patch.object(
+                    pre_submit, "_get_total_memory_bytes", return_value=None
+                ),
+            ):
+                self.assertEqual(pre_submit._resolve_xdist_workers(), "auto")
+
+        with mock.patch.dict(os.environ, {"STEPCOVNET_PYTEST_WORKERS": "3"}):
+            self.assertEqual(pre_submit._resolve_xdist_workers(), "3")
 
 
 if __name__ == "__main__":

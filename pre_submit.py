@@ -11,6 +11,36 @@ from collections.abc import Sequence
 from pathlib import Path
 
 DEFAULT_WARN_TEST_SECONDS = 60.0
+_XDIST_BYTES_PER_WORKER = int(2.5 * 1024**3)
+
+
+def _get_total_memory_bytes() -> int | None:
+    """Return total physical host RAM in bytes on POSIX, or None when unknown."""
+    sysconf = getattr(os, "sysconf", None)
+    if sysconf is None:
+        return None
+    try:
+        page_size = int(sysconf("SC_PAGE_SIZE"))
+        phys_pages = int(sysconf("SC_PHYS_PAGES"))
+    except (ValueError, OSError):
+        return None
+    if page_size <= 0 or phys_pages <= 0:
+        return None
+    return page_size * phys_pages
+
+
+def _resolve_xdist_workers() -> str:
+    """Choose pytest-xdist worker count capped by host RAM to avoid WSL OOM kills."""
+    override = os.environ.get("STEPCOVNET_PYTEST_WORKERS", "").strip()
+    if override:
+        return override
+    cpu_count = os.cpu_count() or 1
+    total_bytes = _get_total_memory_bytes()
+    if total_bytes is not None and cpu_count > 1:
+        ram_cap = max(1, total_bytes // _XDIST_BYTES_PER_WORKER)
+        if ram_cap < cpu_count:
+            return str(ram_cap)
+    return "auto"
 
 
 def _repo_root() -> Path:
@@ -371,7 +401,7 @@ def main(argv: list[str] | None = None) -> None:
         test_targets = list(args.tests) if args.tests else ["tests/"]
         pytest_cmd = [str(python), "-m", "pytest"]
         if has_xdist and not args.tests:
-            pytest_cmd.extend(["-n", "auto", "--dist=worksteal"])
+            pytest_cmd.extend(["-n", _resolve_xdist_workers(), "--dist=worksteal"])
         elif not has_xdist and not args.tests:
             print(
                 "[warn] pytest-xdist not installed; running single-process (install pytest-xdist for CI -n auto parity).",
