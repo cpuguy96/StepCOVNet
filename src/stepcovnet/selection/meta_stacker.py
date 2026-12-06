@@ -663,6 +663,7 @@ class CausalEnsembleMetaStacker(nn.Module):
         self._gpu_fam_groups = _resolve_family_groups(
             self.n_models, self.model_families
         )
+        self._gpu_fam_weights: torch.Tensor | None = None
         self._gpu_weights_key: tuple[float, ...] | None = None
         self._gpu_weights_t: torch.Tensor | None = None
 
@@ -737,6 +738,39 @@ class CausalEnsembleMetaStacker(nn.Module):
             .reshape(1, 1, self.n_step_feats)
         )
 
+    def _gru_single_step_eval(
+        self,
+        step_in: torch.Tensor,
+        hidden: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return single-step GRU output and next hidden state using pure-GEMM ops.
+
+        Args:
+            step_in: Single-step projected input ``(B, 1, D)``.
+            hidden: Optional previous GRU hidden state ``(L, B, D)``.
+        """
+        x = step_in[:, 0, :]
+        b = int(x.shape[0])
+        h_dim = int(self.seq_gru.hidden_size)
+        next_hs: list[torch.Tensor] = []
+        for layer_i in range(int(self.seq_gru.num_layers)):
+            h_prev = hidden[layer_i] if hidden is not None else x.new_zeros((b, h_dim))
+            w_ih = getattr(self.seq_gru, f"weight_ih_l{layer_i}")
+            w_hh = getattr(self.seq_gru, f"weight_hh_l{layer_i}")
+            b_ih = getattr(self.seq_gru, f"bias_ih_l{layer_i}", None)
+            b_hh = getattr(self.seq_gru, f"bias_hh_l{layer_i}", None)
+            gi = nn.functional.linear(x, w_ih, b_ih)
+            gh = nn.functional.linear(h_prev, w_hh, b_hh)
+            i_r, i_z, i_n = gi.chunk(3, dim=-1)
+            h_r, h_z, h_n = gh.chunk(3, dim=-1)
+            r_gate = torch.sigmoid(i_r + h_r)
+            z_gate = torch.sigmoid(i_z + h_z)
+            n_gate = torch.tanh(i_n + r_gate * h_n)
+            h_new = n_gate + z_gate * (h_prev - n_gate)
+            next_hs.append(h_new)
+            x = h_new
+        return x.unsqueeze(1), torch.stack(next_hs, dim=0)
+
     def _forward_seq(
         self,
         base_lp: torch.Tensor,
@@ -766,7 +800,14 @@ class CausalEnsembleMetaStacker(nn.Module):
         p_k = torch.softmax(masked_base, dim=-1)
         cand_pool = torch.sum(p_k.unsqueeze(-1) * cand_emb, dim=-2)
         step_in = self.step_proj(torch.cat([s_norm, cand_pool], dim=-1))
-        seq_out, next_hidden = self.seq_gru(step_in, hidden)
+        if (
+            not self.training
+            and int(step_in.shape[1]) == 1
+            and not bool(self.seq_gru.bidirectional)
+        ):
+            seq_out, next_hidden = self._gru_single_step_eval(step_in, hidden)
+        else:
+            seq_out, next_hidden = self.seq_gru(step_in, hidden)
         h = self.seq_norm(step_in + seq_out)
         h_exp = h.unsqueeze(-2).expand(-1, -1, cand_emb.shape[-2], -1)
         delta_z = self.head(torch.cat([cand_emb, h_exp], dim=-1)).squeeze(-1)
@@ -952,6 +993,16 @@ class CausalEnsembleMetaStacker(nn.Module):
             self._gpu_rank_norm = torch.arange(
                 k_val, device=device, dtype=torch.float32
             ) / max(1.0, float(k_val - 1))
+            if self._gpu_fam_groups:
+                fw_np = np.zeros(
+                    (len(self._gpu_fam_groups), self.n_models), dtype=np.float32
+                )
+                for fi, grp in enumerate(self._gpu_fam_groups):
+                    if grp:
+                        fw_np[fi, grp] = 1.0 / float(len(grp))
+                self._gpu_fam_weights = torch.from_numpy(fw_np).to(device=device)
+            else:
+                self._gpu_fam_weights = None
         w_key = tuple(float(w) for w in weights)
         if (
             self._gpu_weights_t is None
@@ -1016,19 +1067,15 @@ class CausalEnsembleMetaStacker(nn.Module):
             .mean(dim=1)
         )
 
-        fam_groups = self._gpu_fam_groups
-        if fam_groups:
-            fam_lp = torch.stack(
-                [lp_mk[:, grp, :].mean(dim=1) for grp in fam_groups], dim=1
-            )
+        fam_w = self._gpu_fam_weights
+        if fam_w is not None:
+            fam_lp = torch.einsum("fm,bmk->bfk", fam_w, lp_mk)
             fam_range = fam_lp.max(dim=1).values - fam_lp.min(dim=1).values
             fam_std = fam_lp.std(dim=1, unbiased=False)
             top1_p_all = torch.gather(
                 probs, -1, top_idx[:, :1].unsqueeze(1).expand(b, self.n_models, 1)
             ).squeeze(-1)
-            fam_top1_p = torch.stack(
-                [top1_p_all[:, grp].mean(dim=1) for grp in fam_groups], dim=1
-            )
+            fam_top1_p = torch.einsum("fm,bm->bf", fam_w, top1_p_all)
             fam_top1_spread = fam_top1_p.std(dim=1, unbiased=False)
         else:
             fam_range = torch.zeros((b, k_val), device=target_dev, dtype=torch.float32)
@@ -1139,6 +1186,7 @@ class CausalEnsembleMetaStacker(nn.Module):
         use_cudagraph: bool = True,
         precomputed_legal_np: np.ndarray | None = None,
         precomputed_crossed_np: np.ndarray | None = None,
+        precomputed_tail_np: np.ndarray | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Batched GPU meta-stacker refinement over stacked logits ``(B, M, 256)``."""
         if step_logits_gpu.ndim != 3 or int(step_logits_gpu.shape[1]) != self.n_models:
@@ -1173,38 +1221,43 @@ class CausalEnsembleMetaStacker(nn.Module):
                 st = float(step_times_sec[bi]) if step_times_sec is not None else None
                 fill_step_crossed_row(crossed_full_np[bi], fs, sb, st)
 
-        db_prev_np = (
-            np.log1p(
-                np.clip(
-                    np.asarray(delta_beat_prev, dtype=np.float32),
-                    0.0,
-                    float(constants.MAX_DELTA_BEATS),
+        if precomputed_tail_np is not None:
+            cpu_tail_np = precomputed_tail_np
+        else:
+            db_prev_np = (
+                np.log1p(
+                    np.clip(
+                        np.asarray(delta_beat_prev, dtype=np.float32),
+                        0.0,
+                        float(constants.MAX_DELTA_BEATS),
+                    )
                 )
-            )
-            / _LOG1P_MAX_BEATS
-        ).astype(np.float32)
-        db_next_np = (
-            np.log1p(
-                np.clip(
-                    np.asarray(delta_beat_next, dtype=np.float32),
-                    0.0,
-                    float(constants.MAX_DELTA_BEATS),
+                / _LOG1P_MAX_BEATS
+            ).astype(np.float32)
+            db_next_np = (
+                np.log1p(
+                    np.clip(
+                        np.asarray(delta_beat_next, dtype=np.float32),
+                        0.0,
+                        float(constants.MAX_DELTA_BEATS),
+                    )
                 )
+                / _LOG1P_MAX_BEATS
+            ).astype(np.float32)
+            cpu_tail_np = np.concatenate(
+                [
+                    np.asarray(progress, dtype=np.float32).reshape(b, 1),
+                    db_prev_np.reshape(b, 1),
+                    db_next_np.reshape(b, 1),
+                    np.asarray(holding, dtype=np.float32).reshape(
+                        b, constants.N_PANELS
+                    ),
+                    np.asarray(diff_onehot, dtype=np.float32).reshape(
+                        b, len(constants.DIFFICULTY_LABELS)
+                    ),
+                ],
+                axis=-1,
             )
-            / _LOG1P_MAX_BEATS
-        ).astype(np.float32)
-        cpu_tail_np = np.concatenate(
-            [
-                np.asarray(progress, dtype=np.float32).reshape(b, 1),
-                db_prev_np.reshape(b, 1),
-                db_next_np.reshape(b, 1),
-                np.asarray(holding, dtype=np.float32).reshape(b, constants.N_PANELS),
-                np.asarray(diff_onehot, dtype=np.float32).reshape(
-                    b, len(constants.DIFFICULTY_LABELS)
-                ),
-            ],
-            axis=-1,
-        )
 
         if use_cudagraph and target_dev.type == "cuda":
             runner = _get_or_create_meta_cg_runner(
@@ -1334,6 +1387,7 @@ class _MetaStackerCudaGraphRunner:
             cm = contextlib.nullcontext()
 
         side = torch.cuda.Stream(device=device)
+        side.wait_stream(torch.cuda.current_stream(device))
         with torch.no_grad(), cm:
             with torch.cuda.stream(side):
                 for _ in range(4):
@@ -1342,6 +1396,8 @@ class _MetaStackerCudaGraphRunner:
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=side):
                 self.out_buf.copy_(step_fn())
+            side.synchronize()
+            torch.cuda.current_stream(device).wait_stream(side)
             torch.cuda.current_stream(device).synchronize()
         self.hidden_buf.zero_()
         self._graph = graph
@@ -1361,9 +1417,9 @@ class _MetaStackerCudaGraphRunner:
         elif hidden is not self.hidden_buf:
             self.hidden_buf.copy_(hidden)
         self.logits_buf.copy_(step_logits_gpu.float(), non_blocking=True)
-        self.legal_buf.copy_(torch.from_numpy(legal_np), non_blocking=True)
-        self.crossed_buf.copy_(torch.from_numpy(crossed_full_np), non_blocking=True)
-        self.tail_buf.copy_(torch.from_numpy(cpu_tail_np), non_blocking=True)
+        self.legal_buf.copy_(torch.from_numpy(legal_np))
+        self.crossed_buf.copy_(torch.from_numpy(crossed_full_np))
+        self.tail_buf.copy_(torch.from_numpy(cpu_tail_np))
         self._graph.replay()
         return self.out_buf, self.hidden_buf
 

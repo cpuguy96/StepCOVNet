@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import gc
 import math
 import queue
 import threading
@@ -4930,7 +4931,7 @@ def _inductor_freezing_context() -> Iterator[None]:
         dynamo_cfg.config.accumulated_cache_size_limit = max(
             256, int(dynamo_cfg.config.accumulated_cache_size_limit)
         )
-        with inductor_config.patch(freezing=True):
+        with inductor_config.patch(freezing=True, fx_graph_cache=True):
             yield
     except Exception:  # noqa: BLE001
         yield
@@ -4964,64 +4965,8 @@ def _copy_padded_time_tensor(dst: torch.Tensor, src: torch.Tensor | None) -> Non
         dst[:, :copy_len].copy_(src[:, :copy_len].to(dst.dtype))
 
 
-def _copy_static_song_cache_inputs(
-    dst_cache: dict[str, Any],
-    fresh_cache: dict[str, Any],
-    *,
-    batch_size: int,
-) -> bool:
-    """Update static buffers in ``dst_cache`` for a new song and reset mutable state.
-
-    Returns False if any static shape mismatch prevents safe in-place graph reuse.
-    """
-    static_tensor_keys = (
-        "audio_ctx",
-        "audio_ctx_mem",
-        "aligned_audio_delta",
-        "biaudio_delta",
-        "b_ctx_mem",
-        "step_mert_emb",
-        "biaudio_ctx",
-        "mem_mask",
-        "mem_mask_streams",
-        "step_pos",
-    )
-    for key in static_tensor_keys:
-        dst_v = dst_cache.get(key)
-        src_v = fresh_cache.get(key)
-        if dst_v is None and src_v is None:
-            continue
-        if (dst_v is None) != (src_v is None):
-            return False
-        assert isinstance(dst_v, torch.Tensor) and isinstance(src_v, torch.Tensor)
-        if tuple(dst_v.shape) != tuple(src_v.shape):
-            return False
-        dst_v.copy_(src_v.to(dst_v.dtype))
-
-    dst_paf = dst_cache.get("precomputed_audio_feats")
-    src_paf = fresh_cache.get("precomputed_audio_feats")
-    if (dst_paf is None) != (src_paf is None):
-        return False
-    if isinstance(dst_paf, dict) and isinstance(src_paf, dict):
-        if set(dst_paf.keys()) != set(src_paf.keys()):
-            return False
-        for pk, dst_pv in dst_paf.items():
-            src_pv = src_paf[pk]
-            if tuple(dst_pv.shape) != tuple(src_pv.shape):
-                return False
-            dst_pv.copy_(src_pv.to(dst_pv.dtype))
-
-    dst_ckv = dst_cache.get("cross_kv")
-    src_ckv = fresh_cache.get("cross_kv")
-    if dst_ckv is not None and src_ckv is not None:
-        if len(dst_ckv) != len(src_ckv):
-            return False
-        for (dk, dv), (fk, fv) in zip(dst_ckv, src_ckv, strict=True):
-            if tuple(dk.shape) != tuple(fk.shape) or tuple(dv.shape) != tuple(fv.shape):
-                return False
-            dk.copy_(fk.to(dk.dtype))
-            dv.copy_(fv.to(dv.dtype))
-
+def _reset_static_mutable_state(dst_cache: dict[str, Any], *, batch_size: int) -> None:
+    """Reset mutable recurrent, KV, and memory buffers in ``dst_cache`` to step-0."""
     prefill_snap = dst_cache.get("prefill_snapshot")
     lstm_h = dst_cache.get("lstm_hidden")
     if lstm_h is not None:
@@ -5095,6 +5040,66 @@ def _copy_static_song_cache_inputs(
                 if mk in mem_s and isinstance(mem_s[mk], torch.Tensor):
                     mem_s[mk].zero_()
 
+
+def _copy_static_song_cache_inputs(
+    dst_cache: dict[str, Any],
+    fresh_cache: dict[str, Any],
+    *,
+    batch_size: int,
+) -> bool:
+    """Update static buffers in ``dst_cache`` for a new song and reset mutable state.
+
+    Returns False if any static shape mismatch prevents safe in-place graph reuse.
+    """
+    static_tensor_keys = (
+        "audio_ctx",
+        "audio_ctx_mem",
+        "aligned_audio_delta",
+        "biaudio_delta",
+        "b_ctx_mem",
+        "step_mert_emb",
+        "biaudio_ctx",
+        "mem_mask",
+        "mem_mask_streams",
+        "step_pos",
+    )
+    for key in static_tensor_keys:
+        dst_v = dst_cache.get(key)
+        src_v = fresh_cache.get(key)
+        if dst_v is None and src_v is None:
+            continue
+        if (dst_v is None) != (src_v is None):
+            return False
+        assert isinstance(dst_v, torch.Tensor) and isinstance(src_v, torch.Tensor)
+        if tuple(dst_v.shape) != tuple(src_v.shape):
+            return False
+        dst_v.copy_(src_v.to(dst_v.dtype))
+
+    dst_paf = dst_cache.get("precomputed_audio_feats")
+    src_paf = fresh_cache.get("precomputed_audio_feats")
+    if (dst_paf is None) != (src_paf is None):
+        return False
+    if isinstance(dst_paf, dict) and isinstance(src_paf, dict):
+        if set(dst_paf.keys()) != set(src_paf.keys()):
+            return False
+        for pk, dst_pv in dst_paf.items():
+            src_pv = src_paf[pk]
+            if tuple(dst_pv.shape) != tuple(src_pv.shape):
+                return False
+            dst_pv.copy_(src_pv.to(dst_pv.dtype))
+
+    dst_ckv = dst_cache.get("cross_kv")
+    src_ckv = fresh_cache.get("cross_kv")
+    if dst_ckv is not None and src_ckv is not None:
+        if len(dst_ckv) != len(src_ckv):
+            return False
+        for (dk, dv), (fk, fv) in zip(dst_ckv, src_ckv, strict=True):
+            if tuple(dk.shape) != tuple(fk.shape) or tuple(dv.shape) != tuple(fv.shape):
+                return False
+            dk.copy_(fk.to(dk.dtype))
+            dv.copy_(fv.to(dv.dtype))
+
+    _reset_static_mutable_state(dst_cache, batch_size=batch_size)
     return True
 
 
@@ -5206,6 +5211,7 @@ class _StaticMemberStepRunner:
             except Exception:  # noqa: BLE001
                 step_fn = raw_step
         side = torch.cuda.Stream(device=self.device)
+        side.wait_stream(torch.cuda.current_stream(self.device))
         cm = (
             _inductor_freezing_context()
             if self.use_compile
@@ -5220,7 +5226,11 @@ class _StaticMemberStepRunner:
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=side):
                 self.logits_out.copy_(step_fn())
+            side.synchronize()
+            torch.cuda.current_stream(self.device).wait_stream(side)
             torch.cuda.current_stream(self.device).synchronize()
+        # Scrub any dirty step-0 warmup/capture writes before running step t=0.
+        _reset_static_mutable_state(self.cache, batch_size=self.batch_size)
         self._step_fn = step_fn
         self._graph = graph
 
@@ -5265,6 +5275,458 @@ class _StaticMemberStepRunner:
 _STATIC_STEP_RUNNER_CACHE: weakref.WeakKeyDictionary[
     nn.Module, dict[tuple[Any, ...], _StaticMemberStepRunner]
 ] = weakref.WeakKeyDictionary()
+
+_FUSED_ENSEMBLE_RUNNER_CACHE: dict[tuple[Any, ...], Any] = {}
+
+_STATIC_STEP_RUNNER_STATS: dict[str, int] = {
+    "hits": 0,
+    "captures": 0,
+    "evictions": 0,
+    "vram_guard_flushes": 0,
+    "nonfinite_events": 0,
+}
+
+
+def get_static_step_runner_stats() -> dict[str, int]:
+    """Return cumulative CUDA Graph step runner telemetry counters."""
+    return dict(_STATIC_STEP_RUNNER_STATS)
+
+
+def _cuda_vram_snapshot(
+    device: torch.device,
+) -> tuple[float, float, float, float] | None:
+    """Return ``(alloc_gb, reserved_gb, free_gb, total_gb)`` or ``None`` on CPU."""
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return None
+    try:
+        gib = float(1024**3)
+        alloc_gb = torch.cuda.memory_allocated(device) / gib
+        reserved_gb = torch.cuda.memory_reserved(device) / gib
+        free_bytes, total_bytes = torch.cuda.mem_get_info(device)
+        return (alloc_gb, reserved_gb, free_bytes / gib, total_bytes / gib)
+    except RuntimeError:
+        return None
+
+
+def _evict_stale_static_runners(
+    loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
+    *,
+    b_cnt: int,
+    bucket_len: int,
+    device: torch.device,
+) -> int:
+    """Evict cached CUDAGraph step runners whose `(batch_size, bucket_len)` differs."""
+    evicted = 0
+    for mdl, _ in loaded_models:
+        per_model_cache = _STATIC_STEP_RUNNER_CACHE.get(mdl)
+        if not per_model_cache:
+            continue
+        stale_keys = [
+            k for k in per_model_cache if (int(k[0]), int(k[1])) != (b_cnt, bucket_len)
+        ]
+        for k in stale_keys:
+            per_model_cache.pop(k, None)
+            evicted += 1
+    if evicted > 0:
+        _STATIC_STEP_RUNNER_STATS["evictions"] += evicted
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+    return evicted
+
+
+def _evict_stale_fused_runners(
+    active_key: tuple[Any, ...] | None,
+    loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
+    *,
+    device: torch.device,
+) -> int:
+    """Keep LRU-1 fused ensemble graph runner and clear any per-member runners."""
+    evicted = 0
+    evicted_compiled = False
+    for k in list(_FUSED_ENSEMBLE_RUNNER_CACHE.keys()):
+        if active_key is None or k != active_key:
+            runner = _FUSED_ENSEMBLE_RUNNER_CACHE.pop(k, None)
+            if runner is not None and bool(getattr(runner, "use_compile", False)):
+                evicted_compiled = True
+            evicted += 1
+    evicted += _evict_stale_static_runners(
+        loaded_models, b_cnt=-1, bucket_len=-1, device=device
+    )
+    if evicted > 0:
+        _STATIC_STEP_RUNNER_STATS["evictions"] += evicted
+        if evicted_compiled:
+            with contextlib.suppress(Exception):
+                torch.compiler.reset()
+        gc.collect()
+        if device.type == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    return evicted
+
+
+class _FusedEnsembleStepRunner:
+    """Single fused CUDAGraph runner executing all M ensemble members + combiner."""
+
+    def __init__(
+        self,
+        *,
+        models_list: Sequence[nn.Module],
+        member_caches: list[dict[str, Any]],
+        member_aux_gidx: Sequence[int],
+        member_v3_gidx: Sequence[int | None],
+        aux_dims_by_grp: Sequence[int],
+        v3_specs_by_grp: Sequence[tuple[int, int]],
+        weights: Sequence[float],
+        blend_mode: str,
+        meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None,
+        tail_dim: int,
+        batch_size: int,
+        bucket_len: int,
+        device: torch.device,
+        amp_dtype: torch.dtype | None,
+        act_dtype: torch.dtype,
+        use_compile: bool = False,
+        compile_member_mask: Sequence[bool] | None = None,
+    ) -> None:
+        self.models_list = list(models_list)
+        self.member_caches = list(member_caches)
+        self.member_aux_gidx = list(member_aux_gidx)
+        self.member_v3_gidx = list(member_v3_gidx)
+        self.batch_size = int(batch_size)
+        self.bucket_len = int(bucket_len)
+        self.device = device
+        self.amp_dtype = amp_dtype
+        self.act_dtype = act_dtype
+        self.use_compile = bool(use_compile)
+        self.compile_member_mask = (
+            [bool(v) for v in compile_member_mask]
+            if compile_member_mask is not None
+            else None
+        )
+        self.meta_stacker = meta_stacker
+
+        m_cnt = len(self.models_list)
+        self.step_idx_t = torch.zeros((), device=device, dtype=torch.long)
+        self.prev_tok_buf = torch.full(
+            (self.batch_size, 1),
+            constants.BLANK_TOKEN_ID,
+            device=device,
+            dtype=torch.long,
+        )
+        self.aux_step_bufs = [
+            torch.zeros((self.batch_size, 1, int(adim)), device=device, dtype=act_dtype)
+            for adim in aux_dims_by_grp
+        ]
+        self.cf_bufs = [
+            torch.zeros(
+                (self.batch_size, 1, int(slots), int(cdim)),
+                device=device,
+                dtype=act_dtype,
+            )
+            for slots, cdim in v3_specs_by_grp
+        ]
+        self.ct_bufs = [
+            torch.zeros(
+                (self.batch_size, 1, int(slots), 4),
+                device=device,
+                dtype=torch.long,
+            )
+            for slots, _cdim in v3_specs_by_grp
+        ]
+        self.cv_bufs = [
+            torch.zeros(
+                (self.batch_size, 1, int(slots)),
+                device=device,
+                dtype=torch.bool,
+            )
+            for slots, _cdim in v3_specs_by_grp
+        ]
+        self.logits_stack = torch.zeros(
+            (self.batch_size, m_cnt, constants.N_ARROW_CLASSES),
+            device=device,
+            dtype=torch.float32,
+        )
+        self.ens_logits_out = torch.empty(
+            (self.batch_size, constants.N_ARROW_CLASSES),
+            device=device,
+            dtype=torch.float32,
+        )
+        self.weights_t = torch.tensor(weights, device=device, dtype=torch.float32).view(
+            1, m_cnt, 1
+        )
+
+        self.legal_buf: torch.Tensor | None = None
+        self.crossed_buf: torch.Tensor | None = None
+        self.tail_buf: torch.Tensor | None = None
+        self.meta_hidden_buf: torch.Tensor | None = None
+        w_t: torch.Tensor | None = None
+        nk_onehot: torch.Tensor | None = None
+        act_frac: torch.Tensor | None = None
+        rank_norm: torch.Tensor | None = None
+        if meta_stacker is not None:
+            meta_stacker = meta_stacker.to(device)
+            meta_stacker.eval()
+            self.meta_stacker = meta_stacker
+            w_t, nk_onehot, act_frac, rank_norm = meta_stacker._ensure_gpu_meta_buffers(
+                device, weights
+            )
+            self.legal_buf = torch.ones(
+                (self.batch_size, constants.N_ARROW_CLASSES),
+                device=device,
+                dtype=torch.bool,
+            )
+            self.crossed_buf = torch.zeros(
+                (self.batch_size, constants.N_ARROW_CLASSES),
+                device=device,
+                dtype=torch.float32,
+            )
+            self.tail_buf = torch.zeros(
+                (self.batch_size, int(tail_dim)),
+                device=device,
+                dtype=torch.float32,
+            )
+            gru_layers = int(meta_stacker.seq_gru.num_layers)
+            gru_hidden = int(meta_stacker.seq_gru.hidden_size)
+            self.meta_hidden_buf = torch.zeros(
+                (gru_layers, self.batch_size, gru_hidden),
+                device=device,
+                dtype=torch.float32,
+            )
+
+        compiled_member_fns: list[Callable[[], torch.Tensor]] = []
+        cm = (
+            _inductor_freezing_context()
+            if self.use_compile
+            else contextlib.nullcontext()
+        )
+        with torch.no_grad(), cm:
+            for mi in range(m_cnt):
+                m_ref = self.models_list[mi]
+                c_ref = self.member_caches[mi]
+                aux_ref = self.aux_step_bufs[self.member_aux_gidx[mi]]
+                vg = self.member_v3_gidx[mi]
+                cf_ref = self.cf_bufs[vg] if vg is not None else None
+                ct_ref = self.ct_bufs[vg] if vg is not None else None
+                cv_ref = self.cv_bufs[vg] if vg is not None else None
+                tok_ref = self.prev_tok_buf
+                step_ref = self.step_idx_t
+
+                def _make_member_fn(
+                    m_obj: nn.Module = m_ref,
+                    c_obj: dict[str, Any] = c_ref,
+                    t_buf: torch.Tensor = tok_ref,
+                    a_buf: torch.Tensor = aux_ref,
+                    s_buf: torch.Tensor = step_ref,
+                    cf_b: torch.Tensor | None = cf_ref,
+                    ct_b: torch.Tensor | None = ct_ref,
+                    cv_b: torch.Tensor | None = cv_ref,
+                ) -> Callable[[], torch.Tensor]:
+                    def _step() -> torch.Tensor:
+                        kw: dict[str, Any] = {"step_idx": s_buf}
+                        if cf_b is not None:
+                            kw["motif_cand_feats"] = cf_b
+                            kw["motif_cand_targets"] = ct_b
+                            kw["motif_cand_valid"] = cv_b
+                        with runtime.autocast_context(device, amp_dtype):
+                            out, _ = cast(Any, m_obj).forward_step(
+                                t_buf, a_buf, c_obj, **kw
+                            )
+                        lt = out["logits"]
+                        return lt[:, -1] if lt.ndim == 3 else lt
+
+                    return _step
+
+                raw_m_fn = _make_member_fn()
+                compile_mi = self.use_compile and (
+                    self.compile_member_mask is None
+                    or bool(self.compile_member_mask[mi])
+                )
+                if compile_mi:
+                    try:
+                        c_m_fn = torch.compile(
+                            raw_m_fn, mode="default", fullgraph=False
+                        )
+                    except Exception:  # noqa: BLE001
+                        c_m_fn = raw_m_fn
+                else:
+                    c_m_fn = raw_m_fn
+                compiled_member_fns.append(c_m_fn)
+
+            logits_stack_ref = self.logits_stack
+            weights_t_ref = self.weights_t
+            ms_ref = self.meta_stacker
+            legal_ref = self.legal_buf
+            crossed_ref = self.crossed_buf
+            tail_ref = self.tail_buf
+            hid_ref = self.meta_hidden_buf
+
+            def _raw_tail() -> torch.Tensor:
+                if ms_ref is not None:
+                    assert (
+                        w_t is not None
+                        and nk_onehot is not None
+                        and act_frac is not None
+                        and rank_norm is not None
+                        and legal_ref is not None
+                        and crossed_ref is not None
+                        and tail_ref is not None
+                        and hid_ref is not None
+                    )
+                    out_l, next_h = ms_ref._refine_step_logits_from_gpu_inputs(
+                        logits_stack_ref,
+                        w_t=w_t,
+                        nk_onehot=nk_onehot,
+                        act_frac=act_frac,
+                        rank_norm=rank_norm,
+                        legal_t=legal_ref,
+                        crossed_full=crossed_ref,
+                        cpu_tail_t=tail_ref,
+                        hidden_t=hid_ref,
+                    )
+                    hid_ref.copy_(next_h)
+                    return out_l
+                if blend_mode == "logits":
+                    return torch.sum(logits_stack_ref * weights_t_ref, dim=1)
+                probs_m = torch.softmax(logits_stack_ref, dim=-1)
+                blended_p = torch.sum(probs_m * weights_t_ref, dim=1).clamp(min=1e-12)
+                return torch.log(blended_p)
+
+            if self.use_compile:
+                try:
+                    compiled_tail_fn = torch.compile(
+                        _raw_tail, mode="default", fullgraph=False
+                    )
+                except Exception:  # noqa: BLE001
+                    compiled_tail_fn = _raw_tail
+            else:
+                compiled_tail_fn = _raw_tail
+
+            self._tail_fn = compiled_tail_fn
+            self._fuse_tail_in_graph = bool(
+                self.use_compile or self.meta_stacker is None
+            )
+
+            side = torch.cuda.Stream(device=device)
+            side.wait_stream(torch.cuda.current_stream(device))
+            with torch.cuda.stream(side):
+                for _ in range(4):
+                    self.step_idx_t.fill_(0)
+                    for mi_g, cfn in enumerate(compiled_member_fns):
+                        step_l = cfn()
+                        self.logits_stack[:, mi_g, :].copy_(
+                            step_l if step_l.dtype == torch.float32 else step_l.float()
+                        )
+                    if self._fuse_tail_in_graph:
+                        self.ens_logits_out.copy_(compiled_tail_fn())
+            torch.cuda.current_stream(device).wait_stream(side)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=side):
+                for mi_g, cfn in enumerate(compiled_member_fns):
+                    step_l = cfn()
+                    self.logits_stack[:, mi_g, :].copy_(
+                        step_l if step_l.dtype == torch.float32 else step_l.float()
+                    )
+                if self._fuse_tail_in_graph:
+                    self.ens_logits_out.copy_(compiled_tail_fn())
+            side.synchronize()
+            torch.cuda.current_stream(device).wait_stream(side)
+            torch.cuda.current_stream(device).synchronize()
+
+        for mc_cache in self.member_caches:
+            _reset_static_mutable_state(mc_cache, batch_size=self.batch_size)
+        if self.meta_hidden_buf is not None:
+            self.meta_hidden_buf.zero_()
+        self._graph = graph
+
+    def reset_for_song(self, fresh_caches: Sequence[dict[str, Any]]) -> bool:
+        """Update static member buffers and reset mutable recurrent/KV/meta states."""
+        if len(fresh_caches) != len(self.member_caches):
+            return False
+        for dst_c, fresh_c in zip(self.member_caches, fresh_caches, strict=True):
+            if not _copy_static_song_cache_inputs(
+                dst_c, fresh_c, batch_size=self.batch_size
+            ):
+                return False
+        if self.meta_hidden_buf is not None:
+            self.meta_hidden_buf.zero_()
+        return True
+
+    def run_step(
+        self,
+        t_idx: int,
+        prev_tok_step_np: np.ndarray,
+        aux_np_by_grp: Sequence[np.ndarray],
+        v3_np_by_grp: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]],
+        *,
+        legal_np: np.ndarray,
+        crossed_np: np.ndarray,
+        tail_np: np.ndarray,
+    ) -> torch.Tensor:
+        """Copy per-step inputs synchronously into static buffers and replay fused graph."""
+        self.step_idx_t.fill_(t_idx)
+        self.prev_tok_buf.copy_(torch.from_numpy(prev_tok_step_np))
+        for gi, aux_np in enumerate(aux_np_by_grp):
+            self.aux_step_bufs[gi].copy_(torch.from_numpy(aux_np))
+        for gi, (cf_np, ct_np, cv_np) in enumerate(v3_np_by_grp):
+            self.cf_bufs[gi].copy_(torch.from_numpy(cf_np))
+            self.ct_bufs[gi].copy_(torch.from_numpy(ct_np))
+            self.cv_bufs[gi].copy_(torch.from_numpy(cv_np))
+        if self.meta_stacker is not None:
+            assert (
+                self.legal_buf is not None
+                and self.crossed_buf is not None
+                and self.tail_buf is not None
+            )
+            self.legal_buf.copy_(torch.from_numpy(legal_np))
+            self.crossed_buf.copy_(torch.from_numpy(crossed_np))
+            self.tail_buf.copy_(torch.from_numpy(tail_np))
+        self._graph.replay()
+        if not self._fuse_tail_in_graph:
+            with torch.no_grad():
+                self.ens_logits_out.copy_(self._tail_fn())
+        return self.ens_logits_out
+
+
+def _guard_cuda_vram_headroom(
+    loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
+    *,
+    b_cnt: int,
+    bucket_len: int,
+    device: torch.device,
+    min_free_gb: float = 1.0,
+    max_reserved_frac: float = 0.85,
+) -> bool:
+    """Flush stale runners and inactive CUDA pools before WDDM shared-RAM spillover."""
+    snap = _cuda_vram_snapshot(device)
+    if snap is None:
+        return False
+    _alloc_gb, reserved_gb, free_gb, total_gb = snap
+    over_reserved = total_gb > 0.0 and (reserved_gb / total_gb) > max_reserved_frac
+    if free_gb >= min_free_gb and not over_reserved:
+        return False
+
+    _evict_stale_static_runners(
+        loaded_models, b_cnt=b_cnt, bucket_len=bucket_len, device=device
+    )
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    _STATIC_STEP_RUNNER_STATS["vram_guard_flushes"] += 1
+    snap_after = _cuda_vram_snapshot(device)
+    free_after = snap_after[2] if snap_after is not None else free_gb
+    print(
+        f"[VRAM GUARD] low VRAM before (B={b_cnt}, L={bucket_len}): "
+        f"free {free_gb:.2f}G -> {free_after:.2f}G / {total_gb:.2f}G "
+        f"(reserved={reserved_gb:.2f}G)",
+        flush=True,
+    )
+    if free_after < min_free_gb * 0.5:
+        print(
+            f"[PERF WARNING] WDDM VRAM spillover risk: "
+            f"free={free_after:.2f}G/{total_gb:.2f}G after cache flush",
+            flush=True,
+        )
+    return True
 
 
 def _init_member_cache_padded(
@@ -5363,6 +5825,215 @@ def _init_member_cache_padded(
         return cache_model.init_freerun_cache(aux_padded, **kw_k4)
 
 
+def _max_identical_run(codes: np.ndarray) -> int:
+    """Return longest contiguous run of identical arrow codes in ``codes``."""
+    if codes.size == 0:
+        return 0
+    best = 1
+    cur = 1
+    prev = int(codes[0])
+    for val in codes[1:].tolist():
+        if val == prev:
+            cur += 1
+            if cur > best:
+                best = cur
+        else:
+            prev = val
+            cur = 1
+    return best
+
+
+def _log_ensemble_collapse_diagnostic(
+    *,
+    codes: np.ndarray,
+    max_run: int,
+    ens_nonfinite: bool,
+    member_prepared: Sequence[dict[str, Any]],
+    diag_member_tops: Sequence[Sequence[int]],
+    diag_member_stds: Sequence[Sequence[float]],
+    fused: bool = False,
+) -> None:
+    """Emit per-member logit collapse summary when an ensemble chart degenerates."""
+    uniq_vals, uniq_cnts = np.unique(codes, return_counts=True)
+    top_idx = int(np.argmax(uniq_cnts))
+    top_code = int(uniq_vals[top_idx])
+    top_cnt = int(uniq_cnts[top_idx])
+    member_parts: list[str] = []
+    for mi, mp in enumerate(member_prepared):
+        mode_tag = (
+            "fused" if fused else ("graph" if mp["runner"] is not None else "dyn")
+        )
+        tops = diag_member_tops[mi]
+        stds = diag_member_stds[mi]
+        uniq_a = len(set(tops)) if tops else 0
+        top_a = max(set(tops), key=tops.count) if tops else -1
+        mean_s = (sum(stds) / float(len(stds))) if stds else 0.0
+        member_parts.append(
+            f"{mi}:{type(mp['model']).__name__}[{mode_tag}]"
+            f"(uniq_argmax={uniq_a},top_argmax={top_a},mean_std={mean_s:.3f})"
+        )
+    print(
+        f"[COLLAPSE DIAGNOSTIC] song_steps={int(codes.size)} uniq={int(uniq_vals.size)} "
+        f"top_code={top_code}({top_cnt}) max_run={max_run} ens_nonfinite={ens_nonfinite} "
+        f"members=[{', '.join(member_parts)}]",
+        flush=True,
+    )
+
+
+def _prefill_member_gpu_inputs(
+    mp: dict[str, Any],
+    *,
+    b_cnt: int,
+    max_n: int,
+    bucket_len: int,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    act_dtype: torch.dtype,
+) -> dict[str, Any]:
+    """Prefill one ensemble member's padded GPU inputs with no grad or dangling temps."""
+    mdl: nn.Module = mp["model"]
+    ds: config.SelectionDatasetConfig = mp["ds"]
+    mc: config.SelectionModelConfig = mp["mc"]
+    proxies: list[_FreeRunChartState] = mp["proxies"]
+    can_fast = bool(mp["can_fast"])
+    use_ddc_step_mert = bool(mp["use_ddc_step_mert"])
+    use_step_audio = bool(mp["use_step_audio"])
+
+    valid_np = np.zeros((b_cnt, bucket_len), dtype=bool)
+    aux_pad_np = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
+    for b, px in enumerate(proxies):
+        valid_np[b, : px.n_steps] = True
+        aux_pad_np[b, : px.n_steps] = px.aux_base
+    valid_pad_t = torch.from_numpy(valid_np).to(device)
+    aux_pad_t = torch.from_numpy(aux_pad_np).to(device)
+
+    pre_audio_ctx: torch.Tensor | None = None
+    pre_biaudio_ctx: torch.Tensor | None = None
+    ddc_pre_step_mert: torch.Tensor | None = None
+    ddcl_pre_audio_feats: dict[str, torch.Tensor] | None = None
+    valid_mask_max: torch.Tensor | None = (
+        valid_pad_t[:, :max_n] if any(px.n_steps < max_n for px in proxies) else None
+    )
+
+    if can_fast:
+        with torch.no_grad():
+            if mc.model_type == constants.MODEL_TYPE_DDC:
+                if (
+                    use_ddc_step_mert
+                    and proxies[0].step_audio_full is not None
+                    and hasattr(mdl, "encode_step_mert")
+                ):
+                    a_sh = proxies[0].step_audio_full.shape[1:]
+                    sm_np = np.zeros(
+                        (b_cnt, max_n, *a_sh), dtype=proxies[0].step_audio_full.dtype
+                    )
+                    for b, px in enumerate(proxies):
+                        assert px.step_audio_full is not None
+                        sm_np[b, : px.n_steps] = px.step_audio_full
+                    with runtime.autocast_context(device, amp_dtype):
+                        aud_t_tmp = _to_audio_tensor(sm_np, device, amp_dtype)
+                        ddc_pre_step_mert = cast(Any, mdl).encode_step_mert(
+                            aud_t_tmp, act_dtype
+                        )
+                        del aud_t_tmp
+                    del sm_np
+                if mc.use_biaudio_encoder and isinstance(mdl, models.DdcSelectionModel):
+                    with runtime.autocast_context(device, amp_dtype):
+                        if ddc_pre_step_mert is not None:
+                            pre_biaudio_ctx = mdl.encode_biaudio_context(
+                                aux_pad_t,
+                                step_mert_emb=ddc_pre_step_mert,
+                                valid_mask=valid_mask_max,
+                            )
+                        else:
+                            pre_biaudio_ctx = mdl.encode_biaudio_context(
+                                aux_pad_t, valid_mask=valid_mask_max
+                            )
+            elif mc.model_type in constants.DDCL_MODEL_TYPES:
+                has_audio = proxies[0].step_audio_full is not None
+                if hasattr(mdl, "precompute_freerun_audio_features") and (
+                    has_audio or mc.use_ddcl_future_rhythm
+                ):
+                    tail_shape = (
+                        proxies[0].step_audio_full.shape[1:]
+                        if proxies[0].step_audio_full is not None
+                        else ()
+                    )
+                    aud_dtype = (
+                        proxies[0].step_audio_full.dtype
+                        if proxies[0].step_audio_full is not None
+                        else np.float32
+                    )
+                    px_for_ddcl = sorted(proxies, key=lambda p: p.n_steps, reverse=True)
+                    paf_sorted = _precompute_ddcl_chunked_audio(
+                        mdl,
+                        px_for_ddcl,
+                        device=device,
+                        amp_dtype=amp_dtype,
+                        has_audio=has_audio,
+                        use_future_rhythm=bool(mc.use_ddcl_future_rhythm),
+                        k_steps=int(ds.ddcl_audio_steps),
+                        tail_shape=tail_shape,
+                        aud_dtype=aud_dtype,
+                        chunk_steps=128,
+                    )
+                    inv_perm = torch.empty((b_cnt,), device=device, dtype=torch.long)
+                    for sorted_i, px in enumerate(px_for_ddcl):
+                        inv_perm[px.orig_idx] = sorted_i
+                    ddcl_pre_audio_feats = {
+                        pk: pv[inv_perm] for pk, pv in paf_sorted.items()
+                    }
+                    del paf_sorted, inv_perm
+                if mc.use_biaudio_encoder and hasattr(mdl, "encode_biaudio_context"):
+                    with runtime.autocast_context(device, amp_dtype):
+                        pre_biaudio_ctx = cast(Any, mdl).encode_biaudio_context(
+                            aux_pad_t, valid_mask=valid_mask_max
+                        )
+            else:
+                px_sorted = sorted(proxies, key=lambda p: p.n_steps, reverse=True)
+                pa_s, pbi_s, _, _ = _precompute_seq_audio_and_biaudio(
+                    mdl,
+                    px_sorted,
+                    ds,
+                    mc,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                    use_step_audio=use_step_audio,
+                    chunk_steps=512,
+                )
+                inv_perm = torch.empty((b_cnt,), device=device, dtype=torch.long)
+                for sorted_i, px in enumerate(px_sorted):
+                    inv_perm[px.orig_idx] = sorted_i
+                pre_audio_ctx = pa_s[inv_perm] if pa_s is not None else None
+                pre_biaudio_ctx = pbi_s[inv_perm] if pbi_s is not None else None
+                del pa_s, pbi_s, inv_perm
+
+    return {
+        "model": mdl,
+        "ds": ds,
+        "mc": mc,
+        "can_fast": can_fast,
+        "include_motif_v3": bool(mp["include_motif_v3"]),
+        "cand_slots": int(mp["cand_slots"]),
+        "cand_dim": int(mp["cand_dim"]),
+        "valid_pad_t": valid_pad_t,
+        "aux_pad_t": aux_pad_t,
+        "pre_audio_ctx": pre_audio_ctx,
+        "pre_biaudio_ctx": pre_biaudio_ctx,
+        "ddc_pre_step_mert": ddc_pre_step_mert,
+        "ddcl_pre_audio_feats": ddcl_pre_audio_feats,
+    }
+
+
+def _trim_cuda_prefill_pool_if_high(
+    device: torch.device, max_frac: float = 0.65
+) -> None:
+    """Release inactive PyTorch caching-allocator blocks during multi-model prefill."""
+    snap = _cuda_vram_snapshot(device)
+    if snap is not None and snap[3] > 0.0 and snap[1] > max_frac * snap[3]:
+        torch.cuda.empty_cache()
+
+
 @torch.inference_mode()
 def generate_charts_ensemble_autoregressive_batched(
     loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
@@ -5388,6 +6059,7 @@ def generate_charts_ensemble_autoregressive_batched(
     note_kind_rate_control: bool = False,
     meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
     compile_step: bool = True,
+    compile_step_inductor: bool = False,
 ) -> list[np.ndarray]:
     """Autoregressively decode multiple charts simultaneously with a weighted ensemble.
 
@@ -5428,6 +6100,9 @@ def generate_charts_ensemble_autoregressive_batched(
         meta_stacker: Optional trained :class:`CausalEnsembleMetaStacker`.
         compile_step: When True on CUDA, capture static-bucket CUDA Graphs
             (with ``torch.compile`` where beneficial) per member.
+        compile_step_inductor: When True alongside ``compile_step=True``,
+            Inductor-compile ensemble members and combiner inside the fused
+            CUDAGraph (amortized for buckets with ``>= 8`` super-batches).
 
     Returns:
         List of generated int64 arrow code arrays aligned with
@@ -5473,17 +6148,88 @@ def generate_charts_ensemble_autoregressive_batched(
     if not nonempty_orig:
         return [np.zeros(0, dtype=np.int64) for _ in range(n_total)]
 
-    b_cnt = len(nonempty_orig)
+    real_n_total = n_total
+    real_nonempty = list(nonempty_orig)
+    shortest_orig = real_nonempty[0]
     amp_dtype = _resolve_eval_amp_dtype(device, precision)
     act_dtype = amp_dtype if amp_dtype is not None else torch.float32
-    max_n = max(chart_variants_per_chart[i][0].n_steps for i in nonempty_orig)
+    max_n = max(chart_variants_per_chart[i][0].n_steps for i in real_nonempty)
+    b_raw = len(real_nonempty)
+    batch_bucket = (
+        16 if b_raw <= 16 else (32 if b_raw <= 32 else ((b_raw + 15) // 16) * 16)
+    )
     bucket_len = 1024 if max_n <= 1024 else max(2048, ((max_n + 511) // 512) * 512)
+    if compile_step and device.type == "cuda":
+        max_warm_len = max(2048, 2 * bucket_len)
+        max_warm_b = max(32, batch_bucket)
+        model_ids_t = tuple(id(m) for m, _ in loaded_models)
+        fused_warm = [
+            (int(k[1]), int(k[0]))
+            for k in _FUSED_ENSEMBLE_RUNNER_CACHE
+            if b_raw <= int(k[0]) <= max_warm_b
+            and max_n <= int(k[1]) <= max_warm_len
+            and k[2] == model_ids_t
+            and len(k) >= 12
+            and bool(k[-1]) == bool(compile_step_inductor)
+        ]
+        if fused_warm:
+            bucket_len, batch_bucket = min(fused_warm)
+        else:
+            first_cache = _STATIC_STEP_RUNNER_CACHE.get(loaded_models[0][0])
+            if first_cache:
+                warm_candidates = [
+                    (int(k[1]), int(k[0]))
+                    for k in first_cache
+                    if b_raw <= int(k[0]) <= max_warm_b
+                    and max_n <= int(k[1]) <= max_warm_len
+                ]
+                if warm_candidates:
+                    warm_len, warm_b = min(warm_candidates)
+                    if all(
+                        (not (m_cache := _STATIC_STEP_RUNNER_CACHE.get(mdl_chk)))
+                        or any(
+                            int(k[0]) == warm_b and int(k[1]) == warm_len
+                            for k in m_cache
+                        )
+                        for mdl_chk, _ in loaded_models
+                    ):
+                        bucket_len, batch_bucket = warm_len, warm_b
+        if b_raw < batch_bucket:
+            shortest_orig = min(
+                real_nonempty,
+                key=lambda idx: chart_variants_per_chart[idx][0].n_steps,
+            )
+            pad_cnt = batch_bucket - b_raw
+            chart_variants_per_chart = [
+                *chart_variants_per_chart,
+                *([chart_variants_per_chart[shortest_orig]] * pad_cnt),
+            ]
+            resolved_seeds = [*resolved_seeds, *([0] * pad_cnt)]
+            nonempty_orig = [
+                *nonempty_orig,
+                *range(real_n_total, real_n_total + pad_cnt),
+            ]
+            results.extend([None] * pad_cnt)
 
-    # Deduplicate heavy CPU preprocessing across ensemble members sharing specs.
+    b_cnt = len(nonempty_orig)
+
+    # Deduplicate heavy CPU preprocessing across ensemble members and identical charts.
+    chart_content_keys: dict[int, tuple[Any, ...]] = {}
+    for orig_i in real_nonempty:
+        ch0 = chart_variants_per_chart[orig_i][0]
+        chart_content_keys[orig_i] = (
+            ch0.audio_path,
+            ch0.n_steps,
+            ch0.difficulty,
+            int(ch0.meter),
+            round(float(ch0.bpm), 4),
+            ch0.times_sec.tobytes(),
+            ch0.beats.tobytes(),
+        )
     aux_base_cache: dict[tuple[Any, ...], np.ndarray] = {}
     motif_idx_cache: dict[tuple[Any, ...], motif.CausalMotifIndex] = {}
     step_audio_cache: dict[tuple[Any, ...], np.ndarray] = {}
-    rhythm_cache: dict[tuple[int, int], np.ndarray] = {}
+    rhythm_cache: dict[tuple[Any, ...], np.ndarray] = {}
 
     def _aux_spec_key(
         ds: config.SelectionDatasetConfig, chart_obj: datasets.SelectionChart
@@ -5524,9 +6270,11 @@ def generate_charts_ensemble_autoregressive_batched(
         aux_key_per_b: list[tuple[Any, ...]] = []
         motif_idxs: list[motif.CausalMotifIndex | None] = []
         for b, orig_i in enumerate(nonempty_orig):
+            cache_orig_i = shortest_orig if orig_i >= real_n_total else orig_i
+            ck = chart_content_keys[cache_orig_i]
             ch = chart_variants_per_chart[orig_i][mi]
             n_s = ch.n_steps
-            ax_key = (orig_i, _aux_spec_key(ds, ch))
+            ax_key = (ck, _aux_spec_key(ds, ch))
             aux_key_per_b.append(ax_key)
             if ax_key not in aux_base_cache:
                 aux_base_cache[ax_key] = datasets.build_aux_features(
@@ -5547,7 +6295,7 @@ def generate_charts_ensemble_autoregressive_batched(
                 song_arr = ch.load_song_audio()
                 assert song_arr is not None
                 sa_key = (
-                    orig_i,
+                    ck,
                     id(song_arr),
                     "pooled" if is_pooled else "raw",
                     int(ds.audio_radius),
@@ -5568,7 +6316,7 @@ def generate_charts_ensemble_autoregressive_batched(
                 mc.model_type in constants.DDCL_MODEL_TYPES
                 and mc.use_ddcl_future_rhythm
             ):
-                rk = (orig_i, int(ds.ddcl_audio_steps))
+                rk = (ck, int(ds.ddcl_audio_steps))
                 if rk not in rhythm_cache:
                     rhythm_cache[rk] = datasets.build_ddcl_future_rhythm(
                         ch, np.arange(n_s, dtype=np.int64), int(ds.ddcl_audio_steps)
@@ -5580,7 +6328,7 @@ def generate_charts_ensemble_autoregressive_batched(
                 song_arr_m = ch.load_song_audio()
                 audio_id_m = id(song_arr_m) if song_arr_m is not None else 0
                 mk = (
-                    orig_i,
+                    ck,
                     audio_id_m,
                     float(ds.motif_min_lag_beats),
                     float(ds.motif_min_sim),
@@ -5614,217 +6362,6 @@ def generate_charts_ensemble_autoregressive_batched(
         if not can_fast:
             all_use_fast_step = False
 
-        # Compute padded batch audio context / precomputed features
-        valid_np = np.zeros((b_cnt, bucket_len), dtype=bool)
-        for b, px in enumerate(proxies):
-            valid_np[b, : px.n_steps] = True
-        valid_pad_t = torch.from_numpy(valid_np).to(device)
-
-        aux_pad_np = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
-        for b, px in enumerate(proxies):
-            aux_pad_np[b, : px.n_steps] = px.aux_base
-        aux_pad_t = torch.from_numpy(aux_pad_np).to(device)
-
-        pre_audio_ctx: torch.Tensor | None = None
-        pre_biaudio_ctx: torch.Tensor | None = None
-        ddc_pre_step_mert: torch.Tensor | None = None
-        ddcl_pre_audio_feats: dict[str, torch.Tensor] | None = None
-        valid_mask_max: torch.Tensor | None = (
-            valid_pad_t[:, :max_n]
-            if any(px.n_steps < max_n for px in proxies)
-            else None
-        )
-
-        if can_fast:
-            if mc.model_type == constants.MODEL_TYPE_DDC:
-                if (
-                    use_ddc_step_mert
-                    and proxies[0].step_audio_full is not None
-                    and hasattr(mdl, "encode_step_mert")
-                ):
-                    a_sh = proxies[0].step_audio_full.shape[1:]
-                    sm_np = np.zeros(
-                        (b_cnt, max_n, *a_sh), dtype=proxies[0].step_audio_full.dtype
-                    )
-                    for b, px in enumerate(proxies):
-                        assert px.step_audio_full is not None
-                        sm_np[b, : px.n_steps] = px.step_audio_full
-                    with runtime.autocast_context(device, amp_dtype):
-                        ddc_pre_step_mert = cast(Any, mdl).encode_step_mert(
-                            _to_audio_tensor(sm_np, device, amp_dtype), act_dtype
-                        )
-                if mc.use_biaudio_encoder and isinstance(mdl, models.DdcSelectionModel):
-                    with runtime.autocast_context(device, amp_dtype):
-                        if ddc_pre_step_mert is not None:
-                            pre_biaudio_ctx = mdl.encode_biaudio_context(
-                                aux_pad_t,
-                                step_mert_emb=ddc_pre_step_mert,
-                                valid_mask=valid_mask_max,
-                            )
-                        else:
-                            pre_biaudio_ctx = mdl.encode_biaudio_context(
-                                aux_pad_t, valid_mask=valid_mask_max
-                            )
-            elif mc.model_type in constants.DDCL_MODEL_TYPES:
-                has_audio = proxies[0].step_audio_full is not None
-                if hasattr(mdl, "precompute_freerun_audio_features") and (
-                    has_audio or mc.use_ddcl_future_rhythm
-                ):
-                    tail_shape = (
-                        proxies[0].step_audio_full.shape[1:]
-                        if proxies[0].step_audio_full is not None
-                        else ()
-                    )
-                    aud_dtype = (
-                        proxies[0].step_audio_full.dtype
-                        if proxies[0].step_audio_full is not None
-                        else np.float32
-                    )
-                    # Temporarily normalize proxies' n_steps order for _precompute_ddcl_chunked_audio (uses max_n)
-                    px_for_ddcl = sorted(proxies, key=lambda p: p.n_steps, reverse=True)
-                    paf_sorted = _precompute_ddcl_chunked_audio(
-                        mdl,
-                        px_for_ddcl,
-                        device=device,
-                        amp_dtype=amp_dtype,
-                        has_audio=has_audio,
-                        use_future_rhythm=bool(mc.use_ddcl_future_rhythm),
-                        k_steps=int(ds.ddcl_audio_steps),
-                        tail_shape=tail_shape,
-                        aud_dtype=aud_dtype,
-                        chunk_steps=128,
-                    )
-                    inv_perm = torch.empty((b_cnt,), device=device, dtype=torch.long)
-                    for sorted_i, px in enumerate(px_for_ddcl):
-                        inv_perm[px.orig_idx] = sorted_i
-                    ddcl_pre_audio_feats = {
-                        pk: pv[inv_perm] for pk, pv in paf_sorted.items()
-                    }
-                if mc.use_biaudio_encoder and hasattr(mdl, "encode_biaudio_context"):
-                    with runtime.autocast_context(device, amp_dtype):
-                        pre_biaudio_ctx = cast(Any, mdl).encode_biaudio_context(
-                            aux_pad_t, valid_mask=valid_mask_max
-                        )
-            else:
-                # Sequence attention (ITGPT / GLA / K4-ITGPT / K4-GLA)
-                px_sorted = sorted(proxies, key=lambda p: p.n_steps, reverse=True)
-                pa_s, pbi_s, _, _ = _precompute_seq_audio_and_biaudio(
-                    mdl,
-                    px_sorted,
-                    ds,
-                    mc,
-                    device=device,
-                    amp_dtype=amp_dtype,
-                    use_step_audio=use_step_audio,
-                    chunk_steps=512,
-                )
-                inv_perm = torch.empty((b_cnt,), device=device, dtype=torch.long)
-                for sorted_i, px in enumerate(px_sorted):
-                    inv_perm[px.orig_idx] = sorted_i
-                pre_audio_ctx = pa_s[inv_perm] if pa_s is not None else None
-                pre_biaudio_ctx = pbi_s[inv_perm] if pbi_s is not None else None
-
-        runner: _StaticMemberStepRunner | None = None
-        dyn_cache: dict[str, Any] | None = None
-        if can_fast and compile_step and device.type == "cuda":
-            try:
-                use_compile_member = True
-                cand_rkey = (
-                    b_cnt,
-                    bucket_len,
-                    amp_dtype,
-                    include_motif_v3,
-                    cand_slots if include_motif_v3 else 0,
-                    cand_dim if include_motif_v3 else 0,
-                    use_compile_member,
-                    int(ds.context_len),
-                )
-                per_model_cache = _STATIC_STEP_RUNNER_CACHE.get(mdl)
-                if per_model_cache is None:
-                    per_model_cache = {}
-                    _STATIC_STEP_RUNNER_CACHE[mdl] = per_model_cache
-                cached_runner = per_model_cache.get(cand_rkey)
-                if cached_runner is not None:
-                    fresh_inputs = _init_member_cache_padded(
-                        mdl,
-                        ds,
-                        mc,
-                        batch_size=b_cnt,
-                        bucket_len=bucket_len,
-                        valid_pad_t=valid_pad_t,
-                        aux_pad_t=aux_pad_t,
-                        pre_audio_ctx=pre_audio_ctx,
-                        pre_biaudio_ctx=pre_biaudio_ctx,
-                        ddc_pre_step_mert=ddc_pre_step_mert,
-                        ddcl_pre_audio_feats=ddcl_pre_audio_feats,
-                        device=device,
-                        amp_dtype=amp_dtype,
-                        act_dtype=act_dtype,
-                        static_cache=False,
-                    )
-                    if cached_runner.reset_for_song(fresh_inputs):
-                        runner = cached_runner
-                if runner is None:
-                    fresh_cache = _init_member_cache_padded(
-                        mdl,
-                        ds,
-                        mc,
-                        batch_size=b_cnt,
-                        bucket_len=bucket_len,
-                        valid_pad_t=valid_pad_t,
-                        aux_pad_t=aux_pad_t,
-                        pre_audio_ctx=pre_audio_ctx,
-                        pre_biaudio_ctx=pre_biaudio_ctx,
-                        ddc_pre_step_mert=ddc_pre_step_mert,
-                        ddcl_pre_audio_feats=ddcl_pre_audio_feats,
-                        device=device,
-                        amp_dtype=amp_dtype,
-                        act_dtype=act_dtype,
-                        static_cache=True,
-                    )
-                    runner = _StaticMemberStepRunner(
-                        mdl,
-                        batch_size=b_cnt,
-                        bucket_len=bucket_len,
-                        device=device,
-                        amp_dtype=amp_dtype,
-                        act_dtype=act_dtype,
-                        aux_dim=ds.aux_dim,
-                        include_motif_v3=include_motif_v3,
-                        cand_slots=cand_slots,
-                        cand_dim=cand_dim,
-                        init_cache=fresh_cache,
-                        use_compile=use_compile_member,
-                    )
-                    per_model_cache[cand_rkey] = runner
-            except Exception as exc:  # noqa: BLE001
-                warnings.warn(
-                    f"CUDAGraph step runner setup failed for {type(mdl).__name__}; "
-                    f"falling back to eager static decoding: {exc}",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
-                runner = None
-
-        if can_fast and runner is None:
-            dyn_cache = _init_member_cache_padded(
-                mdl,
-                ds,
-                mc,
-                batch_size=b_cnt,
-                bucket_len=max_n,
-                valid_pad_t=valid_pad_t[:, :max_n],
-                aux_pad_t=aux_pad_t,
-                pre_audio_ctx=pre_audio_ctx,
-                pre_biaudio_ctx=pre_biaudio_ctx,
-                ddc_pre_step_mert=ddc_pre_step_mert,
-                ddcl_pre_audio_feats=ddcl_pre_audio_feats,
-                device=device,
-                amp_dtype=amp_dtype,
-                act_dtype=act_dtype,
-                static_cache=False,
-            )
-
         member_prepared.append(
             {
                 "model": mdl,
@@ -5832,10 +6369,13 @@ def generate_charts_ensemble_autoregressive_batched(
                 "ds": ds,
                 "mc": mc,
                 "can_fast": can_fast,
-                "runner": runner,
-                "dyn_cache": dyn_cache,
+                "use_ddc_step_mert": use_ddc_step_mert,
+                "use_step_audio": use_step_audio,
+                "proxies": proxies,
                 "aux_key_per_b": aux_key_per_b,
                 "motif_idxs": motif_idxs,
+                "runner": None,
+                "dyn_cache": None,
                 "include_motif_v3": include_motif_v3,
                 "motif_v3_k": motif_v3_k,
                 "cand_slots": cand_slots,
@@ -5855,7 +6395,7 @@ def generate_charts_ensemble_autoregressive_batched(
 
     # Fallback path when any member cannot use incremental freerun caching.
     if not all_use_fast_step:
-        for orig_i in nonempty_orig:
+        for orig_i in real_nonempty:
             results[orig_i] = generate_chart_ensemble_autoregressive(
                 loaded_models,
                 chart_variants_per_chart[orig_i],
@@ -5879,24 +6419,41 @@ def generate_charts_ensemble_autoregressive_batched(
                 meta_stacker=meta_stacker,
                 compile_step=False,
             )
-        return [r if r is not None else np.zeros(0, dtype=np.int64) for r in results]
+        return [
+            r if r is not None else np.zeros(0, dtype=np.int64)
+            for r in results[:real_n_total]
+        ]
 
+    reported_nonfinite_members: set[int] = set()
+    reported_ens_nonfinite = False
     ref_charts = [chart_variants_per_chart[i][0] for i in nonempty_orig]
-    n_steps_arr = np.asarray([ch.n_steps for ch in ref_charts], dtype=np.int64)
-    generated_lists: list[list[int]] = [[] for _ in range(b_cnt)]
-    consec_du_hists: list[list[int]] = [[0] for _ in range(b_cnt)]
-    rngs = [np.random.default_rng(resolved_seeds[i]) for i in nonempty_orig]
+    real_b_cnt = len(real_nonempty)
+    diag_b_idx = max(range(real_b_cnt), key=lambda bi: ref_charts[bi].n_steps)
+    diag_n_steps = int(ref_charts[diag_b_idx].n_steps)
+    diag_member_tops: list[list[int]] = [[] for _ in member_prepared]
+    diag_member_stds: list[list[float]] = [[] for _ in member_prepared]
+    n_steps_arr = np.asarray(
+        [ref_charts[b].n_steps if b < real_b_cnt else 0 for b in range(b_cnt)],
+        dtype=np.int64,
+    )
+    generated_lists: list[list[int]] = [[] for _ in range(real_b_cnt)]
+    consec_du_hists: list[list[int]] = [[0] for _ in range(real_b_cnt)]
+    rngs = [
+        np.random.default_rng(resolved_seeds[nonempty_orig[b]])
+        for b in range(real_b_cnt)
+    ]
     rate_ctrls = [
         _NoteKindRateController.for_difficulty(ch.difficulty)
         if (note_kind_rate_control and not greedy)
         else None
-        for ch in ref_charts
+        for ch in ref_charts[:real_b_cnt]
     ]
     holding_mat = np.zeros((b_cnt, constants.N_PANELS), dtype=np.float32)
-    last_active_mat = np.zeros((b_cnt, constants.N_PANELS), dtype=np.float64)
-    has_active_mat = np.zeros((b_cnt, constants.N_PANELS), dtype=bool)
-    foot_states = [hold_state.FootStanceState() for _ in range(b_cnt)]
+    last_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=np.float64)
+    has_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=bool)
+    foot_states = [hold_state.FootStanceState() for _ in range(real_b_cnt)]
     prev_tok_np = np.full((b_cnt, 1), constants.START_TOKEN_ID, dtype=np.int64)
+    prev_tok_np[real_b_cnt:, 0] = constants.BLANK_TOKEN_ID
 
     # Pre-extract padded per-step metadata arrays for meta_stacker / rate_ctrl.
     db_prev_pad = np.zeros((b_cnt, max_n), dtype=np.float32)
@@ -5904,7 +6461,8 @@ def generate_charts_ensemble_autoregressive_batched(
     beats_pad = np.zeros((b_cnt, max_n), dtype=np.float64)
     times_pad = np.zeros((b_cnt, max_n), dtype=np.float64)
     diff_onehot = np.zeros((b_cnt, len(constants.DIFFICULTY_LABELS)), dtype=np.float32)
-    for b, ch in enumerate(ref_charts):
+    for b in range(real_b_cnt):
+        ch = ref_charts[b]
         ns = ch.n_steps
         db_prev_pad[b, :ns] = ch.delta_beat_prev
         db_next_pad[b, :ns] = ch.delta_beat_next
@@ -5913,6 +6471,23 @@ def generate_charts_ensemble_autoregressive_batched(
         d_idx = meta_stacker_mod.difficulty_to_index(ch.difficulty)
         d_idx = min(max(d_idx, 0), len(constants.DIFFICULTY_LABELS) - 1)
         diff_onehot[b, d_idx] = 1.0
+    inv_log1p_max_beats = 1.0 / float(meta_stacker_mod._LOG1P_MAX_BEATS)
+    db_prev_norm_pad = (
+        np.log1p(np.clip(db_prev_pad, 0.0, float(constants.MAX_DELTA_BEATS)))
+        * inv_log1p_max_beats
+    ).astype(np.float32)
+    db_next_norm_pad = (
+        np.log1p(np.clip(db_next_pad, 0.0, float(constants.MAX_DELTA_BEATS)))
+        * inv_log1p_max_beats
+    ).astype(np.float32)
+    n_steps_real = n_steps_arr[:real_b_cnt]
+    n_steps_denom = np.maximum(1, n_steps_real - 1).astype(np.float32)
+    n_steps_gt1 = n_steps_real > 1
+    cpu_tail_np = np.zeros(
+        (b_cnt, 3 + constants.N_PANELS + len(constants.DIFFICULTY_LABELS)),
+        dtype=np.float32,
+    )
+    cpu_tail_np[:, 3 + constants.N_PANELS :] = diff_onehot
 
     if meta_stacker is not None:
         meta_stacker = meta_stacker.to(device)
@@ -6012,12 +6587,297 @@ def generate_charts_ensemble_autoregressive_batched(
     legal_np = np.ones((b_cnt, constants.N_ARROW_CLASSES), dtype=bool)
     crossed_full_np = np.zeros((b_cnt, constants.N_ARROW_CLASSES), dtype=np.float32)
 
+    fused_runner: _FusedEnsembleStepRunner | None = None
+    used_fused_hit = False
+    member_static_inputs: list[dict[str, Any]] = []
+    aux_dims_by_grp = tuple(int(g["aux_step_np"].shape[-1]) for g in aux_groups)
+    v3_specs_by_grp = tuple(
+        (int(g["cf_np"].shape[2]), int(g["cf_np"].shape[3])) for g in v3_groups
+    )
+
+    if compile_step and device.type == "cuda" and m_cnt > 1:
+        fused_rkey = (
+            b_cnt,
+            bucket_len,
+            tuple(id(m) for m, _ in loaded_models),
+            id(meta_stacker) if meta_stacker is not None else 0,
+            tuple(float(w) for w in weights),
+            str(blend_mode),
+            amp_dtype,
+            aux_dims_by_grp,
+            v3_specs_by_grp,
+            tuple(member_aux_gidx),
+            tuple(member_v3_gidx),
+            bool(compile_step_inductor),
+        )
+        cached_fused = _FUSED_ENSEMBLE_RUNNER_CACHE.get(fused_rkey)
+        if cached_fused is not None:
+            stream_ok = True
+            for mi, mp in enumerate(member_prepared):
+                ms = _prefill_member_gpu_inputs(
+                    mp,
+                    b_cnt=b_cnt,
+                    max_n=max_n,
+                    bucket_len=bucket_len,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                    act_dtype=act_dtype,
+                )
+                fresh_m = _init_member_cache_padded(
+                    ms["model"],
+                    ms["ds"],
+                    ms["mc"],
+                    batch_size=b_cnt,
+                    bucket_len=bucket_len,
+                    valid_pad_t=ms["valid_pad_t"],
+                    aux_pad_t=ms["aux_pad_t"],
+                    pre_audio_ctx=ms["pre_audio_ctx"],
+                    pre_biaudio_ctx=ms["pre_biaudio_ctx"],
+                    ddc_pre_step_mert=ms["ddc_pre_step_mert"],
+                    ddcl_pre_audio_feats=ms["ddcl_pre_audio_feats"],
+                    device=device,
+                    amp_dtype=amp_dtype,
+                    act_dtype=act_dtype,
+                    static_cache=False,
+                )
+                ok_m = _copy_static_song_cache_inputs(
+                    cached_fused.member_caches[mi], fresh_m, batch_size=b_cnt
+                )
+                del fresh_m, ms
+                _trim_cuda_prefill_pool_if_high(device)
+                if not ok_m:
+                    stream_ok = False
+                    break
+            if stream_ok:
+                if cached_fused.meta_hidden_buf is not None:
+                    cached_fused.meta_hidden_buf.zero_()
+                fused_runner = cached_fused
+                used_fused_hit = True
+                _STATIC_STEP_RUNNER_STATS["hits"] += m_cnt
+            else:
+                _FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+                gc.collect()
+                torch.cuda.empty_cache()
+
+        if fused_runner is None:
+            _evict_stale_fused_runners(fused_rkey, loaded_models, device=device)
+            _guard_cuda_vram_headroom(
+                loaded_models, b_cnt=b_cnt, bucket_len=bucket_len, device=device
+            )
+            for mp in member_prepared:
+                member_static_inputs.append(
+                    _prefill_member_gpu_inputs(
+                        mp,
+                        b_cnt=b_cnt,
+                        max_n=max_n,
+                        bucket_len=bucket_len,
+                        device=device,
+                        amp_dtype=amp_dtype,
+                        act_dtype=act_dtype,
+                    )
+                )
+                _trim_cuda_prefill_pool_if_high(device)
+            try:
+                fresh_caches_list = [
+                    _init_member_cache_padded(
+                        ms["model"],
+                        ms["ds"],
+                        ms["mc"],
+                        batch_size=b_cnt,
+                        bucket_len=bucket_len,
+                        valid_pad_t=ms["valid_pad_t"],
+                        aux_pad_t=ms["aux_pad_t"],
+                        pre_audio_ctx=ms["pre_audio_ctx"],
+                        pre_biaudio_ctx=ms["pre_biaudio_ctx"],
+                        ddc_pre_step_mert=ms["ddc_pre_step_mert"],
+                        ddcl_pre_audio_feats=ms["ddcl_pre_audio_feats"],
+                        device=device,
+                        amp_dtype=amp_dtype,
+                        act_dtype=act_dtype,
+                        static_cache=True,
+                    )
+                    for ms in member_static_inputs
+                ]
+                fused_runner = _FusedEnsembleStepRunner(
+                    models_list=[ms["model"] for ms in member_static_inputs],
+                    member_caches=fresh_caches_list,
+                    member_aux_gidx=member_aux_gidx,
+                    member_v3_gidx=member_v3_gidx,
+                    aux_dims_by_grp=aux_dims_by_grp,
+                    v3_specs_by_grp=v3_specs_by_grp,
+                    weights=weights,
+                    blend_mode=blend_mode,
+                    meta_stacker=meta_stacker,
+                    tail_dim=int(cpu_tail_np.shape[1]),
+                    batch_size=b_cnt,
+                    bucket_len=bucket_len,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                    act_dtype=act_dtype,
+                    use_compile=bool(compile_step_inductor),
+                    compile_member_mask=None,
+                )
+                _FUSED_ENSEMBLE_RUNNER_CACHE[fused_rkey] = fused_runner
+                _STATIC_STEP_RUNNER_STATS["captures"] += m_cnt
+                del fresh_caches_list
+                member_static_inputs.clear()
+            except Exception as exc:  # noqa: BLE001
+                warnings.warn(
+                    f"Fused ensemble CUDAGraph setup failed; falling back to per-member runners: {exc}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                _FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+                fused_runner = None
+    else:
+        if compile_step and device.type == "cuda":
+            _evict_stale_fused_runners(None, loaded_models, device=device)
+            _evict_stale_static_runners(
+                loaded_models, b_cnt=b_cnt, bucket_len=bucket_len, device=device
+            )
+            _guard_cuda_vram_headroom(
+                loaded_models, b_cnt=b_cnt, bucket_len=bucket_len, device=device
+            )
+        for mp in member_prepared:
+            member_static_inputs.append(
+                _prefill_member_gpu_inputs(
+                    mp,
+                    b_cnt=b_cnt,
+                    max_n=max_n,
+                    bucket_len=bucket_len,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                    act_dtype=act_dtype,
+                )
+            )
+            _trim_cuda_prefill_pool_if_high(device)
+
+    if fused_runner is None:
+        if compile_step and device.type == "cuda" and m_cnt > 1:
+            _evict_stale_fused_runners(None, loaded_models, device=device)
+            _evict_stale_static_runners(
+                loaded_models, b_cnt=b_cnt, bucket_len=bucket_len, device=device
+            )
+            _guard_cuda_vram_headroom(
+                loaded_models, b_cnt=b_cnt, bucket_len=bucket_len, device=device
+            )
+        for ms, mp in zip(member_static_inputs, member_prepared, strict=True):
+            mdl_m = ms["model"]
+            ds_m = ms["ds"]
+            mc_m = ms["mc"]
+            runner_m: _StaticMemberStepRunner | None = None
+            dyn_cache_m: dict[str, Any] | None = None
+            if compile_step and device.type == "cuda":
+                try:
+                    use_compile_member = True
+                    cand_rkey = (
+                        b_cnt,
+                        bucket_len,
+                        amp_dtype,
+                        ms["include_motif_v3"],
+                        ms["cand_slots"] if ms["include_motif_v3"] else 0,
+                        ms["cand_dim"] if ms["include_motif_v3"] else 0,
+                        use_compile_member,
+                        int(ds_m.context_len),
+                    )
+                    per_model_cache = _STATIC_STEP_RUNNER_CACHE.get(mdl_m)
+                    if per_model_cache is None:
+                        per_model_cache = {}
+                        _STATIC_STEP_RUNNER_CACHE[mdl_m] = per_model_cache
+                    cached_runner = per_model_cache.get(cand_rkey)
+                    if cached_runner is not None:
+                        fresh_inputs = _init_member_cache_padded(
+                            mdl_m,
+                            ds_m,
+                            mc_m,
+                            batch_size=b_cnt,
+                            bucket_len=bucket_len,
+                            valid_pad_t=ms["valid_pad_t"],
+                            aux_pad_t=ms["aux_pad_t"],
+                            pre_audio_ctx=ms["pre_audio_ctx"],
+                            pre_biaudio_ctx=ms["pre_biaudio_ctx"],
+                            ddc_pre_step_mert=ms["ddc_pre_step_mert"],
+                            ddcl_pre_audio_feats=ms["ddcl_pre_audio_feats"],
+                            device=device,
+                            amp_dtype=amp_dtype,
+                            act_dtype=act_dtype,
+                            static_cache=False,
+                        )
+                        if cached_runner.reset_for_song(fresh_inputs):
+                            runner_m = cached_runner
+                            _STATIC_STEP_RUNNER_STATS["hits"] += 1
+                    if runner_m is None:
+                        if any(k != cand_rkey for k in per_model_cache):
+                            per_model_cache.clear()
+                        fresh_cache = _init_member_cache_padded(
+                            mdl_m,
+                            ds_m,
+                            mc_m,
+                            batch_size=b_cnt,
+                            bucket_len=bucket_len,
+                            valid_pad_t=ms["valid_pad_t"],
+                            aux_pad_t=ms["aux_pad_t"],
+                            pre_audio_ctx=ms["pre_audio_ctx"],
+                            pre_biaudio_ctx=ms["pre_biaudio_ctx"],
+                            ddc_pre_step_mert=ms["ddc_pre_step_mert"],
+                            ddcl_pre_audio_feats=ms["ddcl_pre_audio_feats"],
+                            device=device,
+                            amp_dtype=amp_dtype,
+                            act_dtype=act_dtype,
+                            static_cache=True,
+                        )
+                        runner_m = _StaticMemberStepRunner(
+                            mdl_m,
+                            batch_size=b_cnt,
+                            bucket_len=bucket_len,
+                            device=device,
+                            amp_dtype=amp_dtype,
+                            act_dtype=act_dtype,
+                            aux_dim=ds_m.aux_dim,
+                            include_motif_v3=ms["include_motif_v3"],
+                            cand_slots=ms["cand_slots"],
+                            cand_dim=ms["cand_dim"],
+                            init_cache=fresh_cache,
+                            use_compile=use_compile_member,
+                        )
+                        per_model_cache[cand_rkey] = runner_m
+                        _STATIC_STEP_RUNNER_STATS["captures"] += 1
+                except Exception as exc:  # noqa: BLE001
+                    warnings.warn(
+                        f"CUDAGraph step runner setup failed for {type(mdl_m).__name__}; "
+                        f"falling back to eager static decoding: {exc}",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
+                    runner_m = None
+            if runner_m is None:
+                dyn_cache_m = _init_member_cache_padded(
+                    mdl_m,
+                    ds_m,
+                    mc_m,
+                    batch_size=b_cnt,
+                    bucket_len=max_n,
+                    valid_pad_t=ms["valid_pad_t"][:, :max_n],
+                    aux_pad_t=ms["aux_pad_t"],
+                    pre_audio_ctx=ms["pre_audio_ctx"],
+                    pre_biaudio_ctx=ms["pre_biaudio_ctx"],
+                    ddc_pre_step_mert=ms["ddc_pre_step_mert"],
+                    ddcl_pre_audio_feats=ms["ddcl_pre_audio_feats"],
+                    device=device,
+                    amp_dtype=amp_dtype,
+                    act_dtype=act_dtype,
+                    static_cache=False,
+                )
+            mp["runner"] = runner_m
+            mp["dyn_cache"] = dyn_cache_m
+
+    member_static_inputs.clear()
     for t in range(max_n):
         active_mask = t < n_steps_arr
+        is_last_arr = np.asarray(n_steps_arr - 1 == t, dtype=bool)
         prev_tok_step_np = np.where(
             active_mask[:, None], prev_tok_np, constants.BLANK_TOKEN_ID
         )
-        prev_tok_t = torch.from_numpy(prev_tok_step_np).to(device, non_blocking=True)
 
         rec_feats_b = (
             [
@@ -6026,7 +6886,7 @@ def generate_charts_ensemble_autoregressive_batched(
                 )
                 if active_mask[b]
                 else None
-                for b in range(b_cnt)
+                for b in range(real_b_cnt)
             ]
             if need_any_rec
             else None
@@ -6036,13 +6896,13 @@ def generate_charts_ensemble_autoregressive_batched(
                 hold_state.foot_stance_features(foot_states[b])
                 if active_mask[b]
                 else None
-                for b in range(b_cnt)
+                for b in range(real_b_cnt)
             ]
             if need_any_foot
             else None
         )
 
-        aux_t_by_grp: list[torch.Tensor] = []
+        aux_np_by_grp: list[np.ndarray] = []
         for grp in aux_groups:
             aux_step_np = grp["aux_step_np"]
             aux_bases_b = grp["aux_bases_b"]
@@ -6053,7 +6913,7 @@ def generate_charts_ensemble_autoregressive_batched(
             m_idxs = grp["motif_idxs"]
             mot_sim = grp["motif_min_sim"]
             mot_ver = grp["motif_version"]
-            for b in range(b_cnt):
+            for b in range(real_b_cnt):
                 if not active_mask[b]:
                     aux_step_np[b, 0].fill(0.0)
                     continue
@@ -6079,13 +6939,9 @@ def generate_charts_ensemble_autoregressive_batched(
                     ff = foot_feats_b[b]
                     assert ff is not None
                     row[foot_sl[0] : foot_sl[1]] = ff
-            aux_t_by_grp.append(
-                torch.from_numpy(aux_step_np).to(
-                    device=device, dtype=act_dtype, non_blocking=True
-                )
-            )
+            aux_np_by_grp.append(aux_step_np)
 
-        v3_t_by_grp: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+        v3_np_by_grp: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
         for grp in v3_groups:
             cf_np = grp["cf_np"]
             ct_np = grp["ct_np"]
@@ -6094,8 +6950,8 @@ def generate_charts_ensemble_autoregressive_batched(
             mot_sim = grp["motif_min_sim"]
             use_pc = grp["use_prev_cont"]
             use_rc = grp["use_rhythm_context"]
-            cv_np.fill(False)
-            for b in range(b_cnt):
+            cv_np[:real_b_cnt].fill(False)
+            for b in range(real_b_cnt):
                 if not active_mask[b]:
                     continue
                 m_idx = m_idxs[b]
@@ -6112,51 +6968,10 @@ def generate_charts_ensemble_autoregressive_batched(
                             consec_du=consec_du_hists[b],
                         )
                     )
-            v3_t_by_grp.append(
-                (
-                    torch.from_numpy(cf_np).to(
-                        device=device, dtype=act_dtype, non_blocking=True
-                    ),
-                    torch.from_numpy(ct_np).to(device, non_blocking=True),
-                    torch.from_numpy(cv_np).to(device, non_blocking=True),
-                )
-            )
+            v3_np_by_grp.append((cf_np, ct_np, cv_np))
 
-        for mi, mp in enumerate(member_prepared):
-            aux_t = aux_t_by_grp[member_aux_gidx[mi]]
-            vg_idx = member_v3_gidx[mi]
-            if vg_idx is not None:
-                cf_t, ct_t, cv_t = v3_t_by_grp[vg_idx]
-            else:
-                cf_t = ct_t = cv_t = None
-
-            runner = mp["runner"]
-            if runner is not None:
-                step_l = runner.run_step(
-                    t, prev_tok_t, aux_t, cf_t=cf_t, ct_t=ct_t, cv_t=cv_t
-                )
-            else:
-                dyn_c = mp["dyn_cache"]
-                assert dyn_c is not None
-                skw: dict[str, Any] = {"step_idx": t}
-                if cf_t is not None:
-                    skw["motif_cand_feats"] = cf_t
-                    skw["motif_cand_targets"] = ct_t
-                    skw["motif_cand_valid"] = cv_t
-                with runtime.autocast_context(device, amp_dtype):
-                    out, next_c = cast(Any, mp["model"]).forward_step(
-                        prev_tok_t, aux_t, dyn_c, **skw
-                    )
-                mp["dyn_cache"] = next_c
-                out_l = out["logits"]
-                step_l = out_l[:, -1] if out_l.ndim == 3 else out_l
-            logits_stack[:, mi, :].copy_(
-                step_l if step_l.dtype == torch.float32 else step_l.float()
-            )
-
-        is_last_arr = np.asarray(n_steps_arr - 1 == t, dtype=bool)
         if need_legal_mask or need_crossed_mask:
-            for b in range(b_cnt):
+            for b in range(real_b_cnt):
                 if not active_mask[b]:
                     if need_legal_mask:
                         legal_np[b].fill(True)
@@ -6175,38 +6990,199 @@ def generate_charts_ensemble_autoregressive_batched(
                         float(times_pad[b, t]),
                     )
 
-        if meta_stacker is not None:
-            progress_arr = np.where(
-                n_steps_arr > 1,
-                float(t) / np.maximum(1, n_steps_arr - 1),
-                0.0,
-            ).astype(np.float32)
-            ens_logits_t, meta_hidden = meta_stacker.refine_step_logits_batched(
-                logits_stack,
-                weights=weights,
-                holding=holding_mat,
-                is_last_step=is_last_arr,
-                progress=progress_arr,
-                delta_beat_prev=db_prev_pad[:, t],
-                delta_beat_next=db_next_pad[:, t],
-                diff_onehot=diff_onehot,
-                foot_states=foot_states,
-                step_beats=beats_pad[:, t],
-                step_times_sec=times_pad[:, t],
-                hidden=meta_hidden,
-                precomputed_legal_np=legal_np,
-                precomputed_crossed_np=crossed_full_np,
+        if fused_runner is not None:
+            if meta_stacker is not None:
+                cpu_tail_np[:real_b_cnt, 0] = np.where(
+                    n_steps_gt1, float(t) / n_steps_denom, 0.0
+                )
+                cpu_tail_np[:, 1] = db_prev_norm_pad[:, t]
+                cpu_tail_np[:, 2] = db_next_norm_pad[:, t]
+                cpu_tail_np[:real_b_cnt, 3 : 3 + constants.N_PANELS] = holding_mat[
+                    :real_b_cnt
+                ]
+            ens_logits_t = fused_runner.run_step(
+                t,
+                prev_tok_step_np,
+                aux_np_by_grp,
+                v3_np_by_grp,
+                legal_np=legal_np,
+                crossed_np=crossed_full_np,
+                tail_np=cpu_tail_np,
             )
-        elif blend_mode == "logits":
-            ens_logits_t = torch.sum(logits_stack * weights_t, dim=1)
+            diag_logits_src = fused_runner.logits_stack
         else:
-            probs_m = torch.softmax(logits_stack, dim=-1)
-            blended_p = torch.sum(probs_m * weights_t, dim=1).clamp(min=1e-12)
-            ens_logits_t = torch.log(blended_p)
+            prev_tok_t = torch.from_numpy(prev_tok_step_np).to(device)
+            aux_t_by_grp = [
+                torch.from_numpy(arr).to(device=device, dtype=act_dtype)
+                for arr in aux_np_by_grp
+            ]
+            v3_t_by_grp = [
+                (
+                    torch.from_numpy(cf_arr).to(device=device, dtype=act_dtype),
+                    torch.from_numpy(ct_arr).to(device),
+                    torch.from_numpy(cv_arr).to(device),
+                )
+                for cf_arr, ct_arr, cv_arr in v3_np_by_grp
+            ]
+
+            for mi, mp in enumerate(member_prepared):
+                aux_t = aux_t_by_grp[member_aux_gidx[mi]]
+                vg_idx = member_v3_gidx[mi]
+                if vg_idx is not None:
+                    cf_t, ct_t, cv_t = v3_t_by_grp[vg_idx]
+                else:
+                    cf_t = ct_t = cv_t = None
+
+                runner = mp["runner"]
+                if runner is not None:
+                    step_l = runner.run_step(
+                        t, prev_tok_t, aux_t, cf_t=cf_t, ct_t=ct_t, cv_t=cv_t
+                    )
+                else:
+                    dyn_c = mp["dyn_cache"]
+                    assert dyn_c is not None
+                    skw: dict[str, Any] = {"step_idx": t}
+                    if cf_t is not None:
+                        skw["motif_cand_feats"] = cf_t
+                        skw["motif_cand_targets"] = ct_t
+                        skw["motif_cand_valid"] = cv_t
+                    with runtime.autocast_context(device, amp_dtype):
+                        out, next_c = cast(Any, mp["model"]).forward_step(
+                            prev_tok_t, aux_t, dyn_c, **skw
+                        )
+                    mp["dyn_cache"] = next_c
+                    out_l = out["logits"]
+                    step_l = out_l[:, -1] if out_l.ndim == 3 else out_l
+                logits_stack[:, mi, :].copy_(
+                    step_l if step_l.dtype == torch.float32 else step_l.float()
+                )
+
+            if meta_stacker is not None:
+                progress_arr = np.where(
+                    n_steps_arr > 1,
+                    float(t) / np.maximum(1, n_steps_arr - 1),
+                    0.0,
+                ).astype(np.float32)
+                cpu_tail_np[:real_b_cnt, 0] = np.where(
+                    n_steps_gt1, float(t) / n_steps_denom, 0.0
+                )
+                cpu_tail_np[:, 1] = db_prev_norm_pad[:, t]
+                cpu_tail_np[:, 2] = db_next_norm_pad[:, t]
+                cpu_tail_np[:real_b_cnt, 3 : 3 + constants.N_PANELS] = holding_mat[
+                    :real_b_cnt
+                ]
+                ens_logits_t, meta_hidden = meta_stacker.refine_step_logits_batched(
+                    logits_stack,
+                    weights=weights,
+                    holding=holding_mat,
+                    is_last_step=is_last_arr,
+                    progress=progress_arr,
+                    delta_beat_prev=db_prev_pad[:, t],
+                    delta_beat_next=db_next_pad[:, t],
+                    diff_onehot=diff_onehot,
+                    foot_states=foot_states,
+                    step_beats=beats_pad[:, t],
+                    step_times_sec=times_pad[:, t],
+                    hidden=meta_hidden,
+                    precomputed_legal_np=legal_np,
+                    precomputed_crossed_np=crossed_full_np,
+                    precomputed_tail_np=cpu_tail_np,
+                )
+            elif blend_mode == "logits":
+                ens_logits_t = torch.sum(logits_stack * weights_t, dim=1)
+            else:
+                probs_m = torch.softmax(logits_stack, dim=-1)
+                blended_p = torch.sum(probs_m * weights_t, dim=1).clamp(min=1e-12)
+                ens_logits_t = torch.log(blended_p)
+            diag_logits_src = logits_stack
+
+        if t % 64 == 0 and t < diag_n_steps:
+            diag_row = diag_logits_src[diag_b_idx]
+            tops_row = diag_row.argmax(dim=-1).tolist()
+            stds_row = diag_row.std(dim=-1).tolist()
+            for mi_d, (top_v, std_v) in enumerate(zip(tops_row, stds_row, strict=True)):
+                diag_member_tops[mi_d].append(int(top_v))
+                diag_member_stds[mi_d].append(float(std_v))
 
         ens_logits_np = ens_logits_t.float().detach().cpu().numpy()
+        if not np.isfinite(ens_logits_np[:real_b_cnt]).all():
+            if not reported_ens_nonfinite:
+                reported_ens_nonfinite = True
+                _STATIC_STEP_RUNNER_STATS["nonfinite_events"] += 1
+                print(
+                    f"[NUMERICAL WARNING] non-finite ens_logits_t "
+                    f"(meta_stacker={meta_stacker is not None}) at t={t} "
+                    f"(B={b_cnt}, L={bucket_len})",
+                    flush=True,
+                )
+                bad_rows = [
+                    b
+                    for b in range(real_b_cnt)
+                    if not np.isfinite(ens_logits_np[b]).all()
+                ]
+                tail_ok = bool(np.isfinite(cpu_tail_np[:real_b_cnt]).all())
+                crossed_ok = bool(np.isfinite(crossed_full_np[:real_b_cnt]).all())
+                logits_ok = bool(
+                    torch.isfinite(diag_logits_src[:real_b_cnt]).all().item()
+                )
+                hid_ok = (
+                    bool(torch.isfinite(fused_runner.meta_hidden_buf).all().item())
+                    if (
+                        fused_runner is not None
+                        and fused_runner.meta_hidden_buf is not None
+                    )
+                    else True
+                )
+                eager_ok: bool | None = None
+                if (
+                    meta_stacker is not None
+                    and fused_runner is not None
+                    and meta_stacker._gpu_weights_t is not None
+                    and meta_stacker._gpu_note_kind_onehot is not None
+                    and meta_stacker._gpu_active_panel_frac is not None
+                    and meta_stacker._gpu_rank_norm is not None
+                    and fused_runner.legal_buf is not None
+                    and fused_runner.crossed_buf is not None
+                    and fused_runner.tail_buf is not None
+                    and fused_runner.meta_hidden_buf is not None
+                ):
+                    eager_out, _ = meta_stacker._refine_step_logits_from_gpu_inputs(
+                        fused_runner.logits_stack,
+                        w_t=meta_stacker._gpu_weights_t,
+                        nk_onehot=meta_stacker._gpu_note_kind_onehot,
+                        act_frac=meta_stacker._gpu_active_panel_frac,
+                        rank_norm=meta_stacker._gpu_rank_norm,
+                        legal_t=fused_runner.legal_buf,
+                        crossed_full=fused_runner.crossed_buf,
+                        cpu_tail_t=fused_runner.tail_buf,
+                        hidden_t=torch.zeros_like(fused_runner.meta_hidden_buf),
+                    )
+                    eager_ok = bool(torch.isfinite(eager_out[:real_b_cnt]).all().item())
+                print(
+                    f"[NUMERICAL DIAG] bad_rows={bad_rows} tail_ok={tail_ok} "
+                    f"crossed_ok={crossed_ok} logits_ok={logits_ok} hid_ok={hid_ok} "
+                    f"eager_ok={eager_ok} hit={used_fused_hit} "
+                    f"compile={bool(compile_step_inductor)}",
+                    flush=True,
+                )
+            for mi_chk, mp_chk in enumerate(member_prepared):
+                if mi_chk in reported_nonfinite_members:
+                    continue
+                if not torch.isfinite(diag_logits_src[:, mi_chk, :]).all():
+                    reported_nonfinite_members.add(mi_chk)
+                    mode_tag = (
+                        "fused"
+                        if fused_runner is not None
+                        else ("graph" if mp_chk["runner"] is not None else "dyn")
+                    )
+                    print(
+                        f"[NUMERICAL WARNING] non-finite logits from member {mi_chk} "
+                        f"({type(mp_chk['model']).__name__}) at t={t} "
+                        f"(B={b_cnt}, L={bucket_len}, mode={mode_tag})",
+                        flush=True,
+                    )
 
-        for b in range(b_cnt):
+        for b in range(real_b_cnt):
             if not active_mask[b]:
                 continue
             ch = ref_charts[b]
@@ -6266,9 +7242,29 @@ def generate_charts_ensemble_autoregressive_batched(
                 float(ch.times_sec[t]),
             )
 
-    for b, orig_i in enumerate(nonempty_orig):
+    for b, orig_i in enumerate(real_nonempty):
         results[orig_i] = np.asarray(generated_lists[b], dtype=np.int64)
-    return [r if r is not None else np.zeros(0, dtype=np.int64) for r in results]
+    for orig_i in real_nonempty:
+        cand_codes = results[orig_i]
+        if cand_codes is None or cand_codes.size < 50:
+            continue
+        uniq_n = int(np.unique(cand_codes).size)
+        run_n = _max_identical_run(cand_codes)
+        if uniq_n <= 2 or run_n >= 40:
+            _log_ensemble_collapse_diagnostic(
+                codes=cand_codes,
+                max_run=run_n,
+                ens_nonfinite=reported_ens_nonfinite,
+                member_prepared=member_prepared,
+                diag_member_tops=diag_member_tops,
+                diag_member_stds=diag_member_stds,
+                fused=(fused_runner is not None),
+            )
+            break
+    return [
+        r if r is not None else np.zeros(0, dtype=np.int64)
+        for r in results[:real_n_total]
+    ]
 
 
 @torch.inference_mode()
@@ -6505,6 +7501,7 @@ def _prepare_freerun_chart_state(
     cand_slots: int,
     cand_dim: int,
     seed: int,
+    exact_seed: int | None = None,
     note_kind_rate_control: bool = False,
 ) -> _FreeRunChartState:
     """Build per-chart non-autoregressive caches and initial causal AR state."""
@@ -6554,7 +7551,9 @@ def _prepare_freerun_chart_state(
         has_active=np.zeros((constants.N_PANELS,), dtype=bool),
         foot_state=hold_state.FootStanceState(),
         generated=[],
-        rng=np.random.default_rng(int(seed) + orig_idx),
+        rng=np.random.default_rng(
+            int(exact_seed) if exact_seed is not None else (int(seed) + orig_idx)
+        ),
         aux_hist=np.zeros((n, ds.aux_dim), dtype=np.float32),
         cand_feats_hist=(
             np.zeros((n, cand_slots, cand_dim), dtype=np.float32)
@@ -7513,6 +8512,7 @@ def generate_charts_autoregressive_batched(
     hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    seeds: Sequence[int] | None = None,
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
@@ -7563,6 +8563,10 @@ def generate_charts_autoregressive_batched(
     results: list[np.ndarray | None] = [None] * len(charts)
     if not charts:
         return []
+    if seeds is not None and len(seeds) != len(charts):
+        raise ValueError(
+            f"seeds length ({len(seeds)}) must match charts ({len(charts)})"
+        )
 
     amp_dtype = _resolve_eval_amp_dtype(device, precision)
     use_ddc_step_mert = bool(
@@ -7596,6 +8600,7 @@ def generate_charts_autoregressive_batched(
                 cand_slots=cand_slots,
                 cand_dim=cand_dim,
                 seed=seed,
+                exact_seed=int(seeds[orig_idx]) if seeds is not None else None,
                 note_kind_rate_control=(note_kind_rate_control and not greedy),
             )
         )

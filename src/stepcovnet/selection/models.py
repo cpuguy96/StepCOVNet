@@ -3245,6 +3245,8 @@ class _FiLMTransformerBlock(nn.Module):
                     diagonal=1,
                 ).view(1, 1, pos_len, pos_len)
             if not torch.compiler.is_compiling():
+                if len(self._pos_cache) >= 2:
+                    self._pos_cache.clear()
                 self._pos_cache[cache_key] = (buckets, causal_mask)
         else:
             buckets, causal_mask = cached
@@ -3592,6 +3594,8 @@ class _CrossAttentionBlock(nn.Module):
                     max_distance=self.max_distance,
                 )
                 if not torch.compiler.is_compiling():
+                    if len(self._pos_cache) >= 2:
+                        self._pos_cache.clear()
                     self._pos_cache[cache_key] = buckets
             bias = self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
             if memory_mask is not None:

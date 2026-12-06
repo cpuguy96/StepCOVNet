@@ -941,6 +941,55 @@ class GeneratorEndToEndTest(unittest.TestCase):
             np.testing.assert_allclose(pack_ens[idx][0], ref_t)
             np.testing.assert_array_equal(pack_ens[idx][1], ref_c)
 
+        # Verify explicit beat_grids, explicit seeds, and max_batch_size=2 chunking match serial
+        grid_alt = beat_tracking.BeatGrid(
+            beat_times=np.arange(16, dtype=np.float64) * 0.4,
+            downbeat_times=np.arange(0, 16, 4, dtype=np.float64) * 0.4,
+            bpm=150.0,
+            tracker="fake",
+        )
+        multi_specs = [
+            (fake_onsets, "easy", 3, 1.0),
+            (fake_onsets, "challenge", 10, 2.0),
+            (fake_onsets, "hard", 8, 1.5),
+        ]
+        multi_grids = [grid, grid_alt, grid]
+        multi_seeds = [101, 202, 303]
+        for target_model, pre_arg in [(wrapper, preloaded), (ens, None)]:
+            chunked = generator.decode_pack_arrows_for_onsets(
+                multi_specs,
+                arrow_model=target_model,
+                audio_path="dummy.ogg",
+                bpm=120,
+                beat_grid=grid,
+                beat_grids=multi_grids,
+                preloaded_audio=pre_arg,
+                selection_greedy=False,
+                selection_temperature=0.9,
+                selection_doublestep_penalty=3.0,
+                seeds=multi_seeds,
+                max_batch_size=2,
+            )
+            self.assertEqual(len(chunked), 3)
+            for idx, (onsets_i, diff_i, meter_i, dens_i) in enumerate(multi_specs):
+                ref_t, ref_c = generator.decode_arrows_for_onsets(
+                    onsets_i,
+                    arrow_model=target_model,
+                    audio_path="dummy.ogg",
+                    bpm=int(round(multi_grids[idx].bpm)),
+                    beat_grid=multi_grids[idx],
+                    difficulty=diff_i,
+                    meter=meter_i,
+                    target_density=dens_i,
+                    preloaded_audio=pre_arg,
+                    selection_greedy=False,
+                    selection_temperature=0.9,
+                    selection_doublestep_penalty=3.0,
+                    seed=multi_seeds[idx],
+                )
+                np.testing.assert_allclose(chunked[idx][0], ref_t)
+                np.testing.assert_array_equal(chunked[idx][1], ref_c)
+
 
 if __name__ == "__main__":
     unittest.main()

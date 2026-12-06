@@ -502,15 +502,27 @@ def compute_causal_motif_index(
     )
 
 
+_INV_LOG1P_256 = 1.0 / math.log1p(256.0)
+
+
 def _scale_sim(sim: float, min_sim: float) -> float:
-    denom = max(1.0 - float(min_sim), 1e-6)
-    return float(np.clip((float(sim) - float(min_sim)) / denom, 0.0, 1.0))
+    denom = 1.0 - float(min_sim)
+    if denom < 1e-6:
+        denom = 1e-6
+    val = (float(sim) - float(min_sim)) / denom
+    if val <= 0.0:
+        return 0.0
+    if val >= 1.0:
+        return 1.0
+    return val
 
 
 def _scale_lag(beat_lag: float) -> float:
-    return float(
-        np.clip(np.log1p(max(0.0, float(beat_lag))) / np.log1p(256.0), 0.0, 1.0)
-    )
+    lag = float(beat_lag)
+    if lag <= 0.0:
+        return 0.0
+    val = math.log1p(lag) * _INV_LOG1P_256
+    return 1.0 if val >= 1.0 else val
 
 
 def _candidate_tables(

@@ -133,6 +133,37 @@ def compute_causal_hold_states(codes: np.ndarray) -> np.ndarray:
     return states
 
 
+def _build_valid_action_mask_lut() -> np.ndarray:
+    """Precompute a read-only ``(16, 2, 2, 256)`` hold-state validity mask LUT."""
+    lut = np.ones((16, 2, 2, constants.N_ARROW_CLASSES), dtype=bool)
+    digits = constants.ARROW_TO_DIGITS  # (256, 4)
+    for hold_bits in range(16):
+        h = [(hold_bits >> col) & 1 for col in range(constants.N_PANELS)]
+        for last_i, is_last_step in enumerate((False, True)):
+            base = np.ones((constants.N_ARROW_CLASSES,), dtype=bool)
+            for col in range(constants.N_PANELS):
+                col_d = digits[:, col]
+                if h[col]:
+                    base &= (
+                        (col_d == 3) if is_last_step else ((col_d == 0) | (col_d == 3))
+                    )
+                else:
+                    base &= (
+                        ((col_d == 0) | (col_d == 1))
+                        if is_last_step
+                        else ((col_d == 0) | (col_d == 1) | (col_d == 2))
+                    )
+            lut[hold_bits, last_i, 1] = base
+            non_empty = base.copy()
+            non_empty[0] = False
+            lut[hold_bits, last_i, 0] = non_empty if np.any(non_empty) else base
+    lut.setflags(write=False)
+    return lut
+
+
+_VALID_ACTION_MASK_LUT = _build_valid_action_mask_lut()
+
+
 def valid_action_mask(
     holding: np.ndarray,
     *,
@@ -159,26 +190,15 @@ def valid_action_mask(
         Boolean array of shape ``(256,)`` where ``True`` marks legal classes.
     """
     h = np.asarray(holding, dtype=np.float32).reshape(constants.N_PANELS) > 0.5
-    digits = constants.ARROW_TO_DIGITS  # (256, 4)
-    mask = np.ones((constants.N_ARROW_CLASSES,), dtype=bool)
-    for col in range(constants.N_PANELS):
-        col_d = digits[:, col]
-        if h[col]:
-            if is_last_step:
-                mask &= col_d == 3
-            else:
-                mask &= (col_d == 0) | (col_d == 3)
-        else:
-            if is_last_step:
-                mask &= (col_d == 0) | (col_d == 1)
-            else:
-                mask &= (col_d == 0) | (col_d == 1) | (col_d == 2)
-    if not allow_empty:
-        non_empty = mask.copy()
-        non_empty[0] = False
-        if np.any(non_empty):
-            mask = non_empty
-    return mask
+    hold_bits = (
+        int(bool(h[0]))
+        | (int(bool(h[1])) << 1)
+        | (int(bool(h[2])) << 2)
+        | (int(bool(h[3])) << 3)
+    )
+    return _VALID_ACTION_MASK_LUT[
+        hold_bits, int(bool(is_last_step)), int(bool(allow_empty))
+    ].copy()
 
 
 def update_hold_state(holding: np.ndarray, arrow_code: int) -> np.ndarray:

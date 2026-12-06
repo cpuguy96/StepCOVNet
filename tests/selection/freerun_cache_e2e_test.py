@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 import warnings
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import torch
@@ -1194,6 +1195,331 @@ class FreerunCacheE2ETest(unittest.TestCase):
                     mir_logits, mir_st, penalty=3.0
                 )
                 np.testing.assert_allclose(mir_out[a_perm], orig_out, atol=1e-6)
+
+    def test_evict_stale_static_runners_keeps_only_active_shape(self) -> None:
+        """_evict_stale_static_runners keeps only the active `(b_cnt, bucket_len)` entry."""
+        mdl = torch.nn.Linear(4, 4)
+        exp = config.SelectionExperimentConfig(
+            dataset=_make_ds_cfg(16),
+            model=_make_model_cfg(constants.MODEL_TYPE_ITGPT),
+            run=config.SelectionRunConfig(),
+        )
+        key_old_b8 = (8, 1024, torch.bfloat16, True, 4, 8, True, 16)
+        key_old_b16 = (16, 1024, torch.bfloat16, True, 4, 8, True, 16)
+        key_active = (16, 2048, torch.bfloat16, True, 4, 8, True, 16)
+        try:
+            evaluation._STATIC_STEP_RUNNER_CACHE[mdl] = {
+                key_old_b8: Any,  # type: ignore[dict-item]
+                key_old_b16: Any,  # type: ignore[dict-item]
+                key_active: Any,  # type: ignore[dict-item]
+            }
+            evicted = evaluation._evict_stale_static_runners(
+                [(mdl, exp)],
+                b_cnt=16,
+                bucket_len=2048,
+                device=torch.device("cpu"),
+            )
+            self.assertEqual(evicted, 2)
+            self.assertEqual(
+                list(evaluation._STATIC_STEP_RUNNER_CACHE[mdl].keys()), [key_active]
+            )
+        finally:
+            evaluation._STATIC_STEP_RUNNER_CACHE.pop(mdl, None)
+
+    def test_guard_cuda_vram_headroom_and_reset_static_mutable_state(self) -> None:
+        """_guard_cuda_vram_headroom evicts on low VRAM; _reset_static_mutable_state scrubs cache."""
+        mdl = torch.nn.Linear(4, 4)
+        exp = config.SelectionExperimentConfig(
+            dataset=_make_ds_cfg(16),
+            model=_make_model_cfg(constants.MODEL_TYPE_ITGPT),
+            run=config.SelectionRunConfig(),
+        )
+        key_stale = (16, 1024, torch.bfloat16, True, 4, 8, True, 16)
+        flushes_before = evaluation.get_static_step_runner_stats()["vram_guard_flushes"]
+        try:
+            evaluation._STATIC_STEP_RUNNER_CACHE[mdl] = {key_stale: Any}  # type: ignore[dict-item]
+            with mock.patch.object(
+                evaluation,
+                "_cuda_vram_snapshot",
+                return_value=(3.5, 6.0, 2.59, 8.59),
+            ):
+                triggered = evaluation._guard_cuda_vram_headroom(
+                    [(mdl, exp)], b_cnt=16, bucket_len=2048, device=torch.device("cuda")
+                )
+            self.assertFalse(triggered)
+            self.assertIn(key_stale, evaluation._STATIC_STEP_RUNNER_CACHE[mdl])
+
+            with mock.patch.object(
+                evaluation,
+                "_cuda_vram_snapshot",
+                side_effect=[(5.2, 7.8, 0.70, 8.59), (4.0, 4.5, 4.09, 8.59)],
+            ):
+                triggered = evaluation._guard_cuda_vram_headroom(
+                    [(mdl, exp)], b_cnt=16, bucket_len=2048, device=torch.device("cuda")
+                )
+            self.assertTrue(triggered)
+            self.assertEqual(evaluation._STATIC_STEP_RUNNER_CACHE[mdl], {})
+            self.assertEqual(
+                evaluation.get_static_step_runner_stats()["vram_guard_flushes"],
+                flushes_before + 1,
+            )
+        finally:
+            evaluation._STATIC_STEP_RUNNER_CACHE.pop(mdl, None)
+
+        ph = torch.ones((1, 4, 8), dtype=torch.float32)
+        pc = torch.full((1, 4, 8), 2.0, dtype=torch.float32)
+        dst_cache: dict[str, Any] = {
+            "prefill_snapshot": {"lstm": (ph, pc)},
+            "lstm_hidden": (
+                torch.zeros((1, 8, 8), dtype=torch.float32),
+                torch.zeros((1, 8, 8), dtype=torch.float32),
+            ),
+            "layer_states": [{"state": torch.ones((2, 4), dtype=torch.float32)}],
+            "attn_kv_caches": [
+                {
+                    "k": torch.ones((2, 1, 4, 4)),
+                    "v": torch.ones((2, 1, 4, 4)),
+                    "step_of_slot": torch.tensor([0, 1, -1, -1], dtype=torch.long),
+                }
+            ],
+            "memory_state": {
+                "prev_h": torch.ones((2, 4)),
+                "arrow_buf": torch.ones((2, 4)),
+            },
+        }
+        evaluation._reset_static_mutable_state(dst_cache, batch_size=2)
+        torch.testing.assert_close(dst_cache["lstm_hidden"][0], ph.repeat(1, 2, 1))
+        torch.testing.assert_close(dst_cache["lstm_hidden"][1], pc.repeat(1, 2, 1))
+        self.assertEqual(float(dst_cache["layer_states"][0]["state"].abs().sum()), 0.0)
+        self.assertEqual(float(dst_cache["attn_kv_caches"][0]["k"].abs().sum()), 0.0)
+        self.assertEqual(
+            dst_cache["attn_kv_caches"][0]["step_of_slot"].tolist(), [-1, -1, -1, -1]
+        )
+        self.assertEqual(float(dst_cache["memory_state"]["prev_h"].abs().sum()), 0.0)
+        self.assertEqual(float(dst_cache["memory_state"]["arrow_buf"].abs().sum()), 0.0)
+
+    def test_pos_cache_is_bounded_across_distinct_lengths(self) -> None:
+        """Attention _pos_cache stays bounded (<= 2) across varying sequence lengths."""
+        film_blk = models._FiLMTransformerBlock(
+            d_model=16, n_heads=2, dropout=0.0, is_causal=False, use_film=False
+        ).eval()
+        cross_blk = models._CrossAttentionBlock(
+            d_model=16, n_heads=2, dropout=0.0, use_rel_pos_bias=True
+        ).eval()
+        for seq_len in (8, 12, 16, 20):
+            x = torch.zeros((1, seq_len, 16), dtype=torch.float32)
+            film_blk(x)
+            cross_blk(x, x)
+            self.assertLessEqual(len(film_blk._pos_cache), 2)
+            self.assertLessEqual(len(cross_blk._pos_cache), 2)
+
+    def test_valid_action_mask_lut_matches_reference(self) -> None:
+        """O(1) valid_action_mask LUT matches per-panel StepMania hold validity rules."""
+        digits = constants.ARROW_TO_DIGITS
+        for hold_bits in range(16):
+            holding = np.array(
+                [(hold_bits >> col) & 1 for col in range(constants.N_PANELS)],
+                dtype=np.float32,
+            )
+            for is_last_step in (False, True):
+                for allow_empty in (False, True):
+                    expected = np.ones((constants.N_ARROW_CLASSES,), dtype=bool)
+                    for col in range(constants.N_PANELS):
+                        col_d = digits[:, col]
+                        if holding[col] > 0.5:
+                            expected &= (
+                                (col_d == 3)
+                                if is_last_step
+                                else ((col_d == 0) | (col_d == 3))
+                            )
+                        else:
+                            expected &= (
+                                ((col_d == 0) | (col_d == 1))
+                                if is_last_step
+                                else ((col_d == 0) | (col_d == 1) | (col_d == 2))
+                            )
+                    if not allow_empty:
+                        ne = expected.copy()
+                        ne[0] = False
+                        if np.any(ne):
+                            expected = ne
+                    actual = hold_state.valid_action_mask(
+                        holding, is_last_step=is_last_step, allow_empty=allow_empty
+                    )
+                    np.testing.assert_array_equal(actual, expected)
+
+    def test_fused_ensemble_step_runner_matches_unfused_on_cuda(self) -> None:
+        """Single fused CUDAGraph ensemble runner matches unfused CUDA parity & reuses hits."""
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA not available")
+        cuda = torch.device("cuda")
+        fams = (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_K4_DDCL)
+        members_cpu = [
+            _build_model_and_exp(mt, context_len=12, seed=910 + i)
+            for i, mt in enumerate(fams)
+        ]
+        members = [(m.to(cuda).eval(), exp) for m, exp in members_cpu]
+        torch.manual_seed(777)
+        ms = (
+            meta_stacker.CausalEnsembleMetaStacker(
+                n_models=len(members),
+                top_k=16,
+                seq_dim=16,
+                model_families=fams,
+                weights=(0.5, 0.5),
+            )
+            .to(cuda)
+            .eval()
+        )
+        c1 = _make_synthetic_chart(12, seed=5100, song_key="fused/a")
+        c2 = _make_synthetic_chart(14, seed=5101, song_key="fused/b")
+        try:
+            evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+            unfused_1 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c1, c1]],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=False,
+            )
+            caps_before = evaluation.get_static_step_runner_stats()["captures"]
+            hits_before = evaluation.get_static_step_runner_stats()["hits"]
+            fused_1 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c1, c1]],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            caps_after = evaluation.get_static_step_runner_stats()["captures"]
+            self.assertGreaterEqual(caps_after - caps_before, 2)
+            _assert_freerun_parity(
+                fused_1[0],
+                unfused_1[0],
+                model_type=constants.MODEL_TYPE_ITGPT,
+                err_msg="fused vs unfused CUDAGraph parity mismatch on song 1",
+            )
+            fused_2 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c2, c2]],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            unfused_2 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c2, c2]],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=False,
+            )
+            hits_after = evaluation.get_static_step_runner_stats()["hits"]
+            self.assertGreaterEqual(hits_after - hits_before, 2)
+            _assert_freerun_parity(
+                fused_2[0],
+                unfused_2[0],
+                model_type=constants.MODEL_TYPE_ITGPT,
+                err_msg="fused reset_for_song parity mismatch on song 2",
+            )
+            # Capture B=32 (from 17 charts), then reuse warm B=32 on B_raw=3 without re-capturing.
+            fused_b32 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c1, c1] for _ in range(17)],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            self.assertEqual(len(fused_b32), 17)
+            caps_mid = evaluation.get_static_step_runner_stats()["captures"]
+            hits_mid = evaluation.get_static_step_runner_stats()["hits"]
+            small_inputs = [[c2, c2], [c1, c1], [c2, c2]]
+            fused_b3 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                small_inputs,
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            stats_end = evaluation.get_static_step_runner_stats()
+            self.assertEqual(stats_end["captures"], caps_mid)
+            self.assertGreaterEqual(stats_end["hits"] - hits_mid, 2)
+            for idx_b, (got_arr, exp_arr) in enumerate(
+                zip(fused_b3, [unfused_2[0], unfused_1[0], unfused_2[0]], strict=True)
+            ):
+                _assert_freerun_parity(
+                    got_arr,
+                    exp_arr,
+                    model_type=constants.MODEL_TYPE_ITGPT,
+                    err_msg=f"warm-B32 reuse parity mismatch at index {idx_b}",
+                )
+        finally:
+            evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+
+    def test_meta_stacker_single_step_gemm_gru_matches_sequence_gru(self) -> None:
+        """Pure-GEMM T=1 GRU eval path matches nn.GRU sequence forward on CPU and CUDA."""
+        devs = [torch.device("cpu")]
+        if torch.cuda.is_available():
+            devs.append(torch.device("cuda"))
+        for dev in devs:
+            torch.manual_seed(2026)
+            ms = (
+                meta_stacker.CausalEnsembleMetaStacker(
+                    n_models=3,
+                    top_k=12,
+                    seq_dim=32,
+                    model_families=("itgpt_transformer", "k4_ddcl", "k4_gla"),
+                    weights=(0.4, 0.35, 0.25),
+                )
+                .to(dev)
+                .eval()
+            )
+            bsz, seq_len, top_k = 4, 8, 12
+            base_lp = torch.randn(
+                (bsz, seq_len, top_k), device=dev, dtype=torch.float32
+            )
+            cand_xf = torch.randn(
+                (bsz, seq_len, top_k, ms.n_cand_feats), device=dev, dtype=torch.float32
+            )
+            step_xf = torch.randn(
+                (bsz, seq_len, ms.n_step_feats), device=dev, dtype=torch.float32
+            )
+            cand_valid = torch.ones((bsz, seq_len, top_k), device=dev, dtype=torch.bool)
+            cand_valid[:, :, -1] = False
+            with torch.inference_mode():
+                seq_out = ms.forward(
+                    base_lp, cand_xf, step_xf, cand_valid_mask=cand_valid
+                )
+                hid: torch.Tensor | None = None
+                step_outs: list[torch.Tensor] = []
+                for t in range(seq_len):
+                    d_t, hid = ms.forward_step(
+                        base_lp[:, t, :],
+                        cand_xf[:, t, :, :],
+                        step_xf[:, t, :],
+                        hidden=hid,
+                        cand_valid_mask=cand_valid[:, t, :],
+                    )
+                    step_outs.append(d_t)
+                stacked = torch.stack(step_outs, dim=1)
+            torch.testing.assert_close(stacked, seq_out, atol=1e-5, rtol=1e-5)
 
 
 if __name__ == "__main__":
