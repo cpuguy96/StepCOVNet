@@ -1,5 +1,5 @@
 ---
-description: Python code style — imports, third-party submodules, and docstrings
+description: Python code style — imports, third-party submodules, docstrings, and right-sized modular files
 globs: "**/*.py"
 trigger: glob
 ---
@@ -8,7 +8,7 @@ trigger: glob
 
 Applies to `src/`, `scripts/`, and `tests/`. Follow the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) for formatting and docstrings unless `pyproject.toml` overrides it.
 
-**Checks:** Run `ruff check .` (repo-wide CI scope), `ruff format src scripts tests`, `pydoclint` + `pyright` on changed `src/stepcovnet/<pkg>/`, and `python pre_submit.py --fast` before commit.
+**Checks:** Run `ruff check .`, `ruff format src scripts tests`, `pydoclint` + `pyright` on changed `src/stepcovnet/<pkg>/`, and `python pre_submit.py --fast` before commit.
 
 ## Google mapping
 
@@ -24,7 +24,7 @@ Applies to `src/`, `scripts/`, and `tests/`. Follow the [Google Python Style Gui
 
 Place **all imports at top of file** (no imports inside functions/methods in `src/`).
 
-- **Allowed late-import exceptions:** (1) `sys.path`/env setup before a script import (`# noqa: E402` on that line), (2) optional extras like `transformers` inside `_require_*()` with `ImportError` hint, (3) `scripts/*.py` and `tests/**/*.py` (`E402`/`PLC0415` ignored). Break circular imports cleanly rather than using function-level imports.
+- **Allowed late-import exceptions:** (1) `sys.path`/env setup before a script import (`# noqa: E402`), (2) optional extras (`transformers`) inside `_require_*()` with `ImportError` hint, (3) `scripts/*.py` & `tests/**/*.py` (`E402`/`PLC0415` ignored). Break circular imports cleanly.
 - **Module-level style:** Use `import mod` (`mod.Func`) and `from parent import submodule` (`submodule.thing`; including `from simfile import notes, timing`). **Avoid** `from mod import ClassOrFunc`, `import parent.submodule`, or shadowing imported submodule names (exception: `import pathlib as pl` allowed if short).
 
 ```python
@@ -45,8 +45,13 @@ Google style (`"""Summary."""`, blank line before sections, trailing colons, con
   - **Raises:** Caller/maintainer-relevant exceptions when function can raise.
   - **`@property`:** Summary only (attribute-style, not `Returns the …`).
 
+## File size & modularity
+
+- **Soft hints (non-blocking):** Aim for **200–450 lines** per cohesive module; treat **600 lines** (`src/`, `scripts/`, root `*.py`) and **800 lines** (`tests/`) as soft hints (`python scripts/audit_file_sizes.py --changed` in `pre_submit.py --fast`; `--report` for backlog) — never hard-block CI or split one cohesive unit artificially.
+- **How to reduce large files:** (1) prune dead code/duplication first; (2) split by responsibility along cohesion boundaries (extract leaf `config`/`types`/`constants` to avoid circular imports, plus core logic, I/O, eval, CLI); (3) convert mega-modules incrementally into packages (`foo.py` → `foo/__init__.py` re-exporting public API + submodules); (4) hoist core logic out of fat `scripts/*.py` into `src/stepcovnet/` (thin CLI wrappers); (5) split mega-tests into `tests/<pkg>/<topic>_test.py` with shared fixtures.
+
 ## Engineering & perf parity checks
 
 1. Run `ruff check .`, format, `pydoclint`, `pyright`, and `python pre_submit.py --fast`.
-2. **Hoist & sweep shared speedups:** When landing a verified inference, eval, caching, data-loading, or model-layer speedup in `scripts/` or `src/`, hoist the helper into `src/` and grep+sweep ALL sibling call sites AND sibling model families (`gla_model.py`, `k4_itgpt_model.py`, `k4_ddcl_model.py`, `models.py`, `trainers.py`, `eval.py`, `scripts/eval_*.py`, `scripts/soup_*.py`, `scripts/cache_*.py`) so evals and every sibling architecture share the win.
-3. **Cross-stage accelerator hot-path parity & perf gating:** When changing compile, clip, optimizer step, or EMA paths in `src/stepcovnet/runtime.py`, sweep & test sibling trainers across Stage 1 (`itgpt/trainers.py`) and Stage 2 (`selection/trainers.py`), benchmark on the target accelerator, and ensure `scripts/audit_train_log_perf.py` gates `[PERF WARNING]`.
+2. **Hoist & sweep speedups:** When landing a verified speedup in `scripts/` or `src/`, hoist helpers into `src/` & sweep sibling call sites + model families (`gla_model.py`, `k4_itgpt_model.py`, `k4_ddcl_model.py`, `models.py`, `trainers.py`, `eval.py`, `scripts/{eval,soup,cache}_*.py`).
+3. **Cross-stage accelerator hot-path parity & perf gating:** When changing compile, clip, optimizer step, or EMA paths in `src/stepcovnet/runtime.py`, sweep & test sibling trainers across Stage 1 (`itgpt/trainers.py`) and Stage 2 (`selection/trainers.py`), run an isolated target-accelerator micro-benchmark (Stage-1 compiled kernels can regress larger Stage-2 parameter lists), and ensure `scripts/audit_train_log_perf.py` gates `[PERF WARNING]`.

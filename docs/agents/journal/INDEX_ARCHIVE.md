@@ -1,11 +1,14 @@
 # Agent self-journal archive
 
-Historical index of **89** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **92** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261203-07](2026-12-03/JRN-20261203-07.md) | 2026-12-03 18:24:55 | convention | Generalize accelerator routing by workload properties & `audit_train_log_perf` feedback |
+| [JRN-20261203-06](2026-12-03/JRN-20261203-06.md) | 2026-12-03 17:08:15 | fix | Automate swarm token-burn auditing (`scripts/audit_swarm_burn.py`) & context-rotation RSI |
+| [JRN-20261203-05](2026-12-03/JRN-20261203-05.md) | 2026-12-03 12:54:15 | convention | Codify swarm coordination efficiency controls and proactive RSI auto-fixing |
 | [JRN-20261203-04](2026-12-03/JRN-20261203-04.md) | 2026-12-03 12:41:30 | convention | Add selective read-only `verifier` for Tier-C `src/` PRs and champion promotions |
 | [JRN-20261203-03](2026-12-03/JRN-20261203-03.md) | 2026-12-03 12:37:18 | convention | Require `@researcher` (`search_web` + CPU checks) to own swarm moonshot ideation |
 | [JRN-20261203-02](2026-12-03/JRN-20261203-02.md) | 2026-12-03 11:48:36 | convention | Hand off live mid-run watching to dedicated read-only `perf-watch` worker |
