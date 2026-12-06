@@ -10,18 +10,10 @@ from torch.nn import functional as nn_func
 
 from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants, models
-from stepcovnet.selection.gla_model.base import _BaseGlaSelectionModel
-from stepcovnet.selection.gla_model.blocks import (
-    LocalCausalAttentionBlock,
-    _CausalHybridBlock,
-)
-from stepcovnet.selection.gla_model.layers import (
-    ChunkedGatedLinearAttention,
-    K4EquivariantHead,
-)
+from stepcovnet.selection.gla_model import base, blocks, layers
 
 
-class GlaHybridSelectionModel(_BaseGlaSelectionModel):
+class GlaHybridSelectionModel(base._BaseGlaSelectionModel):
     """2:1 Chunked-GLA + Sliding-Window Causal Hybrid step selection model.
 
     Matches :class:`stepcovnet.selection.models.ItgptSelectionModel`'s forward
@@ -186,7 +178,7 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
         self.layers = nn.ModuleList(
             [
                 (
-                    LocalCausalAttentionBlock(
+                    blocks.LocalCausalAttentionBlock(
                         self.d_model,
                         self.n_heads,
                         window_size=window_size,
@@ -194,9 +186,9 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
                         use_film=self.use_factored_step_input,
                     )
                     if (li % self.local_every == self.local_every - 1)
-                    else _CausalHybridBlock(
+                    else blocks._CausalHybridBlock(
                         self.d_model,
-                        ChunkedGatedLinearAttention(
+                        layers.ChunkedGatedLinearAttention(
                             self.d_model,
                             self.n_heads,
                             chunk_size=gla_chunk_size,
@@ -217,7 +209,7 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
             in_proj_dim = None if (4 * stream_dim == self.d_model) else self.d_model
             self.heads = nn.ModuleList(
                 [
-                    K4EquivariantHead(stream_dim, in_dim=in_proj_dim)
+                    layers.K4EquivariantHead(stream_dim, in_dim=in_proj_dim)
                     for _ in range(self.prophetnet_horizons)
                 ]
             )
@@ -256,7 +248,7 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
             gla_chunks = [
                 block.mixer.chunk_size
                 for block in self.layers
-                if isinstance(block.mixer, ChunkedGatedLinearAttention)
+                if isinstance(block.mixer, layers.ChunkedGatedLinearAttention)
             ]
             if gla_chunks:
                 c = gla_chunks[0]
@@ -268,7 +260,7 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
         for block in self.layers:
             if (
                 shared_inter_tril is not None
-                and isinstance(block.mixer, ChunkedGatedLinearAttention)
+                and isinstance(block.mixer, layers.ChunkedGatedLinearAttention)
                 and block.mixer.chunk_size == gla_chunks[0]
             ):
                 h = block(
