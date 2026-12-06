@@ -819,6 +819,7 @@ def _predict_selection_arrows_for_onsets(
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
+    doublestep_penalty: float = 0.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
@@ -846,6 +847,8 @@ def _predict_selection_arrows_for_onsets(
         note_kind_rate_control: Apply bounded hold/jump rate control when True.
         crossover_penalty: Optional additive logit penalty on
             crossover-completing single steps.
+        doublestep_penalty: Optional additive logit penalty on
+            hold-coincident doublestep single steps.
         seed: Sampling RNG seed.
 
     Returns:
@@ -879,6 +882,7 @@ def _predict_selection_arrows_for_onsets(
         enforce_validity=True,
         repetition_penalty_base=repetition_penalty_base,
         crossover_penalty=crossover_penalty,
+        doublestep_penalty=doublestep_penalty,
         note_kind_rate_control=note_kind_rate_control,
         precision=eff_precision,
         seed=seed,
@@ -905,6 +909,7 @@ def _predict_selection_ensemble_arrows_for_onsets(
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
+    doublestep_penalty: float = 0.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
@@ -942,6 +947,7 @@ def _predict_selection_ensemble_arrows_for_onsets(
         enforce_validity=True,
         repetition_penalty_base=repetition_penalty_base,
         crossover_penalty=crossover_penalty,
+        doublestep_penalty=doublestep_penalty,
         note_kind_rate_control=note_kind_rate_control,
         meta_stacker=ensemble.meta_stacker,
         precision=eff_precision,
@@ -985,6 +991,7 @@ def _predict_notes_for_onsets(
     selection_rep_penalty: float,
     selection_rate_control: bool,
     selection_crossover_penalty: float = 0.0,
+    selection_doublestep_penalty: float = 0.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
@@ -1010,6 +1017,7 @@ def _predict_notes_for_onsets(
             repetition_penalty_base=selection_rep_penalty,
             note_kind_rate_control=selection_rate_control,
             crossover_penalty=selection_crossover_penalty,
+            doublestep_penalty=selection_doublestep_penalty,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
             seed=seed,
@@ -1034,6 +1042,7 @@ def _predict_notes_for_onsets(
         repetition_penalty_base=selection_rep_penalty,
         note_kind_rate_control=selection_rate_control,
         crossover_penalty=selection_crossover_penalty,
+        doublestep_penalty=selection_doublestep_penalty,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         seed=seed,
@@ -1065,6 +1074,7 @@ def generate_output_data(
     selection_rep_penalty: float = 1.07,
     selection_rate_control: bool = True,
     selection_crossover_penalty: float = 1.0,
+    selection_doublestep_penalty: float = 3.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int = 42,
@@ -1119,6 +1129,9 @@ def generate_output_data(
             crossover-completing single steps during Stage-2 decoding
             (default ``1.0`` for balanced pad flow; ``0.0`` keeps unrestricted
             ITG-tech footwork).
+        selection_doublestep_penalty: Additive logit penalty on
+            hold-coincident doublestep single steps during Stage-2 decoding
+            (default ``3.0``; ``0.0`` disables).
         selection_precision: Inference autocast precision for Stage-2 selection
             (``"auto"`` uses mixed precision on CUDA and fp32 on CPU).
         compile_selection_step: Enable static-bucket CUDA Graph / compiled
@@ -1239,6 +1252,7 @@ def generate_output_data(
                 enforce_validity=True,
                 repetition_penalty_base=selection_rep_penalty,
                 crossover_penalty=selection_crossover_penalty,
+                doublestep_penalty=selection_doublestep_penalty,
                 note_kind_rate_control=selection_rate_control,
                 meta_stacker=sel_ens.meta_stacker,
                 precision=eff_precision,
@@ -1282,6 +1296,7 @@ def generate_output_data(
                 enforce_validity=True,
                 repetition_penalty_base=selection_rep_penalty,
                 crossover_penalty=selection_crossover_penalty,
+                doublestep_penalty=selection_doublestep_penalty,
                 note_kind_rate_control=selection_rate_control,
                 precision=eff_precision,
                 seed=int(seed),
@@ -1367,6 +1382,7 @@ def generate_output_data(
         selection_rep_penalty=selection_rep_penalty,
         selection_rate_control=selection_rate_control,
         selection_crossover_penalty=selection_crossover_penalty,
+        selection_doublestep_penalty=selection_doublestep_penalty,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         seed=int(seed),

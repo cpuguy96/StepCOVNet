@@ -1037,6 +1037,7 @@ class FreerunCacheE2ETest(unittest.TestCase):
                             top_p=0.95,
                             enforce_validity=True,
                             crossover_penalty=1.0,
+                            doublestep_penalty=3.0,
                             note_kind_rate_control=not greedy,
                             seeds=seeds,
                             meta_stacker=ms,
@@ -1054,6 +1055,7 @@ class FreerunCacheE2ETest(unittest.TestCase):
                             top_p=0.95,
                             enforce_validity=True,
                             crossover_penalty=1.0,
+                            doublestep_penalty=3.0,
                             note_kind_rate_control=not greedy,
                             seed=seeds[i],
                             meta_stacker=ms,
@@ -1076,6 +1078,122 @@ class FreerunCacheE2ETest(unittest.TestCase):
         np.testing.assert_array_equal(
             np.asarray(inc_counts, dtype=np.int64), batch_counts
         )
+
+    def test_doublestep_penalty_exact_masking_and_noop(self) -> None:
+        """_apply_doublestep_penalty targets only hold-coincident doublesteps."""
+        rng = np.random.default_rng(123)
+        logits = rng.standard_normal(constants.N_ARROW_CLASSES).astype(np.float32)
+        ds_state = hold_state.FootStanceState(
+            last_foot="L",
+            foot_l_panel=0,
+            foot_r_panel=3,
+            held_owner=((3, "R"),),
+            prev_panel=0,
+        )
+        out = evaluation._apply_doublestep_penalty(logits, ds_state, penalty=3.0)
+        diffs = logits - out
+
+        # Single presses on panels != 0 leaving panel 3 held are penalized by 3.0.
+        for code in (16, 4, 32, 8):  # D-tap, U-tap, D-hold, U-hold
+            self.assertAlmostEqual(float(diffs[code]), 3.0, places=5)
+
+        # Release-before/on-step, same-panel repeat, jumps, and release-only stay untouched.
+        for code in (
+            19,
+            7,
+            64,
+            128,
+            80,
+            3,
+            0,
+        ):  # 19=0103, 7=0013, 64=1000, 80=1100, 3=0003
+            self.assertAlmostEqual(float(diffs[code]), 0.0, places=5)
+
+        # No-ops: disabled penalty, empty holds, or held panel owned by last_foot.
+        self.assertIs(
+            evaluation._apply_doublestep_penalty(logits, ds_state, penalty=0.0), logits
+        )
+        no_hold_state = hold_state.FootStanceState(
+            last_foot="L", foot_l_panel=0, foot_r_panel=3, held_owner=(), prev_panel=0
+        )
+        self.assertIs(
+            evaluation._apply_doublestep_penalty(logits, no_hold_state, penalty=3.0),
+            logits,
+        )
+        same_foot_hold = hold_state.FootStanceState(
+            last_foot="L",
+            foot_l_panel=0,
+            foot_r_panel=3,
+            held_owner=((0, "L"),),
+            prev_panel=0,
+        )
+        self.assertIs(
+            evaluation._apply_doublestep_penalty(logits, same_foot_hold, penalty=3.0),
+            logits,
+        )
+
+    def test_doublestep_penalty_klein4_mirror_equivariance(self) -> None:
+        """_apply_doublestep_penalty commutes identically with all 4 Klein-4 mirrors."""
+        rng = np.random.default_rng(456)
+        logits = rng.standard_normal(constants.N_ARROW_CLASSES).astype(np.float32)
+        states = (
+            hold_state.FootStanceState(
+                last_foot="L",
+                foot_l_panel=0,
+                foot_r_panel=3,
+                held_owner=((3, "R"),),
+                prev_panel=0,
+            ),
+            hold_state.FootStanceState(
+                last_foot="R",
+                foot_l_panel=2,
+                foot_r_panel=1,
+                held_owner=((2, "L"),),
+                prev_panel=1,
+            ),
+            hold_state.FootStanceState(
+                last_foot="L",
+                foot_l_panel=2,
+                foot_r_panel=0,
+                held_owner=((0, "R"),),
+                prev_panel=2,
+            ),
+        )
+        for st in states:
+            orig_out = evaluation._apply_doublestep_penalty(logits, st, penalty=3.0)
+            for mode in range(4):
+                p_perm = constants.MIRROR_PANEL_PERMS[mode]
+                a_perm = constants.MIRROR_TABLES[mode]
+                swap_lr = mode in (1, 3)
+
+                def _swap_foot(f: str | None, *, do_swap: bool = swap_lr) -> str | None:
+                    if not do_swap or f not in ("L", "R"):
+                        return f
+                    return "R" if f == "L" else "L"
+
+                mir_l = st.foot_r_panel if swap_lr else st.foot_l_panel
+                mir_r = st.foot_l_panel if swap_lr else st.foot_r_panel
+                mir_st = hold_state.FootStanceState(
+                    last_foot=_swap_foot(st.last_foot),
+                    foot_l_panel=int(p_perm[mir_l]) if mir_l is not None else None,
+                    foot_r_panel=int(p_perm[mir_r]) if mir_r is not None else None,
+                    held_owner=tuple(
+                        sorted(
+                            (int(p_perm[p_h]), _swap_foot(owner) or owner)
+                            for p_h, owner in st.held_owner
+                        )
+                    ),
+                    prev_panel=(
+                        int(p_perm[st.prev_panel])
+                        if st.prev_panel is not None
+                        else None
+                    ),
+                )
+                mir_logits = hold_state.mirror_class_distribution(logits, mode)
+                mir_out = evaluation._apply_doublestep_penalty(
+                    mir_logits, mir_st, penalty=3.0
+                )
+                np.testing.assert_allclose(mir_out[a_perm], orig_out, atol=1e-6)
 
 
 if __name__ == "__main__":

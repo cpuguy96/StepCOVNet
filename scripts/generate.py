@@ -255,6 +255,15 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_doublestep_penalty",
+    type=float,
+    default=3.0,
+    help=(
+        "Additive logit penalty on hold-coincident doublestep single steps "
+        "during Stage-2 decoding (default 3.0; 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
     "--seed",
     type=int,
     default=42,
@@ -331,6 +340,7 @@ def main(argv: list[str] | None = None) -> None:
         selection_rep_penalty=args.selection_rep_penalty,
         selection_rate_control=args.selection_rate_control,
         selection_crossover_penalty=args.selection_crossover_penalty,
+        selection_doublestep_penalty=args.selection_doublestep_penalty,
         seed=args.seed,
     )
 

@@ -1,11 +1,12 @@
 # Experiment index archive
 
-Complete historical index of all **331** logged runs (**336** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
+Complete historical index of all **332** logged runs (**337** per-run files under `docs/research/experiments/`, plus earlier index-only runs).
 
 Back to [EXPERIMENT_LOG.md](../EXPERIMENT_LOG.md).
 
 | ID | Stage tag | Question | Status | One-line outcome |
 | -- | --------- | -------- | ------ | ---------------- |
+| [EXP-20261203-57](2026-12-03/EXP-20261203-57.md) | `post` + `model` + `metric` + `calib` + `ensemble` | Does Moonshot #11a Stage-1.5 Beat-Sequence Meta-Refiner beat `0.8135` `8D` greedy base under strict 5-fold Song-CV & `zeros_invariance`? | **NEW ALL-TIME OOF PEAK `0.8159` (`#517` PASS, `C86 0.8472`, `zeros=0`); Pure `8`-Raw `0.8155` (`+0.22 pp`)** | **`Stage-1.5 BiGRU/TCN`:** **`0.8159`** (`+0.24 pp` vs `0.8135`) |
 | [EXP-20261203-56](2026-12-03/EXP-20261203-56.md) | `model` + `train` + `post` + `metric` + `calib` + `distill` + `perf` | Does clean `BiGLAConformer` `pw=1.08, T=1.0` (`W7b-TPU-2`, `V5E1`) break solo/pair/`8C` peaks & how does `W9-T4-1` score? | **NEW RAW SOLO RECORD `0.8045` (`0.8070` Cal, `0.8088` Pair, `0.8123` `48P`, `0.8135` `8C`, `#513` PASS); `W9-T4-1` `0.7978 -> 0.8002`** | **`W7b-TPU-2`:** **`0.8045` raw / `0.8135` `8C`**; **`0.8088` Pair** |
 | [EXP-20261203-55](2026-12-03/EXP-20261203-55.md) | `model` + `train` + `metric` + `calib` + `distill` + `perf` + `post` | Does `pw=1.16, kdw=0.35` (`W9-A100-1`, `W9-L4-1`) cure `KD v3` FN skew & beat `W8-A100-1` (`0.8038`)? | **Falsified for Solo `F1` (`0.7987 / 0.7997` vs `0.8038`); Strong Transition/Pair (`W9-L4-1 AUROC 0.8064`, `0.8068` Pair) — Pivot to Moonshots** | **`UNet-DeltaNet pw116`:** `94v` `0.7997 -> 0.8029` Cal (**`AUROC 0.8064`**, **`0.8068` Pair**) |
 | [EXP-20261203-54](2026-12-03/EXP-20261203-54.md) | `model` + `train` + `post` + `metric` + `calib` + `distill` + `perf` | How do `W8b-LOCAL-2` (`unet_deltanet s77`), `W8b-T4-2` (`ItgptV2` Wave-8), & `W8-T4-1` Soup65 score? | **Completed (`2× PASS`) — `W8b-LOCAL-2` `49.3s/ep` (`1.5%` stall, `0.8068` Pair, `AUROC 0.8042`); `W8-T4-1 Soup65` `0.8037` (`0.8068` max)** | **`W8b-LOC2`:** **`0.8068` Pair (`AUROC 0.8042`)**; **`W8-T4 Soup65`:** `0.8037` (`0.8068` max) |

@@ -310,6 +310,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertTrue(parsed_defaults.selection_rate_control)
         self.assertAlmostEqual(parsed_defaults.selection_hold_bias, 0.0)
         self.assertAlmostEqual(parsed_defaults.selection_crossover_penalty, 1.0)
+        self.assertAlmostEqual(parsed_defaults.selection_doublestep_penalty, 3.0)
 
         parsed_no_rc = generate_script.PARSER.parse_args(
             [
@@ -320,10 +321,13 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 "--no-selection_rate_control",
                 "--selection_crossover_penalty",
                 "0.0",
+                "--selection_doublestep_penalty",
+                "0.0",
             ]
         )
         self.assertFalse(parsed_no_rc.selection_rate_control)
         self.assertAlmostEqual(parsed_no_rc.selection_crossover_penalty, 0.0)
+        self.assertAlmostEqual(parsed_no_rc.selection_doublestep_penalty, 0.0)
 
     def test_stage2_3family_motif_v2_ensemble_generate_and_cli(self):
         onset_model = _tiny_itgpt_onset_model()
@@ -632,6 +636,8 @@ class GeneratorEndToEndTest(unittest.TestCase):
                         *(str(p) for p in paths),
                         "--selection_crossover_penalty",
                         "1.25",
+                        "--selection_doublestep_penalty",
+                        "2.5",
                         "--device",
                         "cpu",
                         "--output_file",
@@ -644,6 +650,9 @@ class GeneratorEndToEndTest(unittest.TestCase):
             )
             self.assertAlmostEqual(
                 mock_gen_out.call_args.kwargs["selection_crossover_penalty"], 1.25
+            )
+            self.assertAlmostEqual(
+                mock_gen_out.call_args.kwargs["selection_doublestep_penalty"], 2.5
             )
             self.assertTrue(out_ens_sm.is_file())
 
