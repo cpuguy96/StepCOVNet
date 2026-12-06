@@ -20,10 +20,10 @@ Each Stage-1 formulation predicts on a different temporal grid or post-processin
 
 | Metric family | Track(s) | Implementation | Primary summary fields |
 | ------------- | -------- | -------------- | ---------------------- |
-| **`M-slot48`** | **ITGPT**, **DDCL** beat-slot placement | `src/stepcovnet/slot48_eval.py`, `ddcl/evaluation.py`, `itgpt/evaluation.py` | Beat-aligned 48-slot micro `F1@0.5` and swept `F1_max` |
+| **`M-slot48`** | **ITGPT**, **DDCL** beat-slot placement | `src/stepcovnet/slot48_eval.py`, `ddcl/evaluation.py`, `itgpt/evaluation/` | Beat-aligned 48-slot micro `F1@0.5` and swept `F1_max` |
 | **`M-ddc-20ms`** | **DDC** frame placement | `src/stepcovnet/ddc/peak_pick.py`, `ddc/evaluation.py` | Hamming-smoothed 10 ms peak-pick ±20 ms `F-score_c` & `F-score_m` |
 | **`M-event-20ms`** | Decoded Stage-1 placement, **raw-audio e2e**, dense onset | `src/stepcovnet/onset_events/matching.py`, `metrics.py` | Bipartite ±20 ms event F1 (`evF1`) on continuous timestamps |
-| **`M-grounding`** | Stage-1 placement & Stage-2 selection | `slot48_eval.py`, `itgpt/evaluation.py`, `selection/evaluation/` | Audio corruption sensitivity (`shuffle` & `zeros` drops) + `onset_null_baseline.py` |
+| **`M-grounding`** | Stage-1 placement & Stage-2 selection | `slot48_eval.py`, `itgpt/evaluation/`, `selection/evaluation/` | Audio corruption sensitivity (`shuffle` & `zeros` drops) + `onset_null_baseline.py` |
 | **`timing_match`** | Ordered rank-aligned diagnostic | `src/stepcovnet/timing_match.py` | Strict index-by-index ±20 ms match rate `n_matched / max(n_pred, n_ref)` |
 
 ---

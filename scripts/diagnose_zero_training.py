@@ -144,7 +144,7 @@ def _score_candidate(
         Dictionary of fixed-threshold and LOSO-calibrated evaluation metrics.
     """
     fixed_bins = [(np.asarray(p) >= 0.5).astype(np.float32) for p in probs]
-    fixed_res = evaluation._score_binary_predictions(
+    fixed_res = evaluation.score_binary_predictions(
         list(charts), fixed_bins, subdiv_slots
     )
 
@@ -166,21 +166,21 @@ def _score_candidate(
     loso_section_bins = zero_training.fit_loso_group_thresholds(
         charts, probs, zero_training.group_section
     )
-    loso_section_res = evaluation._score_binary_predictions(
+    loso_section_res = evaluation.score_binary_predictions(
         list(charts), loso_section_bins, subdiv_slots
     )
 
     loso_meter_bins = zero_training.fit_loso_group_thresholds(
         charts, probs, zero_training.group_meter_bucket
     )
-    loso_meter_res = evaluation._score_binary_predictions(
+    loso_meter_res = evaluation.score_binary_predictions(
         list(charts), loso_meter_bins, subdiv_slots
     )
 
     loso_sm_bins = zero_training.fit_loso_group_thresholds(
         charts, probs, zero_training.group_section_by_meter
     )
-    loso_sm_res = evaluation._score_binary_predictions(
+    loso_sm_res = evaluation.score_binary_predictions(
         list(charts), loso_sm_bins, subdiv_slots
     )
 
@@ -256,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     experiment = config.ItgptExperimentConfig.from_json(args.config)
     charts = datasets.load_split_charts(experiment.dataset, "val")
     max_beats = int(experiment.dataset.max_beats)
-    subdiv_slots = evaluation._subdivision_slot_map()
+    subdiv_slots = evaluation.subdivision_slot_map()
 
     model_specs = [_parse_kv(s) for s in args.models]
     soup_specs = [

@@ -157,7 +157,7 @@ def ensemble_probs(
             mean_probs = np.mean(np.stack(arrays, axis=0), axis=0)
             combined.append(mean_probs.astype(np.float32))
         else:
-            logits = np.stack([evaluation._safe_logit(arr) for arr in arrays], axis=0)
+            logits = np.stack([evaluation.safe_logit(arr) for arr in arrays], axis=0)
             mean_logits = np.clip(np.mean(logits, axis=0), -60.0, 60.0)
             probs = 1.0 / (1.0 + np.exp(-mean_logits))
             combined.append(probs.astype(np.float32))
@@ -211,7 +211,7 @@ def group_meter_bucket(chart: ddcl_datasets.DdclChart) -> str:
     Returns:
         Meter bucket label (``<=8``, ``9-10``, ``11-12``, or ``13+``).
     """
-    return evaluation._meter_bucket(int(chart.meter))
+    return evaluation.meter_bucket(int(chart.meter))
 
 
 def group_section_by_meter(chart: ddcl_datasets.DdclChart) -> list[str]:
