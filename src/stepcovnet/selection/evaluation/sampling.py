@@ -1,0 +1,806 @@
+"""Sampling, playability guards, rate control, and ensemble logit blending."""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+from collections.abc import Sequence
+
+import numpy as np
+import torch
+
+from stepcovnet.selection import constants, hold_state
+
+SEQ_ATTN_MODEL_TYPES = (
+    constants.MODEL_TYPE_ITGPT,
+    constants.MODEL_TYPE_GLA,
+    constants.MODEL_TYPE_K4_GLA,
+    constants.MODEL_TYPE_K4_ITGPT,
+)
+
+
+FREERUN_CACHE_MODES = ("auto", "exact", "off")
+
+
+_NOTE_KIND_CLASS_ARRAYS: tuple[np.ndarray, ...] = tuple(
+    np.asarray(idx, dtype=np.int64) for idx in constants.NOTE_KIND_CLASS_INDICES
+)
+
+
+NOTE_KIND_MASK_MAT: np.ndarray = np.zeros(
+    (len(constants.NOTE_KIND_CLASS_INDICES), constants.N_ARROW_CLASSES),
+    dtype=np.float64,
+)
+
+
+for _nk_row_i, _nk_cols in enumerate(_NOTE_KIND_CLASS_ARRAYS):
+    NOTE_KIND_MASK_MAT[_nk_row_i, _nk_cols] = 1.0
+
+
+def validate_freerun_cache_mode(freerun_cache_mode: str) -> str:
+    """Validate free-run cache mode selector against supported values."""
+    if freerun_cache_mode not in FREERUN_CACHE_MODES:
+        raise ValueError(
+            f"freerun_cache_mode must be one of {FREERUN_CACHE_MODES}, got {freerun_cache_mode!r}"
+        )
+    return freerun_cache_mode
+
+
+def supports_incremental_freerun_cache(model: torch.nn.Module) -> bool:
+    """Return True when ``model`` supports ``freerun_cache_mode='auto'`` stepping."""
+    return (
+        hasattr(model, "forward_step")
+        and hasattr(model, "init_freerun_cache")
+        and bool(getattr(model, "supports_freerun_cache", True))
+    )
+
+
+def apply_itgpt_repetition_penalty(
+    logits: np.ndarray,
+    history: list[int],
+    *,
+    base: float = 1.07,
+    window: int = 20,
+    min_ngram: int = 4,
+    max_ngram: int = 8,
+) -> np.ndarray:
+    """Apply ITGPT §5.1 scaling n-gram repetition penalty over recent history.
+
+    If emitting token ``c`` would repeat an n-gram of length ``l in [4, 8]``
+    within the last ``window`` steps, penalizes logit ``c`` by
+    ``base ** (l - 3)`` (dividing positive logits and multiplying negative
+    logits, matching standard NLP repetition penalty).
+
+    Args:
+        logits: 1D float32 array of shape ``(256,)``.
+        history: Previously emitted arrow codes.
+        base: Repetition penalty base (ITGPT: ``1.07``; ``<= 1.0`` disables).
+        window: Number of recent steps inspected (ITGPT: ``20``).
+        min_ngram: Shortest n-gram length penalized (ITGPT: ``4``).
+        max_ngram: Longest n-gram length penalized (ITGPT: ``8``).
+
+    Returns:
+        Penalized copy of ``logits``.
+    """
+    if base <= 1.0 or len(history) < min_ngram:
+        return logits
+    recent = history[-int(window) :]
+    penalized = logits.copy()
+    max_scale: dict[int, float] = {}
+    for length in range(int(min_ngram), min(int(max_ngram), len(recent)) + 1):
+        prefix = recent[-(length - 1) :]
+        for start in range(0, len(recent) - length + 1):
+            if recent[start : start + length - 1] == prefix:
+                offending = recent[start + length - 1]
+                scale = float(base ** (length - 3))
+                prev = max_scale.get(offending, 1.0)
+                if scale > prev:
+                    max_scale[offending] = scale
+    for token_id, scale in max_scale.items():
+        if 0 <= token_id < penalized.shape[0]:
+            if penalized[token_id] > 0.0:
+                penalized[token_id] /= scale
+            else:
+                penalized[token_id] *= scale
+    return penalized
+
+
+def sample_from_logits(
+    logits: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    greedy: bool = True,
+    temperature: float = 1.0,
+    top_p: float = 0.9,
+    kind_preserving_top_p: bool = False,
+) -> int:
+    """Select one arrow class from ``(256,)`` logits via argmax or nucleus sampling.
+
+    Args:
+        logits: Unnormalized class scores of shape ``(256,)``.
+        rng: NumPy random generator used when sampling stochastically.
+        greedy: When True, return ``argmax(logits)``.
+        temperature: Softmax sampling temperature (``<= 0`` falls back to greedy).
+        top_p: Cumulative probability mass kept for nucleus sampling.
+        kind_preserving_top_p: When True and ``top_p > 0``, first sample
+            note kind (``single_tap``, ``jump_or_hand``, ``hold_start``,
+            ``hold_end``, ``empty``) from its unsharpened ``T=1.0`` marginal
+            distribution, then apply ``temperature`` and ``top_p`` nucleus
+            truncation within that note kind. Prevents ``temperature < 1`` and
+            ``top_p`` from suppressing hold-start and jump tails under sharp
+            single-tap peaks.
+
+    Returns:
+        Sampled arrow class integer in ``0..255``.
+    """
+    if greedy or temperature <= 0.0:
+        return int(np.argmax(logits))
+    logits_f64 = logits.astype(np.float64)
+    invalid_mask = logits <= -1e8
+    raw_scaled = logits_f64 - float(np.max(logits_f64))
+    raw_probs = np.exp(raw_scaled)
+    raw_probs[~np.isfinite(raw_probs) | invalid_mask] = 0.0
+    raw_total = float(raw_probs.sum())
+    if abs(float(temperature) - 1.0) <= 1e-12:
+        total = raw_total
+        if not np.isfinite(total) or total <= 0.0:
+            return int(np.argmax(logits))
+        probs = raw_probs / total
+        kind_src = probs
+    else:
+        scaled = logits_f64 / float(temperature)
+        scaled -= float(np.max(scaled))
+        probs = np.exp(scaled)
+        probs[~np.isfinite(probs) | invalid_mask] = 0.0
+        total = float(probs.sum())
+        if not np.isfinite(total) or total <= 0.0:
+            return int(np.argmax(logits))
+        probs /= total
+        kind_src = (
+            raw_probs / raw_total
+            if (np.isfinite(raw_total) and raw_total > 0.0)
+            else probs
+        )
+
+    if kind_preserving_top_p and top_p > 0.0:
+        kind_probs = NOTE_KIND_MASK_MAT @ kind_src
+        kind_total = float(kind_probs.sum())
+        if np.isfinite(kind_total) and kind_total > 0.0:
+            kind_probs /= kind_total
+            chosen_kind = int(rng.choice(len(kind_probs), p=kind_probs))
+            class_idx = _NOTE_KIND_CLASS_ARRAYS[chosen_kind]
+            sub_probs = probs[class_idx]
+            sub_total = float(sub_probs.sum())
+            if np.isfinite(sub_total) and sub_total > 0.0:
+                sub_probs = sub_probs / sub_total
+                if top_p < 1.0:
+                    order = np.argsort(sub_probs)[::-1]
+                    sorted_sub = sub_probs[order]
+                    cum = np.cumsum(sorted_sub)
+                    cutoff = int(np.searchsorted(cum, top_p, side="left")) + 1
+                    cutoff = max(1, min(cutoff, class_idx.shape[0]))
+                    kept_idx = class_idx[order[:cutoff]]
+                    kept_probs = sorted_sub[:cutoff]
+                    kept_probs = kept_probs / float(kept_probs.sum())
+                    return int(rng.choice(kept_idx, p=kept_probs))
+                return int(rng.choice(class_idx, p=sub_probs))
+
+    if 0.0 < top_p < 1.0:
+        order = np.argsort(probs)[::-1]
+        sorted_probs = probs[order]
+        cum = np.cumsum(sorted_probs)
+        cutoff = int(np.searchsorted(cum, top_p, side="left")) + 1
+        cutoff = max(1, min(cutoff, probs.shape[0]))
+        kept_idx = order[:cutoff]
+        kept_probs = sorted_probs[:cutoff]
+        kept_probs = kept_probs / float(kept_probs.sum())
+        return int(rng.choice(kept_idx, p=kept_probs))
+    return int(rng.choice(probs.shape[0], p=probs))
+
+
+VALID_ENSEMBLE_BLEND_MODES: tuple[str, ...] = ("probs", "logits")
+
+
+_SHORT_HOLD_MAX_BEATS = 0.5 + 1e-6
+
+
+_SHORT_HOLD_CHAIN_WINDOW_BEATS = 1.0 + 1e-6
+
+
+DEFAULT_HOLD_CHAIN_PENALTY = 3.0
+
+
+_HOLD_CHAIN_LOOKBACK_STEPS = 16
+
+
+_IS_HOLD_END_AND_START_CLASS: np.ndarray = (
+    constants.IS_HOLD_END_CLASS & constants.IS_HOLD_START_CLASS
+)
+
+
+def apply_short_hold_chain_guard(
+    logits: np.ndarray,
+    generated: Sequence[int],
+    beats: np.ndarray | None,
+    t_idx: int,
+    holding: np.ndarray,
+    *,
+    penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+) -> np.ndarray:
+    """Damp self-reinforcing loops of rapid (``<= 0.5`` beat) alternating holds.
+
+    When an active hold has lasted ``<= 0.5`` beats, simultaneous
+    ``hold_end + hold_start`` tokens (e.g. ``0032`` -> ``0203`` -> ``0320``) are
+    penalized so clean releases win, while leaving normal ``>= 1.0``-beat holds
+    completely untouched. If one or more ``<= 0.5``-beat holds just ended within
+    ``1.0`` beat, subsequent hold-starts are damped proportionally to the chain
+    length.
+
+    Args:
+        logits: 1D float32 logit array of shape ``(256,)``.
+        generated: Previously generated arrow codes ``[0 .. t_idx - 1]``.
+        beats: Optional beat position array covering at least ``t_idx + 1``.
+        t_idx: Current step index.
+        holding: Current 4-panel active hold mask prior to ``t_idx``.
+        penalty: Logit penalty scale (``<= 0`` disables).
+
+    Returns:
+        Penalized copy of ``logits``, or ``logits`` unchanged when inactive.
+    """
+    if (
+        penalty <= 0.0
+        or beats is None
+        or t_idx <= 0
+        or not generated
+        or t_idx >= int(beats.shape[0])
+    ):
+        return logits
+
+    n_gen = min(len(generated), t_idx, int(beats.shape[0]))
+    start = max(0, n_gen - _HOLD_CHAIN_LOOKBACK_STEPS)
+    open_start: dict[int, float] = {}
+    short_end_beats: list[float] = []
+    for i in range(start, n_gen):
+        digits = constants.ARROW_TO_DIGITS[int(generated[i])]
+        b = float(beats[i])
+        for p in range(constants.N_PANELS):
+            d = int(digits[p])
+            if d == 3 and p in open_start:
+                dur = b - open_start.pop(p)
+                if dur <= _SHORT_HOLD_MAX_BEATS:
+                    short_end_beats.append(b)
+        for p in range(constants.N_PANELS):
+            if int(digits[p]) == 2:
+                open_start[p] = b
+
+    cur_beat = float(beats[t_idx])
+    has_active_short_hold = any(
+        holding[p] > 0.5
+        and p in open_start
+        and (cur_beat - open_start[p]) <= _SHORT_HOLD_MAX_BEATS
+        for p in range(constants.N_PANELS)
+    )
+    n_short_recent = 0
+    ref_beat = cur_beat
+    for eb in reversed(short_end_beats):
+        if 0.0 <= ref_beat - eb <= _SHORT_HOLD_CHAIN_WINDOW_BEATS:
+            n_short_recent += 1
+            ref_beat = eb
+        else:
+            break
+
+    if not has_active_short_hold and n_short_recent == 0:
+        return logits
+
+    out = logits.copy()
+    if has_active_short_hold:
+        out[_IS_HOLD_END_AND_START_CLASS] -= float(penalty) * float(1 + n_short_recent)
+    if n_short_recent >= 1:
+        out[constants.IS_HOLD_START_CLASS] -= float(penalty) * float(n_short_recent)
+    return out
+
+
+DEFAULT_PAD_NOTE_KIND_BANDS: dict[
+    str, tuple[tuple[float, float], tuple[float, float]]
+] = {
+    "beginner": ((0.0, 0.010), (0.010, 0.040)),
+    "easy": ((0.015, 0.045), (0.015, 0.050)),
+    "medium": ((0.035, 0.080), (0.030, 0.065)),
+    "hard": ((0.045, 0.095), (0.035, 0.075)),
+    "challenge": ((0.025, 0.085), (0.040, 0.085)),
+}
+
+
+DEFAULT_PAD_HOLD_TAP_CAPS: dict[str, int] = {
+    "beginner": 1,
+    "easy": 1,
+    "medium": 2,
+    "hard": 3,
+    "challenge": 3,
+}
+
+
+_PURE_JUMP_CLASS: np.ndarray = constants.IS_JUMP_CLASS & ~constants.IS_HOLD_START_CLASS
+
+
+_SINGLE_HOLD_START_CLASS: np.ndarray = (
+    constants.IS_HOLD_START_CLASS
+    & ~constants.IS_JUMP_CLASS
+    & ~constants.IS_HOLD_END_CLASS
+)
+
+
+_PRESS_DIGITS_MASK: np.ndarray = (constants.ARROW_TO_DIGITS == 1) | (
+    constants.ARROW_TO_DIGITS == 2
+)
+
+
+_SINGLE_PRESS_MASK: np.ndarray = np.sum(_PRESS_DIGITS_MASK, axis=-1) == 1
+
+
+_SINGLE_PRESS_CODES: np.ndarray = np.flatnonzero(_SINGLE_PRESS_MASK)
+
+
+_SINGLE_PRESS_CODES_BY_PANEL: tuple[np.ndarray, ...] = tuple(
+    np.flatnonzero(_SINGLE_PRESS_MASK & _PRESS_DIGITS_MASK[:, p])
+    for p in range(constants.N_PANELS)
+)
+
+
+_SINGLE_TAP_CODE_BY_PANEL: tuple[int, ...] = (64, 16, 4, 1)
+
+
+_PIN_ALIVE_MASK: np.ndarray = (constants.ARROW_TO_DIGITS != 3) & (~_PRESS_DIGITS_MASK)
+
+
+def apply_crossover_penalty(
+    logits: np.ndarray,
+    foot_state: hold_state.FootStanceState,
+    *,
+    penalty: float = 0.0,
+    step_beat: float | None = None,
+    step_time_sec: float | None = None,
+) -> np.ndarray:
+    """Subtract ``penalty`` from single-panel presses resulting in a crossed stance.
+
+    Evaluates causal next-foot placement via
+    :func:`stepcovnet.selection.hold_state.update_foot_stance_state` and
+    penalizes single-panel actions (taps or hold-starts, including simultaneous
+    hold releases) where ``x(L) > x(R)`` after the step.
+
+    Args:
+        logits: 1D float32 logit array of shape ``(256,)``.
+        foot_state: Causal 2-foot stance prior to the current step.
+        penalty: Non-negative additive logit penalty (``<= 0`` disables).
+        step_beat: Optional beat position of the current step for jack checks.
+        step_time_sec: Optional timestamp in seconds of the current step.
+
+    Returns:
+        Penalized copy of ``logits``, or ``logits`` unchanged when inactive or
+        when no single-panel action induces a crossed stance.
+    """
+    if penalty <= 0.0:
+        return logits
+    penalized_codes: list[int] = []
+    if not foot_state.held_owner:
+        for panel in range(constants.N_PANELS):
+            nxt = hold_state.update_foot_stance_state(
+                foot_state,
+                _SINGLE_TAP_CODE_BY_PANEL[panel],
+                step_beat,
+                step_time_sec,
+            )
+            if hold_state.is_crossed_stance(nxt):
+                penalized_codes.extend(_SINGLE_PRESS_CODES_BY_PANEL[panel].tolist())
+    else:
+        for code_i in _SINGLE_PRESS_CODES.tolist():
+            nxt = hold_state.update_foot_stance_state(
+                foot_state,
+                code_i,
+                step_beat,
+                step_time_sec,
+            )
+            if hold_state.is_crossed_stance(nxt):
+                penalized_codes.append(code_i)
+    if not penalized_codes:
+        return logits
+    out = logits.copy()
+    out[penalized_codes] -= float(penalty)
+    return out
+
+
+def apply_doublestep_penalty(
+    logits: np.ndarray,
+    foot_state: hold_state.FootStanceState,
+    *,
+    penalty: float = 0.0,
+) -> np.ndarray:
+    """Subtract ``penalty`` from hold-coincident single steps forcing a doublestep.
+
+    Targets the causal hold-coincident doublestep mechanism where an active hold
+    owned by the opposite foot remains unreleased (``row[p_h] != 3``) while the
+    chart emits a single press on a panel different from ``foot_state.prev_panel``,
+    forcing ``chosen == last_foot``. Releasing the hold, repeating
+    ``prev_panel``, or playing a jump remain unpenalized.
+
+    Preserves strict Klein-4 mirror equivariance because ``last_foot`` and
+    ``held_owner`` swap roles identically under ``L<->R`` reflections while panel
+    indices permute equivariantly.
+
+    Args:
+        logits: 1D float32 logit array of shape ``(256,)``.
+        foot_state: Causal 2-foot stance prior to the current step.
+        penalty: Non-negative additive logit penalty (``<= 0`` disables).
+
+    Returns:
+        Penalized copy of ``logits``, or ``logits`` unchanged when inactive or
+        when no single-panel action triggers a hold-coincident doublestep.
+    """
+    if (
+        penalty <= 0.0
+        or foot_state.last_foot not in ("L", "R")
+        or foot_state.prev_panel is None
+        or not foot_state.held_owner
+    ):
+        return logits
+
+    pinned_l = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
+    pinned_r = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
+    has_other = False
+    for p_h, owner in foot_state.held_owner:
+        if owner == "L":
+            pinned_l |= _PIN_ALIVE_MASK[:, int(p_h)]
+            if foot_state.last_foot == "R":
+                has_other = True
+        elif owner == "R":
+            pinned_r |= _PIN_ALIVE_MASK[:, int(p_h)]
+            if foot_state.last_foot == "L":
+                has_other = True
+    if not has_other:
+        return logits
+
+    other_pinned = (
+        pinned_r & (~pinned_l)
+        if foot_state.last_foot == "L"
+        else pinned_l & (~pinned_r)
+    )
+    doublestep_mask = (
+        _SINGLE_PRESS_MASK
+        & (~_PRESS_DIGITS_MASK[:, int(foot_state.prev_panel)])
+        & other_pinned
+    )
+    if not np.any(doublestep_mask):
+        return logits
+    out = logits.copy()
+    out[doublestep_mask] -= float(penalty)
+    return out
+
+
+def resolve_pad_rate_control_spec(
+    difficulty: str,
+) -> tuple[tuple[float, float], tuple[float, float], int]:
+    """Return ``((hold_min, hold_max), (jump_min, jump_max), tap_cap)``."""
+    key = str(difficulty).strip().lower()
+    hold_band, jump_band = DEFAULT_PAD_NOTE_KIND_BANDS.get(
+        key, ((0.030, 0.085), (0.035, 0.075))
+    )
+    tap_cap = DEFAULT_PAD_HOLD_TAP_CAPS.get(key, 3)
+    return hold_band, jump_band, tap_cap
+
+
+@dataclasses.dataclass
+class NoteKindRateController:
+    """Deadband note-kind rate controller and active-hold tap-cap release guard."""
+
+    hold_min: float
+    hold_max: float
+    jump_min: float
+    jump_max: float
+    max_taps_while_held: int = 2
+    gain: float = 80.0
+    prior_steps: float = 25.0
+    min_bias: float = -1.5
+    max_bias: float = 2.5
+    min_hold_gap_beats: float = 0.75
+    min_raw_hold_prob: float = 0.005
+    min_raw_jump_prob: float = 0.005
+    steps: int = 0
+    n_holds: int = 0
+    n_jumps: int = 0
+    active_holds: np.ndarray = dataclasses.field(
+        default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=bool)
+    )
+    taps_while_held: np.ndarray = dataclasses.field(
+        default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=np.int32)
+    )
+
+    @classmethod
+    def for_difficulty(cls, difficulty: str) -> NoteKindRateController:
+        """Construct a controller configured for ``difficulty``."""
+        (h_min, h_max), (j_min, j_max), tap_cap = resolve_pad_rate_control_spec(
+            difficulty
+        )
+        return cls(
+            hold_min=h_min,
+            hold_max=h_max,
+            jump_min=j_min,
+            jump_max=j_max,
+            max_taps_while_held=tap_cap,
+        )
+
+    def _deadband_delta(self, rate: float, lo: float, hi: float) -> float:
+        if lo > 0.0 and rate < lo:
+            return float(np.clip((lo - rate) * self.gain, 0.0, self.max_bias))
+        if rate > hi:
+            return float(np.clip((hi - rate) * self.gain, self.min_bias, 0.0))
+        return 0.0
+
+    def apply(
+        self,
+        logits: np.ndarray,
+        *,
+        holding: np.ndarray,
+        delta_beat_next: float,
+    ) -> np.ndarray:
+        """Apply deadband hold/jump logit adjustments and active-hold release pressure."""
+        denom = float(self.steps) + self.prior_steps
+        h_rate = (float(self.n_holds) + self.prior_steps * self.hold_min * 0.5) / denom
+        j_rate = (float(self.n_jumps) + self.prior_steps * self.jump_min * 0.5) / denom
+        h_delta = self._deadband_delta(h_rate, self.hold_min, self.hold_max)
+        j_delta = self._deadband_delta(j_rate, self.jump_min, self.jump_max)
+
+        if h_delta > 0.0 and (
+            float(np.sum(holding)) > 0.5
+            or float(delta_beat_next) < self.min_hold_gap_beats
+        ):
+            h_delta = 0.0
+
+        if h_delta > 0.0 or j_delta > 0.0:
+            finite = logits > -1e8
+            if np.any(finite):
+                scaled = np.where(finite, logits.astype(np.float64), -np.inf)
+                scaled -= float(np.max(scaled[finite]))
+                raw_probs = np.exp(scaled)
+                raw_total = float(raw_probs.sum())
+                if np.isfinite(raw_total) and raw_total > 0.0:
+                    raw_probs /= raw_total
+                    if (
+                        h_delta > 0.0
+                        and float(raw_probs[constants.IS_HOLD_START_CLASS].sum())
+                        < self.min_raw_hold_prob
+                    ):
+                        h_delta = 0.0
+                    if (
+                        j_delta > 0.0
+                        and float(raw_probs[constants.IS_JUMP_CLASS].sum())
+                        < self.min_raw_jump_prob
+                    ):
+                        j_delta = 0.0
+
+        overheld_panels = [
+            p
+            for p in range(constants.N_PANELS)
+            if holding[p] > 0.5
+            and int(self.taps_while_held[p]) >= self.max_taps_while_held
+        ]
+        if h_delta == 0.0 and j_delta == 0.0 and not overheld_panels:
+            return logits
+
+        out = logits.copy()
+        if h_delta > 0.0:
+            out[_SINGLE_HOLD_START_CLASS] += h_delta
+        elif h_delta < 0.0:
+            out[constants.IS_HOLD_START_CLASS] += h_delta
+        if j_delta != 0.0:
+            out[_PURE_JUMP_CLASS] += j_delta
+        for p in overheld_panels:
+            not_release = constants.ARROW_TO_DIGITS[:, p] != 3
+            pen = (
+                20.0 if int(self.taps_while_held[p]) > self.max_taps_while_held else 4.0
+            )
+            out[not_release] -= pen
+        return out
+
+    def update(self, code: int) -> None:
+        """Advance step, note-kind, and taps-while-held counters from ``code``."""
+        self.steps += 1
+        if constants.IS_HOLD_START_CLASS[code]:
+            self.n_holds += 1
+        if constants.IS_JUMP_CLASS[code]:
+            self.n_jumps += 1
+        digits = constants.ARROW_TO_DIGITS[int(code)]
+        for p in range(constants.N_PANELS):
+            if int(digits[p]) == 3:
+                self.active_holds[p] = False
+                self.taps_while_held[p] = 0
+        if bool(np.any(self.active_holds)) and bool(
+            np.any((digits == 1) | (digits == 2))
+        ):
+            for p in range(constants.N_PANELS):
+                if bool(self.active_holds[p]):
+                    self.taps_while_held[p] += 1
+        for p in range(constants.N_PANELS):
+            if int(digits[p]) == 2:
+                self.active_holds[p] = True
+                self.taps_while_held[p] = 0
+
+
+def finalize_step_choice(
+    raw_logits: np.ndarray,
+    *,
+    generated: list[int],
+    holding: np.ndarray,
+    is_last_step: bool,
+    rng: np.random.Generator,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+    beats: np.ndarray | None = None,
+    t_idx: int = 0,
+    hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    foot_state: hold_state.FootStanceState | None = None,
+    times_sec: np.ndarray | None = None,
+    crossover_penalty: float = 0.0,
+    doublestep_penalty: float = 0.0,
+    precomputed_legal_mask: np.ndarray | None = None,
+    precomputed_crossed_mask: np.ndarray | None = None,
+) -> int:
+    """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
+    logits_v = apply_itgpt_repetition_penalty(
+        raw_logits, generated, base=repetition_penalty_base
+    )
+    if hold_start_bias != 0.0:
+        logits_v = logits_v.copy()
+        logits_v[constants.IS_HOLD_START_CLASS] += float(hold_start_bias)
+    logits_v = apply_short_hold_chain_guard(
+        logits_v,
+        generated,
+        beats,
+        t_idx,
+        holding,
+        penalty=hold_chain_penalty,
+    )
+    if crossover_penalty > 0.0 and foot_state is not None:
+        if precomputed_crossed_mask is not None:
+            if np.any(precomputed_crossed_mask > 0.0):
+                logits_v = logits_v.copy()
+                logits_v[precomputed_crossed_mask > 0.0] -= float(crossover_penalty)
+        else:
+            step_beat = (
+                float(beats[t_idx])
+                if beats is not None and 0 <= t_idx < int(beats.shape[0])
+                else None
+            )
+            step_time = (
+                float(times_sec[t_idx])
+                if times_sec is not None and 0 <= t_idx < int(times_sec.shape[0])
+                else None
+            )
+            logits_v = apply_crossover_penalty(
+                logits_v,
+                foot_state,
+                penalty=crossover_penalty,
+                step_beat=step_beat,
+                step_time_sec=step_time,
+            )
+    if doublestep_penalty > 0.0 and foot_state is not None:
+        logits_v = apply_doublestep_penalty(
+            logits_v,
+            foot_state,
+            penalty=doublestep_penalty,
+        )
+    if enforce_validity:
+        legal = (
+            precomputed_legal_mask
+            if precomputed_legal_mask is not None
+            else hold_state.valid_action_mask(holding, is_last_step=is_last_step)
+        )
+        logits_v = np.where(legal, logits_v, -1e9)
+    return sample_from_logits(
+        logits_v,
+        rng,
+        greedy=greedy,
+        temperature=temperature,
+        top_p=top_p,
+        kind_preserving_top_p=kind_preserving_top_p,
+    )
+
+
+def normalize_ensemble_weights(
+    n_models: int, weights: Sequence[float] | None
+) -> tuple[float, ...]:
+    """Validate and normalize ensemble weights so they sum to 1.0.
+
+    Args:
+        n_models: Number of ensemble members.
+        weights: Optional sequence of non-negative weights.
+
+    Returns:
+        Normalized tuple of floats summing to 1.0.
+
+    Raises:
+        ValueError: If ``n_models < 1``, lengths mismatch, or weights sum ``<= 0``.
+    """
+    if n_models < 1:
+        raise ValueError(f"Expected at least 1 model, got {n_models}")
+    if weights is None:
+        return tuple(1.0 / float(n_models) for _ in range(n_models))
+    if len(weights) != n_models:
+        raise ValueError(
+            f"weights length ({len(weights)}) must match checkpoints ({n_models})"
+        )
+    vals = [float(w) for w in weights]
+    if any(w < 0.0 or not math.isfinite(w) for w in vals):
+        raise ValueError(f"weights must be finite non-negative, got {vals!r}")
+    total = sum(vals)
+    if total <= 0.0:
+        raise ValueError(f"weights must have positive sum, got {vals!r}")
+    return tuple(w / total for w in vals)
+
+
+def blend_selection_logits(
+    logits_list: Sequence[np.ndarray],
+    weights: Sequence[float],
+    *,
+    mode: str = "probs",
+) -> np.ndarray:
+    """Blend ``(..., 256)`` logit arrays across models via probs or logits.
+
+    Args:
+        logits_list: Per-model float32 logit arrays of identical shape.
+        weights: Normalized model weights summing to 1.0.
+        mode: ``"probs"`` (weighted softmax average converted to log-probs) or
+            ``"logits"`` (weighted linear combination of raw logits).
+
+    Returns:
+        Blended float32 logit array matching ``logits_list[0].shape``.
+
+    Raises:
+        ValueError: If ``mode`` is invalid or inputs are empty/mismatched.
+    """
+    if not logits_list or len(logits_list) != len(weights):
+        raise ValueError("logits_list and weights must be non-empty of equal length")
+    if mode not in VALID_ENSEMBLE_BLEND_MODES:
+        raise ValueError(f"mode must be in {VALID_ENSEMBLE_BLEND_MODES}, got {mode!r}")
+
+    if mode == "logits":
+        blended = np.zeros_like(logits_list[0], dtype=np.float64)
+        for arr, w in zip(logits_list, weights, strict=True):
+            blended += float(w) * np.asarray(arr, dtype=np.float64)
+        return blended.astype(np.float32)
+
+    blended_probs = np.zeros_like(logits_list[0], dtype=np.float64)
+    for arr, w in zip(logits_list, weights, strict=True):
+        x = np.asarray(arr, dtype=np.float64)
+        x_max = np.max(x, axis=-1, keepdims=True)
+        exp_x = np.exp(x - x_max)
+        probs = exp_x / np.sum(exp_x, axis=-1, keepdims=True)
+        blended_probs += float(w) * probs
+    return np.log(np.clip(blended_probs, 1e-12, None)).astype(np.float32)
+
+
+__all__ = [
+    "SEQ_ATTN_MODEL_TYPES",
+    "FREERUN_CACHE_MODES",
+    "NOTE_KIND_MASK_MAT",
+    "validate_freerun_cache_mode",
+    "supports_incremental_freerun_cache",
+    "apply_itgpt_repetition_penalty",
+    "sample_from_logits",
+    "VALID_ENSEMBLE_BLEND_MODES",
+    "DEFAULT_HOLD_CHAIN_PENALTY",
+    "apply_short_hold_chain_guard",
+    "DEFAULT_PAD_NOTE_KIND_BANDS",
+    "DEFAULT_PAD_HOLD_TAP_CAPS",
+    "apply_crossover_penalty",
+    "apply_doublestep_penalty",
+    "resolve_pad_rate_control_spec",
+    "NoteKindRateController",
+    "finalize_step_choice",
+    "normalize_ensemble_weights",
+    "blend_selection_logits",
+]

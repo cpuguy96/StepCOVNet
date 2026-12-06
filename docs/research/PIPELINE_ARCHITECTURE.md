@@ -111,8 +111,8 @@ audio (+ oracle simfile during training prep)
 | **`M-slot48`** | `ITGPT`, `DDCL` placement | `src/stepcovnet/slot48_eval.py`, `ddcl/evaluation.py`, `itgpt/evaluation.py` | Primary beat-grid placement (`F1@0.5`, `F1_max`) + error slice breakdown |
 | **`M-ddc-20ms`** | `DDC` placement | `src/stepcovnet/ddc/peak_pick.py` | Hamming peak-pick ±20 ms `F-score_c` and micro `F-score_m` |
 | **`M-event-20ms`** | Decoded Stage 1, raw-audio e2e, dense baseline | `src/stepcovnet/onset_events/matching.py`, `metrics.py` | Continuous-time ±20 ms bipartite event F1 (`evF1`) independent of `.sm` beat grid |
-| **`M-grounding`** | Stage 1 & Stage 2 | `slot48_eval.py`, `itgpt/evaluation.py`, `selection/evaluation.py` | Audio sensitivity under distribution-preserving permutation (`shuffle`) vs silence (`zeros`) + `onset_null_baseline.py` |
-| **Selection metrics** | `DDC` / `DDCL` / `ITGPT` selection | `src/stepcovnet/selection/evaluation.py`, `selection/playability.py` | Loss, PPL, Top-1 / Top-2 accuracy, `HoldAcc`, free-run hold violations & doublesteps |
+| **`M-grounding`** | Stage 1 & Stage 2 | `slot48_eval.py`, `itgpt/evaluation.py`, `selection/evaluation/` | Audio sensitivity under distribution-preserving permutation (`shuffle`) vs silence (`zeros`) + `onset_null_baseline.py` |
+| **Selection metrics** | `DDC` / `DDCL` / `ITGPT` selection | `src/stepcovnet/selection/evaluation/__init__.py`, `selection/playability.py` | Loss, PPL, Top-1 / Top-2 accuracy, `HoldAcc`, free-run hold violations & doublesteps |
 | **`timing_match`** | Legacy overfit / ordered diagnostic | `src/stepcovnet/timing_match.py` | Strict index-aligned ±20 ms match rate |
 
 **Core rule:** Never mix incompatible metrics (`M-slot48` vs `M-ddc-20ms` vs `M-event-20ms`) in a single comparison table without matching POST and units.
