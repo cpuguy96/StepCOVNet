@@ -283,20 +283,8 @@ class FusedEnsembleStepRunner:
                 blended_p = torch.sum(probs_m * weights_t_ref, dim=1).clamp(min=1e-12)
                 return torch.log(blended_p)
 
-            if self.use_compile:
-                try:
-                    compiled_tail_fn = torch.compile(
-                        _raw_tail, mode="default", fullgraph=False
-                    )
-                except Exception:  # noqa: BLE001
-                    compiled_tail_fn = _raw_tail
-            else:
-                compiled_tail_fn = _raw_tail
-
-            self._tail_fn = compiled_tail_fn
-            self._fuse_tail_in_graph = bool(
-                self.use_compile or self.meta_stacker is None
-            )
+            self._tail_fn = _raw_tail
+            self._fuse_tail_in_graph = bool(self.meta_stacker is None)
 
             side = torch.cuda.Stream(device=device)
             side.wait_stream(torch.cuda.current_stream(device))
@@ -309,7 +297,7 @@ class FusedEnsembleStepRunner:
                             step_l if step_l.dtype == torch.float32 else step_l.float()
                         )
                     if self._fuse_tail_in_graph:
-                        self.ens_logits_out.copy_(compiled_tail_fn())
+                        self.ens_logits_out.copy_(_raw_tail())
             torch.cuda.current_stream(device).wait_stream(side)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=side):
@@ -319,7 +307,7 @@ class FusedEnsembleStepRunner:
                         step_l if step_l.dtype == torch.float32 else step_l.float()
                     )
                 if self._fuse_tail_in_graph:
-                    self.ens_logits_out.copy_(compiled_tail_fn())
+                    self.ens_logits_out.copy_(_raw_tail())
             side.synchronize()
             torch.cuda.current_stream(device).wait_stream(side)
             torch.cuda.current_stream(device).synchronize()

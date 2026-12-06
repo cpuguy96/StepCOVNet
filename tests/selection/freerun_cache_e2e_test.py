@@ -1427,13 +1427,21 @@ class FreerunCacheE2ETest(unittest.TestCase):
             )
             hits_after = evaluation.get_static_step_runner_stats()["hits"]
             self.assertGreaterEqual(hits_after - hits_before, 2)
+            self.assertTrue(
+                all(
+                    not runner._fuse_tail_in_graph
+                    for runner in evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.values()
+                )
+            )
             _assert_freerun_parity(
                 fused_2[0],
                 unfused_2[0],
                 model_type=constants.MODEL_TYPE_ITGPT,
                 err_msg="fused reset_for_song parity mismatch on song 2",
             )
-            # Capture B=32 (from 17 charts), then reuse warm B=32 on B_raw=3 without re-capturing.
+            # Clear B=16, capture B=32 (17 charts), verify eager reuses B=32 for B_raw=18
+            # (same bucket=32) but re-captures exact B=16 for B_raw=3 instead of padding up.
+            evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
             fused_b32 = evaluation.generate_charts_ensemble_autoregressive_batched(
                 members,
                 [[c1, c1] for _ in range(17)],
@@ -1447,6 +1455,25 @@ class FreerunCacheE2ETest(unittest.TestCase):
             self.assertEqual(len(fused_b32), 17)
             caps_mid = evaluation.get_static_step_runner_stats()["captures"]
             hits_mid = evaluation.get_static_step_runner_stats()["hits"]
+            fused_b18 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c2, c2] if idx % 2 == 0 else [c1, c1] for idx in range(18)],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            stats_b18 = evaluation.get_static_step_runner_stats()
+            self.assertEqual(stats_b18["captures"], caps_mid)
+            self.assertGreaterEqual(stats_b18["hits"] - hits_mid, 2)
+            _assert_freerun_parity(
+                fused_b18[0],
+                unfused_2[0],
+                model_type=constants.MODEL_TYPE_ITGPT,
+                err_msg="warm-B32 reuse parity mismatch on B_raw=18",
+            )
             small_inputs = [[c2, c2], [c1, c1], [c2, c2]]
             fused_b3 = evaluation.generate_charts_ensemble_autoregressive_batched(
                 members,
@@ -1459,8 +1486,10 @@ class FreerunCacheE2ETest(unittest.TestCase):
                 compile_step=True,
             )
             stats_end = evaluation.get_static_step_runner_stats()
-            self.assertEqual(stats_end["captures"], caps_mid)
-            self.assertGreaterEqual(stats_end["hits"] - hits_mid, 2)
+            self.assertGreater(stats_end["captures"], caps_mid)
+            self.assertIn(
+                16, {int(k[0]) for k in evaluation._FUSED_ENSEMBLE_RUNNER_CACHE}
+            )
             for idx_b, (got_arr, exp_arr) in enumerate(
                 zip(fused_b3, [unfused_2[0], unfused_1[0], unfused_2[0]], strict=True)
             ):
@@ -1468,32 +1497,43 @@ class FreerunCacheE2ETest(unittest.TestCase):
                     got_arr,
                     exp_arr,
                     model_type=constants.MODEL_TYPE_ITGPT,
-                    err_msg=f"warm-B32 reuse parity mismatch at index {idx_b}",
+                    err_msg=f"eager B=16 parity mismatch at index {idx_b}",
                 )
-            # Capture B=48 (33 charts), then reuse warm B=48 for B_raw=17 (bucket=32).
-            fused_b48 = evaluation.generate_charts_ensemble_autoregressive_batched(
-                members,
-                [[c1, c1] for _ in range(33)],
-                [0.5, 0.5],
-                device=cuda,
-                greedy=True,
-                meta_stacker=ms,
-                precision="fp32",
-                compile_step=True,
-            )
-            self.assertEqual(len(fused_b48), 33)
-            caps_48 = evaluation.get_static_step_runner_stats()["captures"]
-            hits_48 = evaluation.get_static_step_runner_stats()["hits"]
-            fused_b17 = evaluation.generate_charts_ensemble_autoregressive_batched(
-                members,
-                [[c2, c2] for _ in range(17)],
-                [0.5, 0.5],
-                device=cuda,
-                greedy=True,
-                meta_stacker=ms,
-                precision="fp32",
-                compile_step=True,
-            )
+            # Under compile_step_inductor=True, meta_stacker still stays outside CUDAGraph
+            # (_fuse_tail_in_graph=False) and warm B=48 is reused for B_raw=17 (bucket=32).
+            evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+            with mock.patch("torch.compile", side_effect=lambda fn, **kw: fn):
+                fused_b48 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                    members,
+                    [[c1, c1] for _ in range(33)],
+                    [0.5, 0.5],
+                    device=cuda,
+                    greedy=True,
+                    meta_stacker=ms,
+                    precision="fp32",
+                    compile_step=True,
+                    compile_step_inductor=True,
+                )
+                self.assertEqual(len(fused_b48), 33)
+                self.assertTrue(
+                    all(
+                        not runner._fuse_tail_in_graph
+                        for runner in evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.values()
+                    )
+                )
+                caps_48 = evaluation.get_static_step_runner_stats()["captures"]
+                hits_48 = evaluation.get_static_step_runner_stats()["hits"]
+                fused_b17 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                    members,
+                    [[c2, c2] for _ in range(17)],
+                    [0.5, 0.5],
+                    device=cuda,
+                    greedy=True,
+                    meta_stacker=ms,
+                    precision="fp32",
+                    compile_step=True,
+                    compile_step_inductor=True,
+                )
             stats_48 = evaluation.get_static_step_runner_stats()
             self.assertEqual(stats_48["captures"], caps_48)
             self.assertGreaterEqual(stats_48["hits"] - hits_48, 2)
@@ -1501,7 +1541,7 @@ class FreerunCacheE2ETest(unittest.TestCase):
                 fused_b17[0],
                 unfused_2[0],
                 model_type=constants.MODEL_TYPE_ITGPT,
-                err_msg="warm-B48 reuse parity mismatch on B_raw=17",
+                err_msg="warm-B48 Inductor reuse parity mismatch on B_raw=17",
             )
         finally:
             evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()

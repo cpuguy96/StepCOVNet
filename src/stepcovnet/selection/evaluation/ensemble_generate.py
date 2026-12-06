@@ -153,7 +153,9 @@ def generate_charts_ensemble_autoregressive_batched(
     bucket_len = 1024 if max_n <= 1024 else max(2048, ((max_n + 511) // 512) * 512)
     if compile_step and device.type == "cuda":
         max_warm_len = max(2048, 2 * bucket_len)
-        max_warm_b = max(32, 2 * batch_bucket)
+        max_warm_b = (
+            max(32, 2 * batch_bucket) if compile_step_inductor else batch_bucket
+        )
         model_ids_t = tuple(id(m) for m, _ in loaded_models)
         fused_warm = [
             (int(k[1]), int(k[0]))
