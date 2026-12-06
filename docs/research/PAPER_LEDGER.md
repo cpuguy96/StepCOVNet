@@ -51,9 +51,9 @@ Role: **related_work** | **baseline** | **method** | **dataset** | **metric** | 
 | `lin2018generationmania` | Lin, Xiao, Riedl. GenerationMania. arXiv:1806.11170 | related_work | **candidate** | BeatMania choreography. |
 | `tsujino2018ddg` | Tsujino & Yamanishi. Dance Dance Gradation. 2018 | related_work | **candidate** | DDC trained per coarse difficulty. |
 | `okeeffe2003dancingmonkeys` | O’Keeffe. Dancing Monkeys. 2003 | related_work | **candidate** | Rule-based DDR charts; DDC’s pre-learning baseline. |
-| `qi2020prophetnet` | Qi et al. ProphetNet. EMNLP 2020 | method | **in_paper** | 4-step n-gram future-prediction curriculum used in our reference-faithful ITGPT Stage-2 selection recreation (`src/stepcovnet/selection/models.py`, `EXP-20261129-01`). |
+| `qi2020prophetnet` | Qi et al. ProphetNet. EMNLP 2020 | method | **in_paper** | 4-step n-gram future-prediction curriculum used in our reference-faithful ITGPT Stage-2 selection recreation (`src/stepcovnet/selection/models/itgpt.py`, `EXP-20261129-01`). |
 | `carion2020detr` | Carion et al. DETR. ECCV 2020 | related_work | **candidate** | Cite if the K-query event-onset track is in the paper. |
-| `zeghidour2021soundstream` | Zeghidour et al. SoundStream. arXiv:2107.03312 | method | **in_paper** | 4-codebook `512`-entry cosine residual vector quantization (RVQ) in our reference-faithful ITGPT Stage-2 selection audio encoder (`src/stepcovnet/selection/models.py`, `EXP-20261129-01`). |
+| `zeghidour2021soundstream` | Zeghidour et al. SoundStream. arXiv:2107.03312 | method | **in_paper** | 4-codebook `512`-entry cosine residual vector quantization (RVQ) in our reference-faithful ITGPT Stage-2 selection audio encoder (`src/stepcovnet/selection/models/itgpt_audio.py`, `EXP-20261129-01`). |
 
 When adding a row: copy the BibTeX into [paper.bib](paper.bib) first, then this table.
 

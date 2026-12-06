@@ -3,6 +3,8 @@ output/
 trained_models/
 training_data/
 models/
+!src/**/models/
+!tests/**/models/
 callbacks/
 
 saved_models/
