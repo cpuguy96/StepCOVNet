@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from stepcovnet.selection import (
+    constants,
+    datasets,
+    hold_state,
+    meta_stacker,
+    meta_stacker_features,
+)
+
+
+class MetaStackerFeaturesTest(unittest.TestCase):
+    def test_public_only_all_exports(self) -> None:
+        for mod in (meta_stacker, meta_stacker_features):
+            self.assertTrue(all(not sym.startswith("_") for sym in mod.__all__))
+            for sym in mod.__all__:
+                self.assertTrue(hasattr(mod, sym), sym)
+        self.assertTrue(
+            set(meta_stacker_features.__all__).issubset(set(meta_stacker.__all__))
+        )
+
+    def test_difficulty_dims_weights_and_families(self) -> None:
+        self.assertEqual(meta_stacker_features.difficulty_to_index("beginner"), 0)
+        self.assertEqual(meta_stacker_features.difficulty_to_index("HARD"), 3)
+        self.assertEqual(meta_stacker_features.difficulty_to_index("unknown"), 3)
+        self.assertEqual(meta_stacker_features.cand_feature_dim(4), 33)
+        self.assertEqual(meta_stacker_features.step_feature_dim(4), 21 + 2 * 33)
+
+        w = meta_stacker_features.normalize_weights(3, [2.0, 1.0, 1.0])
+        np.testing.assert_allclose(w, [0.5, 0.25, 0.25])
+        np.testing.assert_allclose(
+            meta_stacker_features.normalize_weights(2, None), [0.5, 0.5]
+        )
+        with self.assertRaises(ValueError):
+            meta_stacker_features.normalize_weights(0, None)
+        with self.assertRaises(ValueError):
+            meta_stacker_features.normalize_weights(2, [1.0])
+        with self.assertRaises(ValueError):
+            meta_stacker_features.normalize_weights(2, [-1.0, 1.0])
+
+        self.assertEqual(meta_stacker_features.resolve_family_groups(2, None), [])
+        self.assertEqual(meta_stacker_features.resolve_family_groups(2, ["a", "a"]), [])
+        self.assertEqual(
+            meta_stacker_features.resolve_family_groups(3, ["a", "b", "a"]),
+            [[0, 2], [1]],
+        )
+        with self.assertRaises(ValueError):
+            meta_stacker_features.resolve_family_groups(2, ["a"])
+
+    def test_crossed_row_and_step_vs_chart_features_small(self) -> None:
+        out_row = np.ones((constants.N_ARROW_CLASSES,), dtype=np.float32)
+        meta_stacker_features.fill_step_crossed_row(out_row, None, 0.5, 0.25)
+        np.testing.assert_array_equal(out_row, np.zeros_like(out_row))
+
+        fs = hold_state.FootStanceState()
+        fs_after = hold_state.update_foot_stance_state(fs, 1, 0.0, 0.0)
+        meta_stacker_features.fill_step_crossed_row(out_row, fs_after, 0.5, 0.25)
+        self.assertTrue(np.all((out_row == 0.0) | (out_row == 1.0)))
+
+        n_steps, n_models = 6, 2
+        rng = np.random.default_rng(5)
+        scores = [
+            rng.normal(size=(n_steps, constants.N_ARROW_CLASSES)).astype(np.float32)
+            for _ in range(n_models)
+        ]
+        chart = datasets.SelectionChart(
+            song_key="mini_msf",
+            difficulty="challenge",
+            meter=12,
+            bpm=140.0,
+            density=3.0,
+            times_sec=np.arange(n_steps, dtype=np.float64) * 0.2,
+            beats=np.arange(n_steps, dtype=np.float64) * 0.5,
+            arrow_codes=np.array([64, 16, 4, 1, 64, 16], dtype=np.int64),
+            delta_beat_prev=np.full((n_steps,), 0.5, dtype=np.float32),
+            delta_beat_next=np.full((n_steps,), 0.5, dtype=np.float32),
+            beat_phase=np.zeros((n_steps,), dtype=np.float32),
+            hold_states=np.zeros((n_steps, constants.N_PANELS), dtype=np.float32),
+            audio_path="",
+            panel_recency=np.ones((n_steps, constants.N_PANELS), dtype=np.float32),
+        )
+        t_idx, b_lp, c_xf, s_xf, c_val, full_lp = (
+            meta_stacker_features.build_chart_cand_features(
+                scores,
+                chart,
+                model_families=["f1", "f2"],
+                top_k=8,
+                scores_are_logits=True,
+            )
+        )
+        self.assertEqual(t_idx.shape, (n_steps, 8))
+        self.assertEqual(b_lp.shape, (n_steps, 8))
+        self.assertEqual(
+            c_xf.shape, (n_steps, 8, meta_stacker_features.cand_feature_dim(2))
+        )
+        self.assertEqual(
+            s_xf.shape, (n_steps, meta_stacker_features.step_feature_dim(2))
+        )
+        self.assertEqual(c_val.shape, (n_steps, 8))
+        self.assertEqual(full_lp.shape, (n_steps, constants.N_ARROW_CLASSES))
+
+        step_feats = meta_stacker_features.build_step_cand_features(
+            [s[0] for s in scores],
+            model_families=["f1", "f2"],
+            holding=np.zeros((constants.N_PANELS,), dtype=np.float32),
+            is_last_step=False,
+            progress=0.0,
+            delta_beat_prev=0.5,
+            delta_beat_next=0.5,
+            difficulty="challenge",
+            foot_state=None,
+            step_beat=0.0,
+            step_time_sec=0.0,
+            top_k=8,
+            scores_are_logits=True,
+        )
+        np.testing.assert_array_equal(step_feats.top_idx, t_idx[0])
+        np.testing.assert_allclose(step_feats.cand_xf, c_xf[0], atol=1e-6)
+
+
+if __name__ == "__main__":
+    unittest.main()
