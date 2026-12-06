@@ -92,6 +92,19 @@ def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> 
         )
         arrow_wrapper = e2e_eval_test._tiny_arrow_wrapper()
 
+        def _fake_decode_pack(
+            chart_specs: list[tuple[np.ndarray, str, int, float]],
+            *_args: object,
+            **_kwargs: object,
+        ) -> list[tuple[np.ndarray, np.ndarray]]:
+            return [
+                (
+                    np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+                    np.array([64, 16, 4, 1], dtype=np.int64),
+                )
+                for _ in chart_specs
+            ]
+
         with (
             mock.patch.object(
                 eval_e2e_charts.beat_tracking,
@@ -135,12 +148,7 @@ def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> 
             mock.patch.object(
                 generator,
                 "decode_pack_arrows_for_onsets",
-                return_value=[
-                    (
-                        np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
-                        np.array([64, 16, 4, 1], dtype=np.int64),
-                    )
-                ],
+                side_effect=_fake_decode_pack,
                 autospec=True,
             ),
         ):
