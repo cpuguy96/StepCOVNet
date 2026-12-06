@@ -121,7 +121,7 @@ audio (+ oracle simfile during training prep)
 
 ### Training feedback
 
-All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies, enforced by `tests/no_tensorflow_guard_test.py`) using shared utilities in `src/stepcovnet/runtime.py` (CUDA / TPU XLA / MPS / CPU, `bf16`/AMP, TF32, cosine/plateau LR schedulers, EMA weights, `torch.compile`, and TensorBoard `SummaryWriter`).
+All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies, enforced by `tests/no_tensorflow_guard_test.py`) using shared utilities in `src/stepcovnet/runtime/` (CUDA / TPU XLA / MPS / CPU, `bf16`/AMP, TF32, cosine/plateau LR schedulers, EMA weights, `torch.compile`, and TensorBoard `SummaryWriter`).
 
 | Trainer module | CLI script | Checkpoint criteria |
 | -------------- | ---------- | ------------------- |

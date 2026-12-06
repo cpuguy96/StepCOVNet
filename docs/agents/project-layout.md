@@ -18,7 +18,7 @@ Commands assume **repository root** as the working directory. See [python-env.md
 | `src/stepcovnet/ddcl/` | DDCL ConvLSTM placement (`omalley2025ddcl`, `M-slot48`) |
 | `src/stepcovnet/itgpt/` | ITGPT hierarchical transformer placement (`transformer.py`, `encoders.py`, `losses.py`, `models.py`, `evaluation/`, `trainers/`) |
 | `src/stepcovnet/selection/` | Stage-2 step selection baselines & ablations (`DDC` LSTM, `DDCL` ConvLSTM, `ITGPT` Transformer + RVQ/ProphetNet, causal hold-state validity, `M-grounding`) |
-| `src/stepcovnet/runtime.py` | Shared PyTorch device, seeding, AMP/TF32, EMA, LR, and lazy SummaryWriter helpers |
+| `src/stepcovnet/runtime/` | Shared PyTorch device, seeding, AMP/TF32, EMA, LR, and lazy SummaryWriter helpers |
 | `src/stepcovnet/slot48_eval.py` | Shared ``M-slot48`` scoring, threshold sweep, null baseline, and audio-corruption helpers |
 | `src/stepcovnet/e2e_eval/` | End-to-end audio-to-chart evaluation, Stage-1 caching, guardrails, and stage-blame attribution |
 | `src/stepcovnet/e2e_scoreboard.py` | Machine-readable E2E scoreboard, Pareto frontier, and plateau detection |
