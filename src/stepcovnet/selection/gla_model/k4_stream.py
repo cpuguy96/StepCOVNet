@@ -10,21 +10,10 @@ from torch.nn import functional as nn_func
 
 from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants, models
-from stepcovnet.selection.gla_model.base import _BaseGlaSelectionModel
-from stepcovnet.selection.gla_model.blocks import (
-    _K4HybridBlock,
-    _LocalCausalAttention,
-    _resolve_divisor_heads,
-    build_aux_k4_perm_table,
-    build_cand_k4_perm_table,
-)
-from stepcovnet.selection.gla_model.layers import (
-    ChunkedGatedLinearAttention,
-    K4EquivariantHead,
-)
+from stepcovnet.selection.gla_model import base, blocks, layers
 
 
-class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
+class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
     """Exact Klein-4 regular-representation 4-stream GLA + LocalAttn hybrid.
 
     Processes all four Klein-4 symmetry orientations ``(identity, L<->R, D<->U,
@@ -94,9 +83,9 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
                 f"d_model must be >= 16 and divisible by 4 for k4_gla, got {d_model}"
             )
         self.stream_dim = d_model_i // 4
-        self.stream_heads = _resolve_divisor_heads(stream_heads, self.stream_dim)
+        self.stream_heads = blocks._resolve_divisor_heads(stream_heads, self.stream_dim)
         self.d_audio = 256 if d_model_i >= 256 else d_model_i
-        self.audio_heads = _resolve_divisor_heads(n_heads, self.d_audio)
+        self.audio_heads = blocks._resolve_divisor_heads(n_heads, self.d_audio)
         self.n_layers = max(1, int(n_layers))
         self.local_every = max(1, int(local_every))
         self.k4_gla_cross_every = max(0, int(k4_gla_cross_every))
@@ -166,7 +155,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         )
         self.register_buffer(
             "aux_k4_perm",
-            build_aux_k4_perm_table(
+            blocks.build_aux_k4_perm_table(
                 self.aux_dim,
                 hold_state_slice=hold_state_slice,
                 panel_recency_slice=panel_recency_slice,
@@ -177,7 +166,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         )
         self.register_buffer(
             "cand_k4_perm",
-            build_cand_k4_perm_table(int(motif_v3_cand_dim)),
+            blocks.build_cand_k4_perm_table(int(motif_v3_cand_dim)),
             persistent=False,
         )
         self.register_buffer(
@@ -212,17 +201,17 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
 
         self.layers = nn.ModuleList(
             [
-                _K4HybridBlock(
+                blocks._K4HybridBlock(
                     self.stream_dim,
                     (
-                        _LocalCausalAttention(
+                        blocks._LocalCausalAttention(
                             self.stream_dim,
                             self.stream_heads,
                             window_size=window_size,
                             dropout=float(dropout),
                         )
                         if (li % self.local_every == self.local_every - 1)
-                        else ChunkedGatedLinearAttention(
+                        else layers.ChunkedGatedLinearAttention(
                             self.stream_dim,
                             self.stream_heads,
                             chunk_size=gla_chunk_size,
@@ -246,16 +235,14 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
                 if (li + 1) % self.k4_gla_cross_every == 0
             ]
             if cross_indices:
-                from stepcovnet.selection.k4_itgpt_model import (  # noqa: PLC0415
-                    K4ItgptCrossBlock,
-                )
+                from stepcovnet.selection import k4_itgpt_model  # noqa: PLC0415
 
                 self.cross_audio_proj = nn.Linear(self.d_audio, self.stream_dim)
                 models._init_module(self.cross_audio_proj)
                 max_rel = max(2048, self.context_len)
                 self.cross_layers = nn.ModuleList(
                     [
-                        K4ItgptCrossBlock(
+                        k4_itgpt_model.K4ItgptCrossBlock(
                             self.stream_dim,
                             self.stream_heads,
                             dropout=float(dropout),
@@ -272,7 +259,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         self.final_norm = itgpt_tx.ItgptRmsNorm(self.stream_dim)
         self.heads = nn.ModuleList(
             [
-                K4EquivariantHead(self.stream_dim)
+                layers.K4EquivariantHead(self.stream_dim)
                 for _ in range(self.prophetnet_horizons)
             ]
         )
@@ -368,7 +355,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         gla_chunk_ref: int | None = None
         if seq_len > 0:
             for block in self.layers:
-                if isinstance(block.mixer, ChunkedGatedLinearAttention):
+                if isinstance(block.mixer, layers.ChunkedGatedLinearAttention):
                     gla_chunk_ref = block.mixer.chunk_size
                     n_chunks = (seq_len + gla_chunk_ref - 1) // gla_chunk_ref
                     shared_inter_tril = torch.tril(
@@ -383,7 +370,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         for li, block in enumerate(self.layers):
             if (
                 shared_inter_tril is not None
-                and isinstance(block.mixer, ChunkedGatedLinearAttention)
+                and isinstance(block.mixer, layers.ChunkedGatedLinearAttention)
                 and block.mixer.chunk_size == gla_chunk_ref
             ):
                 h = block(
@@ -548,7 +535,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
             layer_states: list[Any] = []
             for blk in self.layers:
                 mixer = cast(Any, blk).mixer
-                if isinstance(mixer, ChunkedGatedLinearAttention):
+                if isinstance(mixer, layers.ChunkedGatedLinearAttention):
                     layer_states.append(
                         mixer.init_static_state(b * 4, device=aux.device)
                     )

@@ -16,13 +16,15 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
 try:
-    from sklearn.ensemble import HistGradientBoostingRegressor
+    from sklearn import ensemble as _sklearn_ensemble
+
+    HistGradientBoostingRegressor = _sklearn_ensemble.HistGradientBoostingRegressor
 except ImportError:  # pragma: no cover - optional dependency guard
     HistGradientBoostingRegressor = None  # type: ignore[assignment,misc]
 try:
-    from threadpoolctl import threadpool_limits
+    import threadpoolctl
 except ImportError:  # pragma: no cover - optional dependency guard
-    threadpool_limits = None  # type: ignore[assignment]
+    threadpoolctl = None  # type: ignore[assignment]
 
 
 from stepcovnet.selection.ensemble import cand_features, common
@@ -190,8 +192,8 @@ def score_cand_stacker_hgb_oof(
         eff_min_leaf = max(8, min(250, int(x_tr_flat.shape[0]) // 32))
 
         tp_ctx = (
-            threadpool_limits(limits=1)
-            if threadpool_limits is not None
+            threadpoolctl.threadpool_limits(limits=1)
+            if threadpoolctl is not None
             else contextlib.nullcontext()
         )
         with tp_ctx:
@@ -283,8 +285,8 @@ def fit_cand_hgb_fast_delta(
     _omp_cap = int(_omp_env) if _omp_env.isdigit() and int(_omp_env) > 0 else 4
     _hgb_threads = 1 if x_tr_flat.shape[0] < 4096 else min(4, _omp_cap)
     tp_ctx = (
-        threadpool_limits(limits=_hgb_threads)
-        if threadpool_limits is not None
+        threadpoolctl.threadpool_limits(limits=_hgb_threads)
+        if threadpoolctl is not None
         else contextlib.nullcontext()
     )
     with tp_ctx:

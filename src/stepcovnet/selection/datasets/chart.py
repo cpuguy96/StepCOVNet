@@ -9,10 +9,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.selection import config, constants, hold_state, motif
-from stepcovnet.selection.datasets.audio import (
-    corrupt_step_audio,
-    gather_ddcl_mert_pooled_windows,
-)
+from stepcovnet.selection.datasets import audio
 
 
 @dataclasses.dataclass
@@ -347,14 +344,14 @@ class SelectionChart:
         else:
             song_audio = self.load_song_audio()
             assert song_audio is not None
-            clean = gather_ddcl_mert_pooled_windows(
+            clean = audio.gather_ddcl_mert_pooled_windows(
                 song_audio, self.times_sec, radius=r_key
             )
             clean.setflags(write=False)
             self._ddcl_mert_pooled_cache = (r_key, clean)
         if mode == constants.GROUNDING_NONE:
             return clean
-        return corrupt_step_audio(clean, mode, seed=corruption_seed)
+        return audio.corrupt_step_audio(clean, mode, seed=corruption_seed)
 
     def get_step_mert_attack_sustain(
         self,

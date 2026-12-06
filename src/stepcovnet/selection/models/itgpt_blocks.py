@@ -9,8 +9,7 @@ import torch
 from torch import nn
 
 from stepcovnet.itgpt import transformer as itgpt_tx
-from stepcovnet.selection.models.common import _init_module, allocate_static_kv_cache
-from stepcovnet.selection.models.itgpt_attention import _tpu_or_sdpa_attention
+from stepcovnet.selection.models import common, itgpt_attention
 
 _RHYTHM_BUCKET_BOUNDARIES: tuple[float, ...] = (
     0.13,
@@ -66,12 +65,12 @@ class _BucketedAuxEncoder(nn.Module):
             nn.Linear(self.d_model, self.d_model),
         )
         for layer in self.mix:
-            _init_module(layer)
+            common._init_module(layer)
         self.extra_proj: nn.Linear | None = (
             nn.Linear(self.aux_dim - 2, self.d_model) if self.aux_dim > 2 else None
         )
         if self.extra_proj is not None:
-            _init_module(self.extra_proj)
+            common._init_module(self.extra_proj)
 
     def forward(self, aux: torch.Tensor) -> torch.Tensor:
         """Encode ``(..., aux_dim)`` rhythm and side features into ``(..., d_model)``.
@@ -181,7 +180,7 @@ class _FiLMTransformerBlock(nn.Module):
             tuple[int, str], tuple[torch.Tensor, torch.Tensor | None]
         ] = {}
         for layer in (self.q_proj, self.k_proj, self.v_proj, self.out_proj):
-            _init_module(layer)
+            common._init_module(layer)
 
     def _relative_position_bucket(self, rel_pos: torch.Tensor) -> torch.Tensor:
         """Map signed relative offsets ``j - i`` to T5 logarithmic bucket IDs.
@@ -265,7 +264,7 @@ class _FiLMTransformerBlock(nn.Module):
             attn_bias = attn_bias.masked_fill(pad_mask[:, None, None, :], -1e4)
 
         drop_p = self.dropout if self.training else 0.0
-        attn_out = _tpu_or_sdpa_attention(
+        attn_out = itgpt_attention._tpu_or_sdpa_attention(
             q,
             k,
             v,
@@ -289,7 +288,7 @@ class _FiLMTransformerBlock(nn.Module):
         dtype: torch.dtype,
     ) -> dict[str, Any]:
         """Allocate fixed-shape KV ring buffers for graph-capturable stepping."""
-        kv = allocate_static_kv_cache(
+        kv = common.allocate_static_kv_cache(
             max(1, int(batch_size)),
             self.n_heads,
             max_cache_len,
@@ -350,7 +349,7 @@ class _FiLMTransformerBlock(nn.Module):
                 .to(q.dtype)
                 .masked_fill(~valid_slot.view(1, 1, 1, cap), -1e4)
             )
-            attn_out = _tpu_or_sdpa_attention(
+            attn_out = itgpt_attention._tpu_or_sdpa_attention(
                 q,
                 k_buf.to(q.dtype),
                 v_buf.to(q.dtype),
@@ -377,7 +376,7 @@ class _FiLMTransformerBlock(nn.Module):
             attn_bias = (
                 self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
             )
-            attn_out = _tpu_or_sdpa_attention(
+            attn_out = itgpt_attention._tpu_or_sdpa_attention(
                 q, k, v, attn_mask=attn_bias, dropout_p=0.0, training=False
             )
             next_cache = (k, v)

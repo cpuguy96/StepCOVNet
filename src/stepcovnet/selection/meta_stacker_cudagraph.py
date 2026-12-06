@@ -14,7 +14,7 @@ import torch
 from stepcovnet.selection import constants
 
 if TYPE_CHECKING:
-    from stepcovnet.selection.meta_stacker import CausalEnsembleMetaStacker
+    from stepcovnet.selection import meta_stacker as meta_stacker_mod
 
 
 class MetaStackerCudaGraphRunner:
@@ -22,7 +22,7 @@ class MetaStackerCudaGraphRunner:
 
     def __init__(
         self,
-        meta_stacker: CausalEnsembleMetaStacker,
+        meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker,
         *,
         batch_size: int,
         device: torch.device,
@@ -146,7 +146,8 @@ class MetaStackerCudaGraphRunner:
 
 
 _META_CG_CACHE: weakref.WeakKeyDictionary[
-    CausalEnsembleMetaStacker, dict[tuple[Any, ...], MetaStackerCudaGraphRunner | None]
+    meta_stacker_mod.CausalEnsembleMetaStacker,
+    dict[tuple[Any, ...], MetaStackerCudaGraphRunner | None],
 ] = weakref.WeakKeyDictionary()
 
 
@@ -156,7 +157,7 @@ def clear_meta_cg_cache() -> None:
 
 
 def get_or_create_meta_cg_runner(
-    meta_stacker: CausalEnsembleMetaStacker,
+    meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker,
     *,
     batch_size: int,
     device: torch.device,

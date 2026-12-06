@@ -11,15 +11,7 @@ from torch.nn import functional as nn_func
 from stepcovnet.ddcl import models as ddcl_models
 from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants
-from stepcovnet.selection.models.common import (
-    _init_module,
-    _match_audio_dtype,
-    _run_lstm,
-)
-from stepcovnet.selection.models.itgpt_blocks import (
-    _BucketedAuxEncoder,
-    _FiLMTransformerBlock,
-)
+from stepcovnet.selection.models import common, itgpt_blocks
 
 
 class _DdclStepMelBranch(nn.Module):
@@ -74,8 +66,8 @@ class _DdclStepCnnEncoder(nn.Module):
         self.pool0 = nn.MaxPool2d(kernel_size=(1, 3), stride=(1, 3))
         self.conv1 = nn.Conv2d(c0, c1, kernel_size=(3, 3))
         self.pool1 = nn.MaxPool2d(kernel_size=(1, 3), stride=(1, 3))
-        _init_module(self.conv0)
-        _init_module(self.conv1)
+        common._init_module(self.conv0)
+        common._init_module(self.conv1)
 
     def forward(self, center_window: torch.Tensor) -> torch.Tensor:
         """Encode ``(B, win, 80, 3)`` into flattened feature vector ``(B, D)``.
@@ -122,7 +114,7 @@ class _DdclStepMertBranch(nn.Module):
             dropout=float(dropout),
         )
         self.out_drop = nn.Dropout(float(dropout))
-        _init_module(self.proj)
+        common._init_module(self.proj)
 
     def forward(self, audio_seq: torch.Tensor) -> torch.Tensor:
         """Pool pre/post halves of each step's MERT window and run a 2-layer LSTM.
@@ -146,7 +138,7 @@ class _DdclStepMertBranch(nn.Module):
             post_mean = audio_seq[:, :, mid:, :].mean(dim=2)
         pooled = torch.cat([self.norm(pre_mean), self.norm(post_mean)], dim=-1)
         x = self.in_drop(nn_func.gelu(self.proj(pooled)))
-        out, _ = _run_lstm(self.lstm, x)
+        out, _ = common._run_lstm(self.lstm, x)
         return self.out_drop(out[:, -1, :])
 
 
@@ -175,7 +167,7 @@ class _DdclFutureRhythmBranch(nn.Module):
             batch_first=True,
         )
         self.out_drop = nn.Dropout(float(dropout))
-        _init_module(self.proj)
+        common._init_module(self.proj)
 
     def forward(self, future_rhythm: torch.Tensor) -> torch.Tensor:
         """Encode ``(B, K, 3)`` future rhythm scalars into ``(B, hidden_dim)``.
@@ -187,7 +179,7 @@ class _DdclFutureRhythmBranch(nn.Module):
             Final LSTM hidden state ``(B, hidden_dim)``.
         """
         x = self.in_drop(nn_func.gelu(self.proj(future_rhythm.float())))
-        out, _ = _run_lstm(self.lstm, x)
+        out, _ = common._run_lstm(self.lstm, x)
         return self.out_drop(out[:, -1, :])
 
 
@@ -229,7 +221,7 @@ class BidirectionalAudioRhythmEncoder(nn.Module):
         self.n_heads = heads
         self.n_layers = max(1, int(n_layers))
 
-        self.aux_enc = _BucketedAuxEncoder(
+        self.aux_enc = itgpt_blocks._BucketedAuxEncoder(
             self.audio_aux_dim, self.d_model, float(dropout)
         )
         self.extra_proj: nn.Linear | None = (
@@ -238,12 +230,12 @@ class BidirectionalAudioRhythmEncoder(nn.Module):
             else None
         )
         if self.extra_proj is not None:
-            _init_module(self.extra_proj)
+            common._init_module(self.extra_proj)
         self.in_norm = nn.LayerNorm(self.d_model)
         self.in_drop = nn.Dropout(float(dropout))
         self.blocks = nn.ModuleList(
             [
-                _FiLMTransformerBlock(
+                itgpt_blocks._FiLMTransformerBlock(
                     self.d_model,
                     self.n_heads,
                     float(dropout),
@@ -304,7 +296,7 @@ def _precompute_ddcl_audio_features(
             s1 = min(max_n, s0 + cs)
             center = past_audio_seq[:, s0:s1, -1].flatten(0, 1)
             chunks.append(
-                module.cnn_encoder(_match_audio_dtype(center, step_dtype)).view(
+                module.cnn_encoder(common._match_audio_dtype(center, step_dtype)).view(
                     b, s1 - s0, -1
                 )
             )
@@ -326,14 +318,14 @@ def _precompute_ddcl_audio_features(
             ln = s1 - s0
             p_chunks.append(
                 module.past_branch(
-                    _match_audio_dtype(
+                    common._match_audio_dtype(
                         past_audio_seq[:, s0:s1].flatten(0, 1), step_dtype
                     )
                 ).view(b, ln, -1)
             )
             f_chunks.append(
                 module.future_branch(
-                    _match_audio_dtype(
+                    common._match_audio_dtype(
                         future_audio_seq[:, s0:s1].flatten(0, 1), step_dtype
                     )
                 ).view(b, ln, -1)
@@ -428,7 +420,9 @@ def forward_ddcl_single_target(
         else:
             assert past_audio is not None
             parts.append(
-                model.cnn_encoder(_match_audio_dtype(past_audio[:, -1], aux.dtype))
+                model.cnn_encoder(
+                    common._match_audio_dtype(past_audio[:, -1], aux.dtype)
+                )
             )
     elif model.past_branch is not None and model.future_branch is not None:
         if (
@@ -440,9 +434,11 @@ def forward_ddcl_single_target(
             parts.append(precomputed_audio_feats["future_feat"].to(step_vec.dtype))
         else:
             assert past_audio is not None and future_audio is not None
-            parts.append(model.past_branch(_match_audio_dtype(past_audio, aux.dtype)))
             parts.append(
-                model.future_branch(_match_audio_dtype(future_audio, aux.dtype))
+                model.past_branch(common._match_audio_dtype(past_audio, aux.dtype))
+            )
+            parts.append(
+                model.future_branch(common._match_audio_dtype(future_audio, aux.dtype))
             )
     if model.future_rhythm_branch is not None:
         if (

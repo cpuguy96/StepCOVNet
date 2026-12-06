@@ -8,12 +8,7 @@ import torch
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants
-from stepcovnet.selection.models.common import (
-    _match_audio_dtype,
-    _run_lstm,
-    _select_step_slice,
-    _slice_mem_state,
-)
+from stepcovnet.selection.models import common
 
 
 def forward_ddcl_multi_target(
@@ -53,7 +48,7 @@ def forward_ddcl_multi_target(
         else:
             assert past_audio is not None
             center = past_audio[:, :, -1].flatten(0, 1)
-            cnn_feat = model.cnn_encoder(_match_audio_dtype(center, aux.dtype))
+            cnn_feat = model.cnn_encoder(common._match_audio_dtype(center, aux.dtype))
     elif model.past_branch is not None and model.future_branch is not None:
         if (
             precomputed_audio_feats is not None
@@ -69,10 +64,10 @@ def forward_ddcl_multi_target(
         else:
             assert past_audio is not None and future_audio is not None
             past_feat = model.past_branch(
-                _match_audio_dtype(past_audio.flatten(0, 1), aux.dtype)
+                common._match_audio_dtype(past_audio.flatten(0, 1), aux.dtype)
             )
             future_feat = model.future_branch(
-                _match_audio_dtype(future_audio.flatten(0, 1), aux.dtype)
+                common._match_audio_dtype(future_audio.flatten(0, 1), aux.dtype)
             )
     rhythm_feat: torch.Tensor | None = None
     if model.future_rhythm_branch is not None:
@@ -245,7 +240,7 @@ def slice_ddcl_freerun_cache(cache: dict[str, Any], active_b: int) -> dict[str, 
             if lstm_h is not None
             else None
         ),
-        "mem_state": _slice_mem_state(mem_s, n),
+        "mem_state": common._slice_mem_state(mem_s, n),
         "precomputed_audio_feats": (
             {k: v[:n] for k, v in paf.items()} if paf is not None else None
         ),
@@ -272,7 +267,7 @@ def forward_ddcl_step(
     tok_feat = model._embed_tokens(tok_in).to(aux_in.dtype)
     step_in = torch.cat([tok_feat, aux_in], dim=-1)
     cur_hidden = cache["lstm_hidden"]
-    step_out, next_lstm_hidden = _run_lstm(model.step_lstm, step_in, cur_hidden)
+    step_out, next_lstm_hidden = common._run_lstm(model.step_lstm, step_in, cur_hidden)
     if cache.get("static_cache", False) and cur_hidden is not None:
         cur_hidden[0].copy_(next_lstm_hidden[0])
         cur_hidden[1].copy_(next_lstm_hidden[1])
@@ -285,9 +280,9 @@ def forward_ddcl_step(
         if paf is None or "cnn_feat" not in paf:
             raise ValueError("precomputed_audio_feats['cnn_feat'] required")
         parts.append(
-            _select_step_slice(paf["cnn_feat"], step_idx, keep_time_dim=False).to(
-                step_vec.dtype
-            )
+            common._select_step_slice(
+                paf["cnn_feat"], step_idx, keep_time_dim=False
+            ).to(step_vec.dtype)
         )
     elif model.past_branch is not None and model.future_branch is not None:
         if paf is None or "past_feat" not in paf or "future_feat" not in paf:
@@ -295,22 +290,22 @@ def forward_ddcl_step(
                 "precomputed_audio_feats['past_feat'/'future_feat'] required"
             )
         parts.append(
-            _select_step_slice(paf["past_feat"], step_idx, keep_time_dim=False).to(
-                step_vec.dtype
-            )
+            common._select_step_slice(
+                paf["past_feat"], step_idx, keep_time_dim=False
+            ).to(step_vec.dtype)
         )
         parts.append(
-            _select_step_slice(paf["future_feat"], step_idx, keep_time_dim=False).to(
-                step_vec.dtype
-            )
+            common._select_step_slice(
+                paf["future_feat"], step_idx, keep_time_dim=False
+            ).to(step_vec.dtype)
         )
     if model.future_rhythm_branch is not None:
         if paf is None or "rhythm_feat" not in paf:
             raise ValueError("precomputed_audio_feats['rhythm_feat'] required")
         parts.append(
-            _select_step_slice(paf["rhythm_feat"], step_idx, keep_time_dim=False).to(
-                step_vec.dtype
-            )
+            common._select_step_slice(
+                paf["rhythm_feat"], step_idx, keep_time_dim=False
+            ).to(step_vec.dtype)
         )
     if model.target_aux_proj is not None and model.target_aux_drop is not None:
         parts.append(
@@ -318,7 +313,7 @@ def forward_ddcl_step(
         )
     bi_ctx = cache["biaudio_ctx"]
     bi_step = (
-        _select_step_slice(bi_ctx, step_idx, keep_time_dim=True)
+        common._select_step_slice(bi_ctx, step_idx, keep_time_dim=True)
         if bi_ctx is not None
         else None
     )

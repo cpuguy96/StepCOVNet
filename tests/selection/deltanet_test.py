@@ -3,13 +3,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from stepcovnet.selection.deltanet import (
-    ChunkedGatedDeltaNet,
-    _block_unitriangular_inv,
-    _chunked_wy_deltanet_scan,
-    bidirectional_gated_deltanet_forward,
-    gated_deltanet_recurrent_ref,
-)
+from stepcovnet.selection import deltanet
 
 
 def _make_valid_mask(batch: int, seq_len: int, device: torch.device) -> torch.Tensor:
@@ -41,7 +35,7 @@ def test_chunked_wy_deltanet_matches_recurrent_fwd_and_bwd(
     """Chunked WY scan matches sequential DeltaNet in forward and gradients."""
     torch.manual_seed(42)
     b, d_model, n_heads = 2, 32, 4
-    layer = ChunkedGatedDeltaNet(
+    layer = deltanet.ChunkedGatedDeltaNet(
         d_model=d_model, n_heads=n_heads, chunk_size=chunk_size
     )
     x = torch.randn((b, seq_len, d_model), requires_grad=True)
@@ -86,7 +80,7 @@ def test_recurrent_ref_empty_sequence() -> None:
     v = torch.empty((2, 4, 0, 8))
     log_a = torch.empty((2, 4, 0))
     beta = torch.empty((2, 4, 0))
-    out = gated_deltanet_recurrent_ref(q, k, v, log_a, beta)
+    out = deltanet.gated_deltanet_recurrent_ref(q, k, v, log_a, beta)
     assert out.shape == (2, 4, 0, 8)
 
 
@@ -98,10 +92,10 @@ def test_bidirectional_deltanet_matches_separate_branches_and_fallback() -> None
     x_sep = x.detach().clone().requires_grad_(True)
     mask = _make_valid_mask(b, seq_len, x.device)
 
-    dn_fwd = ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
-    dn_bwd = ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
 
-    yf_pack, yb_pack = bidirectional_gated_deltanet_forward(
+    yf_pack, yb_pack = deltanet.bidirectional_gated_deltanet_forward(
         dn_fwd, dn_bwd, x, valid_mask=mask
     )
     yf_sep = dn_fwd(x_sep, valid_mask=mask)
@@ -122,15 +116,15 @@ def test_bidirectional_deltanet_matches_separate_branches_and_fallback() -> None
     assert (gx_pack - gx_sep).abs().max().item() < 1e-5
 
     # Mismatched chunk_size hits fallback branch cleanly.
-    dn_bwd_alt = ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=8)
-    yf_fb, yb_fb = bidirectional_gated_deltanet_forward(
+    dn_bwd_alt = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=8)
+    yf_fb, yb_fb = deltanet.bidirectional_gated_deltanet_forward(
         dn_fwd, dn_bwd_alt, x.detach(), valid_mask=mask
     )
     assert yf_fb.shape == (b, seq_len, d_model)
     assert yb_fb.shape == (b, seq_len, d_model)
 
     empty = torch.empty((b, 0, d_model))
-    ef, eb = bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, empty)
+    ef, eb = deltanet.bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, empty)
     assert ef.shape == (b, 0, d_model)
     assert eb.shape == (b, 0, d_model)
 
@@ -147,15 +141,15 @@ def test_deltanet_padding_invariance() -> None:
     alt_x = base_x.clone()
     alt_x[~valid_mask] = 999.0
 
-    dn_fwd = ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
-    dn_bwd = ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=d_model, n_heads=4, chunk_size=16)
 
     x1 = base_x.clone().requires_grad_(True)
     x2 = alt_x.clone().requires_grad_(True)
-    y1_f, y1_b = bidirectional_gated_deltanet_forward(
+    y1_f, y1_b = deltanet.bidirectional_gated_deltanet_forward(
         dn_fwd, dn_bwd, x1, valid_mask=valid_mask
     )
-    y2_f, y2_b = bidirectional_gated_deltanet_forward(
+    y2_f, y2_b = deltanet.bidirectional_gated_deltanet_forward(
         dn_fwd, dn_bwd, x2, valid_mask=valid_mask
     )
 
@@ -171,15 +165,15 @@ def test_deltanet_padding_invariance() -> None:
 def test_deltanet_zero_grounding_exact() -> None:
     """Zero inputs yield exact 0.0 outputs even with trained non-zero weights."""
     torch.manual_seed(99)
-    dn_fwd = ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
-    dn_bwd = ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
     with torch.no_grad():
         for p in list(dn_fwd.parameters()) + list(dn_bwd.parameters()):
             p.copy_(torch.randn_like(p) * 0.5 + 0.3)
 
     zeros = torch.zeros((2, 48, 32))
     out_uni = dn_fwd(zeros)
-    out_f, out_b = bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, zeros)
+    out_f, out_b = deltanet.bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, zeros)
     assert float(out_uni.abs().max().item()) == 0.0
     assert float(out_f.abs().max().item()) == 0.0
     assert float(out_b.abs().max().item()) == 0.0
@@ -188,7 +182,7 @@ def test_deltanet_zero_grounding_exact() -> None:
 def test_deltanet_bf16_autocast_stability() -> None:
     """Running under bf16 autocast keeps fp32 WY scan stable and accurate."""
     torch.manual_seed(23)
-    layer = ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
     x = torch.randn((2, 72, 32), requires_grad=True)
     valid_mask = _make_valid_mask(2, 72, x.device)
 
@@ -206,8 +200,8 @@ def test_deltanet_bf16_autocast_stability() -> None:
 def test_deltanet_torch_compile_fullgraph() -> None:
     """Both unidirectional and bidirectional paths compile with fullgraph=True."""
     torch.manual_seed(31)
-    dn_fwd = ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
-    dn_bwd = ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
 
     x = torch.randn((2, 48, 32), requires_grad=True)
     mask = _make_valid_mask(2, 48, x.device)
@@ -219,7 +213,7 @@ def test_deltanet_torch_compile_fullgraph() -> None:
 
     x2 = torch.randn((2, 48, 32), requires_grad=True)
     compiled_bi = torch.compile(
-        lambda inp, vm: bidirectional_gated_deltanet_forward(
+        lambda inp, vm: deltanet.bidirectional_gated_deltanet_forward(
             dn_fwd, dn_bwd, inp, valid_mask=vm
         ),
         backend="eager",
@@ -238,7 +232,7 @@ def test_block_unitriangular_inv_adversarial_aligned_keys() -> None:
         kk = torch.matmul(k, k.transpose(-1, -2))
         mask = torch.tril(torch.ones((c, c), dtype=torch.bool), diagonal=-1)
         mat_a = torch.where(mask, 0.99 * kk, 0.0)
-        inv_t = _block_unitriangular_inv(mat_a)
+        inv_t = deltanet._block_unitriangular_inv(mat_a)
         res = (
             (torch.matmul(inv_t, torch.eye(c) + mat_a) - torch.eye(c))
             .abs()
@@ -258,13 +252,13 @@ def test_block_unitriangular_inv_adversarial_aligned_keys() -> None:
     log_a = torch.full((b, h, seq_len), -0.005, requires_grad=True)
     beta = torch.full((b, h, seq_len), 0.99, requires_grad=True)
 
-    out_wy = _chunked_wy_deltanet_scan(q, k, v, log_a, beta, chunk_size=32)
+    out_wy = deltanet._chunked_wy_deltanet_scan(q, k, v, log_a, beta, chunk_size=32)
     q_r = q.detach().clone().requires_grad_(True)
     k_r = k.detach().clone().requires_grad_(True)
     v_r = v.detach().clone().requires_grad_(True)
     la_r = log_a.detach().clone().requires_grad_(True)
     b_r = beta.detach().clone().requires_grad_(True)
-    out_ref = gated_deltanet_recurrent_ref(q_r, k_r, v_r, la_r, b_r)
+    out_ref = deltanet.gated_deltanet_recurrent_ref(q_r, k_r, v_r, la_r, b_r)
     assert (out_wy - out_ref).abs().max().item() < 1e-4
 
     w = torch.randn_like(out_wy)
@@ -278,8 +272,8 @@ def test_block_unitriangular_inv_adversarial_aligned_keys() -> None:
 def test_deltanet_25_step_adamw_bf16_l1024_stability() -> None:
     """25 AdamW steps at L=1024, chunk_size=32, lr=5e-4 in bf16 stay finite."""
     torch.manual_seed(101)
-    dn_fwd = ChunkedGatedDeltaNet(d_model=64, n_heads=4, chunk_size=32)
-    dn_bwd = ChunkedGatedDeltaNet(d_model=64, n_heads=4, chunk_size=32)
+    dn_fwd = deltanet.ChunkedGatedDeltaNet(d_model=64, n_heads=4, chunk_size=32)
+    dn_bwd = deltanet.ChunkedGatedDeltaNet(d_model=64, n_heads=4, chunk_size=32)
     opt = torch.optim.AdamW(
         list(dn_fwd.parameters()) + list(dn_bwd.parameters()), lr=5e-4
     )
@@ -292,7 +286,7 @@ def test_deltanet_25_step_adamw_bf16_l1024_stability() -> None:
         if step % 5 == 0:
             x[1, :64] = 0.0
         with torch.amp.autocast("cpu", dtype=torch.bfloat16):
-            yf, yb = bidirectional_gated_deltanet_forward(
+            yf, yb = deltanet.bidirectional_gated_deltanet_forward(
                 dn_fwd, dn_bwd, x, valid_mask=vm
             )
             loss = (0.5 * (yf + yb) - 0.1).square().mean()
@@ -307,6 +301,6 @@ def test_deltanet_25_step_adamw_bf16_l1024_stability() -> None:
         opt.step()
 
     zeros = torch.zeros((1, 64, 64))
-    zf, zb = bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, zeros)
+    zf, zb = deltanet.bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, zeros)
     assert float(zf.abs().max().item()) == 0.0
     assert float(zb.abs().max().item()) == 0.0

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import concurrent.futures
 import dataclasses
+import datetime
 import os
 import pathlib
-from datetime import datetime
 
 from stepcovnet import _serde
 from stepcovnet.dataset_prep import (
@@ -53,7 +53,7 @@ class PreprocessReport(_DictSerializableMixin):
 
 
 def _timestamp() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return datetime.datetime.now().isoformat(timespec="seconds")
 
 
 def preprocess_report_path(output_dir: str | os.PathLike[str]) -> pathlib.Path:

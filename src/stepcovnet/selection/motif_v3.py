@@ -8,11 +8,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from stepcovnet.selection import constants
-from stepcovnet.selection.motif_index import (
-    DEFAULT_MOTIF_MIN_SIM,
-    CausalMotifIndex,
-    _candidate_tables,
-)
+from stepcovnet.selection import motif_index as motif_index_mod
 
 MOTIF_V3_CAND_DIM = constants.MOTIF_V3_CAND_DIM
 MOTIF_V3_RHYTHM_CONTEXT_DIM = constants.MOTIF_V3_RHYTHM_CONTEXT_DIM
@@ -404,9 +400,9 @@ def _fill_v3_candidates_vectorized(
 def motif_v3_candidates_for_step(
     t_idx: int,
     past_arrow_codes: np.ndarray | Sequence[int],
-    motif_index: CausalMotifIndex,
+    motif_index: motif_index_mod.CausalMotifIndex,
     *,
-    min_sim: float = DEFAULT_MOTIF_MIN_SIM,
+    min_sim: float = motif_index_mod.DEFAULT_MOTIF_MIN_SIM,
     include_prev_cont: bool = False,
     include_rhythm_context: bool = False,
     beats: np.ndarray | Sequence[float] | None = None,
@@ -450,7 +446,9 @@ def motif_v3_candidates_for_step(
         Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes
         ``(K_tot, D_cand)`` float32, ``(K_tot, 4)`` int64, and ``(K_tot,)`` bool.
     """
-    cand_idx_all, cand_sim_all, cand_lag_all = _candidate_tables(motif_index)
+    cand_idx_all, cand_sim_all, cand_lag_all = motif_index_mod._candidate_tables(
+        motif_index
+    )
     k_cap = int(cand_idx_all.shape[1])
     n_cont = constants.MOTIF_V3_PREV_CONT_SLOTS if include_prev_cont else 0
     total_k = k_cap + n_cont
@@ -523,9 +521,9 @@ def motif_v3_candidates_for_step(
 
 def compute_motif_v3_candidates_sequence(
     arrow_codes: np.ndarray,
-    motif_index: CausalMotifIndex,
+    motif_index: motif_index_mod.CausalMotifIndex,
     *,
-    min_sim: float = DEFAULT_MOTIF_MIN_SIM,
+    min_sim: float = motif_index_mod.DEFAULT_MOTIF_MIN_SIM,
     include_prev_cont: bool = False,
     include_rhythm_context: bool = False,
     beats: np.ndarray | Sequence[float] | None = None,
@@ -551,7 +549,7 @@ def compute_motif_v3_candidates_sequence(
     """
     codes = np.asarray(arrow_codes, dtype=np.int64).reshape(-1)
     n_steps = int(codes.shape[0])
-    c_idx, c_sim, c_lag = _candidate_tables(motif_index)
+    c_idx, c_sim, c_lag = motif_index_mod._candidate_tables(motif_index)
     k_cap = int(c_idx.shape[1])
     n_cont = constants.MOTIF_V3_PREV_CONT_SLOTS if include_prev_cont else 0
     total_k = k_cap + n_cont

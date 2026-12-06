@@ -8,27 +8,13 @@ import torch
 from torch import nn
 
 from stepcovnet.selection import constants
-from stepcovnet.selection.models import ddcl_freerun
-from stepcovnet.selection.models.causal_memory import FullSongCausalMemoryHead
-from stepcovnet.selection.models.common import (
-    _init_module,
-    _make_arrow_head,
-    _run_lstm,
-    assemble_audio_rhythm_context,
-    embed_selection_tokens,
-    encode_audio_rhythm_biaudio,
+from stepcovnet.selection.models import (
+    causal_memory,
+    common,
+    ddcl_branches,
+    ddcl_freerun,
+    motif_v3_head,
 )
-from stepcovnet.selection.models.ddcl_branches import (
-    BidirectionalAudioRhythmEncoder,
-    _DdclFutureRhythmBranch,
-    _DdclStepCnnEncoder,
-    _DdclStepMelBranch,
-    _DdclStepMertBranch,
-    _precompute_ddcl_audio_features,
-    forward_ddcl_single_target,
-    resolve_ddcl_target_steps,
-)
-from stepcovnet.selection.models.motif_v3_head import MotifV3CandidateHead
 
 forward_ddcl_multi_target = ddcl_freerun.forward_ddcl_multi_target
 forward_ddcl_step = ddcl_freerun.forward_ddcl_step
@@ -177,29 +163,29 @@ class DdclSelectionModel(nn.Module):
             h_after = win_len - 4  # two valid (3,3) convs reduce height by 4
             w_after = ((constants.MEL_N_MELS - 2) // 3 - 2) // 3  # 80->78->26->24->8
             if self.use_cnn_audio:
-                self.cnn_encoder = _DdclStepCnnEncoder((16, 32))
+                self.cnn_encoder = ddcl_branches._DdclStepCnnEncoder((16, 32))
                 audio_flat_dim = 32 * h_after * w_after
             else:
-                self.past_branch = _DdclStepMelBranch(convlstm_filters)
-                self.future_branch = _DdclStepMelBranch(convlstm_filters)
+                self.past_branch = ddcl_branches._DdclStepMelBranch(convlstm_filters)
+                self.future_branch = ddcl_branches._DdclStepMelBranch(convlstm_filters)
                 audio_flat_dim = 2 * int(convlstm_filters[1]) * h_after * w_after
         elif self.audio_feature_type == constants.AUDIO_TYPE_MERT:
             eff_mert_dim = int(mert_dim)
             eff_mert_hidden = int(mert_hidden_dim)
-            self.past_branch = _DdclStepMertBranch(
+            self.past_branch = ddcl_branches._DdclStepMertBranch(
                 eff_mert_dim, hidden_dim=eff_mert_hidden, dropout=float(lstm_dropout)
             )
-            self.future_branch = _DdclStepMertBranch(
+            self.future_branch = ddcl_branches._DdclStepMertBranch(
                 eff_mert_dim, hidden_dim=eff_mert_hidden, dropout=float(lstm_dropout)
             )
             audio_flat_dim = 2 * eff_mert_hidden
         else:
             audio_flat_dim = 0
 
-        self.future_rhythm_branch: _DdclFutureRhythmBranch | None = None
+        self.future_rhythm_branch: ddcl_branches._DdclFutureRhythmBranch | None = None
         future_rhythm_dim = 0
         if self.use_future_rhythm:
-            self.future_rhythm_branch = _DdclFutureRhythmBranch(
+            self.future_rhythm_branch = ddcl_branches._DdclFutureRhythmBranch(
                 constants.DDCL_FUTURE_RHYTHM_DIM,
                 hidden_dim=64,
                 dropout=float(lstm_dropout),
@@ -213,14 +199,16 @@ class DdclSelectionModel(nn.Module):
             target_aux_dim = self.target_aux_skip_dim
             self.target_aux_proj = nn.Linear(self.aux_dim, target_aux_dim)
             self.target_aux_drop = nn.Dropout(float(lstm_dropout))
-            _init_module(self.target_aux_proj)
+            common._init_module(self.target_aux_proj)
 
-        self.biaudio_encoder: BidirectionalAudioRhythmEncoder | None = None
+        self.biaudio_encoder: ddcl_branches.BidirectionalAudioRhythmEncoder | None = (
+            None
+        )
         self.biaudio_drop: nn.Dropout | None = None
         biaudio_dim = 0
         if self.use_biaudio_encoder:
             biaudio_dim = 64
-            self.biaudio_encoder = BidirectionalAudioRhythmEncoder(
+            self.biaudio_encoder = ddcl_branches.BidirectionalAudioRhythmEncoder(
                 audio_aux_dim=len(resolved_audio_aux),
                 d_model=biaudio_dim,
                 n_heads=4,
@@ -241,8 +229,8 @@ class DdclSelectionModel(nn.Module):
         self.drop0 = nn.Dropout(float(fc_dropout))
         self.fc1 = nn.Linear(fc0, fc1)
         self.drop1 = nn.Dropout(float(fc_dropout))
-        self.motif_v3_head: MotifV3CandidateHead | None = (
-            MotifV3CandidateHead(
+        self.motif_v3_head: motif_v3_head.MotifV3CandidateHead | None = (
+            motif_v3_head.MotifV3CandidateHead(
                 hidden_dim=fc1,
                 cand_dim=int(motif_v3_cand_dim),
                 v3_dim=int(motif_v3_dim),
@@ -257,27 +245,29 @@ class DdclSelectionModel(nn.Module):
         if not self.use_k4_equivariant_head:
             self.head: nn.Module = nn.Linear(fc1, constants.N_ARROW_CLASSES)
             for layer in (self.fc0, self.fc1, self.head):
-                _init_module(layer)
+                common._init_module(layer)
         else:
             for layer in (self.fc0, self.fc1):
-                _init_module(layer)
-            self.head = _make_arrow_head(fc1, use_k4=True)
+                common._init_module(layer)
+            self.head = common._make_arrow_head(fc1, use_k4=True)
         self.mtp_horizons = max(0, int(mtp_horizons))
         self.mtp_heads: nn.ModuleList | None = None
         if self.mtp_horizons > 0:
             self.mtp_heads = nn.ModuleList(
                 [
-                    _make_arrow_head(fc1, use_k4=self.use_k4_equivariant_head)
+                    common._make_arrow_head(fc1, use_k4=self.use_k4_equivariant_head)
                     for _ in range(self.mtp_horizons)
                 ]
             )
         self.use_causal_song_memory = bool(use_causal_song_memory)
         self.causal_song_memory_proj: nn.Linear | None = None
-        self.causal_song_memory_head: FullSongCausalMemoryHead | None = None
+        self.causal_song_memory_head: causal_memory.FullSongCausalMemoryHead | None = (
+            None
+        )
         if self.use_causal_song_memory:
             self.causal_song_memory_proj = nn.Linear(self.lstm_units, fc1)
-            _init_module(self.causal_song_memory_proj)
-            self.causal_song_memory_head = FullSongCausalMemoryHead(
+            common._init_module(self.causal_song_memory_proj)
+            self.causal_song_memory_head = causal_memory.FullSongCausalMemoryHead(
                 hidden_dim=fc1,
                 audio_rhythm_dim=len(resolved_audio_aux) + biaudio_dim,
                 mem_dim=int(causal_song_memory_dim),
@@ -286,7 +276,7 @@ class DdclSelectionModel(nn.Module):
             )
 
     def _embed_tokens(self, prev_tokens: torch.Tensor) -> torch.Tensor:
-        return embed_selection_tokens(self, prev_tokens)
+        return common.embed_selection_tokens(self, prev_tokens)
 
     def encode_biaudio_context(
         self,
@@ -306,7 +296,7 @@ class DdclSelectionModel(nn.Module):
         Returns:
             Encoded context tensor ``(B, L, 64)``.
         """
-        return encode_audio_rhythm_biaudio(self, aux, valid_mask=valid_mask)
+        return common.encode_audio_rhythm_biaudio(self, aux, valid_mask=valid_mask)
 
     def precompute_freerun_audio_features(
         self,
@@ -318,7 +308,7 @@ class DdclSelectionModel(nn.Module):
         chunk_size: int = 256,
     ) -> dict[str, torch.Tensor]:
         """Precompute full-song DDCL audio/rhythm branch embeddings in chunks."""
-        return _precompute_ddcl_audio_features(
+        return ddcl_branches._precompute_ddcl_audio_features(
             self,
             past_audio_seq=past_audio_seq,
             future_audio_seq=future_audio_seq,
@@ -336,7 +326,7 @@ class DdclSelectionModel(nn.Module):
         target_steps: int | None,
         precomputed_audio_feats: dict[str, torch.Tensor] | None = None,
     ) -> int:
-        return resolve_ddcl_target_steps(
+        return ddcl_branches.resolve_ddcl_target_steps(
             self,
             past_audio=past_audio,
             future_rhythm=future_rhythm,
@@ -348,7 +338,7 @@ class DdclSelectionModel(nn.Module):
     def _causal_memory_audio_rhythm(
         self, aux: torch.Tensor, bi_ctx: torch.Tensor | None
     ) -> torch.Tensor:
-        return assemble_audio_rhythm_context(self, aux, bi_ctx)
+        return common.assemble_audio_rhythm_context(self, aux, bi_ctx)
 
     def forward(
         self,
@@ -408,7 +398,7 @@ class DdclSelectionModel(nn.Module):
 
         tok_feat = self._embed_tokens(prev_tokens).to(aux.dtype)
         step_in = torch.cat([tok_feat, aux], dim=-1)
-        step_out, _ = _run_lstm(self.step_lstm, step_in)
+        step_out, _ = common._run_lstm(self.step_lstm, step_in)
 
         bi_ctx: torch.Tensor | None = None
         valid_m: torch.Tensor | None = None
@@ -439,7 +429,7 @@ class DdclSelectionModel(nn.Module):
                 return_future=return_future,
             )
 
-        return forward_ddcl_single_target(
+        return ddcl_branches.forward_ddcl_single_target(
             self,
             prev_tokens=prev_tokens,
             aux=aux,
@@ -509,6 +499,10 @@ class DdclSelectionModel(nn.Module):
             motif_cand_targets=motif_cand_targets,
             motif_cand_valid=motif_cand_valid,
         )
+
+
+forward_ddcl_single_target = ddcl_branches.forward_ddcl_single_target
+resolve_ddcl_target_steps = ddcl_branches.resolve_ddcl_target_steps
 
 
 __all__ = [

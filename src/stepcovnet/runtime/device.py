@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 if TYPE_CHECKING:
-    from torch.utils.tensorboard import SummaryWriter
+    from torch.utils import tensorboard
 
 XLA_ENV_MARKERS: tuple[str, ...] = (
     "PJRT_DEVICE",
@@ -36,7 +36,7 @@ def resolve_facade_attr[T](name: str, fallback: T) -> T:
     return fallback
 
 
-def create_summary_writer(log_dir: str | pathlib.Path) -> SummaryWriter:
+def create_summary_writer(log_dir: str | pathlib.Path) -> tensorboard.SummaryWriter:
     """Lazily instantiate a TensorBoard SummaryWriter.
 
     Defers importing ``torch.utils.tensorboard`` (which eagerly imports
@@ -48,9 +48,9 @@ def create_summary_writer(log_dir: str | pathlib.Path) -> SummaryWriter:
     Returns:
         Initialized :class:`torch.utils.tensorboard.SummaryWriter`.
     """
-    from torch.utils.tensorboard import SummaryWriter  # noqa: PLC0415
+    from torch.utils import tensorboard  # noqa: PLC0415
 
-    return SummaryWriter(log_dir=str(log_dir))
+    return tensorboard.SummaryWriter(log_dir=str(log_dir))
 
 
 def is_xla_device(device: torch.device) -> bool:

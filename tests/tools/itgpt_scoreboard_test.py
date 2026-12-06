@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import pathlib
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from unittest import mock
 
 from tools import itgpt_scoreboard
@@ -48,7 +48,7 @@ class ItgptScoreboardScriptTest(unittest.TestCase):
 
             with mock.patch.object(itgpt_scoreboard, "REPO", root):
                 buf_json = io.StringIO()
-                with redirect_stdout(buf_json):
+                with contextlib.redirect_stdout(buf_json):
                     rc = itgpt_scoreboard.main(
                         [
                             "--roots",
@@ -70,7 +70,7 @@ class ItgptScoreboardScriptTest(unittest.TestCase):
                 self.assertTrue(out_file.is_file())
 
                 buf_jsonl = io.StringIO()
-                with redirect_stdout(buf_jsonl):
+                with contextlib.redirect_stdout(buf_jsonl):
                     rc2 = itgpt_scoreboard.main(
                         [
                             "--roots",
@@ -87,7 +87,7 @@ class ItgptScoreboardScriptTest(unittest.TestCase):
                 self.assertEqual(len(lines), 2)
 
                 buf_md = io.StringIO()
-                with redirect_stdout(buf_md):
+                with contextlib.redirect_stdout(buf_md):
                     rc3 = itgpt_scoreboard.main(
                         [
                             "--roots",

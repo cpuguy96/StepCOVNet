@@ -8,28 +8,24 @@ import torch
 from torch import nn
 
 from stepcovnet.selection import constants
-from stepcovnet.selection.models import itgpt_freerun
-from stepcovnet.selection.models.causal_memory import FullSongCausalMemoryHead
-from stepcovnet.selection.models.common import (
-    _init_module,
-    _make_arrow_head,
+from stepcovnet.selection.models import (
+    causal_memory,
+    common,
+    ddcl_branches,
+    itgpt_attention,
+    itgpt_audio,
+    itgpt_blocks,
+    itgpt_freerun,
+    motif_v3_head,
+    seq_base,
 )
-from stepcovnet.selection.models.ddcl_branches import BidirectionalAudioRhythmEncoder
-from stepcovnet.selection.models.itgpt_attention import _CrossAttentionBlock
-from stepcovnet.selection.models.itgpt_audio import ItgptSelectionAudioEncoder
-from stepcovnet.selection.models.itgpt_blocks import (
-    _BucketedAuxEncoder,
-    _FiLMTransformerBlock,
-)
-from stepcovnet.selection.models.motif_v3_head import MotifV3CandidateHead
-from stepcovnet.selection.models.seq_base import _BaseSeqSelectionModel
 
 forward_itgpt_step = itgpt_freerun.forward_itgpt_step
 init_itgpt_freerun_cache = itgpt_freerun.init_itgpt_freerun_cache
 slice_itgpt_freerun_cache = itgpt_freerun.slice_itgpt_freerun_cache
 
 
-class ItgptSelectionModel(_BaseSeqSelectionModel):
+class ItgptSelectionModel(seq_base._BaseSeqSelectionModel):
     """Paper-faithful ITGPT step selection Transformer (`omalley2026itgpt` §5.4).
 
     Faithfully mirrors ``ITGPTSymModel`` in ``miguelomalley/ITGPT/sym.py``:
@@ -187,7 +183,7 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             else None
         )
         if self.bag_proj is not None:
-            _init_module(self.bag_proj)
+            common._init_module(self.bag_proj)
         self.step_pos: nn.Parameter | None = (
             nn.Parameter(torch.zeros(1, self.context_len, self.d_pre))
             if self.use_abs_pos
@@ -197,15 +193,17 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             nn.init.normal_(self.step_pos, std=0.02)
         self.tok_ln = nn.LayerNorm(self.d_pre)
         self.tok_drop = nn.Dropout(float(dropout))
-        self.step_aux_enc = _BucketedAuxEncoder(self.aux_dim, self.d_pre, dropout)
+        self.step_aux_enc = itgpt_blocks._BucketedAuxEncoder(
+            self.aux_dim, self.d_pre, dropout
+        )
         self.post_aux_proj: nn.Linear | None = (
             nn.Linear(self.d_pre, self.d_model)
             if self.use_factored_step_input
             else None
         )
         if self.post_aux_proj is not None:
-            _init_module(self.post_aux_proj)
-        self.audio_aux_enc = _BucketedAuxEncoder(
+            common._init_module(self.post_aux_proj)
+        self.audio_aux_enc = itgpt_blocks._BucketedAuxEncoder(
             len(resolved_audio_aux), self.d_model, dropout
         )
 
@@ -215,8 +213,8 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
         self.aligned_audio_gate: nn.Parameter | None = None
         self.aligned_audio_drop: nn.Dropout | None = None
         if self.has_audio:
-            self.audio_encoder: ItgptSelectionAudioEncoder | None = (
-                ItgptSelectionAudioEncoder(
+            self.audio_encoder: itgpt_audio.ItgptSelectionAudioEncoder | None = (
+                itgpt_audio.ItgptSelectionAudioEncoder(
                     audio_feature_type=self.audio_feature_type,
                     d_model=self.d_model,
                     audio_radius=audio_radius,
@@ -245,7 +243,7 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             self.kv_drop: nn.Dropout | None = nn.Dropout(eff_audio_drop)
             self.audio_layers = nn.ModuleList(
                 [
-                    _FiLMTransformerBlock(
+                    itgpt_blocks._FiLMTransformerBlock(
                         self.d_model,
                         n_heads,
                         dropout,
@@ -261,10 +259,10 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
                 self.aligned_audio_proj = nn.Linear(self.d_model, self.d_model)
                 self.aligned_audio_gate = nn.Parameter(torch.full((self.d_model,), 0.1))
                 self.aligned_audio_drop = nn.Dropout(eff_audio_drop)
-                _init_module(self.aligned_audio_proj)
+                common._init_module(self.aligned_audio_proj)
             self.cross_layers = nn.ModuleList(
                 [
-                    _CrossAttentionBlock(
+                    itgpt_attention._CrossAttentionBlock(
                         self.d_model,
                         n_heads,
                         dropout,
@@ -276,7 +274,7 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             )
             self.cross_interleaved_self = nn.ModuleList(
                 [
-                    _FiLMTransformerBlock(
+                    itgpt_blocks._FiLMTransformerBlock(
                         self.d_model,
                         n_heads,
                         dropout,
@@ -299,7 +297,7 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
 
         self.pre_cross_layers = nn.ModuleList(
             [
-                _FiLMTransformerBlock(
+                itgpt_blocks._FiLMTransformerBlock(
                     self.d_pre,
                     self.pre_heads,
                     dropout,
@@ -311,10 +309,10 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             ]
         )
         self.proj_up = nn.Linear(self.d_pre, self.d_model)
-        _init_module(self.proj_up)
+        common._init_module(self.proj_up)
         self.post_cross_layers = nn.ModuleList(
             [
-                _FiLMTransformerBlock(
+                itgpt_blocks._FiLMTransformerBlock(
                     self.d_model,
                     n_heads,
                     dropout,
@@ -338,23 +336,27 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
                 nn.LayerNorm(self.d_model),
             )
             for layer in skip:
-                _init_module(layer)
+                common._init_module(layer)
             self.aux_head_skip = skip
         self.use_k4_equivariant_head = bool(use_k4_equivariant_head)
         self.heads = nn.ModuleList(
             [
-                _make_arrow_head(self.d_model, use_k4=self.use_k4_equivariant_head)
+                common._make_arrow_head(
+                    self.d_model, use_k4=self.use_k4_equivariant_head
+                )
                 for _ in range(self.prophetnet_horizons)
             ]
         )
 
         self.use_biaudio_encoder = bool(use_biaudio_encoder)
-        self.biaudio_encoder: BidirectionalAudioRhythmEncoder | None = None
+        self.biaudio_encoder: ddcl_branches.BidirectionalAudioRhythmEncoder | None = (
+            None
+        )
         self.biaudio_proj: nn.Linear | None = None
         self.biaudio_gate: nn.Parameter | None = None
         self.biaudio_drop: nn.Dropout | None = None
         if self.use_biaudio_encoder:
-            self.biaudio_encoder = BidirectionalAudioRhythmEncoder(
+            self.biaudio_encoder = ddcl_branches.BidirectionalAudioRhythmEncoder(
                 audio_aux_dim=len(resolved_audio_aux),
                 d_model=self.d_model,
                 n_heads=n_heads,
@@ -366,12 +368,12 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             self.biaudio_proj = nn.Linear(self.d_model, self.d_model)
             self.biaudio_gate = nn.Parameter(torch.full((self.d_model,), 0.1))
             self.biaudio_drop = nn.Dropout(eff_audio_drop)
-            _init_module(self.biaudio_proj)
+            common._init_module(self.biaudio_proj)
 
         self.use_motif_v3_attention = bool(use_motif_v3_attention)
         self.use_motif_v3_pointer_copy = bool(use_motif_v3_pointer_copy)
-        self.motif_v3_head: MotifV3CandidateHead | None = (
-            MotifV3CandidateHead(
+        self.motif_v3_head: motif_v3_head.MotifV3CandidateHead | None = (
+            motif_v3_head.MotifV3CandidateHead(
                 hidden_dim=self.d_model,
                 cand_dim=int(motif_v3_cand_dim),
                 v3_dim=int(motif_v3_dim),
@@ -389,8 +391,8 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             + (self.d_model if self.has_audio else 0)
             + (self.d_model if self.use_biaudio_encoder else 0)
         )
-        self.causal_song_memory_head: FullSongCausalMemoryHead | None = (
-            FullSongCausalMemoryHead(
+        self.causal_song_memory_head: causal_memory.FullSongCausalMemoryHead | None = (
+            causal_memory.FullSongCausalMemoryHead(
                 hidden_dim=self.d_model,
                 audio_rhythm_dim=mem_aud_dim,
                 mem_dim=int(causal_song_memory_dim),

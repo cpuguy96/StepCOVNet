@@ -42,14 +42,12 @@ def load_omar_rq_model(model_name: str, device: str):
         ImportError: If ``omar-rq`` is not installed.
     """
     try:
-        from omar_rq import (  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
-            get_model,
-        )
+        import omar_rq  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
     except ImportError as exc:
         raise ImportError(
             "OMAR-RQ extraction requires the optional 'omar-rq' package."
         ) from exc
-    model = get_model(model_id=model_name, device=device)
+    model = omar_rq.get_model(model_id=model_name, device=device)
     model.eval()
     return model
 
@@ -68,12 +66,12 @@ def load_muq_model(model_name: str, device: str):
         ImportError: If ``muq`` is not installed.
     """
     try:
-        from muq import MuQ  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+        import muq  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
     except ImportError as exc:
         raise ImportError(
             "MuQ extraction requires the optional 'muq' package."
         ) from exc
-    model = MuQ.from_pretrained(model_name)
+    model = muq.MuQ.from_pretrained(model_name)
     model.eval()
     model.to(device)
     return model

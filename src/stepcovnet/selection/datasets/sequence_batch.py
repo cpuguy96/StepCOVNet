@@ -7,17 +7,12 @@ from collections.abc import Sequence
 import numpy as np
 
 from stepcovnet.selection import config, constants
-from stepcovnet.selection.datasets.audio import gather_step_audio_windows
-from stepcovnet.selection.datasets.aux_features import build_aux_features
-from stepcovnet.selection.datasets.chart import SelectionChart
-from stepcovnet.selection.datasets.teacher_kd import (
-    TeacherKdBundle,
-    slice_teacher_probs,
-)
+from stepcovnet.selection.datasets import audio, aux_features, teacher_kd
+from stepcovnet.selection.datasets import chart as chart_mod
 
 
 def sample_sequence_batch(
-    charts: Sequence[SelectionChart],
+    charts: Sequence[chart_mod.SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
     rng: np.random.Generator,
     *,
@@ -25,7 +20,7 @@ def sample_sequence_batch(
     chart_weights: np.ndarray | None = None,
     include_step_audio: bool = True,
     pool_step_mert: bool = False,
-    teacher_bundle: TeacherKdBundle | None = None,
+    teacher_bundle: teacher_kd.TeacherKdBundle | None = None,
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
 ) -> dict[str, np.ndarray]:
@@ -114,7 +109,9 @@ def sample_sequence_batch(
             else 0
         )
         codes = chart.get_mirrored_arrow_codes(mode)
-        chart_aux = build_aux_features(chart, dataset_config, mirror_mode=mode)
+        chart_aux = aux_features.build_aux_features(
+            chart, dataset_config, mirror_mode=mode
+        )
 
         if n <= ctx:
             start = 0
@@ -144,7 +141,7 @@ def sample_sequence_batch(
         if teacher_probs is not None and teacher_bundle is not None:
             kd_entry = teacher_bundle.get(chart.song_key, chart.difficulty)
             if kd_entry is not None:
-                teacher_probs[b_idx, :length] = slice_teacher_probs(
+                teacher_probs[b_idx, :length] = teacher_kd.slice_teacher_probs(
                     kd_entry, start, end, mirror_mode=mode
                 )
                 if length < ctx:
@@ -181,7 +178,7 @@ def sample_sequence_batch(
             else:
                 song_audio = chart.load_song_audio()
                 assert song_audio is not None
-                step_aud = gather_step_audio_windows(
+                step_aud = audio.gather_step_audio_windows(
                     song_audio,
                     chart.times_sec[start:end],
                     radius=dataset_config.audio_radius,

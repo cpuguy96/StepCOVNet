@@ -18,6 +18,37 @@ _PEER_WIP_DEFERRED_SCRIPT_IMPORTS: frozenset[str] = frozenset(
     }
 )
 
+_FORBIDDEN_STDLIB_FROM_IMPORTS: frozenset[str] = frozenset(
+    {
+        "argparse",
+        "collections",
+        "concurrent.futures",
+        "contextlib",
+        "dataclasses",
+        "datetime",
+        "functools",
+        "json",
+        "math",
+        "os",
+        "pathlib",
+        "re",
+        "shutil",
+        "subprocess",
+        "sys",
+        "tempfile",
+        "time",
+        "types",
+    }
+)
+
+# Scripts temporarily allowed stdlib symbol imports while peer-session WIP is open.
+_PEER_WIP_DEFERRED_STDLIB_IMPORTS: frozenset[str] = frozenset(
+    {
+        "scripts/extract_beat_sync_48slot_features.py",
+        "scripts/extract_transient_features.py",
+    }
+)
+
 
 def test_no_plain_redundant_import_aliases_in_src_tools_or_scripts() -> None:
     """Ban ``import X as X`` (including stdlib/3p re-exports) in code dirs."""
@@ -102,5 +133,36 @@ def test_no_importing_scripts_in_tests() -> None:
     )
     assert not stale_allowlist, (
         "Remove migrated files from _PEER_WIP_DEFERRED_SCRIPT_IMPORTS:\n"
+        + "\n".join(stale_allowlist)
+    )
+
+
+def test_no_improper_stdlib_symbol_imports() -> None:
+    """Ban ``from <stdlib> import Symbol`` for standard modules in code dirs."""
+    violating_files: set[str] = set()
+    violations: list[str] = []
+    for root in ("src", "tools", "scripts"):
+        for path in sorted((_REPO_ROOT / root).rglob("*.py")):
+            rel = path.relative_to(_REPO_ROOT).as_posix()
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module in _FORBIDDEN_STDLIB_FROM_IMPORTS
+                ):
+                    violating_files.add(rel)
+                    if rel not in _PEER_WIP_DEFERRED_STDLIB_IMPORTS:
+                        imported = ", ".join(a.name for a in node.names)
+                        violations.append(
+                            f"{rel}:{node.lineno}: from {node.module} import {imported}"
+                        )
+
+    stale_allowlist = sorted(_PEER_WIP_DEFERRED_STDLIB_IMPORTS - violating_files)
+    assert not violations, (
+        "Use module-level stdlib imports (import pathlib / import datetime / etc.):\n"
+        + "\n".join(violations)
+    )
+    assert not stale_allowlist, (
+        "Remove cleaned files from _PEER_WIP_DEFERRED_STDLIB_IMPORTS:\n"
         + "\n".join(stale_allowlist)
     )

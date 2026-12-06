@@ -11,15 +11,6 @@ try:
     from scipy import optimize as scipy_optimize
 except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
-try:
-    from sklearn.ensemble import HistGradientBoostingRegressor
-except ImportError:  # pragma: no cover - optional dependency guard
-    HistGradientBoostingRegressor = None  # type: ignore[assignment,misc]
-try:
-    from threadpoolctl import threadpool_limits
-except ImportError:  # pragma: no cover - optional dependency guard
-    threadpool_limits = None  # type: ignore[assignment]
-
 from stepcovnet.selection import (
     datasets,
 )

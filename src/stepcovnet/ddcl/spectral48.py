@@ -8,8 +8,8 @@ tensors sampled at exact beat-synchronous 48-slot timestamps from
 
 from __future__ import annotations
 
+import functools
 import os
-from functools import lru_cache
 
 import librosa
 import numpy as np
@@ -28,7 +28,7 @@ SPECTRAL48_CACHE_SUFFIX = ".spectral48.npy"
 _IMPULSE_CHANNEL_INDICES = tuple(range(8, 16)) + tuple(range(24, 28)) + (30, 31)
 
 
-@lru_cache(maxsize=16)
+@functools.lru_cache(maxsize=16)
 def _cached_mel_filterbank(
     sr: int,
     n_fft: int,

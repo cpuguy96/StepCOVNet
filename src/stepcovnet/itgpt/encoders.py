@@ -8,8 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.itgpt import constants
-from stepcovnet.itgpt.transformer import ItgptRmsNorm, _init_linear_or_conv
+from stepcovnet.itgpt import constants, transformer
 
 
 class ItgptBeatCNNEncoder(nn.Module):
@@ -54,7 +53,7 @@ class ItgptBeatCNNEncoder(nn.Module):
             self.proj0,
             self.proj1,
         ):
-            _init_linear_or_conv(layer)
+            transformer._init_linear_or_conv(layer)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         """Encode each beat spectrogram.
@@ -116,13 +115,13 @@ class ItgptBeatMertEncoder(nn.Module):
             )
         else:
             self.register_parameter("layer_logits", None)
-        self.norm = ItgptRmsNorm(self.feature_dim)
+        self.norm = transformer.ItgptRmsNorm(self.feature_dim)
         self.proj0 = nn.Linear(self.feature_dim, self.d_model)
         self.drop = nn.Dropout(self.dropout_rate)
         self.conv = nn.Conv1d(self.d_model, self.d_model, kernel_size=3, padding=1)
         self.proj1 = nn.Linear(self.d_model, self.d_model)
         for layer in (self.proj0, self.conv, self.proj1):
-            _init_linear_or_conv(layer)
+            transformer._init_linear_or_conv(layer)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         """Encode each beat's MERT frame sequence.
@@ -183,7 +182,7 @@ class ItgptConvHead(nn.Module):
 
     def __init__(self, d_model: int, dropout: float) -> None:
         super().__init__()
-        self.norm = ItgptRmsNorm(d_model)
+        self.norm = transformer.ItgptRmsNorm(d_model)
         self.dw = nn.Conv1d(
             d_model,
             d_model,
@@ -193,8 +192,8 @@ class ItgptConvHead(nn.Module):
         )
         self.pw = nn.Conv1d(d_model, d_model, kernel_size=1)
         self.drop = nn.Dropout(dropout)
-        _init_linear_or_conv(self.dw)
-        _init_linear_or_conv(self.pw)
+        transformer._init_linear_or_conv(self.dw)
+        transformer._init_linear_or_conv(self.pw)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         """Add a local depthwise/pointwise conv residual.
@@ -225,8 +224,8 @@ class ItgptConditionProj(nn.Module):
         self.max_val = float(max_val)
         self.dense0 = nn.Linear(1, d_model // 2)
         self.dense1 = nn.Linear(d_model // 2, d_model)
-        _init_linear_or_conv(self.dense0)
-        _init_linear_or_conv(self.dense1)
+        transformer._init_linear_or_conv(self.dense0)
+        transformer._init_linear_or_conv(self.dense1)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         """Project ``(batch, 1)`` to ``(batch, 1, d_model)``.
@@ -282,12 +281,12 @@ class ItgptBeatAuxHead(nn.Module):
         self.d_model = int(d_model)
         self.n_slots = int(n_slots)
         self.hidden_dim = resolved_hidden
-        self.norm = ItgptRmsNorm(self.d_model)
+        self.norm = transformer.ItgptRmsNorm(self.d_model)
         self.hidden = nn.Linear(self.d_model, self.hidden_dim)
         self.aux_proj = nn.Linear(self.hidden_dim, 2)
         self.gate_proj = nn.Linear(self.hidden_dim, self.n_slots)
-        _init_linear_or_conv(self.hidden)
-        _init_linear_or_conv(self.aux_proj)
+        transformer._init_linear_or_conv(self.hidden)
+        transformer._init_linear_or_conv(self.aux_proj)
         nn.init.zeros_(self.gate_proj.weight)
         nn.init.zeros_(self.gate_proj.bias)
 
@@ -358,7 +357,7 @@ class ItgptHoldEventHead(nn.Module):
         self.n_slots = int(n_slots)
         self.hidden_dim = resolved_hidden
         self.temporal_conv_enabled = bool(temporal_conv)
-        self.norm = ItgptRmsNorm(self.d_model)
+        self.norm = transformer.ItgptRmsNorm(self.d_model)
         self.proj = nn.Linear(self.d_model, self.hidden_dim)
         self.temporal_conv: nn.Conv1d | None = (
             nn.Conv1d(
@@ -371,17 +370,19 @@ class ItgptHoldEventHead(nn.Module):
             if self.temporal_conv_enabled
             else None
         )
-        self.temporal_norm: ItgptRmsNorm | None = (
-            ItgptRmsNorm(self.hidden_dim) if self.temporal_conv_enabled else None
+        self.temporal_norm: transformer.ItgptRmsNorm | None = (
+            transformer.ItgptRmsNorm(self.hidden_dim)
+            if self.temporal_conv_enabled
+            else None
         )
         self.hold_start_head = nn.Linear(self.hidden_dim, self.n_slots)
         self.hold_end_head = nn.Linear(self.hidden_dim, self.n_slots)
         self.slot_mod = nn.Linear(self.hidden_dim, self.n_slots)
-        _init_linear_or_conv(self.proj)
+        transformer._init_linear_or_conv(self.proj)
         if self.temporal_conv is not None:
-            _init_linear_or_conv(self.temporal_conv)
-        _init_linear_or_conv(self.hold_start_head)
-        _init_linear_or_conv(self.hold_end_head)
+            transformer._init_linear_or_conv(self.temporal_conv)
+        transformer._init_linear_or_conv(self.hold_start_head)
+        transformer._init_linear_or_conv(self.hold_end_head)
         if self.hold_start_head.bias is not None:
             nn.init.constant_(self.hold_start_head.bias, float(prior_bias))
         if self.hold_end_head.bias is not None:

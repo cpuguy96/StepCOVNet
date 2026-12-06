@@ -7,25 +7,16 @@ from collections.abc import Sequence
 import numpy as np
 
 from stepcovnet.selection import config, constants
-from stepcovnet.selection.datasets.chart import SelectionChart
-from stepcovnet.selection.datasets.ddcl_context import (
-    _fill_ddcl_future_rhythm,
-    _fill_ddcl_history_ctx,
-    _prepare_ddcl_chart_audio,
-    _resolve_ddcl_v3_meta,
-    _sample_ddcl_grouped_indices,
-)
-from stepcovnet.selection.datasets.ddcl_multi_target_batch import (
-    sample_ddcl_multi_target_batch,
-)
-from stepcovnet.selection.datasets.teacher_kd import (
-    TeacherKdBundle,
-    gather_teacher_probs,
+from stepcovnet.selection.datasets import chart as chart_mod
+from stepcovnet.selection.datasets import (
+    ddcl_context,
+    ddcl_multi_target_batch,
+    teacher_kd,
 )
 
 
 def _fill_ddcl_step_examples(
-    chart: SelectionChart,
+    chart: chart_mod.SelectionChart,
     idx_arr: np.ndarray,
     dataset_config: config.SelectionDatasetConfig,
     *,
@@ -36,7 +27,7 @@ def _fill_ddcl_step_examples(
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
     include_future_rhythm: bool = False,
-    teacher_bundle: TeacherKdBundle | None = None,
+    teacher_bundle: teacher_kd.TeacherKdBundle | None = None,
     use_v3: bool = False,
     eff_v3_k: int = constants.DEFAULT_MOTIF_V3_TOP_K,
     cand_slots: int = 0,
@@ -66,7 +57,7 @@ def _fill_ddcl_step_examples(
     aux_dst = out_bufs["aux"][offset:row_end]
     targets_dst = out_bufs["targets"][offset:row_end]
 
-    codes, _ = _fill_ddcl_history_ctx(
+    codes, _ = ddcl_context._fill_ddcl_history_ctx(
         chart,
         idx_arr,
         dataset_config,
@@ -89,7 +80,7 @@ def _fill_ddcl_step_examples(
 
     if dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE:
         all_step_audio, needed_sorted, gathered, tail_shape, aud_dtype = (
-            _prepare_ddcl_chart_audio(
+            ddcl_context._prepare_ddcl_chart_audio(
                 chart,
                 idx_arr,
                 dataset_config,
@@ -193,7 +184,7 @@ def _fill_ddcl_step_examples(
                 (total_rows, k_steps, constants.DDCL_FUTURE_RHYTHM_DIM),
                 dtype=np.float32,
             )
-        _fill_ddcl_future_rhythm(
+        ddcl_context._fill_ddcl_future_rhythm(
             chart, idx_arr, k_steps, out_bufs["future_rhythm"][offset:row_end]
         )
 
@@ -206,7 +197,7 @@ def _fill_ddcl_step_examples(
         if m > 0:
             kd_entry = teacher_bundle.get(chart.song_key, chart.difficulty)
             if kd_entry is not None:
-                tp_dst[:] = gather_teacher_probs(
+                tp_dst[:] = teacher_kd.gather_teacher_probs(
                     kd_entry, idx_arr, mirror_mode=mirror_mode
                 )
             else:
@@ -246,7 +237,7 @@ def _fill_ddcl_step_examples(
 
 
 def build_ddcl_step_examples(
-    chart: SelectionChart,
+    chart: chart_mod.SelectionChart,
     step_indices: np.ndarray,
     dataset_config: config.SelectionDatasetConfig,
     *,
@@ -254,7 +245,7 @@ def build_ddcl_step_examples(
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
     include_future_rhythm: bool = False,
-    teacher_bundle: TeacherKdBundle | None = None,
+    teacher_bundle: teacher_kd.TeacherKdBundle | None = None,
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
     pool_ddcl_mert: bool = True,
@@ -305,7 +296,7 @@ def build_ddcl_step_examples(
     """
     idx_arr = np.asarray(step_indices, dtype=np.int64).reshape(-1)
     m = int(idx_arr.shape[0])
-    use_v3, eff_v3_k, cand_slots, cand_dim = _resolve_ddcl_v3_meta(
+    use_v3, eff_v3_k, cand_slots, cand_dim = ddcl_context._resolve_ddcl_v3_meta(
         dataset_config, include_motif_v3, motif_v3_top_k
     )
     out: dict[str, np.ndarray] = {}
@@ -332,14 +323,14 @@ def build_ddcl_step_examples(
 
 
 def sample_ddcl_batch(
-    charts: Sequence[SelectionChart],
+    charts: Sequence[chart_mod.SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
     rng: np.random.Generator,
     *,
     batch_size: int | None = None,
     chart_weights: np.ndarray | None = None,
     include_future_rhythm: bool = False,
-    teacher_bundle: TeacherKdBundle | None = None,
+    teacher_bundle: teacher_kd.TeacherKdBundle | None = None,
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
     pool_ddcl_mert: bool = True,
@@ -368,7 +359,7 @@ def sample_ddcl_batch(
     """
     ctx = int(dataset_config.context_len)
     if min(ctx, int(dataset_config.ddcl_target_steps)) > 1:
-        return sample_ddcl_multi_target_batch(
+        return ddcl_multi_target_batch.sample_ddcl_multi_target_batch(
             charts,
             dataset_config,
             rng,
@@ -383,12 +374,12 @@ def sample_ddcl_batch(
         )
 
     bs = int(batch_size or dataset_config.batch_size)
-    grouped = _sample_ddcl_grouped_indices(
+    grouped = ddcl_context._sample_ddcl_grouped_indices(
         charts, bs, int(dataset_config.ddcl_steps_per_chart), rng, chart_weights
     )
 
     k_steps = int(dataset_config.ddcl_audio_steps)
-    use_v3, eff_v3_k, cand_slots, cand_dim = _resolve_ddcl_v3_meta(
+    use_v3, eff_v3_k, cand_slots, cand_dim = ddcl_context._resolve_ddcl_v3_meta(
         dataset_config, include_motif_v3, motif_v3_top_k
     )
 

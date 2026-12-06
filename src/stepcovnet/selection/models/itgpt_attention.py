@@ -10,7 +10,7 @@ from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
 from stepcovnet.itgpt import transformer as itgpt_tx
-from stepcovnet.selection.models.common import _init_module
+from stepcovnet.selection.models import common
 
 
 def _tpu_or_sdpa_attention(
@@ -168,7 +168,7 @@ class _CrossAttentionBlock(nn.Module):
         self.ffn = itgpt_tx.ItgptFFN(self.d_model, self.dropout)
         self._pos_cache: dict[tuple[int, int, str], torch.Tensor] = {}
         for layer in (self.q_proj, self.k_proj, self.v_proj, self.out_proj):
-            _init_module(layer)
+            common._init_module(layer)
 
     def forward(
         self,

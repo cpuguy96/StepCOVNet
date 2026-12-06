@@ -6,8 +6,7 @@ import dataclasses
 
 import numpy as np
 
-from stepcovnet.selection import constants
-from stepcovnet.selection.motif_audio import _circular_phase_diff, _l2_normalize_rows
+from stepcovnet.selection import constants, motif_audio
 
 DEFAULT_MOTIF_MIN_LAG_BEATS = 4.0
 DEFAULT_MOTIF_MIN_SIM = 0.75
@@ -196,8 +195,10 @@ def compute_causal_motif_index(
     )
     u_chunk = song_audio[u_grid].mean(axis=1, dtype=np.float32)
     if u_chunk.ndim == 3:
-        u_chunk = _l2_normalize_rows(u_chunk).reshape(int(u_centers.shape[0]), -1)
-    u_emb = _l2_normalize_rows(u_chunk)
+        u_chunk = motif_audio._l2_normalize_rows(u_chunk).reshape(
+            int(u_centers.shape[0]), -1
+        )
+    u_emb = motif_audio._l2_normalize_rows(u_chunk)
     embs = u_emb[inv_c].reshape(len(_MOTIF_BEAT_OFFSETS), n_steps, -1)
     stacked = np.transpose(embs, (1, 0, 2)).reshape(n_steps, -1)
     if perm is not None:
@@ -214,7 +215,7 @@ def compute_causal_motif_index(
     rhythm_ok = (
         (idx[np.newaxis, :] < idx[:, np.newaxis])
         & (
-            _circular_phase_diff(bp[:, np.newaxis], bp[np.newaxis, :])
+            motif_audio._circular_phase_diff(bp[:, np.newaxis], bp[np.newaxis, :])
             <= _MOTIF_PHASE_TOL
         )
         & (np.abs(dp[:, np.newaxis] - dp[np.newaxis, :]) <= _MOTIF_RHYTHM_TOL)

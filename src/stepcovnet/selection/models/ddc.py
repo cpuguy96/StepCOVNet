@@ -10,17 +10,13 @@ from torch.nn import functional as nn_func
 
 from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants
-from stepcovnet.selection.models import ddc_freerun
-from stepcovnet.selection.models.causal_memory import FullSongCausalMemoryHead
-from stepcovnet.selection.models.common import (
-    _init_module,
-    _make_arrow_head,
-    _match_audio_dtype,
-    _run_lstm,
-    embed_selection_tokens,
+from stepcovnet.selection.models import (
+    causal_memory,
+    common,
+    ddc_freerun,
+    ddcl_branches,
+    motif_v3_head,
 )
-from stepcovnet.selection.models.ddcl_branches import BidirectionalAudioRhythmEncoder
-from stepcovnet.selection.models.motif_v3_head import MotifV3CandidateHead
 
 forward_ddc_step = ddc_freerun.forward_ddc_step
 init_ddc_freerun_cache = ddc_freerun.init_ddc_freerun_cache
@@ -164,7 +160,7 @@ class DdcSelectionModel(nn.Module):
                     nn.GELU(),
                     nn.Dropout(float(ddc_step_mert_dropout)),
                 )
-                proj_seq.apply(_init_module)
+                proj_seq.apply(common._init_module)
                 self.step_mert_proj = proj_seq
                 step_mert_in = b_dim
             else:
@@ -172,7 +168,7 @@ class DdcSelectionModel(nn.Module):
                     self.mert_dim * 2, self.ddc_step_mert_dim
                 )
                 self.step_mert_drop = nn.Dropout(float(ddc_step_mert_dropout))
-                _init_module(self.step_mert_proj)
+                common._init_module(self.step_mert_proj)
                 step_mert_in = self.ddc_step_mert_dim
 
         self.lstm = nn.LSTM(
@@ -193,11 +189,13 @@ class DdcSelectionModel(nn.Module):
                 nn.Linear(skip_w, self.lstm_units),
                 nn.LayerNorm(self.lstm_units),
             )
-            self.aux_head_skip.apply(_init_module)
+            self.aux_head_skip.apply(common._init_module)
         else:
             self.aux_head_skip = None
 
-        self.biaudio_encoder: BidirectionalAudioRhythmEncoder | None = None
+        self.biaudio_encoder: ddcl_branches.BidirectionalAudioRhythmEncoder | None = (
+            None
+        )
         self.biaudio_proj: nn.Linear | None = None
         self.biaudio_gate: nn.Parameter | None = None
         self.biaudio_drop: nn.Dropout | None = None
@@ -209,7 +207,7 @@ class DdcSelectionModel(nn.Module):
             bi_heads = 4
             while d_bi % bi_heads != 0:
                 bi_heads -= 1
-            self.biaudio_encoder = BidirectionalAudioRhythmEncoder(
+            self.biaudio_encoder = ddcl_branches.BidirectionalAudioRhythmEncoder(
                 audio_aux_dim=len(resolved_audio_aux) + step_mert_in,
                 d_model=d_bi,
                 n_heads=bi_heads,
@@ -219,10 +217,10 @@ class DdcSelectionModel(nn.Module):
             self.biaudio_proj = nn.Linear(d_bi, self.lstm_units)
             self.biaudio_gate = nn.Parameter(torch.full((self.lstm_units,), 0.1))
             self.biaudio_drop = nn.Dropout(self.dropout_rate)
-            _init_module(self.biaudio_proj)
+            common._init_module(self.biaudio_proj)
 
-        self.motif_v3_head: MotifV3CandidateHead | None = (
-            MotifV3CandidateHead(
+        self.motif_v3_head: motif_v3_head.MotifV3CandidateHead | None = (
+            motif_v3_head.MotifV3CandidateHead(
                 hidden_dim=self.lstm_units,
                 cand_dim=int(motif_v3_cand_dim),
                 v3_dim=int(motif_v3_dim),
@@ -234,8 +232,8 @@ class DdcSelectionModel(nn.Module):
             else None
         )
         self.use_causal_song_memory = bool(use_causal_song_memory)
-        self.causal_song_memory_head: FullSongCausalMemoryHead | None = (
-            FullSongCausalMemoryHead(
+        self.causal_song_memory_head: causal_memory.FullSongCausalMemoryHead | None = (
+            causal_memory.FullSongCausalMemoryHead(
                 hidden_dim=self.lstm_units,
                 audio_rhythm_dim=len(resolved_audio_aux) + step_mert_in + d_bi,
                 mem_dim=int(causal_song_memory_dim),
@@ -246,7 +244,7 @@ class DdcSelectionModel(nn.Module):
             else None
         )
         self.use_k4_equivariant_head = bool(use_k4_equivariant_head)
-        self.head: nn.Module = _make_arrow_head(
+        self.head: nn.Module = common._make_arrow_head(
             self.lstm_units, use_k4=self.use_k4_equivariant_head
         )
         self.mtp_horizons = max(0, int(mtp_horizons))
@@ -254,7 +252,7 @@ class DdcSelectionModel(nn.Module):
         if self.mtp_horizons > 0:
             self.mtp_heads = nn.ModuleList(
                 [
-                    _make_arrow_head(
+                    common._make_arrow_head(
                         self.lstm_units, use_k4=self.use_k4_equivariant_head
                     )
                     for _ in range(self.mtp_horizons)
@@ -262,7 +260,7 @@ class DdcSelectionModel(nn.Module):
             )
 
     def _embed_tokens(self, prev_tokens: torch.Tensor) -> torch.Tensor:
-        return embed_selection_tokens(self, prev_tokens)
+        return common.embed_selection_tokens(self, prev_tokens)
 
     def _encode_step_mert(
         self, step_audio: torch.Tensor | None, target_dtype: torch.dtype
@@ -270,7 +268,7 @@ class DdcSelectionModel(nn.Module):
         if step_audio is None:
             raise ValueError("step_audio is required when use_ddc_step_mert=True")
         assert self.step_mert_norm is not None and self.step_mert_proj is not None
-        aud = _match_audio_dtype(step_audio, target_dtype)
+        aud = common._match_audio_dtype(step_audio, target_dtype)
         win_len = int(aud.shape[2])
         if win_len == 2:
             pre_mean = aud[:, :, 0, :]
@@ -396,7 +394,7 @@ class DdcSelectionModel(nn.Module):
             if eff_step_mert is not None
             else torch.cat([tok_feat, aux], dim=-1)
         )
-        out, next_hidden = _run_lstm(self.lstm, x, hidden)
+        out, next_hidden = common._run_lstm(self.lstm, x, hidden)
         h = self.out_drop(out)
         if self.aux_head_skip is not None:
             h = h + self.aux_head_skip(aux.to(h.dtype))

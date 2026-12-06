@@ -3,9 +3,9 @@ import os
 import pathlib
 import sys
 import tkinter as tk
+import types
 import unittest
 from tkinter import filedialog, messagebox
-from types import SimpleNamespace
 from unittest import mock
 
 _SCRIPT_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
@@ -401,7 +401,7 @@ class CanvasHandlersTest(unittest.TestCase):
         with mock.patch.object(
             self.app.canvas, "itemconfig", autospec=True
         ) as m_itemconfig:
-            self.app._on_canvas_configure(SimpleNamespace(width=300))
+            self.app._on_canvas_configure(types.SimpleNamespace(width=300))
             m_itemconfig.assert_called()
             call_kw = m_itemconfig.call_args[1]
             self.assertEqual(call_kw.get("width"), 300)
@@ -410,7 +410,7 @@ class CanvasHandlersTest(unittest.TestCase):
         with mock.patch.object(
             self.app.canvas, "yview_scroll", autospec=True
         ) as m_scroll:
-            self.app._on_mousewheel(SimpleNamespace(delta=120))
+            self.app._on_mousewheel(types.SimpleNamespace(delta=120))
         m_scroll.assert_called_once_with(-1, "units")
 
 

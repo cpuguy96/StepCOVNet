@@ -8,10 +8,7 @@ import torch
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants
-from stepcovnet.selection.models.common import (
-    _select_step_slice,
-    _slice_mem_state,
-)
+from stepcovnet.selection.models import common
 
 
 def init_itgpt_freerun_cache(
@@ -200,7 +197,7 @@ def slice_itgpt_freerun_cache(cache: dict[str, Any], active_b: int) -> dict[str,
         "b_ctx_mem": (
             cache["b_ctx_mem"][:n] if cache["b_ctx_mem"] is not None else None
         ),
-        "mem_state": _slice_mem_state(cache.get("mem_state"), n),
+        "mem_state": common._slice_mem_state(cache.get("mem_state"), n),
         "max_cache_len": cache["max_cache_len"],
         "static_cache": bool(cache.get("static_cache", False)),
     }
@@ -231,7 +228,7 @@ def forward_itgpt_step(
         max_p = int(model.step_pos.shape[1]) - 1
         if isinstance(step_idx, torch.Tensor):
             pos_t = step_idx.clamp(0, max_p)
-            h = h + _select_step_slice(model.step_pos, pos_t).to(tok_emb.dtype)
+            h = h + common._select_step_slice(model.step_pos, pos_t).to(tok_emb.dtype)
         else:
             pos_i = min(int(step_idx), max_p)
             h = h + model.step_pos[:, pos_i : pos_i + 1, :].to(tok_emb.dtype)
@@ -251,7 +248,7 @@ def forward_itgpt_step(
     aligned_delta = cache["aligned_audio_delta"]
     if aligned_delta is not None:
         if isinstance(step_idx, torch.Tensor):
-            h = h + _select_step_slice(aligned_delta, step_idx).to(h.dtype)
+            h = h + common._select_step_slice(aligned_delta, step_idx).to(h.dtype)
         elif int(step_idx) < int(aligned_delta.shape[1]):
             h = h + aligned_delta[:, int(step_idx) : int(step_idx) + 1, :].to(h.dtype)
 
@@ -297,7 +294,7 @@ def forward_itgpt_step(
     biaudio_delta = cache["biaudio_delta"]
     if biaudio_delta is not None:
         if isinstance(step_idx, torch.Tensor):
-            h = h + _select_step_slice(biaudio_delta, step_idx).to(h.dtype)
+            h = h + common._select_step_slice(biaudio_delta, step_idx).to(h.dtype)
         elif int(step_idx) < int(biaudio_delta.shape[1]):
             h = h + biaudio_delta[:, int(step_idx) : int(step_idx) + 1, :].to(h.dtype)
 
@@ -343,12 +340,12 @@ def forward_itgpt_step(
         aud_mem = cache["audio_ctx_mem"]
         if model.has_audio and aud_mem is not None:
             mem_parts.append(
-                _select_step_slice(aud_mem, step_idx).to(aux_for_mem.dtype)
+                common._select_step_slice(aud_mem, step_idx).to(aux_for_mem.dtype)
             )
         b_ctx_mem = cache["b_ctx_mem"]
         if b_ctx_mem is not None:
             mem_parts.append(
-                _select_step_slice(b_ctx_mem, step_idx).to(aux_for_mem.dtype)
+                common._select_step_slice(b_ctx_mem, step_idx).to(aux_for_mem.dtype)
             )
         aud_for_mem = (
             torch.cat(mem_parts, dim=-1) if len(mem_parts) > 1 else mem_parts[0]

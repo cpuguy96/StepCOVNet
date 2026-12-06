@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import pathlib
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from unittest import mock
 
 from tools import selection_scoreboard
@@ -278,7 +278,7 @@ class SelectionScoreboardTest(unittest.TestCase):
             out_path = root / "out" / "board.json"
             with mock.patch.object(selection_scoreboard, "REPO", root):
                 buf = io.StringIO()
-                with redirect_stdout(buf):
+                with contextlib.redirect_stdout(buf):
                     rc = selection_scoreboard.main(
                         [
                             "--filter",
@@ -302,13 +302,13 @@ class SelectionScoreboardTest(unittest.TestCase):
                 self.assertTrue(out_path.is_file())
 
                 buf_jsonl = io.StringIO()
-                with redirect_stdout(buf_jsonl):
+                with contextlib.redirect_stdout(buf_jsonl):
                     rc2 = selection_scoreboard.main(["--format", "jsonl"])
                 self.assertEqual(rc2, 0)
                 self.assertEqual(len(buf_jsonl.getvalue().strip().splitlines()), 1)
 
                 buf_empty = io.StringIO()
-                with redirect_stdout(buf_empty):
+                with contextlib.redirect_stdout(buf_empty):
                     rc3 = selection_scoreboard.main(["--filter", "nonexistent"])
                 self.assertEqual(rc3, 0)
                 self.assertIn("No matching", buf_empty.getvalue())
@@ -331,7 +331,7 @@ class SelectionScoreboardTest(unittest.TestCase):
             )
             with (
                 mock.patch.object(selection_scoreboard, "REPO", root),
-                redirect_stdout(cp1252_stream),
+                contextlib.redirect_stdout(cp1252_stream),
             ):
                 rc = selection_scoreboard.main(["--format", "markdown"])
                 cp1252_stream.flush()

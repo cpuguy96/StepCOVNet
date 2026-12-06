@@ -8,16 +8,12 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.selection import config, constants
-from stepcovnet.selection.datasets.audio import (
-    corrupt_step_audio,
-    gather_step_audio_windows,
-)
-from stepcovnet.selection.datasets.aux_features import build_aux_features
-from stepcovnet.selection.datasets.chart import SelectionChart
+from stepcovnet.selection.datasets import audio, aux_features
+from stepcovnet.selection.datasets import chart as chart_mod
 
 
 def _fill_ddcl_future_rhythm(
-    chart: SelectionChart,
+    chart: chart_mod.SelectionChart,
     idx_arr: np.ndarray,
     k_steps: int,
     out: np.ndarray,
@@ -58,7 +54,7 @@ def _fill_ddcl_future_rhythm(
 
 
 def build_ddcl_future_rhythm(
-    chart: SelectionChart,
+    chart: chart_mod.SelectionChart,
     step_indices: np.ndarray,
     k_steps: int,
 ) -> np.ndarray:
@@ -120,7 +116,7 @@ def _resolve_ddcl_v3_meta(
 
 
 def _sample_ddcl_grouped_indices(
-    charts: Sequence[SelectionChart],
+    charts: Sequence[chart_mod.SelectionChart],
     batch_size: int,
     steps_per_chart: int,
     rng: np.random.Generator,
@@ -150,7 +146,7 @@ def _sample_ddcl_grouped_indices(
 
 
 def _fill_ddcl_history_ctx(
-    chart: SelectionChart,
+    chart: chart_mod.SelectionChart,
     idx_arr: np.ndarray,
     dataset_config: config.SelectionDatasetConfig,
     prev_dst: np.ndarray,
@@ -164,7 +160,7 @@ def _fill_ddcl_history_ctx(
     m = int(idx_arr.shape[0])
     ctx = int(dataset_config.context_len)
     codes = chart.get_mirrored_arrow_codes(mirror_mode)
-    chart_aux = build_aux_features(
+    chart_aux = aux_features.build_aux_features(
         chart,
         dataset_config,
         mirror_mode=mirror_mode,
@@ -207,7 +203,7 @@ def _fill_ddcl_history_ctx(
 
 
 def _prepare_ddcl_chart_audio(
-    chart: SelectionChart,
+    chart: chart_mod.SelectionChart,
     idx_arr: np.ndarray,
     dataset_config: config.SelectionDatasetConfig,
     k_steps: int,
@@ -261,18 +257,18 @@ def _prepare_ddcl_chart_audio(
                 hi = min(n - 1, t + k_steps - 1)
                 needed_set.update(range(lo, hi + 1))
             needed_sorted = np.asarray(sorted(needed_set), dtype=np.int64)
-        gathered = gather_step_audio_windows(
+        gathered = audio.gather_step_audio_windows(
             song_audio,
             chart.times_sec[needed_sorted],
             radius=dataset_config.audio_radius,
         )
         return None, needed_sorted, gathered, gathered.shape[1:], gathered.dtype
-    all_step_audio = gather_step_audio_windows(
+    all_step_audio = audio.gather_step_audio_windows(
         song_audio,
         chart.times_sec,
         radius=dataset_config.audio_radius,
     )
-    all_step_audio = corrupt_step_audio(
+    all_step_audio = audio.corrupt_step_audio(
         all_step_audio, audio_corruption, seed=corruption_seed
     )
     return all_step_audio, None, None, all_step_audio.shape[1:], all_step_audio.dtype

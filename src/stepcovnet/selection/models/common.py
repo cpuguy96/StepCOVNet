@@ -44,13 +44,11 @@ def _make_arrow_head(in_dim: int, *, use_k4: bool) -> nn.Module:
         head = nn.Linear(in_dim, constants.N_ARROW_CLASSES)
         _init_module(head)
         return head
-    from stepcovnet.selection.gla_model import (  # noqa: PLC0415
-        K4EquivariantHead,
-    )
+    from stepcovnet.selection import gla_model  # noqa: PLC0415
 
     stream_dim = max(8, int(in_dim) // 4)
     in_proj_dim = None if (4 * stream_dim == int(in_dim)) else int(in_dim)
-    return K4EquivariantHead(stream_dim, in_dim=in_proj_dim)
+    return gla_model.K4EquivariantHead(stream_dim, in_dim=in_proj_dim)
 
 
 def _match_audio_dtype(audio: torch.Tensor, target_dtype: torch.dtype) -> torch.Tensor:

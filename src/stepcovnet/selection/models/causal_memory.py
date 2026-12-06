@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants
-from stepcovnet.selection.models.common import _init_module
+from stepcovnet.selection.models import common
 
 
 class FullSongCausalMemoryHead(nn.Module):
@@ -95,7 +95,7 @@ class FullSongCausalMemoryHead(nn.Module):
         self.out_norm = nn.LayerNorm(self.hidden_dim)
         attn_gate = nn.Linear(q_dim, self.hidden_dim)
         for layer in (self.q_proj, self.k_proj, self.v_proj, self.out_proj):
-            _init_module(layer)
+            common._init_module(layer)
         nn.init.zeros_(attn_gate.weight)
         nn.init.zeros_(attn_gate.bias)
         self.attn_gate = attn_gate

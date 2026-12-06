@@ -8,7 +8,7 @@ import torch
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants, gla_model, k4_ddcl_blocks, models
-from stepcovnet.selection.models.ddcl_branches import resolve_ddcl_target_steps
+from stepcovnet.selection.models import ddcl_branches
 
 
 def register_k4_ddcl_perm_buffers(
@@ -71,7 +71,7 @@ def register_k4_ddcl_perm_buffers(
     )
 
 
-resolve_k4_ddcl_target_steps = resolve_ddcl_target_steps
+resolve_k4_ddcl_target_steps = ddcl_branches.resolve_ddcl_target_steps
 
 
 def init_k4_ddcl_freerun_cache(

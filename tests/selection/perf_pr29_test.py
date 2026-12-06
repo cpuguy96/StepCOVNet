@@ -4,13 +4,12 @@ import logging
 import types
 import unittest
 from collections.abc import Iterator
-from types import SimpleNamespace
 from unittest import mock
 
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.ddcl.models import ConvLSTM2d
+from stepcovnet.ddcl import models as ddcl_models
 from stepcovnet.selection import (
     config,
     constants,
@@ -20,7 +19,9 @@ from stepcovnet.selection import (
 )
 
 
-def _reference_convlstm_forward(mod: ConvLSTM2d, inputs: torch.Tensor) -> torch.Tensor:
+def _reference_convlstm_forward(
+    mod: ddcl_models.ConvLSTM2d, inputs: torch.Tensor
+) -> torch.Tensor:
     batch_size, seq_len = int(inputs.shape[0]), int(inputs.shape[1])
     steps = range(seq_len - 1, -1, -1) if mod.go_backwards else range(seq_len)
     h_state: torch.Tensor | None = None
@@ -101,7 +102,7 @@ class PerfPr29Test(unittest.TestCase):
     def test_convlstm2d_vectorized_input_parity_and_grads(self) -> None:
         torch.manual_seed(7)
         for go_backwards in (False, True):
-            mod = ConvLSTM2d(3, 4, (3, 3), go_backwards=go_backwards)
+            mod = ddcl_models.ConvLSTM2d(3, 4, (3, 3), go_backwards=go_backwards)
             x = torch.randn(2, 5, 3, 7, 9, requires_grad=True)
             x_ref = x.detach().clone().requires_grad_(True)
 
@@ -277,7 +278,7 @@ class PerfPr29Test(unittest.TestCase):
         )
         with mock.patch(
             "torch.cuda.get_device_properties",
-            return_value=SimpleNamespace(total_memory=40 * 1024**3),
+            return_value=types.SimpleNamespace(total_memory=40 * 1024**3),
         ):
             self.assertEqual(
                 evaluation._resolve_dual_ema_cache_bytes(torch.device("cuda:0")),
@@ -285,7 +286,7 @@ class PerfPr29Test(unittest.TestCase):
             )
         with mock.patch(
             "torch.cuda.get_device_properties",
-            return_value=SimpleNamespace(total_memory=8 * 1024**3),
+            return_value=types.SimpleNamespace(total_memory=8 * 1024**3),
         ):
             self.assertEqual(
                 evaluation._resolve_dual_ema_cache_bytes(torch.device("cuda:0")),

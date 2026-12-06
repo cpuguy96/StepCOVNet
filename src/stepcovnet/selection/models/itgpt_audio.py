@@ -8,7 +8,7 @@ from torch.nn import functional as nn_func
 
 from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants
-from stepcovnet.selection.models.common import _init_module
+from stepcovnet.selection.models import common
 
 
 class CosineResidualVectorQuantizer(nn.Module):
@@ -101,8 +101,8 @@ class _AttentionPool(nn.Module):
         super().__init__()
         self.score = nn.Linear(in_dim, 1)
         self.proj = nn.Linear(in_dim, out_dim)
-        _init_module(self.score)
-        _init_module(self.proj)
+        common._init_module(self.score)
+        common._init_module(self.proj)
 
     def forward(self, tokens: torch.Tensor) -> torch.Tensor:
         """Pool ``(N, S, in_dim)`` into ``(N, out_dim)``.
@@ -201,7 +201,7 @@ class ItgptSelectionAudioEncoder(nn.Module):
                 h * 2, self.half_dim, kernel_size=(3, 3), stride=(1, 3), padding=(1, 0)
             )
             for layer in (self.conv0, self.conv1, self.conv2, self.conv3):
-                _init_module(layer)
+                common._init_module(layer)
 
             # Spatial dims after 4 convs on (win_len, 80):
             # time: win_len - 8 (21 -> 13); freq: 80 -> 78 -> 26 -> 24 -> 8.
@@ -213,9 +213,9 @@ class ItgptSelectionAudioEncoder(nn.Module):
                 self.small_conv = nn.Conv2d(
                     self.half_dim, self.half_dim, kernel_size=(k_t, 3), padding=(0, 1)
                 )
-                _init_module(self.small_conv)
+                common._init_module(self.small_conv)
                 self.out_proj = nn.Linear(self.half_dim, self.d_model)
-                _init_module(self.out_proj)
+                common._init_module(self.out_proj)
             else:
                 self.pre_vq_norm = itgpt_tx.ItgptRmsNorm(self.half_dim)
                 if use_rvq:
@@ -257,9 +257,9 @@ class ItgptSelectionAudioEncoder(nn.Module):
                 self.bypass_gate = bypass_gate
                 for seq in (cnn_ff, bypass_gate):
                     for layer in seq:
-                        _init_module(layer)
+                        common._init_module(layer)
                 self.out_proj = nn.Linear(self.half_dim, self.d_model)
-                _init_module(self.out_proj)
+                common._init_module(self.out_proj)
         elif self.audio_feature_type == constants.AUDIO_TYPE_MERT:
             eff_mert_dim = int(mert_dim)
             self.mert_norm = itgpt_tx.ItgptRmsNorm(eff_mert_dim)
@@ -269,7 +269,7 @@ class ItgptSelectionAudioEncoder(nn.Module):
             if self.use_mert_attack_sustain:
                 self.mert_proj = nn.Linear(eff_mert_dim * 2, self.d_model)
                 for layer in (self.mert_proj, self.out_proj):
-                    _init_module(layer)
+                    common._init_module(layer)
             else:
                 self.mert_proj = nn.Linear(eff_mert_dim, self.d_model)
                 self.mert_conv = nn.Conv1d(
@@ -277,10 +277,10 @@ class ItgptSelectionAudioEncoder(nn.Module):
                 )
                 self.attn_pool = _AttentionPool(self.d_model, self.d_model)
                 for layer in (self.mert_proj, self.mert_conv, self.out_proj):
-                    _init_module(layer)
+                    common._init_module(layer)
         else:
             self.out_proj = nn.Linear(1, self.d_model)
-            _init_module(self.out_proj)
+            common._init_module(self.out_proj)
 
     def forward(self, step_audio: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Encode per-step audio windows into ``(B, L, d_model)`` plus ``vq_loss``.

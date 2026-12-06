@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, IterableDataset
+from torch.utils import data
 
 from stepcovnet import slot48_eval
 from stepcovnet.dataset_prep import training_index
@@ -504,7 +504,7 @@ def pack_chart_tensors(
     )
 
 
-class ItgptRandomChartDataset(IterableDataset[tuple[Any, ...]]):
+class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
     """Infinite PyTorch iterable dataset sampling padded chart batches per step.
 
     When ``batch_size == 1``, matches :func:`stepcovnet.itgpt.datasets.batch_generator`
@@ -656,8 +656,8 @@ def build_dataloader(
     include_hold_targets: bool = False,
     pad_buckets: Sequence[int] | None = None,
     teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
-) -> DataLoader:
-    """Build a PyTorch :class:`DataLoader` yielding pre-batched chart tuples.
+) -> data.DataLoader:
+    """Build a PyTorch :class:`data.DataLoader` yielding pre-batched chart tuples.
 
     Args:
         charts: Loaded split (non-empty).
@@ -675,7 +675,7 @@ def build_dataloader(
             aligned with ``charts`` for Stage-1 KD.
 
     Returns:
-        Configured :class:`DataLoader` (``batch_size=None`` because charts are
+        Configured :class:`data.DataLoader` (``batch_size=None`` because charts are
         already packed with leading batch axis and have dynamic/bucketed lengths).
 
     Raises:
@@ -695,7 +695,7 @@ def build_dataloader(
         teacher_probs_per_chart=teacher_probs_per_chart,
     )
     if workers > 0:
-        return DataLoader(
+        return data.DataLoader(
             dataset,
             batch_size=None,
             num_workers=workers,
@@ -703,7 +703,7 @@ def build_dataloader(
             persistent_workers=True,
             prefetch_factor=2,
         )
-    return DataLoader(
+    return data.DataLoader(
         dataset,
         batch_size=None,
         num_workers=0,

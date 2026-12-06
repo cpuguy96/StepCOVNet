@@ -10,29 +10,21 @@ from torch import nn
 
 from stepcovnet import runtime
 from stepcovnet.selection import config, constants
-from stepcovnet.selection.models.ddc import DdcSelectionModel
-from stepcovnet.selection.models.ddcl import DdclSelectionModel
-from stepcovnet.selection.models.itgpt import ItgptSelectionModel
+from stepcovnet.selection.models import ddc, ddcl, itgpt
 
 
 def is_attention_seq_model(model: nn.Module) -> bool:
     """Return True if ``model`` is an ITGPT, GLA-hybrid, K4-GLA, or K4-ITGPT model."""
-    from stepcovnet.selection.gla_model import (  # noqa: PLC0415
-        GlaHybridSelectionModel,
-        K4StreamGlaSelectionModel,
-    )
-    from stepcovnet.selection.k4_itgpt_model import (  # noqa: PLC0415
-        K4StreamItgptSelectionModel,
-    )
+    from stepcovnet.selection import gla_model, k4_itgpt_model  # noqa: PLC0415
 
     raw = getattr(model, "_orig_mod", model)
     return isinstance(
         raw,
         (
-            ItgptSelectionModel,
-            GlaHybridSelectionModel,
-            K4StreamGlaSelectionModel,
-            K4StreamItgptSelectionModel,
+            itgpt.ItgptSelectionModel,
+            gla_model.GlaHybridSelectionModel,
+            gla_model.K4StreamGlaSelectionModel,
+            k4_itgpt_model.K4StreamItgptSelectionModel,
         ),
     )
 
@@ -71,7 +63,7 @@ def build_selection_model(
     v3_ptr = bool(mc.use_motif_v3_pointer_copy and ds.use_motif_input)
     v3_cand_dim = config.effective_motif_v3_cand_dim(ds, mc)
     if mc.model_type == constants.MODEL_TYPE_DDC:
-        return DdcSelectionModel(
+        return ddc.DdcSelectionModel(
             aux_dim=ds.aux_dim,
             lstm_units=mc.lstm_units,
             lstm_layers=mc.lstm_layers,
@@ -127,11 +119,9 @@ def build_selection_model(
             "causal_song_memory_dim": mc.causal_song_memory_dim,
         }
         if mc.model_type == constants.MODEL_TYPE_K4_DDCL:
-            from stepcovnet.selection.k4_ddcl_model import (  # noqa: PLC0415
-                K4StreamDdclSelectionModel,
-            )
+            from stepcovnet.selection import k4_ddcl_model  # noqa: PLC0415
 
-            return K4StreamDdclSelectionModel(
+            return k4_ddcl_model.K4StreamDdclSelectionModel(
                 **shared_ddcl_kw,
                 hold_state_slice=ds.hold_state_slice,
                 panel_recency_slice=ds.panel_recency_slice,
@@ -140,12 +130,12 @@ def build_selection_model(
                 ddcl_attn_layers=mc.ddcl_attn_layers,
                 ddcl_attn_heads=mc.ddcl_attn_heads,
             )
-        return DdclSelectionModel(
+        return ddcl.DdclSelectionModel(
             **shared_ddcl_kw,
             use_k4_equivariant_head=mc.use_k4_equivariant_head,
         )
     if mc.model_type == constants.MODEL_TYPE_ITGPT:
-        return ItgptSelectionModel(
+        return itgpt.ItgptSelectionModel(
             aux_dim=ds.aux_dim,
             audio_feature_type=ds.audio_feature_type,
             context_len=ds.context_len,
@@ -184,11 +174,9 @@ def build_selection_model(
             use_k4_equivariant_head=mc.use_k4_equivariant_head,
         )
     if mc.model_type == constants.MODEL_TYPE_K4_ITGPT:
-        from stepcovnet.selection.k4_itgpt_model import (  # noqa: PLC0415
-            K4StreamItgptSelectionModel,
-        )
+        from stepcovnet.selection import k4_itgpt_model  # noqa: PLC0415
 
-        return K4StreamItgptSelectionModel(
+        return k4_itgpt_model.K4StreamItgptSelectionModel(
             aux_dim=ds.aux_dim,
             audio_feature_type=ds.audio_feature_type,
             context_len=ds.context_len,
@@ -230,10 +218,7 @@ def build_selection_model(
             causal_song_memory_dim=mc.causal_song_memory_dim,
         )
     if mc.model_type in (constants.MODEL_TYPE_GLA, constants.MODEL_TYPE_K4_GLA):
-        from stepcovnet.selection.gla_model import (  # noqa: PLC0415
-            GlaHybridSelectionModel,
-            K4StreamGlaSelectionModel,
-        )
+        from stepcovnet.selection import gla_model  # noqa: PLC0415
 
         shared_gla_kw: dict[str, Any] = {
             "aux_dim": ds.aux_dim,
@@ -274,7 +259,7 @@ def build_selection_model(
             "causal_song_memory_dim": mc.causal_song_memory_dim,
         }
         if mc.model_type == constants.MODEL_TYPE_K4_GLA:
-            return K4StreamGlaSelectionModel(
+            return gla_model.K4StreamGlaSelectionModel(
                 **shared_gla_kw,
                 hold_state_slice=ds.hold_state_slice,
                 panel_recency_slice=ds.panel_recency_slice,
@@ -282,7 +267,7 @@ def build_selection_model(
                 foot_stance_slice=ds.foot_stance_slice,
                 k4_gla_cross_every=mc.k4_gla_cross_every,
             )
-        return GlaHybridSelectionModel(
+        return gla_model.GlaHybridSelectionModel(
             **shared_gla_kw,
             use_k4_equivariant_head=mc.use_k4_equivariant_head,
         )

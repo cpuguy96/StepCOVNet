@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet.selection import config, constants, hold_state, motif
-from stepcovnet.selection.datasets.chart import SelectionChart
+from stepcovnet.selection.datasets import chart as chart_mod
 
 
 def _aux_cache_key(
@@ -69,7 +69,7 @@ def _aux_cache_key(
 
 
 def build_aux_features(
-    chart: SelectionChart,
+    chart: chart_mod.SelectionChart,
     dataset_config: config.SelectionDatasetConfig,
     *,
     mirror_mode: int = 0,
@@ -188,7 +188,7 @@ def build_aux_features(
 
 
 def precompute_selection_aux(
-    charts: Sequence[SelectionChart],
+    charts: Sequence[chart_mod.SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
     *,
     max_aux_cache_bytes: int = 2 * 1024 * 1024 * 1024,
@@ -240,12 +240,12 @@ def precompute_selection_aux(
     )
     motif_k = eff_v3_k if use_v3 else dataset_config.active_motif_top_k
 
-    groups_by_song: dict[str, list[SelectionChart]] = {}
+    groups_by_song: dict[str, list[chart_mod.SelectionChart]] = {}
     for chart in charts:
         groups_by_song.setdefault(chart.song_key, []).append(chart)
     song_groups = list(groups_by_song.values())
 
-    def _warm_song_group(group: list[SelectionChart]) -> None:
+    def _warm_song_group(group: list[chart_mod.SelectionChart]) -> None:
         for chart in group:
             for mode in modes:
                 chart.get_mirrored_arrow_codes(mode)

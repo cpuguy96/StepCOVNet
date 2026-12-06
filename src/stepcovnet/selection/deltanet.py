@@ -17,7 +17,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.itgpt.transformer import ItgptRmsNorm
+from stepcovnet.itgpt import transformer
 
 
 def _resolve_device_type(x: torch.Tensor) -> str:
@@ -323,7 +323,7 @@ class ChunkedGatedDeltaNet(nn.Module):
         self.b_proj = nn.Linear(self.d_model, self.n_heads, bias=True)
         nn.init.constant_(self.b_proj.bias, 0.0)
         self.out_gate = nn.Linear(self.d_model, self.d_model, bias=False)
-        self.group_norm = ItgptRmsNorm(self.head_dim)
+        self.group_norm = transformer.ItgptRmsNorm(self.head_dim)
         self.out_proj = nn.Linear(self.d_model, self.d_model, bias=False)
         self.out_drop = nn.Dropout(float(dropout))
 

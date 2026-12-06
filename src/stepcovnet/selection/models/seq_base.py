@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants
-from stepcovnet.selection.models.common import _match_audio_dtype
+from stepcovnet.selection.models import common
 
 
 class _BaseSeqSelectionModel(nn.Module):
@@ -235,7 +235,7 @@ class _BaseSeqSelectionModel(nn.Module):
         )
         seq_len = int(step_audio.shape[1])
         audio_feat, vq_loss = self.audio_encoder(
-            _match_audio_dtype(step_audio, aux.dtype)
+            common._match_audio_dtype(step_audio, aux.dtype)
         )
         aux_for_audio = (
             aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux

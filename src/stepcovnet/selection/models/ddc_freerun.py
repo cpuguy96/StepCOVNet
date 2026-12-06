@@ -6,11 +6,7 @@ from typing import Any, cast
 
 import torch
 
-from stepcovnet.selection.models.common import (
-    _run_lstm,
-    _select_step_slice,
-    _slice_mem_state,
-)
+from stepcovnet.selection.models import common
 
 
 def init_ddc_freerun_cache(
@@ -97,7 +93,7 @@ def slice_ddc_freerun_cache(cache: dict[str, Any], active_b: int) -> dict[str, A
             if lstm_h is not None
             else None
         ),
-        "mem_state": _slice_mem_state(cache.get("mem_state"), n),
+        "mem_state": common._slice_mem_state(cache.get("mem_state"), n),
         "step_mert_emb": sme[:n] if sme is not None else None,
         "biaudio_ctx": bi[:n] if bi is not None else None,
         "static_cache": bool(cache.get("static_cache", False)),
@@ -120,7 +116,7 @@ def forward_ddc_step(
     aux_in = aux_step.unsqueeze(1) if aux_step.ndim == 2 else aux_step
     sme = cache.get("step_mert_emb")
     sme_step = (
-        _select_step_slice(sme, step_idx, keep_time_dim=True).to(aux_in.dtype)
+        common._select_step_slice(sme, step_idx, keep_time_dim=True).to(aux_in.dtype)
         if sme is not None
         else None
     )
@@ -131,7 +127,7 @@ def forward_ddc_step(
         else torch.cat([tok_feat, aux_in], dim=-1)
     )
     cur_hidden = cache["lstm_hidden"]
-    out, next_hidden = _run_lstm(model.lstm, x, cur_hidden)
+    out, next_hidden = common._run_lstm(model.lstm, x, cur_hidden)
     if cache.get("static_cache", False) and cur_hidden is not None:
         cur_hidden[0].copy_(next_hidden[0])
         cur_hidden[1].copy_(next_hidden[1])
@@ -141,7 +137,7 @@ def forward_ddc_step(
         h = h + model.aux_head_skip(aux_in.to(h.dtype))
     bi_ctx = cache.get("biaudio_ctx")
     bi_step = (
-        _select_step_slice(bi_ctx, step_idx, keep_time_dim=True)
+        common._select_step_slice(bi_ctx, step_idx, keep_time_dim=True)
         if bi_ctx is not None
         else None
     )

@@ -16,8 +16,7 @@ from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddc import features as ddc_features
 from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.selection import config, constants, hold_state
-from stepcovnet.selection.datasets.audio import _SongAudioCache
-from stepcovnet.selection.datasets.chart import SelectionChart
+from stepcovnet.selection.datasets import audio, chart
 
 
 def _limit_songs(
@@ -166,7 +165,7 @@ def _make_song_audio_loader(
     song_key: str,
     dataset_config: config.SelectionDatasetConfig,
     data_root: pathlib.Path,
-    cache: _SongAudioCache,
+    cache: audio._SongAudioCache,
 ) -> Callable[[], np.ndarray]:
     """Build a lazy cached loader for a song's 100 Hz mel or MERT array.
 
@@ -232,7 +231,7 @@ def _make_song_audio_loader(
 def load_selection_split(
     dataset_config: config.SelectionDatasetConfig,
     split: str,
-) -> list[SelectionChart]:
+) -> list[chart.SelectionChart]:
     """Load all charts for ``split`` (``train`` or ``val``) from the manifest.
 
     Args:
@@ -283,10 +282,12 @@ def load_selection_split(
             f"no selection entries for split={split!r} in {primary_index_path}"
         )
 
-    cache = _SongAudioCache(max_songs=max(1, dataset_config.lazy_audio_cache_size))
+    cache = audio._SongAudioCache(
+        max_songs=max(1, dataset_config.lazy_audio_cache_size)
+    )
     pack_cache: dict[tuple[str, str], prep_models.ParsedSongPack] = {}
     loader_cache: dict[tuple[str, str], Callable[[], np.ndarray] | None] = {}
-    charts: list[SelectionChart] = []
+    charts: list[chart.SelectionChart] = []
 
     for src_root, entry in merged_items:
         key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
@@ -356,7 +357,7 @@ def load_selection_split(
                 )
 
         charts.append(
-            SelectionChart(
+            chart.SelectionChart(
                 song_key=key,
                 difficulty=str(parsed_chart.summary.difficulty).strip().lower(),
                 meter=int(parsed_chart.summary.meter),

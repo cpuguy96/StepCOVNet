@@ -409,7 +409,7 @@ class PreSubmitTest(unittest.TestCase):
         self.assertNotIn("[WARN]", err_disabled.getvalue())
 
     def test_conftest_sharding_partition_and_validation(self) -> None:
-        from types import SimpleNamespace
+        import types
 
         import pytest
 
@@ -417,10 +417,13 @@ class PreSubmitTest(unittest.TestCase):
 
         items = [
             *(
-                SimpleNamespace(nodeid=f"tests/itgpt/arch_families_test.py::t{i}")
+                types.SimpleNamespace(nodeid=f"tests/itgpt/arch_families_test.py::t{i}")
                 for i in range(9)
             ),
-            *(SimpleNamespace(nodeid=f"tests/serde_test.py::s{i}") for i in range(15)),
+            *(
+                types.SimpleNamespace(nodeid=f"tests/serde_test.py::s{i}")
+                for i in range(15)
+            ),
         ]
         shards = [
             tests_conftest.partition_and_interleave_items(
@@ -449,7 +452,7 @@ class PreSubmitTest(unittest.TestCase):
             )
 
         periodic_heavy = [
-            SimpleNamespace(nodeid=f"tests/itgpt/arch_families_test.py::case{i}")
+            types.SimpleNamespace(nodeid=f"tests/itgpt/arch_families_test.py::case{i}")
             for i in range(16)
         ]
         periodic_shards = [

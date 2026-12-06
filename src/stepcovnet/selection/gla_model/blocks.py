@@ -10,10 +10,7 @@ from torch.nn import functional as nn_func
 
 from stepcovnet.itgpt import transformer as itgpt_tx
 from stepcovnet.selection import constants, models
-from stepcovnet.selection.gla_model.layers import (
-    ChunkedGatedLinearAttention,
-    K4EquivariantLinear,
-)
+from stepcovnet.selection.gla_model import layers
 from stepcovnet.selection.models import common as sel_common
 
 
@@ -226,7 +223,7 @@ class _CausalHybridBlock(nn.Module):
     def __init__(
         self,
         d_model: int,
-        mixer: ChunkedGatedLinearAttention | _LocalCausalAttention,
+        mixer: layers.ChunkedGatedLinearAttention | _LocalCausalAttention,
         *,
         dropout: float = 0.0,
         use_film: bool = True,
@@ -265,7 +262,7 @@ class _CausalHybridBlock(nn.Module):
         h_in = (
             self.film1(x, cond) if (self.film1 is not None and cond is not None) else x
         )
-        if isinstance(self.mixer, ChunkedGatedLinearAttention):
+        if isinstance(self.mixer, layers.ChunkedGatedLinearAttention):
             mix = self.mixer(
                 self.norm1(h_in), valid_mask=valid_mask, inter_tril=inter_tril
             )
@@ -421,7 +418,7 @@ class _K4HybridBlock(nn.Module):
     def __init__(
         self,
         stream_dim: int,
-        mixer: ChunkedGatedLinearAttention | _LocalCausalAttention,
+        mixer: layers.ChunkedGatedLinearAttention | _LocalCausalAttention,
         *,
         dropout: float = 0.0,
         use_film: bool = True,
@@ -440,9 +437,11 @@ class _K4HybridBlock(nn.Module):
             models._FiLMLayer(self.stream_dim) if self.use_film else None
         )
         ff_hidden = max(self.stream_dim, int(ff_mult) * self.stream_dim)
-        self.ffn_in = K4EquivariantLinear(self.stream_dim, ff_hidden, bias=False)
+        self.ffn_in = layers.K4EquivariantLinear(self.stream_dim, ff_hidden, bias=False)
         self.ffn_drop1 = nn.Dropout(float(dropout))
-        self.ffn_out = K4EquivariantLinear(ff_hidden, self.stream_dim, bias=False)
+        self.ffn_out = layers.K4EquivariantLinear(
+            ff_hidden, self.stream_dim, bias=False
+        )
         self.ffn_drop2 = nn.Dropout(float(dropout))
 
     def forward(
@@ -466,7 +465,7 @@ class _K4HybridBlock(nn.Module):
             if valid_mask is not None
             else None
         )
-        if isinstance(self.mixer, ChunkedGatedLinearAttention):
+        if isinstance(self.mixer, layers.ChunkedGatedLinearAttention):
             mix_flat = self.mixer(h_flat, valid_mask=vm_flat, inter_tril=inter_tril)
         else:
             mix_flat = self.mixer(h_flat, valid_mask=vm_flat)

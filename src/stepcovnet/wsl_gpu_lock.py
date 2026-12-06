@@ -7,23 +7,23 @@ either appears on the GPU. Lock path: ``logs/gpu_wsl.lock`` (repo-relative).
 from __future__ import annotations
 
 import atexit
+import contextlib
+import datetime
 import json
 import os
+import pathlib
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
-from datetime import datetime
-from pathlib import Path
 
 from stepcovnet import wsl_gpu
 
-LOCK_REL = Path("logs") / "gpu_wsl.lock"
+LOCK_REL = pathlib.Path("logs") / "gpu_wsl.lock"
 GPU_LOCK_HELD_ENV = "STEPCOVNET_GPU_LOCK_HELD"
 _registered_lock_job: str | None = None
 _registered_lock_start: str | None = None
 
 
-def lock_path(start: str | None = None) -> Path:
+def lock_path(start: str | None = None) -> pathlib.Path:
     """Return absolute path to the shared GPU lock file."""
     return wsl_gpu.find_repo_root(start) / LOCK_REL
 
@@ -41,7 +41,7 @@ def read_lock(start: str | None = None) -> dict | None:
     return payload
 
 
-def _write_lock_atomic(path: Path, payload: dict) -> None:
+def _write_lock_atomic(path: pathlib.Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -89,7 +89,7 @@ def clear_stale_lock(start: str | None = None) -> bool:
     return True
 
 
-def _raise_lock_busy(payload: dict | None, *, path: Path) -> None:
+def _raise_lock_busy(payload: dict | None, *, path: pathlib.Path) -> None:
     if payload is None:
         raise RuntimeError(
             f"GPU lock exists at {path} but could not be read.",
@@ -122,7 +122,7 @@ def acquire_gpu_lock(job: str, *, start: str | None = None) -> None:
         "job": job,
         "pid": os.getpid(),
         "platform": sys.platform,
-        "started_at": datetime.now().isoformat(timespec="seconds"),
+        "started_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
     clear_stale_lock(start)
     if path.is_file():
@@ -178,7 +178,7 @@ def ensure_gpu_job_lock(job: str, *, start: str | None = None) -> None:
     atexit.register(_release_registered_lock)
 
 
-@contextmanager
+@contextlib.contextmanager
 def gpu_job_lock(job: str, *, start: str | None = None) -> Iterator[None]:
     """Ensure the shared GPU lock for this process (released via ``atexit``)."""
     ensure_gpu_job_lock(job, start=start)

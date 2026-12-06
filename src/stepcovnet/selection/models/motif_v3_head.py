@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants
-from stepcovnet.selection.models.common import _init_module
+from stepcovnet.selection.models import common
 
 
 class MotifV3CandidateHead(nn.Module):
@@ -62,7 +62,7 @@ class MotifV3CandidateHead(nn.Module):
             nn.LayerNorm(self.v3_dim),
         )
         for layer in self.cand_mlp:
-            _init_module(layer)
+            common._init_module(layer)
 
         self.q_proj: nn.Linear | None = None
         self.k_proj: nn.Linear | None = None
@@ -88,7 +88,7 @@ class MotifV3CandidateHead(nn.Module):
                 self.cand_bias,
                 self.out_proj,
             ):
-                _init_module(layer)
+                common._init_module(layer)
             nn.init.zeros_(attn_gate.weight)
             nn.init.zeros_(attn_gate.bias)
             self.attn_gate = attn_gate
@@ -105,7 +105,7 @@ class MotifV3CandidateHead(nn.Module):
             copy_gate_proj = nn.Linear(self.hidden_dim, 1)
             self.copy_scale = nn.Parameter(torch.tensor(0.5, dtype=torch.float32))
             for layer in (self.copy_h_proj, self.copy_c_proj, self.copy_k4_head):
-                _init_module(layer)
+                common._init_module(layer)
             nn.init.zeros_(copy_gate_proj.weight)
             nn.init.constant_(copy_gate_proj.bias, -1.0)
             self.copy_gate_proj = copy_gate_proj
