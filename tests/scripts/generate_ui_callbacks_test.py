@@ -11,10 +11,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 # Allow importing the script module (scripts/generate_ui.py)
-_SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+_SCRIPT_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
 
 from scripts import generate_ui
-from tests._generate_ui_helpers import (
+from tests.scripts._generate_ui_helpers import (
     _make_app,
     _win32_kernel32_stub,
     _win32_user32_stub,

@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from scripts import generate_ui
-from tests._generate_ui_helpers import (
+from tests.scripts._generate_ui_helpers import (
     _GenerateOutputDataStub,
     _make_app,
     _torch_model_stub,

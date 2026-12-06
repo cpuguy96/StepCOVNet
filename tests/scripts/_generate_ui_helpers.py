@@ -11,7 +11,7 @@ import torch
 
 from scripts import generate_ui
 
-TEST_DATA_DIR = pathlib.Path(__file__).resolve().parent / "testdata"
+TEST_DATA_DIR = pathlib.Path(__file__).resolve().parents[1] / "testdata"
 
 
 class _GenerateOutputDataStub:

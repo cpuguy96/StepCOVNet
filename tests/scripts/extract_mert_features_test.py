@@ -7,13 +7,8 @@ from unittest import mock
 
 import numpy as np
 
-from stepcovnet import constants, pairing, ssl_features, wsl_gpu
-
-_SCRIPT_DIR = str(
-    pathlib.Path(pathlib.Path(__file__).resolve()).resolve().parent.parent / "scripts"
-)
-
 from scripts import extract_mert_features
+from stepcovnet import constants, pairing, ssl_features, wsl_gpu
 
 _MERT_LOAD_RETURN = (mock.Mock(spec=[]), mock.Mock(spec=[]))
 

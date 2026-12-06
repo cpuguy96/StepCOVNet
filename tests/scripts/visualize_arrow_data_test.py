@@ -5,7 +5,7 @@ import numpy as np
 
 from scripts import visualize_arrow_data as viz
 
-TEST_DATA_DIR = pathlib.Path(__file__).resolve().parent / "testdata"
+TEST_DATA_DIR = pathlib.Path(__file__).resolve().parents[1] / "testdata"
 
 
 class CramersVTest(unittest.TestCase):

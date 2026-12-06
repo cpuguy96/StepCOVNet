@@ -9,7 +9,7 @@ from unittest import mock
 import pytest
 
 # Allow importing the script module (scripts/build_generate_ui_binary.py)
-_SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+_SCRIPT_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
 
 _PROJECT_ROOT = _SCRIPT_DIR.parent
 _SPEC_PATH = _SCRIPT_DIR / "generate_ui.spec"

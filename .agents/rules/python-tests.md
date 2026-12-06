@@ -8,7 +8,7 @@ trigger: glob
 
 When you add or modify code under `src/`, `scripts/`, or `tests/`:
 
-1. **Update tests** in `tests/` (one test file per module: `stepcovnet/foo.py` -> `tests/foo_test.py`; `scripts/bar.py` -> `tests/bar_test.py` per script rule below). When splitting a monolith into a package (`stepcovnet/<pkg>/<subpkg>/<mod>.py`), immediately mirror its layout (`tests/<pkg>/<subpkg>/<mod>_test.py`) in the same change with direct per-submodule tests for newly isolated branches — never lump submodules into 1–2 flat files or defer per-submodule tests to later.
+1. **Update tests** in `tests/` (one test file per module: `stepcovnet/foo.py` -> `tests/foo_test.py`; `scripts/bar.py` -> `tests/scripts/bar_test.py` per script rule below). When splitting a monolith into a package (`stepcovnet/<pkg>/<subpkg>/<mod>.py`), immediately mirror its layout (`tests/<pkg>/<subpkg>/<mod>_test.py`) in the same change with direct per-submodule tests for newly isolated branches — never lump submodules into 1–2 flat files or defer per-submodule tests to later.
 2. **Delta coverage** — aim for **100%** of changed/new code via **public API** tests; high 90s only as last resort. Do not test private helpers solely for coverage.
 3. **Lint & type checks:** Run Ruff, pydoclint, and pyright per [python-style.md](python-style.md) (`pyproject.toml` — import order, Google docstrings, pathlib, types).
 4. **Verify** from repo root using the project venv (see [python-env.md](python-env.md)) with fast targeted runs (`--no-cov -q`) during iteration, reserving full `pre_submit.py --skip-install --skip-nbmake --no-cov` (or `--cov`) for final parity checks:
@@ -19,17 +19,17 @@ python pre_submit.py --tests tests/<module>_test.py --no-cov
 
 Import conventions beyond Ruff: [python-style.md](python-style.md).
 
-## Scripts (`scripts/`)
+## Scripts (`scripts/` -> `tests/scripts/`)
 
-**Default:** add `tests/<script>_test.py` in the **same change** when the script contains non-trivial **parsing, discovery, path resolution, or CLI argument assembly** (even if helpers are `_private`).
+**Default:** add `tests/scripts/<script>_test.py` in the **same change** when the script contains non-trivial **parsing, discovery, path resolution, or CLI argument assembly** (even if helpers are `_private`).
 
 | Script shape | Tests required? | Where logic is covered |
 | ------------ | --------------- | ---------------------- |
-| Parsing / discovery / path logic (`argparse`, manifest walks, logdir specs, JSON config reads) | **Yes** — `tests/<script>_test.py` | Script tests + temp dirs; patch `REPO` when paths are repo-relative |
+| Parsing / discovery / path logic (`argparse`, manifest walks, logdir specs, JSON config reads) | **Yes** — `tests/scripts/<script>_test.py` | Script tests + temp dirs; pass `argv`/`repo_root` directly |
 | Thin CLI that only calls `src/stepcovnet` with no local logic | No dedicated script test | Existing `tests/` for the imported package |
 | Mixed (local helpers + `src/` calls) | Yes for the local helpers | Script tests for discovery/paths; package tests for core behavior |
 
-Examples: `audit_agent_brain.py` → `audit_agent_brain_test.py`; `project_status.py` → `project_status_test.py`. Pattern: import the script module from `tests/` via `sys.path` insert on `scripts/` (see `tests/conftest.py` — set `STEPCOVNET_NO_WSL=1` is already global).
+Examples: `audit_agent_brain.py` -> `tests/scripts/audit_agent_brain_test.py`. Import with `from scripts import <bar>` (never `sys.path.insert` on `scripts/`; `STEPCOVNET_NO_WSL=1` is set in `tests/conftest.py`) and accept `argv` / `repo_root` on `main()` instead of patching globals.
 
 Agents: do **not** skip script tests for “ops helpers” when they match the first row — that is the default, not optional.
 

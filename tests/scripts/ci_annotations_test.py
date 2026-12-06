@@ -34,7 +34,7 @@ AssertionError: 1 != 2</failure>
             lines = ci_annotations.emit_junit_annotations(
                 xml_p,
                 max_annotations=2,
-                repo_root=pathlib.Path(__file__).resolve().parents[1],
+                repo_root=pathlib.Path(__file__).resolve().parents[2],
             )
         self.assertEqual(len(lines), 2)
         self.assertIn("::error file=tests/pre_submit_test.py", lines[0])
@@ -59,7 +59,7 @@ E   AssertionError: k4_gla short auto!=off chart 1</failure>
             xml_p = pathlib.Path(tmp) / "sub.xml"
             xml_p.write_text(xml_body, encoding="utf-8")
             lines = ci_annotations.emit_junit_annotations(
-                xml_p, repo_root=pathlib.Path(__file__).resolve().parents[1]
+                xml_p, repo_root=pathlib.Path(__file__).resolve().parents[2]
             )
         self.assertEqual(len(lines), 1)
         self.assertIn("AssertionError: k4_gla short auto!=off chart 1", lines[0])

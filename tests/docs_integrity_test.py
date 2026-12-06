@@ -60,7 +60,7 @@ _TEMPLATE_PATHS = frozenset(
         "docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md",
         "tests/foo_test.py",
         "scripts/bar.py",
-        "tests/bar_test.py",
+        "tests/scripts/bar_test.py",
     }
 )
 
