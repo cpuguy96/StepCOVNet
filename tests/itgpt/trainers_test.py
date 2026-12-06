@@ -2527,6 +2527,7 @@ class ItgptTrainersTest(unittest.TestCase):
             return orig_zeros(*args, **kwargs)
 
         pair_storage_ptrs: list[int] = []
+        pair_storages: list[torch.UntypedStorage] = []
         observed_loss_checks = 0
         observed_rdrop_checks = 0
 
@@ -2544,12 +2545,14 @@ class ItgptTrainersTest(unittest.TestCase):
 
                 def _wrapped_forward(inputs_arg):
                     logits_out, aux_out = fn(inputs_arg)
-                    pair_storage_ptrs.append(logits_out.untyped_storage().data_ptr())
+                    logits_storage = logits_out.untyped_storage()
+                    pair_storages.append(logits_storage)
+                    pair_storage_ptrs.append(logits_storage.data_ptr())
                     if aux_out is not None:
                         for aux_val in aux_out.values():
-                            pair_storage_ptrs.append(
-                                aux_val.untyped_storage().data_ptr()
-                            )
+                            aux_storage = aux_val.untyped_storage()
+                            pair_storages.append(aux_storage)
+                            pair_storage_ptrs.append(aux_storage.data_ptr())
                     return logits_out, aux_out
 
                 return _wrapped_forward
