@@ -386,3 +386,13 @@ def compute_future_rhythm_lookahead_features(
     out[:, 6] = (fast_behind & has_gap & (dn > 0.26)).astype(np.float32)
     out[:, 7] = (((idx == 0) | (dp > 0.26)) & fast_ahead).astype(np.float32)
     return out
+
+
+__all__ = [
+    "FUTURE_RHYTHM_LOOKAHEAD_DIM",
+    "MERT_ACCENT_DIM",
+    "SUSTAIN_TO_NEXT_DIM",
+    "compute_future_rhythm_lookahead_features",
+    "compute_mert_accent_features",
+    "compute_sustain_to_next_features",
+]

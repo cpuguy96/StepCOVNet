@@ -20,6 +20,13 @@ from tests.selection._fixtures import _arrow_code, _write_synthetic_selection_da
 class SelectionDatasetsLoaderTest(unittest.TestCase):
     """Dataset split loading, beat computation, filtering, and MERT audio loading."""
 
+    def test_public_only_all_exports(self) -> None:
+        from stepcovnet.selection import datasets
+
+        self.assertTrue(all(not sym.startswith("_") for sym in datasets.__all__))
+        for sym in datasets.__all__:
+            self.assertTrue(hasattr(datasets, sym), sym)
+
     def test_bundle_filtering_include_and_exclude(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

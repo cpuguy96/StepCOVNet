@@ -289,3 +289,15 @@ def _candidate_tables(
         motif_index.match_sim[:, np.newaxis],
         motif_index.match_beat_lag[:, np.newaxis],
     )
+
+
+__all__ = [
+    "CausalMotifIndex",
+    "DEFAULT_MOTIF_FALLBACK_MIN_LAG_BEATS",
+    "DEFAULT_MOTIF_FALLBACK_MIN_SIM",
+    "DEFAULT_MOTIF_MIN_LAG_BEATS",
+    "DEFAULT_MOTIF_MIN_SIM",
+    "DEFAULT_MOTIF_TOP_K",
+    "DEFAULT_MOTIF_V3_TOP_K",
+    "compute_causal_motif_index",
+]

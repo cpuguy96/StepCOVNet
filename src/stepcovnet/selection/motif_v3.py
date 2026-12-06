@@ -622,3 +622,13 @@ def compute_motif_v3_candidates_sequence(
             cand_valid[:, k_cap : k_cap + slots] = c_valid_out
 
     return cand_feats, cand_targets, cand_valid
+
+
+__all__ = [
+    "MOTIF_V3_CAND_DIM",
+    "MOTIF_V3_CAND_PLUS_DIM",
+    "MOTIF_V3_RHYTHM_CONTEXT_DIM",
+    "compute_motif_v3_candidates_sequence",
+    "motif_v3_candidates_for_step",
+    "update_consec_du",
+]

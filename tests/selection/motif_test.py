@@ -27,6 +27,14 @@ def _make_repeating_mert(
 
 
 class MotifAndAccentTest(unittest.TestCase):
+    def test_public_only_all_exports(self) -> None:
+        from stepcovnet.selection import motif_audio, motif_index, motif_v3
+
+        for mod in (motif, motif_audio, motif_index, motif_v3):
+            self.assertTrue(all(not sym.startswith("_") for sym in mod.__all__))
+            for sym in mod.__all__:
+                self.assertTrue(hasattr(mod, sym), sym)
+
     def test_mert_accent_shapes_bounds_and_corruption(self) -> None:
         audio_2d = _make_repeating_mert(n_frames=600, dim=16, period_frames=200)
         # Boost energy around frame 300 to create distinct norm/attack contrast.

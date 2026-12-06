@@ -10,6 +10,7 @@ from stepcovnet.selection.gla_model import layers
 
 class SelectionGlaLayersTest(unittest.TestCase):
     def test_facade_reexports_all_gla_symbols(self) -> None:
+        self.assertTrue(all(not sym.startswith("_") for sym in gla_model.__all__))
         for sym in gla_model.__all__:
             self.assertTrue(hasattr(gla_model, sym), sym)
 
