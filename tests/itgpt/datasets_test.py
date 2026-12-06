@@ -277,6 +277,14 @@ class ItgptDatasetsTest(unittest.TestCase):
             self.assertIn("beat_mask", b2_in)
             self.assertTrue(torch.equal(b2_in["beat_mask"], b2_mask))
 
+    def test_pack_chart_uses_median_bpm_ignoring_scroll_gimmick_spikes(self):
+        chart = _chart(n_beats=24)
+        chart.stream[:, 1] = 127.0
+        chart.stream[5, 1] = 7_999_999.5
+        chart.stream[18, 1] = 1520.0
+        inputs, _, _ = datasets.pack_chart(chart, max_beats=constants.CHUNK_ALIGN)
+        self.assertEqual(float(inputs["bpm"][0, 0]), 127.0)
+
 
 if __name__ == "__main__":
     unittest.main()

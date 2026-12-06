@@ -169,7 +169,7 @@ def _pack_charts_numpy(
             audio[idx, :usable] = beat_audio[:usable]
             slots[idx, :usable] = chart.slots[:usable]
             mask[idx, :usable] = 1.0
-            bpm[idx, 0] = float(np.mean(chart.stream[:usable, 1]))
+            bpm[idx, 0] = float(np.median(chart.stream[:usable, 1]))
             frac = np.arange(usable, dtype=np.float32) / float(max(usable - 1, 1))
             song_progress[idx, :usable, 0] = frac
             song_progress[idx, :usable, 1] = 1.0 - frac
