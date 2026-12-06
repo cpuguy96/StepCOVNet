@@ -285,7 +285,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertTrue(parsed_defaults.selection_kind_preserving_top_p)
         self.assertTrue(parsed_defaults.selection_rate_control)
         self.assertAlmostEqual(parsed_defaults.selection_hold_bias, 0.0)
-        self.assertAlmostEqual(parsed_defaults.selection_crossover_penalty, 1.0)
+        self.assertAlmostEqual(parsed_defaults.selection_crossover_penalty, 0.0)
         self.assertAlmostEqual(parsed_defaults.selection_doublestep_penalty, 3.0)
 
         parsed_no_rc = generate_script.PARSER.parse_args(
@@ -296,13 +296,13 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 "out.sm",
                 "--no-selection_rate_control",
                 "--selection_crossover_penalty",
-                "0.0",
+                "1.0",
                 "--selection_doublestep_penalty",
                 "0.0",
             ]
         )
         self.assertFalse(parsed_no_rc.selection_rate_control)
-        self.assertAlmostEqual(parsed_no_rc.selection_crossover_penalty, 0.0)
+        self.assertAlmostEqual(parsed_no_rc.selection_crossover_penalty, 1.0)
         self.assertAlmostEqual(parsed_no_rc.selection_doublestep_penalty, 0.0)
 
     def test_preload_and_decode_arrows_for_onsets_solo_ensemble_and_empty(self):

@@ -119,7 +119,7 @@ class E2eDecodingConfig:
     selection_hold_bias: float = 0.0
     selection_rep_penalty: float = 1.07
     selection_rate_control: bool = True
-    selection_crossover_penalty: float = 1.0
+    selection_crossover_penalty: float = 0.0
     selection_doublestep_penalty: float = 3.0
     selection_precision: str | None = "auto"
     compile_selection_step: bool | None = None

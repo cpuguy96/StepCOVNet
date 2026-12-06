@@ -137,7 +137,7 @@ def generate_output_data(
     selection_hold_bias: float = 0.0,
     selection_rep_penalty: float = 1.07,
     selection_rate_control: bool = True,
-    selection_crossover_penalty: float = 1.0,
+    selection_crossover_penalty: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -191,8 +191,7 @@ def generate_output_data(
             and jump rates to avoid zero-hold/zero-jump style lock-in.
         selection_crossover_penalty: Additive logit penalty on
             crossover-completing single steps during Stage-2 decoding
-            (default ``1.0`` for balanced pad flow; ``0.0`` keeps unrestricted
-            ITG-tech footwork).
+            (default ``0.0``; ``>0`` penalizes crossovers).
         selection_doublestep_penalty: Additive logit penalty on
             hold-coincident doublestep single steps during Stage-2 decoding
             (default ``3.0``; ``0.0`` disables).

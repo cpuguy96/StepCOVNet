@@ -241,11 +241,10 @@ PARSER.add_argument(
 PARSER.add_argument(
     "--selection_crossover_penalty",
     type=float,
-    default=1.0,
+    default=0.0,
     help=(
         "Additive logit penalty on crossover-completing single steps during "
-        "Stage-2 decoding (default 1.0 for balanced pad flow; 0.0 keeps "
-        "unrestricted ITG-tech crossovers)."
+        "Stage-2 decoding (default 0.0; >0 penalizes crossovers)."
     ),
 )
 PARSER.add_argument(

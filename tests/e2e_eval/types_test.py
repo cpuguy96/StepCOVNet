@@ -51,4 +51,6 @@ class TypesTest(unittest.TestCase):
         cfg = types.E2eDecodingConfig()
         self.assertEqual(song.gt_bpm, 120.0)
         self.assertEqual(cfg.beat_tracker, beat_tracking.TRACKER_AUTO)
+        self.assertEqual(cfg.selection_hold_bias, 0.0)
+        self.assertEqual(cfg.selection_crossover_penalty, 0.0)
         self.assertEqual(types.SCHEMA_VERSION, "e2e_eval_v1")

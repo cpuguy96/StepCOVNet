@@ -214,7 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--selection_crossover_penalty",
         type=float,
-        default=1.0,
+        default=0.0,
         help="Additive logit penalty on crossover-completing single steps.",
     )
     parser.add_argument(

@@ -57,6 +57,14 @@ def test_eval_e2e_charts_cli_validation() -> None:
         )
 
 
+def test_eval_e2e_charts_cli_post_defaults() -> None:
+    parsed = eval_e2e_charts._build_parser().parse_args(
+        ["--training_index_paths", "dummy.json"]
+    )
+    assert parsed.selection_hold_bias == 0.0
+    assert parsed.selection_crossover_penalty == 0.0
+
+
 def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
