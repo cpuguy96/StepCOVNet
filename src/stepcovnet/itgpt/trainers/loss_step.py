@@ -1,0 +1,524 @@
+"""Loss configuration flags and TPU-compatible compiled forward/loss builders."""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any
+
+import torch
+from torch import nn
+from torch.nn import functional as nn_func
+
+from stepcovnet.itgpt import config, losses, models
+from stepcovnet.itgpt.trainers import augmentation, common
+
+
+@dataclasses.dataclass(frozen=True)
+class LossFlags:
+    """Resolved auxiliary, KD, timing, and self-conditioning loss weights."""
+
+    beat_aux_weight: float
+    use_beat_aux: bool
+    hold_event_weight: float
+    hold_event_pos_weight: float
+    hold_event_dice_weight: float
+    use_hold_event: bool
+    beat_vocab_weight: float
+    beat_vocab_cons_weight: float
+    beat_card_weight: float
+    beat_trans_weight: float
+    beat_vocab_focal_gamma: float
+    beat_trans_upweight: float
+    beat_repeat_kl_weight: float
+    timing_kernel_dice_weight: float
+    timing_emd_loss_weight: float
+    timing_peak_sharpness_weight: float
+    use_beat_vocab: bool
+    use_beat_card: bool
+    use_beat_trans: bool
+    draft_slot_loss_weight: float
+    use_global_song_style_loss: bool
+    use_aux_forward: bool
+    kd_weight: float
+    kd_temperature: float
+    rdrop_kl_weight: float
+    self_cond_prob: float
+    self_cond_dropout: float
+    self_cond_mask_top_ratio: float
+    self_cond_masked_loss_weight: float
+
+
+@dataclasses.dataclass(frozen=True)
+class CompiledStepCallables:
+    """Forward, loss, R-Drop, and evaluation callables (compiled on TPU)."""
+
+    eval_model: nn.Module
+    forward_logits_fn: Any
+    forward_aux_fn: Any
+    forward_hold_fn: Any
+    loss_from_outputs_fn: Any
+    rdrop_tail_fn: Any
+    forward_and_loss_fn: Any
+    self_cond_step_fn: Any
+    val_criterion_fn: Any
+
+
+def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
+    """Validate and compute auxiliary, KD, and timing loss flags from config."""
+    r_cfg = experiment.run
+    m_cfg = experiment.model
+    beat_vocab_weight = float(r_cfg.beat_vocab_loss_weight)
+    beat_vocab_cons_weight = float(r_cfg.beat_vocab_consistency_weight)
+    beat_card_weight = float(r_cfg.beat_cardinality_loss_weight)
+    beat_trans_weight = float(r_cfg.beat_transition_loss_weight)
+    beat_vocab_focal_gamma = float(r_cfg.beat_vocab_focal_gamma)
+    beat_trans_upweight = float(r_cfg.beat_transition_upweight)
+    beat_repeat_kl_weight = float(r_cfg.beat_repeat_kl_weight)
+
+    if beat_trans_weight > 0.0 and not (
+        m_cfg.beat_transition_head and int(m_cfg.beat_vocab_size) > 0
+    ):
+        raise ValueError(
+            "beat_transition_loss_weight > 0 requires model.beat_transition_head=True "
+            "and model.beat_vocab_size > 0"
+        )
+    if (
+        beat_vocab_focal_gamma > 0.0
+        or beat_trans_upweight > 0.0
+        or beat_repeat_kl_weight > 0.0
+    ) and int(m_cfg.beat_vocab_size) <= 0:
+        raise ValueError(
+            "beat_vocab_focal_gamma / beat_transition_upweight / beat_repeat_kl_weight "
+            "> 0 require model.beat_vocab_size > 0"
+        )
+
+    beat_aux_weight = float(r_cfg.beat_aux_loss_weight)
+    use_beat_aux = bool(m_cfg.beat_aux_head and beat_aux_weight > 0.0)
+    hold_event_weight = float(r_cfg.hold_event_loss_weight)
+    use_hold_event = bool(m_cfg.hold_event_head and hold_event_weight > 0.0)
+    use_beat_vocab = bool(
+        int(m_cfg.beat_vocab_size) > 0
+        and (
+            beat_vocab_weight > 0.0
+            or beat_vocab_cons_weight > 0.0
+            or beat_repeat_kl_weight > 0.0
+        )
+    )
+    use_beat_card = bool(
+        (int(m_cfg.beat_vocab_size) > 0 or m_cfg.beat_cardinality_head)
+        and beat_card_weight > 0.0
+    )
+    use_beat_trans = bool(
+        m_cfg.beat_transition_head
+        and int(m_cfg.beat_vocab_size) > 0
+        and beat_trans_weight > 0.0
+    )
+    draft_slot_loss_weight = float(r_cfg.draft_slot_loss_weight)
+    use_global_song_style_loss = bool(
+        m_cfg.use_global_song_style and draft_slot_loss_weight > 0.0
+    )
+    use_aux_forward = (
+        use_beat_aux
+        or use_hold_event
+        or use_beat_vocab
+        or use_beat_card
+        or use_beat_trans
+        or use_global_song_style_loss
+    )
+    return LossFlags(
+        beat_aux_weight=beat_aux_weight,
+        use_beat_aux=use_beat_aux,
+        hold_event_weight=hold_event_weight,
+        hold_event_pos_weight=float(r_cfg.hold_event_pos_weight),
+        hold_event_dice_weight=float(r_cfg.hold_event_dice_weight),
+        use_hold_event=use_hold_event,
+        beat_vocab_weight=beat_vocab_weight,
+        beat_vocab_cons_weight=beat_vocab_cons_weight,
+        beat_card_weight=beat_card_weight,
+        beat_trans_weight=beat_trans_weight,
+        beat_vocab_focal_gamma=beat_vocab_focal_gamma,
+        beat_trans_upweight=beat_trans_upweight,
+        beat_repeat_kl_weight=beat_repeat_kl_weight,
+        timing_kernel_dice_weight=float(r_cfg.timing_kernel_dice_weight),
+        timing_emd_loss_weight=float(r_cfg.timing_emd_loss_weight),
+        timing_peak_sharpness_weight=float(r_cfg.timing_peak_sharpness_weight),
+        use_beat_vocab=use_beat_vocab,
+        use_beat_card=use_beat_card,
+        use_beat_trans=use_beat_trans,
+        draft_slot_loss_weight=draft_slot_loss_weight,
+        use_global_song_style_loss=use_global_song_style_loss,
+        use_aux_forward=use_aux_forward,
+        kd_weight=float(r_cfg.kd_loss_weight),
+        kd_temperature=float(r_cfg.kd_temperature),
+        rdrop_kl_weight=float(r_cfg.rdrop_kl_weight),
+        self_cond_prob=float(m_cfg.self_cond_prob),
+        self_cond_dropout=float(m_cfg.self_cond_dropout),
+        self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+        self_cond_masked_loss_weight=float(r_cfg.self_cond_masked_loss_weight),
+    )
+
+
+def build_criterion_buffers(
+    criterion: models.ItgptPlacementLoss,
+    raw_model: nn.Module,
+) -> dict[str, Any]:
+    """Snapshot tensor buffers needed as explicit args for compiled TPU loss steps."""
+    return {
+        "grid_w_3d_buf": criterion._grid_weights_3d,
+        "pos_w_3d_buf": criterion._slot_pos_weights_3d,
+        "dice_mask_3d_buf": criterion._dice_slot_mask_3d,
+        "ece_centers_2d_buf": criterion._soft_ece_centers_2d,
+        "vocab_patterns_t": getattr(raw_model, "beat_vocab_patterns", None),
+    }
+
+
+def tpu_loss_kwargs(
+    target_device: torch.device,
+    buffers: dict[str, Any],
+) -> dict[str, Any]:
+    """Return explicit tensor buffer kwargs for TPU-compiled loss callables."""
+    if target_device.type != "tpu":
+        return {}
+    return {
+        "grid_w_3d": buffers["grid_w_3d_buf"],
+        "pos_w_3d": buffers["pos_w_3d_buf"],
+        "dice_mask_3d": buffers["dice_mask_3d_buf"],
+        "ece_centers_2d": buffers["ece_centers_2d_buf"],
+        "vocab_patterns": buffers["vocab_patterns_t"],
+    }
+
+
+def build_step_callables(
+    raw_model: Any,
+    criterion: models.ItgptPlacementLoss,
+    flags: LossFlags,
+    *,
+    target_device: torch.device,
+    eval_model: nn.Module,
+    forward_logits_fn: Any,
+    forward_aux_fn: Any,
+    forward_hold_fn: Any,
+    buffers: dict[str, Any],
+) -> CompiledStepCallables:
+    """Build (and optionally TPU-compile) loss, R-Drop, and self-cond step callables."""
+    grid_w_3d_buf = buffers["grid_w_3d_buf"]
+    pos_w_3d_buf = buffers["pos_w_3d_buf"]
+    dice_mask_3d_buf = buffers["dice_mask_3d_buf"]
+    ece_centers_2d_buf = buffers["ece_centers_2d_buf"]
+    vocab_patterns_t = buffers["vocab_patterns_t"]
+
+    def _loss_from_outputs(
+        logits_x: torch.Tensor,
+        aux_x: dict[str, torch.Tensor] | None,
+        batch_slots: torch.Tensor,
+        batch_mask: torch.Tensor,
+        batch_hold_slots: torch.Tensor | None,
+        batch_teacher_probs: torch.Tensor | None = None,
+        batch_teacher_mask: torch.Tensor | None = None,
+        batch_beat_loss_weights: torch.Tensor | None = None,
+        *,
+        grid_w_3d: torch.Tensor | None = None,
+        pos_w_3d: torch.Tensor | None = None,
+        dice_mask_3d: torch.Tensor | None = None,
+        ece_centers_2d: torch.Tensor | None = None,
+        vocab_patterns: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        eff_grid_w = grid_w_3d if grid_w_3d is not None else grid_w_3d_buf
+        eff_pos_w = pos_w_3d if pos_w_3d is not None else pos_w_3d_buf
+        eff_dice_m = dice_mask_3d if dice_mask_3d is not None else dice_mask_3d_buf
+        eff_ece_c = ece_centers_2d if ece_centers_2d is not None else ece_centers_2d_buf
+        vocab_patterns_buf = (
+            vocab_patterns if vocab_patterns is not None else vocab_patterns_t
+        )
+        eff_beat_weights = batch_beat_loss_weights
+        if flags.beat_trans_upweight > 0.0 and isinstance(
+            vocab_patterns_buf, torch.Tensor
+        ):
+            trans_w = losses.compute_beat_transition_weights(
+                batch_slots,
+                batch_mask,
+                vocab_patterns_buf,
+                flags.beat_trans_upweight,
+            )
+            eff_beat_weights = (
+                trans_w if eff_beat_weights is None else eff_beat_weights * trans_w
+            )
+        crit_kwargs: dict[str, Any] = {
+            "grid_weights_3d": eff_grid_w,
+            "slot_pos_weights_3d": eff_pos_w,
+            "dice_slot_mask_3d": eff_dice_m,
+            "soft_ece_centers_2d": eff_ece_c,
+        }
+        if eff_beat_weights is not None:
+            crit_kwargs["beat_loss_weights"] = eff_beat_weights
+        step_loss = criterion(logits_x, batch_slots, batch_mask, **crit_kwargs)
+        if (
+            flags.use_beat_aux
+            and aux_x is not None
+            and "beat_active_logit" in aux_x
+            and "beat_count_pred" in aux_x
+        ):
+            step_loss = (
+                step_loss
+                + flags.beat_aux_weight
+                * models.compute_beat_aux_loss(
+                    aux_x["beat_active_logit"],
+                    aux_x["beat_count_pred"],
+                    batch_slots,
+                    batch_mask,
+                )
+            )
+        if (
+            flags.use_hold_event
+            and aux_x is not None
+            and "hold_start_logits" in aux_x
+            and "hold_end_logits" in aux_x
+            and batch_hold_slots is not None
+        ):
+            step_loss = (
+                step_loss
+                + flags.hold_event_weight
+                * models.compute_hold_event_loss(
+                    aux_x["hold_start_logits"],
+                    aux_x["hold_end_logits"],
+                    batch_hold_slots,
+                    batch_mask,
+                    grid_weights=eff_grid_w,
+                    pos_weight=flags.hold_event_pos_weight,
+                    dice_weight=flags.hold_event_dice_weight,
+                    normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+                )
+            )
+        if (
+            flags.use_beat_vocab
+            and aux_x is not None
+            and "beat_vocab_logits" in aux_x
+            and isinstance(vocab_patterns_buf, torch.Tensor)
+        ):
+            step_loss = step_loss + losses.compute_beat_vocab_loss(
+                aux_x["beat_vocab_logits"],
+                logits_x,
+                batch_slots,
+                batch_mask,
+                vocab_patterns_buf,
+                vocab_weight=flags.beat_vocab_weight,
+                consistency_weight=flags.beat_vocab_cons_weight,
+                focal_gamma=flags.beat_vocab_focal_gamma,
+                transition_upweight=flags.beat_trans_upweight,
+                repeat_kl_weight=flags.beat_repeat_kl_weight,
+                trans_logits=aux_x.get("beat_transition_logits"),
+                normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+            )
+        if flags.use_beat_card and aux_x is not None and "beat_card_logits" in aux_x:
+            step_loss = (
+                step_loss
+                + flags.beat_card_weight
+                * losses.compute_beat_cardinality_loss(
+                    aux_x["beat_card_logits"],
+                    batch_slots,
+                    batch_mask,
+                    normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+                )
+            )
+        if (
+            flags.use_beat_trans
+            and aux_x is not None
+            and "beat_transition_logits" in aux_x
+            and isinstance(vocab_patterns_buf, torch.Tensor)
+        ):
+            step_loss = (
+                step_loss
+                + flags.beat_trans_weight
+                * losses.compute_beat_transition_loss(
+                    aux_x["beat_transition_logits"],
+                    batch_slots,
+                    batch_mask,
+                    vocab_patterns_buf,
+                    normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+                )
+            )
+        if (
+            flags.kd_weight > 0.0
+            and batch_teacher_probs is not None
+            and batch_teacher_mask is not None
+        ):
+            step_loss = step_loss + flags.kd_weight * losses.compute_kd_bernoulli_loss(
+                logits_x,
+                batch_teacher_probs,
+                batch_teacher_mask,
+                temperature=flags.kd_temperature,
+                grid_weights=eff_grid_w,
+                normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+            )
+        if (
+            flags.use_global_song_style_loss
+            and aux_x is not None
+            and "draft_slot_logits" in aux_x
+        ):
+            draft_bce = nn_func.binary_cross_entropy_with_logits(
+                aux_x["draft_slot_logits"].float(),
+                batch_slots.float(),
+                reduction="none",
+            )
+            per_beat_draft = (draft_bce * eff_grid_w).mean(dim=-1)
+            mask_fp32 = batch_mask.float()
+            if criterion.normalize_by_valid_beats:
+                draft_loss = (per_beat_draft * mask_fp32).sum() / torch.clamp(
+                    mask_fp32.sum(), min=1.0
+                )
+            else:
+                draft_loss = (per_beat_draft * mask_fp32).mean()
+            step_loss = step_loss + flags.draft_slot_loss_weight * draft_loss
+        if flags.timing_kernel_dice_weight > 0.0:
+            step_loss = (
+                step_loss
+                + flags.timing_kernel_dice_weight
+                * losses.compute_timing_kernel_dice_loss(
+                    logits_x, batch_slots, batch_mask
+                )
+            )
+        if flags.timing_emd_loss_weight > 0.0:
+            step_loss = (
+                step_loss
+                + flags.timing_emd_loss_weight
+                * losses.compute_timing_emd_loss(logits_x, batch_slots, batch_mask)
+            )
+        if flags.timing_peak_sharpness_weight > 0.0:
+            step_loss = (
+                step_loss
+                + flags.timing_peak_sharpness_weight
+                * losses.compute_timing_peak_sharpness_loss(
+                    logits_x, batch_slots, batch_mask
+                )
+            )
+        return step_loss
+
+    def _rdrop_step_tail(
+        logits1: torch.Tensor,
+        logits2: torch.Tensor,
+        loss1: torch.Tensor,
+        loss2: torch.Tensor,
+        batch_mask: torch.Tensor,
+        *,
+        grid_w_3d: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        eff_grid_w = grid_w_3d if grid_w_3d is not None else grid_w_3d_buf
+        kl_loss = models.compute_bernoulli_rdrop_kl(
+            logits1,
+            logits2,
+            batch_mask,
+            grid_weights=eff_grid_w,
+            normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+        )
+        return 0.5 * (loss1 + loss2) + flags.rdrop_kl_weight * kl_loss
+
+    def _forward_and_loss(
+        step_inputs: dict[str, torch.Tensor],
+        batch_slots: torch.Tensor,
+        batch_mask: torch.Tensor,
+        batch_hold_slots: torch.Tensor | None,
+        batch_teacher_probs: torch.Tensor | None,
+        batch_teacher_mask: torch.Tensor | None,
+        batch_beat_loss_weights: torch.Tensor | None,
+        step_draft: torch.Tensor | None,
+        *,
+        grid_w_3d: torch.Tensor | None = None,
+        pos_w_3d: torch.Tensor | None = None,
+        dice_mask_3d: torch.Tensor | None = None,
+        ece_centers_2d: torch.Tensor | None = None,
+        vocab_patterns: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if flags.use_aux_forward:
+            step_logits, step_aux = (
+                raw_model.forward_with_aux(step_inputs, draft_probs=step_draft)
+                if step_draft is not None
+                else raw_model.forward_with_aux(step_inputs)
+            )
+        else:
+            step_logits = (
+                raw_model.forward_logits(step_inputs, draft_probs=step_draft)
+                if step_draft is not None
+                else raw_model.forward_logits(step_inputs)
+            )
+            step_aux = None
+        return _loss_from_outputs(
+            step_logits,
+            step_aux,
+            batch_slots,
+            batch_mask,
+            batch_hold_slots,
+            batch_teacher_probs,
+            batch_teacher_mask,
+            batch_beat_loss_weights,
+            grid_w_3d=grid_w_3d,
+            pos_w_3d=pos_w_3d,
+            dice_mask_3d=dice_mask_3d,
+            ece_centers_2d=ece_centers_2d,
+            vocab_patterns=vocab_patterns,
+        )
+
+    def _build_self_cond_step(
+        draft_logits: torch.Tensor,
+        step_inputs: dict[str, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        draft_fn = common.resolve_facade_hook(
+            "build_self_cond_draft_probs",
+            augmentation.build_self_cond_draft_probs,
+            legacy_name="_build_self_cond_draft_probs",
+        )
+        draft_probs_out, remasked_out = draft_fn(
+            draft_logits,
+            step_inputs,
+            dropout_p=flags.self_cond_dropout,
+            mask_top_ratio=flags.self_cond_mask_top_ratio,
+        )
+        beat_lw_out: torch.Tensor | None = None
+        if remasked_out is not None and flags.self_cond_masked_loss_weight > 1.0:
+            beat_lw_out = torch.where(
+                remasked_out,
+                flags.self_cond_masked_loss_weight,
+                1.0,
+            )
+        return draft_probs_out, beat_lw_out
+
+    loss_from_outputs_fn: Any = _loss_from_outputs
+    rdrop_tail_fn: Any = _rdrop_step_tail
+    forward_and_loss_fn: Any = None
+    self_cond_step_fn: Any = _build_self_cond_step
+    val_criterion_fn: Any = criterion
+    if target_device.type == "tpu":
+        compile_tpu = common.resolve_facade_hook(
+            "compile_tpu_callable",
+            common.compile_tpu_callable,
+            legacy_name="_compile_tpu_callable",
+        )
+        loss_from_outputs_fn = compile_tpu(_loss_from_outputs, target_device)
+        val_criterion_fn = compile_tpu(criterion, target_device)
+        if flags.rdrop_kl_weight > 0.0:
+            rdrop_tail_fn = compile_tpu(_rdrop_step_tail, target_device)
+        else:
+            forward_and_loss_fn = compile_tpu(_forward_and_loss, target_device)
+        if flags.self_cond_prob > 0.0:
+            self_cond_step_fn = compile_tpu(_build_self_cond_step, target_device)
+
+    return CompiledStepCallables(
+        eval_model=eval_model,
+        forward_logits_fn=forward_logits_fn,
+        forward_aux_fn=forward_aux_fn,
+        forward_hold_fn=forward_hold_fn,
+        loss_from_outputs_fn=loss_from_outputs_fn,
+        rdrop_tail_fn=rdrop_tail_fn,
+        forward_and_loss_fn=forward_and_loss_fn,
+        self_cond_step_fn=self_cond_step_fn,
+        val_criterion_fn=val_criterion_fn,
+    )
+
+
+__all__ = [
+    "CompiledStepCallables",
+    "LossFlags",
+    "build_criterion_buffers",
+    "build_step_callables",
+    "compute_loss_flags",
+    "tpu_loss_kwargs",
+]

@@ -3,7 +3,7 @@
 **Purpose:** What StepCOVNet pure-PyTorch trainers log to stdout and TensorBoard while training runs, and how best checkpoints are selected. For canonical metric definitions, see [ONSET_METRICS.md](ONSET_METRICS.md). For offline checkpoint evaluation, see [ONSET_METRICS_EVALUATION.md](ONSET_METRICS_EVALUATION.md).
 
 **Implementations:**
-- **Stage-1 ITGPT placement:** [`src/stepcovnet/itgpt/trainers.py`](../../src/stepcovnet/itgpt/trainers.py) (`scripts/train_itgpt_placement.py`)
+- **Stage-1 ITGPT placement:** [`src/stepcovnet/itgpt/trainers/`](../../src/stepcovnet/itgpt/trainers/__init__.py) (`scripts/train_itgpt_placement.py`)
 - **Stage-1 DDCL placement:** [`src/stepcovnet/ddcl/trainers.py`](../../src/stepcovnet/ddcl/trainers.py) (`scripts/train_ddcl_placement.py`)
 - **Stage-1 DDC placement:** [`src/stepcovnet/ddc/trainers.py`](../../src/stepcovnet/ddc/trainers.py) (`scripts/train_ddc_placement.py`)
 - **Stage-2 Step selection:** [`src/stepcovnet/selection/trainers.py`](../../src/stepcovnet/selection/trainers.py) (`scripts/train_selection.py`)

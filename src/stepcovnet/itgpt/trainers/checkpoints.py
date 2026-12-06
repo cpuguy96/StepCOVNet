@@ -1,0 +1,173 @@
+"""Checkpoint saving, loading, warm-start initialization, and TensorBoard paths."""
+
+from __future__ import annotations
+
+import pathlib
+from typing import Any
+
+import torch
+from torch import nn
+
+from stepcovnet import _placement_common as pc
+from stepcovnet import runtime
+from stepcovnet.itgpt import arch_families, constants, models
+
+RETIRED_MODEL_CONFIG_KEYS = frozenset(
+    {
+        "early_film",
+        "cyclic_measure_pos",
+        "continuous_beat_conv",
+        "use_nps_condition",
+    }
+)
+
+OPTIONAL_WARMSTART_PREFIXES = (
+    "hold_event.",
+    "beat_aux.",
+    "song_progress_proj.",
+    "beat_act_proj.",
+    "sub_ctx_proj.",
+    "beat_ctx_proj.",
+    "novelty_proj.",
+    "transient_stem.",
+    "transient_skip_proj.",
+    "transient_skip_film.",
+    "subbeat_skip.transient_proj.",
+    "subbeat_skip.transient_film.",
+    "draft_proj.",
+    "vocab_head.",
+    "card_head.",
+    "trans_head.",
+    "beat_vocab_patterns",
+    "global_style_refiner.",
+)
+
+
+def save_checkpoint(
+    model: nn.Module,
+    path: str | pathlib.Path,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> pathlib.Path:
+    """Save a PyTorch ITGPT checkpoint with constructor config and weights.
+
+    Args:
+        model: Trained (or partially trained) :class:`ItgptPlacementModel`.
+        path: Destination ``.pt`` file path.
+        extra: Optional metadata (epoch, optimizer state, EMA state, metrics).
+
+    Returns:
+        Saved :class:`pathlib.Path`.
+    """
+    return pc.save_checkpoint(model, path, extra=extra)
+
+
+def load_placement_model(
+    path: str | pathlib.Path,
+    *,
+    device: str | torch.device | None = None,
+) -> Any:
+    """Load a saved PyTorch Stage-1 placement model from a ``.pt`` checkpoint.
+
+    Supports both legacy :class:`ItgptPlacementModel` checkpoints (with or
+    without ``"arch": "itgpt"``) and orthogonal Stage-1 checkpoints from
+    :mod:`stepcovnet.itgpt.arch_families`.
+
+    Args:
+        path: Path to a ``.pt`` checkpoint written by :func:`save_checkpoint`.
+        device: Optional target device (defaults to auto-detected device).
+
+    Returns:
+        Loaded placement model in eval mode.
+
+    Raises:
+        ValueError: If the checkpoint requires a retired ablation flag or an
+            unsupported ``arch``.
+    """
+    target_device = runtime.resolve_device(device)
+    checkpoint = pc.load_state_payload(path)
+    model_cfg = dict(checkpoint["model_config"])
+    for retired_key in RETIRED_MODEL_CONFIG_KEYS:
+        if bool(model_cfg.pop(retired_key, False)):
+            raise ValueError(
+                f"Checkpoint uses retired ablation flag {retired_key}=True "
+                "which is no longer supported"
+            )
+    arch = str(model_cfg.pop("arch", constants.MODEL_ARCH_ITGPT))
+    if arch == constants.MODEL_ARCH_ITGPT:
+        model: nn.Module = models.build_itgpt_placement_model(**model_cfg)
+    else:
+        model = arch_families.build_arch_model(arch, **model_cfg)
+    model.load_state_dict(checkpoint["state_dict"])
+    model.mert_cache_suffix = str(  # type: ignore[attr-defined]
+        checkpoint.get("mert_cache_suffix") or ".mert_l2_6_10_16.npy"
+    )
+    model.to(target_device)
+    model.eval()
+    return model
+
+
+def load_init_weights(
+    raw_model: nn.Module,
+    init_path: pathlib.Path,
+) -> int | None:
+    """Load pretrained weights, allowing newly enabled optional heads to start fresh."""
+    init_payload = pc.load_state_payload(init_path)
+    raw_state = (
+        init_payload["state_dict"]
+        if isinstance(init_payload, dict) and "state_dict" in init_payload
+        else init_payload
+    )
+    cleaned_state = {
+        (key[10:] if key.startswith("_orig_mod.") else key): value
+        for key, value in raw_state.items()
+    }
+    incompatible = raw_model.load_state_dict(cleaned_state, strict=False)
+    if incompatible.unexpected_keys:
+        raise RuntimeError(
+            f"Unexpected keys in init_weights_path {init_path}: "
+            f"{incompatible.unexpected_keys[:10]}"
+        )
+    disallowed_missing = [
+        key
+        for key in incompatible.missing_keys
+        if not key.startswith(OPTIONAL_WARMSTART_PREFIXES)
+    ]
+    if disallowed_missing:
+        raise RuntimeError(
+            f"Missing non-optional keys in init_weights_path {init_path}: "
+            f"{disallowed_missing[:10]}"
+        )
+    init_epoch = init_payload.get("epoch") if isinstance(init_payload, dict) else None
+    print(
+        f"Initialized model weights from {init_path} "
+        f"(checkpoint_epoch={init_epoch}, loaded={len(cleaned_state)}, "
+        f"new_optional_keys={len(incompatible.missing_keys)})",
+        flush=True,
+    )
+    return int(init_epoch) if init_epoch is not None else None
+
+
+def tensorboard_run_log_dir(callback_root_dir: str, model_name: str) -> pathlib.Path:
+    """Return a per-run TensorBoard directory under the stage ``logs/`` tree.
+
+    Args:
+        callback_root_dir: Stage root shared by ITGPT placement runs.
+        model_name: Run label.
+
+    Returns:
+        ``{callback_root_dir}/logs/{YYYYMMDD-HHMMSS}-{model_name}``.
+    """
+    return pc.tensorboard_run_log_dir(
+        callback_root_dir, model_name, default_name="itgpt_placement"
+    )
+
+
+__all__ = [
+    "OPTIONAL_WARMSTART_PREFIXES",
+    "RETIRED_MODEL_CONFIG_KEYS",
+    "load_init_weights",
+    "load_placement_model",
+    "save_checkpoint",
+    "tensorboard_run_log_dir",
+]

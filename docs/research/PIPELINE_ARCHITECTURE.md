@@ -125,7 +125,7 @@ All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies,
 
 | Trainer module | CLI script | Checkpoint criteria |
 | -------------- | ---------- | ------------------- |
-| `src/stepcovnet/itgpt/trainers.py` | `scripts/train_itgpt_placement.py` | `best_slot_f1.pt` / `best.pt` (`val_slot_f1_at_05` / `loss/val`) |
+| `src/stepcovnet/itgpt/trainers/` | `scripts/train_itgpt_placement.py` | `best_slot_f1.pt` / `best.pt` (`val_slot_f1_at_05` / `loss/val`) |
 | `src/stepcovnet/ddcl/trainers.py` | `scripts/train_ddcl_placement.py` | `best_slot_f1.pt` (`val_slot_f1_at_05`) |
 | `src/stepcovnet/ddc/trainers.py` | `scripts/train_ddc_placement.py` | Best validation loss |
 | `src/stepcovnet/selection/trainers.py` | `scripts/train_selection.py` | `best_acc.pt` (`val/top1_acc`) |

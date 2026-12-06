@@ -1,0 +1,565 @@
+"""Top-level ITGPT placement training orchestrator."""
+
+from __future__ import annotations
+
+import contextlib
+import pathlib
+import random
+import shutil
+import time
+from typing import Any
+
+import numpy as np
+import torch
+from torch import nn
+
+from stepcovnet import _placement_common as pc
+from stepcovnet import runtime
+from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.itgpt import config, datasets, losses, models
+from stepcovnet.itgpt.trainers import (
+    checkpoints,
+    common,
+    eval_hooks,
+    loss_step,
+    model_builder,
+    prefetch,
+    step_exec,
+    teacher,
+)
+
+
+def train_placement(
+    experiment: config.ItgptExperimentConfig,
+    *,
+    device: str | torch.device | None = None,
+    precision: str | None = None,
+    compile_model: bool = False,
+) -> Any:
+    """Load beat-grid charts, train PyTorch ITGPT placement, and save artifacts.
+
+    Args:
+        experiment: Placement experiment config (same JSON schema as TF ITGPT).
+        device: Optional device override (defaults to CUDA -> TPU -> MPS -> CPU).
+        precision: Optional precision override (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``). Defaults to ``"auto"`` on TPU or when
+            ``experiment.run.mixed_precision`` is True, else ``"fp32"``.
+        compile_model: If True (or ``experiment.run.jit_compile`` is True),
+            compile the model's transformer and beat-encoder blocks in-place
+            with :func:`compile_placement_blocks` on non-TPU devices.
+
+    Returns:
+        Trained :class:`ItgptPlacementModel` (with EMA weights applied if
+        ``experiment.run.use_ema`` is True).
+
+    Raises:
+        FileNotFoundError: If configured init weights are missing.
+        ValueError: If the train or val split is empty.
+    """
+    runtime.set_seed(experiment.run.seed)
+    target_device = runtime.resolve_device(device)
+    is_tpu = runtime.is_tpu_device(target_device)
+    tf32_enabled = runtime.configure_cuda_performance(target_device)
+    effective_precision = (
+        precision
+        if precision is not None
+        else ("auto" if (is_tpu or experiment.run.mixed_precision) else "fp32")
+    )
+    amp_dtype = runtime.resolve_amp_dtype(effective_precision, target_device)
+    audio_dtype = amp_dtype if amp_dtype is not None else torch.float32
+    use_grad_scaler = target_device.type == "cuda" and amp_dtype == torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=use_grad_scaler)  # type: ignore[attr-defined]
+    jit_enabled = bool(compile_model or experiment.run.jit_compile)
+
+    datasets_mod = common.resolve_facade_attr("datasets", datasets)
+    tpu_pad_buckets = (
+        datasets_mod.resolve_tpu_pad_buckets(experiment.dataset.max_beats)
+        if is_tpu
+        else None
+    )
+
+    tpu_bucket_msg = (
+        f", tpu_pad_buckets={tpu_pad_buckets}" if tpu_pad_buckets is not None else ""
+    )
+    print(
+        f"PyTorch ITGPT training: device={target_device}, "
+        f"precision={effective_precision} (amp_dtype={amp_dtype}), "
+        f"tf32={tf32_enabled}, jit_compile={jit_enabled}, "
+        f"batch_size={experiment.dataset.batch_size}, "
+        f"use_ema={experiment.run.use_ema}{tpu_bucket_msg}",
+        flush=True,
+    )
+
+    train_charts, val_charts = pc.load_train_val_splits(
+        datasets_mod, experiment.dataset
+    )
+
+    beat_shape = train_charts[0].beat_audio.shape
+    if experiment.dataset.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT:
+        feature_dim = int(beat_shape[-1])
+        n_mert_layers = int(beat_shape[-2]) if len(beat_shape) == 4 else 1
+    else:
+        feature_dim = ddcl_constants.MERT_FEATURE_DIM
+        n_mert_layers = 1
+
+    output_dir = pathlib.Path(experiment.run.model_output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir = output_dir / common.BACKUP_DIRNAME
+    backup_path = backup_dir / common.BACKUP_FILENAME
+    if not experiment.run.resume and backup_dir.exists():
+        shutil.rmtree(backup_dir)
+    will_resume = bool(experiment.run.resume and backup_path.is_file())
+
+    build_model_fn = common.resolve_facade_hook(
+        "build_model", model_builder.build_model
+    )
+    raw_model = build_model_fn(
+        experiment,
+        feature_dim=feature_dim,
+        n_mert_layers=n_mert_layers,
+    )
+    runtime.prepare_model_for_tpu(raw_model, target_device)
+    raw_model = raw_model.to(target_device)
+
+    load_init_fn = common.resolve_facade_hook(
+        "load_init_weights",
+        checkpoints.load_init_weights,
+        legacy_name="_load_init_weights",
+    )
+    if experiment.run.init_weights_path and not will_resume:
+        init_path = pathlib.Path(experiment.run.init_weights_path)
+        if not init_path.is_file():
+            raise FileNotFoundError(
+                f"init_weights_path checkpoint not found: {init_path}"
+            )
+        load_init_fn(raw_model, init_path)
+
+    if int(experiment.model.beat_vocab_size) > 0 and not will_resume:
+        vocab_buf = getattr(raw_model, "beat_vocab_patterns", None)
+        if (
+            isinstance(vocab_buf, torch.Tensor)
+            and float(vocab_buf.abs().sum().item()) == 0.0
+        ):
+            mined_patterns = losses.mine_beat_vocab_patterns(
+                train_charts, int(experiment.model.beat_vocab_size)
+            )
+            raw_model.set_beat_vocab_patterns(mined_patterns)
+            print(
+                f"Mined beat_vocab_patterns (K={experiment.model.beat_vocab_size}) "
+                f"from {len(train_charts)} train charts",
+                flush=True,
+            )
+
+    flags = loss_step.compute_loss_flags(experiment)
+
+    eval_model: nn.Module = raw_model
+    forward_logits_fn: Any = raw_model.forward_logits
+    forward_aux_fn: Any = raw_model.forward_with_aux
+    forward_hold_fn: Any = None
+    if target_device.type == "tpu":
+        compile_tpu = common.resolve_facade_hook(
+            "compile_tpu_callable",
+            common.compile_tpu_callable,
+            legacy_name="_compile_tpu_callable",
+        )
+        try:
+            eval_model = runtime.compile_for_device(raw_model, target_device)
+        except (RuntimeError, TypeError) as exc:
+            print(
+                f"[WARN] eval torch.compile failed on {target_device}; "
+                f"falling back to eager ({exc})",
+                flush=True,
+            )
+            eval_model = raw_model
+        forward_logits_fn = compile_tpu(raw_model.forward_logits, target_device)
+        if flags.use_aux_forward:
+            forward_aux_fn = compile_tpu(raw_model.forward_with_aux, target_device)
+        if experiment.model.hold_event_head:
+            forward_hold_fn = compile_tpu(
+                raw_model.forward_with_hold_probs, target_device
+            )
+    elif jit_enabled and not is_tpu:
+        compile_blocks_fn = common.resolve_facade_hook(
+            "compile_placement_blocks", model_builder.compile_placement_blocks
+        )
+        compile_blocks_fn(raw_model)
+
+    criterion = models.ItgptPlacementLoss(
+        label_smoothing=experiment.run.label_smoothing,
+        dice_loss_weight=experiment.run.dice_loss_weight,
+        bce_pos_weight=experiment.run.bce_pos_weight,
+        dice_slot_scope=experiment.run.dice_slot_scope,
+        positive_only_smoothing=experiment.run.positive_only_smoothing,
+        chart_density_loss_weight=experiment.run.chart_density_loss_weight,
+        beat_count_loss_weight=experiment.run.beat_count_loss_weight,
+        soft_ece_loss_weight=experiment.run.soft_ece_loss_weight,
+        subdiv_quarter_pos_weight=experiment.run.subdiv_quarter_pos_weight,
+        subdiv_16th_off_pos_weight=experiment.run.subdiv_16th_off_pos_weight,
+        subdiv_24th_pos_weight=experiment.run.subdiv_24th_pos_weight,
+    ).to(target_device)
+    build_opt_fn = common.resolve_facade_hook(
+        "build_optimizer", model_builder.build_optimizer
+    )
+    optimizer = build_opt_fn(raw_model, experiment.run)
+    ema = (
+        runtime.ModelEMA(raw_model, momentum=experiment.run.ema_momentum)
+        if experiment.run.use_ema
+        else None
+    )
+
+    best_path = output_dir / common.BEST_CHECKPOINT_FILENAME
+    best_slot_f1_path = output_dir / common.BEST_SLOT_F1_CHECKPOINT_FILENAME
+    last_path = output_dir / common.LAST_CHECKPOINT_FILENAME
+
+    start_epoch = 0
+    global_step = 0
+    best_val_loss: float | None = None
+    best_slot_f1: float | None = None
+    best_slot_f1_epoch: int | None = None
+    es_bad_evals = 0
+
+    if will_resume:
+        resume_state = pc.load_state_payload(backup_path)
+        raw_model.load_state_dict(resume_state["state_dict"])
+        optimizer.load_state_dict(resume_state["optimizer_state_dict"])
+        if ema is not None and "ema_state_dict" in resume_state:
+            ema.load_state_dict(resume_state["ema_state_dict"], device=target_device)
+        start_epoch = int(resume_state.get("completed_epoch", 0))
+        global_step = int(resume_state.get("global_step", 0))
+        best_val_loss = resume_state.get("best_val_loss")
+        best_slot_f1 = resume_state.get("best_slot_f1")
+        best_slot_f1_epoch = resume_state.get("best_slot_f1_epoch")
+        es_bad_evals = int(resume_state.get("es_bad_evals", 0))
+        print(
+            f"Resumed PyTorch ITGPT training from epoch {start_epoch} "
+            f"(global_step={global_step})",
+            flush=True,
+        )
+
+    tb_log_dir_fn = common.resolve_facade_hook(
+        "tensorboard_run_log_dir", checkpoints.tensorboard_run_log_dir
+    )
+    writer = pc.open_summary_writer(experiment.run, tb_log_dir_fn)
+
+    steps_per_epoch = max(1, int(experiment.run.steps_per_epoch))
+    validation_steps = max(1, int(experiment.run.validation_steps))
+    total_epochs = int(experiment.run.epoch)
+    is_compiled = bool(
+        (target_device.type == "tpu" and eval_model is not raw_model)
+        or (jit_enabled and not is_tpu)
+    )
+    print(
+        runtime.format_perf_meta_line(
+            stage="itgpt",
+            device=target_device,
+            amp_dtype=amp_dtype,
+            compiled=is_compiled,
+            batch_size=int(experiment.dataset.batch_size),
+            steps_per_epoch=steps_per_epoch,
+            n_params=sum(p.numel() for p in raw_model.parameters()),
+        ),
+        flush=True,
+    )
+    grad_accum = max(1, int(experiment.run.gradient_accumulation_steps))
+    clipnorm = float(experiment.run.clipnorm)
+    pin_memory = target_device.type == "cuda"
+    resolve_workers_fn = common.resolve_facade_hook(
+        "resolve_train_num_workers", model_builder.resolve_train_num_workers
+    )
+    train_workers = resolve_workers_fn(
+        target_device,
+        len(train_charts),
+        experiment.dataset.lazy_mert_cache_size,
+    )
+
+    teacher_probs_per_chart: list[np.ndarray | None] | None = None
+    if flags.kd_weight > 0.0:
+        if not experiment.run.kd_teacher_probs_path:
+            raise ValueError(
+                "kd_teacher_probs_path must be non-empty when kd_loss_weight > 0"
+            )
+        load_teacher_fn = common.resolve_facade_hook(
+            "load_teacher_probs_bundle", teacher.load_teacher_probs_bundle
+        )
+        align_teacher_fn = common.resolve_facade_hook(
+            "align_teacher_probs_to_charts", teacher.align_teacher_probs_to_charts
+        )
+        teacher_bundle = load_teacher_fn(experiment.run.kd_teacher_probs_path)
+        teacher_probs_per_chart, matched_kd = align_teacher_fn(
+            train_charts, teacher_bundle
+        )
+        if matched_kd == 0:
+            raise ValueError(
+                "No training charts matched kd_teacher_probs_path: "
+                f"{experiment.run.kd_teacher_probs_path}"
+            )
+        print(
+            f"Loaded Stage-1 KD teacher bundle: matched {matched_kd}/"
+            f"{len(train_charts)} train charts "
+            f"(T={flags.kd_temperature}, weight={flags.kd_weight})",
+            flush=True,
+        )
+
+    train_iter: Any = iter(
+        datasets_mod.build_dataloader(
+            train_charts,
+            max_beats=experiment.dataset.max_beats,
+            seed=experiment.run.seed + start_epoch,
+            batch_size=experiment.dataset.batch_size,
+            pin_memory=pin_memory,
+            num_workers=train_workers,
+            difficulty_source=experiment.dataset.difficulty_source,
+            include_hold_targets=flags.use_hold_event,
+            pad_buckets=tpu_pad_buckets,
+            teacher_probs_per_chart=teacher_probs_per_chart,
+        )
+    )
+    val_loader = datasets_mod.build_dataloader(
+        val_charts,
+        max_beats=experiment.dataset.max_beats,
+        seed=experiment.run.seed + 1,
+        batch_size=1,
+        pin_memory=pin_memory,
+        difficulty_source=experiment.dataset.difficulty_source,
+        pad_buckets=tpu_pad_buckets,
+    )
+    preload_val = (experiment.dataset.lazy_mert_cache_size <= 0) or (
+        validation_steps <= 64
+    )
+    prepacked_val_batches: list[tuple[Any, ...]] | None = None
+    if preload_val:
+        val_init_iter = iter(val_loader)
+        prepacked_val_batches = [next(val_init_iter) for _ in range(validation_steps)]
+
+    silence_neg_prob = float(experiment.run.silence_negative_prob)
+    silence_rng = random.Random(experiment.run.seed + 7919)
+    self_cond_rng = random.Random(experiment.run.seed + 1337)
+    es_patience = int(experiment.run.early_stopping_patience)
+    backup_every = int(experiment.run.backup_every_epochs)
+    tpu_sync_every = max(1, int(experiment.run.tpu_sync_every_steps))
+    val_eval_batch_size = 8 if is_tpu else 4
+    last_completed_epoch = start_epoch
+
+    buffers = loss_step.build_criterion_buffers(criterion, raw_model)
+    callables = loss_step.build_step_callables(
+        raw_model,
+        criterion,
+        flags,
+        target_device=target_device,
+        eval_model=eval_model,
+        forward_logits_fn=forward_logits_fn,
+        forward_aux_fn=forward_aux_fn,
+        forward_hold_fn=forward_hold_fn,
+        buffers=buffers,
+    )
+    forward_and_loss_holder: list[Any] = [callables.forward_and_loss_fn]
+    save_ckpt_fn = common.resolve_facade_hook(
+        "save_checkpoint", checkpoints.save_checkpoint
+    )
+    prefetch_cls = common.resolve_facade_hook(
+        "ThreadedPrefetchIter",
+        prefetch.ThreadedPrefetchIter,
+        legacy_name="_ThreadedPrefetchIter",
+    )
+
+    prefetch_iter: prefetch.ThreadedPrefetchIter | None = None
+    perf_warned: set[str] = set()
+    try:
+        if train_workers == 0:
+            prefetch_iter = prefetch_cls(train_iter, max_prefetch=2)
+            train_iter = prefetch_iter
+        for epoch_idx in range(start_epoch, total_epochs):
+            epoch_num = epoch_idx + 1
+            last_completed_epoch = epoch_num
+            t0 = time.perf_counter()
+            (
+                mean_train_loss,
+                global_step,
+                data_s,
+                gpu_s,
+                peak_gpu_util_pct,
+                peak_mem_util_pct,
+            ) = step_exec.run_train_epoch(
+                epoch_num=epoch_num,
+                steps_per_epoch=steps_per_epoch,
+                train_iter=train_iter,
+                raw_model=raw_model,
+                optimizer=optimizer,
+                scaler=scaler,
+                ema=ema,
+                experiment=experiment,
+                flags=flags,
+                callables=callables,
+                buffers=buffers,
+                forward_and_loss_holder=forward_and_loss_holder,
+                target_device=target_device,
+                is_tpu=is_tpu,
+                amp_dtype=amp_dtype,
+                audio_dtype=audio_dtype,
+                use_grad_scaler=use_grad_scaler,
+                silence_neg_prob=silence_neg_prob,
+                silence_rng=silence_rng,
+                self_cond_rng=self_cond_rng,
+                grad_accum=grad_accum,
+                clipnorm=clipnorm,
+                tpu_sync_every=tpu_sync_every,
+                global_step=global_step,
+            )
+
+            stopped_early = False
+            eval_ctx = (
+                ema.average_parameters(raw_model)
+                if ema is not None
+                else contextlib.nullcontext()
+            )
+            with eval_ctx:
+                t_val0 = time.perf_counter()
+                mean_val_loss = eval_hooks.run_val_loss_pass(
+                    raw_model=raw_model,
+                    val_loader=val_loader,
+                    prepacked_val_batches=prepacked_val_batches,
+                    validation_steps=validation_steps,
+                    target_device=target_device,
+                    is_tpu=is_tpu,
+                    amp_dtype=amp_dtype,
+                    audio_dtype=audio_dtype,
+                    callables=callables,
+                    buffers=buffers,
+                )
+                current_lr = float(optimizer.param_groups[0]["lr"])
+                best_val_loss = eval_hooks.save_epoch_loss_checkpoints(
+                    epoch_num=epoch_num,
+                    raw_model=raw_model,
+                    last_path=last_path,
+                    best_path=best_path,
+                    mean_val_loss=mean_val_loss,
+                    best_val_loss=best_val_loss,
+                    mert_cache_suffix=str(experiment.dataset.mert_cache_suffix),
+                )
+
+                pc.log_tb_scalars(
+                    writer,
+                    epoch_num,
+                    {
+                        "loss/train": mean_train_loss,
+                        "loss/val": mean_val_loss,
+                        "lr": current_lr,
+                    },
+                )
+
+                slot_f1_log_str = ""
+                eval_every = int(experiment.run.eval_slot_f1_every)
+                if eval_every > 0 and (
+                    epoch_num % eval_every == 0 or epoch_num == total_epochs
+                ):
+                    (
+                        slot_f1_log_str,
+                        best_slot_f1,
+                        best_slot_f1_epoch,
+                        es_bad_evals,
+                        stopped_early,
+                    ) = eval_hooks.evaluate_and_save_slot_f1(
+                        epoch_num=epoch_num,
+                        total_epochs=total_epochs,
+                        raw_model=raw_model,
+                        eval_model=callables.eval_model,
+                        forward_hold_fn=callables.forward_hold_fn,
+                        val_charts=val_charts,
+                        experiment=experiment,
+                        target_device=target_device,
+                        is_tpu=is_tpu,
+                        amp_dtype=amp_dtype,
+                        val_eval_batch_size=val_eval_batch_size,
+                        tpu_pad_buckets=tpu_pad_buckets,
+                        writer=writer,
+                        best_slot_f1=best_slot_f1,
+                        best_slot_f1_epoch=best_slot_f1_epoch,
+                        es_bad_evals=es_bad_evals,
+                        es_patience=es_patience,
+                        best_slot_f1_path=best_slot_f1_path,
+                    )
+
+                val_s = time.perf_counter() - t_val0
+                eval_hooks.log_epoch_diagnostics(
+                    epoch_num=epoch_num,
+                    total_epochs=total_epochs,
+                    mean_train_loss=mean_train_loss,
+                    mean_val_loss=mean_val_loss,
+                    slot_f1_log_str=slot_f1_log_str,
+                    current_lr=current_lr,
+                    elapsed=time.perf_counter() - t0,
+                    data_s=data_s,
+                    gpu_s=gpu_s,
+                    val_s=val_s,
+                    steps_per_epoch=steps_per_epoch,
+                    batch_size=int(experiment.dataset.batch_size),
+                    target_device=target_device,
+                    amp_dtype=amp_dtype,
+                    is_compiled=is_compiled,
+                    peak_gpu_util_pct=peak_gpu_util_pct,
+                    peak_mem_util_pct=peak_mem_util_pct,
+                    warned_flags=perf_warned,
+                )
+
+            if backup_every > 0 and (epoch_num % backup_every == 0 or stopped_early):
+                if is_tpu:
+                    runtime.synchronize(target_device)
+                save_ckpt_fn(
+                    raw_model,
+                    backup_path,
+                    extra=eval_hooks.build_backup_extra(
+                        epoch_num=epoch_num,
+                        global_step=global_step,
+                        optimizer=optimizer,
+                        ema=ema,
+                        is_tpu=is_tpu,
+                        best_val_loss=best_val_loss,
+                        best_slot_f1=best_slot_f1,
+                        best_slot_f1_epoch=best_slot_f1_epoch,
+                        es_bad_evals=es_bad_evals,
+                    ),
+                )
+
+            if stopped_early:
+                break
+    finally:
+        if prefetch_iter is not None:
+            prefetch_iter.close()
+        if writer is not None:
+            writer.flush()
+            writer.close()
+
+    if backup_dir.exists():
+        shutil.rmtree(backup_dir)
+    if ema is not None:
+        ema.apply_shadow(raw_model)
+
+    save_path = output_dir / f"{experiment.run.model_name}.pt"
+    save_ckpt_fn(
+        raw_model,
+        save_path,
+        extra={
+            "epoch": last_completed_epoch,
+            "mert_cache_suffix": str(experiment.dataset.mert_cache_suffix),
+        },
+    )
+    print(f"saved {save_path}", flush=True)
+
+    eval_hooks.evaluate_final_checkpoints(
+        raw_model=raw_model,
+        eval_model=callables.eval_model,
+        val_charts=val_charts,
+        experiment=experiment,
+        output_dir=output_dir,
+        best_path=best_path,
+        best_slot_f1_path=best_slot_f1_path,
+        target_device=target_device,
+        is_tpu=is_tpu,
+        amp_dtype=amp_dtype,
+        val_eval_batch_size=val_eval_batch_size,
+        tpu_pad_buckets=tpu_pad_buckets,
+    )
+    return raw_model
+
+
+__all__ = ["train_placement"]

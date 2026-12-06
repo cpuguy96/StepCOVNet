@@ -1,0 +1,454 @@
+"""Model, optimizer, learning-rate schedule, compiler, and worker selection."""
+
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+import torch
+from torch import nn
+
+from stepcovnet import _placement_common as pc
+from stepcovnet import runtime
+from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.itgpt import arch_families, config, constants, models
+
+
+def build_optimizer(
+    model: nn.Module,
+    run_config: config.ItgptRunConfig,
+) -> torch.optim.Optimizer:
+    """Build AdamW (when ``weight_decay > 0``) or Adam matching ITGPT defaults.
+
+    Uses ``eps=1e-7`` for numerical stability in ``Adam`` / ``AdamW``.
+
+    Args:
+        model: Model whose parameters will be optimized.
+        run_config: Optimizer settings.
+
+    Returns:
+        Configured PyTorch optimizer.
+    """
+    params = [param for param in model.parameters() if param.requires_grad]
+    initial_lr = (
+        float(run_config.min_learning_rate)
+        if run_config.lr_schedule == constants.LR_SCHEDULE_COSINE
+        and run_config.warmup_epochs > 0
+        else float(run_config.learning_rate)
+    )
+    fused = runtime.supports_fused_adam(params)
+    lr_mult = float(run_config.hold_event_lr_mult)
+    param_groups: list[dict[str, Any]] | list[torch.nn.Parameter]
+    if lr_mult != 1.0:
+        hold_params: list[torch.nn.Parameter] = []
+        base_params: list[torch.nn.Parameter] = []
+        for name, param in model.named_parameters():
+            if not param.requires_grad:
+                continue
+            if "hold_event." in name:
+                hold_params.append(param)
+            else:
+                base_params.append(param)
+        if hold_params and base_params:
+            param_groups = [
+                {"params": base_params, "lr": initial_lr, "lr_mult": 1.0},
+                {
+                    "params": hold_params,
+                    "lr": initial_lr * lr_mult,
+                    "lr_mult": lr_mult,
+                },
+            ]
+        else:
+            param_groups = params
+    else:
+        param_groups = params
+    return pc.build_adam_optimizer(
+        param_groups,
+        lr=initial_lr,
+        weight_decay=float(run_config.weight_decay),
+        fused=fused,
+    )
+
+
+def learning_rate_for_step(
+    run_config: config.ItgptRunConfig,
+    step: int,
+) -> float:
+    """Return the learning rate for optimizer step ``step``.
+
+    Args:
+        run_config: Optimizer and schedule config.
+        step: Zero-based global step index.
+
+    Returns:
+        Scalar learning rate.
+    """
+    if run_config.lr_schedule == constants.LR_SCHEDULE_CONSTANT:
+        return float(run_config.learning_rate)
+    steps_per_epoch = max(1, int(run_config.steps_per_epoch))
+    total_steps = int(run_config.epoch) * steps_per_epoch
+    warmup_steps = int(run_config.warmup_epochs) * steps_per_epoch
+    return runtime.compute_warmup_cosine_lr(
+        step,
+        peak_lr=float(run_config.learning_rate),
+        min_lr=float(run_config.min_learning_rate),
+        warmup_steps=warmup_steps,
+        total_steps=total_steps,
+    )
+
+
+def set_optimizer_lr(optimizer: torch.optim.Optimizer, lr: float) -> None:
+    """Update learning rate across all parameter groups.
+
+    Args:
+        optimizer: PyTorch optimizer.
+        lr: New base scalar learning rate.
+    """
+    base_lr = float(lr)
+    for group in optimizer.param_groups:
+        group["lr"] = base_lr * float(group.get("lr_mult", 1.0))
+
+
+def build_model(
+    experiment: config.ItgptExperimentConfig,
+    *,
+    feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
+    n_mert_layers: int = 1,
+) -> Any:
+    """Construct a Stage-1 placement model from an experiment config.
+
+    Dispatches on ``experiment.model.model_arch`` between the legacy
+    :class:`ItgptPlacementModel` (``"itgpt"``) and orthogonal families from
+    :mod:`stepcovnet.itgpt.arch_families`.
+
+    Args:
+        experiment: Placement experiment config.
+        feature_dim: Per-frame feature width when ``audio_feature_type == "mert"``.
+        n_mert_layers: Stacked MERT layer count (``1`` disables layer mixing).
+
+    Returns:
+        Uncompiled Stage-1 placement model.
+
+    Raises:
+        ValueError: If ``model_arch`` is unsupported or incompatible options are
+            enabled on legacy ``"itgpt"``.
+    """
+    m_cfg = experiment.model
+    d_cfg = experiment.dataset
+    common_kwargs: dict[str, Any] = {
+        "cnn_hidden": m_cfg.cnn_hidden,
+        "dropout_rate": m_cfg.dropout_rate,
+        "audio_feature_type": d_cfg.audio_feature_type,
+        "n_frames_per_beat": d_cfg.n_frames_per_beat,
+        "feature_dim": feature_dim,
+        "n_mert_layers": n_mert_layers,
+        "mert_time_mask_max_frames": m_cfg.mert_time_mask_max_frames,
+        "mert_channel_dropout": m_cfg.mert_channel_dropout,
+        "mert_time_mask_preserve_downbeat": m_cfg.mert_time_mask_preserve_downbeat,
+        "beat_aux_head": m_cfg.beat_aux_head,
+        "difficulty_source": d_cfg.difficulty_source,
+        "use_song_progress": m_cfg.use_song_progress,
+        "use_beat_this_activations": d_cfg.use_beat_this_activations,
+        "beat_this_channels": d_cfg.beat_this_channels,
+        "hold_event_head": m_cfg.hold_event_head,
+        "hold_event_temporal_conv": m_cfg.hold_event_temporal_conv,
+    }
+    arch_common_kwargs: dict[str, Any] = {
+        **common_kwargs,
+        "use_audio_context": m_cfg.use_audio_context,
+        "use_transient_stream": m_cfg.use_transient_stream,
+        "use_acoustic_novelty": m_cfg.use_acoustic_novelty,
+        "beat_vocab_size": int(m_cfg.beat_vocab_size),
+        "beat_cardinality_head": bool(m_cfg.beat_cardinality_head),
+        "beat_transition_head": bool(m_cfg.beat_transition_head),
+    }
+    arch = str(m_cfg.model_arch)
+    if (
+        float(m_cfg.self_cond_prob) > 0.0 or float(m_cfg.self_cond_mask_top_ratio) > 0.0
+    ) and arch not in (
+        constants.MODEL_ARCH_ITGPT_V2,
+        constants.MODEL_ARCH_BIGLA_CONFORMER,
+        constants.MODEL_ARCH_DELTANET_CONFORMER,
+        constants.MODEL_ARCH_UNET_BIGLA,
+        constants.MODEL_ARCH_UNET_DELTANET,
+        constants.MODEL_ARCH_STAGE1_AXIAL_2D,
+        constants.MODEL_ARCH_STAGE1_SELECTIVE_SSM,
+    ):
+        raise ValueError(
+            "self_cond_prob / self_cond_mask_top_ratio > 0 is only supported for "
+            "'itgpt_v2', 'bigla_conformer', 'deltanet_conformer', 'unet_bigla', "
+            "'unet_deltanet', 'stage1_axial_2d', and 'stage1_selective_ssm', "
+            f"got {arch!r}"
+        )
+    if m_cfg.use_global_song_style and arch not in (
+        constants.MODEL_ARCH_UNET_DELTANET,
+        constants.MODEL_ARCH_DELTANET_CONFORMER,
+        constants.MODEL_ARCH_STAGE1_AXIAL_2D,
+        constants.MODEL_ARCH_BIGLA_CONFORMER,
+        constants.MODEL_ARCH_CONFORMER,
+        constants.MODEL_ARCH_STAGE1_SELECTIVE_SSM,
+    ):
+        raise ValueError(
+            "use_global_song_style=True is only supported for "
+            "'unet_deltanet', 'deltanet_conformer', 'stage1_axial_2d', "
+            "'bigla_conformer', 'conformer', and 'stage1_selective_ssm', "
+            f"got {arch!r}"
+        )
+    if arch == constants.MODEL_ARCH_ITGPT:
+        if (
+            m_cfg.use_audio_context
+            or m_cfg.use_transient_stream
+            or m_cfg.use_acoustic_novelty
+        ):
+            raise ValueError(
+                "use_audio_context / use_transient_stream / use_acoustic_novelty "
+                "are not supported for legacy model_arch='itgpt'; set model_arch to "
+                "'itgpt_v2', 'subbeat_unet_bigru', 'conformer', 'bigla_conformer', "
+                "'deltanet_conformer', 'unet_bigla', 'unet_deltanet', "
+                "'stage1_axial_2d', or 'stage1_selective_ssm'"
+            )
+        if (
+            int(m_cfg.beat_vocab_size) > 0
+            or m_cfg.beat_cardinality_head
+            or m_cfg.beat_transition_head
+        ):
+            raise ValueError(
+                "beat_vocab_size / beat_cardinality_head / beat_transition_head are not "
+                "supported for legacy model_arch='itgpt'"
+            )
+        return models.build_itgpt_placement_model(
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_enc_layers=m_cfg.n_enc_layers,
+            max_beats=d_cfg.max_beats,
+            **common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_ITGPT_V2:
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_enc_layers=m_cfg.n_enc_layers,
+            max_beats=d_cfg.max_beats,
+            drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
+            chunk_phase_aug_max_shift=int(m_cfg.chunk_phase_aug_max_shift),
+            use_rope=m_cfg.use_rope,
+            use_abs_pos=m_cfg.use_abs_pos,
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            **arch_common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_SUBBEAT_UNET_BIGRU:
+        return arch_families.build_arch_model(
+            arch,
+            d_beat=2 * int(m_cfg.gru_hidden),
+            gru_layers=int(m_cfg.n_bigru_layers),
+            **arch_common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_CONFORMER:
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
+            use_global_song_style=bool(m_cfg.use_global_song_style),
+            **arch_common_kwargs,
+        )
+    if arch in (
+        constants.MODEL_ARCH_BIGLA_CONFORMER,
+        constants.MODEL_ARCH_DELTANET_CONFORMER,
+    ):
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
+            conformer_interval=m_cfg.conformer_interval,
+            gla_chunk_size=int(m_cfg.gla_chunk_size),
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            use_global_song_style=bool(m_cfg.use_global_song_style),
+            **arch_common_kwargs,
+        )
+    if arch in (
+        constants.MODEL_ARCH_UNET_BIGLA,
+        constants.MODEL_ARCH_UNET_DELTANET,
+    ):
+        unet_extra = (
+            {"use_global_song_style": bool(m_cfg.use_global_song_style)}
+            if arch == constants.MODEL_ARCH_UNET_DELTANET
+            else {}
+        )
+        return arch_families.build_arch_model(
+            arch,
+            d_beat=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            conformer_interval=m_cfg.conformer_interval,
+            gla_chunk_size=int(m_cfg.gla_chunk_size),
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            **unet_extra,
+            **arch_common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_STAGE1_AXIAL_2D:
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
+            conformer_interval=m_cfg.conformer_interval,
+            gla_chunk_size=int(m_cfg.gla_chunk_size),
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            use_global_song_style=bool(m_cfg.use_global_song_style),
+            **arch_common_kwargs,
+        )
+    if arch == constants.MODEL_ARCH_STAGE1_SELECTIVE_SSM:
+        return arch_families.build_arch_model(
+            arch,
+            d_model=m_cfg.d_model,
+            n_heads=m_cfg.n_heads,
+            n_layers=m_cfg.n_enc_layers,
+            drop_path_rate=m_cfg.drop_path_rate,
+            d_skip=int(m_cfg.subbeat_skip_dim),
+            ssm_d_state=int(m_cfg.ssm_d_state),
+            ssm_expand=int(m_cfg.ssm_expand),
+            ssm_chunk_size=int(m_cfg.ssm_chunk_size),
+            use_subbeat_skip=m_cfg.use_subbeat_skip,
+            subbeat_skip_multiscale=m_cfg.subbeat_skip_multiscale,
+            subbeat_skip_film=m_cfg.subbeat_skip_film,
+            self_cond_prob=float(m_cfg.self_cond_prob),
+            self_cond_dropout=float(m_cfg.self_cond_dropout),
+            self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
+            use_global_song_style=bool(m_cfg.use_global_song_style),
+            **arch_common_kwargs,
+        )
+    raise ValueError(
+        f"Unsupported model_arch {arch!r}; expected one of {constants.MODEL_ARCHES}"
+    )
+
+
+def compile_placement_blocks(model: nn.Module) -> None:
+    """Compile repeated Stage-1 blocks in-place with dynamic shapes.
+
+    Compiling ``beat_mert`` / ``beat_cnn`` plus repeated backbone blocks
+    (``level1``–``level5`` and ``level6`` for ITGPT/ITGPT-v2; ``enc24_blocks``,
+    ``enc6_blocks``, ``dec6_block``, ``dec24_block`` for SubBeatUNetBiGRU /
+    HybridUNetBiGLA; ``sub_frontend`` and ``blocks`` for
+    Conformer/BiGLA-Conformer/HybridUNetBiGLA) avoids
+    monolithic FX graph unrolling (~4.5x faster first-step compile with zero
+    beat-length recompiles) while preserving ``state_dict()`` keys for
+    checkpointing and EMA.
+
+    Args:
+        model: Placement model whose submodules will be compiled in-place.
+    """
+    first_param = next(model.parameters(), None)
+    if first_param is not None and runtime.is_tpu_device(first_param.device):
+        return
+    runtime.configure_inductor_for_host()
+    torch._dynamo.config.cache_size_limit = max(
+        int(torch._dynamo.config.cache_size_limit),
+        64,
+    )
+    if hasattr(torch._dynamo.config, "force_parameter_static_shapes"):
+        torch._dynamo.config.force_parameter_static_shapes = False
+    beat_mert = getattr(model, "beat_mert", None)
+    if isinstance(beat_mert, nn.Module):
+        beat_mert.compile(dynamic=True)
+    beat_cnn = getattr(model, "beat_cnn", None)
+    if isinstance(beat_cnn, nn.Module):
+        beat_cnn.compile(dynamic=True)
+    for level_name in ("level1", "level2", "level3", "level4", "level5"):
+        level_mod = getattr(model, level_name, None)
+        if isinstance(level_mod, nn.Module):
+            level_mod.compile(dynamic=True)
+    for list_name in (
+        "level6",
+        "enc24_blocks",
+        "enc6_blocks",
+        "sub_frontend",
+        "blocks",
+    ):
+        block_list = getattr(model, list_name, None)
+        if isinstance(block_list, nn.ModuleList):
+            for block in block_list:
+                block.compile(dynamic=True)
+    for single_name in ("dec6_block", "dec24_block"):
+        single_mod = getattr(model, single_name, None)
+        if isinstance(single_mod, nn.Module):
+            single_mod.compile(dynamic=True)
+
+
+def resolve_train_num_workers(
+    device: torch.device,
+    n_train_charts: int,
+    lazy_mert_cache_size: int,
+    *,
+    platform: str | None = None,
+) -> int:
+    """Return DataLoader worker count for training charts.
+
+    Disables multiprocessing workers when lazy MERT caching is active or when
+    host RAM is below ``36.0 GiB`` (e.g. Colab Standard 12.7 GiB / WSL 15 GiB)
+    so forked DataLoader workers do not duplicate multi-GiB in-memory MERT
+    tensors and trigger ``SIGKILL (-9)`` OOM.
+
+    Args:
+        device: Target PyTorch device.
+        n_train_charts: Number of training charts in the split.
+        lazy_mert_cache_size: Configured lazy MERT cache size (``0`` disables).
+        platform: Optional ``sys.platform`` override (defaults to current host).
+
+    Returns:
+        ``2`` on non-Windows CUDA or TPU with ``>= 8`` charts, eager MERT
+        loading (``lazy_mert_cache_size <= 0``), and ``>= 36.0 GiB`` RAM (or
+        unknown non-Linux RAM); otherwise ``0``.
+    """
+    active_platform = sys.platform if platform is None else platform
+    if (
+        device.type in ("cuda", "tpu")
+        and active_platform != "win32"
+        and n_train_charts >= 8
+        and lazy_mert_cache_size <= 0
+    ):
+        ram_gib = runtime.get_system_ram_gib()
+        if ram_gib is not None and ram_gib < 36.0:
+            return 0
+        return 2
+    return 0
+
+
+__all__ = [
+    "build_model",
+    "build_optimizer",
+    "compile_placement_blocks",
+    "learning_rate_for_step",
+    "resolve_train_num_workers",
+    "set_optimizer_lr",
+]
