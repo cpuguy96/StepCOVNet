@@ -1,0 +1,224 @@
+"""Disk cache for expensive beat grids and Stage-1 onset predictions."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+
+import numpy as np
+
+from stepcovnet import beat_tracking
+from stepcovnet.e2e_eval import types
+
+
+class E2eStage1Cache:
+    """Disk cache for expensive beat grids and Stage-1 onset predictions.
+
+    Attributes:
+        cache_dir: Optional root directory for cached files (disabled when ``None``).
+        onset_fingerprint: Fingerprint identifying onset checkpoints and parameters.
+        cache_hits: Count of cache hits recorded by this instance.
+        cache_misses: Count of cache misses recorded by this instance.
+    """
+
+    def __init__(
+        self,
+        cache_dir: str | pathlib.Path | None,
+        *,
+        onset_fingerprint: str = "",
+    ) -> None:
+        self.cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else None
+        self.onset_fingerprint = str(onset_fingerprint)
+        self.cache_hits = 0
+        self.cache_misses = 0
+
+    def _grid_path(
+        self,
+        *,
+        song_key: str,
+        beat_mode: str,
+        beat_tracker: str,
+        snap_beats: bool,
+    ) -> pathlib.Path | None:
+        if self.cache_dir is None:
+            return None
+        digest = types.hash_cache_key(
+            [song_key, beat_mode, beat_tracker, str(bool(snap_beats))]
+        )
+        return self.cache_dir / "grids" / f"{digest}.json"
+
+    def _onsets_path(
+        self,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> pathlib.Path | None:
+        if self.cache_dir is None:
+            return None
+        digest = types.hash_cache_key(
+            [
+                song_key,
+                difficulty,
+                str(int(meter)),
+                f"{float(target_density):.6f}",
+                beat_mode,
+                self.onset_fingerprint,
+            ]
+        )
+        return self.cache_dir / "onsets" / f"{digest}.npy"
+
+    def load_grid(
+        self,
+        *,
+        song_key: str,
+        beat_mode: str,
+        beat_tracker: str,
+        snap_beats: bool,
+    ) -> beat_tracking.BeatGrid | None:
+        """Load a cached :class:`beat_tracking.BeatGrid` if present on disk.
+
+        Args:
+            song_key: Unique song identifier.
+            beat_mode: Evaluation mode name.
+            beat_tracker: Beat tracker backend identifier.
+            snap_beats: Whether onset snapping was enabled.
+
+        Returns:
+            Cached :class:`beat_tracking.BeatGrid`, or ``None`` on cache miss.
+        """
+        path = self._grid_path(
+            song_key=song_key,
+            beat_mode=beat_mode,
+            beat_tracker=beat_tracker,
+            snap_beats=snap_beats,
+        )
+        if path is None or not path.is_file():
+            self.cache_misses += 1
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            grid = beat_tracking.BeatGrid(
+                beat_times=np.asarray(payload["beat_times"], dtype=np.float64),
+                downbeat_times=np.asarray(payload["downbeat_times"], dtype=np.float64),
+                bpm=float(payload["bpm"]),
+                tracker=str(payload["tracker"]),
+            )
+        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            self.cache_misses += 1
+            return None
+        self.cache_hits += 1
+        return grid
+
+    def save_grid(
+        self,
+        grid: beat_tracking.BeatGrid,
+        *,
+        song_key: str,
+        beat_mode: str,
+        beat_tracker: str,
+        snap_beats: bool,
+    ) -> None:
+        """Persist a computed :class:`beat_tracking.BeatGrid` to the cache.
+
+        Args:
+            grid: Beat grid to save.
+            song_key: Unique song identifier.
+            beat_mode: Evaluation mode name.
+            beat_tracker: Beat tracker backend identifier.
+            snap_beats: Whether onset snapping was enabled.
+        """
+        path = self._grid_path(
+            song_key=song_key,
+            beat_mode=beat_mode,
+            beat_tracker=beat_tracker,
+            snap_beats=snap_beats,
+        )
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "beat_times": np.asarray(grid.beat_times, dtype=np.float64).tolist(),
+            "downbeat_times": np.asarray(
+                grid.downbeat_times, dtype=np.float64
+            ).tolist(),
+            "bpm": float(grid.bpm),
+            "tracker": str(grid.tracker),
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def load_onsets(
+        self,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> np.ndarray | None:
+        """Load cached Stage-1 onset timestamps if present on disk.
+
+        Args:
+            song_key: Unique song identifier.
+            difficulty: Chart difficulty label.
+            meter: Chart numeric meter.
+            target_density: Target steps per beat.
+            beat_mode: Evaluation mode name.
+
+        Returns:
+            1D float64 onset array, or ``None`` on cache miss.
+        """
+        path = self._onsets_path(
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
+        if path is None or not path.is_file():
+            self.cache_misses += 1
+            return None
+        try:
+            arr = np.asarray(np.load(path), dtype=np.float64).reshape(-1)
+        except (OSError, ValueError):
+            self.cache_misses += 1
+            return None
+        self.cache_hits += 1
+        return arr
+
+    def save_onsets(
+        self,
+        onsets: np.ndarray,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> None:
+        """Persist Stage-1 onset timestamps to the disk cache.
+
+        Args:
+            onsets: 1D array of onset timestamps in seconds.
+            song_key: Unique song identifier.
+            difficulty: Chart difficulty label.
+            meter: Chart numeric meter.
+            target_density: Target steps per beat.
+            beat_mode: Evaluation mode name.
+        """
+        path = self._onsets_path(
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.save(path, np.asarray(onsets, dtype=np.float64).reshape(-1))
+
+
+__all__ = ["E2eStage1Cache"]

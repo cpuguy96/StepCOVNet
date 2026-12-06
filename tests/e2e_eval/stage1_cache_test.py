@@ -1,0 +1,76 @@
+"""Public-API tests for stepcovnet.e2e_eval.stage1_cache."""
+
+from __future__ import annotations
+
+import pathlib
+import tempfile
+import unittest
+
+import numpy as np
+
+from stepcovnet import beat_tracking
+from stepcovnet.e2e_eval import stage1_cache
+
+
+class Stage1CacheTest(unittest.TestCase):
+    def test_public_only_all_exports(self) -> None:
+        self.assertTrue(all(not s.startswith("_") for s in stage1_cache.__all__))
+        for sym in stage1_cache.__all__:
+            self.assertTrue(hasattr(stage1_cache, sym), sym)
+
+    def test_grid_and_onset_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp1"
+            )
+            self.assertIsNone(
+                cache.load_grid(
+                    song_key="p/s",
+                    beat_mode="e2e",
+                    beat_tracker="auto",
+                    snap_beats=True,
+                )
+            )
+            self.assertEqual(cache.cache_misses, 1)
+
+            grid = beat_tracking.BeatGrid(
+                beat_times=np.array([0.0, 0.5, 1.0], dtype=np.float64),
+                downbeat_times=np.array([0.0], dtype=np.float64),
+                bpm=120.0,
+                tracker="librosa",
+            )
+            cache.save_grid(
+                grid,
+                song_key="p/s",
+                beat_mode="e2e",
+                beat_tracker="auto",
+                snap_beats=True,
+            )
+            loaded = cache.load_grid(
+                song_key="p/s",
+                beat_mode="e2e",
+                beat_tracker="auto",
+                snap_beats=True,
+            )
+            assert loaded is not None
+            np.testing.assert_allclose(loaded.beat_times, grid.beat_times)
+
+            onsets = np.array([0.25, 0.75], dtype=np.float64)
+            cache.save_onsets(
+                onsets,
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            got = cache.load_onsets(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            assert got is not None
+            np.testing.assert_allclose(got, onsets)
+            self.assertGreaterEqual(cache.cache_hits, 2)

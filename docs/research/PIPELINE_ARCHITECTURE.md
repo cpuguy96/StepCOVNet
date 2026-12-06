@@ -141,7 +141,7 @@ All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies,
 | **MODEL Stage 1** | `src/stepcovnet/itgpt/*`, `src/stepcovnet/ddcl/*`, `src/stepcovnet/ddc/*` | `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` |
 | **MODEL Stage 2** | `src/stepcovnet/selection/*` | `scripts/train_selection.py` |
 | **POST (inference)** | `src/stepcovnet/generator.py`, `selection/hold_state.py`, `selection/playability.py` | `scripts/generate.py`, `scripts/generate_ui.py` |
-| **METRICS & Scoreboards** | `src/stepcovnet/slot48_eval.py`, `e2e_eval.py`, `e2e_scoreboard.py`, `timing_match.py`, `onset_events/*`, `onset_null_baseline.py`, `metrics.py`, `itgpt/scoreboard.py` | `scripts/eval_e2e_charts.py`, `scripts/e2e_scoreboard.py`, `scripts/eval_itgpt_placement.py`, `scripts/eval_raw_audio_onset.py`, `scripts/eval_ddcl_placement.py`, `scripts/eval_ddc_placement.py`, `scripts/eval_selection.py`, `scripts/eval_selection_ensemble.py`, `scripts/itgpt_scoreboard.py`, `scripts/selection_scoreboard.py` |
+| **METRICS & Scoreboards** | `src/stepcovnet/slot48_eval.py`, `e2e_eval/*`, `e2e_scoreboard.py`, `timing_match.py`, `onset_events/*`, `onset_null_baseline.py`, `metrics.py`, `itgpt/scoreboard.py` | `scripts/eval_e2e_charts.py`, `scripts/e2e_scoreboard.py`, `scripts/eval_itgpt_placement.py`, `scripts/eval_raw_audio_onset.py`, `scripts/eval_ddcl_placement.py`, `scripts/eval_ddc_placement.py`, `scripts/eval_selection.py`, `scripts/eval_selection_ensemble.py`, `scripts/itgpt_scoreboard.py`, `scripts/selection_scoreboard.py` |
 
 ---
 

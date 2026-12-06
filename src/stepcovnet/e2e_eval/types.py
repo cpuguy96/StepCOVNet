@@ -1,0 +1,165 @@
+"""Shared constants, dataclasses, and cache key hashing for E2E evaluation."""
+
+from __future__ import annotations
+
+import collections.abc
+import dataclasses
+import hashlib
+
+import numpy as np
+
+from stepcovnet import beat_tracking
+
+SCHEMA_VERSION = "e2e_eval_v1"
+
+VALID_E2E_MODES: tuple[str, ...] = ("e2e", "oracle_grid", "oracle_onsets")
+DEFAULT_E2E_MODES: tuple[str, ...] = ("e2e", "oracle_grid", "oracle_onsets")
+
+MAX_DOUBLESTEP_RATE_FLOOR = 0.015
+MAX_FAST_JACK_RATE_FLOOR = 0.05
+MIN_ARROW_DIST_MATCH = 0.92
+MIN_PANEL_ENTROPY = 0.90
+MAX_SAME_PANEL_STREAK = 6
+MIN_PACK_MONOTONICITY = 0.90
+
+WEIGHT_TIMING = 0.40
+WEIGHT_ALIGNMENT = 0.25
+WEIGHT_PLAYABILITY = 0.25
+WEIGHT_DENSITY = 0.10
+
+EPS = 1e-7
+MODE_E2E = "e2e"
+MODE_ORACLE_GRID = "oracle_grid"
+MODE_ORACLE_ONSETS = "oracle_onsets"
+
+
+@dataclasses.dataclass(frozen=True)
+class E2eChartGroundTruth:
+    """Ground-truth timing and arrow sequence for one chart.
+
+    Attributes:
+        song_key: Unique ``bundle/id`` song identifier.
+        normalized_id: Normalized song slug from the manifest.
+        difficulty: Lowercase difficulty label.
+        meter: Numeric StepMania difficulty meter.
+        gt_times_sec: Sorted ground-truth step timestamps in seconds.
+        gt_arrow_codes: Ground-truth quaternary arrow codes ``0..255`` aligned
+            with ``gt_times_sec``.
+        n_gt_beats: Number of integer beats covered by the ground-truth grid.
+        target_density: Ground-truth average steps per beat.
+        gt_beats: Continuous ground-truth beat indices for ``gt_times_sec``.
+    """
+
+    song_key: str
+    normalized_id: str
+    difficulty: str
+    meter: int
+    gt_times_sec: np.ndarray
+    gt_arrow_codes: np.ndarray
+    n_gt_beats: int
+    target_density: float
+    gt_beats: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
+class E2eSongGroup:
+    """One song and all its ground-truth evaluation charts.
+
+    Attributes:
+        song_key: Unique ``bundle/id`` song identifier.
+        normalized_id: Normalized song slug from the manifest.
+        audio_path: Path to the raw audio file.
+        oracle_grid: Ground-truth simfile :class:`stepcovnet.beat_tracking.BeatGrid`.
+        gt_bpm: Ground-truth initial BPM.
+        charts: Tuple of charts belonging to this song sorted by difficulty.
+    """
+
+    song_key: str
+    normalized_id: str
+    audio_path: str
+    oracle_grid: beat_tracking.BeatGrid
+    gt_bpm: float
+    charts: tuple[E2eChartGroundTruth, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class E2eDecodingConfig:
+    """Decoding configuration matching :mod:`scripts.generate` CLI options.
+
+    Attributes:
+        beat_tracker: Beat tracker backend (``"auto"``, ``"beat_this"``, ``"librosa"``).
+        snap_beats: Align estimated beats to audio attack transients.
+        threshold: Stage-1 slot occupancy probability threshold.
+        use_mert_cache: Reuse SHA-256 cached audio feature arrays.
+        selection_greedy: Use greedy argmax decoding for Stage-2 selection.
+        selection_temperature: Softmax temperature for stochastic Stage-2 sampling.
+        selection_top_p: Nucleus sampling probability cutoff.
+        selection_kind_preserving_top_p: Preserve note-kind marginals before
+            within-kind nucleus truncation.
+        selection_hold_bias: Additive logit bias on legal hold-start classes.
+        selection_rep_penalty: N-gram repetition penalty base.
+        selection_rate_control: Enable bounded hold/jump rate control.
+        selection_crossover_penalty: Additive penalty on crossover-completing steps.
+        selection_doublestep_penalty: Additive penalty on hold-coincident
+            doublestep single steps.
+        selection_precision: Stage-2 inference autocast precision (``"auto"``,
+            ``"fp16"``, ``"bf16"``, or ``None`` for fp32).
+        compile_selection_step: Enable compiled stepping during Stage-2 decoding.
+        seed: Random seed for Stage-2 selection decoding.
+    """
+
+    beat_tracker: str = beat_tracking.TRACKER_AUTO
+    snap_beats: bool = True
+    threshold: float = 0.5
+    use_mert_cache: bool = True
+    selection_greedy: bool = False
+    selection_temperature: float = 1.0
+    selection_top_p: float = 0.95
+    selection_kind_preserving_top_p: bool = True
+    selection_hold_bias: float = 0.0
+    selection_rep_penalty: float = 1.07
+    selection_rate_control: bool = True
+    selection_crossover_penalty: float = 1.0
+    selection_doublestep_penalty: float = 3.0
+    selection_precision: str | None = "auto"
+    compile_selection_step: bool | None = None
+    seed: int = 42
+
+
+type Phase2Item = tuple[
+    E2eSongGroup,
+    dict[str, beat_tracking.BeatGrid],
+    dict[str, list[np.ndarray]],
+]
+
+
+def hash_cache_key(parts: collections.abc.Sequence[str]) -> str:
+    """Return a short deterministic SHA-256 hex digest for cache filenames."""
+    joined = "\x1f".join(str(p) for p in parts)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:24]
+
+
+__all__ = [
+    "DEFAULT_E2E_MODES",
+    "EPS",
+    "E2eChartGroundTruth",
+    "E2eDecodingConfig",
+    "E2eSongGroup",
+    "MAX_DOUBLESTEP_RATE_FLOOR",
+    "MAX_FAST_JACK_RATE_FLOOR",
+    "MAX_SAME_PANEL_STREAK",
+    "MIN_ARROW_DIST_MATCH",
+    "MIN_PACK_MONOTONICITY",
+    "MIN_PANEL_ENTROPY",
+    "MODE_E2E",
+    "MODE_ORACLE_GRID",
+    "MODE_ORACLE_ONSETS",
+    "Phase2Item",
+    "SCHEMA_VERSION",
+    "VALID_E2E_MODES",
+    "WEIGHT_ALIGNMENT",
+    "WEIGHT_DENSITY",
+    "WEIGHT_PLAYABILITY",
+    "WEIGHT_TIMING",
+    "hash_cache_key",
+]

@@ -1,0 +1,83 @@
+"""Public-API tests for stepcovnet.e2e_eval.stage_helpers."""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+import torch
+
+from stepcovnet import beat_tracking
+from stepcovnet.e2e_eval import stage1_cache, stage_helpers, types
+
+
+class StageHelpersTest(unittest.TestCase):
+    def test_public_only_all_exports(self) -> None:
+        self.assertTrue(all(not s.startswith("_") for s in stage_helpers.__all__))
+        for sym in stage_helpers.__all__:
+            self.assertTrue(hasattr(stage_helpers, sym), sym)
+
+    def test_density_sort_key_and_superbatch_grouping(self) -> None:
+        ora = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.0, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        act_half = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 4.0, 1.0, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=60.0,
+            tracker="librosa",
+        )
+        scaled = stage_helpers.resolve_grid_target_density(
+            1.5, oracle_grid=ora, active_grid=act_half
+        )
+        self.assertAlmostEqual(scaled, 3.0)
+
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5], dtype=np.float64),
+            gt_arrow_codes=np.array([1], dtype=np.int64),
+            n_gt_beats=4,
+            target_density=1.0,
+            gt_beats=np.array([1.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=ora,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        onsets_map = {"e2e": [np.array([0.5, 1.0], dtype=np.float64)]}
+        bucket_len, max_onsets, song_key = stage_helpers.song_stage2_sort_key(
+            song, onsets_map
+        )
+        self.assertEqual(bucket_len, 1024)
+        self.assertEqual(max_onsets, 2)
+        self.assertEqual(song_key, "pack/s")
+
+        groups = stage_helpers.group_phase2_superbatches(
+            [(song, {"e2e": ora}, onsets_map)],
+            modes=("e2e",),
+            n_seeds=1,
+            stage2_batch_size=8,
+            device=torch.device("cpu"),
+        )
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0][0], 1024)
+
+        cache = stage1_cache.E2eStage1Cache(None)
+        grid = stage_helpers.resolve_grid_for_mode(
+            song,
+            mode=types.MODE_ORACLE_GRID,
+            decoding=types.E2eDecodingConfig(),
+            cache=cache,
+            device=torch.device("cpu"),
+        )
+        self.assertIs(grid, ora)

@@ -1,0 +1,349 @@
+"""Phase-1 grid/onset resolution, device management, and Phase-2 batch packing helpers."""
+
+from __future__ import annotations
+
+import collections
+import collections.abc
+import time
+from typing import Any
+
+import numpy as np
+import torch
+
+from stepcovnet import beat_tracking, runtime
+from stepcovnet.e2e_eval import stage1_cache, types
+from stepcovnet.e2e_eval import watchdog as watchdog_mod
+
+
+def resolve_grid_for_mode(
+    song: types.E2eSongGroup,
+    *,
+    mode: str,
+    decoding: types.E2eDecodingConfig,
+    cache: stage1_cache.E2eStage1Cache,
+    device: Any,
+) -> beat_tracking.BeatGrid:
+    """Return the BeatGrid for ``song`` in ``mode``, consulting ``cache`` for raw audio."""
+    if mode in (types.MODE_ORACLE_GRID, types.MODE_ORACLE_ONSETS):
+        return song.oracle_grid
+    cached = cache.load_grid(
+        song_key=song.song_key,
+        beat_mode=mode,
+        beat_tracker=decoding.beat_tracker,
+        snap_beats=decoding.snap_beats,
+    )
+    if cached is not None:
+        return cached
+    grid = beat_tracking.estimate_beats(
+        song.audio_path,
+        tracker=decoding.beat_tracker,
+        device=device,
+        snap_to_onsets=decoding.snap_beats,
+    )
+    cache.save_grid(
+        grid,
+        song_key=song.song_key,
+        beat_mode=mode,
+        beat_tracker=decoding.beat_tracker,
+        snap_beats=decoding.snap_beats,
+    )
+    return grid
+
+
+def resolve_grid_target_density(
+    chart_target_density: float,
+    *,
+    oracle_grid: beat_tracking.BeatGrid,
+    active_grid: beat_tracking.BeatGrid,
+) -> float:
+    """Scale oracle steps-per-beat when ``active_grid`` sits in another tempo octave."""
+    base_density = float(chart_target_density)
+    ora_bt = np.asarray(oracle_grid.beat_times, dtype=np.float64).reshape(-1)
+    act_bt = np.asarray(active_grid.beat_times, dtype=np.float64).reshape(-1)
+    if ora_bt.size < 2 or act_bt.size < 2:
+        return base_density
+    ora_ibi = float(np.median(np.diff(ora_bt)))
+    act_ibi = float(np.median(np.diff(act_bt)))
+    if not (ora_ibi > 1e-4 and act_ibi > 1e-4):
+        return base_density
+    ratio = act_ibi / ora_ibi
+    if abs(ratio - 1.0) <= 0.15:
+        return base_density
+    return float(np.clip(base_density * ratio, 0.05, 4.0))
+
+
+def resolve_song_onsets_for_mode(
+    song: types.E2eSongGroup,
+    *,
+    mode: str,
+    grid: beat_tracking.BeatGrid,
+    onset_model: Any,
+    decoding: types.E2eDecodingConfig,
+    cache: stage1_cache.E2eStage1Cache,
+    device: Any,
+) -> list[np.ndarray]:
+    """Resolve Stage-1 onsets for all charts of ``song`` using one batched pack pass on misses."""
+    if mode == types.MODE_ORACLE_ONSETS:
+        return [chart.gt_times_sec for chart in song.charts]
+
+    resolved: list[np.ndarray | None] = []
+    missed_indices: list[int] = []
+    missed_presets: list[beat_tracking.DifficultyPreset] = []
+    eff_densities: list[float] = []
+    for idx, chart in enumerate(song.charts):
+        eff_td = resolve_grid_target_density(
+            chart.target_density,
+            oracle_grid=song.oracle_grid,
+            active_grid=grid,
+        )
+        eff_densities.append(eff_td)
+        cached = cache.load_onsets(
+            song_key=song.song_key,
+            difficulty=chart.difficulty,
+            meter=chart.meter,
+            target_density=eff_td,
+            beat_mode=mode,
+        )
+        if cached is not None:
+            resolved.append(cached)
+        else:
+            resolved.append(None)
+            missed_indices.append(idx)
+            missed_presets.append(
+                beat_tracking.DifficultyPreset(
+                    name=f"{chart.difficulty}:{chart.meter}:{idx}",
+                    meter=int(chart.meter),
+                    target_density=eff_td,
+                    allowed_slots=beat_tracking.SLOTS_16TH_24TH,
+                )
+            )
+
+    if missed_presets:
+        onsets_by_key, _used_grid = beat_tracking.predict_itgpt_pack_from_audio(
+            song.audio_path,
+            onset_model,
+            difficulties=missed_presets,
+            beat_grid=grid,
+            beat_tracker=decoding.beat_tracker,
+            snap_beats=decoding.snap_beats,
+            threshold=decoding.threshold,
+            use_mert_cache=decoding.use_mert_cache,
+            device=device,
+        )
+        for chart_idx, preset in zip(missed_indices, missed_presets, strict=True):
+            chart = song.charts[chart_idx]
+            onset_arr = np.sort(
+                np.asarray(onsets_by_key[preset.name], dtype=np.float64).reshape(-1)
+            )
+            cache.save_onsets(
+                onset_arr,
+                song_key=song.song_key,
+                difficulty=chart.difficulty,
+                meter=chart.meter,
+                target_density=eff_densities[chart_idx],
+                beat_mode=mode,
+            )
+            resolved[chart_idx] = onset_arr
+
+    return [arr for arr in resolved if arr is not None]
+
+
+def song_stage2_sort_key(
+    song: types.E2eSongGroup, onsets_by_mode: dict[str, list[np.ndarray]]
+) -> tuple[int, int, str]:
+    """Sort songs by Stage-2 ``(bucket_len, max_onsets, song_key)`` to avoid graph churn."""
+    max_onsets = max(
+        (int(arr.size) for arrs in onsets_by_mode.values() for arr in arrs),
+        default=0,
+    )
+    bucket_len = (
+        1024 if max_onsets <= 1024 else max(2048, ((max_onsets + 511) // 512) * 512)
+    )
+    return (bucket_len, max_onsets, song.song_key)
+
+
+def set_onset_model_device(onset_model: Any, target: Any) -> None:
+    """Move loaded Stage-1 onset modules between GPU and CPU cleanly."""
+    if onset_model is None:
+        return
+    if isinstance(onset_model, torch.nn.Module):
+        onset_model.to(target)
+        return
+    for attr in ("models", "members"):
+        sub = getattr(onset_model, attr, None)
+        if sub is not None:
+            for item in sub:
+                set_onset_model_device(item, target)
+            return
+    inner = getattr(onset_model, "model", None)
+    if inner is not None:
+        set_onset_model_device(inner, target)
+        return
+    to_fn = getattr(onset_model, "to", None)
+    if callable(to_fn):
+        to_fn(target)
+
+
+def resolve_stage2_batch_size(
+    stage2_batch_size: int, device: Any, n_total_flat: int
+) -> int:
+    """Choose Stage-2 max batch size (``0`` = auto ``32`` on >=7.5 GiB CUDA when large)."""
+    if int(stage2_batch_size) > 0:
+        return max(1, int(stage2_batch_size))
+    dev_obj = runtime.resolve_device(device) if isinstance(device, str) else device
+    if (
+        getattr(dev_obj, "type", None) == "cuda"
+        and torch.cuda.is_available()
+        and n_total_flat >= 24
+    ):
+        try:
+            _free_b, total_bytes = torch.cuda.mem_get_info(dev_obj)
+            if float(total_bytes) / float(1024**3) >= 7.5:
+                return 32
+        except RuntimeError:
+            pass
+    return 16
+
+
+def group_phase2_superbatches(
+    sorted_phase2: collections.abc.Sequence[types.Phase2Item],
+    *,
+    modes: collections.abc.Sequence[str],
+    n_seeds: int,
+    stage2_batch_size: int,
+    device: Any,
+) -> list[tuple[int, int, list[types.Phase2Item]]]:
+    """Pack same-bucket songs into tight Stage-2 super-batches using Best-Fit Decreasing."""
+    n_total_flat = sum(
+        len(s.charts) * len(modes) * n_seeds for s, _g, _o in sorted_phase2
+    )
+    base_bs = resolve_stage2_batch_size(stage2_batch_size, device, n_total_flat)
+
+    by_bucket: dict[tuple[int, int], list[tuple[int, int, types.Phase2Item]]] = (
+        collections.defaultdict(list)
+    )
+    for orig_idx, item in enumerate(sorted_phase2):
+        song, _grids, onsets = item
+        bucket_len, max_onsets, _sk = song_stage2_sort_key(song, onsets)
+        bucket_cap = (
+            min(base_bs, 32 if bucket_len <= 2048 else 16)
+            if (int(stage2_batch_size) <= 0 and bucket_len >= 2048)
+            else base_bs
+        )
+        by_bucket[(bucket_len, bucket_cap)].append((orig_idx, max_onsets, item))
+
+    groups: list[tuple[int, int, list[types.Phase2Item]]] = []
+    for bucket_len, bucket_cap in sorted(by_bucket.keys()):
+        entries = by_bucket[(bucket_len, bucket_cap)]
+        oversize: list[tuple[int, types.Phase2Item]] = []
+        packable: list[tuple[int, int, int, types.Phase2Item]] = []
+        for orig_idx, max_onsets, item in entries:
+            song_flat = len(item[0].charts) * len(modes) * n_seeds
+            if song_flat == 0 or song_flat > bucket_cap:
+                oversize.append((orig_idx, item))
+            else:
+                packable.append((song_flat, orig_idx, max_onsets, item))
+
+        packable.sort(key=lambda t: (-t[0], t[2], t[1]))
+        bins: list[tuple[int, list[tuple[int, int, types.Phase2Item]]]] = []
+        for song_flat, orig_idx, max_onsets, item in packable:
+            best_bin_idx = -1
+            best_slack = bucket_cap + 1
+            for b_idx, (cur_flat, _items) in enumerate(bins):
+                slack = bucket_cap - (cur_flat + song_flat)
+                if 0 <= slack < best_slack:
+                    best_slack = slack
+                    best_bin_idx = b_idx
+                    if slack == 0:
+                        break
+            if best_bin_idx >= 0:
+                prev_flat, bin_items = bins[best_bin_idx]
+                bin_items.append((max_onsets, orig_idx, item))
+                bins[best_bin_idx] = (prev_flat + song_flat, bin_items)
+            else:
+                bins.append((song_flat, [(max_onsets, orig_idx, item)]))
+
+        bins.sort(key=lambda b: (-b[0], min(t[0] for t in b[1])))
+        for _cur_flat, bin_items in bins:
+            bin_items.sort(key=lambda t: (t[0], t[1]))
+            groups.append((bucket_len, bucket_cap, [t[2] for t in bin_items]))
+        for _orig_idx, item in oversize:
+            groups.append((bucket_len, bucket_cap, [item]))
+    return groups
+
+
+def resolve_phase1_for_songs(
+    song_groups: collections.abc.Sequence[types.E2eSongGroup],
+    *,
+    modes: collections.abc.Sequence[str],
+    decoding: types.E2eDecodingConfig,
+    onset_model: Any,
+    cache: stage1_cache.E2eStage1Cache,
+    device: Any,
+    timings_targets: collections.abc.Sequence[dict[str, float]],
+    watchdog: watchdog_mod.LivePerfWatchdog | None = None,
+    progress: bool = False,
+) -> list[types.Phase2Item]:
+    """Resolve BeatGrid + Stage-1 onsets for all songs before entering Stage-2."""
+    phase1_items: list[types.Phase2Item] = []
+    n_total = len(song_groups)
+    for song_idx, song in enumerate(song_groups, start=1):
+        grids_by_mode: dict[str, beat_tracking.BeatGrid] = {}
+        onsets_by_mode: dict[str, list[np.ndarray]] = {}
+        song_bt = 0.0
+        song_s1 = 0.0
+        misses_before = int(cache.cache_misses)
+        for mode in modes:
+            t_bt = time.monotonic()
+            grid = resolve_grid_for_mode(
+                song,
+                mode=mode,
+                decoding=decoding,
+                cache=cache,
+                device=device,
+            )
+            dt_bt = time.monotonic() - t_bt
+            grids_by_mode[mode] = grid
+            song_bt += dt_bt
+
+            t_s1 = time.monotonic()
+            onsets_by_mode[mode] = resolve_song_onsets_for_mode(
+                song,
+                mode=mode,
+                grid=grid,
+                onset_model=onset_model,
+                decoding=decoding,
+                cache=cache,
+                device=device,
+            )
+            dt_s1 = time.monotonic() - t_s1
+            song_s1 += dt_s1
+            for target_timings in timings_targets:
+                target_timings["beat_track_s"] += dt_bt
+                target_timings["stage1_s"] += dt_s1
+                target_timings[f"mode_elapsed:{mode}"] += dt_bt + dt_s1
+        if watchdog is not None:
+            watchdog.record_phase1(
+                song_idx,
+                n_total,
+                song.song_key,
+                beat_s=song_bt,
+                s1_s=song_s1,
+                cache_hit=(int(cache.cache_misses) == misses_before),
+                device=device,
+                progress=progress,
+            )
+        phase1_items.append((song, grids_by_mode, onsets_by_mode))
+    return phase1_items
+
+
+__all__ = [
+    "group_phase2_superbatches",
+    "resolve_grid_for_mode",
+    "resolve_grid_target_density",
+    "resolve_phase1_for_songs",
+    "resolve_song_onsets_for_mode",
+    "resolve_stage2_batch_size",
+    "set_onset_model_device",
+    "song_stage2_sort_key",
+]
