@@ -1470,6 +1470,39 @@ class FreerunCacheE2ETest(unittest.TestCase):
                     model_type=constants.MODEL_TYPE_ITGPT,
                     err_msg=f"warm-B32 reuse parity mismatch at index {idx_b}",
                 )
+            # Capture B=48 (33 charts), then reuse warm B=48 for B_raw=17 (bucket=32).
+            fused_b48 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c1, c1] for _ in range(33)],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            self.assertEqual(len(fused_b48), 33)
+            caps_48 = evaluation.get_static_step_runner_stats()["captures"]
+            hits_48 = evaluation.get_static_step_runner_stats()["hits"]
+            fused_b17 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c2, c2] for _ in range(17)],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            stats_48 = evaluation.get_static_step_runner_stats()
+            self.assertEqual(stats_48["captures"], caps_48)
+            self.assertGreaterEqual(stats_48["hits"] - hits_48, 2)
+            _assert_freerun_parity(
+                fused_b17[0],
+                unfused_2[0],
+                model_type=constants.MODEL_TYPE_ITGPT,
+                err_msg="warm-B48 reuse parity mismatch on B_raw=17",
+            )
         finally:
             evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
 

@@ -1219,3 +1219,79 @@ def test_resolve_grid_target_density_scales_across_tempo_octaves() -> None:
     assert e2e_eval._resolve_grid_target_density(
         2.0, oracle_grid=act_140, active_grid=ora_280
     ) == pytest.approx(1.0)
+
+
+def test_group_phase2_superbatches_bfd_and_l2048_cap() -> None:
+    """Best-Fit Decreasing packs non-adjacent small songs & caps L=2048 at B=32."""
+
+    def _mk_item(
+        key: str, n_charts: int, n_onsets: int
+    ) -> tuple[
+        e2e_eval.E2eSongGroup,
+        dict[str, beat_tracking.BeatGrid],
+        dict[str, list[np.ndarray]],
+    ]:
+        t_seq = np.linspace(1.0, 20.0, n_onsets, dtype=np.float64)
+        bt = np.arange(0.0, 21.0, 0.5, dtype=np.float64)
+        grid = beat_tracking.BeatGrid(
+            beat_times=bt, downbeat_times=bt[::4], bpm=120.0, tracker="oracle"
+        )
+        charts = tuple(
+            e2e_eval.E2eChartGroundTruth(
+                song_key=key,
+                normalized_id=key,
+                difficulty=f"d{i}",
+                meter=5 + i,
+                gt_times_sec=t_seq,
+                gt_arrow_codes=np.ones(n_onsets, dtype=np.int64),
+                n_gt_beats=max(1, int(bt.size - 1)),
+                target_density=float(n_onsets) / float(max(1, int(bt.size - 1))),
+                gt_beats=np.zeros(n_onsets, dtype=np.float64),
+            )
+            for i in range(n_charts)
+        )
+        song = e2e_eval.E2eSongGroup(
+            song_key=key,
+            normalized_id=key,
+            audio_path=f"{key}.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=charts,
+        )
+        return (song, {"e2e": grid}, {"e2e": [t_seq for _ in charts]})
+
+    # Non-adjacent small songs interleaved with 30-chart songs must pack tightly,
+    # and L=2048 gets cap=32 on >= 7.5 GiB CUDA (vs cap=16 for > 2048).
+    items = [
+        _mk_item("s30_a", 5, 100),  # 5 * 3 * 2 = 30
+        _mk_item("s06_a", 1, 200),  # 1 * 3 * 2 = 6
+        _mk_item("s30_b", 5, 300),  # 30
+        _mk_item("s06_b", 1, 400),  # 6
+        _mk_item("s12_a", 2, 500),  # 12
+        _mk_item("s_l2048", 5, 1200),  # 30 at L=2048
+        _mk_item("s_l2560", 5, 2200),  # 30 at L=2560
+    ]
+    sorted_items = sorted(
+        items, key=lambda it: e2e_eval._song_stage2_sort_key(it[0], it[2])
+    )
+    with (
+        mock.patch.object(e2e_eval.torch.cuda, "is_available", return_value=True),
+        mock.patch.object(
+            e2e_eval.torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+        ),
+    ):
+        groups = e2e_eval._group_phase2_superbatches(
+            sorted_items,
+            modes=("e2e", "oracle_grid", "oracle_onsets"),
+            n_seeds=2,
+            stage2_batch_size=0,
+            device="cuda",
+        )
+    summary = [(bl, cap, sorted(s[0].song_key for s in sb)) for bl, cap, sb in groups]
+    assert summary == [
+        (1024, 32, ["s30_a"]),
+        (1024, 32, ["s30_b"]),
+        (1024, 32, ["s06_a", "s06_b", "s12_a"]),
+        (2048, 32, ["s_l2048"]),
+        (2560, 16, ["s_l2560"]),
+    ]

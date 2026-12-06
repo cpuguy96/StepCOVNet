@@ -1738,13 +1738,14 @@ def _resolve_stage2_batch_size(
     """Choose Stage-2 max batch size (`0` = auto `32` on >=7.5 GiB CUDA when large)."""
     if int(stage2_batch_size) > 0:
         return max(1, int(stage2_batch_size))
+    dev_obj = runtime.resolve_device(device) if isinstance(device, str) else device
     if (
-        getattr(device, "type", None) == "cuda"
+        getattr(dev_obj, "type", None) == "cuda"
         and torch.cuda.is_available()
         and n_total_flat >= 24
     ):
         try:
-            _free_b, total_bytes = torch.cuda.mem_get_info(device)
+            _free_b, total_bytes = torch.cuda.mem_get_info(dev_obj)
             if float(total_bytes) / float(1024**3) >= 7.5:
                 return 32
         except RuntimeError:
@@ -1752,97 +1753,80 @@ def _resolve_stage2_batch_size(
     return 16
 
 
+type _Phase2Item = tuple[
+    E2eSongGroup,
+    dict[str, beat_tracking.BeatGrid],
+    dict[str, list[np.ndarray]],
+]
+
+
 def _group_phase2_superbatches(
-    sorted_phase2: collections.abc.Sequence[
-        tuple[
-            E2eSongGroup,
-            dict[str, beat_tracking.BeatGrid],
-            dict[str, list[np.ndarray]],
-        ]
-    ],
+    sorted_phase2: collections.abc.Sequence[_Phase2Item],
     *,
     modes: collections.abc.Sequence[str],
     n_seeds: int,
     stage2_batch_size: int,
     device: Any,
-) -> list[
-    tuple[
-        int,
-        int,
-        list[
-            tuple[
-                E2eSongGroup,
-                dict[str, beat_tracking.BeatGrid],
-                dict[str, list[np.ndarray]],
-            ]
-        ],
-    ]
-]:
-    """Pack consecutive same-bucket songs into Stage-2 super-batches (up to ``bucket_cap``)."""
+) -> list[tuple[int, int, list[_Phase2Item]]]:
+    """Pack same-bucket songs into tight Stage-2 super-batches using Best-Fit Decreasing."""
     n_total_flat = sum(
         len(s.charts) * len(modes) * n_seeds for s, _g, _o in sorted_phase2
     )
     base_bs = _resolve_stage2_batch_size(stage2_batch_size, device, n_total_flat)
-    groups: list[
-        tuple[
-            int,
-            int,
-            list[
-                tuple[
-                    E2eSongGroup,
-                    dict[str, beat_tracking.BeatGrid],
-                    dict[str, list[np.ndarray]],
-                ]
-            ],
-        ]
-    ] = []
-    cur_bucket = -1
-    cur_cap = base_bs
-    cur_flat = 0
-    cur_items: list[
-        tuple[
-            E2eSongGroup,
-            dict[str, beat_tracking.BeatGrid],
-            dict[str, list[np.ndarray]],
-        ]
-    ] = []
 
-    def _flush() -> None:
-        nonlocal cur_bucket, cur_flat, cur_items
-        if cur_items:
-            groups.append((cur_bucket, cur_cap, cur_items))
-            cur_items = []
-            cur_flat = 0
-            cur_bucket = -1
-
-    for item in sorted_phase2:
+    # Partition by (bucket_len, bucket_cap) preserving bucket_len ascending order.
+    by_bucket: dict[tuple[int, int], list[tuple[int, int, _Phase2Item]]] = (
+        collections.defaultdict(list)
+    )
+    for orig_idx, item in enumerate(sorted_phase2):
         song, _grids, onsets = item
-        bucket_len, _max_o, _sk = _song_stage2_sort_key(song, onsets)
+        bucket_len, max_onsets, _sk = _song_stage2_sort_key(song, onsets)
         bucket_cap = (
-            min(base_bs, 16)
+            min(base_bs, 32 if bucket_len <= 2048 else 16)
             if (int(stage2_batch_size) <= 0 and bucket_len >= 2048)
             else base_bs
         )
-        song_flat = len(song.charts) * len(modes) * n_seeds
-        if song_flat == 0 or song_flat > bucket_cap:
-            _flush()
+        by_bucket[(bucket_len, bucket_cap)].append((orig_idx, max_onsets, item))
+
+    groups: list[tuple[int, int, list[_Phase2Item]]] = []
+    for bucket_len, bucket_cap in sorted(by_bucket.keys()):
+        entries = by_bucket[(bucket_len, bucket_cap)]
+        oversize: list[tuple[int, _Phase2Item]] = []
+        packable: list[tuple[int, int, int, _Phase2Item]] = []
+        for orig_idx, max_onsets, item in entries:
+            song_flat = len(item[0].charts) * len(modes) * n_seeds
+            if song_flat == 0 or song_flat > bucket_cap:
+                oversize.append((orig_idx, item))
+            else:
+                packable.append((song_flat, orig_idx, max_onsets, item))
+
+        # Best-Fit Decreasing by chart count packs non-adjacent small songs into full bins.
+        packable.sort(key=lambda t: (-t[0], t[2], t[1]))
+        bins: list[tuple[int, list[tuple[int, int, _Phase2Item]]]] = []
+        for song_flat, orig_idx, max_onsets, item in packable:
+            best_bin_idx = -1
+            best_slack = bucket_cap + 1
+            for b_idx, (cur_flat, _items) in enumerate(bins):
+                slack = bucket_cap - (cur_flat + song_flat)
+                if 0 <= slack < best_slack:
+                    best_slack = slack
+                    best_bin_idx = b_idx
+                    if slack == 0:
+                        break
+            if best_bin_idx >= 0:
+                prev_flat, bin_items = bins[best_bin_idx]
+                bin_items.append((max_onsets, orig_idx, item))
+                bins[best_bin_idx] = (prev_flat + song_flat, bin_items)
+            else:
+                bins.append((song_flat, [(max_onsets, orig_idx, item)]))
+
+        # Largest bins first so warm-B runner capture happens at max batch utilization.
+        bins.sort(key=lambda b: (-b[0], min(t[0] for t in b[1])))
+        for _cur_flat, bin_items in bins:
+            bin_items.sort(key=lambda t: (t[0], t[1]))
+            groups.append((bucket_len, bucket_cap, [t[2] for t in bin_items]))
+        for _orig_idx, item in oversize:
             groups.append((bucket_len, bucket_cap, [item]))
-            continue
-        if (
-            cur_items
-            and cur_bucket == bucket_len
-            and cur_cap == bucket_cap
-            and (cur_flat + song_flat) <= bucket_cap
-        ):
-            cur_items.append(item)
-            cur_flat += song_flat
-        else:
-            _flush()
-            cur_bucket = bucket_len
-            cur_cap = bucket_cap
-            cur_flat = song_flat
-            cur_items = [item]
-    _flush()
     return groups
 
 
