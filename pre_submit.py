@@ -136,9 +136,21 @@ def _has_module(python: Path, module_name: str) -> bool:
     return completed.returncode == 0
 
 
-def _build_step_env(*, for_tests: bool, allow_gpu: bool) -> dict[str, str]:
+def _build_step_env(
+    *, for_tests: bool, allow_gpu: bool, root: Path | None = None
+) -> dict[str, str]:
     """Build subprocess env mirroring GitHub Actions CPU CI unless GPU opted in."""
     env = os.environ.copy()
+    repo_root = root if root is not None else _repo_root()
+    prefix_entries = [str(repo_root / "src"), str(repo_root)]
+    existing_entries = [
+        entry for entry in env.get("PYTHONPATH", "").split(os.pathsep) if entry
+    ]
+    merged_entries: list[str] = []
+    for entry in [*prefix_entries, *existing_entries]:
+        if entry not in merged_entries:
+            merged_entries.append(entry)
+    env["PYTHONPATH"] = os.pathsep.join(merged_entries)
     if sys.platform != "win32":
         env["STEPCOVNET_WSL_GPU_ENV"] = "1"
         env["STEPCOVNET_IN_WSL"] = "1"
@@ -277,8 +289,12 @@ def main(argv: list[str] | None = None) -> None:
     root = _repo_root()
     os.chdir(root)
     python = Path(args.python) if args.python else _default_python(root)
-    base_env = _build_step_env(for_tests=False, allow_gpu=bool(args.allow_gpu))
-    test_env = _build_step_env(for_tests=True, allow_gpu=bool(args.allow_gpu))
+    base_env = _build_step_env(
+        for_tests=False, allow_gpu=bool(args.allow_gpu), root=root
+    )
+    test_env = _build_step_env(
+        for_tests=True, allow_gpu=bool(args.allow_gpu), root=root
+    )
 
     if not args.skip_test_diff_check:
         uncovered = find_code_changes_without_tests(

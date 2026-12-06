@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -124,9 +126,6 @@ class PreSubmitTest(unittest.TestCase):
             pre_submit.main([*base_argv, "--skip-test-diff-check"])
 
     def test_default_python_never_picks_exe_on_linux_and_build_step_env(self) -> None:
-        import os
-        import tempfile
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             win_py = root / "venv" / "Scripts" / "python.exe"
@@ -163,6 +162,44 @@ class PreSubmitTest(unittest.TestCase):
 
             with mock.patch.object(pre_submit.sys, "platform", "win32"):
                 self.assertEqual(pre_submit._default_python(root), win_py)
+
+    def test_build_step_env_prepends_worktree_src_to_pythonpath(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            expected_prefix = [str(root / "src"), str(root)]
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("PYTHONPATH", None)
+                env_base = pre_submit._build_step_env(
+                    for_tests=False, allow_gpu=False, root=root
+                )
+                env_tests = pre_submit._build_step_env(
+                    for_tests=True, allow_gpu=False, root=root
+                )
+            self.assertEqual(env_base["PYTHONPATH"], os.pathsep.join(expected_prefix))
+            self.assertEqual(env_tests["PYTHONPATH"], os.pathsep.join(expected_prefix))
+
+            existing = os.pathsep.join(
+                ["/other/checkout/src", str(root / "src"), "/extra/lib"]
+            )
+            with mock.patch.dict(os.environ, {"PYTHONPATH": existing}, clear=False):
+                env_merged = pre_submit._build_step_env(
+                    for_tests=False, allow_gpu=False, root=root
+                )
+            self.assertEqual(
+                env_merged["PYTHONPATH"].split(os.pathsep),
+                [str(root / "src"), str(root), "/other/checkout/src", "/extra/lib"],
+            )
+
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("PYTHONPATH", None)
+                env_default = pre_submit._build_step_env(
+                    for_tests=False, allow_gpu=False
+                )
+            self.assertEqual(
+                env_default["PYTHONPATH"].split(os.pathsep),
+                [str(REPO_ROOT / "src"), str(REPO_ROOT)],
+            )
 
     def test_targeted_tests_flags_and_missing_torch_guard(self) -> None:
         seen_cmds: list[list[str]] = []
