@@ -1,6 +1,6 @@
 # Profile: raw-audio-onset
 
-Fast CPU / local-GPU RSI loop for **end-to-end raw-audio beat tracking & onset decoding** (`src/stepcovnet/beat_tracking.py`, `src/stepcovnet/beat_this_model.py`, `scripts/eval_raw_audio_onset.py`) — zero Colab VM startup required, seconds per iteration.
+Fast CPU / local-GPU RSI loop for **end-to-end raw-audio beat tracking & onset decoding** (`src/stepcovnet/beat_tracking/`, `src/stepcovnet/beat_this_model.py`, `scripts/eval_raw_audio_onset.py`) — zero Colab VM startup required, seconds per iteration.
 
 ## Success criteria & pinned gates
 

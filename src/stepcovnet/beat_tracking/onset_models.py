@@ -1,0 +1,562 @@
+"""Stage-1 onset checkpoint loading, SSL/MERT prep, and slot-to-time decoding."""
+
+from __future__ import annotations
+
+import collections.abc
+import dataclasses
+import pathlib
+from typing import Any
+
+import numpy as np
+import torch
+
+from stepcovnet import pretrained, runtime, ssl_features
+from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
+from stepcovnet.ddcl import features as ddcl_features
+from stepcovnet.ddcl import spectral48
+from stepcovnet.itgpt import arch_families as itgpt_arch_families
+from stepcovnet.itgpt import constants as itgpt_constants
+from stepcovnet.itgpt import trainers as itgpt_trainers
+
+
+def is_itgpt_checkpoint(checkpoint_path: str | pathlib.Path) -> bool:
+    """Return True if ``checkpoint_path`` is a saved PyTorch ITGPT checkpoint.
+
+    Args:
+        checkpoint_path: Path to a ``.pt`` checkpoint file.
+
+    Returns:
+        True if the file exists and holds a serialized ITGPT placement config.
+    """
+    path = pathlib.Path(checkpoint_path)
+    if not path.is_file():
+        return False
+    try:
+        payload = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception:  # noqa: BLE001
+        return False
+    if not isinstance(payload, dict):
+        return False
+    model_cfg = payload.get("model_config")
+    return isinstance(model_cfg, dict) and (
+        "n_enc_layers" in model_cfg
+        or model_cfg.get("arch")
+        in (itgpt_constants.MODEL_ARCH_ITGPT, *itgpt_arch_families.SUPPORTED_ARCHES)
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class OnsetEnsembleModelWrapper:
+    """Weighted ensemble of loaded Stage-1 ITGPT onset placement models.
+
+    Attributes:
+        models: Tuple of loaded ITGPT onset placement models.
+        weights: Normalized positive ensemble weights summing to 1.0.
+    """
+
+    models: tuple[Any, ...]
+    weights: tuple[float, ...]
+
+
+def normalize_onset_weights(
+    n_models: int,
+    weights: collections.abc.Sequence[float] | None,
+) -> tuple[float, ...]:
+    """Validate and normalize Stage-1 onset ensemble weights to sum to 1.0.
+
+    Args:
+        n_models: Number of onset models in the ensemble.
+        weights: Optional sequence of non-negative weights matching ``n_models``.
+
+    Returns:
+        Normalized tuple of floats summing to 1.0.
+
+    Raises:
+        ValueError: If ``n_models < 1``, weight counts mismatch, any weight is
+            negative/non-finite, or the sum is non-positive.
+    """
+    if n_models < 1:
+        raise ValueError(f"Expected at least 1 onset model, got {n_models}")
+    if weights is None:
+        return tuple(1.0 / float(n_models) for _ in range(n_models))
+    if len(weights) != n_models:
+        raise ValueError(
+            f"onset_weights length ({len(weights)}) must match checkpoints ({n_models})"
+        )
+    vals = [float(w) for w in weights]
+    if any(w < 0.0 or not np.isfinite(w) for w in vals):
+        raise ValueError(f"onset_weights must be finite non-negative, got {vals!r}")
+    total = sum(vals)
+    if total <= 0.0:
+        raise ValueError(f"onset_weights must have positive sum, got {vals!r}")
+    return tuple(w / total for w in vals)
+
+
+def load_onset_model_auto(
+    checkpoint_path: str | pathlib.Path,
+    *,
+    device: str | torch.device | None = None,
+) -> Any:
+    """Load an ITGPT placement checkpoint for onset prediction.
+
+    Args:
+        checkpoint_path: Path to a ``.pt`` onset model checkpoint.
+        device: Optional target device.
+
+    Returns:
+        Loaded PyTorch onset model ready for inference.
+
+    Raises:
+        ValueError: If ``checkpoint_path`` is not an ITGPT placement checkpoint.
+    """
+    target = runtime.resolve_device(device)
+    if not beat_grid_mod.resolve_facade_hook(
+        "is_itgpt_checkpoint", is_itgpt_checkpoint
+    )(checkpoint_path):
+        raise ValueError(
+            "Expected an ITGPT placement checkpoint, got unsupported checkpoint: "
+            f"{checkpoint_path}"
+        )
+    return itgpt_trainers.load_placement_model(str(checkpoint_path), device=target)
+
+
+def load_onset_models_auto(
+    checkpoint_paths: (
+        str | pathlib.Path | collections.abc.Sequence[str | pathlib.Path]
+    ),
+    *,
+    weights: collections.abc.Sequence[float] | None = None,
+    device: str | torch.device | None = None,
+) -> Any:
+    """Load a single ITGPT onset checkpoint or a weighted Stage-1 ensemble.
+
+    Args:
+        checkpoint_paths: Checkpoint path or non-empty sequence of checkpoint paths.
+        weights: Optional non-negative ensemble weights matching
+            ``checkpoint_paths``.
+        device: Optional target compute device.
+
+    Returns:
+        Loaded single ITGPT placement model when given one path, or
+        :class:`OnsetEnsembleModelWrapper` when given two or more paths.
+
+    Raises:
+        ValueError: If ``checkpoint_paths`` is empty, ``weights`` are invalid,
+            or any path is not an ITGPT placement checkpoint.
+    """
+    if isinstance(checkpoint_paths, (str, pathlib.Path)):
+        normalize_onset_weights(1, weights)
+        return load_onset_model_auto(checkpoint_paths, device=device)
+    path_list = list(checkpoint_paths)
+    if not path_list:
+        raise ValueError("Expected at least one onset checkpoint path")
+    norm_weights = normalize_onset_weights(len(path_list), weights)
+    if len(path_list) == 1:
+        return load_onset_model_auto(path_list[0], device=device)
+    target = runtime.resolve_device(device)
+    models = tuple(load_onset_model_auto(p, device=target) for p in path_list)
+    return OnsetEnsembleModelWrapper(models=models, weights=norm_weights)
+
+
+SLOTS_8TH: frozenset[int] = frozenset({0, 24})
+
+
+SLOTS_16TH: frozenset[int] = frozenset(range(0, 48, 12))
+
+
+SLOTS_16TH_24TH: frozenset[int] = frozenset(
+    s for s in range(48) if s % 12 == 0 or s % 8 == 0
+)
+
+
+def decode_itgpt_slots_to_times(
+    probs: np.ndarray,
+    beat_grid: beat_grid_mod.BeatGrid,
+    *,
+    threshold: float = 0.5,
+    use_slot_centers: bool = True,
+    allowed_slots: collections.abc.Collection[int] | None = None,
+) -> np.ndarray:
+    """Decode ``(n_beats, n_slots)`` ITGPT probabilities to sorted onset times.
+
+    Args:
+        probs: Slot occupancy probabilities of shape ``(n_beats, n_slots)``.
+        beat_grid: :class:`BeatGrid` corresponding to ``probs``.
+        threshold: Probability cutoff for occupied slots.
+        use_slot_centers: If True (default), place each occupied slot at its
+            cell center ``(slot + 0.5) / n_slots`` (matching
+            :func:`stepcovnet.ddcl.slots.occupied_center_times`). If False,
+            place notes at exact StepMania grid edges ``slot / n_slots`` so
+            quarter/8th/16th/24th notes quantize cleanly without half-slot
+            rounding jitter.
+        allowed_slots: Optional subset of valid slot indices (e.g.
+            :data:`SLOTS_16TH_24TH`) to suppress noisy non-musical slots that
+            would otherwise trigger 192-row StepMania measure blocks.
+
+    Returns:
+        Sorted 1D float64 array of onset timestamps in seconds.
+
+    Raises:
+        ValueError: If ``probs`` is not 2D or exceeds ``beat_grid.n_beats``.
+    """
+    grid = np.asarray(probs, dtype=np.float64)
+    if grid.ndim != 2 or grid.shape[1] < 1:
+        raise ValueError(f"probs must be 2D (n_beats, n_slots), got {grid.shape}")
+    bt_full = beat_grid.beat_times_with_end
+    if grid.shape[0] > bt_full.size - 1:
+        raise ValueError(
+            f"probs has {grid.shape[0]} beats but beat_grid only has {bt_full.size - 1}"
+        )
+    n_slots = int(grid.shape[1])
+    if allowed_slots is not None:
+        allowed_set = {int(s) for s in allowed_slots if 0 <= int(s) < n_slots}
+        slot_mask = np.array([s in allowed_set for s in range(n_slots)], dtype=bool)
+        grid = np.where(slot_mask[None, :], grid, 0.0)
+    slot_offset = 0.5 if use_slot_centers else 0.0
+    times: list[float] = []
+    for beat_idx, slot_idx in np.argwhere(grid >= float(threshold)):
+        t0 = float(bt_full[int(beat_idx)])
+        t1 = float(bt_full[int(beat_idx) + 1])
+        frac = (float(slot_idx) + slot_offset) / float(n_slots)
+        times.append(t0 + frac * (t1 - t0))
+    if not times:
+        return np.zeros(0, dtype=np.float64)
+    return np.sort(np.asarray(times, dtype=np.float64))
+
+
+def load_or_extract_mert_for_audio(
+    audio_path: str,
+    *,
+    mert_layers: tuple[int, ...] = beat_grid_mod.DEFAULT_MERT_LAYERS,
+    mert_cache_suffix: str = beat_grid_mod.DEFAULT_MERT_CACHE_SUFFIX,
+    device: str = "cpu",
+    use_mert_cache: bool = True,
+    mert_cache_dir: str | pathlib.Path | None = None,
+) -> np.ndarray:
+    """Load sibling or audio-hash cached MERT features if present, else extract.
+
+    Args:
+        audio_path: Path to the source audio file.
+        mert_layers: Tuple of MERT transformer layer indices to extract/average.
+        mert_cache_suffix: Filename suffix for sibling ``.npy`` MERT caches.
+        device: Device string for MERT extraction when uncached.
+        use_mert_cache: Whether to read/write the shared audio-hash MERT cache.
+        mert_cache_dir: Optional override directory for the shared MERT cache.
+
+    Returns:
+        2-D float32 MERT feature array of shape ``(n_frames, hidden_dim)``.
+    """
+    sibling = pathlib.Path(audio_path).with_suffix(mert_cache_suffix)
+    if sibling.is_file():
+        return ddcl_features.load_mert_features(
+            audio_path, cache_suffix=mert_cache_suffix
+        )
+    cache_dir: str | pathlib.Path | None = None
+    if use_mert_cache:
+        cache_dir = (
+            mert_cache_dir
+            if mert_cache_dir is not None
+            else pretrained.get_default_mert_cache_dir()
+        )
+    return ssl_features.load_or_extract_ssl_features_cached(
+        audio_path,
+        cache_suffix=mert_cache_suffix,
+        cache_dir=cache_dir,
+        mert_layers=mert_layers,
+        device=device,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class DifficultyPreset:
+    """Target StepMania difficulty metadata and step density for pack generation.
+
+    Supports either fixed steps-per-beat (``target_density``) or BPM-adaptive
+    physical foot speed (``target_nps``, converted via ``target_nps * 60 / bpm``
+    and clamped to ``[min_density, max_density]``).
+
+    Attributes:
+        name: Standard StepMania difficulty name (e.g. ``"Beginner"`` .. ``"Challenge"``).
+        meter: StepMania numeric meter written into ``#NOTES``.
+        target_density: Fallback/reference average steps per beat for
+            density-conditioned ITGPT models.
+        target_nps: Optional target physical steps per second (NPS) used to
+            adapt steps-per-beat automatically across song tempos.
+        min_density: Lower clamp for BPM-adapted steps per beat.
+        max_density: Upper clamp for BPM-adapted steps per beat.
+        allowed_slots: Optional subset of valid 48-slot beat subdivisions
+            (e.g. :data:`SLOTS_8TH` for Beginner, :data:`SLOTS_16TH_24TH` for
+            Hard/Challenge).
+    """
+
+    name: str
+    meter: int
+    target_density: float
+    target_nps: float | None = None
+    min_density: float = 0.15
+    max_density: float = 3.5
+    allowed_slots: frozenset[int] | None = None
+
+    def __post_init__(self) -> None:
+        """Validate difficulty name, meter, and positive target densities.
+
+        Raises:
+            ValueError: If ``name`` is empty, ``meter < 1``,
+                ``target_density <= 0``, ``target_nps <= 0``, or density clamps
+                are invalid.
+        """
+        if not self.name.strip():
+            raise ValueError("DifficultyPreset.name must be non-empty")
+        if int(self.meter) < 1:
+            raise ValueError(f"DifficultyPreset.meter must be >= 1, got {self.meter}")
+        if not (float(self.target_density) > 0.0 and np.isfinite(self.target_density)):
+            raise ValueError(
+                f"DifficultyPreset.target_density must be positive finite, got {self.target_density}"
+            )
+        if self.target_nps is not None and not (
+            float(self.target_nps) > 0.0 and np.isfinite(self.target_nps)
+        ):
+            raise ValueError(
+                f"DifficultyPreset.target_nps must be positive finite, got {self.target_nps}"
+            )
+        if not (
+            float(self.min_density) > 0.0
+            and float(self.max_density) >= float(self.min_density)
+        ):
+            raise ValueError(
+                "DifficultyPreset density bounds must satisfy 0 < min_density <= max_density"
+            )
+
+    def resolve_target_density(self, bpm: float) -> float:
+        """Resolve effective steps-per-beat target for a given song ``bpm``.
+
+        Args:
+            bpm: Song tempo in beats per minute.
+
+        Returns:
+            Effective target average steps per beat.
+        """
+        if self.target_nps is not None and float(bpm) > 0.0 and np.isfinite(bpm):
+            raw_spb = float(self.target_nps) * 60.0 / float(bpm)
+            return float(np.clip(raw_spb, self.min_density, self.max_density))
+        return float(self.target_density)
+
+
+DEFAULT_DIFFICULTY_PACK: tuple[DifficultyPreset, ...] = (
+    DifficultyPreset(
+        name="Beginner",
+        meter=2,
+        target_density=0.28,
+        target_nps=0.60,
+        min_density=0.16,
+        max_density=0.50,
+        allowed_slots=SLOTS_8TH,
+    ),
+    DifficultyPreset(
+        name="Easy",
+        meter=4,
+        target_density=0.62,
+        target_nps=1.30,
+        min_density=0.35,
+        max_density=0.95,
+        allowed_slots=SLOTS_16TH,
+    ),
+    DifficultyPreset(
+        name="Medium",
+        meter=6,
+        target_density=0.98,
+        target_nps=2.10,
+        min_density=0.60,
+        max_density=1.50,
+        allowed_slots=SLOTS_16TH,
+    ),
+    DifficultyPreset(
+        name="Hard",
+        meter=9,
+        target_density=1.45,
+        target_nps=3.15,
+        min_density=0.90,
+        max_density=2.20,
+        allowed_slots=SLOTS_16TH_24TH,
+    ),
+    DifficultyPreset(
+        name="Challenge",
+        meter=11,
+        target_density=2.00,
+        target_nps=4.30,
+        min_density=1.30,
+        max_density=3.00,
+        allowed_slots=SLOTS_16TH_24TH,
+    ),
+)
+
+
+def single_needs_spectral48_transient(model: Any) -> bool:
+    """Return True if a single Stage-1 model uses 32-ch spectral48 transients."""
+    return (
+        bool(getattr(model, "use_transient_stream", False))
+        and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 32
+    )
+
+
+def needs_spectral48_transient(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an ensemble member) needs spectral48."""
+    if single_needs_spectral48_transient(itgpt_model):
+        return True
+    members = getattr(itgpt_model, "models", ())
+    if isinstance(members, collections.abc.Iterable) and not isinstance(
+        members, (str, bytes, dict)
+    ):
+        return any(single_needs_spectral48_transient(m) for m in members)
+    return False
+
+
+def extract_optional_spectral48(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
+) -> np.ndarray | None:
+    """Compute beat-synced 32-ch spectral48 features iff ``itgpt_model`` requires them."""
+    if not beat_grid_mod.resolve_facade_hook(
+        "_needs_spectral48_transient", needs_spectral48_transient
+    )(itgpt_model):
+        return None
+    fn = spectral48.compute_beat_synced_spectral48_features
+    if (
+        getattr(fn, "__module__", "") == spectral48.__name__
+        and pathlib.Path(audio_path).is_file()
+    ):
+        y, actual_sr = beat_grid_mod.load_mono_audio_cached(
+            audio_path, sr=spectral48.SPECTRAL48_SR
+        )
+        return fn(
+            audio_path,
+            grid.beat_times_with_end,
+            sr=int(actual_sr),
+            y=y,
+            device=device,
+        ).astype(np.float32)
+    return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
+
+
+def resolve_member_mert_suffix(model: Any, default_suffix: str) -> str:
+    """Return the SSL feature suffix requested by ``model``, else ``default_suffix``.
+
+    Args:
+        model: Loaded onset placement model object.
+        default_suffix: Fallback SSL cache suffix when ``model`` omits it.
+
+    Returns:
+        Resolved cache filename suffix string.
+    """
+    raw = getattr(model, "mert_cache_suffix", None)
+    text = str(raw).strip() if raw is not None else ""
+    return text or default_suffix
+
+
+def prepare_beat_ssl_for_onset_model(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    mert_layers: tuple[int, ...],
+    mert_cache_suffix: str,
+    device: str,
+    use_mert_cache: bool,
+) -> tuple[np.ndarray, dict[int, np.ndarray], dict[tuple[str, int], np.ndarray]]:
+    """Load/extract each unique SSL backbone suffix once and beat-sync per ``n_frames``.
+
+    Args:
+        audio_path: Path to the source audio file.
+        grid: Estimated song :class:`BeatGrid`.
+        itgpt_model: Loaded placement model or :class:`OnsetEnsembleModelWrapper`.
+        mert_layers: MERT transformer layer indices for fallback MERT extraction.
+        mert_cache_suffix: Default SSL cache suffix.
+        device: Compute device string for on-demand SSL extraction.
+        use_mert_cache: Whether to read/write the shared SHA-256 disk cache.
+
+    Returns:
+        Tuple ``(primary_beat_features, by_n_frames, by_suffix_and_n_frames)``.
+    """
+    members = (
+        list(itgpt_model.models)
+        if isinstance(itgpt_model, OnsetEnsembleModelWrapper) and itgpt_model.models
+        else [itgpt_model]
+    )
+    pair_order: list[tuple[str, int]] = []
+    seen_pairs: set[tuple[str, int]] = set()
+    for m in members:
+        sfx = resolve_member_mert_suffix(m, mert_cache_suffix)
+        nf = int(getattr(m, "n_frames_per_beat", 24))
+        pair = (sfx, nf)
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            pair_order.append(pair)
+
+    raw_by_suffix: dict[str, np.ndarray] = {}
+    by_suffix_nf: dict[tuple[str, int], np.ndarray] = {}
+    primary_suffix = pair_order[0][0]
+    by_nf_primary: dict[int, np.ndarray] = {}
+    for sfx, nf in pair_order:
+        if sfx not in raw_by_suffix:
+            raw_by_suffix[sfx] = beat_grid_mod.resolve_facade_hook(
+                "_load_or_extract_mert_for_audio", load_or_extract_mert_for_audio
+            )(
+                audio_path,
+                mert_layers=mert_layers,
+                mert_cache_suffix=sfx,
+                device=device,
+                use_mert_cache=use_mert_cache,
+            )
+        beat_arr = ddcl_features.beats_to_mert_tensor(
+            raw_by_suffix[sfx], grid.beat_times_with_end, n_frames=nf
+        ).astype(np.float32)
+        by_suffix_nf[(sfx, nf)] = beat_arr
+        if sfx == primary_suffix:
+            by_nf_primary[nf] = beat_arr
+    return by_suffix_nf[pair_order[0]], by_nf_primary, by_suffix_nf
+
+
+def prepare_beat_mert_for_onset_model(
+    mert_100hz: np.ndarray,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+) -> tuple[np.ndarray, dict[int, np.ndarray]]:
+    """Build primary beat MERT tensor and a per-``n_frames`` cache once."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper) and itgpt_model.models:
+        frame_counts = [
+            int(getattr(m, "n_frames_per_beat", 24)) for m in itgpt_model.models
+        ]
+    else:
+        frame_counts = [int(getattr(itgpt_model, "n_frames_per_beat", 24))]
+    by_nf: dict[int, np.ndarray] = {}
+    for nf in frame_counts:
+        if nf not in by_nf:
+            by_nf[nf] = ddcl_features.beats_to_mert_tensor(
+                mert_100hz, grid.beat_times_with_end, n_frames=nf
+            ).astype(np.float32)
+    return by_nf[frame_counts[0]], by_nf
+
+
+__all__ = [
+    "is_itgpt_checkpoint",
+    "OnsetEnsembleModelWrapper",
+    "normalize_onset_weights",
+    "load_onset_model_auto",
+    "load_onset_models_auto",
+    "SLOTS_8TH",
+    "SLOTS_16TH",
+    "SLOTS_16TH_24TH",
+    "decode_itgpt_slots_to_times",
+    "load_or_extract_mert_for_audio",
+    "DifficultyPreset",
+    "DEFAULT_DIFFICULTY_PACK",
+    "single_needs_spectral48_transient",
+    "needs_spectral48_transient",
+    "extract_optional_spectral48",
+    "resolve_member_mert_suffix",
+    "prepare_beat_ssl_for_onset_model",
+    "prepare_beat_mert_for_onset_model",
+]

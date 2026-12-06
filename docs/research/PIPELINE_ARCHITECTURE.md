@@ -71,7 +71,7 @@ audio (+ oracle simfile during training prep)
 | Sub-stage | Role | Implementation |
 | --------- | ---- | -------------- |
 | **Raw pack ingestion** | Pure-Python MSD/SSC/SM parse, slug normalization, timing conversion, hold validation, stratified manifests | `src/stepcovnet/dataset_prep/` (`simfile_parser.py`, `training_index.py`, `training_loader.py`) |
-| **Beat grid extraction** | 50 Hz neural `Beat This!` (`foscarin2024beatthis`) with octave-folded lattice regularization, Beat-0 preservation, per-section attack snapping, bar-phase alignment, and offline `librosa` fallback | `src/stepcovnet/beat_this_model.py`, `src/stepcovnet/beat_tracking.py` |
+| **Beat grid extraction** | 50 Hz neural `Beat This!` (`foscarin2024beatthis`) with octave-folded lattice regularization, Beat-0 preservation, per-section attack snapping, bar-phase alignment, and offline `librosa` fallback | `src/stepcovnet/beat_this_model.py`, `src/stepcovnet/beat_tracking/__init__.py` |
 | **Feature extraction** | Cached multi-layer `MERT-v1-330M` embeddings (e.g. layers `(2, 6, 10, 16)`), `Beat This!` 50 Hz activations, and log-mel spectrograms | `src/stepcovnet/ssl_features.py`, `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
 
 **Ablation rule:** When comparing PRE feature sets (scratch log-mel vs single-layer MERT vs multi-layer MERT + beat activations) or beat trackers (`oracle` vs `beat_this_raw` vs `beat_this_reg` vs `beat_this_full` vs `librosa`), keep downstream MODEL heads, POST decoding, and METRICS fixed.
@@ -137,7 +137,7 @@ All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies,
 | Stage | Module(s) | Key scripts |
 | ----- | --------- | ----------- |
 | **PRE (packs & manifests)** | `src/stepcovnet/dataset_prep/*`, `src/stepcovnet/pairing.py` | `scripts/preprocess_dataset.py`, `scripts/build_training_index.py`, `scripts/build_training_index_standard.py`, `scripts/build_training_index_subset.py` |
-| **PRE (beats & features)** | `src/stepcovnet/beat_this_model.py`, `beat_tracking.py`, `ssl_features.py`, `mel_onset.py` | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
+| **PRE (beats & features)** | `src/stepcovnet/beat_this_model.py`, `beat_tracking/`, `ssl_features.py`, `mel_onset.py` | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
 | **MODEL Stage 1** | `src/stepcovnet/itgpt/*`, `src/stepcovnet/ddcl/*`, `src/stepcovnet/ddc/*` | `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` |
 | **MODEL Stage 2** | `src/stepcovnet/selection/*` | `scripts/train_selection.py` |
 | **POST (inference)** | `src/stepcovnet/generator.py`, `selection/hold_state.py`, `selection/playability.py` | `scripts/generate.py`, `scripts/generate_ui.py` |

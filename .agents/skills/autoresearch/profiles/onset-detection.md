@@ -26,7 +26,7 @@ Orient on the live Stage-1 champion in [EXPERIMENT_LOG.md](../../../../docs/rese
 1. **Fast screen & fine-tuning:** Run from scratch or fine-tune via `--init_weights` against the active benchmark split. Require `f1_at_05 > champion + 0.0020` (`+0.20 pp`) OR a clear error-slice win with lower total errors and all 4 guardrails green, backed by 2-seed confirmation (or paired wins on majority of val songs) plus intra-trajectory mode-connected Model Soup.
 2. **Full-corpus transfer & Raw-Audio E2E Gate (`AllPAD 94v` = `45v + 49v`):**
    - Validate confirmed winners across the full active `AllPAD` target splits.
-   - Before crowning a champion or closing an `onset-detection` campaign, run timestamp-matched `scripts/eval_raw_audio_onset.py` (`beat_this_full` vs `oracle`) across **both** validation splits (`45v` and `49v`) — never rely on single-split checks alone. Route `> 3 pp` per-song grid/octave gaps to `src/stepcovnet/beat_tracking.py` ([raw-audio-onset](raw-audio-onset.md)).
+   - Before crowning a champion or closing an `onset-detection` campaign, run timestamp-matched `scripts/eval_raw_audio_onset.py` (`beat_this_full` vs `oracle`) across **both** validation splits (`45v` and `49v`) — never rely on single-split checks alone. Route `> 3 pp` per-song grid/octave gaps to `src/stepcovnet/beat_tracking/` ([raw-audio-onset](raw-audio-onset.md)).
 
 ## High-EV Stage-1 levers
 
