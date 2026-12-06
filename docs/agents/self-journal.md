@@ -48,6 +48,10 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261206-07](journal/2026-12-06/JRN-20261206-07.md) | 2026-12-06 03:04:55 | convention | Escalate skill/rule eval difficulty and variety on every iteration to prevent regressions |
 | [JRN-20261206-06](journal/2026-12-06/JRN-20261206-06.md) | 2026-12-06 02:59:09 | mistake | Switch file-size guard to soft hints with reduction playbook and enforce 100% RED→GREEN skill/rule evals |
 | [JRN-20261206-05](journal/2026-12-06/JRN-20261206-05.md) | 2026-12-06 02:49:07 | convention | Enforce right-sized Python modules via downward-only file-size ratchet |
+| [JRN-20261206-04](journal/2026-12-06/JRN-20261206-04.md) | 2026-12-06 02:43:52 | convention | Proactively drive both training and inference toward hardware ceilings for faster RSI |
+| [JRN-20261206-03](journal/2026-12-06/JRN-20261206-03.md) | 2026-12-06 02:13:46 | mistake | Instrument `src/` with durable telemetry first instead of throwaway probes |
+| [JRN-20261206-02](journal/2026-12-06/JRN-20261206-02.md) | 2026-12-06 01:51:26 | mistake | Audit per-song E2E stage rates and fix WDDM VRAM spillover instead of rationalizing totals |
+| [JRN-20261206-01](journal/2026-12-06/JRN-20261206-01.md) | 2026-12-06 00:31:59 | mistake | Ban perf-denominator gaming on E2E `[PERF WARNING]`s and batch Stage-2 modes/seeds |
 | [JRN-20261205-12](journal/2026-12-05/JRN-20261205-12.md) | 2026-12-05 22:17:37 | mistake | Enforce atomic sliced commits in `git-and-ci` rule instead of bundling unrelated work |
 | [JRN-20261205-11](journal/2026-12-05/JRN-20261205-11.md) | 2026-12-05 21:59:39 | mistake | Ban hardcoded `EXP`/`NOTE`/`JRN` IDs in rules & skills (enforced in CI) |
 | [JRN-20261205-10](journal/2026-12-05/JRN-20261205-10.md) | 2026-12-05 18:30:04 | convention | Replace static-threshold complacency with dynamic performance ratchet |
@@ -60,8 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261205-03](journal/2026-12-05/JRN-20261205-03.md) | 2026-12-05 17:07:35 | mistake | Persist 0-CU Colab 503 provisioning retries & always schedule real timers |
 | [JRN-20261205-02](journal/2026-12-05/JRN-20261205-02.md) | 2026-12-05 15:30:12 | convention | Generalize proactive command-log warning and anomaly triage into `model_decision` rule |
 | [JRN-20261205-01](journal/2026-12-05/JRN-20261205-01.md) | 2026-12-05 15:10:28 | mistake | Act proactively on `google-colab-cli` version update banners |
-| [JRN-20261204-05](journal/2026-12-04/JRN-20261204-05.md) | 2026-12-04 22:27:28 | skill-gap | Enforce Stage-2 free-run jack/dist ceiling, `freerun_cache_mode` parity triage, and `.sm` handoff playability gate |
-| [JRN-20261204-04](journal/2026-12-04/JRN-20261204-04.md) | 2026-12-04 15:18:46 | skill-gap | Enforce cross-stage accelerator hot-path parity, Stage-2 TPU clip+eager-opt fix, and `[PERF WARNING]` perf-audit gate |
-| [JRN-20261204-03](journal/2026-12-04/JRN-20261204-03.md) | 2026-12-04 12:32:01 | skill-gap | Gate autoresearch on full-corpus timestamp-matched E2E raw-audio outlier audits (`45v + 49v`) |
-| [JRN-20261204-02](journal/2026-12-04/JRN-20261204-02.md) | 2026-12-04 11:40:15 | fix | Surface CI durations, slow local tests, and green-run action warnings; upgrade workflow actions to Node 24 |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

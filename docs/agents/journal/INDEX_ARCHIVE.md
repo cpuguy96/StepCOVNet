@@ -1,11 +1,15 @@
 # Agent self-journal archive
 
-Historical index of **93** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **97** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261204-05](2026-12-04/JRN-20261204-05.md) | 2026-12-04 22:27:28 | skill-gap | Enforce Stage-2 free-run jack/dist ceiling, `freerun_cache_mode` parity triage, and `.sm` handoff playability gate |
+| [JRN-20261204-04](2026-12-04/JRN-20261204-04.md) | 2026-12-04 15:18:46 | skill-gap | Enforce cross-stage accelerator hot-path parity, Stage-2 TPU clip+eager-opt fix, and `[PERF WARNING]` perf-audit gate |
+| [JRN-20261204-03](2026-12-04/JRN-20261204-03.md) | 2026-12-04 12:32:01 | skill-gap | Gate autoresearch on full-corpus timestamp-matched E2E raw-audio outlier audits (`45v + 49v`) |
+| [JRN-20261204-02](2026-12-04/JRN-20261204-02.md) | 2026-12-04 11:40:15 | fix | Surface CI durations, slow local tests, and green-run action warnings; upgrade workflow actions to Node 24 |
 | [JRN-20261204-01](2026-12-04/JRN-20261204-01.md) | 2026-12-04 00:12:10 | fix | Gate live audit_agent_brain in CI, tighten hot-log cap to 25 KB, and block inline/flat log drift |
 | [JRN-20261203-07](2026-12-03/JRN-20261203-07.md) | 2026-12-03 18:24:55 | convention | Generalize accelerator routing by workload properties & `audit_train_log_perf` feedback |
 | [JRN-20261203-06](2026-12-03/JRN-20261203-06.md) | 2026-12-03 17:08:15 | fix | Automate swarm token-burn auditing (`scripts/audit_swarm_burn.py`) & context-rotation RSI |

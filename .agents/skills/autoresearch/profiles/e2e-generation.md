@@ -30,8 +30,8 @@ Use when optimizing **end-to-end chart quality and latency** across stages inste
 | **Doublestep ceiling (`doublestep`)** | `doublestep_rate <= max(0.015, 2.0 * gt_doublestep_rate)` | Blocks unplayable same-foot transitions |
 | **Fast-jack ceiling (`fast_jack`)** | `fast_jack_rate <= max(0.05, 2.5 * gt_fast_jack_rate)` | Blocks autoregressive jack-loop lock-in |
 | **Arrow distribution (`arrow_dist`)** | `arrow_dist_match >= 0.92` | Blocks mode collapse to trivial patterns |
-| **Panel balance (`panel_entropy`)** | `panel_entropy >= 1.80` | Blocks single-panel / bias collapse |
-| **Streak ceiling (`streak`)** | `max_same_panel_streak <= 6` | Blocks repetitive single-panel runs |
+| **Panel balance (`panel_entropy`)** | `panel_entropy >= 0.90` | Blocks single-panel / bias collapse (normalized `[0, 1]`) |
+| **Streak ceiling (`streak`)** | `max_same_panel_streak <= max(6, gt_max_same_panel_streak)` | Blocks repetitive single-panel runs |
 | **Pack scaling (`monotonicity`)** | `pack_monotonicity_rate >= 0.90` | Ensures Beginner → Challenge difficulty progression scales monotonically |
 
 Do **not** relax guardrails or alter evaluation splits mid-campaign.

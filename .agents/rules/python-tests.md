@@ -8,7 +8,7 @@ trigger: glob
 
 When you add or modify code under `src/`, `scripts/`, or `tests/`:
 
-1. **Update tests** in `tests/` (one test module per source module: `stepcovnet/foo.py` -> `tests/foo_test.py`; `scripts/bar.py` -> `tests/bar_test.py` when the script rule below applies).
+1. **Update tests** in `tests/` (one test file per module: `stepcovnet/foo.py` -> `tests/foo_test.py`; `scripts/bar.py` -> `tests/bar_test.py` per script rule below). When splitting a monolith into a package (`stepcovnet/<pkg>/<subpkg>/<mod>.py`), immediately mirror its layout (`tests/<pkg>/<subpkg>/<mod>_test.py`) in the same change with direct per-submodule tests for newly isolated branches — never lump submodules into 1–2 flat files or defer per-submodule tests to later.
 2. **Delta coverage** — aim for **100%** of changed/new code via **public API** tests; high 90s only as last resort. Do not test private helpers solely for coverage.
 3. **Lint & type checks:** Run Ruff, pydoclint, and pyright per [python-style.md](python-style.md) (`pyproject.toml` — import order, Google docstrings, pathlib, types).
 4. **Verify** from repo root using the project venv (see [python-env.md](python-env.md)) with fast targeted runs (`--no-cov -q`) during iteration, reserving full `pre_submit.py --skip-install --skip-nbmake --no-cov` (or `--cov`) for final parity checks:
@@ -35,13 +35,10 @@ Agents: do **not** skip script tests for “ops helpers” when they match the f
 
 ## Test patterns
 
-**Mocks:** `from unittest import mock`.
-
-- **Stand-in objects:** prefer a **real minimal instance** (small class with only the fields the code touches) when no behavior needs stubbing. Otherwise use `mock.create_autospec(SpecClass, instance=True)` — pass a **live instance** (`create_autospec(_Model(), instance=True)`) when attributes must keep real values (e.g. `stop_training: bool`). Avoid bare `mock.MagicMock()`.
-- **`patch.object` / `@patch`:** pass `autospec=True` when replacing callables (functions, methods, bound hooks). Patch where imported, not dotted strings.
-- **Skip `autospec`** only when replacing a module attribute with a plain value (`sys.argv`, env constants, `Path` flags) or when `create=True` adds a non-existent attribute (e.g. `sys.frozen`).
-- **`patch.dict`:** no autospec (not applicable).
-- **Opaque third-party handles** (torch models, Tk events): `create_autospec` when a real type is available; otherwise `mock.Mock(spec=[...])` or `SimpleNamespace` for attribute bags.
+- **Mocks:** `from unittest import mock`.
+- **Stand-ins:** prefer a real minimal instance for simple field bags; else `mock.create_autospec(SpecClass, instance=True)` (pass a live instance when attrs keep real values like `stop_training`). Avoid bare `mock.MagicMock()`.
+- **`patch.object` / `@patch`:** pass `autospec=True` for callables; patch where imported, not dotted strings. Skip `autospec` only for plain-value attrs (`sys.argv`, env, `Path` flags) or `create=True` on missing attrs (`sys.frozen`). `patch.dict`: no autospec.
+- **Opaque handles** (torch models, Tk events): `create_autospec` when typed, else `mock.Mock(spec=[...])` or `SimpleNamespace`.
 
 **Schedules and knobs:** test that the knob **changes behavior**, not just that its schedule computes the right number. A ramp helper covered only by arithmetic assertions can be green while the value it produces is ignored at run time.
 
