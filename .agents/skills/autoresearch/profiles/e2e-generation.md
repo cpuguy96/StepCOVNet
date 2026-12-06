@@ -121,7 +121,7 @@ Follow the shared swarm protocol in [SKILL.md § Swarm mode](../SKILL.md#swarm-m
 
 ## Keep / Discard git discipline (Tier C)
 
-1. **Before GPU or full-Corpus E2E runs on Tier-C edits:** run targeted `pytest` (including `tests/e2e_eval_test.py`, `tests/scripts/e2e_scoreboard_test.py`, `tests/generator_test.py`) + `python pre_submit.py --fast` inside the isolated worktree (`scripts/colab_worktree.sh create <idea>`).
+1. **Before GPU or full-Corpus E2E runs on Tier-C edits:** run targeted `pytest` (including `tests/e2e_eval_test.py`, `tests/tools/e2e_scoreboard_test.py`, `tests/generator_test.py`) + `python pre_submit.py --fast` inside the isolated worktree (`scripts/colab_worktree.sh create <idea>`).
 2. **Keep (Tier-2 E2E promoted):** cherry-pick/merge onto `master`, verify tests + `pre_submit.py --fast`, prepend `EXP-…` (**promoted**) to [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md), and delete the worktree (`bash scripts/colab_worktree.sh remove <idea> --delete-branch`).
 3. **Discard:** log `EXP-…` (**rejected**) with exact `e2e_score` / guardrail / attribution delta and delete the worktree + branch.
 

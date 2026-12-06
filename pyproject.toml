@@ -87,7 +87,7 @@ markers = [
 # Coverage Configuration
 [tool.coverage.run]
 source_pkgs = ["stepcovnet"]
-source_dirs = ["scripts"]
+source_dirs = ["scripts", "tools"]
 relative_files = true
 branch = true
 omit = ["*/__pycache__/*"]
@@ -102,10 +102,10 @@ exclude_lines = [
     "if TYPE_CHECKING:",
 ]
 
-# Type checkers: resolve script imports from tests (e.g. import generate_ui → scripts/generate_ui.py)
+# Type checkers: resolve script imports from tests
 [tool.pyright]
 pythonVersion = "3.13"
-include = ["src/stepcovnet", "scripts"]
+include = ["src/stepcovnet", "scripts", "tools"]
 extraPaths = ["scripts", "src"]
 typeCheckingMode = "basic"
 reportMissingImports = true
@@ -144,7 +144,7 @@ ignore = [
 quote-style = "double"
 
 [tool.ruff.lint.isort]
-known-first-party = ["stepcovnet"]
+known-first-party = ["stepcovnet", "tools"]
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/*.py" = ["E402"]

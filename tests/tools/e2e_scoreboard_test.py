@@ -4,8 +4,8 @@ import tempfile
 
 import pytest
 
-from scripts import e2e_scoreboard as e2e_sb_script
 from stepcovnet import e2e_eval, e2e_scoreboard
+from tools import e2e_scoreboard as e2e_sb_script
 
 
 def _write_e2e_report(

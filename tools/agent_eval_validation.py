@@ -5,14 +5,9 @@ from __future__ import annotations
 import json
 import pathlib
 import re
-import sys
 from typing import Any
 
-_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-
-from scripts import _common  # noqa: E402
+from tools import common
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 RULES_DIR = REPO / ".agents" / "rules"
@@ -20,9 +15,9 @@ RULE_EVALS_DIR = RULES_DIR / "evals"
 SKILLS_DIR = REPO / ".agents" / "skills"
 SCHEMA_VERSION = 1
 
-FRONTMATTER_RE = _common.FRONTMATTER_RE
+FRONTMATTER_RE = common.FRONTMATTER_RE
 FENCED_CODE_RE = re.compile(r"```(?:[^\n]*)\n(.*?)```", re.DOTALL)
-_parse_frontmatter = _common.parse_frontmatter
+_parse_frontmatter = common.parse_frontmatter
 
 
 def load_live_catalog(

@@ -664,7 +664,7 @@ class PerfPr35Test(unittest.TestCase):
             )
 
     def test_audit_train_log_perf_flags_ep1_val_and_gpu_stalls(self) -> None:
-        from scripts import audit_train_log_perf
+        from tools import audit_train_log_perf
 
         with tempfile.TemporaryDirectory() as tmp:
             log_path = pathlib.Path(tmp) / "train.log"

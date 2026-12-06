@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from scripts import itgpt_scoreboard
+from tools import itgpt_scoreboard
 
 
 class ItgptScoreboardScriptTest(unittest.TestCase):

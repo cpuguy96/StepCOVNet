@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import pathlib
 import subprocess
 import sys
 import time
 from collections.abc import Sequence
-from pathlib import Path
 
 DEFAULT_WARN_TEST_SECONDS = 60.0
 _XDIST_BYTES_PER_WORKER = int(2.5 * 1024**3)
@@ -43,27 +43,27 @@ def _resolve_xdist_workers() -> str:
     return "auto"
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parent
+def _repo_root() -> pathlib.Path:
+    return pathlib.Path(__file__).resolve().parent
 
 
 def find_code_changes_without_tests(changed_paths: Sequence[str]) -> list[str]:
-    """Return ``src/`` or ``scripts/`` Python paths when no ``tests/`` file changed.
+    """Return ``src/``, ``scripts/``, or ``tools/`` Python paths when no ``tests/`` file changed.
 
     Args:
         changed_paths: Repo-relative modified or untracked paths.
 
     Returns:
-        Sorted list of changed Python files under ``src/`` or ``scripts/`` when
-        no ``.py`` file under ``tests/`` was changed alongside them; otherwise
-        an empty list.
+        Sorted list of changed Python files under ``src/``, ``scripts/``, or
+        ``tools/`` when no ``.py`` file under ``tests/`` was changed alongside
+        them; otherwise an empty list.
     """
     normalized = [path.replace("\\", "/").lstrip("./") for path in changed_paths]
     code_paths = sorted(
         {
             path
             for path in normalized
-            if path.endswith(".py") and path.startswith(("src/", "scripts/"))
+            if path.endswith(".py") and path.startswith(("src/", "scripts/", "tools/"))
         }
     )
     if not code_paths:
@@ -74,7 +74,7 @@ def find_code_changes_without_tests(changed_paths: Sequence[str]) -> list[str]:
     return [] if has_test_change else code_paths
 
 
-def git_changed_paths(root: Path, *, diff_base: str | None = None) -> list[str]:
+def git_changed_paths(root: pathlib.Path, *, diff_base: str | None = None) -> list[str]:
     """Collect modified, added, renamed, and untracked paths via ``git``.
 
     Args:
@@ -129,7 +129,7 @@ def git_changed_paths(root: Path, *, diff_base: str | None = None) -> list[str]:
     return paths
 
 
-def _default_python(root: Path) -> Path:
+def _default_python(root: pathlib.Path) -> pathlib.Path:
     """Resolve the best local Python executable for the current host OS.
 
     On Windows, prefers ``venv/Scripts/python.exe``. On Linux/WSL/macOS, never
@@ -138,20 +138,20 @@ def _default_python(root: Path) -> Path:
     """
     if sys.platform == "win32":
         win_py = root / "venv" / "Scripts" / "python.exe"
-        return win_py if win_py.is_file() else Path(sys.executable)
+        return win_py if win_py.is_file() else pathlib.Path(sys.executable)
 
-    candidates: list[Path] = [root / "venv" / "bin" / "python"]
+    candidates: list[pathlib.Path] = [root / "venv" / "bin" / "python"]
     env_wsl = os.environ.get("STEPCOVNET_WSL_PYTHON", "").strip()
     if env_wsl:
-        candidates.append(Path(env_wsl))
-    candidates.append(Path.home() / "stepcovnet-venv-wsl" / "bin" / "python")
+        candidates.append(pathlib.Path(env_wsl))
+    candidates.append(pathlib.Path.home() / "stepcovnet-venv-wsl" / "bin" / "python")
     for candidate in candidates:
         if candidate.is_file():
             return candidate
-    return Path(sys.executable)
+    return pathlib.Path(sys.executable)
 
 
-def _has_module(python: Path, module_name: str) -> bool:
+def _has_module(python: pathlib.Path, module_name: str) -> bool:
     """Check whether ``module_name`` is importable in the target ``python``."""
     completed = subprocess.run(
         [
@@ -167,7 +167,7 @@ def _has_module(python: Path, module_name: str) -> bool:
 
 
 def _build_step_env(
-    *, for_tests: bool, allow_gpu: bool, root: Path | None = None
+    *, for_tests: bool, allow_gpu: bool, root: pathlib.Path | None = None
 ) -> dict[str, str]:
     """Build subprocess env mirroring GitHub Actions CPU CI unless GPU opted in."""
     env = os.environ.copy()
@@ -201,7 +201,7 @@ def _run_step(
     label: str,
     command: list[str],
     *,
-    cwd: Path,
+    cwd: pathlib.Path,
     env: dict[str, str] | None = None,
 ) -> None:
     print(f"=== {label} ===", flush=True)
@@ -304,7 +304,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--skip-test-diff-check",
         action="store_true",
-        help="Skip checking that src/ or scripts/ Python changes include tests/ changes.",
+        help="Skip checking that src/, scripts/, or tools/ Python changes include tests/ changes.",
     )
     parser.add_argument(
         "--warn-test-seconds",
@@ -323,7 +323,7 @@ def main(argv: list[str] | None = None) -> None:
 
     root = _repo_root()
     os.chdir(root)
-    python = Path(args.python) if args.python else _default_python(root)
+    python = pathlib.Path(args.python) if args.python else _default_python(root)
     base_env = _build_step_env(
         for_tests=False, allow_gpu=bool(args.allow_gpu), root=root
     )

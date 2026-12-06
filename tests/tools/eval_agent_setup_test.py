@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts import eval_agent_setup as eval_mod
+from tools import eval_agent_setup as eval_mod
 
 
 class LiveSuiteAndCatalogTest(unittest.TestCase):

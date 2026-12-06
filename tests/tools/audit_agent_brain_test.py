@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts import audit_agent_brain as brain
+from tools import audit_agent_brain as brain
 
 
 class ParseFrontmatterTest(unittest.TestCase):

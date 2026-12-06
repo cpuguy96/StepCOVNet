@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts import audit_file_sizes as afs
+from tools import audit_file_sizes as afs
 
 
 def _write_lines(path: pathlib.Path, n_lines: int) -> None:

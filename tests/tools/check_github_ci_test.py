@@ -5,7 +5,7 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from scripts import check_github_ci
+from tools import check_github_ci
 
 
 class ParseRemoteAndResolveTest(unittest.TestCase):

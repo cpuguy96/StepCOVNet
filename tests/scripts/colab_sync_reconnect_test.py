@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import re
 import shutil
 import stat
@@ -10,9 +11,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _SYNC_SCRIPT = _REPO_ROOT / "scripts" / "colab_sync.sh"
 _RUN_REMOTE_SCRIPT = _REPO_ROOT / "scripts" / "colab_run_remote.sh"
 _SKILL_DOC = _REPO_ROOT / ".agents" / "skills" / "colab-gpu-stepcovnet" / "SKILL.md"
@@ -21,7 +21,7 @@ _SAMPLE_CONFIG = (
 )
 
 
-def _write_executable(path: Path, content: str) -> None:
+def _write_executable(path: pathlib.Path, content: str) -> None:
     """Write an executable script file.
 
     Args:
@@ -32,7 +32,7 @@ def _write_executable(path: Path, content: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def _make_fake_rclone(bin_dir: Path, state_dir: Path) -> None:
+def _make_fake_rclone(bin_dir: pathlib.Path, state_dir: pathlib.Path) -> None:
     """Create a mocked rclone executable backed by a local ephemeral HTTP server."""
     script = f"""#!{sys.executable}
 import http.server
@@ -141,7 +141,7 @@ raise SystemExit(f"unexpected mock rclone call: {{args}}")
     _write_executable(bin_dir / "rclone", script)
 
 
-def _make_mock_windows_tools(bin_dir: Path, state_dir: Path) -> None:
+def _make_mock_windows_tools(bin_dir: pathlib.Path, state_dir: pathlib.Path) -> None:
     """Create mock powershell.exe, cmd.exe, and clip.exe in bin_dir."""
     _write_executable(
         bin_dir / "powershell.exe",
@@ -168,7 +168,7 @@ class ColabSyncReconnectTests(unittest.TestCase):
         if shutil.which("bash") is None:
             return
         with tempfile.TemporaryDirectory() as tmpdir:
-            bin_dir = Path(tmpdir) / "bin"
+            bin_dir = pathlib.Path(tmpdir) / "bin"
             bin_dir.mkdir()
             _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
             env = os.environ.copy()
@@ -193,7 +193,7 @@ class ColabSyncReconnectTests(unittest.TestCase):
     def test_reconnect_pasted_redirect_url_flow(self) -> None:
         """Extract Google URL, launch Windows browser/clipboard, deliver pasted callback."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             state_dir = tmp / "state"
             bin_dir.mkdir()
@@ -277,7 +277,7 @@ class ColabSyncReconnectTests(unittest.TestCase):
     def test_reconnect_auto_redirect_mirrored_mode(self) -> None:
         """Finish automatically without stdin when rclone receives mirrored callback."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             state_dir = tmp / "state"
             bin_dir.mkdir()
@@ -315,7 +315,7 @@ class ColabSyncReconnectTests(unittest.TestCase):
     def test_reconnect_fallback_without_auto_confirm_and_failure_exit(self) -> None:
         """Pipe y/y when --auto-confirm is absent and surface startup errors."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             state_dir = tmp / "state"
             bin_dir.mkdir()
@@ -368,7 +368,7 @@ class ColabSyncReconnectTests(unittest.TestCase):
     def test_colab_run_remote_invalid_grant_hint(self) -> None:
         """Print colab_sync.sh reconnect hint when rclone lsjson hits invalid_grant."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
 

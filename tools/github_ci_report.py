@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import collections.abc
+import datetime
 import os
 import urllib.error
-from datetime import datetime
 from typing import Any
 
 DEFAULT_WARN_RUN_SECONDS = 180.0
@@ -15,14 +15,14 @@ _FAILURE_CONCLUSIONS = frozenset(
 )
 
 
-def _parse_iso_timestamp(value: Any) -> datetime | None:
+def _parse_iso_timestamp(value: Any) -> datetime.datetime | None:
     """Parse an ISO-8601 timestamp string into an aware or naive datetime.
 
     Args:
         value: Raw timestamp value from a GitHub API payload.
 
     Returns:
-        Parsed :class:`datetime`, or ``None`` if missing or invalid.
+        Parsed :class:`datetime.datetime`, or ``None`` if missing or invalid.
     """
     text = str(value or "").strip()
     if not text:
@@ -30,7 +30,7 @@ def _parse_iso_timestamp(value: Any) -> datetime | None:
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(text)
+        return datetime.datetime.fromisoformat(text)
     except ValueError:
         return None
 
@@ -193,8 +193,8 @@ def _summarize_run_jobs(
     ).strip()
 
     summarized: list[dict[str, Any]] = []
-    earliest_start: datetime | None = None
-    latest_end: datetime | None = None
+    earliest_start: datetime.datetime | None = None
+    latest_end: datetime.datetime | None = None
     run_status = str(run.get("status") or "")
 
     for job in jobs_payload.get("jobs", []):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import re
 import shutil
 import stat
@@ -10,16 +11,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _SCRIPT_PATH = _REPO_ROOT / "scripts" / "colab_run_remote.sh"
 _SAMPLE_CONFIG = (
     "configs/ddc/itgpt_mert_placement_fraxtil_orig_cosine64_l2_6_10_16_ema.json"
 )
 
 
-def _write_executable(path: Path, content: str) -> None:
+def _write_executable(path: pathlib.Path, content: str) -> None:
     """Write an executable script file.
 
     Args:
@@ -54,7 +54,7 @@ class ColabRunRemoteTests(unittest.TestCase):
     def test_provision_timeout_surfaces_redacted_colab_log_diagnostics(self) -> None:
         """Timeout during colab new exits 124 and prints redacted diagnostics."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             log_file = tmp / "colab.log"
@@ -129,7 +129,7 @@ class ColabRunRemoteTests(unittest.TestCase):
     def test_provision_failure_surfaces_nonzero_exit_and_diagnostics(self) -> None:
         """Non-124 failure during colab new propagates exit code and diagnostics."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             log_file = tmp / "colab.log"
@@ -198,7 +198,7 @@ class ColabRunRemoteTests(unittest.TestCase):
     def test_high_mem_default_and_standard_mem_opt_out(self) -> None:
         """Pass --high-mem by default to colab new unless --standard-mem is set."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             args_file = tmp / "new_args.txt"
@@ -295,7 +295,7 @@ class ColabRunRemoteTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             calls_file = tmp / "new_calls.txt"
@@ -414,7 +414,7 @@ class ColabRunRemoteTests(unittest.TestCase):
     def test_tpu_flag_passes_tpu_and_omits_gpu_and_high_mem(self) -> None:
         """Verify --tpu passes --tpu <VARIANT> without --gpu or --high-mem."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             calls_file = tmp / "new_calls.txt"
@@ -492,7 +492,7 @@ class ColabRunRemoteTests(unittest.TestCase):
             return
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
+            tmp = pathlib.Path(tmpdir)
             bin_dir = tmp / "bin"
             bin_dir.mkdir()
             calls_file = tmp / "colab_new_calls.txt"
@@ -589,7 +589,7 @@ class ColabRunRemoteTests(unittest.TestCase):
         assert upload_match is not None
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            run_dir = Path(tmpdir) / "run_x"
+            run_dir = pathlib.Path(tmpdir) / "run_x"
             run_dir.mkdir()
             (run_dir / "train.log").write_text("ok\n", encoding="utf-8")
             (run_dir / "eval.json").write_text("{}\n", encoding="utf-8")
@@ -601,7 +601,7 @@ class ColabRunRemoteTests(unittest.TestCase):
                 f.seek(26 * 1024 * 1024)
                 f.write(b"\x00")
 
-            ns_best: dict[str, object] = {"mode": "best", "pathlib": Path}
+            ns_best: dict[str, object] = {"mode": "best", "pathlib": pathlib.Path}
             exec(upload_match.group(1), ns_best)
             should_upload_best = ns_best["should_upload"]
             assert callable(should_upload_best)
@@ -637,7 +637,7 @@ class ColabRunRemoteTests(unittest.TestCase):
             snippet = snippet.replace('"/content/runs"', repr(tmpdir))
             ns_tar: dict[str, object] = {"run_dir": run_dir}
             exec(snippet, ns_tar)
-            tar_files = sorted(Path(p).name for p in ns_tar["files"])  # type: ignore[arg-type]
+            tar_files = sorted(pathlib.Path(p).name for p in ns_tar["files"])  # type: ignore[arg-type]
             self.assertEqual(
                 tar_files,
                 ["eval.json", "train.log", "val_probs_best_slot_f1.npz"],

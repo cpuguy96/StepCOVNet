@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from scripts import selection_scoreboard
+from tools import selection_scoreboard
 
 
 def _write_selection_run(

@@ -5,7 +5,7 @@ import pathlib
 import tempfile
 import unittest
 
-from scripts import ci_annotations
+from tools import ci_annotations
 
 
 class CiAnnotationsTest(unittest.TestCase):

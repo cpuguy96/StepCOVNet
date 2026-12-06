@@ -60,7 +60,9 @@ _TEMPLATE_PATHS = frozenset(
         "docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md",
         "tests/foo_test.py",
         "scripts/bar.py",
+        "tools/bar.py",
         "tests/scripts/bar_test.py",
+        "tests/tools/bar_test.py",
     }
 )
 
@@ -80,7 +82,7 @@ _FENCED_BLOCK_RE = re.compile(r"```([^\n]*)\n(.*?)```", re.DOTALL)
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*$", re.MULTILINE)
 _BACKTICK_REPO_PATH_RE = re.compile(
-    r"`((?:src|scripts|configs|tests|docs)/[^`\s*{}<>]+)`"
+    r"`((?:src|scripts|tools|configs|tests|docs)/[^`\s*{}<>]+)`"
 )
 _SCRIPT_CMD_RE = re.compile(
     r"(?:python3?|venv[/\\]Scripts[/\\]python\.exe)\s+(scripts/[A-Za-z0-9_]+\.py)(.*)"
@@ -274,6 +276,11 @@ def _extract_script_cli_flags(
                 pkg_dir = src_root / pathlib.Path(*node.module.split("."))
                 for alias in node.names:
                     cand = pkg_dir / f"{alias.name}.py"
+                    if cand.is_file():
+                        flags |= _extract_script_cli_flags(cand, seen)
+            elif isinstance(node, ast.ImportFrom) and node.module == "tools":
+                for alias in node.names:
+                    cand = REPO_ROOT / "tools" / f"{alias.name}.py"
                     if cand.is_file():
                         flags |= _extract_script_cli_flags(cand, seen)
     return flags

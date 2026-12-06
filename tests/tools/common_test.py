@@ -1,4 +1,4 @@
-"""Tests for shared ``scripts/_common.py`` and ``scripts/_feature_extract.py``."""
+"""Tests for ``tools.common`` and ``stepcovnet.dataset_prep.feature_extract``."""
 
 from __future__ import annotations
 
@@ -8,27 +8,28 @@ import unittest
 
 import numpy as np
 
-from scripts import _common, _feature_extract
+from stepcovnet.dataset_prep import feature_extract
+from tools import common
 
 
 class ScriptsCommonTest(unittest.TestCase):
     def test_frontmatter_roots_exclusions_json_and_burn_metric(self) -> None:
         md = "---\nname: demo\ndescription: >\n  line1\n  line2\n---\nbody\n"
         self.assertEqual(
-            _common.parse_frontmatter(md),
+            common.parse_frontmatter(md),
             {"name": "demo", "description": "line1 line2"},
         )
-        self.assertEqual(_common.parse_frontmatter("plain"), {})
+        self.assertEqual(common.parse_frontmatter("plain"), {})
 
         repo = pathlib.Path("/tmp/repo")
         abs_p = pathlib.Path("/var/data").resolve()
         self.assertEqual(
-            _common.resolve_repo_roots(["experiments", str(abs_p)], repo),
+            common.resolve_repo_roots(["experiments", str(abs_p)], repo),
             [repo / "experiments", abs_p],
         )
 
         self.assertEqual(
-            _common.parse_excluded_ids(["a, b", " c ", ""]),
+            common.parse_excluded_ids(["a, b", " c ", ""]),
             {"a", "b", "c"},
         )
 
@@ -38,13 +39,13 @@ class ScriptsCommonTest(unittest.TestCase):
             good.write_text('{"k": 1}', encoding="utf-8")
             bad = tmp / "bad.json"
             bad.write_text("[1, 2]", encoding="utf-8")
-            self.assertEqual(_common.read_json_dict(good), {"k": 1})
-            self.assertIsNone(_common.read_json_dict(bad))
-            self.assertIsNone(_common.read_json_dict(tmp / "missing.json"))
+            self.assertEqual(common.read_json_dict(good), {"k": 1})
+            self.assertIsNone(common.read_json_dict(bad))
+            self.assertIsNone(common.read_json_dict(tmp / "missing.json"))
 
             arr = np.arange(6, dtype=np.float32)
             out_npy = tmp / "nested" / "x.npy"
-            _feature_extract.save_npy_atomic(arr, out_npy)
+            feature_extract.save_npy_atomic(arr, out_npy)
             np.testing.assert_allclose(np.load(out_npy), arr)
 
             chart = tmp / "song.chart.json"
@@ -52,23 +53,23 @@ class ScriptsCommonTest(unittest.TestCase):
             audio = tmp / "song.ogg"
             audio.write_bytes(b"ogg")
             self.assertEqual(
-                _feature_extract.find_sibling_audio(chart, ""),
+                feature_extract.find_sibling_audio(chart, ""),
                 audio,
             )
 
         self.assertEqual(
-            _common.resolve_burn_hourly_metric(
+            common.resolve_burn_hourly_metric(
                 {"eq_per_hr": 5.0}, {}, "eq_per_hr", "eq"
             ),
             5.0,
         )
         self.assertEqual(
-            _common.resolve_burn_hourly_metric(
+            common.resolve_burn_hourly_metric(
                 {"eq": 3.0}, {"scale_to_hr": 2.0}, "eq_per_hr", "eq"
             ),
             6.0,
         )
-        self.assertIsNone(_common.resolve_burn_hourly_metric({}, {}, "eq_per_hr", "eq"))
+        self.assertIsNone(common.resolve_burn_hourly_metric({}, {}, "eq_per_hr", "eq"))
 
     def test_hoisted_script_modules_expose_all_contracts(self) -> None:
         from stepcovnet import e2e_eval_cli

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts import eval_agent_setup, run_agent_eval
+from tools import eval_agent_setup, run_agent_eval
 
 
 class RunAgentEvalTest(unittest.TestCase):

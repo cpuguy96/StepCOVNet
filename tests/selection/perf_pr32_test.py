@@ -13,7 +13,6 @@ from unittest import mock
 
 import torch
 
-from scripts import audit_train_log_perf
 from stepcovnet.selection import (
     config,
     constants,
@@ -23,6 +22,7 @@ from stepcovnet.selection import (
 from stepcovnet.selection import (
     eval as selection_eval,
 )
+from tools import audit_train_log_perf
 
 
 def _build_small_ddcl_cfg() -> config.SelectionExperimentConfig:

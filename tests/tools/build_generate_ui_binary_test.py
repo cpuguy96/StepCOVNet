@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-# Allow importing the script module (scripts/build_generate_ui_binary.py)
+# Allow importing the tool module (tools/build_generate_ui_binary.py)
 _SCRIPT_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
 
 _PROJECT_ROOT = _SCRIPT_DIR.parent
@@ -17,7 +17,7 @@ _ENTRY_SCRIPT_PATH = _SCRIPT_DIR / "generate_ui.py"
 _BUILD_HELPER_PATH = _SCRIPT_DIR / "build_generate_ui_binary.py"
 _EXE_NAME = "generate_ui.exe" if sys.platform == "win32" else "generate_ui"
 
-from scripts import build_generate_ui_binary
+from tools import build_generate_ui_binary
 
 
 class BuildArtifactsExistTest(unittest.TestCase):

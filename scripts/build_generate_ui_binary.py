@@ -1,34 +1,17 @@
-r"""Build the standalone Generator UI executable with PyInstaller.
+#!/usr/bin/env python3
+"""CLI launcher for ``tools.build_generate_ui_binary``."""
 
-Run from anywhere; uses the project root (parent of scripts/). Requires
-stepcovnet and pyinstaller installed (e.g. pip install -e . && pip install .[build]).
+from __future__ import annotations
 
-Usage:
-    python scripts/build_generate_ui_binary.py
-"""
-
-import os
 import pathlib
-import subprocess
 import sys
 
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+for _entry in (str(_REPO_ROOT / "src"), str(_REPO_ROOT)):
+    if _entry not in sys.path:
+        sys.path.insert(0, _entry)
 
-def main() -> None:
-    script_dir = pathlib.Path(__file__).resolve().parent
-    project_root = script_dir.parent
-    spec_path = script_dir / "generate_ui.spec"
-
-    if not spec_path.is_file():
-        print(f"Spec file not found: {spec_path}", file=sys.stderr)
-        sys.exit(1)
-
-    os.chdir(project_root)
-    result = subprocess.run(
-        [sys.executable, "-m", "PyInstaller", str(spec_path)],
-        cwd=project_root,
-    )
-    sys.exit(result.returncode)
-
+from tools import build_generate_ui_binary  # noqa: E402
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(build_generate_ui_binary.main())

@@ -8,7 +8,7 @@ import pathlib
 import tempfile
 import unittest
 
-from scripts import audit_train_log_perf
+from tools import audit_train_log_perf
 
 
 class AuditTrainLogPerfTest(unittest.TestCase):

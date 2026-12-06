@@ -31,7 +31,7 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
     """Tests for ITGPT trainer hold warmstart, fp16 multichart, and stage1 compile parity."""
 
     def test_perf_log_passes_audit_and_early_stopping_and_backup_cadence(self) -> None:
-        from scripts import audit_train_log_perf
+        from tools import audit_train_log_perf
 
         chart = _synthetic_chart(n_beats=12)
         # Non-improving val_slot_f1_at_05 across epochs 1, 2, 3 -> patience=2 stops at ep 3.

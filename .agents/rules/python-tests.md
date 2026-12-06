@@ -29,7 +29,7 @@ Import conventions beyond Ruff: [python-style.md](python-style.md).
 | Thin CLI that only calls `src/stepcovnet` with no local logic | No dedicated script test | Existing `tests/` for the imported package |
 | Mixed (local helpers + `src/` calls) | Yes for the local helpers | Script tests for discovery/paths; package tests for core behavior |
 
-Examples: `audit_agent_brain.py` -> `tests/scripts/audit_agent_brain_test.py`. Import with `from scripts import <bar>` (never `sys.path.insert` on `scripts/`; `STEPCOVNET_NO_WSL=1` is set in `tests/conftest.py`) and accept `argv` / `repo_root` on `main()` instead of patching globals.
+Examples: `audit_agent_brain.py` -> `tests/tools/audit_agent_brain_test.py`. Import with `from tools import <bar>` (never `sys.path.insert` on `scripts/`; `STEPCOVNET_NO_WSL=1` is set in `tests/conftest.py`) and accept `argv` / `repo_root` on `main()` instead of patching globals.
 
 Agents: do **not** skip script tests for “ops helpers” when they match the first row — that is the default, not optional.
 
