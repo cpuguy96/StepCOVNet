@@ -20,7 +20,7 @@ When given a **goal** and **time budget**, loop **without asking between runs** 
 
 ### Agent obligations (every profile)
 
-1. **Load this skill** + the active [profile doc](profiles/) (+ [rsi-roofline.md](rsi-roofline.md) for GPU/TPU/perf work).
+1. **Load this skill** + the active [profile doc](profiles/) (+ [rsi-roofline.md](references/rsi-roofline.md) for GPU/TPU/perf work).
 2. **Preflight:** Profile cleanup (stray jobs, locks, env); max one heavy job per target accelerator.
 3. **Record deadline:** `deadline = now + budget` — treat wall-clock budget as an obligation.
 4. **Loop until** goal met **or** `now >= deadline` (see [Budget discipline](#budget-discipline)):
@@ -28,7 +28,7 @@ When given a **goal** and **time budget**, loop **without asking between runs** 
    - **Diagnose** -> one sentence citing measured numbers.
    - **Hypothesize & prove headroom** -> Tier A/B/C + bucket ceiling + falsifiable prediction.
    - **Pre-GPU verify** -> Tier B/C: 30s CPU falsification (when feasible) + targeted `pytest` + `python pre_submit.py --fast`.
-   - **Run & watch** -> portfolio lane command; inspect Ep 2–3 / live logs, abort dominated runs, and follow [rsi-roofline.md](rsi-roofline.md) (`>5m` outer/inner bottleneck RSI + Blocking Perf-Audit Auto-Fix Gate).
+   - **Run & watch** -> portfolio lane command; inspect Ep 2–3 / live logs, abort dominated runs, and follow [rsi-roofline.md](references/rsi-roofline.md) (`>5m` outer/inner bottleneck RSI + Blocking Perf-Audit Auto-Fix Gate).
    - **Log** -> prepend `EXP-…` same turn.
    - **Outer meta-loop (every 3–5 runs)** -> run 4-question wave audit + `agent-maintenance` process promotion.
    - **Judge** -> if goal not met and time remains, immediately plan the next iteration.
@@ -72,8 +72,8 @@ Every GPU/TPU/post-hoc experiment (zero exemptions for "defaults" or filler runs
 ## Swarm mode (multi-agent autoresearch)
 
 Load **only** the guide matching your role — do not load both into worker contexts:
-- **Coordinator:** [swarm-coordinator.md](swarm-coordinator.md) (owns `master`, `EXPERIMENT_LOG.md`, selective `verifier`, dynamic bottleneck scaling, `avg_ctx > 150K` rotation, `audit_swarm_burn.py`, wave meta-loop, and Before/After Scorecard).
-- **Workers (`lane-*`, `coder-*`, `analyst`, `researcher`, `verifier`, `perf-watch`):** [worker-protocol.md](worker-protocol.md) (`mentions_only: true`, 1:1 hardware ownership, `flock`, write leases, direct `@verifier` handoffs, VM cleanup, never edit shared journals).
+- **Coordinator:** [swarm-coordinator.md](references/swarm-coordinator.md) (owns `master`, `EXPERIMENT_LOG.md`, selective `verifier`, dynamic bottleneck scaling, `avg_ctx > 150K` rotation, `audit_swarm_burn.py`, wave meta-loop, and Before/After Scorecard).
+- **Workers (`lane-*`, `coder-*`, `analyst`, `researcher`, `verifier`, `perf-watch`):** [worker-protocol.md](references/worker-protocol.md) (`mentions_only: true`, 1:1 hardware ownership, `flock`, write leases, direct `@verifier` handoffs, VM cleanup, never edit shared journals).
 - If `Goal` or `Budget` is missing on swarm launch, infer the profile and ask **once** before spawning workers.
 
 ## Anti-spam (all profiles)

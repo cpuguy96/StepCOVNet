@@ -1,6 +1,6 @@
 # Colab Bootstrap, Drive Dataset Sync & Worktrees
 
-Companion reference to [SKILL.md](SKILL.md) for environment setup, Google Drive dataset streaming, and parallel git worktrees.
+Companion reference to [SKILL.md](../SKILL.md) for environment setup, Google Drive dataset streaming, and parallel git worktrees.
 
 ## Prerequisites (already installed in WSL)
 

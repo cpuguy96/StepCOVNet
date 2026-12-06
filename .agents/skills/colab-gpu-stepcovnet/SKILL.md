@@ -6,7 +6,7 @@ description: Launches and manages StepCOVNet accelerated training runs on Google
 # Colab GPU / TPU (StepCOVNet)
 
 Run StepCOVNet training and eval on Google Colab GPUs (`L4`, `T4`, `A100` standard-mem) and TPUs (`V5E1`, `V6E1`) via `google-colab-cli` (`~/.local/bin/colab`) + Drive (`~/.local/bin/rclone`, remote `gdrive:StepCOVNet`).  
-For WSL/cloud bootstrap, expired-token refresh (`bash scripts/colab_sync.sh reconnect`), Drive dataset sync (`colab_sync.sh`), and parallel git worktrees (`colab_worktree.sh`), see [bootstrap-and-sync.md](bootstrap-and-sync.md).
+For WSL/cloud bootstrap, expired-token refresh (`bash scripts/colab_sync.sh reconnect`), Drive dataset sync (`colab_sync.sh`), and parallel git worktrees (`colab_worktree.sh`), see [references/bootstrap-and-sync.md](references/bootstrap-and-sync.md).
 
 ## Policies
 

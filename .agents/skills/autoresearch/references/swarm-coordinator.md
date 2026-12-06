@@ -31,7 +31,7 @@ Even when metrics improve, audit these 4 questions (optionally via an independen
 1. **Accuracy headroom (`analyst`):** Top error bucket and production pipeline ceiling (e.g. `eval_raw_audio_onset.py` `beat_this_full` vs `oracle` across `45v + 49v`, or free-run `.sm` quality — never oracle-only slices when gains shrink `<0.3 pp/wave`).
 2. **All-device inner + outer wall-clock waste:** Full `dispatch -> next dispatch` breakdown across GPU, TPU, infra, roofline gaps ([rsi-roofline.md](rsi-roofline.md)), and `>15s` test modules.
 3. **Hypothesis diversity & Retrospective Slot-ROI (`researcher`):** Audit OOF/SLSQP weights and logs; ban slot patterns returning `<0.001` gain or redundant seeds, test bold literature ideas with 30s CPU checks, and log causal beliefs in `DISCUSSION_NOTES.md`.
-4. **Swarm health & burn:** Check `swarm status`, phantom wakeups, file collisions, `data/` symlink drift, and `scripts/audit_swarm_burn.py --window_min 60` (`[BURN-WARN]`). Fix any `>5m` bottleneck, `[PERF WARNING]`, or `[BURN-WARN]` immediately and promote repeatable lessons via [agent-maintenance](../agent-maintenance/SKILL.md).
+4. **Swarm health & burn:** Check `swarm status`, phantom wakeups, file collisions, `data/` symlink drift, and `scripts/audit_swarm_burn.py --window_min 60` (`[BURN-WARN]`). Fix any `>5m` bottleneck, `[PERF WARNING]`, or `[BURN-WARN]` immediately and promote repeatable lessons via [agent-maintenance](../../agent-maintenance/SKILL.md).
 
 ## Mandatory Before vs. After Scorecard & Handoff Packet
 

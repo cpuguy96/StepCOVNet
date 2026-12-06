@@ -43,7 +43,7 @@ Orient on the live Stage-1 champion in [EXPERIMENT_LOG.md](../../../../docs/rese
    Read [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md) § Current phase and inspect the champion's `eval_val_breakdown.json` (`--diagnose_grounding --error_breakdown`) to target the #1 error bucket.
 2. Check active GPUs (`colab --auth=oauth2 sessions`, `nvidia-smi`). Max one heavy job per target accelerator.
 3. **Plan artifact:** Tier A/B uses a new config under `configs/ddc/*.json` with measured diagnosis; Tier C isolates code changes in a worktree (`bash scripts/colab_worktree.sh create <idea>`) and passes `pytest tests/itgpt/` + `python pre_submit.py --fast` before GPU launch.
-4. **Portfolio & swarm discipline:** Follow [SKILL.md § Swarm mode](../SKILL.md#swarm-mode-multi-agent-autoresearch), [swarm-coordinator.md](../swarm-coordinator.md), [worker-protocol.md](../worker-protocol.md), and [rsi-roofline.md](../rsi-roofline.md) (`L4` exploit, `T4` orthogonal explore, `TPU` Transformer scaling, continuous CPU OOF/raw-audio checks, `0` leaked VMs).
+4. **Portfolio & swarm discipline:** Follow [SKILL.md § Swarm mode](../SKILL.md#swarm-mode-multi-agent-autoresearch), [swarm-coordinator.md](../references/swarm-coordinator.md), [worker-protocol.md](../references/worker-protocol.md), and [rsi-roofline.md](../references/rsi-roofline.md) (`L4` exploit, `T4` orthogonal explore, `TPU` Transformer scaling, continuous CPU OOF/raw-audio checks, `0` leaked VMs).
    - **Mandatory board fields per finished run:** `F1@0.5`, `F1_max`, `±20ms`, `Δshuf`, `Δzero`, slice summary (`16th_off`, `24th`, `intro`, `errors`), artifact dir, and commit hash.
 
 ## Run
@@ -82,7 +82,7 @@ python scripts/eval_itgpt_placement.py \
 
 - **Keep (Tier-C promoted):** merge/cherry-pick to `master`, verify `pytest tests/itgpt/` + `python pre_submit.py --fast`, log `EXP-…` (**promoted**) via [research-session-workflow](../../research-session-workflow/SKILL.md), and remove the worktree (`bash scripts/colab_worktree.sh remove <idea> --delete-branch`).
 - **Discard:** log `EXP-…` (**rejected**) with metrics, grounding drops, and error breakdown, then delete the worktree/branch so `master` accumulates zero dead flags.
-- **Plateau (`>=5` runs without `> +0.20 pp` `f1_at_05`):** stop single-knob nudges and escalate to Tier B/C targeting `eval_val_breakdown.json`. Run the outer 4-question meta-loop every 3–5 runs ([rsi-roofline.md](../rsi-roofline.md)).
+- **Plateau (`>=5` runs without `> +0.20 pp` `f1_at_05`):** stop single-knob nudges and escalate to Tier B/C targeting `eval_val_breakdown.json`. Run the outer 4-question meta-loop every 3–5 runs ([rsi-roofline.md](../references/rsi-roofline.md)).
 
 ## Gotchas
 
