@@ -9,7 +9,7 @@ from unittest import mock
 
 import torch
 
-from scripts import generate_ui
+from stepcovnet.generator import ui_app as generate_ui
 
 TEST_DATA_DIR = pathlib.Path(__file__).resolve().parents[1] / "testdata"
 

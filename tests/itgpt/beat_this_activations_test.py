@@ -11,8 +11,7 @@ from unittest import mock
 import numpy as np
 import torch
 
-from scripts import extract_beat_this_features
-from stepcovnet import beat_this_model, runtime, slot48_eval
+from stepcovnet import beat_this_extract_cli, beat_this_model, runtime, slot48_eval
 from stepcovnet.ddcl import config as ddcl_config
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
@@ -297,16 +296,16 @@ class BeatThisActivationsTest(unittest.TestCase):
 
     def test_extract_cli_output_path_validation(self) -> None:
         """Verify CLI parser defaults and cache suffix validation."""
-        args = extract_beat_this_features._build_parser().parse_args(
+        args = beat_this_extract_cli.build_parser().parse_args(
             ["--training_index", "idx.json"]
         )
         self.assertEqual(args.cache_suffix, ddcl_constants.BEAT_THIS_ACT_CACHE_SUFFIX)
-        out = extract_beat_this_features._output_path(
+        out = beat_this_extract_cli.output_path(
             "/tmp/song.ogg", cache_suffix=args.cache_suffix
         )
         self.assertEqual(out, pathlib.Path("/tmp/song.beat_this_act.npy"))
         with self.assertRaises(ValueError):
-            extract_beat_this_features._output_path(
+            beat_this_extract_cli.output_path(
                 "/tmp/song.ogg", cache_suffix="invalid.npy"
             )
 

@@ -10,7 +10,6 @@ import unittest
 import numpy as np
 import torch
 
-from scripts import eval_selection_ensemble
 from stepcovnet.selection import (
     config,
     constants,
@@ -271,11 +270,11 @@ class MotifV1V2IntegrationTest(unittest.TestCase):
             np.testing.assert_array_equal(gen_a, gen_b)
 
             # Ensemble free-run with motif-enabled checkpoint runs cleanly.
-            ens_state = eval_selection_ensemble._init_member_state(
+            ens_state = evaluation._init_ensemble_member_state(
                 trained, loaded_exp, ch_zero_arrows, device=torch.device("cpu")
             )
             self.assertIsNotNone(ens_state.motif_idx)
-            ens_logits = eval_selection_ensemble._step_member_logits(
+            ens_logits = evaluation._step_ensemble_member_logits(
                 ens_state,
                 0,
                 generated=[],
@@ -378,12 +377,12 @@ class MotifV1V2IntegrationTest(unittest.TestCase):
             )
             np.testing.assert_array_equal(gen_a, gen_b)
 
-            ens_state = eval_selection_ensemble._init_member_state(
+            ens_state = evaluation._init_ensemble_member_state(
                 trained, loaded_exp, ch_zero, device=torch.device("cpu")
             )
             assert ens_state.motif_idx is not None
             self.assertIsNotNone(ens_state.motif_idx.cand_idx)
-            ens_logits = eval_selection_ensemble._step_member_logits(
+            ens_logits = evaluation._step_ensemble_member_logits(
                 ens_state,
                 0,
                 generated=[],
@@ -546,10 +545,10 @@ class MotifV1V2IntegrationTest(unittest.TestCase):
             )
             np.testing.assert_array_equal(gen_a, gen_b)
 
-            ens_state = eval_selection_ensemble._init_member_state(
+            ens_state = evaluation._init_ensemble_member_state(
                 trained, loaded_exp, ch_zero, device=torch.device("cpu")
             )
-            ens_logits = eval_selection_ensemble._step_member_logits(
+            ens_logits = evaluation._step_ensemble_member_logits(
                 ens_state,
                 0,
                 generated=[],

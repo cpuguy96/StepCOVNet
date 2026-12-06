@@ -13,7 +13,6 @@ import torch
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-from scripts import cache_selection_teacher_logits
 from stepcovnet.selection import (
     config,
     constants,
@@ -21,6 +20,7 @@ from stepcovnet.selection import (
     evaluation,
     losses,
     models,
+    teacher_cache_cli,
     trainers,
 )
 from tests.selection.selection_test import (
@@ -90,7 +90,7 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
                 precision="fp32",
             )
             teacher_npz = root / "teacher.npz"
-            cache_selection_teacher_logits.cache_selection_teacher_logits(
+            teacher_cache_cli.cache_selection_teacher_logits(
                 [t_dir / "best.pt"],
                 teacher_npz,
                 split="train",

@@ -9,15 +9,12 @@ from unittest import mock
 
 import numpy as np
 
-from stepcovnet import wsl_gpu
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, diagnostics
 from stepcovnet.itgpt import eval as pt_eval
-
-with mock.patch.object(wsl_gpu, "bootstrap_gpu_script", autospec=True):
-    import eval_itgpt_placement
+from stepcovnet.itgpt import eval_cli as eval_itgpt_placement
 
 
 def _make_chart(

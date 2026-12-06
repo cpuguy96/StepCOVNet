@@ -12,7 +12,7 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet import runtime, wsl_gpu
+from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
@@ -178,10 +178,9 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
             self.assertEqual(trained.audio_feature_type, "mert")
 
             # Verify --device tpu CLI parsing and TPU runtime wiring (mocked on CPU).
-            with mock.patch.object(wsl_gpu, "bootstrap_gpu_script", autospec=True):
-                from scripts import train_itgpt_placement
+            from stepcovnet.itgpt import train_cli
 
-            cli_args = train_itgpt_placement._build_parser().parse_args(
+            cli_args = train_cli.build_parser().parse_args(
                 ["--config", "c.json", "--device", "tpu", "--precision", "bf16"]
             )
             self.assertEqual(cli_args.device, "tpu")

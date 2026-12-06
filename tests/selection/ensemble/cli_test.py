@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts import eval_selection_ensemble as ese
 from stepcovnet.selection.ensemble import cli
 
 
@@ -16,9 +15,8 @@ class CliTest(unittest.TestCase):
         self.assertTrue(all(not s.startswith("_") for s in cli.__all__))
         for sym in cli.__all__:
             self.assertTrue(hasattr(cli, sym), sym)
-        self.assertTrue(all(not s.startswith("_") for s in ese.__all__))
-        self.assertTrue(hasattr(ese, "_build_parser"))
-        self.assertIs(ese.main, cli.main)
+        self.assertTrue(callable(cli.build_parser))
+        self.assertTrue(callable(cli.main))
 
     def test_build_parser_and_main_delegation(self) -> None:
         parser = cli.build_parser()

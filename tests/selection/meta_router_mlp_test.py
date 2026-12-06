@@ -11,8 +11,16 @@ from unittest import mock
 import numpy as np
 import torch
 
-from scripts import eval_selection_ensemble
-from stepcovnet.selection import config, constants, datasets, hold_state, models
+from stepcovnet.selection import (
+    config,
+    constants,
+    datasets,
+    ensemble,
+    hold_state,
+    models,
+)
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import oof_router, router_features, runner
 
 
 def _make_synthetic_chart(
@@ -102,7 +110,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
         rng = np.random.default_rng(7)
         w_lin = rng.normal(scale=0.1, size=(6, 3)).astype(np.float32)
         b_lin = np.log(np.array([0.4, 0.35, 0.25], dtype=np.float32))
-        mlp = eval_selection_ensemble._ResidualMlpMetaRouter(
+        mlp = router_features.ResidualMlpMetaRouter(
             w_lin, b_lin, hidden_dim=16, dropout=0.25
         )
         mlp.eval()
@@ -131,7 +139,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
             ("probs", True, False),
         ):
             with self.subTest(mode=mode, hybrid=use_hybrid, temp_scale=use_temp):
-                rep_lin = eval_selection_ensemble.evaluate_oof_meta_router(
+                rep_lin = oof_router.evaluate_oof_meta_router(
                     charts,
                     fake_logits,
                     [0.4, 0.35, 0.25],
@@ -142,7 +150,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                     hybrid=use_hybrid,
                     mlp=False,
                 )
-                rep_res0 = eval_selection_ensemble.evaluate_oof_meta_router(
+                rep_res0 = oof_router.evaluate_oof_meta_router(
                     charts,
                     fake_logits,
                     [0.4, 0.35, 0.25],
@@ -219,7 +227,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
             m1[idx[xor_mask], wrong[xor_mask]] += 4.0
             logits_by_chart.append([m0, m1])
 
-        rep_lin = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_lin = oof_router.evaluate_oof_meta_router(
             charts,
             logits_by_chart,
             [0.5, 0.5],
@@ -229,7 +237,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
             rich_features=False,
             mlp=False,
         )
-        rep_mlp = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_mlp = oof_router.evaluate_oof_meta_router(
             charts,
             logits_by_chart,
             [0.5, 0.5],
@@ -246,7 +254,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
         self.assertLess(rep_mlp["micro"]["loss"], rep_lin["micro"]["loss"] - 0.05)
 
         # Verify hybrid + rich + mlp + logits mode runs cleanly without NaNs.
-        rep_hyb = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_hyb = oof_router.evaluate_oof_meta_router(
             charts,
             logits_by_chart,
             [0.5, 0.5],
@@ -288,10 +296,10 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
             foot_stance=charts[0].foot_stance,
         )
         seen_fold0_gates: list[np.ndarray] = []
-        orig_pred = eval_selection_ensemble._predict_fold_gate_weights
+        orig_pred = router_features.predict_fold_gate_weights
 
         def _capture_first(
-            x_mat: np.ndarray, gate_model: eval_selection_ensemble._FoldGateModel
+            x_mat: np.ndarray, gate_model: router_features.FoldGateModel
         ) -> np.ndarray:
             out = orig_pred(x_mat, gate_model)
             if len(seen_fold0_gates) < 2:
@@ -301,11 +309,11 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
         for src_charts in (charts, charts_mod):
             seen_fold0_gates.clear()
             with mock.patch.object(
-                eval_selection_ensemble,
-                "_predict_fold_gate_weights",
+                router_features,
+                "predict_fold_gate_weights",
                 side_effect=_capture_first,
             ):
-                eval_selection_ensemble.evaluate_oof_meta_router(
+                oof_router.evaluate_oof_meta_router(
                     src_charts,
                     logits_by_chart,
                     [0.5, 0.5],
@@ -326,7 +334,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
             root = pathlib.Path(tmp)
             _, ckpt_paths = _write_two_dummy_ddcl_checkpoints(root)
             with self.assertRaises(ValueError):
-                eval_selection_ensemble.evaluate_selection_ensemble(
+                runner.evaluate_selection_ensemble(
                     ckpt_paths,
                     cache_logits_only=True,
                     logits_cache_dir="",
@@ -335,11 +343,11 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
             cache_dir = root / "cache"
             out_json = root / "cache_only.json"
             with mock.patch.object(
-                eval_selection_ensemble,
+                ensemble,
                 "evaluate_oof_meta_router",
                 side_effect=AssertionError("cache_logits_only must skip OOF router"),
             ):
-                rc = eval_selection_ensemble.main(
+                rc = ensemble_cli.main(
                     [
                         "--checkpoints",
                         str(ckpt_paths[0]),
@@ -369,7 +377,7 @@ class MetaRouterMlpAndCacheOnlyTest(unittest.TestCase):
                 "load_selection_checkpoint",
                 side_effect=AssertionError("warm cache pass must not load checkpoints"),
             ):
-                rep_hit = eval_selection_ensemble.evaluate_selection_ensemble(
+                rep_hit = runner.evaluate_selection_ensemble(
                     ckpt_paths,
                     logits_cache_dir=cache_dir,
                     cache_logits_only=True,

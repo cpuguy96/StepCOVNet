@@ -10,7 +10,6 @@ import unittest
 import numpy as np
 import torch
 
-from scripts import cache_selection_teacher_logits
 from stepcovnet.selection import (
     config,
     constants,
@@ -18,6 +17,7 @@ from stepcovnet.selection import (
     evaluation,
     losses,
     models,
+    teacher_cache_cli,
     trainers,
 )
 from tests.selection._fixtures import (
@@ -313,7 +313,7 @@ class RsiSpeedupPr3AndK4RdropTest(unittest.TestCase):
                 precision="fp32",
             )
             teacher_npz = root / "teacher_k4.npz"
-            cache_selection_teacher_logits.cache_selection_teacher_logits(
+            teacher_cache_cli.cache_selection_teacher_logits(
                 [t_dir / "best.pt"],
                 teacher_npz,
                 split="train",

@@ -13,7 +13,6 @@ import librosa
 import numpy as np
 import torch
 
-from scripts import generate as generate_script
 from stepcovnet import (
     beat_this_model,
     beat_tracking,
@@ -21,6 +20,7 @@ from stepcovnet import (
     generator,
 )
 from stepcovnet.dataset_prep import simfile_parser
+from stepcovnet.generator import cli as generate_script
 from stepcovnet.itgpt import models as itgpt_models
 from stepcovnet.itgpt import trainers as itgpt_trainers
 from tests._beat_tracking_test_helpers import _tiny_selection_arrow_wrapper

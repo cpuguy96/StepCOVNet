@@ -1,15 +1,15 @@
-"""Tests for scripts/train_ddcl_placement.py helpers."""
+"""Tests for ``stepcovnet.ddcl.train_cli`` helpers."""
 
 from __future__ import annotations
 
 import unittest
 
-from scripts import train_ddcl_placement
+from stepcovnet.ddcl import train_cli
 
 
 class TrainDdclPlacementScriptTest(unittest.TestCase):
     def test_parser_requires_config(self):
-        parser = train_ddcl_placement._build_parser()
+        parser = train_cli.build_parser()
         with self.assertRaises(SystemExit):
             parser.parse_args([])
         args = parser.parse_args(

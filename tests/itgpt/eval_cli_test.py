@@ -1,4 +1,4 @@
-"""Tests for scripts/eval_itgpt_placement.py helpers."""
+"""Tests for ``stepcovnet.itgpt.eval_cli`` helpers."""
 
 from __future__ import annotations
 
@@ -9,8 +9,7 @@ from unittest import mock
 
 import numpy as np
 
-from scripts import eval_itgpt_placement
-from stepcovnet.itgpt import config
+from stepcovnet.itgpt import config, eval_cli
 
 
 class EvalItgptPlacementScriptTest(unittest.TestCase):
@@ -19,27 +18,27 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             dataset=config.ItgptDatasetConfig(training_index_path="x.json"),
         )
         self.assertEqual(
-            eval_itgpt_placement._resolve_model_path(experiment, "ckpt.pt"),
+            eval_cli.resolve_model_path(experiment, "ckpt.pt"),
             "ckpt.pt",
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             model_dir = pathlib.Path(tmpdir)
             (model_dir / "a.pt").write_bytes(b"x")
             experiment.run.model_output_dir = str(model_dir)
-            resolved = eval_itgpt_placement._resolve_model_path(experiment, "")
+            resolved = eval_cli.resolve_model_path(experiment, "")
             self.assertTrue(resolved.endswith("a.pt"))
             (model_dir / "best.pt").write_bytes(b"best")
             (model_dir / "last.pt").write_bytes(b"last")
-            resolved = eval_itgpt_placement._resolve_model_path(experiment, "")
+            resolved = eval_cli.resolve_model_path(experiment, "")
             self.assertTrue(resolved.endswith("best.pt"))
             (model_dir / "b.pt").write_bytes(b"y")
             (model_dir / "best.pt").unlink()
             (model_dir / "last.pt").unlink()
             with self.assertRaises(FileNotFoundError):
-                eval_itgpt_placement._resolve_model_path(experiment, "")
+                eval_cli.resolve_model_path(experiment, "")
 
     def test_parser_beat_vocab_blend_defaults_and_flags(self):
-        parser = eval_itgpt_placement._build_parser()
+        parser = eval_cli.build_parser()
         default_args = parser.parse_args(["--config", "cfg.json"])
         self.assertEqual(default_args.beat_vocab_blend_weight, 0.0)
         self.assertEqual(default_args.beat_vocab_temp, 1.0)
@@ -91,47 +90,47 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             fake_model.beat_vocab_patterns = None
             with (
                 mock.patch.object(
-                    eval_itgpt_placement.config.ItgptExperimentConfig,
+                    eval_cli.config.ItgptExperimentConfig,
                     "from_json",
                     return_value=exp,
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement,
-                    "_resolve_model_path",
+                    eval_cli,
+                    "resolve_model_path",
                     return_value=str(tmp / "m.pt"),
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement.trainers,
+                    eval_cli.trainers,
                     "load_placement_model",
                     return_value=fake_model,
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement.datasets,
+                    eval_cli.datasets,
                     "load_split_charts",
                     return_value=[fake_chart],
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement.beat_hmm,
+                    eval_cli.beat_hmm,
                     "mine_transitions_for_split",
                     return_value=sentinel_hmm,
                 ) as spy_mine,
                 mock.patch.object(
-                    eval_itgpt_placement.evaluation,
+                    eval_cli.evaluation,
                     "predict_charts_slots_and_holds",
                     return_value=([np.zeros((4, 48), dtype=np.float32)], None, None),
                 ) as spy_pred,
                 mock.patch.object(
-                    eval_itgpt_placement.evaluation,
+                    eval_cli.evaluation,
                     "evaluate_slot48",
                     return_value=fake_report,
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement.evaluation,
+                    eval_cli.evaluation,
                     "report_as_dict",
                     return_value={"f1_at_05": 0.5},
                 ),
             ):
-                rc = eval_itgpt_placement.main(
+                rc = eval_cli.main(
                     [
                         "--config",
                         str(cfg_path),
@@ -196,42 +195,42 @@ class EvalItgptPlacementScriptTest(unittest.TestCase):
             fake_grounding.as_dict.return_value = {"zeros": {"n_pred": 0}}
             with (
                 mock.patch.object(
-                    eval_itgpt_placement.config.ItgptExperimentConfig,
+                    eval_cli.config.ItgptExperimentConfig,
                     "from_json",
                     return_value=exp,
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement,
-                    "_resolve_model_path",
+                    eval_cli,
+                    "resolve_model_path",
                     return_value=str(tmp / "m.pt"),
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement.trainers,
+                    eval_cli.trainers,
                     "load_placement_model",
                     return_value=fake_model,
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement.datasets,
+                    eval_cli.datasets,
                     "load_split_charts",
                     return_value=[fake_chart],
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement.beat_hmm,
+                    eval_cli.beat_hmm,
                     "mine_transitions_for_split",
                     return_value=sentinel_hmm,
                 ),
                 mock.patch.object(
-                    eval_itgpt_placement.evaluation,
+                    eval_cli.evaluation,
                     "predict_charts_slots_and_holds",
                     side_effect=_fake_predict,
                 ) as spy_pred,
                 mock.patch.object(
-                    eval_itgpt_placement.evaluation,
+                    eval_cli.evaluation,
                     "evaluate_audio_grounding",
                     return_value=fake_grounding,
                 ) as spy_grounding,
             ):
-                rc = eval_itgpt_placement.main(
+                rc = eval_cli.main(
                     [
                         "--config",
                         str(cfg_path),

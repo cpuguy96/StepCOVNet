@@ -7,8 +7,7 @@ from unittest import mock
 
 import numpy as np
 
-from scripts import extract_mert_features
-from stepcovnet import constants, pairing, ssl_features, wsl_gpu
+from stepcovnet import constants, pairing, ssl_extract_cli, ssl_features, wsl_gpu
 
 _MERT_LOAD_RETURN = (mock.Mock(spec=[]), mock.Mock(spec=[]))
 
@@ -51,7 +50,7 @@ class ExtractMertFeaturesScriptTest(unittest.TestCase):
                     autospec=True,
                 ) as mock_extract,
             ):
-                extract_mert_features.main(argv)
+                ssl_extract_cli.main(argv)
             mock_extract.assert_called_once()
             call_kwargs = mock_extract.call_args.kwargs
             self.assertEqual(call_kwargs["device"], "cpu")
@@ -92,7 +91,7 @@ class ExtractMertFeaturesScriptTest(unittest.TestCase):
                     autospec=True,
                 ) as mock_extract,
             ):
-                extract_mert_features.main(argv)
+                ssl_extract_cli.main(argv)
             mock_extract.assert_called_once()
             output_path = mock_extract.call_args.args[1]
             self.assertTrue(str(output_path).endswith("song.mert.npy"))
@@ -129,7 +128,7 @@ class ExtractMertFeaturesScriptTest(unittest.TestCase):
                     autospec=True,
                 ) as mock_extract,
             ):
-                extract_mert_features.main(argv)
+                ssl_extract_cli.main(argv)
             mock_extract.assert_called_once()
             call_kwargs = mock_extract.call_args.kwargs
             self.assertEqual(mock_extract.call_args.args[0], audio_path)
@@ -157,7 +156,7 @@ class ExtractMertFeaturesScriptTest(unittest.TestCase):
                 mock.patch.object(sys, "argv", argv),
                 self.assertRaises(SystemExit),
             ):
-                extract_mert_features.main(argv)
+                ssl_extract_cli.main(argv)
 
     def test_main_skip_existing(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -201,7 +200,7 @@ class ExtractMertFeaturesScriptTest(unittest.TestCase):
                 ) as mock_extract,
                 mock.patch.object(sys, "stdout", stdout),
             ):
-                extract_mert_features.main(argv)
+                ssl_extract_cli.main(argv)
             mock_extract.assert_not_called()
             self.assertIn("Nothing to do", stdout.getvalue())
 
@@ -220,7 +219,7 @@ class ExtractMertFeaturesScriptTest(unittest.TestCase):
             ) as mock_bootstrap,
             self.assertRaises(SystemExit) as ctx,
         ):
-            extract_mert_features.main(argv)
+            ssl_extract_cli.main(argv)
         self.assertEqual(ctx.exception.code, 0)
         mock_bootstrap.assert_called_once()
         bootstrap_argv = mock_bootstrap.call_args[0][1]

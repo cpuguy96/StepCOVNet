@@ -11,8 +11,10 @@ from unittest import mock
 
 import numpy as np
 
-from scripts import eval_selection_ensemble
 from stepcovnet.selection import constants, datasets, hold_state
+from stepcovnet.selection.ensemble import cand_hgb, cand_stacker, oof_fold, oof_router
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import common as ensemble_common
 from tests.selection._ensemble_postproc_helpers import (
     _make_valid_hold_chart,
     setup_oof_ensemble_env,
@@ -73,7 +75,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
 
         prior = [1.0 / 6.0] * 6
         # 1) Legacy defaults match explicit PR #20 no-op defaults bit-for-bit.
-        rep_legacy = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_legacy = oof_router.evaluate_oof_meta_router(
             charts[:2],
             per_chart[:2],
             prior,
@@ -81,7 +83,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             rich_features=False,
             hybrid=False,
         )
-        rep_explicit = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_explicit = oof_router.evaluate_oof_meta_router(
             charts[:2],
             per_chart[:2],
             prior,
@@ -104,7 +106,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
 
         # 2) SLSQP prior + bias L2 beats uniform prior under heavy W regularization,
         # and hierarchical family routing beats unregularized flat O(M^2) routing.
-        rep_unif_heavy = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_unif_heavy = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart,
             prior,
@@ -114,7 +116,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             slsqp_prior=False,
             bias_l2_reg=2.0,
         )
-        rep_slsqp_heavy = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_slsqp_heavy = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart,
             prior,
@@ -128,7 +130,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             rep_slsqp_heavy["micro"]["loss"], rep_unif_heavy["micro"]["loss"] - 0.3
         )
 
-        rep_flat_overfit = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_flat_overfit = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart,
             prior,
@@ -137,7 +139,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             rich_features=True,
             hybrid=False,
         )
-        rep_hier = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_hier = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart,
             prior,
@@ -170,7 +172,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             self.assertGreater(fold_map["itgpt_transformer"][2], 0.80)
 
         # Blended hier_blend=0.5 also works cleanly.
-        rep_blend = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_blend = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart,
             prior,
@@ -193,13 +195,12 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
         tr_idx = [1, 2]
         va_idx = [0, 3]
         uncal_orig = [
-            [eval_selection_ensemble._logits_to_probs(a) for a in ms]
-            for ms in per_chart
+            [ensemble_common.logits_to_probs(a) for a in ms] for ms in per_chart
         ]
         fam_names = ["ddcl_lstm", "itgpt_transformer"]
         fam_groups = [[0, 1, 2], [3, 4, 5]]
         fl_o, fp_o, ff_o, fbias_o, wf_o = (
-            eval_selection_ensemble._build_hierarchical_family_fold_inputs(
+            oof_fold.build_hierarchical_family_fold_inputs(
                 ref_charts=charts,
                 f_charts=charts,
                 per_chart_model_logits=per_chart,
@@ -214,7 +215,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
                 dataset_config=None,
             )
         )
-        va_orig, *_ = eval_selection_ensemble._eval_single_oof_fold(
+        va_orig, *_ = oof_fold.eval_single_oof_fold(
             ref_charts=charts,
             per_chart_model_logits=fl_o,
             chart_uncal_probs=fp_o,
@@ -264,11 +265,9 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
         pc_mut = [[m.copy() for m in ms] for ms in per_chart]
         for m in pc_mut[0]:
             m[t_cut + 1 :] += 4.0
-        uncal_mut = [
-            [eval_selection_ensemble._logits_to_probs(a) for a in ms] for ms in pc_mut
-        ]
+        uncal_mut = [[ensemble_common.logits_to_probs(a) for a in ms] for ms in pc_mut]
         fl_m, fp_m, ff_m, fbias_m, wf_m = (
-            eval_selection_ensemble._build_hierarchical_family_fold_inputs(
+            oof_fold.build_hierarchical_family_fold_inputs(
                 ref_charts=charts_mut,
                 f_charts=charts_mut,
                 per_chart_model_logits=pc_mut,
@@ -284,7 +283,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             )
         )
         self.assertEqual(wf_m, wf_o)
-        va_mut, *_ = eval_selection_ensemble._eval_single_oof_fold(
+        va_mut, *_ = oof_fold.eval_single_oof_fold(
             ref_charts=charts_mut,
             per_chart_model_logits=fl_m,
             chart_uncal_probs=fp_m,
@@ -314,15 +313,15 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
 
         # 4) Validation guards & CLI end-to-end verification.
         with self.assertRaises(ValueError):
-            eval_selection_ensemble.evaluate_oof_meta_router(
+            oof_router.evaluate_oof_meta_router(
                 charts, per_chart, prior, bias_l2_reg=-0.1
             )
         with self.assertRaises(ValueError):
-            eval_selection_ensemble.evaluate_oof_meta_router(
+            oof_router.evaluate_oof_meta_router(
                 charts, per_chart, prior, hier_blend=1.5
             )
         with self.assertRaises(ValueError):
-            eval_selection_ensemble.evaluate_oof_meta_router(
+            oof_router.evaluate_oof_meta_router(
                 charts,
                 per_chart,
                 prior,
@@ -332,7 +331,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "pr20_cli.json"
-            rc = eval_selection_ensemble.main(
+            rc = ensemble_cli.main(
                 [
                     "--checkpoints",
                     str(self._ckpt_paths[0]),
@@ -370,7 +369,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
 
     def test_pr28_cand_weighted_family_feats_and_mlp_hidden(self) -> None:
         """Verify PR #28 fold-local SLSQP family features, zero leakage, and --cand_mlp_hidden."""
-        parser = eval_selection_ensemble._build_parser()
+        parser = ensemble_cli.build_parser()
         default_args = parser.parse_args(["--checkpoints", "a.pt"])
         self.assertFalse(default_args.cand_weighted_family_feats)
         self.assertEqual(default_args.top16_cand_mlp_hidden, 32)
@@ -414,7 +413,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             ]
             per_chart.append(m_list)
             base_logits.append(
-                eval_selection_ensemble.blend_logits(
+                ensemble_common.blend_logits(
                     m_list,
                     np.asarray([0.45, 0.02, 0.02, 0.02, 0.45, 0.04], dtype=np.float32),
                     mode="probs",
@@ -422,7 +421,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             )
 
         # 1) Exact parity (atol=1e-7) when flags are at defaults.
-        legacy_out = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        legacy_out = cand_stacker.apply_oof_top16_cand_stacker(
             charts[:2],
             base_logits[:2],
             per_chart[:2],
@@ -432,7 +431,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             model_families=model_families,
             seed=42,
         )
-        explicit_default = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        explicit_default = cand_stacker.apply_oof_top16_cand_stacker(
             charts[:2],
             base_logits[:2],
             per_chart[:2],
@@ -448,7 +447,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             np.testing.assert_allclose(arr_a, arr_b, atol=1e-7)
 
         # 2) Fold-local SLSQP weighting suppresses weak within-family models cleanly.
-        weighted_out = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        weighted_out = cand_stacker.apply_oof_top16_cand_stacker(
             charts,
             base_logits,
             per_chart,
@@ -466,7 +465,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             cand_hgb_max_iter=2,
             seed=42,
         )
-        unweighted_out = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        unweighted_out = cand_stacker.apply_oof_top16_cand_stacker(
             charts,
             base_logits,
             per_chart,
@@ -491,12 +490,8 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
             for w, u in zip(weighted_out, unweighted_out, strict=True)
         )
         self.assertGreater(max_delta, 1e-3)
-        base_rep = eval_selection_ensemble._score_chart_logits_sequence(
-            charts, base_logits
-        )
-        w_rep = eval_selection_ensemble._score_chart_logits_sequence(
-            charts, weighted_out
-        )
+        base_rep = ensemble_common.score_chart_logits_sequence(charts, base_logits)
+        w_rep = ensemble_common.score_chart_logits_sequence(charts, weighted_out)
         self.assertLess(w_rep["micro"]["loss"], base_rep["micro"]["loss"])
 
         # 3) Zero OOF leakage & strict prefix causality: mutating song 0 future
@@ -528,7 +523,7 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
         pc_mut = [[m.copy() for m in ms] for ms in per_chart]
         for m in pc_mut[0]:
             m[t_cut + 1 :] += 4.0
-        w_mut = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        w_mut = cand_stacker.apply_oof_top16_cand_stacker(
             charts_mut,
             bl_mut,
             pc_mut,
@@ -554,16 +549,16 @@ class EnsemblePostprocCalRouterTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "pr28_cli.json"
             fast_cal_hgb = functools.partial(
-                eval_selection_ensemble._fit_single_cal_hgb_oof,
+                cand_hgb.fit_single_cal_hgb_oof,
                 n_rounds=1,
                 max_iter=2,
             )
             with mock.patch.object(
-                eval_selection_ensemble,
-                "_fit_single_cal_hgb_oof",
+                cand_hgb,
+                "fit_single_cal_hgb_oof",
                 fast_cal_hgb,
             ):
-                rc = eval_selection_ensemble.main(
+                rc = ensemble_cli.main(
                     [
                         "--checkpoints",
                         str(self._ckpt_paths[0]),

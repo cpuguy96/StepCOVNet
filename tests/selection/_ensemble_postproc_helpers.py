@@ -8,8 +8,8 @@ import tempfile
 
 import numpy as np
 
-from scripts import eval_selection_ensemble
 from stepcovnet.selection import constants, datasets, hold_state
+from stepcovnet.selection.ensemble import runner
 from tests.selection.meta_router_mlp_test import (
     _write_two_dummy_ddcl_checkpoints,
 )
@@ -96,7 +96,7 @@ def setup_oof_ensemble_env() -> tuple[
         ch_path.write_text(json.dumps(pack), encoding="utf-8")
     idx_path.write_text(json.dumps(idx_data), encoding="utf-8")
     logits_cache_dir = root / "logits_cache"
-    eval_selection_ensemble.evaluate_selection_ensemble(
+    runner.evaluate_selection_ensemble(
         ckpt_paths,
         split="val",
         device="cpu",

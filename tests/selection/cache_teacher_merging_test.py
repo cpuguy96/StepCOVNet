@@ -13,13 +13,14 @@ from unittest import mock
 import numpy as np
 import torch
 
-from scripts import cache_selection_teacher_logits
 from stepcovnet.selection import (
     config,
     constants,
     datasets,
     evaluation,
     models,
+    teacher_cache,
+    teacher_cache_cli,
 )
 from tests.selection._cache_teacher_helpers import (
     _make_experiment,
@@ -35,16 +36,14 @@ class TeacherCacheMergingTest(unittest.TestCase):
     """Unit tests for lazy cache sizing, window batching, sharded merging, and DDCL target steps."""
 
     def test_resolve_lazy_audio_cache_size_caps_below_24gib(self) -> None:
-        self.assertEqual(
-            cache_selection_teacher_logits._resolve_lazy_audio_cache_size(16, 420), 16
-        )
+        self.assertEqual(teacher_cache_cli.resolve_lazy_audio_cache_size(16, 420), 16)
 
         def _sysconf_low(name: str) -> int:
             return 4096 if name == "SC_PAGE_SIZE" else (15 * 1024**3) // 4096
 
         with mock.patch.object(os, "sysconf", side_effect=_sysconf_low):
             self.assertEqual(
-                cache_selection_teacher_logits._resolve_lazy_audio_cache_size(0, 420),
+                teacher_cache_cli.resolve_lazy_audio_cache_size(0, 420),
                 48,
             )
 
@@ -53,7 +52,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
 
         with mock.patch.object(os, "sysconf", side_effect=_sysconf_high):
             self.assertEqual(
-                cache_selection_teacher_logits._resolve_lazy_audio_cache_size(0, 420),
+                teacher_cache_cli.resolve_lazy_audio_cache_size(0, 420),
                 420,
             )
 
@@ -178,15 +177,15 @@ class TeacherCacheMergingTest(unittest.TestCase):
 
             with (
                 mock.patch.object(
-                    cache_selection_teacher_logits,
-                    "_is_low_ram_host",
+                    teacher_cache_cli,
+                    "is_low_ram_host",
                     return_value=False,
                 ),
                 mock.patch.object(
                     datasets, "load_selection_split", side_effect=_spy_load
                 ),
             ):
-                cache_selection_teacher_logits.cache_selection_teacher_logits(
+                teacher_cache_cli.cache_selection_teacher_logits(
                     [ckpt1, ckpt2],
                     split="val",
                     top_k=16,
@@ -202,15 +201,15 @@ class TeacherCacheMergingTest(unittest.TestCase):
             captured_charts.clear()
             with (
                 mock.patch.object(
-                    cache_selection_teacher_logits,
-                    "_is_low_ram_host",
+                    teacher_cache_cli,
+                    "is_low_ram_host",
                     return_value=True,
                 ),
                 mock.patch.object(
                     datasets, "load_selection_split", side_effect=_spy_load
                 ),
             ):
-                cache_selection_teacher_logits.cache_selection_teacher_logits(
+                teacher_cache_cli.cache_selection_teacher_logits(
                     [ckpt1, ckpt2],
                     split="val",
                     top_k=16,
@@ -258,17 +257,15 @@ class TeacherCacheMergingTest(unittest.TestCase):
             with mock.patch.object(
                 models, "load_selection_checkpoint", side_effect=_spy_load_ckpt
             ):
-                summary_grouped = (
-                    cache_selection_teacher_logits.cache_selection_teacher_logits(
-                        ckpts,
-                        weights=weights,
-                        split="val",
-                        top_k=64,
-                        device="cpu",
-                        use_amp=False,
-                        max_charts=2,
-                        output_path=grouped_npz,
-                    )
+                summary_grouped = teacher_cache_cli.cache_selection_teacher_logits(
+                    ckpts,
+                    weights=weights,
+                    split="val",
+                    top_k=64,
+                    device="cpu",
+                    use_amp=False,
+                    max_charts=2,
+                    output_path=grouped_npz,
                 )
 
             transitions = sum(
@@ -282,11 +279,11 @@ class TeacherCacheMergingTest(unittest.TestCase):
             self.assertEqual(summary_grouped["weights"], weights)
 
             with mock.patch.object(
-                cache_selection_teacher_logits,
-                "_peek_checkpoint_audio_radius",
+                teacher_cache,
+                "peek_checkpoint_audio_radius",
                 return_value=-1,
             ):
-                cache_selection_teacher_logits.cache_selection_teacher_logits(
+                teacher_cache_cli.cache_selection_teacher_logits(
                     ckpts,
                     weights=weights,
                     split="val",
@@ -392,7 +389,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
                 ckpts.append(ckpt_p)
 
             full_npz = root / "full.npz"
-            s_full = cache_selection_teacher_logits.cache_selection_teacher_logits(
+            s_full = teacher_cache_cli.cache_selection_teacher_logits(
                 ckpts,
                 full_npz,
                 weights=weights,
@@ -406,7 +403,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
 
             sh1_npz = root / "sh1.npz"
             sh2_npz = root / "sh2.npz"
-            s1 = cache_selection_teacher_logits.cache_selection_teacher_logits(
+            s1 = teacher_cache_cli.cache_selection_teacher_logits(
                 ckpts[:2],
                 sh1_npz,
                 weights=weights[:2],
@@ -417,7 +414,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
                 use_amp=False,
                 max_charts=2,
             )
-            s2 = cache_selection_teacher_logits.cache_selection_teacher_logits(
+            s2 = teacher_cache_cli.cache_selection_teacher_logits(
                 ckpts[2:],
                 sh2_npz,
                 weights=weights[2:],
@@ -434,7 +431,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
             sh2_json.write_text(json.dumps(s2), encoding="utf-8")
 
             merged_npz = root / "merged.npz"
-            s_merged = cache_selection_teacher_logits.merge_teacher_bundles(
+            s_merged = teacher_cache_cli.merge_teacher_bundles(
                 [sh1_npz, sh2_npz],
                 merged_npz,
                 shard_weights=[sum(weights[:2]), sum(weights[2:])],
@@ -479,7 +476,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
 
             full256_npz = root / "full256.npz"
             merged256_npz = root / "merged256.npz"
-            cache_selection_teacher_logits.cache_selection_teacher_logits(
+            teacher_cache_cli.cache_selection_teacher_logits(
                 ckpts,
                 full256_npz,
                 weights=weights,
@@ -490,7 +487,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
                 use_amp=False,
                 max_charts=2,
             )
-            cache_selection_teacher_logits.merge_teacher_bundles(
+            teacher_cache_cli.merge_teacher_bundles(
                 [sh1_npz, sh2_npz],
                 merged256_npz,
                 shard_weights=[sum(weights[:2]), sum(weights[2:])],
@@ -511,7 +508,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
         self,
     ) -> None:
         """Pure-LSTM DDCL auto-scales to min(64, ctx//4); attn/TPU/itgpt stay capped."""
-        fn = cache_selection_teacher_logits._resolve_effective_ddcl_target_steps
+        fn = evaluation.resolve_effective_ddcl_target_steps
         cuda_dev = torch.device("cuda", 0)
 
         def _make_cfg(

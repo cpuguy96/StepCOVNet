@@ -11,13 +11,13 @@ from unittest import mock
 import numpy as np
 import torch
 
-from scripts import generate as generate_script
-from scripts import generate_ui as generate_ui_script
 from stepcovnet import (
     beat_tracking,
     generator,
 )
 from stepcovnet.dataset_prep import simfile_parser
+from stepcovnet.generator import cli as generate_script
+from stepcovnet.generator import ui_app as generate_ui_script
 from stepcovnet.itgpt import models as itgpt_models
 from tests._beat_tracking_test_helpers import _tiny_selection_arrow_wrapper
 

@@ -9,8 +9,10 @@ import unittest
 import numpy as np
 import torch
 
-from scripts import eval_selection_ensemble as ese
 from stepcovnet.selection import config, constants, datasets, hold_state
+from stepcovnet.selection.ensemble import cand_features, cand_seq, cand_stacker, runner
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import common as ensemble_common
 
 
 def _make_seq_chart(
@@ -101,7 +103,7 @@ class SeqMetaStackerTest(unittest.TestCase):
         """Mutating steps > t must change step <= t logits by <= 1e-6."""
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(11)
-            net = ese._SeqCandResidualNet(8, 12, seq_dim=32, dropout=0.2)
+            net = cand_seq.SeqCandResidualNet(8, 12, seq_dim=32, dropout=0.2)
             # Populate last head linear with non-zero weights so residual is active.
             last_lin = net.head[-1]
             assert isinstance(last_lin, torch.nn.Linear)
@@ -146,7 +148,7 @@ class SeqMetaStackerTest(unittest.TestCase):
         m_logits_mut[va_ci][1][t_cut:] -= 3.0
         base_mut_list[va_ci][t_cut:] += 4.0
 
-        out_orig = ese._apply_oof_top16_cand_stacker(
+        out_orig = cand_stacker.apply_oof_top16_cand_stacker(
             charts,
             base_l,
             m_logits,
@@ -158,7 +160,7 @@ class SeqMetaStackerTest(unittest.TestCase):
             cand_seq_device="cpu",
             seed=7,
         )
-        out_mut = ese._apply_oof_top16_cand_stacker(
+        out_mut = cand_stacker.apply_oof_top16_cand_stacker(
             charts,
             base_mut_list,
             m_logits_mut,
@@ -188,10 +190,10 @@ class SeqMetaStackerTest(unittest.TestCase):
                 for c in charts
             ]
         )
-        x_cand, top_idx, base_lp_all, gt_k, has_gt = ese._build_top16_cand_features(
-            charts, base_l, m_logits
+        x_cand, top_idx, base_lp_all, gt_k, has_gt = (
+            cand_features.build_top16_cand_features(charts, base_l, m_logits)
         )
-        step_ctx = ese._build_cand_seq_step_context(charts, x_cand, m_logits)
+        step_ctx = cand_features.build_cand_seq_step_context(charts, x_cand, m_logits)
 
         target_fold = 1
         va_mask = fold_of_step == target_fold
@@ -200,7 +202,7 @@ class SeqMetaStackerTest(unittest.TestCase):
         gt_k_mut[va_mask] = (gt_k_mut[va_mask] + 3) % top_idx.shape[1]
         has_gt_mut[va_mask] = ~has_gt_mut[va_mask]
 
-        lp_orig = ese._score_cand_seq_neural_oof(
+        lp_orig = cand_seq.score_cand_seq_neural_oof(
             charts,
             x_cand,
             step_ctx,
@@ -215,7 +217,7 @@ class SeqMetaStackerTest(unittest.TestCase):
             seq_dim=16,
             seq_device="cpu",
         )
-        lp_mut = ese._score_cand_seq_neural_oof(
+        lp_mut = cand_seq.score_cand_seq_neural_oof(
             charts,
             x_cand,
             step_ctx,
@@ -238,10 +240,10 @@ class SeqMetaStackerTest(unittest.TestCase):
         gt_arrows = np.concatenate([c.arrow_codes for c in charts])
         gt_arrows_mut = gt_arrows.copy()
         gt_arrows_mut[va_mask] = 64
-        blend_orig = ese._blend_oof_cand_heads_slsqp(
+        blend_orig = cand_seq.blend_oof_cand_heads_slsqp(
             [base_lp_all, lp_orig], gt_arrows, fold_of_step, 5
         )
-        blend_mut = ese._blend_oof_cand_heads_slsqp(
+        blend_mut = cand_seq.blend_oof_cand_heads_slsqp(
             [base_lp_all, lp_orig], gt_arrows_mut, fold_of_step, 5
         )
         slsqp_diff = float(np.max(np.abs(blend_orig[va_mask] - blend_mut[va_mask])))
@@ -283,7 +285,7 @@ class SeqMetaStackerTest(unittest.TestCase):
             base_logits.append(b)
             per_chart_models.append([m0, m1])
 
-        step_mlp_out = ese._apply_oof_top16_cand_stacker(
+        step_mlp_out = cand_stacker.apply_oof_top16_cand_stacker(
             charts,
             base_logits,
             per_chart_models,
@@ -293,7 +295,7 @@ class SeqMetaStackerTest(unittest.TestCase):
             cand_mlp_epochs=8,
             seed=42,
         )
-        seq_gru_out = ese._apply_oof_top16_cand_stacker(
+        seq_gru_out = cand_stacker.apply_oof_top16_cand_stacker(
             charts,
             base_logits,
             per_chart_models,
@@ -310,10 +312,10 @@ class SeqMetaStackerTest(unittest.TestCase):
         eval_charts = [
             _make_seq_chart(ch.song_key, ch.arrow_codes[1:]) for ch in charts
         ]
-        mlp_rep = ese._score_chart_logits_sequence(
+        mlp_rep = ensemble_common.score_chart_logits_sequence(
             eval_charts, [lg[1:] for lg in step_mlp_out]
         )
-        seq_rep = ese._score_chart_logits_sequence(
+        seq_rep = ensemble_common.score_chart_logits_sequence(
             eval_charts, [lg[1:] for lg in seq_gru_out]
         )
         self.assertLess(seq_rep["micro"]["loss"], mlp_rep["micro"]["loss"] - 0.15)
@@ -324,13 +326,13 @@ class SeqMetaStackerTest(unittest.TestCase):
 
     def test_defaults_and_corpus_reporting(self) -> None:
         """Default flag off preserves exact parity; corpus breakdown logs 49v/45v."""
-        args = ese._build_parser().parse_args(["--checkpoints", "a.pt", "b.pt"])
+        args = ensemble_cli.build_parser().parse_args(["--checkpoints", "a.pt", "b.pt"])
         self.assertFalse(args.top16_cand_seq_neural)
         self.assertEqual(args.top16_cand_seq_epochs, 30)
         self.assertEqual(args.top16_cand_seq_dim, 64)
         self.assertEqual(args.top16_cand_seq_device, "auto")
 
-        seq_args = ese._build_parser().parse_args(
+        seq_args = ensemble_cli.build_parser().parse_args(
             [
                 "--checkpoints",
                 "a.pt",
@@ -350,17 +352,17 @@ class SeqMetaStackerTest(unittest.TestCase):
         self.assertEqual(seq_args.top16_cand_seq_device, "cpu")
 
         charts, base_l, m_logits = _make_five_song_inputs(n_songs=6, n_steps=16, seed=9)
-        unchanged = ese._apply_oof_top16_cand_stacker(
+        unchanged = cand_stacker.apply_oof_top16_cand_stacker(
             charts, base_l, m_logits, mode="none", cand_seq_neural=False
         )
         for a, b in zip(base_l, unchanged, strict=True):
             np.testing.assert_array_equal(a, b)
 
         ds_cfg = config.SelectionDatasetConfig(training_index_path="")
-        rep_no_ds = ese._score_chart_logits_sequence(charts, base_l)
+        rep_no_ds = ensemble_common.score_chart_logits_sequence(charts, base_l)
         self.assertNotIn("by_corpus", rep_no_ds)
 
-        rep_with_ds = ese._score_chart_logits_sequence(
+        rep_with_ds = ensemble_common.score_chart_logits_sequence(
             charts, base_l, dataset_config=ds_cfg
         )
         self.assertIn("by_corpus", rep_with_ds)
@@ -376,7 +378,7 @@ class SeqMetaStackerTest(unittest.TestCase):
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            ese._print_corpus_breakdown("  ", rep_with_ds)
+            runner.print_corpus_breakdown("  ", rep_with_ds)
         printed = buf.getvalue()
         self.assertIn("final_data(49v)", printed)
         self.assertIn("fraxtil(45v)", printed)

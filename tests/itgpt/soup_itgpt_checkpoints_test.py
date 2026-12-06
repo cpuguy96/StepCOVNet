@@ -1,4 +1,4 @@
-"""Unit tests for scripts/soup_itgpt_checkpoints.py."""
+"""Unit tests for ``stepcovnet.itgpt.soup_cli``."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from unittest import mock
 import numpy as np
 import torch
 
-from scripts import soup_itgpt_checkpoints as soup_script
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
@@ -21,6 +20,7 @@ from stepcovnet.itgpt import (
     models,
     trainers,
 )
+from stepcovnet.itgpt import soup_cli as soup_script
 
 
 def _synthetic_mert_chart(

@@ -12,7 +12,6 @@ import unittest
 import numpy as np
 import torch
 
-from scripts import eval_selection_ensemble
 from stepcovnet.selection import (
     config,
     constants,
@@ -24,6 +23,8 @@ from stepcovnet.selection import (
 from stepcovnet.selection import (
     eval as selection_eval,
 )
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import oof_router
 from tests.selection._fixtures import (
     _SMALL_DDCL_MERT_HIDDEN,
     _SMALL_MERT_DIM,
@@ -219,7 +220,7 @@ class EmaDecayAndStep0K4TtaTest(unittest.TestCase):
 
             ens_s0_json = root / "ens_k4_s0.json"
             self.assertEqual(
-                eval_selection_ensemble.main(
+                ensemble_cli.main(
                     [
                         "--checkpoints",
                         str(ckpt_paths[0]),
@@ -327,7 +328,7 @@ class EmaDecayAndStep0K4TtaTest(unittest.TestCase):
 
             hyb_json = root / "ens_hybrid.json"
             self.assertEqual(
-                eval_selection_ensemble.main(
+                ensemble_cli.main(
                     [
                         "--checkpoints",
                         str(ckpt_paths[0]),
@@ -390,7 +391,7 @@ class EmaDecayAndStep0K4TtaTest(unittest.TestCase):
                 ]
                 for c in val_charts
             ]
-            rep_2song = eval_selection_ensemble.evaluate_oof_meta_router(
+            rep_2song = oof_router.evaluate_oof_meta_router(
                 val_charts,
                 fake_logits,
                 [0.5, 0.5],

@@ -9,8 +9,16 @@ import unittest
 
 import numpy as np
 
-from scripts import eval_selection_ensemble
 from stepcovnet.selection import constants, datasets, hold_state
+from stepcovnet.selection.ensemble import (
+    cand_features,
+    cand_stacker,
+    oof_router,
+    runner,
+)
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import common as ensemble_common
+from stepcovnet.selection.ensemble import postproc as ensemble_postproc
 from tests.selection._ensemble_postproc_helpers import (
     _make_valid_hold_chart,
     setup_oof_ensemble_env,
@@ -48,7 +56,7 @@ class EnsemblePostprocTest(unittest.TestCase):
     def test_defaults_bit_exact_unchanged(self) -> None:
         """Default post-proc flags leave ensemble and meta-router bit-exact."""
         ckpt_paths = self._ckpt_paths
-        rep_default = eval_selection_ensemble.evaluate_selection_ensemble(
+        rep_default = runner.evaluate_selection_ensemble(
             ckpt_paths,
             weights=[0.5, 0.5],
             blend_mode="probs",
@@ -57,7 +65,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             include_freerun=False,
             logits_cache_dir=self._logits_cache_dir,
         )
-        rep_explicit = eval_selection_ensemble.evaluate_selection_ensemble(
+        rep_explicit = runner.evaluate_selection_ensemble(
             ckpt_paths,
             weights=[0.5, 0.5],
             blend_mode="probs",
@@ -90,10 +98,10 @@ class EnsemblePostprocTest(unittest.TestCase):
             for c in charts
         ]
         for mode in ("probs", "logits"):
-            rep_a = eval_selection_ensemble.evaluate_oof_meta_router(
+            rep_a = oof_router.evaluate_oof_meta_router(
                 charts, per_chart, [0.5, 0.5], n_folds=2, blend_mode=mode
             )
-            rep_b = eval_selection_ensemble.evaluate_oof_meta_router(
+            rep_b = oof_router.evaluate_oof_meta_router(
                 charts,
                 per_chart,
                 [0.5, 0.5],
@@ -125,17 +133,17 @@ class EnsemblePostprocTest(unittest.TestCase):
             logits[t, ch.arrow_codes[t]] += 2.0
         logits = logits.astype(np.float32)
 
-        raw_score = eval_selection_ensemble._score_chart_logits_sequence([ch], [logits])
-        masked_list = eval_selection_ensemble._postproc_chart_logits_sequence(
+        raw_score = ensemble_common.score_chart_logits_sequence([ch], [logits])
+        masked_list = ensemble_postproc.postproc_chart_logits_sequence(
             [ch], [logits], apply_valid_action_mask=True
         )
         masked_logits = masked_list[0]
-        masked_score = eval_selection_ensemble._score_chart_logits_sequence(
+        masked_score = ensemble_common.score_chart_logits_sequence(
             [ch], [masked_logits]
         )
 
         # Illegal classes must hold near-zero probability mass and NLL must improve.
-        masked_probs = eval_selection_ensemble._logits_to_probs(masked_logits)
+        masked_probs = ensemble_common.logits_to_probs(masked_logits)
         for t in range(ch.n_steps):
             legal = hold_state.valid_action_mask(
                 ch.hold_states[t], is_last_step=(t == ch.n_steps - 1)
@@ -152,7 +160,7 @@ class EnsemblePostprocTest(unittest.TestCase):
         codes_mut = ch.arrow_codes.copy()
         codes_mut[t_cut + 1 :] = 1
         ch_mut = _make_valid_hold_chart("hold_song", 24, seed=19)
-        ch_mut = eval_selection_ensemble.datasets.SelectionChart(
+        ch_mut = datasets.SelectionChart(
             song_key=ch.song_key,
             difficulty=ch.difficulty,
             meter=ch.meter,
@@ -169,7 +177,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             panel_recency=ch.panel_recency,
             foot_stance=ch.foot_stance,
         )
-        masked_mut = eval_selection_ensemble._postproc_chart_logits_sequence(
+        masked_mut = ensemble_postproc.postproc_chart_logits_sequence(
             [ch_mut], [logits_mut], apply_valid_action_mask=True
         )[0]
         np.testing.assert_allclose(
@@ -205,7 +213,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             (False, "probs"),
             (True, "logits"),
         ):
-            rep_base = eval_selection_ensemble.evaluate_oof_meta_router(
+            rep_base = oof_router.evaluate_oof_meta_router(
                 charts,
                 per_chart,
                 [0.5, 0.5],
@@ -215,7 +223,7 @@ class EnsemblePostprocTest(unittest.TestCase):
                 hybrid=hybrid,
                 note_kind=False,
             )
-            rep_nk = eval_selection_ensemble.evaluate_oof_meta_router(
+            rep_nk = oof_router.evaluate_oof_meta_router(
                 charts,
                 per_chart,
                 [0.5, 0.5],
@@ -262,17 +270,15 @@ class EnsemblePostprocTest(unittest.TestCase):
             base_logits.append(b_l)
             per_chart.append([m0, m1])
 
-        none_out = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        none_out = cand_stacker.apply_oof_top16_cand_stacker(
             charts, base_logits, per_chart, mode="none"
         )
         for a, b in zip(none_out, base_logits, strict=True):
             np.testing.assert_array_equal(a, b)
 
-        base_score = eval_selection_ensemble._score_chart_logits_sequence(
-            charts, base_logits
-        )
+        base_score = ensemble_common.score_chart_logits_sequence(charts, base_logits)
         for mode in ("lin", "mlp", "blend"):
-            stacked = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+            stacked = cand_stacker.apply_oof_top16_cand_stacker(
                 charts,
                 base_logits,
                 per_chart,
@@ -282,9 +288,7 @@ class EnsemblePostprocTest(unittest.TestCase):
                 cand_mlp_epochs=4,
                 seed=19,
             )
-            stacked_score = eval_selection_ensemble._score_chart_logits_sequence(
-                charts, stacked
-            )
+            stacked_score = ensemble_common.score_chart_logits_sequence(charts, stacked)
             self.assertLess(
                 stacked_score["micro"]["loss"],
                 base_score["micro"]["loss"] - 0.5,
@@ -296,7 +300,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             )
 
         # Evaluate via evaluate_oof_meta_router integration (CLI below exercises blend).
-        rep_mr = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_mr = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart,
             [0.5, 0.5],
@@ -311,7 +315,7 @@ class EnsemblePostprocTest(unittest.TestCase):
         # and strict prefix causality: mutating autoregressive targets/logits at > t_cut
         # leaves features at <= t_cut bit-exact.
         t_cut = 10
-        x_ref, idx_ref, _, _, _ = eval_selection_ensemble._build_top16_cand_features(
+        x_ref, idx_ref, _, _, _ = cand_features.build_top16_cand_features(
             [charts[0]], [base_logits[0]], [per_chart[0]]
         )
         self.assertEqual(x_ref.shape, (charts[0].n_steps, 16, 42))
@@ -342,7 +346,7 @@ class EnsemblePostprocTest(unittest.TestCase):
         pc_mut = [arr.copy() for arr in per_chart[0]]
         for arr in pc_mut:
             arr[t_cut + 1 :] -= 2.0
-        x_mut, idx_mut, _, _, _ = eval_selection_ensemble._build_top16_cand_features(
+        x_mut, idx_mut, _, _, _ = cand_features.build_top16_cand_features(
             [ch_mut], [bl_mut], [pc_mut]
         )
         np.testing.assert_array_equal(idx_mut[: t_cut + 1], idx_ref[: t_cut + 1])
@@ -351,7 +355,7 @@ class EnsemblePostprocTest(unittest.TestCase):
         # CLI smoke check with --top16_cand_stacker blend --apply_valid_action_mask.
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "cand_blend_cli.json"
-            rc = eval_selection_ensemble.main(
+            rc = ensemble_cli.main(
                 [
                     "--checkpoints",
                     str(self._ckpt_paths[0]),
@@ -389,7 +393,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             np.float32
         )
 
-        out = eval_selection_ensemble._postproc_chart_logits_sequence(
+        out = ensemble_postproc.postproc_chart_logits_sequence(
             [ch], [logits], knn_cache_lam=0.25, knn_k=8, knn_temp=0.05
         )[0]
 
@@ -419,7 +423,7 @@ class EnsemblePostprocTest(unittest.TestCase):
         )
         logits_mut = logits.copy()
         logits_mut[t_cut + 1 :] += 5.0
-        out_mut = eval_selection_ensemble._postproc_chart_logits_sequence(
+        out_mut = ensemble_postproc.postproc_chart_logits_sequence(
             [ch_mut], [logits_mut], knn_cache_lam=0.25, knn_k=8, knn_temp=0.05
         )[0]
         np.testing.assert_allclose(out_mut[: t_cut + 1], out[: t_cut + 1], atol=1e-6)
@@ -427,7 +431,7 @@ class EnsemblePostprocTest(unittest.TestCase):
         # Also check CLI end-to-end with knn_cache_lam + apply_valid_action_mask.
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "postproc_cli.json"
-            rc = eval_selection_ensemble.main(
+            rc = ensemble_cli.main(
                 [
                     "--checkpoints",
                     str(self._ckpt_paths[0]),
@@ -475,17 +479,13 @@ class EnsemblePostprocTest(unittest.TestCase):
             raw_blended.append(overconf)
             per_chart.append([overconf, overconf.copy()])
 
-        unscaled_score = eval_selection_ensemble._score_chart_logits_sequence(
+        unscaled_score = ensemble_common.score_chart_logits_sequence(
             charts, raw_blended
         )
-        scaled_list, fold_temps = (
-            eval_selection_ensemble._apply_oof_temperature_scaling(
-                charts, raw_blended, n_folds=5
-            )
+        scaled_list, fold_temps = ensemble_postproc.apply_oof_temperature_scaling(
+            charts, raw_blended, n_folds=5
         )
-        scaled_score = eval_selection_ensemble._score_chart_logits_sequence(
-            charts, scaled_list
-        )
+        scaled_score = ensemble_common.score_chart_logits_sequence(charts, scaled_list)
         self.assertTrue(all(t_val > 1.5 for t_val in fold_temps))
         self.assertLess(
             scaled_score["micro"]["loss"],
@@ -493,7 +493,7 @@ class EnsemblePostprocTest(unittest.TestCase):
         )
 
         # Verify evaluate_oof_meta_router(..., oof_temperature=True) also calibrates cleanly.
-        rep_uncal = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_uncal = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart,
             [0.5, 0.5],
@@ -501,7 +501,7 @@ class EnsemblePostprocTest(unittest.TestCase):
             blend_mode="logits",
             oof_temperature=False,
         )
-        rep_cal = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_cal = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart,
             [0.5, 0.5],

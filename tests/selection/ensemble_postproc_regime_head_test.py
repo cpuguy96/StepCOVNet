@@ -11,8 +11,15 @@ from unittest import mock
 
 import numpy as np
 
-from scripts import eval_selection_ensemble
 from stepcovnet.selection import datasets, hold_state
+from stepcovnet.selection.ensemble import (
+    cand_features,
+    cand_hgb,
+    cand_seq,
+    cand_stacker,
+)
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import common as ensemble_common
 from tests.selection._ensemble_postproc_helpers import (
     _make_valid_hold_chart,
     setup_oof_ensemble_env,
@@ -46,7 +53,7 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
 
     def test_pr30_regime_feats_and_slsqp_head_blend(self) -> None:
         """Verify PR #30 step-regime scalars, fold-local SLSQP head blend, and parity."""
-        parser = eval_selection_ensemble._build_parser()
+        parser = ensemble_cli.build_parser()
         default_args = parser.parse_args(["--checkpoints", "a.pt"])
         self.assertFalse(default_args.top16_cand_regime_feats)
         self.assertFalse(default_args.top16_cand_slsqp_heads)
@@ -78,7 +85,7 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
                 m_list.append(l_m)
             per_chart.append(m_list)
             base_logits.append(
-                eval_selection_ensemble.blend_logits(
+                ensemble_common.blend_logits(
                     m_list,
                     np.asarray([0.4, 0.1, 0.4, 0.1], dtype=np.float32),
                     mode="probs",
@@ -86,16 +93,14 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
             )
 
         # 1) Default flags match explicit False within atol=1e-7.
-        x_base, _, base_lp_all, _, _ = (
-            eval_selection_ensemble._build_top16_cand_features(
-                charts,
-                base_logits,
-                per_chart,
-                cand_v3=True,
-                model_families=model_families,
-            )
+        x_base, _, base_lp_all, _, _ = cand_features.build_top16_cand_features(
+            charts,
+            base_logits,
+            per_chart,
+            cand_v3=True,
+            model_families=model_families,
         )
-        x_reg, _, _, _, _ = eval_selection_ensemble._build_top16_cand_features(
+        x_reg, _, _, _, _ = cand_features.build_top16_cand_features(
             charts,
             base_logits,
             per_chart,
@@ -108,7 +113,7 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
 
         # Verify exact values of the 3 step-regime scalars on chart 0.
         n0 = charts[0].n_steps
-        p0 = eval_selection_ensemble._logits_to_probs(base_logits[0])
+        p0 = ensemble_common.logits_to_probs(base_logits[0])
         exp_prog = np.linspace(0.0, 1.0, n0, dtype=np.float32)
         exp_ent = (
             -np.sum(p0 * np.log(np.clip(p0, 1e-12, 1.0)), axis=-1) / np.log(256.0)
@@ -153,7 +158,7 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
         pc_mut = [[m.copy() for m in ms] for ms in per_chart]
         for m in pc_mut[0]:
             m[t_cut + 1 :] += 4.0
-        x_mut, _, _, _, _ = eval_selection_ensemble._build_top16_cand_features(
+        x_mut, _, _, _, _ = cand_features.build_top16_cand_features(
             charts_mut,
             bl_mut,
             pc_mut,
@@ -172,12 +177,12 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
         head_good = rng.normal(0.0, 0.2, (n_tot, 256)).astype(np.float32)
         head_good[np.arange(n_tot), gt_arrows] += 3.5
         head_bad = rng.normal(0.0, 0.8, (n_tot, 256)).astype(np.float32)
-        blended_heads = eval_selection_ensemble._blend_oof_cand_heads_slsqp(
+        blended_heads = cand_seq.blend_oof_cand_heads_slsqp(
             [head_good, head_bad], gt_arrows, fold_of_step, 3
         )
         gt_mut_f0 = gt_arrows.copy()
         gt_mut_f0[fold_of_step == 0] = (gt_mut_f0[fold_of_step == 0] + 17) % 256
-        blended_mut_f0 = eval_selection_ensemble._blend_oof_cand_heads_slsqp(
+        blended_mut_f0 = cand_seq.blend_oof_cand_heads_slsqp(
             [head_good, head_bad], gt_mut_f0, fold_of_step, 3
         )
         np.testing.assert_allclose(
@@ -185,15 +190,15 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
             blended_heads[fold_of_step == 0],
             atol=1e-7,
         )
-        fixed_probs = 0.35 * eval_selection_ensemble._logits_to_probs(
+        fixed_probs = 0.35 * ensemble_common.logits_to_probs(
             head_good
-        ) + 0.65 * eval_selection_ensemble._logits_to_probs(head_bad)
+        ) + 0.65 * ensemble_common.logits_to_probs(head_bad)
         fixed_nll = float(
             -np.log(
                 np.clip(fixed_probs[np.arange(n_tot), gt_arrows], 1e-12, 1.0)
             ).mean()
         )
-        slsqp_probs = eval_selection_ensemble._logits_to_probs(blended_heads)
+        slsqp_probs = ensemble_common.logits_to_probs(blended_heads)
         slsqp_nll = float(
             -np.log(
                 np.clip(slsqp_probs[np.arange(n_tot), gt_arrows], 1e-12, 1.0)
@@ -202,7 +207,7 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
         self.assertLess(slsqp_nll, fixed_nll - 0.5)
 
         # 3) Default parity on _apply_oof_top16_cand_stacker + combined blend_hgb upgrade.
-        legacy_def = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        legacy_def = cand_stacker.apply_oof_top16_cand_stacker(
             charts[:2],
             base_logits[:2],
             per_chart[:2],
@@ -216,7 +221,7 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
             cand_hgb_max_iter=2,
             seed=42,
         )
-        explicit_def = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        explicit_def = cand_stacker.apply_oof_top16_cand_stacker(
             charts[:2],
             base_logits[:2],
             per_chart[:2],
@@ -235,7 +240,7 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
         for arr_a, arr_b in zip(legacy_def, explicit_def, strict=True):
             np.testing.assert_allclose(arr_a, arr_b, atol=1e-7)
 
-        upgraded = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        upgraded = cand_stacker.apply_oof_top16_cand_stacker(
             charts,
             base_logits,
             per_chart,
@@ -257,26 +262,24 @@ class EnsemblePostprocRegimeHeadTest(unittest.TestCase):
         )
         for arr in upgraded:
             self.assertTrue(np.all(np.isfinite(arr)))
-        base_rep = eval_selection_ensemble._score_chart_logits_sequence(
-            charts, base_logits
-        )
-        up_rep = eval_selection_ensemble._score_chart_logits_sequence(charts, upgraded)
+        base_rep = ensemble_common.score_chart_logits_sequence(charts, base_logits)
+        up_rep = ensemble_common.score_chart_logits_sequence(charts, upgraded)
         self.assertLess(up_rep["micro"]["loss"], base_rep["micro"]["loss"])
 
         # 4) End-to-end CLI verification.
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "pr30_cli.json"
             fast_single_hgb = functools.partial(
-                eval_selection_ensemble._fit_single_cal_hgb_oof,
+                cand_hgb.fit_single_cal_hgb_oof,
                 n_rounds=1,
                 max_iter=2,
             )
             with mock.patch.object(
-                eval_selection_ensemble,
-                "_fit_single_cal_hgb_oof",
+                cand_hgb,
+                "fit_single_cal_hgb_oof",
                 fast_single_hgb,
             ):
-                rc = eval_selection_ensemble.main(
+                rc = ensemble_cli.main(
                     [
                         "--checkpoints",
                         str(self._ckpt_paths[0]),

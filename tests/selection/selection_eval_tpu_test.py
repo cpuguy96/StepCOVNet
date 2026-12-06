@@ -11,7 +11,6 @@ from unittest import mock
 import numpy as np
 import torch
 
-from scripts import eval_selection_ensemble
 from stepcovnet.selection import (
     config,
     constants,
@@ -22,6 +21,8 @@ from stepcovnet.selection import (
     models,
     trainers,
 )
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import runner
 from tests.selection._fixtures import (
     _SMALL_DDCL_MERT_HIDDEN,
     _SMALL_MERT_DIM,
@@ -114,7 +115,7 @@ class SelectionEnsembleAndTpuEvalTest(unittest.TestCase):
             )
 
             out_probs = root / "ens_probs.json"
-            rc_probs = eval_selection_ensemble.main(
+            rc_probs = ensemble_cli.main(
                 [
                     "--checkpoints",
                     str(ddcl_dir / "best.pt"),
@@ -148,7 +149,7 @@ class SelectionEnsembleAndTpuEvalTest(unittest.TestCase):
             )
             self.assertIn("hold_durations", rep["freerun_constrained"]["playability"])
 
-            rep_logits = eval_selection_ensemble.evaluate_selection_ensemble(
+            rep_logits = runner.evaluate_selection_ensemble(
                 [ddcl_dir / "best.pt", itgpt_dir / "best.pt"],
                 blend_mode="logits",
                 split="val",

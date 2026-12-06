@@ -1,4 +1,4 @@
-"""Unit tests for scripts/generate_ui callbacks, cache controls, and frozen entrypoint."""
+"""Unit tests for ``stepcovnet.generator.ui_app`` callbacks, cache controls, and frozen entrypoint."""
 
 import io
 import os
@@ -10,11 +10,10 @@ from tkinter import filedialog, messagebox
 from types import SimpleNamespace
 from unittest import mock
 
-# Allow importing the script module (scripts/generate_ui.py)
 _SCRIPT_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
 
-from scripts import generate_ui
-from tests.scripts._generate_ui_helpers import (
+from stepcovnet.generator import ui_app as generate_ui
+from tests.generator._generate_ui_helpers import (
     _make_app,
     _win32_kernel32_stub,
     _win32_user32_stub,
@@ -465,16 +464,18 @@ class MainEntryTest(unittest.TestCase):
     """Tests for main() entry point."""
 
     def test_main_creates_app_and_runs_mainloop(self):
-        try:
-            with mock.patch.object(tk.Tk, "mainloop", autospec=True):
-                generate_ui.main()
-            if tk._default_root is not None:
-                tk._default_root.destroy()
-                tk._default_root = None
-        except tk.TclError as e:
-            if "no display" in str(e).lower() or "DISPLAY" in str(e):
-                raise unittest.SkipTest(f"Tk requires a display: {e}") from e
-            raise
+        fake_root = mock.create_autospec(tk.Tk, instance=True)
+        with (
+            mock.patch.object(
+                generate_ui.tk, "Tk", return_value=fake_root, autospec=True
+            ) as m_tk,
+            mock.patch.object(generate_ui, "_GeneratorApp", autospec=True) as m_app,
+        ):
+            rc = generate_ui.main()
+        self.assertEqual(rc, 0)
+        m_tk.assert_called_once_with()
+        m_app.assert_called_once_with(fake_root)
+        fake_root.mainloop.assert_called_once_with()
 
 
 class EnsureStderrStdoutForFrozenTest(unittest.TestCase):

@@ -10,7 +10,6 @@ from unittest import mock
 import numpy as np
 import torch
 
-from scripts import cache_stage1_teacher_probs as cache_script
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
@@ -21,6 +20,7 @@ from stepcovnet.itgpt import (
     models,
     trainers,
 )
+from stepcovnet.itgpt import teacher_cache as cache_script
 
 
 def _synthetic_mert_chart(

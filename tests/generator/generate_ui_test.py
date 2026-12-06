@@ -1,4 +1,4 @@
-"""Unit tests for scripts/generate_ui validation and core generation workflows."""
+"""Unit tests for ``stepcovnet.generator.ui_app`` validation and core workflows."""
 
 import pathlib
 import queue
@@ -7,8 +7,8 @@ import tkinter as tk
 import unittest
 from unittest import mock
 
-from scripts import generate_ui
-from tests.scripts._generate_ui_helpers import (
+from stepcovnet.generator import ui_app as generate_ui
+from tests.generator._generate_ui_helpers import (
     _GenerateOutputDataStub,
     _make_app,
     _torch_model_stub,

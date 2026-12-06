@@ -11,9 +11,9 @@ from unittest import mock
 
 import numpy as np
 
-from scripts import generate as generate_script
 from stepcovnet import audio_metadata, beat_tracking, generator
 from stepcovnet.dataset_prep import simfile_parser
+from stepcovnet.generator import cli as generate_script
 from stepcovnet.itgpt import models as itgpt_models
 from stepcovnet.selection import config as sel_config
 from stepcovnet.selection import constants as sel_constants

@@ -11,8 +11,17 @@ from unittest import mock
 
 import numpy as np
 
-from scripts import eval_selection_ensemble
 from stepcovnet.selection import constants, datasets, hold_state
+from stepcovnet.selection.ensemble import (
+    cand_features,
+    cand_hgb,
+    cand_stacker,
+    oof_router,
+    runner,
+)
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import common as ensemble_common
+from stepcovnet.selection.ensemble import postproc as ensemble_postproc
 from tests.selection._ensemble_postproc_helpers import (
     _make_valid_hold_chart,
     setup_oof_ensemble_env,
@@ -78,7 +87,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         rep_probs_on: dict[str, object] | None = None
         rep_hybrid_on: dict[str, object] | None = None
         for use_hybrid in (False, True):
-            rep_off = eval_selection_ensemble.evaluate_oof_meta_router(
+            rep_off = oof_router.evaluate_oof_meta_router(
                 charts,
                 per_chart,
                 [0.5, 0.5],
@@ -87,7 +96,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
                 hybrid=use_hybrid,
                 cal_prob=False,
             )
-            rep_on = eval_selection_ensemble.evaluate_oof_meta_router(
+            rep_on = oof_router.evaluate_oof_meta_router(
                 charts,
                 per_chart,
                 [0.5, 0.5],
@@ -114,7 +123,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         assert rep_probs_on is not None and rep_hybrid_on is not None
         # Fractional damping prob_temp_alpha=0.4 yields damped T_eff strictly
         # between 1.0 (uncalibrated) and full T_m^* (alpha=1.0) in probs mode.
-        rep_half = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_half = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart,
             [0.5, 0.5],
@@ -142,7 +151,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         per_chart_mut = [[arr.copy() for arr in pair] for pair in per_chart]
         per_chart_mut[0][0][:] = 0.0
         per_chart_mut[0][1][:] = 0.0
-        rep_mut0 = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_mut0 = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart_mut,
             [0.5, 0.5],
@@ -185,7 +194,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
             base_logits.append((0.5 * m0 + 0.5 * m1).astype(np.float32))
 
         fams = ["ddc_lstm", "ddcl_convlstm"]
-        x_v3, idx_v3, _, _, _ = eval_selection_ensemble._build_top16_cand_features(
+        x_v3, idx_v3, _, _, _ = cand_features.build_top16_cand_features(
             charts[:1],
             base_logits[:1],
             per_chart[:1],
@@ -228,7 +237,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         pc_mut = [arr.copy() for arr in per_chart[0]]
         for arr in pc_mut:
             arr[t_cut + 1 :] -= 2.0
-        x_mut, idx_mut, _, _, _ = eval_selection_ensemble._build_top16_cand_features(
+        x_mut, idx_mut, _, _, _ = cand_features.build_top16_cand_features(
             [ch_mut],
             [bl_mut],
             [pc_mut],
@@ -238,11 +247,9 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         np.testing.assert_array_equal(idx_mut[: t_cut + 1], idx_v3[: t_cut + 1])
         np.testing.assert_allclose(x_mut[: t_cut + 1], x_v3[: t_cut + 1], atol=1e-6)
 
-        base_score = eval_selection_ensemble._score_chart_logits_sequence(
-            charts, base_logits
-        )
+        base_score = ensemble_common.score_chart_logits_sequence(charts, base_logits)
         for mode in ("hgb", "blend_hgb"):
-            out_charts = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+            out_charts = cand_stacker.apply_oof_top16_cand_stacker(
                 charts,
                 base_logits,
                 per_chart,
@@ -256,7 +263,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
                 cand_hgb_n_rounds=1,
                 cand_hgb_max_iter=6 if mode == "hgb" else 4,
             )
-            stacked_score = eval_selection_ensemble._score_chart_logits_sequence(
+            stacked_score = ensemble_common.score_chart_logits_sequence(
                 charts, out_charts
             )
             self.assertLess(
@@ -270,11 +277,9 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
             )
 
         # Graceful guard when sklearn is unavailable.
-        with mock.patch.object(
-            eval_selection_ensemble, "HistGradientBoostingRegressor", None
-        ):
+        with mock.patch.object(cand_hgb, "HistGradientBoostingRegressor", None):
             with self.assertRaises(ImportError):
-                eval_selection_ensemble._apply_oof_top16_cand_stacker(
+                cand_stacker.apply_oof_top16_cand_stacker(
                     charts,
                     base_logits,
                     per_chart,
@@ -282,7 +287,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
                     n_folds=2,
                     cand_v3=True,
                 )
-            blend_no_sk = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+            blend_no_sk = cand_stacker.apply_oof_top16_cand_stacker(
                 charts,
                 base_logits,
                 per_chart,
@@ -297,14 +302,12 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "pr14_cli.json"
             fast_hgb = functools.partial(
-                eval_selection_ensemble._score_cand_stacker_hgb_oof,
+                cand_hgb.score_cand_stacker_hgb_oof,
                 n_rounds=1,
                 max_iter=3,
             )
-            with mock.patch.object(
-                eval_selection_ensemble, "_score_cand_stacker_hgb_oof", fast_hgb
-            ):
-                rc = eval_selection_ensemble.main(
+            with mock.patch.object(cand_hgb, "score_cand_stacker_hgb_oof", fast_hgb):
+                rc = ensemble_cli.main(
                     [
                         "--checkpoints",
                         str(self._ckpt_paths[0]),
@@ -366,21 +369,17 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
             base_logits.append(scaled)
             per_chart.append([scaled, scaled.copy()])
 
-        base_rep = eval_selection_ensemble._score_chart_logits_sequence(
-            charts, base_logits
-        )
-        cal_logits, cal_meta = eval_selection_ensemble._apply_oof_causal_song_cal(
+        base_rep = ensemble_common.score_chart_logits_sequence(charts, base_logits)
+        cal_logits, cal_meta = ensemble_postproc.apply_oof_causal_song_cal(
             charts, base_logits, n_folds=2
         )
-        cal_rep = eval_selection_ensemble._score_chart_logits_sequence(
-            charts, cal_logits
-        )
+        cal_rep = ensemble_common.score_chart_logits_sequence(charts, cal_logits)
         self.assertLess(cal_rep["micro"]["loss"], base_rep["micro"]["loss"] - 0.1)
         self.assertEqual(len(cal_meta["chosen_lam_b"]), 2)
         self.assertEqual(len(cal_meta["chosen_lam_nk"]), 2)
 
         # Step t=0 must have zero causal calibration offset (matches log_probs of base_logits[0]).
-        p0 = eval_selection_ensemble._logits_to_probs(base_logits[0][:1])
+        p0 = ensemble_common.logits_to_probs(base_logits[0][:1])
         lp0 = np.log(np.clip(p0, 1e-12, 1.0)).astype(np.float32)
         np.testing.assert_allclose(cal_logits[0][:1], lp0, atol=1e-6)
 
@@ -410,7 +409,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         )
         bl_mut = [arr.copy() for arr in base_logits]
         bl_mut[0][t_cut + 1 :] += 4.0
-        cal_mut, meta_mut = eval_selection_ensemble._apply_oof_causal_song_cal(
+        cal_mut, meta_mut = ensemble_postproc.apply_oof_causal_song_cal(
             charts_mut, bl_mut, n_folds=5
         )
         self.assertEqual(meta_mut["chosen_lam_b"][0], cal_meta["chosen_lam_b"][0])
@@ -420,10 +419,10 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         )
 
         # Side-by-side integration in evaluate_oof_meta_router + CLI main().
-        rep_base = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_base = oof_router.evaluate_oof_meta_router(
             charts, per_chart, [0.5, 0.5], n_folds=2, oof_causal_song_cal=False
         )
-        rep_with = eval_selection_ensemble.evaluate_oof_meta_router(
+        rep_with = oof_router.evaluate_oof_meta_router(
             charts, per_chart, [0.5, 0.5], n_folds=2, oof_causal_song_cal=True
         )
         self.assertFalse(rep_base["oof_causal_song_cal"])
@@ -438,7 +437,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "pr16_cli.json"
-            rc = eval_selection_ensemble.main(
+            rc = ensemble_cli.main(
                 [
                     "--checkpoints",
                     str(self._ckpt_paths[0]),
@@ -502,7 +501,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         ]
         def_pc = [[arr[:4] for arr in per_chart[i]] for i in range(2)]
         def_bl = [base_logits[i][:4] for i in range(2)]
-        legacy_default = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        legacy_default = cand_stacker.apply_oof_top16_cand_stacker(
             def_charts,
             def_bl,
             def_pc,
@@ -512,7 +511,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
             model_families=model_families,
             seed=42,
         )
-        explicit_default = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        explicit_default = cand_stacker.apply_oof_top16_cand_stacker(
             def_charts,
             def_bl,
             def_pc,
@@ -531,11 +530,11 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         for arr_a, arr_b in zip(legacy_default, explicit_default, strict=True):
             np.testing.assert_allclose(arr_a, arr_b, atol=1e-7)
 
-        base_rep2 = eval_selection_ensemble._score_chart_logits_sequence(
+        base_rep2 = ensemble_common.score_chart_logits_sequence(
             charts[:2], base_logits[:2]
         )
         for h_mode in ("sqrth_cal", "grad_cal", "dual_cal"):
-            out_h = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+            out_h = cand_stacker.apply_oof_top16_cand_stacker(
                 charts[:2],
                 base_logits[:2],
                 per_chart[:2],
@@ -551,12 +550,10 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
             )
             for arr in out_h:
                 self.assertTrue(np.all(np.isfinite(arr)))
-            rep_h = eval_selection_ensemble._score_chart_logits_sequence(
-                charts[:2], out_h
-            )
+            rep_h = ensemble_common.score_chart_logits_sequence(charts[:2], out_h)
             self.assertLess(rep_h["micro"]["loss"], base_rep2["micro"]["loss"] - 0.1)
 
-        out_geo = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        out_geo = cand_stacker.apply_oof_top16_cand_stacker(
             charts[:2],
             base_logits[:2],
             per_chart[:2],
@@ -575,9 +572,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
             cand_hgb_max_iter=2,
             seed=42,
         )
-        rep_geo = eval_selection_ensemble._score_chart_logits_sequence(
-            charts[:2], out_geo
-        )
+        rep_geo = ensemble_common.score_chart_logits_sequence(charts[:2], out_geo)
         self.assertLess(rep_geo["micro"]["loss"], base_rep2["micro"]["loss"] - 0.2)
 
         # Strict prefix causality & song-fold isolation: mutating song 0 steps > t_cut
@@ -609,7 +604,7 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
         pc_mut = [[m.copy() for m in ms] for ms in per_chart[:2]]
         for m in pc_mut[0]:
             m[t_cut + 1 :] += 3.5
-        out_mut = eval_selection_ensemble._apply_oof_top16_cand_stacker(
+        out_mut = cand_stacker.apply_oof_top16_cand_stacker(
             charts_mut,
             bl_mut,
             pc_mut,
@@ -634,32 +629,28 @@ class EnsemblePostprocCandStackerTest(unittest.TestCase):
 
         # Validation guards.
         with self.assertRaises(ValueError):
-            eval_selection_ensemble.evaluate_selection_ensemble(
+            runner.evaluate_selection_ensemble(
                 ["unused.pt"], top16_cand_hgb_mode="bad_mode"
             )
         with self.assertRaises(ValueError):
-            eval_selection_ensemble.evaluate_selection_ensemble(
-                ["unused.pt"], top16_cand_hgb_weight=1.5
-            )
+            runner.evaluate_selection_ensemble(["unused.pt"], top16_cand_hgb_weight=1.5)
         with self.assertRaises(ValueError):
-            eval_selection_ensemble.evaluate_selection_ensemble(
-                ["unused.pt"], top16_cand_mlp_hidden=0
-            )
+            runner.evaluate_selection_ensemble(["unused.pt"], top16_cand_mlp_hidden=0)
 
         # End-to-end CLI verification.
         with tempfile.TemporaryDirectory() as tmp:
             out_json = pathlib.Path(tmp) / "pr17_cli.json"
             fast_cal_hgb = functools.partial(
-                eval_selection_ensemble._fit_single_cal_hgb_oof,
+                cand_hgb.fit_single_cal_hgb_oof,
                 n_rounds=1,
                 max_iter=2,
             )
             with mock.patch.object(
-                eval_selection_ensemble,
-                "_fit_single_cal_hgb_oof",
+                cand_hgb,
+                "fit_single_cal_hgb_oof",
                 fast_cal_hgb,
             ):
-                rc = eval_selection_ensemble.main(
+                rc = ensemble_cli.main(
                     [
                         "--checkpoints",
                         str(self._ckpt_paths[0]),

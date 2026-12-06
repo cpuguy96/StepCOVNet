@@ -12,14 +12,18 @@ from unittest import mock
 import numpy as np
 import torch
 
-from scripts import cache_selection_teacher_logits, eval_selection_ensemble
 from stepcovnet.selection import (
     config,
     constants,
     datasets,
     evaluation,
     models,
+    teacher_cache,
+    teacher_cache_cli,
 )
+from stepcovnet.selection.ensemble import cache as ensemble_cache
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import runner
 from tests.selection._fixtures import (
     _SMALL_DDCL_MERT_HIDDEN,
     _SMALL_MERT_DIM,
@@ -110,7 +114,7 @@ class RsiSpeedupParityTest(unittest.TestCase):
                 ckpt_paths[0], device="cpu"
             )
             val_charts = datasets.load_selection_split(exp0.dataset, split="val")
-            s_col, k4_col = eval_selection_ensemble._collect_single_model_chart_logits(
+            s_col, k4_col = ensemble_cache.collect_single_model_chart_logits(
                 mdl0,
                 exp0,
                 val_charts,
@@ -137,7 +141,7 @@ class RsiSpeedupParityTest(unittest.TestCase):
                 np.testing.assert_allclose(k4_col[c_i], ref_k4, atol=1e-5, rtol=1e-5)
 
             # 2. Uncached vs cached (--logits_cache_dir) + zero-reload cache hit proof.
-            rep_uncached = eval_selection_ensemble.evaluate_selection_ensemble(
+            rep_uncached = runner.evaluate_selection_ensemble(
                 ckpt_paths,
                 weights=[0.6, 0.4],
                 blend_mode="probs",
@@ -150,7 +154,7 @@ class RsiSpeedupParityTest(unittest.TestCase):
                 meta_router_folds=2,
             )
             cache_dir = root / "logits_cache"
-            rep_cached_write = eval_selection_ensemble.evaluate_selection_ensemble(
+            rep_cached_write = runner.evaluate_selection_ensemble(
                 ckpt_paths,
                 weights=[0.6, 0.4],
                 blend_mode="probs",
@@ -169,7 +173,7 @@ class RsiSpeedupParityTest(unittest.TestCase):
                 "load_selection_checkpoint",
                 side_effect=AssertionError("cache hit must not reload checkpoints"),
             ):
-                rep_cached_hit = eval_selection_ensemble.evaluate_selection_ensemble(
+                rep_cached_hit = runner.evaluate_selection_ensemble(
                     ckpt_paths,
                     weights=[0.6, 0.4],
                     blend_mode="probs",
@@ -196,7 +200,7 @@ class RsiSpeedupParityTest(unittest.TestCase):
                 )
 
             # 3. max_charts=1 gets a distinct cache key and never collides.
-            rep_cap1 = eval_selection_ensemble.evaluate_selection_ensemble(
+            rep_cap1 = runner.evaluate_selection_ensemble(
                 ckpt_paths,
                 weights=[0.6, 0.4],
                 blend_mode="probs",
@@ -213,7 +217,7 @@ class RsiSpeedupParityTest(unittest.TestCase):
             # 4. --k4_tta_only skips single-view eval/router and matches K4 metrics.
             k4_only_json = root / "ens_k4_only.json"
             self.assertEqual(
-                eval_selection_ensemble.main(
+                ensemble_cli.main(
                     [
                         "--checkpoints",
                         str(ckpt_paths[0]),
@@ -326,13 +330,11 @@ class RsiSpeedupParityTest(unittest.TestCase):
                 ref_loss = evaluation.score_chart_logits(
                     ref_logits, val_chart.arrow_codes
                 )
-                ref_probs = cache_selection_teacher_logits._logits_to_probs(
-                    ref_logits, temperature=1.5
-                )
+                ref_probs = teacher_cache.logits_to_probs(ref_logits, temperature=1.5)
 
                 out_npz = root / f"teacher_{blend_mode}.npz"
                 out_json = root / f"teacher_{blend_mode}.json"
-                rc = cache_selection_teacher_logits.main(
+                rc = teacher_cache_cli.main(
                     [
                         "--checkpoints",
                         str(ckpt_paths[0]),
@@ -382,7 +384,7 @@ class RsiSpeedupParityTest(unittest.TestCase):
                 )
 
             # Verify default use_amp=True path executes cleanly as well.
-            rep_amp = cache_selection_teacher_logits.cache_selection_teacher_logits(
+            rep_amp = teacher_cache_cli.cache_selection_teacher_logits(
                 ckpt_paths,
                 root / "teacher_amp.npz",
                 weights=[0.6, 0.4],

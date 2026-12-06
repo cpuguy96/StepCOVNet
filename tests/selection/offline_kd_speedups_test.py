@@ -11,7 +11,6 @@ import unittest
 import numpy as np
 import torch
 
-from scripts import cache_selection_teacher_logits, eval_selection_ensemble
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.selection import (
@@ -23,11 +22,13 @@ from stepcovnet.selection import (
     losses,
     models,
     motif,
+    teacher_cache_cli,
     trainers,
 )
 from stepcovnet.selection import (
     eval as selection_eval,
 )
+from stepcovnet.selection.ensemble import cli as ensemble_cli
 from tests.selection._fixtures import (
     _SMALL_DDCL_MERT_HIDDEN,
     _SMALL_MERT_DIM,
@@ -242,7 +243,7 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
             npz_path = root / "teacher_k4_top16.npz"
             pt_path = root / "teacher_k4_full.pt"
             npz_json = root / "cache_report.json"
-            rc = cache_selection_teacher_logits.main(
+            rc = teacher_cache_cli.main(
                 [
                     "--checkpoints",
                     str(ddcl_dir / "best.pt"),
@@ -271,7 +272,7 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
             self.assertEqual(rep_npz["top_k"], 16)
             self.assertEqual(rep_npz["n_charts"], 1)
 
-            rep_pt = cache_selection_teacher_logits.cache_selection_teacher_logits(
+            rep_pt = teacher_cache_cli.cache_selection_teacher_logits(
                 [ddcl_dir / "best.pt", itgpt_dir / "best.pt"],
                 pt_path,
                 weights=[0.4, 0.6],
@@ -617,16 +618,14 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
                 "--skip_freerun",
             ]
             self.assertEqual(
-                eval_selection_ensemble.main(
-                    [*ens_args, "--output_json", str(ens_base_json)]
-                ),
+                ensemble_cli.main([*ens_args, "--output_json", str(ens_base_json)]),
                 0,
             )
             rep_ens_base = json.loads(ens_base_json.read_text(encoding="utf-8"))
             self.assertNotIn("k4_tta", rep_ens_base)
 
             self.assertEqual(
-                eval_selection_ensemble.main(
+                ensemble_cli.main(
                     [*ens_args, "--k4_tta", "--output_json", str(ens_k4_json)]
                 ),
                 0,
@@ -641,7 +640,7 @@ class OfflineKdAndSpeedupsTest(unittest.TestCase):
 
             # 4-model heterogeneous Grand3F caching with --k4_tta --top_k 32.
             grand_npz = root / "grand3f_k4_top32.npz"
-            rc = cache_selection_teacher_logits.main(
+            rc = teacher_cache_cli.main(
                 [
                     "--checkpoints",
                     *[str(p) for p in ckpt_paths],

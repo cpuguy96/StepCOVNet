@@ -366,7 +366,7 @@ class K4StreamItgptTest(unittest.TestCase):
             else:
                 assert isinstance(mdl, gla_model.K4StreamGlaSelectionModel)
 
-        from scripts import eval_selection_ensemble
+        from stepcovnet.selection.ensemble import oof_router
 
         rng = np.random.default_rng(7)
         families = [
@@ -408,7 +408,7 @@ class K4StreamItgptTest(unittest.TestCase):
                     for _ in families
                 ]
             )
-        report = eval_selection_ensemble.evaluate_oof_meta_router(
+        report = oof_router.evaluate_oof_meta_router(
             charts,
             per_chart_logits,
             [1.0 / len(families)] * len(families),

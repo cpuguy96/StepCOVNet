@@ -54,6 +54,19 @@ dev = [
 ssl = ["transformers>=4.40,<5"]
 ssl-dev = ["stepcovnet[dev,ssl]"]
 
+[project.scripts]
+stepcovnet-generate = "stepcovnet.generator.cli:main"
+stepcovnet-generate-ui = "stepcovnet.generator.ui_app:main"
+stepcovnet-train-selection = "stepcovnet.selection.train:main"
+stepcovnet-eval-selection = "stepcovnet.selection.eval:main"
+stepcovnet-eval-selection-ensemble = "stepcovnet.selection.ensemble.cli:main"
+stepcovnet-train-itgpt = "stepcovnet.itgpt.train_cli:main"
+stepcovnet-eval-itgpt = "stepcovnet.itgpt.eval_cli:main"
+stepcovnet-train-ddcl = "stepcovnet.ddcl.train_cli:main"
+stepcovnet-eval-ddcl = "stepcovnet.ddcl.eval_cli:main"
+stepcovnet-train-ddc = "stepcovnet.ddc.train_cli:main"
+stepcovnet-eval-ddc = "stepcovnet.ddc.eval_cli:main"
+
 [project.urls]
 Homepage = "https://github.com/cpuguy96/StepCOVNet"
 Repository = "https://github.com/cpuguy96/StepCOVNet.git"

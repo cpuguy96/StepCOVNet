@@ -1,4 +1,4 @@
-"""Unit tests for scripts/soup_selection_checkpoints.py."""
+"""Unit tests for ``stepcovnet.selection.soup``."""
 
 from __future__ import annotations
 
@@ -10,13 +10,13 @@ import unittest
 import numpy as np
 import torch
 
-from scripts import soup_selection_checkpoints
 from stepcovnet.selection import (
     config,
     constants,
     models,
     trainers,
 )
+from stepcovnet.selection import soup as soup_selection_checkpoints
 from tests.selection.selection_test import (
     _SMALL_MERT_DIM,
     _write_synthetic_selection_dataset,

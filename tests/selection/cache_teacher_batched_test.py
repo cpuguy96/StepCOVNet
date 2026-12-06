@@ -13,13 +13,16 @@ from unittest import mock
 import numpy as np
 import torch
 
-from scripts import cache_selection_teacher_logits, eval_selection_ensemble
 from stepcovnet.selection import (
     constants,
     datasets,
     evaluation,
     models,
+    teacher_cache,
+    teacher_cache_cli,
 )
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import runner
 from tests.selection._cache_teacher_helpers import (
     _make_experiment,
 )
@@ -201,7 +204,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
             ckpt_strs = [str(p) for p in ckpt_paths]
 
             t0 = time.perf_counter()
-            rc_1 = cache_selection_teacher_logits.main(
+            rc_1 = teacher_cache_cli.main(
                 [
                     "--checkpoints",
                     *ckpt_strs,
@@ -225,7 +228,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
             self.assertEqual(rc_1, 0)
 
             t1 = time.perf_counter()
-            rc_b = cache_selection_teacher_logits.main(
+            rc_b = teacher_cache_cli.main(
                 [
                     "--checkpoints",
                     *ckpt_strs,
@@ -296,7 +299,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
 
             cache_dir = root / "ens_cache"
             cache_json = root / "cache_only.json"
-            rc_cache = eval_selection_ensemble.main(
+            rc_cache = ensemble_cli.main(
                 [
                     "--checkpoints",
                     str(ckpt_paths[0]),
@@ -330,7 +333,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 "load_selection_checkpoint",
                 side_effect=AssertionError("cache hit must not reload checkpoints"),
             ):
-                rep_cached = eval_selection_ensemble.evaluate_selection_ensemble(
+                rep_cached = runner.evaluate_selection_ensemble(
                     ckpt_paths,
                     weights=[0.5, 0.5],
                     blend_mode="probs",
@@ -342,7 +345,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                     logits_cache_dir=cache_dir,
                 )
 
-            rep_bs1 = eval_selection_ensemble.evaluate_selection_ensemble(
+            rep_bs1 = runner.evaluate_selection_ensemble(
                 ckpt_paths,
                 weights=[0.5, 0.5],
                 blend_mode="probs",
@@ -389,8 +392,8 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 dataset=dataclasses.replace(exp_a.dataset, lazy_audio_cache_size=160),
             )
             self.assertEqual(
-                cache_selection_teacher_logits._dataset_cache_key(exp_a.dataset, "val"),
-                cache_selection_teacher_logits._dataset_cache_key(exp_b.dataset, "val"),
+                teacher_cache.dataset_cache_key(exp_a.dataset, "val"),
+                teacher_cache.dataset_cache_key(exp_b.dataset, "val"),
             )
 
             ckpt_a = root / "teacher_420.pt"
@@ -407,7 +410,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
             with mock.patch.object(
                 datasets, "load_selection_split", wraps=orig_load
             ) as load_spy:
-                summary = cache_selection_teacher_logits.cache_selection_teacher_logits(
+                summary = teacher_cache_cli.cache_selection_teacher_logits(
                     [ckpt_a, ckpt_b],
                     split="val",
                     top_k=32,
@@ -455,7 +458,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 ),
                 contextlib.redirect_stdout(buf),
             ):
-                cache_selection_teacher_logits.cache_selection_teacher_logits(
+                teacher_cache_cli.cache_selection_teacher_logits(
                     [ckpt],
                     split="val",
                     top_k=32,
@@ -464,7 +467,7 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                     output_path=root / "auto.npz",
                     ddcl_target_steps=0,
                 )
-                cache_selection_teacher_logits.cache_selection_teacher_logits(
+                teacher_cache_cli.cache_selection_teacher_logits(
                     [ckpt],
                     split="val",
                     top_k=32,

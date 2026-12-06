@@ -12,7 +12,6 @@ import unittest
 import numpy as np
 import torch
 
-from scripts import eval_selection_ensemble
 from stepcovnet.selection import (
     config,
     constants,
@@ -21,6 +20,8 @@ from stepcovnet.selection import (
     models,
     trainers,
 )
+from stepcovnet.selection.ensemble import cli as ensemble_cli
+from stepcovnet.selection.ensemble import router_features
 from tests.selection._fixtures import (
     _write_synthetic_selection_dataset,
 )
@@ -265,9 +266,7 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
                 "--skip_freerun",
             ]
             self.assertEqual(
-                eval_selection_ensemble.main(
-                    [*base_args, "--output_json", str(base_json)]
-                ),
+                ensemble_cli.main([*base_args, "--output_json", str(base_json)]),
                 0,
             )
             rep_base = json.loads(base_json.read_text(encoding="utf-8"))
@@ -275,7 +274,7 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
             self.assertNotIn("k4_tta_oof_meta_router", rep_base)
 
             self.assertEqual(
-                eval_selection_ensemble.main(
+                ensemble_cli.main(
                     [
                         *base_args,
                         "--oof_meta_router",
@@ -302,7 +301,7 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
             self.assertNotIn("fold_temperatures", router)
 
             self.assertEqual(
-                eval_selection_ensemble.main(
+                ensemble_cli.main(
                     [
                         *base_args,
                         "--k4_tta",
@@ -326,7 +325,7 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
             # Verify --meta_router_rich_features + --meta_router_temp_scale on probs & logits.
             rich_probs_json = root / "ens_rich_probs.json"
             self.assertEqual(
-                eval_selection_ensemble.main(
+                ensemble_cli.main(
                     [
                         *base_args,
                         "--blend_mode",
@@ -356,7 +355,7 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
 
             rich_logits_json = root / "ens_rich_logits.json"
             self.assertEqual(
-                eval_selection_ensemble.main(
+                ensemble_cli.main(
                     [
                         *base_args,
                         "--blend_mode",
@@ -399,10 +398,10 @@ class TierDSpeedupsAndMetaRouterTest(unittest.TestCase):
                 1.0 / constants.N_ARROW_CLASSES,
                 dtype=np.float32,
             )
-            f_base = eval_selection_ensemble._build_meta_router_features(
+            f_base = router_features.build_meta_router_features(
                 val_charts[0], [uniform_p, uniform_p], rich_features=False
             )
-            f_rich = eval_selection_ensemble._build_meta_router_features(
+            f_rich = router_features.build_meta_router_features(
                 val_charts[0],
                 [uniform_p, uniform_p],
                 rich_features=True,

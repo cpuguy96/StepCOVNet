@@ -589,7 +589,7 @@ class K4StreamDdclTest(unittest.TestCase):
             )
 
             # Verify eval_selection_ensemble recognizes k4_ddcl as 7th distinct family.
-            from scripts import eval_selection_ensemble
+            from stepcovnet.selection.ensemble import oof_router
 
             families = [
                 constants.MODEL_TYPE_DDCL,
@@ -610,7 +610,7 @@ class K4StreamDdclTest(unittest.TestCase):
                 ]
                 for ch in val_charts
             ]
-            ens_rep = eval_selection_ensemble.evaluate_oof_meta_router(
+            ens_rep = oof_router.evaluate_oof_meta_router(
                 val_charts,
                 per_chart,
                 [1.0 / len(families)] * len(families),

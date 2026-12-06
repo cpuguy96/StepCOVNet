@@ -1,4 +1,4 @@
-"""Tests for scripts/build_training_index_standard.py."""
+"""Tests for ``stepcovnet.dataset_prep.index_standard_cli``."""
 
 from __future__ import annotations
 
@@ -6,16 +6,15 @@ import pathlib
 import tempfile
 import unittest
 
-from scripts import build_training_index_standard
-from stepcovnet.dataset_prep import constants, training_index
+from stepcovnet.dataset_prep import constants, index_standard_cli, training_index
 
 
 class BuildTrainingIndexStandardTest(unittest.TestCase):
     def test_resolve_output_path_default_and_override(self):
         source = pathlib.Path("data/literature_fraxtil_orig/training_index.json")
-        default = build_training_index_standard.resolve_output_path(source, "")
+        default = index_standard_cli.resolve_output_path(source, "")
         self.assertEqual(default.name, training_index.STANDARD_INDEX_FILENAME)
-        override = build_training_index_standard.resolve_output_path(
+        override = index_standard_cli.resolve_output_path(
             source,
             "out.json",
         )
@@ -64,18 +63,18 @@ class BuildTrainingIndexStandardTest(unittest.TestCase):
                 pathlib.Path(tmpdir) / "training_index.json",
             )
             output = pathlib.Path(tmpdir) / "training_index_standard.json"
-            code = build_training_index_standard.main(
+            code = index_standard_cli.main(
                 ["--source", str(source), "--output", str(output)]
             )
             self.assertEqual(code, 0)
             loaded = training_index.load_training_index(output)
             self.assertEqual(len(loaded.entries), 1)
             self.assertEqual(loaded.entries[0].difficulty, "easy")
-            missing = build_training_index_standard.main(
+            missing = index_standard_cli.main(
                 ["--source", str(pathlib.Path(tmpdir) / "nope.json")]
             )
             self.assertEqual(missing, 1)
-            exists = build_training_index_standard.main(
+            exists = index_standard_cli.main(
                 ["--source", str(source), "--output", str(output)]
             )
             self.assertEqual(exists, 1)
@@ -112,13 +111,13 @@ class BuildTrainingIndexStandardTest(unittest.TestCase):
             )
             output = pathlib.Path(tmpdir) / "std.json"
             self.assertEqual(
-                build_training_index_standard.main(
+                index_standard_cli.main(
                     ["--source", str(source), "--output", str(output)]
                 ),
                 0,
             )
             self.assertEqual(
-                build_training_index_standard.main(
+                index_standard_cli.main(
                     [
                         "--source",
                         str(source),
@@ -130,7 +129,7 @@ class BuildTrainingIndexStandardTest(unittest.TestCase):
                 0,
             )
             self.assertEqual(
-                build_training_index_standard.main(
+                index_standard_cli.main(
                     [
                         "--source",
                         str(source),
