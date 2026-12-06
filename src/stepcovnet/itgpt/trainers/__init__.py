@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import random as random  # noqa: PLC0414
-import time as time  # noqa: PLC0414
-
 from stepcovnet import _placement_common as pc  # noqa: F401
-from stepcovnet import runtime as runtime  # noqa: PLC0414
-from stepcovnet.itgpt import arch_families as arch_families  # noqa: PLC0414
-from stepcovnet.itgpt import config as config  # noqa: PLC0414
-from stepcovnet.itgpt import constants as constants  # noqa: PLC0414
-from stepcovnet.itgpt import datasets as datasets  # noqa: PLC0414
-from stepcovnet.itgpt import evaluation as evaluation  # noqa: PLC0414
-from stepcovnet.itgpt import losses as losses  # noqa: PLC0414
-from stepcovnet.itgpt import models as models  # noqa: PLC0414
+from stepcovnet import runtime  # noqa: F401
+from stepcovnet.itgpt import (  # noqa: F401
+    arch_families,
+    config,
+    constants,
+    datasets,
+    evaluation,
+    losses,
+    models,
+)
 from stepcovnet.itgpt.trainers.augmentation import (
     apply_silence_negative_aug,
     apply_silence_negative_aug_impl,

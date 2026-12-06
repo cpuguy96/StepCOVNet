@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import random
 import tempfile
 import unittest
 from unittest import mock
@@ -221,7 +222,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
             orig_inputs,
             orig_slots,
             mask,
-            trainers.random.Random(42),
+            random.Random(42),
             0.0,
         )
         self.assertIs(same_in["audio"], orig_audio)
@@ -234,7 +235,7 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 orig_inputs,
                 orig_slots,
                 mask,
-                trainers.random.Random(seed),
+                random.Random(seed),
                 1.0,
             )
             self.assertIs(aug_in["bpm"], orig_inputs["bpm"])

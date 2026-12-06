@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-# Keep external modules accessible as `beat_tracking.<mod>` for test mock targets.
-import librosa as librosa
-
-from stepcovnet import beat_this_model as beat_this_model
+from stepcovnet import beat_this_model  # noqa: F401
 from stepcovnet.beat_tracking import (
     beat_grid,
     inference,
@@ -90,7 +87,7 @@ from stepcovnet.beat_tracking.regularize import (
     harmonic_ibi_fraction,
     regularize_beat_grid,
 )
-from stepcovnet.ddcl import spectral48 as spectral48
+from stepcovnet.ddcl import spectral48  # noqa: F401
 from stepcovnet.itgpt import evaluation as itgpt_eval  # noqa: F401
 from stepcovnet.itgpt import trainers as itgpt_trainers  # noqa: F401
 

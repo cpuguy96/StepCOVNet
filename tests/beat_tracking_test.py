@@ -12,6 +12,7 @@ import warnings
 import wave
 from unittest import mock
 
+import librosa
 import numpy as np
 import torch
 
@@ -265,12 +266,12 @@ class BeatTrackerBackendsTest(unittest.TestCase):
         fake_beats = np.array([0.4, 0.8, 1.2, 1.6], dtype=np.float64)
         with (
             mock.patch.object(
-                beat_tracking.librosa,
+                librosa,
                 "load",
                 return_value=(np.zeros(44100, dtype=np.float32), constants.TARGET_SR),
             ),
             mock.patch.dict(
-                beat_tracking.librosa.__dict__,
+                librosa.__dict__,
                 {
                     "beat": types.SimpleNamespace(
                         beat_track=mock.Mock(
@@ -319,7 +320,7 @@ class BeatTrackerBackendsTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with mock.patch.object(
-            beat_tracking.librosa,
+            librosa,
             "load",
             return_value=(y_f32, sr),
         ):
@@ -469,12 +470,12 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
                 side_effect=beat_this_model.BeatThisCheckpointError("offline"),
             ),
             mock.patch.object(
-                beat_tracking.librosa,
+                librosa,
                 "load",
                 return_value=(np.zeros(44100, dtype=np.float32), constants.TARGET_SR),
             ),
             mock.patch.dict(
-                beat_tracking.librosa.__dict__,
+                librosa.__dict__,
                 {
                     "beat": types.SimpleNamespace(
                         beat_track=mock.Mock(
@@ -1169,7 +1170,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
         )
 
         with mock.patch.object(
-            beat_tracking.librosa,
+            librosa,
             "load",
             return_value=(y, sr),
             autospec=True,
@@ -1187,7 +1188,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
         # Short clip (< 15s) starts at 0.0 and clamps sample length to duration.
         short_y = y[: int(8.0 * sr)]
         with mock.patch.object(
-            beat_tracking.librosa,
+            librosa,
             "load",
             return_value=(short_y, sr),
             autospec=True,
@@ -1448,7 +1449,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with mock.patch.object(
-            beat_tracking.librosa,
+            librosa,
             "load",
             return_value=(y, sr),
             autospec=True,
@@ -1965,9 +1966,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with (
-            mock.patch.object(
-                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
-            ),
+            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
             mock.patch.object(
                 beat_tracking,
                 "_compute_attack_onset_envelope",
@@ -2006,9 +2005,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with (
-            mock.patch.object(
-                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
-            ),
+            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
             mock.patch.object(
                 beat_tracking,
                 "_compute_attack_onset_envelope",
@@ -2046,9 +2043,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with (
-            mock.patch.object(
-                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
-            ),
+            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
             mock.patch.object(
                 beat_tracking,
                 "_compute_attack_onset_envelope",
@@ -2063,9 +2058,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
 
         # Case B: 100 BPM grid with weak half-beat attacks stays 100 BPM.
         with (
-            mock.patch.object(
-                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
-            ),
+            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
             mock.patch.object(
                 beat_tracking,
                 "_compute_attack_onset_envelope",
@@ -2084,9 +2077,7 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             tracker=beat_tracking.TRACKER_BEAT_THIS,
         )
         with (
-            mock.patch.object(
-                beat_tracking.librosa, "load", return_value=(y_dummy, sr)
-            ),
+            mock.patch.object(librosa, "load", return_value=(y_dummy, sr)),
             mock.patch.object(
                 beat_tracking,
                 "_compute_attack_onset_envelope",
@@ -2300,13 +2291,13 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
         rms_fast = beat_tracking._centered_rms_envelope(
             y, frame_length=2048, hop_length=512
         )
-        rms_lib = beat_tracking.librosa.feature.rms(
+        rms_lib = librosa.feature.rms(
             y=y, frame_length=2048, hop_length=512, center=True
         )[0]
         np.testing.assert_allclose(rms_fast, rms_lib, atol=1e-5)
 
         env_fast, env_t = beat_tracking._compute_attack_onset_envelope(y, sr)
-        rms_atk = beat_tracking.librosa.feature.rms(
+        rms_atk = librosa.feature.rms(
             y=y, frame_length=256, hop_length=64, center=True
         )[0]
         log_rms = np.log(rms_atk.astype(np.float64) + 1e-4)
@@ -2319,12 +2310,12 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
             - (cs[4 : 4 + n_rms] - cs[:n_rms]) / 4.0,
         )
         env_ref = 0.5 * (e_rms / float(np.std(e_rms)))
-        mel = beat_tracking.librosa.feature.melspectrogram(
+        mel = librosa.feature.melspectrogram(
             y=y, sr=sr, n_fft=512, hop_length=128, n_mels=64, power=1.0
         )
         log_mel = np.log1p(10.0 * mel.astype(np.float64))
         e_mel = np.maximum(0.0, log_mel[:, 2:] - log_mel[:, :-2]).mean(axis=0)
-        t_mel = beat_tracking.librosa.frames_to_time(
+        t_mel = librosa.frames_to_time(
             np.arange(1, 1 + e_mel.size), sr=sr, hop_length=128
         )
         e_mel_i = np.interp(env_t, t_mel, e_mel)

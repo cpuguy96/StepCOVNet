@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -48,9 +49,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
         def _sysconf_low(name: str) -> int:
             return 4096 if name == "SC_PAGE_SIZE" else (15 * 1024**3) // 4096
 
-        with mock.patch.object(
-            cache_selection_teacher_logits.os, "sysconf", side_effect=_sysconf_low
-        ):
+        with mock.patch.object(os, "sysconf", side_effect=_sysconf_low):
             self.assertEqual(
                 cache_selection_teacher_logits._resolve_lazy_audio_cache_size(0, 420),
                 48,
@@ -59,9 +58,7 @@ class TeacherCacheMergingTest(unittest.TestCase):
         def _sysconf_high(name: str) -> int:
             return 4096 if name == "SC_PAGE_SIZE" else (53 * 1024**3) // 4096
 
-        with mock.patch.object(
-            cache_selection_teacher_logits.os, "sysconf", side_effect=_sysconf_high
-        ):
+        with mock.patch.object(os, "sysconf", side_effect=_sysconf_high):
             self.assertEqual(
                 cache_selection_teacher_logits._resolve_lazy_audio_cache_size(0, 420),
                 420,

@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import time as time  # noqa: PLC0414
-
-import torch as torch  # noqa: PLC0414
-
 from stepcovnet.e2e_eval.aggregation import (
     aggregate_mode_results,
     aggregate_subset_stats,

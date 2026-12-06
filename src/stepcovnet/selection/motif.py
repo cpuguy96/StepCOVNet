@@ -7,124 +7,54 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from stepcovnet.selection import constants
+from stepcovnet.selection import constants, motif_audio, motif_index, motif_v3
 from stepcovnet.selection.motif_audio import (
-    _ACCENT_Z_CLIP as _ACCENT_Z_CLIP,
-)
-from stepcovnet.selection.motif_audio import (
-    FUTURE_RHYTHM_LOOKAHEAD_DIM as FUTURE_RHYTHM_LOOKAHEAD_DIM,
-)
-from stepcovnet.selection.motif_audio import (
-    MERT_ACCENT_DIM as MERT_ACCENT_DIM,
-)
-from stepcovnet.selection.motif_audio import (
-    SUSTAIN_TO_NEXT_DIM as SUSTAIN_TO_NEXT_DIM,
-)
-from stepcovnet.selection.motif_audio import (
-    _circular_phase_diff as _circular_phase_diff,
-)
-from stepcovnet.selection.motif_audio import (
-    _clipped_zscore as _clipped_zscore,
-)
-from stepcovnet.selection.motif_audio import (
-    _l2_normalize_rows as _l2_normalize_rows,
-)
-from stepcovnet.selection.motif_audio import (
-    compute_future_rhythm_lookahead_features as compute_future_rhythm_lookahead_features,
-)
-from stepcovnet.selection.motif_audio import (
-    compute_mert_accent_features as compute_mert_accent_features,
-)
-from stepcovnet.selection.motif_audio import (
-    compute_sustain_to_next_features as compute_sustain_to_next_features,
+    FUTURE_RHYTHM_LOOKAHEAD_DIM,
+    MERT_ACCENT_DIM,
+    SUSTAIN_TO_NEXT_DIM,
+    compute_future_rhythm_lookahead_features,
+    compute_mert_accent_features,
+    compute_sustain_to_next_features,
 )
 from stepcovnet.selection.motif_index import (
-    _MOTIF_BEAT_OFFSETS as _MOTIF_BEAT_OFFSETS,
-)
-from stepcovnet.selection.motif_index import (
-    _MOTIF_PHASE_TOL as _MOTIF_PHASE_TOL,
-)
-from stepcovnet.selection.motif_index import (
-    _MOTIF_RHYTHM_TOL as _MOTIF_RHYTHM_TOL,
-)
-from stepcovnet.selection.motif_index import (
-    DEFAULT_MOTIF_FALLBACK_MIN_LAG_BEATS as DEFAULT_MOTIF_FALLBACK_MIN_LAG_BEATS,
-)
-from stepcovnet.selection.motif_index import (
-    DEFAULT_MOTIF_FALLBACK_MIN_SIM as DEFAULT_MOTIF_FALLBACK_MIN_SIM,
-)
-from stepcovnet.selection.motif_index import (
-    DEFAULT_MOTIF_MIN_LAG_BEATS as DEFAULT_MOTIF_MIN_LAG_BEATS,
-)
-from stepcovnet.selection.motif_index import (
-    DEFAULT_MOTIF_MIN_SIM as DEFAULT_MOTIF_MIN_SIM,
-)
-from stepcovnet.selection.motif_index import (
-    DEFAULT_MOTIF_TOP_K as DEFAULT_MOTIF_TOP_K,
-)
-from stepcovnet.selection.motif_index import (
-    DEFAULT_MOTIF_V3_TOP_K as DEFAULT_MOTIF_V3_TOP_K,
-)
-from stepcovnet.selection.motif_index import (
-    CausalMotifIndex as CausalMotifIndex,
-)
-from stepcovnet.selection.motif_index import (
-    _candidate_tables as _candidate_tables,
-)
-from stepcovnet.selection.motif_index import (
-    _select_top_k_masked as _select_top_k_masked,
-)
-from stepcovnet.selection.motif_index import (
-    compute_causal_motif_index as compute_causal_motif_index,
+    DEFAULT_MOTIF_FALLBACK_MIN_LAG_BEATS,
+    DEFAULT_MOTIF_FALLBACK_MIN_SIM,
+    DEFAULT_MOTIF_MIN_LAG_BEATS,
+    DEFAULT_MOTIF_MIN_SIM,
+    DEFAULT_MOTIF_TOP_K,
+    DEFAULT_MOTIF_V3_TOP_K,
+    CausalMotifIndex,
+    compute_causal_motif_index,
 )
 from stepcovnet.selection.motif_v3 import (
-    _DU_STEP_TRANSITION as _DU_STEP_TRANSITION,
+    MOTIF_V3_CAND_DIM,
+    MOTIF_V3_CAND_PLUS_DIM,
+    MOTIF_V3_RHYTHM_CONTEXT_DIM,
+    compute_motif_v3_candidates_sequence,
+    motif_v3_candidates_for_step,
+    update_consec_du,
 )
-from stepcovnet.selection.motif_v3 import (
-    _INV_LOG1P_256 as _INV_LOG1P_256,
-)
-from stepcovnet.selection.motif_v3 import (
-    MOTIF_V3_CAND_DIM as MOTIF_V3_CAND_DIM,
-)
-from stepcovnet.selection.motif_v3 import (
-    MOTIF_V3_CAND_PLUS_DIM as MOTIF_V3_CAND_PLUS_DIM,
-)
-from stepcovnet.selection.motif_v3 import (
-    MOTIF_V3_RHYTHM_CONTEXT_DIM as MOTIF_V3_RHYTHM_CONTEXT_DIM,
-)
-from stepcovnet.selection.motif_v3 import (
-    _build_du_step_transition_table as _build_du_step_transition_table,
-)
-from stepcovnet.selection.motif_v3 import (
-    _causal_consec_du_counts as _causal_consec_du_counts,
-)
-from stepcovnet.selection.motif_v3 import (
-    _fill_v3_candidate_row as _fill_v3_candidate_row,
-)
-from stepcovnet.selection.motif_v3 import (
-    _fill_v3_candidates_vectorized as _fill_v3_candidates_vectorized,
-)
-from stepcovnet.selection.motif_v3 import (
-    _resolve_m_star_seq as _resolve_m_star_seq,
-)
-from stepcovnet.selection.motif_v3 import (
-    _resolve_m_star_step as _resolve_m_star_step,
-)
-from stepcovnet.selection.motif_v3 import (
-    _scale_lag as _scale_lag,
-)
-from stepcovnet.selection.motif_v3 import (
-    _scale_sim as _scale_sim,
-)
-from stepcovnet.selection.motif_v3 import (
-    compute_motif_v3_candidates_sequence as compute_motif_v3_candidates_sequence,
-)
-from stepcovnet.selection.motif_v3 import (
-    motif_v3_candidates_for_step as motif_v3_candidates_for_step,
-)
-from stepcovnet.selection.motif_v3 import (
-    update_consec_du as update_consec_du,
-)
+
+# Private compat shims preserved outside __all__ via submodule attribute binding.
+_ACCENT_Z_CLIP = motif_audio._ACCENT_Z_CLIP
+_circular_phase_diff = motif_audio._circular_phase_diff
+_clipped_zscore = motif_audio._clipped_zscore
+_l2_normalize_rows = motif_audio._l2_normalize_rows
+_MOTIF_BEAT_OFFSETS = motif_index._MOTIF_BEAT_OFFSETS
+_MOTIF_PHASE_TOL = motif_index._MOTIF_PHASE_TOL
+_MOTIF_RHYTHM_TOL = motif_index._MOTIF_RHYTHM_TOL
+_candidate_tables = motif_index._candidate_tables
+_select_top_k_masked = motif_index._select_top_k_masked
+_DU_STEP_TRANSITION = motif_v3._DU_STEP_TRANSITION
+_INV_LOG1P_256 = motif_v3._INV_LOG1P_256
+_build_du_step_transition_table = motif_v3._build_du_step_transition_table
+_causal_consec_du_counts = motif_v3._causal_consec_du_counts
+_fill_v3_candidate_row = motif_v3._fill_v3_candidate_row
+_fill_v3_candidates_vectorized = motif_v3._fill_v3_candidates_vectorized
+_resolve_m_star_seq = motif_v3._resolve_m_star_seq
+_resolve_m_star_step = motif_v3._resolve_m_star_step
+_scale_lag = motif_v3._scale_lag
+_scale_sim = motif_v3._scale_sim
 
 MOTIF_FEATURE_DIM = constants.MOTIF_FEATURE_DIM
 MOTIF_V2_FEATURE_DIM = constants.MOTIF_V2_FEATURE_DIM

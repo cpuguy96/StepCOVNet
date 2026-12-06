@@ -27,21 +27,13 @@ from stepcovnet.selection import (
 from stepcovnet.selection import (
     train as selection_train,
 )
-from tests.selection._fixtures import (
-    _SMALL_DDCL_MERT_HIDDEN as _SMALL_DDCL_MERT_HIDDEN,
-)
-from tests.selection._fixtures import (
-    _SMALL_MERT_DIM as _SMALL_MERT_DIM,
-)
-from tests.selection._fixtures import (
-    _arrow_code as _arrow_code,
-)
-from tests.selection._fixtures import (
-    _slice_selection_chart as _slice_selection_chart,
-)
-from tests.selection._fixtures import (
-    _write_synthetic_selection_dataset as _write_synthetic_selection_dataset,
-)
+from tests.selection import _fixtures
+
+_SMALL_DDCL_MERT_HIDDEN = _fixtures._SMALL_DDCL_MERT_HIDDEN
+_SMALL_MERT_DIM = _fixtures._SMALL_MERT_DIM
+_arrow_code = _fixtures._arrow_code
+_slice_selection_chart = _fixtures._slice_selection_chart
+_write_synthetic_selection_dataset = _fixtures._write_synthetic_selection_dataset
 
 
 class SelectionConstantsAndHoldStateTest(unittest.TestCase):

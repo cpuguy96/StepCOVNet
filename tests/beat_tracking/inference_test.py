@@ -19,7 +19,7 @@ class InferenceTest(unittest.TestCase):
             self.assertTrue(hasattr(inference, sym), sym)
         self.assertTrue(all(not s.startswith("_") for s in beat_tracking.__all__))
         self.assertTrue(hasattr(beat_tracking, "_predict_itgpt_onsets_for_mert"))
-        self.assertTrue(hasattr(beat_tracking, "librosa"))
+        self.assertFalse(hasattr(beat_tracking, "librosa"))
 
     def test_phase_alignment_and_predict_onsets_for_mert(self) -> None:
         bt = np.arange(0.0, 4.0, 0.5, dtype=np.float64)

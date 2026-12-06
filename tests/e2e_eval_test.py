@@ -2,10 +2,12 @@ import dataclasses
 import json
 import pathlib
 import tempfile
+import time
 from unittest import mock
 
 import numpy as np
 import pytest
+import torch
 
 from stepcovnet import beat_tracking, e2e_eval, generator
 from stepcovnet.dataset_prep import models as prep_models
@@ -1027,7 +1029,7 @@ def test_evaluate_e2e_live_telemetry_spike_quality_and_fail_fast(
             ]
 
         with (
-            mock.patch.object(e2e_eval.time, "monotonic", side_effect=_fake_mono),
+            mock.patch.object(time, "monotonic", side_effect=_fake_mono),
             mock.patch.object(
                 beat_tracking, "estimate_beats", return_value=grid, autospec=True
             ),
@@ -1275,9 +1277,9 @@ def test_group_phase2_superbatches_bfd_and_l2048_cap() -> None:
         items, key=lambda it: e2e_eval._song_stage2_sort_key(it[0], it[2])
     )
     with (
-        mock.patch.object(e2e_eval.torch.cuda, "is_available", return_value=True),
+        mock.patch.object(torch.cuda, "is_available", return_value=True),
         mock.patch.object(
-            e2e_eval.torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
         ),
     ):
         groups = e2e_eval._group_phase2_superbatches(

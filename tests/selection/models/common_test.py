@@ -11,7 +11,7 @@ from stepcovnet.selection.models import common
 
 class SelectionModelsCommonTest(unittest.TestCase):
     def test_facade_reexports_match_submodules(self) -> None:
-        self.assertTrue(hasattr(models, "torch"))
+        self.assertFalse(hasattr(models, "torch"))
         self.assertTrue(all(not sym.startswith("_") for sym in models.__all__))
         for sym in models.__all__:
             self.assertTrue(hasattr(models, sym), sym)

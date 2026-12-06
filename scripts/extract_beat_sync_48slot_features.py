@@ -34,52 +34,41 @@ import _feature_extract  # noqa: E402
 from stepcovnet import _serde
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
-from stepcovnet.ddcl import slots
+from stepcovnet.ddcl import slots, spectral48
 from stepcovnet.ddcl.spectral48 import (
-    _IMPULSE_CHANNEL_INDICES as _IMPULSE_CHANNEL_INDICES,
+    SPECTRAL48_CACHE_SUFFIX,
+    SPECTRAL48_FEATURE_DIM,
+    SPECTRAL48_HOP_LENGTH,
+    SPECTRAL48_N_COMPLEX_BANDS,
+    SPECTRAL48_N_FFT_HARM,
+    SPECTRAL48_N_FFT_SHARP,
+    SPECTRAL48_N_MELS,
+    SPECTRAL48_N_SLOTS,
+    SPECTRAL48_SR,
+    align_spectral48_features_to_beats,
+    compute_beat_synced_spectral48_features,
+    extract_spectral48_frame_features,
 )
-from stepcovnet.ddcl.spectral48 import (
-    SPECTRAL48_CACHE_SUFFIX as SPECTRAL48_CACHE_SUFFIX,
-)
-from stepcovnet.ddcl.spectral48 import (
-    SPECTRAL48_FEATURE_DIM as SPECTRAL48_FEATURE_DIM,
-)
-from stepcovnet.ddcl.spectral48 import (
-    SPECTRAL48_HOP_LENGTH as SPECTRAL48_HOP_LENGTH,
-)
-from stepcovnet.ddcl.spectral48 import (
-    SPECTRAL48_N_COMPLEX_BANDS as SPECTRAL48_N_COMPLEX_BANDS,
-)
-from stepcovnet.ddcl.spectral48 import (
-    SPECTRAL48_N_FFT_HARM as SPECTRAL48_N_FFT_HARM,
-)
-from stepcovnet.ddcl.spectral48 import (
-    SPECTRAL48_N_FFT_SHARP as SPECTRAL48_N_FFT_SHARP,
-)
-from stepcovnet.ddcl.spectral48 import (
-    SPECTRAL48_N_MELS as SPECTRAL48_N_MELS,
-)
-from stepcovnet.ddcl.spectral48 import (
-    SPECTRAL48_N_SLOTS as SPECTRAL48_N_SLOTS,
-)
-from stepcovnet.ddcl.spectral48 import (
-    SPECTRAL48_SR as SPECTRAL48_SR,
-)
-from stepcovnet.ddcl.spectral48 import (
-    _moving_average_1d as _moving_average_1d,
-)
-from stepcovnet.ddcl.spectral48 import (
-    _song_median_log_mel as _song_median_log_mel,
-)
-from stepcovnet.ddcl.spectral48 import (
-    align_spectral48_features_to_beats as align_spectral48_features_to_beats,
-)
-from stepcovnet.ddcl.spectral48 import (
-    compute_beat_synced_spectral48_features as compute_beat_synced_spectral48_features,
-)
-from stepcovnet.ddcl.spectral48 import (
-    extract_spectral48_frame_features as extract_spectral48_frame_features,
-)
+
+# Private compat aliases preserved outside __all__ for existing callers.
+_IMPULSE_CHANNEL_INDICES = spectral48._IMPULSE_CHANNEL_INDICES
+_moving_average_1d = spectral48._moving_average_1d
+_song_median_log_mel = spectral48._song_median_log_mel
+
+__all__ = [
+    "SPECTRAL48_CACHE_SUFFIX",
+    "SPECTRAL48_FEATURE_DIM",
+    "SPECTRAL48_HOP_LENGTH",
+    "SPECTRAL48_N_COMPLEX_BANDS",
+    "SPECTRAL48_N_FFT_HARM",
+    "SPECTRAL48_N_FFT_SHARP",
+    "SPECTRAL48_N_MELS",
+    "SPECTRAL48_N_SLOTS",
+    "SPECTRAL48_SR",
+    "align_spectral48_features_to_beats",
+    "compute_beat_synced_spectral48_features",
+    "extract_spectral48_frame_features",
+]
 
 _AUDIO_EXTENSIONS = (".ogg", ".wav", ".mp3", ".flac")
 

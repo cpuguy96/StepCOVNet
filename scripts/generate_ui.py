@@ -21,15 +21,9 @@ from tkinter import filedialog, messagebox
 
 from stepcovnet import (
     audio_metadata,
-)
-from stepcovnet import (
-    beat_tracking as beat_tracking,
-)
-from stepcovnet import (
-    generator as generator,
-)
-from stepcovnet import (
-    pretrained as pretrained,
+    beat_tracking,
+    generator,
+    pretrained,
 )
 from stepcovnet.generator import ui_runner
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import random
 import tempfile
 import unittest
 from unittest import mock
@@ -257,7 +258,7 @@ class ItgptTrainersWave2CompatTest(unittest.TestCase):
                     slots,
                     hold_slots,
                     mask,
-                    trainers.random.Random(seed),
+                    random.Random(seed),
                     1.0,
                 )
             )

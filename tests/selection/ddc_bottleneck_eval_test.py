@@ -476,7 +476,7 @@ class DdcBottleneckMertAndBatchedEvalTest(unittest.TestCase):
             bmm_calls.append((a.detach().clone(), b.detach().clone()))
             return orig_bmm(a, b)
 
-        with _mock.patch.object(models.torch, "bmm", side_effect=_spy_bmm):
+        with _mock.patch.object(torch, "bmm", side_effect=_spy_bmm):
             _h_out, delta_full, _ = mem(h_seq, aud_seq, prev_toks, valid_mask=valid_m)
             # Incremental L=1 steps (t=0, t=1, t=2).
             _, _, st0 = mem(h_seq[:, 0:1], aud_seq[:, 0:1], prev_toks[:, 0:1])

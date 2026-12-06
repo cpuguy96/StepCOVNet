@@ -13,52 +13,26 @@ from torch import nn
 from stepcovnet import runtime
 from stepcovnet.selection import constants, hold_state
 from stepcovnet.selection.meta_stacker_cudagraph import (
-    MetaStackerCudaGraphRunner as MetaStackerCudaGraphRunner,
-)
-from stepcovnet.selection.meta_stacker_cudagraph import (
-    clear_meta_cg_cache as clear_meta_cg_cache,
-)
-from stepcovnet.selection.meta_stacker_cudagraph import (
-    get_or_create_meta_cg_runner as get_or_create_meta_cg_runner,
+    MetaStackerCudaGraphRunner,
+    clear_meta_cg_cache,
+    get_or_create_meta_cg_runner,
 )
 from stepcovnet.selection.meta_stacker_features import (
     _ACTIVE_PANEL_FRAC,
     _LOG1P_MAX_BEATS,
     _LOG_N_ARROW_CLASSES,
     _NOTE_KIND_ONEHOT,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    DEFAULT_META_SEQ_DIM as DEFAULT_META_SEQ_DIM,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    DEFAULT_META_TOP_K as DEFAULT_META_TOP_K,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    StepMetaFeatures as StepMetaFeatures,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    build_chart_cand_features as build_chart_cand_features,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    build_step_cand_features as build_step_cand_features,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    cand_feature_dim as cand_feature_dim,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    difficulty_to_index as difficulty_to_index,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    fill_step_crossed_row as fill_step_crossed_row,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    normalize_weights as normalize_weights,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    resolve_family_groups as resolve_family_groups,
-)
-from stepcovnet.selection.meta_stacker_features import (
-    step_feature_dim as step_feature_dim,
+    DEFAULT_META_SEQ_DIM,
+    DEFAULT_META_TOP_K,
+    StepMetaFeatures,
+    build_chart_cand_features,
+    build_step_cand_features,
+    cand_feature_dim,
+    difficulty_to_index,
+    fill_step_crossed_row,
+    normalize_weights,
+    resolve_family_groups,
+    step_feature_dim,
 )
 
 META_STACKER_FORMAT = "stepcovnet_selection_meta_stacker_v1"

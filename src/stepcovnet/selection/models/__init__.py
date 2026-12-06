@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import torch as torch
-
-from stepcovnet import runtime as runtime
+from stepcovnet import runtime  # noqa: F401
 from stepcovnet.selection.models.causal_memory import (
     FullSongCausalMemoryHead as FullSongCausalMemoryHead,
 )

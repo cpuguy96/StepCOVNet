@@ -555,7 +555,7 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
                     trainers, "_iter_prefetched_batches", side_effect=_spy_prefetch
                 ),
                 _mock.patch.object(
-                    trainers.evaluation,
+                    evaluation,
                     "evaluate_selection_charts",
                     return_value={
                         "micro": {
@@ -674,7 +674,7 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
                     trainers.runtime, "optimizer_step", side_effect=_spy_opt
                 ) as spy_opt,
                 _mock.patch.object(
-                    trainers.evaluation,
+                    evaluation,
                     "evaluate_selection_charts",
                     return_value={
                         "micro": {

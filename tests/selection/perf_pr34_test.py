@@ -395,7 +395,7 @@ class PerfPr34Test(unittest.TestCase):
                     trainers.time, "perf_counter", side_effect=_fake_perf_counter
                 ),
                 mock.patch.object(
-                    trainers.evaluation,
+                    evaluation,
                     "evaluate_selection_charts",
                     side_effect=_slow_eval,
                 ),
