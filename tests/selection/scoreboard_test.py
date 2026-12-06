@@ -3,17 +3,12 @@ from __future__ import annotations
 import io
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-import selection_scoreboard  # noqa: E402
+from scripts import selection_scoreboard
 
 
 def _write_selection_run(

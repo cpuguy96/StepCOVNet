@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
-import sys
 import tempfile
 import unittest
 import unittest.mock as _mock
@@ -13,13 +12,9 @@ import numpy as np
 import torch
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_SCRIPTS_DIR = _REPO_ROOT / "scripts"
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
 
-import cache_selection_teacher_logits  # noqa: E402
-
-from stepcovnet.selection import (  # noqa: E402
+from scripts import cache_selection_teacher_logits
+from stepcovnet.selection import (
     config,
     constants,
     datasets,
@@ -28,7 +23,7 @@ from stepcovnet.selection import (  # noqa: E402
     models,
     trainers,
 )
-from tests.selection.selection_test import (  # noqa: E402
+from tests.selection.selection_test import (
     _SMALL_DDCL_MERT_HIDDEN,
     _SMALL_MERT_DIM,
     _write_synthetic_selection_dataset,

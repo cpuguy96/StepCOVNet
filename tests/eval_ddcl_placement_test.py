@@ -3,16 +3,10 @@
 from __future__ import annotations
 
 import pathlib
-import sys
 import tempfile
 import unittest
 
-_SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-
-import eval_ddcl_placement  # noqa: E402
-
+from scripts import eval_ddcl_placement
 from stepcovnet.ddcl import config
 
 

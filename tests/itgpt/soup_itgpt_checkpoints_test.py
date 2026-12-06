@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -12,15 +11,10 @@ from unittest import mock
 import numpy as np
 import torch
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-
-import soup_itgpt_checkpoints as soup_script  # noqa: E402
-
-from stepcovnet.ddcl import constants as ddcl_constants  # noqa: E402
-from stepcovnet.ddcl import datasets as ddcl_datasets  # noqa: E402
-from stepcovnet.itgpt import (  # noqa: E402
+from scripts import soup_itgpt_checkpoints as soup_script
+from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import datasets as ddcl_datasets
+from stepcovnet.itgpt import (
     arch_families,
     config,
     constants,

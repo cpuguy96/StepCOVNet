@@ -5,25 +5,19 @@ from __future__ import annotations
 import base64
 import pathlib
 import struct
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import numpy as np
 
+from scripts import generate as generate_script
 from stepcovnet import audio_metadata, beat_tracking, generator
 from stepcovnet.dataset_prep import simfile_parser
 from stepcovnet.itgpt import models as itgpt_models
 from stepcovnet.selection import config as sel_config
 from stepcovnet.selection import constants as sel_constants
 from stepcovnet.selection import models as sel_models
-
-_SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-
-import generate as generate_script  # noqa: E402
 
 _FAKE_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01"
 _FAKE_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"

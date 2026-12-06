@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pathlib
-import sys
 import tempfile
 import types
 import unittest
@@ -13,18 +12,13 @@ from unittest import mock
 import librosa
 import numpy as np
 
+from scripts import eval_raw_audio_onset
 from stepcovnet import (
     beat_tracking,
     constants,
 )
 from stepcovnet.ddcl import spectral48
 from stepcovnet.itgpt import arch_families as itgpt_arch_families
-
-_SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-
-import eval_raw_audio_onset  # noqa: E402
 
 
 class ItgptRawAudioSpectralTest(unittest.TestCase):

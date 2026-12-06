@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import io
 import pathlib
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -32,10 +31,7 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
     """Tests for ITGPT trainer hold warmstart, fp16 multichart, and stage1 compile parity."""
 
     def test_perf_log_passes_audit_and_early_stopping_and_backup_cadence(self) -> None:
-        scripts_dir = str(pathlib.Path(__file__).resolve().parents[2] / "scripts")
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
-        import audit_train_log_perf  # noqa: E402
+        from scripts import audit_train_log_perf
 
         chart = _synthetic_chart(n_beats=12)
         # Non-improving val_slot_f1_at_05 across epochs 1, 2, 3 -> patience=2 stops at ep 3.
@@ -182,11 +178,8 @@ class ItgptTrainersHoldMultichartTest(unittest.TestCase):
             self.assertEqual(trained.audio_feature_type, "mert")
 
             # Verify --device tpu CLI parsing and TPU runtime wiring (mocked on CPU).
-            scripts_dir = str(pathlib.Path(__file__).resolve().parents[2] / "scripts")
-            if scripts_dir not in sys.path:
-                sys.path.insert(0, scripts_dir)
             with mock.patch.object(wsl_gpu, "bootstrap_gpu_script", autospec=True):
-                import train_itgpt_placement  # noqa: E402
+                from scripts import train_itgpt_placement
 
             cli_args = train_itgpt_placement._build_parser().parse_args(
                 ["--config", "c.json", "--device", "tpu", "--precision", "bf16"]

@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 from typing import Literal
@@ -590,10 +589,7 @@ class K4StreamDdclTest(unittest.TestCase):
             )
 
             # Verify eval_selection_ensemble recognizes k4_ddcl as 7th distinct family.
-            scripts_dir = str(pathlib.Path(__file__).resolve().parents[2] / "scripts")
-            if scripts_dir not in sys.path:
-                sys.path.insert(0, scripts_dir)
-            import eval_selection_ensemble  # noqa: PLC0415
+            from scripts import eval_selection_ensemble
 
             families = [
                 constants.MODEL_TYPE_DDCL,

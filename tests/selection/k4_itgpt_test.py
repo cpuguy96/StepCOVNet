@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
-import sys
 import unittest
 from unittest import mock
 
@@ -367,10 +366,7 @@ class K4StreamItgptTest(unittest.TestCase):
             else:
                 assert isinstance(mdl, gla_model.K4StreamGlaSelectionModel)
 
-        scripts_dir = str(root / "scripts")
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
-        import eval_selection_ensemble  # noqa: PLC0415
+        from scripts import eval_selection_ensemble
 
         rng = np.random.default_rng(7)
         families = [

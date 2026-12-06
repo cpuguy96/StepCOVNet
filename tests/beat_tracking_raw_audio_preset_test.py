@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pathlib
 import queue
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -12,20 +11,14 @@ from unittest import mock
 import numpy as np
 import torch
 
+from scripts import generate as generate_script
+from scripts import generate_ui as generate_ui_script
 from stepcovnet import (
     beat_tracking,
     generator,
 )
 from stepcovnet.dataset_prep import simfile_parser
 from stepcovnet.itgpt import models as itgpt_models
-
-_SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-
-import generate as generate_script  # noqa: E402
-import generate_ui as generate_ui_script  # noqa: E402
-
 from tests._beat_tracking_test_helpers import _tiny_selection_arrow_wrapper
 
 

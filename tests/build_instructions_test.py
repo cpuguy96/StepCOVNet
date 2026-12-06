@@ -10,8 +10,6 @@ import pytest
 
 # Allow importing the script module (scripts/build_generate_ui_binary.py)
 _SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent / "scripts"
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
 
 _PROJECT_ROOT = _SCRIPT_DIR.parent
 _SPEC_PATH = _SCRIPT_DIR / "generate_ui.spec"
@@ -19,7 +17,7 @@ _ENTRY_SCRIPT_PATH = _SCRIPT_DIR / "generate_ui.py"
 _BUILD_HELPER_PATH = _SCRIPT_DIR / "build_generate_ui_binary.py"
 _EXE_NAME = "generate_ui.exe" if sys.platform == "win32" else "generate_ui"
 
-import build_generate_ui_binary  # noqa: E402
+from scripts import build_generate_ui_binary
 
 
 class BuildArtifactsExistTest(unittest.TestCase):

@@ -3,17 +3,12 @@ from __future__ import annotations
 import io
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1] / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-import itgpt_scoreboard  # noqa: E402
+from scripts import itgpt_scoreboard
 
 
 class ItgptScoreboardScriptTest(unittest.TestCase):

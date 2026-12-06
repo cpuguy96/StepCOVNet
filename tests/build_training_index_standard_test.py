@@ -3,16 +3,10 @@
 from __future__ import annotations
 
 import pathlib
-import sys
 import tempfile
 import unittest
 
-_SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-
-import build_training_index_standard  # noqa: E402
-
+from scripts import build_training_index_standard
 from stepcovnet.dataset_prep import constants, training_index
 
 

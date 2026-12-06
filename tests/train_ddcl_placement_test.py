@@ -2,15 +2,9 @@
 
 from __future__ import annotations
 
-import pathlib
-import sys
 import unittest
 
-_SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
-
-import train_ddcl_placement  # noqa: E402
+from scripts import train_ddcl_placement
 
 
 class TrainDdclPlacementScriptTest(unittest.TestCase):

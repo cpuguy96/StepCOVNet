@@ -12,10 +12,8 @@ from stepcovnet import constants, pairing, ssl_features, wsl_gpu
 _SCRIPT_DIR = str(
     pathlib.Path(pathlib.Path(__file__).resolve()).resolve().parent.parent / "scripts"
 )
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
 
-import extract_mert_features  # noqa: E402
+from scripts import extract_mert_features
 
 _MERT_LOAD_RETURN = (mock.Mock(spec=[]), mock.Mock(spec=[]))
 

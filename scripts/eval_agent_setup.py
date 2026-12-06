@@ -17,16 +17,18 @@ import pathlib
 import sys
 from typing import Any
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-import _common  # noqa: E402
+from scripts import _common  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 RULES_DIR = REPO / ".agents" / "rules"
-import _agent_eval_scoring  # noqa: E402
-import _agent_eval_validation  # noqa: E402
+from scripts import (
+    _agent_eval_scoring,  # noqa: E402
+    _agent_eval_validation,  # noqa: E402
+)
 
 REPO = _agent_eval_validation.REPO
 RULES_DIR = _agent_eval_validation.RULES_DIR

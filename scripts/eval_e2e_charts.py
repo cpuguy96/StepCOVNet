@@ -22,11 +22,11 @@ import os
 import pathlib
 import sys
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-import _common  # noqa: E402
+from scripts import _common  # noqa: E402
 
 
 def _default_inductor_cache_dir() -> str:

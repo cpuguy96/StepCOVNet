@@ -3,16 +3,11 @@ from __future__ import annotations
 import contextlib
 import io
 import pathlib
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-_SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent / "scripts"
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
-
-import audit_file_sizes as afs  # noqa: E402
+from scripts import audit_file_sizes as afs
 
 
 def _write_lines(path: pathlib.Path, n_lines: int) -> None:

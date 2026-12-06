@@ -15,11 +15,11 @@ import numpy as np
 from stepcovnet import constants, metrics, pairing
 from stepcovnet.onset_events import charts
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-import _visualize_arrow_plots  # noqa: E402
+from scripts import _visualize_arrow_plots  # noqa: E402
 
 NOTE_KIND_LABELS = _visualize_arrow_plots.NOTE_KIND_LABELS
 COLUMN_LABELS = _visualize_arrow_plots.COLUMN_LABELS

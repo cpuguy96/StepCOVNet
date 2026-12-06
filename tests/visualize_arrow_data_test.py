@@ -1,15 +1,9 @@
 import pathlib
-import sys
 import unittest
 
 import numpy as np
 
-# Allow importing the script module (scripts/visualize_arrow_data.py)
-_SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent / "scripts"
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
-
-import visualize_arrow_data as viz  # noqa: E402
+from scripts import visualize_arrow_data as viz
 
 TEST_DATA_DIR = pathlib.Path(__file__).resolve().parent / "testdata"
 

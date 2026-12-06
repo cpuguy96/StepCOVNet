@@ -5,12 +5,12 @@ from __future__ import annotations
 import decimal
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 
 import numpy as np
 
+from scripts import backfill_timing_segments
 from stepcovnet.dataset_prep import (
     constants as prep_constants,
 )
@@ -26,12 +26,6 @@ from stepcovnet.dataset_prep import (
 from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.e2e_eval import dataset as e2e_dataset
 from stepcovnet.selection.datasets import loader as selection_loader
-
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
-
-import backfill_timing_segments  # noqa: E402
 
 
 def _make_timing_data(

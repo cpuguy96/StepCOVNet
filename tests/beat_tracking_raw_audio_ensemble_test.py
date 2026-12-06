@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pathlib
-import sys
 import types
 import unittest
 from unittest import mock
@@ -16,10 +14,6 @@ from stepcovnet import (
     beat_tracking,
 )
 from stepcovnet.itgpt import models as itgpt_models
-
-_SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent.parent / "scripts")
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
 
 
 class ItgptRawAudioEnsembleTest(unittest.TestCase):

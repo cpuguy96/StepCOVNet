@@ -3,7 +3,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -17,12 +16,8 @@ from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, diagnostics
 from stepcovnet.itgpt import eval as pt_eval
 
-SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
 with mock.patch.object(wsl_gpu, "bootstrap_gpu_script", autospec=True):
-    import eval_itgpt_placement  # noqa: E402
+    import eval_itgpt_placement
 
 
 def _make_chart(

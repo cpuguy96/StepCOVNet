@@ -5,16 +5,11 @@ from __future__ import annotations
 import contextlib
 import io
 import pathlib
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-_SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent / "scripts"
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
-
-import audit_agent_brain as brain  # noqa: E402
+from scripts import audit_agent_brain as brain
 
 
 class ParseFrontmatterTest(unittest.TestCase):

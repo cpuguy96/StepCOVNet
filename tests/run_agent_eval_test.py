@@ -3,17 +3,11 @@ from __future__ import annotations
 import json
 import pathlib
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1] / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-import eval_agent_setup  # noqa: E402
-import run_agent_eval  # noqa: E402
+from scripts import eval_agent_setup, run_agent_eval
 
 
 class RunAgentEvalTest(unittest.TestCase):

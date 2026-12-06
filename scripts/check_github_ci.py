@@ -32,11 +32,11 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-import _github_ci_report  # noqa: E402
+from scripts import _github_ci_report  # noqa: E402
 
 EXIT_SUCCESS = 0
 EXIT_FAILURE = 1

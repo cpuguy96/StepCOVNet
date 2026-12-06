@@ -22,12 +22,15 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = _REPO_ROOT / "scripts"
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-import _agent_eval_backends  # noqa: E402
-import eval_agent_setup  # noqa: E402
+from scripts import (
+    _agent_eval_backends,  # noqa: E402
+    eval_agent_setup,  # noqa: E402
+)
 
 JSON_FENCE_RE = _agent_eval_backends.JSON_FENCE_RE
 extract_json_object = _agent_eval_backends.extract_json_object

@@ -7,16 +7,11 @@ import copy
 import io
 import json
 import pathlib
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-_SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent / "scripts"
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
-
-import eval_agent_setup as eval_mod  # noqa: E402
+from scripts import eval_agent_setup as eval_mod
 
 
 class LiveSuiteAndCatalogTest(unittest.TestCase):

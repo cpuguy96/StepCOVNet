@@ -21,13 +21,15 @@ import statistics
 import sys
 from typing import Any
 
-_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-import _common  # noqa: E402
-import audit_swarm_burn  # noqa: E402
-import audit_train_log_perf  # noqa: E402
+from scripts import (
+    _common,  # noqa: E402
+    audit_swarm_burn,  # noqa: E402
+    audit_train_log_perf,  # noqa: E402
+)
 
 DEFAULT_BASELINE_GROUNDING = pathlib.Path(
     "experiments/colab/itgpt_mert_allpad_abl1_holdcal/eval_val_grounding_best_slot_f1.json"

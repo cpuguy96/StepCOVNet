@@ -3,18 +3,13 @@
 import atexit
 import contextlib
 import pathlib
-import sys
 import tkinter as tk
 import unittest
 from unittest import mock
 
-# Allow importing the script module (scripts/generate_ui.py)
-_SCRIPT_DIR = pathlib.Path(__file__).resolve().parent.parent / "scripts"
-if str(_SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPT_DIR))
-
-import generate_ui  # noqa: E402
 import torch
+
+from scripts import generate_ui
 
 TEST_DATA_DIR = pathlib.Path(__file__).resolve().parent / "testdata"
 

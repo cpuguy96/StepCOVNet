@@ -188,6 +188,7 @@ configs/**
 
 # scripts/: ignore by default; only portable entrypoints are tracked (add ! when checking in a new script).
 scripts/*
+!scripts/__init__.py
 !scripts/_agent_eval_backends.py
 !scripts/_agent_eval_scoring.py
 !scripts/_agent_eval_validation.py
