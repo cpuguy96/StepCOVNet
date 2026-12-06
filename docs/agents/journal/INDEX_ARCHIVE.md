@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **98** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **99** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261205-02](2026-12-05/JRN-20261205-02.md) | 2026-12-05 15:30:12 | convention | Generalize proactive command-log warning and anomaly triage into `model_decision` rule |
 | [JRN-20261205-01](2026-12-05/JRN-20261205-01.md) | 2026-12-05 15:10:28 | mistake | Act proactively on `google-colab-cli` version update banners |
 | [JRN-20261204-05](2026-12-04/JRN-20261204-05.md) | 2026-12-04 22:27:28 | skill-gap | Enforce Stage-2 free-run jack/dist ceiling, `freerun_cache_mode` parity triage, and `.sm` handoff playability gate |
 | [JRN-20261204-04](2026-12-04/JRN-20261204-04.md) | 2026-12-04 15:18:46 | skill-gap | Enforce cross-stage accelerator hot-path parity, Stage-2 TPU clip+eager-opt fix, and `[PERF WARNING]` perf-audit gate |

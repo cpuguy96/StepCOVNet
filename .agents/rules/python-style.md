@@ -6,9 +6,9 @@ trigger: glob
 
 # Python style
 
-Applies to `src/`, `scripts/`, and `tests/`. Follow the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) for formatting and docstrings unless `pyproject.toml` overrides it.
+Applies to `src/`, `scripts/`, `tests/`. Follow the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) unless `pyproject.toml` overrides it.
 
-**Checks:** Run `ruff check .`, `ruff format src scripts tests`, `pydoclint` + `pyright` on changed `src/stepcovnet/<pkg>/`, and `python pre_submit.py --fast` before commit.
+**Checks:** Run `ruff check .`, `ruff format src scripts tests`, `pydoclint` + `pyright` on changed `src/stepcovnet/<pkg>/`, and `python pre_submit.py --fast` pre-commit.
 
 ## Google mapping
 
@@ -34,21 +34,16 @@ Place **all imports at top of file** (no imports inside functions/methods in `sr
 
 ## Docstrings
 
-Google style (`"""Summary."""`, blank line before sections, trailing colons, consistent hanging indent, double backticks for identifiers `` `name_map.json` ``, consistent mood per file).
+Google style (`"""Summary."""`, blank line pre-sections, trailing colons, hanging indent, double backticks `` `name_map.json` ``, consistent mood).
 
-- **Classes (outside `tests/`):** Summary line + **Attributes** for public attrs (and every field on dataclasses/configs). Excludes `unittest.TestCase`.
-- **Functions & methods (including `_private`, except `main()`):**
-  - **Summary:** Always required (1 line).
-  - **Args:** When not obvious from name + type hints; if present, list **every** parameter.
-  - **Returns:** Only when return semantics are not covered by a summary starting with `Return(s)`/`Yield(s)`. Omit on `-> None` or sufficient `Returns…` summaries.
-  - **Yields:** Generators/async generators — document `yield`ed item.
-  - **Raises:** Caller/maintainer-relevant exceptions when function can raise.
-  - **`@property`:** Summary only (attribute-style, not `Returns the …`).
+- **Classes (outside `tests/`):** Summary + **Attributes** for public attrs (all dataclass/config fields); excludes `unittest.TestCase`.
+- **Functions & methods (incl. `_private`, excl. `main()`):** 1-line **Summary**; **Args** if non-obvious (list every arg); **Returns** if summary doesn't start `Return(s)`/`Yield(s)` (omit `-> None`); **Yields**/`Raises` when applicable; **`@property`**: attribute-style summary only.
 
 ## File size & modularity
 
-- **Soft hints (non-blocking):** Aim for **200–450 lines** per cohesive module; treat **600 lines** (`src/`, `scripts/`, root `*.py`) and **800 lines** (`tests/`) as soft hints (`python scripts/audit_file_sizes.py --changed` in `pre_submit.py --fast`; `--report` for backlog) — never hard-block CI or split one cohesive unit artificially.
-- **How to reduce large files:** (1) prune dead code/duplication first; (2) split by cohesion (leaf `config`/`types`/`constants` to avoid circular imports, core, I/O, eval, CLI); (3) **flat by default** — use sibling modules for 2–4 file splits; convert to a package (`foo/__init__.py` re-exporting public API + submodules, max depth 3 under `stepcovnet/`) only for 5+-file splits inside a busy package; (4) hoist fat `scripts/*.py` logic into `src/stepcovnet/` (thin CLI); (5) refactor `src/` first so tests mirror `src/` (`tests/<pkg>/<topic>_test.py` + shared fixtures) — never split mega-tests ahead of `src/` into ad-hoc PR buckets (pick a clean `src/` monolith if another has active WIP).
+- **Soft hints (non-blocking):** Aim for **200–450 lines**/cohesive module; **600L** (`src/`, `scripts/`, root `*.py`) and **800L** (`tests/`) are non-blocking soft hints (`python scripts/audit_file_sizes.py --changed` in `pre_submit.py --fast`; `--report` for backlog) — never hard-block CI or split cohesive units artificially.
+- **Reducing monoliths:** (1) prune dead code/duplication first; (2) split by cohesion (leaf `config`/`types`/`constants` to avoid circular imports, core, I/O, eval, CLI); (3) **flat by default** — sibling modules for 2–4 file splits; package (`foo/__init__.py` re-exporting public API + submodules, max depth 3 under `stepcovnet/`) only for 5+ files inside a busy package; (4) hoist fat `scripts/*.py` logic into `src/stepcovnet/` (thin CLI); (5) refactor `src/` first so `tests/` mirror `src/` (`tests/<pkg>/<topic>_test.py` + shared fixtures) — never split mega-tests ahead of `src/` into ad-hoc PR buckets (pick a clean `src/` monolith if another has active WIP).
+- **Public module APIs:** Extracted modules must own clean public names — promote cross-module contracts (drop leading `_`) instead of exporting `_private` helpers, restrict `__all__` strictly to public symbols (keep non-`__all__` compat aliases only for legacy callers), and test submodules via their public API.
 
 ## Engineering & perf parity checks
 

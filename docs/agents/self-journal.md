@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-10](journal/2026-12-06/JRN-20261206-10.md) | 2026-12-06 06:05:33 | mistake | Promote public module APIs and public-only `__all__` on splits |
 | [JRN-20261206-09](journal/2026-12-06/JRN-20261206-09.md) | 2026-12-06 04:58:03 | mistake | Mirror per-submodule tests in same change and default to flat sibling splits |
 | [JRN-20261206-08](journal/2026-12-06/JRN-20261206-08.md) | 2026-12-06 04:04:50 | mistake | Refactor `src/` module boundaries first so `tests/` follow and mirror them |
 | [JRN-20261206-07](journal/2026-12-06/JRN-20261206-07.md) | 2026-12-06 03:04:55 | convention | Escalate skill/rule eval difficulty and variety on every iteration to prevent regressions |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261205-05](journal/2026-12-05/JRN-20261205-05.md) | 2026-12-05 17:49:08 | mistake | Flag >60s GPU-bound steady epochs, sweep sibling model families, and cut K4-GLA bottlenecks |
 | [JRN-20261205-04](journal/2026-12-05/JRN-20261205-04.md) | 2026-12-05 17:14:32 | mistake | Fix missed automatic steering capture on terse pushback & Plan-Execute hand-offs |
 | [JRN-20261205-03](journal/2026-12-05/JRN-20261205-03.md) | 2026-12-05 17:07:35 | mistake | Persist 0-CU Colab 503 provisioning retries & always schedule real timers |
-| [JRN-20261205-02](journal/2026-12-05/JRN-20261205-02.md) | 2026-12-05 15:30:12 | convention | Generalize proactive command-log warning and anomaly triage into `model_decision` rule |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
