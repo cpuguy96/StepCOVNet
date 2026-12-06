@@ -24,14 +24,23 @@ import os
 import pathlib
 from typing import Any
 
+
+def _default_inductor_cache_dir() -> str:
+    """Prefer native Linux ext4 cache over slow WSL /mnt/c 9P mounts when available."""
+    if os.name == "posix":
+        cache_home = pathlib.Path(
+            os.environ.get("XDG_CACHE_HOME") or (pathlib.Path.home() / ".cache")
+        )
+        if not str(cache_home).startswith("/mnt/"):
+            return str(cache_home / "stepcovnet" / "torchinductor_cache")
+    return str(
+        pathlib.Path(__file__).resolve().parent.parent / "_tmp" / "torchinductor_cache"
+    )
+
+
 os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
 os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
-os.environ.setdefault(
-    "TORCHINDUCTOR_CACHE_DIR",
-    str(
-        pathlib.Path(__file__).resolve().parent.parent / "_tmp" / "torchinductor_cache"
-    ),
-)
+os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", _default_inductor_cache_dir())
 
 from stepcovnet import wsl_gpu
 

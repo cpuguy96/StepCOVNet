@@ -216,3 +216,20 @@ def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> 
         assert "E2E Eval" in stdout
         assert "Perf (" in stdout
         assert "Silence grounding" in stdout
+
+
+def test_default_inductor_cache_dir_prefers_native_linux_cache() -> None:
+    """Native Linux home cache is preferred over slow /mnt/c mounts when available."""
+    with mock.patch.object(eval_e2e_charts.os, "name", "posix"):
+        with mock.patch.dict(
+            eval_e2e_charts.os.environ, {"XDG_CACHE_HOME": "/home/tester/.cache"}
+        ):
+            assert eval_e2e_charts._default_inductor_cache_dir() == (
+                "/home/tester/.cache/stepcovnet/torchinductor_cache"
+            )
+        with mock.patch.dict(
+            eval_e2e_charts.os.environ, {"XDG_CACHE_HOME": "/mnt/c/Users/x/.cache"}
+        ):
+            assert eval_e2e_charts._default_inductor_cache_dir().endswith(
+                "_tmp/torchinductor_cache"
+            )

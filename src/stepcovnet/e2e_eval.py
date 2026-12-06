@@ -2491,7 +2491,7 @@ def evaluate_e2e_pipeline(
                     timings=timings,
                     records_by_mode=records_by_mode,
                     counts_by_mode=counts_by_mode,
-                    compile_step_inductor=(bucket_counts[bucket_len] >= 8),
+                    compile_step_inductor=(bucket_counts[bucket_len] >= 3),
                 )
             )
             stats_after = selection_eval.get_static_step_runner_stats()
@@ -2698,7 +2698,7 @@ def evaluate_e2e_decoding_sweep(
             song_max_streak = 0
             song_max_jack = 0.0
             stats_before = selection_eval.get_static_step_runner_stats()
-            use_sweep_inductor = (sweep_bucket_counts[bucket_len] * n_cand) >= 8
+            use_sweep_inductor = (sweep_bucket_counts[bucket_len] * n_cand) >= 3
             for c_idx, cand_cfg in enumerate(decoding_configs):
                 timings_list[c_idx]["audio_load_s"] += dt_audio
                 cand_seeds = (

@@ -1554,6 +1554,52 @@ class FreerunCacheE2ETest(unittest.TestCase):
                 stacked = torch.stack(step_outs, dim=1)
             torch.testing.assert_close(stacked, seq_out, atol=1e-5, rtol=1e-5)
 
+    def test_sample_from_logits_and_pinned_host_pair_parity(self) -> None:
+        """Vectorized note-kind sampling matches sum reference & pinned staging works."""
+        logits = np.linspace(-2.0, 2.0, constants.N_ARROW_CLASSES, dtype=np.float32)
+        logits[1] = 4.5
+        kind_src = np.exp(logits.astype(np.float64))
+        kind_src /= kind_src.sum()
+        expected_kp = np.array(
+            [kind_src[list(idx)].sum() for idx in constants.NOTE_KIND_CLASS_INDICES]
+        )
+        np.testing.assert_allclose(
+            evaluation._NOTE_KIND_MASK_MAT @ kind_src, expected_kp, atol=1e-12
+        )
+        for temp in (1.0, 0.85):
+            for kp in (True, False):
+                rng_a = np.random.default_rng(123)
+                rng_b = np.random.default_rng(123)
+                a = evaluation._sample_from_logits(
+                    logits,
+                    rng_a,
+                    greedy=False,
+                    temperature=temp,
+                    top_p=0.95,
+                    kind_preserving_top_p=kp,
+                )
+                b = evaluation._sample_from_logits(
+                    logits,
+                    rng_b,
+                    greedy=False,
+                    temperature=temp,
+                    top_p=0.95,
+                    kind_preserving_top_p=kp,
+                )
+                self.assertEqual(a, b)
+                self.assertGreaterEqual(a, 0)
+                self.assertLess(a, constants.N_ARROW_CLASSES)
+        self.assertEqual(
+            evaluation._sample_from_logits(
+                logits, np.random.default_rng(0), greedy=True
+            ),
+            1,
+        )
+        t_host, arr_view = evaluation._alloc_pinned_host_pair((4, 8), torch.float32)
+        self.assertEqual(arr_view.shape, (4, 8))
+        arr_view[2, 3] = 7.5
+        self.assertAlmostEqual(float(t_host[2, 3].item()), 7.5)
+
 
 if __name__ == "__main__":
     unittest.main()

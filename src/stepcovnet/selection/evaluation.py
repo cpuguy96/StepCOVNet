@@ -30,6 +30,15 @@ _SEQ_ATTN_MODEL_TYPES = (
 )
 
 _FREERUN_CACHE_MODES = ("auto", "exact", "off")
+_NOTE_KIND_CLASS_ARRAYS: tuple[np.ndarray, ...] = tuple(
+    np.asarray(idx, dtype=np.int64) for idx in constants.NOTE_KIND_CLASS_INDICES
+)
+_NOTE_KIND_MASK_MAT: np.ndarray = np.zeros(
+    (len(constants.NOTE_KIND_CLASS_INDICES), constants.N_ARROW_CLASSES),
+    dtype=np.float64,
+)
+for _nk_row_i, _nk_cols in enumerate(_NOTE_KIND_CLASS_ARRAYS):
+    _NOTE_KIND_MASK_MAT[_nk_row_i, _nk_cols] = 1.0
 
 
 def _validate_freerun_cache_mode(freerun_cache_mode: str) -> str:
@@ -136,35 +145,34 @@ def _sample_from_logits(
     raw_probs = np.exp(raw_scaled)
     raw_probs[~np.isfinite(raw_probs) | invalid_mask] = 0.0
     raw_total = float(raw_probs.sum())
-    scaled = logits_f64 / float(temperature)
-    scaled -= float(np.max(scaled))
-    probs = np.exp(scaled)
-    probs[~np.isfinite(probs) | invalid_mask] = 0.0
-    total = float(probs.sum())
-    if not np.isfinite(total) or total <= 0.0:
-        return int(np.argmax(logits))
-    probs /= total
-
-    if kind_preserving_top_p and top_p > 0.0:
+    if abs(float(temperature) - 1.0) <= 1e-12:
+        total = raw_total
+        if not np.isfinite(total) or total <= 0.0:
+            return int(np.argmax(logits))
+        probs = raw_probs / total
+        kind_src = probs
+    else:
+        scaled = logits_f64 / float(temperature)
+        scaled -= float(np.max(scaled))
+        probs = np.exp(scaled)
+        probs[~np.isfinite(probs) | invalid_mask] = 0.0
+        total = float(probs.sum())
+        if not np.isfinite(total) or total <= 0.0:
+            return int(np.argmax(logits))
+        probs /= total
         kind_src = (
             raw_probs / raw_total
             if (np.isfinite(raw_total) and raw_total > 0.0)
             else probs
         )
-        kind_probs = np.array(
-            [
-                float(kind_src[list(idx)].sum())
-                for idx in constants.NOTE_KIND_CLASS_INDICES
-            ],
-            dtype=np.float64,
-        )
+
+    if kind_preserving_top_p and top_p > 0.0:
+        kind_probs = _NOTE_KIND_MASK_MAT @ kind_src
         kind_total = float(kind_probs.sum())
         if np.isfinite(kind_total) and kind_total > 0.0:
             kind_probs /= kind_total
             chosen_kind = int(rng.choice(len(kind_probs), p=kind_probs))
-            class_idx = np.asarray(
-                constants.NOTE_KIND_CLASS_INDICES[chosen_kind], dtype=np.int64
-            )
+            class_idx = _NOTE_KIND_CLASS_ARRAYS[chosen_kind]
             sub_probs = probs[class_idx]
             sub_total = float(sub_probs.sum())
             if np.isfinite(sub_total) and sub_total > 0.0:
@@ -4920,7 +4928,7 @@ def _step_ensemble_member_logits(
 
 @contextlib.contextmanager
 def _inductor_freezing_context() -> Iterator[None]:
-    """Enable TorchInductor weight-cast constant folding and raise Dynamo cache caps."""
+    """Raise Dynamo cache caps and enable FXGraphCache without pointer freezing."""
     try:
         import torch._dynamo as dynamo_cfg  # noqa: PLC0415
         import torch._inductor.config as inductor_config  # noqa: PLC0415
@@ -4931,7 +4939,7 @@ def _inductor_freezing_context() -> Iterator[None]:
         dynamo_cfg.config.accumulated_cache_size_limit = max(
             256, int(dynamo_cfg.config.accumulated_cache_size_limit)
         )
-        with inductor_config.patch(freezing=True, fx_graph_cache=True):
+        with inductor_config.patch(freezing=False, fx_graph_cache=True):
             yield
     except Exception:  # noqa: BLE001
         yield
@@ -5364,6 +5372,16 @@ def _evict_stale_fused_runners(
     return evicted
 
 
+def _alloc_pinned_host_pair(
+    shape: tuple[int, ...], dtype: torch.dtype
+) -> tuple[torch.Tensor, np.ndarray]:
+    """Allocate a pinned CPU tensor and zero-copy NumPy view for fast H2D copies."""
+    t_cpu = torch.empty(shape, dtype=dtype, device="cpu")
+    with contextlib.suppress(RuntimeError):
+        t_cpu = t_cpu.pin_memory()
+    return t_cpu, t_cpu.numpy()
+
+
 class _FusedEnsembleStepRunner:
     """Single fused CUDAGraph runner executing all M ensemble members + combiner."""
 
@@ -5454,11 +5472,33 @@ class _FusedEnsembleStepRunner:
         self.weights_t = torch.tensor(weights, device=device, dtype=torch.float32).view(
             1, m_cnt, 1
         )
+        self._host_prev_tok = _alloc_pinned_host_pair((self.batch_size, 1), torch.long)
+        self._host_aux = [
+            _alloc_pinned_host_pair((self.batch_size, 1, int(adim)), torch.float32)
+            for adim in aux_dims_by_grp
+        ]
+        self._host_cf = [
+            _alloc_pinned_host_pair(
+                (self.batch_size, 1, int(slots), int(cdim)), torch.float32
+            )
+            for slots, cdim in v3_specs_by_grp
+        ]
+        self._host_ct = [
+            _alloc_pinned_host_pair((self.batch_size, 1, int(slots), 4), torch.long)
+            for slots, _cdim in v3_specs_by_grp
+        ]
+        self._host_cv = [
+            _alloc_pinned_host_pair((self.batch_size, 1, int(slots)), torch.bool)
+            for slots, _cdim in v3_specs_by_grp
+        ]
 
         self.legal_buf: torch.Tensor | None = None
         self.crossed_buf: torch.Tensor | None = None
         self.tail_buf: torch.Tensor | None = None
         self.meta_hidden_buf: torch.Tensor | None = None
+        self._host_legal: tuple[torch.Tensor, np.ndarray] | None = None
+        self._host_crossed: tuple[torch.Tensor, np.ndarray] | None = None
+        self._host_tail: tuple[torch.Tensor, np.ndarray] | None = None
         w_t: torch.Tensor | None = None
         nk_onehot: torch.Tensor | None = None
         act_frac: torch.Tensor | None = None
@@ -5484,6 +5524,15 @@ class _FusedEnsembleStepRunner:
                 (self.batch_size, int(tail_dim)),
                 device=device,
                 dtype=torch.float32,
+            )
+            self._host_legal = _alloc_pinned_host_pair(
+                (self.batch_size, constants.N_ARROW_CLASSES), torch.bool
+            )
+            self._host_crossed = _alloc_pinned_host_pair(
+                (self.batch_size, constants.N_ARROW_CLASSES), torch.float32
+            )
+            self._host_tail = _alloc_pinned_host_pair(
+                (self.batch_size, int(tail_dim)), torch.float32
             )
             gru_layers = int(meta_stacker.seq_gru.num_layers)
             gru_hidden = int(meta_stacker.seq_gru.hidden_size)
@@ -5662,24 +5711,43 @@ class _FusedEnsembleStepRunner:
         crossed_np: np.ndarray,
         tail_np: np.ndarray,
     ) -> torch.Tensor:
-        """Copy per-step inputs synchronously into static buffers and replay fused graph."""
+        """Copy per-step inputs via pinned host buffers and replay fused graph."""
         self.step_idx_t.fill_(t_idx)
-        self.prev_tok_buf.copy_(torch.from_numpy(prev_tok_step_np))
+        pt_t, pt_np = self._host_prev_tok
+        np.copyto(pt_np, prev_tok_step_np)
+        self.prev_tok_buf.copy_(pt_t, non_blocking=True)
         for gi, aux_np in enumerate(aux_np_by_grp):
-            self.aux_step_bufs[gi].copy_(torch.from_numpy(aux_np))
+            a_t, a_np = self._host_aux[gi]
+            np.copyto(a_np, aux_np)
+            self.aux_step_bufs[gi].copy_(a_t, non_blocking=True)
         for gi, (cf_np, ct_np, cv_np) in enumerate(v3_np_by_grp):
-            self.cf_bufs[gi].copy_(torch.from_numpy(cf_np))
-            self.ct_bufs[gi].copy_(torch.from_numpy(ct_np))
-            self.cv_bufs[gi].copy_(torch.from_numpy(cv_np))
+            cf_t, cf_dst = self._host_cf[gi]
+            ct_t, ct_dst = self._host_ct[gi]
+            cv_t, cv_dst = self._host_cv[gi]
+            np.copyto(cf_dst, cf_np)
+            np.copyto(ct_dst, ct_np)
+            np.copyto(cv_dst, cv_np)
+            self.cf_bufs[gi].copy_(cf_t, non_blocking=True)
+            self.ct_bufs[gi].copy_(ct_t, non_blocking=True)
+            self.cv_bufs[gi].copy_(cv_t, non_blocking=True)
         if self.meta_stacker is not None:
             assert (
                 self.legal_buf is not None
                 and self.crossed_buf is not None
                 and self.tail_buf is not None
+                and self._host_legal is not None
+                and self._host_crossed is not None
+                and self._host_tail is not None
             )
-            self.legal_buf.copy_(torch.from_numpy(legal_np))
-            self.crossed_buf.copy_(torch.from_numpy(crossed_np))
-            self.tail_buf.copy_(torch.from_numpy(tail_np))
+            leg_t, leg_dst = self._host_legal
+            cr_t, cr_dst = self._host_crossed
+            tl_t, tl_dst = self._host_tail
+            np.copyto(leg_dst, legal_np)
+            np.copyto(cr_dst, crossed_np)
+            np.copyto(tl_dst, tail_np)
+            self.legal_buf.copy_(leg_t, non_blocking=True)
+            self.crossed_buf.copy_(cr_t, non_blocking=True)
+            self.tail_buf.copy_(tl_t, non_blocking=True)
         self._graph.replay()
         if not self._fuse_tail_in_graph:
             with torch.no_grad():

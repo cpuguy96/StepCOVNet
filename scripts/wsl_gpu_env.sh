@@ -21,4 +21,12 @@ unset _wsl_nvidia_libs
 
 export TORCHINDUCTOR_FX_GRAPH_CACHE="${TORCHINDUCTOR_FX_GRAPH_CACHE:-1}"
 export TORCHINDUCTOR_AUTOGRAD_CACHE="${TORCHINDUCTOR_AUTOGRAD_CACHE:-1}"
-export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/_tmp/torchinductor_cache}"
+if [[ -z "${TORCHINDUCTOR_CACHE_DIR:-}" ]]; then
+  _cache_home="${XDG_CACHE_HOME:-${HOME}/.cache}"
+  if [[ -n "${_cache_home}" && "${_cache_home}" != /mnt/* ]]; then
+    export TORCHINDUCTOR_CACHE_DIR="${_cache_home}/stepcovnet/torchinductor_cache"
+  else
+    export TORCHINDUCTOR_CACHE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/_tmp/torchinductor_cache"
+  fi
+  unset _cache_home
+fi

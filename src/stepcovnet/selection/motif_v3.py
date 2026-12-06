@@ -18,6 +18,13 @@ MOTIF_V3_CAND_DIM = constants.MOTIF_V3_CAND_DIM
 MOTIF_V3_RHYTHM_CONTEXT_DIM = constants.MOTIF_V3_RHYTHM_CONTEXT_DIM
 MOTIF_V3_CAND_PLUS_DIM = constants.MOTIF_V3_CAND_PLUS_DIM
 _INV_LOG1P_256 = 1.0 / math.log1p(256.0)
+_MIRROR_TUPLES: tuple[tuple[int, ...], ...] = tuple(
+    tuple(int(x) for x in constants.MIRROR_TABLES[m]) for m in range(4)
+)
+_NOTE_KIND_TUPLE: tuple[int, ...] = tuple(int(x) for x in constants.ARROW_TO_NOTE_KIND)
+_BAG_ARROWS_16: np.ndarray = np.ascontiguousarray(
+    constants.BAG_OF_ARROWS_TABLE[:, :16], dtype=np.float32
+)
 
 
 def _build_du_step_transition_table() -> np.ndarray:
@@ -222,60 +229,62 @@ def _fill_v3_candidate_row(
         consec_du: Optional causal capped trailing single D/U counts ``[0..t_idx]``.
         beats: Optional step beat positions for exact ``same_bar_phase``.
     """
+    row = cand_feats[slot]
     cand_valid[slot] = True
-    code_j = int(constants.MIRROR_TABLES[align_m, int(past_arrow_codes[j_cand])])
+    align_t = _MIRROR_TUPLES[align_m]
+    m0_t, m1_t, m2_t, m3_t = _MIRROR_TUPLES
+    raw_j = int(past_arrow_codes[j_cand])
+    code_j = align_t[raw_j]
     cand_targets[slot] = constants.MIRROR_TABLES[:, code_j]
-    cand_feats[slot, 0] = 1.0
-    cand_feats[slot, 1] = _scale_sim(sim_val, min_sim)
-    cand_feats[slot, 2] = _scale_lag(lag_val)
-    cand_feats[slot, 3] = rank_val
+    row[0] = 1.0
+    row[1] = _scale_sim(sim_val, min_sim)
+    row[2] = _scale_lag(lag_val)
+    row[3] = rank_val
 
+    m_masks = [0, 0, 0]
+    nk_t = _NOTE_KIND_TUPLE
     for off_idx, offset in enumerate((1, 2, 3)):
         if t_idx >= offset and j_cand >= offset and (t_idx - offset) < n_past:
             pt = int(past_arrow_codes[t_idx - offset])
-            pj = int(
-                constants.MIRROR_TABLES[align_m, int(past_arrow_codes[j_cand - offset])]
-            )
-            cand_feats[slot, 4 + off_idx] = 1.0
+            pj = align_t[int(past_arrow_codes[j_cand - offset])]
+            row[4 + off_idx] = 1.0
             base = 7 + off_idx * 4
-            for m in range(4):
-                if pt == int(constants.MIRROR_TABLES[m, pj]):
-                    cand_feats[slot, base + m] = 1.0
-            if int(constants.ARROW_TO_NOTE_KIND[pt]) == int(
-                constants.ARROW_TO_NOTE_KIND[pj]
-            ):
-                cand_feats[slot, 19 + off_idx] = 1.0
+            mm = 0
+            if pt == m0_t[pj]:
+                row[base] = 1.0
+                mm |= 1
+            if pt == m1_t[pj]:
+                row[base + 1] = 1.0
+                mm |= 2
+            if pt == m2_t[pj]:
+                row[base + 2] = 1.0
+                mm |= 4
+            if pt == m3_t[pj]:
+                row[base + 3] = 1.0
+                mm |= 8
+            m_masks[off_idx] = mm
+            if nk_t[pt] == nk_t[pj]:
+                row[19 + off_idx] = 1.0
 
-    cand_feats[slot, 22:38] = constants.BAG_OF_ARROWS_TABLE[code_j, :16]
+    row[22:38] = _BAG_ARROWS_16[code_j]
     if (j_cand + 1) < t_idx and (j_cand + 1) < n_past:
-        code_j_next = int(
-            constants.MIRROR_TABLES[align_m, int(past_arrow_codes[j_cand + 1])]
-        )
-        cand_feats[slot, 38] = 1.0
-        cand_feats[slot, 39:55] = constants.BAG_OF_ARROWS_TABLE[code_j_next, :16]
+        code_j_next = align_t[int(past_arrow_codes[j_cand + 1])]
+        row[38] = 1.0
+        row[39:55] = _BAG_ARROWS_16[code_j_next]
 
     if cand_feats.shape[1] >= MOTIF_V3_CAND_PLUS_DIM:
-        p12 = any(
-            cand_feats[slot, 7 + m] > 0.5 and cand_feats[slot, 11 + m] > 0.5
-            for m in range(4)
-        )
-        p123 = p12 and any(
-            cand_feats[slot, 7 + m] > 0.5
-            and cand_feats[slot, 11 + m] > 0.5
-            and cand_feats[slot, 15 + m] > 0.5
-            for m in range(4)
-        )
-        cand_feats[slot, 55] = 1.0 if p12 else 0.0
-        cand_feats[slot, 56] = 1.0 if p123 else 0.0
+        m12 = m_masks[0] & m_masks[1]
+        p12 = bool(m12)
+        p123 = bool(m12 & m_masks[2])
+        row[55] = 1.0 if p12 else 0.0
+        row[56] = 1.0 if p123 else 0.0
         if consec_du is not None and t_idx < len(consec_du) and j_cand < len(consec_du):
-            cand_feats[slot, 57] = (
-                1.0 if int(consec_du[t_idx]) == int(consec_du[j_cand]) else 0.0
-            )
+            row[57] = 1.0 if int(consec_du[t_idx]) == int(consec_du[j_cand]) else 0.0
         if beats is not None and t_idx < len(beats) and j_cand < len(beats):
             b_diff = abs((float(beats[t_idx]) % 4.0) - (float(beats[j_cand]) % 4.0))
         else:
             b_diff = float(max(0.0, lag_val)) % 4.0
-        cand_feats[slot, 58] = 1.0 if min(b_diff, 4.0 - b_diff) <= 0.125 else 0.0
+        row[58] = 1.0 if min(b_diff, 4.0 - b_diff) <= 0.125 else 0.0
 
 
 def _fill_v3_candidates_vectorized(
