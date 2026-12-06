@@ -1,11 +1,17 @@
 # Agent self-journal archive
 
-Historical index of **83** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **89** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261203-04](2026-12-03/JRN-20261203-04.md) | 2026-12-03 12:41:30 | convention | Add selective read-only `verifier` for Tier-C `src/` PRs and champion promotions |
+| [JRN-20261203-03](2026-12-03/JRN-20261203-03.md) | 2026-12-03 12:37:18 | convention | Require `@researcher` (`search_web` + CPU checks) to own swarm moonshot ideation |
+| [JRN-20261203-02](2026-12-03/JRN-20261203-02.md) | 2026-12-03 11:48:36 | convention | Hand off live mid-run watching to dedicated read-only `perf-watch` worker |
+| [JRN-20261203-01](2026-12-03/JRN-20261203-01.md) | 2026-12-03 11:18:04 | mistake | Enforce active live mid-run performance & health watchdog across swarm lanes |
+| [JRN-20261202-04](2026-12-02/JRN-20261202-04.md) | 2026-12-02 21:38:05 | skill-gap | Persist Stage-2 → Stage-1 carryover playbook in `itgpt-onset.md` |
+| [JRN-20261202-03](2026-12-02/JRN-20261202-03.md) | 2026-12-02 16:17:47 | fix | Hoist shared speedups into `src/` and sweep all sibling call sites |
 | [JRN-20261202-02](2026-12-02/JRN-20261202-02.md) | 2026-12-02 12:23:30 | fix | Enforce pre-launch CUDA batching/cache check & immediate pushback promotion |
 | [JRN-20261202-01](2026-12-02/JRN-20261202-01.md) | 2026-12-02 01:59:23 | fix | Treat perf-audit WARN & Ep 1 >180s stalls as blocking auto-fix triggers |
 | [JRN-20261201-12](2026-12-01/JRN-20261201-12.md) | 2026-12-01 16:47:39 | fix | Enforce universal pre-launch Evidence-ROI gate across all tiers (ban habit/filler runs and unverified folklore) |

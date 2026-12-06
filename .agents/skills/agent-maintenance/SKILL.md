@@ -41,7 +41,7 @@ Run on **refresh agent brain**, **refresh all rules**, **audit rules**, or after
 
 1. Refresh state (`git status`, `git ls-files`) and read each `.agents/rules/*.md` from disk to inspect scope, trigger fit (`model_decision` vs `glob` vs `always_on`), staleness, and overlap with skills or `AGENTS.md`.
 2. Run `python scripts/audit_agent_brain.py` and `python scripts/eval_agent_setup.py validate` from repo root.
-3. Fix any drift, broken links, dead-track references, bloated `always_on` rules, inline hot-log bloat, unsharded sibling logs / flat sharded-doc sprawl, missing local eval suites, or runbooks sitting in rules instead of skills.
+3. Fix any drift, broken links, dead-track references, bloated `always_on`/rule/`AGENTS.md`/`SKILL.md` context budgets, inline hot-log bloat, unsharded sibling logs / flat sharded-doc sprawl, missing local eval suites, or runbooks sitting in rules instead of skills.
 4. Re-run both checks until exit code `0`.
 5. Prepend a `JRN-…` entry in [self-journal.md](../../../docs/agents/self-journal.md) only if material edits were made; otherwise report **clean — no edits**.
 

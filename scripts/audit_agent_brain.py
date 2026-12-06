@@ -27,6 +27,12 @@ HOT_LOG_REL_PATHS: tuple[pathlib.Path, ...] = (
 )
 MAX_HOT_LOG_BYTES = 25_000
 MAX_CURRENT_PHASE_LINES = 80
+MAX_ALWAYS_ON_RULES = 1
+MAX_ALWAYS_ON_TOTAL_BYTES = 1_000
+MAX_ALWAYS_ON_LINES = 12
+MAX_AGENTS_MD_BYTES = 4_000
+MAX_RULE_BYTES = 5_000
+MAX_SKILL_ENTRY_BYTES = 12_000
 INLINE_HOT_LOG_ENTRY_RE = re.compile(r"^#{2,6}\s+(?:EXP|NOTE|JRN)-\d{8}-", re.MULTILINE)
 SHARDED_LOG_DIRS: tuple[tuple[pathlib.Path, str], ...] = (
     (pathlib.Path("docs/research/experiments"), "EXP"),
@@ -50,6 +56,7 @@ HARNESS_LOCKIN_RE = re.compile(
     r"(?:\bantigravity\b|/home/antigravity|\brun_workflow\b)",
     re.IGNORECASE,
 )
+HARDCODED_LOG_ID_RE = re.compile(r"\b(?:EXP|NOTE|JRN)-\d{8}-[A-Za-z0-9]+\b")
 
 
 def _parse_frontmatter(text: str) -> dict[str, str]:
@@ -198,6 +205,18 @@ def _hygiene_violations(text: str) -> list[str]:
     return sorted(hits)
 
 
+def _hardcoded_log_id_violations(text: str) -> list[str]:
+    """Collect concrete ``EXP-``/``NOTE-``/``JRN-`` IDs in rules or skills.
+
+    Args:
+        text: Markdown contents of a rule or skill file.
+
+    Returns:
+        Sorted list of matched concrete date-stamped log IDs.
+    """
+    return sorted(set(HARDCODED_LOG_ID_RE.findall(text)))
+
+
 def _active_markdown_files() -> list[pathlib.Path]:
     """Collect active agent markdown files subject to link and hygiene checks.
 
@@ -267,6 +286,75 @@ def _validate_skills(skills: list[dict[str, str]]) -> list[str]:
         if not skill["description"]:
             errors.append(
                 f".agents/skills/{skill_dir}/SKILL.md: missing frontmatter description"
+            )
+    return errors
+
+
+def _validate_context_budgets(
+    rules: list[dict[str, str]],
+    skills: list[dict[str, str]],
+) -> list[str]:
+    """Validate size and count budgets on always-on, rule, router, and skill files.
+
+    Args:
+        rules: Rule metadata dicts returned by ``load_rules()``.
+        skills: Skill metadata dicts returned by ``load_skills()``.
+
+    Returns:
+        Human-readable validation error strings.
+    """
+    errors: list[str] = []
+    if AGENTS_MD.is_file():
+        agents_bytes = len(AGENTS_MD.read_bytes())
+        if agents_bytes > MAX_AGENTS_MD_BYTES:
+            errors.append(
+                f"AGENTS.md: exceeds {MAX_AGENTS_MD_BYTES} bytes ({agents_bytes} bytes)"
+            )
+
+    always_on_rules = [r for r in rules if r["always_apply"].lower() == "true"]
+    if len(always_on_rules) > MAX_ALWAYS_ON_RULES:
+        errors.append(
+            f".agents/rules/: always_on rules exceeds {MAX_ALWAYS_ON_RULES} "
+            f"({len(always_on_rules)} rules)"
+        )
+
+    always_on_total_bytes = 0
+    for rule in rules:
+        name = rule["file"]
+        rule_path = RULES_DIR / name
+        if not rule_path.is_file():
+            continue
+        raw_bytes = rule_path.read_bytes()
+        n_bytes = len(raw_bytes)
+        if n_bytes > MAX_RULE_BYTES:
+            errors.append(
+                f".agents/rules/{name}: exceeds {MAX_RULE_BYTES} bytes ({n_bytes} bytes)"
+            )
+        if rule["always_apply"].lower() == "true":
+            always_on_total_bytes += n_bytes
+            n_lines = len(raw_bytes.decode("utf-8").splitlines())
+            if n_lines > MAX_ALWAYS_ON_LINES:
+                errors.append(
+                    f".agents/rules/{name}: always_on rule exceeds {MAX_ALWAYS_ON_LINES} "
+                    f"lines ({n_lines} lines)"
+                )
+
+    if always_on_total_bytes > MAX_ALWAYS_ON_TOTAL_BYTES:
+        errors.append(
+            f".agents/rules/: always_on rules total size exceeds "
+            f"{MAX_ALWAYS_ON_TOTAL_BYTES} bytes ({always_on_total_bytes} bytes)"
+        )
+
+    for skill in skills:
+        skill_dir = skill["dir"]
+        skill_md = SKILLS_DIR / skill_dir / "SKILL.md"
+        if not skill_md.is_file():
+            continue
+        n_bytes = len(skill_md.read_bytes())
+        if n_bytes > MAX_SKILL_ENTRY_BYTES:
+            errors.append(
+                f".agents/skills/{skill_dir}/SKILL.md: SKILL.md exceeds "
+                f"{MAX_SKILL_ENTRY_BYTES} bytes ({n_bytes} bytes)"
             )
     return errors
 
@@ -417,20 +505,31 @@ def audit() -> int:
     errors: list[str] = []
     errors.extend(_validate_rules(rules))
     errors.extend(_validate_skills(skills))
+    errors.extend(_validate_context_budgets(rules, skills))
     errors.extend(_validate_hot_log_sizes(REPO))
     errors.extend(_validate_sharded_log_dirs(REPO))
 
     repo_resolved = REPO.resolve()
+    rules_resolved = RULES_DIR.resolve()
+    skills_resolved = SKILLS_DIR.resolve()
     for path in _active_markdown_files():
         text = path.read_text(encoding="utf-8")
+        resolved_path = path.resolve()
         try:
-            rel = path.resolve().relative_to(repo_resolved).as_posix()
+            rel = resolved_path.relative_to(repo_resolved).as_posix()
         except ValueError:
             rel = path.as_posix()
         for href in _broken_relative_links(path, text, REPO):
             errors.append(f"{rel}: broken relative link ({href})")
         for hit in _hygiene_violations(text):
             errors.append(f"{rel}: disallowed legacy/path token ({hit})")
+        if resolved_path.is_relative_to(rules_resolved) or resolved_path.is_relative_to(
+            skills_resolved
+        ):
+            for hit in _hardcoded_log_id_violations(text):
+                errors.append(
+                    f"{rel}: hardcoded log ID ({hit}) — keep specific EXP/NOTE/JRN IDs in docs logs, not rules/skills"
+                )
 
     always_count = sum(1 for r in rules if r["always_apply"].lower() == "true")
     model_count = sum(

@@ -219,25 +219,61 @@ class AuditFixtureTest(unittest.TestCase):
             self.assertIn("requires globs", out.getvalue())
             self.assertIn("trigger must be one of", out.getvalue())
 
-    def test_many_always_on_rules_and_long_agents_md_do_not_fail(self) -> None:
+    def test_audit_enforces_always_on_and_agents_md_caps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             self._write_minimal_repo(root)
             rules = root / ".agents" / "rules"
-            for idx in range(5):
+            for idx in range(2):
                 (rules / f"extra{idx}.md").write_text(
-                    f"---\ndescription: Extra {idx}\ntrigger: always_on\n---\n",
+                    f"---\ndescription: Extra {idx}\ntrigger: always_on\n---\n"
+                    + ("line\n" * 15),
                     encoding="utf-8",
                 )
-            long_agents = "\n".join(f"line {i}" for i in range(120))
-            (root / "AGENTS.md").write_text(f"{long_agents}\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "x" * (brain.MAX_AGENTS_MD_BYTES + 1), encoding="utf-8"
+            )
             with (
                 self._patch_repo(root),
                 contextlib.redirect_stdout(io.StringIO()) as out,
             ):
                 code = brain.audit()
-            self.assertEqual(code, 0)
-            self.assertIn("Always-apply (5)", out.getvalue())
+            self.assertEqual(code, 1)
+            text = out.getvalue()
+            self.assertIn("always_on rules exceeds", text)
+            self.assertIn("always_on rule exceeds", text)
+            self.assertIn("AGENTS.md: exceeds", text)
+
+    def test_audit_enforces_always_on_total_bytes_rule_and_skill_caps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._write_minimal_repo(root)
+            rules = root / ".agents" / "rules"
+            (rules / "rsi.md").write_text(
+                "---\ndescription: Rsi\ntrigger: always_on\n---\n"
+                + ("x" * (brain.MAX_ALWAYS_ON_TOTAL_BYTES + 10)),
+                encoding="utf-8",
+            )
+            (rules / "big.md").write_text(
+                "---\ndescription: Big\ntrigger: model_decision\n---\n"
+                + ("y" * (brain.MAX_RULE_BYTES + 10)),
+                encoding="utf-8",
+            )
+            (root / ".agents" / "skills" / "demo-skill" / "SKILL.md").write_text(
+                "---\nname: demo-skill\ndescription: Demo\n---\n"
+                + ("z" * (brain.MAX_SKILL_ENTRY_BYTES + 10)),
+                encoding="utf-8",
+            )
+            with (
+                self._patch_repo(root),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                code = brain.audit()
+            self.assertEqual(code, 1)
+            text = out.getvalue()
+            self.assertIn("always_on rules total size exceeds", text)
+            self.assertIn(".agents/rules/big.md: exceeds", text)
+            self.assertIn("SKILL.md exceeds", text)
 
     def test_audit_fails_on_skill_name_mismatch_and_missing_skill_md(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -306,6 +342,32 @@ class AuditFixtureTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("broken relative link (missing.md)", out.getvalue())
             self.assertIn("disallowed legacy/path token (.cursor/)", out.getvalue())
+
+    def test_audit_rejects_hardcoded_log_ids_in_rules_and_skills_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._write_minimal_repo(root)
+            (root / ".agents" / "rules" / "git.md").write_text(
+                "---\ndescription: Git\ntrigger: model_decision\n---\n"
+                "See EXP-YYYYMMDD-NN template and EXP-20261205-05.\n",
+                encoding="utf-8",
+            )
+            (root / ".agents" / "skills" / "demo-skill" / "SKILL.md").write_text(
+                "---\nname: demo-skill\ndescription: Demo\n---\n"
+                "Baseline NOTE-20261205-01 and JRN-YYYYMMDD-NN.\n",
+                encoding="utf-8",
+            )
+            with (
+                self._patch_repo(root),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                code = brain.audit()
+            self.assertEqual(code, 1)
+            text = out.getvalue()
+            self.assertIn("hardcoded log ID (EXP-20261205-05)", text)
+            self.assertIn("hardcoded log ID (NOTE-20261205-01)", text)
+            self.assertNotIn("EXP-YYYYMMDD-NN", text)
+            self.assertNotIn("JRN-YYYYMMDD-NN", text)
 
     def test_validate_hot_log_sizes_rejects_inline_entry_outside_fences(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
