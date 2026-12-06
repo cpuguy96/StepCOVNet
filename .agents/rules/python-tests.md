@@ -11,10 +11,11 @@ When you add or modify code under `src/`, `tools/`, `scripts/`, or `tests/`:
 1. **Update tests** in `tests/` (one test file per module: `stepcovnet/foo.py` -> `tests/foo_test.py`; `tools/bar.py` -> `tests/tools/bar_test.py`). When splitting a monolith into a package (`stepcovnet/<pkg>/<subpkg>/<mod>.py`), immediately mirror its layout (`tests/<pkg>/<subpkg>/<mod>_test.py`) in the same change with direct per-submodule tests for newly isolated branches — never lump submodules into 1–2 flat files or defer per-submodule tests to later.
 2. **Delta coverage** — aim for **100%** of changed/new code via **public API** tests; high 90s only as last resort. Do not test private helpers solely for coverage.
 3. **Lint & type checks:** Run Ruff, pydoclint, and pyright per [python-style.md](python-style.md) (`pyproject.toml` — import order, Google docstrings, pathlib, types).
-4. **Verify** from repo root using the project venv (see [python-env.md](python-env.md)) with fast targeted runs (`--no-cov -q`) during iteration, reserving full `pre_submit.py --skip-install --skip-nbmake --no-cov` (or `--cov`) for final parity checks:
+4. **Verify** from repo root using the project venv (see [python-env.md](python-env.md)) with fast targeted runs (`--no-cov -q`) during iteration, reserving full `pre_submit.py --skip-install --skip-nbmake --no-cov` (or `--cov`) for final parity checks. Keep single-file runs serial to avoid worker startup overhead, and ALWAYS run directory or multi-file targeted runs in parallel (`-n auto --dist=worksteal`, or via `pre_submit.py --tests`, which auto-enables RAM-capped `xdist` for directories/multi-file targets):
 
 ```text
 python pre_submit.py --tests tests/<module>_test.py --no-cov
+python pre_submit.py --tests tests/itgpt/ tests/selection/ --no-cov
 ```
 
 Import conventions beyond Ruff: [python-style.md](python-style.md).

@@ -305,6 +305,63 @@ class PreSubmitTest(unittest.TestCase):
             ],
         )
 
+    def test_xdist_enabled_for_directory_and_multi_file_targets(self) -> None:
+        seen_cmds: list[list[str]] = []
+
+        def _fake_run_step(_label: str, cmd: list[str], *, cwd=None, env=None) -> None:
+            del cwd, env
+            seen_cmds.append(cmd)
+
+        common_flags = [
+            "--skip-install",
+            "--skip-ruff",
+            "--skip-file-size",
+            "--skip-pyright",
+            "--skip-nbmake",
+            "--skip-test-diff-check",
+            "--no-cov",
+            "--python",
+            "/usr/bin/python3",
+        ]
+        with (
+            mock.patch.object(pre_submit, "_has_module", return_value=True),
+            mock.patch.object(
+                pre_submit, "_resolve_xdist_workers", return_value="auto"
+            ),
+            mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step),
+        ):
+            pre_submit.main(
+                [*common_flags, "--tests", "tests/itgpt/", "tests/selection/"]
+            )
+            pre_submit.main([*common_flags, "--tests", "tests/itgpt"])
+
+        self.assertEqual(
+            seen_cmds,
+            [
+                [
+                    "/usr/bin/python3",
+                    "-m",
+                    "pytest",
+                    "-n",
+                    "auto",
+                    "--dist=worksteal",
+                    "tests/itgpt/",
+                    "tests/selection/",
+                    "--no-cov",
+                ],
+                [
+                    "/usr/bin/python3",
+                    "-m",
+                    "pytest",
+                    "-n",
+                    "auto",
+                    "--dist=worksteal",
+                    "tests/itgpt",
+                    "--no-cov",
+                ],
+            ],
+        )
+
     def test_slow_unit_test_warning_budget(self) -> None:
         base_args = [
             "--skip-install",

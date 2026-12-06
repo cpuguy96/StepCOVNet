@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-14](journal/2026-12-06/JRN-20261206-14.md) | 2026-12-06 15:43:50 | mistake | Parallelize directory and multi-file targeted pytest runs via xdist |
 | [JRN-20261206-13](journal/2026-12-06/JRN-20261206-13.md) | 2026-12-06 15:12:53 | mistake | Enforce pre-launch sibling audit, early wake-up, CUDA warm-path watchdog, and B=32 sweep batching |
 | [JRN-20261206-12](journal/2026-12-06/JRN-20261206-12.md) | 2026-12-06 12:42:40 | convention | Enforce corpus-wide data-integrity, skip-audit, and ETL roundtrip invariants |
 | [JRN-20261206-11](journal/2026-12-06/JRN-20261206-11.md) | 2026-12-06 12:41:56 | mistake | Ban useless `X as X` import aliases (`PLC0414`) and stdlib facade re-exports |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261205-09](journal/2026-12-05/JRN-20261205-09.md) | 2026-12-05 18:07:40 | mistake | Enforce CI context-budget caps, tighten `continuous-rsi.md`, and split coordinator/worker playbooks |
 | [JRN-20261205-08](journal/2026-12-05/JRN-20261205-08.md) | 2026-12-05 17:56:23 | convention | Enforce continuous RSI and proactive self-improvement across all tasks (`always_on`) |
 | [JRN-20261205-07](journal/2026-12-05/JRN-20261205-07.md) | 2026-12-05 17:50:33 | mistake | Enforce first-build outer-loop RSI parity on new autoresearch profiles & eval harnesses |
-| [JRN-20261205-06](journal/2026-12-05/JRN-20261205-06.md) | 2026-12-05 19:02:02 | mistake | Flag slow GPU inference & chart generation (>30s/song or >15 ms/step) instead of passively reporting ETA |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

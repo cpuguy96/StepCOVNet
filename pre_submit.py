@@ -399,10 +399,15 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(1)
         has_xdist = _has_module(python, "xdist")
         test_targets = list(args.tests) if args.tests else ["tests/"]
+        parallel_targets = (
+            not args.tests
+            or len(test_targets) > 1
+            or any((root / target).is_dir() for target in test_targets)
+        )
         pytest_cmd = [str(python), "-m", "pytest"]
-        if has_xdist and not args.tests:
+        if has_xdist and parallel_targets:
             pytest_cmd.extend(["-n", _resolve_xdist_workers(), "--dist=worksteal"])
-        elif not has_xdist and not args.tests:
+        elif not has_xdist and parallel_targets:
             print(
                 "[warn] pytest-xdist not installed; running single-process (install pytest-xdist for CI -n auto parity).",
                 file=sys.stderr,
