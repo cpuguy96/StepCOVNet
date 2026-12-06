@@ -1,0 +1,385 @@
+"""Dataset index filtering, beat computation, and split loading for selection."""
+
+from __future__ import annotations
+
+import os
+import pathlib
+from collections.abc import Callable, Sequence
+
+import numpy as np
+
+from stepcovnet import ssl_features
+from stepcovnet.dataset_prep import constants as prep_constants
+from stepcovnet.dataset_prep import models as prep_models
+from stepcovnet.dataset_prep import training_index
+from stepcovnet.ddc import features as ddc_features
+from stepcovnet.selection import config, constants, hold_state
+from stepcovnet.selection.datasets.audio import _SongAudioCache
+from stepcovnet.selection.datasets.chart import SelectionChart
+
+
+def _limit_songs(
+    items: list[tuple[pathlib.Path, training_index.TrainingIndexEntry]],
+    max_songs: int,
+) -> list[tuple[pathlib.Path, training_index.TrainingIndexEntry]]:
+    """Keep entries belonging to the first ``max_songs`` unique ``(root, song)`` keys.
+
+    Args:
+        items: Split-filtered ``(data_root, entry)`` pairs.
+        max_songs: Maximum unique songs (``< 0`` keeps all).
+
+    Returns:
+        Filtered list of ``(data_root, entry)`` pairs.
+    """
+    if max_songs < 0:
+        return list(items)
+    seen_set: set[tuple[str, str]] = set()
+    kept: list[tuple[pathlib.Path, training_index.TrainingIndexEntry]] = []
+    for src_root, entry in items:
+        key = (
+            str(src_root),
+            training_index.song_key(entry.normalized_bundle, entry.normalized_id),
+        )
+        if key not in seen_set:
+            if len(seen_set) >= max_songs:
+                continue
+            seen_set.add(key)
+        kept.append((src_root, entry))
+    return kept
+
+
+def _filter_index_entries(
+    index: training_index.TrainingIndex,
+    split: str,
+    dataset_config: config.SelectionDatasetConfig,
+) -> list[training_index.TrainingIndexEntry]:
+    """Filter manifest entries by split, bundle, difficulty, and song ID.
+
+    Args:
+        index: Loaded training index manifest.
+        split: Split name (``"train"`` or ``"val"``).
+        dataset_config: Dataset config providing optional include/exclude rules.
+
+    Returns:
+        Filtered list of manifest entries.
+    """
+    entries = [e for e in index.entries if e.split == split]
+    if dataset_config.include_bundles:
+        include_set = set(dataset_config.include_bundles)
+        entries = [e for e in entries if e.normalized_bundle in include_set]
+    if dataset_config.exclude_bundles:
+        exclude_set = set(dataset_config.exclude_bundles)
+        entries = [e for e in entries if e.normalized_bundle not in exclude_set]
+    if dataset_config.exclude_difficulties:
+        exclude_diffs = set(dataset_config.exclude_difficulties)
+        entries = [
+            e for e in entries if str(e.difficulty).strip().lower() not in exclude_diffs
+        ]
+    exclude_ids = set(prep_constants.PERMANENT_HOLDOUT_NORMALIZED_IDS) | set(
+        dataset_config.exclude_normalized_ids
+    )
+    entries = [e for e in entries if e.normalized_id not in exclude_ids]
+    return entries
+
+
+def _compute_chart_beats(
+    times_sec: np.ndarray,
+    offset_sec: float,
+    bpm_segments: Sequence[prep_models.BpmSegment],
+) -> np.ndarray:
+    """Convert sorted step timestamps to beat positions using SM timing.
+
+    Vectorized equivalent of :func:`stepcovnet.ddcl.slots.time_to_beat` over
+    all chart steps.
+
+    Args:
+        times_sec: 1D step timestamps in seconds.
+        offset_sec: Simfile ``#OFFSET``.
+        bpm_segments: Non-empty ``#BPMS`` ladder.
+
+    Returns:
+        Float64 array of beat positions ``(N,)``.
+
+    Raises:
+        ValueError: If ``bpm_segments`` is empty or contains non-positive BPM.
+    """
+    if times_sec.size == 0:
+        return np.zeros(0, dtype=np.float64)
+    if not bpm_segments:
+        raise ValueError("bpm_segments must be non-empty")
+
+    ordered = tuple(sorted(bpm_segments, key=lambda item: item.start_beat))
+    cursor = 0.0
+    bpm = float(ordered[0].bpm)
+    next_idx = 0
+    while next_idx < len(ordered) and ordered[next_idx].start_beat <= cursor + 1e-12:
+        bpm = float(ordered[next_idx].bpm)
+        next_idx += 1
+    if bpm <= 0.0:
+        raise ValueError(f"BPM must be positive, got {bpm}")
+
+    times = np.asarray(times_sec, dtype=np.float64)
+    rem = times + float(offset_sec)
+    if next_idx >= len(ordered):
+        return np.where(rem > 1e-12, rem * (bpm / 60.0), 0.0)
+
+    seg_rem_start: list[float] = []
+    seg_rem_end: list[float] = []
+    seg_beat_start: list[float] = []
+    seg_bpm: list[float] = []
+    rem_acc = 0.0
+    while True:
+        next_change = (
+            float(ordered[next_idx].start_beat) if next_idx < len(ordered) else np.inf
+        )
+        span_sec = (next_change - cursor) * 60.0 / bpm
+        seg_rem_start.append(rem_acc)
+        seg_rem_end.append(rem_acc + span_sec)
+        seg_beat_start.append(cursor)
+        seg_bpm.append(bpm)
+        if next_idx >= len(ordered):
+            break
+        rem_acc += span_sec
+        cursor = next_change
+        bpm = float(ordered[next_idx].bpm)
+        if bpm <= 0.0:
+            raise ValueError(f"BPM must be positive, got {bpm}")
+        next_idx += 1
+
+    seg_rem_end_arr = np.asarray(seg_rem_end, dtype=np.float64)
+    seg_rem_start_arr = np.asarray(seg_rem_start, dtype=np.float64)
+    seg_beat_start_arr = np.asarray(seg_beat_start, dtype=np.float64)
+    seg_bpm_arr = np.asarray(seg_bpm, dtype=np.float64)
+    seg_idx = np.clip(
+        np.searchsorted(seg_rem_end_arr, rem - 1e-12, side="left"),
+        0,
+        len(seg_bpm) - 1,
+    )
+    return np.where(
+        rem > 1e-12,
+        seg_beat_start_arr[seg_idx]
+        + (rem - seg_rem_start_arr[seg_idx]) * (seg_bpm_arr[seg_idx] / 60.0),
+        0.0,
+    )
+
+
+def _make_song_audio_loader(
+    audio_path: pathlib.Path,
+    song_key: str,
+    dataset_config: config.SelectionDatasetConfig,
+    data_root: pathlib.Path,
+    cache: _SongAudioCache,
+) -> Callable[[], np.ndarray]:
+    """Build a lazy cached loader for a song's 100 Hz mel or MERT array.
+
+    Args:
+        audio_path: Resolved path to the song's audio file.
+        song_key: Unique ``bundle/id`` song identifier.
+        dataset_config: Dataset configuration selecting audio feature type.
+        data_root: Dataset root directory for resolving sidecar feature paths.
+        cache: Bounded song-level audio LRU cache.
+
+    Returns:
+        Zero-argument callable returning the cached song feature array.
+    """
+    cache_dtype = (
+        np.float16 if dataset_config.audio_cache_dtype == "float16" else np.float32
+    )
+
+    def _load() -> np.ndarray:
+        if dataset_config.audio_feature_type == constants.AUDIO_TYPE_MEL:
+            arr = ddc_features.load_or_compute_ddc_logmel(audio_path, cache=True)
+            return arr.astype(cache_dtype, copy=False)
+        if dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT:
+            npy_path = ssl_features.mert_npy_path(
+                str(audio_path),
+                features_dir=dataset_config.mert_features_dir,
+                data_root=str(data_root),
+                suffix=dataset_config.mert_file_suffix,
+            )
+            mirror_root = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR", "").strip()
+            if mirror_root:
+                try:
+                    rel = (
+                        pathlib.Path(npy_path)
+                        .resolve()
+                        .relative_to(pathlib.Path(data_root).resolve())
+                    )
+                    cand = (
+                        pathlib.Path(mirror_root) / pathlib.Path(data_root).name / rel
+                    )
+                    if cand.is_file():
+                        npy_path = str(cand)
+                except ValueError:
+                    pass
+            if os.name == "posix":
+                mmap_arr = np.load(npy_path, mmap_mode="r")
+                if mmap_arr.ndim == 2 and mmap_arr.dtype == cache_dtype:
+                    return mmap_arr
+                del mmap_arr
+            arr = np.asarray(np.load(npy_path), dtype=np.float32)
+            if arr.ndim == 3:
+                arr = arr.mean(axis=1)
+            return arr.astype(cache_dtype, copy=False)
+        raise ValueError(
+            f"Unsupported audio_feature_type: {dataset_config.audio_feature_type!r}"
+        )
+
+    def _cached() -> np.ndarray:
+        return cache.get_or_load(song_key, _load)
+
+    return _cached
+
+
+def load_selection_split(
+    dataset_config: config.SelectionDatasetConfig,
+    split: str,
+) -> list[SelectionChart]:
+    """Load all charts for ``split`` (``train`` or ``val``) from the manifest.
+
+    Args:
+        dataset_config: Selection dataset configuration.
+        split: Manifest split name (``"train"`` or ``"val"``).
+
+    Returns:
+        List of :class:`SelectionChart` instances sorted deterministically.
+
+    Raises:
+        ValueError: If no valid charts are found for ``split``.
+    """
+    primary_index_path = pathlib.Path(dataset_config.training_index_path)
+    primary_index = training_index.load_training_index(primary_index_path)
+    primary_root = (
+        pathlib.Path(dataset_config.data_root)
+        if dataset_config.data_root
+        else training_index.resolve_output_dir(primary_index, primary_index_path)
+    )
+    source_specs: list[
+        tuple[pathlib.Path, pathlib.Path, training_index.TrainingIndex | None]
+    ] = [
+        (primary_index_path, primary_root, primary_index),
+        *(
+            (pathlib.Path(idx_p), pathlib.Path(root_p), None)
+            for idx_p, root_p in dataset_config.extra_sources
+        ),
+    ]
+
+    merged_items: list[tuple[pathlib.Path, training_index.TrainingIndexEntry]] = []
+    for src_index_path, src_root, preloaded_index in source_specs:
+        src_index = (
+            preloaded_index
+            if preloaded_index is not None
+            else training_index.load_training_index(src_index_path)
+        )
+        for entry in _filter_index_entries(src_index, split, dataset_config):
+            merged_items.append((src_root, entry))
+
+    max_songs = (
+        dataset_config.max_train_songs
+        if split == "train"
+        else dataset_config.max_val_songs
+    )
+    merged_items = _limit_songs(merged_items, max_songs)
+    if not merged_items:
+        raise ValueError(
+            f"no selection entries for split={split!r} in {primary_index_path}"
+        )
+
+    cache = _SongAudioCache(max_songs=max(1, dataset_config.lazy_audio_cache_size))
+    pack_cache: dict[tuple[str, str], prep_models.ParsedSongPack] = {}
+    loader_cache: dict[tuple[str, str], Callable[[], np.ndarray] | None] = {}
+    charts: list[SelectionChart] = []
+
+    for src_root, entry in merged_items:
+        key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
+        cache_key = (str(src_root), key)
+        if cache_key not in pack_cache:
+            pack_cache[cache_key] = prep_models.load_parsed_song(
+                src_root,
+                entry.normalized_bundle,
+                entry.normalized_id,
+            )
+        pack = pack_cache[cache_key]
+        parsed_chart = pack.charts[entry.chart_index]
+        times_sec = np.asarray(parsed_chart.times_sec, dtype=np.float64)
+        codes = np.asarray(parsed_chart.column_codes, dtype=np.int64)
+        if codes.size == 0:
+            continue
+
+        bpm_segments = tuple(pack.metadata.bpm_segments)
+        if not bpm_segments:
+            bpm_segments = (
+                prep_models.BpmSegment(
+                    start_beat=0.0,
+                    bpm=max(1.0, float(pack.metadata.initial_bpm)),
+                ),
+            )
+        beats = _compute_chart_beats(
+            times_sec,
+            float(pack.metadata.offset_sec),
+            bpm_segments,
+        )
+
+        delta_prev = np.zeros((codes.size,), dtype=np.float32)
+        delta_next = np.zeros((codes.size,), dtype=np.float32)
+        if codes.size > 1:
+            diffs = np.clip(
+                np.diff(beats),
+                0.0,
+                constants.MAX_DELTA_BEATS,
+            ).astype(np.float32)
+            delta_prev[1:] = diffs
+            delta_next[:-1] = diffs
+        beat_phase = np.mod(beats, 1.0).astype(np.float32)
+        hold_states = hold_state.compute_causal_hold_states(codes)
+        panel_recency = hold_state.compute_causal_panel_recency(codes, beats)
+        foot_stance = (
+            hold_state.compute_causal_foot_stance(codes, beats, times_sec)
+            if dataset_config.use_foot_stance_input
+            else None
+        )
+
+        span_beats = max(1.0, float(beats[-1] - beats[0])) if beats.size > 1 else 1.0
+        density = float(codes.size) / span_beats
+        audio_path = (
+            src_root / pack.normalized_bundle / pack.normalized_id / pack.audio_filename
+        )
+
+        if cache_key not in loader_cache:
+            if dataset_config.audio_feature_type == constants.AUDIO_TYPE_NONE:
+                loader_cache[cache_key] = None
+            else:
+                loader_cache[cache_key] = _make_song_audio_loader(
+                    audio_path=audio_path,
+                    song_key=f"{src_root}::{key}",
+                    dataset_config=dataset_config,
+                    data_root=src_root,
+                    cache=cache,
+                )
+
+        charts.append(
+            SelectionChart(
+                song_key=key,
+                difficulty=str(parsed_chart.summary.difficulty).strip().lower(),
+                meter=int(parsed_chart.summary.meter),
+                bpm=float(pack.metadata.initial_bpm),
+                density=density,
+                times_sec=times_sec,
+                beats=beats,
+                arrow_codes=codes,
+                delta_beat_prev=delta_prev,
+                delta_beat_next=delta_next,
+                beat_phase=beat_phase,
+                hold_states=hold_states,
+                audio_path=str(audio_path),
+                panel_recency=panel_recency,
+                foot_stance=foot_stance,
+                _song_audio_loader=loader_cache[cache_key],
+            )
+        )
+
+    if not charts:
+        raise ValueError(
+            f"all charts were empty for split={split!r} in {primary_index_path}"
+        )
+    return charts

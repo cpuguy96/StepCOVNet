@@ -1055,7 +1055,7 @@ Prep writes `.chart.json` (legacy `.txt` off by default). **P8 + P9 (done)** wir
 | `pairing.py` | `list_training_samples` `(audio_path, chart_json_path, chart_index)` and `list_unique_audio_paths`; falls back to legacy `.txt` |
 | `ddcl/datasets.py`, `ddc/datasets.py` | Placement dataloaders for DDCL / DDC (`list_split_entries`, `load_split_charts`) |
 | `itgpt/datasets.py` | ITGPT placement PyTorch `Dataset` / DataLoader (`load_split_charts`, `ItgptRandomChartDataset`) |
-| `selection/datasets.py` | Arrow selection PyTorch sequence/step datasets (`load_selection_split`, `_filter_index_entries`) |
+| `selection/datasets/` | Arrow selection PyTorch sequence/step datasets (`load_selection_split`, `_filter_index_entries`) |
 | `datasets.py`, `onset_events/charts.py` | Legacy dense onset & event helpers reading `.chart.json` by `chart_index` or legacy `.txt` |
 | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` | Post-prep audio feature extraction keyed from `training_index*.json` (`*.mert*.npy`, `*.beat_this_act.npy` beside audio) |
 
