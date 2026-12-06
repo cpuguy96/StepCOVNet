@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from torch import nn
 from torch.nn import functional as nn_func
@@ -424,3 +426,18 @@ class ItgptHoldEventHead(nn.Module):
             self.slot_mod.bias.float() if self.slot_mod.bias is not None else None,
         )
         return hs_logits, he_logits, slot_delta
+
+
+def forward_with_hold_probs(
+    model: Any, inputs: dict[str, torch.Tensor]
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+    """Run ``model.forward_with_aux`` and decode any/hold-start/hold-end probs."""
+    logits, aux = model.forward_with_aux(inputs)
+    probs = torch.sigmoid(logits)
+    if aux is None or "hold_start_logits" not in aux:
+        return probs, None, None
+    return (
+        probs,
+        torch.sigmoid(aux["hold_start_logits"]),
+        torch.sigmoid(aux["hold_end_logits"]),
+    )

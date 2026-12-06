@@ -171,27 +171,6 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             transient_feat48=transient_feat48,
         )
 
-    def forward_with_aux(
-        self,
-        inputs: dict[str, torch.Tensor],
-        *,
-        draft_probs: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run Hybrid U-Net placement model and return float32 logits plus aux.
-
-        Args:
-            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
-            draft_probs: Optional Pass-1 draft probabilities ``(B, T, 48)``.
-
-        Returns:
-            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
-        """
-        return self._run_with_self_conditioning(
-            inputs,
-            lambda draft: self._forward_with_draft(inputs, draft),
-            draft_probs=draft_probs,
-        )
-
     def model_config(self) -> dict[str, object]:
         """Return JSON-serializable constructor kwargs for checkpointing."""
         cfg: dict[str, object] = {

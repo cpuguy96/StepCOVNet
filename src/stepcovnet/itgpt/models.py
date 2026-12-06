@@ -21,6 +21,7 @@ from stepcovnet.itgpt.encoders import (
     ItgptConditionProj,
     ItgptConvHead,
     ItgptHoldEventHead,
+    forward_with_hold_probs,
 )
 from stepcovnet.itgpt.losses import (
     ItgptPlacementLoss,
@@ -433,15 +434,7 @@ class ItgptPlacementModel(nn.Module):
             where hold probability tensors are ``None`` when
             ``hold_event_head=False``.
         """
-        logits, aux = self.forward_with_aux(inputs)
-        probs = torch.sigmoid(logits)
-        if aux is None or "hold_start_logits" not in aux:
-            return probs, None, None
-        return (
-            probs,
-            torch.sigmoid(aux["hold_start_logits"]),
-            torch.sigmoid(aux["hold_end_logits"]),
-        )
+        return forward_with_hold_probs(self, inputs)
 
     def forward_logits(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
         """Run the hierarchical encoder and return float32 slot logits.

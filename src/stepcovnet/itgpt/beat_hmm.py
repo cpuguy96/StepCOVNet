@@ -15,6 +15,15 @@ from stepcovnet.itgpt import config, constants, datasets, losses
 _PROB_EPS = 1e-6
 
 
+def _to_numpy(value: np.ndarray | torch.Tensor) -> np.ndarray:
+    """Convert a Tensor or array-like object to a NumPy ``ndarray`` on CPU."""
+    return (
+        value.detach().cpu().numpy()
+        if isinstance(value, torch.Tensor)
+        else np.asarray(value)
+    )
+
+
 def _safe_logit_np(probs: np.ndarray) -> np.ndarray:
     """Convert probabilities to clipped float64 logits."""
     clipped = np.clip(np.asarray(probs, dtype=np.float64), _PROB_EPS, 1.0 - _PROB_EPS)
@@ -385,11 +394,7 @@ def soft_forward_backward_hmm_blend(
     if alpha_f == 0.0:
         return slot_logits
 
-    logits_np = (
-        slot_logits.detach().cpu().numpy()
-        if isinstance(slot_logits, torch.Tensor)
-        else np.asarray(slot_logits)
-    )
+    logits_np = _to_numpy(slot_logits)
     if logits_np.ndim not in (2, 3) or logits_np.shape[-1] != constants.N_SLOTS:
         raise ValueError(
             f"Expected slot_logits shape (L, {constants.N_SLOTS}) or "
@@ -398,11 +403,7 @@ def soft_forward_backward_hmm_blend(
 
     nz_np: np.ndarray | None = None
     if audio_nonzero is not None:
-        nz_np = (
-            audio_nonzero.detach().cpu().numpy()
-            if isinstance(audio_nonzero, torch.Tensor)
-            else np.asarray(audio_nonzero)
-        ).astype(bool)
+        nz_np = _to_numpy(audio_nonzero).astype(bool)
         if nz_np.shape != logits_np.shape[:-1]:
             raise ValueError(
                 f"Expected audio_nonzero shape {logits_np.shape[:-1]}, "
@@ -411,12 +412,7 @@ def soft_forward_backward_hmm_blend(
 
     p_same_np: np.ndarray | None = None
     if same_pattern_probs is not None:
-        p_same_raw = (
-            same_pattern_probs.detach().cpu().numpy()
-            if isinstance(same_pattern_probs, torch.Tensor)
-            else np.asarray(same_pattern_probs)
-        )
-        p_same_np = np.asarray(p_same_raw, dtype=np.float64)
+        p_same_np = np.asarray(_to_numpy(same_pattern_probs), dtype=np.float64)
         if p_same_np.shape != logits_np.shape[:-1]:
             raise ValueError(
                 f"Expected same_pattern_probs shape {logits_np.shape[:-1]}, "
@@ -428,54 +424,33 @@ def soft_forward_backward_hmm_blend(
         if nz_np is not None:
             p_same_np = np.where(nz_np, p_same_np, 0.0)
 
-    vocab_np = (
-        vocab_patterns.detach().cpu().numpy()
-        if isinstance(vocab_patterns, torch.Tensor)
-        else np.asarray(vocab_patterns)
-    )
-    uni_np = (
-        log_uni.detach().cpu().numpy()
-        if isinstance(log_uni, torch.Tensor)
-        else np.asarray(log_uni)
-    )
-    trans_np = (
-        log_trans.detach().cpu().numpy()
-        if isinstance(log_trans, torch.Tensor)
-        else np.asarray(log_trans)
-    )
+    vocab_np = _to_numpy(vocab_patterns)
+    uni_np = _to_numpy(log_uni)
+    trans_np = _to_numpy(log_trans)
 
-    if logits_np.ndim == 2:
+    def _blend_one(logits_2d: np.ndarray, p_same_1d: np.ndarray | None) -> np.ndarray:
         p_hmm = soft_forward_backward_hmm_probs(
-            logits_np,
+            logits_2d,
             vocab_np,
             uni_np,
             trans_np,
             gamma=gamma_f,
-            same_pattern_probs=p_same_np,
+            same_pattern_probs=p_same_1d,
             gamma_min=gamma_min,
             gamma_max=gamma_max,
         )
-        logit_hmm = _safe_logit_np(p_hmm)
-        blended = (1.0 - alpha_f) * logits_np.astype(np.float64) + alpha_f * logit_hmm
+        return (1.0 - alpha_f) * logits_2d.astype(
+            np.float64
+        ) + alpha_f * _safe_logit_np(p_hmm)
+
+    if logits_np.ndim == 2:
+        blended = _blend_one(logits_np, p_same_np)
     else:
         batch_size = int(logits_np.shape[0])
         blended = np.empty_like(logits_np, dtype=np.float64)
         for b_idx in range(batch_size):
             p_same_b = p_same_np[b_idx] if p_same_np is not None else None
-            p_hmm = soft_forward_backward_hmm_probs(
-                logits_np[b_idx],
-                vocab_np,
-                uni_np,
-                trans_np,
-                gamma=gamma_f,
-                same_pattern_probs=p_same_b,
-                gamma_min=gamma_min,
-                gamma_max=gamma_max,
-            )
-            logit_hmm = _safe_logit_np(p_hmm)
-            blended[b_idx] = (1.0 - alpha_f) * logits_np[b_idx].astype(
-                np.float64
-            ) + alpha_f * logit_hmm
+            blended[b_idx] = _blend_one(logits_np[b_idx], p_same_b)
 
     if nz_np is not None:
         blended = np.where(nz_np[..., None], blended, logits_np)

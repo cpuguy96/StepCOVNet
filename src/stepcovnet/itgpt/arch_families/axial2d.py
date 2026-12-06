@@ -653,27 +653,6 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             logits, global_h, audio=inputs["audio"], beat_mask=beat_mask
         )
 
-    def forward_with_aux(
-        self,
-        inputs: dict[str, torch.Tensor],
-        *,
-        draft_probs: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run Stage1Axial2DNet and return float32 logits plus optional aux.
-
-        Args:
-            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
-            draft_probs: Optional Pass-1 draft probabilities ``(B, T, 48)``.
-
-        Returns:
-            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
-        """
-        return self._run_with_self_conditioning(
-            inputs,
-            lambda draft: self._forward_with_draft(inputs, draft),
-            draft_probs=draft_probs,
-        )
-
     def model_config(self) -> dict[str, object]:
         """Return JSON-serializable constructor kwargs for checkpointing."""
         cfg: dict[str, object] = {

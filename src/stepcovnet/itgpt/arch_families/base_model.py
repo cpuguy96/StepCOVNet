@@ -777,6 +777,15 @@ class BaseStage1PlacementModel(nn.Module):
         """Return JSON-serializable constructor kwargs for checkpointing."""
         raise NotImplementedError
 
+    def _forward_with_draft(
+        self,
+        inputs: dict[str, torch.Tensor],
+        draft_probs: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run one forward pass conditioned on optional ``draft_probs``."""
+        del inputs, draft_probs
+        raise NotImplementedError
+
     def forward_with_aux(
         self,
         inputs: dict[str, torch.Tensor],
@@ -784,7 +793,11 @@ class BaseStage1PlacementModel(nn.Module):
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run model and return float32 logits plus optional aux dictionary."""
-        raise NotImplementedError
+        return self._run_with_self_conditioning(
+            inputs,
+            lambda draft: self._forward_with_draft(inputs, draft),
+            draft_probs=draft_probs,
+        )
 
     def forward_with_hold_probs(
         self, inputs: dict[str, torch.Tensor]
@@ -799,15 +812,7 @@ class BaseStage1PlacementModel(nn.Module):
             where hold probability tensors are ``None`` when
             ``hold_event_head=False``.
         """
-        logits, aux = self.forward_with_aux(inputs)
-        probs = torch.sigmoid(logits)
-        if aux is None or "hold_start_logits" not in aux:
-            return probs, None, None
-        return (
-            probs,
-            torch.sigmoid(aux["hold_start_logits"]),
-            torch.sigmoid(aux["hold_end_logits"]),
-        )
+        return encoders.forward_with_hold_probs(self, inputs)
 
     def forward_logits(
         self,

@@ -11,7 +11,7 @@ import torch
 
 from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.itgpt import config, constants, models, trainers
+from stepcovnet.itgpt import config, constants, encoders, models, trainers
 
 
 def _one_train_step(
@@ -955,6 +955,48 @@ class ItgptModelsTest(unittest.TestCase):
             self.assertEqual(reloaded.model_config()["hold_event_temporal_conv"], True)
             assert reloaded.hold_event is not None
             self.assertIsNotNone(reloaded.hold_event.temporal_conv)
+
+    def test_encoders_forward_with_hold_probs_helper(self) -> None:
+        n_beats = constants.CHUNK_ALIGN
+        inputs = {
+            "audio": torch.zeros(
+                (
+                    1,
+                    n_beats,
+                    constants.N_FRAMES_PER_BEAT,
+                    constants.N_MELS,
+                    constants.N_CHANNELS,
+                ),
+                dtype=torch.float32,
+            ),
+            "bpm": torch.tensor([[120.0]], dtype=torch.float32),
+            "difficulty": torch.tensor([[8.0]], dtype=torch.float32),
+        }
+        base = models.build_itgpt_placement_model(
+            d_model=16, n_heads=2, n_enc_layers=1, dropout_rate=0.0, max_beats=n_beats
+        ).eval()
+        with torch.no_grad():
+            probs, hs, he = encoders.forward_with_hold_probs(base, inputs)
+            self.assertEqual(probs.shape, (1, n_beats, constants.N_SLOTS))
+            self.assertIsNone(hs)
+            self.assertIsNone(he)
+
+        hold = models.build_itgpt_placement_model(
+            d_model=16,
+            n_heads=2,
+            n_enc_layers=1,
+            dropout_rate=0.0,
+            max_beats=n_beats,
+            hold_event_head=True,
+        ).eval()
+        with torch.no_grad():
+            probs_h, hs_h, he_h = encoders.forward_with_hold_probs(hold, inputs)
+            self.assertEqual(probs_h.shape, (1, n_beats, constants.N_SLOTS))
+            assert hs_h is not None and he_h is not None
+            self.assertEqual(hs_h.shape, (1, n_beats, constants.N_SLOTS))
+            self.assertEqual(he_h.shape, (1, n_beats, constants.N_SLOTS))
+            self.assertTrue(torch.all((hs_h >= 0.0) & (hs_h <= 1.0)))
+            self.assertTrue(torch.all((he_h >= 0.0) & (he_h <= 1.0)))
 
 
 if __name__ == "__main__":
