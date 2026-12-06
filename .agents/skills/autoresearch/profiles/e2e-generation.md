@@ -4,6 +4,13 @@ Autonomous multi-stage hill-climbing loop for **end-to-end audio-to-StepMania ch
 
 Use when optimizing **end-to-end chart quality and latency** across stages instead of chasing isolated single-stage proxy metrics (`M-slot48` or teacher-forced Stage-2 NLL).
 
+## Quick-Card (Flash / Worker Reference)
+
+- **Tier-1 Cached Screen (12 songs):** `python scripts/eval_e2e_charts.py --training_index_paths data/literature_fraxtil_orig/training_index_standard.json --modes e2e --max_songs 12 --cache_dir _tmp/e2e_cache --run_name <run>_screen --output experiments/e2e/<run>/eval_e2e_screen.json`
+- **Tier-2 Full 94v Gate (3 modes × 2 seeds + silence):** `--training_index_paths data/literature_fraxtil_orig/training_index_standard.json data/final_data/training_index.json --modes e2e oracle_grid oracle_onsets --seeds 42 123 --check_silence_fp`
+- **Scoreboard & Compare:** `python scripts/e2e_scoreboard.py --roots experiments/e2e` (and `--compare-before ... --compare-after ... --include-swarm-telemetry`).
+- **Hard stop gates:** promote only if all 9 guardrails pass (`guardrails_pass`), `perf_profile.status == PASS` (fix `eval_total>300s`, `gen_sec_per_song>30s`, or `overhead>30pct` before continuing), and `colab --auth=oauth2 sessions` reports `0` active VMs at handoff.
+
 ## Success criteria & pinned E2E promotion gates
 
 **Primary metric:** Composite **`e2e_score`** on mode `e2e` (`0.40 * ev_f1_20ms + 0.25 * alignment_quality + 0.25 * playability_quality + 0.10 * density_cal`), tracked alongside Pareto optimality on `(e2e_score ↑, sec_per_song ↓)` and every individual axis:

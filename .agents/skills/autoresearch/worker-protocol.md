@@ -8,6 +8,7 @@ Concise protocol for swarm workers (`lane-*`, `coder-*`, `analyst`, `researcher`
 - **Crisp messages (`<25` lines):** Tag 1 primary recipient with exact `commit`, `file:line`, metric delta, and artifact dir. Never post omnibus multi-worker dumps.
 - **No polling loops & compact stdout:** Never run `schedule` or sleep-poll training/coding jobs (rely on reactive completion). Pass `--no-cov -q` to `pytest` and pipe long logs through `| tail -n 25`.
 - **Never edit shared coordination files:** Do not push to `master` or edit `docs/research/EXPERIMENT_LOG.md`, `docs/research/DISCUSSION_NOTES.md`, or `docs/agents/self-journal.md`. If you spot process friction, a perf bug, or a missing safeguard outside your code lease, report it to `@coordinator` to promote.
+- **Escalate on blocks (never improvise past brief):** If a command hangs/fails twice, an assumption breaks, or a fix requires files outside your lease, stop immediately and `@mention` `@coordinator` with the exact error and state instead of inventing a workaround.
 
 ## GPU / TPU lane workers (`lane-l4`, `lane-t4`, `lane-tpu`, `lane-local`, `lane-a100`)
 

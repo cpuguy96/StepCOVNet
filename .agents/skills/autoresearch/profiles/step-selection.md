@@ -4,6 +4,14 @@ Autonomous hill-climbing loop for **PyTorch Stage-2 step selection** (`DDC` LSTM
 
 Use when improving 4-panel StepMania arrow sequence modeling (placement-conditioned pattern choice, hold-note starts/ends, jump/step coherence, MERT audio conditioning, causal hold validity, `final_data` scaling, or Stage-1 + Stage-2 `generator.py` wiring) via config tweaks (Tier A), schema/architecture changes (Tier B), or new code/losses/decoding (Tier C).
 
+## Quick-Card (Flash / Worker Reference)
+
+- **Default Colab GPU:** `--gpu L4 --idle-timeout 25` (never `A100 --high-mem`); **TPU lane (`itgpt_transformer` only):** `--tpu V5E1 --extra-args "--device tpu" --idle-timeout 25`.
+- **Mandatory eval flags (`best.pt` + `best_acc.pt`):** `--diagnose_grounding --diagnose_freerun`.
+- **Pre-GPU Tier-C gate:** targeted `tests/selection/selection_test.py` + `python pre_submit.py --fast` inside an isolated worktree.
+- **Blocking free-run stop gates:** require `hard_validity == 1.0000`, `pred_fast_jack_rate <= 2.5x` GT, and `arrow_dist_match >= 0.98`; on collapse, diff `freerun_cache_mode="exact"` vs `"auto"` before shipping or blaming weights.
+- **Finish:** run `scripts/audit_train_log_perf.py --strict`, confirm `0` active VMs (`colab --auth=oauth2 sessions`), and report metrics + `experiments/colab/<run_name>/` + commit hash.
+
 ## Success criteria & pinned gates
 
 **Primary metrics (report on both `best.pt` and `best_acc.pt` on Dataset A `D-frax-orig` `45v`, `17,868` GT steps; also on `final_data` scaling splits):**
@@ -51,7 +59,7 @@ bash scripts/colab_run_remote.sh \
   --datasets literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16 \
   --eval-cmd "python scripts/eval_selection.py --checkpoint {RUN_DIR}/best.pt --diagnose_grounding --diagnose_freerun --output_json {RUN_DIR}/eval_val_best.json && python scripts/eval_selection.py --checkpoint {RUN_DIR}/best_acc.pt --diagnose_grounding --diagnose_freerun --output_json {RUN_DIR}/eval_val_best_acc.json" \
   --max-poll-seconds 420 \
-  --keep
+  --idle-timeout 25
 ```
 
 - Pass `--extra-args "--compile"` for `itgpt_transformer` runs (`L4` `bf16` + `torch.compile`).
@@ -75,7 +83,7 @@ bash scripts/colab_run_remote.sh \
   --extra-args "--device tpu" \
   --eval-cmd "python scripts/eval_selection.py --checkpoint {RUN_DIR}/best.pt --device tpu --diagnose_grounding --diagnose_freerun --output_json {RUN_DIR}/eval_val_best.json" \
   --max-poll-seconds 420 \
-  --keep
+  --idle-timeout 25
 ```
 
 ### Local WSL GPU (third parallel lane)
@@ -121,6 +129,6 @@ Follow [research-session-workflow](../../research-session-workflow/SKILL.md): pr
 | **Causal future leakage through auxiliary step features** | Strip any future-derived feature (e.g. `hold_states`) via `audio_aux_indices` before bidirectional `audio_aux_enc`, and cover with `1e-6` causality unit tests in `tests/selection/selection_test.py` |
 | **Host RAM / Drive I/O bottleneck on full `final_data` MERT** | Set `audio_cache_dtype="float16"` and sized `lazy_audio_cache_size` alongside `--high-mem` (`colab_run_remote.sh` default) |
 | **Mixing `mizuki` keyboard hands with 2-foot PAD charts** | Filter `final_data` to pad packs (`itl_online_2026`, `vocaloid_project_pad_pack_4th`, `Fraxtil-Orig`) or condition explicitly on play style/pack |
-| **Leaked Colab VMs after `--keep`** | Drop `--keep` on the last run (or run `colab --auth=oauth2 --config /tmp/colab_<lane>.json stop -s exp-<lane>`) and verify `colab --auth=oauth2 sessions` shows 0 active VMs |
+| **Leaked Colab VMs after warm reuse** | Rely on `--idle-timeout 25` for auto-stop between queued runs, drop `--keep` on the final run (or run `colab --auth=oauth2 --config /tmp/colab_<lane>.json stop -s exp-<lane>`), and verify `colab --auth=oauth2 sessions` shows 0 active VMs |
 | **Blind argmax chasing without free-run check** | Always pass `--diagnose_grounding --diagnose_freerun` on both `best.pt` and `best_acc.pt` |
 | **Outer meta-loop neglected** | Every 3–5 runs, update causal beliefs in [DISCUSSION_NOTES.md](../../../../docs/research/DISCUSSION_NOTES.md) / [EXPERIMENT_LOG.md](../../../../docs/research/EXPERIMENT_LOG.md) and promote workflow fixes via [agent-maintenance](../../agent-maintenance/SKILL.md) |
