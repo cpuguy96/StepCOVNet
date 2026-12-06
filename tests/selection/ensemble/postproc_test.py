@@ -1,0 +1,78 @@
+"""Public-API tests for stepcovnet.selection.ensemble.postproc."""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from stepcovnet.selection import constants, datasets
+from stepcovnet.selection.ensemble import postproc
+
+
+def _toy_chart(song_key: str, n_steps: int = 4) -> datasets.SelectionChart:
+    return datasets.SelectionChart(
+        song_key=song_key,
+        difficulty="Challenge",
+        meter=10,
+        bpm=140.0,
+        density=4.0,
+        times_sec=np.linspace(0.0, 0.8, n_steps, dtype=np.float64),
+        beats=np.linspace(0.0, 1.5, n_steps, dtype=np.float64),
+        arrow_codes=np.full((n_steps,), 4, dtype=np.int64),
+        delta_beat_prev=np.full((n_steps,), 0.5, dtype=np.float32),
+        delta_beat_next=np.full((n_steps,), 0.5, dtype=np.float32),
+        beat_phase=np.zeros((n_steps,), dtype=np.float32),
+        hold_states=np.zeros((n_steps, 4), dtype=np.float32),
+        audio_path="",
+    )
+
+
+class PostprocTest(unittest.TestCase):
+    def test_public_only_all_exports(self) -> None:
+        self.assertTrue(all(not s.startswith("_") for s in postproc.__all__))
+        for sym in postproc.__all__:
+            self.assertTrue(hasattr(postproc, sym), sym)
+
+    def test_mask_knn_postproc_and_oof_calibration(self) -> None:
+        charts = [_toy_chart(f"song_{i}") for i in range(3)]
+        logits_seq = [
+            np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32) for _ in charts
+        ]
+
+        probs = np.full(
+            (4, constants.N_ARROW_CLASSES),
+            1.0 / constants.N_ARROW_CLASSES,
+            dtype=np.float32,
+        )
+        masked = postproc.apply_chart_valid_action_mask(charts[0], probs)
+        self.assertTrue(np.allclose(masked.sum(axis=-1), 1.0, atol=1e-5))
+
+        knn_p = postproc.compute_chart_causal_knn_probs(
+            charts[0], charts[0], masked, dataset_config=None, knn_k=2, knn_temp=1.0
+        )
+        self.assertEqual(knn_p.shape, masked.shape)
+
+        pp = postproc.postproc_chart_logits_sequence(
+            charts,
+            logits_seq,
+            apply_valid_action_mask=True,
+            knn_cache_lam=0.1,
+            knn_k=2,
+            knn_temp=1.0,
+            feature_charts=charts,
+            dataset_config=None,
+        )
+        self.assertEqual(len(pp), 3)
+
+        scaled, _temps = postproc.apply_oof_temperature_scaling(
+            charts, logits_seq, n_folds=2
+        )
+        self.assertEqual(len(scaled), 3)
+
+        cal, _meta = postproc.apply_oof_causal_song_cal(charts, logits_seq, n_folds=2)
+        self.assertEqual(len(cal), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -27,9 +27,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts import eval_selection_ensemble as ese  # noqa: E402
 from stepcovnet import runtime  # noqa: E402
 from stepcovnet.selection import constants, datasets, meta_stacker  # noqa: E402
+from stepcovnet.selection.ensemble import cache as ensemble_cache  # noqa: E402
 
 DEFAULT_CHECKPOINTS: tuple[str, ...] = (
     "experiments/colab/ddcl_mert_allpad_xxl_1024u_ctx512_s12_t8_k4eq_causalmem_motifv3plus_futrhythm_biaudio_k4rdrop_mtp2_ema_kdv7_s42_cos64/best.pt",
@@ -49,7 +49,7 @@ def _find_cached_k4_logits(
     chart_sig: str,
 ) -> tuple[pathlib.Path, list[np.ndarray]]:
     """Locate and load matching K4-TTA cached logits for ``ckpt_path``."""
-    exact_path = ese._model_logits_cache_path(
+    exact_path = ensemble_cache.model_logits_cache_path(
         cache_dir,
         ckpt_path,
         split="val",
@@ -58,13 +58,13 @@ def _find_cached_k4_logits(
         k4_tta_keep_step0=False,
         blend_mode="probs",
     )
-    loaded = ese._try_load_cached_model_logits(exact_path, ref_charts)
+    loaded = ensemble_cache.try_load_cached_model_logits(exact_path, ref_charts)
     if loaded is not None:
         return exact_path, loaded
 
     pattern = f"{ckpt_path.resolve().parent.name}_{ckpt_path.stem}_k4_probs_*.npz"
     for cand in sorted(cache_dir.glob(pattern)):
-        loaded = ese._try_load_cached_model_logits(cand, ref_charts)
+        loaded = ensemble_cache.try_load_cached_model_logits(cand, ref_charts)
         if loaded is not None:
             return cand, loaded
 
@@ -326,12 +326,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     device = runtime.resolve_device(args.device)
 
-    exps = [ese._peek_checkpoint_experiment(p) for p in ckpt_paths]
+    exps = [ensemble_cache.peek_checkpoint_experiment(p) for p in ckpt_paths]
     model_families = tuple(exp.model.model_type for exp in exps)
     ref_exp = copy.deepcopy(exps[0])
     ref_exp.dataset.lazy_audio_cache_size = 1
     ref_charts = datasets.load_selection_split(ref_exp.dataset, split="val")
-    chart_sig = ese._chart_keys_signature(ref_charts)
+    chart_sig = ensemble_cache.chart_keys_signature(ref_charts)
 
     per_model_charts: list[list[np.ndarray]] = []
     for ckpt_p in ckpt_paths:

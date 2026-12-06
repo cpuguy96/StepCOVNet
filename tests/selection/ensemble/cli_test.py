@@ -1,0 +1,71 @@
+"""Public-API tests for stepcovnet.selection.ensemble.cli."""
+
+from __future__ import annotations
+
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+from scripts import eval_selection_ensemble as ese
+from stepcovnet.selection.ensemble import cli
+
+
+class CliTest(unittest.TestCase):
+    def test_public_only_all_exports_and_wrapper_parity(self) -> None:
+        self.assertTrue(all(not s.startswith("_") for s in cli.__all__))
+        for sym in cli.__all__:
+            self.assertTrue(hasattr(cli, sym), sym)
+        self.assertTrue(all(not s.startswith("_") for s in ese.__all__))
+        self.assertTrue(hasattr(ese, "_build_parser"))
+        self.assertIs(ese.main, cli.main)
+
+    def test_build_parser_and_main_delegation(self) -> None:
+        parser = cli.build_parser()
+        args = parser.parse_args(
+            ["--checkpoints", "a.pt", "b.pt", "--blend_mode", "logits"]
+        )
+        self.assertEqual(args.checkpoints, ["a.pt", "b.pt"])
+        self.assertEqual(args.blend_mode, "logits")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = pathlib.Path(tmp) / "ens.json"
+            fake_rep = {
+                "n_models": 2,
+                "model_types": ["ddcl", "itgpt"],
+                "blend_mode": "probs",
+                "weights": [0.5, 0.5],
+                "split": "val",
+                "models": [
+                    {"checkpoint": "a.pt", "model_type": "ddcl", "weight": 0.5},
+                    {"checkpoint": "b.pt", "model_type": "itgpt", "weight": 0.5},
+                ],
+                "eval": {
+                    "micro": {
+                        "n_charts": 1,
+                        "n_steps": 10,
+                        "loss": 1.0,
+                        "ppl": 2.718,
+                        "top1_acc": 0.5,
+                        "top2_acc": 0.7,
+                        "hold_acc": 0.8,
+                        "jump_acc": 0.6,
+                        "arrow_dist_match": 0.9,
+                        "tf_hard_validity": 1.0,
+                        "tf_violations": 0,
+                    },
+                    "macro": {"loss": 1.0, "top1_acc": 0.5, "hold_acc": 0.8},
+                },
+            }
+            with mock.patch.object(
+                cli.runner, "evaluate_selection_ensemble", return_value=fake_rep
+            ):
+                rc = cli.main(
+                    ["--checkpoints", "a.pt", "b.pt", "--output_json", str(out_json)]
+                )
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_json.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

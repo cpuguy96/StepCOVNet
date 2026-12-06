@@ -1,0 +1,57 @@
+"""Public-API tests for stepcovnet.selection.ensemble.cand_stacker."""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from stepcovnet.selection import constants, datasets
+from stepcovnet.selection.ensemble import cand_stacker
+
+
+def _toy_chart(song_key: str, n_steps: int = 4) -> datasets.SelectionChart:
+    return datasets.SelectionChart(
+        song_key=song_key,
+        difficulty="Challenge",
+        meter=10,
+        bpm=140.0,
+        density=4.0,
+        times_sec=np.linspace(0.0, 0.8, n_steps, dtype=np.float64),
+        beats=np.linspace(0.0, 1.5, n_steps, dtype=np.float64),
+        arrow_codes=np.ones((n_steps,), dtype=np.int64),
+        delta_beat_prev=np.full((n_steps,), 0.5, dtype=np.float32),
+        delta_beat_next=np.full((n_steps,), 0.5, dtype=np.float32),
+        beat_phase=np.zeros((n_steps,), dtype=np.float32),
+        hold_states=np.zeros((n_steps, 4), dtype=np.float32),
+        audio_path="",
+    )
+
+
+class CandStackerTest(unittest.TestCase):
+    def test_public_only_all_exports(self) -> None:
+        self.assertTrue(all(not s.startswith("_") for s in cand_stacker.__all__))
+        for sym in cand_stacker.__all__:
+            self.assertTrue(hasattr(cand_stacker, sym), sym)
+
+    def test_apply_oof_top16_cand_stacker_linear(self) -> None:
+        charts = [_toy_chart("s0"), _toy_chart("s1")]
+        logits = [
+            np.zeros((4, constants.N_ARROW_CLASSES), dtype=np.float32) for _ in charts
+        ]
+        per_model = [[x.copy(), x.copy()] for x in logits]
+
+        out = cand_stacker.apply_oof_top16_cand_stacker(
+            charts,
+            logits,
+            per_model,
+            mode="lin",
+            n_folds=2,
+            top_k=4,
+            cand_mlp_epochs=2,
+        )
+        self.assertEqual([a.shape for a in out], [a.shape for a in logits])
+
+
+if __name__ == "__main__":
+    unittest.main()
