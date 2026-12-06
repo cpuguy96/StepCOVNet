@@ -497,37 +497,55 @@ class RunCheckWaitAndCliTest(unittest.TestCase):
                             "status": "completed",
                             "conclusion": "success",
                             "started_at": "2026-12-04T10:00:10Z",
-                            "completed_at": "2026-12-04T10:02:32Z",
+                            "completed_at": "2026-12-04T10:02:45Z",
                             "steps": [],
                         },
                     ]
                 }
             raise AssertionError(f"Unexpected URL: {url}")
 
+        self.assertEqual(check_github_ci.DEFAULT_WARN_JOB_SECONDS, 150.0)
         rep = check_github_ci.inspect_ci_status(
             repo="o/r", sha=sha_full, fetcher=_fake_json
         )
         run = rep["runs"][0]
-        self.assertEqual(run["wall_clock_sec"], 152.0)
+        self.assertEqual(run["wall_clock_sec"], 165.0)
         self.assertEqual(run["jobs"][0]["duration_sec"], 44.0)
-        self.assertEqual(run["jobs"][1]["duration_sec"], 142.0)
+        self.assertEqual(run["jobs"][1]["duration_sec"], 155.0)
 
         rendered_default = check_github_ci.format_status_report(rep)
-        self.assertIn("completed/success [2m 32s]", rendered_default)
+        self.assertIn("completed/success [2m 45s]", rendered_default)
         self.assertIn("static-checks: completed/success (44s)", rendered_default)
         self.assertIn(
-            "unit-tests (3.14, 1): completed/success (2m 22s)", rendered_default
+            "unit-tests (3.14, 1): completed/success (2m 35s)", rendered_default
         )
         self.assertNotIn("[WARN] slow CI run", rendered_default)
         self.assertIn(
-            "[WARN] slow CI job unit-tests (3.14, 1): 2m 22s > 2m 0s budget",
+            "[WARN] slow CI job unit-tests (3.14, 1): 2m 35s > 2m 30s budget",
             rendered_default,
         )
 
-        rendered_strict = check_github_ci.format_status_report(
-            rep, warn_run_seconds=100.0, warn_job_seconds=150.0
+        # Jobs under 150s (e.g. 2m 22s = 142s) do not trigger slow CI job warnings.
+        rep_under = {
+            **rep,
+            "runs": [
+                {
+                    **run,
+                    "jobs": [
+                        run["jobs"][0],
+                        {**run["jobs"][1], "duration_sec": 142.0},
+                    ],
+                }
+            ],
+        }
+        self.assertNotIn(
+            "[WARN] slow CI job", check_github_ci.format_status_report(rep_under)
         )
-        self.assertIn("[WARN] slow CI run: 2m 32s > 1m 40s budget", rendered_strict)
+
+        rendered_strict = check_github_ci.format_status_report(
+            rep, warn_run_seconds=100.0, warn_job_seconds=160.0
+        )
+        self.assertIn("[WARN] slow CI run: 2m 45s > 1m 40s budget", rendered_strict)
         self.assertNotIn("[WARN] slow CI job", rendered_strict)
 
         rendered_disabled = check_github_ci.format_status_report(

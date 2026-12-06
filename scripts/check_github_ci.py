@@ -39,7 +39,7 @@ EXIT_ERROR = 3
 
 DEFAULT_WORKFLOW = "Pre-Submit Checks"
 DEFAULT_WARN_RUN_SECONDS = 180.0
-DEFAULT_WARN_JOB_SECONDS = 120.0
+DEFAULT_WARN_JOB_SECONDS = 150.0
 
 _FAILURE_CONCLUSIONS = frozenset(
     {"failure", "cancelled", "timed_out", "action_required", "startup_failure"}
