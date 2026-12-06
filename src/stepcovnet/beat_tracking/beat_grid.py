@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
-import sys
 from typing import Any
 
 import librosa
@@ -15,12 +14,7 @@ from stepcovnet import constants, runtime
 
 def resolve_facade_hook(name: str, default: Any) -> Any:
     """Resolve ``name`` on the ``stepcovnet.beat_tracking`` facade if patched in tests."""
-    facade = sys.modules.get("stepcovnet.beat_tracking")
-    if facade is not None and hasattr(facade, name):
-        candidate = getattr(facade, name)
-        if candidate is not default:
-            return candidate
-    return default
+    return runtime.facade.resolve_facade_hook("stepcovnet.beat_tracking", name, default)
 
 
 TRACKER_AUTO = "auto"

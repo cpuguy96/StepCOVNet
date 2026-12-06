@@ -50,3 +50,25 @@ class SslCacheModuleTest(unittest.TestCase):
             loaded = ssl_cache.load_mert_features(str(audio), features_dir=tmpdir)
             np.testing.assert_allclose(loaded, res_n)
             self.assertEqual(cache_p.suffix, ".npy")
+
+    def test_bounded_array_lru_cache(self) -> None:
+        with self.assertRaises(ValueError):
+            ssl_cache.BoundedArrayLruCache(0)
+        cache = ssl_cache.BoundedArrayLruCache(max_songs=2)
+        loads = 0
+
+        def _load(val: float) -> np.ndarray:
+            nonlocal loads
+            loads += 1
+            return np.array([val], dtype=np.float32)
+
+        a = cache.get_or_load("a", lambda: _load(1.0))
+        self.assertFalse(a.flags.writeable)
+        self.assertIs(cache.get_or_load("a", lambda: _load(9.0)), a)
+        cache.get_or_load("b", lambda: _load(2.0))
+        self.assertIs(cache.get_or_load("a", lambda: _load(9.0)), a)
+        cache.get_or_load("c", lambda: _load(3.0))
+        self.assertEqual(cache.cached_song_count, 2)
+        self.assertEqual(loads, 3)
+        cache.get_or_load("b", lambda: _load(2.5))
+        self.assertEqual(loads, 4)

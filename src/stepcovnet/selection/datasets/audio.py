@@ -2,70 +2,12 @@
 
 from __future__ import annotations
 
-import collections
-import threading
-from collections.abc import Callable
-
 import numpy as np
 
+from stepcovnet import ssl_cache
 from stepcovnet.selection import constants
 
-
-class _SongAudioCache:
-    """Thread-safe bounded LRU cache of song-level 100 Hz feature arrays.
-
-    Args:
-        max_songs: Maximum number of songs retained in memory (``>= 1``).
-
-    Raises:
-        ValueError: If ``max_songs < 1``.
-    """
-
-    def __init__(self, max_songs: int) -> None:
-        if max_songs < 1:
-            raise ValueError(f"max_songs must be >= 1, got {max_songs}")
-        self._max_songs = int(max_songs)
-        self._lock = threading.Lock()
-        self._cache: collections.OrderedDict[str, np.ndarray] = (
-            collections.OrderedDict()
-        )
-
-    @property
-    def cached_song_count(self) -> int:
-        """Number of songs currently resident in the cache."""
-        with self._lock:
-            return len(self._cache)
-
-    def get_or_load(
-        self,
-        song_key: str,
-        loader: Callable[[], np.ndarray],
-    ) -> np.ndarray:
-        """Return cached song feature array or invoke ``loader`` and cache it.
-
-        Args:
-            song_key: Unique ``bundle/id`` song identifier.
-            loader: Zero-argument callable returning the song feature array.
-
-        Returns:
-            Read-only song feature array.
-        """
-        with self._lock:
-            cached = self._cache.get(song_key)
-            if cached is not None:
-                self._cache.move_to_end(song_key)
-                return cached
-        loaded = loader()
-        loaded.setflags(write=False)
-        with self._lock:
-            existing = self._cache.get(song_key)
-            if existing is not None:
-                self._cache.move_to_end(song_key)
-                return existing
-            self._cache[song_key] = loaded
-            while len(self._cache) > self._max_songs:
-                self._cache.popitem(last=False)
-            return loaded
+_SongAudioCache = ssl_cache.BoundedArrayLruCache
 
 
 def gather_step_audio_windows(

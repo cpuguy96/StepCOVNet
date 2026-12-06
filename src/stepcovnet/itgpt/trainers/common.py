@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pathlib
-import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -33,25 +32,20 @@ def resolve_facade_hook(
     legacy_name: str | None = None,
 ) -> Any:
     """Return any monkeypatched hook on ``stepcovnet.itgpt.trainers`` before ``default_impl``."""
-    facade = sys.modules.get("stepcovnet.itgpt.trainers")
-    if facade is not None:
-        if public_name:
-            cand = facade.__dict__.get(public_name)
-            if cand is not None and cand is not default_impl:
-                return cand
-        if legacy_name:
-            legacy_cand = facade.__dict__.get(legacy_name)
-            if legacy_cand is not None and legacy_cand is not default_impl:
-                return legacy_cand
-    return default_impl
+    return runtime.facade.resolve_facade_hook(
+        "stepcovnet.itgpt.trainers",
+        public_name,
+        default_impl,
+        legacy_name or "",
+        use_dict=True,
+    )
 
 
 def resolve_facade_attr(attr_name: str, default_obj: Any) -> Any:
     """Return a potentially patched submodule attribute on ``stepcovnet.itgpt.trainers``."""
-    facade = sys.modules.get("stepcovnet.itgpt.trainers")
-    if facade is not None:
-        return facade.__dict__.get(attr_name, default_obj)
-    return default_obj
+    return runtime.facade.resolve_facade_attr(
+        "stepcovnet.itgpt.trainers", attr_name, default_obj, use_dict=True
+    )
 
 
 def unwrap_model(model: nn.Module) -> nn.Module:
@@ -66,14 +60,7 @@ def unwrap_model(model: nn.Module) -> nn.Module:
     return pc.unwrap_model(model)
 
 
-def should_tpu_sync_step(
-    step_idx: int,
-    steps_per_epoch: int,
-    sync_every_steps: int,
-) -> bool:
-    """Return True when 1-based step ``step_idx`` should emit a TPU sync barrier."""
-    eff = max(1, int(sync_every_steps))
-    return (int(step_idx) % eff == 0) or (int(step_idx) >= int(steps_per_epoch))
+should_tpu_sync_step = runtime.should_tpu_sync_step
 
 
 def compile_tpu_callable(

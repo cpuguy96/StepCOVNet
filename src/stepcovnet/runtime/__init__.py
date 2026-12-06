@@ -6,7 +6,7 @@ import importlib
 import importlib.util  # noqa: F401 - preserved for mock.patch.object(runtime.importlib.util, ...)
 
 from stepcovnet.runtime import compile as compile_mod
-from stepcovnet.runtime import device, ema, perf, tpu
+from stepcovnet.runtime import device, ema, facade, perf, tpu
 
 # Public re-exports from submodules.
 XLA_ENV_MARKERS = device.XLA_ENV_MARKERS
@@ -31,6 +31,7 @@ compile_tpu_callable = tpu.compile_tpu_callable
 mark_step = tpu.mark_step
 optimizer_step = tpu.optimizer_step
 prepare_model_for_tpu = tpu.prepare_model_for_tpu
+should_tpu_sync_step = tpu.should_tpu_sync_step
 synchronize = tpu.synchronize
 try_tpu_compiled_adam_step = tpu.try_tpu_compiled_adam_step
 
@@ -88,6 +89,7 @@ __all__ = [
     "configure_inductor_for_host",
     "create_summary_writer",
     "ema_update_kernel",
+    "facade",
     "format_amp_name",
     "format_perf_meta_line",
     "format_steady_perf_line",
@@ -106,6 +108,7 @@ __all__ = [
     "resolve_device",
     "resolve_facade_attr",
     "set_seed",
+    "should_tpu_sync_step",
     "supports_fused_adam",
     "synchronize",
     "to_cpu_state",

@@ -167,14 +167,6 @@ def build_eval_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _resolve_callable(public_fn: Any, private_fn: Any, default_fn: Any) -> Any:
-    if public_fn is not default_fn:
-        return public_fn
-    if private_fn is not default_fn:
-        return private_fn
-    return default_fn
-
-
 def main(argv: list[str] | None = None) -> int:
     """Run Stage-2 step selection evaluation and print a structured report.
 
@@ -203,15 +195,17 @@ def main(argv: list[str] | None = None) -> int:
         config.SelectionExperimentConfig.from_json(args.config) if args.config else None
     )
 
-    compile_fn = _resolve_callable(
-        maybe_compile_eval_model,
-        _maybe_compile_eval_model,
+    compile_fn = runtime.facade.resolve_facade_hook(
+        "stepcovnet.selection.eval",
+        "maybe_compile_eval_model",
         eval_runner.maybe_compile_eval_model,
+        "_maybe_compile_eval_model",
     )
-    eval_fn = _resolve_callable(
-        evaluate_loaded_model,
-        _evaluate_loaded_model,
+    eval_fn = runtime.facade.resolve_facade_hook(
+        "stepcovnet.selection.eval",
+        "evaluate_loaded_model",
         eval_runner.evaluate_loaded_model,
+        "_evaluate_loaded_model",
     )
 
     if not multi_mode:

@@ -39,6 +39,7 @@ DEFAULT_MUQ_LAYERS = ssl_cache.DEFAULT_MUQ_LAYERS
 MIN_MUQ_CHUNK_SAMPLES = ssl_cache.MIN_MUQ_CHUNK_SAMPLES
 
 # Public helpers from ssl_cache.
+BoundedArrayLruCache = ssl_cache.BoundedArrayLruCache
 audio_file_sha256 = ssl_cache.audio_file_sha256
 infer_ssl_backbone_from_suffix = ssl_cache.infer_ssl_backbone_from_suffix
 load_mert_features = ssl_cache.load_mert_features
@@ -137,6 +138,7 @@ def load_or_extract_ssl_features_cached(
 
 
 __all__ = [
+    "BoundedArrayLruCache",
     "DEFAULT_MERT_LAYER",
     "DEFAULT_MERT_MODEL",
     "DEFAULT_MUQ_LAYERS",

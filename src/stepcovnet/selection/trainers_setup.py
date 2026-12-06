@@ -283,14 +283,7 @@ def build_adamw_optimizer(
     return torch.optim.AdamW(params, **base_kwargs)
 
 
-def should_tpu_sync_step(
-    step_idx: int,
-    steps_per_epoch: int,
-    sync_every_steps: int,
-) -> bool:
-    """Return True when step ``step_idx`` (1-based) should emit a TPU sync barrier."""
-    eff = max(1, int(sync_every_steps))
-    return (int(step_idx) % eff == 0) or (int(step_idx) >= int(steps_per_epoch))
+should_tpu_sync_step = runtime.should_tpu_sync_step
 
 
 def load_validated_teacher_bundle(

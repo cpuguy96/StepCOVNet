@@ -5,7 +5,6 @@ from __future__ import annotations
 import collections.abc
 import dataclasses
 import pathlib
-import sys
 from typing import Any
 
 import torch
@@ -24,25 +23,20 @@ def resolve_facade_hook(
     legacy_name: str | None = None,
 ) -> Any:
     """Return any monkeypatched hook on ``stepcovnet.generator`` before ``default_impl``."""
-    facade = sys.modules.get("stepcovnet.generator")
-    if facade is not None:
-        if public_name:
-            cand = facade.__dict__.get(public_name)
-            if cand is not None and cand is not default_impl:
-                return cand
-        if legacy_name:
-            legacy_cand = facade.__dict__.get(legacy_name)
-            if legacy_cand is not None and legacy_cand is not default_impl:
-                return legacy_cand
-    return default_impl
+    return runtime.facade.resolve_facade_hook(
+        "stepcovnet.generator",
+        public_name,
+        default_impl,
+        legacy_name or "",
+        use_dict=True,
+    )
 
 
 def resolve_facade_attr(attr_name: str, default_obj: Any) -> Any:
     """Return a potentially patched submodule attribute on ``stepcovnet.generator``."""
-    facade = sys.modules.get("stepcovnet.generator")
-    if facade is not None:
-        return facade.__dict__.get(attr_name, default_obj)
-    return default_obj
+    return runtime.facade.resolve_facade_attr(
+        "stepcovnet.generator", attr_name, default_obj, use_dict=True
+    )
 
 
 @dataclasses.dataclass(frozen=True)

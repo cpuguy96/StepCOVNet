@@ -2,29 +2,69 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import hashlib
 import os
 import pathlib
-import sys
+import threading
 import typing
+from collections.abc import Callable
 
 import numpy as np
 from scipy import interpolate
 
 from stepcovnet import constants
+from stepcovnet.runtime import facade as facade_hooks
 
 
 def resolve_facade_hook(name: str, default: typing.Any, *aliases: str) -> typing.Any:
     """Resolve ``name`` (or compat ``aliases``) on ``stepcovnet.ssl_features``."""
-    facade = sys.modules.get("stepcovnet.ssl_features")
-    if facade is not None:
-        for attr in (name, *aliases):
-            if hasattr(facade, attr):
-                candidate = getattr(facade, attr)
-                if candidate is not default:
-                    return candidate
-    return default
+    return facade_hooks.resolve_facade_hook(
+        "stepcovnet.ssl_features", name, default, *aliases
+    )
+
+
+class BoundedArrayLruCache:
+    """Thread-safe bounded LRU cache of per-song read-only numpy arrays."""
+
+    def __init__(self, max_songs: int) -> None:
+        if max_songs < 1:
+            raise ValueError(f"max_songs must be >= 1, got {max_songs}")
+        self._max_songs = int(max_songs)
+        self._lock = threading.RLock()
+        self._cache: collections.OrderedDict[str, np.ndarray] = (
+            collections.OrderedDict()
+        )
+
+    @property
+    def cached_song_count(self) -> int:
+        """Return the number of songs currently resident in the LRU cache."""
+        with self._lock:
+            return len(self._cache)
+
+    def get_or_load(
+        self,
+        song_key: str,
+        loader: Callable[[], np.ndarray],
+    ) -> np.ndarray:
+        """Return cached read-only array for ``song_key`` or load and cache it."""
+        with self._lock:
+            cached = self._cache.get(song_key)
+            if cached is not None:
+                self._cache.move_to_end(song_key)
+                return cached
+        loaded = loader()
+        loaded.setflags(write=False)
+        with self._lock:
+            existing = self._cache.get(song_key)
+            if existing is not None:
+                self._cache.move_to_end(song_key)
+                return existing
+            self._cache[song_key] = loaded
+            while len(self._cache) > self._max_songs:
+                self._cache.popitem(last=False)
+            return loaded
 
 
 MERT_SAMPLE_RATE = 24000
@@ -348,6 +388,7 @@ def infer_ssl_backbone_from_suffix(cache_suffix: str) -> str:
 
 
 __all__ = [
+    "BoundedArrayLruCache",
     "DEFAULT_MERT_LAYER",
     "DEFAULT_MERT_MODEL",
     "DEFAULT_MUQ_LAYERS",

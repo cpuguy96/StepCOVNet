@@ -7,19 +7,10 @@ from typing import Any
 import torch
 from torch import nn
 
+from stepcovnet import _placement_common as pc
 from stepcovnet.selection import constants
 
-
-def _init_module(module: nn.Module) -> None:
-    """Apply Xavier uniform weights and zero biases to linear/conv layers.
-
-    Args:
-        module: PyTorch layer to initialize in place.
-    """
-    if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d)):
-        nn.init.xavier_uniform_(module.weight)
-        if module.bias is not None:
-            nn.init.zeros_(module.bias)
+_init_module = pc.init_xavier_uniform
 
 
 def _run_lstm(

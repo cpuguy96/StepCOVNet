@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import queue
-import sys
 import threading
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -19,10 +18,9 @@ from stepcovnet.selection.evaluation import sampling
 
 def resolve_facade_hook(name: str, default: Any) -> Any:
     """Resolve ``name`` on the ``stepcovnet.selection.evaluation`` facade if loaded."""
-    facade = sys.modules.get("stepcovnet.selection.evaluation")
-    if facade is None:
-        return default
-    return getattr(facade, name, default)
+    return runtime.facade.resolve_facade_attr(
+        "stepcovnet.selection.evaluation", name, default
+    )
 
 
 def resolve_eval_amp_dtype(

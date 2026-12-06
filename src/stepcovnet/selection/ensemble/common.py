@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import pathlib
-import sys
 from collections.abc import Sequence
 from typing import Any
 
@@ -24,7 +23,7 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     threadpool_limits = None  # type: ignore[assignment]
 
-from stepcovnet import metrics
+from stepcovnet import metrics, runtime
 from stepcovnet.selection import (
     config,
     datasets,
@@ -35,17 +34,15 @@ from stepcovnet.selection import eval as selection_eval
 
 def resolve_facade_hook(name: str, default: Any) -> Any:
     """Resolve ``name`` on the ensemble facades when patched in tests."""
-    for mod_name in (
-        "scripts.eval_selection_ensemble",
-        "eval_selection_ensemble",
-        "stepcovnet.selection.ensemble",
-    ):
-        facade = sys.modules.get(mod_name)
-        if facade is not None and hasattr(facade, name):
-            candidate = getattr(facade, name)
-            if candidate is not default:
-                return candidate
-    return default
+    return runtime.facade.resolve_facade_hook(
+        (
+            "scripts.eval_selection_ensemble",
+            "eval_selection_ensemble",
+            "stepcovnet.selection.ensemble",
+        ),
+        name,
+        default,
+    )
 
 
 VALID_BLEND_MODES = evaluation.VALID_ENSEMBLE_BLEND_MODES

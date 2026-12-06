@@ -329,6 +329,16 @@ def prepare_model_for_tpu(model: nn.Module, device: torch.device) -> nn.Module:
     return model
 
 
+def should_tpu_sync_step(
+    step_idx: int,
+    steps_per_epoch: int,
+    sync_every_steps: int,
+) -> bool:
+    """Return True when 1-based step ``step_idx`` should emit a TPU sync barrier."""
+    eff = max(1, int(sync_every_steps))
+    return (int(step_idx) % eff == 0) or (int(step_idx) >= int(steps_per_epoch))
+
+
 __all__ = [
     "TPU_CLIP_CACHE",
     "adam_step_kernel",
@@ -338,6 +348,7 @@ __all__ = [
     "mark_step",
     "optimizer_step",
     "prepare_model_for_tpu",
+    "should_tpu_sync_step",
     "synchronize",
     "try_tpu_compiled_adam_step",
 ]
