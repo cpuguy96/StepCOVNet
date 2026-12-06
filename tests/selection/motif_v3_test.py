@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from stepcovnet.selection import hold_state, motif, motif_index, motif_v3
+
+
+class SelectionMotifV3Test(unittest.TestCase):
+    def test_motif_facade_reexports(self) -> None:
+        for sym in motif.__all__:
+            self.assertTrue(hasattr(motif, sym), sym)
+
+    def test_consec_du_tracking_and_m_star_step_vs_seq_parity(self) -> None:
+        # Step codes: D=4 (0100), U=16 (0010), L=1 (1000? no, L=64 (1000) -> 4^3=64),
+        # R=1 (0001), empty=0.
+        codes = np.array([16, 4, 16, 0, 64, 4, 16], dtype=np.int64)
+        # update_consec_du tracks consecutive single-step D(0100=16)/U(0010=4)? wait:
+        # check against _causal_consec_du_counts directly.
+        seq_counts = motif_v3._causal_consec_du_counts(codes, len(codes))
+        cur = 0
+        step_counts = []
+        for c in codes:
+            step_counts.append(cur)
+            cur = motif_v3.update_consec_du(cur, int(c))
+        np.testing.assert_array_equal(seq_counts, step_counts)
+
+        # Build a 2-candidate CausalMotifIndex testing all 4 M* branches.
+        n = len(codes)
+        cand_idx = np.full((n, 2), -1, dtype=np.int64)
+        cand_sim = np.zeros((n, 2), dtype=np.float32)
+        cand_lag = np.zeros((n, 2), dtype=np.float32)
+        cand_idx[5, 0] = 2
+        cand_sim[5, 0] = 0.9
+        cand_lag[5, 0] = 3.0
+        cand_idx[6, 0] = 2
+        cand_sim[6, 0] = 0.95
+        cand_lag[6, 0] = 4.0
+        idx = motif_index.CausalMotifIndex(
+            match_idx=cand_idx[:, 0],
+            match_sim=cand_sim[:, 0],
+            match_beat_lag=cand_lag[:, 0],
+            cand_idx=cand_idx,
+            cand_sim=cand_sim,
+            cand_beat_lag=cand_lag,
+        )
+
+        # Sequence vs step parity across all combinations of prev_cont & rhythm_context.
+        beats = np.arange(n, dtype=np.float64) * 0.5
+        for prev_cont in (False, True):
+            for rhythm_ctx in (False, True):
+                cf_seq, ct_seq, cv_seq = motif_v3.compute_motif_v3_candidates_sequence(
+                    codes,
+                    idx,
+                    min_sim=0.0,
+                    include_prev_cont=prev_cont,
+                    include_rhythm_context=rhythm_ctx,
+                    beats=beats,
+                )
+                for t in range(n):
+                    cf_s, ct_s, cv_s = motif_v3.motif_v3_candidates_for_step(
+                        t,
+                        codes[:t],
+                        idx,
+                        min_sim=0.0,
+                        include_prev_cont=prev_cont,
+                        include_rhythm_context=rhythm_ctx,
+                        beats=beats,
+                    )
+                    np.testing.assert_allclose(cf_s, cf_seq[t], atol=1e-6)
+                    np.testing.assert_array_equal(ct_s, ct_seq[t])
+                    np.testing.assert_array_equal(cv_s, cv_seq[t])
+
+        # Verify Klein-4 equivariance of target candidates across modes 0..3.
+        _, ct_base, _ = motif_v3.compute_motif_v3_candidates_sequence(
+            codes, idx, min_sim=0.0, include_prev_cont=True
+        )
+        for mode in range(4):
+            m_codes = hold_state.mirror_arrow_codes(codes, mode)
+            _, ct_m, _ = motif_v3.compute_motif_v3_candidates_sequence(
+                m_codes, idx, min_sim=0.0, include_prev_cont=True
+            )
+            np.testing.assert_array_equal(ct_m[:, :, 0], ct_base[:, :, mode])
+
+        # Empty chart edge case.
+        empty_cf, empty_ct, empty_cv = motif_v3.compute_motif_v3_candidates_sequence(
+            np.empty(0, dtype=np.int64),
+            motif_index.CausalMotifIndex(
+                match_idx=np.empty(0, dtype=np.int64),
+                match_sim=np.empty(0, dtype=np.float32),
+                match_beat_lag=np.empty(0, dtype=np.float32),
+            ),
+        )
+        self.assertEqual(empty_cf.shape[0], 0)
+        self.assertEqual(empty_ct.shape[0], 0)
+        self.assertEqual(empty_cv.shape[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
