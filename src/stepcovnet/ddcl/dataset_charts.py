@@ -1,0 +1,440 @@
+"""Single-chart and split-level DDCL dataset loaders."""
+
+from __future__ import annotations
+
+import pathlib
+from collections.abc import Callable
+
+import numpy as np
+
+from stepcovnet.dataset_prep import models as prep_models
+from stepcovnet.dataset_prep import training_index
+from stepcovnet.ddcl import config, constants, dataset_cache, features, slots
+
+
+def load_ddcl_chart(
+    entry: training_index.TrainingIndexEntry,
+    data_root: str,
+    *,
+    memlen: int,
+    cache_features: bool = True,
+    spec: np.ndarray | None = None,
+    shared_beat_audio: np.ndarray | None = None,
+    lazy_beat_audio_loader: Callable[[int], np.ndarray] | None = None,
+    shared_beat_activations: np.ndarray | None = None,
+    pack: prep_models.ParsedSongPack | None = None,
+    audio_feature_type: str = constants.AUDIO_FEATURE_LOGMEL,
+    n_frames_per_beat: int = constants.N_FRAMES_PER_BEAT,
+    mert_cache_suffix: str = constants.MERT_CACHE_SUFFIX,
+    use_beat_this_activations: bool = False,
+    beat_this_cache_suffix: str = constants.BEAT_THIS_ACT_CACHE_SUFFIX,
+    transient_cache_suffix: str = "",
+    shared_transient_features: np.ndarray | None = None,
+) -> dataset_cache.DdclChart:
+    """Load beat-grid features and ``M-slot48`` targets for one chart.
+
+    Args:
+        entry: Manifest row.
+        data_root: Prepared output root.
+        memlen: Context length for windows.
+        cache_features: Write/read ``*.ddc_mel.npy`` beside audio.
+        spec: Optional precomputed audio features shared across difficulties.
+        shared_beat_audio: Optional per-song beat-aligned MERT tensor sliced
+            zero-copy to ``[:n_beats]`` across difficulties of the same song.
+        lazy_beat_audio_loader: Optional callable ``(n_beats) -> beat_audio``
+            that defers MERT disk loading until ``chart.beat_audio`` is read.
+        shared_beat_activations: Optional per-song beat-aligned Beat This!
+            activation tensor sliced zero-copy to ``[:n_beats]``.
+        pack: Optional preloaded parsed song metadata/charts.
+        audio_feature_type: Beat audio frontend (``logmel`` or ``mert``).
+        n_frames_per_beat: Sub-beat frames resampled per beat.
+        mert_cache_suffix: Sibling filename suffix for cached MERT arrays.
+        use_beat_this_activations: If True, load Beat This! 50 Hz activations
+            per beat alongside primary audio features.
+        beat_this_cache_suffix: Sibling filename suffix for Beat This!
+            activation caches.
+
+    Returns:
+        In-memory chart example (or lazy MERT chart when
+        ``lazy_beat_audio_loader`` is provided).
+
+    Raises:
+        ValueError: If the chart has no onsets or ``audio_feature_type`` is invalid.
+    """
+    root = pathlib.Path(data_root)
+    audio_path = root / entry.audio_relpath
+    if pack is None:
+        pack = prep_models.load_parsed_song(
+            data_root,
+            entry.normalized_bundle,
+            entry.normalized_id,
+        )
+    if entry.chart_index < 0 or entry.chart_index >= len(pack.charts):
+        raise ValueError(
+            f"chart_index {entry.chart_index} out of range for {entry.output_relpath}"
+        )
+    chart_block = pack.charts[entry.chart_index]
+    times = np.asarray(chart_block.times_sec, dtype=np.float64)
+    slot_matrix = slots.times_to_slot_matrix(
+        times,
+        pack.metadata.offset_sec,
+        pack.metadata.bpm_segments,
+    )
+    n_beats = slot_matrix.shape[0]
+    beat_times: np.ndarray | None = None
+    beat_audio_loader: Callable[[], np.ndarray] | None = None
+    if audio_feature_type == constants.AUDIO_FEATURE_MERT:
+        if lazy_beat_audio_loader is not None:
+            beat_audio = np.empty(0, dtype=np.float32)
+
+            def _resolve_beats(
+                _loader: Callable[[int], np.ndarray] = lazy_beat_audio_loader,
+                _n_beats: int = n_beats,
+            ) -> np.ndarray:
+                return _loader(_n_beats)
+
+            beat_audio_loader = _resolve_beats
+        elif shared_beat_audio is not None and shared_beat_audio.shape[0] >= n_beats:
+            beat_audio = shared_beat_audio[:n_beats]
+        else:
+            beat_times = slots.beat_times_sec(
+                n_beats,
+                pack.metadata.offset_sec,
+                pack.metadata.bpm_segments,
+            )
+            if spec is None:
+                spec = features.load_mert_features(
+                    audio_path, cache_suffix=mert_cache_suffix
+                )
+            beat_audio = features.beats_to_mert_tensor(
+                spec,
+                beat_times,
+                n_frames=n_frames_per_beat,
+            )
+    elif audio_feature_type == constants.AUDIO_FEATURE_LOGMEL:
+        beat_times = slots.beat_times_sec(
+            n_beats,
+            pack.metadata.offset_sec,
+            pack.metadata.bpm_segments,
+        )
+        if spec is None:
+            spec = features.load_or_compute_logmel(audio_path, cache=cache_features)
+        beat_audio = features.zscore_beats(
+            features.beats_to_audio_tensor(
+                spec,
+                beat_times,
+                n_frames=n_frames_per_beat,
+            )
+        )
+    else:
+        raise ValueError(f"unsupported audio_feature_type: {audio_feature_type!r}")
+
+    beat_activations: np.ndarray | None = None
+    if use_beat_this_activations:
+        if (
+            shared_beat_activations is not None
+            and shared_beat_activations.shape[0] >= n_beats
+        ):
+            beat_activations = shared_beat_activations[:n_beats]
+        else:
+            if beat_times is None:
+                beat_times = slots.beat_times_sec(
+                    n_beats,
+                    pack.metadata.offset_sec,
+                    pack.metadata.bpm_segments,
+                )
+            act_spec = features.load_beat_this_activations(
+                audio_path, cache_suffix=beat_this_cache_suffix
+            )
+            beat_activations = features.beats_to_beat_activations_tensor(
+                act_spec,
+                beat_times,
+                n_frames=n_frames_per_beat,
+            )
+
+    transient_features: np.ndarray | None = None
+    if transient_cache_suffix:
+        if shared_transient_features is not None:
+            transient_features = dataset_cache.slice_or_pad_transient(
+                shared_transient_features, n_beats
+            )
+        else:
+            transient_features = dataset_cache.slice_or_pad_transient(
+                dataset_cache.load_transient_features_array(
+                    audio_path, transient_cache_suffix
+                ),
+                n_beats,
+            )
+
+    stream = slots.stream_features(
+        n_beats,
+        int(chart_block.summary.meter),
+        pack.metadata.bpm_segments,
+    )
+    hold_start_slots: np.ndarray | None = None
+    hold_end_slots: np.ndarray | None = None
+    arrow_rows = getattr(chart_block, "arrow_rows", ())
+    if len(arrow_rows) == times.size and times.size > 0:
+        hs_mask = np.fromiter(
+            ("2" in str(row) for row in arrow_rows),
+            dtype=bool,
+            count=times.size,
+        )
+        he_mask = np.fromiter(
+            ("3" in str(row) for row in arrow_rows),
+            dtype=bool,
+            count=times.size,
+        )
+        hold_start_slots = slots.event_times_to_slot_matrix(
+            times[hs_mask],
+            pack.metadata.offset_sec,
+            pack.metadata.bpm_segments,
+            n_beats=n_beats,
+        )
+        hold_end_slots = slots.event_times_to_slot_matrix(
+            times[he_mask],
+            pack.metadata.offset_sec,
+            pack.metadata.bpm_segments,
+            n_beats=n_beats,
+        )
+    return dataset_cache.DdclChart(
+        song_key=training_index.song_key(
+            entry.normalized_bundle,
+            entry.normalized_id,
+        ),
+        difficulty=entry.difficulty.lower(),
+        meter=int(chart_block.summary.meter),
+        beat_audio=beat_audio,
+        stream=stream,
+        slots=slot_matrix,
+        memlen=memlen,
+        offset_sec=float(pack.metadata.offset_sec),
+        bpm_segments=tuple(pack.metadata.bpm_segments),
+        gt_times_sec=np.sort(times),
+        beat_activations=beat_activations,
+        transient_features=transient_features,
+        hold_start_slots=hold_start_slots,
+        hold_end_slots=hold_end_slots,
+        _beat_audio_loader=beat_audio_loader,
+    )
+
+
+def load_split_charts(
+    dataset_config: config.DdclDatasetConfig,
+    split: str,
+) -> list[dataset_cache.DdclChart]:
+    """Load all charts for one split, sharing per-song audio features.
+
+    Args:
+        dataset_config: Dataset config.
+        split: ``train`` or ``val``.
+
+    Returns:
+        Loaded charts.
+    """
+    sources = dataset_cache.list_split_sources(dataset_config, split)
+    use_lazy_mert = (
+        dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT
+        and dataset_config.lazy_mert_cache_size > 0
+    )
+    beat_cache_dir = (
+        dataset_cache.resolve_facade_hook(
+            "resolve_beat_mert_cache_dir",
+            dataset_cache.resolve_beat_mert_cache_dir,
+            "_resolve_beat_mert_cache_dir",
+        )()
+        if use_lazy_mert
+        else None
+    )
+    effective_lazy_size = dataset_cache.resolve_facade_hook(
+        "effective_lazy_cache_size",
+        dataset_cache.effective_lazy_cache_size,
+        "_effective_lazy_cache_size",
+    )(
+        dataset_config.lazy_mert_cache_size,
+        has_ssd_cache=(beat_cache_dir is not None),
+    )
+    if (
+        use_lazy_mert
+        and beat_cache_dir is not None
+        and effective_lazy_size < dataset_config.lazy_mert_cache_size
+    ):
+        print(
+            f"Local SSD MERT beat cache active ({beat_cache_dir}); capping {split} "
+            f"in-RAM LRU cache {dataset_config.lazy_mert_cache_size} -> "
+            f"{effective_lazy_size} songs for <={dataset_cache.CONSTRAINED_RAM_GIB:.0f} GiB host.",
+            flush=True,
+        )
+    lazy_cache = (
+        dataset_cache.LazyMertBeatCache(effective_lazy_size) if use_lazy_mert else None
+    )
+    charts: list[dataset_cache.DdclChart] = []
+    total_songs_est = sum(
+        len(
+            {
+                training_index.song_key(e.normalized_bundle, e.normalized_id)
+                for e in ents
+            }
+        )
+        for _, ents in sources
+    )
+    verbose_songs = total_songs_est <= 100
+    global_song_idx = 0
+    for src_idx, (data_root, entries) in enumerate(sources):
+        grouped: dict[str, list[training_index.TrainingIndexEntry]] = {}
+        song_order: list[str] = []
+        for entry in entries:
+            key = training_index.song_key(entry.normalized_bundle, entry.normalized_id)
+            if key not in grouped:
+                grouped[key] = []
+                song_order.append(key)
+            grouped[key].append(entry)
+        for song_key in song_order:
+            global_song_idx += 1
+            group = grouped[song_key]
+            audio_key = str(pathlib.Path(data_root) / group[0].audio_relpath)
+            pack = prep_models.load_parsed_song(
+                data_root,
+                group[0].normalized_bundle,
+                group[0].normalized_id,
+            )
+            max_n_beats = 0
+            if (
+                dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT
+                or dataset_config.use_beat_this_activations
+            ):
+                for entry in group:
+                    if 0 <= entry.chart_index < len(pack.charts):
+                        chart_times = np.asarray(
+                            pack.charts[entry.chart_index].times_sec,
+                            dtype=np.float64,
+                        )
+                        if chart_times.size > 0:
+                            n_beats_i = slots.times_to_slot_matrix(
+                                chart_times,
+                                pack.metadata.offset_sec,
+                                pack.metadata.bpm_segments,
+                            ).shape[0]
+                            max_n_beats = max(max_n_beats, n_beats_i)
+            song_beat_times = (
+                slots.beat_times_sec(
+                    max_n_beats,
+                    pack.metadata.offset_sec,
+                    pack.metadata.bpm_segments,
+                )
+                if max_n_beats > 0
+                else None
+            )
+            spec: np.ndarray | None = None
+            shared_beat_audio: np.ndarray | None = None
+            lazy_loader: Callable[[int], np.ndarray] | None = None
+            shared_beat_activations: np.ndarray | None = None
+            shared_transient_features: np.ndarray | None = None
+            if dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT:
+                if lazy_cache is not None:
+                    features.validate_mert_features(
+                        audio_key, cache_suffix=dataset_config.mert_cache_suffix
+                    )
+                    if song_beat_times is not None:
+                        lazy_loader = dataset_cache.resolve_facade_hook(
+                            "make_lazy_song_loader",
+                            dataset_cache.make_lazy_song_loader,
+                            "_make_lazy_song_loader",
+                        )(
+                            cache=lazy_cache,
+                            song_key=f"{src_idx}:{song_key}",
+                            audio_key=audio_key,
+                            beat_times=song_beat_times,
+                            n_frames=dataset_config.n_frames_per_beat,
+                            mert_cache_suffix=dataset_config.mert_cache_suffix,
+                            mert_cache_dtype=dataset_config.mert_cache_dtype,
+                            beat_cache_dir=beat_cache_dir,
+                        )
+                else:
+                    spec = features.load_mert_features(
+                        audio_key, cache_suffix=dataset_config.mert_cache_suffix
+                    )
+                    if song_beat_times is not None:
+                        shared_beat_audio = features.beats_to_mert_tensor(
+                            spec,
+                            song_beat_times,
+                            n_frames=dataset_config.n_frames_per_beat,
+                        )
+                        if (
+                            dataset_config.mert_cache_dtype
+                            == constants.MERT_CACHE_DTYPE_FLOAT16
+                        ):
+                            shared_beat_audio = shared_beat_audio.astype(
+                                np.float16, copy=False
+                            )
+                        shared_beat_audio.setflags(write=False)
+            else:
+                spec = features.load_or_compute_logmel(
+                    audio_key,
+                    cache=dataset_config.cache_features,
+                )
+
+            if dataset_config.use_beat_this_activations and song_beat_times is not None:
+                act_spec = features.load_beat_this_activations(
+                    audio_key,
+                    cache_suffix=dataset_config.beat_this_cache_suffix,
+                )
+                shared_beat_activations = features.beats_to_beat_activations_tensor(
+                    act_spec,
+                    song_beat_times,
+                    n_frames=dataset_config.n_frames_per_beat,
+                )
+                shared_beat_activations.setflags(write=False)
+
+            if dataset_config.transient_cache_suffix:
+                shared_transient_features = dataset_cache.load_transient_features_array(
+                    audio_key,
+                    dataset_config.transient_cache_suffix,
+                )
+                shared_transient_features.setflags(write=False)
+
+            for entry in group:
+                charts.append(
+                    load_ddcl_chart(
+                        entry,
+                        data_root,
+                        memlen=dataset_config.memlen,
+                        cache_features=dataset_config.cache_features,
+                        spec=spec,
+                        shared_beat_audio=shared_beat_audio,
+                        lazy_beat_audio_loader=lazy_loader,
+                        shared_beat_activations=shared_beat_activations,
+                        pack=pack,
+                        audio_feature_type=dataset_config.audio_feature_type,
+                        n_frames_per_beat=dataset_config.n_frames_per_beat,
+                        mert_cache_suffix=dataset_config.mert_cache_suffix,
+                        use_beat_this_activations=dataset_config.use_beat_this_activations,
+                        beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
+                        transient_cache_suffix=dataset_config.transient_cache_suffix,
+                        shared_transient_features=shared_transient_features,
+                    )
+                )
+            del spec
+            if (
+                verbose_songs
+                or global_song_idx % 100 == 0
+                or global_song_idx == total_songs_est
+            ):
+                mode_tag = " [lazy]" if lazy_cache is not None else ""
+                print(
+                    f"loaded {split} {global_song_idx}/{total_songs_est} "
+                    f"{song_key}: {len(group)} charts, {charts[-1].n_beats} "
+                    f"beats{mode_tag}",
+                    flush=True,
+                )
+    print(
+        f"loaded {len(charts)} {split} charts from {total_songs_est} songs",
+        flush=True,
+    )
+    return charts
+
+
+__all__ = [
+    "load_ddcl_chart",
+    "load_split_charts",
+]
