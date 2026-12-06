@@ -6,7 +6,6 @@ from typing import Any
 
 import torch
 from torch import nn
-from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants
 from stepcovnet.selection.models import ddcl_freerun
@@ -15,6 +14,9 @@ from stepcovnet.selection.models.common import (
     _init_module,
     _make_arrow_head,
     _run_lstm,
+    assemble_audio_rhythm_context,
+    embed_selection_tokens,
+    encode_audio_rhythm_biaudio,
 )
 from stepcovnet.selection.models.ddcl_branches import (
     BidirectionalAudioRhythmEncoder,
@@ -284,11 +286,7 @@ class DdclSelectionModel(nn.Module):
             )
 
     def _embed_tokens(self, prev_tokens: torch.Tensor) -> torch.Tensor:
-        toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
-        if self.use_bag_of_arrows:
-            return nn_func.embedding(toks, self.bag_table)
-        assert self.token_emb is not None
-        return self.token_emb(toks)
+        return embed_selection_tokens(self, prev_tokens)
 
     def encode_biaudio_context(
         self,
@@ -308,11 +306,7 @@ class DdclSelectionModel(nn.Module):
         Returns:
             Encoded context tensor ``(B, L, 64)``.
         """
-        assert self.biaudio_encoder is not None
-        aux_for_audio = (
-            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
-        )
-        return self.biaudio_encoder(aux_for_audio, valid_mask=valid_mask)
+        return encode_audio_rhythm_biaudio(self, aux, valid_mask=valid_mask)
 
     def precompute_freerun_audio_features(
         self,
@@ -354,14 +348,7 @@ class DdclSelectionModel(nn.Module):
     def _causal_memory_audio_rhythm(
         self, aux: torch.Tensor, bi_ctx: torch.Tensor | None
     ) -> torch.Tensor:
-        aux_for_mem = (
-            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
-        )
-        return (
-            torch.cat([aux_for_mem, bi_ctx.to(aux_for_mem.dtype)], dim=-1)
-            if bi_ctx is not None
-            else aux_for_mem
-        )
+        return assemble_audio_rhythm_context(self, aux, bi_ctx)
 
     def forward(
         self,

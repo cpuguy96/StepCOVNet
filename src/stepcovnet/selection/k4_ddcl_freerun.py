@@ -8,6 +8,7 @@ import torch
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants, gla_model, k4_ddcl_blocks, models
+from stepcovnet.selection.models.ddcl_branches import resolve_ddcl_target_steps
 
 
 def register_k4_ddcl_perm_buffers(
@@ -70,34 +71,7 @@ def register_k4_ddcl_perm_buffers(
     )
 
 
-def resolve_k4_ddcl_target_steps(
-    model: Any,
-    *,
-    past_audio: torch.Tensor | None,
-    future_rhythm: torch.Tensor | None,
-    motif_cand_feats: torch.Tensor | None,
-    target_steps: int | None,
-    precomputed_audio_feats: dict[str, torch.Tensor] | None = None,
-) -> int:
-    """Resolve target rollout step count ``K`` from explicit or tensor inputs."""
-    if target_steps is not None:
-        k_tgt = int(target_steps)
-        if k_tgt < 1:
-            raise ValueError(f"target_steps must be >= 1, got {k_tgt}")
-        return k_tgt
-    if precomputed_audio_feats is not None:
-        for feat_t in precomputed_audio_feats.values():
-            if feat_t.ndim >= 3:
-                return int(feat_t.shape[1])
-    if past_audio is not None:
-        single_ndim = 5 if model.audio_feature_type == constants.AUDIO_TYPE_MEL else 4
-        if past_audio.ndim > single_ndim:
-            return int(past_audio.shape[1])
-    if future_rhythm is not None and future_rhythm.ndim >= 4:
-        return int(future_rhythm.shape[1])
-    if motif_cand_feats is not None and motif_cand_feats.ndim >= 4:
-        return int(motif_cand_feats.shape[1])
-    return 1
+resolve_k4_ddcl_target_steps = resolve_ddcl_target_steps
 
 
 def init_k4_ddcl_freerun_cache(

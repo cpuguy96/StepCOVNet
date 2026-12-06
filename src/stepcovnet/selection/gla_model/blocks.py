@@ -14,6 +14,7 @@ from stepcovnet.selection.gla_model.layers import (
     ChunkedGatedLinearAttention,
     K4EquivariantLinear,
 )
+from stepcovnet.selection.models import common as sel_common
 
 
 class _LocalCausalAttention(nn.Module):
@@ -144,25 +145,14 @@ class _LocalCausalAttention(nn.Module):
         dtype: torch.dtype,
     ) -> dict[str, torch.Tensor]:
         """Allocate circular sliding-window KV buffers for static-step decoding."""
-        cap = max(1, int(self.window_size))
-        return {
-            "k": torch.zeros(
-                (batch_size, self.n_heads, cap, self.head_dim),
-                device=device,
-                dtype=dtype,
-            ),
-            "v": torch.zeros(
-                (batch_size, self.n_heads, cap, self.head_dim),
-                device=device,
-                dtype=dtype,
-            ),
-            "step_of_slot": torch.full(
-                (cap,),
-                -1,
-                device=device,
-                dtype=torch.long,
-            ),
-        }
+        return sel_common.allocate_static_kv_cache(
+            batch_size,
+            self.n_heads,
+            self.window_size,
+            self.head_dim,
+            device=device,
+            dtype=dtype,
+        )
 
     def forward_step(
         self,

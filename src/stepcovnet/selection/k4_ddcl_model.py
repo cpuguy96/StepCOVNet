@@ -22,6 +22,7 @@ from stepcovnet.selection import (
     k4_ddcl_freerun,
     models,
 )
+from stepcovnet.selection.models import common as sel_common
 
 # Public re-exports from sibling modules.
 K4DdclCausalAttnBlock = k4_ddcl_blocks.K4DdclCausalAttnBlock
@@ -292,11 +293,7 @@ class K4StreamDdclSelectionModel(nn.Module):
         valid_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Encode 1x non-autoregressive audio-rhythm aux context ``(B, L, 64)``."""
-        assert self.biaudio_encoder is not None
-        aux_for_audio = (
-            aux.index_select(-1, self.audio_aux_idx) if self._slice_audio_aux else aux
-        )
-        return self.biaudio_encoder(aux_for_audio, valid_mask=valid_mask)
+        return sel_common.encode_audio_rhythm_biaudio(self, aux, valid_mask=valid_mask)
 
     def precompute_freerun_audio_features(
         self,

@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import models
+from stepcovnet.selection.models import common as sel_common
 
 
 class Bf16SafeLayerNorm(nn.LayerNorm):
@@ -179,25 +180,14 @@ class K4RoPECausalSelfAttention(nn.Module):
         dtype: torch.dtype,
     ) -> dict[str, torch.Tensor]:
         """Allocate fixed-size circular KV buffers for CUDAGraph-safe causal steps."""
-        cap = max(1, int(max_cache_len))
-        return {
-            "k": torch.zeros(
-                (batch_size, self.n_heads, cap, self.head_dim),
-                device=device,
-                dtype=dtype,
-            ),
-            "v": torch.zeros(
-                (batch_size, self.n_heads, cap, self.head_dim),
-                device=device,
-                dtype=dtype,
-            ),
-            "step_of_slot": torch.full(
-                (cap,),
-                -1,
-                device=device,
-                dtype=torch.long,
-            ),
-        }
+        return sel_common.allocate_static_kv_cache(
+            batch_size,
+            self.n_heads,
+            max_cache_len,
+            self.head_dim,
+            device=device,
+            dtype=dtype,
+        )
 
     def forward_step(
         self,

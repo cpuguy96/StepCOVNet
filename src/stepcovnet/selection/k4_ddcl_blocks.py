@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants, k4_itgpt_model, models
+from stepcovnet.selection.models import common as sel_common
 
 
 def apply_rope_at_pos(
@@ -154,25 +155,14 @@ class K4DdclCausalAttnBlock(nn.Module):
         dtype: torch.dtype,
     ) -> dict[str, torch.Tensor]:
         """Allocate fixed-size circular KV buffers for static/CUDAGraph decoding."""
-        cap = max(1, int(max_cache_len))
-        return {
-            "k": torch.zeros(
-                (batch_size_flat, self.n_heads, cap, self.head_dim),
-                device=device,
-                dtype=dtype,
-            ),
-            "v": torch.zeros(
-                (batch_size_flat, self.n_heads, cap, self.head_dim),
-                device=device,
-                dtype=dtype,
-            ),
-            "step_of_slot": torch.full(
-                (cap,),
-                -1,
-                device=device,
-                dtype=torch.long,
-            ),
-        }
+        return sel_common.allocate_static_kv_cache(
+            batch_size_flat,
+            self.n_heads,
+            max_cache_len,
+            self.head_dim,
+            device=device,
+            dtype=dtype,
+        )
 
     def forward_step(
         self,
@@ -483,14 +473,7 @@ def causal_memory_audio_rhythm(
     model: Any, aux: torch.Tensor, bi_ctx: torch.Tensor | None
 ) -> torch.Tensor:
     """Assemble 1x audio-rhythm context tensor for causal full-song memory."""
-    aux_for_mem = (
-        aux.index_select(-1, model.audio_aux_idx) if model._slice_audio_aux else aux
-    )
-    return (
-        torch.cat([aux_for_mem, bi_ctx.to(aux_for_mem.dtype)], dim=-1)
-        if bi_ctx is not None
-        else aux_for_mem
-    )
+    return sel_common.assemble_audio_rhythm_context(model, aux, bi_ctx)
 
 
 def apply_k4_ddcl_causal_song_memory(

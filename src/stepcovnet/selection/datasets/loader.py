@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 
 import numpy as np
 
+from stepcovnet import _placement_common as pc
 from stepcovnet import ssl_features
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
@@ -31,21 +32,14 @@ def _limit_songs(
     Returns:
         Filtered list of ``(data_root, entry)`` pairs.
     """
-    if max_songs < 0:
-        return list(items)
-    seen_set: set[tuple[str, str]] = set()
-    kept: list[tuple[pathlib.Path, training_index.TrainingIndexEntry]] = []
-    for src_root, entry in items:
-        key = (
-            str(src_root),
-            training_index.song_key(entry.normalized_bundle, entry.normalized_id),
-        )
-        if key not in seen_set:
-            if len(seen_set) >= max_songs:
-                continue
-            seen_set.add(key)
-        kept.append((src_root, entry))
-    return kept
+    return pc.limit_songs(
+        items,
+        max_songs,
+        lambda item: (
+            f"{item[0]}\0"
+            f"{training_index.song_key(item[1].normalized_bundle, item[1].normalized_id)}"
+        ),
+    )
 
 
 def _filter_index_entries(

@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 from stepcovnet.itgpt import transformer as itgpt_tx
-from stepcovnet.selection.models.common import _init_module
+from stepcovnet.selection.models.common import _init_module, allocate_static_kv_cache
 from stepcovnet.selection.models.itgpt_attention import _tpu_or_sdpa_attention
 
 _RHYTHM_BUCKET_BOUNDARIES: tuple[float, ...] = (
@@ -289,17 +289,19 @@ class _FiLMTransformerBlock(nn.Module):
         dtype: torch.dtype,
     ) -> dict[str, Any]:
         """Allocate fixed-shape KV ring buffers for graph-capturable stepping."""
-        cap = max(1, int(max_cache_len))
-        b = max(1, int(batch_size))
+        kv = allocate_static_kv_cache(
+            max(1, int(batch_size)),
+            self.n_heads,
+            max_cache_len,
+            self.head_dim,
+            device=device,
+            dtype=dtype,
+        )
         return {
             "static": True,
-            "k_buf": torch.zeros(
-                (b, self.n_heads, cap, self.head_dim), device=device, dtype=dtype
-            ),
-            "v_buf": torch.zeros(
-                (b, self.n_heads, cap, self.head_dim), device=device, dtype=dtype
-            ),
-            "step_of_slot": torch.full((cap,), -1, device=device, dtype=torch.long),
+            "k_buf": kv["k"],
+            "v_buf": kv["v"],
+            "step_of_slot": kv["step_of_slot"],
         }
 
     def forward_step(

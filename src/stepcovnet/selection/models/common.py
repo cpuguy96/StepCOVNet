@@ -6,6 +6,7 @@ from typing import Any
 
 import torch
 from torch import nn
+from torch.nn import functional as nn_func
 
 from stepcovnet import _placement_common as pc
 from stepcovnet.selection import constants
@@ -105,3 +106,71 @@ def _slice_mem_state(mem_state: Any, active_b: int) -> Any:
             "arrow_buf": mem_state["arrow_buf"][:n],
         }
     return tuple(t[:n] for t in mem_state)
+
+
+def allocate_static_kv_cache(
+    batch_size: int,
+    n_heads: int,
+    max_cache_len: int,
+    head_dim: int,
+    *,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> dict[str, torch.Tensor]:
+    """Allocate fixed-shape circular KV ring buffers for static/CUDAGraph decoding."""
+    cap = max(1, int(max_cache_len))
+    return {
+        "k": torch.zeros(
+            (batch_size, n_heads, cap, head_dim),
+            device=device,
+            dtype=dtype,
+        ),
+        "v": torch.zeros(
+            (batch_size, n_heads, cap, head_dim),
+            device=device,
+            dtype=dtype,
+        ),
+        "step_of_slot": torch.full(
+            (cap,),
+            -1,
+            device=device,
+            dtype=torch.long,
+        ),
+    }
+
+
+def embed_selection_tokens(model: Any, prev_tokens: torch.Tensor) -> torch.Tensor:
+    """Embed clamped token IDs via bag-of-arrows table or ``model.token_emb``."""
+    toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
+    if model.use_bag_of_arrows:
+        return nn_func.embedding(toks, model.bag_table)
+    assert model.token_emb is not None
+    return model.token_emb(toks)
+
+
+def encode_audio_rhythm_biaudio(
+    model: Any,
+    aux: torch.Tensor,
+    *,
+    valid_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Encode non-autoregressive audio-rhythm aux context ``(B, L, D)``."""
+    assert model.biaudio_encoder is not None
+    aux_for_audio = (
+        aux.index_select(-1, model.audio_aux_idx) if model._slice_audio_aux else aux
+    )
+    return model.biaudio_encoder(aux_for_audio, valid_mask=valid_mask)
+
+
+def assemble_audio_rhythm_context(
+    model: Any, aux: torch.Tensor, bi_ctx: torch.Tensor | None
+) -> torch.Tensor:
+    """Assemble 1x audio-rhythm context tensor for causal full-song memory."""
+    aux_for_mem = (
+        aux.index_select(-1, model.audio_aux_idx) if model._slice_audio_aux else aux
+    )
+    return (
+        torch.cat([aux_for_mem, bi_ctx.to(aux_for_mem.dtype)], dim=-1)
+        if bi_ctx is not None
+        else aux_for_mem
+    )

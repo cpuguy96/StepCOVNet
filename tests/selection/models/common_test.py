@@ -76,6 +76,37 @@ class SelectionModelsCommonTest(unittest.TestCase):
         self.assertEqual(sliced[0].shape, (2, 5))
         self.assertEqual(sliced[2].shape, (2, 4, 5))
 
+    def test_allocate_static_kv_and_context_helpers(self) -> None:
+        kv = common.allocate_static_kv_cache(
+            2, 4, 0, 8, device=torch.device("cpu"), dtype=torch.float32
+        )
+        self.assertEqual(kv["k"].shape, (2, 4, 1, 8))
+        self.assertEqual(kv["v"].shape, (2, 4, 1, 8))
+        self.assertTrue(torch.equal(kv["step_of_slot"], torch.tensor([-1])))
+
+        fake = type(
+            "_FakeModel",
+            (),
+            {
+                "use_bag_of_arrows": False,
+                "token_emb": nn.Embedding(256, 6),
+                "_slice_audio_aux": True,
+                "audio_aux_idx": torch.tensor([0, 2], dtype=torch.long),
+                "biaudio_encoder": lambda _self, x, valid_mask=None: (
+                    x + (0.0 if valid_mask is None else 1.0)
+                ),
+            },
+        )()
+        toks = torch.tensor([[1, 2]])
+        self.assertEqual(common.embed_selection_tokens(fake, toks).shape, (1, 2, 6))
+        aux = torch.tensor([[[1.0, 9.0, 2.0]]])
+        bi = common.encode_audio_rhythm_biaudio(fake, aux)
+        self.assertTrue(torch.equal(bi, torch.tensor([[[1.0, 2.0]]])))
+        mem = common.assemble_audio_rhythm_context(fake, aux, bi)
+        self.assertTrue(torch.equal(mem, torch.tensor([[[1.0, 2.0, 1.0, 2.0]]])))
+        mem_no_bi = common.assemble_audio_rhythm_context(fake, aux, None)
+        self.assertTrue(torch.equal(mem_no_bi, torch.tensor([[[1.0, 2.0]]])))
+
 
 if __name__ == "__main__":
     unittest.main()

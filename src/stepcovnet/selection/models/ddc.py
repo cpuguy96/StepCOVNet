@@ -17,6 +17,7 @@ from stepcovnet.selection.models.common import (
     _make_arrow_head,
     _match_audio_dtype,
     _run_lstm,
+    embed_selection_tokens,
 )
 from stepcovnet.selection.models.ddcl_branches import BidirectionalAudioRhythmEncoder
 from stepcovnet.selection.models.motif_v3_head import MotifV3CandidateHead
@@ -261,11 +262,7 @@ class DdcSelectionModel(nn.Module):
             )
 
     def _embed_tokens(self, prev_tokens: torch.Tensor) -> torch.Tensor:
-        toks = prev_tokens.to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
-        if self.use_bag_of_arrows:
-            return nn_func.embedding(toks, self.bag_table)
-        assert self.token_emb is not None
-        return self.token_emb(toks)
+        return embed_selection_tokens(self, prev_tokens)
 
     def _encode_step_mert(
         self, step_audio: torch.Tensor | None, target_dtype: torch.dtype
