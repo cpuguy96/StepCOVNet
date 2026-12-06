@@ -1,0 +1,42 @@
+# Autoresearch Swarm Coordinator Playbook
+
+Coordinator-only guide for multi-agent autoresearch (`/swarm`). Workers should read [worker-protocol.md](worker-protocol.md) instead.
+
+## Truth ownership & selective verification
+
+- **Coordinator owns `master` & living logs:** Set swarm `title` and deadline (`now + budget`), route hypotheses, own `docs/research/EXPERIMENT_LOG.md`, `docs/research/DISCUSSION_NOTES.md`, cherry-picks/merges to `master`, wave meta-loops, and final handoff. Workers never push to `master` or edit shared logs/journals.
+- **Selective `verifier` (`workspace:"inherit"`, read-only):** Delegate (a) Tier-C `src/` PR diff & invariant review before merging (grounding, padding, TPU/XLA rank-5 / no-einsum / no-`.item()`, backward compat, test gaps — without re-running coders' already-green `pre_submit.py --fast`) and (b) champion/teacher/E2E disk-truth verification (`eval_val_breakdown.json`, `audit_train_log_perf.py --strict`). Do not block routine Tier-A/B config launches.
+
+## Dynamic bottleneck scaling & 3-way idea engine
+
+Keep 1:1 hardware lanes (`lane-l4`, `lane-t4`, `lane-tpu`, `lane-local`, `lane-a100`) isolated in `workspace:"share"` and spawn non-GPU helpers on demand (`kill` when idle):
+
+- **`analyst` (read-only / CPU):** Error buckets, worst songs, quantified headroom (`score_stage1_run.py`, E2E reports).
+- **`researcher` (read-only / `search_web` + 30s CPU checks):** External-literature accuracy & silicon-performance moonshots — never invent Tier-C moonshots unilaterally while `researcher` is idle.
+- **`coder` (`workspace:"share"`):** Wave `N+1` Tier-C features/tests and RSI speedups with non-overlapping module leases.
+- **`perf-watch` (read-only):** Silent when healthy; alerts `@coordinator` only on Ep 2–3 / live anomalies (prefer in-launcher checks and retire if `avg_ctx > 100K`).
+
+## Token-burn, context rotation & model tiering
+
+- **Parking & crisp messages:** `@coordinator` and all workers park with `mentions_only: true`. Keep board posts `<25` lines to 1 primary recipient. Maintain a 2-deep per-tier queue for rolling async dispatch without wave barriers.
+- **Audit & rotate bloat:** Run `python scripts/audit_swarm_burn.py --window_min 60` at wave boundaries. Rotate (`kill` after landing -> fresh `<name>-2`) stateless roles (`analyst`, `verifier`, `researcher`) or finished lanes whenever `avg_ctx > 150K` or wakeups hit `>100K` cold-TTL misses (never delete unlanded code or kill before Colab `stop`).
+- **Dynamic model tiering:** Inspect available tiers via `swarm(action="models")` and use `swarm(action="model")` while `waiting` (when user-authorized): light tier for `monitor*` / `lane-*` launchers; mid tier for routine `analyst` sweeps, CLI `verifier` checks, and boilerplate PRs; top/pro tier for `@coordinator`, `@researcher`, core `src/` `coder-*` work, and subtle PR audits (down-tier after audit).
+- **Final VM check:** Verify `colab --auth=oauth2 sessions` (or `~/.local/bin/colab --auth=oauth2 sessions`) shows **0 active VMs** before ending the swarm.
+
+## Outer meta-loop (every 3–5 runs)
+
+Even when metrics improve, audit these 4 questions (optionally via an independent read-only `critic` worker):
+
+1. **Accuracy headroom (`analyst`):** Top error bucket and production pipeline ceiling (e.g. `eval_raw_audio_onset.py` `beat_this_full` vs `oracle` across `45v + 49v`, or free-run `.sm` quality — never oracle-only slices when gains shrink `<0.3 pp/wave`).
+2. **All-device inner + outer wall-clock waste:** Full `dispatch -> next dispatch` breakdown across GPU, TPU, infra, roofline gaps ([rsi-roofline.md](rsi-roofline.md)), and `>15s` test modules.
+3. **Hypothesis diversity & Retrospective Slot-ROI (`researcher`):** Audit OOF/SLSQP weights and logs; ban slot patterns returning `<0.001` gain or redundant seeds, test bold literature ideas with 30s CPU checks, and log causal beliefs in `DISCUSSION_NOTES.md`.
+4. **Swarm health & burn:** Check `swarm status`, phantom wakeups, file collisions, `data/` symlink drift, and `scripts/audit_swarm_burn.py --window_min 60` (`[BURN-WARN]`). Fix any `>5m` bottleneck, `[PERF WARNING]`, or `[BURN-WARN]` immediately and promote repeatable lessons via [agent-maintenance](../agent-maintenance/SKILL.md).
+
+## Mandatory Before vs. After Scorecard & Handoff Packet
+
+Every checkpoint and final **Termination Handoff Packet** includes:
+1. **Model & Pipeline Quality** (`Baseline` -> `Best 1x Solo` -> `<=8`-Shard OOF -> E2E raw-audio `.sm` quality on full target corpus with exact deltas).
+2. **Autoresearch & Swarm Behavior** (`eq/hr`, `calls/hr`, `avgCtx`, watcher share, polling count, `EXP`/`NOTE` throughput, perf-audit pass rate, active VMs).
+   - `onset-detection`: `python scripts/compare_autoresearch_run.py --out-md _tmp/s1_forensics/before_after_scorecard.md --out-json _tmp/s1_forensics/before_after_scorecard.json`
+   - `e2e-generation`: `python scripts/e2e_scoreboard.py --compare-before <before.json> --compare-after <after.json> --include-swarm-telemetry`
+3. Top-3 causal findings, remaining ranked hypotheses, champion commit/config, and confirmed `0` active Colab VMs.

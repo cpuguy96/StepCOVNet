@@ -1,0 +1,55 @@
+# Colab Bootstrap, Drive Dataset Sync & Worktrees
+
+Companion reference to [SKILL.md](SKILL.md) for environment setup, Google Drive dataset streaming, and parallel git worktrees.
+
+## Prerequisites (already installed in WSL)
+
+| Tool | Path | Verify |
+| --- | --- | --- |
+| `colab` (`google-colab-cli`) | `~/.local/bin/colab` (venv `~/.local/share/colab-cli-venv`) | `~/.local/bin/colab whoami` · `~/.local/bin/colab usage` |
+| `rclone` | `~/.local/bin/rclone` (remote `gdrive:StepCOVNet`) | `bash scripts/colab_sync.sh check` |
+
+If `rclone` fails with `invalid_grant`, refresh from WSL: `bash scripts/colab_sync.sh reconnect`.
+
+## Fresh Cloud VM / Linux Bootstrap
+
+When `~/.local/bin/colab` or `rclone` is missing, bootstrap directly instead of claiming Colab is unavailable:
+
+```bash
+bash scripts/colab_cloud_bootstrap.sh
+```
+
+Supports `--rclone-conf`, `${STEPCOVNET_UPLOAD_DIR:-$HOME/upload}/rclone.conf`, `--rclone-token '<JSON>'`, or auto-pulling `MyDrive/StepCOVNet/.secrets/rclone.conf` (`--save-to-drive` seeds it). If `colab` needs OAuth, run `PYTHONUNBUFFERED=1 PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring ~/.local/bin/colab --auth=oauth2 whoami` and pipe the user's code to stdin. Never use `colab upload` on `>100 MB` archives — stream via Drive (`rclone`, ~75–100 MB/s) or `ssh` tar pipe.
+
+## Dataset archives on Google Drive
+
+Store base datasets and MERT caches separately under `gdrive:StepCOVNet/data_archives/`:
+
+```bash
+bash scripts/colab_sync.sh status
+bash scripts/colab_sync.sh push-data literature_fraxtil_orig --meta-only
+bash scripts/colab_sync.sh push-data-glob \
+  literature_fraxtil_orig \
+  literature_fraxtil_orig__mert_l2_6_10_16 \
+  '*.mert_l2_6_10_16.npy'
+```
+
+- **Stage-2 All-PAD fast stream (`15.29 GiB` vs `59 GB`):** Pass `--datasets final_data__meta,final_data_pad__mert_l2_6_10_16,literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16` (`316` pure-PAD files, ~3x faster boot).
+
+## Parallel multi-accelerator chains & git worktrees
+
+Colab allows **1 active session per accelerator type** (`L4`, `T4`, `A100` standard-mem, `V5E1`/`V6E1` TPU), stacking concurrently across different types (`H100` is not entitled).
+
+- Give each concurrent run a unique `--session`, `--run-name`, and `--state-config /tmp/colab_exp_<name>.json`.
+- Isolate parallel code-changing chains in separate worktrees (`colab_run_remote.sh` uploads the calling worktree):
+
+```bash
+bash scripts/colab_worktree.sh create <name>
+bash scripts/colab_worktree.sh list
+bash scripts/colab_worktree.sh remove <name> --delete-branch
+```
+
+## Optional Drive code sync & notebook fallback
+
+- `bash scripts/colab_sync.sh push-code` mirrors `pyproject.toml`, `src/`, `scripts/`, `configs/` to `gdrive:StepCOVNet/code/code.tar.gz`.
+- `bash scripts/colab_sync.sh pull-runs --logs-only` pulls notebook-based Drive runs into `experiments/colab/`.
