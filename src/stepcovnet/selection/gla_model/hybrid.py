@@ -300,6 +300,9 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
         valid_mask: torch.Tensor | None = None,
         audio_valid_mask: torch.Tensor | None = None,
         max_cache_len: int | None = None,
+        max_steps: int | None = None,
+        static_cache: bool = False,
+        dtype: torch.dtype | None = None,
     ) -> dict[str, Any]:
         """Precompute non-autoregressive encoders and allocate empty recurrent states."""
         _ = audio_valid_mask, max_cache_len
@@ -310,7 +313,9 @@ class GlaHybridSelectionModel(_BaseGlaSelectionModel):
             biaudio_ctx=biaudio_ctx,
             valid_mask=valid_mask,
             step_pos=self.step_pos,
-            target_dtype=self.step_emb.weight.dtype,
+            target_dtype=dtype or self.step_emb.weight.dtype,
+            max_steps=max_steps,
+            static_cache=static_cache,
         )
         cache["layer_states"] = [None] * len(self.layers)
         return cache

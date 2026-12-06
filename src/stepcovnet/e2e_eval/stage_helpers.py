@@ -212,10 +212,13 @@ def group_phase2_superbatches(
     n_seeds: int,
     stage2_batch_size: int,
     device: Any,
+    n_variants: int = 1,
 ) -> list[tuple[int, int, list[types.Phase2Item]]]:
     """Pack same-bucket songs into tight Stage-2 super-batches using Best-Fit Decreasing."""
+    eff_variants = max(1, int(n_variants))
     n_total_flat = sum(
-        len(s.charts) * len(modes) * n_seeds for s, _g, _o in sorted_phase2
+        len(s.charts) * len(modes) * n_seeds * eff_variants
+        for s, _g, _o in sorted_phase2
     )
     base_bs = resolve_stage2_batch_size(stage2_batch_size, device, n_total_flat)
 
@@ -238,7 +241,7 @@ def group_phase2_superbatches(
         oversize: list[tuple[int, types.Phase2Item]] = []
         packable: list[tuple[int, int, int, types.Phase2Item]] = []
         for orig_idx, max_onsets, item in entries:
-            song_flat = len(item[0].charts) * len(modes) * n_seeds
+            song_flat = len(item[0].charts) * len(modes) * n_seeds * eff_variants
             if song_flat == 0 or song_flat > bucket_cap:
                 oversize.append((orig_idx, item))
             else:

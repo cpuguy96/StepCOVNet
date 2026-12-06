@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import types
 import unittest
 
 import torch
@@ -55,3 +56,46 @@ class WatchdogTest(unittest.TestCase):
         summary = wd.summary()
         self.assertEqual(summary["slow_events"], 0)
         self.assertEqual(summary["quality_events"], 0)
+
+    def test_watchdog_flags_systematically_slow_cuda_warm_path(self) -> None:
+        fake_cuda = types.SimpleNamespace(type="cuda")
+        wd = watchdog.LivePerfWatchdog()
+        wd.record_phase2(
+            1,
+            9,
+            "pack/first_slow",
+            s2_s=121.2,
+            audio_s=120.0,
+            max_steps=571,
+            n_charts_flat=45,
+            bucket_len=1024,
+            graph_captures_delta=0,
+            nonfinite_delta=0,
+            max_streak=5,
+            max_fast_jack=0.1,
+            device=fake_cuda,
+            progress=False,
+            max_sec_per_song=0.0,
+        )
+        self.assertEqual(wd.slow_events, 1)
+        self.assertEqual(wd.consecutive_slow, 1)
+        self.assertEqual(wd.warm_s2_ms_per_step, [])
+
+        with self.assertRaisesRegex(RuntimeError, "consecutive_slow=2"):
+            wd.record_phase2(
+                2,
+                9,
+                "pack/second_slow",
+                s2_s=121.2,
+                audio_s=120.0,
+                max_steps=571,
+                n_charts_flat=45,
+                bucket_len=1024,
+                graph_captures_delta=0,
+                nonfinite_delta=0,
+                max_streak=5,
+                max_fast_jack=0.1,
+                device=fake_cuda,
+                progress=False,
+                max_sec_per_song=200.0,
+            )

@@ -518,6 +518,70 @@ class FreerunCacheE2ETest(unittest.TestCase):
         finally:
             torch.set_num_threads(prev_threads)
 
+    def test_per_chart_decoding_matches_scalar_ensemble_batched(self) -> None:
+        """Packed heterogeneous per_chart_decoding matches separate scalar runs bit-exact."""
+        m1, exp1 = _build_model_and_exp(
+            constants.MODEL_TYPE_GLA, context_len=8, seed=101
+        )
+        m2, exp2 = _build_model_and_exp(
+            constants.MODEL_TYPE_K4_GLA, context_len=8, seed=202
+        )
+        loaded_models = [(m1, exp1), (m2, exp2)]
+        weights = [0.5, 0.5]
+        cpu = torch.device("cpu")
+        c0 = _make_synthetic_chart(12, seed=301, song_key="pack/a")
+        c1 = _make_synthetic_chart(12, seed=302, song_key="pack/b")
+        variants = [[c0, c0], [c1, c1]]
+        ovrs = [
+            {
+                "greedy": False,
+                "temperature": 0.9,
+                "top_p": 0.9,
+                "hold_start_bias": 0.0,
+                "crossover_penalty": 1.0,
+                "doublestep_penalty": 3.0,
+                "note_kind_rate_control": True,
+            },
+            {
+                "greedy": False,
+                "temperature": 1.1,
+                "top_p": 0.95,
+                "hold_start_bias": 0.5,
+                "crossover_penalty": 0.0,
+                "doublestep_penalty": 3.0,
+                "note_kind_rate_control": True,
+            },
+        ]
+        packed = evaluation.generate_charts_ensemble_autoregressive_batched(
+            loaded_models,
+            variants,
+            weights,
+            device=cpu,
+            seeds=[42, 42],
+            compile_step=False,
+            per_chart_decoding=ovrs,
+        )
+        for idx, ov in enumerate(ovrs):
+            ref = evaluation.generate_charts_ensemble_autoregressive_batched(
+                loaded_models,
+                [variants[idx]],
+                weights,
+                device=cpu,
+                seeds=[42],
+                compile_step=False,
+                greedy=bool(ov["greedy"]),
+                temperature=float(ov["temperature"]),
+                top_p=float(ov["top_p"]),
+                hold_start_bias=float(ov["hold_start_bias"]),
+                crossover_penalty=float(ov["crossover_penalty"]),
+                doublestep_penalty=float(ov["doublestep_penalty"]),
+                note_kind_rate_control=bool(ov["note_kind_rate_control"]),
+            )[0]
+            self.assertTrue(
+                np.array_equal(packed[idx], ref),
+                f"mismatch at row {idx}: packed={packed[idx]} ref={ref}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

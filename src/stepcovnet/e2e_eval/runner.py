@@ -270,6 +270,7 @@ def evaluate_e2e_decoding_sweep(
     run_name_prefix: str = "sweep",
     progress: bool = False,
     max_sec_per_song: float = 0.0,
+    stage2_batch_size: int = 0,
 ) -> list[dict[str, Any]]:
     """Sweep multiple POST decoding configs in memory, sharing Stage-1 and song audio.
 
@@ -347,78 +348,80 @@ def evaluate_e2e_decoding_sweep(
             phase1_items,
             key=lambda item: stage_helpers.song_stage2_sort_key(item[0], item[2]),
         )
-        n_phase2 = len(sorted_phase2)
-        sweep_bucket_counts = collections.Counter(
-            stage_helpers.song_stage2_sort_key(song, onsets_by_mode)[0]
-            for song, _grids, onsets_by_mode in sorted_phase2
+        seeds_per_cand = [
+            tuple(int(s) for s in seeds) if seeds else (int(cand_cfg.seed),)
+            for cand_cfg in decoding_configs
+        ]
+        max_n_seeds = max(len(s) for s in seeds_per_cand)
+        superbatches = stage_helpers.group_phase2_superbatches(
+            sorted_phase2,
+            modes=modes,
+            n_seeds=max_n_seeds,
+            stage2_batch_size=stage2_batch_size,
+            device=target_device,
+            n_variants=n_cand,
         )
-        for song_idx, (song, grids_by_mode, onsets_by_mode) in enumerate(
-            sorted_phase2, start=1
+        n_batches = len(superbatches)
+        bucket_counts = collections.Counter(
+            b_len for b_len, _cap, _items in superbatches
+        )
+        for sb_idx, (bucket_len, batch_cap, sb_items) in enumerate(
+            superbatches, start=1
         ):
-            bucket_len, _max_onsets, _song_key = stage_helpers.song_stage2_sort_key(
-                song, onsets_by_mode
-            )
             t_audio = time.monotonic()
-            preloaded = generator.preload_selection_audio_for_song(
-                song.audio_path,
-                arrow_model,
-                use_mert_cache=base_cfg.use_mert_cache,
-            )
+            preloaded_sb = [
+                generator.preload_selection_audio_for_song(
+                    s.audio_path,
+                    arrow_model,
+                    use_mert_cache=base_cfg.use_mert_cache,
+                )
+                for s, _g, _o in sb_items
+            ]
             dt_audio = time.monotonic() - t_audio
+            for tm in timings_list:
+                tm["audio_load_s"] += dt_audio
 
-            song_s2_total = 0.0
-            song_n_flat = 0
-            song_max_steps = 0
-            song_max_streak = 0
-            song_max_jack = 0.0
             stats_before = selection_eval.get_static_step_runner_stats()
-            use_sweep_inductor = (sweep_bucket_counts[bucket_len] * n_cand) >= 3
-            for c_idx, cand_cfg in enumerate(decoding_configs):
-                timings_list[c_idx]["audio_load_s"] += dt_audio
-                cand_seeds = (
-                    tuple(int(s) for s in seeds) if seeds else (int(cand_cfg.seed),)
+            dt_s2, n_flat, max_steps, max_streak, max_jack = (
+                superbatch.evaluate_sweep_superbatch(
+                    sb_items,
+                    modes=modes,
+                    decoding_configs=decoding_configs,
+                    seeds_per_cand=seeds_per_cand,
+                    preloaded_per_song=preloaded_sb,
+                    arrow_model=arrow_model,
+                    max_batch_size=batch_cap,
+                    timings_list=timings_list,
+                    records_list=records_list,
+                    counts_list=counts_list,
+                    compile_step_inductor=(bucket_counts[bucket_len] >= 3),
                 )
-                dt_s2, n_flat, max_steps, max_streak, max_jack = (
-                    superbatch.evaluate_song_with_decoding(
-                        song,
-                        modes=modes,
-                        cfg=cand_cfg,
-                        seed_list=cand_seeds,
-                        grids_by_mode=grids_by_mode,
-                        onsets_by_mode=onsets_by_mode,
-                        preloaded=preloaded,
-                        arrow_model=arrow_model,
-                        timings=timings_list[c_idx],
-                        records_by_mode=records_list[c_idx],
-                        counts_by_mode=counts_list[c_idx],
-                        compile_step_inductor=use_sweep_inductor,
-                    )
-                )
-                song_s2_total += dt_s2
-                song_n_flat += n_flat
-                song_max_steps = max(song_max_steps, max_steps)
-                song_max_streak = max(song_max_streak, max_streak)
-                song_max_jack = max(song_max_jack, max_jack)
+            )
             stats_after = selection_eval.get_static_step_runner_stats()
+            sb_label = (
+                sb_items[0][0].song_key
+                if len(sb_items) == 1
+                else f"{sb_items[0][0].song_key}+{len(sb_items) - 1}"
+            )
             watchdog.record_phase2(
-                song_idx,
-                n_phase2,
-                song.song_key,
-                s2_s=song_s2_total,
+                sb_idx,
+                n_batches,
+                sb_label,
+                s2_s=dt_s2,
                 audio_s=dt_audio,
-                max_steps=song_max_steps,
-                n_charts_flat=song_n_flat,
+                max_steps=max_steps,
+                n_charts_flat=n_flat,
                 bucket_len=bucket_len,
                 graph_captures_delta=stats_after["captures"] - stats_before["captures"],
                 nonfinite_delta=stats_after["nonfinite_events"]
                 - stats_before["nonfinite_events"],
-                max_streak=song_max_streak,
-                max_fast_jack=song_max_jack,
+                max_streak=max_streak,
+                max_fast_jack=max_jack,
                 device=target_device,
                 progress=progress,
                 max_sec_per_song=float(max_sec_per_song),
             )
-            del preloaded
+            del preloaded_sb
     finally:
         if offloaded_stage1:
             stage_helpers.set_onset_model_device(onset_model, target_device)

@@ -153,7 +153,7 @@ _load_parsed_chart_json = _feature_extract.load_parsed_chart_json
 
 def _has_valid_bpm_segments(pack: prep_models.ParsedSongPack) -> bool:
     """Return True when ``pack`` has non-empty finite positive BPM segments."""
-    segments = pack.metadata.bpm_segments
+    segments = prep_models.resolve_timing_segments(pack.metadata)
     if not segments:
         return False
     return all(np.isfinite(float(seg.bpm)) and float(seg.bpm) > 0.0 for seg in segments)
@@ -170,16 +170,18 @@ def _resolve_song_beat_times(
     """
     if not _has_valid_bpm_segments(pack):
         return None, "invalid or non-positive BPM segments"
+    song_segments = prep_models.resolve_timing_segments(pack.metadata)
     max_n_beats = 0
     try:
         for chart in pack.charts:
             times = np.asarray(chart.times_sec, dtype=np.float64)
             if times.size <= 0:
                 continue
+            chart_segments = prep_models.resolve_timing_segments(pack.metadata, chart)
             n_beats = slots.times_to_slot_matrix(
                 times,
                 pack.metadata.offset_sec,
-                pack.metadata.bpm_segments,
+                chart_segments,
             ).shape[0]
             if n_beats > max_n_beats:
                 max_n_beats = n_beats
@@ -188,7 +190,7 @@ def _resolve_song_beat_times(
         beat_times = slots.beat_times_sec(
             max_n_beats,
             pack.metadata.offset_sec,
-            pack.metadata.bpm_segments,
+            song_segments,
         )
     except (ValueError, ZeroDivisionError) as exc:
         return None, f"invalid beat timing: {exc}"

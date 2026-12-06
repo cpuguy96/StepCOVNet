@@ -171,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
             run_name_prefix=run_name or "sweep",
             progress=bool(args.progress),
             max_sec_per_song=float(args.max_sec_per_song),
+            stage2_batch_size=int(args.stage2_batch_size),
         )
         ranked_reports = sorted(
             reports,

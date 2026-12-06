@@ -10,7 +10,11 @@ import unittest
 
 import numpy as np
 
-from scripts import backfill_timing_segments
+from scripts import (
+    backfill_timing_segments,
+    extract_beat_sync_48slot_features,
+    extract_transient_features,
+)
 from stepcovnet.dataset_prep import (
     constants as prep_constants,
 )
@@ -397,6 +401,71 @@ class CanonicalTimingSegmentsTest(unittest.TestCase):
             note_times, float(td.offset), segs
         )
         self.assertEqual(off_grid, 0)
+
+    def test_feature_extraction_scripts_resolve_negative_bpm_song(self) -> None:
+        td = _make_timing_data(
+            bpms=[("0.0", "140.0"), ("140.0", "-140.001"), ("144.0", "140.0")],
+            stops=[("140.0", "1.286")],
+            offset="1.681",
+        )
+        segs = timing_engine.build_canonical_timing_segments(td)
+        eng = timing_engine.TimingEngine(td)
+        note_times = [eng.time_at(b) for b in (0.0, 4.0, 144.0, 145.0)]
+        pack = prep_models.ParsedSongPack(
+            schema_version=prep_constants.SCHEMA_VERSION,
+            normalized_bundle="vocaloid_project_pad_pack_4th",
+            normalized_id="test_neg_bpm",
+            source_pack_relpath="Vocaloid/Test",
+            source_simfile="test.sm",
+            metadata=prep_models.SimfileMetadata(
+                title="Test",
+                artist="Vocaloid",
+                subtitle="",
+                music_filename="test.ogg",
+                offset_sec=float(td.offset),
+                initial_bpm=140.0,
+                bpm_segments=[
+                    prep_models.BpmSegment(start_beat=0.0, bpm=140.0),
+                    prep_models.BpmSegment(start_beat=140.0, bpm=-140.001),
+                    prep_models.BpmSegment(start_beat=144.0, bpm=140.0),
+                ],
+                selectable=True,
+                timing_segments=segs,
+            ),
+            charts=[
+                prep_models.ParsedChart(
+                    summary=prep_models.ChartSummary(
+                        stepstype="dance-single",
+                        difficulty="challenge",
+                        difficulty_kind="standard",
+                        meter=10,
+                        chart_name="",
+                        credit="",
+                        num_steps=len(note_times),
+                    ),
+                    times_sec=note_times,
+                    arrow_rows=["1000"] * len(note_times),
+                    column_codes=[64] * len(note_times),
+                )
+            ],
+            default_chart_index=0,
+            available_charts=[],
+            audio_filename="test.ogg",
+            audio_source="music_tag",
+            audio_resolved_relpath="test.ogg",
+            warnings=[],
+        )
+        bt_48, skip_reason = extract_beat_sync_48slot_features._resolve_song_beat_times(
+            pack
+        )
+        self.assertIsNone(skip_reason)
+        assert bt_48 is not None
+        self.assertGreater(bt_48.size, 10)
+        self.assertTrue(np.all(np.diff(bt_48) > 0.0))
+
+        bt_24 = extract_transient_features._resolve_song_beat_times(pack)
+        assert bt_24 is not None
+        self.assertEqual(bt_24.shape, bt_48.shape)
 
 
 if __name__ == "__main__":

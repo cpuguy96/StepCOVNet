@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import torch
@@ -45,6 +46,7 @@ def generate_charts_ensemble_autoregressive_batched(
     meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
     compile_step: bool = True,
     compile_step_inductor: bool = False,
+    per_chart_decoding: Sequence[dict[str, Any] | None] | None = None,
 ) -> list[np.ndarray]:
     """Autoregressively decode multiple charts simultaneously with a weighted ensemble.
 
@@ -93,6 +95,13 @@ def generate_charts_ensemble_autoregressive_batched(
         List of generated int64 arrow code arrays aligned with
         ``chart_variants_per_chart``.
     """
+    if per_chart_decoding is not None and len(per_chart_decoding) != len(
+        chart_variants_per_chart
+    ):
+        raise ValueError(
+            f"per_chart_decoding length ({len(per_chart_decoding)}) must match "
+            f"chart_variants_per_chart ({len(chart_variants_per_chart)})"
+        )
     cache_mode = sampling.validate_freerun_cache_mode(freerun_cache_mode)
     prep = ensemble_prepare.prepare_ensemble_batch(
         loaded_models,
@@ -113,26 +122,59 @@ def generate_charts_ensemble_autoregressive_batched(
 
     if not prep.all_use_fast_step:
         for orig_i in prep.real_nonempty:
+            rd = per_chart_decoding[orig_i] if per_chart_decoding is not None else None
             prep.results[orig_i] = generate_chart_ensemble_autoregressive(
                 loaded_models,
                 prep.chart_variants_per_chart[orig_i],
                 weights,
                 blend_mode=blend_mode,
                 device=device,
-                greedy=greedy,
-                temperature=temperature,
-                top_p=top_p,
-                kind_preserving_top_p=kind_preserving_top_p,
-                hold_start_bias=hold_start_bias,
+                greedy=bool(rd.get("greedy", greedy)) if rd is not None else greedy,
+                temperature=(
+                    float(rd.get("temperature", temperature))
+                    if rd is not None
+                    else temperature
+                ),
+                top_p=float(rd.get("top_p", top_p)) if rd is not None else top_p,
+                kind_preserving_top_p=(
+                    bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
+                    if rd is not None
+                    else kind_preserving_top_p
+                ),
+                hold_start_bias=(
+                    float(rd.get("hold_start_bias", hold_start_bias))
+                    if rd is not None
+                    else hold_start_bias
+                ),
                 enforce_validity=enforce_validity,
-                repetition_penalty_base=repetition_penalty_base,
-                hold_chain_penalty=hold_chain_penalty,
-                crossover_penalty=crossover_penalty,
-                doublestep_penalty=doublestep_penalty,
+                repetition_penalty_base=(
+                    float(rd.get("repetition_penalty_base", repetition_penalty_base))
+                    if rd is not None
+                    else repetition_penalty_base
+                ),
+                hold_chain_penalty=(
+                    float(rd.get("hold_chain_penalty", hold_chain_penalty))
+                    if rd is not None
+                    else hold_chain_penalty
+                ),
+                crossover_penalty=(
+                    float(rd.get("crossover_penalty", crossover_penalty))
+                    if rd is not None
+                    else crossover_penalty
+                ),
+                doublestep_penalty=(
+                    float(rd.get("doublestep_penalty", doublestep_penalty))
+                    if rd is not None
+                    else doublestep_penalty
+                ),
                 seed=prep.resolved_seeds[orig_i],
                 precision=precision,
                 freerun_cache_mode=cache_mode,
-                note_kind_rate_control=note_kind_rate_control,
+                note_kind_rate_control=(
+                    bool(rd.get("note_kind_rate_control", note_kind_rate_control))
+                    if rd is not None
+                    else note_kind_rate_control
+                ),
                 meta_stacker=meta_stacker,
                 compile_step=False,
             )
@@ -144,6 +186,14 @@ def generate_charts_ensemble_autoregressive_batched(
     m_cnt = len(loaded_models)
     real_b_cnt = prep.real_b_cnt
     b_cnt = prep.b_cnt
+    row_decoding = (
+        [
+            per_chart_decoding[orig_i] if orig_i < prep.real_n_total else None
+            for orig_i in prep.nonempty_orig
+        ]
+        if per_chart_decoding is not None
+        else None
+    )
     reported_nonfinite_members: set[int] = set()
     reported_ens_nonfinite = False
     diag_b_idx = max(range(real_b_cnt), key=lambda bi: prep.ref_charts[bi].n_steps)
@@ -156,12 +206,20 @@ def generate_charts_ensemble_autoregressive_batched(
         np.random.default_rng(prep.resolved_seeds[prep.nonempty_orig[b]])
         for b in range(real_b_cnt)
     ]
-    rate_ctrls = [
-        sampling.NoteKindRateController.for_difficulty(ch.difficulty)
-        if (note_kind_rate_control and not greedy)
-        else None
-        for ch in prep.ref_charts[:real_b_cnt]
-    ]
+    rate_ctrls = []
+    for b, ch in enumerate(prep.ref_charts[:real_b_cnt]):
+        rd = row_decoding[b] if row_decoding is not None else None
+        row_rc = (
+            bool(rd.get("note_kind_rate_control", note_kind_rate_control))
+            if rd is not None
+            else note_kind_rate_control
+        )
+        row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
+        rate_ctrls.append(
+            sampling.NoteKindRateController.for_difficulty(ch.difficulty)
+            if (row_rc and not row_greedy)
+            else None
+        )
     holding_mat = np.zeros((b_cnt, constants.N_PANELS), dtype=np.float32)
     last_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=np.float64)
     has_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=bool)
@@ -180,7 +238,17 @@ def generate_charts_ensemble_autoregressive_batched(
         (b_cnt, m_cnt, constants.N_ARROW_CLASSES), device=device, dtype=torch.float32
     )
     need_legal_mask = bool(meta_stacker is not None or enforce_validity)
-    need_crossed_mask = bool(meta_stacker is not None or crossover_penalty > 0.0)
+    need_crossed_mask = bool(
+        meta_stacker is not None
+        or crossover_penalty > 0.0
+        or (
+            row_decoding is not None
+            and any(
+                float((rd or {}).get("crossover_penalty", crossover_penalty)) > 0.0
+                for rd in row_decoding
+            )
+        )
+    )
     legal_np = np.ones((b_cnt, constants.N_ARROW_CLASSES), dtype=bool)
     crossed_full_np = np.zeros((b_cnt, constants.N_ARROW_CLASSES), dtype=np.float32)
 
@@ -288,6 +356,7 @@ def generate_charts_ensemble_autoregressive_batched(
             hold_chain_penalty=hold_chain_penalty,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            row_decoding=row_decoding,
         )
 
     for b, orig_i in enumerate(prep.real_nonempty):

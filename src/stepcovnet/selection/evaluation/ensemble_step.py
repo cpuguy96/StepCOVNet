@@ -390,6 +390,7 @@ def sample_step_and_advance_state(
     hold_chain_penalty: float,
     crossover_penalty: float,
     doublestep_penalty: float,
+    row_decoding: Sequence[dict[str, Any] | None] | None = None,
 ) -> None:
     """Finalize step-``t`` sampled arrow codes and advance per-chart stateful masks."""
     for b in range(prep.real_b_cnt):
@@ -404,29 +405,65 @@ def sample_step_and_advance_state(
                 holding=holding_mat[b],
                 delta_beat_next=float(ch.delta_beat_next[t]),
             )
+        rd = row_decoding[b] if row_decoding is not None else None
+        row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
+        row_temperature = (
+            float(rd.get("temperature", temperature)) if rd is not None else temperature
+        )
+        row_top_p = float(rd.get("top_p", top_p)) if rd is not None else top_p
+        row_kind_top_p = (
+            bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
+            if rd is not None
+            else kind_preserving_top_p
+        )
+        row_hold_bias = (
+            float(rd.get("hold_start_bias", hold_start_bias))
+            if rd is not None
+            else hold_start_bias
+        )
+        row_rep_penalty = (
+            float(rd.get("repetition_penalty_base", repetition_penalty_base))
+            if rd is not None
+            else repetition_penalty_base
+        )
+        row_hold_chain = (
+            float(rd.get("hold_chain_penalty", hold_chain_penalty))
+            if rd is not None
+            else hold_chain_penalty
+        )
+        row_crossover = (
+            float(rd.get("crossover_penalty", crossover_penalty))
+            if rd is not None
+            else crossover_penalty
+        )
+        row_doublestep = (
+            float(rd.get("doublestep_penalty", doublestep_penalty))
+            if rd is not None
+            else doublestep_penalty
+        )
         code = sampling.finalize_step_choice(
             row_logits,
             generated=generated_lists[b],
             holding=holding_mat[b],
             is_last_step=bool(is_last_arr[b]),
             rng=rngs[b],
-            greedy=greedy,
-            temperature=temperature,
-            top_p=top_p,
-            kind_preserving_top_p=kind_preserving_top_p,
-            hold_start_bias=hold_start_bias,
+            greedy=row_greedy,
+            temperature=row_temperature,
+            top_p=row_top_p,
+            kind_preserving_top_p=row_kind_top_p,
+            hold_start_bias=row_hold_bias,
             enforce_validity=enforce_validity,
-            repetition_penalty_base=repetition_penalty_base,
+            repetition_penalty_base=row_rep_penalty,
             beats=ch.beats,
             t_idx=t,
-            hold_chain_penalty=hold_chain_penalty,
+            hold_chain_penalty=row_hold_chain,
             foot_state=foot_states[b],
             times_sec=ch.times_sec,
-            crossover_penalty=crossover_penalty,
-            doublestep_penalty=doublestep_penalty,
+            crossover_penalty=row_crossover,
+            doublestep_penalty=row_doublestep,
             precomputed_legal_mask=legal_np[b] if enforce_validity else None,
             precomputed_crossed_mask=crossed_full_np[b]
-            if crossover_penalty > 0.0
+            if row_crossover > 0.0
             else None,
         )
         generated_lists[b].append(code)

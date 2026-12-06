@@ -196,9 +196,13 @@ def _load_song_groups(
         doc = prep_models.ParsedSongPack.from_dict(
             json.loads(chart_path.read_text(encoding="utf-8"))
         )
-        segments = doc.metadata.bpm_segments
+        segments = prep_models.resolve_timing_segments(doc.metadata)
         offset_sec = float(doc.metadata.offset_sec)
+        if not segments or any(float(seg.bpm) <= 0.0 for seg in segments):
+            continue
         gt_bpm = float(doc.metadata.initial_bpm)
+        if gt_bpm <= 0.0:
+            gt_bpm = float(np.median([float(seg.bpm) for seg in segments]))
 
         max_time = 0.0
         chart_items: list[tuple[str, int, np.ndarray]] = []

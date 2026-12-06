@@ -77,3 +77,66 @@ class SuperbatchTest(unittest.TestCase):
         self.assertEqual(n_flat, 1)
         self.assertEqual(max_steps, 2)
         self.assertEqual(len(records["e2e"]), 1)
+
+    def test_score_decoded_chart_batch_guards_small_denom_and_gt_matched_jacks(
+        self,
+    ) -> None:
+        def _run_case(
+            n_steps: int, dt: float, pred_codes: np.ndarray, gt_codes: np.ndarray
+        ) -> float:
+            beats = np.arange(n_steps, dtype=np.float64) * 0.5
+            times = beats * 0.5
+            grid = beat_tracking.BeatGrid(
+                beat_times=np.arange(max(4, n_steps), dtype=np.float64) * 0.5,
+                downbeat_times=np.array([0.0], dtype=np.float64),
+                bpm=120.0,
+                tracker="oracle",
+            )
+            _ = dt
+            chart = types.E2eChartGroundTruth(
+                song_key="pack/s",
+                normalized_id="s",
+                difficulty="easy",
+                meter=4,
+                gt_times_sec=times,
+                gt_arrow_codes=gt_codes,
+                n_gt_beats=max(4, n_steps),
+                target_density=1.0,
+                gt_beats=beats,
+            )
+            song = types.E2eSongGroup(
+                song_key="pack/s",
+                normalized_id="s",
+                audio_path="s.ogg",
+                oracle_grid=grid,
+                gt_bpm=120.0,
+                charts=(chart,),
+            )
+            timings = {"scoring_s": 0.0, "mode_elapsed:e2e": 0.0}
+            records: dict[str, list[dict[str, object]]] = {"e2e": []}
+            counts: dict[str, dict[str, list[tuple[int, float, int]]]] = {
+                "e2e": {"pack/s": []}
+            }
+            _, max_fj = superbatch.score_decoded_chart_batch(
+                [(song, "e2e", 42, chart, grid)],
+                [(times, pred_codes)],
+                first_seed=42,
+                timings=timings,
+                records_by_mode=records,  # type: ignore[arg-type]
+                counts_by_mode=counts,
+            )
+            return max_fj
+
+        # (a) Small fast-transition denominator (6 pairs < 10) must not trigger QUALITY WARNING.
+        codes_small = np.array([1] * 7, dtype=np.int64)
+        self.assertEqual(_run_case(7, 0.25, codes_small, codes_small), 0.0)
+
+        # (b) >= 10 fast transitions faithfully matching GT jacks capped <= 0.60.
+        codes_jack = np.array([1] * 13, dtype=np.int64)
+        self.assertLessEqual(_run_case(13, 0.25, codes_jack, codes_jack), 0.60)
+
+        # (c) >= 10 fast transitions with unanchored collapse must propagate > 0.60.
+        codes_alt = np.array(
+            [1 if i % 2 == 0 else 4 for i in range(13)], dtype=np.int64
+        )
+        self.assertGreater(_run_case(13, 0.25, codes_jack, codes_alt), 0.60)

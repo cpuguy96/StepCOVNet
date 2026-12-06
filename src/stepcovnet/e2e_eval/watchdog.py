@@ -148,22 +148,35 @@ class LivePerfWatchdog:
                 flush=True,
             )
         if graph_captures_delta == 0:
-            is_spike = False
-            if len(self.warm_s2_ms_per_step) >= 2:
-                med = statistics.median(self.warm_s2_ms_per_step)
-                if ms_per_step > max(25.0, 3.0 * med):
-                    is_spike = True
-                    vram_sfx = f" {vram_str}" if vram_str else ""
+            is_cuda = getattr(device, "type", None) == "cuda"
+            is_abs_slow = is_cuda and (ms_per_step > 80.0 or s2_s > 90.0)
+            med = (
+                statistics.median(self.warm_s2_ms_per_step)
+                if not is_abs_slow and len(self.warm_s2_ms_per_step) >= 2
+                else None
+            )
+            is_rel_slow = med is not None and ms_per_step > max(25.0, 3.0 * med)
+            if is_abs_slow or is_rel_slow:
+                vram_sfx = f" {vram_str}" if vram_str else ""
+                if is_abs_slow:
+                    print(
+                        f"[PERF WARNING] Phase2 slow warm path on {song_key}: "
+                        f"{ms_per_step:.1f}ms/step (s2={s2_s:.1f}s, "
+                        f"charts={n_charts_flat}, L={bucket_len}{vram_sfx})",
+                        flush=True,
+                    )
+                else:
+                    assert med is not None
                     print(
                         f"[PERF WARNING] Phase2 rate spike on {song_key}: "
                         f"{ms_per_step:.1f}ms/step vs warm median {med:.1f}ms/step "
                         f"(s2={s2_s:.1f}s{vram_sfx})",
                         flush=True,
                     )
-                    release_cuda_stage_cache(device)
-                    self.slow_events += 1
-                    self.consecutive_slow += 1
-            if not is_spike:
+                release_cuda_stage_cache(device)
+                self.slow_events += 1
+                self.consecutive_slow += 1
+            else:
                 self.consecutive_slow = 0
                 self.warm_s2_ms_per_step.append(ms_per_step)
             if max_sec_per_song > 0.0 and (

@@ -169,6 +169,7 @@ def decode_pack_arrows_for_onsets(
     seeds: collections.abc.Sequence[int] | None = None,
     seed: int = 42,
     max_batch_size: int = 16,
+    per_chart_decoding: collections.abc.Sequence[dict[str, Any] | None] | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Batch-decode arrow codes for a pack of difficulty charts sharing one song.
 
@@ -244,6 +245,10 @@ def decode_pack_arrows_for_onsets(
     if preloaded_audios is not None and len(preloaded_audios) != len(norm_specs):
         raise ValueError(
             f"preloaded_audios length ({len(preloaded_audios)}) must match chart_specs ({len(norm_specs)})"
+        )
+    if per_chart_decoding is not None and len(per_chart_decoding) != len(norm_specs):
+        raise ValueError(
+            f"per_chart_decoding length ({len(per_chart_decoding)}) must match chart_specs ({len(norm_specs)})"
         )
 
     grid_per_idx: list[beat_tracking.BeatGrid | None] = [
@@ -354,6 +359,11 @@ def decode_pack_arrows_for_onsets(
                 compile_step=eff_compile,
                 compile_step_inductor=compile_step_inductor,
                 seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
+                per_chart_decoding=(
+                    [per_chart_decoding[orig_idx] for orig_idx in chunk_indices]
+                    if per_chart_decoding is not None
+                    else None
+                ),
             )
             for k, orig_idx in enumerate(chunk_indices):
                 results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
@@ -367,50 +377,67 @@ def decode_pack_arrows_for_onsets(
     eff_precision, _ = selection_decode.resolve_selection_precision_and_compile(
         sel_dev, selection_precision, compile_selection_step
     )
-    for start in range(0, len(non_empty_indices), eff_chunk_size):
-        chunk_indices = non_empty_indices[start : start + eff_chunk_size]
-        charts = [
-            selection_audio.build_selection_chart_for_onsets(
-                norm_specs[orig_idx][0],
-                audio_path=(
-                    audio_paths[orig_idx] if audio_paths is not None else audio_path
+    group_map: dict[tuple[tuple[str, Any], ...], list[int]] = {}
+    for orig_idx in non_empty_indices:
+        rd = per_chart_decoding[orig_idx] if per_chart_decoding is not None else None
+        gkey = tuple(sorted((rd or {}).items()))
+        group_map.setdefault(gkey, []).append(orig_idx)
+    for gkey, group_indices in group_map.items():
+        ovr = dict(gkey)
+        for start in range(0, len(group_indices), eff_chunk_size):
+            chunk_indices = group_indices[start : start + eff_chunk_size]
+            charts = [
+                selection_audio.build_selection_chart_for_onsets(
+                    norm_specs[orig_idx][0],
+                    audio_path=(
+                        audio_paths[orig_idx] if audio_paths is not None else audio_path
+                    ),
+                    bpm=bpm_per_idx[orig_idx],
+                    beat_grid=grid_per_idx[orig_idx],
+                    difficulty=norm_specs[orig_idx][1],
+                    meter=norm_specs[orig_idx][2],
+                    target_density=norm_specs[orig_idx][3],
+                    song_audio=(
+                        preloaded_audios[orig_idx].song_audio
+                        if preloaded_audios is not None
+                        else loaded.song_audio
+                    ),
+                )
+                for orig_idx in chunk_indices
+            ]
+            codes_list = selection_eval.generate_charts_autoregressive_batched(
+                sel_model,
+                charts,
+                sel_exp,
+                device=sel_dev,
+                batch_size=len(charts),
+                greedy=bool(ovr.get("greedy", selection_greedy)),
+                temperature=float(ovr.get("temperature", selection_temperature)),
+                top_p=float(ovr.get("top_p", selection_top_p)),
+                kind_preserving_top_p=bool(
+                    ovr.get("kind_preserving_top_p", selection_kind_preserving_top_p)
                 ),
-                bpm=bpm_per_idx[orig_idx],
-                beat_grid=grid_per_idx[orig_idx],
-                difficulty=norm_specs[orig_idx][1],
-                meter=norm_specs[orig_idx][2],
-                target_density=norm_specs[orig_idx][3],
-                song_audio=(
-                    preloaded_audios[orig_idx].song_audio
-                    if preloaded_audios is not None
-                    else loaded.song_audio
+                hold_start_bias=float(ovr.get("hold_start_bias", selection_hold_bias)),
+                enforce_validity=True,
+                repetition_penalty_base=float(
+                    ovr.get("repetition_penalty_base", selection_rep_penalty)
                 ),
+                crossover_penalty=float(
+                    ovr.get("crossover_penalty", selection_crossover_penalty)
+                ),
+                doublestep_penalty=float(
+                    ovr.get("doublestep_penalty", selection_doublestep_penalty)
+                ),
+                note_kind_rate_control=bool(
+                    ovr.get("note_kind_rate_control", selection_rate_control)
+                ),
+                precision=eff_precision,
+                seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
             )
-            for orig_idx in chunk_indices
-        ]
-        codes_list = selection_eval.generate_charts_autoregressive_batched(
-            sel_model,
-            charts,
-            sel_exp,
-            device=sel_dev,
-            batch_size=len(charts),
-            greedy=selection_greedy,
-            temperature=selection_temperature,
-            top_p=selection_top_p,
-            kind_preserving_top_p=selection_kind_preserving_top_p,
-            hold_start_bias=selection_hold_bias,
-            enforce_validity=True,
-            repetition_penalty_base=selection_rep_penalty,
-            crossover_penalty=selection_crossover_penalty,
-            doublestep_penalty=selection_doublestep_penalty,
-            note_kind_rate_control=selection_rate_control,
-            precision=eff_precision,
-            seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
-        )
-        for k, orig_idx in enumerate(chunk_indices):
-            results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
-                charts[k].times_sec, codes_list[k]
-            )
+            for k, orig_idx in enumerate(chunk_indices):
+                results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
+                    charts[k].times_sec, codes_list[k]
+                )
     return results
 
 
