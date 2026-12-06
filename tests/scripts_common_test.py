@@ -70,6 +70,24 @@ class ScriptsCommonTest(unittest.TestCase):
         )
         self.assertIsNone(_common.resolve_burn_hourly_metric({}, {}, "eq_per_hr", "eq"))
 
+    def test_hoisted_script_modules_expose_all_contracts(self) -> None:
+        from stepcovnet import e2e_eval_cli
+        from stepcovnet.generator import ui_runner
+        from stepcovnet.itgpt import soup
+        from stepcovnet.selection import scoreboard, teacher_bundle_io, teacher_cache
+
+        for mod in (
+            e2e_eval_cli,
+            ui_runner,
+            soup,
+            scoreboard,
+            teacher_bundle_io,
+            teacher_cache,
+        ):
+            self.assertTrue(all(not sym.startswith("_") for sym in mod.__all__))
+            for sym in mod.__all__:
+                self.assertTrue(hasattr(mod, sym), msg=f"{mod.__name__}.{sym}")
+
 
 if __name__ == "__main__":
     unittest.main()

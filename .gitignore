@@ -188,8 +188,13 @@ configs/**
 
 # scripts/: ignore by default; only portable entrypoints are tracked (add ! when checking in a new script).
 scripts/*
+!scripts/_agent_eval_backends.py
+!scripts/_agent_eval_scoring.py
+!scripts/_agent_eval_validation.py
 !scripts/_common.py
 !scripts/_feature_extract.py
+!scripts/_github_ci_report.py
+!scripts/_visualize_arrow_plots.py
 !scripts/build_generate_ui_binary.py
 !scripts/check_chart_validity.py
 !scripts/check_github_ci.py

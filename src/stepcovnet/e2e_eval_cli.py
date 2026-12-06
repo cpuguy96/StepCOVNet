@@ -1,0 +1,422 @@
+"""CLI argument parser, validation, fingerprinting, and reporting for E2E eval."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import pathlib
+from typing import Any
+
+from stepcovnet import beat_tracking, e2e_eval
+from stepcovnet.dataset_prep import training_index
+from stepcovnet.selection import evaluation as selection_eval
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build CLI argument parser for end-to-end chart generation evaluation."""
+    parser = argparse.ArgumentParser(
+        description="End-to-end StepCOVNet chart generation benchmark and attribution.",
+    )
+    parser.add_argument(
+        "--training_index_paths",
+        nargs="+",
+        required=True,
+        help="One or more training_index*.json manifests to evaluate.",
+    )
+    parser.add_argument(
+        "--split",
+        choices=(training_index.SPLIT_TRAIN, training_index.SPLIT_VAL),
+        default=training_index.SPLIT_VAL,
+        help="Manifest split to evaluate (default: val).",
+    )
+    parser.add_argument(
+        "--exclude_normalized_ids",
+        nargs="*",
+        default=[],
+        help="Normalized song IDs to exclude (space- or comma-separated).",
+    )
+    parser.add_argument(
+        "--exclude_bundles",
+        nargs="*",
+        default=[],
+        help="Bundle directory names to exclude (space- or comma-separated).",
+    )
+    parser.add_argument(
+        "--exclude_difficulties",
+        nargs="*",
+        default=[],
+        help="Lowercase difficulty names to exclude (space- or comma-separated).",
+    )
+    parser.add_argument(
+        "--max_songs",
+        type=int,
+        default=0,
+        help="Optional deterministic limit on number of sorted songs (0 = all).",
+    )
+    parser.add_argument(
+        "--difficulties",
+        nargs="*",
+        default=None,
+        help="Optional lowercase difficulty names to evaluate (default: all).",
+    )
+    parser.add_argument(
+        "--modes",
+        nargs="+",
+        choices=list(e2e_eval.VALID_E2E_MODES),
+        default=list(e2e_eval.DEFAULT_E2E_MODES),
+        help="Evaluation modes for stage-blame attribution.",
+    )
+    parser.add_argument(
+        "--cache_dir",
+        type=str,
+        default="",
+        help="Optional directory caching beat grids and Stage-1 onset predictions.",
+    )
+    parser.add_argument(
+        "--run_name",
+        type=str,
+        default="",
+        help="Optional run identifier recorded in the JSON report.",
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default="",
+        help="Optional output path to save the full JSON evaluation report.",
+    )
+    parser.add_argument(
+        "--onset_model_path",
+        type=str,
+        default=None,
+        help="Path to a Stage-1 ITGPT placement checkpoint (.pt).",
+    )
+    parser.add_argument(
+        "--onset_model_paths",
+        nargs="+",
+        type=str,
+        default=None,
+        help="Two or more Stage-1 ITGPT placement checkpoints to ensemble.",
+    )
+    parser.add_argument(
+        "--onset_weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help="Optional non-negative ensemble weights matching --onset_model_paths.",
+    )
+    parser.add_argument(
+        "--arrow_model_path",
+        type=str,
+        default=None,
+        help="Path to a Stage-2 selection checkpoint (.pt).",
+    )
+    parser.add_argument(
+        "--arrow_model_paths",
+        nargs="+",
+        type=str,
+        default=None,
+        help="Two or more Stage-2 selection checkpoints to ensemble.",
+    )
+    parser.add_argument(
+        "--arrow_weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help="Optional positive ensemble weights matching --arrow_model_paths.",
+    )
+    parser.add_argument(
+        "--arrow_blend_mode",
+        type=str,
+        choices=list(selection_eval.VALID_ENSEMBLE_BLEND_MODES),
+        default="probs",
+        help="Blend mode for --arrow_model_paths ('probs' or 'logits').",
+    )
+    parser.add_argument(
+        "--arrow_meta_stacker_path",
+        type=str,
+        default=None,
+        help="Optional CausalEnsembleMetaStacker checkpoint (.pt) for --arrow_model_paths.",
+    )
+    parser.add_argument(
+        "--beat_tracker",
+        type=str,
+        choices=list(beat_tracking.VALID_TRACKERS),
+        default=beat_tracking.TRACKER_AUTO,
+        help="Beat tracker backend ('auto', 'beat_this', 'librosa').",
+    )
+    parser.add_argument(
+        "--snap_beats",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Snap tracked beats to audio attack transients (default: enabled).",
+    )
+    parser.add_argument(
+        "--mert_cache",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Reuse SHA-256 cached SSL audio features (default: enabled).",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.5,
+        help="Stage-1 onset probability threshold (default: 0.5).",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="auto",
+        help="Target compute device ('auto', 'cuda', 'mps', 'cpu').",
+    )
+    parser.add_argument(
+        "--selection_greedy",
+        action="store_true",
+        default=False,
+        help="Use greedy argmax decoding for Stage-2 selection checkpoints.",
+    )
+    parser.add_argument(
+        "--selection_temperature",
+        type=float,
+        default=1.0,
+        help="Sampling temperature for Stage-2 selection models.",
+    )
+    parser.add_argument(
+        "--selection_top_p",
+        type=float,
+        default=0.95,
+        help="Nucleus sampling top-p for Stage-2 selection models.",
+    )
+    parser.add_argument(
+        "--selection_kind_preserving_top_p",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Preserve note-kind marginals before within-kind top-p truncation.",
+    )
+    parser.add_argument(
+        "--selection_hold_bias",
+        type=float,
+        default=0.0,
+        help="Additive logit bias on legal hold-start classes during Stage-2 decoding.",
+    )
+    parser.add_argument(
+        "--selection_rep_penalty",
+        type=float,
+        default=1.07,
+        help="N-gram repetition penalty base for Stage-2 selection (1.0 disables).",
+    )
+    parser.add_argument(
+        "--selection_rate_control",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Apply bounded difficulty-conditioned hold/jump rate control.",
+    )
+    parser.add_argument(
+        "--selection_crossover_penalty",
+        type=float,
+        default=1.0,
+        help="Additive logit penalty on crossover-completing single steps.",
+    )
+    parser.add_argument(
+        "--selection_doublestep_penalty",
+        type=float,
+        default=3.0,
+        help=(
+            "Additive logit penalty on hold-coincident doublestep single steps "
+            "(default 3.0; 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_precision",
+        choices=("auto", "fp16", "bf16", "fp32"),
+        default="auto",
+        help="Inference autocast precision for Stage-2 selection (default: auto).",
+    )
+    parser.add_argument(
+        "--compile_selection_step",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable static-bucket compiled stepping during Stage-2 decoding.",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed for Stage-2 selection decoding.",
+    )
+    parser.add_argument(
+        "--seeds",
+        nargs="+",
+        type=int,
+        default=None,
+        help="Optional list of random seeds averaged per chart (overrides --seed).",
+    )
+    parser.add_argument(
+        "--check_silence_fp",
+        action="store_true",
+        default=False,
+        help="Run Stage-1 synthetic silence false-positive check and gate on 0 predictions.",
+    )
+    parser.add_argument(
+        "--sweep_config",
+        type=str,
+        default="",
+        help="Optional JSON file listing candidate decoding override dicts to sweep in memory.",
+    )
+    parser.add_argument(
+        "--progress",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Stream per-song phase, timing, graph, and VRAM telemetry live during evaluation.",
+    )
+    parser.add_argument(
+        "--max_sec_per_song",
+        type=float,
+        default=0.0,
+        help="Optional fail-fast abort threshold in seconds for warm Stage-2 songs (0 disables).",
+    )
+    parser.add_argument(
+        "--stage2_batch_size",
+        type=int,
+        default=0,
+        help="Stage-2 max batch size (0 = auto B=32 on >=7.5 GiB CUDA for L=1024, B=16 for L>=2048).",
+    )
+    return parser
+
+
+def compute_onset_fingerprint(
+    *,
+    onset_paths: list[str],
+    onset_weights: list[float] | None,
+    threshold: float,
+    beat_tracker: str,
+    snap_beats: bool,
+) -> str:
+    """Build a stable cache fingerprint for Stage-1 onset model + grid config."""
+    resolved = []
+    for p in onset_paths:
+        path = pathlib.Path(p)
+        stat_tag = (
+            f"{path.stat().st_mtime_ns}:{path.stat().st_size}"
+            if path.is_file()
+            else "missing"
+        )
+        resolved.append(f"{path.as_posix()}@{stat_tag}")
+    payload = {
+        "onset_paths": resolved,
+        "onset_weights": [float(w) for w in onset_weights] if onset_weights else [],
+        "threshold": float(threshold),
+        "beat_tracker": str(beat_tracker),
+        "snap_beats": bool(snap_beats),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+
+
+def validate_cli_args(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Validate mutually exclusive CLI model arguments."""
+    if args.onset_model_paths and args.onset_model_path:
+        parser.error("Pass either --onset_model_path or --onset_model_paths, not both.")
+    if args.onset_weights and not args.onset_model_paths:
+        parser.error("--onset_weights requires --onset_model_paths.")
+    if args.arrow_model_paths and args.arrow_model_path:
+        parser.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
+    if args.arrow_meta_stacker_path and not args.arrow_model_paths:
+        parser.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
+
+
+def print_summary(report: dict[str, Any]) -> None:
+    """Print a concise summary of E2E scores, guardrails, and stage attribution."""
+    print(
+        f"E2E Eval ({report.get('run_name') or 'unnamed'}): "
+        f"{report['n_songs']} songs / {report['n_charts']} charts"
+    )
+    for mode, summary in report["modes"].items():
+        guard = (
+            "PASS"
+            if summary["guardrails_pass"]
+            else f"FAIL({','.join(summary['guardrail_failures'])})"
+        )
+        print(
+            f"  [{mode}] e2e_score={summary['e2e_score']:.4f} "
+            f"evF1@20={summary['ev_f1_20ms']:.4f} "
+            f"evF1@50={summary['ev_f1_50ms']:.4f} "
+            f"KindAcc={summary['matched_note_kind_acc']:.4f} "
+            f"K4Acc={summary['matched_k4_arrow_acc']:.4f} "
+            f"ArrowJSD={summary['arrow_dist_match']:.4f} "
+            f"Style={summary['style_match']:.4f} "
+            f"Dens={summary['density_ratio']:.3f} "
+            f"Viol={summary['n_violations']} "
+            f"SMCol={summary.get('sm_tick_collisions', 0)} "
+            f"Mono={summary['pack_monotonicity_rate']:.3f} "
+            f"{summary['sec_per_song']:.2f}s/song [{guard}]"
+        )
+    attr = report.get("attribution", {})
+    print(
+        f"  Attribution ({attr.get('attribution_scope', 'unknown')}): "
+        f"primary_bottleneck={attr.get('primary_bottleneck')} -> "
+        f"{attr.get('recommended_action')}"
+    )
+    perf = report.get("perf_profile", {})
+    if perf:
+        print(
+            f"  Perf ({perf.get('status', 'PASS')}): "
+            f"total={perf.get('total_eval_s', 0.0):.2f}s "
+            f"(audio={perf.get('audio_load_s', 0.0):.2f}s, "
+            f"beat={perf.get('beat_track_s', 0.0):.2f}s, "
+            f"s1={perf.get('stage1_s', 0.0):.2f}s, "
+            f"s2={perf.get('stage2_s', 0.0):.2f}s, "
+            f"score={perf.get('scoring_s', 0.0):.2f}s, "
+            f"cache_hit={perf.get('cache_hit_pct', 0.0):.1f}%)"
+        )
+        for warn in perf.get("warnings", []):
+            print(f"  {warn}")
+    sil = report.get("silence_grounding", {})
+    if sil.get("checked"):
+        print(
+            f"  Silence grounding: n_pred={sil.get('silence_n_pred', 0)} "
+            f"({'PASS' if sil.get('passed') else 'FAIL'})"
+        )
+    e2e_mode = report["modes"].get("e2e")
+    if e2e_mode and e2e_mode.get("worst_songs"):
+        worst_fmt = ", ".join(
+            f"{w['song_key']} (evF1={w['ev_f1_20ms']:.3f}, Kind={w['matched_note_kind_acc']:.3f})"
+            for w in e2e_mode["worst_songs"]
+        )
+        print(f"  Worst songs (e2e): {worst_fmt}")
+
+
+def load_sweep_configs(
+    sweep_path: str, base_cfg: e2e_eval.E2eDecodingConfig
+) -> list[e2e_eval.E2eDecodingConfig]:
+    """Load candidate decoding override dicts from ``sweep_path``."""
+    raw = json.loads(pathlib.Path(sweep_path).read_text(encoding="utf-8"))
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(
+            "--sweep_config must point to a non-empty JSON list of objects"
+        )
+    valid_fields = {f.name for f in base_cfg.__dataclass_fields__.values()}
+    configs: list[e2e_eval.E2eDecodingConfig] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("Each entry in --sweep_config must be a JSON object")
+        overrides = {k: v for k, v in item.items() if k in valid_fields}
+        unknown = set(item.keys()) - valid_fields
+        if unknown:
+            raise ValueError(
+                f"Unknown decoding config field(s) in sweep: {sorted(unknown)}"
+            )
+        configs.append(e2e_eval.E2eDecodingConfig(**{**base_cfg.__dict__, **overrides}))
+    return configs
+
+
+__all__ = [
+    "build_parser",
+    "compute_onset_fingerprint",
+    "load_sweep_configs",
+    "print_summary",
+    "validate_cli_args",
+]

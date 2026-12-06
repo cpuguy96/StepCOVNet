@@ -21,10 +21,17 @@ from tkinter import filedialog, messagebox
 
 from stepcovnet import (
     audio_metadata,
-    beat_tracking,
-    generator,
-    pretrained,
 )
+from stepcovnet import (
+    beat_tracking as beat_tracking,
+)
+from stepcovnet import (
+    generator as generator,
+)
+from stepcovnet import (
+    pretrained as pretrained,
+)
+from stepcovnet.generator import ui_runner
 
 AUDIO_TYPES = [
     ("Audio files", "*.mp3 *.wav *.ogg *.flac"),
@@ -40,96 +47,8 @@ TXT_TYPES = [
     ("All files", "*.*"),
 ]
 
-
-def _validate_inputs(
-    audio_path: str,
-    song_title: str,
-    bpm_str: str,
-    onset_path: str,
-    arrow_path: str,
-    output_path: str,
-) -> tuple[bool, str | tuple[str, str, int | None, str | None, str | None, str]]:
-    """Validate UI inputs. Returns (False, error_message) or (True, (audio_path, song_title, bpm, onset_path, arrow_path, output_path)). bpm/onset_path/arrow_path are None when left blank."""
-    audio_path = audio_path.strip()
-    song_title = song_title.strip()
-    bpm_str = bpm_str.strip()
-    onset_path = onset_path.strip()
-    arrow_path = arrow_path.strip()
-    output_path = output_path.strip()
-
-    if not audio_path:
-        return (False, "Please select an audio file.")
-    if not song_title:
-        return (False, "Please enter a song title.")
-    if not bpm_str:
-        bpm_val = None
-    else:
-        try:
-            bpm_val = int(bpm_str)
-        except ValueError:
-            return (False, "BPM must be an integer.")
-        if bpm_val < 1 or bpm_val > 9999:
-            return (False, "BPM must be between 1 and 9999.")
-    if not output_path:
-        return (False, "Please choose an output file.")
-    return (
-        True,
-        (
-            audio_path,
-            song_title,
-            bpm_val,
-            onset_path if onset_path else None,
-            arrow_path if arrow_path else None,
-            output_path,
-        ),
-    )
-
-
-def _validate_advanced_options(
-    beat_tracker: str,
-    target_density_str: str,
-    threshold_str: str,
-) -> tuple[bool, str | tuple[str, float, float]]:
-    """Validate beat tracker, ITGPT target density, and onset threshold inputs.
-
-    Args:
-        beat_tracker: Beat tracker backend name.
-        target_density_str: Target average steps per beat string (blank -> 2.0).
-        threshold_str: Onset probability threshold string (blank -> 0.5).
-
-    Returns:
-        ``(False, error_message)`` or ``(True, (beat_tracker, target_density, threshold))``.
-    """
-    tracker = beat_tracker.strip() or beat_tracking.TRACKER_AUTO
-    if tracker not in beat_tracking.VALID_TRACKERS:
-        return (
-            False,
-            f"Beat tracker must be one of {', '.join(beat_tracking.VALID_TRACKERS)}.",
-        )
-
-    density_s = target_density_str.strip()
-    if not density_s:
-        target_density = 2.0
-    else:
-        try:
-            target_density = float(density_s)
-        except ValueError:
-            return (False, "Target density must be a positive number.")
-        if not (target_density > 0.0 and target_density <= 32.0):
-            return (False, "Target density must be greater than 0 and at most 32.")
-
-    thr_s = threshold_str.strip()
-    if not thr_s:
-        threshold = 0.5
-    else:
-        try:
-            threshold = float(thr_s)
-        except ValueError:
-            return (False, "Onset threshold must be a number between 0 and 1.")
-        if not (0.0 < threshold < 1.0):
-            return (False, "Onset threshold must be strictly between 0 and 1.")
-
-    return (True, (tracker, target_density, threshold))
+_validate_inputs = ui_runner.validate_inputs
+_validate_advanced_options = ui_runner.validate_advanced_options
 
 
 def _run_generation(
@@ -149,46 +68,26 @@ def _run_generation(
     all_difficulties: bool = False,
     export_song_folder: bool = False,
 ) -> None:
-    """Load models, run generator, write output. Puts (True, output_path) or (False, error_msg) into result_queue."""
-    try:
-        onset_path = pretrained.resolve_onset_model_path(onset_model_path)
-        arrow_path = pretrained.resolve_arrow_model_path(arrow_model_path)
-        onset_model = beat_tracking.load_onset_model_auto(onset_path)
-        arrow_model = generator.load_arrow_model_auto(arrow_path)
-        output_data = generator.generate_output_data(
-            audio_path=audio_path,
-            song_title=song_title,
-            bpm=bpm,
-            onset_model=onset_model,
-            arrow_model=arrow_model,
-            use_post_processing=use_post_processing,
-            beat_tracker=beat_tracker,
-            snap_beats=snap_beats,
-            target_density=target_density,
-            threshold=threshold,
-            all_difficulties=all_difficulties,
-        )
-        out_path = pathlib.Path(output_path)
-        if export_song_folder:
-            base_dir = out_path.parent if out_path.suffix else out_path
-            exported = generator.export_stepmania_song_folder(
-                output_data,
-                audio_path=audio_path,
-                output_dir=base_dir,
-            )
-            result_queue.put(("generation", True, str(exported.song_dir)))
-        else:
-            if out_path.suffix.lower() == ".sm":
-                content = output_data.generate_sm_output(
-                    music_filename=pathlib.Path(audio_path).name
-                )
-            else:
-                content = output_data.generate_txt_output()
-            with out_path.open("w", encoding="utf-8") as f:
-                f.write(content)
-            result_queue.put(("generation", True, output_path))
-    except Exception as e:  # noqa: BLE001
-        result_queue.put(("generation", False, str(e)))
+    """Load models, run generator, write output onto ``result_queue``."""
+    ui_runner.run_generation(
+        audio_path,
+        song_title,
+        bpm,
+        onset_model_path,
+        arrow_model_path,
+        output_path,
+        use_post_processing,
+        result_queue,
+        beat_tracker=beat_tracker,
+        snap_beats=snap_beats,
+        target_density=target_density,
+        threshold=threshold,
+        all_difficulties=all_difficulties,
+        export_song_folder=export_song_folder,
+        pretrained_mod=pretrained,
+        beat_tracking_mod=beat_tracking,
+        generator_mod=generator,
+    )
 
 
 class _GeneratorApp:
