@@ -1,5 +1,3 @@
-"""Motif v1/v2 accent integration tests across DDC, DDCL, and ITGPT."""
-
 from __future__ import annotations
 
 import dataclasses

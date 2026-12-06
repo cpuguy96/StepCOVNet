@@ -1,5 +1,3 @@
-"""Integration tests for PR #12 Stage-B: gla_hybrid, K4EquivariantHead, and Wave-5 configs."""
-
 from __future__ import annotations
 
 import dataclasses

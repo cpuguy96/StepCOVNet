@@ -1,5 +1,3 @@
-"""Tests for pure NumPy/PyTorch ITGPT dataset helpers."""
-
 from __future__ import annotations
 
 import sys

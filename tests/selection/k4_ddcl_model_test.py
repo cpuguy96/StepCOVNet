@@ -1,5 +1,3 @@
-"""Public-API tests for ``stepcovnet.selection.k4_ddcl_model``."""
-
 from __future__ import annotations
 
 import pytest

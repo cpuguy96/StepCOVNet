@@ -1,5 +1,3 @@
-"""Unit tests for PR #17-#20 calibrated HGB/MLP routers and hierarchical family routing."""
-
 from __future__ import annotations
 
 import functools

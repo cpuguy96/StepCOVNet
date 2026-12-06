@@ -1,5 +1,3 @@
-"""Canonical PyTorch DDCL placement model tests via ``stepcovnet.ddcl.models``."""
-
 from __future__ import annotations
 
 import torch

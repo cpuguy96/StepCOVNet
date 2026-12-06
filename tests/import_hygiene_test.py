@@ -1,5 +1,3 @@
-"""AST guards banning redundant import aliases, script imports in tests, and sys.path hacks."""
-
 from __future__ import annotations
 
 import ast

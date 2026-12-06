@@ -1,5 +1,3 @@
-"""Tests for ITGPT trainer hold warmstart, fp16 multichart, and stage1 compile parity."""
-
 from __future__ import annotations
 
 import contextlib

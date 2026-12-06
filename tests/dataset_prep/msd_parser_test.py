@@ -1,5 +1,3 @@
-"""Mirrored fast unit tests for ``stepcovnet.dataset_prep.msd_parser``."""
-
 from __future__ import annotations
 
 import fractions

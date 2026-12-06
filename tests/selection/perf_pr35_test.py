@@ -1,5 +1,3 @@
-"""Tests for PR #35: eval m=0 reuse, exact-K4 TTA deduplication, and eager freerun."""
-
 from __future__ import annotations
 
 import contextlib

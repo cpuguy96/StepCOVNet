@@ -1,5 +1,3 @@
-"""Pipeline, superbatch, and performance telemetry tests for stepcovnet.e2e_eval."""
-
 import pathlib
 import tempfile
 import time

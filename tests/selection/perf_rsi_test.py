@@ -1,5 +1,3 @@
-"""Tests for PR #18-#22: RSI telemetry, fuse_rdrop_batch DDCL parity, TPU cadence."""
-
 from __future__ import annotations
 
 import contextlib

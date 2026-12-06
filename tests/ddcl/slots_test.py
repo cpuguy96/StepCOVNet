@@ -1,5 +1,3 @@
-"""Tests for DDCL 48-slot PRE (`omalley2025ddcl`)."""
-
 from __future__ import annotations
 
 import unittest

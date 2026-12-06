@@ -1,5 +1,3 @@
-"""Public-API tests for ``stepcovnet.beat_this_layers``."""
-
 from __future__ import annotations
 
 import torch

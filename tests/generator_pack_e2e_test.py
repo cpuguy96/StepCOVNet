@@ -1,5 +1,3 @@
-"""Three-family Motif v2 ensemble Stage-2 generation E2E test."""
-
 import pathlib
 import tempfile
 import unittest

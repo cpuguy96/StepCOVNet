@@ -1,5 +1,3 @@
-"""Tests for ITGPT bucket-first prediction, beat vocab HMM decode, and self-cond refinement."""
-
 from __future__ import annotations
 
 import dataclasses

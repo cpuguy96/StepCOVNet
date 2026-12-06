@@ -1,5 +1,3 @@
-"""Tier-D speedup and meta-router integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

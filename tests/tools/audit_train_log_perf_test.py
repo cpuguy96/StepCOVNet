@@ -1,5 +1,3 @@
-"""Unit tests for ``scripts/audit_train_log_perf.py`` perf-warning and regression gates."""
-
 from __future__ import annotations
 
 import contextlib

@@ -1,5 +1,3 @@
-"""Tests for aligned normalized names under a preprocess output tree."""
-
 from __future__ import annotations
 
 import json

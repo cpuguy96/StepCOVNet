@@ -1,5 +1,3 @@
-"""Tests for PR #34: compile_mode, live perf warnings, and compiled eval reuse."""
-
 from __future__ import annotations
 
 import contextlib

@@ -1,5 +1,3 @@
-"""Public-API tests for ``stepcovnet.selection.evaluation.ensemble_runners``."""
-
 from __future__ import annotations
 
 import numpy as np

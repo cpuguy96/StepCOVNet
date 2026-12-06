@@ -1,5 +1,3 @@
-"""Tests for DDC Hamming-peak snap onto ``M-slot48``."""
-
 from __future__ import annotations
 
 import unittest

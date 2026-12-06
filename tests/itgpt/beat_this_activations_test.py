@@ -1,5 +1,3 @@
-"""Unit tests for optional 50 Hz Beat This! frame activation inputs."""
-
 from __future__ import annotations
 
 import pathlib

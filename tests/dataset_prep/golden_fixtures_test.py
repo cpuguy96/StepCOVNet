@@ -1,5 +1,3 @@
-"""Golden fixture integration tests for dataset_prep (P6)."""
-
 from __future__ import annotations
 
 import contextlib

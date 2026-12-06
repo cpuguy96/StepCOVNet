@@ -1,5 +1,3 @@
-"""Unit tests for PR #36: K4-DDCL-Attn causal RoPE self-attn & Wave-15 config."""
-
 from __future__ import annotations
 
 import dataclasses

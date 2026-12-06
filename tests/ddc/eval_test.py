@@ -1,5 +1,3 @@
-"""Tests for DDC placement eval (`M-ddc-20ms`, PyTorch)."""
-
 from __future__ import annotations
 
 import unittest

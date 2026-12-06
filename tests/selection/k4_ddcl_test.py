@@ -1,5 +1,3 @@
-"""Unit & integration tests for PR #33: k4_ddcl 7th orthogonal family."""
-
 from __future__ import annotations
 
 import dataclasses

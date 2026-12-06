@@ -1,5 +1,3 @@
-"""Tests for ITGPT threaded prefetch and TPU eval batch bucketing."""
-
 from __future__ import annotations
 
 import contextlib

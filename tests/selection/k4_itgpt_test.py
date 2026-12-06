@@ -1,5 +1,3 @@
-"""Unit tests for PR #27: k4_itgpt 6th family, Wave-10 configs, and routing."""
-
 from __future__ import annotations
 
 import dataclasses

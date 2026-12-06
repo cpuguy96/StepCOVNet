@@ -1,5 +1,3 @@
-"""Tests for multi-scale, BiGLA, DeltaNet Conformer, and MaskGIT arch family variants."""
-
 from __future__ import annotations
 
 import unittest

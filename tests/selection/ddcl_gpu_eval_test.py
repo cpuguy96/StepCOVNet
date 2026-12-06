@@ -1,5 +1,3 @@
-"""Unit tests for PR #41 GPU-side unfold DDCL validation and dual-EMA parity."""
-
 from __future__ import annotations
 
 import functools

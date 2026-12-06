@@ -1,5 +1,3 @@
-"""Batched freerun and inference parity integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

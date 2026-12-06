@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.simfile_adapter."""
-
 import pathlib
 import tempfile
 import unittest

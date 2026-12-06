@@ -1,5 +1,3 @@
-"""Tests for chunked parallel WY Gated DeltaNet and zero-grounding invariants."""
-
 from __future__ import annotations
 
 import pytest

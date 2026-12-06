@@ -1,5 +1,3 @@
-"""Canonical PyTorch DDCL checkpoint save/load tests via ``stepcovnet.ddcl.trainers``."""
-
 from __future__ import annotations
 
 import pathlib

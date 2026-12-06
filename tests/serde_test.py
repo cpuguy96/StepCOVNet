@@ -1,5 +1,3 @@
-"""Unit tests for shared configuration serialization and validation helpers."""
-
 from __future__ import annotations
 
 import dataclasses

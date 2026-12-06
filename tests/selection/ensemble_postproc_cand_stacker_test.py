@@ -1,5 +1,3 @@
-"""Unit tests for ensemble meta-router calibration, candidate v3 stacker, and song calibration."""
-
 from __future__ import annotations
 
 import functools

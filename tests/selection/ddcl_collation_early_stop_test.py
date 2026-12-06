@@ -1,5 +1,3 @@
-"""DDCL eval collation speedups and early-stopping patience integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

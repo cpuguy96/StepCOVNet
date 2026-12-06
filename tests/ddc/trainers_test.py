@@ -1,5 +1,3 @@
-"""Tests for PyTorch DDC placement trainers."""
-
 from __future__ import annotations
 
 import json

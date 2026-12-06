@@ -1,5 +1,3 @@
-"""Unit tests for k4_gla Wave 8 configs, chunk32 cross attention, and R-Drop parity."""
-
 from __future__ import annotations
 
 import dataclasses

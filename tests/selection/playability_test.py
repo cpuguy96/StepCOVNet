@@ -1,5 +1,3 @@
-"""Unit tests for StepCOVNet selection playability metrics, hold guards, and top-p decoding."""
-
 from __future__ import annotations
 
 import importlib.util

@@ -1,5 +1,3 @@
-"""Tests for Moonshot #8/#9 transient sidecar, multi-lag novelty, and Stage-1 wiring."""
-
 from __future__ import annotations
 
 import dataclasses

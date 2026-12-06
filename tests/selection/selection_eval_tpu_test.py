@@ -1,5 +1,3 @@
-"""Selection ensemble evaluation, padded eval window, and TPU static shape tests."""
-
 from __future__ import annotations
 
 import json

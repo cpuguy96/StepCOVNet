@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.beat_tracking.inference."""
-
 from __future__ import annotations
 
 import unittest

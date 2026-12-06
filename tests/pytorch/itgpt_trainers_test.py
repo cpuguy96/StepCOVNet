@@ -1,5 +1,3 @@
-"""Tests for PyTorch ITGPT trainers, evaluation, and CLI entrypoints."""
-
 from __future__ import annotations
 
 import json

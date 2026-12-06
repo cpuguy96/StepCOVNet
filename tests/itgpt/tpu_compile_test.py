@@ -1,5 +1,3 @@
-"""Tests for Moonshot #11b full-step TPU/XLA compilation and fullgraph loss parity."""
-
 from __future__ import annotations
 
 import contextlib

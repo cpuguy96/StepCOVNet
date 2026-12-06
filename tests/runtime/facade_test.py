@@ -1,5 +1,3 @@
-"""Tests for ``stepcovnet.runtime.facade`` and ``runtime.should_tpu_sync_step``."""
-
 from __future__ import annotations
 
 import types

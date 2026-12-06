@@ -1,5 +1,3 @@
-"""Tests for ITGPT M-slot48 evaluation, audio grounding, and decoding metrics."""
-
 from __future__ import annotations
 
 import dataclasses

@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.generator.selection_audio."""
-
 from __future__ import annotations
 
 import unittest

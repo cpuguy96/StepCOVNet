@@ -1,5 +1,3 @@
-"""Selection EMA decay and step-0 Klein-4 TTA integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

@@ -1,5 +1,3 @@
-"""Full-song causal memory head integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

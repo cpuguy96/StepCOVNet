@@ -1,5 +1,3 @@
-"""DDC step-window MERT encoder and DDCL prewarming integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

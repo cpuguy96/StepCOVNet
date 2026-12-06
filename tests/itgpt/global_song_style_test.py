@@ -1,5 +1,3 @@
-"""Tests for Moonshot #14C: 2-Pass Whole-Song Global Style & Subdivision Conditioning."""
-
 from __future__ import annotations
 
 import contextlib

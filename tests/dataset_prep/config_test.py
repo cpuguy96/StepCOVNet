@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.config."""
-
 import json
 import pathlib
 import tempfile

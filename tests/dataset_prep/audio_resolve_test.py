@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.audio_resolve."""
-
 import pathlib
 import tempfile
 import unittest

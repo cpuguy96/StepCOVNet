@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.beat_tracking.lattice."""
-
 from __future__ import annotations
 
 import pathlib

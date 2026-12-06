@@ -1,5 +1,3 @@
-"""Core unit tests for stepcovnet.e2e_eval scoring, attribution, and dataset loading."""
-
 import json
 import pathlib
 import tempfile

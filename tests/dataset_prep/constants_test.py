@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.constants."""
-
 import unittest
 
 from stepcovnet.dataset_prep import constants

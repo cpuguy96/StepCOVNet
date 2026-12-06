@@ -1,5 +1,3 @@
-"""Automated CI guards preventing StepCOVNet living docs from drifting."""
-
 from __future__ import annotations
 
 import ast

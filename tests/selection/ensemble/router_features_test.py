@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.selection.ensemble.router_features."""
-
 from __future__ import annotations
 
 import unittest

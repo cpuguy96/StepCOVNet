@@ -1,5 +1,3 @@
-"""Tests for Moonshot #10 Stage-1 families: Stage1Axial2DNet & Stage1SelectiveSSM."""
-
 from __future__ import annotations
 
 import json

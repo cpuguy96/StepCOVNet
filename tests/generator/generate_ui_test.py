@@ -1,5 +1,3 @@
-"""Unit tests for ``stepcovnet.generator.ui_app`` validation and core workflows."""
-
 import pathlib
 import queue
 import tempfile

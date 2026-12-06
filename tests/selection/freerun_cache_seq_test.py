@@ -1,5 +1,3 @@
-"""Unit tests for PR #38: free-run incremental KV/GLA caching in seq models."""
-
 from __future__ import annotations
 
 import dataclasses

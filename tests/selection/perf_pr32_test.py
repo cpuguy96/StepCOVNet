@@ -1,5 +1,3 @@
-"""Tests for PR #32: eval --compile, train.log perf audit, and dynamo explain."""
-
 from __future__ import annotations
 
 import contextlib

@@ -1,5 +1,3 @@
-"""Tests for DDCL dataset batching, splits, and MERT beat resampling."""
-
 from __future__ import annotations
 
 import dataclasses

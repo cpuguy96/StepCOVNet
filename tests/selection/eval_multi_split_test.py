@@ -1,5 +1,3 @@
-"""Tests for single-pass --corpus_breakdown and --checkpoints dedup in selection.eval."""
-
 from __future__ import annotations
 
 import dataclasses

@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.normalize."""
-
 import pathlib
 import tempfile
 import unittest

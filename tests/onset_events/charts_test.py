@@ -1,5 +1,3 @@
-"""Tests for onset_events.charts."""
-
 import json
 import pathlib
 import tempfile

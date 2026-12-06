@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.training_index (P8)."""
-
 from __future__ import annotations
 
 import contextlib

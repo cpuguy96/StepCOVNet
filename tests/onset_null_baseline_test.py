@@ -1,5 +1,3 @@
-"""Tests for audio-blind null baselines on onset timing metrics."""
-
 from __future__ import annotations
 
 import unittest

@@ -1,5 +1,3 @@
-"""Unit tests for shared Stage-1 placement helpers."""
-
 from __future__ import annotations
 
 import pathlib

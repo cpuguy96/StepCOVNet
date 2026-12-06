@@ -1,5 +1,3 @@
-"""Unit tests for ``stepcovnet.generator.ui_app`` callbacks, cache controls, and frozen entrypoint."""
-
 import io
 import os
 import pathlib

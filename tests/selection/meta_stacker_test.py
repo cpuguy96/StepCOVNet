@@ -1,5 +1,3 @@
-"""Unit tests for Stage-2 Causal GRU Meta-Stacker and live inference parity."""
-
 from __future__ import annotations
 
 import pathlib

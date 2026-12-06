@@ -1,5 +1,3 @@
-"""Unit tests for PR #37 strictly causal chart-sequence Top-16 meta-stacker."""
-
 from __future__ import annotations
 
 import contextlib

@@ -1,5 +1,3 @@
-"""Unit tests for ``stepcovnet.selection.soup``."""
-
 from __future__ import annotations
 
 import json

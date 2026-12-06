@@ -1,5 +1,3 @@
-"""Tests for ``scripts/colab_sync.sh reconnect`` and invalid_grant hints."""
-
 from __future__ import annotations
 
 import os

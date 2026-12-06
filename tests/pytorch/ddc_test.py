@@ -1,5 +1,3 @@
-"""Unit tests for the PyTorch DDC C-LSTM placement stack."""
-
 from __future__ import annotations
 
 import pathlib

@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.pack_results."""
-
 import unittest
 
 from stepcovnet.dataset_prep import pack_results

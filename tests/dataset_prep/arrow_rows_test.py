@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.arrow_rows."""
-
 import fractions
 import unittest
 

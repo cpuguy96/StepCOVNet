@@ -1,5 +1,3 @@
-"""Tests for calibrated ITGPT placement losses and Stage-1 KD."""
-
 from __future__ import annotations
 
 import types

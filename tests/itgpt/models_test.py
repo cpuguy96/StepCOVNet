@@ -1,5 +1,3 @@
-"""Tests for PyTorch ITGPT placement model forward, MERT, SpecAugment, and Dice loss."""
-
 from __future__ import annotations
 
 import pathlib

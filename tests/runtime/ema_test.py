@@ -1,5 +1,3 @@
-"""Public-API tests for ``stepcovnet.runtime.ema``."""
-
 from __future__ import annotations
 
 import pytest

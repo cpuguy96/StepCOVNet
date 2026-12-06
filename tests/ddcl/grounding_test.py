@@ -1,5 +1,3 @@
-"""Mirrored fast unit tests for ``stepcovnet.ddcl.grounding``."""
-
 from __future__ import annotations
 
 import unittest

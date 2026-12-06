@@ -1,5 +1,3 @@
-"""Unit tests for PR #12 Stage-A (Chunked GLA + LocalAttn hybrid & K4EquivariantHead)."""
-
 from __future__ import annotations
 
 import unittest

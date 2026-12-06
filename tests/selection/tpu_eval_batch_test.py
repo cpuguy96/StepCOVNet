@@ -1,5 +1,3 @@
-"""Tests for static-shape TPU batched ITGPT sliding-window evaluation (PR #8b)."""
-
 from __future__ import annotations
 
 import pathlib

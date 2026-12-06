@@ -1,5 +1,3 @@
-"""Tests for Wave-6 DDCL Causal Window Memory (`use_causal_song_memory=True`)."""
-
 from __future__ import annotations
 
 import dataclasses

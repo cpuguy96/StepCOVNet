@@ -1,5 +1,3 @@
-"""Unit tests for shared _BaseSeqSelectionModel forward delegation."""
-
 from __future__ import annotations
 
 import dataclasses

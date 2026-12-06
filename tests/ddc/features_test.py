@@ -1,5 +1,3 @@
-"""Tests for DDC PRE features (`donahue2017ddc`)."""
-
 from __future__ import annotations
 
 import pathlib

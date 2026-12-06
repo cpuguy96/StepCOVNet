@@ -1,5 +1,3 @@
-"""Tests for ``stepcovnet.itgpt.evaluation.slices``."""
-
 from __future__ import annotations
 
 import numpy as np

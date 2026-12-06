@@ -1,5 +1,3 @@
-"""Tests for Wave 8/9 structural KDv5 configs and PR #26 dual-EMA parity."""
-
 from __future__ import annotations
 
 import contextlib

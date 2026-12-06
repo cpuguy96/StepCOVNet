@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.e2e_eval.types."""
-
 from __future__ import annotations
 
 import unittest

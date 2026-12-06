@@ -1,5 +1,3 @@
-"""Tests for Beat This! / librosa beat tracking and ITGPT-MERT audio generation."""
-
 from __future__ import annotations
 
 import types

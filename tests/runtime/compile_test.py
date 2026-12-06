@@ -1,5 +1,3 @@
-"""Public-API tests for ``stepcovnet.runtime.compile``."""
-
 from __future__ import annotations
 
 from unittest import mock

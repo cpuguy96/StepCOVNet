@@ -1,5 +1,3 @@
-"""Tests for static cache resets, batched ensembles, doublestep penalty, and VRAM guards."""
-
 from __future__ import annotations
 
 import unittest

@@ -1,5 +1,3 @@
-"""Selection panel-recency causality, lookahead, R-Drop, and marginal aux tests."""
-
 from __future__ import annotations
 
 import dataclasses

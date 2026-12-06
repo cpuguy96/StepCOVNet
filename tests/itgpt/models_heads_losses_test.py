@@ -1,5 +1,3 @@
-"""Tests for ITGPT placement sub-div Dice, BCE, R-Drop KL, song progress, and hold heads."""
-
 from __future__ import annotations
 
 import pathlib

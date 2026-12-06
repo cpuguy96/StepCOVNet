@@ -1,5 +1,3 @@
-"""Unit tests for batched multi-chart teacher logit caching & ensemble CLI parity."""
-
 from __future__ import annotations
 
 import dataclasses

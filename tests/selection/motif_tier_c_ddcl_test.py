@@ -1,5 +1,3 @@
-"""Tier-C DDC/DDCL causality, parity, ensemble, and Motif v3 prev-cont tests."""
-
 from __future__ import annotations
 
 import dataclasses

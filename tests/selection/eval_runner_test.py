@@ -1,5 +1,3 @@
-"""Mirrored fast unit tests for ``stepcovnet.selection.eval_runner``."""
-
 from __future__ import annotations
 
 import pathlib

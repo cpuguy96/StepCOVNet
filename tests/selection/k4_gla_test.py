@@ -1,5 +1,3 @@
-"""Unit & integration tests for PR #19 k4_gla causality, equivariance, AMP, and Wave 7."""
-
 from __future__ import annotations
 
 import dataclasses

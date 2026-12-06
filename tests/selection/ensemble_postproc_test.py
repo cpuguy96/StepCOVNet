@@ -1,5 +1,3 @@
-"""Unit tests for PR #13 ensemble post-processing, kNN cache, and OOF temperature."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Tests for PR #23 & PR #25: MERT attack/sustain prepool, GLA bf16, and R-Drop dedup."""
-
 from __future__ import annotations
 
 import dataclasses

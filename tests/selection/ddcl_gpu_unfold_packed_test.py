@@ -1,5 +1,3 @@
-"""Unit tests for multi-target DDCL unfolding, cross-chart packing, and trainer wiring."""
-
 from __future__ import annotations
 
 import dataclasses

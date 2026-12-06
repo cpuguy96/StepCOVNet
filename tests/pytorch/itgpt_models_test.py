@@ -1,5 +1,3 @@
-"""Tests for PyTorch ITGPT placement model and masked slot loss."""
-
 from __future__ import annotations
 
 import unittest

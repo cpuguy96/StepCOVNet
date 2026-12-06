@@ -1,5 +1,3 @@
-"""Unit tests for PR #28-#30 weighted family features, regime routing, and head blending."""
-
 from __future__ import annotations
 
 import functools

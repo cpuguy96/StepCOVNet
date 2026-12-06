@@ -1,5 +1,3 @@
-"""Tests for UNet-DeltaNet contract, self-conditioning, fullgraph compile, and transition head."""
-
 from __future__ import annotations
 
 import unittest

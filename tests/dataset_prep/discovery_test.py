@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.discovery."""
-
 import json
 import pathlib
 import tempfile

@@ -1,5 +1,3 @@
-"""Unit and integration tests for ``stepcovnet.selection`` (core contracts & pipeline)."""
-
 from __future__ import annotations
 
 import json

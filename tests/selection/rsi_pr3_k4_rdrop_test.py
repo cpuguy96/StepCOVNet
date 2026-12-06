@@ -1,5 +1,3 @@
-"""Selection PR3 speedup and Klein-4 R-Drop integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

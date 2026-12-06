@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.generator.sm_format."""
-
 from __future__ import annotations
 
 import pathlib

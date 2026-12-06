@@ -1,5 +1,3 @@
-"""Tests for dataset_prep.manifests merge helpers."""
-
 import pathlib
 import tempfile
 import unittest

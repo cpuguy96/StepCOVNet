@@ -1,5 +1,3 @@
-"""End-to-end and helper tests for stepcovnet.generator."""
-
 import pathlib
 import tempfile
 import unittest

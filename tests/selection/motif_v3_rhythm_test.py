@@ -1,5 +1,3 @@
-"""Motif v3 rhythm and future-rhythm lookahead integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

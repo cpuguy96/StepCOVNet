@@ -1,5 +1,3 @@
-"""Mirrored fast unit tests for ``stepcovnet.dataset_prep.timing_engine``."""
-
 from __future__ import annotations
 
 import unittest

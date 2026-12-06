@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.selection.evaluation.ddcl_eval_chunks."""
-
 from __future__ import annotations
 
 import unittest

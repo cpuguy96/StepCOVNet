@@ -1,5 +1,3 @@
-"""Tests for scripts/colab_run_remote.sh provisioning timeout and diagnostics."""
-
 from __future__ import annotations
 
 import os

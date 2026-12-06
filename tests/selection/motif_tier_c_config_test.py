@@ -1,5 +1,3 @@
-"""Tier-C motif candidate, foot stance, and ITGPT causality integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

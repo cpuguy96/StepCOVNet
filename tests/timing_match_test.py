@@ -1,5 +1,3 @@
-"""Tests for unified onset timing_match metric."""
-
 import unittest
 
 import numpy as np

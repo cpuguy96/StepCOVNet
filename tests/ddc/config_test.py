@@ -1,5 +1,3 @@
-"""Tests for DDC placement configs."""
-
 from __future__ import annotations
 
 import json

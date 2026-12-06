@@ -1,5 +1,3 @@
-"""Tests for Soft Forward-Backward HMM beat-pattern marginal decoding."""
-
 from __future__ import annotations
 
 import itertools

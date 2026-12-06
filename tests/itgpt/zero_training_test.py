@@ -1,5 +1,3 @@
-"""Unit tests for stepcovnet.itgpt.zero_training."""
-
 from __future__ import annotations
 
 import unittest

@@ -1,5 +1,3 @@
-"""Tests for pos-cache bounds, LUT action mask, fused CUDA runner, and meta-stacker step."""
-
 from __future__ import annotations
 
 import unittest

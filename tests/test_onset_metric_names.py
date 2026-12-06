@@ -1,5 +1,3 @@
-"""Tests for canonical onset metric names and legacy aliases."""
-
 import unittest
 
 from stepcovnet import onset_metric_names as mn

@@ -1,5 +1,3 @@
-"""Unit tests for playability decoding controllers, active-hold guards, and crossover penalties."""
-
 from __future__ import annotations
 
 import importlib.util

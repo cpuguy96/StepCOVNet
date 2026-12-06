@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.itgpt.trainers.common."""
-
 from __future__ import annotations
 
 import pathlib

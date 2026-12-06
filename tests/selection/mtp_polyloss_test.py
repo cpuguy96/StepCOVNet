@@ -1,5 +1,3 @@
-"""Unit tests for PR #11: DDC/DDCL Multi-Token Prediction, PolyLoss-1, and Logit Adjustment."""
-
 from __future__ import annotations
 
 import dataclasses

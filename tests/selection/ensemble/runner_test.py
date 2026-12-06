@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.selection.ensemble.runner."""
-
 from __future__ import annotations
 
 import pathlib

@@ -1,5 +1,3 @@
-"""Unit and integration tests for residual MLP OOF meta-router and --cache_logits_only."""
-
 from __future__ import annotations
 
 import json

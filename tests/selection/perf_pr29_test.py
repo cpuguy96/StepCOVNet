@@ -1,5 +1,3 @@
-"""Tests for PR #29 bit-exact training and evaluation speedups."""
-
 from __future__ import annotations
 
 import logging

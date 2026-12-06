@@ -1,5 +1,3 @@
-"""Tests for shared PyTorch runtime helpers."""
-
 from __future__ import annotations
 
 import math

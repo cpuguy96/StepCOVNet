@@ -1,5 +1,3 @@
-"""Offline multi-teacher KD caching and training speedup tests."""
-
 from __future__ import annotations
 
 import dataclasses

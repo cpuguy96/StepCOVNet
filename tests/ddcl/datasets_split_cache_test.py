@@ -1,5 +1,3 @@
-"""Tests for DDCL WSL DrvFS guard, vectorized resample, and ext4 beat cache."""
-
 from __future__ import annotations
 
 import json

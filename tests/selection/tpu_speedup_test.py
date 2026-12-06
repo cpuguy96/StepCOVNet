@@ -1,5 +1,3 @@
-"""Unit tests for TPU Speedup PR #8a (tpu_bf16_audio prefetch, 2B fused R-Drop, I8fast)."""
-
 from __future__ import annotations
 
 import dataclasses

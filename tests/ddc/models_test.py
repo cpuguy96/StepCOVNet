@@ -1,5 +1,3 @@
-"""Tests for the PyTorch DDC C-LSTM placement model."""
-
 from __future__ import annotations
 
 import unittest

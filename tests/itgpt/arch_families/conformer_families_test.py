@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.itgpt.arch_families.conformer_families."""
-
 from __future__ import annotations
 
 import unittest

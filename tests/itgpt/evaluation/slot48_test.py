@@ -1,5 +1,3 @@
-"""Tests for ``stepcovnet.itgpt.evaluation.slot48``."""
-
 from __future__ import annotations
 
 import pathlib

@@ -1,5 +1,3 @@
-"""Unit tests for PR #39: Free-run KV-cache, RNN state & audio precompute."""
-
 from __future__ import annotations
 
 import unittest

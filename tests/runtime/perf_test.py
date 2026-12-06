@@ -1,5 +1,3 @@
-"""Public-API tests for ``stepcovnet.runtime.perf``."""
-
 from __future__ import annotations
 
 import pathlib

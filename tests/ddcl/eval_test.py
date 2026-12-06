@@ -1,5 +1,3 @@
-"""Tests for DDCL ``M-slot48`` evaluation."""
-
 from __future__ import annotations
 
 import unittest

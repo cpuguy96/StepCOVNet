@@ -1,5 +1,3 @@
-"""Tests for ``stepcovnet.dataset_prep.index_standard_cli``."""
-
 from __future__ import annotations
 
 import pathlib

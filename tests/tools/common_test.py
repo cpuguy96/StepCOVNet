@@ -1,5 +1,3 @@
-"""Tests for ``tools.common`` and ``stepcovnet.dataset_prep.feature_extract``."""
-
 from __future__ import annotations
 
 import pathlib

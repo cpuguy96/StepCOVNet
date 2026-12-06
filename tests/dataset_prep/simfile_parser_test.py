@@ -1,5 +1,3 @@
-"""Tests for pure-Python dataset_prep.simfile_parser."""
-
 from __future__ import annotations
 
 import fractions

@@ -1,5 +1,3 @@
-"""Tests for PR #24 multi-target DDCL batching, causality, and throughput."""
-
 from __future__ import annotations
 
 import contextlib

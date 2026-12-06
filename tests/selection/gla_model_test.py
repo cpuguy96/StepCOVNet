@@ -1,5 +1,3 @@
-"""Unit tests for vectorized parallel inter-chunk GLA parity and stability."""
-
 from __future__ import annotations
 
 import copy

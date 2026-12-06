@@ -1,5 +1,3 @@
-"""Tests for core ITGPT architecture family contracts, invariances, and wave1 compat."""
-
 from __future__ import annotations
 
 import json

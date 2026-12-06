@@ -1,5 +1,3 @@
-"""Tests for shared runtime device, AMP, XLA/TPU helpers, and state utils."""
-
 from __future__ import annotations
 
 import os

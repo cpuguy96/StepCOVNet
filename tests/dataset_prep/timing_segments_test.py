@@ -1,5 +1,3 @@
-"""Tests for canonical positive-BPM TimingSegments across dataset_prep, DDCL, selection, E2E, and backfill."""
-
 from __future__ import annotations
 
 import decimal

@@ -1,5 +1,3 @@
-"""Unit tests for zero-dependency audio tag and cover-art extraction."""
-
 from __future__ import annotations
 
 import base64

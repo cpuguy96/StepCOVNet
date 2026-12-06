@@ -1,5 +1,3 @@
-"""Tests for ITGPT trainer beat aux heads, R-Drop, silence aug, and workers."""
-
 from __future__ import annotations
 
 import pathlib

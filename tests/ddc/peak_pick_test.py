@@ -1,5 +1,3 @@
-"""Tests for DDC Hamming peak-pick (`M-ddc-20ms`)."""
-
 from __future__ import annotations
 
 import unittest

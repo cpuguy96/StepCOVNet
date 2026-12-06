@@ -1,5 +1,3 @@
-"""End-to-end free-run cache parity & validity tests across all 7 families."""
-
 from __future__ import annotations
 
 import unittest

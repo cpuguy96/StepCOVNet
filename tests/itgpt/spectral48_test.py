@@ -1,5 +1,3 @@
-"""Tests for Moonshot #14A: beat-phase-synced 48-slot multi-res spectral front-end."""
-
 from __future__ import annotations
 
 import dataclasses

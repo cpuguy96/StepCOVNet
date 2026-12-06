@@ -1,5 +1,3 @@
-"""Unit tests for the PyTorch DDCL ConvLSTM and MERT placement stack."""
-
 from __future__ import annotations
 
 import pathlib

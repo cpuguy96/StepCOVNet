@@ -1,5 +1,3 @@
-"""Tests for ITGPT Wave 2 build/save/load roundtrip and Wave 1 ckpt compatibility."""
-
 from __future__ import annotations
 
 import pathlib

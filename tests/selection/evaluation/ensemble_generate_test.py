@@ -1,5 +1,3 @@
-"""Public-API tests for stepcovnet.selection.evaluation.ensemble_generate."""
-
 from __future__ import annotations
 
 import unittest

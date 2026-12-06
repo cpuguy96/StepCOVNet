@@ -1,5 +1,3 @@
-"""DDC bottleneck MERT and batched evaluation integration tests."""
-
 from __future__ import annotations
 
 import dataclasses

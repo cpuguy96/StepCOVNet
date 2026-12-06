@@ -1,5 +1,3 @@
-"""Tests for ``stepcovnet.itgpt.eval_cli`` helpers."""
-
 from __future__ import annotations
 
 import pathlib

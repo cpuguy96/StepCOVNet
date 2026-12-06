@@ -1,5 +1,3 @@
-"""Unit tests for lazy cache sizing, window batching, sharded merging, and DDCL target steps."""
-
 from __future__ import annotations
 
 import dataclasses

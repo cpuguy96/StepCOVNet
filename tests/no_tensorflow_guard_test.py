@@ -1,5 +1,3 @@
-"""Guardrail tests verifying zero TensorFlow/Keras imports in src/ and scripts/."""
-
 from __future__ import annotations
 
 import ast

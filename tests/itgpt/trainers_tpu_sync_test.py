@@ -1,5 +1,3 @@
-"""Tests for ITGPT TPU sync cadence, fp32 loss leaves, and TPU R-Drop clone parity."""
-
 from __future__ import annotations
 
 import contextlib
