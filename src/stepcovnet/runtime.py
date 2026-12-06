@@ -8,7 +8,8 @@ import math
 import os
 import pathlib
 import random
-from collections.abc import Iterator, Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -1050,3 +1051,50 @@ def supports_fused_adam(params: Sequence[nn.Parameter]) -> bool:
     return bool(params) and all(
         param.is_cuda and param.is_floating_point() for param in params
     )
+
+
+_AUDIO_LOAD_LOCK = threading.Lock()
+_AUDIO_LOAD_CACHE: dict[tuple[str, int, int, int, int], tuple[np.ndarray, int]] = {}
+_MAX_AUDIO_LOAD_CACHE = 4
+
+
+def load_mono_audio_cached(
+    audio_path: str | pathlib.Path,
+    *,
+    sr: int,
+    load_fn: Callable[..., tuple[Any, Any]],
+) -> tuple[np.ndarray, int]:
+    """Decode mono audio with bounded LRU reuse across pipeline stages.
+
+    Keyed by ``id(load_fn)`` in addition to resolved path, mtime, size, and
+    sample rate so unit tests patching ``librosa.load`` remain isolated.
+    """
+    path = pathlib.Path(audio_path)
+    if not path.is_file():
+        y, loaded_sr = load_fn(audio_path, sr=int(sr), mono=True)
+        return np.asarray(y, dtype=np.float32), int(loaded_sr)
+    try:
+        st = path.stat()
+        key = (
+            str(path.resolve()),
+            int(st.st_mtime_ns),
+            int(st.st_size),
+            int(sr),
+            id(load_fn),
+        )
+    except OSError:
+        y, loaded_sr = load_fn(audio_path, sr=int(sr), mono=True)
+        return np.asarray(y, dtype=np.float32), int(loaded_sr)
+
+    with _AUDIO_LOAD_LOCK:
+        cached = _AUDIO_LOAD_CACHE.get(key)
+        if cached is not None:
+            return cached
+    y, loaded_sr = load_fn(audio_path, sr=int(sr), mono=True)
+    result = (np.asarray(y, dtype=np.float32), int(loaded_sr))
+    with _AUDIO_LOAD_LOCK:
+        if len(_AUDIO_LOAD_CACHE) >= _MAX_AUDIO_LOAD_CACHE:
+            oldest = next(iter(_AUDIO_LOAD_CACHE))
+            _AUDIO_LOAD_CACHE.pop(oldest, None)
+        _AUDIO_LOAD_CACHE[key] = result
+    return result

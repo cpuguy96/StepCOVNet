@@ -2289,6 +2289,102 @@ class ItgptRawAudioGenerationTest(unittest.TestCase):
         self.assertEqual(seen_audio_vals, [(m_mert, 3.0), (m_omar, 7.0)])
         np.testing.assert_allclose(onsets, [0.5])
 
+    def test_centered_rms_and_attack_onset_envelope_match_librosa(self) -> None:
+        """Prefix-sum RMS and torch STFT attack envelope match librosa reference."""
+        sr = 22050
+        t = np.arange(sr * 4, dtype=np.float32) / float(sr)
+        y = (0.1 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+        for beat_t in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5):
+            idx = int(beat_t * sr)
+            y[idx : idx + 200] += 0.8 * np.exp(-np.arange(200, dtype=np.float32) / 20.0)
+        rms_fast = beat_tracking._centered_rms_envelope(
+            y, frame_length=2048, hop_length=512
+        )
+        rms_lib = beat_tracking.librosa.feature.rms(
+            y=y, frame_length=2048, hop_length=512, center=True
+        )[0]
+        np.testing.assert_allclose(rms_fast, rms_lib, atol=1e-5)
+
+        env_fast, env_t = beat_tracking._compute_attack_onset_envelope(y, sr)
+        rms_atk = beat_tracking.librosa.feature.rms(
+            y=y, frame_length=256, hop_length=64, center=True
+        )[0]
+        log_rms = np.log(rms_atk.astype(np.float64) + 1e-4)
+        n_rms = int(rms_atk.size)
+        pad = np.pad(log_rms, (4, 4), mode="edge")
+        cs = np.concatenate([[0.0], np.cumsum(pad)])
+        e_rms = np.maximum(
+            0.0,
+            (cs[8 : 8 + n_rms] - cs[4 : 4 + n_rms]) / 4.0
+            - (cs[4 : 4 + n_rms] - cs[:n_rms]) / 4.0,
+        )
+        env_ref = 0.5 * (e_rms / float(np.std(e_rms)))
+        mel = beat_tracking.librosa.feature.melspectrogram(
+            y=y, sr=sr, n_fft=512, hop_length=128, n_mels=64, power=1.0
+        )
+        log_mel = np.log1p(10.0 * mel.astype(np.float64))
+        e_mel = np.maximum(0.0, log_mel[:, 2:] - log_mel[:, :-2]).mean(axis=0)
+        t_mel = beat_tracking.librosa.frames_to_time(
+            np.arange(1, 1 + e_mel.size), sr=sr, hop_length=128
+        )
+        e_mel_i = np.interp(env_t, t_mel, e_mel)
+        env_ref += 0.5 * (e_mel_i / float(np.std(e_mel_i)))
+        self.assertLess(float(np.mean(np.abs(env_fast - env_ref))), 1e-4)
+        self.assertLess(float(np.max(np.abs(env_fast - env_ref))), 5e-3)
+
+    def test_predict_itgpt_pack_from_audio_matches_single_preset_nn_module(
+        self,
+    ) -> None:
+        """Batched Stage-1 nn.Module pack inference matches single-preset inference."""
+        torch.manual_seed(17)
+        s1_mdl = itgpt_models.build_itgpt_placement_model(
+            d_model=32,
+            n_heads=4,
+            n_enc_layers=1,
+            dropout_rate=0.0,
+            max_beats=32,
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            feature_dim=16,
+            difficulty_source="density",
+            beat_aux_head=True,
+        ).eval()
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5]),
+            downbeat_times=np.array([0.0, 2.0]),
+            bpm=120.0,
+            tracker=beat_tracking.TRACKER_BEAT_THIS,
+        )
+        fake_mert = (
+            np.random.default_rng(5).standard_normal((500, 16)).astype(np.float32)
+        )
+        presets = beat_tracking.DEFAULT_DIFFICULTY_PACK[:3]
+        with mock.patch.object(
+            beat_tracking, "_load_or_extract_mert_for_audio", return_value=fake_mert
+        ):
+            pack_out, _ = beat_tracking.predict_itgpt_pack_from_audio(
+                "pack_parity.ogg",
+                s1_mdl,
+                difficulties=presets,
+                beat_grid=grid,
+                threshold=0.5,
+                device="cpu",
+                filter_silence=False,
+            )
+            for p in presets:
+                single_out, _ = beat_tracking.predict_itgpt_onsets_from_audio(
+                    "pack_parity.ogg",
+                    s1_mdl,
+                    beat_grid=grid,
+                    target_density=p.resolve_target_density(grid.bpm),
+                    meter=int(p.meter),
+                    threshold=0.5,
+                    device="cpu",
+                    allowed_slots=p.allowed_slots,
+                    filter_silence=False,
+                )
+                np.testing.assert_allclose(pack_out[p.name], single_out, atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

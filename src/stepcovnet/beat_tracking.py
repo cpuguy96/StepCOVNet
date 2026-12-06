@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections.abc
 import dataclasses
 import pathlib
+import threading
 import warnings
 from typing import Any
 
@@ -44,6 +45,19 @@ DEFAULT_MERT_CACHE_SUFFIX = ".mert_l2_6_10_16.npy"
 DEFAULT_SILENCE_REL_DB: float = -40.0
 DEFAULT_SILENCE_ABS_DB: float = -50.0
 DEFAULT_SILENCE_WINDOW_SEC: float = 0.15
+
+_ATTACK_STFT_LOCK = threading.Lock()
+_ATTACK_MEL_FB_CACHE: dict[tuple[int, int, int, str], torch.Tensor] = {}
+_ATTACK_WINDOW_CACHE: dict[tuple[int, str], torch.Tensor] = {}
+
+
+def _load_mono_audio_cached(
+    audio_path: str | pathlib.Path,
+    *,
+    sr: int = constants.TARGET_SR,
+) -> tuple[np.ndarray, int]:
+    """Decode mono audio with bounded LRU reuse across pipeline stages."""
+    return runtime.load_mono_audio_cached(audio_path, sr=int(sr), load_fn=librosa.load)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -323,7 +337,7 @@ def estimate_beats_beat_this(
     *,
     device: str | torch.device = "auto",
     checkpoint_path: str = beat_this_model.DEFAULT_CHECKPOINT,
-    float16: bool = False,
+    float16: bool | None = None,
 ) -> BeatGrid:
     """Estimate beats and downbeats using the built-in Beat This! model.
 
@@ -332,7 +346,8 @@ def estimate_beats_beat_this(
         device: Target compute device (``"auto"``, ``"cuda"``, ``"mps"``, ``"cpu"``).
         checkpoint_path: Pretrained Beat This! checkpoint identifier, URL, or
             local file path (default ``"final0"``).
-        float16: Enable fp16 autocast during transformer inference.
+        float16: Enable fp16 autocast during transformer inference (defaults to
+            ``True`` on CUDA and ``False`` elsewhere).
 
     Returns:
         :class:`BeatGrid` populated with neural beat and downbeat timestamps.
@@ -342,11 +357,12 @@ def estimate_beats_beat_this(
             cannot be loaded.
     """
     resolved = runtime.resolve_device(None if device == "auto" else device)
+    use_fp16 = (resolved.type == "cuda") if float16 is None else bool(float16)
     raw_beats, raw_downbeats = beat_this_model.predict_beats_from_audio(
         str(audio_path),
         checkpoint_path=checkpoint_path,
         device=resolved,
-        float16=float16,
+        float16=use_fp16,
     )
     beats = _clean_beat_times(np.asarray(raw_beats, dtype=np.float64))
     downbeats = _clean_beat_times(np.asarray(raw_downbeats, dtype=np.float64))
@@ -374,7 +390,7 @@ def estimate_beats_librosa(audio_path: str) -> BeatGrid:
     Raises:
         ValueError: If tempo or beats cannot be estimated.
     """
-    y, sr = librosa.load(audio_path, sr=constants.TARGET_SR, mono=True)
+    y, sr = _load_mono_audio_cached(audio_path, sr=constants.TARGET_SR)
     tempo, beat_times = librosa.beat.beat_track(y=y, sr=sr, units="time")
     beats = _clean_beat_times(np.asarray(beat_times, dtype=np.float64))
     tempo_f = float(np.atleast_1d(tempo)[0])
@@ -390,6 +406,58 @@ def estimate_beats_librosa(audio_path: str) -> BeatGrid:
         bpm=bpm,
         tracker=TRACKER_LIBROSA,
     )
+
+
+def _centered_rms_envelope(
+    y_arr: np.ndarray,
+    *,
+    frame_length: int,
+    hop_length: int,
+) -> np.ndarray:
+    """Compute exact centered RMS envelope matching ``librosa.feature.rms``."""
+    fl = int(frame_length)
+    hl = int(hop_length)
+    pad = fl // 2
+    y_sq = np.square(y_arr, dtype=np.float64)
+    y_pad = np.pad(y_sq, (pad, pad), mode="constant")
+    if y_pad.size < fl:
+        return np.zeros(0, dtype=np.float64)
+    cs = np.empty(y_pad.size + 1, dtype=np.float64)
+    cs[0] = 0.0
+    np.cumsum(y_pad, out=cs[1:])
+    starts = np.arange(0, y_pad.size - fl + 1, hl, dtype=np.int64)
+    if starts.size == 0:
+        return np.zeros(0, dtype=np.float64)
+    return np.sqrt(np.maximum(0.0, (cs[starts + fl] - cs[starts]) / float(fl))).astype(
+        np.float64
+    )
+
+
+def _attack_mel_tensors(
+    sr: int,
+    n_fft: int,
+    n_mels: int,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return cached ``(mel_basis, hann_window)`` tensors on ``device``."""
+    dev_key = str(device)
+    fb_key = (int(sr), int(n_fft), int(n_mels), dev_key)
+    win_key = (int(n_fft), dev_key)
+    with _ATTACK_STFT_LOCK:
+        fb = _ATTACK_MEL_FB_CACHE.get(fb_key)
+        if fb is None:
+            mel_np = librosa.filters.mel(
+                sr=int(sr), n_fft=int(n_fft), n_mels=int(n_mels)
+            )
+            fb = torch.from_numpy(np.asarray(mel_np, dtype=np.float32)).to(device)
+            _ATTACK_MEL_FB_CACHE[fb_key] = fb
+        win = _ATTACK_WINDOW_CACHE.get(win_key)
+        if win is None:
+            win = torch.hann_window(
+                int(n_fft), periodic=True, dtype=torch.float32, device=device
+            )
+            _ATTACK_WINDOW_CACHE[win_key] = win
+        return fb, win
 
 
 def _compute_attack_onset_envelope(
@@ -416,14 +484,12 @@ def _compute_attack_onset_envelope(
         return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
 
     rms_hop = 64
-    rms = librosa.feature.rms(
-        y=y_arr, frame_length=256, hop_length=rms_hop, center=True
-    )[0]
+    rms = _centered_rms_envelope(y_arr, frame_length=256, hop_length=rms_hop)
     n_rms = int(rms.size)
     if n_rms < 4:
         return np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64)
 
-    log_rms = np.log(rms.astype(np.float64) + 1e-4)
+    log_rms = np.log(rms + 1e-4)
     k = 4  # ~5.8 ms pre/post comparison window at 44.1 kHz
     pad = np.pad(log_rms, (k, k), mode="edge")
     cs = np.concatenate([[0.0], np.cumsum(pad)])
@@ -439,17 +505,33 @@ def _compute_attack_onset_envelope(
 
     mel_hop = 128
     if y_arr.size >= 512:
-        mel = librosa.feature.melspectrogram(
-            y=y_arr,
-            sr=sr,
-            n_fft=512,
-            hop_length=mel_hop,
-            n_mels=64,
-            power=1.0,
-        )
-        if mel.shape[1] >= 3:
-            log_mel = np.log1p(10.0 * mel.astype(np.float64))
-            e_mel = np.maximum(0.0, log_mel[:, 2:] - log_mel[:, :-2]).mean(axis=0)
+        stft_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        fb_t, win_t = _attack_mel_tensors(int(sr), 512, 64, stft_dev)
+        with torch.inference_mode():
+            y_t = torch.from_numpy(np.ascontiguousarray(y_arr, dtype=np.float32)).to(
+                stft_dev
+            )
+            spec_mag = torch.stft(
+                y_t,
+                n_fft=512,
+                hop_length=mel_hop,
+                win_length=512,
+                window=win_t,
+                center=True,
+                pad_mode="constant",
+                return_complex=True,
+            ).abs()
+            mel_t = torch.matmul(fb_t, spec_mag)
+            e_mel: np.ndarray | None = None
+            if int(mel_t.shape[1]) >= 3:
+                log_mel = torch.log1p(10.0 * mel_t.double())
+                e_mel = (
+                    torch.clamp(log_mel[:, 2:] - log_mel[:, :-2], min=0.0)
+                    .mean(dim=0)
+                    .cpu()
+                    .numpy()
+                )
+        if e_mel is not None and e_mel.size > 0:
             t_mel = librosa.frames_to_time(
                 np.arange(1, 1 + e_mel.size), sr=sr, hop_length=mel_hop
             )
@@ -635,15 +717,15 @@ def _load_audio_rms_envelope(
     if not audio_path or not pathlib.Path(audio_path).is_file():
         return None
     try:
-        y, loaded_sr = librosa.load(audio_path, sr=int(sr), mono=True)
+        y, loaded_sr = _load_mono_audio_cached(audio_path, sr=int(sr))
     except Exception:  # noqa: BLE001
         return None
     y_arr = np.asarray(y, dtype=np.float32).reshape(-1)
     if y_arr.size == 0 or not np.any(np.abs(y_arr) > 0.0):
         return None
-    rms = librosa.feature.rms(
-        y=y_arr, frame_length=int(frame_length), hop_length=int(hop_length)
-    )[0].astype(np.float64)
+    rms = _centered_rms_envelope(
+        y_arr, frame_length=int(frame_length), hop_length=int(hop_length)
+    )
     if rms.size == 0:
         return None
     t_rms = librosa.frames_to_time(
@@ -1069,7 +1151,7 @@ def snap_beats_to_onsets(
     """
     if max_shift_ms <= 0.0 or step_ms <= 0.0:
         return beat_grid
-    y, sr = librosa.load(audio_path, sr=constants.TARGET_SR, mono=True)
+    y, sr = _load_mono_audio_cached(audio_path, sr=constants.TARGET_SR)
     onset_env, env_times = _compute_attack_onset_envelope(y, int(sr))
     if onset_env.size == 0 or float(np.max(onset_env)) <= 0.0:
         return beat_grid
@@ -2041,7 +2123,7 @@ def estimate_sample_preview(
         Tuple ``(sample_start_sec, sample_length_sec)`` rounded to milliseconds.
     """
     req_len = max(1.0, float(sample_length_sec))
-    y, sr = librosa.load(audio_path, sr=constants.TARGET_SR, mono=True)
+    y, sr = _load_mono_audio_cached(audio_path, sr=constants.TARGET_SR)
     sr_f = float(sr)
     duration = float(y.size) / sr_f if sr_f > 0.0 else 0.0
     if y.size == 0 or duration <= 0.0:
@@ -2548,13 +2630,26 @@ def _extract_optional_spectral48(
     audio_path: str,
     grid: BeatGrid,
     itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
 ) -> np.ndarray | None:
     """Compute beat-synced 32-ch spectral48 features iff ``itgpt_model`` requires them."""
     if not _needs_spectral48_transient(itgpt_model):
         return None
-    return spectral48.compute_beat_synced_spectral48_features(
-        audio_path, grid.beat_times_with_end
-    ).astype(np.float32)
+    fn = spectral48.compute_beat_synced_spectral48_features
+    if (
+        getattr(fn, "__module__", "") == spectral48.__name__
+        and pathlib.Path(audio_path).is_file()
+    ):
+        y, actual_sr = _load_mono_audio_cached(audio_path, sr=spectral48.SPECTRAL48_SR)
+        return fn(
+            audio_path,
+            grid.beat_times_with_end,
+            sr=int(actual_sr),
+            y=y,
+            device=device,
+        ).astype(np.float32)
+    return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
 
 
 def _resolve_member_mert_suffix(model: Any, default_suffix: str) -> str:
@@ -2727,7 +2822,9 @@ def predict_itgpt_onsets_from_audio(
             use_mert_cache=use_mert_cache,
         )
     )
-    beat_transient = _extract_optional_spectral48(audio_path, grid, itgpt_model)
+    beat_transient = _extract_optional_spectral48(
+        audio_path, grid, itgpt_model, device=target_device
+    )
 
     onset_times = _predict_itgpt_onsets_for_mert(
         pathlib.Path(audio_path).stem,
@@ -2819,31 +2916,188 @@ def predict_itgpt_pack_from_audio(
             use_mert_cache=use_mert_cache,
         )
     )
-    beat_transient = _extract_optional_spectral48(audio_path, grid, itgpt_model)
+    beat_transient = _extract_optional_spectral48(
+        audio_path, grid, itgpt_model, device=target_device
+    )
 
     song_key = pathlib.Path(audio_path).stem
-    onsets_by_difficulty: dict[str, np.ndarray] = {}
-    for preset in difficulties:
-        eff_density = preset.resolve_target_density(grid.bpm)
-        onsets = _predict_itgpt_onsets_for_mert(
-            song_key,
-            beat_mert,
-            grid,
-            itgpt_model,
-            difficulty=preset.name,
-            target_density=eff_density,
-            meter=preset.meter,
-            threshold=threshold,
-            max_beats=max_beats,
-            device=target_device,
-            fallback_top_k=True,
-            allowed_slots=preset.allowed_slots,
-            beat_transient=beat_transient,
-            beat_mert_by_n_frames=beat_mert_by_nf,
-            beat_mert_by_suffix_n_frames=beat_mert_by_suffix_nf,
-            default_mert_cache_suffix=mert_cache_suffix,
+    orig_n_beats = int(beat_mert.shape[0])
+    min_time_sec: float | None = None
+    aligned_by_nf = dict(beat_mert_by_nf)
+    aligned_by_suffix_nf = dict(beat_mert_by_suffix_nf)
+    trim_start, left_pad, adj_grid, min_time_sec = _compute_downbeat_phase_adjustment(
+        orig_n_beats, grid
+    )
+    adj_beat_mert = _apply_beat_trim_or_pad(
+        beat_mert, trim_start=trim_start, left_pad=left_pad
+    )
+    if aligned_by_nf:
+        aligned_by_nf = {
+            nf: _apply_beat_trim_or_pad(arr, trim_start=trim_start, left_pad=left_pad)
+            for nf, arr in aligned_by_nf.items()
+        }
+    if aligned_by_suffix_nf:
+        aligned_by_suffix_nf = {
+            key: _apply_beat_trim_or_pad(arr, trim_start=trim_start, left_pad=left_pad)
+            for key, arr in aligned_by_suffix_nf.items()
+        }
+    adj_transient = (
+        _apply_beat_trim_or_pad(
+            beat_transient, trim_start=trim_start, left_pad=left_pad
         )
+        if beat_transient is not None
+        else None
+    )
+
+    n_beats = int(adj_beat_mert.shape[0])
+    n_presets = len(difficulties)
+    per_beat_bpm = adj_grid.per_beat_bpm()[:n_beats]
+    streams: list[np.ndarray] = []
+    dummy_slots_list: list[np.ndarray] = []
+    target_n_steps_list: list[int] = []
+    for preset in difficulties:
+        eff_density = preset.resolve_target_density(adj_grid.bpm)
+        stream = np.zeros((n_beats, 2), dtype=np.float32)
+        stream[:, 0] = float(preset.meter)
+        stream[:, 1] = per_beat_bpm
+        streams.append(stream)
+        dummy_slots = np.zeros((n_beats, itgpt_constants.N_SLOTS), dtype=np.float32)
+        target_n_steps = max(
+            1, int(round(float(eff_density) * float(min(orig_n_beats, n_beats))))
+        )
+        target_n_steps_list.append(target_n_steps)
+        flat_slots = dummy_slots.reshape(-1)
+        flat_slots[: min(target_n_steps, flat_slots.size)] = 1.0
+        dummy_slots_list.append(dummy_slots)
+
+    s1_amp_dtype = (
+        runtime.resolve_amp_dtype("auto", target_device)
+        if target_device.type == "cuda"
+        else None
+    )
+
+    def _predict_member_pack(
+        member_model: Any,
+        member_mert: np.ndarray,
+        member_transient: np.ndarray | None,
+    ) -> list[np.ndarray]:
+        synth_charts = [
+            ddcl_datasets.DdclChart(
+                song_key=song_key,
+                difficulty=preset.name,
+                meter=int(preset.meter),
+                beat_audio=member_mert,
+                stream=streams[p_idx],
+                slots=dummy_slots_list[p_idx],
+                memlen=0,
+                transient_features=member_transient,
+            )
+            for p_idx, preset in enumerate(difficulties)
+        ]
+        effective_max_beats = int(
+            max_beats
+            if max_beats is not None
+            else getattr(member_model, "max_beats", itgpt_constants.MAX_BEATS)
+        )
+        if isinstance(member_model, torch.nn.Module):
+            probs_batch, _, _ = itgpt_eval.predict_charts_slots_and_holds(
+                member_model,
+                synth_charts,
+                max_beats=effective_max_beats,
+                device=target_device,
+                amp_dtype=s1_amp_dtype,
+                batch_size=n_presets,
+            )
+            return probs_batch
+        return [
+            itgpt_eval.predict_chart_slots(
+                member_model,
+                sc,
+                max_beats=effective_max_beats,
+                device=target_device,
+            )
+            for sc in synth_charts
+        ]
+
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        if not itgpt_model.models or len(itgpt_model.models) != len(
+            itgpt_model.weights
+        ):
+            raise ValueError(
+                "OnsetEnsembleModelWrapper must have matching non-empty models and weights"
+            )
+        probs_acc_list: list[np.ndarray] | None = None
+        for member, weight in zip(itgpt_model.models, itgpt_model.weights, strict=True):
+            member_nf = int(
+                getattr(member, "n_frames_per_beat", int(adj_beat_mert.shape[1]))
+            )
+            member_suffix = _resolve_member_mert_suffix(member, mert_cache_suffix)
+            member_mert = aligned_by_suffix_nf.get(
+                (member_suffix, member_nf),
+                aligned_by_nf.get(member_nf, adj_beat_mert),
+            )
+            member_transient = (
+                adj_transient if _single_needs_spectral48_transient(member) else None
+            )
+            member_probs_list = _predict_member_pack(
+                member, member_mert, member_transient
+            )
+            if probs_acc_list is None:
+                probs_acc_list = [
+                    float(weight) * np.asarray(mp, dtype=np.float64)
+                    for mp in member_probs_list
+                ]
+            else:
+                for p_idx, mp in enumerate(member_probs_list):
+                    probs_acc_list[p_idx] += float(weight) * np.asarray(
+                        mp, dtype=np.float64
+                    )
+        assert probs_acc_list is not None
+        probs_per_preset = [acc.astype(np.float32) for acc in probs_acc_list]
+    else:
+        probs_per_preset = _predict_member_pack(
+            itgpt_model, adj_beat_mert, adj_transient
+        )
+
+    onsets_by_difficulty: dict[str, np.ndarray] = {}
+    for p_idx, preset in enumerate(difficulties):
+        probs = probs_per_preset[p_idx]
+        onset_times = decode_itgpt_slots_to_times(
+            probs,
+            adj_grid,
+            threshold=threshold,
+            use_slot_centers=False,
+            allowed_slots=preset.allowed_slots,
+        )
+        if min_time_sec is not None and onset_times.size > 0:
+            onset_times = onset_times[onset_times >= min_time_sec]
+        if onset_times.size == 0 and probs.size > 0:
+            masked_probs = np.asarray(probs, dtype=np.float64)
+            if preset.allowed_slots is not None and masked_probs.ndim == 2:
+                n_slots = int(masked_probs.shape[1])
+                allowed_set = {
+                    int(s) for s in preset.allowed_slots if 0 <= int(s) < n_slots
+                }
+                slot_mask = np.array(
+                    [s in allowed_set for s in range(n_slots)], dtype=bool
+                )
+                masked_probs = np.where(slot_mask[None, :], masked_probs, -1.0)
+            flat_probs = masked_probs.reshape(-1)
+            valid_count = int(np.sum(flat_probs >= 0.0))
+            k = min(max(1, valid_count), max(1, target_n_steps_list[p_idx]))
+            top_idx = np.argpartition(flat_probs, -k)[-k:]
+            top_mask = np.zeros_like(flat_probs, dtype=np.float32)
+            top_mask[top_idx] = 1.0
+            onset_times = decode_itgpt_slots_to_times(
+                top_mask.reshape(probs.shape),
+                adj_grid,
+                threshold=0.5,
+                use_slot_centers=False,
+                allowed_slots=preset.allowed_slots,
+            )
+            if min_time_sec is not None and onset_times.size > 0:
+                onset_times = onset_times[onset_times >= min_time_sec]
         if filter_silence:
-            onsets = filter_silent_onsets(onsets, audio_path, rms_env=rms_env)
-        onsets_by_difficulty[preset.name] = onsets
+            onset_times = filter_silent_onsets(onset_times, audio_path, rms_env=rms_env)
+        onsets_by_difficulty[preset.name] = onset_times
     return onsets_by_difficulty, grid

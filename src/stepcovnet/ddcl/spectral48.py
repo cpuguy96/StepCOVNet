@@ -9,9 +9,12 @@ tensors sampled at exact beat-synchronous 48-slot timestamps from
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 
 import librosa
 import numpy as np
+import torch
+from torch.nn import functional as nn_func
 
 SPECTRAL48_SR = 22050
 SPECTRAL48_HOP_LENGTH = 64
@@ -25,6 +28,40 @@ SPECTRAL48_CACHE_SUFFIX = ".spectral48.npy"
 _IMPULSE_CHANNEL_INDICES = tuple(range(8, 16)) + tuple(range(24, 28)) + (30, 31)
 
 
+@lru_cache(maxsize=16)
+def _cached_mel_filterbank(
+    sr: int,
+    n_fft: int,
+    n_mels: int,
+) -> np.ndarray:
+    """Return cached librosa mel filterbank weights ``(n_mels, 1 + n_fft // 2)``."""
+    return librosa.filters.mel(
+        sr=int(sr),
+        n_fft=int(n_fft),
+        n_mels=int(n_mels),
+        fmin=30.0,
+        fmax=float(sr) * 0.5,
+    ).astype(np.float32)
+
+
+def _song_median_log_mel_torch(
+    s_pow: torch.Tensor,
+    *,
+    sr: int,
+    n_fft: int,
+    n_mels: int,
+) -> torch.Tensor:
+    """Compute song-median-normalized ``log1p`` mel spectrogram on ``s_pow.device``."""
+    mel_fb_np = _cached_mel_filterbank(int(sr), int(n_fft), int(n_mels))
+    mel_fb = torch.from_numpy(mel_fb_np).to(device=s_pow.device, dtype=torch.float32)
+    mel = torch.matmul(mel_fb, s_pow).transpose(0, 1)
+    mel_sum = mel.sum(dim=1)
+    pos = mel_sum > 1e-12
+    med = float(torch.median(mel_sum[pos]).item()) if bool(pos.any().item()) else 1.0
+    scale = float(n_mels) / max(med, 1e-12)
+    return torch.log1p(torch.clamp(mel, min=0.0) * scale)
+
+
 def _song_median_log_mel(
     s_pow: np.ndarray,
     *,
@@ -33,19 +70,12 @@ def _song_median_log_mel(
     n_mels: int,
 ) -> np.ndarray:
     """Compute song-median-normalized ``log1p`` mel spectrogram ``(T, n_mels)``."""
-    mel_fb = librosa.filters.mel(
-        sr=int(sr),
-        n_fft=int(n_fft),
-        n_mels=int(n_mels),
-        fmin=30.0,
-        fmax=float(sr) * 0.5,
-    ).astype(np.float32)
-    mel = (mel_fb @ s_pow).T
-    mel_sum = np.sum(mel, axis=1)
-    pos = mel_sum > 1e-12
-    med = float(np.median(mel_sum[pos])) if np.any(pos) else 1.0
-    scale = float(n_mels) / max(med, 1e-12)
-    return np.log1p(np.maximum(mel, 0.0) * scale).astype(np.float32)
+    t_pow = torch.from_numpy(np.asarray(s_pow, dtype=np.float32))
+    return (
+        _song_median_log_mel_torch(t_pow, sr=sr, n_fft=n_fft, n_mels=n_mels)
+        .cpu()
+        .numpy()
+    )
 
 
 def _moving_average_1d(x: np.ndarray, *, radius: int) -> np.ndarray:
@@ -67,6 +97,8 @@ def extract_spectral48_frame_features(
     hop_length: int = SPECTRAL48_HOP_LENGTH,
     n_fft_sharp: int = SPECTRAL48_N_FFT_SHARP,
     n_fft_harm: int = SPECTRAL48_N_FFT_HARM,
+    y: np.ndarray | None = None,
+    device: torch.device | str | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute 32-channel multi-resolution frame features at ``sr / hop_length`` Hz.
 
@@ -86,106 +118,149 @@ def extract_spectral48_frame_features(
         hop_length: STFT hop length in samples.
         n_fft_sharp: Sharp transient FFT window size.
         n_fft_harm: Harmonic FFT window size.
+        y: Optional preloaded mono float32 waveform at sample rate ``sr``.
+        device: Optional torch compute device (uses CUDA if passed/available).
 
     Returns:
         Tuple ``(features, frame_times)`` where ``features`` has shape
         ``(n_stft_frames, 32)`` (float32) and ``frame_times`` has shape
         ``(n_stft_frames,)`` (float64 seconds).
     """
-    y, actual_sr = librosa.load(os.fspath(audio_path), sr=int(sr), mono=True)
-    y = np.asarray(y, dtype=np.float32)
-    if y.size == 0 or float(np.max(np.abs(y))) <= 1e-9:
+    actual_sr = int(sr)
+    if y is None:
+        y_arr, loaded_sr = librosa.load(os.fspath(audio_path), sr=actual_sr, mono=True)
+        actual_sr = int(loaded_sr)
+        y_arr = np.asarray(y_arr, dtype=np.float32).reshape(-1)
+    else:
+        y_arr = np.asarray(y, dtype=np.float32).reshape(-1)
+    if y_arr.size == 0 or float(np.max(np.abs(y_arr))) <= 1e-9:
         empty_t = np.zeros(1, dtype=np.float64)
         empty_f = np.zeros((1, SPECTRAL48_FEATURE_DIM), dtype=np.float32)
         return empty_f, empty_t
 
-    stft_sharp = librosa.stft(
-        y, n_fft=int(n_fft_sharp), hop_length=int(hop_length), center=True
+    target_dev = torch.device("cpu") if device is None else torch.device(device)
+    if target_dev.type not in ("cuda", "cpu"):
+        target_dev = torch.device("cpu")
+
+    hop = int(hop_length)
+    n_sharp = int(n_fft_sharp)
+    n_harm = int(n_fft_harm)
+    y_t = torch.from_numpy(np.ascontiguousarray(y_arr)).to(
+        device=target_dev, dtype=torch.float32
     )
-    s_mag_sharp = np.abs(stft_sharp).astype(np.float32)
+
+    win_sharp = torch.hann_window(
+        n_sharp, periodic=True, device=target_dev, dtype=torch.float32
+    )
+    stft_sharp = torch.stft(
+        y_t,
+        n_fft=n_sharp,
+        hop_length=hop,
+        win_length=n_sharp,
+        window=win_sharp,
+        center=True,
+        pad_mode="constant",
+        normalized=False,
+        onesided=True,
+        return_complex=True,
+    )
+    s_mag_sharp = stft_sharp.abs()
     s_pow_sharp = s_mag_sharp * s_mag_sharp
     n_frames = int(s_mag_sharp.shape[1])
-    frame_times = librosa.frames_to_time(
-        np.arange(n_frames), sr=int(actual_sr), hop_length=int(hop_length)
-    ).astype(np.float64)
-
-    log_mel_512 = _song_median_log_mel(
-        s_pow_sharp,
-        sr=int(actual_sr),
-        n_fft=int(n_fft_sharp),
-        n_mels=SPECTRAL48_N_MELS,
+    frame_times = (np.arange(n_frames, dtype=np.float64) * float(hop)) / float(
+        actual_sr
     )
-    flux_512 = np.maximum(
-        0.0, np.diff(log_mel_512, axis=0, prepend=log_mel_512[:1])
-    ).astype(np.float32)
 
-    stft_harm = librosa.stft(
-        y, n_fft=int(n_fft_harm), hop_length=int(hop_length), center=True
+    log_mel_512 = _song_median_log_mel_torch(
+        s_pow_sharp, sr=actual_sr, n_fft=n_sharp, n_mels=SPECTRAL48_N_MELS
     )
-    s_mag_harm = np.abs(stft_harm).astype(np.float32)
-    if s_mag_harm.shape[1] < n_frames:
-        s_mag_harm = np.pad(s_mag_harm, ((0, 0), (0, n_frames - s_mag_harm.shape[1])))
+    lm512_prev = torch.cat([log_mel_512[:1], log_mel_512[:-1]], dim=0)
+    flux_512 = torch.clamp(log_mel_512 - lm512_prev, min=0.0)
+
+    win_harm = torch.hann_window(
+        n_harm, periodic=True, device=target_dev, dtype=torch.float32
+    )
+    stft_harm = torch.stft(
+        y_t,
+        n_fft=n_harm,
+        hop_length=hop,
+        win_length=n_harm,
+        window=win_harm,
+        center=True,
+        pad_mode="constant",
+        normalized=False,
+        onesided=True,
+        return_complex=True,
+    )
+    s_mag_harm = stft_harm.abs()
+    if int(s_mag_harm.shape[1]) < n_frames:
+        s_mag_harm = nn_func.pad(s_mag_harm, (0, n_frames - int(s_mag_harm.shape[1])))
     else:
         s_mag_harm = s_mag_harm[:, :n_frames]
     s_pow_harm = s_mag_harm * s_mag_harm
-    log_mel_2048 = _song_median_log_mel(
-        s_pow_harm,
-        sr=int(actual_sr),
-        n_fft=int(n_fft_harm),
-        n_mels=SPECTRAL48_N_MELS,
+    log_mel_2048 = _song_median_log_mel_torch(
+        s_pow_harm, sr=actual_sr, n_fft=n_harm, n_mels=SPECTRAL48_N_MELS
     )
 
     # 4-band complex-domain / phase-deviation onset flux (n_fft=512).
-    phi = np.angle(stft_sharp).astype(np.float64)
-    mag_prev = np.concatenate([s_mag_sharp[:, :1], s_mag_sharp[:, :-1]], axis=1)
-    phi_prev = np.concatenate([phi[:, :1], phi[:, :-1]], axis=1)
+    phi = torch.angle(stft_sharp.to(torch.complex128))
+    mag_prev = torch.cat([s_mag_sharp[:, :1], s_mag_sharp[:, :-1]], dim=1)
+    phi_prev = torch.cat([phi[:, :1], phi[:, :-1]], dim=1)
     phi_prev2 = (
-        np.concatenate([phi[:, :2], phi[:, :-2]], axis=1) if n_frames >= 2 else phi_prev
+        torch.cat([phi[:, :2], phi[:, :-2]], dim=1) if n_frames >= 2 else phi_prev
     )
-    s_pred = mag_prev * np.exp(1j * (2.0 * phi_prev - phi_prev2))
-    cd_dev = np.abs(stft_sharp - s_pred).astype(np.float32)
-    mel_fb_4 = librosa.filters.mel(
-        sr=int(actual_sr),
-        n_fft=int(n_fft_sharp),
-        n_mels=SPECTRAL48_N_COMPLEX_BANDS,
-        fmin=30.0,
-        fmax=float(actual_sr) * 0.5,
-    ).astype(np.float32)
-    cd_4 = (mel_fb_4 @ cd_dev).T
-    cd_sum = np.sum(cd_4, axis=1)
+    s_pred = mag_prev.to(torch.complex128) * torch.exp(
+        1j * (2.0 * phi_prev - phi_prev2)
+    )
+    cd_dev = (stft_sharp.to(torch.complex128) - s_pred).abs().to(torch.float32)
+    mel_fb_4_np = _cached_mel_filterbank(actual_sr, n_sharp, SPECTRAL48_N_COMPLEX_BANDS)
+    mel_fb_4 = torch.from_numpy(mel_fb_4_np).to(device=target_dev, dtype=torch.float32)
+    cd_4 = torch.matmul(mel_fb_4, cd_dev).transpose(0, 1)
+    cd_sum = cd_4.sum(dim=1)
     pos_cd = cd_sum > 1e-12
-    med_cd = float(np.median(cd_sum[pos_cd])) if np.any(pos_cd) else 1.0
+    med_cd = (
+        float(torch.median(cd_sum[pos_cd]).item()) if bool(pos_cd.any().item()) else 1.0
+    )
     cd_scale = float(SPECTRAL48_N_COMPLEX_BANDS) / max(med_cd, 1e-12)
-    cd_flux_4 = np.log1p(np.maximum(cd_4, 0.0) * cd_scale).astype(np.float32)
+    cd_flux_4 = torch.log1p(torch.clamp(cd_4, min=0.0) * cd_scale)
 
     # 4 high-res RMS / local contrast / temporal-diff / peak-sharpness channels.
-    rms_raw = librosa.feature.rms(
-        y=y, frame_length=int(n_fft_sharp), hop_length=int(hop_length), center=True
-    )[0].astype(np.float32)
-    if rms_raw.shape[0] < n_frames:
-        rms_raw = np.pad(rms_raw, (0, n_frames - rms_raw.shape[0]))
+    pad = n_sharp // 2
+    y_sq_pad = nn_func.pad(y_t * y_t, (pad, pad)).view(1, 1, -1)
+    rms_raw = torch.sqrt(
+        nn_func.avg_pool1d(y_sq_pad, kernel_size=n_sharp, stride=hop).clamp_min(0.0)
+    ).view(-1)
+    if int(rms_raw.shape[0]) < n_frames:
+        rms_raw = nn_func.pad(rms_raw, (0, n_frames - int(rms_raw.shape[0])))
     else:
         rms_raw = rms_raw[:n_frames]
     rms_pos = rms_raw > 1e-6
-    med_rms = float(np.median(rms_raw[rms_pos])) if np.any(rms_pos) else 1.0
-    rms_log = np.log1p(np.maximum(rms_raw / max(med_rms, 1e-8), 0.0)).astype(np.float32)
-    local_bg = _moving_average_1d(rms_log, radius=8)
-    local_contrast = np.maximum(0.0, rms_log - local_bg).astype(np.float32)
-    temporal_diff = np.maximum(0.0, np.diff(rms_log, prepend=rms_log[:1])).astype(
-        np.float32
+    med_rms = (
+        float(torch.median(rms_raw[rms_pos]).item())
+        if bool(rms_pos.any().item())
+        else 1.0
     )
-    rms_prev = np.concatenate([rms_log[:1], rms_log[:-1]])
-    rms_next = np.concatenate([rms_log[1:], rms_log[-1:]])
-    peak_sharpness = np.maximum(0.0, rms_log - 0.5 * (rms_prev + rms_next)).astype(
-        np.float32
+    rms_log = torch.log1p(torch.clamp(rms_raw / max(med_rms, 1e-8), min=0.0))
+    # Exact edge-replicated moving average over radius=8
+    rad = 8
+    rms_rep = nn_func.pad(rms_log.view(1, 1, -1), (rad, rad), mode="replicate")
+    local_bg = nn_func.avg_pool1d(rms_rep, kernel_size=2 * rad + 1, stride=1).view(-1)
+    local_contrast = torch.clamp(rms_log - local_bg, min=0.0)
+    rms_prev = torch.cat([rms_log[:1], rms_log[:-1]], dim=0)
+    temporal_diff = torch.clamp(rms_log - rms_prev, min=0.0)
+    rms_next = torch.cat([rms_log[1:], rms_log[-1:]], dim=0)
+    peak_sharpness = torch.clamp(rms_log - 0.5 * (rms_prev + rms_next), min=0.0)
+    stats_4 = torch.stack(
+        [rms_log, local_contrast, temporal_diff, peak_sharpness], dim=1
     )
-    stats_4 = np.stack([rms_log, local_contrast, temporal_diff, peak_sharpness], axis=1)
 
-    feats = np.concatenate(
-        [log_mel_512, flux_512, log_mel_2048, cd_flux_4, stats_4], axis=1
+    feats_t = torch.cat(
+        [log_mel_512, flux_512, log_mel_2048, cd_flux_4, stats_4], dim=1
     )
-    feats = np.nan_to_num(feats, nan=0.0, posinf=64.0, neginf=0.0).astype(np.float32)
-    return feats, frame_times
+    feats_t = torch.nan_to_num(feats_t, nan=0.0, posinf=64.0, neginf=0.0).to(
+        torch.float32
+    )
+    return feats_t.detach().cpu().numpy(), frame_times
 
 
 def align_spectral48_features_to_beats(
@@ -233,12 +308,27 @@ def align_spectral48_features_to_beats(
     bin_starts = (t_start + (t_end - t_start) * frac0).reshape(-1)
     bin_ends = (t_start + (t_end - t_start) * frac1).reshape(-1)
 
-    src64 = frame_features.astype(np.float64, copy=False)
-    aligned = np.empty((slot_times.shape[0], n_feat), dtype=np.float32)
-    for ch in range(n_feat):
-        aligned[:, ch] = np.interp(
-            slot_times, frame_times, src64[:, ch], left=0.0, right=0.0
+    src32 = np.asarray(frame_features, dtype=np.float32)
+    n_f = int(src32.shape[0])
+    if n_f == 1:
+        t0 = float(frame_times[0])
+        in_b = (slot_times >= t0) & (slot_times <= t0)
+        aligned = np.where(in_b[:, None], src32[0:1], np.float32(0.0)).astype(
+            np.float32
+        )
+    else:
+        right_idx = np.searchsorted(frame_times, slot_times, side="right")
+        in_b = (slot_times >= frame_times[0]) & (slot_times <= frame_times[-1])
+        i0 = np.clip(right_idx - 1, 0, n_f - 2)
+        i1 = i0 + 1
+        dt = np.maximum(frame_times[i1] - frame_times[i0], 1e-12)
+        alpha = np.clip((slot_times - frame_times[i0]) / dt, 0.0, 1.0).astype(
+            np.float32
+        )
+        aligned = (
+            (1.0 - alpha[:, None]) * src32[i0] + alpha[:, None] * src32[i1]
         ).astype(np.float32)
+        aligned[~in_b] = 0.0
 
     left = np.searchsorted(frame_times, bin_starts, side="left")
     right = np.searchsorted(frame_times, bin_ends, side="left")
@@ -247,14 +337,24 @@ def align_spectral48_features_to_beats(
         ne_idx = np.flatnonzero(nonempty)
         l_ne = left[ne_idx]
         r_ne = right[ne_idx]
-        for ch in _IMPULSE_CHANNEL_INDICES:
-            col = frame_features[:, ch]
-            peaks = aligned[ne_idx, ch]
-            for pos, (lo, hi) in enumerate(
-                zip(l_ne.tolist(), r_ne.tolist(), strict=True)
-            ):
-                peaks[pos] = max(float(peaks[pos]), float(np.max(col[lo:hi])))
-            aligned[ne_idx, ch] = peaks
+        max_w = int(np.max(r_ne - l_ne))
+        imp_idx = np.asarray(_IMPULSE_CHANNEL_INDICES, dtype=np.int64)
+        if max_w <= 64:
+            offs = np.arange(max_w, dtype=np.int64)[None, :]
+            g_idx = np.minimum(l_ne[:, None] + offs, r_ne[:, None] - 1)
+            imp_max = np.max(src32[:, imp_idx][g_idx], axis=1)
+            aligned[np.ix_(ne_idx, imp_idx)] = np.maximum(
+                aligned[np.ix_(ne_idx, imp_idx)], imp_max
+            )
+        else:
+            for ch in _IMPULSE_CHANNEL_INDICES:
+                col = frame_features[:, ch]
+                peaks = aligned[ne_idx, ch]
+                for pos, (lo, hi) in enumerate(
+                    zip(l_ne.tolist(), r_ne.tolist(), strict=True)
+                ):
+                    peaks[pos] = max(float(peaks[pos]), float(np.max(col[lo:hi])))
+                aligned[ne_idx, ch] = peaks
 
     out = aligned.reshape(n_beats, n_slots, n_feat)
     out = np.nan_to_num(out, nan=0.0, posinf=65000.0, neginf=0.0)
@@ -269,10 +369,12 @@ def compute_beat_synced_spectral48_features(
     n_slots_per_beat: int = SPECTRAL48_N_SLOTS,
     sr: int = SPECTRAL48_SR,
     hop_length: int = SPECTRAL48_HOP_LENGTH,
+    y: np.ndarray | None = None,
+    device: torch.device | str | None = None,
 ) -> np.ndarray:
     """Extract and beat-sync ``(n_beats, n_slots_per_beat, 32)`` spectral48 array."""
     feats, f_times = extract_spectral48_frame_features(
-        audio_path, sr=sr, hop_length=hop_length
+        audio_path, sr=sr, hop_length=hop_length, y=y, device=device
     )
     return align_spectral48_features_to_beats(
         feats,

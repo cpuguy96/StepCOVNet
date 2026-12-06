@@ -73,14 +73,18 @@ def _apply_rope(
 
 
 def _apply_rope_at_pos(
-    x: torch.Tensor, inv_freq: torch.Tensor, pos_idx: int
+    x: torch.Tensor, inv_freq: torch.Tensor, pos_idx: int | torch.Tensor
 ) -> torch.Tensor:
     """Apply rotary position embeddings at scalar position ``pos_idx`` in float32."""
     rot_pairs = int(inv_freq.numel())
     if rot_pairs == 0:
         return x
     rot_dim = rot_pairs * 2
-    angles = float(pos_idx) * inv_freq
+    angles = (
+        pos_idx.to(device=inv_freq.device, dtype=inv_freq.dtype) * inv_freq
+        if isinstance(pos_idx, torch.Tensor)
+        else float(pos_idx) * inv_freq
+    )
     cos = angles.cos()
     sin = angles.sin()
     x_rot = x[..., :rot_dim].float().unflatten(-1, (rot_pairs, 2))
@@ -177,14 +181,47 @@ class _K4RoPECausalSelfAttention(nn.Module):
         merged = out.transpose(1, 2).contiguous().view(b, seq_len, self.d_model)
         return self.out_drop(self.out_proj(merged))
 
+    def init_static_kv(
+        self,
+        batch_size: int,
+        max_cache_len: int,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> dict[str, torch.Tensor]:
+        """Allocate fixed-size circular KV buffers for CUDAGraph-safe causal steps."""
+        cap = max(1, int(max_cache_len))
+        return {
+            "k": torch.zeros(
+                (batch_size, self.n_heads, cap, self.head_dim),
+                device=device,
+                dtype=dtype,
+            ),
+            "v": torch.zeros(
+                (batch_size, self.n_heads, cap, self.head_dim),
+                device=device,
+                dtype=dtype,
+            ),
+            "step_of_slot": torch.full(
+                (cap,),
+                -1,
+                device=device,
+                dtype=torch.long,
+            ),
+        }
+
     def forward_step(
         self,
         x_step: torch.Tensor,
-        kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        kv_cache: tuple[torch.Tensor, torch.Tensor]
+        | dict[str, torch.Tensor]
+        | None = None,
         *,
-        pos_idx: int,
+        pos_idx: int | torch.Tensor,
         max_cache_len: int | None = None,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    ) -> tuple[
+        torch.Tensor, tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]
+    ]:
         """Run exact single-step RoPE causal attention with optional sliding trim."""
         b, seq_len, _ = x_step.shape
         q, k, v = (
@@ -194,6 +231,37 @@ class _K4RoPECausalSelfAttention(nn.Module):
         )
         q = _apply_rope_at_pos(q, self.inv_freq, pos_idx)
         k = _apply_rope_at_pos(k, self.inv_freq, pos_idx)
+        if isinstance(kv_cache, dict):
+            k_buf = kv_cache["k"]
+            v_buf = kv_buf_v = kv_cache["v"]
+            step_of_slot = kv_cache["step_of_slot"]
+            cap = int(k_buf.shape[-2])
+            pos_t = (
+                pos_idx.to(device=k_buf.device, dtype=torch.long)
+                if isinstance(pos_idx, torch.Tensor)
+                else torch.tensor(int(pos_idx), device=k_buf.device, dtype=torch.long)
+            )
+            slot = (pos_t % cap).view(1)
+            k_buf.index_copy_(2, slot, k.to(k_buf.dtype))
+            v_buf = kv_buf_v
+            v_buf.index_copy_(2, slot, v.to(v_buf.dtype))
+            step_of_slot.index_copy_(0, slot, pos_t.view(1))
+            valid = (
+                (step_of_slot >= 0)
+                & (step_of_slot <= pos_t)
+                & (step_of_slot > (pos_t - cap))
+            )
+            out = models._tpu_or_sdpa_attention(
+                q,
+                k_buf.to(q.dtype),
+                v_buf.to(q.dtype),
+                attn_mask=valid.view(1, 1, 1, cap),
+                dropout_p=self.dropout,
+                training=self.training,
+            )
+            merged = out.transpose(1, 2).contiguous().view(b, seq_len, self.d_model)
+            return self.out_drop(self.out_proj(merged)), kv_cache
+
         if kv_cache is not None:
             k_prev, v_prev = kv_cache
             k = torch.cat((k_prev, k), dim=-2)
@@ -298,11 +366,15 @@ class _K4ItgptSelfBlock(nn.Module):
         self,
         x_step: torch.Tensor,
         cond_step: torch.Tensor | None = None,
-        kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        kv_cache: tuple[torch.Tensor, torch.Tensor]
+        | dict[str, torch.Tensor]
+        | None = None,
         *,
-        pos_idx: int,
+        pos_idx: int | torch.Tensor,
         max_cache_len: int | None = None,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    ) -> tuple[
+        torch.Tensor, tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]
+    ]:
         """Transform ``(B, 1, 4, D_g)`` for one decoding step with RoPE KV cache."""
         b, seq_len, n_g, d_g = x_step.shape
         h_in = (
@@ -539,13 +611,38 @@ class _K4ItgptCrossBlock(nn.Module):
         )
         return k, v
 
+    def precompute_rel_bias_table(
+        self,
+        max_q_len: int,
+        kv_len: int,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, torch.Tensor, int] | None:
+        """Precompute 1D relative-offset bias table ``(R, H)`` and KV indices."""
+        if self.rel_pos_bias is None or kv_len <= 0:
+            return None
+        max_q = max(1, int(max_q_len))
+        min_rel = -(max_q - 1)
+        max_rel = int(kv_len) - 1
+        rel_range = torch.arange(min_rel, max_rel + 1, device=device, dtype=torch.long)
+        buckets = models._t5_relative_position_bucket(
+            rel_range,
+            num_buckets=self.num_buckets,
+            max_distance=self.max_distance,
+        )
+        bias_1d = self.rel_pos_bias(buckets).to(dtype)
+        k_indices = torch.arange(int(kv_len), device=device, dtype=torch.long) - min_rel
+        return bias_1d, k_indices, int(bias_1d.shape[0])
+
     def forward_step(
         self,
         query_step: torch.Tensor,
         cached_kv: tuple[torch.Tensor, torch.Tensor],
         *,
-        pos_idx: int,
+        pos_idx: int | torch.Tensor,
         memory_mask: torch.Tensor | None = None,
+        rel_bias_table: tuple[torch.Tensor, torch.Tensor, int] | None = None,
     ) -> torch.Tensor:
         """Cross-attend single-step ``(B, 1, 4, D_g)`` queries to cached audio KVs."""
         b, q_len, n_g, d_g = query_step.shape
@@ -553,22 +650,50 @@ class _K4ItgptCrossBlock(nn.Module):
         kv_len = int(k.shape[-2])
         if q_len == 0 or kv_len == 0:
             return query_step
-        qn = self.norm_q(query_step).transpose(1, 2).reshape(b * n_g, q_len, d_g)
-        q = (
-            self.q_proj(qn)
-            .view(b * n_g, q_len, self.n_heads, self.head_dim)
-            .transpose(1, 2)
-        )
+        shared_kv = int(k.shape[0]) == b and q_len == 1
+        if shared_kv:
+            qn = self.norm_q(query_step)
+            q = (
+                self.q_proj(qn)
+                .view(b, n_g, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
+        else:
+            qn = self.norm_q(query_step).transpose(1, 2).reshape(b * n_g, q_len, d_g)
+            q = (
+                self.q_proj(qn)
+                .view(b * n_g, q_len, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
         attn_mask: torch.Tensor | None = memory_mask
         if self.rel_pos_bias is not None:
-            k_pos = torch.arange(kv_len, device=k.device)
-            rel_pos = k_pos[None, :] - int(pos_idx)
-            buckets = models._t5_relative_position_bucket(
-                rel_pos,
-                num_buckets=self.num_buckets,
-                max_distance=self.max_distance,
-            )
-            bias = self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
+            if rel_bias_table is not None:
+                bias_1d, k_indices, table_len = rel_bias_table
+                pos_t = (
+                    pos_idx.to(device=k.device, dtype=torch.long)
+                    if isinstance(pos_idx, torch.Tensor)
+                    else torch.tensor(int(pos_idx), device=k.device, dtype=torch.long)
+                )
+                idx = (k_indices - pos_t).clamp(0, table_len - 1)
+                bias = (
+                    bias_1d[idx].transpose(0, 1).unsqueeze(0).unsqueeze(2).to(q.dtype)
+                )
+            else:
+                k_pos = torch.arange(kv_len, device=k.device)
+                pos_val = (
+                    pos_idx.to(device=k.device, dtype=torch.long)
+                    if isinstance(pos_idx, torch.Tensor)
+                    else int(pos_idx)
+                )
+                rel_pos = k_pos[None, :] - pos_val
+                buckets = models._t5_relative_position_bucket(
+                    rel_pos,
+                    num_buckets=self.num_buckets,
+                    max_distance=self.max_distance,
+                )
+                bias = (
+                    self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
+                )
             if memory_mask is not None:
                 bias = bias.masked_fill(~memory_mask.to(torch.bool), -1e4)
             attn_mask = bias
@@ -581,12 +706,15 @@ class _K4ItgptCrossBlock(nn.Module):
             dropout_p=self.dropout,
             training=self.training,
         )
-        merged = (
-            attn_out.transpose(1, 2)
-            .contiguous()
-            .view(b, n_g, q_len, d_g)
-            .transpose(1, 2)
-        )
+        if shared_kv:
+            merged = attn_out.transpose(1, 2).contiguous().view(b, 1, n_g, d_g)
+        else:
+            merged = (
+                attn_out.transpose(1, 2)
+                .contiguous()
+                .view(b, n_g, q_len, d_g)
+                .transpose(1, 2)
+            )
         x = query_step + self.attn_drop(self.out_proj(merged))
         ff_out = self.ffn_drop2(
             self.ffn_out(self.ffn_drop1(nn_func.gelu(self.ffn_in(self.norm_ffn(x)))))
@@ -1095,8 +1223,12 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
         valid_mask: torch.Tensor | None = None,
         audio_valid_mask: torch.Tensor | None = None,
         max_cache_len: int | None = None,
+        max_steps: int | None = None,
+        static_cache: bool = False,
+        dtype: torch.dtype | None = None,
     ) -> dict[str, Any]:
         """Precompute encoders, cross-attention KVs, and empty RoPE KV caches."""
+        target_dtype = dtype or self.step_emb.weight.dtype
         cache = self._init_base_freerun_cache(
             aux,
             step_audio=step_audio,
@@ -1104,9 +1236,12 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
             biaudio_ctx=biaudio_ctx,
             valid_mask=valid_mask,
             step_pos=self.step_pos,
-            target_dtype=self.step_emb.weight.dtype,
+            target_dtype=target_dtype,
+            max_steps=max_steps,
+            static_cache=static_cache,
         )
         cross_kv: list[tuple[torch.Tensor, torch.Tensor]] = []
+        cross_rel_tables: list[tuple[torch.Tensor, torch.Tensor, int] | None] = []
         mem_mask_streams: torch.Tensor | None = None
         resolved_audio_ctx = cache["audio_ctx"]
         if (
@@ -1115,28 +1250,65 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
             and self.cross_audio_proj is not None
             and len(self.cross_layers) > 0
         ):
-            audio_kv = self.cross_audio_proj(
-                resolved_audio_ctx.to(self.step_emb.weight.dtype)
-            )
-            audio_kv_streams = audio_kv.repeat_interleave(4, dim=0)
+            audio_kv = self.cross_audio_proj(resolved_audio_ctx.to(target_dtype))
             mem_mask: torch.Tensor | None = None
             if audio_valid_mask is not None:
                 mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
             elif valid_mask is not None:
                 mem_mask = valid_mask[:, None, None, :].to(torch.bool)
-            mem_mask_streams = (
-                mem_mask.repeat_interleave(4, dim=0) if mem_mask is not None else None
-            )
+            mem_mask_streams = mem_mask
             cross_kv = [
-                cast(Any, cross).precompute_kv(audio_kv_streams)
+                cast(Any, cross).precompute_kv(audio_kv) for cross in self.cross_layers
+            ]
+            kv_len = int(resolved_audio_ctx.shape[1])
+            q_max = max(int(max_steps or 0), int(aux.shape[1]), kv_len, 1)
+            cross_rel_tables = [
+                cast(Any, cross).precompute_rel_bias_table(
+                    q_max,
+                    kv_len,
+                    device=audio_kv.device,
+                    dtype=target_dtype,
+                )
                 for cross in self.cross_layers
             ]
-        cache["pre_states"] = [None] * len(self.pre_cross_layers)
-        cache["cross_interleaved_states"] = [None] * len(self.cross_interleaved_self)
-        cache["post_states"] = [None] * len(self.post_cross_layers)
+        b = int(aux.shape[0])
+        seq_len = int(aux.shape[1])
+        if static_cache:
+            cap = (
+                int(max_cache_len)
+                if (max_cache_len is not None and int(max_cache_len) > 0)
+                else max(int(max_steps or 0), seq_len, 1)
+            )
+            cache["pre_states"] = [
+                cast(Any, blk).attn.init_static_kv(
+                    b * 4, cap, device=aux.device, dtype=target_dtype
+                )
+                for blk in self.pre_cross_layers
+            ]
+            cache["cross_interleaved_states"] = [
+                cast(Any, blk).attn.init_static_kv(
+                    b * 4, cap, device=aux.device, dtype=target_dtype
+                )
+                for blk in self.cross_interleaved_self
+            ]
+            cache["post_states"] = [
+                cast(Any, blk).attn.init_static_kv(
+                    b * 4, cap, device=aux.device, dtype=target_dtype
+                )
+                for blk in self.post_cross_layers
+            ]
+        else:
+            cache["pre_states"] = [None] * len(self.pre_cross_layers)
+            cache["cross_interleaved_states"] = [None] * len(
+                self.cross_interleaved_self
+            )
+            cache["post_states"] = [None] * len(self.post_cross_layers)
         cache["cross_kv"] = cross_kv
+        cache["cross_rel_tables"] = cross_rel_tables
+        cache["cross_kv_shared"] = True
         cache["mem_mask_streams"] = mem_mask_streams
         cache["max_cache_len"] = max_cache_len
+        cache["static_cache"] = bool(static_cache)
         return cache
 
     def slice_freerun_cache(
@@ -1144,6 +1316,9 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
     ) -> dict[str, Any]:
         """Slice K4 RoPE KV caches, cross-attention KVs, and audio caches."""
         active_streams = int(active_b) * 4
+        cross_rows = (
+            int(active_b) if cache.get("cross_kv_shared", False) else active_streams
+        )
         sliced = self._slice_base_freerun_cache(cache, active_b)
         sliced["pre_states"] = [
             self._slice_state_entry(s, active_streams) for s in cache["pre_states"]
@@ -1156,12 +1331,15 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
             self._slice_state_entry(s, active_streams) for s in cache["post_states"]
         ]
         sliced["cross_kv"] = [
-            (k[:active_streams], v[:active_streams]) for k, v in cache["cross_kv"]
+            (k[:cross_rows], v[:cross_rows]) for k, v in cache["cross_kv"]
         ]
+        sliced["cross_rel_tables"] = cache.get("cross_rel_tables", [])
+        sliced["cross_kv_shared"] = cache.get("cross_kv_shared", False)
         sliced["mem_mask_streams"] = self._slice_state_entry(
-            cache.get("mem_mask_streams"), active_streams
+            cache.get("mem_mask_streams"), cross_rows
         )
         sliced["max_cache_len"] = cache.get("max_cache_len")
+        sliced["static_cache"] = cache.get("static_cache", False)
         return sliced
 
     def forward_step(
@@ -1170,7 +1348,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
         aux_step: torch.Tensor,
         cache: dict[str, Any],
         *,
-        step_idx: int,
+        step_idx: int | torch.Tensor,
         step_aux: torch.Tensor | None = None,
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
@@ -1208,17 +1386,20 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
         if self.has_audio and cache.get("audio_ctx") is not None:
             aligned_audio_delta = cache.get("aligned_audio_delta")
             if aligned_audio_delta is not None:
-                h = h + aligned_audio_delta[:, step_idx : step_idx + 1, :].to(
-                    h.dtype
-                ).unsqueeze(-2)
+                delta_t = models._select_step_slice(aligned_audio_delta, step_idx)
+                h = h + delta_t.to(h.dtype).unsqueeze(-2)
             cross_kv = cache["cross_kv"]
             if self.cross_audio_proj is not None and len(self.cross_layers) > 0:
                 mem_mask_streams = cache.get("mem_mask_streams")
+                cross_rel_tables = cache.get("cross_rel_tables") or [None] * len(
+                    self.cross_layers
+                )
                 next_cross_self_states = []
-                for cross, self_blk, kv_pair, self_kv in zip(
+                for cross, self_blk, kv_pair, rel_tbl, self_kv in zip(
                     self.cross_layers,
                     self.cross_interleaved_self,
                     cross_kv,
+                    cross_rel_tables,
                     cache["cross_interleaved_states"],
                     strict=True,
                 ):
@@ -1227,6 +1408,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
                         kv_pair,
                         pos_idx=step_idx,
                         memory_mask=mem_mask_streams,
+                        rel_bias_table=rel_tbl,
                     )
                     h, next_self_kv = cast(Any, self_blk).forward_step(
                         h,
@@ -1246,9 +1428,8 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
 
         biaudio_delta = cache.get("biaudio_delta")
         if biaudio_delta is not None:
-            h = h + biaudio_delta[:, step_idx : step_idx + 1, :].to(h.dtype).unsqueeze(
-                -2
-            )
+            bi_delta_t = models._select_step_slice(biaudio_delta, step_idx)
+            h = h + bi_delta_t.to(h.dtype).unsqueeze(-2)
 
         h = self.final_norm(h)
         if self.aux_head_skip is not None:

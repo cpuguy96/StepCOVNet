@@ -780,6 +780,25 @@ def _codes_to_note_rows(
     return note_rows
 
 
+def _resolve_selection_precision_and_compile(
+    device: torch.device,
+    selection_precision: str | None,
+    compile_selection_step: bool | None,
+) -> tuple[str | None, bool]:
+    """Resolve Stage-2 AMP precision and step-compilation defaults for ``device``."""
+    eff_precision = (
+        ("auto" if device.type == "cuda" else None)
+        if selection_precision == "auto"
+        else selection_precision
+    )
+    eff_compile = (
+        (device.type == "cuda")
+        if compile_selection_step is None
+        else bool(compile_selection_step)
+    )
+    return eff_precision, eff_compile
+
+
 def _predict_selection_arrows_for_onsets(
     onsets: np.ndarray,
     *,
@@ -800,6 +819,8 @@ def _predict_selection_arrows_for_onsets(
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 autoregressive decoding and format note rows.
@@ -830,6 +851,7 @@ def _predict_selection_arrows_for_onsets(
     Returns:
         List of ``(timestamp_str, base4_arrow_str)`` note tuples.
     """
+    del compile_selection_step
     chart = _build_selection_chart_for_onsets(
         onsets,
         audio_path=audio_path,
@@ -840,11 +862,15 @@ def _predict_selection_arrows_for_onsets(
         target_density=target_density,
         song_audio=song_audio,
     )
+    sel_dev = _model_device(selection_model)
+    eff_precision, _ = _resolve_selection_precision_and_compile(
+        sel_dev, selection_precision, None
+    )
     codes = selection_eval.generate_chart_autoregressive(
         selection_model,
         chart,
         selection_exp,
-        device=_model_device(selection_model),
+        device=sel_dev,
         greedy=greedy,
         temperature=temperature,
         top_p=top_p,
@@ -854,6 +880,7 @@ def _predict_selection_arrows_for_onsets(
         repetition_penalty_base=repetition_penalty_base,
         crossover_penalty=crossover_penalty,
         note_kind_rate_control=note_kind_rate_control,
+        precision=eff_precision,
         seed=seed,
     )
     return _codes_to_note_rows(chart.times_sec, codes)
@@ -878,6 +905,8 @@ def _predict_selection_ensemble_arrows_for_onsets(
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 ensemble autoregressive decoding and format note rows."""
@@ -895,12 +924,16 @@ def _predict_selection_ensemble_arrows_for_onsets(
         for member in ensemble.members
     ]
     loaded_pairs = [(m.model, m.experiment) for m in ensemble.members]
+    ens_dev = _model_device(ensemble)
+    eff_precision, eff_compile = _resolve_selection_precision_and_compile(
+        ens_dev, selection_precision, compile_selection_step
+    )
     codes = selection_eval.generate_chart_ensemble_autoregressive(
         loaded_pairs,
         charts,
         ensemble.weights,
         blend_mode=ensemble.blend_mode,
-        device=_model_device(ensemble),
+        device=ens_dev,
         greedy=greedy,
         temperature=temperature,
         top_p=top_p,
@@ -911,6 +944,8 @@ def _predict_selection_ensemble_arrows_for_onsets(
         crossover_penalty=crossover_penalty,
         note_kind_rate_control=note_kind_rate_control,
         meta_stacker=ensemble.meta_stacker,
+        precision=eff_precision,
+        compile_step=eff_compile,
         seed=seed,
     )
     return _codes_to_note_rows(charts[0].times_sec, codes)
@@ -950,6 +985,8 @@ def _predict_notes_for_onsets(
     selection_rep_penalty: float,
     selection_rate_control: bool,
     selection_crossover_penalty: float = 0.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
@@ -973,6 +1010,8 @@ def _predict_notes_for_onsets(
             repetition_penalty_base=selection_rep_penalty,
             note_kind_rate_control=selection_rate_control,
             crossover_penalty=selection_crossover_penalty,
+            selection_precision=selection_precision,
+            compile_selection_step=compile_selection_step,
             seed=seed,
         )
     assert sel_pair is not None
@@ -995,6 +1034,8 @@ def _predict_notes_for_onsets(
         repetition_penalty_base=selection_rep_penalty,
         note_kind_rate_control=selection_rate_control,
         crossover_penalty=selection_crossover_penalty,
+        selection_precision=selection_precision,
+        compile_selection_step=compile_selection_step,
         seed=seed,
     )
 
@@ -1024,6 +1065,8 @@ def generate_output_data(
     selection_rep_penalty: float = 1.07,
     selection_rate_control: bool = True,
     selection_crossover_penalty: float = 1.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
     seed: int = 42,
 ) -> OutputData:
     """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
@@ -1076,6 +1119,10 @@ def generate_output_data(
             crossover-completing single steps during Stage-2 decoding
             (default ``1.0`` for balanced pad flow; ``0.0`` keeps unrestricted
             ITG-tech footwork).
+        selection_precision: Inference autocast precision for Stage-2 selection
+            (``"auto"`` uses mixed precision on CUDA and fp32 on CPU).
+        compile_selection_step: Enable static-bucket CUDA Graph / compiled
+            stepping during Stage-2 decoding (defaults to True on CUDA).
         seed: Sampling seed for Stage-2 selection decoding.
 
     Returns:
@@ -1150,32 +1197,99 @@ def generate_output_data(
             else None
         )
         notes_by_diff: dict[str, list[tuple[str, str]]] = {}
-        for p_idx, preset in enumerate(presets):
-            diff_onsets = onsets_by_diff[preset.name]
-            if not diff_onsets.shape[0]:
+        for preset in presets:
+            if not onsets_by_diff[preset.name].shape[0]:
                 raise ValueError("Failed to predict any onsets for the audio file.")
-            notes_by_diff[preset.name] = _predict_notes_for_onsets(
-                diff_onsets,
-                sel_pair=sel_pair,
-                sel_ens=sel_ens,
-                selection_song_audio=selection_song_audio,
-                selection_song_audio_map=selection_song_audio_map,
-                audio_path=audio_path,
-                bpm=int(bpm),
-                beat_grid=beat_grid,
-                difficulty=preset.name,
-                meter=int(preset.meter),
-                target_density=preset.resolve_target_density(float(bpm)),
-                selection_greedy=selection_greedy,
-                selection_temperature=selection_temperature,
-                selection_top_p=selection_top_p,
-                selection_kind_preserving_top_p=selection_kind_preserving_top_p,
-                selection_hold_bias=selection_hold_bias,
-                selection_rep_penalty=selection_rep_penalty,
-                selection_rate_control=selection_rate_control,
-                selection_crossover_penalty=selection_crossover_penalty,
-                seed=int(seed) + p_idx,
+        if sel_ens is not None:
+            assert selection_song_audio_map is not None
+            chart_variants_per_preset = [
+                [
+                    _build_selection_chart_for_onsets(
+                        onsets_by_diff[preset.name],
+                        audio_path=audio_path,
+                        bpm=int(bpm),
+                        beat_grid=beat_grid,
+                        difficulty=preset.name,
+                        meter=int(preset.meter),
+                        target_density=preset.resolve_target_density(float(bpm)),
+                        song_audio=selection_song_audio_map[
+                            _selection_audio_cache_key(member.experiment)
+                        ],
+                    )
+                    for member in sel_ens.members
+                ]
+                for preset in presets
+            ]
+            ens_dev = _model_device(sel_ens)
+            eff_precision, eff_compile = _resolve_selection_precision_and_compile(
+                ens_dev, selection_precision, compile_selection_step
             )
+            loaded_pairs = [(m.model, m.experiment) for m in sel_ens.members]
+            codes_list = selection_eval.generate_charts_ensemble_autoregressive_batched(
+                loaded_pairs,
+                chart_variants_per_preset,
+                sel_ens.weights,
+                blend_mode=sel_ens.blend_mode,
+                device=ens_dev,
+                greedy=selection_greedy,
+                temperature=selection_temperature,
+                top_p=selection_top_p,
+                kind_preserving_top_p=selection_kind_preserving_top_p,
+                hold_start_bias=selection_hold_bias,
+                enforce_validity=True,
+                repetition_penalty_base=selection_rep_penalty,
+                crossover_penalty=selection_crossover_penalty,
+                note_kind_rate_control=selection_rate_control,
+                meta_stacker=sel_ens.meta_stacker,
+                precision=eff_precision,
+                compile_step=eff_compile,
+                seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
+            )
+            for p_idx, preset in enumerate(presets):
+                notes_by_diff[preset.name] = _codes_to_note_rows(
+                    chart_variants_per_preset[p_idx][0].times_sec, codes_list[p_idx]
+                )
+        else:
+            assert sel_pair is not None
+            charts = [
+                _build_selection_chart_for_onsets(
+                    onsets_by_diff[preset.name],
+                    audio_path=audio_path,
+                    bpm=int(bpm),
+                    beat_grid=beat_grid,
+                    difficulty=preset.name,
+                    meter=int(preset.meter),
+                    target_density=preset.resolve_target_density(float(bpm)),
+                    song_audio=selection_song_audio,
+                )
+                for preset in presets
+            ]
+            sel_dev = _model_device(sel_pair[0])
+            eff_precision, _ = _resolve_selection_precision_and_compile(
+                sel_dev, selection_precision, compile_selection_step
+            )
+            codes_list = selection_eval.generate_charts_autoregressive_batched(
+                sel_pair[0],
+                charts,
+                sel_pair[1],
+                device=sel_dev,
+                batch_size=len(charts),
+                greedy=selection_greedy,
+                temperature=selection_temperature,
+                top_p=selection_top_p,
+                kind_preserving_top_p=selection_kind_preserving_top_p,
+                hold_start_bias=selection_hold_bias,
+                enforce_validity=True,
+                repetition_penalty_base=selection_rep_penalty,
+                crossover_penalty=selection_crossover_penalty,
+                note_kind_rate_control=selection_rate_control,
+                precision=eff_precision,
+                seed=int(seed),
+            )
+            for p_idx, preset in enumerate(presets):
+                notes_by_diff[preset.name] = _codes_to_note_rows(
+                    charts[p_idx].times_sec, codes_list[p_idx]
+                )
 
         sample_start, sample_length = _safe_estimate_sample_preview(
             audio_path, beat_grid
@@ -1253,6 +1367,8 @@ def generate_output_data(
         selection_rep_penalty=selection_rep_penalty,
         selection_rate_control=selection_rate_control,
         selection_crossover_penalty=selection_crossover_penalty,
+        selection_precision=selection_precision,
+        compile_selection_step=compile_selection_step,
         seed=int(seed),
     )
 

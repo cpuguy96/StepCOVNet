@@ -35,6 +35,8 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import runtime
+
 CHECKPOINT_BASE_URL = "https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp"
 DEFAULT_CHECKPOINT = "final0"
 BEAT_THIS_SR = 22050
@@ -1256,7 +1258,9 @@ def predict_frame_activations_from_audio(
     Returns:
         Float32 array of shape ``(time_50hz, 2)`` in ``[0, 1]``.
     """
-    waveform, sr = librosa.load(audio_path, sr=BEAT_THIS_SR, mono=True)
+    waveform, sr = runtime.load_mono_audio_cached(
+        audio_path, sr=BEAT_THIS_SR, load_fn=librosa.load
+    )
     return predict_frame_activations_from_waveform(
         waveform,
         int(sr),
@@ -1286,7 +1290,9 @@ def predict_beats_from_audio(
     Returns:
         Tuple ``(beat_times_sec, downbeat_times_sec)`` as 1D float64 arrays.
     """
-    waveform, sr = librosa.load(audio_path, sr=BEAT_THIS_SR, mono=True)
+    waveform, sr = runtime.load_mono_audio_cached(
+        audio_path, sr=BEAT_THIS_SR, load_fn=librosa.load
+    )
     return predict_beats_from_waveform(
         waveform,
         int(sr),

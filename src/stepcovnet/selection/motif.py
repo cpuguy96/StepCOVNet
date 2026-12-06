@@ -1183,6 +1183,18 @@ def compute_future_rhythm_lookahead_features(
     return out
 
 
+def update_consec_du(prev_count: int, code: int) -> int:
+    """Return uncapped causal trailing single D/U count after emitting ``code``."""
+    c = int(code)
+    if 0 <= c < constants.N_ARROW_CLASSES:
+        tr = int(_DU_STEP_TRANSITION[c])
+        if tr > 0:
+            return int(prev_count) + 1
+        if tr < 0:
+            return 0
+    return int(prev_count)
+
+
 def _causal_consec_du_counts(
     codes: np.ndarray | Sequence[int],
     n_steps: int,
@@ -1309,7 +1321,7 @@ def _fill_v3_candidate_row(
     n_past: int,
     min_sim: float,
     align_m: int = 0,
-    consec_du: np.ndarray | None = None,
+    consec_du: np.ndarray | Sequence[int] | None = None,
     beats: np.ndarray | Sequence[float] | None = None,
 ) -> None:
     """Populate one Motif v3 candidate slot for step ``t_idx``.
@@ -1510,6 +1522,7 @@ def motif_v3_candidates_for_step(
     include_prev_cont: bool = False,
     include_rhythm_context: bool = False,
     beats: np.ndarray | Sequence[float] | None = None,
+    consec_du: np.ndarray | Sequence[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build all-``K`` causal Motif v3 candidate features and K4 copy targets.
 
@@ -1561,11 +1574,14 @@ def motif_v3_candidates_for_step(
     if t_idx <= 0 or n_past <= 0:
         return cand_feats, cand_targets, cand_valid
 
-    consec_du = (
-        _causal_consec_du_counts(past_arrow_codes, min(t_idx, n_past) + 1)
-        if include_rhythm_context
-        else None
-    )
+    if not include_rhythm_context:
+        resolved_consec_du: np.ndarray | Sequence[int] | None = None
+    elif consec_du is not None:
+        resolved_consec_du = consec_du
+    else:
+        resolved_consec_du = _causal_consec_du_counts(
+            past_arrow_codes, min(t_idx, n_past) + 1
+        )
 
     for k in range(k_cap):
         jk = int(cand_idx_all[t_idx, k])
@@ -1585,7 +1601,7 @@ def motif_v3_candidates_for_step(
             n_past=n_past,
             min_sim=min_sim,
             align_m=0,
-            consec_du=consec_du,
+            consec_du=resolved_consec_du,
             beats=beats,
         )
 
@@ -1610,7 +1626,7 @@ def motif_v3_candidates_for_step(
                 n_past=n_past,
                 min_sim=min_sim,
                 align_m=m_star,
-                consec_du=consec_du,
+                consec_du=resolved_consec_du,
                 beats=beats,
             )
 
@@ -1625,6 +1641,7 @@ def compute_motif_v3_candidates_sequence(
     include_prev_cont: bool = False,
     include_rhythm_context: bool = False,
     beats: np.ndarray | Sequence[float] | None = None,
+    consec_du: np.ndarray | Sequence[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Vectorized all-``K`` causal Motif v3 candidate features and K4 targets.
 

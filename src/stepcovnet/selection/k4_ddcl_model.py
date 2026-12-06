@@ -20,14 +20,18 @@ from stepcovnet.selection import constants, gla_model, k4_itgpt_model, models
 
 
 def _apply_rope_at_pos(
-    x: torch.Tensor, inv_freq: torch.Tensor, pos_idx: int
+    x: torch.Tensor, inv_freq: torch.Tensor, pos_idx: int | torch.Tensor
 ) -> torch.Tensor:
     """Apply rotary position embeddings for scalar ``pos_idx`` in float32."""
     rot_pairs = int(inv_freq.numel())
     if rot_pairs == 0:
         return x
     rot_dim = rot_pairs * 2
-    angles = float(pos_idx) * inv_freq
+    angles = (
+        pos_idx.to(device=inv_freq.device, dtype=inv_freq.dtype) * inv_freq
+        if isinstance(pos_idx, torch.Tensor)
+        else float(pos_idx) * inv_freq
+    )
     cos = angles.cos().view(1, 1, 1, rot_pairs)
     sin = angles.sin().view(1, 1, 1, rot_pairs)
     x_rot = x[..., :rot_dim].float().unflatten(-1, (rot_pairs, 2))
@@ -96,11 +100,16 @@ class _K4DdclCausalAttnBlock(nn.Module):
         models._init_module(self.ffn_in)
         models._init_module(self.ffn_out)
 
-    def forward(self, x: torch.Tensor, *, batch_size: int) -> torch.Tensor:
-        """Transform ``(B*4, L, D_g)`` causally and Klein-4 equivariantly."""
+    def _attend_and_mix(
+        self,
+        x: torch.Tensor,
+        *,
+        batch_size: int,
+        return_kv: bool = False,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         b_flat, seq_len, _ = x.shape
         if seq_len == 0:
-            return x
+            return x, None
         h = self.norm1(x)
         q, k, v = (
             self.qkv(h)
@@ -130,17 +139,62 @@ class _K4DdclCausalAttnBlock(nn.Module):
         ff = self.ffn_drop2(
             self.ffn_out(self.ffn_drop1(nn_func.gelu(self.ffn_in(h_ff))))
         )
-        return x + ff
+        out_x = x + ff
+        return (out_x, (k, v)) if return_kv else (out_x, None)
+
+    def forward(self, x: torch.Tensor, *, batch_size: int) -> torch.Tensor:
+        """Transform ``(B*4, L, D_g)`` causally and Klein-4 equivariantly."""
+        out_x, _ = self._attend_and_mix(x, batch_size=batch_size, return_kv=False)
+        return out_x
+
+    def prefill_kv(
+        self, x: torch.Tensor, *, batch_size: int
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
+        """Run parallel prefix transform returning ``(out_x, (k, v))`` for KV cache."""
+        return self._attend_and_mix(x, batch_size=batch_size, return_kv=True)
+
+    def init_static_kv(
+        self,
+        batch_size_flat: int,
+        max_cache_len: int,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> dict[str, torch.Tensor]:
+        """Allocate fixed-size circular KV buffers for static/CUDAGraph decoding."""
+        cap = max(1, int(max_cache_len))
+        return {
+            "k": torch.zeros(
+                (batch_size_flat, self.n_heads, cap, self.head_dim),
+                device=device,
+                dtype=dtype,
+            ),
+            "v": torch.zeros(
+                (batch_size_flat, self.n_heads, cap, self.head_dim),
+                device=device,
+                dtype=dtype,
+            ),
+            "step_of_slot": torch.full(
+                (cap,),
+                -1,
+                device=device,
+                dtype=torch.long,
+            ),
+        }
 
     def forward_step(
         self,
         x_step: torch.Tensor,
-        kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        kv_cache: tuple[torch.Tensor, torch.Tensor]
+        | dict[str, torch.Tensor]
+        | None = None,
         *,
         batch_size: int,
-        pos_idx: int,
+        pos_idx: int | torch.Tensor,
         max_cache_len: int | None = None,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    ) -> tuple[
+        torch.Tensor, tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]
+    ]:
         """Run single incremental step over ``(B*4, 1, D_g)`` with KV-cache."""
         b_flat = int(x_step.shape[0])
         h = self.norm1(x_step)
@@ -151,18 +205,50 @@ class _K4DdclCausalAttnBlock(nn.Module):
         )
         q = _apply_rope_at_pos(q, self.inv_freq, pos_idx)
         k_new = _apply_rope_at_pos(k_new, self.inv_freq, pos_idx)
-        if kv_cache is not None:
-            k = torch.cat([kv_cache[0], k_new], dim=2)
-            v = torch.cat([kv_cache[1], v_new], dim=2)
+        if isinstance(kv_cache, dict):
+            k_buf = kv_cache["k"]
+            v_buf = kv_cache["v"]
+            step_of_slot = kv_cache["step_of_slot"]
+            cap = int(k_buf.shape[-2])
+            pos_t = (
+                pos_idx.to(device=k_buf.device, dtype=torch.long)
+                if isinstance(pos_idx, torch.Tensor)
+                else torch.tensor(int(pos_idx), device=k_buf.device, dtype=torch.long)
+            )
+            slot = (pos_t % cap).view(1)
+            k_buf.index_copy_(2, slot, k_new.to(k_buf.dtype))
+            v_buf.index_copy_(2, slot, v_new.to(v_buf.dtype))
+            step_of_slot.index_copy_(0, slot, pos_t.view(1))
+            valid = (
+                (step_of_slot >= 0)
+                & (step_of_slot <= pos_t)
+                & (step_of_slot > (pos_t - cap))
+            )
+            attn_out = models._tpu_or_sdpa_attention(
+                q,
+                k_buf.to(q.dtype),
+                v_buf.to(q.dtype),
+                attn_mask=valid.view(1, 1, 1, cap),
+                dropout_p=0.0,
+                training=False,
+            )
+            next_kv: tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor] = (
+                kv_cache
+            )
         else:
-            k, v = k_new, v_new
-        if max_cache_len is not None and int(k.shape[2]) > int(max_cache_len):
-            keep_n = int(max_cache_len)
-            k = k[:, :, -keep_n:, :]
-            v = v[:, :, -keep_n:, :]
-        attn_out = models._tpu_or_sdpa_attention(
-            q, k, v, attn_mask=None, dropout_p=0.0, training=False
-        )
+            if kv_cache is not None:
+                k = torch.cat([kv_cache[0], k_new], dim=2)
+                v = torch.cat([kv_cache[1], v_new], dim=2)
+            else:
+                k, v = k_new, v_new
+            if max_cache_len is not None and int(k.shape[2]) > int(max_cache_len):
+                keep_n = int(max_cache_len)
+                k = k[:, :, -keep_n:, :]
+                v = v[:, :, -keep_n:, :]
+            attn_out = models._tpu_or_sdpa_attention(
+                q, k, v, attn_mask=None, dropout_p=0.0, training=False
+            )
+            next_kv = (k, v)
         merged = attn_out.transpose(1, 2).contiguous().view(b_flat, 1, self.d_model)
         x = x_step + self.attn_drop(self.out_proj(merged))
 
@@ -175,7 +261,7 @@ class _K4DdclCausalAttnBlock(nn.Module):
         ff = self.ffn_drop2(
             self.ffn_out(self.ffn_drop1(nn_func.gelu(self.ffn_in(h_ff))))
         )
-        return x + ff, (k, v)
+        return x + ff, next_kv
 
 
 class K4StreamDdclSelectionModel(nn.Module):
@@ -867,18 +953,15 @@ class K4StreamDdclSelectionModel(nn.Module):
 
     @property
     def supports_freerun_cache(self) -> bool:
-        """Return True when incremental unpadded ``forward_step`` matches training.
+        """Return True; BLANK-prefix prefill aligns incremental decoding with training.
 
-        DDCL training always feeds a fixed ``context_len`` window left-padded
-        with ``BLANK_TOKEN_ID`` and supervises only the final ``k_tgt`` slots.
-        When ``ddcl_attn_layers > 0``, causal attention layers can store
-        unsupervised large-norm states at early positions that collapse into
-        jack loops if decoded unpadded from ``step_idx=0`` via ``forward_step``.
-        Returning ``False`` routes ``freerun_cache_mode="auto"`` to exact
-        left-padded sliding-window decoding while still reusing precomputed
-        audio features.
+        When ``ddcl_attn_layers > 0``, :meth:`init_freerun_cache` defaults
+        ``prefill_blank_prefix=True`` to seed the LSTM and causal attention KV
+        caches with ``max_cache_len - 1`` ``BLANK_TOKEN_ID`` tokens so early
+        decoding steps match the left-padded context distribution used during
+        training without collapsing into jack loops.
         """
-        return self.ddcl_attn_layers == 0
+        return True
 
     def init_freerun_cache(
         self,
@@ -887,18 +970,136 @@ class K4StreamDdclSelectionModel(nn.Module):
         precomputed_audio_feats: dict[str, torch.Tensor] | None = None,
         biaudio_ctx: torch.Tensor | None = None,
         max_cache_len: int | None = None,
+        max_steps: int | None = None,
+        static_cache: bool = False,
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
+        prefill_blank_prefix: bool = True,
     ) -> dict[str, Any]:
         """Initialize incremental LSTM, K4 attention KV, audio, and memory state."""
-        del batch_size, device, dtype
+        eff_dev = device if device is not None else self.bag_table.device
+        eff_dtype = (
+            dtype
+            if dtype is not None
+            else (
+                biaudio_ctx.dtype if biaudio_ctx is not None else self.fc0.weight.dtype
+            )
+        )
+        b = max(1, int(batch_size))
+        lstm_hidden: tuple[torch.Tensor, torch.Tensor] | None = None
+        attn_kv_caches: list[Any] = [None] * len(self.step_attn_blocks)
+        pos_offset = 0
+        prefix_len = (
+            int(max_cache_len) - 1
+            if (
+                prefill_blank_prefix
+                and self.step_attn_blocks
+                and max_cache_len is not None
+                and int(max_cache_len) > 1
+            )
+            else 0
+        )
+        prefill_h1: torch.Tensor | None = None
+        prefill_c1: torch.Tensor | None = None
+        prefill_kv1: list[tuple[torch.Tensor, torch.Tensor] | None] = [None] * len(
+            self.step_attn_blocks
+        )
+        if prefix_len > 0:
+            blank_toks = torch.full(
+                (1, prefix_len),
+                constants.BLANK_TOKEN_ID,
+                dtype=torch.long,
+                device=eff_dev,
+            )
+            toks_streams = self.k4_tok_table[:, blank_toks].permute(1, 2, 0)
+            if self.use_bag_of_arrows:
+                tok_feat = nn_func.embedding(toks_streams, self.bag_table).to(eff_dtype)
+            else:
+                assert self.token_emb is not None
+                tok_feat = self.token_emb(toks_streams).to(eff_dtype)
+            zero_aux = torch.zeros(
+                (1, prefix_len, 4, self.aux_dim), dtype=eff_dtype, device=eff_dev
+            )
+            step_in_1 = (
+                torch.cat([tok_feat, zero_aux], dim=-1)
+                .permute(0, 2, 1, 3)
+                .reshape(4, prefix_len, -1)
+            )
+            step_out_1, (h1, c1) = models._run_lstm(self.step_lstm, step_in_1)
+            prefill_h1 = h1.detach()
+            prefill_c1 = c1.detach()
+            if not static_cache:
+                lstm_hidden = (
+                    h1.repeat(1, b, 1).contiguous(),
+                    c1.repeat(1, b, 1).contiguous(),
+                )
+            for idx, attn_blk in enumerate(self.step_attn_blocks):
+                step_out_1, kv_1 = cast(_K4DdclCausalAttnBlock, attn_blk).prefill_kv(
+                    step_out_1, batch_size=1
+                )
+                prefill_kv1[idx] = kv_1
+                if not static_cache and kv_1 is not None:
+                    attn_kv_caches[idx] = (
+                        kv_1[0].repeat(b, 1, 1, 1).contiguous(),
+                        kv_1[1].repeat(b, 1, 1, 1).contiguous(),
+                    )
+            pos_offset = prefix_len
+
+        mem_state: Any = None
+        prefill_snapshot: dict[str, Any] | None = None
+        if static_cache:
+            h_buf = torch.zeros(
+                (int(self.step_lstm.num_layers), b * 4, int(self.lstm_stream_dim)),
+                device=eff_dev,
+                dtype=eff_dtype,
+            )
+            c_buf = torch.zeros_like(h_buf)
+            if prefill_h1 is not None and prefill_c1 is not None:
+                h_buf.copy_(prefill_h1.repeat(1, b, 1).to(eff_dtype))
+                c_buf.copy_(prefill_c1.repeat(1, b, 1).to(eff_dtype))
+            lstm_hidden = (h_buf, c_buf)
+            if self.step_attn_blocks:
+                cap = (
+                    int(max_cache_len)
+                    if (max_cache_len is not None and int(max_cache_len) > 0)
+                    else max(int(max_steps or 0) + prefix_len, 1)
+                )
+                for idx, attn_blk in enumerate(self.step_attn_blocks):
+                    kv_buf = cast(_K4DdclCausalAttnBlock, attn_blk).init_static_kv(
+                        b * 4, cap, device=eff_dev, dtype=eff_dtype
+                    )
+                    kv_1 = prefill_kv1[idx]
+                    if kv_1 is not None and prefix_len > 0:
+                        kv_buf["k"][:, :, :prefix_len, :].copy_(
+                            kv_1[0].repeat(b, 1, 1, 1).to(eff_dtype)
+                        )
+                        kv_buf["v"][:, :, :prefix_len, :].copy_(
+                            kv_1[1].repeat(b, 1, 1, 1).to(eff_dtype)
+                        )
+                        kv_buf["step_of_slot"][:prefix_len] = torch.arange(
+                            prefix_len, device=eff_dev, dtype=torch.long
+                        )
+                    attn_kv_caches[idx] = kv_buf
+            if prefix_len > 0:
+                prefill_snapshot = {
+                    "lstm": (prefill_h1, prefill_c1),
+                    "attn_kv": prefill_kv1,
+                    "prefix_len": prefix_len,
+                }
+            if self.causal_song_memory_head is not None and max_steps is not None:
+                mem_state = self.causal_song_memory_head.init_static_state(
+                    b, int(max_steps), device=eff_dev, dtype=eff_dtype
+                )
         return {
-            "lstm_hidden": None,
-            "attn_kv_caches": [None] * len(self.step_attn_blocks),
-            "mem_state": None,
+            "lstm_hidden": lstm_hidden,
+            "attn_kv_caches": attn_kv_caches,
+            "mem_state": mem_state,
             "precomputed_audio_feats": precomputed_audio_feats,
             "biaudio_ctx": biaudio_ctx,
             "max_cache_len": max_cache_len,
+            "pos_offset": pos_offset,
+            "static_cache": bool(static_cache),
+            "prefill_snapshot": prefill_snapshot,
         }
 
     def slice_freerun_cache(
@@ -908,25 +1109,38 @@ class K4StreamDdclSelectionModel(nn.Module):
         n = int(active_b)
         n4 = n * 4
         lstm_h = cache["lstm_hidden"]
-        mem_s = cache["mem_state"]
         paf = cache["precomputed_audio_feats"]
         bi = cache["biaudio_ctx"]
+        sliced_attn: list[Any] = []
+        for kv in cache["attn_kv_caches"]:
+            if kv is None:
+                sliced_attn.append(None)
+            elif isinstance(kv, dict):
+                sliced_attn.append(
+                    {
+                        "k": kv["k"][:n4],
+                        "v": kv["v"][:n4],
+                        "step_of_slot": kv["step_of_slot"],
+                    }
+                )
+            else:
+                sliced_attn.append((kv[0][:n4], kv[1][:n4]))
         return {
             "lstm_hidden": (
                 (lstm_h[0][:, :n4, :].contiguous(), lstm_h[1][:, :n4, :].contiguous())
                 if lstm_h is not None
                 else None
             ),
-            "attn_kv_caches": [
-                (kv[0][:n4], kv[1][:n4]) if kv is not None else None
-                for kv in cache["attn_kv_caches"]
-            ],
-            "mem_state": tuple(t[:n] for t in mem_s) if mem_s is not None else None,
+            "attn_kv_caches": sliced_attn,
+            "mem_state": models._slice_mem_state(cache.get("mem_state"), n),
             "precomputed_audio_feats": (
                 {k: v[:n] for k, v in paf.items()} if paf is not None else None
             ),
             "biaudio_ctx": bi[:n] if bi is not None else None,
             "max_cache_len": cache["max_cache_len"],
+            "pos_offset": int(cache.get("pos_offset", 0)),
+            "static_cache": bool(cache.get("static_cache", False)),
+            "prefill_snapshot": cache.get("prefill_snapshot"),
         }
 
     def forward_step(
@@ -935,7 +1149,7 @@ class K4StreamDdclSelectionModel(nn.Module):
         aux_step: torch.Tensor,
         cache: dict[str, Any],
         *,
-        step_idx: int,
+        step_idx: int | torch.Tensor,
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
@@ -961,14 +1175,26 @@ class K4StreamDdclSelectionModel(nn.Module):
         step_out_flat, next_lstm_hidden = models._run_lstm(
             self.step_lstm, step_in, cache["lstm_hidden"]
         )
+        if cache.get("static_cache", False) and cache["lstm_hidden"] is not None:
+            h_buf, c_buf = cache["lstm_hidden"]
+            h_buf.copy_(next_lstm_hidden[0].to(h_buf.dtype))
+            c_buf.copy_(next_lstm_hidden[1].to(c_buf.dtype))
+            next_lstm_hidden = (h_buf, c_buf)
+
         attn_kv = list(cache["attn_kv_caches"])
         max_cl = cache["max_cache_len"]
+        pos_offset = int(cache.get("pos_offset", 0))
+        eff_attn_pos: int | torch.Tensor = (
+            step_idx + pos_offset
+            if isinstance(step_idx, torch.Tensor)
+            else int(step_idx) + pos_offset
+        )
         for idx, attn_blk in enumerate(self.step_attn_blocks):
             step_out_flat, attn_kv[idx] = cast(Any, attn_blk).forward_step(
                 step_out_flat,
                 attn_kv[idx],
                 batch_size=b,
-                pos_idx=int(step_idx),
+                pos_idx=eff_attn_pos,
                 max_cache_len=max_cl,
             )
         step_out = step_out_flat.view(b, 4, 1, self.lstm_stream_dim).permute(0, 2, 1, 3)
@@ -988,15 +1214,13 @@ class K4StreamDdclSelectionModel(nn.Module):
 
         paf = cache["precomputed_audio_feats"]
         step_audio_feats = (
-            {k: v[:, int(step_idx)] for k, v in paf.items()}
+            {k: models._select_step_slice(v, step_idx)[:, 0] for k, v in paf.items()}
             if paf is not None
             else None
         )
         bi_ctx = cache["biaudio_ctx"]
         bi_step = (
-            bi_ctx[:, int(step_idx) : int(step_idx) + 1, :]
-            if bi_ctx is not None
-            else None
+            models._select_step_slice(bi_ctx, step_idx) if bi_ctx is not None else None
         )
         inv_proj = self._compute_invariant_branch_features(
             aux=aux_in,
@@ -1042,6 +1266,7 @@ class K4StreamDdclSelectionModel(nn.Module):
                 toks,
                 memory_state=next_mem_state,
                 query_h=query_h_inv,
+                step_idx=step_idx,
             )
             h_k = h_k + (h_mem - query_h_inv).unsqueeze(-2)
             copy_delta = (

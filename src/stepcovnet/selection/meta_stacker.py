@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
 import dataclasses
 import math
 import pathlib
+import warnings
+import weakref
 from typing import Any
 
 import numpy as np
@@ -34,6 +37,12 @@ _SINGLE_PRESS_PANEL_OF_CODE: dict[int, int] = {
     int(code): int(np.flatnonzero(_PRESS_DIGITS_MASK[code])[0])
     for code in np.flatnonzero(_SINGLE_PRESS_MASK)
 }
+_SINGLE_PRESS_CODES: tuple[int, ...] = tuple(sorted(_SINGLE_PRESS_PANEL_OF_CODE.keys()))
+_SINGLE_PRESS_PANEL_ONEHOT_4X256: np.ndarray = np.zeros(
+    (constants.N_PANELS, constants.N_ARROW_CLASSES), dtype=np.float32
+)
+for _code_i, _panel_i in _SINGLE_PRESS_PANEL_OF_CODE.items():
+    _SINGLE_PRESS_PANEL_ONEHOT_4X256[_panel_i, _code_i] = 1.0
 _NOTE_KIND_ONEHOT: np.ndarray = np.eye(constants.N_NOTE_KINDS, dtype=np.float32)[
     constants.ARROW_TO_NOTE_KIND
 ]
@@ -154,6 +163,43 @@ def _normalize_model_distributions(
         probs = probs / np.maximum(np.sum(probs, axis=-1, keepdims=True), 1e-12)
     clipped = np.clip(probs, 1e-9, 1.0)
     return clipped, np.log(clipped)
+
+
+def fill_step_crossed_row(
+    out_row: np.ndarray,
+    foot_state: hold_state.FootStanceState | None,
+    step_beat: float | None,
+    step_time_sec: float | None,
+) -> None:
+    """Populate a ``(256,)`` crossed-stance indicator row for single-panel presses."""
+    out_row.fill(0.0)
+    if foot_state is None:
+        return
+    if not foot_state.held_owner:
+        panel_crossed = np.array(
+            [
+                1.0
+                if hold_state.is_crossed_stance(
+                    hold_state.update_foot_stance_state(
+                        foot_state,
+                        _SINGLE_TAP_CODE_BY_PANEL[p_i],
+                        step_beat,
+                        step_time_sec,
+                    )
+                )
+                else 0.0
+                for p_i in range(constants.N_PANELS)
+            ],
+            dtype=np.float32,
+        )
+        out_row[:] = panel_crossed @ _SINGLE_PRESS_PANEL_ONEHOT_4X256
+    else:
+        for code_i in _SINGLE_PRESS_CODES:
+            nxt = hold_state.update_foot_stance_state(
+                foot_state, code_i, step_beat, step_time_sec
+            )
+            if hold_state.is_crossed_stance(nxt):
+                out_row[code_i] = 1.0
 
 
 def _crossed_mask_for_candidates(
@@ -610,6 +656,15 @@ class CausalEnsembleMetaStacker(nn.Module):
         self.register_buffer(
             "sd_sc", torch.ones(1, 1, self.n_step_feats, dtype=torch.float32)
         )
+        self._gpu_cache_dev: torch.device | None = None
+        self._gpu_note_kind_onehot: torch.Tensor | None = None
+        self._gpu_active_panel_frac: torch.Tensor | None = None
+        self._gpu_rank_norm: torch.Tensor | None = None
+        self._gpu_fam_groups = _resolve_family_groups(
+            self.n_models, self.model_families
+        )
+        self._gpu_weights_key: tuple[float, ...] | None = None
+        self._gpu_weights_t: torch.Tensor | None = None
 
         d = self.seq_dim
         cand_hid = max(16, d // 2)
@@ -874,6 +929,490 @@ class CausalEnsembleMetaStacker(nn.Module):
         out_logits = (feats.base_lp_full * alpha_f).astype(np.float32, copy=True)
         np.add.at(out_logits, feats.top_idx, delta_np.astype(np.float32))
         return out_logits, next_hidden
+
+    def _ensure_gpu_meta_buffers(
+        self,
+        device: torch.device,
+        weights: collections.abc.Sequence[float],
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        k_val = max(1, min(int(self.top_k), constants.N_ARROW_CLASSES))
+        if (
+            self._gpu_cache_dev != device
+            or self._gpu_note_kind_onehot is None
+            or self._gpu_active_panel_frac is None
+            or self._gpu_rank_norm is None
+        ):
+            self._gpu_cache_dev = device
+            self._gpu_note_kind_onehot = torch.from_numpy(_NOTE_KIND_ONEHOT).to(
+                device=device, dtype=torch.float32
+            )
+            self._gpu_active_panel_frac = torch.from_numpy(_ACTIVE_PANEL_FRAC).to(
+                device=device, dtype=torch.float32
+            )
+            self._gpu_rank_norm = torch.arange(
+                k_val, device=device, dtype=torch.float32
+            ) / max(1.0, float(k_val - 1))
+        w_key = tuple(float(w) for w in weights)
+        if (
+            self._gpu_weights_t is None
+            or self._gpu_weights_key != w_key
+            or self._gpu_weights_t.device != device
+        ):
+            w_np = _normalize_weights(self.n_models, w_key).astype(np.float32)
+            self._gpu_weights_key = w_key
+            self._gpu_weights_t = torch.from_numpy(w_np).to(device=device)
+        assert (
+            self._gpu_weights_t is not None
+            and self._gpu_note_kind_onehot is not None
+            and self._gpu_active_panel_frac is not None
+            and self._gpu_rank_norm is not None
+        )
+        return (
+            self._gpu_weights_t,
+            self._gpu_note_kind_onehot,
+            self._gpu_active_panel_frac,
+            self._gpu_rank_norm,
+        )
+
+    def _refine_step_logits_from_gpu_inputs(
+        self,
+        step_logits_gpu: torch.Tensor,
+        *,
+        w_t: torch.Tensor,
+        nk_onehot: torch.Tensor,
+        act_frac: torch.Tensor,
+        rank_norm: torch.Tensor,
+        legal_t: torch.Tensor,
+        crossed_full: torch.Tensor,
+        cpu_tail_t: torch.Tensor,
+        hidden_t: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Pure-GPU step feature extraction and residual refinement."""
+        b = int(step_logits_gpu.shape[0])
+        k_val = int(rank_norm.shape[0])
+        target_dev = step_logits_gpu.device
+
+        logits_f = step_logits_gpu.float()
+        probs = torch.softmax(logits_f, dim=-1).clamp(min=1e-9)
+        log_probs = torch.log(probs)
+        base_p = torch.einsum("m,bmc->bc", w_t, probs)
+        base_p = base_p / base_p.sum(dim=-1, keepdim=True).clamp(min=1e-12)
+        base_lp_full = torch.log(base_p.clamp(min=1e-12))
+
+        base_lp_k, top_idx = torch.topk(base_lp_full, k=k_val, dim=-1, sorted=True)
+        idx_exp = top_idx.unsqueeze(1).expand(b, self.n_models, k_val)
+        p_mk = torch.gather(probs, -1, idx_exp)
+        lp_mk = torch.gather(log_probs, -1, idx_exp)
+        lp_rel = lp_mk - base_lp_k.unsqueeze(1)
+
+        top1_cls = probs.argmax(dim=-1, keepdim=True)
+        top1_vote = (top1_cls == top_idx.unsqueeze(1)).float().mean(dim=1)
+        top3_k = min(3, constants.N_ARROW_CLASSES)
+        top3_cls = torch.topk(probs, k=top3_k, dim=-1, sorted=False).indices
+        top3_vote = (
+            (top3_cls.unsqueeze(-1) == top_idx.unsqueeze(1).unsqueeze(2))
+            .any(dim=2)
+            .float()
+            .mean(dim=1)
+        )
+
+        fam_groups = self._gpu_fam_groups
+        if fam_groups:
+            fam_lp = torch.stack(
+                [lp_mk[:, grp, :].mean(dim=1) for grp in fam_groups], dim=1
+            )
+            fam_range = fam_lp.max(dim=1).values - fam_lp.min(dim=1).values
+            fam_std = fam_lp.std(dim=1, unbiased=False)
+            top1_p_all = torch.gather(
+                probs, -1, top_idx[:, :1].unsqueeze(1).expand(b, self.n_models, 1)
+            ).squeeze(-1)
+            fam_top1_p = torch.stack(
+                [top1_p_all[:, grp].mean(dim=1) for grp in fam_groups], dim=1
+            )
+            fam_top1_spread = fam_top1_p.std(dim=1, unbiased=False)
+        else:
+            fam_range = torch.zeros((b, k_val), device=target_dev, dtype=torch.float32)
+            fam_std = torch.zeros((b, k_val), device=target_dev, dtype=torch.float32)
+            fam_top1_spread = torch.zeros((b,), device=target_dev, dtype=torch.float32)
+
+        cand_valid = torch.gather(legal_t, -1, top_idx)
+        crossed_k = torch.gather(crossed_full, -1, top_idx)
+
+        gap_top1 = base_lp_k - base_lp_k[:, :1]
+        cand_stats = torch.stack(
+            [
+                lp_mk.mean(dim=1),
+                lp_mk.std(dim=1, unbiased=False),
+                lp_mk.min(dim=1).values,
+                lp_mk.max(dim=1).values,
+                p_mk.mean(dim=1),
+                p_mk.std(dim=1, unbiased=False),
+                p_mk.max(dim=1).values,
+                top1_vote,
+                top3_vote,
+                fam_range,
+                fam_std,
+                rank_norm.unsqueeze(0).expand(b, k_val),
+                gap_top1,
+            ],
+            dim=-1,
+        )
+        cand_xf = torch.cat(
+            [
+                lp_mk.transpose(1, 2),
+                lp_rel.transpose(1, 2),
+                p_mk.transpose(1, 2),
+                cand_stats,
+                nk_onehot[top_idx],
+                act_frac[top_idx].unsqueeze(-1),
+                cand_valid.float().unsqueeze(-1),
+                crossed_k.unsqueeze(-1),
+            ],
+            dim=-1,
+        )
+
+        mix_ent = (
+            -(base_p.clamp(min=1e-9) * torch.log(base_p.clamp(min=1e-9))).sum(dim=-1)
+            / _LOG_N_ARROW_CLASSES
+        )
+        m_ent = -(probs * log_probs).sum(dim=-1) / _LOG_N_ARROW_CLASSES
+        ent_mean = m_ent.mean(dim=1)
+        ent_std = m_ent.std(dim=1, unbiased=False)
+        js_div = torch.clamp(mix_ent - ent_mean, min=0.0)
+        top1_agree = (top1_cls.squeeze(-1) == top_idx[:, :1]).float().mean(dim=1)
+        top1_top2_margin = base_lp_k[:, 0] - base_lp_k[:, min(1, k_val - 1)]
+        top1_top5_margin = base_lp_k[:, 0] - base_lp_k[:, min(4, k_val - 1)]
+        topk_mass = torch.gather(base_p, -1, top_idx).sum(dim=-1).clamp(0.0, 1.0)
+
+        top_w = torch.softmax(base_lp_k, dim=-1)
+        pool_mean = (top_w.unsqueeze(-1) * cand_xf).sum(dim=1)
+        pool_var = (top_w.unsqueeze(-1) * (cand_xf - pool_mean.unsqueeze(1)) ** 2).sum(
+            dim=1
+        )
+        pool_std = torch.sqrt(torch.clamp(pool_var, min=0.0) + 1e-6)
+
+        scalars = torch.stack(
+            [
+                cpu_tail_t[:, 0],
+                mix_ent,
+                ent_mean,
+                ent_std,
+                js_div,
+                top1_agree,
+                fam_top1_spread,
+                top1_top2_margin,
+                top1_top5_margin,
+                topk_mass,
+                cpu_tail_t[:, 1],
+                cpu_tail_t[:, 2],
+            ],
+            dim=-1,
+        )
+        step_xf = torch.cat([scalars, cpu_tail_t[:, 3:], pool_mean, pool_std], dim=-1)
+        delta_z, next_hidden = self.forward_step(
+            base_lp_k,
+            cand_xf,
+            step_xf,
+            hidden=hidden_t,
+            cand_valid_mask=cand_valid,
+        )
+        out_logits = self.apply_full_logits(base_lp_full, top_idx, delta_z)
+        return out_logits, next_hidden
+
+    @torch.inference_mode()
+    def refine_step_logits_batched(
+        self,
+        step_logits_gpu: torch.Tensor,
+        *,
+        weights: collections.abc.Sequence[float] | None = None,
+        holding: np.ndarray,
+        is_last_step: np.ndarray,
+        progress: np.ndarray,
+        delta_beat_prev: np.ndarray,
+        delta_beat_next: np.ndarray,
+        diff_onehot: np.ndarray,
+        foot_states: collections.abc.Sequence[hold_state.FootStanceState | None]
+        | None = None,
+        step_beats: np.ndarray | None = None,
+        step_times_sec: np.ndarray | None = None,
+        hidden: torch.Tensor | None = None,
+        use_cudagraph: bool = True,
+        precomputed_legal_np: np.ndarray | None = None,
+        precomputed_crossed_np: np.ndarray | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Batched GPU meta-stacker refinement over stacked logits ``(B, M, 256)``."""
+        if step_logits_gpu.ndim != 3 or int(step_logits_gpu.shape[1]) != self.n_models:
+            raise ValueError(
+                f"Expected step_logits_gpu shape (B, {self.n_models}, 256), "
+                f"got {tuple(step_logits_gpu.shape)}"
+            )
+        b = int(step_logits_gpu.shape[0])
+        target_dev = step_logits_gpu.device
+        eff_weights = weights if weights is not None else self.weights
+        w_t, nk_onehot, act_frac, rank_norm = self._ensure_gpu_meta_buffers(
+            target_dev, eff_weights
+        )
+
+        # Build tiny per-chart legality and crossed single-tap panel masks on CPU (< 2 KB).
+        if precomputed_legal_np is not None:
+            legal_np = precomputed_legal_np
+        else:
+            legal_np = np.empty((b, constants.N_ARROW_CLASSES), dtype=bool)
+            for bi in range(b):
+                legal_np[bi] = hold_state.valid_action_mask(
+                    holding[bi], is_last_step=bool(is_last_step[bi])
+                )
+
+        if precomputed_crossed_np is not None:
+            crossed_full_np = precomputed_crossed_np
+        else:
+            crossed_full_np = np.empty((b, constants.N_ARROW_CLASSES), dtype=np.float32)
+            for bi in range(b):
+                fs = foot_states[bi] if foot_states is not None else None
+                sb = float(step_beats[bi]) if step_beats is not None else None
+                st = float(step_times_sec[bi]) if step_times_sec is not None else None
+                fill_step_crossed_row(crossed_full_np[bi], fs, sb, st)
+
+        db_prev_np = (
+            np.log1p(
+                np.clip(
+                    np.asarray(delta_beat_prev, dtype=np.float32),
+                    0.0,
+                    float(constants.MAX_DELTA_BEATS),
+                )
+            )
+            / _LOG1P_MAX_BEATS
+        ).astype(np.float32)
+        db_next_np = (
+            np.log1p(
+                np.clip(
+                    np.asarray(delta_beat_next, dtype=np.float32),
+                    0.0,
+                    float(constants.MAX_DELTA_BEATS),
+                )
+            )
+            / _LOG1P_MAX_BEATS
+        ).astype(np.float32)
+        cpu_tail_np = np.concatenate(
+            [
+                np.asarray(progress, dtype=np.float32).reshape(b, 1),
+                db_prev_np.reshape(b, 1),
+                db_next_np.reshape(b, 1),
+                np.asarray(holding, dtype=np.float32).reshape(b, constants.N_PANELS),
+                np.asarray(diff_onehot, dtype=np.float32).reshape(
+                    b, len(constants.DIFFICULTY_LABELS)
+                ),
+            ],
+            axis=-1,
+        )
+
+        if use_cudagraph and target_dev.type == "cuda":
+            runner = _get_or_create_meta_cg_runner(
+                self,
+                batch_size=b,
+                device=target_dev,
+                weights_key=tuple(float(x) for x in eff_weights),
+                w_t=w_t,
+                nk_onehot=nk_onehot,
+                act_frac=act_frac,
+                rank_norm=rank_norm,
+                tail_dim=int(cpu_tail_np.shape[1]),
+            )
+            if runner is not None:
+                return runner.run_step(
+                    step_logits_gpu,
+                    legal_np=legal_np,
+                    crossed_full_np=crossed_full_np,
+                    cpu_tail_np=cpu_tail_np,
+                    hidden=hidden,
+                )
+
+        legal_t = torch.from_numpy(legal_np).to(device=target_dev)
+        crossed_full = torch.from_numpy(crossed_full_np).to(device=target_dev)
+        cpu_tail_t = torch.from_numpy(cpu_tail_np).to(device=target_dev)
+        return self._refine_step_logits_from_gpu_inputs(
+            step_logits_gpu,
+            w_t=w_t,
+            nk_onehot=nk_onehot,
+            act_frac=act_frac,
+            rank_norm=rank_norm,
+            legal_t=legal_t,
+            crossed_full=crossed_full,
+            cpu_tail_t=cpu_tail_t,
+            hidden_t=hidden,
+        )
+
+
+class _MetaStackerCudaGraphRunner:
+    """Reusable CUDAGraph step runner for :meth:`CausalEnsembleMetaStacker.refine_step_logits_batched`."""
+
+    def __init__(
+        self,
+        meta_stacker: CausalEnsembleMetaStacker,
+        *,
+        batch_size: int,
+        device: torch.device,
+        w_t: torch.Tensor,
+        nk_onehot: torch.Tensor,
+        act_frac: torch.Tensor,
+        rank_norm: torch.Tensor,
+        tail_dim: int,
+    ) -> None:
+        self.meta_stacker = meta_stacker
+        self.batch_size = int(batch_size)
+        self.device = device
+        self.logits_buf = torch.zeros(
+            (self.batch_size, meta_stacker.n_models, constants.N_ARROW_CLASSES),
+            device=device,
+            dtype=torch.float32,
+        )
+        self.legal_buf = torch.zeros(
+            (self.batch_size, constants.N_ARROW_CLASSES),
+            device=device,
+            dtype=torch.bool,
+        )
+        self.crossed_buf = torch.zeros(
+            (self.batch_size, constants.N_ARROW_CLASSES),
+            device=device,
+            dtype=torch.float32,
+        )
+        self.tail_buf = torch.zeros(
+            (self.batch_size, tail_dim),
+            device=device,
+            dtype=torch.float32,
+        )
+        gru_layers = int(meta_stacker.seq_gru.num_layers)
+        gru_hidden = int(meta_stacker.seq_gru.hidden_size)
+        self.hidden_buf = torch.zeros(
+            (gru_layers, self.batch_size, gru_hidden),
+            device=device,
+            dtype=torch.float32,
+        )
+        self.out_buf = torch.empty(
+            (self.batch_size, constants.N_ARROW_CLASSES),
+            device=device,
+            dtype=torch.float32,
+        )
+
+        ms = meta_stacker
+        logits_b = self.logits_buf
+        legal_b = self.legal_buf
+        crossed_b = self.crossed_buf
+        tail_b = self.tail_buf
+        hid_b = self.hidden_buf
+
+        def _gpu_step() -> torch.Tensor:
+            out_l, next_h = ms._refine_step_logits_from_gpu_inputs(
+                logits_b,
+                w_t=w_t,
+                nk_onehot=nk_onehot,
+                act_frac=act_frac,
+                rank_norm=rank_norm,
+                legal_t=legal_b,
+                crossed_full=crossed_b,
+                cpu_tail_t=tail_b,
+                hidden_t=hid_b,
+            )
+            hid_b.copy_(next_h)
+            return out_l
+
+        self._step_fn: collections.abc.Callable[[], torch.Tensor] = _gpu_step
+        try:
+            import torch._dynamo as dynamo  # noqa: PLC0415
+            import torch._inductor.config as inductor_cfg  # noqa: PLC0415
+
+            dynamo.config.cache_size_limit = max(
+                64, int(dynamo.config.cache_size_limit)
+            )
+            dynamo.config.accumulated_cache_size_limit = max(
+                256, int(dynamo.config.accumulated_cache_size_limit)
+            )
+            step_fn = torch.compile(_gpu_step, mode="default", fullgraph=False)
+            cm: Any = inductor_cfg.patch(freezing=True)
+        except Exception:  # noqa: BLE001
+            step_fn = _gpu_step
+            cm = contextlib.nullcontext()
+
+        side = torch.cuda.Stream(device=device)
+        with torch.no_grad(), cm:
+            with torch.cuda.stream(side):
+                for _ in range(4):
+                    self.out_buf.copy_(step_fn())
+            torch.cuda.current_stream(device).wait_stream(side)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=side):
+                self.out_buf.copy_(step_fn())
+            torch.cuda.current_stream(device).synchronize()
+        self.hidden_buf.zero_()
+        self._graph = graph
+
+    def run_step(
+        self,
+        step_logits_gpu: torch.Tensor,
+        *,
+        legal_np: np.ndarray,
+        crossed_full_np: np.ndarray,
+        cpu_tail_np: np.ndarray,
+        hidden: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Copy CPU/GPU inputs, synchronize hidden state, and replay captured graph."""
+        if hidden is None:
+            self.hidden_buf.zero_()
+        elif hidden is not self.hidden_buf:
+            self.hidden_buf.copy_(hidden)
+        self.logits_buf.copy_(step_logits_gpu.float(), non_blocking=True)
+        self.legal_buf.copy_(torch.from_numpy(legal_np), non_blocking=True)
+        self.crossed_buf.copy_(torch.from_numpy(crossed_full_np), non_blocking=True)
+        self.tail_buf.copy_(torch.from_numpy(cpu_tail_np), non_blocking=True)
+        self._graph.replay()
+        return self.out_buf, self.hidden_buf
+
+
+_META_CG_CACHE: weakref.WeakKeyDictionary[
+    CausalEnsembleMetaStacker, dict[tuple[Any, ...], _MetaStackerCudaGraphRunner | None]
+] = weakref.WeakKeyDictionary()
+
+
+def _get_or_create_meta_cg_runner(
+    meta_stacker: CausalEnsembleMetaStacker,
+    *,
+    batch_size: int,
+    device: torch.device,
+    weights_key: tuple[float, ...],
+    w_t: torch.Tensor,
+    nk_onehot: torch.Tensor,
+    act_frac: torch.Tensor,
+    rank_norm: torch.Tensor,
+    tail_dim: int,
+) -> _MetaStackerCudaGraphRunner | None:
+    """Lookup or lazily build static CUDAGraph runner for ``meta_stacker``."""
+    per_ms = _META_CG_CACHE.get(meta_stacker)
+    if per_ms is None:
+        per_ms = {}
+        _META_CG_CACHE[meta_stacker] = per_ms
+    key = (int(batch_size), str(device), weights_key, int(tail_dim))
+    if key in per_ms:
+        return per_ms[key]
+    try:
+        runner: _MetaStackerCudaGraphRunner | None = _MetaStackerCudaGraphRunner(
+            meta_stacker,
+            batch_size=batch_size,
+            device=device,
+            w_t=w_t,
+            nk_onehot=nk_onehot,
+            act_frac=act_frac,
+            rank_norm=rank_norm,
+            tail_dim=tail_dim,
+        )
+    except Exception as exc:  # noqa: BLE001
+        warnings.warn(
+            f"MetaStacker CUDAGraph capture failed; falling back to eager GPU path: {exc}",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        runner = None
+    per_ms[key] = runner
+    return runner
 
 
 def is_meta_stacker_checkpoint(checkpoint_path: str | pathlib.Path) -> bool:

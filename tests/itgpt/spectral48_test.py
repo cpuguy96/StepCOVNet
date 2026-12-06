@@ -525,3 +525,30 @@ def test_legacy_transient_checkpoint_load_placement_model_backwards_compat(
     }
     with pytest.raises(RuntimeError, match="Missing key"):
         model.load_state_dict(partial_state, strict=True)
+
+
+def test_spectral48_preloaded_waveform_and_song_median_log_mel(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Preloaded y= matches file-loaded STFT extraction and _song_median_log_mel works."""
+    import librosa
+
+    audio_path, _ = _write_synthetic_song(tmp_path, song_id="preload_check", n_beats=10)
+    feats_file, times_file = spectral48.extract_spectral48_frame_features(
+        audio_path, device="cpu"
+    )
+    y_mono, loaded_sr = librosa.load(audio_path, sr=spectral48.SPECTRAL48_SR, mono=True)
+    feats_mem, times_mem = spectral48.extract_spectral48_frame_features(
+        audio_path, sr=int(loaded_sr), y=y_mono, device="cpu"
+    )
+    np.testing.assert_allclose(times_mem, times_file, atol=1e-12)
+    np.testing.assert_allclose(feats_mem, feats_file, atol=1e-6)
+
+    rng = np.random.default_rng(19)
+    s_pow = np.abs(rng.standard_normal((257, 32))).astype(np.float32) ** 2
+    out_np = spectral48._song_median_log_mel(s_pow, sr=22050, n_fft=512, n_mels=8)
+    out_t = spectral48._song_median_log_mel_torch(
+        torch.from_numpy(s_pow), sr=22050, n_fft=512, n_mels=8
+    ).numpy()
+    assert out_np.shape == (32, 8) and out_np.dtype == np.float32
+    np.testing.assert_allclose(out_np, out_t, atol=1e-6)

@@ -33,7 +33,7 @@ def _run_lstm(
     x: torch.Tensor,
     hidden: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
-    """Run ``nn.LSTM`` safely under CPU bfloat16 autocast on AVX2-only CPUs."""
+    """Run ``nn.LSTM`` safely under CPU bfloat16 or CUDA AMP autocast."""
     if x.device.type == "cpu" and torch.is_autocast_cpu_enabled():
         with torch.amp.autocast("cpu", enabled=False):
             x_fp32 = x.float()
@@ -41,6 +41,14 @@ def _run_lstm(
                 (hidden[0].float(), hidden[1].float()) if hidden is not None else None
             )
             return lstm(x_fp32) if h_fp32 is None else lstm(x_fp32, h_fp32)
+    if hidden is not None:
+        target_dtype = (
+            torch.get_autocast_dtype("cuda")
+            if (x.device.type == "cuda" and torch.is_autocast_enabled("cuda"))
+            else x.dtype
+        )
+        if hidden[0].dtype != target_dtype or hidden[1].dtype != target_dtype:
+            hidden = (hidden[0].to(target_dtype), hidden[1].to(target_dtype))
     return lstm(x) if hidden is None else lstm(x, hidden)
 
 
@@ -291,6 +299,37 @@ class MotifV3CandidateHead(nn.Module):
         return h_out, copy_delta
 
 
+def _select_step_slice(
+    tensor: torch.Tensor,
+    step_idx: int | torch.Tensor,
+    *,
+    keep_time_dim: bool = True,
+) -> torch.Tensor:
+    """Slice ``tensor[:, step_idx]`` cleanly for both Python ints and 0-d tensors."""
+    if isinstance(step_idx, torch.Tensor):
+        sel = tensor.index_select(1, step_idx.reshape(1))
+        return sel if keep_time_dim else sel.squeeze(1)
+    idx = int(step_idx)
+    return tensor[:, idx : idx + 1] if keep_time_dim else tensor[:, idx]
+
+
+def _slice_mem_state(mem_state: Any, active_b: int) -> Any:
+    """Slice dynamic tuple or static dict causal-memory cache to ``:active_b``."""
+    if mem_state is None:
+        return None
+    n = int(active_b)
+    if isinstance(mem_state, dict):
+        return {
+            **mem_state,
+            "prev_h": mem_state["prev_h"][:n],
+            "prev_aud": mem_state["prev_aud"][:n],
+            "k_buf": mem_state["k_buf"][:n],
+            "v_buf": mem_state["v_buf"][:n],
+            "arrow_buf": mem_state["arrow_buf"][:n],
+        }
+    return tuple(t[:n] for t in mem_state)
+
+
 class FullSongCausalMemoryHead(nn.Module):
     """Strictly causal full-song memory attention with K4 pointer-copy logit bias.
 
@@ -406,6 +445,33 @@ class FullSongCausalMemoryHead(nn.Module):
         )
         return k_proj, v_proj
 
+    def init_static_state(
+        self,
+        batch_size: int,
+        max_steps: int,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> dict[str, Any]:
+        """Allocate fixed-shape buffers for graph-capturable O(1)-alloc stepping."""
+        b = max(1, int(batch_size))
+        m_cap = max(1, int(max_steps))
+        return {
+            "static": True,
+            "prev_h": torch.zeros((b, 1, self.hidden_dim), device=device, dtype=dtype),
+            "prev_aud": torch.zeros(
+                (b, 1, self.audio_rhythm_dim), device=device, dtype=dtype
+            ),
+            "k_buf": torch.zeros(
+                (b, self.n_heads, m_cap, self.head_dim), device=device, dtype=dtype
+            ),
+            "v_buf": torch.zeros(
+                (b, self.n_heads, m_cap, self.head_dim), device=device, dtype=dtype
+            ),
+            "arrow_buf": torch.zeros((b, m_cap), device=device, dtype=torch.long),
+            "slots": torch.arange(m_cap, device=device, dtype=torch.long),
+        }
+
     def forward(
         self,
         h: torch.Tensor,
@@ -413,11 +479,12 @@ class FullSongCausalMemoryHead(nn.Module):
         prev_tokens: torch.Tensor,
         *,
         valid_mask: torch.Tensor | None = None,
-        memory_state: tuple[torch.Tensor, ...] | None = None,
+        memory_state: tuple[torch.Tensor, ...] | dict[str, Any] | None = None,
         query_last_only: bool = False,
         query_last_n: int | None = None,
         query_h: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, tuple[torch.Tensor, ...]]:
+        step_idx: int | torch.Tensor = 0,
+    ) -> tuple[torch.Tensor, torch.Tensor, Any]:
         """Attend causally over past song steps and emit K4 pointer-copy logit bias.
 
         Args:
@@ -487,7 +554,72 @@ class FullSongCausalMemoryHead(nn.Module):
         )
         scale = 1.0 / math.sqrt(float(self.head_dim))
 
-        if memory_state is not None:
+        if isinstance(memory_state, dict) and memory_state.get("static", False):
+            prev_h = memory_state["prev_h"]
+            prev_aud = memory_state["prev_aud"]
+            k_buf = memory_state["k_buf"]
+            v_buf = memory_state["v_buf"]
+            arrow_buf = memory_state["arrow_buf"]
+            slots = memory_state["slots"]
+            step_t = (
+                step_idx
+                if isinstance(step_idx, torch.Tensor)
+                else torch.tensor(int(step_idx), device=h.device, dtype=torch.long)
+            )
+            cur_arrow = (
+                prev_tokens[:, 0:1].to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
+            )
+            k_new, v_new = self._project_kv(prev_h, prev_aud, cur_arrow, dtype)
+            write_slot = torch.clamp(step_t - 1, min=0).reshape(1)
+            k_buf.index_copy_(2, write_slot, k_new)
+            v_buf.index_copy_(2, write_slot, v_new)
+            arrow_buf.index_copy_(1, write_slot, cur_arrow)
+            valid_hist = slots < step_t
+            m_cap = int(k_buf.shape[2])
+            keep_full = torch.cat(
+                [valid_hist.new_ones((1,), dtype=torch.bool), valid_hist], dim=0
+            ).view(1, 1, 1, m_cap + 1)
+            k_full = torch.cat(
+                [self.null_k.to(dtype).expand(b, -1, -1, -1), k_buf], dim=2
+            )
+            v_full = torch.cat(
+                [self.null_v.to(dtype).expand(b, -1, -1, -1), v_buf], dim=2
+            )
+            scores = (
+                torch.matmul(q, k_full.transpose(-2, -1)).float() * scale
+            ).masked_fill(~keep_full, -1e9)
+            alpha = torch.softmax(scores, dim=-1)
+            ctx = (
+                torch.matmul(alpha.to(dtype), v_full)
+                .transpose(1, 2)
+                .contiguous()
+                .view(b, q_len, self.mem_dim)
+            )
+            attn_out = self.out_norm(self.out_drop(self.out_proj(ctx)))
+            h_out = h_q + torch.sigmoid(self.attn_gate(q_in)) * attn_out
+            hw = nn_func.softmax(self.head_copy_logits.float(), dim=0).view(
+                1, self.n_heads, 1, 1
+            )
+            p_copy = (alpha[:, :, :, 1:] * hw).sum(dim=1)
+            is_arrow = (
+                (arrow_buf >= 0)
+                & (arrow_buf < constants.N_ARROW_CLASSES)
+                & valid_hist.view(1, m_cap)
+            )
+            p_copy = p_copy * is_arrow.unsqueeze(1).float()
+            safe_arrows = arrow_buf.clamp(0, constants.N_ARROW_CLASSES - 1).unsqueeze(1)
+            copy_dist = p_copy.new_zeros(
+                (b, q_len, constants.N_ARROW_CLASSES)
+            ).scatter_add_(-1, safe_arrows, p_copy)
+            beta = nn_func.softplus(self.copy_scale.float()) * torch.sigmoid(
+                self.copy_gate_proj(h_out).float()
+            )
+            copy_delta = beta * copy_dist
+            prev_h.copy_(h[:, -1:].detach())
+            prev_aud.copy_(aud_q[:, -1:].to(dtype).detach())
+            return h_out, copy_delta, memory_state
+
+        if isinstance(memory_state, tuple):
             prev_h, prev_aud, k_past, v_past, arrow_past = memory_state
             cur_arrow = (
                 prev_tokens[:, 0:1].to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
@@ -1028,6 +1160,200 @@ class DdcSelectionModel(nn.Module):
         if return_future and self.mtp_heads is not None:
             res["future_logits"] = future_logits
         return res
+
+    def init_freerun_cache(
+        self,
+        batch_size: int,
+        *,
+        step_mert_emb: torch.Tensor | None = None,
+        biaudio_ctx: torch.Tensor | None = None,
+        max_steps: int | None = None,
+        static_cache: bool = False,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> dict[str, Any]:
+        """Initialize incremental LSTM, audio, and optional static memory state."""
+        eff_dev = (
+            device
+            if device is not None
+            else (
+                step_mert_emb.device
+                if step_mert_emb is not None
+                else (
+                    biaudio_ctx.device
+                    if biaudio_ctx is not None
+                    else self.head.weight.device
+                    if hasattr(self.head, "weight")
+                    else next(self.parameters()).device
+                )
+            )
+        )
+        eff_dtype = (
+            dtype
+            if dtype is not None
+            else (
+                step_mert_emb.dtype
+                if step_mert_emb is not None
+                else (
+                    biaudio_ctx.dtype
+                    if biaudio_ctx is not None
+                    else next(self.parameters()).dtype
+                )
+            )
+        )
+        b = max(1, int(batch_size))
+        lstm_hidden: tuple[torch.Tensor, torch.Tensor] | None = None
+        mem_state: Any = None
+        if static_cache:
+            lstm_dev = cast(torch.device, eff_dev)
+            n_layers = cast(int, self.lstm_layers)
+            n_units = int(self.lstm_units)
+            lstm_hidden = (
+                torch.zeros(
+                    (n_layers, b, n_units),
+                    device=lstm_dev,
+                    dtype=eff_dtype,
+                ),
+                torch.zeros(
+                    (n_layers, b, n_units),
+                    device=lstm_dev,
+                    dtype=eff_dtype,
+                ),
+            )
+            if self.causal_song_memory_head is not None and max_steps is not None:
+                mem_state = self.causal_song_memory_head.init_static_state(
+                    b, int(max_steps), device=lstm_dev, dtype=eff_dtype
+                )
+        return {
+            "lstm_hidden": lstm_hidden,
+            "mem_state": mem_state,
+            "step_mert_emb": step_mert_emb,
+            "biaudio_ctx": biaudio_ctx,
+            "static_cache": bool(static_cache),
+        }
+
+    def slice_freerun_cache(
+        self, cache: dict[str, Any], active_b: int
+    ) -> dict[str, Any]:
+        """Slice cached DDC LSTM, audio, and memory state to ``:active_b``."""
+        n = int(active_b)
+        lstm_h = cache["lstm_hidden"]
+        sme = cache.get("step_mert_emb")
+        bi = cache.get("biaudio_ctx")
+        return {
+            "lstm_hidden": (
+                (lstm_h[0][:, :n, :].contiguous(), lstm_h[1][:, :n, :].contiguous())
+                if lstm_h is not None
+                else None
+            ),
+            "mem_state": _slice_mem_state(cache.get("mem_state"), n),
+            "step_mert_emb": sme[:n] if sme is not None else None,
+            "biaudio_ctx": bi[:n] if bi is not None else None,
+            "static_cache": bool(cache.get("static_cache", False)),
+        }
+
+    def forward_step(
+        self,
+        prev_token: torch.Tensor,
+        aux_step: torch.Tensor,
+        cache: dict[str, Any],
+        *,
+        step_idx: int | torch.Tensor,
+        motif_cand_feats: torch.Tensor | None = None,
+        motif_cand_targets: torch.Tensor | None = None,
+        motif_cand_valid: torch.Tensor | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Run one incremental DDC step returning ``({"logits": (B, 256)}, cache)``."""
+        tok_in = prev_token.unsqueeze(1) if prev_token.ndim == 1 else prev_token
+        aux_in = aux_step.unsqueeze(1) if aux_step.ndim == 2 else aux_step
+        sme = cache.get("step_mert_emb")
+        sme_step = (
+            _select_step_slice(sme, step_idx, keep_time_dim=True).to(aux_in.dtype)
+            if sme is not None
+            else None
+        )
+        tok_feat = self._embed_tokens(tok_in).to(aux_in.dtype)
+        x = (
+            torch.cat([tok_feat, aux_in, sme_step], dim=-1)
+            if sme_step is not None
+            else torch.cat([tok_feat, aux_in], dim=-1)
+        )
+        cur_hidden = cache["lstm_hidden"]
+        out, next_hidden = _run_lstm(self.lstm, x, cur_hidden)
+        if cache.get("static_cache", False) and cur_hidden is not None:
+            cur_hidden[0].copy_(next_hidden[0])
+            cur_hidden[1].copy_(next_hidden[1])
+            next_hidden = cur_hidden
+        h = self.out_drop(out)
+        if self.aux_head_skip is not None:
+            h = h + self.aux_head_skip(aux_in.to(h.dtype))
+        bi_ctx = cache.get("biaudio_ctx")
+        bi_step = (
+            _select_step_slice(bi_ctx, step_idx, keep_time_dim=True)
+            if bi_ctx is not None
+            else None
+        )
+        if (
+            bi_step is not None
+            and self.biaudio_proj is not None
+            and self.biaudio_gate is not None
+            and self.biaudio_drop is not None
+        ):
+            h = h + self.biaudio_drop(
+                self.biaudio_gate.to(h.dtype) * self.biaudio_proj(bi_step.to(h.dtype))
+            )
+        copy_delta: torch.Tensor | None = None
+        if self.motif_v3_head is not None and motif_cand_feats is not None:
+            cf = (
+                motif_cand_feats.unsqueeze(1)
+                if motif_cand_feats.ndim == 3
+                else motif_cand_feats
+            )
+            ct = (
+                (
+                    motif_cand_targets.unsqueeze(1)
+                    if motif_cand_targets.ndim == 3
+                    else motif_cand_targets
+                )
+                if motif_cand_targets is not None
+                else None
+            )
+            cv = (
+                (
+                    motif_cand_valid.unsqueeze(1)
+                    if motif_cand_valid.ndim == 2
+                    else motif_cand_valid
+                )
+                if motif_cand_valid is not None
+                else None
+            )
+            h, copy_delta = self.motif_v3_head(h, cf, ct, cv)
+        next_mem_state = cache.get("mem_state")
+        if self.causal_song_memory_head is not None:
+            aud_for_mem = self._build_biaudio_input(aux_in, sme_step)
+            if bi_step is not None:
+                aud_for_mem = torch.cat(
+                    [aud_for_mem, bi_step.to(aud_for_mem.dtype)], dim=-1
+                )
+            h, mem_copy_delta, next_mem_state = self.causal_song_memory_head(
+                h,
+                aud_for_mem,
+                tok_in,
+                memory_state=next_mem_state,
+                step_idx=step_idx,
+            )
+            copy_delta = (
+                mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)
+            )
+        logits = self.head(h).float()
+        if copy_delta is not None:
+            logits = logits + copy_delta
+        next_cache = {
+            **cache,
+            "lstm_hidden": next_hidden,
+            "mem_state": next_mem_state,
+        }
+        return {"logits": logits[:, 0, :]}, next_cache
 
 
 class _DdclStepMelBranch(nn.Module):
@@ -2087,17 +2413,64 @@ class DdclSelectionModel(nn.Module):
         precomputed_audio_feats: dict[str, torch.Tensor] | None = None,
         biaudio_ctx: torch.Tensor | None = None,
         max_cache_len: int | None = None,
+        max_steps: int | None = None,
+        static_cache: bool = False,
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
     ) -> dict[str, Any]:
         """Initialize incremental LSTM, audio, and memory state for DDCL free-run."""
-        del batch_size, device, dtype
+        b = max(1, int(batch_size))
+        eff_dev = (
+            device
+            if device is not None
+            else (
+                biaudio_ctx.device
+                if biaudio_ctx is not None
+                else (
+                    next(iter(precomputed_audio_feats.values())).device
+                    if precomputed_audio_feats
+                    else next(self.parameters()).device
+                )
+            )
+        )
+        eff_dtype = (
+            dtype
+            if dtype is not None
+            else (
+                biaudio_ctx.dtype
+                if biaudio_ctx is not None
+                else next(self.parameters()).dtype
+            )
+        )
+        lstm_hidden: tuple[torch.Tensor, torch.Tensor] | None = None
+        mem_state: Any = None
+        if static_cache:
+            lstm_dev = cast(torch.device, eff_dev)
+            n_layers = int(self.step_lstm.num_layers)
+            n_units = int(self.lstm_units)
+            lstm_hidden = (
+                torch.zeros(
+                    (n_layers, b, n_units),
+                    device=lstm_dev,
+                    dtype=eff_dtype,
+                ),
+                torch.zeros(
+                    (n_layers, b, n_units),
+                    device=lstm_dev,
+                    dtype=eff_dtype,
+                ),
+            )
+            if self.causal_song_memory_head is not None and max_steps is not None:
+                mem_state = self.causal_song_memory_head.init_static_state(
+                    b, int(max_steps), device=lstm_dev, dtype=eff_dtype
+                )
         return {
-            "lstm_hidden": None,
-            "mem_state": None,
+            "lstm_hidden": lstm_hidden,
+            "mem_state": mem_state,
             "precomputed_audio_feats": precomputed_audio_feats,
             "biaudio_ctx": biaudio_ctx,
             "max_cache_len": max_cache_len,
+            "static_cache": bool(static_cache),
         }
 
     def slice_freerun_cache(
@@ -2115,12 +2488,13 @@ class DdclSelectionModel(nn.Module):
                 if lstm_h is not None
                 else None
             ),
-            "mem_state": tuple(t[:n] for t in mem_s) if mem_s is not None else None,
+            "mem_state": _slice_mem_state(mem_s, n),
             "precomputed_audio_feats": (
                 {k: v[:n] for k, v in paf.items()} if paf is not None else None
             ),
             "biaudio_ctx": bi[:n] if bi is not None else None,
             "max_cache_len": cache["max_cache_len"],
+            "static_cache": bool(cache.get("static_cache", False)),
         }
 
     def forward_step(
@@ -2129,7 +2503,7 @@ class DdclSelectionModel(nn.Module):
         aux_step: torch.Tensor,
         cache: dict[str, Any],
         *,
-        step_idx: int,
+        step_idx: int | torch.Tensor,
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
@@ -2139,9 +2513,12 @@ class DdclSelectionModel(nn.Module):
         aux_in = aux_step.unsqueeze(1) if aux_step.ndim == 2 else aux_step
         tok_feat = self._embed_tokens(tok_in).to(aux_in.dtype)
         step_in = torch.cat([tok_feat, aux_in], dim=-1)
-        step_out, next_lstm_hidden = _run_lstm(
-            self.step_lstm, step_in, cache["lstm_hidden"]
-        )
+        cur_hidden = cache["lstm_hidden"]
+        step_out, next_lstm_hidden = _run_lstm(self.step_lstm, step_in, cur_hidden)
+        if cache.get("static_cache", False) and cur_hidden is not None:
+            cur_hidden[0].copy_(next_lstm_hidden[0])
+            cur_hidden[1].copy_(next_lstm_hidden[1])
+            next_lstm_hidden = cur_hidden
         step_vec = self.step_drop(step_out[:, 0, :])
 
         paf = cache["precomputed_audio_feats"]
@@ -2149,18 +2526,34 @@ class DdclSelectionModel(nn.Module):
         if self.cnn_encoder is not None:
             if paf is None or "cnn_feat" not in paf:
                 raise ValueError("precomputed_audio_feats['cnn_feat'] required")
-            parts.append(paf["cnn_feat"][:, int(step_idx)].to(step_vec.dtype))
+            parts.append(
+                _select_step_slice(paf["cnn_feat"], step_idx, keep_time_dim=False).to(
+                    step_vec.dtype
+                )
+            )
         elif self.past_branch is not None and self.future_branch is not None:
             if paf is None or "past_feat" not in paf or "future_feat" not in paf:
                 raise ValueError(
                     "precomputed_audio_feats['past_feat'/'future_feat'] required"
                 )
-            parts.append(paf["past_feat"][:, int(step_idx)].to(step_vec.dtype))
-            parts.append(paf["future_feat"][:, int(step_idx)].to(step_vec.dtype))
+            parts.append(
+                _select_step_slice(paf["past_feat"], step_idx, keep_time_dim=False).to(
+                    step_vec.dtype
+                )
+            )
+            parts.append(
+                _select_step_slice(
+                    paf["future_feat"], step_idx, keep_time_dim=False
+                ).to(step_vec.dtype)
+            )
         if self.future_rhythm_branch is not None:
             if paf is None or "rhythm_feat" not in paf:
                 raise ValueError("precomputed_audio_feats['rhythm_feat'] required")
-            parts.append(paf["rhythm_feat"][:, int(step_idx)].to(step_vec.dtype))
+            parts.append(
+                _select_step_slice(
+                    paf["rhythm_feat"], step_idx, keep_time_dim=False
+                ).to(step_vec.dtype)
+            )
         if self.target_aux_proj is not None and self.target_aux_drop is not None:
             parts.append(
                 self.target_aux_drop(
@@ -2169,7 +2562,7 @@ class DdclSelectionModel(nn.Module):
             )
         bi_ctx = cache["biaudio_ctx"]
         bi_step = (
-            bi_ctx[:, int(step_idx) : int(step_idx) + 1, :]
+            _select_step_slice(bi_ctx, step_idx, keep_time_dim=True)
             if bi_ctx is not None
             else None
         )
@@ -2227,6 +2620,7 @@ class DdclSelectionModel(nn.Module):
                 tok_in,
                 memory_state=next_mem_state,
                 query_h=h.unsqueeze(1),
+                step_idx=step_idx,
             )
             h = h_mem[:, 0, :]
             mem_bias = mem_copy_delta[:, 0, :]
@@ -2880,14 +3274,37 @@ class _FiLMTransformerBlock(nn.Module):
         )
         return x + self.ffn(self.norm2(h_ff))
 
+    def init_static_kv(
+        self,
+        batch_size: int,
+        max_cache_len: int,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> dict[str, Any]:
+        """Allocate fixed-shape KV ring buffers for graph-capturable stepping."""
+        cap = max(1, int(max_cache_len))
+        b = max(1, int(batch_size))
+        return {
+            "static": True,
+            "k_buf": torch.zeros(
+                (b, self.n_heads, cap, self.head_dim), device=device, dtype=dtype
+            ),
+            "v_buf": torch.zeros(
+                (b, self.n_heads, cap, self.head_dim), device=device, dtype=dtype
+            ),
+            "step_of_slot": torch.full((cap,), -1, device=device, dtype=torch.long),
+        }
+
     def forward_step(
         self,
         x_step: torch.Tensor,
         cond_step: torch.Tensor | None = None,
-        kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        kv_cache: tuple[torch.Tensor, torch.Tensor] | dict[str, Any] | None = None,
         *,
+        pos_idx: int | torch.Tensor = 0,
         max_cache_len: int | None = None,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | dict[str, Any]]:
         """Run one causal incremental step with cached K/V tensors."""
         b = int(x_step.shape[0])
         h_in = (
@@ -2899,24 +3316,63 @@ class _FiLMTransformerBlock(nn.Module):
         q = self.q_proj(h).view(b, 1, self.n_heads, self.head_dim).transpose(1, 2)
         k_new = self.k_proj(h).view(b, 1, self.n_heads, self.head_dim).transpose(1, 2)
         v_new = self.v_proj(h).view(b, 1, self.n_heads, self.head_dim).transpose(1, 2)
-        if kv_cache is not None:
-            k = torch.cat([kv_cache[0], k_new], dim=2)
-            v = torch.cat([kv_cache[1], v_new], dim=2)
+        if isinstance(kv_cache, dict) and kv_cache.get("static", False):
+            k_buf = kv_cache["k_buf"]
+            v_buf = kv_cache["v_buf"]
+            step_of_slot = kv_cache["step_of_slot"]
+            cap = int(k_buf.shape[2])
+            step_t = (
+                pos_idx
+                if isinstance(pos_idx, torch.Tensor)
+                else torch.tensor(int(pos_idx), device=x_step.device, dtype=torch.long)
+            )
+            slot = torch.remainder(step_t, cap).reshape(1)
+            k_buf.index_copy_(2, slot, k_new.to(k_buf.dtype))
+            v_buf.index_copy_(2, slot, v_new.to(v_buf.dtype))
+            step_of_slot.index_copy_(0, slot, step_t.reshape(1))
+            valid_slot = step_of_slot >= 0
+            rel_pos = torch.where(
+                valid_slot, step_of_slot - step_t, torch.zeros_like(step_of_slot)
+            ).unsqueeze(0)
+            buckets = self._relative_position_bucket(rel_pos)
+            attn_bias = (
+                self.rel_pos_bias(buckets)
+                .permute(2, 0, 1)
+                .unsqueeze(0)
+                .to(q.dtype)
+                .masked_fill(~valid_slot.view(1, 1, 1, cap), -1e4)
+            )
+            attn_out = _tpu_or_sdpa_attention(
+                q,
+                k_buf.to(q.dtype),
+                v_buf.to(q.dtype),
+                attn_mask=attn_bias,
+                dropout_p=0.0,
+                training=False,
+            )
+            next_cache: tuple[torch.Tensor, torch.Tensor] | dict[str, Any] = kv_cache
         else:
-            k, v = k_new, v_new
-        if max_cache_len is not None and int(k.shape[2]) > int(max_cache_len):
-            keep_n = int(max_cache_len)
-            k = k[:, :, -keep_n:, :]
-            v = v[:, :, -keep_n:, :]
-        kv_len = int(k.shape[2])
-        rel_pos = (torch.arange(kv_len, device=x_step.device) - (kv_len - 1)).unsqueeze(
-            0
-        )
-        buckets = self._relative_position_bucket(rel_pos)
-        attn_bias = self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
-        attn_out = _tpu_or_sdpa_attention(
-            q, k, v, attn_mask=attn_bias, dropout_p=0.0, training=False
-        )
+            if isinstance(kv_cache, tuple):
+                k = torch.cat([kv_cache[0], k_new], dim=2)
+                v = torch.cat([kv_cache[1], v_new], dim=2)
+            else:
+                k, v = k_new, v_new
+            if max_cache_len is not None and int(k.shape[2]) > int(max_cache_len):
+                keep_n = int(max_cache_len)
+                k = k[:, :, -keep_n:, :]
+                v = v[:, :, -keep_n:, :]
+            kv_len = int(k.shape[2])
+            rel_pos = (
+                torch.arange(kv_len, device=x_step.device) - (kv_len - 1)
+            ).unsqueeze(0)
+            buckets = self._relative_position_bucket(rel_pos)
+            attn_bias = (
+                self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
+            )
+            attn_out = _tpu_or_sdpa_attention(
+                q, k, v, attn_mask=attn_bias, dropout_p=0.0, training=False
+            )
+            next_cache = (k, v)
         merged = attn_out.transpose(1, 2).contiguous().view(b, 1, self.d_model)
         x = x_step + self.drop1(self.out_proj(merged))
         h_ff = (
@@ -2924,7 +3380,7 @@ class _FiLMTransformerBlock(nn.Module):
             if (self.film2 is not None and cond_step is not None)
             else x
         )
-        return x + self.ffn(self.norm2(h_ff)), (k, v)
+        return x + self.ffn(self.norm2(h_ff)), next_cache
 
 
 def _tpu_or_sdpa_attention(
@@ -3172,13 +3628,33 @@ class _CrossAttentionBlock(nn.Module):
         )
         return k, v
 
+    def precompute_rel_bias_table(
+        self,
+        max_q_len: int,
+        kv_len: int,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> torch.Tensor | None:
+        """Precompute dense ``(H, max_q_len - 1 + kv_len)`` T5 relative-bias table."""
+        if self.rel_pos_bias is None or kv_len <= 0 or max_q_len <= 0:
+            return None
+        d_vals = torch.arange(-(int(max_q_len) - 1), int(kv_len), device=device)
+        buckets = _t5_relative_position_bucket(
+            d_vals, num_buckets=self.num_buckets, max_distance=self.max_distance
+        )
+        return self.rel_pos_bias(buckets).t().to(dtype).contiguous()
+
     def forward_step(
         self,
         query_step: torch.Tensor,
         cached_kv: tuple[torch.Tensor, torch.Tensor],
         *,
-        pos_idx: int,
+        pos_idx: int | torch.Tensor,
         memory_mask: torch.Tensor | None = None,
+        rel_bias_table: torch.Tensor | None = None,
+        k_arange: torch.Tensor | None = None,
+        max_q_len: int | None = None,
     ) -> torch.Tensor:
         """Attend one decoder step into precomputed audio K/V tensors."""
         b = int(query_step.shape[0])
@@ -3187,7 +3663,26 @@ class _CrossAttentionBlock(nn.Module):
         qn = self.norm_q(query_step)
         q = self.q_proj(qn).view(b, 1, self.n_heads, self.head_dim).transpose(1, 2)
         attn_mask: torch.Tensor | None = memory_mask
-        if self.rel_pos_bias is not None:
+        if (
+            rel_bias_table is not None
+            and k_arange is not None
+            and max_q_len is not None
+        ):
+            pos_t = (
+                pos_idx
+                if isinstance(pos_idx, torch.Tensor)
+                else torch.tensor(int(pos_idx), device=k.device, dtype=torch.long)
+            )
+            idx = (int(max_q_len) - 1 - pos_t.clamp(0, int(max_q_len) - 1)) + k_arange
+            bias = (
+                rel_bias_table.index_select(1, idx)
+                .view(1, self.n_heads, 1, kv_len)
+                .to(q.dtype)
+            )
+            if memory_mask is not None:
+                bias = bias.masked_fill(~memory_mask.to(torch.bool), -1e4)
+            attn_mask = bias
+        elif self.rel_pos_bias is not None:
             k_pos = torch.arange(kv_len, device=query_step.device)
             rel_pos = k_pos[None, :] - int(pos_idx)
             buckets = _t5_relative_position_bucket(
@@ -4049,11 +4544,25 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
         audio_valid_mask: torch.Tensor | None = None,
         biaudio_ctx: torch.Tensor | None = None,
         max_cache_len: int | None = None,
+        max_steps: int | None = None,
+        static_cache: bool = False,
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
     ) -> dict[str, Any]:
         """Initialize incremental KV-cache and precomputed audio state."""
-        del batch_size, device
+        eff_dev = (
+            device
+            if device is not None
+            else (
+                audio_ctx.device
+                if audio_ctx is not None
+                else (
+                    biaudio_ctx.device
+                    if biaudio_ctx is not None
+                    else self.proj_up.weight.device
+                )
+            )
+        )
         eff_dtype = (
             dtype
             if dtype is not None
@@ -4069,6 +4578,9 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
         )
         aligned_audio_delta: torch.Tensor | None = None
         cross_kv: list[tuple[torch.Tensor, torch.Tensor]] | None = None
+        cross_rel_tables: list[torch.Tensor | None] = []
+        cross_k_arange: torch.Tensor | None = None
+        cross_max_q: int | None = None
         mem_mask: torch.Tensor | None = None
         audio_ctx_mem: torch.Tensor | None = None
         if self.has_audio and audio_ctx is not None:
@@ -4086,6 +4598,17 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             if self.cross_layers:
                 cross_kv = [
                     cast(Any, cross).precompute_kv(actx) for cross in self.cross_layers
+                ]
+                kv_len = int(actx.shape[1])
+                cross_max_q = max(
+                    kv_len, int(max_steps) if max_steps is not None else kv_len
+                )
+                cross_k_arange = torch.arange(kv_len, device=eff_dev, dtype=torch.long)
+                cross_rel_tables = [
+                    cast(Any, cross).precompute_rel_bias_table(
+                        cross_max_q, kv_len, device=eff_dev, dtype=eff_dtype
+                    )
+                    for cross in self.cross_layers
                 ]
             if audio_valid_mask is not None:
                 mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
@@ -4105,18 +4628,55 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
                 self.biaudio_gate.to(eff_dtype) * self.biaudio_proj(b_ctx_mem)
             )
 
+        b = max(1, int(batch_size))
+        cap = (
+            max(1, int(max_cache_len))
+            if (max_cache_len is not None and int(max_cache_len) > 0)
+            else max(1, int(max_steps) if max_steps is not None else 512)
+        )
+        if static_cache:
+            pre_cross_kv: list[Any] = [
+                cast(Any, blk).init_static_kv(b, cap, device=eff_dev, dtype=eff_dtype)
+                for blk in self.pre_cross_layers
+            ]
+            cross_self_kv: list[Any] = [
+                cast(Any, blk).init_static_kv(b, cap, device=eff_dev, dtype=eff_dtype)
+                for blk in self.cross_interleaved_self
+            ]
+            post_cross_kv: list[Any] = [
+                cast(Any, blk).init_static_kv(b, cap, device=eff_dev, dtype=eff_dtype)
+                for blk in self.post_cross_layers
+            ]
+            m_cap = int(max_steps) if max_steps is not None else cap
+            mem_state = (
+                self.causal_song_memory_head.init_static_state(
+                    b, m_cap, device=eff_dev, dtype=eff_dtype
+                )
+                if self.causal_song_memory_head is not None
+                else None
+            )
+        else:
+            pre_cross_kv = [None] * len(self.pre_cross_layers)
+            cross_self_kv = [None] * len(self.cross_interleaved_self)
+            post_cross_kv = [None] * len(self.post_cross_layers)
+            mem_state = None
+
         return {
-            "pre_cross_kv": [None] * len(self.pre_cross_layers),
-            "cross_self_kv": [None] * len(self.cross_interleaved_self),
-            "post_cross_kv": [None] * len(self.post_cross_layers),
+            "pre_cross_kv": pre_cross_kv,
+            "cross_self_kv": cross_self_kv,
+            "post_cross_kv": post_cross_kv,
             "cross_kv": cross_kv,
+            "cross_rel_tables": cross_rel_tables,
+            "cross_k_arange": cross_k_arange,
+            "cross_max_q": cross_max_q,
             "mem_mask": mem_mask,
             "aligned_audio_delta": aligned_audio_delta,
             "audio_ctx_mem": audio_ctx_mem,
             "biaudio_delta": biaudio_delta,
             "b_ctx_mem": b_ctx_mem,
-            "mem_state": None,
+            "mem_state": mem_state,
             "max_cache_len": max_cache_len,
+            "static_cache": bool(static_cache),
         }
 
     def slice_freerun_cache(
@@ -4125,12 +4685,17 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
         """Slice cached ITGPT KV/memory/audio tensors to active batch ``:active_b``."""
         n = int(active_b)
 
-        def _slice_kv(
-            kv: tuple[torch.Tensor, torch.Tensor] | None,
-        ) -> tuple[torch.Tensor, torch.Tensor] | None:
-            return (kv[0][:n], kv[1][:n]) if kv is not None else None
+        def _slice_kv(kv: Any) -> Any:
+            if kv is None:
+                return None
+            if isinstance(kv, dict):
+                return {
+                    **kv,
+                    "k_buf": kv["k_buf"][:n],
+                    "v_buf": kv["v_buf"][:n],
+                }
+            return (kv[0][:n], kv[1][:n])
 
-        mem_state = cache["mem_state"]
         return {
             "pre_cross_kv": [_slice_kv(kv) for kv in cache["pre_cross_kv"]],
             "cross_self_kv": [_slice_kv(kv) for kv in cache["cross_self_kv"]],
@@ -4140,6 +4705,9 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
                 if cache["cross_kv"] is not None
                 else None
             ),
+            "cross_rel_tables": cache.get("cross_rel_tables", []),
+            "cross_k_arange": cache.get("cross_k_arange"),
+            "cross_max_q": cache.get("cross_max_q"),
             "mem_mask": (
                 cache["mem_mask"][:n] if cache["mem_mask"] is not None else None
             ),
@@ -4161,10 +4729,9 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             "b_ctx_mem": (
                 cache["b_ctx_mem"][:n] if cache["b_ctx_mem"] is not None else None
             ),
-            "mem_state": (
-                tuple(t[:n] for t in mem_state) if mem_state is not None else None
-            ),
+            "mem_state": _slice_mem_state(cache.get("mem_state"), n),
             "max_cache_len": cache["max_cache_len"],
+            "static_cache": bool(cache.get("static_cache", False)),
         }
 
     def forward_step(
@@ -4173,7 +4740,7 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
         aux_step: torch.Tensor,
         cache: dict[str, Any],
         *,
-        step_idx: int,
+        step_idx: int | torch.Tensor,
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
         motif_cand_valid: torch.Tensor | None = None,
@@ -4189,15 +4756,20 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             tok_emb = tok_emb + self.bag_proj(bag_feat)
         h = tok_emb
         if self.step_pos is not None:
-            pos_i = min(int(step_idx), int(self.step_pos.shape[1]) - 1)
-            h = h + self.step_pos[:, pos_i : pos_i + 1, :].to(tok_emb.dtype)
+            max_p = int(self.step_pos.shape[1]) - 1
+            if isinstance(step_idx, torch.Tensor):
+                pos_t = step_idx.clamp(0, max_p)
+                h = h + _select_step_slice(self.step_pos, pos_t).to(tok_emb.dtype)
+            else:
+                pos_i = min(int(step_idx), max_p)
+                h = h + self.step_pos[:, pos_i : pos_i + 1, :].to(tok_emb.dtype)
         h = self.tok_drop(self.tok_ln(h))
 
         max_cl = cache["max_cache_len"]
         pre_kv = list(cache["pre_cross_kv"])
         for i, block in enumerate(self.pre_cross_layers):
             h, pre_kv[i] = cast(Any, block).forward_step(
-                h, step_aux_emb, pre_kv[i], max_cache_len=max_cl
+                h, step_aux_emb, pre_kv[i], pos_idx=step_idx, max_cache_len=max_cl
             )
         h = self.proj_up(h)
         post_aux_emb = (
@@ -4205,37 +4777,63 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
         )
 
         aligned_delta = cache["aligned_audio_delta"]
-        if aligned_delta is not None and int(step_idx) < int(aligned_delta.shape[1]):
-            h = h + aligned_delta[:, int(step_idx) : int(step_idx) + 1, :].to(h.dtype)
+        if aligned_delta is not None:
+            if isinstance(step_idx, torch.Tensor):
+                h = h + _select_step_slice(aligned_delta, step_idx).to(h.dtype)
+            elif int(step_idx) < int(aligned_delta.shape[1]):
+                h = h + aligned_delta[:, int(step_idx) : int(step_idx) + 1, :].to(
+                    h.dtype
+                )
 
         cross_self_kv = list(cache["cross_self_kv"])
         cross_kv = cache["cross_kv"]
         if self.has_audio and cross_kv is not None:
             mem_mask = cache["mem_mask"]
-            for i, (cross, self_blk, c_kv) in enumerate(
+            rel_tables = cache.get("cross_rel_tables") or [None] * len(
+                self.cross_layers
+            )
+            k_arange = cache.get("cross_k_arange")
+            max_q = cache.get("cross_max_q")
+            for i, (cross, self_blk, c_kv, r_tbl) in enumerate(
                 zip(
                     self.cross_layers,
                     self.cross_interleaved_self,
                     cross_kv,
+                    rel_tables,
                     strict=True,
                 )
             ):
                 h = cast(Any, cross).forward_step(
-                    h, c_kv, pos_idx=int(step_idx), memory_mask=mem_mask
+                    h,
+                    c_kv,
+                    pos_idx=step_idx,
+                    memory_mask=mem_mask,
+                    rel_bias_table=r_tbl,
+                    k_arange=k_arange,
+                    max_q_len=max_q,
                 )
                 h, cross_self_kv[i] = cast(Any, self_blk).forward_step(
-                    h, post_aux_emb, cross_self_kv[i], max_cache_len=max_cl
+                    h,
+                    post_aux_emb,
+                    cross_self_kv[i],
+                    pos_idx=step_idx,
+                    max_cache_len=max_cl,
                 )
 
         post_kv = list(cache["post_cross_kv"])
         for i, block in enumerate(self.post_cross_layers):
             h, post_kv[i] = cast(Any, block).forward_step(
-                h, post_aux_emb, post_kv[i], max_cache_len=max_cl
+                h, post_aux_emb, post_kv[i], pos_idx=step_idx, max_cache_len=max_cl
             )
 
         biaudio_delta = cache["biaudio_delta"]
-        if biaudio_delta is not None and int(step_idx) < int(biaudio_delta.shape[1]):
-            h = h + biaudio_delta[:, int(step_idx) : int(step_idx) + 1, :].to(h.dtype)
+        if biaudio_delta is not None:
+            if isinstance(step_idx, torch.Tensor):
+                h = h + _select_step_slice(biaudio_delta, step_idx).to(h.dtype)
+            elif int(step_idx) < int(biaudio_delta.shape[1]):
+                h = h + biaudio_delta[:, int(step_idx) : int(step_idx) + 1, :].to(
+                    h.dtype
+                )
 
         h = self.final_norm(h)
         if self.aux_head_skip is not None:
@@ -4279,22 +4877,18 @@ class ItgptSelectionModel(_BaseSeqSelectionModel):
             aud_mem = cache["audio_ctx_mem"]
             if self.has_audio and aud_mem is not None:
                 mem_parts.append(
-                    aud_mem[:, int(step_idx) : int(step_idx) + 1, :].to(
-                        aux_for_mem.dtype
-                    )
+                    _select_step_slice(aud_mem, step_idx).to(aux_for_mem.dtype)
                 )
             b_ctx_mem = cache["b_ctx_mem"]
             if b_ctx_mem is not None:
                 mem_parts.append(
-                    b_ctx_mem[:, int(step_idx) : int(step_idx) + 1, :].to(
-                        aux_for_mem.dtype
-                    )
+                    _select_step_slice(b_ctx_mem, step_idx).to(aux_for_mem.dtype)
                 )
             aud_for_mem = (
                 torch.cat(mem_parts, dim=-1) if len(mem_parts) > 1 else mem_parts[0]
             )
             h, mem_copy_delta, next_mem_state = self.causal_song_memory_head(
-                h, aud_for_mem, toks, memory_state=next_mem_state
+                h, aud_for_mem, toks, memory_state=next_mem_state, step_idx=step_idx
             )
             copy_delta = (
                 mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)

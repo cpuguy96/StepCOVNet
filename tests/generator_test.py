@@ -502,6 +502,12 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 ),
                 mock.patch.object(
                     generator.beat_tracking,
+                    "predict_itgpt_pack_from_audio",
+                    return_value=(fake_pack, grid),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator.beat_tracking,
                     "_load_or_extract_mert_for_audio",
                     return_value=fake_mert,
                     autospec=True,
@@ -590,6 +596,12 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     generator.beat_tracking,
                     "predict_itgpt_onsets_from_audio",
                     return_value=(fake_onsets, grid),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator.beat_tracking,
+                    "predict_itgpt_pack_from_audio",
+                    return_value=(fake_pack, grid),
                     autospec=True,
                 ),
                 mock.patch.object(
@@ -685,6 +697,12 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 ),
                 mock.patch.object(
                     generator.beat_tracking,
+                    "predict_itgpt_pack_from_audio",
+                    return_value=(fake_pack, grid),
+                    autospec=True,
+                ),
+                mock.patch.object(
+                    generator.beat_tracking,
                     "_load_or_extract_mert_for_audio",
                     return_value=fake_mert,
                     autospec=True,
@@ -715,6 +733,44 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     ]
                 )
                 self.assertTrue(out_meta_sm.is_file())
+
+                # Batched pack_mode matches single-difficulty generation for matching seeds.
+                out_pack_par = generator.generate_output_data(
+                    audio_path="dummy.ogg",
+                    song_title="PackParity",
+                    bpm=128,
+                    onset_model=onset_model,
+                    arrow_model=ens_meta,
+                    all_difficulties=True,
+                    selection_temperature=0.9,
+                    selection_top_p=0.95,
+                    selection_rate_control=True,
+                    seed=17,
+                )
+                challenge_idx = [
+                    p.name for p in generator.beat_tracking.DEFAULT_DIFFICULTY_PACK
+                ].index("Challenge")
+                challenge_preset = generator.beat_tracking.DEFAULT_DIFFICULTY_PACK[
+                    challenge_idx
+                ]
+                out_single_par = generator.generate_output_data(
+                    audio_path="dummy.ogg",
+                    song_title="PackParity",
+                    bpm=128,
+                    onset_model=onset_model,
+                    arrow_model=ens_meta,
+                    all_difficulties=False,
+                    meter=int(challenge_preset.meter),
+                    target_density=challenge_preset.resolve_target_density(128.0),
+                    selection_temperature=0.9,
+                    selection_top_p=0.95,
+                    selection_rate_control=True,
+                    seed=17 + challenge_idx,
+                )
+                self.assertEqual(
+                    out_pack_par.notes["Challenge"],
+                    out_single_par.notes["Challenge"],
+                )
 
 
 if __name__ == "__main__":

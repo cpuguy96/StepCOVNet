@@ -349,22 +349,33 @@ class ChunkedGatedLinearAttention(nn.Module):
             o = torch.stack(outs, dim=2)
         return self._finish_output(o, x)
 
+    def init_static_state(
+        self, batch_size: int, *, device: torch.device
+    ) -> dict[str, torch.Tensor]:
+        """Allocate pre-sized GLA recurrent matrix buffer for static-step decoding."""
+        return {
+            "state": torch.zeros(
+                (batch_size, self.n_heads, self.head_dim, self.head_dim),
+                device=device,
+                dtype=torch.float32,
+            )
+        }
+
     def forward_step(
         self,
         x_step: torch.Tensor,
-        state: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        state: torch.Tensor | dict[str, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | dict[str, torch.Tensor]]:
         """Run exact single-step ``O(1)`` GLA recurrence for free-run decoding."""
         b = int(x_step.shape[0])
         dev_type, is_fp16, compute_dtype = self._resolve_scan_mode(x_step)
         q, k, v, log_a = self._prep(x_step, valid_mask=None, qkv_dtype=compute_dtype)
-        scan_cm = (
-            torch.amp.autocast(device_type=dev_type, enabled=False)
-            if is_fp16
-            else contextlib.nullcontext()
-        )
-        with scan_cm:
-            next_state = (
+        if isinstance(state, dict):
+            static_buf: torch.Tensor | None = state["state"]
+            cur_state = static_buf
+        else:
+            static_buf = None
+            cur_state = (
                 q.new_zeros(
                     b,
                     self.n_heads,
@@ -375,17 +386,27 @@ class ChunkedGatedLinearAttention(nn.Module):
                 if state is None
                 else state.float()
             )
+        scan_cm = (
+            torch.amp.autocast(device_type=dev_type, enabled=False)
+            if is_fp16
+            else contextlib.nullcontext()
+        )
+        with scan_cm:
             a_t = torch.exp(log_a[:, :, 0, :])
             kv_t = torch.matmul(
                 k[:, :, 0, :].unsqueeze(-1), v[:, :, 0, :].unsqueeze(-2)
             ).float()
             with torch.amp.autocast(device_type=dev_type, enabled=False):
-                next_state = next_state * a_t.unsqueeze(-1) + kv_t
+                next_state = cur_state * a_t.unsqueeze(-1) + kv_t
                 o_t = torch.matmul(
                     q[:, :, 0, :].float().unsqueeze(-2), next_state
                 ).squeeze(-2)
             o = o_t.unsqueeze(2)
-        return self._finish_output(o, x_step), next_state
+        out = self._finish_output(o, x_step)
+        if static_buf is not None:
+            static_buf.copy_(next_state)
+            return out, state  # type: ignore[return-value]
+        return out, next_state
 
     def forward(
         self,
@@ -693,11 +714,45 @@ class _LocalCausalAttention(nn.Module):
         out_flat = out.transpose(1, 2).reshape(b, seq_len, self.d_model)
         return self.out_drop(self.out_proj(out_flat))
 
+    def init_static_kv(
+        self,
+        batch_size: int,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> dict[str, torch.Tensor]:
+        """Allocate circular sliding-window KV buffers for static-step decoding."""
+        cap = max(1, int(self.window_size))
+        return {
+            "k": torch.zeros(
+                (batch_size, self.n_heads, cap, self.head_dim),
+                device=device,
+                dtype=dtype,
+            ),
+            "v": torch.zeros(
+                (batch_size, self.n_heads, cap, self.head_dim),
+                device=device,
+                dtype=dtype,
+            ),
+            "step_of_slot": torch.full(
+                (cap,),
+                -1,
+                device=device,
+                dtype=torch.long,
+            ),
+        }
+
     def forward_step(
         self,
         x_step: torch.Tensor,
-        kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        kv_cache: tuple[torch.Tensor, torch.Tensor]
+        | dict[str, torch.Tensor]
+        | None = None,
+        *,
+        pos_idx: int | torch.Tensor = 0,
+    ) -> tuple[
+        torch.Tensor, tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]
+    ]:
         """Run exact single-step sliding-window causal attention for decoding."""
         b, seq_len, _ = x_step.shape
         q, k, v = (
@@ -705,6 +760,36 @@ class _LocalCausalAttention(nn.Module):
             .view(b, seq_len, 3, self.n_heads, self.head_dim)
             .permute(2, 0, 3, 1, 4)
         )
+        if isinstance(kv_cache, dict):
+            k_buf = kv_cache["k"]
+            v_buf = kv_cache["v"]
+            step_of_slot = kv_cache["step_of_slot"]
+            cap = int(k_buf.shape[-2])
+            pos_t = (
+                pos_idx.to(device=k_buf.device, dtype=torch.long)
+                if isinstance(pos_idx, torch.Tensor)
+                else torch.tensor(int(pos_idx), device=k_buf.device, dtype=torch.long)
+            )
+            slot = (pos_t % cap).view(1)
+            k_buf.index_copy_(2, slot, k.to(k_buf.dtype))
+            v_buf.index_copy_(2, slot, v.to(v_buf.dtype))
+            step_of_slot.index_copy_(0, slot, pos_t.view(1))
+            valid = (
+                (step_of_slot >= 0)
+                & (step_of_slot <= pos_t)
+                & (step_of_slot > (pos_t - cap))
+            )
+            out = models._tpu_or_sdpa_attention(
+                q,
+                k_buf.to(q.dtype),
+                v_buf.to(q.dtype),
+                attn_mask=valid.view(1, 1, 1, cap),
+                dropout_p=self.dropout,
+                training=self.training,
+            )
+            out_flat = out.transpose(1, 2).reshape(b, seq_len, self.d_model)
+            return self.out_drop(self.out_proj(out_flat)), kv_cache
+
         if kv_cache is not None:
             k_prev, v_prev = kv_cache
             k = torch.cat((k_prev, k), dim=-2)
@@ -988,6 +1073,8 @@ class _K4HybridBlock(nn.Module):
         x_step: torch.Tensor,
         cond_step: torch.Tensor | None = None,
         state: Any = None,
+        *,
+        pos_idx: int | torch.Tensor = 0,
     ) -> tuple[torch.Tensor, Any]:
         """Transform ``(B, 1, 4, D_g)`` equivariantly for one decoding step."""
         b, seq_len, n_g, d_g = x_step.shape
@@ -997,7 +1084,12 @@ class _K4HybridBlock(nn.Module):
             else x_step
         )
         h_flat = self.norm1(h_in).transpose(1, 2).reshape(b * n_g, seq_len, d_g)
-        mix_flat, next_state = self.mixer.forward_step(h_flat, state)
+        if isinstance(self.mixer, _LocalCausalAttention):
+            mix_flat, next_state = self.mixer.forward_step(
+                h_flat, state, pos_idx=pos_idx
+            )
+        else:
+            mix_flat, next_state = self.mixer.forward_step(h_flat, state)
         mix = mix_flat.view(b, n_g, seq_len, d_g).transpose(1, 2)
         x = x_step + mix
         h_ff = (
@@ -1221,6 +1313,19 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
     def _slice_state_entry(entry: Any, active_b: int) -> Any:
         if entry is None:
             return None
+        if isinstance(entry, dict):
+            if "k" in entry and "v" in entry:
+                return {
+                    "k": entry["k"][:active_b],
+                    "v": entry["v"][:active_b],
+                    "step_of_slot": entry["step_of_slot"],
+                }
+            if "state" in entry:
+                return {"state": entry["state"][:active_b]}
+            return {
+                k: v[:active_b] if isinstance(v, torch.Tensor) else v
+                for k, v in entry.items()
+            }
         if isinstance(entry, tuple):
             return tuple(t[:active_b] for t in entry)
         return entry[:active_b]
@@ -1242,11 +1347,21 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
 
     @staticmethod
     def _step_pos_at(
-        step_pos_table: torch.Tensor | None, step_idx: int, dtype: torch.dtype
+        step_pos_table: torch.Tensor | None,
+        step_idx: int | torch.Tensor,
+        dtype: torch.dtype,
     ) -> torch.Tensor | None:
         if step_pos_table is None:
             return None
-        idx = min(int(step_idx), int(step_pos_table.shape[1]) - 1)
+        max_p = int(step_pos_table.shape[1]) - 1
+        if isinstance(step_idx, torch.Tensor):
+            idx_t = (
+                step_idx.to(device=step_pos_table.device, dtype=torch.long)
+                .clamp(0, max_p)
+                .view(1)
+            )
+            return step_pos_table.index_select(1, idx_t).to(dtype)
+        idx = min(int(step_idx), max_p)
         return step_pos_table[:, idx : idx + 1, :].to(dtype)
 
     def _init_base_freerun_cache(
@@ -1259,6 +1374,8 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
         valid_mask: torch.Tensor | None,
         step_pos: nn.Parameter | None,
         target_dtype: torch.dtype,
+        max_steps: int | None = None,
+        static_cache: bool = False,
     ) -> dict[str, Any]:
         b, seq_len = int(aux.shape[0]), int(aux.shape[1])
         resolved_audio_ctx, _ = self._resolve_audio_context(
@@ -1284,13 +1401,19 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
         step_pos_table = (
             self._slice_pos(step_pos, seq_len) if step_pos is not None else None
         )
+        mem_state: Any = None
+        if static_cache and self.causal_song_memory_head is not None:
+            cap = max(int(max_steps or 0), seq_len, 1)
+            mem_state = self.causal_song_memory_head.init_static_state(
+                b, cap, device=aux.device, dtype=target_dtype
+            )
         return {
             "audio_ctx": resolved_audio_ctx,
             "aligned_audio_delta": aligned_audio_delta,
             "biaudio_delta": biaudio_delta,
             "b_ctx_mem": b_ctx_mem,
             "step_pos": step_pos_table,
-            "memory_state": None,
+            "memory_state": mem_state,
         }
 
     @classmethod
@@ -1307,7 +1430,9 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
             ),
             "b_ctx_mem": cls._slice_state_entry(cache.get("b_ctx_mem"), active_b),
             "step_pos": cache.get("step_pos"),
-            "memory_state": cls._slice_state_entry(cache.get("memory_state"), active_b),
+            "memory_state": models._slice_mem_state(
+                cache.get("memory_state"), active_b
+            ),
         }
 
     def _apply_k4_heads_step(
@@ -1317,7 +1442,7 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
         aux_s: torch.Tensor,
         cache: dict[str, Any],
         *,
-        step_idx: int,
+        step_idx: int | torch.Tensor,
         stream_dim: int,
         cand_k4_perm: torch.Tensor,
         cand_target_k4_perm: torch.Tensor,
@@ -1382,12 +1507,12 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
             audio_ctx = cache.get("audio_ctx")
             b_ctx_mem = cache.get("b_ctx_mem")
             aud_ctx_step = (
-                audio_ctx[:, step_idx : step_idx + 1, :]
+                models._select_step_slice(audio_ctx, step_idx)
                 if audio_ctx is not None
                 else None
             )
             b_ctx_step = (
-                b_ctx_mem[:, step_idx : step_idx + 1, :]
+                models._select_step_slice(b_ctx_mem, step_idx)
                 if b_ctx_mem is not None
                 else None
             )
@@ -1396,7 +1521,11 @@ class _BaseGlaSelectionModel(models._BaseSeqSelectionModel):
             )
             h_inv = h.mean(dim=-2)
             h_mem, mem_copy_delta, next_mem_state = self.causal_song_memory_head(
-                h_inv, aud_for_mem, toks, memory_state=next_mem_state
+                h_inv,
+                aud_for_mem,
+                toks,
+                memory_state=next_mem_state,
+                step_idx=step_idx,
             )
             h = h + (h_mem - h_inv).unsqueeze(-2)
             copy_delta = (
@@ -2283,9 +2412,13 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         valid_mask: torch.Tensor | None = None,
         audio_valid_mask: torch.Tensor | None = None,
         max_cache_len: int | None = None,
+        max_steps: int | None = None,
+        static_cache: bool = False,
+        dtype: torch.dtype | None = None,
     ) -> dict[str, Any]:
         """Precompute encoders, cross-attention KVs, and zeroed K4 recurrent state."""
         _ = max_cache_len
+        target_dtype = dtype or self.step_emb.weight.dtype
         cache = self._init_base_freerun_cache(
             aux,
             step_audio=step_audio,
@@ -2293,9 +2426,12 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
             biaudio_ctx=biaudio_ctx,
             valid_mask=valid_mask,
             step_pos=self.step_pos,
-            target_dtype=self.step_emb.weight.dtype,
+            target_dtype=target_dtype,
+            max_steps=max_steps,
+            static_cache=static_cache,
         )
         cross_kv: list[tuple[torch.Tensor, torch.Tensor]] = []
+        cross_rel_tables: list[tuple[torch.Tensor, torch.Tensor, int] | None] = []
         mem_mask_streams: torch.Tensor | None = None
         resolved_audio_ctx = cache["audio_ctx"]
         if (
@@ -2303,25 +2439,50 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
             and resolved_audio_ctx is not None
             and len(self.cross_layers) > 0
         ):
-            audio_kv = self.cross_audio_proj(
-                resolved_audio_ctx.to(self.step_emb.weight.dtype)
-            )
-            audio_kv_streams = audio_kv.repeat_interleave(4, dim=0)
+            audio_kv = self.cross_audio_proj(resolved_audio_ctx.to(target_dtype))
             mem_mask: torch.Tensor | None = None
             if audio_valid_mask is not None:
                 mem_mask = audio_valid_mask[:, None, None, :].to(torch.bool)
             elif valid_mask is not None:
                 mem_mask = valid_mask[:, None, None, :].to(torch.bool)
-            mem_mask_streams = (
-                mem_mask.repeat_interleave(4, dim=0) if mem_mask is not None else None
-            )
+            mem_mask_streams = mem_mask
             cross_kv = [
-                cast(Any, cross).precompute_kv(audio_kv_streams)
+                cast(Any, cross).precompute_kv(audio_kv) for cross in self.cross_layers
+            ]
+            kv_len = int(resolved_audio_ctx.shape[1])
+            q_max = max(int(max_steps or 0), int(aux.shape[1]), kv_len, 1)
+            cross_rel_tables = [
+                cast(Any, cross).precompute_rel_bias_table(
+                    q_max,
+                    kv_len,
+                    device=audio_kv.device,
+                    dtype=target_dtype,
+                )
                 for cross in self.cross_layers
             ]
-        cache["layer_states"] = [None] * len(self.layers)
+        b = int(aux.shape[0])
+        if static_cache:
+            layer_states: list[Any] = []
+            for blk in self.layers:
+                mixer = cast(Any, blk).mixer
+                if isinstance(mixer, ChunkedGatedLinearAttention):
+                    layer_states.append(
+                        mixer.init_static_state(b * 4, device=aux.device)
+                    )
+                else:
+                    layer_states.append(
+                        mixer.init_static_kv(
+                            b * 4, device=aux.device, dtype=target_dtype
+                        )
+                    )
+            cache["layer_states"] = layer_states
+        else:
+            cache["layer_states"] = [None] * len(self.layers)
         cache["cross_kv"] = cross_kv
+        cache["cross_rel_tables"] = cross_rel_tables
+        cache["cross_kv_shared"] = True
         cache["mem_mask_streams"] = mem_mask_streams
+        cache["static_cache"] = bool(static_cache)
         return cache
 
     def slice_freerun_cache(
@@ -2329,16 +2490,22 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
     ) -> dict[str, Any]:
         """Slice K4 decoder, cross-attention KVs, and audio caches to ``active_b``."""
         active_streams = int(active_b) * 4
+        cross_rows = (
+            int(active_b) if cache.get("cross_kv_shared", False) else active_streams
+        )
         sliced = self._slice_base_freerun_cache(cache, active_b)
         sliced["layer_states"] = [
             self._slice_state_entry(s, active_streams) for s in cache["layer_states"]
         ]
         sliced["cross_kv"] = [
-            (k[:active_streams], v[:active_streams]) for k, v in cache["cross_kv"]
+            (k[:cross_rows], v[:cross_rows]) for k, v in cache["cross_kv"]
         ]
+        sliced["cross_rel_tables"] = cache.get("cross_rel_tables", [])
+        sliced["cross_kv_shared"] = cache.get("cross_kv_shared", False)
         sliced["mem_mask_streams"] = self._slice_state_entry(
-            cache.get("mem_mask_streams"), active_streams
+            cache.get("mem_mask_streams"), cross_rows
         )
+        sliced["static_cache"] = cache.get("static_cache", False)
         return sliced
 
     def forward_step(
@@ -2347,7 +2514,7 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
         aux_step: torch.Tensor,
         cache: dict[str, Any],
         *,
-        step_idx: int,
+        step_idx: int | torch.Tensor,
         step_aux: torch.Tensor | None = None,
         motif_cand_feats: torch.Tensor | None = None,
         motif_cand_targets: torch.Tensor | None = None,
@@ -2373,18 +2540,22 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
 
         aligned_audio_delta = cache.get("aligned_audio_delta")
         if aligned_audio_delta is not None:
-            h = h + aligned_audio_delta[:, step_idx : step_idx + 1, :].to(
-                h.dtype
-            ).unsqueeze(-2)
+            delta_t = models._select_step_slice(aligned_audio_delta, step_idx)
+            h = h + delta_t.to(h.dtype).unsqueeze(-2)
 
         aux_cond = step_aux_emb.to(h.dtype) if self.use_factored_step_input else None
         cross_kv = cache["cross_kv"]
+        cross_rel_tables = cache.get("cross_rel_tables") or [None] * len(
+            self.cross_layers
+        )
         mem_mask_streams = cache.get("mem_mask_streams")
         next_layer_states: list[Any] = []
         for li, (block, state) in enumerate(
             zip(self.layers, cache["layer_states"], strict=True)
         ):
-            h, next_state = cast(Any, block).forward_step(h, aux_cond, state)
+            h, next_state = cast(Any, block).forward_step(
+                h, aux_cond, state, pos_idx=step_idx
+            )
             next_layer_states.append(next_state)
             cross_idx = self._layer_to_cross_idx.get(li)
             if cross_idx is not None and cross_idx < len(cross_kv):
@@ -2393,13 +2564,13 @@ class K4StreamGlaSelectionModel(_BaseGlaSelectionModel):
                     cross_kv[cross_idx],
                     pos_idx=step_idx,
                     memory_mask=mem_mask_streams,
+                    rel_bias_table=cross_rel_tables[cross_idx],
                 )
 
         biaudio_delta = cache.get("biaudio_delta")
         if biaudio_delta is not None:
-            h = h + biaudio_delta[:, step_idx : step_idx + 1, :].to(h.dtype).unsqueeze(
-                -2
-            )
+            bi_delta_t = models._select_step_slice(biaudio_delta, step_idx)
+            h = h + bi_delta_t.to(h.dtype).unsqueeze(-2)
 
         h = self.final_norm(h)
         if self.aux_head_skip is not None:
