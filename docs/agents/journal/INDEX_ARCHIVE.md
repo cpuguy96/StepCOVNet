@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **101** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **102** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261205-05](2026-12-05/JRN-20261205-05.md) | 2026-12-05 17:49:08 | mistake | Flag >60s GPU-bound steady epochs, sweep sibling model families, and cut K4-GLA bottlenecks |
 | [JRN-20261205-04](2026-12-05/JRN-20261205-04.md) | 2026-12-05 17:14:32 | mistake | Fix missed automatic steering capture on terse pushback & Plan-Execute hand-offs |
 | [JRN-20261205-03](2026-12-05/JRN-20261205-03.md) | 2026-12-05 17:07:35 | mistake | Persist 0-CU Colab 503 provisioning retries & always schedule real timers |
 | [JRN-20261205-02](2026-12-05/JRN-20261205-02.md) | 2026-12-05 15:30:12 | convention | Generalize proactive command-log warning and anomaly triage into `model_decision` rule |
