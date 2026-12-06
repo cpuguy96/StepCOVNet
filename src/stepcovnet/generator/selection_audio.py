@@ -1,0 +1,300 @@
+"""Stage-2 song audio preloading, chart building, and non-blank code filtering."""
+
+from __future__ import annotations
+
+import collections.abc
+import dataclasses
+import pathlib
+from typing import Any
+
+import numpy as np
+import torch
+
+from stepcovnet import beat_tracking
+from stepcovnet.beat_tracking import onset_models as _bt_onset_models
+from stepcovnet.ddc import features as ddc_features
+from stepcovnet.generator import arrow_models, sm_format
+from stepcovnet.selection import config as selection_config
+from stepcovnet.selection import constants as selection_constants
+from stepcovnet.selection import datasets as selection_datasets
+
+
+def _resolve_bt_mert_loader(bt_mod: Any) -> Any:
+    public_fn = getattr(bt_mod, "load_or_extract_mert_for_audio", None)
+    legacy_fn = getattr(bt_mod, "_load_or_extract_mert_for_audio", None)
+    default_fn = _bt_onset_models.load_or_extract_mert_for_audio
+    if legacy_fn is not None and legacy_fn is not default_fn:
+        return legacy_fn
+    if public_fn is not None and public_fn is not default_fn:
+        return public_fn
+    return legacy_fn if legacy_fn is not None else default_fn
+
+
+def load_selection_song_audio(
+    audio_path: str,
+    selection_exp: selection_config.SelectionExperimentConfig,
+    *,
+    device: torch.device,
+    use_mert_cache: bool,
+) -> np.ndarray | None:
+    """Load or extract 100 Hz song audio matching ``selection_exp.dataset``.
+
+    Args:
+        audio_path: Path to the source audio file.
+        selection_exp: Stage-2 selection experiment config.
+        device: Target compute device for optional MERT extraction.
+        use_mert_cache: Whether to read/write the shared MERT feature cache.
+
+    Returns:
+        100 Hz feature array, or ``None`` when ``audio_feature_type == 'none'``.
+
+    Raises:
+        ValueError: If ``audio_feature_type`` is unsupported.
+    """
+    audio_type = selection_exp.dataset.audio_feature_type
+    if audio_type == selection_constants.AUDIO_TYPE_NONE:
+        return None
+    if audio_type == selection_constants.AUDIO_TYPE_MEL:
+        ddc_mod = arrow_models.resolve_facade_attr("ddc_features", ddc_features)
+        cache_path = ddc_mod.feature_cache_path(audio_path)
+        if cache_path.is_file():
+            return np.asarray(np.load(cache_path), dtype=np.float32)
+        return ddc_mod.load_or_compute_ddc_logmel(audio_path, cache=False)
+    if audio_type == selection_constants.AUDIO_TYPE_MERT:
+        bt_mod = arrow_models.resolve_facade_attr("beat_tracking", beat_tracking)
+        suffix = (
+            selection_exp.dataset.mert_file_suffix
+            or beat_tracking.DEFAULT_MERT_CACHE_SUFFIX
+        )
+        mert_loader = _resolve_bt_mert_loader(bt_mod)
+        mert_arr = mert_loader(
+            audio_path,
+            mert_cache_suffix=suffix,
+            device="cuda" if device.type == "cuda" else "cpu",
+            use_mert_cache=use_mert_cache,
+        )
+        arr = np.asarray(mert_arr, dtype=np.float32)
+        if arr.ndim == 3:
+            arr = arr.mean(axis=1)
+        return arr
+    raise ValueError(f"Unsupported selection audio_feature_type: {audio_type!r}")
+
+
+def build_selection_chart_for_onsets(
+    onsets: np.ndarray,
+    *,
+    audio_path: str,
+    bpm: int,
+    beat_grid: beat_tracking.BeatGrid | None,
+    difficulty: str,
+    meter: int,
+    target_density: float,
+    song_audio: np.ndarray | None,
+) -> selection_datasets.SelectionChart:
+    """Construct a :class:`SelectionChart` from placed onset timestamps.
+
+    Args:
+        onsets: 1D array of onset timestamps in seconds.
+        audio_path: Path to the source audio file.
+        bpm: Fallback song BPM when ``beat_grid`` is ``None``.
+        beat_grid: Optional tracked :class:`beat_tracking.BeatGrid`.
+        difficulty: Lowercase difficulty label.
+        meter: StepMania numeric chart meter.
+        target_density: Fallback chart density when ``onsets`` is empty.
+        song_audio: Optional preloaded 100 Hz song audio feature array.
+
+    Returns:
+        Populated :class:`selection_datasets.SelectionChart` ready for decoding.
+    """
+    times_sec = np.sort(np.asarray(onsets, dtype=np.float64).reshape(-1))
+    n = int(times_sec.shape[0])
+    bpm_f = max(float(beat_grid.bpm) if beat_grid is not None else float(bpm), 1.0)
+    beats = (
+        beat_grid.times_to_beats(times_sec)
+        if beat_grid is not None
+        else times_sec * (bpm_f / 60.0)
+    )
+    delta_prev = np.zeros((n,), dtype=np.float32)
+    delta_next = np.zeros((n,), dtype=np.float32)
+    if n > 1:
+        diffs = np.clip(
+            np.diff(beats), 0.0, selection_constants.MAX_DELTA_BEATS
+        ).astype(np.float32)
+        delta_prev[1:] = diffs
+        delta_next[:-1] = diffs
+    beat_phase = np.mod(beats, 1.0).astype(np.float32)
+    span_beats = max(1.0, float(beats[-1] - beats[0])) if n > 1 else 1.0
+    chart_density = float(n) / span_beats if n > 0 else float(target_density)
+    return selection_datasets.SelectionChart(
+        song_key=pathlib.Path(audio_path).stem or "generated",
+        difficulty=str(difficulty).strip().lower(),
+        meter=int(meter),
+        bpm=bpm_f,
+        density=chart_density,
+        times_sec=times_sec,
+        beats=beats,
+        arrow_codes=np.zeros((n,), dtype=np.int64),
+        delta_beat_prev=delta_prev,
+        delta_beat_next=delta_next,
+        beat_phase=beat_phase,
+        hold_states=np.zeros((n, selection_constants.N_PANELS), dtype=np.float32),
+        audio_path=str(audio_path),
+        panel_recency=np.ones((n, selection_constants.N_PANELS), dtype=np.float32),
+        _song_audio_loader=(lambda: song_audio) if song_audio is not None else None,
+    )
+
+
+def selection_audio_cache_key(
+    selection_exp: selection_config.SelectionExperimentConfig,
+) -> tuple[str, str]:
+    """Return cache key ``(audio_feature_type, mert_file_suffix)`` for ``selection_exp``."""
+    suffix = (
+        selection_exp.dataset.mert_file_suffix
+        or beat_tracking.DEFAULT_MERT_CACHE_SUFFIX
+    )
+    return (selection_exp.dataset.audio_feature_type, suffix)
+
+
+def load_selection_song_audio_map(
+    audio_path: str,
+    experiments: collections.abc.Sequence[selection_config.SelectionExperimentConfig],
+    *,
+    device: torch.device,
+    use_mert_cache: bool,
+) -> dict[tuple[str, str], np.ndarray | None]:
+    """Load and deduplicate song-level audio features across Stage-2 checkpoints."""
+    audio_map: dict[tuple[str, str], np.ndarray | None] = {}
+    for exp in experiments:
+        key = selection_audio_cache_key(exp)
+        if key not in audio_map:
+            audio_map[key] = load_selection_song_audio(
+                audio_path,
+                exp,
+                device=device,
+                use_mert_cache=use_mert_cache,
+            )
+    return audio_map
+
+
+@dataclasses.dataclass(frozen=True)
+class PreloadedSelectionAudio:
+    """Preloaded Stage-2 song audio features shared across chart difficulties.
+
+    Attributes:
+        sel_pair: Unpacked ``(model, config)`` pair for single-model Stage-2.
+        sel_ens: Unpacked :class:`SelectionEnsembleArrowModelWrapper` for ensembles.
+        song_audio: Preloaded 100 Hz song audio array for single-model Stage-2.
+        song_audio_map: Deduplicated audio feature cache map for Stage-2 ensembles.
+    """
+
+    sel_pair: tuple[torch.nn.Module, selection_config.SelectionExperimentConfig] | None
+    sel_ens: arrow_models.SelectionEnsembleArrowModelWrapper | None
+    song_audio: np.ndarray | None
+    song_audio_map: dict[tuple[str, str], np.ndarray | None] | None
+
+
+def preload_selection_audio_for_song(
+    audio_path: str,
+    arrow_model: Any,
+    *,
+    use_mert_cache: bool = True,
+) -> PreloadedSelectionAudio:
+    """Unpack a Stage-2 arrow model and preload its song-level audio features.
+
+    Args:
+        audio_path: Path to the source audio file.
+        arrow_model: Loaded Stage-2 selection wrapper, ``(model, config)`` pair,
+            or :class:`SelectionEnsembleArrowModelWrapper`.
+        use_mert_cache: Whether to read/write the shared MERT disk cache.
+
+    Returns:
+        :class:`PreloadedSelectionAudio` reusable across difficulties of ``audio_path``.
+
+    Raises:
+        ValueError: If ``arrow_model`` is not a supported Stage-2 selection object.
+    """
+    sel_ens = arrow_models.unpack_selection_arrow_ensemble(arrow_model)
+    sel_pair = (
+        None
+        if sel_ens is not None
+        else arrow_models.unpack_selection_arrow_model(arrow_model)
+    )
+    if sel_ens is None and sel_pair is None:
+        raise ValueError(
+            "Expected a Stage-2 selection wrapper, (model, config) pair, or "
+            f"ensemble, got {type(arrow_model).__name__}"
+        )
+    song_audio = (
+        load_selection_song_audio(
+            audio_path,
+            sel_pair[1],
+            device=arrow_models.model_device(sel_pair[0]),
+            use_mert_cache=use_mert_cache,
+        )
+        if sel_pair is not None
+        else None
+    )
+    song_audio_map = (
+        load_selection_song_audio_map(
+            audio_path,
+            [m.experiment for m in sel_ens.members],
+            device=arrow_models.model_device(sel_ens),
+            use_mert_cache=use_mert_cache,
+        )
+        if sel_ens is not None
+        else None
+    )
+    return PreloadedSelectionAudio(
+        sel_pair=sel_pair,
+        sel_ens=sel_ens,
+        song_audio=song_audio,
+        song_audio_map=song_audio_map,
+    )
+
+
+def filter_nonzero_arrow_codes(
+    times_sec: np.ndarray,
+    codes: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Filter out blank (``0``) arrow codes while preserving timestamp alignment.
+
+    Args:
+        times_sec: 1D float array of step timestamps in seconds.
+        codes: 1D integer array of predicted arrow codes in ``0..255``.
+
+    Returns:
+        Tuple ``(filtered_times_sec, filtered_codes)`` as ``float64`` and ``int64``.
+    """
+    t_arr = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    c_arr = np.asarray(codes, dtype=np.int64).reshape(-1)
+    mask = c_arr != 0
+    return t_arr[mask], c_arr[mask]
+
+
+def codes_to_note_rows(
+    times_sec: np.ndarray,
+    codes: np.ndarray,
+) -> list[tuple[str, str]]:
+    """Convert predicted arrow codes to ``(timestamp_str, base4_arrow_str)`` rows."""
+    filt_times, filt_codes = filter_nonzero_arrow_codes(times_sec, codes)
+    int_to_b4 = arrow_models.resolve_facade_hook(
+        "int_to_base4_string",
+        sm_format.int_to_base4_string,
+        legacy_name="_int_to_base4_string",
+    )
+    return [
+        (str(float(onset)), int_to_b4(int(code_i), min_digits=4))
+        for onset, code_i in zip(filt_times, filt_codes, strict=True)
+    ]
+
+
+__all__ = [
+    "PreloadedSelectionAudio",
+    "build_selection_chart_for_onsets",
+    "codes_to_note_rows",
+    "filter_nonzero_arrow_codes",
+    "load_selection_song_audio",
+    "load_selection_song_audio_map",
+    "preload_selection_audio_for_song",
+    "selection_audio_cache_key",
+]

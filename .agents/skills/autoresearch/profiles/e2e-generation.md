@@ -96,7 +96,7 @@ Every 3-mode report (`e2e`, `oracle_grid`, `oracle_onsets`) outputs `attribution
 | **`beat_tracking`** | `oracle_grid.ev_f1_20ms - e2e.ev_f1_20ms` dominates | Zero-Colab local fixes in `src/stepcovnet/beat_tracking/` (lattice regularization, octave rescue, attack snapping) per [raw-audio-onset](raw-audio-onset.md) |
 | **`stage1_placement`** | `1 - oracle_grid.ev_f1_20ms` dominates | Stage-1 backbone/SSL/loss upgrades (`MuQ`+`MERT` fusion, subdivision calibration) per [onset-detection](onset-detection.md) |
 | **`density_calibration`** | `|density_ratio - 1.0|` or monotonicity fails | Stage-1 threshold / `target_density` calibration or pack-level threshold sweeps on cached Stage-1 probs |
-| **`stage1_to_stage2_handoff`** | `oracle_onsets` beats `oracle_grid` on `alignment_quality` / `playability_quality` | **Cross-stage Tier-C bets:** expose Stage-1 slot/hold-head probabilities (`hs`/`he`) in `src/stepcovnet/generator.py` or train Stage-2 with Stage-1/jittered onset timestamps to close exposure mismatch |
+| **`stage1_to_stage2_handoff`** | `oracle_onsets` beats `oracle_grid` on `alignment_quality` / `playability_quality` | **Cross-stage Tier-C bets:** expose Stage-1 slot/hold-head probabilities (`hs`/`he`) in `src/stepcovnet/generator/` or train Stage-2 with Stage-1/jittered onset timestamps to close exposure mismatch |
 | **`stage2_or_post_decoding`** | `oracle_onsets` non-timing gap dominates | Fast cached POST decoder sweeps (`--selection_temperature`, `--selection_top_p`, `--selection_crossover_penalty`, `--selection_doublestep_penalty`, `--selection_rate_control`, `--selection_rep_penalty`), Stage-2 training per [step-selection](step-selection.md), or Pareto student distillation |
 
 ## Preflight & Orient

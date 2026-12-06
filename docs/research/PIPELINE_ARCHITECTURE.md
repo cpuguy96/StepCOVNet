@@ -96,7 +96,7 @@ audio (+ oracle simfile during training prep)
 | **Stage-1 beat-slot (`ITGPT` / `DDCL`)** | Fixed threshold (`0.5` or swept `F1_max`), density-matched top-K, clamped top-K, or LOSO subdivision thresholds → continuous step timestamps | See `src/stepcovnet/itgpt/evaluation.py`, `src/stepcovnet/ddcl/evaluation.py` |
 | **Stage-1 frame (`DDC`)** | Hamming smoothing over 10 ms salience + local maxima peak picking | See `src/stepcovnet/ddc/peak_pick.py` |
 | **Stage-2 selection** | Temperature-calibrated nucleus sampling (`top_p`) or greedy argmax with repetition penalty and causal 4-panel hold-state legality enforcement | See `src/stepcovnet/selection/hold_state.py`, `src/stepcovnet/selection/playability.py` |
-| **Inference packaging** | Combines beat grid + Stage 1 + Stage 2 into `.sm` / `.txt` or full playable folders with cover art & 5-difficulty packs | See `src/stepcovnet/generator.py`, `scripts/generate.py`, `scripts/generate_ui.py` |
+| **Inference packaging** | Combines beat grid + Stage 1 + Stage 2 into `.sm` / `.txt` or full playable folders with cover art & 5-difficulty packs | See `src/stepcovnet/generator/`, `scripts/generate.py`, `scripts/generate_ui.py` |
 
 **Ablation rule:** POST sweeps (`--diagnose_decoding`, threshold/temperature sweeps) run **without retraining** on saved `.pt` checkpoints.
 
@@ -140,7 +140,7 @@ All active models train in **pure PyTorch** (zero TensorFlow/Keras dependencies,
 | **PRE (beats & features)** | `src/stepcovnet/beat_this_model.py`, `beat_tracking/`, `ssl_features.py`, `mel_onset.py` | `scripts/extract_mert_features.py`, `scripts/extract_beat_this_features.py` |
 | **MODEL Stage 1** | `src/stepcovnet/itgpt/*`, `src/stepcovnet/ddcl/*`, `src/stepcovnet/ddc/*` | `scripts/train_itgpt_placement.py`, `scripts/train_ddcl_placement.py`, `scripts/train_ddc_placement.py` |
 | **MODEL Stage 2** | `src/stepcovnet/selection/*` | `scripts/train_selection.py` |
-| **POST (inference)** | `src/stepcovnet/generator.py`, `selection/hold_state.py`, `selection/playability.py` | `scripts/generate.py`, `scripts/generate_ui.py` |
+| **POST (inference)** | `src/stepcovnet/generator/`, `selection/hold_state.py`, `selection/playability.py` | `scripts/generate.py`, `scripts/generate_ui.py` |
 | **METRICS & Scoreboards** | `src/stepcovnet/slot48_eval.py`, `e2e_eval/*`, `e2e_scoreboard.py`, `timing_match.py`, `onset_events/*`, `onset_null_baseline.py`, `metrics.py`, `itgpt/scoreboard.py` | `scripts/eval_e2e_charts.py`, `scripts/e2e_scoreboard.py`, `scripts/eval_itgpt_placement.py`, `scripts/eval_raw_audio_onset.py`, `scripts/eval_ddcl_placement.py`, `scripts/eval_ddc_placement.py`, `scripts/eval_selection.py`, `scripts/eval_selection_ensemble.py`, `scripts/itgpt_scoreboard.py`, `scripts/selection_scoreboard.py` |
 
 ---

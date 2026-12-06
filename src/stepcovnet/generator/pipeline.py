@@ -1,0 +1,448 @@
+"""End-to-end audio-to-OutputData chart generation pipeline."""
+
+from __future__ import annotations
+
+import collections.abc
+import pathlib
+from typing import Any
+
+import numpy as np
+import torch
+
+from stepcovnet import audio_metadata, beat_tracking
+from stepcovnet.generator import (
+    arrow_models,
+    selection_audio,
+    selection_decode,
+    sm_format,
+)
+from stepcovnet.selection import config as selection_config
+from stepcovnet.selection import evaluation as selection_eval
+
+
+def safe_estimate_sample_preview(
+    audio_path: str,
+    beat_grid: beat_tracking.BeatGrid | None,
+) -> tuple[float, float]:
+    """Compute ``(sample_start, sample_length)`` when ``audio_path`` exists on disk."""
+    if not audio_path or not pathlib.Path(audio_path).is_file():
+        return 0.0, 15.0
+    bt_mod = arrow_models.resolve_facade_attr("beat_tracking", beat_tracking)
+    try:
+        return bt_mod.estimate_sample_preview(audio_path, beat_grid=beat_grid)
+    except Exception:  # noqa: BLE001
+        return 0.0, 15.0
+
+
+def predict_notes_for_onsets(
+    onsets: np.ndarray,
+    *,
+    sel_pair: tuple[torch.nn.Module, selection_config.SelectionExperimentConfig] | None,
+    sel_ens: arrow_models.SelectionEnsembleArrowModelWrapper | None,
+    selection_song_audio: np.ndarray | None,
+    selection_song_audio_map: dict[tuple[str, str], np.ndarray | None] | None,
+    audio_path: str,
+    bpm: int,
+    beat_grid: beat_tracking.BeatGrid | None,
+    difficulty: str,
+    meter: int,
+    target_density: float,
+    selection_greedy: bool,
+    selection_temperature: float,
+    selection_top_p: float,
+    selection_kind_preserving_top_p: bool,
+    selection_hold_bias: float,
+    selection_rep_penalty: float,
+    selection_rate_control: bool,
+    selection_crossover_penalty: float = 0.0,
+    selection_doublestep_penalty: float = 0.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
+    seed: int,
+) -> list[tuple[str, str]]:
+    """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
+    if sel_ens is not None:
+        assert selection_song_audio_map is not None
+        return selection_decode.predict_selection_ensemble_arrows_for_onsets(
+            onsets,
+            ensemble=sel_ens,
+            audio_path=audio_path,
+            bpm=bpm,
+            beat_grid=beat_grid,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            song_audio_map=selection_song_audio_map,
+            greedy=selection_greedy,
+            temperature=selection_temperature,
+            top_p=selection_top_p,
+            kind_preserving_top_p=selection_kind_preserving_top_p,
+            hold_start_bias=selection_hold_bias,
+            repetition_penalty_base=selection_rep_penalty,
+            note_kind_rate_control=selection_rate_control,
+            crossover_penalty=selection_crossover_penalty,
+            doublestep_penalty=selection_doublestep_penalty,
+            selection_precision=selection_precision,
+            compile_selection_step=compile_selection_step,
+            seed=seed,
+        )
+    assert sel_pair is not None
+    return selection_decode.predict_selection_arrows_for_onsets(
+        onsets,
+        selection_model=sel_pair[0],
+        selection_exp=sel_pair[1],
+        audio_path=audio_path,
+        bpm=bpm,
+        beat_grid=beat_grid,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        song_audio=selection_song_audio,
+        greedy=selection_greedy,
+        temperature=selection_temperature,
+        top_p=selection_top_p,
+        kind_preserving_top_p=selection_kind_preserving_top_p,
+        hold_start_bias=selection_hold_bias,
+        repetition_penalty_base=selection_rep_penalty,
+        note_kind_rate_control=selection_rate_control,
+        crossover_penalty=selection_crossover_penalty,
+        doublestep_penalty=selection_doublestep_penalty,
+        selection_precision=selection_precision,
+        compile_selection_step=compile_selection_step,
+        seed=seed,
+    )
+
+
+def generate_output_data(
+    *,
+    audio_path: str,
+    song_title: str = "",
+    bpm: int | None = None,
+    onset_model: Any,
+    arrow_model: Any,
+    use_post_processing: bool = False,
+    beat_tracker: str = beat_tracking.TRACKER_AUTO,
+    snap_beats: bool = False,
+    target_density: float = 2.0,
+    meter: int = 10,
+    threshold: float = 0.5,
+    all_difficulties: bool = False,
+    difficulties: collections.abc.Sequence[beat_tracking.DifficultyPreset]
+    | None = None,
+    use_mert_cache: bool = True,
+    selection_greedy: bool = False,
+    selection_temperature: float = 1.0,
+    selection_top_p: float = 0.95,
+    selection_kind_preserving_top_p: bool = True,
+    selection_hold_bias: float = 0.0,
+    selection_rep_penalty: float = 1.07,
+    selection_rate_control: bool = True,
+    selection_crossover_penalty: float = 1.0,
+    selection_doublestep_penalty: float = 3.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
+    seed: int = 42,
+) -> sm_format.OutputData:
+    """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
+
+    Uses a beat-slot ITGPT-MERT placement model (with the built-in ``beat_this``
+    tracker by default, or ``librosa`` fallback) to place step onsets, then
+    decodes arrow patterns via a Stage-2 selection checkpoint or ensemble.
+
+    Args:
+        audio_path: Path to the input audio file.
+        song_title: Song title written into the output header. Optional; when
+            empty, uses the embedded audio title tag or audio filename stem.
+        bpm: Optional song BPM; derived from the tracked beat grid when omitted.
+        onset_model: Trained PyTorch ITGPT placement model or
+            :class:`stepcovnet.beat_tracking.OnsetEnsembleModelWrapper`.
+        arrow_model: Loaded Stage-2 selection wrapper, ``(model, config)``
+            pair, or :class:`SelectionEnsembleArrowModelWrapper`.
+        use_post_processing: Deprecated legacy parameter retained for CLI
+            compatibility (unused by ITGPT placement models).
+        beat_tracker: Beat tracker backend (``"auto"``, ``"beat_this"``, ``"librosa"``).
+        snap_beats: Align estimated beats to audio onset-strength peaks via a
+            constant song-level phase offset.
+        target_density: Target steps per beat for density-conditioned ITGPT models.
+        meter: Difficulty meter for meter-conditioned ITGPT models.
+        threshold: Onset probability threshold.
+        all_difficulties: When True, generate a full 5-difficulty pack
+            (``Beginner`` through ``Challenge``) in a single beat-tracking and
+            MERT pass.
+        difficulties: Optional custom sequence of
+            :class:`stepcovnet.beat_tracking.DifficultyPreset` overrides (implies
+            multi-difficulty pack generation).
+        use_mert_cache: Cache extracted MERT audio features by audio SHA-256 hash
+            so subsequent runs on the same song skip MERT inference.
+        selection_greedy: Use greedy argmax instead of nucleus sampling for
+            Stage-2 selection models.
+        selection_temperature: Softmax temperature for Stage-2 selection
+            sampling when ``selection_greedy=False``.
+        selection_top_p: Nucleus probability threshold for Stage-2 selection
+            sampling when ``selection_greedy=False``.
+        selection_kind_preserving_top_p: Preserve unclipped note-kind marginals
+            before applying ``selection_top_p`` within each note kind.
+        selection_hold_bias: Additive logit bias applied to legal hold-start
+            classes during Stage-2 selection decoding.
+        selection_rep_penalty: N-gram repetition penalty base for Stage-2
+            selection decoding (``1.0`` disables).
+        selection_rate_control: When True and ``selection_greedy=False``, apply
+            bounded difficulty-conditioned proportional control over hold-start
+            and jump rates to avoid zero-hold/zero-jump style lock-in.
+        selection_crossover_penalty: Additive logit penalty on
+            crossover-completing single steps during Stage-2 decoding
+            (default ``1.0`` for balanced pad flow; ``0.0`` keeps unrestricted
+            ITG-tech footwork).
+        selection_doublestep_penalty: Additive logit penalty on
+            hold-coincident doublestep single steps during Stage-2 decoding
+            (default ``3.0``; ``0.0`` disables).
+        selection_precision: Inference autocast precision for Stage-2 selection
+            (``"auto"`` uses mixed precision on CUDA and fp32 on CPU).
+        compile_selection_step: Enable static-bucket CUDA Graph / compiled
+            stepping during Stage-2 decoding (defaults to True on CUDA).
+        seed: Sampling seed for Stage-2 selection decoding.
+
+    Returns:
+        Populated :class:`OutputData`.
+
+    Raises:
+        ValueError: If ``onset_model`` or ``arrow_model`` is unsupported,
+            ``difficulties`` is empty, or no onsets are predicted.
+    """
+    del use_post_processing
+    if not arrow_models.is_itgpt_placement_model(onset_model):
+        raise ValueError(
+            "Expected a beat-slot ITGPT placement onset model, got "
+            f"{type(onset_model).__name__}"
+        )
+    bt_mod = arrow_models.resolve_facade_attr("beat_tracking", beat_tracking)
+    preload_fn = arrow_models.resolve_facade_hook(
+        "preload_selection_audio_for_song",
+        selection_audio.preload_selection_audio_for_song,
+    )
+
+    sel_ens = arrow_models.unpack_selection_arrow_ensemble(arrow_model)
+    sel_pair = (
+        None
+        if sel_ens is not None
+        else arrow_models.unpack_selection_arrow_model(arrow_model)
+    )
+    if sel_ens is None and sel_pair is None:
+        raise ValueError(
+            "Expected a Stage-2 selection wrapper, (model, config) pair, or "
+            f"ensemble, got {type(arrow_model).__name__}"
+        )
+
+    pack_mode = bool(all_difficulties or difficulties is not None)
+    meta = audio_metadata.read_audio_metadata(audio_path)
+    resolved_title = (
+        song_title.strip() or meta.title or pathlib.Path(audio_path).stem or "Untitled"
+    )
+
+    if pack_mode:
+        presets = (
+            tuple(difficulties)
+            if difficulties is not None
+            else beat_tracking.DEFAULT_DIFFICULTY_PACK
+        )
+        if not presets:
+            raise ValueError("difficulties must contain at least one DifficultyPreset")
+
+        onsets_by_diff, beat_grid = bt_mod.predict_itgpt_pack_from_audio(
+            audio_path,
+            onset_model,
+            difficulties=presets,
+            beat_tracker=beat_tracker,
+            snap_beats=snap_beats,
+            threshold=threshold,
+            use_mert_cache=use_mert_cache,
+            device=arrow_models.model_device(onset_model),
+        )
+        if bpm is None:
+            bpm = max(1, min(9999, int(round(beat_grid.bpm))))
+
+        preloaded = preload_fn(audio_path, arrow_model, use_mert_cache=use_mert_cache)
+        notes_by_diff: dict[str, list[tuple[str, str]]] = {}
+        for preset in presets:
+            if not onsets_by_diff[preset.name].shape[0]:
+                raise ValueError("Failed to predict any onsets for the audio file.")
+        if preloaded.sel_ens is not None:
+            assert preloaded.song_audio_map is not None
+            chart_variants_per_preset = [
+                [
+                    selection_audio.build_selection_chart_for_onsets(
+                        onsets_by_diff[preset.name],
+                        audio_path=audio_path,
+                        bpm=int(bpm),
+                        beat_grid=beat_grid,
+                        difficulty=preset.name,
+                        meter=int(preset.meter),
+                        target_density=preset.resolve_target_density(float(bpm)),
+                        song_audio=preloaded.song_audio_map[
+                            selection_audio.selection_audio_cache_key(member.experiment)
+                        ],
+                    )
+                    for member in preloaded.sel_ens.members
+                ]
+                for preset in presets
+            ]
+            ens_dev = arrow_models.model_device(preloaded.sel_ens)
+            eff_precision, eff_compile = (
+                selection_decode.resolve_selection_precision_and_compile(
+                    ens_dev, selection_precision, compile_selection_step
+                )
+            )
+            loaded_pairs = [(m.model, m.experiment) for m in preloaded.sel_ens.members]
+            codes_list = selection_eval.generate_charts_ensemble_autoregressive_batched(
+                loaded_pairs,
+                chart_variants_per_preset,
+                preloaded.sel_ens.weights,
+                blend_mode=preloaded.sel_ens.blend_mode,
+                device=ens_dev,
+                greedy=selection_greedy,
+                temperature=selection_temperature,
+                top_p=selection_top_p,
+                kind_preserving_top_p=selection_kind_preserving_top_p,
+                hold_start_bias=selection_hold_bias,
+                enforce_validity=True,
+                repetition_penalty_base=selection_rep_penalty,
+                crossover_penalty=selection_crossover_penalty,
+                doublestep_penalty=selection_doublestep_penalty,
+                note_kind_rate_control=selection_rate_control,
+                meta_stacker=preloaded.sel_ens.meta_stacker,
+                precision=eff_precision,
+                compile_step=eff_compile,
+                seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
+            )
+            for p_idx, preset in enumerate(presets):
+                notes_by_diff[preset.name] = selection_audio.codes_to_note_rows(
+                    chart_variants_per_preset[p_idx][0].times_sec, codes_list[p_idx]
+                )
+        else:
+            assert preloaded.sel_pair is not None
+            charts = [
+                selection_audio.build_selection_chart_for_onsets(
+                    onsets_by_diff[preset.name],
+                    audio_path=audio_path,
+                    bpm=int(bpm),
+                    beat_grid=beat_grid,
+                    difficulty=preset.name,
+                    meter=int(preset.meter),
+                    target_density=preset.resolve_target_density(float(bpm)),
+                    song_audio=preloaded.song_audio,
+                )
+                for preset in presets
+            ]
+            sel_dev = arrow_models.model_device(preloaded.sel_pair[0])
+            eff_precision, _ = selection_decode.resolve_selection_precision_and_compile(
+                sel_dev, selection_precision, compile_selection_step
+            )
+            codes_list = selection_eval.generate_charts_autoregressive_batched(
+                preloaded.sel_pair[0],
+                charts,
+                preloaded.sel_pair[1],
+                device=sel_dev,
+                batch_size=len(charts),
+                greedy=selection_greedy,
+                temperature=selection_temperature,
+                top_p=selection_top_p,
+                kind_preserving_top_p=selection_kind_preserving_top_p,
+                hold_start_bias=selection_hold_bias,
+                enforce_validity=True,
+                repetition_penalty_base=selection_rep_penalty,
+                crossover_penalty=selection_crossover_penalty,
+                doublestep_penalty=selection_doublestep_penalty,
+                note_kind_rate_control=selection_rate_control,
+                precision=eff_precision,
+                seed=int(seed),
+            )
+            for p_idx, preset in enumerate(presets):
+                notes_by_diff[preset.name] = selection_audio.codes_to_note_rows(
+                    charts[p_idx].times_sec, codes_list[p_idx]
+                )
+
+        sample_start, sample_length = safe_estimate_sample_preview(
+            audio_path, beat_grid
+        )
+        return sm_format.OutputData(
+            title=resolved_title,
+            bpm=int(bpm),
+            notes=notes_by_diff,
+            offset=beat_grid.sm_offset_sec,
+            beat_grid=beat_grid,
+            meters={preset.name: int(preset.meter) for preset in presets},
+            sample_start=sample_start,
+            sample_length=sample_length,
+            subtitle=meta.subtitle,
+            artist=meta.artist,
+            genre=meta.genre,
+            cover_art_bytes=meta.cover_art_bytes,
+            cover_art_ext=meta.cover_art_ext,
+        )
+
+    onsets, beat_grid = bt_mod.predict_itgpt_onsets_from_audio(
+        audio_path,
+        onset_model,
+        beat_tracker=beat_tracker,
+        snap_beats=snap_beats,
+        target_density=target_density,
+        meter=meter,
+        threshold=threshold,
+        use_mert_cache=use_mert_cache,
+        device=arrow_models.model_device(onset_model),
+    )
+    if bpm is None:
+        bpm = max(1, min(9999, int(round(beat_grid.bpm))))
+
+    if not onsets.shape[0]:
+        raise ValueError("Failed to predict any onsets for the audio file.")
+
+    preloaded = preload_fn(audio_path, arrow_model, use_mert_cache=use_mert_cache)
+    challenge_notes = predict_notes_for_onsets(
+        onsets,
+        sel_pair=preloaded.sel_pair,
+        sel_ens=preloaded.sel_ens,
+        selection_song_audio=preloaded.song_audio,
+        selection_song_audio_map=preloaded.song_audio_map,
+        audio_path=audio_path,
+        bpm=int(bpm),
+        beat_grid=beat_grid,
+        difficulty="challenge",
+        meter=int(meter),
+        target_density=float(target_density),
+        selection_greedy=selection_greedy,
+        selection_temperature=selection_temperature,
+        selection_top_p=selection_top_p,
+        selection_kind_preserving_top_p=selection_kind_preserving_top_p,
+        selection_hold_bias=selection_hold_bias,
+        selection_rep_penalty=selection_rep_penalty,
+        selection_rate_control=selection_rate_control,
+        selection_crossover_penalty=selection_crossover_penalty,
+        selection_doublestep_penalty=selection_doublestep_penalty,
+        selection_precision=selection_precision,
+        compile_selection_step=compile_selection_step,
+        seed=int(seed),
+    )
+
+    sample_start, sample_length = safe_estimate_sample_preview(audio_path, beat_grid)
+    return sm_format.OutputData(
+        title=resolved_title,
+        bpm=int(bpm),
+        notes={"Challenge": challenge_notes},
+        offset=beat_grid.sm_offset_sec,
+        beat_grid=beat_grid,
+        sample_start=sample_start,
+        sample_length=sample_length,
+        subtitle=meta.subtitle,
+        artist=meta.artist,
+        genre=meta.genre,
+        cover_art_bytes=meta.cover_art_bytes,
+        cover_art_ext=meta.cover_art_ext,
+    )
+
+
+__all__ = [
+    "generate_output_data",
+    "predict_notes_for_onsets",
+    "safe_estimate_sample_preview",
+]
