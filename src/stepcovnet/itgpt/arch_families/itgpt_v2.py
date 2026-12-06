@@ -1,0 +1,441 @@
+"""Enhanced ITGPT v2 beat-slot placement architecture."""
+
+from __future__ import annotations
+
+import torch
+from torch import nn
+from torch.nn import functional as nn_func
+
+from stepcovnet import runtime
+from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.itgpt import (
+    constants,
+    encoders,
+    transformer,
+)
+from stepcovnet.itgpt.arch_families import (
+    attention_blocks,
+    base_model,
+    common,
+    subbeat_encoder,
+)
+
+
+class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
+    """Enhanced ITGPT-v2 hierarchical transformer placement network.
+
+    Improvements over :class:`stepcovnet.itgpt.models.ItgptPlacementModel`:
+    - On-the-fly mask-safe :mod:`stepcovnet.itgpt.audio_context` features
+      (sub-beat cosine/L2 flux + beat-level song-centered SSM/motif/Foote).
+    - BPM-only zero-init early FiLM before ``level1`` (keeping ``difficulty``
+      out of ``level1-4``, honoring ``EXP-20261125-01``).
+    - Bottlenecked ``[diff, bpm]`` AdaLN-Zero conditioning in ``level5`` and
+      ``level6`` plus linearly increasing stochastic depth (``drop_path_rate``).
+    - Mask-safe chunked attention across ``level2-5`` and ``level6`` (zero
+      padding leakage).
+    - Cross-conditioned ``24 -> 48`` sub-beat residual skip head.
+
+    Attributes:
+        d_model: Transformer width.
+        n_heads: Attention head count.
+        n_enc_layers: Global ``level6`` encoder depth.
+        drop_path_rate: Maximum stochastic depth rate at final ``level6`` block.
+        cond_dim: Bottleneck conditioning dimension.
+    """
+
+    def __init__(
+        self,
+        *,
+        d_model: int = constants.D_MODEL,
+        n_heads: int = constants.N_HEADS,
+        n_enc_layers: int = constants.N_ENC_LAYERS,
+        cnn_hidden: int = constants.CNN_HIDDEN,
+        dropout_rate: float = constants.DROPOUT_RATE,
+        drop_path_rate: float = 0.10,
+        cond_dim: int = 64,
+        d_skip: int = 64,
+        max_beats: int = constants.MAX_BEATS,
+        audio_feature_type: str = ddcl_constants.AUDIO_FEATURE_MERT,
+        n_frames_per_beat: int = constants.CNN_FRAMES_OUT,
+        feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
+        n_mert_layers: int = 1,
+        mert_time_mask_max_frames: int = 0,
+        mert_channel_dropout: float = 0.0,
+        mert_time_mask_preserve_downbeat: bool = False,
+        beat_aux_head: bool = False,
+        difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
+        use_song_progress: bool = False,
+        use_beat_this_activations: bool = False,
+        beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
+        hold_event_head: bool = False,
+        hold_event_temporal_conv: bool = False,
+        use_audio_context: bool = True,
+        use_transient_stream: bool = False,
+        use_acoustic_novelty: bool = False,
+        beat_vocab_size: int = 0,
+        beat_cardinality_head: bool = False,
+        beat_transition_head: bool = False,
+        use_subbeat_skip: bool = True,
+        subbeat_skip_multiscale: bool = False,
+        subbeat_skip_film: bool = False,
+        chunk_phase_aug_max_shift: int = 0,
+        use_rope: bool = True,
+        use_abs_pos: bool = False,
+        self_cond_prob: float = 0.0,
+        self_cond_dropout: float = 0.40,
+        self_cond_mask_top_ratio: float = 0.0,
+    ) -> None:
+        super().__init__()
+        if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
+            raise ValueError(f"n_heads must divide d_model, got {n_heads}, {d_model}")
+        if use_rope and (d_model // n_heads) % 2 != 0:
+            raise ValueError(
+                f"head_dim must be even for RoPE, got {d_model // n_heads}"
+            )
+        if n_enc_layers < 1:
+            raise ValueError(f"n_enc_layers must be at least 1, got {n_enc_layers}")
+        if not 0.0 <= float(drop_path_rate) < 1.0:
+            raise ValueError(f"drop_path_rate must be in [0, 1), got {drop_path_rate}")
+        if d_skip < 4:
+            raise ValueError(f"d_skip must be >= 4, got {d_skip}")
+        if int(chunk_phase_aug_max_shift) < 0:
+            raise ValueError(
+                "chunk_phase_aug_max_shift must be >= 0, "
+                f"got {chunk_phase_aug_max_shift}"
+            )
+
+        self.d_model = int(d_model)
+        self.n_heads = int(n_heads)
+        self.n_enc_layers = int(n_enc_layers)
+        self.drop_path_rate = float(drop_path_rate)
+        self.d_skip = int(d_skip)
+        self.max_beats = int(max_beats)
+        self.use_subbeat_skip = bool(use_subbeat_skip)
+        self.subbeat_skip_multiscale = bool(subbeat_skip_multiscale)
+        self.subbeat_skip_film = bool(subbeat_skip_film)
+        self.chunk_phase_aug_max_shift = int(chunk_phase_aug_max_shift)
+        self.use_rope = bool(use_rope)
+        self.use_abs_pos = bool(use_abs_pos)
+
+        self._validate_and_init_common(
+            sub_width=self.d_model,
+            beat_width=self.d_model,
+            cnn_hidden=cnn_hidden,
+            dropout_rate=dropout_rate,
+            audio_feature_type=audio_feature_type,
+            n_frames_per_beat=n_frames_per_beat,
+            feature_dim=feature_dim,
+            n_mert_layers=n_mert_layers,
+            mert_time_mask_max_frames=mert_time_mask_max_frames,
+            mert_channel_dropout=mert_channel_dropout,
+            mert_time_mask_preserve_downbeat=mert_time_mask_preserve_downbeat,
+            beat_aux_head=beat_aux_head,
+            difficulty_source=difficulty_source,
+            use_song_progress=use_song_progress,
+            use_beat_this_activations=use_beat_this_activations,
+            beat_this_channels=beat_this_channels,
+            hold_event_head=hold_event_head,
+            hold_event_temporal_conv=hold_event_temporal_conv,
+            use_audio_context=use_audio_context,
+            use_transient_stream=use_transient_stream,
+            use_acoustic_novelty=use_acoustic_novelty,
+            cond_dim=cond_dim,
+            beat_vocab_size=beat_vocab_size,
+            beat_cardinality_head=beat_cardinality_head,
+            beat_transition_head=beat_transition_head,
+        )
+
+        self.early_bpm_film = common.ZeroInitFiLM(self.cond_dim, self.d_model)
+        diff_min, diff_max = (
+            (constants.MIN_DENSITY, constants.MAX_DENSITY)
+            if self.difficulty_source == constants.DIFFICULTY_SOURCE_DENSITY
+            else (constants.MIN_DIFFICULTY, constants.MAX_DIFFICULTY)
+        )
+        self.diff_proj = encoders.ItgptConditionProj(self.d_model, diff_min, diff_max)
+        self.bpm_proj = encoders.ItgptConditionProj(
+            self.d_model, constants.MIN_BPM, constants.MAX_BPM
+        )
+
+        self.level1 = attention_blocks.MaskedHierarchicalAttnBlock(
+            self.d_model,
+            self.n_heads,
+            self.dropout_rate,
+            frames_per_beat=constants.CNN_FRAMES_OUT,
+            beats_per_chunk=1,
+            use_chunk_pos_emb=self.use_abs_pos,
+        )
+        self.level2 = attention_blocks.MaskedHierarchicalAttnBlock(
+            self.d_model,
+            self.n_heads,
+            self.dropout_rate,
+            frames_per_beat=constants.CNN_FRAMES_OUT,
+            beats_per_chunk=4,
+            use_chunk_pos_emb=self.use_abs_pos,
+        )
+        self.level3 = attention_blocks.MaskedHierarchicalAttnBlock(
+            self.d_model,
+            self.n_heads,
+            self.dropout_rate,
+            frames_per_beat=constants.CNN_FRAMES_OUT,
+            beats_per_chunk=16,
+            use_chunk_pos_emb=self.use_abs_pos,
+        )
+        self.level4 = attention_blocks.MaskedHierarchicalAttnBlock(
+            self.d_model,
+            self.n_heads,
+            self.dropout_rate,
+            frames_per_beat=constants.CNN_FRAMES_OUT,
+            beats_per_chunk=32,
+            use_chunk_pos_emb=self.use_abs_pos,
+        )
+        self.frame_compress = transformer.ItgptGatedCompression(
+            4 * self.d_model, self.d_model
+        )
+        self.level5 = attention_blocks.MaskedHierarchicalAttnBlock(
+            self.d_model,
+            self.n_heads,
+            self.dropout_rate,
+            frames_per_beat=6,
+            beats_per_chunk=64,
+            cond_dim=self.cond_dim,
+            use_chunk_pos_emb=self.use_abs_pos,
+        )
+        self.beat_compress = transformer.ItgptGatedCompression(
+            6 * self.d_model, self.d_model
+        )
+        self.level6_pos: nn.Embedding | None = None
+        if self.use_abs_pos:
+            self.level6_pos = nn.Embedding(self.max_beats + 200, self.d_model)
+            nn.init.normal_(self.level6_pos.weight, mean=0.0, std=0.02)
+
+        dp_rates = [
+            self.drop_path_rate * float(idx) / float(max(1, self.n_enc_layers - 1))
+            if self.n_enc_layers > 1
+            else self.drop_path_rate
+            for idx in range(self.n_enc_layers)
+        ]
+        self.level6 = nn.ModuleList(
+            [
+                attention_blocks.AdaLNZeroTransformerBlock(
+                    self.d_model,
+                    self.n_heads,
+                    self.cond_dim,
+                    self.dropout_rate,
+                    drop_path=dp_rates[idx],
+                    use_rope=self.use_rope,
+                )
+                for idx in range(self.n_enc_layers)
+            ]
+        )
+        self.conv_head = common.MaskedConvHead(self.d_model, self.dropout_rate)
+        self.onset_head = nn.Linear(self.d_model, constants.N_SLOTS)
+        common.init_linear_or_conv(self.onset_head)
+        self.subbeat_skip: subbeat_encoder.SubBeatSkipHead | None = (
+            subbeat_encoder.SubBeatSkipHead(
+                self.d_model,
+                self.d_model,
+                d_skip=self.d_skip,
+                n_frames=constants.CNN_FRAMES_OUT,
+                multiscale=self.subbeat_skip_multiscale,
+                use_film=self.subbeat_skip_film,
+                cond_dim=self.cond_dim,
+                transient_dim=(self.d_model if self.use_transient_stream else 0),
+            )
+            if self.use_subbeat_skip
+            else None
+        )
+        self._init_self_conditioning(
+            beat_width=self.d_model,
+            self_cond_prob=self_cond_prob,
+            self_cond_dropout=self_cond_dropout,
+            self_cond_mask_top_ratio=self_cond_mask_top_ratio,
+        )
+
+    def _forward_with_draft(
+        self,
+        inputs: dict[str, torch.Tensor],
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run one ITGPT-v2 pass conditioned on optional Pass-1 draft probs."""
+        (
+            hidden,
+            beat_ctx,
+            beat_mask,
+            _,
+            transient_feat,
+            transient_feat48,
+        ) = self._encode_subbeat_inputs(inputs)
+        batch_size, n_beats = beat_mask.shape
+        bpm_cond, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
+
+        # BPM-only early FiLM before hierarchical frame processing.
+        hidden_bt = hidden.reshape(
+            batch_size, n_beats * constants.CNN_FRAMES_OUT, self.d_model
+        )
+        valid_sub = common.expand_beat_mask(beat_mask, constants.CNN_FRAMES_OUT)
+        hidden_bt = self.early_bpm_film(hidden_bt, bpm_cond, mask=valid_sub)
+        hidden = hidden_bt.reshape(
+            batch_size * n_beats, constants.CNN_FRAMES_OUT, self.d_model
+        )
+
+        # Optional train-time chunk-phase randomization + internal 64-beat alignment.
+        # Guard against TPU compilation where torch.randint(...).item() forces a
+        # CPU scalar graph break.
+        left_shift = (
+            int(torch.randint(0, self.chunk_phase_aug_max_shift + 1, ()).item())
+            if (
+                self.training
+                and self.chunk_phase_aug_max_shift > 0
+                and not runtime.is_tpu_device(hidden.device)
+            )
+            else 0
+        )
+        total_len = left_shift + n_beats
+        rem = total_len % constants.CHUNK_ALIGN
+        right_pad = (constants.CHUNK_ALIGN - rem) if rem != 0 else 0
+        if left_shift > 0 or right_pad > 0:
+            hidden_4d = hidden.reshape(
+                batch_size, n_beats, constants.CNN_FRAMES_OUT, self.d_model
+            )
+            hidden_4d = nn_func.pad(hidden_4d, (0, 0, 0, 0, left_shift, right_pad))
+            hidden = hidden_4d.reshape(
+                batch_size * (total_len + right_pad),
+                constants.CNN_FRAMES_OUT,
+                self.d_model,
+            )
+            hier_mask = nn_func.pad(beat_mask, (left_shift, right_pad), value=False)
+            n_hier = total_len + right_pad
+        else:
+            hier_mask = beat_mask
+            n_hier = n_beats
+
+        hidden = self.level1(
+            hidden, batch_size=batch_size, n_beats=n_hier, beat_mask=hier_mask
+        )
+        hidden = self.level2(
+            hidden, batch_size=batch_size, n_beats=n_hier, beat_mask=hier_mask
+        )
+        hidden = self.level3(
+            hidden, batch_size=batch_size, n_beats=n_hier, beat_mask=hier_mask
+        )
+        hidden = self.level4(
+            hidden, batch_size=batch_size, n_beats=n_hier, beat_mask=hier_mask
+        )
+        h_sub24 = hidden.reshape(
+            batch_size, n_hier, constants.CNN_FRAMES_OUT, self.d_model
+        )[:, left_shift : left_shift + n_beats]
+
+        hidden = hidden.reshape(batch_size * n_hier, 6, 4 * self.d_model)
+        hidden = self.frame_compress(hidden)
+        hidden = self.level5(
+            hidden,
+            batch_size=batch_size,
+            n_beats=n_hier,
+            beat_mask=hier_mask,
+            cond=joint_cond,
+        )
+        global_h = self.beat_compress(
+            hidden.reshape(batch_size * n_hier, 6 * self.d_model)
+        ).reshape(batch_size, n_hier, self.d_model)[
+            :, left_shift : left_shift + n_beats
+        ]
+
+        m_beat = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
+        global_h = global_h * m_beat
+        global_h = self._add_beat_audio_context(global_h, inputs, beat_ctx, beat_mask)
+
+        if self.level6_pos is not None:
+            beat_idx = torch.arange(n_beats, dtype=torch.long, device=global_h.device)
+            global_h = (
+                global_h + self.level6_pos(beat_idx).to(global_h.dtype).unsqueeze(0)
+            ) * m_beat
+        global_h = self._add_song_progress(global_h, inputs, beat_mask)
+        global_h = self._apply_draft_conditioning(
+            global_h, draft_probs, beat_mask, inputs["audio"]
+        )
+
+        diff_tok = self.diff_proj(inputs["difficulty"]).to(global_h.dtype)
+        bpm_tok = self.bpm_proj(inputs["bpm"]).to(global_h.dtype)
+        seq_h = torch.cat([diff_tok, bpm_tok, global_h], dim=1)
+        cond_valid = torch.ones(
+            (batch_size, 2), dtype=torch.bool, device=global_h.device
+        )
+        seq_mask = torch.cat([cond_valid, beat_mask], dim=1)
+        seq_attn_mask = common.build_sdpa_mask(seq_mask)
+        for block in self.level6:
+            seq_h = block(
+                seq_h,
+                joint_cond,
+                valid_mask=seq_mask,
+                attn_mask=seq_attn_mask,
+            )
+        global_h = seq_h[:, 2:, :] * m_beat
+        global_h = self.conv_head(global_h, beat_mask)
+
+        logits = common.fp32_linear(global_h, self.onset_head)
+        if self.subbeat_skip is not None:
+            logits = logits + self.subbeat_skip(
+                h_sub24,
+                global_h,
+                beat_mask,
+                cond=joint_cond,
+                transient_feat=transient_feat,
+                transient_feat48=transient_feat48,
+            )
+        logits = self._add_slot48_transient_logits(
+            logits, h_sub24, transient_feat48, beat_mask
+        )
+        return self._apply_aux_heads(
+            logits, global_h, audio=inputs["audio"], beat_mask=beat_mask
+        )
+
+    def forward_with_aux(
+        self,
+        inputs: dict[str, torch.Tensor],
+        *,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run forward pass (with optional draft probabilities) and return logits + aux.
+
+        Args:
+            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
+            draft_probs: Optional Pass-1 draft probabilities ``(B, T, 48)``.
+
+        Returns:
+            Tuple ``(logits, aux)`` with ``logits`` of shape ``(B, T, 48)``.
+        """
+        return self._run_with_self_conditioning(
+            inputs,
+            lambda draft: self._forward_with_draft(inputs, draft),
+            draft_probs=draft_probs,
+        )
+
+    def model_config(self) -> dict[str, object]:
+        """Return JSON-serializable constructor kwargs for checkpointing."""
+        cfg: dict[str, object] = {
+            "arch": common.ARCH_ITGPT_V2,
+            "d_model": self.d_model,
+            "n_heads": self.n_heads,
+            "n_enc_layers": self.n_enc_layers,
+            "d_skip": self.d_skip,
+            "drop_path_rate": self.drop_path_rate,
+            "max_beats": self.max_beats,
+            "use_subbeat_skip": self.use_subbeat_skip,
+            "subbeat_skip_multiscale": self.subbeat_skip_multiscale,
+            "subbeat_skip_film": self.subbeat_skip_film,
+            "chunk_phase_aug_max_shift": self.chunk_phase_aug_max_shift,
+            "use_rope": self.use_rope,
+            "use_abs_pos": self.use_abs_pos,
+            **self._common_model_config(),
+        }
+        if self.self_cond_prob > 0.0:
+            cfg["self_cond_prob"] = self.self_cond_prob
+            cfg["self_cond_dropout"] = self.self_cond_dropout
+            if self.self_cond_mask_top_ratio > 0.0:
+                cfg["self_cond_mask_top_ratio"] = self.self_cond_mask_top_ratio
+        return cfg
+
+
+__all__ = [
+    "ItgptPlacementV2",
+]

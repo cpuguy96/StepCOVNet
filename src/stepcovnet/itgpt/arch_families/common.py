@@ -1,0 +1,417 @@
+"""Shared architecture constants, masking helpers, FiLM, DropPath, and dilated conv heads."""
+
+from __future__ import annotations
+
+import torch
+from torch import nn
+from torch.nn import functional as nn_func
+
+from stepcovnet import _placement_common as pc
+from stepcovnet.itgpt import (
+    constants,
+    transformer,
+)
+
+init_linear_or_conv = pc.init_xavier_uniform
+
+
+ARCH_ITGPT_V2 = "itgpt_v2"
+
+
+ARCH_SUBBEAT_UNET_BIGRU = "subbeat_unet_bigru"
+
+
+ARCH_CONFORMER = "conformer"
+
+
+ARCH_BIGLA_CONFORMER = "bigla_conformer"
+
+
+ARCH_DELTANET_CONFORMER = constants.MODEL_ARCH_DELTANET_CONFORMER
+
+
+ARCH_UNET_BIGLA = constants.MODEL_ARCH_UNET_BIGLA
+
+
+ARCH_UNET_DELTANET = constants.MODEL_ARCH_UNET_DELTANET
+
+
+ARCH_STAGE1_AXIAL_2D = constants.MODEL_ARCH_STAGE1_AXIAL_2D
+
+
+ARCH_STAGE1_SELECTIVE_SSM = constants.MODEL_ARCH_STAGE1_SELECTIVE_SSM
+
+
+SUPPORTED_ARCHES = (
+    ARCH_ITGPT_V2,
+    ARCH_SUBBEAT_UNET_BIGRU,
+    ARCH_CONFORMER,
+    ARCH_BIGLA_CONFORMER,
+    ARCH_DELTANET_CONFORMER,
+    ARCH_UNET_BIGLA,
+    ARCH_UNET_DELTANET,
+    ARCH_STAGE1_AXIAL_2D,
+    ARCH_STAGE1_SELECTIVE_SSM,
+)
+
+
+def fp32_linear(x: torch.Tensor, layer: nn.Linear) -> torch.Tensor:
+    """Apply ``layer`` strictly in float32 even inside an autocast context.
+
+    Args:
+        x: Input activation tensor.
+        layer: Linear projection layer.
+
+    Returns:
+        Float32 linear output tensor.
+    """
+    dev_type = (
+        x.device.type if x.device.type in ("cuda", "cpu", "tpu", "xla") else "cpu"
+    )
+    with torch.amp.autocast(device_type=dev_type, enabled=False):
+        return nn_func.linear(
+            x.float(),
+            layer.weight.float(),
+            layer.bias.float() if layer.bias is not None else None,
+        )
+
+
+def depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
+    """Run depthwise ``Conv1d`` safely on CUDA ``float16`` long sequences.
+
+    PyTorch/cuDNN ``float16`` depthwise ``Conv1d`` can raise
+    ``cudaErrorIllegalAddress`` during forward or backward on long sub-beat
+    sequences (``L >= 16752``). Running ``nn_func.conv1d`` in ``float32`` with
+    CUDA autocast disabled works uniformly for both eager and ``torch.compile``
+    (forward and backward) without graph breaks.
+
+    Args:
+        conv: Depthwise ``nn.Conv1d`` module.
+        x: Input tensor ``(B, C, L)``.
+
+    Returns:
+        Convolved tensor with the same dtype as ``x``.
+    """
+    if x.is_cuda and x.dtype == torch.float16:
+        with torch.amp.autocast(device_type="cuda", enabled=False):
+            bias = conv.bias.float() if conv.bias is not None else None
+            out = nn_func.conv1d(
+                x.float(),
+                conv.weight.float(),
+                bias,
+                stride=conv.stride,  # type: ignore[arg-type]
+                padding=conv.padding,  # type: ignore[arg-type]
+                dilation=conv.dilation,  # type: ignore[arg-type]
+                groups=conv.groups,
+            )
+        return out.to(x.dtype)
+    return conv(x)
+
+
+def expand_beat_mask(beat_mask: torch.Tensor, factor: int) -> torch.Tensor:
+    """Expand ``(B, T)`` beat mask into ``(B, T * factor, 1)`` float mask.
+
+    Args:
+        beat_mask: Boolean valid-beat mask ``(B, T)``.
+        factor: Sub-beat frames per beat (e.g. ``1``, ``6``, or ``24``).
+
+    Returns:
+        Float32 mask tensor of shape ``(B, T * factor, 1)``.
+    """
+    batch_size, n_beats = beat_mask.shape
+    return (
+        beat_mask.to(dtype=torch.float32)
+        .unsqueeze(-1)
+        .expand(batch_size, n_beats, factor)
+        .reshape(batch_size, n_beats * factor, 1)
+    )
+
+
+def build_sdpa_mask(valid_mask: torch.Tensor) -> torch.Tensor:
+    """Build boolean SDPA attention mask preventing padded-key leakage.
+
+    Keeps the diagonal active for padded query positions so softmax never
+    produces NaNs on all-masked rows.
+
+    Args:
+        valid_mask: Boolean valid-token mask ``(B, L)``.
+
+    Returns:
+        Boolean attention mask of shape ``(B, 1, L, L)``.
+    """
+    batch_size, seq_len = valid_mask.shape
+    vm = valid_mask.to(dtype=torch.bool)
+    diag = torch.eye(seq_len, device=vm.device, dtype=torch.bool).view(
+        1, 1, seq_len, seq_len
+    )
+    return vm.view(batch_size, 1, 1, seq_len) | (
+        diag & (~vm.view(batch_size, 1, seq_len, 1))
+    )
+
+
+class DropPath(nn.Module):
+    """Per-sample stochastic depth residual drop.
+
+    Attributes:
+        drop_prob: Probability of dropping a residual branch during training.
+    """
+
+    def __init__(self, drop_prob: float = 0.0) -> None:
+        super().__init__()
+        if not 0.0 <= float(drop_prob) < 1.0:
+            raise ValueError(f"drop_prob must be in [0, 1), got {drop_prob}")
+        self.drop_prob = float(drop_prob)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply stochastic depth scaling during training.
+
+        Args:
+            x: Residual branch activation tensor ``(B, ...)``.
+
+        Returns:
+            Scaled residual tensor of the same shape as ``x``.
+        """
+        if not self.training or self.drop_prob == 0.0:
+            return x
+        keep_prob = 1.0 - self.drop_prob
+        shape = (int(x.shape[0]),) + (1,) * (x.ndim - 1)
+        random_tensor = (
+            torch.rand(shape, dtype=torch.float32, device=x.device) < keep_prob
+        ).to(x.dtype) / keep_prob
+        return x * random_tensor
+
+
+class ScalarCondEncoder(nn.Module):
+    """Project normalized ``bpm`` and ``difficulty`` scalars to bottleneck vectors.
+
+    Attributes:
+        cond_dim: Output bottleneck vector width.
+        bpm_min: Lower clamp bound for BPM normalization.
+        bpm_max: Upper clamp bound for BPM normalization.
+        diff_min: Lower clamp bound for difficulty normalization.
+        diff_max: Upper clamp bound for difficulty normalization.
+    """
+
+    def __init__(
+        self,
+        cond_dim: int,
+        *,
+        diff_min: float,
+        diff_max: float,
+        bpm_min: float = constants.MIN_BPM,
+        bpm_max: float = constants.MAX_BPM,
+    ) -> None:
+        super().__init__()
+        self.cond_dim = int(cond_dim)
+        self.diff_min = float(diff_min)
+        self.diff_max = float(diff_max)
+        self.bpm_min = float(bpm_min)
+        self.bpm_max = float(bpm_max)
+        hidden = max(16, self.cond_dim // 2)
+        self.bpm_mlp = nn.Sequential(
+            nn.Linear(1, hidden),
+            nn.GELU(),
+            nn.Linear(hidden, self.cond_dim),
+        )
+        self.diff_mlp = nn.Sequential(
+            nn.Linear(1, hidden),
+            nn.GELU(),
+            nn.Linear(hidden, self.cond_dim),
+        )
+        self.joint_mlp = nn.Sequential(
+            nn.Linear(self.cond_dim * 2, self.cond_dim),
+            nn.GELU(),
+            nn.Linear(self.cond_dim, self.cond_dim),
+        )
+        for mod in (self.bpm_mlp, self.diff_mlp, self.joint_mlp):
+            for layer in mod:
+                if isinstance(layer, nn.Linear):
+                    init_linear_or_conv(layer)
+
+    def forward(
+        self, bpm: torch.Tensor, difficulty: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Encode BPM-only and joint ``[diff, bpm]`` conditioning vectors.
+
+        Args:
+            bpm: Chart BPM tensor ``(B, 1)``.
+            difficulty: Chart difficulty/density tensor ``(B, 1)``.
+
+        Returns:
+            Tuple ``(bpm_cond, joint_cond)`` with shape ``(B, cond_dim)``.
+        """
+        bpm_scaled = torch.clamp(
+            (bpm.float().view(-1, 1) - self.bpm_min) / (self.bpm_max - self.bpm_min),
+            0.0,
+            1.0,
+        )
+        diff_scaled = torch.clamp(
+            (difficulty.float().view(-1, 1) - self.diff_min)
+            / (self.diff_max - self.diff_min),
+            0.0,
+            1.0,
+        )
+        bpm_cond = self.bpm_mlp(bpm_scaled)
+        diff_cond = self.diff_mlp(diff_scaled)
+        joint_cond = self.joint_mlp(torch.cat([diff_cond, bpm_cond], dim=-1))
+        return bpm_cond, joint_cond
+
+
+class ZeroInitFiLM(nn.Module):
+    """Zero-initialized mask-safe Feature-wise Linear Modulation.
+
+    Attributes:
+        cond_dim: Input conditioning vector width.
+        feat_dim: Target feature channel width.
+    """
+
+    def __init__(self, cond_dim: int, feat_dim: int) -> None:
+        super().__init__()
+        self.cond_dim = int(cond_dim)
+        self.feat_dim = int(feat_dim)
+        self.proj = nn.Linear(self.cond_dim, self.feat_dim * 2)
+        nn.init.zeros_(self.proj.weight)
+        nn.init.zeros_(self.proj.bias)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        cond: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Modulate ``x`` with zero-init FiLM while preserving masked zeros.
+
+        Args:
+            x: Activation tensor ``(B, L, feat_dim)``.
+            cond: Conditioning tensor ``(B, cond_dim)``.
+            mask: Optional float/bool mask ``(B, L, 1)`` or ``(B, L)``.
+
+        Returns:
+            Modulated tensor of shape ``(B, L, feat_dim)``.
+        """
+        scale, shift = self.proj(cond.to(x.dtype)).unsqueeze(1).chunk(2, dim=-1)
+        out = x * (1.0 + scale) + shift
+        if mask is not None:
+            m = mask.unsqueeze(-1) if mask.ndim == 2 else mask
+            out = out * m.to(out.dtype)
+        return out
+
+
+class MaskedDilatedConvBlock(nn.Module):
+    """Mask-safe residual dilated 1D depthwise-separable convolution block.
+
+    Attributes:
+        channels: Hidden channel width.
+        kernel_size: Temporal convolution kernel size.
+        dilation: Temporal dilation factor.
+    """
+
+    def __init__(
+        self,
+        channels: int,
+        *,
+        kernel_size: int = 5,
+        dilation: int = 1,
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        self.channels = int(channels)
+        self.kernel_size = int(kernel_size)
+        self.dilation = int(dilation)
+        padding = (self.kernel_size - 1) * self.dilation // 2
+        self.norm = transformer.ItgptRmsNorm(self.channels)
+        self.dw = nn.Conv1d(
+            self.channels,
+            self.channels,
+            kernel_size=self.kernel_size,
+            padding=padding,
+            dilation=self.dilation,
+            groups=self.channels,
+            bias=False,
+        )
+        self.pw1 = nn.Conv1d(
+            self.channels, self.channels * 2, kernel_size=1, bias=False
+        )
+        self.pw2 = nn.Conv1d(
+            self.channels * 2, self.channels, kernel_size=1, bias=False
+        )
+        self.drop = nn.Dropout(float(dropout))
+        for layer in (self.dw, self.pw1, self.pw2):
+            init_linear_or_conv(layer)
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """Apply masked dilated residual convolution to ``(B, L, C)``.
+
+        Args:
+            x: Input sequence ``(B, L, C)``.
+            mask: Float mask ``(B, L, 1)`` (1 on real frames, 0 on padded).
+
+        Returns:
+            Updated tensor ``(B, L, C)`` zeroed on padded positions.
+        """
+        m = mask.to(x.dtype)
+        h = (self.norm(x) * m).transpose(1, 2)
+        h = depthwise_conv1d(self.dw, h) * m.transpose(1, 2)
+        h = nn_func.gelu(self.pw1(h))
+        h = self.pw2(h).transpose(1, 2)
+        return (x + self.drop(h)) * m
+
+
+class MaskedConvHead(nn.Module):
+    """Mask-safe depthwise/pointwise beat conv head with ``bias=False``."""
+
+    def __init__(self, d_model: int, dropout: float) -> None:
+        super().__init__()
+        self.norm = transformer.ItgptRmsNorm(d_model)
+        self.dw = nn.Conv1d(
+            d_model,
+            d_model,
+            kernel_size=3,
+            padding=1,
+            groups=d_model,
+            bias=False,
+        )
+        self.pw = nn.Conv1d(d_model, d_model, kernel_size=1, bias=False)
+        self.drop = nn.Dropout(dropout)
+        init_linear_or_conv(self.dw)
+        init_linear_or_conv(self.pw)
+
+    def forward(self, inputs: torch.Tensor, beat_mask: torch.Tensor) -> torch.Tensor:
+        """Add a masked local depthwise/pointwise conv residual.
+
+        Args:
+            inputs: Beat features ``(B, T, d_model)``.
+            beat_mask: Boolean valid-beat mask ``(B, T)``.
+
+        Returns:
+            Masked beat features ``(B, T, d_model)``.
+        """
+        m = beat_mask.to(dtype=inputs.dtype).unsqueeze(-1)
+        hidden = (self.norm(inputs) * m).transpose(1, 2)
+        hidden = depthwise_conv1d(self.dw, hidden) * m.transpose(1, 2)
+        hidden = self.pw(nn_func.gelu(hidden)).transpose(1, 2)
+        return (inputs + self.drop(hidden)) * m
+
+
+__all__ = [
+    "init_linear_or_conv",
+    "ARCH_ITGPT_V2",
+    "ARCH_SUBBEAT_UNET_BIGRU",
+    "ARCH_CONFORMER",
+    "ARCH_BIGLA_CONFORMER",
+    "ARCH_DELTANET_CONFORMER",
+    "ARCH_UNET_BIGLA",
+    "ARCH_UNET_DELTANET",
+    "ARCH_STAGE1_AXIAL_2D",
+    "ARCH_STAGE1_SELECTIVE_SSM",
+    "SUPPORTED_ARCHES",
+    "fp32_linear",
+    "depthwise_conv1d",
+    "expand_beat_mask",
+    "build_sdpa_mask",
+    "DropPath",
+    "ScalarCondEncoder",
+    "ZeroInitFiLM",
+    "MaskedDilatedConvBlock",
+    "MaskedConvHead",
+]
