@@ -224,6 +224,8 @@ scripts/*
 !scripts/train_ddcl_placement.py
 !scripts/eval_itgpt_placement.py
 !scripts/diagnose_zero_training.py
+!scripts/e2e_scoreboard.py
+!scripts/eval_e2e_charts.py
 !scripts/itgpt_scoreboard.py
 !scripts/selection_scoreboard.py
 !scripts/train_itgpt_placement.py

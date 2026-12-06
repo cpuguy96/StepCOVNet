@@ -1,0 +1,210 @@
+import json
+import pathlib
+import tempfile
+from unittest import mock
+
+import numpy as np
+import pytest
+
+from scripts import eval_e2e_charts
+from stepcovnet import beat_tracking, e2e_eval, generator
+from tests import e2e_eval_test
+
+
+def test_eval_e2e_charts_cli_validation() -> None:
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--onset_model_path",
+                "a.pt",
+                "--onset_model_paths",
+                "b.pt",
+                "c.pt",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--onset_weights",
+                "0.5",
+                "0.5",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--arrow_model_path",
+                "a.pt",
+                "--arrow_model_paths",
+                "b.pt",
+                "c.pt",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--arrow_meta_stacker_path",
+                "meta.pt",
+            ]
+        )
+
+
+def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        idx_path = e2e_eval_test._write_temp_manifest(
+            root,
+            manifest_name="training_index.json",
+            songs=[
+                (
+                    "pack_a",
+                    "song_alpha",
+                    [
+                        (
+                            "challenge",
+                            10,
+                            [0.5, 1.0, 1.5, 2.0],
+                            ["1000", "0100", "0010", "0001"],
+                        )
+                    ],
+                )
+            ],
+        )
+        onset_ckpt = root / "s1.pt"
+        onset_ckpt.write_bytes(b"s1")
+        arrow_ckpt = root / "s2.pt"
+        arrow_ckpt.write_bytes(b"s2")
+        out_json = root / "out" / "eval_e2e.json"
+
+        fake_grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64),
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+        arrow_wrapper = e2e_eval_test._tiny_arrow_wrapper()
+
+        with (
+            mock.patch.object(
+                eval_e2e_charts.beat_tracking,
+                "load_onset_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.generator,
+                "load_arrow_model_auto",
+                return_value=arrow_wrapper,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "estimate_beats",
+                return_value=fake_grid,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                return_value=(
+                    {"challenge:10:0": np.array([0.5, 1.0, 1.5, 2.0])},
+                    fake_grid,
+                ),
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_predict_itgpt_onsets_for_mert",
+                return_value=np.zeros((0,), dtype=np.float64),
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_needs_spectral48_transient",
+                return_value=False,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                return_value=[
+                    (
+                        np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+                        np.array([64, 16, 4, 1], dtype=np.int64),
+                    )
+                ],
+                autospec=True,
+            ),
+        ):
+            rc = eval_e2e_charts.main(
+                [
+                    "--training_index_paths",
+                    str(idx_path),
+                    "--onset_model_path",
+                    str(onset_ckpt),
+                    "--arrow_model_path",
+                    str(arrow_ckpt),
+                    "--modes",
+                    "e2e",
+                    "--seeds",
+                    "42",
+                    "123",
+                    "--check_silence_fp",
+                    "--cache_dir",
+                    str(root / "cache"),
+                    "--device",
+                    "cpu",
+                    "--output",
+                    str(out_json),
+                ]
+            )
+            assert rc == 0
+
+            sweep_cfg = root / "sweep.json"
+            sweep_cfg.write_text(
+                json.dumps(
+                    [{"selection_temperature": 0.8}, {"selection_temperature": 1.1}]
+                ),
+                encoding="utf-8",
+            )
+            sweep_out = root / "sweep_out" / "summary.json"
+            rc_sweep = eval_e2e_charts.main(
+                [
+                    "--training_index_paths",
+                    str(idx_path),
+                    "--onset_model_path",
+                    str(onset_ckpt),
+                    "--arrow_model_path",
+                    str(arrow_ckpt),
+                    "--modes",
+                    "e2e",
+                    "--sweep_config",
+                    str(sweep_cfg),
+                    "--device",
+                    "cpu",
+                    "--output",
+                    str(sweep_out),
+                ]
+            )
+            assert rc_sweep == 0
+            assert sweep_out.is_file()
+
+        assert out_json.is_file()
+        report = json.loads(out_json.read_text(encoding="utf-8"))
+        assert report["schema_version"] == e2e_eval.SCHEMA_VERSION
+        assert report["run_name"] == "out"
+        assert report["modes"]["e2e"]["ev_f1_20ms"] == pytest.approx(1.0)
+        assert report["modes"]["e2e"]["n_seeds"] == 2
+        assert report["silence_grounding"]["passed"] is True
+        stdout = capsys.readouterr().out
+        assert "E2E Eval" in stdout
+        assert "Perf (" in stdout
+        assert "Silence grounding" in stdout

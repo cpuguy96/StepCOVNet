@@ -781,6 +781,166 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     out_single_par.notes["Challenge"],
                 )
 
+    def test_preload_and_decode_arrows_for_onsets_solo_ensemble_and_empty(self):
+        grid = _fake_grid()
+        fake_onsets = np.array([0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64)
+        exp = sel_config.SelectionExperimentConfig(
+            dataset=sel_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="none",
+                context_len=8,
+            ),
+            model=sel_config.SelectionModelConfig(
+                model_type=sel_constants.MODEL_TYPE_ITGPT,
+                d_model=16,
+                n_heads=2,
+                n_audio_layers=1,
+                n_pre_cross_layers=1,
+                n_cross_layers=1,
+                n_post_cross_layers=1,
+                dropout_rate=0.0,
+                use_abs_pos=False,
+            ),
+            run=sel_config.SelectionRunConfig(),
+        )
+        wrapper = generator.SelectionArrowModelWrapper(
+            model=sel_models.build_selection_model(exp).eval(),
+            experiment=exp,
+        )
+        with self.assertRaises(ValueError):
+            generator.preload_selection_audio_for_song(
+                "dummy.ogg", torch.nn.Linear(4, 4)
+            )
+
+        preloaded = generator.preload_selection_audio_for_song("dummy.ogg", wrapper)
+        empty_t, empty_c = generator.decode_arrows_for_onsets(
+            np.zeros((0,), dtype=np.float64),
+            arrow_model=wrapper,
+            audio_path="dummy.ogg",
+            bpm=120,
+            beat_grid=grid,
+            difficulty="challenge",
+            meter=10,
+            target_density=2.0,
+            preloaded_audio=preloaded,
+        )
+        self.assertEqual(empty_t.size, 0)
+        self.assertEqual(empty_c.size, 0)
+
+        solo_t, solo_c = generator.decode_arrows_for_onsets(
+            fake_onsets,
+            arrow_model=wrapper,
+            audio_path="dummy.ogg",
+            bpm=120,
+            beat_grid=grid,
+            difficulty="challenge",
+            meter=10,
+            target_density=2.0,
+            preloaded_audio=preloaded,
+            selection_greedy=True,
+        )
+        self.assertEqual(solo_t.shape, solo_c.shape)
+        self.assertGreater(solo_c.size, 0)
+        self.assertTrue(np.all(solo_c != 0))
+
+        ens = generator.SelectionEnsembleArrowModelWrapper(
+            members=(wrapper, wrapper),
+            weights=(0.5, 0.5),
+            blend_mode="probs",
+        )
+        ens_t, ens_c = generator.decode_arrows_for_onsets(
+            fake_onsets,
+            arrow_model=ens,
+            audio_path="dummy.ogg",
+            bpm=120,
+            beat_grid=grid,
+            difficulty="challenge",
+            meter=10,
+            target_density=2.0,
+            selection_greedy=True,
+        )
+        self.assertEqual(ens_t.shape, ens_c.shape)
+        self.assertGreater(ens_c.size, 0)
+
+        specs = [
+            (fake_onsets, "easy", 4, 1.0),
+            (fake_onsets, "challenge", 10, 2.0),
+        ]
+        pack_solo = generator.decode_pack_arrows_for_onsets(
+            specs,
+            arrow_model=wrapper,
+            audio_path="dummy.ogg",
+            bpm=120,
+            beat_grid=grid,
+            preloaded_audio=preloaded,
+            selection_greedy=True,
+            selection_doublestep_penalty=3.0,
+            seed=42,
+        )
+        self.assertEqual(len(pack_solo), 2)
+        for idx, (onsets_i, diff_i, meter_i, dens_i) in enumerate(specs):
+            ref_t, ref_c = generator.decode_arrows_for_onsets(
+                onsets_i,
+                arrow_model=wrapper,
+                audio_path="dummy.ogg",
+                bpm=120,
+                beat_grid=grid,
+                difficulty=diff_i,
+                meter=meter_i,
+                target_density=dens_i,
+                preloaded_audio=preloaded,
+                selection_greedy=True,
+                selection_doublestep_penalty=3.0,
+                seed=42 + idx,
+            )
+            np.testing.assert_allclose(pack_solo[idx][0], ref_t)
+            np.testing.assert_array_equal(pack_solo[idx][1], ref_c)
+
+        mixed_specs = [
+            (np.zeros((0,), dtype=np.float64), "beginner", 2, 0.5),
+            (fake_onsets, "challenge", 10, 2.0),
+        ]
+        mixed_res = generator.decode_pack_arrows_for_onsets(
+            mixed_specs,
+            arrow_model=wrapper,
+            audio_path="dummy.ogg",
+            bpm=120,
+            beat_grid=grid,
+            preloaded_audio=preloaded,
+            selection_greedy=True,
+            seed=42,
+        )
+        self.assertEqual(mixed_res[0][0].size, 0)
+        self.assertGreater(mixed_res[1][1].size, 0)
+
+        pack_ens = generator.decode_pack_arrows_for_onsets(
+            specs,
+            arrow_model=ens,
+            audio_path="dummy.ogg",
+            bpm=120,
+            beat_grid=grid,
+            selection_greedy=True,
+            selection_doublestep_penalty=3.0,
+            seed=42,
+        )
+        self.assertEqual(len(pack_ens), 2)
+        for idx, (onsets_i, diff_i, meter_i, dens_i) in enumerate(specs):
+            ref_t, ref_c = generator.decode_arrows_for_onsets(
+                onsets_i,
+                arrow_model=ens,
+                audio_path="dummy.ogg",
+                bpm=120,
+                beat_grid=grid,
+                difficulty=diff_i,
+                meter=meter_i,
+                target_density=dens_i,
+                selection_greedy=True,
+                selection_doublestep_penalty=3.0,
+                seed=42 + idx,
+            )
+            np.testing.assert_allclose(pack_ens[idx][0], ref_t)
+            np.testing.assert_array_equal(pack_ens[idx][1], ref_c)
+
 
 if __name__ == "__main__":
     unittest.main()

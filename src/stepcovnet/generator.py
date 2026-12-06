@@ -764,20 +764,171 @@ def _load_selection_song_audio_map(
     return audio_map
 
 
+@dataclasses.dataclass(frozen=True)
+class PreloadedSelectionAudio:
+    """Preloaded Stage-2 song audio features shared across chart difficulties.
+
+    Attributes:
+        sel_pair: Unpacked ``(model, config)`` pair for single-model Stage-2.
+        sel_ens: Unpacked :class:`SelectionEnsembleArrowModelWrapper` for ensembles.
+        song_audio: Preloaded 100 Hz song audio array for single-model Stage-2.
+        song_audio_map: Deduplicated audio feature cache map for Stage-2 ensembles.
+    """
+
+    sel_pair: tuple[torch.nn.Module, selection_config.SelectionExperimentConfig] | None
+    sel_ens: SelectionEnsembleArrowModelWrapper | None
+    song_audio: np.ndarray | None
+    song_audio_map: dict[tuple[str, str], np.ndarray | None] | None
+
+
+def preload_selection_audio_for_song(
+    audio_path: str,
+    arrow_model: Any,
+    *,
+    use_mert_cache: bool = True,
+) -> PreloadedSelectionAudio:
+    """Unpack a Stage-2 arrow model and preload its song-level audio features.
+
+    Args:
+        audio_path: Path to the source audio file.
+        arrow_model: Loaded Stage-2 selection wrapper, ``(model, config)`` pair,
+            or :class:`SelectionEnsembleArrowModelWrapper`.
+        use_mert_cache: Whether to read/write the shared MERT disk cache.
+
+    Returns:
+        :class:`PreloadedSelectionAudio` reusable across difficulties of ``audio_path``.
+
+    Raises:
+        ValueError: If ``arrow_model`` is not a supported Stage-2 selection object.
+    """
+    sel_ens = _unpack_selection_arrow_ensemble(arrow_model)
+    sel_pair = (
+        None if sel_ens is not None else _unpack_selection_arrow_model(arrow_model)
+    )
+    if sel_ens is None and sel_pair is None:
+        raise ValueError(
+            "Expected a Stage-2 selection wrapper, (model, config) pair, or "
+            f"ensemble, got {type(arrow_model).__name__}"
+        )
+    song_audio = (
+        _load_selection_song_audio(
+            audio_path,
+            sel_pair[1],
+            device=_model_device(sel_pair[0]),
+            use_mert_cache=use_mert_cache,
+        )
+        if sel_pair is not None
+        else None
+    )
+    song_audio_map = (
+        _load_selection_song_audio_map(
+            audio_path,
+            [m.experiment for m in sel_ens.members],
+            device=_model_device(sel_ens),
+            use_mert_cache=use_mert_cache,
+        )
+        if sel_ens is not None
+        else None
+    )
+    return PreloadedSelectionAudio(
+        sel_pair=sel_pair,
+        sel_ens=sel_ens,
+        song_audio=song_audio,
+        song_audio_map=song_audio_map,
+    )
+
+
+def _filter_nonzero_arrow_codes(
+    times_sec: np.ndarray,
+    codes: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Filter out blank (``0``) arrow codes while preserving timestamp alignment.
+
+    Args:
+        times_sec: 1D float array of step timestamps in seconds.
+        codes: 1D integer array of predicted arrow codes in ``0..255``.
+
+    Returns:
+        Tuple ``(filtered_times_sec, filtered_codes)`` as ``float64`` and ``int64``.
+    """
+    t_arr = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    c_arr = np.asarray(codes, dtype=np.int64).reshape(-1)
+    mask = c_arr != 0
+    return t_arr[mask], c_arr[mask]
+
+
 def _codes_to_note_rows(
     times_sec: np.ndarray,
     codes: np.ndarray,
 ) -> list[tuple[str, str]]:
     """Convert predicted arrow codes to ``(timestamp_str, base4_arrow_str)`` rows."""
-    note_rows: list[tuple[str, str]] = []
-    for onset, code in zip(times_sec, codes, strict=True):
-        code_i = int(code)
-        if code_i == 0:
-            continue
-        note_rows.append(
-            (str(float(onset)), _int_to_base4_string(code_i, min_digits=4))
-        )
-    return note_rows
+    filt_times, filt_codes = _filter_nonzero_arrow_codes(times_sec, codes)
+    return [
+        (str(float(onset)), _int_to_base4_string(int(code_i), min_digits=4))
+        for onset, code_i in zip(filt_times, filt_codes, strict=True)
+    ]
+
+
+def _predict_selection_arrow_codes_for_onsets(
+    onsets: np.ndarray,
+    *,
+    selection_model: torch.nn.Module,
+    selection_exp: selection_config.SelectionExperimentConfig,
+    audio_path: str,
+    bpm: int,
+    beat_grid: beat_tracking.BeatGrid | None,
+    difficulty: str,
+    meter: int,
+    target_density: float,
+    song_audio: np.ndarray | None,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    repetition_penalty_base: float,
+    note_kind_rate_control: bool,
+    crossover_penalty: float = 0.0,
+    doublestep_penalty: float = 0.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
+    seed: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Run constrained Stage-2 decoding and return ``(times_sec, codes)``."""
+    del compile_selection_step
+    chart = _build_selection_chart_for_onsets(
+        onsets,
+        audio_path=audio_path,
+        bpm=bpm,
+        beat_grid=beat_grid,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        song_audio=song_audio,
+    )
+    sel_dev = _model_device(selection_model)
+    eff_precision, _ = _resolve_selection_precision_and_compile(
+        sel_dev, selection_precision, None
+    )
+    codes = selection_eval.generate_chart_autoregressive(
+        selection_model,
+        chart,
+        selection_exp,
+        device=sel_dev,
+        greedy=greedy,
+        temperature=temperature,
+        top_p=top_p,
+        kind_preserving_top_p=kind_preserving_top_p,
+        hold_start_bias=hold_start_bias,
+        enforce_validity=True,
+        repetition_penalty_base=repetition_penalty_base,
+        crossover_penalty=crossover_penalty,
+        doublestep_penalty=doublestep_penalty,
+        note_kind_rate_control=note_kind_rate_control,
+        precision=eff_precision,
+        seed=seed,
+    )
+    return _filter_nonzero_arrow_codes(chart.times_sec, codes)
 
 
 def _resolve_selection_precision_and_compile(
@@ -854,9 +1005,10 @@ def _predict_selection_arrows_for_onsets(
     Returns:
         List of ``(timestamp_str, base4_arrow_str)`` note tuples.
     """
-    del compile_selection_step
-    chart = _build_selection_chart_for_onsets(
+    times_sec, codes = _predict_selection_arrow_codes_for_onsets(
         onsets,
+        selection_model=selection_model,
+        selection_exp=selection_exp,
         audio_path=audio_path,
         bpm=bpm,
         beat_grid=beat_grid,
@@ -864,33 +1016,23 @@ def _predict_selection_arrows_for_onsets(
         meter=meter,
         target_density=target_density,
         song_audio=song_audio,
-    )
-    sel_dev = _model_device(selection_model)
-    eff_precision, _ = _resolve_selection_precision_and_compile(
-        sel_dev, selection_precision, None
-    )
-    codes = selection_eval.generate_chart_autoregressive(
-        selection_model,
-        chart,
-        selection_exp,
-        device=sel_dev,
         greedy=greedy,
         temperature=temperature,
         top_p=top_p,
         kind_preserving_top_p=kind_preserving_top_p,
         hold_start_bias=hold_start_bias,
-        enforce_validity=True,
         repetition_penalty_base=repetition_penalty_base,
+        note_kind_rate_control=note_kind_rate_control,
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
-        note_kind_rate_control=note_kind_rate_control,
-        precision=eff_precision,
+        selection_precision=selection_precision,
+        compile_selection_step=compile_selection_step,
         seed=seed,
     )
-    return _codes_to_note_rows(chart.times_sec, codes)
+    return _codes_to_note_rows(times_sec, codes)
 
 
-def _predict_selection_ensemble_arrows_for_onsets(
+def _predict_selection_ensemble_arrow_codes_for_onsets(
     onsets: np.ndarray,
     *,
     ensemble: SelectionEnsembleArrowModelWrapper,
@@ -913,8 +1055,8 @@ def _predict_selection_ensemble_arrows_for_onsets(
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
-) -> list[tuple[str, str]]:
-    """Run constrained Stage-2 ensemble autoregressive decoding and format note rows."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Run constrained Stage-2 ensemble decoding and return ``(times_sec, codes)``."""
     charts = [
         _build_selection_chart_for_onsets(
             onsets,
@@ -954,7 +1096,394 @@ def _predict_selection_ensemble_arrows_for_onsets(
         compile_step=eff_compile,
         seed=seed,
     )
-    return _codes_to_note_rows(charts[0].times_sec, codes)
+    return _filter_nonzero_arrow_codes(charts[0].times_sec, codes)
+
+
+def _predict_selection_ensemble_arrows_for_onsets(
+    onsets: np.ndarray,
+    *,
+    ensemble: SelectionEnsembleArrowModelWrapper,
+    audio_path: str,
+    bpm: int,
+    beat_grid: beat_tracking.BeatGrid | None,
+    difficulty: str,
+    meter: int,
+    target_density: float,
+    song_audio_map: dict[tuple[str, str], np.ndarray | None],
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    repetition_penalty_base: float,
+    note_kind_rate_control: bool,
+    crossover_penalty: float = 0.0,
+    doublestep_penalty: float = 0.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
+    seed: int,
+) -> list[tuple[str, str]]:
+    """Run constrained Stage-2 ensemble autoregressive decoding and format note rows."""
+    times_sec, codes = _predict_selection_ensemble_arrow_codes_for_onsets(
+        onsets,
+        ensemble=ensemble,
+        audio_path=audio_path,
+        bpm=bpm,
+        beat_grid=beat_grid,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        song_audio_map=song_audio_map,
+        greedy=greedy,
+        temperature=temperature,
+        top_p=top_p,
+        kind_preserving_top_p=kind_preserving_top_p,
+        hold_start_bias=hold_start_bias,
+        repetition_penalty_base=repetition_penalty_base,
+        note_kind_rate_control=note_kind_rate_control,
+        crossover_penalty=crossover_penalty,
+        doublestep_penalty=doublestep_penalty,
+        selection_precision=selection_precision,
+        compile_selection_step=compile_selection_step,
+        seed=seed,
+    )
+    return _codes_to_note_rows(times_sec, codes)
+
+
+def decode_arrows_for_onsets(
+    onsets: np.ndarray,
+    *,
+    arrow_model: Any,
+    audio_path: str,
+    bpm: int,
+    beat_grid: beat_tracking.BeatGrid | None,
+    difficulty: str,
+    meter: int,
+    target_density: float,
+    preloaded_audio: PreloadedSelectionAudio | None = None,
+    use_mert_cache: bool = True,
+    selection_greedy: bool = False,
+    selection_temperature: float = 1.0,
+    selection_top_p: float = 0.95,
+    selection_kind_preserving_top_p: bool = True,
+    selection_hold_bias: float = 0.0,
+    selection_rep_penalty: float = 1.07,
+    selection_rate_control: bool = True,
+    selection_crossover_penalty: float = 1.0,
+    selection_doublestep_penalty: float = 3.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Decode arrow codes for placed onset timestamps using Stage-2 selection.
+
+    Args:
+        onsets: 1D array of onset timestamps in seconds.
+        arrow_model: Loaded Stage-2 selection wrapper, ``(model, config)`` pair,
+            or :class:`SelectionEnsembleArrowModelWrapper`.
+        audio_path: Path to the source audio file.
+        bpm: Fallback song BPM when ``beat_grid`` is ``None``.
+        beat_grid: Optional tracked :class:`beat_tracking.BeatGrid`.
+        difficulty: Difficulty label for chart conditioning.
+        meter: Numeric StepMania chart meter.
+        target_density: Target steps per beat.
+        preloaded_audio: Optional :class:`PreloadedSelectionAudio` cached per song.
+        use_mert_cache: Whether to read/write the shared MERT disk cache when
+            ``preloaded_audio`` is ``None``.
+        selection_greedy: Use greedy argmax instead of nucleus sampling.
+        selection_temperature: Softmax temperature when ``selection_greedy=False``.
+        selection_top_p: Nucleus threshold when ``selection_greedy=False``.
+        selection_kind_preserving_top_p: Preserve unclipped note-kind marginals
+            before within-kind ``top_p`` truncation.
+        selection_hold_bias: Additive logit bias applied to legal hold-start classes.
+        selection_rep_penalty: N-gram repetition penalty base (``1.0`` disables).
+        selection_rate_control: Apply bounded hold/jump rate control when True.
+        selection_crossover_penalty: Additive logit penalty on crossover-completing
+            single steps.
+        selection_doublestep_penalty: Optional additive logit penalty on
+            hold-coincident doublestep single steps.
+        selection_precision: Inference autocast precision (``"auto"``,
+            ``"fp16"``, ``"bf16"``, or ``None``).
+        compile_selection_step: Enable compiled stepping during Stage-2 decoding.
+        seed: Sampling RNG seed.
+
+    Returns:
+        Tuple ``(pred_times_sec, pred_codes)`` containing non-zero arrow codes
+        with matching ``float64`` timestamps and ``int64`` codes.
+    """
+    onset_arr = np.sort(np.asarray(onsets, dtype=np.float64).reshape(-1))
+    if onset_arr.size == 0:
+        return np.zeros((0,), dtype=np.float64), np.zeros((0,), dtype=np.int64)
+    loaded = (
+        preloaded_audio
+        if preloaded_audio is not None
+        else preload_selection_audio_for_song(
+            audio_path,
+            arrow_model,
+            use_mert_cache=use_mert_cache,
+        )
+    )
+    if loaded.sel_ens is not None:
+        assert loaded.song_audio_map is not None
+        return _predict_selection_ensemble_arrow_codes_for_onsets(
+            onset_arr,
+            ensemble=loaded.sel_ens,
+            audio_path=audio_path,
+            bpm=bpm,
+            beat_grid=beat_grid,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            song_audio_map=loaded.song_audio_map,
+            greedy=selection_greedy,
+            temperature=selection_temperature,
+            top_p=selection_top_p,
+            kind_preserving_top_p=selection_kind_preserving_top_p,
+            hold_start_bias=selection_hold_bias,
+            repetition_penalty_base=selection_rep_penalty,
+            note_kind_rate_control=selection_rate_control,
+            crossover_penalty=selection_crossover_penalty,
+            doublestep_penalty=selection_doublestep_penalty,
+            selection_precision=selection_precision,
+            compile_selection_step=compile_selection_step,
+            seed=seed,
+        )
+    assert loaded.sel_pair is not None
+    return _predict_selection_arrow_codes_for_onsets(
+        onset_arr,
+        selection_model=loaded.sel_pair[0],
+        selection_exp=loaded.sel_pair[1],
+        audio_path=audio_path,
+        bpm=bpm,
+        beat_grid=beat_grid,
+        difficulty=difficulty,
+        meter=meter,
+        target_density=target_density,
+        song_audio=loaded.song_audio,
+        greedy=selection_greedy,
+        temperature=selection_temperature,
+        top_p=selection_top_p,
+        kind_preserving_top_p=selection_kind_preserving_top_p,
+        hold_start_bias=selection_hold_bias,
+        repetition_penalty_base=selection_rep_penalty,
+        note_kind_rate_control=selection_rate_control,
+        crossover_penalty=selection_crossover_penalty,
+        doublestep_penalty=selection_doublestep_penalty,
+        selection_precision=selection_precision,
+        compile_selection_step=compile_selection_step,
+        seed=seed,
+    )
+
+
+def decode_pack_arrows_for_onsets(
+    chart_specs: collections.abc.Sequence[tuple[np.ndarray, str, int, float]],
+    *,
+    arrow_model: Any,
+    audio_path: str,
+    bpm: int,
+    beat_grid: beat_tracking.BeatGrid | None,
+    preloaded_audio: PreloadedSelectionAudio | None = None,
+    use_mert_cache: bool = True,
+    selection_greedy: bool = False,
+    selection_temperature: float = 1.0,
+    selection_top_p: float = 0.95,
+    selection_kind_preserving_top_p: bool = True,
+    selection_hold_bias: float = 0.0,
+    selection_rep_penalty: float = 1.07,
+    selection_rate_control: bool = True,
+    selection_crossover_penalty: float = 1.0,
+    selection_doublestep_penalty: float = 3.0,
+    selection_precision: str | None = "auto",
+    compile_selection_step: bool | None = None,
+    seed: int = 42,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Batch-decode arrow codes for a pack of difficulty charts sharing one song.
+
+    Matches :func:`decode_arrows_for_onsets` with ``seed + idx`` per chart while
+    reusing :func:`selection_eval.generate_charts_autoregressive_batched` and
+    :func:`selection_eval.generate_charts_ensemble_autoregressive_batched`.
+
+    Args:
+        chart_specs: Sequence of ``(onsets, difficulty, meter, target_density)``
+            entries for each chart in the pack.
+        arrow_model: Loaded Stage-2 selection wrapper, ``(model, config)`` pair,
+            or :class:`SelectionEnsembleArrowModelWrapper`.
+        audio_path: Path to the source audio file.
+        bpm: Fallback song BPM when ``beat_grid`` is ``None``.
+        beat_grid: Optional tracked :class:`beat_tracking.BeatGrid`.
+        preloaded_audio: Optional :class:`PreloadedSelectionAudio` cached per song.
+        use_mert_cache: Whether to read/write the shared MERT disk cache when
+            ``preloaded_audio`` is ``None``.
+        selection_greedy: Use greedy argmax instead of nucleus sampling.
+        selection_temperature: Softmax temperature when ``selection_greedy=False``.
+        selection_top_p: Nucleus threshold when ``selection_greedy=False``.
+        selection_kind_preserving_top_p: Preserve unclipped note-kind marginals
+            before within-kind ``top_p`` truncation.
+        selection_hold_bias: Additive logit bias applied to legal hold-start classes.
+        selection_rep_penalty: N-gram repetition penalty base (``1.0`` disables).
+        selection_rate_control: Apply bounded hold/jump rate control when True.
+        selection_crossover_penalty: Additive logit penalty on crossover-completing
+            single steps.
+        selection_doublestep_penalty: Additive logit penalty on hold-coincident
+            doublestep single steps (default ``3.0``; ``0.0`` disables).
+        selection_precision: Inference autocast precision (``"auto"``,
+            ``"fp16"``, ``"bf16"``, or ``None``).
+        compile_selection_step: Enable compiled stepping during Stage-2 decoding.
+        seed: Base sampling RNG seed (chart ``i`` uses ``seed + i``).
+
+    Returns:
+        List of ``(pred_times_sec, pred_codes)`` tuples aligned with
+        ``chart_specs``.
+    """
+    norm_specs: list[tuple[np.ndarray, str, int, float]] = [
+        (
+            np.sort(np.asarray(onsets, dtype=np.float64).reshape(-1)),
+            difficulty,
+            int(meter),
+            float(target_density),
+        )
+        for onsets, difficulty, meter, target_density in chart_specs
+    ]
+    results: list[tuple[np.ndarray, np.ndarray]] = [
+        (np.zeros((0,), dtype=np.float64), np.zeros((0,), dtype=np.int64))
+        for _ in norm_specs
+    ]
+    non_empty_indices = [i for i, spec in enumerate(norm_specs) if spec[0].size > 0]
+    if not non_empty_indices:
+        return results
+
+    loaded = (
+        preloaded_audio
+        if preloaded_audio is not None
+        else preload_selection_audio_for_song(
+            audio_path,
+            arrow_model,
+            use_mert_cache=use_mert_cache,
+        )
+    )
+    if loaded.sel_ens is not None:
+        assert loaded.song_audio_map is not None
+        sel_ens = loaded.sel_ens
+        chart_variants_per_chart = [
+            [
+                _build_selection_chart_for_onsets(
+                    norm_specs[orig_idx][0],
+                    audio_path=audio_path,
+                    bpm=bpm,
+                    beat_grid=beat_grid,
+                    difficulty=norm_specs[orig_idx][1],
+                    meter=norm_specs[orig_idx][2],
+                    target_density=norm_specs[orig_idx][3],
+                    song_audio=loaded.song_audio_map[
+                        _selection_audio_cache_key(member.experiment)
+                    ],
+                )
+                for member in sel_ens.members
+            ]
+            for orig_idx in non_empty_indices
+        ]
+        ens_dev = _model_device(sel_ens)
+        eff_precision, eff_compile = _resolve_selection_precision_and_compile(
+            ens_dev, selection_precision, compile_selection_step
+        )
+        loaded_pairs = [(m.model, m.experiment) for m in sel_ens.members]
+        codes_list = selection_eval.generate_charts_ensemble_autoregressive_batched(
+            loaded_pairs,
+            chart_variants_per_chart,
+            sel_ens.weights,
+            blend_mode=sel_ens.blend_mode,
+            device=ens_dev,
+            greedy=selection_greedy,
+            temperature=selection_temperature,
+            top_p=selection_top_p,
+            kind_preserving_top_p=selection_kind_preserving_top_p,
+            hold_start_bias=selection_hold_bias,
+            enforce_validity=True,
+            repetition_penalty_base=selection_rep_penalty,
+            crossover_penalty=selection_crossover_penalty,
+            doublestep_penalty=selection_doublestep_penalty,
+            note_kind_rate_control=selection_rate_control,
+            meta_stacker=sel_ens.meta_stacker,
+            precision=eff_precision,
+            compile_step=eff_compile,
+            seeds=[int(seed) + orig_idx for orig_idx in non_empty_indices],
+        )
+        for k, orig_idx in enumerate(non_empty_indices):
+            results[orig_idx] = _filter_nonzero_arrow_codes(
+                chart_variants_per_chart[k][0].times_sec, codes_list[k]
+            )
+        return results
+
+    assert loaded.sel_pair is not None
+    sel_model, sel_exp = loaded.sel_pair
+    if len(non_empty_indices) == len(norm_specs):
+        charts = [
+            _build_selection_chart_for_onsets(
+                onsets_arr,
+                audio_path=audio_path,
+                bpm=bpm,
+                beat_grid=beat_grid,
+                difficulty=diff,
+                meter=meter_val,
+                target_density=density_val,
+                song_audio=loaded.song_audio,
+            )
+            for onsets_arr, diff, meter_val, density_val in norm_specs
+        ]
+        sel_dev = _model_device(sel_model)
+        eff_precision, _ = _resolve_selection_precision_and_compile(
+            sel_dev, selection_precision, compile_selection_step
+        )
+        codes_list = selection_eval.generate_charts_autoregressive_batched(
+            sel_model,
+            charts,
+            sel_exp,
+            device=sel_dev,
+            batch_size=len(charts),
+            greedy=selection_greedy,
+            temperature=selection_temperature,
+            top_p=selection_top_p,
+            kind_preserving_top_p=selection_kind_preserving_top_p,
+            hold_start_bias=selection_hold_bias,
+            enforce_validity=True,
+            repetition_penalty_base=selection_rep_penalty,
+            crossover_penalty=selection_crossover_penalty,
+            doublestep_penalty=selection_doublestep_penalty,
+            note_kind_rate_control=selection_rate_control,
+            precision=eff_precision,
+            seed=int(seed),
+        )
+        for i, chart in enumerate(charts):
+            results[i] = _filter_nonzero_arrow_codes(chart.times_sec, codes_list[i])
+        return results
+
+    for orig_idx in non_empty_indices:
+        onsets_arr, diff, meter_val, density_val = norm_specs[orig_idx]
+        results[orig_idx] = _predict_selection_arrow_codes_for_onsets(
+            onsets_arr,
+            selection_model=sel_model,
+            selection_exp=sel_exp,
+            audio_path=audio_path,
+            bpm=bpm,
+            beat_grid=beat_grid,
+            difficulty=diff,
+            meter=meter_val,
+            target_density=density_val,
+            song_audio=loaded.song_audio,
+            greedy=selection_greedy,
+            temperature=selection_temperature,
+            top_p=selection_top_p,
+            kind_preserving_top_p=selection_kind_preserving_top_p,
+            hold_start_bias=selection_hold_bias,
+            repetition_penalty_base=selection_rep_penalty,
+            note_kind_rate_control=selection_rate_control,
+            crossover_penalty=selection_crossover_penalty,
+            doublestep_penalty=selection_doublestep_penalty,
+            selection_precision=selection_precision,
+            compile_selection_step=compile_selection_step,
+            seed=int(seed) + orig_idx,
+        )
+    return results
 
 
 def _safe_estimate_sample_preview(
@@ -1407,13 +1936,17 @@ def generate_output_data(
 
 __all__ = [
     "OutputData",
+    "PreloadedSelectionAudio",
     "SelectionArrowModelWrapper",
     "SelectionEnsembleArrowModelWrapper",
     "StepManiaFolderExport",
     "_int_to_base4_string",
+    "decode_arrows_for_onsets",
+    "decode_pack_arrows_for_onsets",
     "export_stepmania_song_folder",
     "generate_output_data",
     "load_arrow_model_auto",
     "load_arrow_models_auto",
+    "preload_selection_audio_for_song",
     "sanitize_song_folder_name",
 ]
