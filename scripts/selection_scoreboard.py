@@ -16,6 +16,12 @@ import pathlib
 import sys
 import typing
 
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import _common  # noqa: E402
+
 REPO = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_SEARCH_ROOTS: tuple[str, ...] = ("experiments/colab",)
 VALID_SORT_KEYS: tuple[str, ...] = (
@@ -90,22 +96,7 @@ class SelectionScoreboardRow:
         return dataclasses.asdict(self)
 
 
-def _read_json(path: pathlib.Path) -> dict[str, typing.Any] | None:
-    """Load a JSON object from ``path``, returning ``None`` on bad or missing files.
-
-    Args:
-        path: Candidate JSON file path.
-
-    Returns:
-        Parsed dictionary or ``None``.
-    """
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return data if isinstance(data, dict) else None
+_read_json = _common.read_json_dict
 
 
 def _as_float(value: object) -> float | None:
@@ -588,13 +579,7 @@ def _resolve_roots(raw_roots: typing.Sequence[str]) -> list[pathlib.Path]:
     Returns:
         List of resolved :class:`pathlib.Path` directories.
     """
-    resolved: list[pathlib.Path] = []
-    for raw in raw_roots:
-        path = pathlib.Path(raw)
-        if not path.is_absolute():
-            path = REPO / path
-        resolved.append(path)
-    return resolved
+    return _common.resolve_repo_roots(raw_roots, REPO)
 
 
 def _build_parser() -> argparse.ArgumentParser:

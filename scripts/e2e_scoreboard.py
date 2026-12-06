@@ -22,6 +22,7 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+import _common  # noqa: E402
 import audit_swarm_burn  # noqa: E402
 import audit_train_log_perf  # noqa: E402
 
@@ -133,13 +134,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _resolve_roots(raw_roots: collections.abc.Sequence[str]) -> list[pathlib.Path]:
     """Resolve relative root paths against the repository root."""
-    resolved: list[pathlib.Path] = []
-    for raw in raw_roots:
-        path = pathlib.Path(raw)
-        if not path.is_absolute():
-            path = REPO / path
-        resolved.append(path)
-    return resolved
+    return _common.resolve_repo_roots(raw_roots, REPO)
 
 
 def _summarize_burn_metrics(burn: dict[str, Any]) -> dict[str, Any]:
@@ -148,11 +143,7 @@ def _summarize_burn_metrics(burn: dict[str, Any]) -> dict[str, Any]:
     by_agent = burn.get("by_agent", {})
 
     def _get_hr(key_hr: str, key_total: str) -> float | None:
-        if key_hr in totals:
-            return float(totals[key_hr])
-        if key_total in totals:
-            return float(totals[key_total]) * float(burn.get("scale_to_hr") or 1.0)
-        return None
+        return _common.resolve_burn_hourly_metric(totals, burn, key_hr, key_total)
 
     lane_ctxs = [
         int(v.get("avg_ctx") or 0)

@@ -12,6 +12,13 @@ from __future__ import annotations
 
 import pathlib
 import re
+import sys
+
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import _common  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 RULES_DIR = REPO / ".agents" / "rules"
@@ -45,7 +52,7 @@ SHARDED_ENTRY_RE = re.compile(
 
 VALID_RULE_TRIGGERS = {"always_on", "glob", "model_decision"}
 
-FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---", re.DOTALL)
+FRONTMATTER_RE = _common.FRONTMATTER_RE
 FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
@@ -59,46 +66,7 @@ HARNESS_LOCKIN_RE = re.compile(
 HARDCODED_LOG_ID_RE = re.compile(r"\b(?:EXP|NOTE|JRN)-\d{8}-[A-Za-z0-9]+\b")
 
 
-def _parse_frontmatter(text: str) -> dict[str, str]:
-    """Extract top YAML frontmatter key-value pairs from markdown text.
-
-    Args:
-        text: Raw markdown file contents.
-
-    Returns:
-        Mapping of frontmatter keys to parsed string values.
-    """
-    text = text.lstrip("\ufeff")
-    match = FRONTMATTER_RE.match(text)
-    if not match:
-        return {}
-
-    lines = match.group(1).splitlines()
-    out: dict[str, str] = {}
-    idx = 0
-    while idx < len(lines):
-        line = lines[idx]
-        if ":" not in line or line.startswith((" ", "\t")):
-            idx += 1
-            continue
-        key, _, raw_val = line.partition(":")
-        key = key.strip()
-        val = raw_val.strip()
-        if val in {">", ">-", "|", "|-"}:
-            parts: list[str] = []
-            idx += 1
-            while idx < len(lines) and (
-                lines[idx].startswith((" ", "\t")) or not lines[idx].strip()
-            ):
-                stripped = lines[idx].strip()
-                if stripped:
-                    parts.append(stripped)
-                idx += 1
-            out[key] = " ".join(parts)
-            continue
-        out[key] = val.strip('"').strip("'")
-        idx += 1
-    return out
+_parse_frontmatter = _common.parse_frontmatter
 
 
 def load_rules() -> list[dict[str, str]]:

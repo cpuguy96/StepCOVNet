@@ -26,8 +26,14 @@ import collections
 import dataclasses
 import json
 import pathlib
+import sys
 from typing import Any
 
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import _common  # noqa: E402
 import numpy as np
 
 from stepcovnet import beat_tracking, wsl_gpu
@@ -160,15 +166,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _parse_excluded_ids(raw_values: list[str] | None) -> set[str]:
-    """Parse space- and comma-separated normalized ID exclusions."""
-    excluded: set[str] = set()
-    for item in raw_values or []:
-        for part in str(item).split(","):
-            slug = part.strip()
-            if slug:
-                excluded.add(slug)
-    return excluded
+_parse_excluded_ids = _common.parse_excluded_ids
 
 
 def _load_song_groups(

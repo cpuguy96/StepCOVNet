@@ -15,7 +15,14 @@ import argparse
 import json
 import pathlib
 import re
+import sys
 from typing import Any
+
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import _common  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 RULES_DIR = REPO / ".agents" / "rules"
@@ -23,50 +30,10 @@ RULE_EVALS_DIR = RULES_DIR / "evals"
 SKILLS_DIR = REPO / ".agents" / "skills"
 SCHEMA_VERSION = 1
 
-FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---", re.DOTALL)
+FRONTMATTER_RE = _common.FRONTMATTER_RE
 FENCED_CODE_RE = re.compile(r"```(?:[^\n]*)\n(.*?)```", re.DOTALL)
 
-
-def _parse_frontmatter(text: str) -> dict[str, str]:
-    """Extract YAML frontmatter fields including folded/literal scalar blocks.
-
-    Args:
-        text: Raw markdown file contents.
-
-    Returns:
-        Mapping of frontmatter keys to stripped string values.
-    """
-    text = text.lstrip("\ufeff")
-    match = FRONTMATTER_RE.match(text)
-    if not match:
-        return {}
-
-    lines = match.group(1).splitlines()
-    out: dict[str, str] = {}
-    idx = 0
-    while idx < len(lines):
-        line = lines[idx]
-        if ":" not in line or line.startswith((" ", "\t")):
-            idx += 1
-            continue
-        key, _, raw_val = line.partition(":")
-        key = key.strip()
-        val = raw_val.strip()
-        if val in {">", ">-", "|", "|-"}:
-            parts: list[str] = []
-            idx += 1
-            while idx < len(lines) and (
-                lines[idx].startswith((" ", "\t")) or not lines[idx].strip()
-            ):
-                stripped = lines[idx].strip()
-                if stripped:
-                    parts.append(stripped)
-                idx += 1
-            out[key] = " ".join(parts)
-            continue
-        out[key] = val.strip('"').strip("'")
-        idx += 1
-    return out
+_parse_frontmatter = _common.parse_frontmatter
 
 
 def load_live_catalog(

@@ -17,15 +17,20 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
-import tempfile
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 
 import librosa
 import numpy as np
 
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import _feature_extract  # noqa: E402
+
 from stepcovnet import _serde
-from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import slots
@@ -115,28 +120,8 @@ def _output_path(audio_path: str, *, cache_suffix: str) -> pathlib.Path:
     return pathlib.Path(audio_path).with_suffix(cache_suffix)
 
 
-def _save_npy_atomic(array: np.ndarray, out_path: pathlib.Path) -> None:
-    """Write ``array`` atomically to ``out_path`` in ``.npy`` format."""
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{out_path.name}.",
-        suffix=".tmp.npy",
-        dir=str(out_path.parent),
-    )
-    os.close(fd)
-    tmp_path = pathlib.Path(tmp_name)
-    try:
-        np.save(tmp_path, array)
-        tmp_path.replace(out_path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def _load_parsed_chart_json(chart_path: pathlib.Path) -> prep_models.ParsedSongPack:
-    """Load one ``*.chart.json`` pack."""
-    data = _serde.load_versioned_json(chart_path, prep_constants.SCHEMA_VERSION)
-    return prep_models.ParsedSongPack.from_dict(data)
+_save_npy_atomic = _feature_extract.save_npy_atomic
+_load_parsed_chart_json = _feature_extract.load_parsed_chart_json
 
 
 def _resolve_song_beat_times(pack: prep_models.ParsedSongPack) -> np.ndarray | None:
@@ -168,21 +153,9 @@ def _find_sibling_audio(
     music_filename: str = "",
 ) -> pathlib.Path | None:
     """Locate sibling audio file for ``chart_path``."""
-    for name in (audio_filename, music_filename):
-        if name:
-            cand = chart_path.parent / pathlib.Path(name).name
-            if cand.is_file():
-                return cand
-    stem = chart_path.name.removesuffix(".chart.json")
-    for ext in _AUDIO_EXTENSIONS:
-        cand = chart_path.parent / f"{stem}{ext}"
-        if cand.is_file():
-            return cand
-    for ext in _AUDIO_EXTENSIONS:
-        matches = sorted(chart_path.parent.glob(f"*{ext}"))
-        if matches:
-            return matches[0]
-    return None
+    return _feature_extract.find_sibling_audio(
+        chart_path, audio_filename, music_filename, audio_extensions=_AUDIO_EXTENSIONS
+    )
 
 
 def _collect_song_jobs(

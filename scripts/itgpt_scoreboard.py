@@ -11,9 +11,16 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import sys
 import typing
 
-from stepcovnet.itgpt import scoreboard
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import _common  # noqa: E402
+
+from stepcovnet.itgpt import scoreboard  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 
@@ -92,13 +99,7 @@ def _resolve_roots(raw_roots: typing.Sequence[str]) -> list[pathlib.Path]:
     Returns:
         List of resolved :class:`pathlib.Path` directories.
     """
-    resolved: list[pathlib.Path] = []
-    for raw in raw_roots:
-        path = pathlib.Path(raw)
-        if not path.is_absolute():
-            path = REPO / path
-        resolved.append(path)
-    return resolved
+    return _common.resolve_repo_roots(raw_roots, REPO)
 
 
 def main(argv: list[str] | None = None) -> int:
