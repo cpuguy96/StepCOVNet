@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import unittest
+
+import torch
+
+from stepcovnet.selection import constants, gla_model
+from stepcovnet.selection.gla_model import layers
+
+
+class SelectionGlaLayersTest(unittest.TestCase):
+    def test_facade_reexports_all_gla_symbols(self) -> None:
+        for sym in gla_model.__all__:
+            self.assertTrue(hasattr(gla_model, sym), sym)
+
+    def test_k4_equivariant_linear_and_head_equivariance(self) -> None:
+        torch.manual_seed(11)
+        lin = layers.K4EquivariantLinear(4, 4, bias=True).eval()
+        head = layers.K4EquivariantHead(4).eval()
+        x = torch.randn(2, 5, 4, 4)
+        perm = torch.tensor([0, 1, 2, 3], dtype=torch.long)
+
+        y = lin(x)
+        logits = head(y)
+        self.assertEqual(y.shape, (2, 5, 4, 4))
+        self.assertEqual(logits.shape, (2, 5, 256))
+
+        # Check Klein-4 symmetry under LR flip (g=1), UD flip (g=2), HV (g=3).
+        k4_perm_tbl = torch.from_numpy(constants.MIRROR_TABLES).to(torch.long)
+        for g in (1, 2, 3):
+            g_perm = perm ^ g
+            y_perm = lin(x[..., g_perm, :])
+            torch.testing.assert_close(y_perm, y[..., g_perm, :], atol=1e-5, rtol=1e-5)
+            logits_perm = head(y_perm)
+            expected = logits.index_select(-1, k4_perm_tbl[g])
+            torch.testing.assert_close(logits_perm, expected, atol=1e-5, rtol=1e-5)
+
+        flat_head = layers.K4EquivariantHead(4, in_dim=16)
+        self.assertEqual(flat_head(torch.randn(2, 3, 16)).shape, (2, 3, 256))
+
+    def test_chunked_gla_scan_step_parity_and_bidirectional_forward(self) -> None:
+        torch.manual_seed(12)
+        gla = layers.ChunkedGatedLinearAttention(
+            d_model=16, n_heads=4, chunk_size=4, dropout=0.0
+        ).eval()
+        x = torch.randn(2, 9, 16)
+        vm = torch.tensor(
+            [
+                [True, True, True, True, True, True, True, False, False],
+                [True, True, True, True, True, True, False, False, False],
+            ]
+        )
+        full = gla(x, valid_mask=vm)
+        self.assertEqual(full.shape, (2, 9, 16))
+
+        state = gla.init_static_state(2, device=x.device)
+        step_outs = []
+        for t in range(6):
+            y_t, state = gla.forward_step(x[:, t : t + 1], state)
+            step_outs.append(y_t)
+        torch.testing.assert_close(
+            torch.cat(step_outs, dim=1), full[:, :6], atol=1e-4, rtol=1e-4
+        )
+
+        # Direct _chunked_gla_scan + bidirectional_chunked_gla_forward smoke test.
+        q = torch.randn(2, 2, 6, 4)
+        k = torch.randn(2, 2, 6, 4)
+        v = torch.randn(2, 2, 6, 4)
+        log_g = -torch.rand(2, 2, 6, 4).clamp(min=0.05)
+        tril_mask = torch.tril(torch.ones(3, 3, dtype=torch.bool), diagonal=0)
+        inter_tril = torch.tril(torch.ones(2, 2, dtype=torch.bool), diagonal=-1)
+        out_c = layers._chunked_gla_scan(
+            q,
+            k,
+            v,
+            log_g,
+            seq_len=6,
+            chunk_size=3,
+            n_heads=2,
+            head_dim=4,
+            tril_mask=tril_mask,
+            dev_type="cpu",
+            is_fp16=False,
+            compute_dtype=torch.float32,
+            inter_tril=inter_tril,
+        )
+        self.assertEqual(out_c.shape, (2, 2, 6, 4))
+
+        bwd = layers.ChunkedGatedLinearAttention(
+            d_model=16, n_heads=4, chunk_size=4, dropout=0.0
+        ).eval()
+        yf, yb = layers.bidirectional_chunked_gla_forward(gla, bwd, x, valid_mask=vm)
+        self.assertEqual(yf.shape, x.shape)
+        self.assertEqual(yb.shape, x.shape)
+
+
+if __name__ == "__main__":
+    unittest.main()
