@@ -2,21 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.selection import constants
+from stepcovnet.selection.models import ddcl_freerun
 from stepcovnet.selection.models.causal_memory import FullSongCausalMemoryHead
 from stepcovnet.selection.models.common import (
     _init_module,
     _make_arrow_head,
-    _match_audio_dtype,
     _run_lstm,
-    _select_step_slice,
-    _slice_mem_state,
 )
 from stepcovnet.selection.models.ddcl_branches import (
     BidirectionalAudioRhythmEncoder,
@@ -25,8 +23,15 @@ from stepcovnet.selection.models.ddcl_branches import (
     _DdclStepMelBranch,
     _DdclStepMertBranch,
     _precompute_ddcl_audio_features,
+    forward_ddcl_single_target,
+    resolve_ddcl_target_steps,
 )
 from stepcovnet.selection.models.motif_v3_head import MotifV3CandidateHead
+
+forward_ddcl_multi_target = ddcl_freerun.forward_ddcl_multi_target
+forward_ddcl_step = ddcl_freerun.forward_ddcl_step
+init_ddcl_freerun_cache = ddcl_freerun.init_ddcl_freerun_cache
+slice_ddcl_freerun_cache = ddcl_freerun.slice_ddcl_freerun_cache
 
 
 class DdclSelectionModel(nn.Module):
@@ -337,26 +342,14 @@ class DdclSelectionModel(nn.Module):
         target_steps: int | None,
         precomputed_audio_feats: dict[str, torch.Tensor] | None = None,
     ) -> int:
-        if target_steps is not None:
-            k_tgt = int(target_steps)
-            if k_tgt < 1:
-                raise ValueError(f"target_steps must be >= 1, got {k_tgt}")
-            return k_tgt
-        if precomputed_audio_feats is not None:
-            for feat_t in precomputed_audio_feats.values():
-                if feat_t.ndim >= 3:
-                    return int(feat_t.shape[1])
-        if past_audio is not None:
-            single_ndim = (
-                5 if self.audio_feature_type == constants.AUDIO_TYPE_MEL else 4
-            )
-            if past_audio.ndim > single_ndim:
-                return int(past_audio.shape[1])
-        if future_rhythm is not None and future_rhythm.ndim >= 4:
-            return int(future_rhythm.shape[1])
-        if motif_cand_feats is not None and motif_cand_feats.ndim >= 4:
-            return int(motif_cand_feats.shape[1])
-        return 1
+        return resolve_ddcl_target_steps(
+            self,
+            past_audio=past_audio,
+            future_rhythm=future_rhythm,
+            motif_cand_feats=motif_cand_feats,
+            target_steps=target_steps,
+            precomputed_audio_feats=precomputed_audio_feats,
+        )
 
     def _causal_memory_audio_rhythm(
         self, aux: torch.Tensor, bi_ctx: torch.Tensor | None
@@ -369,159 +362,6 @@ class DdclSelectionModel(nn.Module):
             if bi_ctx is not None
             else aux_for_mem
         )
-
-    def _forward_multi_target(
-        self,
-        *,
-        prev_tokens: torch.Tensor,
-        aux: torch.Tensor,
-        step_out: torch.Tensor,
-        bi_ctx: torch.Tensor | None,
-        valid_m: torch.Tensor | None,
-        k_tgt: int,
-        past_audio: torch.Tensor | None,
-        future_audio: torch.Tensor | None,
-        future_rhythm: torch.Tensor | None,
-        precomputed_audio_feats: dict[str, torch.Tensor] | None,
-        motif_cand_feats: torch.Tensor | None,
-        motif_cand_targets: torch.Tensor | None,
-        motif_cand_valid: torch.Tensor | None,
-        return_future: bool,
-    ) -> dict[str, Any]:
-        b = int(prev_tokens.shape[0])
-        bk = b * k_tgt
-        step_vec = self.step_drop(step_out[:, -k_tgt:, :]).reshape(bk, -1)
-        # Keep branch outputs in named locals and concatenate once so Dynamo does
-        # not guard on intermediate Python list mutations across sub-branches.
-        cnn_feat: torch.Tensor | None = None
-        past_feat: torch.Tensor | None = None
-        future_feat: torch.Tensor | None = None
-        if self.cnn_encoder is not None:
-            if (
-                precomputed_audio_feats is not None
-                and "cnn_feat" in precomputed_audio_feats
-            ):
-                cnn_feat = (
-                    precomputed_audio_feats["cnn_feat"].flatten(0, 1).to(step_vec.dtype)
-                )
-            else:
-                assert past_audio is not None
-                center = past_audio[:, :, -1].flatten(0, 1)
-                cnn_feat = self.cnn_encoder(_match_audio_dtype(center, aux.dtype))
-        elif self.past_branch is not None and self.future_branch is not None:
-            if (
-                precomputed_audio_feats is not None
-                and "past_feat" in precomputed_audio_feats
-                and "future_feat" in precomputed_audio_feats
-            ):
-                past_feat = (
-                    precomputed_audio_feats["past_feat"]
-                    .flatten(0, 1)
-                    .to(step_vec.dtype)
-                )
-                future_feat = (
-                    precomputed_audio_feats["future_feat"]
-                    .flatten(0, 1)
-                    .to(step_vec.dtype)
-                )
-            else:
-                assert past_audio is not None and future_audio is not None
-                past_feat = self.past_branch(
-                    _match_audio_dtype(past_audio.flatten(0, 1), aux.dtype)
-                )
-                future_feat = self.future_branch(
-                    _match_audio_dtype(future_audio.flatten(0, 1), aux.dtype)
-                )
-        rhythm_feat: torch.Tensor | None = None
-        if self.future_rhythm_branch is not None:
-            if (
-                precomputed_audio_feats is not None
-                and "rhythm_feat" in precomputed_audio_feats
-            ):
-                rhythm_feat = (
-                    precomputed_audio_feats["rhythm_feat"]
-                    .flatten(0, 1)
-                    .to(step_vec.dtype)
-                )
-            else:
-                assert future_rhythm is not None
-                rhythm_feat = self.future_rhythm_branch(future_rhythm.flatten(0, 1))
-        target_aux_feat: torch.Tensor | None = None
-        if self.target_aux_proj is not None and self.target_aux_drop is not None:
-            target_aux_feat = self.target_aux_drop(
-                nn_func.gelu(self.target_aux_proj(aux[:, -k_tgt:, :].reshape(bk, -1)))
-            )
-        bi_feat: torch.Tensor | None = None
-        if bi_ctx is not None and self.biaudio_drop is not None:
-            bi_feat = self.biaudio_drop(
-                bi_ctx[:, -k_tgt:, :].reshape(bk, -1).to(step_vec.dtype)
-            )
-
-        fused = torch.cat(
-            [
-                feat
-                for feat in (
-                    step_vec,
-                    cnn_feat,
-                    past_feat,
-                    future_feat,
-                    rhythm_feat,
-                    target_aux_feat,
-                    bi_feat,
-                )
-                if feat is not None
-            ],
-            dim=-1,
-        )
-        h_flat = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
-        h_flat = self.drop1(nn_func.leaky_relu(self.fc1(h_flat), negative_slope=0.3))
-        h_k = h_flat.view(b, k_tgt, -1)
-        future_logits = (
-            [m_head(h_k).float() for m_head in self.mtp_heads]
-            if (return_future and self.mtp_heads is not None)
-            else []
-        )
-        copy_delta: torch.Tensor | None = None
-        if self.motif_v3_head is not None and motif_cand_feats is not None:
-            h_k, copy_delta = self.motif_v3_head(
-                h_k,
-                motif_cand_feats,
-                motif_cand_targets,
-                motif_cand_valid,
-            )
-        if (
-            self.causal_song_memory_head is not None
-            and self.causal_song_memory_proj is not None
-        ):
-            if valid_m is None:
-                valid_m = prev_tokens != constants.BLANK_TOKEN_ID
-            past_mem_h = self.drop1(
-                nn_func.leaky_relu(
-                    self.causal_song_memory_proj(self.step_drop(step_out[:, :-1, :])),
-                    negative_slope=0.3,
-                )
-            )
-            h_seq = torch.cat([past_mem_h, h_k[:, -1:, :]], dim=1)
-            aud_for_mem = self._causal_memory_audio_rhythm(aux, bi_ctx)
-            h_mem, mem_copy_delta, _ = self.causal_song_memory_head(
-                h_seq,
-                aud_for_mem,
-                prev_tokens,
-                valid_mask=valid_m,
-                query_last_n=k_tgt,
-                query_h=h_k,
-            )
-            h_k = h_mem
-            copy_delta = (
-                mem_copy_delta if copy_delta is None else (copy_delta + mem_copy_delta)
-            )
-        logits = self.head(h_k).float()
-        if copy_delta is not None:
-            logits = logits + copy_delta
-        res: dict[str, Any] = {"logits": logits}
-        if return_future and self.mtp_heads is not None:
-            res["future_logits"] = future_logits
-        return res
 
     def forward(
         self,
@@ -594,7 +434,8 @@ class DdclSelectionModel(nn.Module):
             )
 
         if k_tgt > 1:
-            return self._forward_multi_target(
+            return forward_ddcl_multi_target(
+                self,
                 prev_tokens=prev_tokens,
                 aux=aux,
                 step_out=step_out,
@@ -611,103 +452,22 @@ class DdclSelectionModel(nn.Module):
                 return_future=return_future,
             )
 
-        step_vec = self.step_drop(step_out[:, -1, :])
-
-        parts = [step_vec]
-        if self.cnn_encoder is not None:
-            if (
-                precomputed_audio_feats is not None
-                and "cnn_feat" in precomputed_audio_feats
-            ):
-                parts.append(precomputed_audio_feats["cnn_feat"].to(step_vec.dtype))
-            else:
-                assert past_audio is not None
-                parts.append(
-                    self.cnn_encoder(_match_audio_dtype(past_audio[:, -1], aux.dtype))
-                )
-        elif self.past_branch is not None and self.future_branch is not None:
-            if (
-                precomputed_audio_feats is not None
-                and "past_feat" in precomputed_audio_feats
-                and "future_feat" in precomputed_audio_feats
-            ):
-                parts.append(precomputed_audio_feats["past_feat"].to(step_vec.dtype))
-                parts.append(precomputed_audio_feats["future_feat"].to(step_vec.dtype))
-            else:
-                assert past_audio is not None and future_audio is not None
-                parts.append(
-                    self.past_branch(_match_audio_dtype(past_audio, aux.dtype))
-                )
-                parts.append(
-                    self.future_branch(_match_audio_dtype(future_audio, aux.dtype))
-                )
-        if self.future_rhythm_branch is not None:
-            if (
-                precomputed_audio_feats is not None
-                and "rhythm_feat" in precomputed_audio_feats
-            ):
-                parts.append(precomputed_audio_feats["rhythm_feat"].to(step_vec.dtype))
-            else:
-                assert future_rhythm is not None
-                parts.append(self.future_rhythm_branch(future_rhythm))
-        if self.target_aux_proj is not None and self.target_aux_drop is not None:
-            parts.append(
-                self.target_aux_drop(nn_func.gelu(self.target_aux_proj(aux[:, -1, :])))
-            )
-        if bi_ctx is not None and self.biaudio_drop is not None:
-            parts.append(self.biaudio_drop(bi_ctx[:, -1, :].to(step_vec.dtype)))
-
-        fused = torch.cat(parts, dim=-1)
-        h = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
-        h = self.drop1(nn_func.leaky_relu(self.fc1(h), negative_slope=0.3))
-        future_logits = (
-            [m_head(h).float() for m_head in self.mtp_heads]
-            if (return_future and self.mtp_heads is not None)
-            else []
+        return forward_ddcl_single_target(
+            self,
+            prev_tokens=prev_tokens,
+            aux=aux,
+            step_out=step_out,
+            bi_ctx=bi_ctx,
+            valid_m=valid_m,
+            past_audio=past_audio,
+            future_audio=future_audio,
+            future_rhythm=future_rhythm,
+            precomputed_audio_feats=precomputed_audio_feats,
+            motif_cand_feats=motif_cand_feats,
+            motif_cand_targets=motif_cand_targets,
+            motif_cand_valid=motif_cand_valid,
+            return_future=return_future,
         )
-        copy_delta: torch.Tensor | None = None
-        if self.motif_v3_head is not None and motif_cand_feats is not None:
-            h_v3, copy_delta_v3 = self.motif_v3_head(
-                h.unsqueeze(1),
-                motif_cand_feats.unsqueeze(1),
-                motif_cand_targets.unsqueeze(1)
-                if motif_cand_targets is not None
-                else None,
-                motif_cand_valid.unsqueeze(1) if motif_cand_valid is not None else None,
-            )
-            h = h_v3[:, 0, :]
-            copy_delta = copy_delta_v3[:, 0, :]
-        if (
-            self.causal_song_memory_head is not None
-            and self.causal_song_memory_proj is not None
-        ):
-            if valid_m is None:
-                valid_m = prev_tokens != constants.BLANK_TOKEN_ID
-            past_mem_h = self.drop1(
-                nn_func.leaky_relu(
-                    self.causal_song_memory_proj(self.step_drop(step_out[:, :-1, :])),
-                    negative_slope=0.3,
-                )
-            )
-            h_seq = torch.cat([past_mem_h, h.unsqueeze(1)], dim=1)
-            aud_for_mem = self._causal_memory_audio_rhythm(aux, bi_ctx)
-            h_mem, mem_copy_delta, _ = self.causal_song_memory_head(
-                h_seq,
-                aud_for_mem,
-                prev_tokens,
-                valid_mask=valid_m,
-                query_last_only=True,
-            )
-            h = h_mem[:, 0, :]
-            mem_bias = mem_copy_delta[:, 0, :]
-            copy_delta = mem_bias if copy_delta is None else (copy_delta + mem_bias)
-        logits = self.head(h).float()
-        if copy_delta is not None:
-            logits = logits + copy_delta
-        res: dict[str, Any] = {"logits": logits}
-        if return_future and self.mtp_heads is not None:
-            res["future_logits"] = future_logits
-        return res
 
     def init_freerun_cache(
         self,
@@ -721,84 +481,24 @@ class DdclSelectionModel(nn.Module):
         device: torch.device | None = None,
         dtype: torch.dtype | None = None,
     ) -> dict[str, Any]:
-        """Initialize incremental LSTM, audio, and memory state for DDCL free-run."""
-        b = max(1, int(batch_size))
-        eff_dev = (
-            device
-            if device is not None
-            else (
-                biaudio_ctx.device
-                if biaudio_ctx is not None
-                else (
-                    next(iter(precomputed_audio_feats.values())).device
-                    if precomputed_audio_feats
-                    else next(self.parameters()).device
-                )
-            )
+        """Initialize incremental LSTM + causal memory cache for DDCL free-run."""
+        return init_ddcl_freerun_cache(
+            self,
+            batch_size,
+            precomputed_audio_feats=precomputed_audio_feats,
+            biaudio_ctx=biaudio_ctx,
+            max_cache_len=max_cache_len,
+            max_steps=max_steps,
+            static_cache=static_cache,
+            device=device,
+            dtype=dtype,
         )
-        eff_dtype = (
-            dtype
-            if dtype is not None
-            else (
-                biaudio_ctx.dtype
-                if biaudio_ctx is not None
-                else next(self.parameters()).dtype
-            )
-        )
-        lstm_hidden: tuple[torch.Tensor, torch.Tensor] | None = None
-        mem_state: Any = None
-        if static_cache:
-            lstm_dev = cast(torch.device, eff_dev)
-            n_layers = int(self.step_lstm.num_layers)
-            n_units = int(self.lstm_units)
-            lstm_hidden = (
-                torch.zeros(
-                    (n_layers, b, n_units),
-                    device=lstm_dev,
-                    dtype=eff_dtype,
-                ),
-                torch.zeros(
-                    (n_layers, b, n_units),
-                    device=lstm_dev,
-                    dtype=eff_dtype,
-                ),
-            )
-            if self.causal_song_memory_head is not None and max_steps is not None:
-                mem_state = self.causal_song_memory_head.init_static_state(
-                    b, int(max_steps), device=lstm_dev, dtype=eff_dtype
-                )
-        return {
-            "lstm_hidden": lstm_hidden,
-            "mem_state": mem_state,
-            "precomputed_audio_feats": precomputed_audio_feats,
-            "biaudio_ctx": biaudio_ctx,
-            "max_cache_len": max_cache_len,
-            "static_cache": bool(static_cache),
-        }
 
     def slice_freerun_cache(
         self, cache: dict[str, Any], active_b: int
     ) -> dict[str, Any]:
-        """Slice cached DDCL LSTM, audio, and memory state to ``:active_b``."""
-        n = int(active_b)
-        lstm_h = cache["lstm_hidden"]
-        mem_s = cache["mem_state"]
-        paf = cache["precomputed_audio_feats"]
-        bi = cache["biaudio_ctx"]
-        return {
-            "lstm_hidden": (
-                (lstm_h[0][:, :n, :].contiguous(), lstm_h[1][:, :n, :].contiguous())
-                if lstm_h is not None
-                else None
-            ),
-            "mem_state": _slice_mem_state(mem_s, n),
-            "precomputed_audio_feats": (
-                {k: v[:n] for k, v in paf.items()} if paf is not None else None
-            ),
-            "biaudio_ctx": bi[:n] if bi is not None else None,
-            "max_cache_len": cache["max_cache_len"],
-            "static_cache": bool(cache.get("static_cache", False)),
-        }
+        """Slice cached DDCL freerun state to active batch ``:active_b``."""
+        return slice_ddcl_freerun_cache(cache, active_b)
 
     def forward_step(
         self,
@@ -812,129 +512,24 @@ class DdclSelectionModel(nn.Module):
         motif_cand_valid: torch.Tensor | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Run one incremental DDCL step returning ``({"logits": (B, 256)}, cache)``."""
-        tok_in = prev_token.unsqueeze(1) if prev_token.ndim == 1 else prev_token
-        aux_in = aux_step.unsqueeze(1) if aux_step.ndim == 2 else aux_step
-        tok_feat = self._embed_tokens(tok_in).to(aux_in.dtype)
-        step_in = torch.cat([tok_feat, aux_in], dim=-1)
-        cur_hidden = cache["lstm_hidden"]
-        step_out, next_lstm_hidden = _run_lstm(self.step_lstm, step_in, cur_hidden)
-        if cache.get("static_cache", False) and cur_hidden is not None:
-            cur_hidden[0].copy_(next_lstm_hidden[0])
-            cur_hidden[1].copy_(next_lstm_hidden[1])
-            next_lstm_hidden = cur_hidden
-        step_vec = self.step_drop(step_out[:, 0, :])
-
-        paf = cache["precomputed_audio_feats"]
-        parts = [step_vec]
-        if self.cnn_encoder is not None:
-            if paf is None or "cnn_feat" not in paf:
-                raise ValueError("precomputed_audio_feats['cnn_feat'] required")
-            parts.append(
-                _select_step_slice(paf["cnn_feat"], step_idx, keep_time_dim=False).to(
-                    step_vec.dtype
-                )
-            )
-        elif self.past_branch is not None and self.future_branch is not None:
-            if paf is None or "past_feat" not in paf or "future_feat" not in paf:
-                raise ValueError(
-                    "precomputed_audio_feats['past_feat'/'future_feat'] required"
-                )
-            parts.append(
-                _select_step_slice(paf["past_feat"], step_idx, keep_time_dim=False).to(
-                    step_vec.dtype
-                )
-            )
-            parts.append(
-                _select_step_slice(
-                    paf["future_feat"], step_idx, keep_time_dim=False
-                ).to(step_vec.dtype)
-            )
-        if self.future_rhythm_branch is not None:
-            if paf is None or "rhythm_feat" not in paf:
-                raise ValueError("precomputed_audio_feats['rhythm_feat'] required")
-            parts.append(
-                _select_step_slice(
-                    paf["rhythm_feat"], step_idx, keep_time_dim=False
-                ).to(step_vec.dtype)
-            )
-        if self.target_aux_proj is not None and self.target_aux_drop is not None:
-            parts.append(
-                self.target_aux_drop(
-                    nn_func.gelu(self.target_aux_proj(aux_in[:, 0, :]))
-                )
-            )
-        bi_ctx = cache["biaudio_ctx"]
-        bi_step = (
-            _select_step_slice(bi_ctx, step_idx, keep_time_dim=True)
-            if bi_ctx is not None
-            else None
+        return forward_ddcl_step(
+            self,
+            prev_token,
+            aux_step,
+            cache,
+            step_idx=step_idx,
+            motif_cand_feats=motif_cand_feats,
+            motif_cand_targets=motif_cand_targets,
+            motif_cand_valid=motif_cand_valid,
         )
-        if bi_step is not None and self.biaudio_drop is not None:
-            parts.append(self.biaudio_drop(bi_step[:, 0, :].to(step_vec.dtype)))
 
-        fused = torch.cat(parts, dim=-1)
-        h = self.drop0(nn_func.leaky_relu(self.fc0(fused), negative_slope=0.3))
-        h = self.drop1(nn_func.leaky_relu(self.fc1(h), negative_slope=0.3))
 
-        copy_delta: torch.Tensor | None = None
-        if self.motif_v3_head is not None and motif_cand_feats is not None:
-            cf = (
-                motif_cand_feats.unsqueeze(1)
-                if motif_cand_feats.ndim == 3
-                else motif_cand_feats
-            )
-            ct = (
-                (
-                    motif_cand_targets.unsqueeze(1)
-                    if motif_cand_targets.ndim == 3
-                    else motif_cand_targets
-                )
-                if motif_cand_targets is not None
-                else None
-            )
-            cv = (
-                (
-                    motif_cand_valid.unsqueeze(1)
-                    if motif_cand_valid.ndim == 2
-                    else motif_cand_valid
-                )
-                if motif_cand_valid is not None
-                else None
-            )
-            h_v3, copy_delta_v3 = self.motif_v3_head(h.unsqueeze(1), cf, ct, cv)
-            h = h_v3[:, 0, :]
-            copy_delta = copy_delta_v3[:, 0, :]
-
-        next_mem_state = cache["mem_state"]
-        if (
-            self.causal_song_memory_head is not None
-            and self.causal_song_memory_proj is not None
-        ):
-            cur_mem_h = self.drop1(
-                nn_func.leaky_relu(
-                    self.causal_song_memory_proj(self.step_drop(step_out)),
-                    negative_slope=0.3,
-                )
-            )
-            aud_for_mem = self._causal_memory_audio_rhythm(aux_in, bi_step)
-            h_mem, mem_copy_delta, next_mem_state = self.causal_song_memory_head(
-                cur_mem_h,
-                aud_for_mem,
-                tok_in,
-                memory_state=next_mem_state,
-                query_h=h.unsqueeze(1),
-                step_idx=step_idx,
-            )
-            h = h_mem[:, 0, :]
-            mem_bias = mem_copy_delta[:, 0, :]
-            copy_delta = mem_bias if copy_delta is None else (copy_delta + mem_bias)
-
-        logits = self.head(h).float()
-        if copy_delta is not None:
-            logits = logits + copy_delta
-        next_cache = {
-            **cache,
-            "lstm_hidden": next_lstm_hidden,
-            "mem_state": next_mem_state,
-        }
-        return {"logits": logits}, next_cache
+__all__ = [
+    "DdclSelectionModel",
+    "forward_ddcl_multi_target",
+    "forward_ddcl_single_target",
+    "forward_ddcl_step",
+    "init_ddcl_freerun_cache",
+    "resolve_ddcl_target_steps",
+    "slice_ddcl_freerun_cache",
+]
