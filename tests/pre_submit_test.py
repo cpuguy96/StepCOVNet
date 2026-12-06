@@ -96,7 +96,7 @@ class PreSubmitTest(unittest.TestCase):
             self.assertEqual(pre_submit.git_changed_paths(REPO_ROOT), [])
 
     def test_main_test_diff_check_gate_under_fast(self) -> None:
-        base_argv = ["--fast", "--skip-ruff", "--skip-pyright"]
+        base_argv = ["--fast", "--skip-ruff", "--skip-file-size", "--skip-pyright"]
         with (
             mock.patch.object(
                 pre_submit,
@@ -220,6 +220,7 @@ class PreSubmitTest(unittest.TestCase):
                 [
                     "--skip-install",
                     "--skip-ruff",
+                    "--skip-file-size",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -237,6 +238,7 @@ class PreSubmitTest(unittest.TestCase):
                 [
                     "--skip-install",
                     "--skip-ruff",
+                    "--skip-file-size",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -272,6 +274,7 @@ class PreSubmitTest(unittest.TestCase):
                 [
                     "--skip-install",
                     "--skip-ruff",
+                    "--skip-file-size",
                     "--skip-pyright",
                     "--skip-nbmake",
                     "--skip-test-diff-check",
@@ -300,6 +303,7 @@ class PreSubmitTest(unittest.TestCase):
         base_args = [
             "--skip-install",
             "--skip-ruff",
+            "--skip-file-size",
             "--skip-pyright",
             "--skip-nbmake",
             "--skip-test-diff-check",
@@ -401,6 +405,44 @@ class PreSubmitTest(unittest.TestCase):
             if it.nodeid.endswith(("case3", "case7", "case11", "case15"))
         ]
         self.assertEqual(len(set(stride4_shards)), 4)
+
+    def test_file_size_audit_step_under_fast_and_skip_flag(self) -> None:
+        seen_cmds: list[list[str]] = []
+
+        def _fake_run_step(label, cmd, *, cwd, env=None):
+            del label, cwd, env
+            seen_cmds.append(cmd)
+
+        with mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step):
+            pre_submit.main(
+                [
+                    "--fast",
+                    "--skip-ruff",
+                    "--skip-pyright",
+                    "--skip-test-diff-check",
+                    "--python",
+                    "/usr/bin/python3",
+                ]
+            )
+        self.assertEqual(
+            seen_cmds,
+            [["/usr/bin/python3", "scripts/audit_file_sizes.py", "--changed"]],
+        )
+
+        seen_cmds.clear()
+        with mock.patch.object(pre_submit, "_run_step", side_effect=_fake_run_step):
+            pre_submit.main(
+                [
+                    "--fast",
+                    "--skip-ruff",
+                    "--skip-file-size",
+                    "--skip-pyright",
+                    "--skip-test-diff-check",
+                    "--python",
+                    "/usr/bin/python3",
+                ]
+            )
+        self.assertEqual(seen_cmds, [])
 
 
 if __name__ == "__main__":

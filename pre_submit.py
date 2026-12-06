@@ -202,7 +202,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--fast",
         action="store_true",
-        help="Static checks only (ruff check, ruff format --check, pyright).",
+        help="Static checks only (ruff check, ruff format --check, file-size hints, pyright).",
     )
     parser.add_argument(
         "--python",
@@ -218,6 +218,11 @@ def main(argv: list[str] | None = None) -> None:
         "--skip-ruff",
         action="store_true",
         help="Skip ruff check . and ruff format --check .",
+    )
+    parser.add_argument(
+        "--skip-file-size",
+        action="store_true",
+        help="Skip scripts/audit_file_sizes.py --changed soft-hint check.",
     )
     parser.add_argument(
         "--skip-pyright",
@@ -330,6 +335,14 @@ def main(argv: list[str] | None = None) -> None:
         _run_step(
             "Ruff format check (ruff format --check .)",
             [str(python), "-m", "ruff", "format", "--check", "."],
+            cwd=root,
+            env=base_env,
+        )
+
+    if not args.skip_file_size:
+        _run_step(
+            "File size soft hints (scripts/audit_file_sizes.py --changed)",
+            [str(python), "scripts/audit_file_sizes.py", "--changed"],
             cwd=root,
             env=base_env,
         )

@@ -44,6 +44,9 @@ jobs:
       - name: Ruff format check
         run: ruff format --check .
 
+      - name: File size soft-hint report
+        run: python scripts/audit_file_sizes.py --report --top 15
+
       - name: Pyright type check
         run: |
           pyright --pythonpath "$(which python)" --outputjson > "${RUNNER_TEMP}/pyright.json" || true
