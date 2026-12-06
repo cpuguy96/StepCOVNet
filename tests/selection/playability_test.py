@@ -449,6 +449,7 @@ class PlayabilityTest(unittest.TestCase):
                 logits[:, :, _code(up=3)] = 0.5
                 logits[:, :, _code(down=3)] = 0.5
                 logits[:, :, _code(left=1)] = 1.0
+                logits[:, :, _code(right=1)] = 0.9
                 return {"logits": logits, "hidden": None}
 
         n_steps = 16

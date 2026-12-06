@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import unittest
 
 import numpy as np
@@ -109,6 +110,72 @@ class SamplingTest(unittest.TestCase):
             mode="logits",
         )
         self.assertEqual(blended.shape, (2, constants.N_ARROW_CLASSES))
+
+    def test_repetition_penalty_logprob_floor_and_raw_logit_parity(self) -> None:
+        history = [1, 2, 3, 4, 1, 2, 3]
+        logprobs = np.full(constants.N_ARROW_CLASSES, -8.0, dtype=np.float32)
+        logprobs[4] = float(math.log(0.99))
+        out_lp = sampling.apply_itgpt_repetition_penalty(
+            logprobs, history, base=1.5, window=10, min_ngram=4, max_ngram=4
+        )
+        # Repeat of [1, 2, 3] -> 4 is penalized by at least log(1.5) instead of vanishing near 0.
+        self.assertLessEqual(
+            float(out_lp[4]), float(logprobs[4]) - math.log(1.5) + 1e-5
+        )
+        self.assertLess(float(out_lp[4]), float(logprobs[4]) - 0.1)
+
+        raw = np.zeros(constants.N_ARROW_CLASSES, dtype=np.float32)
+        raw[4] = 6.0
+        out_raw = sampling.apply_itgpt_repetition_penalty(
+            raw, history, base=1.5, window=10, min_ngram=4, max_ngram=4
+        )
+        self.assertAlmostEqual(float(out_raw[4]), 6.0 / 1.5, places=5)
+
+    def test_same_panel_streak_guard_escalation_hard_cap_and_disable(self) -> None:
+        left_tap = 64  # panel 0 ("1000")
+        down_tap = 16  # panel 1 ("0100")
+        jump = 80  # jump ("1100")
+        logits = np.zeros(constants.N_ARROW_CLASSES, dtype=np.float32)
+
+        # Streak < soft_start (7) leaves 2-6 note jacks completely untouched.
+        out_short = sampling.apply_same_panel_streak_guard(logits, [left_tap] * 6)
+        self.assertIs(out_short, logits)
+
+        # Disabled when penalty <= 0.
+        out_off = sampling.apply_same_panel_streak_guard(
+            logits, [left_tap] * 12, penalty=0.0
+        )
+        self.assertIs(out_off, logits)
+
+        # Soft escalating penalty for streak 7..9 strictly on left_tap panel.
+        out_s7 = sampling.apply_same_panel_streak_guard(logits, [left_tap] * 7)
+        self.assertAlmostEqual(float(out_s7[left_tap]), -1.5, places=5)
+        self.assertAlmostEqual(float(out_s7[down_tap]), 0.0, places=5)
+        self.assertAlmostEqual(float(out_s7[jump]), 0.0, places=5)
+
+        out_s9 = sampling.apply_same_panel_streak_guard(logits, [left_tap] * 9)
+        self.assertAlmostEqual(float(out_s9[left_tap]), -4.5, places=5)
+
+        # Hard cap at 10 breaks confident p=0.999 same-panel streak via finalize_step_choice.
+        conf_logits = np.full(constants.N_ARROW_CLASSES, -8.0, dtype=np.float32)
+        conf_logits[left_tap] = float(math.log(0.999))
+        conf_logits[down_tap] = -3.0
+        holding = np.zeros(constants.N_PANELS, dtype=bool)
+        picked = sampling.finalize_step_choice(
+            conf_logits,
+            generated=[left_tap] * 10,
+            holding=holding,
+            is_last_step=False,
+            rng=np.random.default_rng(0),
+            greedy=True,
+            temperature=1.0,
+            top_p=0.9,
+            kind_preserving_top_p=True,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+        )
+        self.assertEqual(picked, down_tap)
 
 
 if __name__ == "__main__":

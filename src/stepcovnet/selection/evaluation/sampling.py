@@ -68,8 +68,11 @@ def apply_itgpt_repetition_penalty(
 
     If emitting token ``c`` would repeat an n-gram of length ``l in [4, 8]``
     within the last ``window`` steps, penalizes logit ``c`` by
-    ``base ** (l - 3)`` (dividing positive logits and multiplying negative
-    logits, matching standard NLP repetition penalty).
+    ``scale = base ** (l - 3)``: for positive logits ``val / scale`` (matching
+    standard NLP repetition penalty), and using a shift-invariant
+    ``math.log(scale)`` floor so negative log-probabilities near ``0.0`` (from
+    ``blend_selection_logits`` or ``CausalEnsembleMetaStacker``) are still
+    damped by at least ``p' <= p / scale``.
 
     Args:
         logits: 1D float32 array of shape ``(256,)``.
@@ -98,10 +101,9 @@ def apply_itgpt_repetition_penalty(
                     max_scale[offending] = scale
     for token_id, scale in max_scale.items():
         if 0 <= token_id < penalized.shape[0]:
-            if penalized[token_id] > 0.0:
-                penalized[token_id] /= scale
-            else:
-                penalized[token_id] *= scale
+            val = float(penalized[token_id])
+            delta = val - val / scale if val > 0.0 else abs(val * scale - val)
+            penalized[token_id] = val - max(delta, math.log(scale))
     return penalized
 
 
@@ -345,6 +347,80 @@ _SINGLE_PRESS_CODES_BY_PANEL: tuple[np.ndarray, ...] = tuple(
     np.flatnonzero(_SINGLE_PRESS_MASK & _PRESS_DIGITS_MASK[:, p])
     for p in range(constants.N_PANELS)
 )
+
+
+DEFAULT_STREAK_SOFT_START: int = 7
+DEFAULT_STREAK_HARD_CAP: int = 10
+DEFAULT_STREAK_PENALTY: float = 1.5
+_STREAK_HARD_PENALTY: float = 20.0
+
+
+_PANEL_SINGLE_STEP_MASKS: tuple[np.ndarray, ...] = tuple(
+    _SINGLE_PRESS_MASK & _PRESS_DIGITS_MASK[:, p] for p in range(constants.N_PANELS)
+)
+
+
+_SINGLE_STEP_PANEL: np.ndarray = np.full(constants.N_ARROW_CLASSES, -1, dtype=np.int8)
+for _p_idx, _p_codes in enumerate(_SINGLE_PRESS_CODES_BY_PANEL):
+    _SINGLE_STEP_PANEL[_p_codes] = _p_idx
+
+
+def apply_same_panel_streak_guard(
+    logits: np.ndarray,
+    generated: Sequence[int],
+    *,
+    soft_start: int = DEFAULT_STREAK_SOFT_START,
+    hard_cap: int = DEFAULT_STREAK_HARD_CAP,
+    penalty: float = DEFAULT_STREAK_PENALTY,
+) -> np.ndarray:
+    """Damp excessive consecutive single-panel steps on the same panel.
+
+    Normal 2–6 note jacks below ``soft_start`` are untouched; streaks
+    ``>= soft_start`` apply an escalating finite logit penalty to single-panel
+    actions on that panel (jumping to ``_STREAK_HARD_PENALTY`` at ``hard_cap``).
+
+    Args:
+        logits: 1D float32 logit array of shape ``(256,)``.
+        generated: Previously generated arrow codes.
+        soft_start: Minimum trailing same-panel streak before damping begins.
+        hard_cap: Streak length at which ``_STREAK_HARD_PENALTY`` applies
+            (``<= 0`` disables the hard tier).
+        penalty: Per-step linear penalty above ``soft_start - 1``
+            (``<= 0`` disables the guard).
+
+    Returns:
+        Penalized copy of ``logits``, or ``logits`` unchanged when inactive.
+    """
+    if penalty <= 0.0 or not generated or len(generated) < int(soft_start):
+        return logits
+    last_code = int(generated[-1])
+    if not (0 <= last_code < constants.N_ARROW_CLASSES):
+        return logits
+    last_panel = int(_SINGLE_STEP_PANEL[last_code])
+    if last_panel < 0:
+        return logits
+
+    streak = 0
+    for code in reversed(generated):
+        c_idx = int(code)
+        if (
+            0 <= c_idx < constants.N_ARROW_CLASSES
+            and int(_SINGLE_STEP_PANEL[c_idx]) == last_panel
+        ):
+            streak += 1
+        else:
+            break
+    if streak < int(soft_start):
+        return logits
+
+    out = logits.copy()
+    step_pen = (
+        _STREAK_HARD_PENALTY
+        if int(hard_cap) > 0 and streak >= int(hard_cap)
+        else float(penalty) * float(streak - int(soft_start) + 1)
+    )
+    out[_PANEL_SINGLE_STEP_MASKS[last_panel]] -= step_pen
+    return out
 
 
 _SINGLE_TAP_CODE_BY_PANEL: tuple[int, ...] = (64, 16, 4, 1)
@@ -648,6 +724,7 @@ def finalize_step_choice(
     doublestep_penalty: float = 0.0,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
+    streak_penalty: float = DEFAULT_STREAK_PENALTY,
 ) -> int:
     """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
     logits_v = apply_itgpt_repetition_penalty(
@@ -663,6 +740,9 @@ def finalize_step_choice(
         t_idx,
         holding,
         penalty=hold_chain_penalty,
+    )
+    logits_v = apply_same_panel_streak_guard(
+        logits_v, generated, penalty=streak_penalty
     )
     if crossover_penalty > 0.0 and foot_state is not None:
         if precomputed_crossed_mask is not None:
@@ -794,6 +874,10 @@ __all__ = [
     "VALID_ENSEMBLE_BLEND_MODES",
     "DEFAULT_HOLD_CHAIN_PENALTY",
     "apply_short_hold_chain_guard",
+    "DEFAULT_STREAK_SOFT_START",
+    "DEFAULT_STREAK_HARD_CAP",
+    "DEFAULT_STREAK_PENALTY",
+    "apply_same_panel_streak_guard",
     "DEFAULT_PAD_NOTE_KIND_BANDS",
     "DEFAULT_PAD_HOLD_TAP_CAPS",
     "apply_crossover_penalty",
