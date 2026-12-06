@@ -49,6 +49,6 @@ Examples: `tools/audit_agent_brain.py` -> `tests/tools/audit_agent_brain_test.py
 
 **Flat tests:** `with mock.patch("a"), mock.patch("b"):` or stacked `@mock.patch` — avoid deep nesting.
 
-**Test module docstrings:** omit unless documenting non-obvious setup.
+**Test module docstrings:** omit unless documenting non-obvious setup (enforced mechanically by `tests/import_hygiene_test.py`).
 
 **Test speed & CPU CI budget:** keep each test under a few seconds on CPU; use tiny toy dims (e.g. `d_model <= 32`, `seq_len <= 32`, `chunk_size <= 64`) and parametrize slow multi-case loops instead of serial `subTest` loops so `pytest-xdist` can distribute them; never loop `torch.compile` across multiple architectures in one test.

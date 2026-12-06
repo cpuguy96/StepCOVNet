@@ -5,18 +5,9 @@ import pathlib
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# Test files temporarily allowed to import from ``scripts`` because their target
-# scripts currently have uncommitted peer-session WIP in the main checkout.
-_PEER_WIP_DEFERRED_SCRIPT_IMPORTS: frozenset[str] = frozenset(
-    {
-        "tests/beat_tracking_raw_audio_medley_test.py",
-        "tests/beat_tracking_raw_audio_spectral_test.py",
-        "tests/dataset_prep/timing_segments_test.py",
-        "tests/itgpt/spectral48_test.py",
-        "tests/itgpt/transient_novelty_test.py",
-        "tests/scripts/eval_e2e_charts_test.py",
-    }
-)
+# Test modules genuinely requiring a module docstring to explain non-obvious setup
+# (empty unless strictly necessary; enforced against `*_test.py` / `test_*.py`).
+_ALLOWED_SETUP_DOCSTRING_TESTS: frozenset[str] = frozenset()
 
 _FORBIDDEN_STDLIB_FROM_IMPORTS: frozenset[str] = frozenset(
     {
@@ -38,14 +29,6 @@ _FORBIDDEN_STDLIB_FROM_IMPORTS: frozenset[str] = frozenset(
         "tempfile",
         "time",
         "types",
-    }
-)
-
-# Scripts temporarily allowed stdlib symbol imports while peer-session WIP is open.
-_PEER_WIP_DEFERRED_STDLIB_IMPORTS: frozenset[str] = frozenset(
-    {
-        "scripts/extract_beat_sync_48slot_features.py",
-        "scripts/extract_transient_features.py",
     }
 )
 
@@ -101,7 +84,6 @@ def test_no_scripts_sys_path_insert_in_tests() -> None:
 
 def test_no_importing_scripts_in_tests() -> None:
     """Enforce Option 2: ``tests/`` must never import from ``scripts/``."""
-    importing_files: set[str] = set()
     violations: list[str] = []
     for path in sorted((_REPO_ROOT / "tests").rglob("*.py")):
         rel = path.relative_to(_REPO_ROOT).as_posix()
@@ -112,34 +94,48 @@ def test_no_importing_scripts_in_tests() -> None:
                 and node.module
                 and (node.module == "scripts" or node.module.startswith("scripts."))
             ):
-                importing_files.add(rel)
-                if rel not in _PEER_WIP_DEFERRED_SCRIPT_IMPORTS:
-                    violations.append(
-                        f"{rel}:{node.lineno}: from {node.module} import ..."
-                    )
+                violations.append(f"{rel}:{node.lineno}: from {node.module} import ...")
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == "scripts" or alias.name.startswith("scripts."):
-                        importing_files.add(rel)
-                        if rel not in _PEER_WIP_DEFERRED_SCRIPT_IMPORTS:
-                            violations.append(
-                                f"{rel}:{node.lineno}: import {alias.name}"
-                            )
+                        violations.append(f"{rel}:{node.lineno}: import {alias.name}")
 
-    stale_allowlist = sorted(_PEER_WIP_DEFERRED_SCRIPT_IMPORTS - importing_files)
     assert not violations, (
         "Tests must import from `stepcovnet.*` or `tools.*`, never `scripts`:\n"
         + "\n".join(violations)
     )
+
+
+def test_no_top_of_file_module_docstrings_in_tests() -> None:
+    """Enforce no top-of-file module docstrings in test files."""
+    seen_files: set[str] = set()
+    violations: list[str] = []
+    for path in sorted((_REPO_ROOT / "tests").rglob("*.py")):
+        if not (path.name.endswith("_test.py") or path.name.startswith("test_")):
+            continue
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        seen_files.add(rel)
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        if (
+            ast.get_docstring(tree, clean=False) is not None
+            and rel not in _ALLOWED_SETUP_DOCSTRING_TESTS
+        ):
+            violations.append(rel)
+
+    stale_allowlist = sorted(_ALLOWED_SETUP_DOCSTRING_TESTS - seen_files)
+    assert not violations, (
+        "Test files must not have top-of-file module docstrings "
+        "(explain non-obvious setup inline or inside test functions):\n"
+        + "\n".join(violations)
+    )
     assert not stale_allowlist, (
-        "Remove migrated files from _PEER_WIP_DEFERRED_SCRIPT_IMPORTS:\n"
+        "Remove missing files from _ALLOWED_SETUP_DOCSTRING_TESTS:\n"
         + "\n".join(stale_allowlist)
     )
 
 
 def test_no_improper_stdlib_symbol_imports() -> None:
     """Ban ``from <stdlib> import Symbol`` for standard modules in code dirs."""
-    violating_files: set[str] = set()
     violations: list[str] = []
     for root in ("src", "tools", "scripts"):
         for path in sorted((_REPO_ROOT / root).rglob("*.py")):
@@ -150,19 +146,12 @@ def test_no_improper_stdlib_symbol_imports() -> None:
                     isinstance(node, ast.ImportFrom)
                     and node.module in _FORBIDDEN_STDLIB_FROM_IMPORTS
                 ):
-                    violating_files.add(rel)
-                    if rel not in _PEER_WIP_DEFERRED_STDLIB_IMPORTS:
-                        imported = ", ".join(a.name for a in node.names)
-                        violations.append(
-                            f"{rel}:{node.lineno}: from {node.module} import {imported}"
-                        )
+                    imported = ", ".join(a.name for a in node.names)
+                    violations.append(
+                        f"{rel}:{node.lineno}: from {node.module} import {imported}"
+                    )
 
-    stale_allowlist = sorted(_PEER_WIP_DEFERRED_STDLIB_IMPORTS - violating_files)
     assert not violations, (
         "Use module-level stdlib imports (import pathlib / import datetime / etc.):\n"
         + "\n".join(violations)
-    )
-    assert not stale_allowlist, (
-        "Remove cleaned files from _PEER_WIP_DEFERRED_STDLIB_IMPORTS:\n"
-        + "\n".join(stale_allowlist)
     )
