@@ -37,6 +37,7 @@ TaggedEvent = timing_engine.TaggedEvent
 TimingData = timing_engine.TimingData
 TimingEngine = timing_engine.TimingEngine
 TimingState = timing_engine.TimingState
+build_canonical_timing_segments = timing_engine.build_canonical_timing_segments
 iter_chart_notes = timing_engine.iter_chart_notes
 strip_keysound_indices = timing_engine.strip_keysound_indices
 time_chart_notes = timing_engine.time_chart_notes
@@ -195,6 +196,7 @@ __all__ = [
     "TimingData",
     "TimingEngine",
     "TimingState",
+    "build_canonical_timing_segments",
     "iter_chart_notes",
     "lex_msd",
     "load_simfile_path",

@@ -134,14 +134,15 @@ def score_binary_predictions(
         types.add_counts(by_pack, pack, c_all)
 
         ref_times = np.asarray(chart.gt_times_sec, dtype=np.float64)
+        timing = chart.effective_timing_segments
         pred_times = (
             ddcl_slots.occupied_center_times(
                 pred_bin,
                 chart.offset_sec,
-                chart.bpm_segments,
+                timing,
                 threshold=0.5,
             )
-            if chart.bpm_segments
+            if timing
             else np.empty((0,), dtype=np.float64)
         )
         ev_counts = peak_pick.match_onsets(

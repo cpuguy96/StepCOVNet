@@ -12,7 +12,6 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.ddc import datasets
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import evaluation as ddcl_eval
@@ -24,7 +23,7 @@ CONVERSION = "ddc_hamming_peak_snap"
 def _slot_matrix_from_times(
     times_sec: np.ndarray,
     offset_sec: float,
-    segments: Sequence[prep_models.BpmSegment],
+    segments: slots.TimingLadder,
 ) -> np.ndarray:
     """Return ``(n_beats, 48)`` occupancy, or an empty matrix when no times.
 
@@ -108,16 +107,17 @@ def evaluate_peak_times_as_slot48(
     tgt_parts: list[np.ndarray] = []
     extra_fp = 0
     for chart, times in zip(charts, pred_times, strict=True):
-        if not chart.bpm_segments:
+        timing = chart.effective_timing_segments
+        if not timing:
             raise ValueError(f"missing BPM segments for {chart.song_key}")
         target = _slot_matrix_from_times(
             np.asarray(chart.gt_times, dtype=np.float64),
             chart.offset_sec,
-            chart.bpm_segments,
+            timing,
         )
         if target.shape[0] < 1:
             raise ValueError(f"empty slot grid for {chart.song_key}")
-        pred = _slot_matrix_from_times(times, chart.offset_sec, chart.bpm_segments)
+        pred = _slot_matrix_from_times(times, chart.offset_sec, timing)
         pred_aligned, tgt_aligned, extra = align_slot_matrices(pred, target)
         extra_fp += extra
         pred_parts.append(pred_aligned)

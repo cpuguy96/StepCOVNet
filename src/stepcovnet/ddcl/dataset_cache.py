@@ -64,6 +64,7 @@ class DdclChart:
     memlen: int
     offset_sec: float = 0.0
     bpm_segments: tuple[prep_models.BpmSegment, ...] = ()
+    timing_segments: tuple[prep_models.TimingSegment, ...] = ()
     gt_times_sec: np.ndarray = dataclasses.field(
         default_factory=lambda: np.zeros(0, dtype=np.float64)
     )
@@ -76,6 +77,13 @@ class DdclChart:
         repr=False,
         compare=False,
     )
+
+    @property
+    def effective_timing_segments(
+        self,
+    ) -> tuple[prep_models.TimingSegment | prep_models.BpmSegment, ...]:
+        """Return canonical timing segments when available, else legacy ``bpm_segments``."""
+        return self.timing_segments if self.timing_segments else self.bpm_segments
 
     def __getattribute__(self, name: str):
         """Materialize ``beat_audio`` on demand for lazy-loaded MERT charts."""

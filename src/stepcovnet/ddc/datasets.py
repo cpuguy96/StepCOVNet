@@ -38,6 +38,14 @@ class PlacementChart:
     last_onset: int
     offset_sec: float = 0.0
     bpm_segments: tuple[prep_models.BpmSegment, ...] = ()
+    timing_segments: tuple[prep_models.TimingSegment, ...] = ()
+
+    @property
+    def effective_timing_segments(
+        self,
+    ) -> tuple[prep_models.TimingSegment | prep_models.BpmSegment, ...]:
+        """Return canonical timing segments when available, else legacy ``bpm_segments``."""
+        return self.timing_segments if self.timing_segments else self.bpm_segments
 
     @property
     def n_frames(self) -> int:
@@ -169,6 +177,13 @@ def load_placement_chart(
             f"no onsets on the DDC grid for {entry.output_relpath} "
             f"chart_index={entry.chart_index}"
         )
+    charts = getattr(pack, "charts", None)
+    parsed_chart = (
+        charts[entry.chart_index]
+        if isinstance(charts, (list, tuple)) and 0 <= entry.chart_index < len(charts)
+        else None
+    )
+    chart_timing = prep_models.resolve_timing_segments(pack.metadata, parsed_chart)
     return PlacementChart(
         song_key=training_index.song_key(
             entry.normalized_bundle,
@@ -182,6 +197,9 @@ def load_placement_chart(
         last_onset=int(onset_frames[-1]),
         offset_sec=float(pack.metadata.offset_sec),
         bpm_segments=tuple(pack.metadata.bpm_segments),
+        timing_segments=tuple(
+            seg for seg in chart_timing if isinstance(seg, prep_models.TimingSegment)
+        ),
     )
 
 

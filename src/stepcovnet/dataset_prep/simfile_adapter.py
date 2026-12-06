@@ -16,6 +16,7 @@ from stepcovnet.dataset_prep import (
     models,
     pack_results,
     simfile_parser,
+    timing_engine,
 )
 
 
@@ -112,6 +113,9 @@ def parse_metadata(sim: simfile_parser.ParsedSimfile) -> models.SimfileMetadata:
         raise ValueError("simfile has no #BPMS segments")
     selectable_raw = (sim.selectable or "").strip().upper()
     selectable = selectable_raw in {"YES", "1", "TRUE"}
+    canonical_timing = timing_engine.build_canonical_timing_segments(
+        timing_engine.TimingData.from_simfile(sim)
+    )
     return models.SimfileMetadata(
         title=(sim.title or "").strip(),
         artist=(sim.artist or "").strip(),
@@ -121,6 +125,7 @@ def parse_metadata(sim: simfile_parser.ParsedSimfile) -> models.SimfileMetadata:
         initial_bpm=bpm_segments[0].bpm,
         bpm_segments=bpm_segments,
         selectable=selectable,
+        timing_segments=canonical_timing,
     )
 
 
@@ -255,6 +260,7 @@ def encode_chart(
     *,
     max_steps_per_chart: int,
     allow_over_cap: bool,
+    song_timing_data: timing_engine.TimingData | None = None,
 ) -> tuple[models.ParsedChart | None, list[str], ChartSkip | None]:
     """Encode one dance-single chart to ``ParsedChart`` or skip it.
 
@@ -318,6 +324,13 @@ def encode_chart(
             ),
         )
 
+    base_timing_data = song_timing_data or timing_engine.TimingData.from_simfile(sim)
+    chart_timing_data = timing_engine.TimingData.from_simfile(sim, chart)
+    chart_timing_segments = (
+        timing_engine.build_canonical_timing_segments(chart_timing_data)
+        if chart_timing_data != base_timing_data
+        else []
+    )
     summary = build_chart_summary(chart, num_steps=num_steps)
     return (
         models.ParsedChart(
@@ -325,6 +338,7 @@ def encode_chart(
             times_sec=times_sec,
             arrow_rows=arrow_rows_out,
             column_codes=column_codes,
+            timing_segments=chart_timing_segments,
         ),
         warnings,
         None,
@@ -416,6 +430,7 @@ def parse_song_pack(
         audio.audio_resolved_relpath,
     )
 
+    song_timing_data = timing_engine.TimingData.from_simfile(sim)
     exported: list[models.ParsedChart] = []
     for chart in dance_single_charts:
         parsed_chart, chart_warnings, skip = encode_chart(
@@ -423,6 +438,7 @@ def parse_song_pack(
             chart,
             max_steps_per_chart=cfg.max_steps_per_chart,
             allow_over_cap=cfg.allow_over_cap,
+            song_timing_data=song_timing_data,
         )
         warnings.extend(chart_warnings)
         if skip is not None:

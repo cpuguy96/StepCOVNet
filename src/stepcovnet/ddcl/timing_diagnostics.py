@@ -295,10 +295,11 @@ def score_binary_masks(
         slot_fn += counts.false_negatives
         drifts.append(mean_abs_beat_rank_drift(pred_bin, tgt_bin))
 
+        timing = chart.effective_timing_segments
         decoded = slots.occupied_center_times(
             pred_bin.astype(np.float64),
             chart.offset_sec,
-            chart.bpm_segments,
+            timing,
             threshold=0.5,
         )
         ref = np.asarray(chart.gt_times_sec, dtype=np.float64).reshape(-1)
@@ -327,7 +328,7 @@ def score_binary_masks(
             slots.beat_to_time_sec(
                 float(chart.slots.shape[0]),
                 chart.offset_sec,
-                chart.bpm_segments,
+                timing,
             )
         )
         duration_sec = max(end_sec, float(ref.max()) if ref.size else 0.0)
@@ -420,7 +421,7 @@ def diagnose_timing_from_predictions(
     if len(predictions) != len(charts):
         raise ValueError("predictions must align with charts")
     for chart in charts:
-        if not chart.bpm_segments:
+        if not chart.effective_timing_segments:
             raise ValueError(f"missing BPM segments for {chart.song_key}")
 
     oracle_masks: list[np.ndarray] = []
@@ -484,7 +485,7 @@ def diagnose_timing_from_predictions(
             decoded = slots.occupied_center_times(
                 pred,
                 chart.offset_sec,
-                chart.bpm_segments,
+                chart.effective_timing_segments,
                 threshold=float(tau),
             )
             ref = np.asarray(chart.gt_times_sec, dtype=np.float64).reshape(-1)

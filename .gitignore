@@ -195,6 +195,7 @@ scripts/*
 !scripts/_feature_extract.py
 !scripts/_github_ci_report.py
 !scripts/_visualize_arrow_plots.py
+!scripts/backfill_timing_segments.py
 !scripts/build_generate_ui_binary.py
 !scripts/check_chart_validity.py
 !scripts/check_github_ci.py

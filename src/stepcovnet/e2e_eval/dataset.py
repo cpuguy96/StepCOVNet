@@ -92,19 +92,25 @@ def load_e2e_song_groups(
         doc = prep_models.ParsedSongPack.from_dict(
             json.loads(chart_path.read_text(encoding="utf-8"))
         )
-        segments = doc.metadata.bpm_segments
+        song_timing = prep_models.resolve_timing_segments(doc.metadata)
         offset_sec = float(doc.metadata.offset_sec)
-        gt_bpm = float(doc.metadata.initial_bpm)
-        if (
-            not segments
-            or gt_bpm <= 0.0
-            or any(float(seg.bpm) <= 0.0 for seg in segments)
-        ):
+        if not song_timing or any(float(seg.bpm) <= 0.0 for seg in song_timing):
             continue
+        gt_bpm = float(doc.metadata.initial_bpm)
+        if gt_bpm <= 0.0:
+            gt_bpm = float(np.median([float(seg.bpm) for seg in song_timing]))
 
         max_time = 0.0
         seen_charts: set[tuple[str, int]] = set()
-        raw_charts: list[tuple[str, int, np.ndarray, np.ndarray]] = []
+        raw_charts: list[
+            tuple[
+                str,
+                int,
+                np.ndarray,
+                np.ndarray,
+                tuple[prep_models.TimingSegment, ...],
+            ]
+        ] = []
         for row in song_rows:
             chart = doc.charts[int(row.chart_index)]
             diff_label = str(chart.summary.difficulty).strip().lower()
@@ -130,14 +136,16 @@ def load_e2e_song_groups(
             times = times[order]
             codes = codes[order]
             max_time = max(max_time, float(times[-1]))
-            raw_charts.append((diff_label, meter, times, codes))
+            raw_charts.append(
+                (diff_label, meter, times, codes, tuple(chart.timing_segments))
+            )
 
         if not raw_charts:
             continue
 
-        last_beat = ddcl_slots.time_to_beat(max_time, offset_sec, segments)
+        last_beat = ddcl_slots.time_to_beat(max_time, offset_sec, song_timing)
         n_gt_beats = max(2, int(np.ceil(last_beat)) + 1)
-        beat_edges = ddcl_slots.beat_times_sec(n_gt_beats, offset_sec, segments)
+        beat_edges = ddcl_slots.beat_times_sec(n_gt_beats, offset_sec, song_timing)
         gt_beats_grid = beat_edges[:-1]
         if gt_beats_grid.size < 2 or not np.all(np.diff(gt_beats_grid) > 0.0):
             continue
@@ -148,20 +156,29 @@ def load_e2e_song_groups(
             tracker="oracle",
         )
 
-        chart_objs = [
-            types.E2eChartGroundTruth(
-                song_key=song_key,
-                normalized_id=norm_id,
-                difficulty=diff_label,
-                meter=meter,
-                gt_times_sec=times,
-                gt_arrow_codes=codes,
-                n_gt_beats=n_gt_beats,
-                target_density=float(times.size) / float(n_gt_beats),
-                gt_beats=oracle_grid.times_to_beats(times),
+        chart_objs: list[types.E2eChartGroundTruth] = []
+        for diff_label, meter, times, codes, chart_timing in raw_charts:
+            if chart_timing:
+                c_beats = ddcl_slots.times_to_beats_array(
+                    times, offset_sec, chart_timing
+                )
+                c_n_beats = max(2, int(np.ceil(float(c_beats[-1]))) + 1)
+            else:
+                c_beats = oracle_grid.times_to_beats(times)
+                c_n_beats = n_gt_beats
+            chart_objs.append(
+                types.E2eChartGroundTruth(
+                    song_key=song_key,
+                    normalized_id=norm_id,
+                    difficulty=diff_label,
+                    meter=meter,
+                    gt_times_sec=times,
+                    gt_arrow_codes=codes,
+                    n_gt_beats=c_n_beats,
+                    target_density=float(times.size) / float(c_n_beats),
+                    gt_beats=c_beats,
+                )
             )
-            for diff_label, meter, times, codes in raw_charts
-        ]
         chart_objs.sort(key=lambda c: (c.meter, c.target_density, c.difficulty))
         groups.append(
             types.E2eSongGroup(

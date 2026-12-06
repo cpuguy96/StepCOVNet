@@ -74,11 +74,12 @@ def load_ddcl_chart(
             f"chart_index {entry.chart_index} out of range for {entry.output_relpath}"
         )
     chart_block = pack.charts[entry.chart_index]
+    chart_timing = prep_models.resolve_timing_segments(pack.metadata, chart_block)
     times = np.asarray(chart_block.times_sec, dtype=np.float64)
     slot_matrix = slots.times_to_slot_matrix(
         times,
         pack.metadata.offset_sec,
-        pack.metadata.bpm_segments,
+        chart_timing,
     )
     n_beats = slot_matrix.shape[0]
     beat_times: np.ndarray | None = None
@@ -100,7 +101,7 @@ def load_ddcl_chart(
             beat_times = slots.beat_times_sec(
                 n_beats,
                 pack.metadata.offset_sec,
-                pack.metadata.bpm_segments,
+                chart_timing,
             )
             if spec is None:
                 spec = features.load_mert_features(
@@ -115,7 +116,7 @@ def load_ddcl_chart(
         beat_times = slots.beat_times_sec(
             n_beats,
             pack.metadata.offset_sec,
-            pack.metadata.bpm_segments,
+            chart_timing,
         )
         if spec is None:
             spec = features.load_or_compute_logmel(audio_path, cache=cache_features)
@@ -141,7 +142,7 @@ def load_ddcl_chart(
                 beat_times = slots.beat_times_sec(
                     n_beats,
                     pack.metadata.offset_sec,
-                    pack.metadata.bpm_segments,
+                    chart_timing,
                 )
             act_spec = features.load_beat_this_activations(
                 audio_path, cache_suffix=beat_this_cache_suffix
@@ -169,7 +170,7 @@ def load_ddcl_chart(
     stream = slots.stream_features(
         n_beats,
         int(chart_block.summary.meter),
-        pack.metadata.bpm_segments,
+        chart_timing,
     )
     hold_start_slots: np.ndarray | None = None
     hold_end_slots: np.ndarray | None = None
@@ -188,13 +189,13 @@ def load_ddcl_chart(
         hold_start_slots = slots.event_times_to_slot_matrix(
             times[hs_mask],
             pack.metadata.offset_sec,
-            pack.metadata.bpm_segments,
+            chart_timing,
             n_beats=n_beats,
         )
         hold_end_slots = slots.event_times_to_slot_matrix(
             times[he_mask],
             pack.metadata.offset_sec,
-            pack.metadata.bpm_segments,
+            chart_timing,
             n_beats=n_beats,
         )
     return dataset_cache.DdclChart(
@@ -210,6 +211,9 @@ def load_ddcl_chart(
         memlen=memlen,
         offset_sec=float(pack.metadata.offset_sec),
         bpm_segments=tuple(pack.metadata.bpm_segments),
+        timing_segments=tuple(
+            seg for seg in chart_timing if isinstance(seg, prep_models.TimingSegment)
+        ),
         gt_times_sec=np.sort(times),
         beat_activations=beat_activations,
         transient_features=transient_features,
@@ -298,6 +302,7 @@ def load_split_charts(
                 group[0].normalized_bundle,
                 group[0].normalized_id,
             )
+            song_timing = prep_models.resolve_timing_segments(pack.metadata)
             max_n_beats = 0
             if (
                 dataset_config.audio_feature_type == constants.AUDIO_FEATURE_MERT
@@ -305,22 +310,25 @@ def load_split_charts(
             ):
                 for entry in group:
                     if 0 <= entry.chart_index < len(pack.charts):
+                        c_block = pack.charts[entry.chart_index]
+                        if c_block.timing_segments:
+                            continue
                         chart_times = np.asarray(
-                            pack.charts[entry.chart_index].times_sec,
+                            c_block.times_sec,
                             dtype=np.float64,
                         )
                         if chart_times.size > 0:
                             n_beats_i = slots.times_to_slot_matrix(
                                 chart_times,
                                 pack.metadata.offset_sec,
-                                pack.metadata.bpm_segments,
+                                song_timing,
                             ).shape[0]
                             max_n_beats = max(max_n_beats, n_beats_i)
             song_beat_times = (
                 slots.beat_times_sec(
                     max_n_beats,
                     pack.metadata.offset_sec,
-                    pack.metadata.bpm_segments,
+                    song_timing,
                 )
                 if max_n_beats > 0
                 else None
@@ -394,6 +402,9 @@ def load_split_charts(
                 shared_transient_features.setflags(write=False)
 
             for entry in group:
+                has_split_timing = 0 <= entry.chart_index < len(pack.charts) and bool(
+                    pack.charts[entry.chart_index].timing_segments
+                )
                 charts.append(
                     load_ddcl_chart(
                         entry,
@@ -401,9 +412,15 @@ def load_split_charts(
                         memlen=dataset_config.memlen,
                         cache_features=dataset_config.cache_features,
                         spec=spec,
-                        shared_beat_audio=shared_beat_audio,
-                        lazy_beat_audio_loader=lazy_loader,
-                        shared_beat_activations=shared_beat_activations,
+                        shared_beat_audio=(
+                            None if has_split_timing else shared_beat_audio
+                        ),
+                        lazy_beat_audio_loader=(
+                            None if has_split_timing else lazy_loader
+                        ),
+                        shared_beat_activations=(
+                            None if has_split_timing else shared_beat_activations
+                        ),
                         pack=pack,
                         audio_feature_type=dataset_config.audio_feature_type,
                         n_frames_per_beat=dataset_config.n_frames_per_beat,

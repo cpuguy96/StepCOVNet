@@ -9,8 +9,9 @@ import decimal
 import enum
 import fractions
 import heapq
+import math
 
-from stepcovnet.dataset_prep import msd_parser
+from stepcovnet.dataset_prep import models, msd_parser
 
 
 @dataclasses.dataclass(frozen=True)
@@ -315,12 +316,99 @@ def time_chart_notes(
     return timed_notes
 
 
+def build_canonical_timing_segments(
+    timing_data: TimingData,
+) -> list[models.TimingSegment]:
+    """Convert simfile timing events into monotonic positive-BPM segments.
+
+    Collapses ``#STOPS``, ``#DELAYS``, ``#WARPS``, and negative-BPM scroll
+    gimmicks while dropping whole skipped beat gaps so sub-beat phase stays
+    aligned to the musical grid.
+    """
+    engine = TimingEngine(timing_data)
+    states = engine._states
+    raw_spans: list[tuple[float, float, float, float, float]] = []
+    max_t = -math.inf
+    for idx, st in enumerate(states):
+        b0 = float(st.beat)
+        t0 = float(st.time)
+        bpm = float(st.bpm)
+        if idx + 1 < len(states):
+            nxt = states[idx + 1]
+            b1 = float(nxt.beat)
+            t1 = float(nxt.time)
+        else:
+            b1 = math.inf
+            t1 = math.inf
+        if st.warp or bpm <= 0.0:
+            max_t = max(max_t, t0)
+            if math.isfinite(t1):
+                max_t = max(max_t, t1)
+            continue
+        if b1 <= b0 + 1e-12:
+            max_t = max(max_t, t0)
+            if math.isfinite(t1):
+                max_t = max(max_t, t1)
+            continue
+        if not math.isfinite(b1):
+            if t0 < max_t - 1e-12:
+                b_resume = b0 + (max_t - t0) * bpm / 60.0
+                if abs(b_resume - round(b_resume)) < 5e-4:
+                    b_resume = float(round(b_resume))
+                raw_spans.append((b_resume, math.inf, max_t, math.inf, bpm))
+            else:
+                max_t = max(max_t, t0)
+                raw_spans.append((b0, math.inf, t0, math.inf, bpm))
+            break
+        if t1 <= max_t + 1e-4:
+            max_t = max(max_t, t1)
+            continue
+        if t0 < max_t - 1e-12:
+            b_resume = b0 + (max_t - t0) * bpm / 60.0
+            if abs(b_resume - round(b_resume)) < 5e-4:
+                b_resume = float(round(b_resume))
+            if b_resume >= b1 - 1e-4:
+                max_t = max(max_t, t1)
+                continue
+            raw_spans.append((b_resume, b1, max_t, t1, bpm))
+        else:
+            raw_spans.append((b0, b1, t0, t1, bpm))
+        max_t = max(max_t, t1)
+
+    if not raw_spans:
+        raise ValueError("no positive-BPM forward timing segments")
+
+    segments: list[models.TimingSegment] = []
+    beat_shift = 0.0
+    prev_end_b = 0.0
+    for b0, b1, t0, _t1, bpm in raw_spans:
+        cb0 = b0 - beat_shift
+        gap = (cb0 - prev_end_b) if segments else cb0
+        if gap > 1e-9:
+            int_drop = math.floor(gap + 1e-9)
+            if int_drop >= 1:
+                beat_shift += int_drop
+                cb0 = b0 - beat_shift
+        if segments:
+            prev = segments[-1]
+            expected_t = prev.start_time_sec + (cb0 - prev.start_beat) * 60.0 / prev.bpm
+            if abs(prev.bpm - bpm) < 1e-6 and abs(expected_t - t0) < 1e-6:
+                prev_end_b = (b1 - beat_shift) if math.isfinite(b1) else math.inf
+                continue
+        segments.append(
+            models.TimingSegment(start_beat=cb0, start_time_sec=t0, bpm=bpm)
+        )
+        prev_end_b = (b1 - beat_shift) if math.isfinite(b1) else math.inf
+    return segments
+
+
 __all__ = [
     "EventTag",
     "TaggedEvent",
     "TimingData",
     "TimingEngine",
     "TimingState",
+    "build_canonical_timing_segments",
     "iter_chart_notes",
     "strip_keysound_indices",
     "time_chart_notes",

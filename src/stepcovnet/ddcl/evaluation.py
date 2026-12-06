@@ -181,12 +181,13 @@ def timing_match_from_predictions(
     total_pred = 0
     total_ref = 0
     for chart, pred in zip(charts, predictions, strict=True):
-        if not chart.bpm_segments:
+        timing = chart.effective_timing_segments
+        if not timing:
             raise ValueError(f"missing BPM segments for {chart.song_key}")
         decoded = slots.occupied_center_times(
             pred,
             chart.offset_sec,
-            chart.bpm_segments,
+            timing,
             threshold=threshold,
         )
         ref = np.asarray(chart.gt_times_sec, dtype=np.float64).reshape(-1)

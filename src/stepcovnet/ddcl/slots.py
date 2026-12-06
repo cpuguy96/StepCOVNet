@@ -16,21 +16,52 @@ import numpy as np
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.ddcl import constants
 
+TimingLadder = Sequence[prep_models.BpmSegment | prep_models.TimingSegment]
+
+
+def _is_canonical_timing(segments: TimingLadder) -> bool:
+    """Return True when ``segments`` are canonical positive-BPM ``TimingSegment``s."""
+    return bool(segments) and isinstance(segments[0], prep_models.TimingSegment)
+
+
+def _canonical_arrays(
+    segments: TimingLadder,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Validate and unpack canonical ``TimingSegment`` sequence into float64 arrays."""
+    if not segments:
+        raise ValueError("bpm_segments must be non-empty")
+    sb = np.empty((len(segments),), dtype=np.float64)
+    st = np.empty((len(segments),), dtype=np.float64)
+    bp = np.empty((len(segments),), dtype=np.float64)
+    for idx, seg in enumerate(segments):
+        if not isinstance(seg, prep_models.TimingSegment):
+            raise TypeError(
+                f"cannot mix segment types in timing ladder: {type(seg).__name__}"
+            )
+        bpm_val = float(seg.bpm)
+        if bpm_val <= 0.0:
+            raise ValueError(f"BPM must be positive, got {bpm_val}")
+        sb[idx] = float(seg.start_beat)
+        st[idx] = float(seg.start_time_sec)
+        bp[idx] = bpm_val
+    order = np.argsort(sb, kind="stable")
+    return sb[order], st[order], bp[order]
+
 
 def beat_to_time_sec(
     beat: float,
     offset_sec: float,
-    segments: Sequence[prep_models.BpmSegment],
+    segments: TimingLadder,
 ) -> float:
-    """Convert a beat index to audio seconds using the SM BPM ladder.
+    """Convert a beat index to audio seconds using SM BPM or canonical timing.
 
-    Beat 0 is at ``-offset_sec`` in the music file, matching StepMania
-    ``#OFFSET`` / ``#BPMS``.
+    Beat 0 is at ``-offset_sec`` in the music file for legacy ``BpmSegment``
+    ladders; ``TimingSegment`` ladders embed exact monotonic start times.
 
     Args:
         beat: Beat position (may be fractional).
-        offset_sec: Simfile ``#OFFSET``.
-        segments: Non-empty BPM ladder.
+        offset_sec: Simfile ``#OFFSET`` (ignored for canonical ``TimingSegment``s).
+        segments: Non-empty ``TimingSegment`` or legacy ``BpmSegment`` ladder.
 
     Returns:
         Time in seconds.
@@ -40,6 +71,15 @@ def beat_to_time_sec(
     """
     if not segments:
         raise ValueError("bpm_segments must be non-empty")
+    if _is_canonical_timing(segments):
+        sb, st, bp = _canonical_arrays(segments)
+        target = float(beat)
+        idx = int(
+            np.clip(
+                np.searchsorted(sb, target + 1e-12, side="right") - 1, 0, len(sb) - 1
+            )
+        )
+        return float(st[idx] + (target - sb[idx]) * 60.0 / bp[idx])
     ordered = tuple(sorted(segments, key=lambda item: item.start_beat))
     time_sec = -float(offset_sec)
     cursor = 0.0
@@ -72,14 +112,14 @@ def beat_to_time_sec(
 def time_to_beat(
     time_sec: float,
     offset_sec: float,
-    segments: Sequence[prep_models.BpmSegment],
+    segments: TimingLadder,
 ) -> float:
     """Invert :func:`beat_to_time_sec`.
 
     Args:
         time_sec: Audio time in seconds.
         offset_sec: Simfile ``#OFFSET``.
-        segments: Non-empty BPM ladder.
+        segments: Non-empty ``TimingSegment`` or legacy ``BpmSegment`` ladder.
 
     Returns:
         Beat position.
@@ -89,6 +129,13 @@ def time_to_beat(
     """
     if not segments:
         raise ValueError("bpm_segments must be non-empty")
+    if _is_canonical_timing(segments):
+        beats = times_to_beats_array(
+            np.asarray([float(time_sec)], dtype=np.float64),
+            offset_sec,
+            segments,
+        )
+        return float(beats[0])
     ordered = tuple(sorted(segments, key=lambda item: item.start_beat))
     remaining = float(time_sec) + float(offset_sec)
     cursor = 0.0
@@ -116,9 +163,39 @@ def time_to_beat(
     return cursor
 
 
+def times_to_beats_array(
+    times_sec: np.ndarray,
+    offset_sec: float,
+    segments: TimingLadder,
+) -> np.ndarray:
+    """Vectorized beat conversion over ``times_sec`` for legacy or canonical segments."""
+    times = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    if not segments:
+        raise ValueError("bpm_segments must be non-empty")
+    if _is_canonical_timing(segments):
+        sb, st, bp = _canonical_arrays(segments)
+        if times.size == 0:
+            return np.zeros(0, dtype=np.float64)
+        idx = np.clip(
+            np.searchsorted(st, times + 1e-12, side="right") - 1,
+            0,
+            len(sb) - 1,
+        )
+        beats = sb[idx] + np.maximum(0.0, times - st[idx]) * (bp[idx] / 60.0)
+        has_next = idx + 1 < len(sb)
+        next_sb = np.where(has_next, sb[np.minimum(idx + 1, len(sb) - 1)], np.inf)
+        return np.minimum(beats, next_sb)
+    if times.size == 0:
+        return np.zeros(0, dtype=np.float64)
+    return np.array(
+        [time_to_beat(float(time), offset_sec, segments) for time in times],
+        dtype=np.float64,
+    )
+
+
 def bpm_at_beat(
     beat: float,
-    segments: Sequence[prep_models.BpmSegment],
+    segments: TimingLadder,
 ) -> float:
     """Return the BPM in force at ``beat``.
 
@@ -204,7 +281,7 @@ def slot_index(fractional_beat: float, n_slots: int = constants.N_SLOTS) -> int:
 def times_to_slot_matrix(
     times_sec: np.ndarray,
     offset_sec: float,
-    segments: Sequence[prep_models.BpmSegment],
+    segments: TimingLadder,
     *,
     n_slots: int = constants.N_SLOTS,
 ) -> np.ndarray:
@@ -217,7 +294,7 @@ def times_to_slot_matrix(
     Args:
         times_sec: Onset times in seconds.
         offset_sec: Simfile ``#OFFSET``.
-        segments: BPM ladder.
+        segments: BPM or canonical timing ladder.
         n_slots: Slots per beat.
 
     Returns:
@@ -229,10 +306,7 @@ def times_to_slot_matrix(
     times = np.asarray(times_sec, dtype=np.float64).reshape(-1)
     if times.size == 0:
         raise ValueError("times_sec must contain at least one onset")
-    beats = np.array(
-        [time_to_beat(float(time), offset_sec, segments) for time in times],
-        dtype=np.float64,
-    )
+    beats = times_to_beats_array(times, offset_sec, segments)
     last_beat = int(np.floor(float(np.max(beats)) + 1e-9))
     n_beats = last_beat + 1
     slots = np.zeros((n_beats, n_slots), dtype=np.float32)
@@ -249,7 +323,7 @@ def times_to_slot_matrix(
 def event_times_to_slot_matrix(
     times_sec: np.ndarray,
     offset_sec: float,
-    segments: Sequence[prep_models.BpmSegment],
+    segments: TimingLadder,
     *,
     n_beats: int,
     n_slots: int = constants.N_SLOTS,
@@ -263,7 +337,7 @@ def event_times_to_slot_matrix(
     Args:
         times_sec: Event times in seconds (possibly empty).
         offset_sec: Simfile ``#OFFSET``.
-        segments: BPM ladder.
+        segments: BPM or canonical timing ladder.
         n_beats: Target integer beat count for the enclosing chart.
         n_slots: Slots per beat.
 
@@ -275,19 +349,19 @@ def event_times_to_slot_matrix(
     times = np.asarray(times_sec, dtype=np.float64).reshape(-1)
     if beats_count == 0 or times.size == 0:
         return grid
-    for time in times:
-        beat = time_to_beat(float(time), offset_sec, segments)
-        beat_idx = int(np.floor(beat + 1e-9))
+    beats = times_to_beats_array(times, offset_sec, segments)
+    for beat in beats:
+        beat_idx = int(np.floor(float(beat) + 1e-9))
         if beat_idx < 0 or beat_idx >= beats_count:
             continue
-        grid[beat_idx, slot_index(beat, n_slots=n_slots)] = 1.0
+        grid[beat_idx, slot_index(float(beat), n_slots=n_slots)] = 1.0
     return grid
 
 
 def occupied_center_times(
     matrix: np.ndarray,
     offset_sec: float,
-    segments: Sequence[prep_models.BpmSegment],
+    segments: TimingLadder,
     *,
     threshold: float = 0.5,
 ) -> np.ndarray:
@@ -296,7 +370,7 @@ def occupied_center_times(
     Args:
         matrix: Occupancy or probabilities ``(n_beats, n_slots)``.
         offset_sec: Simfile ``#OFFSET``.
-        segments: BPM ladder.
+        segments: BPM or canonical timing ladder.
         threshold: Cells at or above this value are occupied.
 
     Returns:
@@ -309,19 +383,27 @@ def occupied_center_times(
     if grid.ndim != 2 or grid.shape[1] < 1:
         raise ValueError(f"matrix must be (n_beats, n_slots), got {grid.shape}")
     n_slots = int(grid.shape[1])
-    times: list[float] = []
-    for beat_idx, slot in np.argwhere(grid >= float(threshold)):
-        beat = float(beat_idx) + (float(slot) + 0.5) / float(n_slots)
-        times.append(beat_to_time_sec(beat, offset_sec, segments))
-    if not times:
+    coords = np.argwhere(grid >= float(threshold))
+    if coords.size == 0:
         return np.zeros(0, dtype=np.float64)
+    beats = coords[:, 0].astype(np.float64) + (
+        coords[:, 1].astype(np.float64) + 0.5
+    ) / float(n_slots)
+    if _is_canonical_timing(segments):
+        sb, st, bp = _canonical_arrays(segments)
+        idx = np.clip(
+            np.searchsorted(sb, beats + 1e-12, side="right") - 1, 0, len(sb) - 1
+        )
+        times_arr = st[idx] + (beats - sb[idx]) * (60.0 / bp[idx])
+        return np.sort(times_arr)
+    times = [beat_to_time_sec(float(beat), offset_sec, segments) for beat in beats]
     return np.sort(np.asarray(times, dtype=np.float64))
 
 
 def beat_times_sec(
     n_beats: int,
     offset_sec: float,
-    segments: Sequence[prep_models.BpmSegment],
+    segments: TimingLadder,
 ) -> np.ndarray:
     """Return start times for integer beats ``0 .. n_beats`` (inclusive end).
 
@@ -331,7 +413,7 @@ def beat_times_sec(
     Args:
         n_beats: Number of labeled integer beats.
         offset_sec: Simfile ``#OFFSET``.
-        segments: BPM ladder.
+        segments: BPM or canonical timing ladder.
 
     Returns:
         Float64 times of length ``n_beats + 1``.
@@ -341,6 +423,13 @@ def beat_times_sec(
     """
     if n_beats < 1:
         raise ValueError(f"n_beats must be at least 1, got {n_beats}")
+    if _is_canonical_timing(segments):
+        sb, st, bp = _canonical_arrays(segments)
+        beats = np.arange(n_beats + 1, dtype=np.float64)
+        idx = np.clip(
+            np.searchsorted(sb, beats + 1e-12, side="right") - 1, 0, len(sb) - 1
+        )
+        return st[idx] + (beats - sb[idx]) * (60.0 / bp[idx])
     return np.array(
         [
             beat_to_time_sec(float(beat), offset_sec, segments)
@@ -353,7 +442,7 @@ def beat_times_sec(
 def stream_features(
     n_beats: int,
     meter: int,
-    segments: Sequence[prep_models.BpmSegment],
+    segments: TimingLadder,
 ) -> np.ndarray:
     """Per-beat ``[meter, bpm]`` stream features.
 

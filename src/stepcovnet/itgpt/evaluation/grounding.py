@@ -157,14 +157,15 @@ def evaluate_audio_grounding(
         tm_matched = 0
         for chart, pred_slots in zip(charts, kind_preds, strict=True):
             ref_times = np.asarray(chart.gt_times_sec, dtype=np.float64)
+            timing = chart.effective_timing_segments
             pred_times = (
                 ddcl_slots.occupied_center_times(
                     pred_slots,
                     chart.offset_sec,
-                    chart.bpm_segments,
+                    timing,
                     threshold=threshold,
                 )
-                if chart.bpm_segments
+                if timing
                 else np.empty((0,), dtype=np.float64)
             )
             counts = peak_pick.match_onsets(

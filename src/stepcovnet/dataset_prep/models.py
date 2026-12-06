@@ -26,6 +26,21 @@ class BpmSegment(_DictSerializableMixin):
 
 
 @dataclasses.dataclass
+class TimingSegment(_DictSerializableMixin):
+    """Monotonic positive-BPM canonical segment after collapsing warps and stops.
+
+    Attributes:
+        start_beat: Canonical beat position where this segment starts.
+        start_time_sec: Audio timestamp in seconds where ``start_beat`` begins.
+        bpm: Positive beats per minute for ``[start_beat, next_start_beat)``.
+    """
+
+    start_beat: float
+    start_time_sec: float
+    bpm: float
+
+
+@dataclasses.dataclass
 class SimfileMetadata(_DictSerializableMixin):
     """Song-level tags shared across charts in a pack.
 
@@ -48,20 +63,25 @@ class SimfileMetadata(_DictSerializableMixin):
     initial_bpm: float
     bpm_segments: list[BpmSegment]
     selectable: bool
+    timing_segments: list[TimingSegment] = dataclasses.field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict):
-        """Parse metadata including nested BPM segments.
+        """Parse metadata including nested BPM and canonical timing segments.
 
         Args:
             data: Serialized metadata block from ``.chart.json``.
 
         Returns:
-            Parsed song-level metadata with nested BPM segments.
+            Parsed song-level metadata with nested timing segments.
         """
         segments = [BpmSegment.from_dict(item) for item in data.get("bpm_segments", [])]
+        canonical = [
+            TimingSegment.from_dict(item) for item in data.get("timing_segments", [])
+        ]
         payload = dict(data)
         payload["bpm_segments"] = segments
+        payload["timing_segments"] = canonical
         return cls(**payload)
 
 
@@ -103,10 +123,11 @@ class ParsedChart(_DictSerializableMixin):
     times_sec: list[float]
     arrow_rows: list[str]
     column_codes: list[int]
+    timing_segments: list[TimingSegment] = dataclasses.field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict):
-        """Parse chart including nested summary.
+        """Parse chart including nested summary and optional split timing segments.
 
         Args:
             data: Serialized chart block from ``.chart.json``.
@@ -116,7 +137,24 @@ class ParsedChart(_DictSerializableMixin):
         """
         payload = dict(data)
         payload["summary"] = ChartSummary.from_dict(data["summary"])
+        payload["timing_segments"] = [
+            TimingSegment.from_dict(item) for item in data.get("timing_segments", [])
+        ]
         return cls(**payload)
+
+
+def resolve_timing_segments(
+    metadata: SimfileMetadata,
+    chart: ParsedChart | None = None,
+) -> tuple[TimingSegment | BpmSegment, ...]:
+    """Return canonical timing segments when present, else legacy ``bpm_segments``."""
+    chart_segs = getattr(chart, "timing_segments", None) if chart is not None else None
+    if isinstance(chart_segs, (list, tuple)) and chart_segs:
+        return tuple(chart_segs)
+    meta_segs = getattr(metadata, "timing_segments", None)
+    if isinstance(meta_segs, (list, tuple)) and meta_segs:
+        return tuple(meta_segs)
+    return tuple(metadata.bpm_segments)
 
 
 @dataclasses.dataclass

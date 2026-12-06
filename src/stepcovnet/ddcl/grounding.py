@@ -208,7 +208,7 @@ def grounding_report_from_predictions(
     if not charts:
         raise ValueError("charts must be non-empty")
     for chart in charts:
-        if not chart.bpm_segments:
+        if not chart.effective_timing_segments:
             raise ValueError(f"missing BPM segments for {chart.song_key}")
     for kind in CORRUPTION_KINDS:
         preds = predictions_by_corruption.get(kind)

@@ -14,6 +14,7 @@ from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddc import features as ddc_features
+from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.selection import config, constants, hold_state
 from stepcovnet.selection.datasets.audio import _SongAudioCache
 from stepcovnet.selection.datasets.chart import SelectionChart
@@ -79,17 +80,18 @@ def _filter_index_entries(
 def _compute_chart_beats(
     times_sec: np.ndarray,
     offset_sec: float,
-    bpm_segments: Sequence[prep_models.BpmSegment],
+    bpm_segments: Sequence[prep_models.BpmSegment | prep_models.TimingSegment],
 ) -> np.ndarray:
     """Convert sorted step timestamps to beat positions using SM timing.
 
     Vectorized equivalent of :func:`stepcovnet.ddcl.slots.time_to_beat` over
-    all chart steps.
+    all chart steps, supporting both legacy ``BpmSegment`` and canonical
+    ``TimingSegment`` ladders.
 
     Args:
         times_sec: 1D step timestamps in seconds.
         offset_sec: Simfile ``#OFFSET``.
-        bpm_segments: Non-empty ``#BPMS`` ladder.
+        bpm_segments: Non-empty ``#BPMS`` or canonical timing ladder.
 
     Returns:
         Float64 array of beat positions ``(N,)``.
@@ -101,6 +103,8 @@ def _compute_chart_beats(
         return np.zeros(0, dtype=np.float64)
     if not bpm_segments:
         raise ValueError("bpm_segments must be non-empty")
+    if isinstance(bpm_segments[0], prep_models.TimingSegment):
+        return ddcl_slots.times_to_beats_array(times_sec, offset_sec, bpm_segments)
 
     ordered = tuple(sorted(bpm_segments, key=lambda item: item.start_beat))
     cursor = 0.0
@@ -300,7 +304,7 @@ def load_selection_split(
         if codes.size == 0:
             continue
 
-        bpm_segments = tuple(pack.metadata.bpm_segments)
+        bpm_segments = prep_models.resolve_timing_segments(pack.metadata, parsed_chart)
         if not bpm_segments:
             bpm_segments = (
                 prep_models.BpmSegment(
