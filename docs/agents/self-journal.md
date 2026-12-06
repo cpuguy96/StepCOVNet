@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-08](journal/2026-12-06/JRN-20261206-08.md) | 2026-12-06 04:04:50 | mistake | Refactor `src/` module boundaries first so `tests/` follow and mirror them |
 | [JRN-20261206-07](journal/2026-12-06/JRN-20261206-07.md) | 2026-12-06 03:04:55 | convention | Escalate skill/rule eval difficulty and variety on every iteration to prevent regressions |
 | [JRN-20261206-06](journal/2026-12-06/JRN-20261206-06.md) | 2026-12-06 02:59:09 | mistake | Switch file-size guard to soft hints with reduction playbook and enforce 100% RED→GREEN skill/rule evals |
 | [JRN-20261206-05](journal/2026-12-06/JRN-20261206-05.md) | 2026-12-06 02:49:07 | convention | Enforce right-sized Python modules via downward-only file-size ratchet |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261204-04](journal/2026-12-04/JRN-20261204-04.md) | 2026-12-04 15:18:46 | skill-gap | Enforce cross-stage accelerator hot-path parity, Stage-2 TPU clip+eager-opt fix, and `[PERF WARNING]` perf-audit gate |
 | [JRN-20261204-03](journal/2026-12-04/JRN-20261204-03.md) | 2026-12-04 12:32:01 | skill-gap | Gate autoresearch on full-corpus timestamp-matched E2E raw-audio outlier audits (`45v + 49v`) |
 | [JRN-20261204-02](journal/2026-12-04/JRN-20261204-02.md) | 2026-12-04 11:40:15 | fix | Surface CI durations, slow local tests, and green-run action warnings; upgrade workflow actions to Node 24 |
-| [JRN-20261204-01](journal/2026-12-04/JRN-20261204-01.md) | 2026-12-04 00:12:10 | fix | Gate live audit_agent_brain in CI, tighten hot-log cap to 25 KB, and block inline/flat log drift |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

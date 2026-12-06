@@ -34,13 +34,13 @@ Place **all imports at top of file** (no imports inside functions/methods in `sr
 
 ## Docstrings
 
-Google style (`"""Summary."""`, blank line before sections, trailing colons, consistent hanging indent, double backticks for identifiers `` `name_map.json` ``, consistent imperative or descriptive mood per file).
+Google style (`"""Summary."""`, blank line before sections, trailing colons, consistent hanging indent, double backticks for identifiers `` `name_map.json` ``, consistent mood per file).
 
 - **Classes (outside `tests/`):** Summary line + **Attributes** for public attrs (and every field on dataclasses/configs). Excludes `unittest.TestCase`.
 - **Functions & methods (including `_private`, except `main()`):**
   - **Summary:** Always required (1 line).
   - **Args:** When not obvious from name + type hints; if present, list **every** parameter.
-  - **Returns:** Only when return semantics are not covered by a summary starting with `Return(s)`/`Yield(s)`. Never add `Returns` on `-> None` functions, and never duplicate a sufficient `Returns…` summary.
+  - **Returns:** Only when return semantics are not covered by a summary starting with `Return(s)`/`Yield(s)`. Omit on `-> None` or sufficient `Returns…` summaries.
   - **Yields:** Generators/async generators — document `yield`ed item.
   - **Raises:** Caller/maintainer-relevant exceptions when function can raise.
   - **`@property`:** Summary only (attribute-style, not `Returns the …`).
@@ -48,7 +48,7 @@ Google style (`"""Summary."""`, blank line before sections, trailing colons, con
 ## File size & modularity
 
 - **Soft hints (non-blocking):** Aim for **200–450 lines** per cohesive module; treat **600 lines** (`src/`, `scripts/`, root `*.py`) and **800 lines** (`tests/`) as soft hints (`python scripts/audit_file_sizes.py --changed` in `pre_submit.py --fast`; `--report` for backlog) — never hard-block CI or split one cohesive unit artificially.
-- **How to reduce large files:** (1) prune dead code/duplication first; (2) split by responsibility along cohesion boundaries (extract leaf `config`/`types`/`constants` to avoid circular imports, plus core logic, I/O, eval, CLI); (3) convert mega-modules incrementally into packages (`foo.py` → `foo/__init__.py` re-exporting public API + submodules); (4) hoist core logic out of fat `scripts/*.py` into `src/stepcovnet/` (thin CLI wrappers); (5) split mega-tests into `tests/<pkg>/<topic>_test.py` with shared fixtures.
+- **How to reduce large files:** (1) prune dead code/duplication first; (2) split by responsibility along cohesion boundaries (extract leaf `config`/`types`/`constants` to avoid circular imports, plus core logic, I/O, eval, CLI); (3) convert mega-modules incrementally into packages (`foo.py` → `foo/__init__.py` re-exporting public API + submodules); (4) hoist core logic out of fat `scripts/*.py` into `src/stepcovnet/` (thin CLI wrappers); (5) refactor `src/` first so tests mirror the resulting `src/` modules (`tests/<pkg>/<topic>_test.py` + shared fixtures) — never split mega-tests ahead of `src/` into ad-hoc PR buckets (pick a clean `src/` monolith if another has active WIP).
 
 ## Engineering & perf parity checks
 

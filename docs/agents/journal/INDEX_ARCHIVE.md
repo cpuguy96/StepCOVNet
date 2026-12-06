@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **92** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **93** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261204-01](2026-12-04/JRN-20261204-01.md) | 2026-12-04 00:12:10 | fix | Gate live audit_agent_brain in CI, tighten hot-log cap to 25 KB, and block inline/flat log drift |
 | [JRN-20261203-07](2026-12-03/JRN-20261203-07.md) | 2026-12-03 18:24:55 | convention | Generalize accelerator routing by workload properties & `audit_train_log_perf` feedback |
 | [JRN-20261203-06](2026-12-03/JRN-20261203-06.md) | 2026-12-03 17:08:15 | fix | Automate swarm token-burn auditing (`scripts/audit_swarm_burn.py`) & context-rotation RSI |
 | [JRN-20261203-05](2026-12-03/JRN-20261203-05.md) | 2026-12-03 12:54:15 | convention | Codify swarm coordination efficiency controls and proactive RSI auto-fixing |
