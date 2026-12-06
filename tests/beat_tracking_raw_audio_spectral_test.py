@@ -10,11 +10,11 @@ from unittest import mock
 import librosa
 import numpy as np
 
-from scripts import eval_raw_audio_onset
 from stepcovnet import (
     beat_tracking,
     constants,
 )
+from stepcovnet.beat_tracking import raw_audio_eval_cli as eval_raw_audio_onset
 from stepcovnet.ddcl import spectral48
 from stepcovnet.itgpt import arch_families as itgpt_arch_families
 

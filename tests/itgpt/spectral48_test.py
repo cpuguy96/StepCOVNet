@@ -10,9 +10,11 @@ import pytest
 import soundfile as sf
 import torch
 
-from scripts import extract_beat_sync_48slot_features
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
+from stepcovnet.dataset_prep import (
+    spectral48_extract_cli as extract_beat_sync_48slot_features,
+)
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import spectral48

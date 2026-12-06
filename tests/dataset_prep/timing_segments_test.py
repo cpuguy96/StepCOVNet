@@ -8,10 +8,8 @@ import unittest
 
 import numpy as np
 
-from scripts import (
-    backfill_timing_segments,
-    extract_beat_sync_48slot_features,
-    extract_transient_features,
+from stepcovnet.dataset_prep import (
+    backfill_timing_cli as backfill_timing_segments,
 )
 from stepcovnet.dataset_prep import (
     constants as prep_constants,
@@ -24,6 +22,12 @@ from stepcovnet.dataset_prep import (
     simfile_adapter,
     timing_engine,
     training_index,
+)
+from stepcovnet.dataset_prep import (
+    spectral48_extract_cli as extract_beat_sync_48slot_features,
+)
+from stepcovnet.dataset_prep import (
+    transient_extract_cli as extract_transient_features,
 )
 from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.e2e_eval import dataset as e2e_dataset

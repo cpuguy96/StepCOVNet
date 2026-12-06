@@ -6,8 +6,8 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from scripts import eval_e2e_charts
 from stepcovnet import beat_tracking, e2e_eval, generator
+from stepcovnet.e2e_eval import cli as eval_e2e_charts
 from tests import e2e_eval_test
 
 

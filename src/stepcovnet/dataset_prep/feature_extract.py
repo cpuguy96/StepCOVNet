@@ -19,6 +19,7 @@ __all__ = [
     "DEFAULT_AUDIO_EXTENSIONS",
     "find_sibling_audio",
     "load_parsed_chart_json",
+    "parse_excluded_ids",
     "save_npy_atomic",
 ]
 
@@ -93,3 +94,21 @@ def find_sibling_audio(
         if matches:
             return matches[0]
     return None
+
+
+def parse_excluded_ids(raw_values: Sequence[str] | None) -> set[str]:
+    """Parse space- and comma-separated normalized ID exclusions.
+
+    Args:
+        raw_values: Sequence of exclusion flag values or ``None``.
+
+    Returns:
+        Set of non-empty stripped identifier strings.
+    """
+    excluded: set[str] = set()
+    for item in raw_values or []:
+        for part in str(item).split(","):
+            slug = part.strip()
+            if slug:
+                excluded.add(slug)
+    return excluded

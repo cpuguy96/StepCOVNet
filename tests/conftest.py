@@ -128,11 +128,11 @@ def pytest_collection_modifyitems(
     )
 
 
-# Several tests import a module under scripts/ to exercise its helpers. Those
-# scripts call wsl_gpu.bootstrap_gpu_script at import time, which re-execs the
-# interpreter inside WSL and raises SystemExit, aborting collection on any
-# machine where WSL is available. Tests only cover CPU code paths.
+# Several tests import CLI modules or scripts that call wsl_gpu.bootstrap_gpu_script,
+# which re-execs the interpreter inside WSL (raising SystemExit or calling
+# os.execvp) when run outside wsl_gpu_env.sh. Tests only cover CPU code paths.
 os.environ.setdefault("STEPCOVNET_NO_WSL", "1")
+os.environ.setdefault("STEPCOVNET_WSL_GPU_ENV", "1")
 
 with contextlib.suppress(ImportError, RuntimeError):
     import torch

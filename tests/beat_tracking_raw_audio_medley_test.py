@@ -9,12 +9,12 @@ from unittest import mock
 import librosa
 import numpy as np
 
-from scripts import eval_raw_audio_onset
 from stepcovnet import (
     beat_tracking,
     constants,
     generator,
 )
+from stepcovnet.beat_tracking import raw_audio_eval_cli as eval_raw_audio_onset
 from stepcovnet.dataset_prep import simfile_parser
 from stepcovnet.generator import cli as generate_script
 from stepcovnet.generator import ui_app as generate_ui_script
