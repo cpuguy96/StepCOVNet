@@ -340,7 +340,7 @@ def run_train_epoch(
                     "mask",
                     "beat_mask",
                     "transient",
-                    "beat_this_act",
+                    "beat_act",
                     "song_progress",
                 ):
                     if key in inputs:

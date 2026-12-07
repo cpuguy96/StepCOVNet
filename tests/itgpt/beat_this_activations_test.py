@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pathlib
 import random
 import tempfile
@@ -10,8 +11,12 @@ import numpy as np
 import torch
 
 from stepcovnet import beat_this_extract_cli, beat_this_model, runtime, slot48_eval
+from stepcovnet.dataset_prep import constants as prep_constants
+from stepcovnet.dataset_prep import models as prep_models
+from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config as ddcl_config
 from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import dataset_charts
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import features as ddcl_features
 from stepcovnet.itgpt import config, constants, datasets, models, trainers
@@ -380,3 +385,137 @@ class BeatThisActivationsTest(unittest.TestCase):
             out_b_ch1 = beat_model.forward_logits(perturbed_ch1)
         torch.testing.assert_close(out_b_ch1, out_b_ref, atol=1e-6, rtol=1e-6)
         self.assertGreater(float((out_b_ch0 - out_b_ref).abs().max().item()), 1e-3)
+
+    def test_shared_beat_activations_cached_once_per_song_in_lazy_dual_ssl(
+        self,
+    ) -> None:
+        """Verify .beat_this_act.npy loads once per song and stays in RAM across batches."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            song_dir = root / "pack" / "song_a"
+            song_dir.mkdir(parents=True)
+            bpm = 120.0
+            beat_sec = 60.0 / bpm
+            n_beats = 4
+            audio_path = song_dir / "audio.wav"
+            audio_path.write_bytes(b"RIFF")
+            n_frames_src = int((n_beats + 1) * beat_sec * 100) + 5
+            np.save(
+                audio_path.with_suffix(".mert.npy"),
+                np.ones((n_frames_src, 4), dtype=np.float16),
+            )
+            np.save(
+                audio_path.with_suffix(".muq.npy"),
+                np.ones((n_frames_src, 4), dtype=np.float16),
+            )
+            np.save(
+                audio_path.with_suffix(".beat_this_act.npy"),
+                np.full((200, 2), 0.4, dtype=np.float32),
+            )
+            times = [0.0, 0.5 * beat_sec, 1.0 * beat_sec, 3.0 * beat_sec]
+            arrow_rows = ["1000", "0100", "0010", "0001"]
+            parsed_charts = [
+                prep_models.ParsedChart(
+                    summary=prep_models.ChartSummary(
+                        stepstype="dance-single",
+                        difficulty=diff,
+                        difficulty_kind="standard",
+                        meter=meter,
+                        chart_name="",
+                        credit="test",
+                        num_steps=len(times),
+                    ),
+                    times_sec=times,
+                    arrow_rows=arrow_rows,
+                    column_codes=[64] * len(times),
+                )
+                for diff, meter in (("easy", 4), ("hard", 8))
+            ]
+            pack = prep_models.ParsedSongPack(
+                schema_version=prep_constants.SCHEMA_VERSION,
+                normalized_bundle="pack",
+                normalized_id="song_a",
+                source_pack_relpath="pack",
+                source_simfile="song_a.sm",
+                metadata=prep_models.SimfileMetadata(
+                    title="Song A",
+                    artist="Test",
+                    subtitle="",
+                    music_filename="audio.wav",
+                    offset_sec=0.0,
+                    initial_bpm=bpm,
+                    bpm_segments=[prep_models.BpmSegment(start_beat=0.0, bpm=bpm)],
+                    selectable=True,
+                ),
+                charts=parsed_charts,
+                default_chart_index=0,
+                available_charts=[],
+                audio_filename="audio.wav",
+                audio_source="music_tag",
+                audio_resolved_relpath="pack/song_a/audio.wav",
+                warnings=[],
+            )
+            (song_dir / "song_a.chart.json").write_text(
+                json.dumps(pack.as_dict()), encoding="utf-8"
+            )
+            entries = [
+                training_index.TrainingIndexEntry(
+                    split=training_index.SPLIT_TRAIN,
+                    normalized_bundle="pack",
+                    normalized_id="song_a",
+                    chart_index=c_idx,
+                    output_relpath="pack/song_a",
+                    difficulty=c_blk.summary.difficulty,
+                    meter=c_blk.summary.meter,
+                    num_steps=c_blk.summary.num_steps,
+                    audio_relpath="pack/song_a/audio.wav",
+                    chart_relpath="pack/song_a/song_a.chart.json",
+                )
+                for c_idx, c_blk in enumerate(parsed_charts)
+            ]
+            idx_path = root / "training_index.json"
+            training_index.save_training_index(
+                training_index.TrainingIndex(
+                    schema_version=prep_constants.SCHEMA_VERSION,
+                    output_dir=str(root),
+                    split_policy=training_index.SPLIT_POLICY_STRATIFIED_SONG_V1,
+                    split_seed=42,
+                    val_fraction=0.1,
+                    created_at="2026-12-07T00:00:00Z",
+                    counts=training_index.counts_from_entries(entries),
+                    entries=entries,
+                ),
+                idx_path,
+            )
+            cfg = config.ItgptDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                max_beats=constants.CHUNK_ALIGN,
+                audio_feature_type="mert",
+                n_frames_per_beat=48,
+                mert_cache_suffix=".mert.npy",
+                secondary_mert_cache_suffix=".muq.npy",
+                lazy_mert_cache_size=4,
+                mert_cache_dtype=ddcl_constants.MERT_CACHE_DTYPE_FLOAT16,
+                use_beat_this_activations=True,
+            )
+            with mock.patch.object(
+                dataset_charts.features,
+                "load_beat_this_activations",
+                wraps=dataset_charts.features.load_beat_this_activations,
+            ) as mock_load_act:
+                charts = datasets.load_split_charts(cfg, "train")
+                self.assertEqual(mock_load_act.call_count, 1)
+                self.assertEqual(len(charts), 2)
+                assert charts[0].beat_activations is not None
+                assert charts[1].beat_activations is not None
+                self.assertFalse(charts[0].beat_activations.flags.writeable)
+                inputs, _, _ = datasets.pack_charts_tensors(
+                    charts, max_beats=constants.CHUNK_ALIGN
+                )
+                self.assertIn("beat_act", inputs)
+                self.assertEqual(
+                    tuple(inputs["beat_act"].shape),
+                    (2, constants.CHUNK_ALIGN, 48, 2),
+                )
+                self.assertEqual(mock_load_act.call_count, 1)

@@ -470,28 +470,28 @@ def resolve_train_pin_memory(
 ) -> bool:
     """Return whether DataLoader should pin CPU host tensors on CUDA.
 
-    Variable-length ``48f`` Dual-SSL batches cause PyTorch's
-    ``CachingHostAllocator`` to retain multi-GiB non-reclaimable pinned buffers
-    across padded buckets while adding a synchronous CPU memcpy per step.
-    Disable ``pin_memory`` when lazy MERT caching runs on constrained-RAM
-    (``<= 20 GiB``) CUDA hosts so Linux keeps free RAM for file page cache.
+    Variable-length ``48f`` / Dual-SSL lazy batches run with ``num_workers=0``
+    inside a single Python prefetcher thread, where ``pin_memory=True`` forces
+    PyTorch's ``CachingHostAllocator`` to retain multi-GiB non-reclaimable
+    pinned buffers across padded buckets while adding a synchronous CPU memcpy
+    per step (causing severe CPU data stalls even on 52+ GiB high-mem CUDA
+    hosts). Disable ``pin_memory`` whenever lazy MERT caching is active on
+    CUDA.
 
     Args:
         device: Target PyTorch device.
         lazy_mert_cache_size: Configured lazy MERT cache size (``0`` disables).
-        ram_gib: Optional host RAM override in GiB.
+        ram_gib: Deprecated optional host RAM override kept for API
+            compatibility.
 
     Returns:
-        ``True`` on CUDA unless lazy MERT caching is active on a constrained
-        host (``<= 20 GiB``).
+        ``True`` on CUDA when lazy MERT caching is disabled; ``False``
+        otherwise.
     """
+    del ram_gib
     if device.type != "cuda":
         return False
-    if int(lazy_mert_cache_size) > 0:
-        eff_ram = runtime.get_system_ram_gib() if ram_gib is None else ram_gib
-        if eff_ram is not None and eff_ram <= ddcl_datasets.CONSTRAINED_RAM_GIB:
-            return False
-    return True
+    return int(lazy_mert_cache_size) <= 0
 
 
 def resolve_song_locality_window(

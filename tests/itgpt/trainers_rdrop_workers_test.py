@@ -682,18 +682,29 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
                 mock_loader.call_args_list[1].kwargs["song_locality_songs"], 1
             )
 
-    def test_resolve_train_pin_memory_disables_on_constrained_lazy_cuda(self) -> None:
+    def test_resolve_train_pin_memory_disables_for_lazy_cuda_all_ram_tiers(
+        self,
+    ) -> None:
         self.assertFalse(
             trainers.resolve_train_pin_memory(torch.device("cpu"), 16, ram_gib=64.0)
         )
         self.assertFalse(
+            trainers.resolve_train_pin_memory(torch.device("cpu"), 0, ram_gib=64.0)
+        )
+        self.assertFalse(
             trainers.resolve_train_pin_memory(torch.device("cuda"), 16, ram_gib=12.7)
+        )
+        self.assertFalse(
+            trainers.resolve_train_pin_memory(torch.device("cuda"), 16, ram_gib=48.0)
+        )
+        self.assertFalse(
+            trainers.resolve_train_pin_memory(torch.device("cuda"), 16, ram_gib=52.2)
         )
         self.assertTrue(
             trainers.resolve_train_pin_memory(torch.device("cuda"), 0, ram_gib=12.7)
         )
         self.assertTrue(
-            trainers.resolve_train_pin_memory(torch.device("cuda"), 16, ram_gib=48.0)
+            trainers.resolve_train_pin_memory(torch.device("cuda"), 0, ram_gib=52.2)
         )
 
         chart = _synthetic_chart()
