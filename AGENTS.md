@@ -19,6 +19,7 @@ Open **one** relevant doc or skill below per task. Do not load multiple index fi
 | **Continuous RSI & self-improvement (all tasks)** | [continuous-rsi.md](.agents/rules/continuous-rsi.md) · [agent-maintenance](.agents/skills/agent-maintenance/SKILL.md) |
 | **Research doc schemas** | [docs-and-research.md](.agents/rules/docs-and-research.md) |
 | **Steering correction / brain audit / evals** | [steering-capture.md](.agents/rules/steering-capture.md) · [agent-maintenance](.agents/skills/agent-maintenance/SKILL.md) · `scripts/audit_agent_brain.py` · `scripts/eval_agent_setup.py` |
+| **Swarm model tiering (Orchestrator)** | [swarm-models.md](.agents/rules/swarm-models.md) |
 
 - **North star:** [PIPELINE_ARCHITECTURE.md](docs/research/PIPELINE_ARCHITECTURE.md)
 - **Pre-submit gate (CI mirror):** `python pre_submit.py --fast` (quick static checks) · `python pre_submit.py --skip-install` (full suite; see [pre-submit.yml](.github/workflows/pre-submit.yml))

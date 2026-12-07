@@ -44,6 +44,11 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-19](journal/2026-12-06/JRN-20261206-19.md) | 2026-12-06 22:15:38 | convention | Enforce TPU `V5E1`-only policy and mechanically disable `V6E1` |
+| [JRN-20261206-18](journal/2026-12-06/JRN-20261206-18.md) | 2026-12-06 22:15:38 | mistake | Mandate pre-GREEN cold-start contradiction and adjacent-role audit in `agent-maintenance` |
+| [JRN-20261206-17](journal/2026-12-06/JRN-20261206-17.md) | 2026-12-06 22:05:27 | mistake | Codify Turn-1 vs. On-Demand swarm startup schedule including immediate perf agents |
+| [JRN-20261206-16](journal/2026-12-06/JRN-20261206-16.md) | 2026-12-06 21:47:24 | convention | Enforce proactive `perf-watch` and `coder-perf` performance agents in swarm setup and tiering |
+| [JRN-20261206-15](journal/2026-12-06/JRN-20261206-15.md) | 2026-12-06 21:41:06 | convention | Pin Orchestrator coordinator to top model and assign role-based Hydrogen worker effort tiers |
 | [JRN-20261206-14](journal/2026-12-06/JRN-20261206-14.md) | 2026-12-06 15:43:50 | mistake | Parallelize directory and multi-file targeted pytest runs via xdist |
 | [JRN-20261206-13](journal/2026-12-06/JRN-20261206-13.md) | 2026-12-06 15:12:53 | mistake | Enforce pre-launch sibling audit, early wake-up, CUDA warm-path watchdog, and B=32 sweep batching |
 | [JRN-20261206-12](journal/2026-12-06/JRN-20261206-12.md) | 2026-12-06 12:42:40 | convention | Enforce corpus-wide data-integrity, skip-audit, and ETL roundtrip invariants |
@@ -59,9 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261206-02](journal/2026-12-06/JRN-20261206-02.md) | 2026-12-06 01:51:26 | mistake | Audit per-song E2E stage rates and fix WDDM VRAM spillover instead of rationalizing totals |
 | [JRN-20261206-01](journal/2026-12-06/JRN-20261206-01.md) | 2026-12-06 00:31:59 | mistake | Ban perf-denominator gaming on E2E `[PERF WARNING]`s and batch Stage-2 modes/seeds |
 | [JRN-20261205-12](journal/2026-12-05/JRN-20261205-12.md) | 2026-12-05 22:17:37 | mistake | Enforce atomic sliced commits in `git-and-ci` rule instead of bundling unrelated work |
-| [JRN-20261205-11](journal/2026-12-05/JRN-20261205-11.md) | 2026-12-05 21:59:39 | mistake | Ban hardcoded `EXP`/`NOTE`/`JRN` IDs in rules & skills (enforced in CI) |
-| [JRN-20261205-10](journal/2026-12-05/JRN-20261205-10.md) | 2026-12-05 18:30:04 | convention | Replace static-threshold complacency with dynamic performance ratchet |
-| [JRN-20261205-09](journal/2026-12-05/JRN-20261205-09.md) | 2026-12-05 18:07:40 | mistake | Enforce CI context-budget caps, tighten `continuous-rsi.md`, and split coordinator/worker playbooks |
-| [JRN-20261205-08](journal/2026-12-05/JRN-20261205-08.md) | 2026-12-05 17:56:23 | convention | Enforce continuous RSI and proactive self-improvement across all tasks (`always_on`) |
-| [JRN-20261205-07](journal/2026-12-05/JRN-20261205-07.md) | 2026-12-05 17:50:33 | mistake | Enforce first-build outer-loop RSI parity on new autoresearch profiles & eval harnesses |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

@@ -1,11 +1,16 @@
 # Agent self-journal archive
 
-Historical index of **103** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **108** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261205-11](2026-12-05/JRN-20261205-11.md) | 2026-12-05 21:59:39 | mistake | Ban hardcoded `EXP`/`NOTE`/`JRN` IDs in rules & skills (enforced in CI) |
+| [JRN-20261205-10](2026-12-05/JRN-20261205-10.md) | 2026-12-05 18:30:04 | convention | Replace static-threshold complacency with dynamic performance ratchet |
+| [JRN-20261205-09](2026-12-05/JRN-20261205-09.md) | 2026-12-05 18:07:40 | mistake | Enforce CI context-budget caps, tighten `continuous-rsi.md`, and split coordinator/worker playbooks |
+| [JRN-20261205-08](2026-12-05/JRN-20261205-08.md) | 2026-12-05 17:56:23 | convention | Enforce continuous RSI and proactive self-improvement across all tasks (`always_on`) |
+| [JRN-20261205-07](2026-12-05/JRN-20261205-07.md) | 2026-12-05 17:50:33 | mistake | Enforce first-build outer-loop RSI parity on new autoresearch profiles & eval harnesses |
 | [JRN-20261205-06](2026-12-05/JRN-20261205-06.md) | 2026-12-05 19:02:02 | mistake | Flag slow GPU inference & chart generation (>30s/song or >15 ms/step) instead of passively reporting ETA |
 | [JRN-20261205-05](2026-12-05/JRN-20261205-05.md) | 2026-12-05 17:49:08 | mistake | Flag >60s GPU-bound steady epochs, sweep sibling model families, and cut K4-GLA bottlenecks |
 | [JRN-20261205-04](2026-12-05/JRN-20261205-04.md) | 2026-12-05 17:14:32 | mistake | Fix missed automatic steering capture on terse pushback & Plan-Execute hand-offs |

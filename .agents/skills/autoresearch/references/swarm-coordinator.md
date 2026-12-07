@@ -9,18 +9,21 @@ Coordinator-only guide for multi-agent autoresearch (`/swarm`). Workers should r
 
 ## Dynamic bottleneck scaling & 3-way idea engine
 
-Keep 1:1 hardware lanes (`lane-l4`, `lane-t4`, `lane-tpu`, `lane-local`, `lane-a100`) isolated in `workspace:"share"` and spawn non-GPU helpers on demand (`kill` when idle):
+Keep 1:1 hardware lanes (`lane-l4`, `lane-t4`, `lane-tpu`, `lane-local`, `lane-a100`) isolated in `workspace:"share"`. Follow this **Turn-1 vs. On-Demand Startup Schedule** (never defer performance agents until a `Perf WARN`):
+
+- **Turn 1 (immediate at `T+0`):** Pin `coordinator` (`gemini-4-neon-high`) + `monitor` + all ready 1:1 hardware lanes (`lane-*`, `workspace:"share"`) + `analyst` + `researcher` + proactive performance pair (`coder-perf` in `workspace:"share"` targeting the #1 measured training/E2E roofline gap, and `perf-watch` in `workspace:"inherit"` for Ep 2–3 roofline & burn checks).
+- **On-demand (Wave 1 → N, `kill` when idle):** Feature `coder-*` (`workspace:"share"`, non-overlapping module leases once `analyst`/`researcher` return CPU-falsified bets) and selective `verifier` (`workspace:"inherit"` when the first Tier-C PR or Tier-2 E2E candidate is ready).
 
 - **`analyst` (read-only / CPU):** Error buckets, worst songs, quantified headroom (`score_stage1_run.py`, E2E reports).
 - **`researcher` (read-only / `search_web` + 30s CPU checks):** External-literature accuracy & silicon-performance moonshots — never invent Tier-C moonshots unilaterally while `researcher` is idle.
-- **`coder` (`workspace:"share"`):** Wave `N+1` Tier-C features/tests and RSI speedups with non-overlapping module leases.
-- **`perf-watch` (read-only):** Silent when healthy; alerts `@coordinator` only on Ep 2–3 / live anomalies (prefer in-launcher checks and retire if `avg_ctx > 100K`).
+- **`coder` / `coder-perf` (`workspace:"share"`):** Wave `N+1` Tier-C features/tests and proactive RSI/roofline hardware-ceiling speedups even when static checks print `Perf PASS`, with non-overlapping module leases.
+- **`perf-watch` (`workspace:"inherit"`, read-only):** Silent when healthy; alerts `@coordinator` only on Ep 2–3 / live anomalies (prefer in-launcher checks and retire if `avg_ctx > 100K`).
 
 ## Token-burn, context rotation & model tiering
 
 - **Parking & crisp messages:** `@coordinator` and all workers park with `mentions_only: true`. Keep board posts `<25` lines to 1 primary recipient. Maintain a 2-deep per-tier queue for rolling async dispatch without wave barriers.
 - **Audit & rotate bloat:** Run `python scripts/audit_swarm_burn.py --window_min 60` at wave boundaries. Rotate (`kill` after landing -> fresh `<name>-2`) stateless roles (`analyst`, `verifier`, `researcher`) or finished lanes whenever `avg_ctx > 150K` or wakeups hit `>100K` cold-TTL misses (never delete unlanded code or kill before Colab `stop`).
-- **Dynamic model tiering:** Inspect available tiers via `swarm(action="models")` and use `swarm(action="model")` while `waiting` (when user-authorized): light tier for `monitor*` / `lane-*` launchers; mid tier for routine `analyst` sweeps, CLI `verifier` checks, and boilerplate PRs; top/pro tier for `@coordinator`, `@researcher`, core `src/` `coder-*` work, and subtle PR audits (down-tier after audit).
+- **Dynamic model tiering:** Follow [swarm-models.md](../../../rules/swarm-models.md) for Orchestrator coordinator pinning (`gemini-4-neon-high`) and role-based Hydrogen effort tiers (`low`/`medium`/`high`) on `add` and `waiting` `model` switches.
 - **Flash worker brief contract:** When Pro `@coordinator` briefs a Flash/mid-tier worker, include 4 explicit fields: `(1) Read only: <1 file>` (+ `worker-protocol.md`), `(2) Lease / exact command`, `(3) Done when: <measurable check>`, and `(4) Escalate to @coordinator if: <stop triggers>` — never assign open-ended multi-hop exploration.
 - **Final VM check:** Verify `colab --auth=oauth2 sessions` (or `~/.local/bin/colab --auth=oauth2 sessions`) shows **0 active VMs** before ending the swarm.
 
