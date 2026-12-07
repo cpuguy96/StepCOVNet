@@ -262,6 +262,7 @@ class BaseStage1PlacementModel(nn.Module):
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         """Validate common placement arguments and build shared submodules.
 
@@ -275,14 +276,26 @@ class BaseStage1PlacementModel(nn.Module):
             )
         if (
             audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
-            and n_frames_per_beat != constants.CNN_FRAMES_OUT
+            and n_frames_per_beat not in (constants.CNN_FRAMES_OUT, constants.N_SLOTS)
         ):
             raise ValueError(
-                "MERT placement requires n_frames_per_beat == "
-                f"{constants.CNN_FRAMES_OUT}, got {n_frames_per_beat}"
+                "MERT placement requires n_frames_per_beat in "
+                f"{(constants.CNN_FRAMES_OUT, constants.N_SLOTS)}, got {n_frames_per_beat}"
             )
         if feature_dim < 1:
             raise ValueError(f"feature_dim must be positive, got {feature_dim}")
+        if int(secondary_feature_dim) < 0:
+            raise ValueError(
+                f"secondary_feature_dim must be >= 0, got {secondary_feature_dim}"
+            )
+        if int(secondary_feature_dim) > 0 and (
+            audio_feature_type != ddcl_constants.AUDIO_FEATURE_MERT
+            or int(secondary_feature_dim) >= int(feature_dim)
+        ):
+            raise ValueError(
+                "secondary_feature_dim > 0 requires audio_feature_type == 'mert' "
+                f"and secondary_feature_dim < feature_dim, got {secondary_feature_dim}, {feature_dim}"
+            )
         if n_mert_layers < 1:
             raise ValueError(f"n_mert_layers must be positive, got {n_mert_layers}")
         if mert_time_mask_max_frames < 0:
@@ -327,6 +340,12 @@ class BaseStage1PlacementModel(nn.Module):
         self.use_transient_stream = bool(use_transient_stream)
         self.use_acoustic_novelty = bool(use_acoustic_novelty)
         self.cond_dim = int(cond_dim)
+        self.secondary_feature_dim = int(secondary_feature_dim)
+        self.subbeat_frames_out = (
+            self.n_frames_per_beat
+            if self.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
+            else constants.CNN_FRAMES_OUT
+        )
 
         self.beat_cnn = None
         self.beat_mert = None
@@ -339,6 +358,7 @@ class BaseStage1PlacementModel(nn.Module):
                 mert_time_mask_max_frames=self.mert_time_mask_max_frames,
                 mert_channel_dropout=self.mert_channel_dropout,
                 mert_time_mask_preserve_downbeat=self.mert_time_mask_preserve_downbeat,
+                secondary_feature_dim=self.secondary_feature_dim,
             )
         else:
             self.beat_cnn = encoders.ItgptBeatCNNEncoder(sub_width, self.cnn_hidden)
@@ -548,6 +568,7 @@ class BaseStage1PlacementModel(nn.Module):
             )
             hidden = self.beat_cnn(conv_in)
 
+        sub_frames = int(hidden.shape[1])
         if self.beat_act_proj is not None and "beat_act" in inputs:
             raw_act = inputs["beat_act"]
             if raw_act.shape[-1] == ddcl_constants.BEAT_THIS_ACT_DIM:
@@ -557,7 +578,7 @@ class BaseStage1PlacementModel(nn.Module):
                     raw_act = raw_act[..., 1:2]
             beat_act = raw_act.reshape(
                 n_beat_rows,
-                constants.CNN_FRAMES_OUT,
+                sub_frames,
                 self.beat_act_proj.in_features,
             )
             hidden = hidden + self.beat_act_proj(beat_act.to(hidden.dtype))
@@ -569,7 +590,7 @@ class BaseStage1PlacementModel(nn.Module):
             )
             sub_flat = subbeat_ctx.reshape(
                 n_beat_rows,
-                constants.CNN_FRAMES_OUT,
+                sub_frames,
                 audio_context.SUBBEAT_CONTEXT_DIM,
             )
             hidden = hidden + self.sub_ctx_proj(sub_flat.to(hidden.dtype))
@@ -664,6 +685,8 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["beat_transition_head"] = self.beat_transition_head
         if self.use_global_song_style:
             cfg["use_global_song_style"] = self.use_global_song_style
+        if self.secondary_feature_dim > 0:
+            cfg["secondary_feature_dim"] = self.secondary_feature_dim
         return cfg
 
     def _add_song_progress(

@@ -51,6 +51,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
         use_global_song_style: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         """Validate U-Net dimensions and construct encoder/decoder layers."""
         if d_sub24 < 4 or d_sub6 < 4 or d_beat < 4 or d_beat % 2 != 0:
@@ -88,9 +89,12 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            secondary_feature_dim=secondary_feature_dim,
         )
 
-        # Encoder: T*24 -> T*6 -> T
+        sub_stride = self.subbeat_frames_out // 6
+        slots_per_frame = constants.N_SLOTS // self.subbeat_frames_out
+        # Encoder: T*(24|48) -> T*6 -> T
         self.enc24_blocks = nn.ModuleList(
             [
                 common.MaskedDilatedConvBlock(
@@ -102,7 +106,11 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             ]
         )
         self.down24_to_6 = nn.Conv1d(
-            self.d_sub24, self.d_sub6, kernel_size=4, stride=4, bias=False
+            self.d_sub24,
+            self.d_sub6,
+            kernel_size=sub_stride,
+            stride=sub_stride,
+            bias=False,
         )
         self.enc6_blocks = nn.ModuleList(
             [
@@ -119,7 +127,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         )
         self.bottleneck_film = common.ZeroInitFiLM(self.cond_dim, self.d_beat)
 
-        # Decoder: T -> T*6 -> T*24
+        # Decoder: T -> T*6 -> T*(24|48)
         self.up1_to_6 = nn.ConvTranspose1d(
             self.d_beat, self.d_sub6, kernel_size=6, stride=6, bias=False
         )
@@ -128,7 +136,11 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             self.d_sub6, kernel_size=5, dilation=1, dropout=self.dropout_rate
         )
         self.up6_to_24 = nn.ConvTranspose1d(
-            self.d_sub6, self.d_sub24, kernel_size=4, stride=4, bias=False
+            self.d_sub6,
+            self.d_sub24,
+            kernel_size=sub_stride,
+            stride=sub_stride,
+            bias=False,
         )
         self.fuse24 = nn.Linear(2 * self.d_sub24, self.d_sub24)
         self.transient_skip_proj: nn.Linear | None = None
@@ -143,7 +155,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             self.d_sub24, kernel_size=5, dilation=1, dropout=self.dropout_rate
         )
         self.dec24_norm = transformer.ItgptRmsNorm(self.d_sub24)
-        self.subbeat_head = nn.Linear(self.d_sub24, 2)
+        self.subbeat_head = nn.Linear(self.d_sub24, slots_per_frame)
         self.beat_resid_head = nn.Linear(self.d_beat, constants.N_SLOTS)
         for layer in (
             self.down24_to_6,
@@ -185,15 +197,12 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         batch_size, n_beats = beat_mask.shape
         _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
-        m_24 = common.expand_beat_mask(beat_mask, constants.CNN_FRAMES_OUT).to(
-            hidden.dtype
-        )
+        n_f = self.subbeat_frames_out
+        m_24 = common.expand_beat_mask(beat_mask, n_f).to(hidden.dtype)
         m_6 = common.expand_beat_mask(beat_mask, 6).to(hidden.dtype)
         m_1 = beat_mask.to(dtype=hidden.dtype).unsqueeze(-1)
 
-        h24 = hidden.reshape(
-            batch_size, n_beats * constants.CNN_FRAMES_OUT, self.d_sub24
-        )
+        h24 = hidden.reshape(batch_size, n_beats * n_f, self.d_sub24)
         for blk in self.enc24_blocks:
             h24 = blk(h24, m_24)
         skip24 = h24
@@ -251,7 +260,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         ):
             t_flat = (
                 transient_feat.to(dtype=d24.dtype).reshape(
-                    batch_size, n_beats * constants.CNN_FRAMES_OUT, self.d_sub24
+                    batch_size, n_beats * self.subbeat_frames_out, self.d_sub24
                 )
                 * m_24
             )
@@ -270,7 +279,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         logits = sub_logits + beat_resid
         logits = self._add_slot48_transient_logits(
             logits,
-            d24.reshape(batch_size, n_beats, constants.CNN_FRAMES_OUT, self.d_sub24),
+            d24.reshape(batch_size, n_beats, self.subbeat_frames_out, self.d_sub24),
             transient_feat48,
             beat_mask,
         )
@@ -323,6 +332,7 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
         use_global_song_style: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         super().__init__()
         if gru_layers < 1:
@@ -356,6 +366,7 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            secondary_feature_dim=secondary_feature_dim,
         )
 
         # Bottleneck: 3-layer BiGRU

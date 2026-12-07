@@ -164,6 +164,10 @@ def evaluate_and_save_slot_f1(
             "val_slot_f1_max": float(slot_report.f1_max),
             "mert_cache_suffix": str(experiment.dataset.mert_cache_suffix),
         }
+        if experiment.dataset.secondary_mert_cache_suffix:
+            f1_extra["secondary_mert_cache_suffix"] = str(
+                experiment.dataset.secondary_mert_cache_suffix
+            )
         if hold_metrics:
             f1_extra["hold_event_metrics"] = hold_metrics
         save_ckpt_fn(raw_model, best_slot_f1_path, extra=f1_extra)
@@ -302,16 +306,19 @@ def save_epoch_loss_checkpoints(
     mean_val_loss: float,
     best_val_loss: float | None,
     mert_cache_suffix: str,
+    secondary_mert_cache_suffix: str = "",
 ) -> float:
     """Save last and improved best-val-loss checkpoints, returning updated best."""
     save_ckpt_fn = common.resolve_facade_hook(
         "save_checkpoint", checkpoints.save_checkpoint
     )
-    extra = {
+    extra: dict[str, Any] = {
         "epoch": epoch_num,
         "val_loss": mean_val_loss,
         "mert_cache_suffix": str(mert_cache_suffix),
     }
+    if secondary_mert_cache_suffix:
+        extra["secondary_mert_cache_suffix"] = str(secondary_mert_cache_suffix)
     save_ckpt_fn(raw_model, last_path, extra=extra)
     if best_val_loss is None or mean_val_loss < best_val_loss:
         prev_str = "inf" if best_val_loss is None else f"{best_val_loss:.5f}"

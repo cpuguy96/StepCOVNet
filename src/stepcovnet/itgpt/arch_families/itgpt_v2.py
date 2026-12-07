@@ -84,6 +84,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         self_cond_prob: float = 0.0,
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
+        secondary_feature_dim: int = 0,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -143,6 +144,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            secondary_feature_dim=secondary_feature_dim,
         )
 
         self.early_bpm_film = common.ZeroInitFiLM(self.cond_dim, self.d_model)
@@ -160,7 +162,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
             self.d_model,
             self.n_heads,
             self.dropout_rate,
-            frames_per_beat=constants.CNN_FRAMES_OUT,
+            frames_per_beat=self.subbeat_frames_out,
             beats_per_chunk=1,
             use_chunk_pos_emb=self.use_abs_pos,
         )
@@ -168,7 +170,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
             self.d_model,
             self.n_heads,
             self.dropout_rate,
-            frames_per_beat=constants.CNN_FRAMES_OUT,
+            frames_per_beat=self.subbeat_frames_out,
             beats_per_chunk=4,
             use_chunk_pos_emb=self.use_abs_pos,
         )
@@ -176,7 +178,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
             self.d_model,
             self.n_heads,
             self.dropout_rate,
-            frames_per_beat=constants.CNN_FRAMES_OUT,
+            frames_per_beat=self.subbeat_frames_out,
             beats_per_chunk=16,
             use_chunk_pos_emb=self.use_abs_pos,
         )
@@ -184,12 +186,13 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
             self.d_model,
             self.n_heads,
             self.dropout_rate,
-            frames_per_beat=constants.CNN_FRAMES_OUT,
+            frames_per_beat=self.subbeat_frames_out,
             beats_per_chunk=32,
             use_chunk_pos_emb=self.use_abs_pos,
         )
+        compress_factor = self.subbeat_frames_out // 6
         self.frame_compress = transformer.ItgptGatedCompression(
-            4 * self.d_model, self.d_model
+            compress_factor * self.d_model, self.d_model
         )
         self.level5 = attention_blocks.MaskedHierarchicalAttnBlock(
             self.d_model,
@@ -235,7 +238,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
                 self.d_model,
                 self.d_model,
                 d_skip=self.d_skip,
-                n_frames=constants.CNN_FRAMES_OUT,
+                n_frames=self.subbeat_frames_out,
                 multiscale=self.subbeat_skip_multiscale,
                 use_film=self.subbeat_skip_film,
                 cond_dim=self.cond_dim,
@@ -268,15 +271,13 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         batch_size, n_beats = beat_mask.shape
         bpm_cond, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
+        n_f = self.subbeat_frames_out
+        compress_factor = n_f // 6
         # BPM-only early FiLM before hierarchical frame processing.
-        hidden_bt = hidden.reshape(
-            batch_size, n_beats * constants.CNN_FRAMES_OUT, self.d_model
-        )
-        valid_sub = common.expand_beat_mask(beat_mask, constants.CNN_FRAMES_OUT)
+        hidden_bt = hidden.reshape(batch_size, n_beats * n_f, self.d_model)
+        valid_sub = common.expand_beat_mask(beat_mask, n_f)
         hidden_bt = self.early_bpm_film(hidden_bt, bpm_cond, mask=valid_sub)
-        hidden = hidden_bt.reshape(
-            batch_size * n_beats, constants.CNN_FRAMES_OUT, self.d_model
-        )
+        hidden = hidden_bt.reshape(batch_size * n_beats, n_f, self.d_model)
 
         # Optional train-time chunk-phase randomization + internal 64-beat alignment.
         # Guard against TPU compilation where torch.randint(...).item() forces a
@@ -294,13 +295,11 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         rem = total_len % constants.CHUNK_ALIGN
         right_pad = (constants.CHUNK_ALIGN - rem) if rem != 0 else 0
         if left_shift > 0 or right_pad > 0:
-            hidden_4d = hidden.reshape(
-                batch_size, n_beats, constants.CNN_FRAMES_OUT, self.d_model
-            )
+            hidden_4d = hidden.reshape(batch_size, n_beats, n_f, self.d_model)
             hidden_4d = nn_func.pad(hidden_4d, (0, 0, 0, 0, left_shift, right_pad))
             hidden = hidden_4d.reshape(
                 batch_size * (total_len + right_pad),
-                constants.CNN_FRAMES_OUT,
+                n_f,
                 self.d_model,
             )
             hier_mask = nn_func.pad(beat_mask, (left_shift, right_pad), value=False)
@@ -321,11 +320,11 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         hidden = self.level4(
             hidden, batch_size=batch_size, n_beats=n_hier, beat_mask=hier_mask
         )
-        h_sub24 = hidden.reshape(
-            batch_size, n_hier, constants.CNN_FRAMES_OUT, self.d_model
-        )[:, left_shift : left_shift + n_beats]
+        h_sub24 = hidden.reshape(batch_size, n_hier, n_f, self.d_model)[
+            :, left_shift : left_shift + n_beats
+        ]
 
-        hidden = hidden.reshape(batch_size * n_hier, 6, 4 * self.d_model)
+        hidden = hidden.reshape(batch_size * n_hier, 6, compress_factor * self.d_model)
         hidden = self.frame_compress(hidden)
         hidden = self.level5(
             hidden,

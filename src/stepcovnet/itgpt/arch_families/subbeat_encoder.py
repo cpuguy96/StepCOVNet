@@ -171,16 +171,31 @@ class TransientSubBeatEncoder(nn.Module):
             ValueError: If ``transient.shape[2]`` is neither 24 nor 48.
         """
         n_frames_in = int(transient.shape[2])
-        if n_frames_in == constants.N_SLOTS:
-            t_24 = self._downsample_48_to_24(transient)
-        elif n_frames_in == constants.CNN_FRAMES_OUT:
-            t_24 = transient
+        target_frames = int(h_sub.shape[1])
+        if target_frames == constants.CNN_FRAMES_OUT:
+            if n_frames_in == constants.N_SLOTS:
+                t_sub = self._downsample_48_to_24(transient)
+            elif n_frames_in == constants.CNN_FRAMES_OUT:
+                t_sub = transient
+            else:
+                raise ValueError(
+                    f"Expected transient frames 24 or 48, got {n_frames_in}"
+                )
+        elif target_frames == constants.N_SLOTS:
+            if n_frames_in == constants.N_SLOTS:
+                t_sub = transient
+            elif n_frames_in == constants.CNN_FRAMES_OUT:
+                t_sub = transient.repeat_interleave(2, dim=2)
+            else:
+                raise ValueError(
+                    f"Expected transient frames 24 or 48, got {n_frames_in}"
+                )
         else:
-            raise ValueError(f"Expected transient frames 24 or 48, got {n_frames_in}")
-        batch_size, n_beats, n_frames, _ = t_24.shape
+            raise ValueError(f"Expected h_sub frames 24 or 48, got {target_frames}")
+        batch_size, n_beats, n_frames, _ = t_sub.shape
         n_rows = batch_size * n_beats
         m_b = beat_mask.to(dtype=torch.bool)
-        t_nz = t_24.abs().amax(dim=(-2, -1)) > 0.0
+        t_nz = t_sub.abs().amax(dim=(-2, -1)) > 0.0
         active_b = m_b & t_nz
         m_sub = (
             common.expand_beat_mask(m_b, 1).reshape(n_rows, 1, 1).to(dtype=h_sub.dtype)
@@ -188,7 +203,7 @@ class TransientSubBeatEncoder(nn.Module):
         active_row = active_b.reshape(n_rows, 1, 1).to(dtype=h_sub.dtype)
 
         t_feat = self._encode_dws_conv(
-            t_24,
+            t_sub,
             in_proj=self.in_proj,
             dw_conv=self.dw_conv,
             pw_proj=self.pw_proj,
@@ -280,17 +295,23 @@ class TransientSubBeatEncoder(nn.Module):
             batch_size, n_beats, constants.N_SLOTS, 1
         )
         active_48_dtype = active_48.to(dtype=h_sub24.dtype)
-        h_up48 = (
-            h_sub24.unsqueeze(3)
-            .expand(
-                batch_size,
-                n_beats,
-                constants.CNN_FRAMES_OUT,
-                2,
-                self.sub_width,
+        in_frames = int(h_sub24.shape[2])
+        if in_frames == constants.N_SLOTS:
+            h_up48 = h_sub24
+        elif in_frames == constants.CNN_FRAMES_OUT:
+            h_up48 = (
+                h_sub24.unsqueeze(3)
+                .expand(
+                    batch_size,
+                    n_beats,
+                    constants.CNN_FRAMES_OUT,
+                    2,
+                    self.sub_width,
+                )
+                .reshape(batch_size, n_beats, constants.N_SLOTS, self.sub_width)
             )
-            .reshape(batch_size, n_beats, constants.N_SLOTS, self.sub_width)
-        )
+        else:
+            raise ValueError(f"Expected h_sub frames 24 or 48, got {in_frames}")
         t48 = transient_feat48.to(dtype=h_sub24.dtype) * active_48_dtype
         gamma48 = torch.tanh(self.slot48_film_proj(t48))
         res48 = self.slot48_res_proj(t48)
@@ -334,6 +355,11 @@ class SubBeatSkipHead(nn.Module):
         self.d_global = int(d_global)
         self.d_skip = int(d_skip)
         self.n_frames = int(n_frames)
+        if self.n_frames < 1 or constants.N_SLOTS % self.n_frames != 0:
+            raise ValueError(
+                f"n_frames must divide {constants.N_SLOTS}, got {self.n_frames}"
+            )
+        self.slots_per_frame = constants.N_SLOTS // self.n_frames
         self.multiscale = bool(multiscale)
         self.use_film = bool(use_film)
         self.transient_dim = int(transient_dim)
@@ -373,7 +399,7 @@ class SubBeatSkipHead(nn.Module):
             nn.init.zeros_(self.transient_film.weight)
         self.norm = transformer.ItgptRmsNorm(self.d_skip)
         self.mlp = nn.Linear(self.d_skip, self.d_skip)
-        self.skip_head = nn.Linear(self.d_skip, 2)
+        self.skip_head = nn.Linear(self.d_skip, self.slots_per_frame)
         common.init_linear_or_conv(self.sub_proj)
         common.init_linear_or_conv(self.global_proj)
         nn.init.normal_(self.phase_emb.weight, mean=0.0, std=0.02)
@@ -409,6 +435,10 @@ class SubBeatSkipHead(nn.Module):
             Float32 residual slot logits of shape ``(B, T, 48)``.
         """
         batch_size, n_beats, n_frames, _ = h_sub24.shape
+        if n_frames != self.n_frames:
+            raise ValueError(
+                f"Expected sub-beat input with {self.n_frames} frames, got {n_frames}"
+            )
         valid_f = common.expand_beat_mask(beat_mask, n_frames)
         vf_dtype = valid_f.to(h_sub24.dtype)
         m_sub = beat_mask.to(dtype=h_sub24.dtype).view(batch_size, n_beats, 1, 1)
@@ -442,7 +472,7 @@ class SubBeatSkipHead(nn.Module):
         hidden = nn_func.gelu(self.mlp(self.norm(skip_feat)))
         hidden = hidden * vf_dtype.to(hidden.dtype)
         slot_logits = common.fp32_linear(hidden, self.skip_head).reshape(
-            batch_size, n_beats, n_frames * 2
+            batch_size, n_beats, n_frames * self.slots_per_frame
         )
         if (
             self.transient_proj is not None
@@ -460,7 +490,9 @@ class SubBeatSkipHead(nn.Module):
             t48_masked = t48 * active_48_dtype
             hidden_48 = (
                 hidden.reshape(batch_size, n_beats, n_frames, 1, self.d_skip)
-                .expand(batch_size, n_beats, n_frames, 2, self.d_skip)
+                .expand(
+                    batch_size, n_beats, n_frames, self.slots_per_frame, self.d_skip
+                )
                 .reshape(batch_size, n_beats, constants.N_SLOTS, self.d_skip)
             )
             delta_h48 = (
@@ -468,7 +500,7 @@ class SubBeatSkipHead(nn.Module):
                 + self.transient_proj(t48_masked)
             ) * active_48_dtype
             delta_pair = delta_h48.reshape(
-                batch_size, n_beats, n_frames, 2, self.d_skip
+                batch_size, n_beats, n_frames, self.slots_per_frame, self.d_skip
             )
             dev_type = (
                 hidden.device.type
@@ -476,7 +508,9 @@ class SubBeatSkipHead(nn.Module):
                 else "cpu"
             )
             with torch.amp.autocast(device_type=dev_type, enabled=False):
-                skip_w = self.skip_head.weight.float().view(1, 1, 1, 2, self.d_skip)
+                skip_w = self.skip_head.weight.float().view(
+                    1, 1, 1, self.slots_per_frame, self.d_skip
+                )
                 delta_logits48 = (delta_pair.float() * skip_w).sum(dim=-1).reshape(
                     batch_size, n_beats, constants.N_SLOTS
                 ) * active_48.squeeze(-1).float()

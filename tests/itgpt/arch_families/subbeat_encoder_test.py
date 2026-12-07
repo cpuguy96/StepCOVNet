@@ -32,7 +32,7 @@ class SubbeatEncoderTest(unittest.TestCase):
             8,
             12,
             d_skip=4,
-            n_frames=48,
+            n_frames=24,
             multiscale=False,
             use_film=True,
             cond_dim=8,
@@ -47,6 +47,33 @@ class SubbeatEncoderTest(unittest.TestCase):
             feat48,
         )
         self.assertEqual(tuple(logits.shape), (1, 2, 48))
+
+        h_sub48 = torch.randn(2, 48, 8)
+        out48, feat48_main, feat48_slot = enc.encode_with_slot48(
+            h_sub48, transient48, beat_mask
+        )
+        self.assertEqual(tuple(out48.shape), (2, 48, 8))
+        self.assertEqual(tuple(feat48_main.shape), (1, 2, 48, 8))
+        assert feat48_slot is not None
+        skip48 = subbeat_encoder.SubBeatSkipHead(
+            8,
+            12,
+            d_skip=4,
+            n_frames=48,
+            multiscale=False,
+            use_film=True,
+            cond_dim=8,
+            transient_dim=8,
+        )
+        logits48 = skip48(
+            out48.reshape(1, 2, 48, 8),
+            torch.randn(1, 2, 12),
+            beat_mask,
+            torch.randn(1, 8),
+            feat48_main,
+            feat48_slot,
+        )
+        self.assertEqual(tuple(logits48.shape), (1, 2, 48))
 
 
 if __name__ == "__main__":

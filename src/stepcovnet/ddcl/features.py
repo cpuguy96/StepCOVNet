@@ -424,6 +424,135 @@ def beats_to_mert_tensor(
     return out
 
 
+def validate_dual_ssl_features(
+    audio_path: str | pathlib.Path,
+    *,
+    primary_cache_suffix: str = constants.MERT_CACHE_SUFFIX,
+    secondary_cache_suffix: str,
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Validate primary and secondary cached SSL ``.npy`` files via headers.
+
+    Args:
+        audio_path: Path to the song audio file.
+        primary_cache_suffix: Sibling suffix for primary SSL (e.g. MERT).
+        secondary_cache_suffix: Sibling suffix for secondary SSL (e.g. MuQ).
+
+    Returns:
+        Tuple ``(primary_shape, secondary_shape)``.
+
+    Raises:
+        ValueError: If ``secondary_cache_suffix`` is empty or shapes are invalid.
+        FileNotFoundError: If either sibling cache file is missing.
+    """
+    if not str(secondary_cache_suffix).strip():
+        raise ValueError("secondary_cache_suffix must be non-empty")
+    return (
+        validate_mert_features(audio_path, cache_suffix=primary_cache_suffix),
+        validate_mert_features(audio_path, cache_suffix=secondary_cache_suffix),
+    )
+
+
+def load_dual_ssl_features(
+    audio_path: str | pathlib.Path,
+    *,
+    primary_cache_suffix: str = constants.MERT_CACHE_SUFFIX,
+    secondary_cache_suffix: str,
+    mmap: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Load paired 100 Hz primary and secondary SSL arrays beside ``audio_path``.
+
+    Args:
+        audio_path: Path to the song audio file.
+        primary_cache_suffix: Sibling suffix for primary SSL features.
+        secondary_cache_suffix: Sibling suffix for secondary SSL features.
+        mmap: Forwarded to :func:`load_mert_features`.
+
+    Returns:
+        Tuple ``(primary_ssl, secondary_ssl)``.
+    """
+    if not str(secondary_cache_suffix).strip():
+        raise ValueError("secondary_cache_suffix must be non-empty")
+    return (
+        load_mert_features(audio_path, cache_suffix=primary_cache_suffix, mmap=mmap),
+        load_mert_features(audio_path, cache_suffix=secondary_cache_suffix, mmap=mmap),
+    )
+
+
+def fuse_beat_ssl_tensors(
+    primary: np.ndarray,
+    secondary: np.ndarray,
+    *,
+    dtype: np.dtype | type | None = None,
+) -> np.ndarray:
+    """Early-fuse beat-aligned primary and secondary SSL tensors along feature dim.
+
+    When one tensor carries a stacked-layer axis ``(n_beats, n_frames, L, D)``
+    while the other is 3D ``(n_beats, n_frames, D)`` (or has a different layer
+    count), reduces the layer axis by mean before concatenation so both streams
+    remain aligned at ``(n_beats, n_frames, D_prim + D_sec)``.
+
+    Args:
+        primary: Beat-aligned primary SSL tensor ``(n_beats, n_frames[, L], D1)``.
+        secondary: Beat-aligned secondary SSL tensor ``(n_beats, n_frames[, L], D2)``.
+        dtype: Optional output NumPy dtype (defaults to ``primary.dtype``).
+
+    Returns:
+        Concatenated array along the feature axis.
+
+    Raises:
+        ValueError: If ranks are not 3/4 or ``(n_beats, n_frames)`` differ.
+    """
+    if primary.ndim not in (3, 4):
+        raise ValueError(f"primary must have rank 3 or 4, got shape {primary.shape}")
+    if secondary.ndim not in (3, 4):
+        raise ValueError(
+            f"secondary must have rank 3 or 4, got shape {secondary.shape}"
+        )
+    if primary.shape[:2] != secondary.shape[:2]:
+        raise ValueError(
+            f"Mismatched beat/frame shapes for Dual-SSL fusion: "
+            f"{primary.shape[:2]} != {secondary.shape[:2]}"
+        )
+    prim = primary
+    sec = secondary
+    if prim.ndim != sec.ndim or (prim.ndim == 4 and prim.shape[2] != sec.shape[2]):
+        if prim.ndim == 4:
+            prim = prim.mean(axis=2, dtype=np.float32)
+        if sec.ndim == 4:
+            sec = sec.mean(axis=2, dtype=np.float32)
+    out_dtype = np.dtype(primary.dtype if dtype is None else dtype)
+    if prim.dtype != out_dtype:
+        prim = prim.astype(out_dtype, copy=False)
+    if sec.dtype != out_dtype:
+        sec = sec.astype(out_dtype, copy=False)
+    return np.concatenate([prim, sec], axis=-1)
+
+
+def beats_to_dual_ssl_tensor(
+    primary: np.ndarray,
+    secondary: np.ndarray,
+    beat_times: np.ndarray,
+    *,
+    n_frames: int = constants.MERT_FRAMES_PER_BEAT,
+    out_dtype: np.dtype | type | None = None,
+) -> np.ndarray:
+    """Beat-align and early-fuse paired 100 Hz primary + secondary SSL arrays.
+
+    Args:
+        primary: 100 Hz primary SSL embeddings ``(T_p[, L], D1)``.
+        secondary: 100 Hz secondary SSL embeddings ``(T_s[, L], D2)``.
+        beat_times: Beat start times plus exclusive end ``(n_beats + 1,)``.
+        n_frames: Sub-beat frames per beat (e.g. ``24`` or ``48``).
+        out_dtype: Optional output dtype (defaults to primary beat tensor dtype).
+
+    Returns:
+        Fused beat-aligned tensor ``(n_beats, n_frames[, L], D1 + D2)``.
+    """
+    prim_beats = beats_to_mert_tensor(primary, beat_times, n_frames=n_frames)
+    sec_beats = beats_to_mert_tensor(secondary, beat_times, n_frames=n_frames)
+    return fuse_beat_ssl_tensors(prim_beats, sec_beats, dtype=out_dtype)
+
+
 def load_beat_this_activations(
     audio_path: str | pathlib.Path,
     *,

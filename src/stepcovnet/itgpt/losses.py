@@ -84,6 +84,8 @@ class ItgptPlacementLoss(nn.Module):
             16th off-beat slots ``[12, 36]`` (``1.0`` disables).
         subdiv_24th_pos_weight: Multiplicative ``pos_weight`` override for
             24th triplet slots ``[8, 16, 32, 40]`` (``1.0`` disables).
+        subdiv_32nd_pos_weight: Multiplicative ``pos_weight`` override for
+            32nd-note slots ``[6, 18, 30, 42]`` (``1.0`` disables).
 
     Raises:
         ValueError: If ``label_smoothing`` is outside ``[0, 1)``, weights are
@@ -106,6 +108,7 @@ class ItgptPlacementLoss(nn.Module):
         subdiv_quarter_pos_weight: float = 1.0,
         subdiv_16th_off_pos_weight: float = 1.0,
         subdiv_24th_pos_weight: float = 1.0,
+        subdiv_32nd_pos_weight: float = 1.0,
     ) -> None:
         super().__init__()
         if not 0.0 <= float(label_smoothing) < 1.0:
@@ -132,6 +135,7 @@ class ItgptPlacementLoss(nn.Module):
             ("subdiv_quarter_pos_weight", subdiv_quarter_pos_weight),
             ("subdiv_16th_off_pos_weight", subdiv_16th_off_pos_weight),
             ("subdiv_24th_pos_weight", subdiv_24th_pos_weight),
+            ("subdiv_32nd_pos_weight", subdiv_32nd_pos_weight),
         ):
             if float(val) <= 0.0:
                 raise ValueError(f"{name} must be positive, got {val}")
@@ -148,11 +152,13 @@ class ItgptPlacementLoss(nn.Module):
         self.subdiv_quarter_pos_weight = float(subdiv_quarter_pos_weight)
         self.subdiv_16th_off_pos_weight = float(subdiv_16th_off_pos_weight)
         self.subdiv_24th_pos_weight = float(subdiv_24th_pos_weight)
+        self.subdiv_32nd_pos_weight = float(subdiv_32nd_pos_weight)
         self._use_pos_weight = (
             self.bce_pos_weight != 1.0
             or self.subdiv_quarter_pos_weight != 1.0
             or self.subdiv_16th_off_pos_weight != 1.0
             or self.subdiv_24th_pos_weight != 1.0
+            or self.subdiv_32nd_pos_weight != 1.0
         )
 
         grid_w = grid_importance_weights()
@@ -161,6 +167,7 @@ class ItgptPlacementLoss(nn.Module):
             quarter_pos_weight=self.subdiv_quarter_pos_weight,
             off16_pos_weight=self.subdiv_16th_off_pos_weight,
             triplet24_pos_weight=self.subdiv_24th_pos_weight,
+            subdiv_32nd_pos_weight=self.subdiv_32nd_pos_weight,
         )
         ece_centers = torch.linspace(0.15, 0.85, 8, dtype=torch.float32)
         if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:

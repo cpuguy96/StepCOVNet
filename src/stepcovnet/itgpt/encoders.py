@@ -89,6 +89,10 @@ class ItgptBeatMertEncoder(nn.Module):
             feature axis per beat during training (``0.0`` disables).
         mert_time_mask_preserve_downbeat: If True, sample time-mask starts in
             ``[1, n_frames)`` so frame ``0`` (beat downbeat) is never zeroed.
+        secondary_feature_dim: Optional trailing slice width within
+            ``feature_dim`` belonging to a second SSL backbone (e.g. MuQ fused
+            early with MERT; ``0`` disables Dual-SSL fusion for bit-exact
+            single-SSL compatibility).
     """
 
     def __init__(
@@ -100,6 +104,7 @@ class ItgptBeatMertEncoder(nn.Module):
         mert_time_mask_max_frames: int = 0,
         mert_channel_dropout: float = 0.0,
         mert_time_mask_preserve_downbeat: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         super().__init__()
         self.feature_dim = int(feature_dim)
@@ -109,22 +114,73 @@ class ItgptBeatMertEncoder(nn.Module):
         self.mert_time_mask_max_frames = int(mert_time_mask_max_frames)
         self.mert_channel_dropout = float(mert_channel_dropout)
         self.mert_time_mask_preserve_downbeat = bool(mert_time_mask_preserve_downbeat)
+        self.secondary_feature_dim = int(secondary_feature_dim)
+        if self.secondary_feature_dim < 0:
+            raise ValueError(
+                f"secondary_feature_dim must be >= 0, got {self.secondary_feature_dim}"
+            )
+        if self.secondary_feature_dim >= self.feature_dim:
+            raise ValueError(
+                f"secondary_feature_dim ({self.secondary_feature_dim}) must be < "
+                f"feature_dim ({self.feature_dim})"
+            )
+        self.primary_feature_dim = self.feature_dim - self.secondary_feature_dim
         if self.n_mert_layers > 1:
             self.layer_logits: nn.Parameter | None = nn.Parameter(
                 torch.zeros(self.n_mert_layers, dtype=torch.float32)
             )
         else:
             self.register_parameter("layer_logits", None)
-        self.norm = transformer.ItgptRmsNorm(self.feature_dim)
-        self.proj0 = nn.Linear(self.feature_dim, self.d_model)
+        self.norm = transformer.ItgptRmsNorm(self.primary_feature_dim)
+        self.proj0 = nn.Linear(self.primary_feature_dim, self.d_model)
+        self.sec_norm: transformer.ItgptRmsNorm | None = None
+        self.sec_proj0: nn.Linear | None = None
+        self.fusion_gate: nn.Linear | None = None
+        if self.secondary_feature_dim > 0:
+            self.sec_norm = transformer.ItgptRmsNorm(self.secondary_feature_dim)
+            self.sec_proj0 = nn.Linear(self.secondary_feature_dim, self.d_model)
+            self.fusion_gate = nn.Linear(self.feature_dim, self.d_model)
+            transformer._init_linear_or_conv(self.sec_proj0)
+            transformer._init_linear_or_conv(self.fusion_gate)
+            if self.fusion_gate.bias is not None:
+                nn.init.zeros_(self.fusion_gate.bias)
         self.drop = nn.Dropout(self.dropout_rate)
         self.conv = nn.Conv1d(self.d_model, self.d_model, kernel_size=3, padding=1)
         self.proj1 = nn.Linear(self.d_model, self.d_model)
         for layer in (self.proj0, self.conv, self.proj1):
             transformer._init_linear_or_conv(layer)
 
+    def _sample_time_mask(self, hidden: torch.Tensor) -> torch.Tensor | None:
+        """Sample contiguous beat-frame SpecAugment keep mask ``(N, L, 1)``."""
+        if not self.training or self.mert_time_mask_max_frames <= 0:
+            return None
+        n_items = hidden.shape[0]
+        n_frames = hidden.shape[1]
+        start_low = 1 if self.mert_time_mask_preserve_downbeat and n_frames > 1 else 0
+        max_w = min(self.mert_time_mask_max_frames, n_frames - start_low)
+        widths = torch.randint(0, max_w + 1, (n_items, 1), device=hidden.device)
+        starts = torch.randint(start_low, n_frames, (n_items, 1), device=hidden.device)
+        pos = torch.arange(n_frames, device=hidden.device).unsqueeze(0)
+        time_keep = (pos < starts) | (pos >= (starts + widths))
+        return time_keep.unsqueeze(-1).to(hidden.dtype)
+
+    def _apply_channel_dropout(self, hidden: torch.Tensor) -> torch.Tensor:
+        """Apply channel-wise dropout across the SSL embedding axis."""
+        if not self.training or self.mert_channel_dropout <= 0.0:
+            return hidden
+        keep_prob = 1.0 - self.mert_channel_dropout
+        chan_mask = (
+            torch.rand(
+                (hidden.shape[0], 1, hidden.shape[2]),
+                device=hidden.device,
+                dtype=torch.float32,
+            )
+            < keep_prob
+        ).to(hidden.dtype) / keep_prob
+        return hidden * chan_mask
+
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        """Encode each beat's MERT frame sequence.
+        """Encode each beat's MERT or Dual-SSL frame sequence.
 
         Args:
             inputs: ``(N, L, feature_dim)`` when ``n_mert_layers == 1``, or
@@ -140,34 +196,39 @@ class ItgptBeatMertEncoder(nn.Module):
                 hidden * weights.view(1, 1, self.n_mert_layers, 1),
                 dim=-2,
             )
-        hidden = self.norm(hidden)
-        if self.training:
-            if self.mert_time_mask_max_frames > 0:
-                n_items = hidden.shape[0]
-                n_frames = hidden.shape[1]
-                start_low = (
-                    1 if self.mert_time_mask_preserve_downbeat and n_frames > 1 else 0
-                )
-                max_w = min(self.mert_time_mask_max_frames, n_frames - start_low)
-                widths = torch.randint(0, max_w + 1, (n_items, 1), device=hidden.device)
-                starts = torch.randint(
-                    start_low, n_frames, (n_items, 1), device=hidden.device
-                )
-                pos = torch.arange(n_frames, device=hidden.device).unsqueeze(0)
-                time_keep = (pos < starts) | (pos >= (starts + widths))
-                hidden = hidden * time_keep.unsqueeze(-1).to(hidden.dtype)
-            if self.mert_channel_dropout > 0.0:
-                keep_prob = 1.0 - self.mert_channel_dropout
-                chan_mask = (
-                    torch.rand(
-                        (hidden.shape[0], 1, hidden.shape[2]),
-                        device=hidden.device,
-                        dtype=torch.float32,
-                    )
-                    < keep_prob
-                ).to(hidden.dtype) / keep_prob
-                hidden = hidden * chan_mask
-        hidden = self.drop(nn_func.gelu(self.proj0(hidden)))
+        if (
+            self.secondary_feature_dim > 0
+            and self.sec_norm is not None
+            and self.sec_proj0 is not None
+            and self.fusion_gate is not None
+        ):
+            x_prim, x_sec = torch.split(
+                hidden,
+                [self.primary_feature_dim, self.secondary_feature_dim],
+                dim=-1,
+            )
+            x_prim = self.norm(x_prim)
+            x_sec = self.sec_norm(x_sec)
+            if self.training:
+                time_keep = self._sample_time_mask(x_prim)
+                if time_keep is not None:
+                    x_prim = x_prim * time_keep
+                    x_sec = x_sec * time_keep
+                x_prim = self._apply_channel_dropout(x_prim)
+                x_sec = self._apply_channel_dropout(x_sec)
+            gate = torch.sigmoid(self.fusion_gate(torch.cat([x_prim, x_sec], dim=-1)))
+            fused = 2.0 * (
+                (1.0 - gate) * self.proj0(x_prim) + gate * self.sec_proj0(x_sec)
+            )
+            hidden = self.drop(nn_func.gelu(fused))
+        else:
+            hidden = self.norm(hidden)
+            if self.training:
+                time_keep = self._sample_time_mask(hidden)
+                if time_keep is not None:
+                    hidden = hidden * time_keep
+                hidden = self._apply_channel_dropout(hidden)
+            hidden = self.drop(nn_func.gelu(self.proj0(hidden)))
         hidden = nn_func.gelu(self.conv(hidden.transpose(1, 2))).transpose(1, 2)
         return self.proj1(hidden)
 

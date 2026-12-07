@@ -40,6 +40,9 @@ OPTIONAL_WARMSTART_PREFIXES = (
     "trans_head.",
     "beat_vocab_patterns",
     "global_style_refiner.",
+    "beat_mert.sec_norm.",
+    "beat_mert.sec_proj0.",
+    "beat_mert.fusion_gate.",
 )
 
 
@@ -101,6 +104,9 @@ def load_placement_model(
     model.load_state_dict(checkpoint["state_dict"])
     model.mert_cache_suffix = str(  # type: ignore[attr-defined]
         checkpoint.get("mert_cache_suffix") or ".mert_l2_6_10_16.npy"
+    )
+    model.secondary_mert_cache_suffix = str(  # type: ignore[attr-defined]
+        checkpoint.get("secondary_mert_cache_suffix") or ""
     )
     model.to(target_device)
     model.eval()

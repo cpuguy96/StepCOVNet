@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import hashlib
+import os
 import pathlib
-from collections.abc import Iterator, Sequence
+import re
+import threading
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -16,6 +21,8 @@ from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config as ddcl_config
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
+from stepcovnet.ddcl import features as ddcl_features
+from stepcovnet.ddcl import slots as ddcl_slots
 from stepcovnet.itgpt import config, constants
 
 TPU_STATIC_PAD_BUCKETS: tuple[int, ...] = (384, 512, 1024, 1536, 2048)
@@ -310,14 +317,137 @@ def _load_transient_or_spectral48_array(
     return arr
 
 
+def _dual_ssl_ssd_cache_path(
+    cache_dir: pathlib.Path,
+    *,
+    song_key: str,
+    primary_path: pathlib.Path,
+    secondary_path: pathlib.Path,
+    n_frames: int,
+    mert_cache_dtype: str,
+    beat_times: np.ndarray,
+) -> pathlib.Path | None:
+    """Build collision-safe local-SSD ``.npy`` path for fused Dual-SSL beats."""
+    try:
+        p_stat = primary_path.stat()
+        s_stat = secondary_path.stat()
+    except OSError:
+        return None
+    beat_arr = np.ascontiguousarray(beat_times, dtype=np.float64)
+    stream_hash = hashlib.sha256(beat_arr.tobytes()).hexdigest()[:16]
+    n_beats = max(0, int(beat_arr.size) - 1)
+    raw_key = (
+        f"{primary_path.resolve(strict=False)}|{p_stat.st_mtime_ns}|{p_stat.st_size}|"
+        f"{secondary_path.resolve(strict=False)}|{s_stat.st_mtime_ns}|{s_stat.st_size}|"
+        f"{n_beats}|{mert_cache_dtype}|{int(n_frames)}|{stream_hash}"
+    )
+    digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", song_key).strip("_")[:64] or "song"
+    return cache_dir / f"{slug}_dual_{digest}.npy"
+
+
+def _make_lazy_dual_ssl_loader(
+    *,
+    cache: ddcl_datasets.LazyMertBeatCache,
+    song_key: str,
+    audio_key: str,
+    beat_times: np.ndarray,
+    n_frames: int,
+    primary_cache_suffix: str,
+    secondary_cache_suffix: str,
+    mert_cache_dtype: str,
+    beat_cache_dir: pathlib.Path | None,
+) -> Callable[[int], np.ndarray]:
+    """Build a per-song lazy Dual-SSL loader backed by LRU + optional local SSD."""
+    primary_path = pathlib.Path(audio_key).with_suffix(primary_cache_suffix)
+    secondary_path = pathlib.Path(audio_key).with_suffix(secondary_cache_suffix)
+    ssd_path = (
+        _dual_ssl_ssd_cache_path(
+            beat_cache_dir,
+            song_key=song_key,
+            primary_path=primary_path,
+            secondary_path=secondary_path,
+            n_frames=n_frames,
+            mert_cache_dtype=mert_cache_dtype,
+            beat_times=beat_times,
+        )
+        if beat_cache_dir is not None
+        else None
+    )
+    expected_beats = max(0, int(beat_times.size) - 1)
+    expected_dtype = (
+        np.float16
+        if mert_cache_dtype == ddcl_constants.MERT_CACHE_DTYPE_FLOAT16
+        else np.float32
+    )
+
+    def _load_full_song() -> np.ndarray:
+        if ssd_path is not None and ssd_path.is_file():
+            try:
+                cached = np.load(ssd_path)
+                if (
+                    cached.ndim >= 3
+                    and cached.shape[0] >= expected_beats
+                    and cached.shape[1] == n_frames
+                    and cached.dtype == expected_dtype
+                ):
+                    return cached
+            except (OSError, ValueError):
+                pass
+        prim_spec, sec_spec = ddcl_features.load_dual_ssl_features(
+            audio_key,
+            primary_cache_suffix=primary_cache_suffix,
+            secondary_cache_suffix=secondary_cache_suffix,
+            mmap=True,
+        )
+        tensor = ddcl_features.beats_to_dual_ssl_tensor(
+            prim_spec,
+            sec_spec,
+            beat_times,
+            n_frames=n_frames,
+            out_dtype=expected_dtype,
+        )
+        if ssd_path is not None:
+            tmp_path: pathlib.Path | None = None
+            try:
+                ssd_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = ssd_path.with_name(
+                    f".{ssd_path.name}.{os.getpid()}.{threading.get_ident()}.tmp.npy"
+                )
+                with tmp_path.open("wb") as handle:
+                    np.save(handle, tensor)
+                tmp_path.replace(ssd_path)
+            except OSError:
+                if tmp_path is not None:
+                    with contextlib.suppress(OSError):
+                        tmp_path.unlink(missing_ok=True)
+        return tensor
+
+    def _load_prefix(n_beats: int) -> np.ndarray:
+        return cache.get_or_load(song_key, _load_full_song)[:n_beats]
+
+    return _load_prefix
+
+
+def resolve_secondary_feature_dim(
+    charts: Sequence[ddcl_datasets.DdclChart],
+    dataset_config: config.ItgptDatasetConfig,
+) -> int:
+    """Return secondary SSL feature width attached to Dual-SSL charts, else 0."""
+    if not dataset_config.secondary_mert_cache_suffix or not charts:
+        return 0
+    return int(getattr(charts[0], "_secondary_feature_dim", 0))
+
+
 def load_split_charts(
     dataset_config: config.ItgptDatasetConfig,
     split: str,
 ) -> list[ddcl_datasets.DdclChart]:
-    """Load charts via the pure-NumPy DDCL beat-grid loader (log-mel or MERT).
+    """Load charts via the pure-NumPy DDCL beat-grid loader (log-mel or MERT/Dual-SSL).
 
     Supports both 24-frame (``*.transient_24f.npy``) and 48-slot
-    (``*.spectral48.npy``) sidecars when ``transient_cache_suffix`` is set.
+    (``*.spectral48.npy``) sidecars when ``transient_cache_suffix`` is set,
+    plus Dual-SSL early fusion when ``secondary_mert_cache_suffix`` is set.
 
     Args:
         dataset_config: ITGPT dataset config.
@@ -351,14 +481,42 @@ def load_split_charts(
         beat_this_cache_suffix=dataset_config.beat_this_cache_suffix,
         transient_cache_suffix=dataset_config.transient_cache_suffix,
     )
-    if not dataset_config.transient_cache_suffix:
+    has_transient = bool(dataset_config.transient_cache_suffix)
+    has_secondary = bool(dataset_config.secondary_mert_cache_suffix)
+    if not has_transient and not has_secondary:
         return ddcl_datasets.load_split_charts(ddcl_dataset, split)
 
-    ddcl_no_tr = dataclasses.replace(ddcl_dataset, transient_cache_suffix="")
-    charts = ddcl_datasets.load_split_charts(ddcl_no_tr, split)
+    ddcl_base = dataclasses.replace(ddcl_dataset, transient_cache_suffix="")
+    charts = ddcl_datasets.load_split_charts(ddcl_base, split)
     sources = ddcl_datasets.list_split_sources(ddcl_dataset, split)
+
+    use_lazy_dual = bool(
+        has_secondary
+        and dataset_config.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
+        and dataset_config.lazy_mert_cache_size > 0
+    )
+    beat_cache_dir = (
+        ddcl_datasets.resolve_beat_mert_cache_dir() if use_lazy_dual else None
+    )
+    effective_lazy_size = (
+        ddcl_datasets.effective_lazy_cache_size(
+            dataset_config.lazy_mert_cache_size,
+            has_ssd_cache=(beat_cache_dir is not None),
+        )
+        if use_lazy_dual
+        else 0
+    )
+    dual_lazy_cache = (
+        ddcl_datasets.LazyMertBeatCache(effective_lazy_size) if use_lazy_dual else None
+    )
+    target_np_dtype = (
+        np.float16
+        if dataset_config.mert_cache_dtype == ddcl_constants.MERT_CACHE_DTYPE_FLOAT16
+        else np.float32
+    )
+
     chart_idx = 0
-    for data_root, entries in sources:
+    for src_idx, (data_root, entries) in enumerate(sources):
         grouped: dict[str, list[training_index.TrainingIndexEntry]] = {}
         song_order: list[str] = []
         for entry in entries:
@@ -370,21 +528,143 @@ def load_split_charts(
         for song_key in song_order:
             group = grouped[song_key]
             audio_key = pathlib.Path(data_root) / group[0].audio_relpath
-            shared_tr = _load_transient_or_spectral48_array(
-                audio_key, dataset_config.transient_cache_suffix
-            )
-            shared_tr.setflags(write=False)
-            for _ in group:
-                if chart_idx >= len(charts):
-                    raise RuntimeError(
-                        "Loaded chart count mismatch while attaching transient sidecars"
-                    )
-                charts[
-                    chart_idx
-                ].transient_features = ddcl_datasets._slice_or_pad_transient(
-                    shared_tr, charts[chart_idx].n_beats
+            if chart_idx + len(group) > len(charts):
+                raise RuntimeError(
+                    "Loaded chart count mismatch while attaching Dual-SSL / transient sidecars"
                 )
-                chart_idx += 1
+            group_charts = charts[chart_idx : chart_idx + len(group)]
+
+            if has_transient:
+                shared_tr = _load_transient_or_spectral48_array(
+                    audio_key, dataset_config.transient_cache_suffix
+                )
+                shared_tr.setflags(write=False)
+                for c in group_charts:
+                    c.transient_features = ddcl_datasets._slice_or_pad_transient(
+                        shared_tr, c.n_beats
+                    )
+
+            if has_secondary:
+                non_split = [c for c in group_charts if not c.timing_segments]
+                max_n_beats = max((c.n_beats for c in non_split), default=0)
+                song_beat_times = (
+                    ddcl_slots.beat_times_sec(
+                        max_n_beats,
+                        non_split[0].offset_sec,
+                        non_split[0].effective_timing_segments,
+                    )
+                    if max_n_beats > 0
+                    else None
+                )
+                if use_lazy_dual and dual_lazy_cache is not None:
+                    _, sec_shape = ddcl_features.validate_dual_ssl_features(
+                        audio_key,
+                        primary_cache_suffix=dataset_config.mert_cache_suffix,
+                        secondary_cache_suffix=dataset_config.secondary_mert_cache_suffix,
+                    )
+                    sec_dim = int(sec_shape[-1])
+                    dual_loader = (
+                        _make_lazy_dual_ssl_loader(
+                            cache=dual_lazy_cache,
+                            song_key=f"{src_idx}:{song_key}",
+                            audio_key=str(audio_key),
+                            beat_times=song_beat_times,
+                            n_frames=dataset_config.n_frames_per_beat,
+                            primary_cache_suffix=dataset_config.mert_cache_suffix,
+                            secondary_cache_suffix=dataset_config.secondary_mert_cache_suffix,
+                            mert_cache_dtype=dataset_config.mert_cache_dtype,
+                            beat_cache_dir=beat_cache_dir,
+                        )
+                        if song_beat_times is not None
+                        else None
+                    )
+                    eager_sec_spec: np.ndarray | None = None
+                    for c in group_charts:
+                        if not c.timing_segments and dual_loader is not None:
+                            c._beat_audio_loader = (
+                                lambda _fn=dual_loader, _nb=c.n_beats: _fn(_nb)
+                            )
+                        else:
+                            if eager_sec_spec is None:
+                                eager_sec_spec = ddcl_features.load_mert_features(
+                                    audio_key,
+                                    cache_suffix=dataset_config.secondary_mert_cache_suffix,
+                                )
+                            c_times = ddcl_slots.beat_times_sec(
+                                c.n_beats,
+                                c.offset_sec,
+                                c.effective_timing_segments,
+                            )
+                            sec_beats = ddcl_features.beats_to_mert_tensor(
+                                eager_sec_spec,
+                                c_times,
+                                n_frames=dataset_config.n_frames_per_beat,
+                            )
+                            fused = ddcl_features.fuse_beat_ssl_tensors(
+                                c.beat_audio, sec_beats, dtype=target_np_dtype
+                            )
+                            fused.setflags(write=False)
+                            c.beat_audio = fused
+                        c._secondary_feature_dim = sec_dim  # type: ignore[attr-defined]
+                else:
+                    sec_spec = ddcl_features.load_mert_features(
+                        audio_key,
+                        cache_suffix=dataset_config.secondary_mert_cache_suffix,
+                    )
+                    sec_dim = int(sec_spec.shape[-1])
+                    shared_sec_beats = (
+                        ddcl_features.beats_to_mert_tensor(
+                            sec_spec,
+                            song_beat_times,
+                            n_frames=dataset_config.n_frames_per_beat,
+                        )
+                        if song_beat_times is not None
+                        else None
+                    )
+                    shared_fused: np.ndarray | None = None
+                    if (
+                        shared_sec_beats is not None
+                        and non_split
+                        and len(non_split) == len(group_charts)
+                    ):
+                        # Fuse once at max song length across difficulties sharing timing.
+                        longest = max(non_split, key=lambda item: item.n_beats)
+                        if longest.beat_audio.shape[0] == shared_sec_beats.shape[0]:
+                            shared_fused = ddcl_features.fuse_beat_ssl_tensors(
+                                longest.beat_audio,
+                                shared_sec_beats,
+                                dtype=target_np_dtype,
+                            )
+                            shared_fused.setflags(write=False)
+                    for c in group_charts:
+                        if (
+                            not c.timing_segments
+                            and shared_fused is not None
+                            and shared_fused.shape[0] >= c.n_beats
+                        ):
+                            c.beat_audio = shared_fused[: c.n_beats]
+                        else:
+                            if not c.timing_segments and shared_sec_beats is not None:
+                                sec_beats = shared_sec_beats[: c.n_beats]
+                            else:
+                                c_times = ddcl_slots.beat_times_sec(
+                                    c.n_beats,
+                                    c.offset_sec,
+                                    c.effective_timing_segments,
+                                )
+                                sec_beats = ddcl_features.beats_to_mert_tensor(
+                                    sec_spec,
+                                    c_times,
+                                    n_frames=dataset_config.n_frames_per_beat,
+                                )
+                            fused = ddcl_features.fuse_beat_ssl_tensors(
+                                c.beat_audio, sec_beats, dtype=target_np_dtype
+                            )
+                            fused.setflags(write=False)
+                            c.beat_audio = fused
+                        c._secondary_feature_dim = sec_dim  # type: ignore[attr-defined]
+
+            chart_idx += len(group)
     if chart_idx != len(charts):
         raise RuntimeError(
             f"Loaded chart count ({len(charts)}) != split manifest rows ({chart_idx})"

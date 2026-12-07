@@ -132,6 +132,7 @@ class ItgptPlacementModel(nn.Module):
         beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -153,6 +154,18 @@ class ItgptPlacementModel(nn.Module):
             )
         if feature_dim < 1:
             raise ValueError(f"feature_dim must be positive, got {feature_dim}")
+        if int(secondary_feature_dim) < 0:
+            raise ValueError(
+                f"secondary_feature_dim must be >= 0, got {secondary_feature_dim}"
+            )
+        if int(secondary_feature_dim) > 0 and (
+            audio_feature_type != ddcl_constants.AUDIO_FEATURE_MERT
+            or int(secondary_feature_dim) >= int(feature_dim)
+        ):
+            raise ValueError(
+                "secondary_feature_dim > 0 requires audio_feature_type == 'mert' "
+                f"and secondary_feature_dim < feature_dim, got {secondary_feature_dim}, {feature_dim}"
+            )
         if n_mert_layers < 1:
             raise ValueError(f"n_mert_layers must be positive, got {n_mert_layers}")
         if mert_time_mask_max_frames < 0:
@@ -195,6 +208,7 @@ class ItgptPlacementModel(nn.Module):
         self.beat_this_channels = str(beat_this_channels)
         self.hold_event_head = bool(hold_event_head)
         self.hold_event_temporal_conv = bool(hold_event_temporal_conv)
+        self.secondary_feature_dim = int(secondary_feature_dim)
 
         self.beat_cnn: ItgptBeatCNNEncoder | None = None
         self.beat_mert: ItgptBeatMertEncoder | None = None
@@ -207,6 +221,7 @@ class ItgptPlacementModel(nn.Module):
                 mert_time_mask_max_frames=self.mert_time_mask_max_frames,
                 mert_channel_dropout=self.mert_channel_dropout,
                 mert_time_mask_preserve_downbeat=self.mert_time_mask_preserve_downbeat,
+                secondary_feature_dim=self.secondary_feature_dim,
             )
         else:
             self.beat_cnn = ItgptBeatCNNEncoder(self.d_model, self.cnn_hidden)
@@ -465,7 +480,7 @@ class ItgptPlacementModel(nn.Module):
         Returns:
             JSON-serializable constructor kwargs mapping.
         """
-        return {
+        cfg: dict[str, object] = {
             "d_model": self.d_model,
             "n_heads": self.n_heads,
             "n_enc_layers": self.n_enc_layers,
@@ -487,6 +502,9 @@ class ItgptPlacementModel(nn.Module):
             "hold_event_head": self.hold_event_head,
             "hold_event_temporal_conv": self.hold_event_temporal_conv,
         }
+        if self.secondary_feature_dim > 0:
+            cfg["secondary_feature_dim"] = self.secondary_feature_dim
+        return cfg
 
 
 def build_itgpt_placement_model(
@@ -511,6 +529,7 @@ def build_itgpt_placement_model(
     beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH,
     hold_event_head: bool = False,
     hold_event_temporal_conv: bool = False,
+    secondary_feature_dim: int = 0,
 ) -> ItgptPlacementModel:
     """Build the PyTorch ITGPT placement network.
 
@@ -575,4 +594,5 @@ def build_itgpt_placement_model(
         beat_this_channels=beat_this_channels,
         hold_event_head=hold_event_head,
         hold_event_temporal_conv=hold_event_temporal_conv,
+        secondary_feature_dim=secondary_feature_dim,
     )

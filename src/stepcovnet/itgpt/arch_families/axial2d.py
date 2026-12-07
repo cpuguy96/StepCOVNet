@@ -211,17 +211,19 @@ class Axial2DBlock(nn.Module):
         gla_chunk_size: int = 32,
         dropout: float = 0.1,
         drop_path: float = 0.0,
+        n_frames: int = constants.CNN_FRAMES_OUT,
     ) -> None:
         super().__init__()
         self.d_model = int(d_model)
         self.n_heads = int(n_heads)
         self.cond_dim = int(cond_dim)
+        self.n_frames = int(n_frames)
         self.sub_conv = common.MaskedDilatedConvBlock(
             self.d_model, kernel_size=5, dilation=1, dropout=dropout
         )
         self.norm_sub_attn = transformer.ItgptRmsNorm(self.d_model)
         self.local_grid_attn = LocalGridWindowAttention(
-            self.d_model, self.n_heads, dropout, n_frames=constants.CNN_FRAMES_OUT
+            self.d_model, self.n_heads, dropout, n_frames=self.n_frames
         )
         self.norm_sub_ffn = transformer.ItgptRmsNorm(self.d_model)
         self.sub_ffn = transformer.ItgptFFN(self.d_model, dropout)
@@ -236,7 +238,7 @@ class Axial2DBlock(nn.Module):
         self.phase_pool_dw = nn.Conv1d(
             self.d_model,
             self.d_model,
-            kernel_size=constants.CNN_FRAMES_OUT,
+            kernel_size=self.n_frames,
             groups=self.d_model,
             bias=False,
         )
@@ -268,7 +270,7 @@ class Axial2DBlock(nn.Module):
         self.beat_to_sub = nn.Linear(self.d_model, self.d_model, bias=False)
         self.sub_bcast_gate = nn.Linear(self.d_model, self.d_model, bias=False)
         self.phase_bcast_emb = nn.Parameter(
-            torch.empty(1, 1, constants.CNN_FRAMES_OUT, self.d_model)
+            torch.empty(1, 1, self.n_frames, self.d_model)
         )
         common.init_linear_or_conv(self.beat_to_sub)
         common.init_linear_or_conv(self.sub_bcast_gate)
@@ -414,6 +416,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
         use_global_song_style: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         super().__init__()
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
@@ -472,6 +475,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            secondary_feature_dim=secondary_feature_dim,
         )
 
         self.early_bpm_film = common.ZeroInitFiLM(self.cond_dim, self.d_model)
@@ -501,6 +505,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
                     gla_chunk_size=self.gla_chunk_size,
                     dropout=self.dropout_rate,
                     drop_path=dp_rates[idx],
+                    n_frames=self.subbeat_frames_out,
                 )
                 for idx in range(self.n_layers)
             ]
@@ -508,8 +513,8 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         self.pool24 = nn.Conv1d(
             self.d_model,
             self.d_model,
-            kernel_size=constants.CNN_FRAMES_OUT,
-            stride=constants.CNN_FRAMES_OUT,
+            kernel_size=self.subbeat_frames_out,
+            stride=self.subbeat_frames_out,
             bias=False,
         )
         common.init_linear_or_conv(self.pool24)
@@ -522,7 +527,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
                 self.d_model,
                 self.d_model,
                 d_skip=self.d_skip,
-                n_frames=constants.CNN_FRAMES_OUT,
+                n_frames=self.subbeat_frames_out,
                 multiscale=self.subbeat_skip_multiscale,
                 use_film=self.subbeat_skip_film,
                 cond_dim=self.cond_dim,
@@ -541,7 +546,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             beat_width=self.d_model,
             use_global_song_style=use_global_song_style,
         )
-        n_f = constants.CNN_FRAMES_OUT
+        n_f = self.subbeat_frames_out
         win_self_diag = torch.cat(
             [
                 torch.zeros((n_f, n_f), dtype=torch.bool),
@@ -553,7 +558,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         self.register_buffer("_win_self_diag", win_self_diag, persistent=False)
 
     def _build_window_attn_mask(self, beat_mask: torch.Tensor) -> torch.Tensor:
-        """Build ``(B * T, 1, 24, 72)`` boolean mask for ``±1`` beat windows.
+        """Build ``(B * T, 1, F, 3*F)`` boolean mask for ``±1`` beat windows.
 
         Args:
             beat_mask: Boolean valid-beat mask ``(B, T)``.
@@ -562,7 +567,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             Boolean attention mask preventing padded-key leakage and NaNs.
         """
         batch_size, n_beats = beat_mask.shape
-        n_f = constants.CNN_FRAMES_OUT
+        n_f = self.subbeat_frames_out
         m_b = beat_mask.to(dtype=torch.bool)
         m_pad = nn_func.pad(m_b, (1, 1), value=False)
         win_valid = torch.stack([m_pad[:, :-2], m_pad[:, 1:-1], m_pad[:, 2:]], dim=2)
@@ -590,7 +595,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             transient_feat48,
         ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
-        n_f = constants.CNN_FRAMES_OUT
+        n_f = self.subbeat_frames_out
         bpm_cond, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
         m_24 = common.expand_beat_mask(beat_mask, n_f).to(hidden.dtype)

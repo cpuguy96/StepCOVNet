@@ -101,6 +101,12 @@ def train_placement(
     else:
         feature_dim = ddcl_constants.MERT_FEATURE_DIM
         n_mert_layers = 1
+    resolve_sec_fn: Any = getattr(datasets_mod, "resolve_secondary_feature_dim", None)
+    secondary_feature_dim = (
+        int(resolve_sec_fn(train_charts, experiment.dataset))
+        if resolve_sec_fn is not None
+        else 0
+    )
 
     output_dir = pathlib.Path(experiment.run.model_output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -113,11 +119,13 @@ def train_placement(
     build_model_fn = common.resolve_facade_hook(
         "build_model", model_builder.build_model
     )
-    raw_model = build_model_fn(
-        experiment,
-        feature_dim=feature_dim,
-        n_mert_layers=n_mert_layers,
-    )
+    build_kwargs: dict[str, Any] = {
+        "feature_dim": feature_dim,
+        "n_mert_layers": n_mert_layers,
+    }
+    if secondary_feature_dim > 0:
+        build_kwargs["secondary_feature_dim"] = secondary_feature_dim
+    raw_model = build_model_fn(experiment, **build_kwargs)
     runtime.prepare_model_for_tpu(raw_model, target_device)
     raw_model = raw_model.to(target_device)
 
@@ -196,6 +204,7 @@ def train_placement(
         subdiv_quarter_pos_weight=experiment.run.subdiv_quarter_pos_weight,
         subdiv_16th_off_pos_weight=experiment.run.subdiv_16th_off_pos_weight,
         subdiv_24th_pos_weight=experiment.run.subdiv_24th_pos_weight,
+        subdiv_32nd_pos_weight=experiment.run.subdiv_32nd_pos_weight,
     ).to(target_device)
     build_opt_fn = common.resolve_facade_hook(
         "build_optimizer", model_builder.build_optimizer
@@ -435,6 +444,9 @@ def train_placement(
                     mean_val_loss=mean_val_loss,
                     best_val_loss=best_val_loss,
                     mert_cache_suffix=str(experiment.dataset.mert_cache_suffix),
+                    secondary_mert_cache_suffix=str(
+                        experiment.dataset.secondary_mert_cache_suffix
+                    ),
                 )
 
                 pc.log_tb_scalars(
@@ -535,14 +547,15 @@ def train_placement(
         ema.apply_shadow(raw_model)
 
     save_path = output_dir / f"{experiment.run.model_name}.pt"
-    save_ckpt_fn(
-        raw_model,
-        save_path,
-        extra={
-            "epoch": last_completed_epoch,
-            "mert_cache_suffix": str(experiment.dataset.mert_cache_suffix),
-        },
-    )
+    save_extra: dict[str, Any] = {
+        "epoch": last_completed_epoch,
+        "mert_cache_suffix": str(experiment.dataset.mert_cache_suffix),
+    }
+    if experiment.dataset.secondary_mert_cache_suffix:
+        save_extra["secondary_mert_cache_suffix"] = str(
+            experiment.dataset.secondary_mert_cache_suffix
+        )
+    save_ckpt_fn(raw_model, save_path, extra=save_extra)
     print(f"saved {save_path}", flush=True)
 
     eval_hooks.evaluate_final_checkpoints(

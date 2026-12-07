@@ -75,6 +75,7 @@ def subdivision_pos_weights(
     quarter_pos_weight: float = 1.0,
     off16_pos_weight: float = 1.0,
     triplet24_pos_weight: float = 1.0,
+    subdiv_32nd_pos_weight: float = 1.0,
     n_slots: int = constants.N_SLOTS,
     device: torch.device | None = None,
 ) -> torch.Tensor:
@@ -87,6 +88,8 @@ def subdivision_pos_weights(
             ``[12, 36]``.
         triplet24_pos_weight: Multiplicative override for 24th triplet slots
             ``[8, 16, 32, 40]``.
+        subdiv_32nd_pos_weight: Multiplicative override for 32nd-note slots
+            ``[6, 18, 30, 42]``.
         n_slots: Slot count (default 48).
         device: Optional target device.
 
@@ -106,6 +109,10 @@ def subdivision_pos_weights(
         for idx in constants.INDICES_24TH:
             if idx < n_slots:
                 weights[idx] = weights[idx] * float(triplet24_pos_weight)
+    if float(subdiv_32nd_pos_weight) != 1.0:
+        for idx in constants.INDICES_32ND:
+            if idx < n_slots:
+                weights[idx] = weights[idx] * float(subdiv_32nd_pos_weight)
     return weights
 
 

@@ -163,6 +163,7 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
         use_global_song_style: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         super().__init__()
         if d_model < 4 or n_heads < 1:
@@ -219,6 +220,7 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            secondary_feature_dim=secondary_feature_dim,
         )
 
         self.sub_frontend = nn.ModuleList(
@@ -237,8 +239,8 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
         self.pool24 = nn.Conv1d(
             self.d_model,
             self.d_model,
-            kernel_size=constants.CNN_FRAMES_OUT,
-            stride=constants.CNN_FRAMES_OUT,
+            kernel_size=self.subbeat_frames_out,
+            stride=self.subbeat_frames_out,
             bias=False,
         )
         common.init_linear_or_conv(self.pool24)
@@ -274,7 +276,7 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
                 self.d_model,
                 self.d_model,
                 d_skip=self.d_skip,
-                n_frames=constants.CNN_FRAMES_OUT,
+                n_frames=self.subbeat_frames_out,
                 multiscale=self.subbeat_skip_multiscale,
                 use_film=self.subbeat_skip_film,
                 cond_dim=self.cond_dim,
@@ -309,7 +311,7 @@ class Stage1SelectiveSSM(base_model.BaseStage1PlacementModel):
             transient_feat48,
         ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
-        n_f = constants.CNN_FRAMES_OUT
+        n_f = self.subbeat_frames_out
         _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
         m_24 = common.expand_beat_mask(beat_mask, n_f).to(hidden.dtype)

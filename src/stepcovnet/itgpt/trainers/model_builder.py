@@ -114,6 +114,7 @@ def build_model(
     *,
     feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
     n_mert_layers: int = 1,
+    secondary_feature_dim: int = 0,
 ) -> Any:
     """Construct a Stage-1 placement model from an experiment config.
 
@@ -153,6 +154,8 @@ def build_model(
         "hold_event_head": m_cfg.hold_event_head,
         "hold_event_temporal_conv": m_cfg.hold_event_temporal_conv,
     }
+    if int(secondary_feature_dim) > 0:
+        common_kwargs["secondary_feature_dim"] = int(secondary_feature_dim)
     arch_common_kwargs: dict[str, Any] = {
         **common_kwargs,
         "use_audio_context": m_cfg.use_audio_context,

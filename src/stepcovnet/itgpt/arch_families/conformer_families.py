@@ -62,6 +62,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
         use_global_song_style: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
             raise ValueError(f"n_heads must divide d_model, got {n_heads}, {d_model}")
@@ -118,6 +119,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
             beat_vocab_size=beat_vocab_size,
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
+            secondary_feature_dim=secondary_feature_dim,
         )
 
         self.sub_frontend = nn.ModuleList(
@@ -133,8 +135,8 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         self.pool24 = nn.Conv1d(
             self.d_model,
             self.d_model,
-            kernel_size=constants.CNN_FRAMES_OUT,
-            stride=constants.CNN_FRAMES_OUT,
+            kernel_size=self.subbeat_frames_out,
+            stride=self.subbeat_frames_out,
             bias=False,
         )
         common.init_linear_or_conv(self.pool24)
@@ -160,7 +162,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
                 self.d_model,
                 self.d_model,
                 d_skip=self.d_skip,
-                n_frames=constants.CNN_FRAMES_OUT,
+                n_frames=self.subbeat_frames_out,
                 multiscale=self.subbeat_skip_multiscale,
                 use_film=self.subbeat_skip_film,
                 cond_dim=self.cond_dim,
@@ -197,18 +199,13 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         batch_size, n_beats = beat_mask.shape
         _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
-        m_24 = common.expand_beat_mask(beat_mask, constants.CNN_FRAMES_OUT).to(
-            hidden.dtype
-        )
+        n_f = self.subbeat_frames_out
+        m_24 = common.expand_beat_mask(beat_mask, n_f).to(hidden.dtype)
         m_1 = beat_mask.to(dtype=hidden.dtype).unsqueeze(-1)
-        h24 = hidden.reshape(
-            batch_size, n_beats * constants.CNN_FRAMES_OUT, self.d_model
-        )
+        h24 = hidden.reshape(batch_size, n_beats * n_f, self.d_model)
         for blk in self.sub_frontend:
             h24 = blk(h24, m_24)
-        h_sub24 = h24.reshape(
-            batch_size, n_beats, constants.CNN_FRAMES_OUT, self.d_model
-        )
+        h_sub24 = h24.reshape(batch_size, n_beats, n_f, self.d_model)
 
         global_h = (
             self.pool_norm(self.pool24((h24 * m_24).transpose(1, 2)).transpose(1, 2))
@@ -294,6 +291,7 @@ class Stage1Conformer(BaseConformerFamily):
         subbeat_skip_multiscale: bool = False,
         subbeat_skip_film: bool = False,
         use_global_song_style: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -332,6 +330,7 @@ class Stage1Conformer(BaseConformerFamily):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             use_global_song_style=use_global_song_style,
+            secondary_feature_dim=secondary_feature_dim,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -406,6 +405,7 @@ class Stage1BiGLAConformer(BaseConformerFamily):
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
         use_global_song_style: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -447,6 +447,7 @@ class Stage1BiGLAConformer(BaseConformerFamily):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             use_global_song_style=use_global_song_style,
+            secondary_feature_dim=secondary_feature_dim,
         )
 
     def model_config(self) -> dict[str, object]:
@@ -532,6 +533,7 @@ class Stage1DeltaConformer(BaseConformerFamily):
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
         use_global_song_style: bool = False,
+        secondary_feature_dim: int = 0,
     ) -> None:
         super().__init__()
         self._init_conformer_family(
@@ -573,6 +575,7 @@ class Stage1DeltaConformer(BaseConformerFamily):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             use_global_song_style=use_global_song_style,
+            secondary_feature_dim=secondary_feature_dim,
         )
 
     def model_config(self) -> dict[str, object]:

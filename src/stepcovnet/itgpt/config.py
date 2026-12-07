@@ -35,9 +35,13 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         max_beats: Pad/truncate integer beats to a multiple of 64, capped here.
         exclude_normalized_ids: Song slugs dropped before load.
         audio_feature_type: Beat audio frontend (``logmel`` or ``mert``).
-        n_frames_per_beat: Sub-beat frames per beat (32 for logmel, 24 for MERT).
+        n_frames_per_beat: Sub-beat frames per beat (32 for logmel, 24 or 48
+            for MERT/SSL).
         mert_cache_suffix: Sibling filename suffix for cached MERT arrays
             (default ``.mert.npy``).
+        secondary_mert_cache_suffix: Optional sibling filename suffix for a
+            second SSL backbone (e.g. ``.muq.npy``) fused early with
+            ``mert_cache_suffix`` (empty string disables).
         difficulty_source: Scalar conditioning signal passed as ``difficulty``
             (``"meter"`` uses chart ``#METER``; ``"density"`` uses scale-invariant
             chart mean steps per beat in ``[0, 6]``).
@@ -73,6 +77,7 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
     audio_feature_type: str = ddcl_constants.AUDIO_FEATURE_LOGMEL
     n_frames_per_beat: int = constants.N_FRAMES_PER_BEAT
     mert_cache_suffix: str = ddcl_constants.MERT_CACHE_SUFFIX
+    secondary_mert_cache_suffix: str = ""
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER
     lazy_mert_cache_size: int = 0
     mert_cache_dtype: str = ddcl_constants.MERT_CACHE_DTYPE_FLOAT32
@@ -100,13 +105,23 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         _serde.require_ge("n_frames_per_beat", self.n_frames_per_beat, 1)
         if (
             self.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
-            and self.n_frames_per_beat != constants.CNN_FRAMES_OUT
+            and self.n_frames_per_beat
+            not in (constants.CNN_FRAMES_OUT, constants.N_SLOTS)
         ):
             raise ValueError(
-                "MERT ITGPT requires n_frames_per_beat == "
-                f"{constants.CNN_FRAMES_OUT}, got {self.n_frames_per_beat}"
+                "MERT ITGPT requires n_frames_per_beat in "
+                f"{(constants.CNN_FRAMES_OUT, constants.N_SLOTS)}, "
+                f"got {self.n_frames_per_beat}"
             )
         _serde.require_npy_suffix("mert_cache_suffix", self.mert_cache_suffix)
+        if self.secondary_mert_cache_suffix:
+            _serde.require_npy_suffix(
+                "secondary_mert_cache_suffix", self.secondary_mert_cache_suffix
+            )
+            if self.audio_feature_type != ddcl_constants.AUDIO_FEATURE_MERT:
+                raise ValueError(
+                    "secondary_mert_cache_suffix requires audio_feature_type == 'mert'"
+                )
         _serde.require_choice(
             "mert_cache_dtype", self.mert_cache_dtype, ddcl_constants.MERT_CACHE_DTYPES
         )
@@ -431,6 +446,8 @@ class ItgptRunConfig(_DataclassConfigMixin):
             16th off-beat slots ``[12, 36]`` (``1.0`` disables).
         subdiv_24th_pos_weight: Multiplicative ``pos_weight`` override for
             24th triplet slots ``[8, 16, 32, 40]`` (``1.0`` disables).
+        subdiv_32nd_pos_weight: Multiplicative ``pos_weight`` override for
+            32nd-note slots ``[6, 18, 30, 42]`` (``1.0`` disables).
         kd_teacher_probs_path: Optional ``.npz`` path containing cached teacher
             slot probabilities keyed by ``(song_key, difficulty, meter)`` for
             Stage-1 knowledge distillation.
@@ -517,6 +534,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
     subdiv_quarter_pos_weight: float = 1.0
     subdiv_16th_off_pos_weight: float = 1.0
     subdiv_24th_pos_weight: float = 1.0
+    subdiv_32nd_pos_weight: float = 1.0
     kd_teacher_probs_path: str = ""
     kd_loss_weight: float = 0.0
     kd_temperature: float = 1.5
@@ -599,6 +617,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
             "subdiv_16th_off_pos_weight", self.subdiv_16th_off_pos_weight, 0.0
         )
         _serde.require_gt("subdiv_24th_pos_weight", self.subdiv_24th_pos_weight, 0.0)
+        _serde.require_gt("subdiv_32nd_pos_weight", self.subdiv_32nd_pos_weight, 0.0)
         _serde.require_ge("kd_loss_weight", self.kd_loss_weight, 0.0)
         _serde.require_gt("kd_temperature", self.kd_temperature, 0.0)
         _serde.require_ge("tpu_sync_every_steps", self.tpu_sync_every_steps, 1)
