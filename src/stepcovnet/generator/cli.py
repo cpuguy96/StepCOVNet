@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import pathlib
 
 from stepcovnet import beat_tracking, generator, pretrained, runtime, wsl_gpu
@@ -173,6 +174,33 @@ PARSER.add_argument(
     type=float,
     default=0.5,
     help="Onset probability threshold (default: 0.5).",
+)
+PARSER.add_argument(
+    "--s1_bar_phase_tta",
+    action=argparse.BooleanOptionalAction,
+    default=False,
+    help=(
+        "Average Stage-1 predictions across all 4 %%4 beat-axis bar phases "
+        "(default: disabled)."
+    ),
+)
+PARSER.add_argument(
+    "--s1_beat_vocab_blend_weight",
+    type=float,
+    default=0.0,
+    help=(
+        "Stage-1 decode-time beat-vocab log-odds blend weight >= 0.0 "
+        "(default: 0.0, disabled)."
+    ),
+)
+PARSER.add_argument(
+    "--s1_beat_hmm_alpha",
+    type=float,
+    default=0.0,
+    help=(
+        "Stage-1 Soft Forward-Backward HMM marginal blend weight in [0, 1] "
+        "(default: 0.0, disabled)."
+    ),
 )
 PARSER.add_argument(
     "--all_difficulties",
@@ -419,6 +447,12 @@ def main(argv: list[str] | None = None) -> int:
     gate_w = float(args.selection_s1_slot_prob_gate_width)
     if not (0.0 < gate_w < float("inf")):
         PARSER.error("--selection_s1_slot_prob_gate_width must be finite and > 0.0.")
+    s1_blend_w = float(args.s1_beat_vocab_blend_weight)
+    if not math.isfinite(s1_blend_w) or s1_blend_w < 0.0:
+        PARSER.error("--s1_beat_vocab_blend_weight must be finite and >= 0.0.")
+    s1_hmm_a = float(args.s1_beat_hmm_alpha)
+    if not math.isfinite(s1_hmm_a) or not (0.0 <= s1_hmm_a <= 1.0):
+        PARSER.error("--s1_beat_hmm_alpha must be finite and in [0.0, 1.0].")
 
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
@@ -455,6 +489,9 @@ def main(argv: list[str] | None = None) -> int:
         target_density=args.target_density,
         meter=args.meter,
         threshold=args.threshold,
+        s1_bar_phase_tta=args.s1_bar_phase_tta,
+        s1_beat_vocab_blend_weight=args.s1_beat_vocab_blend_weight,
+        s1_beat_hmm_alpha=args.s1_beat_hmm_alpha,
         all_difficulties=args.all_difficulties,
         use_mert_cache=args.mert_cache,
         selection_greedy=args.selection_greedy,

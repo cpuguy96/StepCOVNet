@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import math
 import pathlib
 from typing import Any
 
@@ -166,6 +167,9 @@ def generate_output_data(
     target_density: float = 2.0,
     meter: int = 10,
     threshold: float = 0.5,
+    s1_bar_phase_tta: bool = False,
+    s1_beat_vocab_blend_weight: float = 0.0,
+    s1_beat_hmm_alpha: float = 0.0,
     all_difficulties: bool = False,
     difficulties: collections.abc.Sequence[beat_tracking.DifficultyPreset]
     | None = None,
@@ -264,6 +268,18 @@ def generate_output_data(
             ``difficulties`` is empty, or no onsets are predicted.
     """
     del use_post_processing
+    s1_blend_w = float(s1_beat_vocab_blend_weight)
+    if not math.isfinite(s1_blend_w) or s1_blend_w < 0.0:
+        raise ValueError(
+            "s1_beat_vocab_blend_weight must be finite and >= 0.0, "
+            f"got {s1_beat_vocab_blend_weight!r}"
+        )
+    s1_hmm_a = float(s1_beat_hmm_alpha)
+    if not math.isfinite(s1_hmm_a) or not (0.0 <= s1_hmm_a <= 1.0):
+        raise ValueError(
+            "s1_beat_hmm_alpha must be finite and in [0.0, 1.0], "
+            f"got {s1_beat_hmm_alpha!r}"
+        )
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     band_mode = sampling.validate_rate_control_bands(selection_rate_control_bands)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
@@ -324,6 +340,12 @@ def generate_output_data(
             pack_kw["out_hold_probs"] = hold_probs_by_diff
         if float(selection_s1_slot_prob_gate) > 0.0:
             pack_kw["out_slot_probs"] = slot_probs_by_diff
+        if bool(s1_bar_phase_tta):
+            pack_kw["s1_bar_phase_tta"] = True
+        if s1_blend_w > 0.0:
+            pack_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
+        if s1_hmm_a > 0.0:
+            pack_kw["s1_beat_hmm_alpha"] = s1_hmm_a
         onsets_by_diff, beat_grid = bt_mod.predict_itgpt_pack_from_audio(
             audio_path,
             onset_model,
@@ -577,6 +599,12 @@ def generate_output_data(
         single_kw["out_hold_probs"] = single_hold_probs
     if float(selection_s1_slot_prob_gate) > 0.0:
         single_kw["out_slot_probs"] = single_slot_probs
+    if bool(s1_bar_phase_tta):
+        single_kw["s1_bar_phase_tta"] = True
+    if s1_blend_w > 0.0:
+        single_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
+    if s1_hmm_a > 0.0:
+        single_kw["s1_beat_hmm_alpha"] = s1_hmm_a
     onsets, beat_grid = bt_mod.predict_itgpt_onsets_from_audio(
         audio_path,
         onset_model,

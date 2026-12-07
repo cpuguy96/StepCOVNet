@@ -94,6 +94,13 @@ class E2eDecodingConfig:
         subslot_offset_scale: Optional scale applied to bounded ``[-0.5, +0.5]``
             Stage-1 ``subslot_offset`` predictions during onset decoding
             (``0.0`` disables and preserves exact baseline).
+        s1_bar_phase_tta: Average Stage-1 slot, hold-start, and subslot-offset
+            predictions across all 4 ``%4`` beat-axis bar phases (``False``
+            preserves exact baseline).
+        s1_beat_vocab_blend_weight: Optional Stage-1 decode-time beat-vocab
+            log-odds blend weight (``0.0`` disables).
+        s1_beat_hmm_alpha: Optional Stage-1 Soft Forward-Backward HMM marginal
+            blend weight in ``[0, 1]`` (``0.0`` disables).
         use_mert_cache: Reuse SHA-256 cached audio feature arrays.
         selection_greedy: Use greedy argmax decoding for Stage-2 selection.
         selection_temperature: Softmax temperature for stochastic Stage-2 sampling.
@@ -146,6 +153,9 @@ class E2eDecodingConfig:
     snap_beats: bool = True
     threshold: float = 0.5
     subslot_offset_scale: float = 0.0
+    s1_bar_phase_tta: bool = False
+    s1_beat_vocab_blend_weight: float = 0.0
+    s1_beat_hmm_alpha: float = 0.0
     use_mert_cache: bool = True
     selection_greedy: bool = False
     selection_temperature: float = 1.0

@@ -90,6 +90,47 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
         subslot_offset_scale=1.0,
     )
     assert fp_zero != fp_one
+    assert parsed.s1_bar_phase_tta is False
+    assert parsed.s1_beat_vocab_blend_weight == pytest.approx(0.0)
+    assert parsed.s1_beat_hmm_alpha == pytest.approx(0.0)
+    fp_bar = eval_e2e_charts._compute_onset_fingerprint(
+        onset_paths=["m.pt"],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+        s1_bar_phase_tta=True,
+    )
+    fp_vocab = eval_e2e_charts._compute_onset_fingerprint(
+        onset_paths=["m.pt"],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+        s1_beat_vocab_blend_weight=0.25,
+    )
+    fp_hmm = eval_e2e_charts._compute_onset_fingerprint(
+        onset_paths=["m.pt"],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+        s1_beat_hmm_alpha=0.2,
+    )
+    assert len({fp_zero, fp_bar, fp_vocab, fp_hmm}) == 4
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--s1_beat_vocab_blend_weight",
+                "-0.1",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            ["--training_index_paths", "dummy.json", "--s1_beat_hmm_alpha", "1.5"]
+        )
     assert parsed.selection_hold_lookahead == 0
     assert parsed.selection_mbr_beam == 4
     assert parsed.selection_mbr_mode == "mbr"
@@ -423,3 +464,124 @@ def test_default_inductor_cache_dir_prefers_native_linux_cache() -> None:
             assert eval_e2e_charts._default_inductor_cache_dir().endswith(
                 "_tmp/torchinductor_cache"
             )
+
+
+def test_eval_e2e_charts_forwards_s1_bar_phase_and_blend_flags() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        idx_path = e2e_eval_test._write_temp_manifest(
+            root,
+            manifest_name="training_index.json",
+            songs=[
+                (
+                    "pack_a",
+                    "song_alpha",
+                    [
+                        (
+                            "challenge",
+                            10,
+                            [0.5, 1.0, 1.5, 2.0],
+                            ["1000", "0100", "0010", "0001"],
+                        )
+                    ],
+                )
+            ],
+        )
+        onset_ckpt = root / "s1.pt"
+        onset_ckpt.write_bytes(b"s1")
+        arrow_ckpt = root / "s2.pt"
+        arrow_ckpt.write_bytes(b"s2")
+        fake_grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64),
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+        arrow_wrapper = e2e_eval_test._tiny_arrow_wrapper()
+        captured_pack_kw: list[dict[str, object]] = []
+
+        def _fake_pack_from_audio(
+            _audio_path: str,
+            _onset_model: object,
+            *,
+            difficulties: list[beat_tracking.DifficultyPreset],
+            **_kwargs: object,
+        ) -> tuple[dict[str, np.ndarray], beat_tracking.BeatGrid]:
+            captured_pack_kw.append(dict(_kwargs))
+            return {
+                p.name: np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64)
+                for p in difficulties
+            }, fake_grid
+
+        with (
+            mock.patch.object(
+                eval_e2e_charts.beat_tracking,
+                "load_onset_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.generator,
+                "load_arrow_model_auto",
+                return_value=arrow_wrapper,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "estimate_beats",
+                return_value=fake_grid,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_pack_from_audio,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_predict_itgpt_onsets_for_mert",
+                return_value=np.zeros((0,), dtype=np.float64),
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_needs_spectral48_transient",
+                return_value=False,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                return_value=[
+                    (
+                        np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+                        np.array([64, 16, 4, 1], dtype=np.int64),
+                    )
+                ],
+                autospec=True,
+            ),
+        ):
+            rc = eval_e2e_charts.main(
+                [
+                    "--training_index_paths",
+                    str(idx_path),
+                    "--onset_model_path",
+                    str(onset_ckpt),
+                    "--arrow_model_path",
+                    str(arrow_ckpt),
+                    "--modes",
+                    "e2e",
+                    "--s1_bar_phase_tta",
+                    "--s1_beat_vocab_blend_weight",
+                    "0.25",
+                    "--s1_beat_hmm_alpha",
+                    "0.15",
+                    "--device",
+                    "cpu",
+                ]
+            )
+            assert rc == 0
+        assert captured_pack_kw[0]["s1_bar_phase_tta"] is True
+        assert captured_pack_kw[0]["s1_beat_vocab_blend_weight"] == pytest.approx(0.25)
+        assert captured_pack_kw[0]["s1_beat_hmm_alpha"] == pytest.approx(0.15)

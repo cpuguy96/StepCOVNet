@@ -778,6 +778,285 @@ class InferenceTest(unittest.TestCase):
         np.testing.assert_allclose(audio_onsets, shifted_24, atol=1e-6)
         np.testing.assert_allclose(pack_onsets["hard"], shifted_24, atol=1e-6)
 
+    def test_bar_phase_tta_trim_unslice_symmetry_and_s1_decode_knobs(self) -> None:
+        # 1) base_pad > 0 case: db0_idx=5 -> rem=1 -> base_pad=3.
+        bt_9 = np.arange(9, dtype=np.float64) * 0.5
+        grid_pad = beat_grid.BeatGrid(
+            beat_times=bt_9,
+            downbeat_times=np.array([2.5], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        mert_9 = np.ones((9, 24, 4), dtype=np.float32)
+
+        class _BarPhaseToy(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.n_frames_per_beat = 24
+                self.max_beats = 64
+                self.hold_event_head = nn.Linear(2, 2)
+                self.subslot_offset_head = True
+                vocab = torch.zeros((2, 48), dtype=torch.float32)
+                vocab[1, 0] = 1.0
+                self.register_buffer("beat_vocab_patterns", vocab)
+
+            def _phase_probs(self, audio: torch.Tensor) -> torch.Tensor:
+                bsz, t_len = int(audio.shape[0]), int(audio.shape[1])
+                idx = torch.arange(t_len, device=audio.device)[None, :]
+                is_downbeat = ((idx % 4) == 0).to(dtype=torch.float32)
+                has_audio = (audio.abs().amax(dim=(2, 3)) > 0).to(dtype=torch.float32)
+                base = (0.45 + 0.20 * is_downbeat) * has_audio
+                out = torch.zeros((bsz, t_len, 48), dtype=torch.float32)
+                out[:, :, 0] = base
+                return out
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                return self._phase_probs(inputs["audio"])
+
+            def forward_with_hold_probs(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+                probs = self._phase_probs(inputs["audio"])
+                return probs, probs * 0.5, torch.zeros_like(probs)
+
+            def forward_with_aux(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+                probs = self._phase_probs(inputs["audio"])
+                logits = torch.logit(torch.clamp(probs, 1e-4, 1.0 - 1e-4))
+                bv_logits = torch.zeros((probs.shape[0], probs.shape[1], 2))
+                bv_logits[:, :, 1] = 4.0
+                return logits, {
+                    "hold_start_logits": torch.logit(
+                        torch.clamp(probs * 0.5, 1e-4, 1.0 - 1e-4)
+                    ),
+                    "hold_end_logits": torch.full_like(logits, -4.0),
+                    "subslot_offset": probs * 0.4,
+                    "beat_vocab_logits": bv_logits,
+                }
+
+        mdl = _BarPhaseToy()
+
+        # Default OFF: spy_batched not called when hold/subslot/blend/hmm are off.
+        with mock.patch.object(
+            inference.itgpt_eval,
+            "predict_charts_slots_and_holds",
+            wraps=inference.itgpt_eval.predict_charts_slots_and_holds,
+        ) as spy_off:
+            base_times = inference.predict_itgpt_onsets_for_mert(
+                "bp",
+                mert_9,
+                grid_pad,
+                mdl,
+                difficulty="Hard",
+                target_density=1.0,
+                meter=9,
+                threshold=0.5,
+                max_beats=64,
+                device=torch.device("cpu"),
+                s1_bar_phase_tta=False,
+            )
+            self.assertEqual(spy_off.call_count, 0)
+            # Only beats aligned to idx%4==0 exceed 0.5 (0.65 > 0.5 vs 0.45 < 0.5).
+            self.assertEqual(base_times.size, 2)
+
+        # s1_bar_phase_tta=True with base_pad=3: charts get left_pad = 3 + k leading zeros.
+        with mock.patch.object(
+            inference.itgpt_eval,
+            "predict_charts_slots_and_holds",
+            wraps=inference.itgpt_eval.predict_charts_slots_and_holds,
+        ) as spy_on:
+            tta_pad_times = inference.predict_itgpt_onsets_for_mert(
+                "bp",
+                mert_9,
+                grid_pad,
+                mdl,
+                difficulty="Hard",
+                target_density=1.0,
+                meter=9,
+                threshold=0.49,
+                max_beats=64,
+                device=torch.device("cpu"),
+                s1_bar_phase_tta=True,
+            )
+            self.assertEqual(spy_on.call_count, 1)
+            charts_arg = spy_on.call_args[0][1]
+            self.assertEqual(len(charts_arg), 4)
+            self.assertEqual(spy_on.call_args.kwargs["batch_size"], 4)
+            for k in range(4):
+                self.assertEqual(charts_arg[k].n_beats, 9 + 3 + k)
+                np.testing.assert_array_equal(charts_arg[k].beat_audio[: 3 + k], 0.0)
+                np.testing.assert_array_equal(charts_arg[k].beat_audio[3 + k :], mert_9)
+            # 4-phase average on every nonzero beat: 0.45 + 0.20/4 = 0.50 > 0.49!
+            self.assertEqual(tta_pad_times.size, 9)
+
+        # 2) Verify exact averaging for probs, hold_start_probs, and subslot_offset.
+        bt_4 = np.arange(4, dtype=np.float64) * 0.5
+        grid_4 = beat_grid.BeatGrid(
+            beat_times=bt_4,
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        mert_4 = np.ones((4, 24, 4), dtype=np.float32)
+        out_hp: dict[str, np.ndarray] = {}
+        out_sp: dict[str, np.ndarray] = {}
+        times_sym = inference.predict_itgpt_onsets_for_mert(
+            "bp4",
+            mert_4,
+            grid_4,
+            mdl,
+            difficulty="Hard",
+            target_density=1.0,
+            meter=9,
+            threshold=0.49,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            out_hold_probs=out_hp,
+            out_slot_probs=out_sp,
+            s1_bar_phase_tta=True,
+            subslot_offset_scale=1.0,
+        )
+        # Averaged across k=0..3: probs=0.50, hs=0.25, subslot_offset=0.20 (clamped <= 0.5).
+        np.testing.assert_allclose(
+            out_sp["slot_probs"], np.full((4,), 0.50, dtype=np.float32), atol=1e-4
+        )
+        np.testing.assert_allclose(
+            out_hp["hold_start_probs"], np.full((4,), 0.25, dtype=np.float32), atol=1e-4
+        )
+        np.testing.assert_allclose(times_sym, bt_4 + 0.20 * 0.5 / 48.0, atol=1e-5)
+
+        # 3) Truncated edge case (n_beats == max_beats) must not raise shape mismatch.
+        trunc_times = inference.predict_itgpt_onsets_for_mert(
+            "bp_trunc",
+            mert_4,
+            grid_4,
+            mdl,
+            difficulty="Hard",
+            target_density=1.0,
+            meter=9,
+            threshold=0.49,
+            max_beats=4,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            s1_bar_phase_tta=True,
+        )
+        self.assertEqual(trunc_times.size, 4)
+
+        # 4) Pack mode + combined s1_bar_phase_tta + s1_shift_tta (4 * 3 * 2 = 24 charts).
+        presets = (
+            onset_models.DifficultyPreset(
+                name="easy",
+                meter=4,
+                target_density=0.5,
+                allowed_slots=onset_models.SLOTS_16TH,
+            ),
+            onset_models.DifficultyPreset(
+                name="hard",
+                meter=9,
+                target_density=2.0,
+                allowed_slots=onset_models.SLOTS_16TH_24TH,
+            ),
+        )
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(mert_4, {24: mert_4}, {(".mert.npy", 24): mert_4}),
+            ),
+            mock.patch.object(
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+            ),
+            mock.patch.object(
+                inference.itgpt_eval,
+                "predict_charts_slots_and_holds",
+                wraps=inference.itgpt_eval.predict_charts_slots_and_holds,
+            ) as spy_pack,
+        ):
+            pack_res, _ = inference.predict_itgpt_pack_from_audio(
+                "dummy.ogg",
+                mdl,
+                difficulties=presets,
+                beat_grid=grid_4,
+                device=torch.device("cpu"),
+                filter_silence=False,
+                s1_shift_tta=True,
+                s1_bar_phase_tta=True,
+                s1_beat_vocab_blend_weight=0.25,
+            )
+            self.assertEqual(spy_pack.call_count, 1)
+            self.assertEqual(len(spy_pack.call_args[0][1]), 24)
+            self.assertEqual(spy_pack.call_args.kwargs["batch_size"], 24)
+            self.assertAlmostEqual(
+                spy_pack.call_args.kwargs["beat_vocab_blend_weight"], 0.25
+            )
+            self.assertGreater(pack_res["hard"].size, 0)
+
+        # 5) Forwarding s1_beat_vocab_blend_weight and s1_beat_hmm_alpha + validation.
+        vocab_np = np.zeros((2, 48), dtype=np.float64)
+        vocab_np[1, 0] = 1.0
+        log_uni = np.log(np.array([0.4, 0.6], dtype=np.float64))
+        log_trans = np.log(np.array([[0.5, 0.5], [0.5, 0.5]], dtype=np.float64))
+        with mock.patch.object(
+            inference.itgpt_eval,
+            "predict_charts_slots_and_holds",
+            wraps=inference.itgpt_eval.predict_charts_slots_and_holds,
+        ) as spy_hmm:
+            hmm_times = inference.predict_itgpt_onsets_for_mert(
+                "bp_hmm",
+                mert_4,
+                grid_4,
+                mdl,
+                difficulty="Hard",
+                target_density=1.0,
+                meter=9,
+                threshold=0.5,
+                max_beats=64,
+                device=torch.device("cpu"),
+                align_downbeat=False,
+                s1_beat_vocab_blend_weight=0.2,
+                s1_beat_hmm_alpha=0.3,
+                beat_hmm_params=(vocab_np, log_uni, log_trans),
+            )
+            self.assertEqual(spy_hmm.call_count, 1)
+            self.assertAlmostEqual(
+                spy_hmm.call_args.kwargs["beat_vocab_blend_weight"], 0.2
+            )
+            self.assertAlmostEqual(spy_hmm.call_args.kwargs["beat_hmm_alpha"], 0.3)
+            self.assertGreater(hmm_times.size, 0)
+
+        with self.assertRaises(ValueError):
+            inference.predict_itgpt_onsets_for_mert(
+                "bad",
+                mert_4,
+                grid_4,
+                mdl,
+                difficulty="Hard",
+                target_density=1.0,
+                meter=9,
+                threshold=0.5,
+                max_beats=64,
+                device=torch.device("cpu"),
+                s1_beat_vocab_blend_weight=-0.1,
+            )
+        with self.assertRaises(ValueError):
+            inference.predict_itgpt_onsets_for_mert(
+                "bad",
+                mert_4,
+                grid_4,
+                mdl,
+                difficulty="Hard",
+                target_density=1.0,
+                meter=9,
+                threshold=0.5,
+                max_beats=64,
+                device=torch.device("cpu"),
+                s1_beat_hmm_alpha=1.5,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -154,13 +154,13 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     "predict_itgpt_onsets_from_audio",
                     return_value=(fake_onsets, grid),
                     autospec=True,
-                ),
+                ) as mock_single_onsets,
                 mock.patch.object(
                     generator.beat_tracking,
                     "predict_itgpt_pack_from_audio",
                     return_value=(fake_pack, grid),
                     autospec=True,
-                ),
+                ) as mock_pack_onsets,
                 mock.patch.object(
                     generator.beat_tracking,
                     "_load_or_extract_mert_for_audio",
@@ -175,6 +175,17 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     onset_model=onset_model,
                     arrow_model=wrapper,
                     selection_greedy=True,
+                    s1_bar_phase_tta=True,
+                    s1_beat_vocab_blend_weight=0.2,
+                    s1_beat_hmm_alpha=0.1,
+                )
+                self.assertTrue(mock_single_onsets.call_args.kwargs["s1_bar_phase_tta"])
+                self.assertAlmostEqual(
+                    mock_single_onsets.call_args.kwargs["s1_beat_vocab_blend_weight"],
+                    0.2,
+                )
+                self.assertAlmostEqual(
+                    mock_single_onsets.call_args.kwargs["s1_beat_hmm_alpha"], 0.1
                 )
                 self.assertIn("Challenge", out_single.notes)
                 codes_single = np.array(
@@ -197,7 +208,18 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     arrow_model=(wrapper.model, wrapper.experiment),
                     all_difficulties=True,
                     selection_greedy=False,
+                    s1_bar_phase_tta=True,
+                    s1_beat_vocab_blend_weight=0.25,
+                    s1_beat_hmm_alpha=0.15,
                     seed=7,
+                )
+                self.assertTrue(mock_pack_onsets.call_args.kwargs["s1_bar_phase_tta"])
+                self.assertAlmostEqual(
+                    mock_pack_onsets.call_args.kwargs["s1_beat_vocab_blend_weight"],
+                    0.25,
+                )
+                self.assertAlmostEqual(
+                    mock_pack_onsets.call_args.kwargs["s1_beat_hmm_alpha"], 0.15
                 )
                 self.assertEqual(mock_mert.call_count, 1)
                 self.assertEqual(len(out_pack.notes), 5)
@@ -311,6 +333,26 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertEqual(parsed_defaults.selection_rate_control_bands, "v4")
         self.assertFalse(parsed_defaults.selection_s1_hold_prior_per_diff)
         self.assertAlmostEqual(parsed_defaults.selection_s1_slot_prob_gate, 0.0)
+        self.assertFalse(parsed_defaults.s1_bar_phase_tta)
+        self.assertAlmostEqual(parsed_defaults.s1_beat_vocab_blend_weight, 0.0)
+        self.assertAlmostEqual(parsed_defaults.s1_beat_hmm_alpha, 0.0)
+
+        parsed_s1 = generate_script.PARSER.parse_args(
+            [
+                "--audio_path",
+                "a.ogg",
+                "--output_file",
+                "out.sm",
+                "--s1_bar_phase_tta",
+                "--s1_beat_vocab_blend_weight",
+                "0.25",
+                "--s1_beat_hmm_alpha",
+                "0.3",
+            ]
+        )
+        self.assertTrue(parsed_s1.s1_bar_phase_tta)
+        self.assertAlmostEqual(parsed_s1.s1_beat_vocab_blend_weight, 0.25)
+        self.assertAlmostEqual(parsed_s1.s1_beat_hmm_alpha, 0.3)
 
         for bad_nk in ("0.0", "-0.1", "nan", "inf", "-inf"):
             with self.assertRaises(SystemExit):
@@ -333,6 +375,28 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     "out.sm",
                     "--selection_s1_slot_prob_gate",
                     "1.5",
+                ]
+            )
+        with self.assertRaises(SystemExit):
+            generate_script.main(
+                [
+                    "--audio_path",
+                    "a.ogg",
+                    "--output_file",
+                    "out.sm",
+                    "--s1_beat_vocab_blend_weight",
+                    "-0.2",
+                ]
+            )
+        with self.assertRaises(SystemExit):
+            generate_script.main(
+                [
+                    "--audio_path",
+                    "a.ogg",
+                    "--output_file",
+                    "out.sm",
+                    "--s1_beat_hmm_alpha",
+                    "1.2",
                 ]
             )
 

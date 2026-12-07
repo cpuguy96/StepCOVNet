@@ -143,3 +143,38 @@ class Stage1CacheTest(unittest.TestCase):
                 hp,
                 atol=1e-6,
             )
+
+    def test_onset_fingerprint_sensitivity_for_s1_decoding_options(self) -> None:
+        self.assertEqual(stage1_cache.extend_onset_fingerprint("fp1"), "fp1")
+        fp_base = stage1_cache.extend_onset_fingerprint("fp1")
+        fp_bar = stage1_cache.extend_onset_fingerprint("fp1", s1_bar_phase_tta=True)
+        fp_vocab = stage1_cache.extend_onset_fingerprint(
+            "fp1", s1_beat_vocab_blend_weight=0.25
+        )
+        fp_hmm = stage1_cache.extend_onset_fingerprint("fp1", s1_beat_hmm_alpha=0.35)
+        self.assertEqual(len({fp_base, fp_bar, fp_vocab, fp_hmm}), 4)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_base = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp1"
+            )
+            cache_bar = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp1", s1_bar_phase_tta=True
+            )
+            cache_base.save_onsets(
+                np.array([0.5], dtype=np.float64),
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            self.assertIsNone(
+                cache_bar.load_onsets(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
