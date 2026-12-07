@@ -304,6 +304,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         compile_step_inductor=args.compile_step_inductor,
         inductor_long_seq_bucket_len=int(args.inductor_long_seq_bucket_len),
         selection_weight_int8=bool(args.selection_weight_int8),
+        selection_hold_lookahead=int(args.selection_hold_lookahead),
+        selection_mbr_beam=int(args.selection_mbr_beam),
+        selection_mbr_mode=str(args.selection_mbr_mode),
+        selection_hold_lookahead_margin=float(args.selection_hold_lookahead_margin),
         seed=int(args.seed),
     )
     fingerprint = _compute_onset_fingerprint(

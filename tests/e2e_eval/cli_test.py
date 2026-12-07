@@ -90,6 +90,27 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
         subslot_offset_scale=1.0,
     )
     assert fp_zero != fp_one
+    assert parsed.selection_hold_lookahead == 0
+    assert parsed.selection_mbr_beam == 4
+    assert parsed.selection_mbr_mode == "mbr"
+    assert parsed.selection_hold_lookahead_margin == pytest.approx(0.0)
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            ["--training_index_paths", "dummy.json", "--selection_hold_lookahead", "-1"]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            ["--training_index_paths", "dummy.json", "--selection_mbr_beam", "0"]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--selection_hold_lookahead_margin",
+                "nan",
+            ]
+        )
 
 
 def test_eval_e2e_charts_cli_slot_prob_gate_plumbing() -> None:

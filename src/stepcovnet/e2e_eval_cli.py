@@ -296,6 +296,37 @@ def build_parser() -> argparse.ArgumentParser:
         help="Note-kind rate control band preset ('v4' default or 'cp0' reverted).",
     )
     parser.add_argument(
+        "--selection_hold_lookahead",
+        type=int,
+        default=0,
+        help=(
+            "Constrained hold-state lookahead horizon H >= 0 during Stage-2 "
+            "decoding (0 disables; 2 enables H=2 lookahead DP/MBR)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_mbr_beam",
+        type=int,
+        default=4,
+        help="Candidate beam width K >= 1 for hold-state lookahead (default 4).",
+    )
+    parser.add_argument(
+        "--selection_mbr_mode",
+        type=str,
+        choices=list(sampling.VALID_MBR_MODES),
+        default="mbr",
+        help="Lookahead aggregation rule: 'mbr' (marginal) or 'map' (max path).",
+    )
+    parser.add_argument(
+        "--selection_hold_lookahead_margin",
+        type=float,
+        default=0.0,
+        help=(
+            "Finite log-prob margin gate above which hold-state lookahead is "
+            "skipped (0.0 triggers whenever hold states diverge in top-K)."
+        ),
+    )
+    parser.add_argument(
         "--selection_precision",
         choices=("auto", "fp16", "bf16", "fp32"),
         default="auto",
@@ -423,6 +454,10 @@ def _validate_decoding_knobs(
     slot_gate_width: float,
     rate_control_bands: str,
     subslot_offset_scale: float = 0.0,
+    hold_lookahead: int = 0,
+    mbr_beam: int = 4,
+    mbr_mode: str = "mbr",
+    hold_lookahead_margin: float = 0.0,
 ) -> None:
     beat_tracking.validate_subslot_offset_scale(subslot_offset_scale)
     alpha_f = float(alpha)
@@ -447,6 +482,12 @@ def _validate_decoding_knobs(
             f"selection_s1_slot_prob_gate_width must be finite and > 0.0, got {slot_gate_width!r}"
         )
     sampling.validate_rate_control_bands(rate_control_bands)
+    sampling.validate_hold_lookahead_options(
+        hold_lookahead,
+        mbr_beam,
+        hold_lookahead_margin=hold_lookahead_margin,
+        mbr_mode=mbr_mode,
+    )
 
 
 def validate_cli_args(
@@ -476,6 +517,12 @@ def validate_cli_args(
             ),
             rate_control_bands=str(getattr(args, "selection_rate_control_bands", "v4")),
             subslot_offset_scale=float(getattr(args, "subslot_offset_scale", 0.0)),
+            hold_lookahead=int(getattr(args, "selection_hold_lookahead", 0)),
+            mbr_beam=int(getattr(args, "selection_mbr_beam", 4)),
+            mbr_mode=str(getattr(args, "selection_mbr_mode", "mbr")),
+            hold_lookahead_margin=float(
+                getattr(args, "selection_hold_lookahead_margin", 0.0)
+            ),
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -578,6 +625,10 @@ def load_sweep_configs(
             slot_gate_width=cfg.selection_s1_slot_prob_gate_width,
             rate_control_bands=cfg.selection_rate_control_bands,
             subslot_offset_scale=cfg.subslot_offset_scale,
+            hold_lookahead=cfg.selection_hold_lookahead,
+            mbr_beam=cfg.selection_mbr_beam,
+            mbr_mode=cfg.selection_mbr_mode,
+            hold_lookahead_margin=cfg.selection_hold_lookahead_margin,
         )
         configs.append(cfg)
     return configs

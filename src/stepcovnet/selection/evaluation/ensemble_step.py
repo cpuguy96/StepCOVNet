@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 import numpy as np
@@ -397,102 +397,108 @@ def sample_step_and_advance_state(
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     note_kind_temperature: float = 1.0,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
+    forced_choices: Mapping[int, int] | None = None,
 ) -> None:
     """Finalize step-``t`` sampled arrow codes and advance per-chart stateful masks."""
     for b in range(prep.real_b_cnt):
         if not active_mask[b]:
             continue
         ch = prep.ref_charts[b]
-        row_logits = ens_logits_np[b]
         rc = rate_ctrls[b]
-        if rc is not None:
-            row_logits = rc.apply(
-                row_logits,
-                holding=holding_mat[b],
-                delta_beat_next=float(ch.delta_beat_next[t]),
+        if forced_choices is not None and b in forced_choices:
+            code = int(forced_choices[b])
+        else:
+            row_logits = ens_logits_np[b]
+            if rc is not None:
+                row_logits = rc.apply(
+                    row_logits,
+                    holding=holding_mat[b],
+                    delta_beat_next=float(ch.delta_beat_next[t]),
+                )
+            rd = row_decoding[b] if row_decoding is not None else None
+            row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
+            row_temperature = (
+                float(rd.get("temperature", temperature))
+                if rd is not None
+                else temperature
             )
-        rd = row_decoding[b] if row_decoding is not None else None
-        row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
-        row_temperature = (
-            float(rd.get("temperature", temperature)) if rd is not None else temperature
-        )
-        row_top_p = float(rd.get("top_p", top_p)) if rd is not None else top_p
-        row_kind_top_p = (
-            bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
-            if rd is not None
-            else kind_preserving_top_p
-        )
-        row_s1_alpha = (
-            float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
-            if rd is not None
-            else s1_hold_prior_alpha
-        )
-        row_s1_center = (
-            float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
-            if rd is not None
-            else s1_hold_prior_center
-        )
-        row_hold_bias = (
-            float(rd.get("hold_start_bias", hold_start_bias))
-            if rd is not None
-            else hold_start_bias
-        ) + sampling.compute_s1_hold_prior_bias(
-            ch.s1_hold_start_probs,
-            t,
-            alpha=row_s1_alpha,
-            center=row_s1_center,
-        )
-        row_rep_penalty = (
-            float(rd.get("repetition_penalty_base", repetition_penalty_base))
-            if rd is not None
-            else repetition_penalty_base
-        )
-        row_hold_chain = (
-            float(rd.get("hold_chain_penalty", hold_chain_penalty))
-            if rd is not None
-            else hold_chain_penalty
-        )
-        row_crossover = (
-            float(rd.get("crossover_penalty", crossover_penalty))
-            if rd is not None
-            else crossover_penalty
-        )
-        row_doublestep = (
-            float(rd.get("doublestep_penalty", doublestep_penalty))
-            if rd is not None
-            else doublestep_penalty
-        )
-        row_nk_temp = (
-            float(rd.get("note_kind_temperature", note_kind_temperature))
-            if rd is not None
-            else note_kind_temperature
-        )
-        code = sampling.finalize_step_choice(
-            row_logits,
-            generated=generated_lists[b],
-            holding=holding_mat[b],
-            is_last_step=bool(is_last_arr[b]),
-            rng=rngs[b],
-            greedy=row_greedy,
-            temperature=row_temperature,
-            top_p=row_top_p,
-            kind_preserving_top_p=row_kind_top_p,
-            hold_start_bias=row_hold_bias,
-            enforce_validity=enforce_validity,
-            repetition_penalty_base=row_rep_penalty,
-            beats=ch.beats,
-            t_idx=t,
-            hold_chain_penalty=row_hold_chain,
-            foot_state=foot_states[b],
-            times_sec=ch.times_sec,
-            crossover_penalty=row_crossover,
-            doublestep_penalty=row_doublestep,
-            precomputed_legal_mask=legal_np[b] if enforce_validity else None,
-            precomputed_crossed_mask=crossed_full_np[b]
-            if row_crossover > 0.0
-            else None,
-            note_kind_temperature=row_nk_temp,
-        )
+            row_top_p = float(rd.get("top_p", top_p)) if rd is not None else top_p
+            row_kind_top_p = (
+                bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
+                if rd is not None
+                else kind_preserving_top_p
+            )
+            row_s1_alpha = (
+                float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
+                if rd is not None
+                else s1_hold_prior_alpha
+            )
+            row_s1_center = (
+                float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
+                if rd is not None
+                else s1_hold_prior_center
+            )
+            row_hold_bias = (
+                float(rd.get("hold_start_bias", hold_start_bias))
+                if rd is not None
+                else hold_start_bias
+            ) + sampling.compute_s1_hold_prior_bias(
+                ch.s1_hold_start_probs,
+                t,
+                alpha=row_s1_alpha,
+                center=row_s1_center,
+            )
+            row_rep_penalty = (
+                float(rd.get("repetition_penalty_base", repetition_penalty_base))
+                if rd is not None
+                else repetition_penalty_base
+            )
+            row_hold_chain = (
+                float(rd.get("hold_chain_penalty", hold_chain_penalty))
+                if rd is not None
+                else hold_chain_penalty
+            )
+            row_crossover = (
+                float(rd.get("crossover_penalty", crossover_penalty))
+                if rd is not None
+                else crossover_penalty
+            )
+            row_doublestep = (
+                float(rd.get("doublestep_penalty", doublestep_penalty))
+                if rd is not None
+                else doublestep_penalty
+            )
+            row_nk_temp = (
+                float(rd.get("note_kind_temperature", note_kind_temperature))
+                if rd is not None
+                else note_kind_temperature
+            )
+            code = sampling.finalize_step_choice(
+                row_logits,
+                generated=generated_lists[b],
+                holding=holding_mat[b],
+                is_last_step=bool(is_last_arr[b]),
+                rng=rngs[b],
+                greedy=row_greedy,
+                temperature=row_temperature,
+                top_p=row_top_p,
+                kind_preserving_top_p=row_kind_top_p,
+                hold_start_bias=row_hold_bias,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=row_rep_penalty,
+                beats=ch.beats,
+                t_idx=t,
+                hold_chain_penalty=row_hold_chain,
+                foot_state=foot_states[b],
+                times_sec=ch.times_sec,
+                crossover_penalty=row_crossover,
+                doublestep_penalty=row_doublestep,
+                precomputed_legal_mask=legal_np[b] if enforce_validity else None,
+                precomputed_crossed_mask=crossed_full_np[b]
+                if row_crossover > 0.0
+                else None,
+                note_kind_temperature=row_nk_temp,
+            )
         generated_lists[b].append(code)
         prev_tok_np[b, 0] = code
         if rc is not None:

@@ -20,6 +20,9 @@ from stepcovnet.selection.evaluation import (
     ensemble_step,
     sampling,
 )
+from stepcovnet.selection.evaluation import (
+    hold_lookahead as hold_lookahead_mod,
+)
 
 
 @torch.inference_mode()
@@ -53,6 +56,11 @@ def generate_charts_ensemble_autoregressive_batched(
     compile_step_inductor: bool = False,
     weight_int8: bool = False,
     per_chart_decoding: Sequence[dict[str, Any] | None] | None = None,
+    hold_lookahead: int = 0,
+    mbr_beam: int = 4,
+    mbr_use_marginal: bool = True,
+    hold_lookahead_margin: float = 0.0,
+    diverse_hold_states: bool = False,
 ) -> list[np.ndarray]:
     """Autoregressively decode multiple charts simultaneously with a weighted ensemble.
 
@@ -98,6 +106,14 @@ def generate_charts_ensemble_autoregressive_batched(
         compile_step_inductor: When True alongside ``compile_step=True``,
             Inductor-compile ensemble members and combiner inside the fused
             CUDAGraph (auto-enabled for repeated buckets or long-seq buckets).
+        hold_lookahead: Constrained hold-state lookahead horizon ``H >= 0``
+            (``0`` disables lookahead and keeps the exact baseline path).
+        mbr_beam: Candidate beam width ``K >= 1`` used during lookahead.
+        mbr_use_marginal: Aggregate horizon paths via MBR marginalization
+            when True or MAP path max when False.
+        hold_lookahead_margin: Log-probability gap gate above which lookahead
+            is skipped (``0.0`` branches whenever hold states diverge).
+        diverse_hold_states: Prefer one candidate per distinct next hold state.
 
     Returns:
         List of generated int64 arrow code arrays aligned with
@@ -110,6 +126,22 @@ def generate_charts_ensemble_autoregressive_batched(
             f"per_chart_decoding length ({len(per_chart_decoding)}) must match "
             f"chart_variants_per_chart ({len(chart_variants_per_chart)})"
         )
+    h_la, k_la, margin_la, _ = sampling.validate_hold_lookahead_options(
+        hold_lookahead,
+        mbr_beam,
+        hold_lookahead_margin=hold_lookahead_margin,
+        mbr_mode="mbr" if mbr_use_marginal else "map",
+    )
+    any_lookahead_active = (h_la > 0 and k_la > 1) or (
+        per_chart_decoding is not None
+        and any(
+            int((rd or {}).get("hold_lookahead", h_la)) > 0
+            and int((rd or {}).get("mbr_beam", k_la)) > 1
+            for rd in per_chart_decoding
+        )
+    )
+    eff_compile_step = False if any_lookahead_active else compile_step
+    eff_compile_inductor = False if any_lookahead_active else compile_step_inductor
     cache_mode = sampling.validate_freerun_cache_mode(freerun_cache_mode)
     stack = contextlib.ExitStack()
     if weight_int8:
@@ -130,9 +162,8 @@ def generate_charts_ensemble_autoregressive_batched(
             precision=precision,
             cache_mode=cache_mode,
             meta_stacker=meta_stacker,
-            compile_step=compile_step,
-            compile_step_inductor=compile_step_inductor,
-            weight_int8=bool(weight_int8),
+            compile_step=eff_compile_step,
+            compile_step_inductor=eff_compile_inductor,
         )
         if prep is None:
             return [np.zeros(0, dtype=np.int64) for _ in chart_variants_per_chart]
@@ -215,6 +246,28 @@ def generate_charts_ensemble_autoregressive_batched(
                     ),
                     meta_stacker=meta_stacker,
                     compile_step=False,
+                    weight_int8=weight_int8,
+                    hold_lookahead=(
+                        int(rd.get("hold_lookahead", h_la)) if rd is not None else h_la
+                    ),
+                    mbr_beam=(
+                        int(rd.get("mbr_beam", k_la)) if rd is not None else k_la
+                    ),
+                    mbr_use_marginal=(
+                        bool(rd.get("mbr_use_marginal", mbr_use_marginal))
+                        if rd is not None
+                        else mbr_use_marginal
+                    ),
+                    hold_lookahead_margin=(
+                        float(rd.get("hold_lookahead_margin", margin_la))
+                        if rd is not None
+                        else margin_la
+                    ),
+                    diverse_hold_states=(
+                        bool(rd.get("diverse_hold_states", diverse_hold_states))
+                        if rd is not None
+                        else diverse_hold_states
+                    ),
                 )
             return [
                 r if r is not None else np.zeros(0, dtype=np.int64)
@@ -299,8 +352,8 @@ def generate_charts_ensemble_autoregressive_batched(
             blend_mode=blend_mode,
             meta_stacker=meta_stacker,
             device=device,
-            compile_step=compile_step,
-            compile_step_inductor=compile_step_inductor,
+            compile_step=eff_compile_step,
+            compile_step_inductor=eff_compile_inductor,
         )
 
         for t in range(prep.max_n):
@@ -371,9 +424,51 @@ def generate_charts_ensemble_autoregressive_batched(
                 fused_runner=fused_runner,
                 meta_stacker=meta_stacker,
                 used_fused_hit=used_fused_hit,
-                compile_step_inductor=compile_step_inductor,
+                compile_step_inductor=eff_compile_inductor,
                 reported_ens_nonfinite=reported_ens_nonfinite,
                 reported_nonfinite_members=reported_nonfinite_members,
+            )
+            forced_choices = (
+                hold_lookahead_mod.resolve_batched_lookahead_choices(
+                    prep,
+                    t,
+                    ens_logits_np=ens_logits_np,
+                    active_mask=active_mask,
+                    is_last_arr=is_last_arr,
+                    rate_ctrls=rate_ctrls,
+                    generated_lists=generated_lists,
+                    consec_du_hists=consec_du_hists,
+                    holding_mat=holding_mat,
+                    last_active_mat=last_active_mat,
+                    has_active_mat=has_active_mat,
+                    foot_states=foot_states,
+                    legal_np=legal_np,
+                    crossed_full_np=crossed_full_np,
+                    meta_hidden_next=meta_hidden,
+                    weights=weights,
+                    weights_t=weights_t,
+                    blend_mode=blend_mode,
+                    meta_stacker=meta_stacker,
+                    device=device,
+                    need_crossed_mask=need_crossed_mask,
+                    hold_lookahead=h_la,
+                    mbr_beam=k_la,
+                    mbr_use_marginal=mbr_use_marginal,
+                    hold_lookahead_margin=margin_la,
+                    diverse_hold_states=diverse_hold_states,
+                    hold_start_bias=hold_start_bias,
+                    enforce_validity=enforce_validity,
+                    repetition_penalty_base=repetition_penalty_base,
+                    hold_chain_penalty=hold_chain_penalty,
+                    crossover_penalty=crossover_penalty,
+                    doublestep_penalty=doublestep_penalty,
+                    s1_hold_prior_alpha=s1_hold_prior_alpha,
+                    s1_hold_prior_center=s1_hold_prior_center,
+                    note_kind_temperature=note_kind_temperature,
+                    row_decoding=row_decoding,
+                )
+                if any_lookahead_active
+                else None
             )
             ensemble_step.sample_step_and_advance_state(
                 prep,
@@ -406,6 +501,7 @@ def generate_charts_ensemble_autoregressive_batched(
                 s1_hold_prior_center=s1_hold_prior_center,
                 note_kind_temperature=note_kind_temperature,
                 row_decoding=row_decoding,
+                forced_choices=forced_choices,
             )
 
         for b, orig_i in enumerate(prep.real_nonempty):
@@ -453,6 +549,11 @@ def generate_chart_ensemble_autoregressive(
     meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
     compile_step: bool = False,
     weight_int8: bool = False,
+    hold_lookahead: int = 0,
+    mbr_beam: int = 4,
+    mbr_use_marginal: bool = True,
+    hold_lookahead_margin: float = 0.0,
+    diverse_hold_states: bool = False,
 ) -> np.ndarray:
     """Autoregressively decode one chart with a weighted multi-model ensemble.
 
@@ -496,6 +597,13 @@ def generate_chart_ensemble_autoregressive(
     Raises:
         ValueError: If ``meta_stacker`` expects a different number of models.
     """
+    h_la, k_la, margin_la, _ = sampling.validate_hold_lookahead_options(
+        hold_lookahead,
+        mbr_beam,
+        hold_lookahead_margin=hold_lookahead_margin,
+        mbr_mode="mbr" if mbr_use_marginal else "map",
+    )
+    lookahead_active = h_la > 0 and k_la > 1
     cache_mode = sampling.validate_freerun_cache_mode(freerun_cache_mode)
     if meta_stacker is not None and meta_stacker.n_models != len(loaded_models):
         raise ValueError(
@@ -529,6 +637,11 @@ def generate_chart_ensemble_autoregressive(
             meta_stacker=meta_stacker,
             compile_step=True,
             weight_int8=weight_int8,
+            hold_lookahead=h_la,
+            mbr_beam=k_la,
+            mbr_use_marginal=mbr_use_marginal,
+            hold_lookahead_margin=margin_la,
+            diverse_hold_states=diverse_hold_states,
         )[0]
     ref_chart = chart_variants[0]
     n = ref_chart.n_steps
@@ -597,40 +710,78 @@ def generate_chart_ensemble_autoregressive(
                 ens_logits = sampling.blend_selection_logits(
                     step_logits, weights, mode=blend_mode
                 )
-            if rate_ctrl is not None:
-                ens_logits = rate_ctrl.apply(
-                    ens_logits,
-                    holding=holding,
-                    delta_beat_next=float(ref_chart.delta_beat_next[t]),
-                )
-            code = sampling.finalize_step_choice(
-                ens_logits,
-                generated=generated,
-                holding=holding,
-                is_last_step=(t == n - 1),
-                rng=rng,
-                greedy=greedy,
-                temperature=temperature,
-                top_p=top_p,
-                kind_preserving_top_p=kind_preserving_top_p,
-                hold_start_bias=hold_start_bias
-                + sampling.compute_s1_hold_prior_bias(
-                    ref_chart.s1_hold_start_probs,
+            forced_code = (
+                hold_lookahead_mod.resolve_single_lookahead_choice(
+                    states,
                     t,
-                    alpha=s1_hold_prior_alpha,
-                    center=s1_hold_prior_center,
-                ),
-                enforce_validity=enforce_validity,
-                repetition_penalty_base=repetition_penalty_base,
-                beats=ref_chart.beats,
-                t_idx=t,
-                hold_chain_penalty=hold_chain_penalty,
-                foot_state=foot_state,
-                times_sec=ref_chart.times_sec,
-                crossover_penalty=crossover_penalty,
-                doublestep_penalty=doublestep_penalty,
-                note_kind_temperature=note_kind_temperature,
+                    ens_logits=ens_logits,
+                    ref_chart=ref_chart,
+                    generated=generated,
+                    holding=holding,
+                    last_active_beat=last_active_beat,
+                    has_active=has_active,
+                    foot_state=foot_state,
+                    rate_ctrl=rate_ctrl,
+                    meta_hidden_next=meta_hidden,
+                    weights=weights,
+                    blend_mode=blend_mode,
+                    meta_stacker=meta_stacker,
+                    device=device,
+                    hold_lookahead=h_la,
+                    mbr_beam=k_la,
+                    mbr_use_marginal=mbr_use_marginal,
+                    hold_lookahead_margin=margin_la,
+                    diverse_hold_states=diverse_hold_states,
+                    hold_start_bias=hold_start_bias,
+                    enforce_validity=enforce_validity,
+                    repetition_penalty_base=repetition_penalty_base,
+                    hold_chain_penalty=hold_chain_penalty,
+                    crossover_penalty=crossover_penalty,
+                    doublestep_penalty=doublestep_penalty,
+                    s1_hold_prior_alpha=s1_hold_prior_alpha,
+                    s1_hold_prior_center=s1_hold_prior_center,
+                    note_kind_temperature=note_kind_temperature,
+                )
+                if lookahead_active
+                else None
             )
+            if forced_code is not None:
+                code = int(forced_code)
+            else:
+                if rate_ctrl is not None:
+                    ens_logits = rate_ctrl.apply(
+                        ens_logits,
+                        holding=holding,
+                        delta_beat_next=float(ref_chart.delta_beat_next[t]),
+                    )
+                code = sampling.finalize_step_choice(
+                    ens_logits,
+                    generated=generated,
+                    holding=holding,
+                    is_last_step=(t == n - 1),
+                    rng=rng,
+                    greedy=greedy,
+                    temperature=temperature,
+                    top_p=top_p,
+                    kind_preserving_top_p=kind_preserving_top_p,
+                    hold_start_bias=hold_start_bias
+                    + sampling.compute_s1_hold_prior_bias(
+                        ref_chart.s1_hold_start_probs,
+                        t,
+                        alpha=s1_hold_prior_alpha,
+                        center=s1_hold_prior_center,
+                    ),
+                    enforce_validity=enforce_validity,
+                    repetition_penalty_base=repetition_penalty_base,
+                    beats=ref_chart.beats,
+                    t_idx=t,
+                    hold_chain_penalty=hold_chain_penalty,
+                    foot_state=foot_state,
+                    times_sec=ref_chart.times_sec,
+                    crossover_penalty=crossover_penalty,
+                    doublestep_penalty=doublestep_penalty,
+                    note_kind_temperature=note_kind_temperature,
+                )
             generated.append(code)
             if rate_ctrl is not None:
                 rate_ctrl.update(code)

@@ -119,10 +119,20 @@ def predict_selection_arrow_codes_for_onsets(
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     selection_weight_int8: bool = False,
+    hold_lookahead: int = 0,
+    mbr_beam: int = 4,
+    mbr_mode: str = "mbr",
+    hold_lookahead_margin: float = 0.0,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 decoding and return ``(times_sec, codes)``."""
     del compile_selection_step
+    h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
+        hold_lookahead,
+        mbr_beam,
+        hold_lookahead_margin=hold_lookahead_margin,
+        mbr_mode=mbr_mode,
+    )
     sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode = (
         _align_and_calibrate_s1_handoff(
             onsets,
@@ -155,28 +165,57 @@ def predict_selection_arrow_codes_for_onsets(
         sel_dev, selection_precision, None
     )
     with sampling.rate_control_bands_scope(band_mode):
-        codes = selection_eval.generate_chart_autoregressive(
-            selection_model,
-            chart,
-            selection_exp,
-            device=sel_dev,
-            greedy=greedy,
-            temperature=temperature,
-            top_p=top_p,
-            kind_preserving_top_p=kind_preserving_top_p,
-            hold_start_bias=hold_start_bias,
-            enforce_validity=True,
-            repetition_penalty_base=repetition_penalty_base,
-            crossover_penalty=crossover_penalty,
-            doublestep_penalty=doublestep_penalty,
-            s1_hold_prior_alpha=eff_alpha,
-            s1_hold_prior_center=eff_center,
-            note_kind_rate_control=note_kind_rate_control,
-            note_kind_temperature=note_kind_temperature,
-            precision=eff_precision,
-            weight_int8=selection_weight_int8,
-            seed=seed,
-        )
+        if h_la > 0 and k_la > 1:
+            codes = selection_eval.generate_chart_ensemble_autoregressive(
+                [(selection_model, selection_exp)],
+                [chart],
+                [1.0],
+                blend_mode="logits",
+                device=sel_dev,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias,
+                enforce_validity=True,
+                repetition_penalty_base=repetition_penalty_base,
+                crossover_penalty=crossover_penalty,
+                doublestep_penalty=doublestep_penalty,
+                s1_hold_prior_alpha=eff_alpha,
+                s1_hold_prior_center=eff_center,
+                note_kind_rate_control=note_kind_rate_control,
+                note_kind_temperature=note_kind_temperature,
+                precision=eff_precision,
+                weight_int8=selection_weight_int8,
+                seed=seed,
+                hold_lookahead=h_la,
+                mbr_beam=k_la,
+                mbr_use_marginal=(mode_la == "mbr"),
+                hold_lookahead_margin=margin_la,
+            )
+        else:
+            codes = selection_eval.generate_chart_autoregressive(
+                selection_model,
+                chart,
+                selection_exp,
+                device=sel_dev,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias,
+                enforce_validity=True,
+                repetition_penalty_base=repetition_penalty_base,
+                crossover_penalty=crossover_penalty,
+                doublestep_penalty=doublestep_penalty,
+                s1_hold_prior_alpha=eff_alpha,
+                s1_hold_prior_center=eff_center,
+                note_kind_rate_control=note_kind_rate_control,
+                note_kind_temperature=note_kind_temperature,
+                precision=eff_precision,
+                weight_int8=selection_weight_int8,
+                seed=seed,
+            )
     return selection_audio.filter_nonzero_arrow_codes(chart.times_sec, codes)
 
 
@@ -212,6 +251,10 @@ def predict_selection_arrows_for_onsets(
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
+    hold_lookahead: int = 0,
+    mbr_beam: int = 4,
+    mbr_mode: str = "mbr",
+    hold_lookahead_margin: float = 0.0,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 autoregressive decoding and format note rows.
@@ -278,6 +321,10 @@ def predict_selection_arrows_for_onsets(
         note_kind_temperature=note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
+        hold_lookahead=hold_lookahead,
+        mbr_beam=mbr_beam,
+        mbr_mode=mbr_mode,
+        hold_lookahead_margin=hold_lookahead_margin,
         seed=seed,
     )
     return selection_audio.codes_to_note_rows(times_sec, codes)
@@ -315,9 +362,19 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     selection_weight_int8: bool = False,
+    hold_lookahead: int = 0,
+    mbr_beam: int = 4,
+    mbr_mode: str = "mbr",
+    hold_lookahead_margin: float = 0.0,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 ensemble decoding and return ``(times_sec, codes)``."""
+    h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
+        hold_lookahead,
+        mbr_beam,
+        hold_lookahead_margin=hold_lookahead_margin,
+        mbr_mode=mbr_mode,
+    )
     sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode = (
         _align_and_calibrate_s1_handoff(
             onsets,
@@ -379,6 +436,10 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             precision=eff_precision,
             compile_step=eff_compile,
             weight_int8=selection_weight_int8,
+            hold_lookahead=h_la,
+            mbr_beam=k_la,
+            mbr_use_marginal=(mode_la == "mbr"),
+            hold_lookahead_margin=margin_la,
             seed=seed,
         )
     return selection_audio.filter_nonzero_arrow_codes(charts[0].times_sec, codes)
@@ -415,6 +476,10 @@ def predict_selection_ensemble_arrows_for_onsets(
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
+    hold_lookahead: int = 0,
+    mbr_beam: int = 4,
+    mbr_mode: str = "mbr",
+    hold_lookahead_margin: float = 0.0,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 ensemble autoregressive decoding and format note rows."""
@@ -448,6 +513,10 @@ def predict_selection_ensemble_arrows_for_onsets(
         note_kind_temperature=note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
+        hold_lookahead=hold_lookahead,
+        mbr_beam=mbr_beam,
+        mbr_mode=mbr_mode,
+        hold_lookahead_margin=hold_lookahead_margin,
         seed=seed,
     )
     return selection_audio.codes_to_note_rows(times_sec, codes)

@@ -316,6 +316,37 @@ PARSER.add_argument(
     help="Note-kind rate control band preset ('v4' default or 'cp0' reverted).",
 )
 PARSER.add_argument(
+    "--selection_hold_lookahead",
+    type=int,
+    default=0,
+    help=(
+        "Constrained hold-state lookahead horizon H >= 0 during Stage-2 decoding "
+        "(0 disables; 2 enables H=2 lookahead DP/MBR)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_mbr_beam",
+    type=int,
+    default=4,
+    help="Candidate beam width K >= 1 for constrained hold-state lookahead (default 4).",
+)
+PARSER.add_argument(
+    "--selection_mbr_mode",
+    type=str,
+    choices=list(sampling.VALID_MBR_MODES),
+    default="mbr",
+    help="Lookahead aggregation rule: 'mbr' (marginal posterior) or 'map' (max path).",
+)
+PARSER.add_argument(
+    "--selection_hold_lookahead_margin",
+    type=float,
+    default=0.0,
+    help=(
+        "Finite log-prob margin gate above which hold-state lookahead is skipped "
+        "(0.0 triggers on all steps with hold-state divergence in top-K)."
+    ),
+)
+PARSER.add_argument(
     "--seed",
     type=int,
     default=42,
@@ -373,6 +404,15 @@ def main(argv: list[str] | None = None) -> int:
         sampling.validate_note_kind_temperature(args.selection_note_kind_temperature)
     except ValueError as exc:
         PARSER.error(f"--selection_note_kind_temperature: {exc}")
+    try:
+        sampling.validate_hold_lookahead_options(
+            args.selection_hold_lookahead,
+            args.selection_mbr_beam,
+            hold_lookahead_margin=args.selection_hold_lookahead_margin,
+            mbr_mode=args.selection_mbr_mode,
+        )
+    except ValueError as exc:
+        PARSER.error(str(exc))
     gate = float(args.selection_s1_slot_prob_gate)
     if not (0.0 <= gate <= 1.0):
         PARSER.error("--selection_s1_slot_prob_gate must be in [0.0, 1.0].")
@@ -433,6 +473,10 @@ def main(argv: list[str] | None = None) -> int:
         selection_s1_slot_prob_gate_width=args.selection_s1_slot_prob_gate_width,
         selection_rate_control_bands=args.selection_rate_control_bands,
         selection_note_kind_temperature=args.selection_note_kind_temperature,
+        selection_hold_lookahead=args.selection_hold_lookahead,
+        selection_mbr_beam=args.selection_mbr_beam,
+        selection_mbr_mode=args.selection_mbr_mode,
+        selection_hold_lookahead_margin=args.selection_hold_lookahead_margin,
         seed=args.seed,
     )
 

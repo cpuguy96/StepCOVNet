@@ -74,6 +74,10 @@ def decode_arrows_for_onsets(
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     selection_weight_int8: bool = False,
+    selection_hold_lookahead: int = 0,
+    selection_mbr_beam: int = 4,
+    selection_mbr_mode: str = "mbr",
+    selection_hold_lookahead_margin: float = 0.0,
     seed: int = 42,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Decode arrow codes for placed onset timestamps using Stage-2 selection.
@@ -114,6 +118,12 @@ def decode_arrows_for_onsets(
     """
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     sampling.validate_rate_control_bands(selection_rate_control_bands)
+    sampling.validate_hold_lookahead_options(
+        selection_hold_lookahead,
+        selection_mbr_beam,
+        hold_lookahead_margin=selection_hold_lookahead_margin,
+        mbr_mode=selection_mbr_mode,
+    )
     raw_onsets = np.asarray(onsets, dtype=np.float64).reshape(-1)
     order = np.argsort(raw_onsets, kind="mergesort")
     onset_arr = raw_onsets[order]
@@ -169,6 +179,10 @@ def decode_arrows_for_onsets(
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
             selection_weight_int8=selection_weight_int8,
+            hold_lookahead=selection_hold_lookahead,
+            mbr_beam=selection_mbr_beam,
+            mbr_mode=selection_mbr_mode,
+            hold_lookahead_margin=selection_hold_lookahead_margin,
             seed=seed,
         )
     assert loaded.sel_pair is not None
@@ -204,6 +218,10 @@ def decode_arrows_for_onsets(
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         selection_weight_int8=selection_weight_int8,
+        hold_lookahead=selection_hold_lookahead,
+        mbr_beam=selection_mbr_beam,
+        mbr_mode=selection_mbr_mode,
+        hold_lookahead_margin=selection_hold_lookahead_margin,
         seed=seed,
     )
 
@@ -243,6 +261,10 @@ def decode_pack_arrows_for_onsets(
     compile_selection_step: bool | None = None,
     compile_step_inductor: bool = False,
     selection_weight_int8: bool = False,
+    selection_hold_lookahead: int = 0,
+    selection_mbr_beam: int = 4,
+    selection_mbr_mode: str = "mbr",
+    selection_hold_lookahead_margin: float = 0.0,
     seeds: collections.abc.Sequence[int] | None = None,
     seed: int = 42,
     max_batch_size: int = 16,
@@ -300,6 +322,12 @@ def decode_pack_arrows_for_onsets(
     """
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     default_bands = sampling.validate_rate_control_bands(selection_rate_control_bands)
+    h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
+        selection_hold_lookahead,
+        selection_mbr_beam,
+        hold_lookahead_margin=selection_hold_lookahead_margin,
+        mbr_mode=selection_mbr_mode,
+    )
     _align_optional_prob_sequence(
         s1_hold_start_probs, name="s1_hold_start_probs", n_charts=len(chart_specs)
     )
@@ -575,6 +603,10 @@ def decode_pack_arrows_for_onsets(
                             compile_step=eff_compile,
                             compile_step_inductor=compile_step_inductor,
                             weight_int8=selection_weight_int8,
+                            hold_lookahead=h_la,
+                            mbr_beam=k_la,
+                            mbr_use_marginal=(mode_la == "mbr"),
+                            hold_lookahead_margin=margin_la,
                             seeds=[
                                 seed_per_idx[orig_idx] for orig_idx in chunk_indices
                             ],
@@ -633,51 +665,133 @@ def decode_pack_arrows_for_onsets(
                     )
                     ch.s1_slot_probs = norm_s1_slots[orig_idx]
                     charts.append(ch)
-                codes_list = selection_eval.generate_charts_autoregressive_batched(
-                    sel_model,
-                    charts,
-                    sel_exp,
-                    device=sel_dev,
-                    batch_size=len(charts),
-                    greedy=bool(ovr.get("greedy", selection_greedy)),
-                    temperature=float(ovr.get("temperature", selection_temperature)),
-                    top_p=float(ovr.get("top_p", selection_top_p)),
-                    kind_preserving_top_p=bool(
-                        ovr.get(
-                            "kind_preserving_top_p", selection_kind_preserving_top_p
+                ovr_h = int(ovr.get("hold_lookahead", h_la))
+                ovr_k = int(ovr.get("mbr_beam", k_la))
+                ovr_mbr = bool(ovr.get("mbr_use_marginal", mode_la == "mbr"))
+                ovr_margin = float(ovr.get("hold_lookahead_margin", margin_la))
+                if ovr_h > 0 and ovr_k > 1:
+                    codes_list = (
+                        selection_eval.generate_charts_ensemble_autoregressive_batched(
+                            [(sel_model, sel_exp)],
+                            [[ch] for ch in charts],
+                            [1.0],
+                            blend_mode="logits",
+                            device=sel_dev,
+                            greedy=bool(ovr.get("greedy", selection_greedy)),
+                            temperature=float(
+                                ovr.get("temperature", selection_temperature)
+                            ),
+                            top_p=float(ovr.get("top_p", selection_top_p)),
+                            kind_preserving_top_p=bool(
+                                ovr.get(
+                                    "kind_preserving_top_p",
+                                    selection_kind_preserving_top_p,
+                                )
+                            ),
+                            hold_start_bias=float(
+                                ovr.get("hold_start_bias", selection_hold_bias)
+                            ),
+                            enforce_validity=True,
+                            repetition_penalty_base=float(
+                                ovr.get(
+                                    "repetition_penalty_base", selection_rep_penalty
+                                )
+                            ),
+                            crossover_penalty=float(
+                                ovr.get(
+                                    "crossover_penalty", selection_crossover_penalty
+                                )
+                            ),
+                            doublestep_penalty=float(
+                                ovr.get(
+                                    "doublestep_penalty", selection_doublestep_penalty
+                                )
+                            ),
+                            s1_hold_prior_alpha=float(
+                                ovr.get(
+                                    "s1_hold_prior_alpha", selection_s1_hold_prior_alpha
+                                )
+                            ),
+                            s1_hold_prior_center=float(
+                                ovr.get(
+                                    "s1_hold_prior_center",
+                                    selection_s1_hold_prior_center,
+                                )
+                            ),
+                            note_kind_rate_control=bool(
+                                ovr.get(
+                                    "note_kind_rate_control", selection_rate_control
+                                )
+                            ),
+                            note_kind_temperature=float(
+                                ovr.get(
+                                    "note_kind_temperature",
+                                    selection_note_kind_temperature,
+                                )
+                            ),
+                            precision=eff_precision,
+                            compile_step=False,
+                            hold_lookahead=ovr_h,
+                            mbr_beam=ovr_k,
+                            mbr_use_marginal=ovr_mbr,
+                            hold_lookahead_margin=ovr_margin,
+                            seeds=[
+                                seed_per_idx[orig_idx] for orig_idx in chunk_indices
+                            ],
                         )
-                    ),
-                    hold_start_bias=float(
-                        ovr.get("hold_start_bias", selection_hold_bias)
-                    ),
-                    enforce_validity=True,
-                    repetition_penalty_base=float(
-                        ovr.get("repetition_penalty_base", selection_rep_penalty)
-                    ),
-                    crossover_penalty=float(
-                        ovr.get("crossover_penalty", selection_crossover_penalty)
-                    ),
-                    doublestep_penalty=float(
-                        ovr.get("doublestep_penalty", selection_doublestep_penalty)
-                    ),
-                    s1_hold_prior_alpha=float(
-                        ovr.get("s1_hold_prior_alpha", selection_s1_hold_prior_alpha)
-                    ),
-                    s1_hold_prior_center=float(
-                        ovr.get("s1_hold_prior_center", selection_s1_hold_prior_center)
-                    ),
-                    note_kind_rate_control=bool(
-                        ovr.get("note_kind_rate_control", selection_rate_control)
-                    ),
-                    note_kind_temperature=float(
-                        ovr.get(
-                            "note_kind_temperature", selection_note_kind_temperature
-                        )
-                    ),
-                    precision=eff_precision,
-                    weight_int8=selection_weight_int8,
-                    seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
-                )
+                    )
+                else:
+                    codes_list = selection_eval.generate_charts_autoregressive_batched(
+                        sel_model,
+                        charts,
+                        sel_exp,
+                        device=sel_dev,
+                        batch_size=len(charts),
+                        greedy=bool(ovr.get("greedy", selection_greedy)),
+                        temperature=float(
+                            ovr.get("temperature", selection_temperature)
+                        ),
+                        top_p=float(ovr.get("top_p", selection_top_p)),
+                        kind_preserving_top_p=bool(
+                            ovr.get(
+                                "kind_preserving_top_p", selection_kind_preserving_top_p
+                            )
+                        ),
+                        hold_start_bias=float(
+                            ovr.get("hold_start_bias", selection_hold_bias)
+                        ),
+                        enforce_validity=True,
+                        repetition_penalty_base=float(
+                            ovr.get("repetition_penalty_base", selection_rep_penalty)
+                        ),
+                        crossover_penalty=float(
+                            ovr.get("crossover_penalty", selection_crossover_penalty)
+                        ),
+                        doublestep_penalty=float(
+                            ovr.get("doublestep_penalty", selection_doublestep_penalty)
+                        ),
+                        s1_hold_prior_alpha=float(
+                            ovr.get(
+                                "s1_hold_prior_alpha", selection_s1_hold_prior_alpha
+                            )
+                        ),
+                        s1_hold_prior_center=float(
+                            ovr.get(
+                                "s1_hold_prior_center", selection_s1_hold_prior_center
+                            )
+                        ),
+                        note_kind_rate_control=bool(
+                            ovr.get("note_kind_rate_control", selection_rate_control)
+                        ),
+                        note_kind_temperature=float(
+                            ovr.get(
+                                "note_kind_temperature", selection_note_kind_temperature
+                            )
+                        ),
+                        precision=eff_precision,
+                        weight_int8=selection_weight_int8,
+                        seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
+                    )
                 for k, orig_idx in enumerate(chunk_indices):
                     results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
                         charts[k].times_sec, codes_list[k]

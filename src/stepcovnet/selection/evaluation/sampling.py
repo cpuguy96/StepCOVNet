@@ -961,17 +961,55 @@ def compute_s1_hold_prior_bias(
     return alpha_f * (p_eff - float(center))
 
 
-def finalize_step_choice(
+VALID_MBR_MODES: tuple[str, ...] = ("mbr", "map")
+
+
+def validate_hold_lookahead_options(
+    hold_lookahead: int,
+    mbr_beam: int,
+    *,
+    hold_lookahead_margin: float = 0.0,
+    mbr_mode: str = "mbr",
+) -> tuple[int, int, float, str]:
+    """Validate constrained hold-state lookahead and MBR decoding parameters.
+
+    Args:
+        hold_lookahead: Lookahead horizon ``H >= 0`` (``0`` disables lookahead).
+        mbr_beam: Candidate beam width ``K >= 1`` (``<= 1`` disables branching).
+        hold_lookahead_margin: Finite non-negative log-probability gap gate
+            above which lookahead is skipped (``0.0`` triggers on all steps
+            with hold-state divergence in top-``K``).
+        mbr_mode: Trajectory aggregation rule (``"mbr"`` or ``"map"``).
+
+    Returns:
+        Validated ``(horizon, beam_width, margin, mbr_mode)`` tuple.
+
+    Raises:
+        ValueError: If any parameter is out of bounds or non-finite.
+    """
+    if isinstance(hold_lookahead, bool) or int(hold_lookahead) < 0:
+        raise ValueError(
+            f"hold_lookahead must be an integer >= 0, got {hold_lookahead!r}"
+        )
+    if isinstance(mbr_beam, bool) or int(mbr_beam) < 1:
+        raise ValueError(f"mbr_beam must be an integer >= 1, got {mbr_beam!r}")
+    margin_f = float(hold_lookahead_margin)
+    if not math.isfinite(margin_f) or margin_f < 0.0:
+        raise ValueError(
+            f"hold_lookahead_margin must be finite and >= 0.0, got {hold_lookahead_margin!r}"
+        )
+    mode_s = str(mbr_mode).strip().lower()
+    if mode_s not in VALID_MBR_MODES:
+        raise ValueError(f"mbr_mode must be one of {VALID_MBR_MODES}, got {mbr_mode!r}")
+    return int(hold_lookahead), int(mbr_beam), margin_f, mode_s
+
+
+def score_step_logits(
     raw_logits: np.ndarray,
     *,
     generated: list[int],
     holding: np.ndarray,
     is_last_step: bool,
-    rng: np.random.Generator,
-    greedy: bool,
-    temperature: float,
-    top_p: float,
-    kind_preserving_top_p: bool,
     hold_start_bias: float,
     enforce_validity: bool,
     repetition_penalty_base: float,
@@ -985,13 +1023,12 @@ def finalize_step_choice(
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
     streak_penalty: float = DEFAULT_STREAK_PENALTY,
-    note_kind_temperature: float = 1.0,
     s1_slot_prob: float | None = None,
     s1_slot_gate: float = 0.0,
     s1_slot_gate_width: float = DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     s1_slot_penalty: float = 0.0,
-) -> int:
-    """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
+) -> np.ndarray:
+    """Apply repetition, hold, playability penalties, and validity mask to step logits."""
     logits_v = apply_itgpt_repetition_penalty(
         raw_logits, generated, base=repetition_penalty_base
     )
@@ -1060,6 +1097,63 @@ def finalize_step_choice(
             else hold_state.valid_action_mask(holding, is_last_step=is_last_step)
         )
         logits_v = np.where(legal, logits_v, -1e9)
+    return logits_v
+
+
+def finalize_step_choice(
+    raw_logits: np.ndarray,
+    *,
+    generated: list[int],
+    holding: np.ndarray,
+    is_last_step: bool,
+    rng: np.random.Generator,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+    beats: np.ndarray | None = None,
+    t_idx: int = 0,
+    hold_chain_penalty: float = DEFAULT_HOLD_CHAIN_PENALTY,
+    foot_state: hold_state.FootStanceState | None = None,
+    times_sec: np.ndarray | None = None,
+    crossover_penalty: float = 0.0,
+    doublestep_penalty: float = 0.0,
+    precomputed_legal_mask: np.ndarray | None = None,
+    precomputed_crossed_mask: np.ndarray | None = None,
+    streak_penalty: float = DEFAULT_STREAK_PENALTY,
+    note_kind_temperature: float = 1.0,
+    s1_slot_prob: float | None = None,
+    s1_slot_gate: float = 0.0,
+    s1_slot_gate_width: float = DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+    s1_slot_penalty: float = 0.0,
+) -> int:
+    """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
+    logits_v = score_step_logits(
+        raw_logits,
+        generated=generated,
+        holding=holding,
+        is_last_step=is_last_step,
+        hold_start_bias=hold_start_bias,
+        enforce_validity=enforce_validity,
+        repetition_penalty_base=repetition_penalty_base,
+        beats=beats,
+        t_idx=t_idx,
+        hold_chain_penalty=hold_chain_penalty,
+        foot_state=foot_state,
+        times_sec=times_sec,
+        crossover_penalty=crossover_penalty,
+        doublestep_penalty=doublestep_penalty,
+        precomputed_legal_mask=precomputed_legal_mask,
+        precomputed_crossed_mask=precomputed_crossed_mask,
+        streak_penalty=streak_penalty,
+        s1_slot_prob=s1_slot_prob,
+        s1_slot_gate=s1_slot_gate,
+        s1_slot_gate_width=s1_slot_gate_width,
+        s1_slot_penalty=s1_slot_penalty,
+    )
     return sample_from_logits(
         logits_v,
         rng,
@@ -1178,6 +1272,9 @@ __all__ = [
     "apply_doublestep_penalty",
     "resolve_pad_rate_control_spec",
     "NoteKindRateController",
+    "VALID_MBR_MODES",
+    "validate_hold_lookahead_options",
+    "score_step_logits",
     "finalize_step_choice",
     "normalize_ensemble_weights",
     "blend_selection_logits",

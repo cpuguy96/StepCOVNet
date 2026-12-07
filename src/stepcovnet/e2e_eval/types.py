@@ -133,6 +133,12 @@ class E2eDecodingConfig:
             disables long-sequence auto-compile).
         selection_weight_int8: Enable eval-only weight-only INT8 packing via
             ``torch._weight_int8pack_mm`` for Stage-2 linear/FFN layers.
+        selection_hold_lookahead: Constrained hold-state lookahead horizon ``H``
+            (``0`` disables lookahead).
+        selection_mbr_beam: Candidate beam width ``K`` during lookahead.
+        selection_mbr_mode: Trajectory aggregation rule (``"mbr"`` or ``"map"``).
+        selection_hold_lookahead_margin: Finite non-negative log-prob gap gate
+            (``0.0`` triggers whenever hold states diverge in top-``K``).
         seed: Random seed for Stage-2 selection decoding.
     """
 
@@ -163,6 +169,10 @@ class E2eDecodingConfig:
     inductor_min_bucket_count: int = 3
     inductor_long_seq_bucket_len: int = 2048
     selection_weight_int8: bool = False
+    selection_hold_lookahead: int = 0
+    selection_mbr_beam: int = 4
+    selection_mbr_mode: str = "mbr"
+    selection_hold_lookahead_margin: float = 0.0
     seed: int = 42
 
 

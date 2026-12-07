@@ -68,6 +68,10 @@ def predict_notes_for_onsets(
     selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
+    selection_hold_lookahead: int = 0,
+    selection_mbr_beam: int = 4,
+    selection_mbr_mode: str = "mbr",
+    selection_hold_lookahead_margin: float = 0.0,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
@@ -103,6 +107,10 @@ def predict_notes_for_onsets(
             note_kind_temperature=selection_note_kind_temperature,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
+            hold_lookahead=selection_hold_lookahead,
+            mbr_beam=selection_mbr_beam,
+            mbr_mode=selection_mbr_mode,
+            hold_lookahead_margin=selection_hold_lookahead_margin,
             seed=seed,
         )
     assert sel_pair is not None
@@ -137,6 +145,10 @@ def predict_notes_for_onsets(
         note_kind_temperature=selection_note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
+        hold_lookahead=selection_hold_lookahead,
+        mbr_beam=selection_mbr_beam,
+        mbr_mode=selection_mbr_mode,
+        hold_lookahead_margin=selection_hold_lookahead_margin,
         seed=seed,
     )
 
@@ -176,6 +188,10 @@ def generate_output_data(
     selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
+    selection_hold_lookahead: int = 0,
+    selection_mbr_beam: int = 4,
+    selection_mbr_mode: str = "mbr",
+    selection_hold_lookahead_margin: float = 0.0,
     seed: int = 42,
 ) -> sm_format.OutputData:
     """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
@@ -250,6 +266,12 @@ def generate_output_data(
     del use_post_processing
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     band_mode = sampling.validate_rate_control_bands(selection_rate_control_bands)
+    h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
+        selection_hold_lookahead,
+        selection_mbr_beam,
+        hold_lookahead_margin=selection_hold_lookahead_margin,
+        mbr_mode=selection_mbr_mode,
+    )
     if not arrow_models.is_itgpt_placement_model(onset_model):
         raise ValueError(
             "Expected a beat-slot ITGPT placement onset model, got "
@@ -398,6 +420,10 @@ def generate_output_data(
                         meta_stacker=preloaded.sel_ens.meta_stacker,
                         precision=eff_precision,
                         compile_step=eff_compile,
+                        hold_lookahead=h_la,
+                        mbr_beam=k_la,
+                        mbr_use_marginal=(mode_la == "mbr"),
+                        hold_lookahead_margin=margin_la,
                         seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
                         **ens_kw,
                     )
@@ -428,7 +454,44 @@ def generate_output_data(
                 sel_dev, selection_precision, compile_selection_step
             )
             with sampling.rate_control_bands_scope(band_mode):
-                if selection_s1_hold_prior_per_diff:
+                if h_la > 0 and k_la > 1:
+                    solo_ens_kw: dict[str, Any] = {}
+                    if selection_s1_hold_prior_per_diff:
+                        solo_ens_kw["per_chart_decoding"] = [
+                            {"s1_hold_prior_alpha": a_i, "s1_hold_prior_center": c_i}
+                            for a_i, c_i in prior_by_diff
+                        ]
+                    codes_list = (
+                        selection_eval.generate_charts_ensemble_autoregressive_batched(
+                            [(preloaded.sel_pair[0], preloaded.sel_pair[1])],
+                            [[ch] for ch in charts],
+                            [1.0],
+                            blend_mode="logits",
+                            device=sel_dev,
+                            greedy=selection_greedy,
+                            temperature=selection_temperature,
+                            top_p=selection_top_p,
+                            kind_preserving_top_p=selection_kind_preserving_top_p,
+                            hold_start_bias=selection_hold_bias,
+                            enforce_validity=True,
+                            repetition_penalty_base=selection_rep_penalty,
+                            crossover_penalty=selection_crossover_penalty,
+                            doublestep_penalty=selection_doublestep_penalty,
+                            s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+                            s1_hold_prior_center=selection_s1_hold_prior_center,
+                            note_kind_rate_control=selection_rate_control,
+                            note_kind_temperature=selection_note_kind_temperature,
+                            precision=eff_precision,
+                            compile_step=False,
+                            hold_lookahead=h_la,
+                            mbr_beam=k_la,
+                            mbr_use_marginal=(mode_la == "mbr"),
+                            hold_lookahead_margin=margin_la,
+                            seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
+                            **solo_ens_kw,
+                        )
+                    )
+                elif selection_s1_hold_prior_per_diff:
                     codes_list = [np.zeros((0,), dtype=np.int64)] * len(presets)
                     prior_groups: dict[tuple[float, float], list[int]] = {}
                     for p_idx, prior_key in enumerate(prior_by_diff):
@@ -565,6 +628,10 @@ def generate_output_data(
         selection_note_kind_temperature=selection_note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
+        selection_hold_lookahead=h_la,
+        selection_mbr_beam=k_la,
+        selection_mbr_mode=mode_la,
+        selection_hold_lookahead_margin=margin_la,
         seed=int(seed),
     )
 
