@@ -640,3 +640,185 @@ class ColabRunRemoteTests(unittest.TestCase):
                 tar_files,
                 ["eval.json", "train.log", "val_probs_best_slot_f1.npz"],
             )
+
+    def test_bootstrap_combines_exec_and_sync_uses_parallel_rclone_flags(self) -> None:
+        """Verify 1-exec bootstrap, pip skip/no-build-isolation, Range, and sync flags."""
+        remote_text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn("bootstrap_and_start.py", remote_text)
+        self.assertNotIn("setup_code.py", remote_text)
+        self.assertNotIn("fetch_data.py", remote_text)
+        self.assertNotIn("start_train.py", remote_text)
+        self.assertIn(".installed_pyproject.sha256", remote_text)
+        self.assertIn("--no-build-isolation", remote_text)
+        self.assertIn("Range", remote_text)
+        self.assertIn("ThreadPoolExecutor", remote_text)
+
+        sync_text = (_REPO_ROOT / "scripts" / "colab_sync.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("--drive-chunk-size 64M", sync_text)
+        self.assertIn("--transfers=16", sync_text)
+        self.assertIn("--checkers=16", sync_text)
+        self.assertIn("--fast-list", sync_text)
+
+    def test_datasets_background_lsjson_invalid_grant_and_single_exec(self) -> None:
+        """Verify background rclone lsjson preserves error hint & launches in 1 exec."""
+        if shutil.which("bash") is None or shutil.which("timeout") is None:
+            self.skipTest("bash/timeout unavailable")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            fake_home = tmp / "home"
+            rclone_dir = fake_home / ".config" / "rclone"
+            rclone_dir.mkdir(parents=True)
+            (rclone_dir / "rclone.conf").write_text(
+                '[gdrive]\ntype = drive\ntoken = {"access_token":"tok123"}\n',
+                encoding="utf-8",
+            )
+            exec_count_file = tmp / "exec_count.txt"
+            run_name = f"test-ls-{os.getpid()}"
+
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'cmd="${1:-}"\n'
+                "shift || true\n"
+                'case "$cmd" in\n'
+                '  status) echo "not found"; exit 1 ;;\n'
+                "  new|upload|stop) exit 0 ;;\n"
+                "  download) exit 9 ;;\n"
+                "  exec)\n"
+                '    printf "%s\\n" "$*" >> "$TEST_EXEC_LOG"\n'
+                '    if [[ "$*" == *bootstrap_and_start.py* ]]; then\n'
+                "      exit 0\n"
+                "    fi\n"
+                '    echo \'__POLL_HEADER__{"state":"done","rc":0,"offset":0,"tb":0}\'\n'
+                "    exit 0\n"
+                "    ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(
+                bin_dir / "rclone",
+                "#!/usr/bin/env bash\n"
+                'if [[ "${1:-}" == "lsjson" ]]; then\n'
+                '  if [[ "${MOCK_LSJSON_FAIL:-0}" == "1" ]]; then\n'
+                '    echo "invalid_grant: could not fetch token" >&2\n'
+                "    exit 3\n"
+                "  fi\n"
+                '  echo \'[{"Name":"ds_a.tar","ID":"id_a","Size":1024,"ModTime":"2026-12-07T01:00:00Z"}]\'\n'
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n",
+            )
+
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["TEST_EXEC_LOG"] = str(exec_count_file)
+
+            try:
+                env_fail = env.copy()
+                env_fail["MOCK_LSJSON_FAIL"] = "1"
+                bad = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-ls",
+                        "--run-name",
+                        run_name,
+                        "--config",
+                        _SAMPLE_CONFIG,
+                        "--datasets",
+                        "ds_a",
+                        "--keep",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env_fail,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(bad.returncode, 3, msg=bad.stderr)
+                self.assertIn("invalid_grant", bad.stderr)
+                self.assertIn("colab_sync.sh reconnect", bad.stderr)
+
+                ok = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-ls",
+                        "--run-name",
+                        run_name,
+                        "--config",
+                        _SAMPLE_CONFIG,
+                        "--datasets",
+                        "ds_a",
+                        "--archive-models",
+                        "none",
+                        "--poll-interval",
+                        "0",
+                        "--keep",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(ok.returncode, 9, msg=ok.stderr)
+                exec_lines = exec_count_file.read_text(encoding="utf-8").splitlines()
+                bootstrap_calls = [
+                    ln for ln in exec_lines if "bootstrap_and_start.py" in ln
+                ]
+                self.assertEqual(len(bootstrap_calls), 1)
+                self.assertIn('"id": "id_a"', bootstrap_calls[0])
+                self.assertIn('"size": 1024', bootstrap_calls[0])
+                self.assertIn('"mtime": "2026-12-07T01:00:00Z"', bootstrap_calls[0])
+            finally:
+                shutil.rmtree(
+                    _REPO_ROOT / "experiments" / "colab" / run_name, ignore_errors=True
+                )
+
+    def test_archive_marker_invalidates_when_drive_id_size_or_mtime_changes(
+        self,
+    ) -> None:
+        """Verify .unpacked_<name> records fid:size:mtime and detects stale Drive tars."""
+        remote_text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        sig_match = re.search(
+            r"(    def _archive_sig\(.*?\n        return .*?\n)",
+            remote_text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(sig_match)
+        assert sig_match is not None
+        fn_src = "\n".join(
+            line[4:] if line.startswith("    ") else line
+            for line in sig_match.group(1).splitlines()
+        )
+        ns: dict[str, object] = {}
+        exec(fn_src, ns)
+        archive_sig = ns["_archive_sig"]
+        assert callable(archive_sig)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            marker = pathlib.Path(tmpdir) / ".unpacked_meta"
+            base = {"name": "meta", "id": "fid1", "size": 2048, "mtime": "t1"}
+            sig_base = str(archive_sig(base))
+            marker.write_text(sig_base + "\n", encoding="utf-8")
+            self.assertEqual(marker.read_text(encoding="utf-8").strip(), sig_base)
+            # Legacy "ok" marker, new ID, new size, or new mtime must mismatch.
+            self.assertNotEqual("ok", sig_base)
+            self.assertNotEqual(archive_sig({**base, "id": "fid2"}), sig_base)
+            self.assertNotEqual(archive_sig({**base, "size": 4096}), sig_base)
+            self.assertNotEqual(archive_sig({**base, "mtime": "t2"}), sig_base)

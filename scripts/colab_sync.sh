@@ -266,7 +266,7 @@ cmd_push_code() {
     --exclude='.DS_Store' \
     --exclude='*.egg-info' \
     pyproject.toml src scripts configs \
-    | "$RCLONE" rcat "${REMOTE_BASE}/code/code.tar.gz" --stats=5s --stats-one-line
+    | "$RCLONE" rcat "${REMOTE_BASE}/code/code.tar.gz" --drive-chunk-size 64M --stats=5s --stats-one-line
 
   "$RCLONE" copyto "$manifest" "${REMOTE_BASE}/code/SYNC_MANIFEST.txt"
 
@@ -320,7 +320,7 @@ cmd_push_data() {
   local target="${REMOTE_BASE}/data_archives/${archive_name}.tar"
   echo "Streaming tar of data/${dataset} (exclude_mert=${exclude_mert}, meta_only=${meta_only}) -> ${target} ..."
   tar -cf - -C "$REPO_ROOT/data" "${tar_args[@]}" "$dataset" \
-    | "$RCLONE" rcat "$target" --stats=10s --stats-one-line
+    | "$RCLONE" rcat "$target" --drive-chunk-size 64M --stats=10s --stats-one-line
   echo "Dataset upload complete: ${target}"
 }
 
@@ -351,7 +351,7 @@ cmd_push_data_glob() {
   local target="${REMOTE_BASE}/data_archives/${archive_name}.tar"
   echo "Streaming ${count} files matching '${pattern}' from data/${dataset} -> ${target} ..."
   tar -cf - -C "$REPO_ROOT/data" -T "$list_file" \
-    | "$RCLONE" rcat "$target" --stats=10s --stats-one-line
+    | "$RCLONE" rcat "$target" --drive-chunk-size 64M --stats=10s --stats-one-line
   rm -f "$list_file"
   echo "Archive upload complete: ${target}"
 }
@@ -373,7 +373,10 @@ cmd_push_data_patch() {
   echo "Copying matching '${pattern}' from data/${dataset} -> ${target} ..."
   "$RCLONE" copy "$src_dir" "$target" \
     --include "$pattern" \
-    --transfers=8 \
+    --fast-list \
+    --transfers=16 \
+    --checkers=16 \
+    --drive-chunk-size 64M \
     --stats=10s \
     --stats-one-line
   echo "Patch upload complete: ${target}"
@@ -424,7 +427,8 @@ cmd_pull_runs() {
 
   "$RCLONE" copy "$src" "$dst" \
     "${extra_flags[@]}" \
-    --transfers=8 \
+    --transfers=16 \
+    --checkers=16 \
     --fast-list \
     --stats=5s \
     --stats-one-line

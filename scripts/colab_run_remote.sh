@@ -276,6 +276,17 @@ trap cleanup EXIT
 trap on_signal TERM INT
 
 if [[ "$ATTACH_ONLY" == "0" ]]; then
+# Prefetch Drive archive metadata + refresh OAuth token concurrently with VM provisioning & code upload.
+LSJSON_PID=""
+LSJSON_OUT="$TMPD/rclone_lsjson.json"
+LSJSON_ERR="$TMPD/rclone_lsjson.err"
+if [[ -n "$DATASETS" ]]; then
+  (
+    "$RCLONE" lsjson "${REMOTE}:${DRIVE_ROOT}/data_archives" >"$LSJSON_OUT" 2>"$LSJSON_ERR"
+  ) &
+  LSJSON_PID=$!
+fi
+
 # 1. Provision (or auto-reuse) Colab GPU session
 if [[ "$REUSE_SESSION" == "1" ]]; then
   echo "[colab-remote] Reusing existing session '$SESSION'..."
@@ -370,47 +381,21 @@ tar -czf "$CODE_TAR" -C "$REPO_ROOT" \
 
 timeout 60 "$COLAB" "${COLAB_GLOBAL[@]}" upload -s "$SESSION" "$CODE_TAR" /content/code.tar.gz
 
-# 3. Extract code & install editable package on remote VM
-cat > "$TMPD/setup_code.py" <<'PYEOF'
-import os, pathlib, shutil, subprocess
-
-work = pathlib.Path("/content/StepCOVNet")
-work.mkdir(parents=True, exist_ok=True)
-for sub in ("src", "scripts", "configs"):
-    p = work / sub
-    if p.exists():
-        shutil.rmtree(p)
-subprocess.run(["tar", "-xzf", "/content/code.tar.gz", "-C", str(work)], check=True)
-subprocess.run(["pip", "install", "-q", "-e", str(work), "--no-deps"], check=True)
-accel = ""
-try:
-    accel = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-        text=True,
-    ).strip()
-except (FileNotFoundError, subprocess.CalledProcessError):
-    tpu_type = os.environ.get("TPU_ACCELERATOR_TYPE", "").strip()
-    pjrt = os.environ.get("PJRT_DEVICE", "").strip()
-    if tpu_type or pjrt == "TPU":
-        accel = f"TPU ({tpu_type or pjrt})"
-    else:
-        accel = "CPU (no GPU/TPU detected)"
-print(f"[remote] Code ready in {work} | Accelerator: {accel}", flush=True)
-PYEOF
-colab_exec_retry 3 240 --timeout 180 -f "$TMPD/setup_code.py"
-
-# 4. Stream required dataset archive(s) directly from private Google Drive -> Colab SSD
+# 3. Resolve dataset archive IDs (overlapping with VM setup above) & bootstrap + launch in 1 exec
+ACCESS_TOKEN=""
+ARCHIVE_SPECS="[]"
 if [[ -n "$DATASETS" ]]; then
   local lsjson_rc=0
-  DRIVE_JSON="$("$RCLONE" lsjson "${REMOTE}:${DRIVE_ROOT}/data_archives" 2>"$TMPD/rclone_lsjson.err")" || lsjson_rc=$?
+  wait "$LSJSON_PID" || lsjson_rc=$?
   if [[ "$lsjson_rc" -ne 0 ]]; then
-    cat "$TMPD/rclone_lsjson.err" >&2
-    if grep -qiE "invalid_grant|couldn't fetch token" "$TMPD/rclone_lsjson.err"; then
+    cat "$LSJSON_ERR" >&2
+    if grep -qiE "invalid_grant|couldn't fetch token" "$LSJSON_ERR"; then
       echo "[colab-remote] HINT: Google Drive OAuth token expired/revoked (invalid_grant)." >&2
       echo "[colab-remote] Refresh it with: bash scripts/colab_sync.sh reconnect" >&2
     fi
     exit "$lsjson_rc"
   fi
+  DRIVE_JSON="$(cat "$LSJSON_OUT")"
   ACCESS_TOKEN="$(python3 - "$REMOTE" <<'PYEOF'
 import configparser, json, pathlib, sys
 remote = sys.argv[1]
@@ -425,68 +410,233 @@ PYEOF
   ARCHIVE_SPECS="$(python3 - "$DATASETS" "$DRIVE_JSON" <<'PYEOF'
 import json, sys
 wanted = [x.strip() for x in sys.argv[1].split(",") if x.strip()]
-items = {it["Name"]: it["ID"] for it in json.loads(sys.argv[2])}
+items = {it["Name"]: it for it in json.loads(sys.argv[2])}
 out = []
 for name in wanted:
     fname = f"{name}.tar"
     if fname not in items:
         raise SystemExit(f"ERROR: archive '{fname}' not found in Drive data_archives/. Available: {sorted(items)}")
-    out.append({"name": name, "id": items[fname]})
+    it = items[fname]
+    out.append({
+        "name": name,
+        "id": it["ID"],
+        "size": int(it.get("Size") or -1),
+        "mtime": str(it.get("ModTime") or ""),
+    })
 print(json.dumps(out))
 PYEOF
 )"
-
-  cat > "$TMPD/fetch_data.py" <<'PYEOF'
-import json, os, pathlib, subprocess, time, urllib.request
-
-token = os.environ.pop("GDRIVE_ACCESS_TOKEN")
-specs = json.loads(os.environ["STEPCOVNET_ARCHIVE_SPECS"])
-data_dir = pathlib.Path("/content/StepCOVNet/data")
-data_dir.mkdir(parents=True, exist_ok=True)
-
-for item in specs:
-    name = item["name"]
-    fid = item["id"]
-    marker = data_dir / f".unpacked_{name}"
-    if marker.is_file():
-        print(f"[remote] Archive '{name}' already unpacked on local SSD.", flush=True)
-        continue
-    t0 = time.time()
-    url = f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    print(f"[remote] Streaming {name}.tar from Google Drive -> {data_dir} ...", flush=True)
-    proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-    assert proc.stdin is not None
-    total = 0
-    with urllib.request.urlopen(req) as resp:
-        while True:
-            chunk = resp.read(4 * 1024 * 1024)
-            if not chunk:
-                break
-            proc.stdin.write(chunk)
-            total += len(chunk)
-    proc.stdin.close()
-    rc = proc.wait()
-    if rc != 0:
-        raise RuntimeError(f"tar extraction failed for {name} (exit {rc})")
-    marker.write_text("ok\n")
-    dt = time.time() - t0
-    mb = total / (1024 * 1024)
-    print(f"[remote] Unpacked {name} ({mb:.1f} MiB in {dt:.1f}s = {mb / max(dt, 0.1):.1f} MiB/s)", flush=True)
-PYEOF
-
-  echo "[colab-remote] Streaming datasets from Drive inside Google's network..."
-  colab_exec_retry 3 660 --timeout 600 \
-    --env "GDRIVE_ACCESS_TOKEN=${ACCESS_TOKEN}" \
-    --env "STEPCOVNET_ARCHIVE_SPECS=${ARCHIVE_SPECS}" \
-    -f "$TMPD/fetch_data.py"
 fi
 
-# 5. Launch training DETACHED on Colab VM so WebSocket hiccups never kill training
-cat > "$TMPD/start_train.py" <<'PYEOF'
-import datetime, json, os, pathlib, shlex, shutil, subprocess, sys
+# 4. Extract code, install editable package if needed, stream missing datasets, and launch detached training in a single round-trip
+cat > "$TMPD/bootstrap_and_start.py" <<'PYEOF'
+import concurrent.futures
+import datetime
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
 
 work = pathlib.Path("/content/StepCOVNet")
+work.mkdir(parents=True, exist_ok=True)
+for sub in ("src", "scripts", "configs"):
+    p = work / sub
+    if p.exists():
+        shutil.rmtree(p)
+subprocess.run(["tar", "-xzf", "/content/code.tar.gz", "-C", str(work)], check=True)
+
+pyproject_path = work / "pyproject.toml"
+sha_marker = work / ".installed_pyproject.sha256"
+cur_sha = hashlib.sha256(pyproject_path.read_bytes()).hexdigest() if pyproject_path.is_file() else ""
+need_install = True
+if cur_sha and sha_marker.is_file() and sha_marker.read_text().strip() == cur_sha:
+    spec = importlib.util.find_spec("stepcovnet")
+    if spec is not None and spec.origin is not None:
+        try:
+            if pathlib.Path(spec.origin).resolve().is_relative_to((work / "src").resolve()):
+                need_install = False
+        except OSError:
+            pass
+if need_install:
+    res = subprocess.run(
+        ["pip", "install", "-q", "--no-build-isolation", "-e", str(work), "--no-deps"],
+        check=False,
+    )
+    if res.returncode != 0:
+        subprocess.run(["pip", "install", "-q", "-e", str(work), "--no-deps"], check=True)
+    if cur_sha:
+        sha_marker.write_text(cur_sha + "\n")
+else:
+    print("[remote] Editable package unchanged; skipping pip install.", flush=True)
+
+accel = ""
+try:
+    accel = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+        text=True,
+    ).strip()
+except (FileNotFoundError, subprocess.CalledProcessError):
+    tpu_type = os.environ.get("TPU_ACCELERATOR_TYPE", "").strip()
+    pjrt = os.environ.get("PJRT_DEVICE", "").strip()
+    if tpu_type or pjrt == "TPU":
+        accel = f"TPU ({tpu_type or pjrt})"
+    else:
+        accel = "CPU (no GPU/TPU detected)"
+print(f"[remote] Code ready in {work} | Accelerator: {accel}", flush=True)
+
+token = os.environ.pop("GDRIVE_ACCESS_TOKEN", "")
+specs = json.loads(os.environ.get("STEPCOVNET_ARCHIVE_SPECS", "[]"))
+if specs:
+    data_dir = work / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    range_threshold = 64 * 1024 * 1024
+    range_chunk = 16 * 1024 * 1024
+    max_workers = 4
+    max_inflight = 6
+
+    def _download_range(url: str, start: int, end: int) -> tuple[int, bytes]:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Range": f"bytes={start}-{end}",
+            },
+        )
+        with urllib.request.urlopen(req) as resp:
+            if getattr(resp, "status", 206) != 206:
+                raise RuntimeError(f"Expected HTTP 206 for Range request, got {getattr(resp, 'status', None)}")
+            return start, resp.read()
+
+    def _stream_single_to_tar(url: str, tar_proc: subprocess.Popen[bytes]) -> int:
+        assert tar_proc.stdin is not None
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        total = 0
+        with urllib.request.urlopen(req) as resp:
+            while True:
+                chunk = resp.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                tar_proc.stdin.write(chunk)
+                total += len(chunk)
+        return total
+
+    def _stream_range_to_tar(url: str, size: int, tar_proc: subprocess.Popen[bytes]) -> int:
+        assert tar_proc.stdin is not None
+        ranges = [(off, min(off + range_chunk - 1, size - 1)) for off in range(0, size, range_chunk)]
+        total = 0
+        next_submit = 0
+        next_write = 0
+        in_flight: dict[int, concurrent.futures.Future[tuple[int, bytes]]] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            while next_submit < len(ranges) and len(in_flight) < max_inflight:
+                s, e = ranges[next_submit]
+                in_flight[next_submit] = pool.submit(_download_range, url, s, e)
+                next_submit += 1
+            while next_write < len(ranges):
+                fut = in_flight.pop(next_write)
+                _, data = fut.result()
+                while next_submit < len(ranges) and len(in_flight) < max_inflight:
+                    s, e = ranges[next_submit]
+                    in_flight[next_submit] = pool.submit(_download_range, url, s, e)
+                    next_submit += 1
+                tar_proc.stdin.write(data)
+                total += len(data)
+                next_write += 1
+        return total
+
+    def _fetch_small_bytes(item: dict[str, object]) -> bytes:
+        fid = str(item["id"])
+        url = f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req) as resp:
+            return resp.read()
+
+    def _archive_sig(item: dict[str, object]) -> str:
+        fid = str(item.get("id", ""))
+        size = int(item.get("size", -1))
+        mtime = str(item.get("mtime", ""))
+        return f"{fid}:{size}:{mtime}" if mtime else f"{fid}:{size}"
+
+    pending = []
+    for item in specs:
+        name = str(item["name"])
+        marker = data_dir / f".unpacked_{name}"
+        sig = _archive_sig(item)
+        if marker.is_file() and marker.read_text(encoding="utf-8").strip() == sig:
+            print(f"[remote] Archive '{name}' already unpacked on local SSD.", flush=True)
+        else:
+            if marker.is_file():
+                print(
+                    f"[remote] Archive '{name}' updated on Drive; re-unpacking...",
+                    flush=True,
+                )
+            pending.append(item)
+
+    small_items = [it for it in pending if 0 <= int(it.get("size", -1)) < range_threshold]
+    small_futs: dict[str, concurrent.futures.Future[bytes]] = {}
+    small_pool = (
+        concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(small_items)))
+        if len(small_items) > 1
+        else None
+    )
+    if small_pool is not None:
+        for it in small_items:
+            small_futs[str(it["name"])] = small_pool.submit(_fetch_small_bytes, it)
+
+    try:
+        for item in pending:
+            name = str(item["name"])
+            fid = str(item["id"])
+            size = int(item.get("size", -1))
+            marker = data_dir / f".unpacked_{name}"
+            t0 = time.time()
+            url = f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media"
+            print(f"[remote] Streaming {name}.tar from Google Drive -> {data_dir} ...", flush=True)
+            if name in small_futs:
+                raw = small_futs[name].result()
+                total = len(raw)
+                proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+                assert proc.stdin is not None
+                proc.communicate(input=raw)
+                rc = proc.returncode
+            elif size >= range_threshold:
+                proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+                assert proc.stdin is not None
+                try:
+                    total = _stream_range_to_tar(url, size, proc)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[remote] Parallel Range fetch fallback for {name}: {exc}", flush=True)
+                    proc.kill()
+                    proc.wait()
+                    proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+                    total = _stream_single_to_tar(url, proc)
+                proc.stdin.close()
+                rc = proc.wait()
+            else:
+                proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+                total = _stream_single_to_tar(url, proc)
+                assert proc.stdin is not None
+                proc.stdin.close()
+                rc = proc.wait()
+            if rc != 0:
+                raise RuntimeError(f"tar extraction failed for {name} (exit {rc})")
+            marker.write_text(_archive_sig(item) + "\n", encoding="utf-8")
+            dt = time.time() - t0
+            mb = total / (1024 * 1024)
+            print(f"[remote] Unpacked {name} ({mb:.1f} MiB in {dt:.1f}s = {mb / max(dt, 0.1):.1f} MiB/s)", flush=True)
+    finally:
+        if small_pool is not None:
+            small_pool.shutdown(wait=False)
+
 run_name = os.environ["STEPCOVNET_RUN_NAME"]
 train_script = os.environ["STEPCOVNET_TRAIN_SCRIPT"]
 config_path = os.environ["STEPCOVNET_CONFIG_PATH"]
@@ -507,20 +657,7 @@ cmd = [
 if extra_args.strip():
     cmd.extend(shlex.split(extra_args))
 
-gpu = ""
-try:
-    gpu = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-        text=True,
-    ).strip()
-except (FileNotFoundError, subprocess.CalledProcessError):
-    tpu_type = os.environ.get("TPU_ACCELERATOR_TYPE", "").strip()
-    pjrt = os.environ.get("PJRT_DEVICE", "").strip()
-    if tpu_type or pjrt == "TPU":
-        gpu = f"TPU ({tpu_type or pjrt})"
-    else:
-        gpu = "CPU"
-
+gpu = accel or "CPU"
 meta = {
     "run_name": run_name,
     "command": " ".join(shlex.quote(c) for c in cmd),
@@ -618,15 +755,29 @@ proc = subprocess.Popen(
 print(f"[remote] Detached training launched (pid={proc.pid}) | GPU: {gpu}", flush=True)
 PYEOF
 
-echo "[colab-remote] Launching detached remote training on '$SESSION'..."
-colab_exec_retry 3 90 --timeout 60 \
-  --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \
-  --env "STEPCOVNET_TRAIN_SCRIPT=${TRAIN_SCRIPT}" \
-  --env "STEPCOVNET_CONFIG_PATH=${CONFIG_PATH}" \
-  --env "STEPCOVNET_EXTRA_ARGS=${EXTRA_ARGS}" \
-  --env "STEPCOVNET_EVAL_CMD=${EVAL_CMD}" \
-  --env "STEPCOVNET_DOWNLOAD_ALL=${DOWNLOAD_ALL}" \
-  -f "$TMPD/start_train.py"
+echo "[colab-remote] Bootstrapping code, datasets & detached training on '$SESSION'..."
+if [[ -n "$DATASETS" ]]; then
+  colab_exec_retry 3 780 --timeout 720 \
+    --env "GDRIVE_ACCESS_TOKEN=${ACCESS_TOKEN}" \
+    --env "STEPCOVNET_ARCHIVE_SPECS=${ARCHIVE_SPECS}" \
+    --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \
+    --env "STEPCOVNET_TRAIN_SCRIPT=${TRAIN_SCRIPT}" \
+    --env "STEPCOVNET_CONFIG_PATH=${CONFIG_PATH}" \
+    --env "STEPCOVNET_EXTRA_ARGS=${EXTRA_ARGS}" \
+    --env "STEPCOVNET_EVAL_CMD=${EVAL_CMD}" \
+    --env "STEPCOVNET_DOWNLOAD_ALL=${DOWNLOAD_ALL}" \
+    -f "$TMPD/bootstrap_and_start.py"
+else
+  colab_exec_retry 3 240 --timeout 180 \
+    --env "STEPCOVNET_ARCHIVE_SPECS=${ARCHIVE_SPECS}" \
+    --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \
+    --env "STEPCOVNET_TRAIN_SCRIPT=${TRAIN_SCRIPT}" \
+    --env "STEPCOVNET_CONFIG_PATH=${CONFIG_PATH}" \
+    --env "STEPCOVNET_EXTRA_ARGS=${EXTRA_ARGS}" \
+    --env "STEPCOVNET_EVAL_CMD=${EVAL_CMD}" \
+    --env "STEPCOVNET_DOWNLOAD_ALL=${DOWNLOAD_ALL}" \
+    -f "$TMPD/bootstrap_and_start.py"
+fi
 REMOTE_RUNNING="1"
 else
   echo "[colab-remote] Attaching to running job '${RUN_NAME}' on session '${SESSION}'..."
@@ -884,7 +1035,7 @@ with urllib.request.urlopen(list_req) as resp:
 
 CHUNK = 32 * 1024 * 1024
 
-for path in files:
+def _upload_one(path: pathlib.Path) -> None:
     size = path.stat().st_size
     t0 = time.time()
     fid = existing.get(path.name)
@@ -940,6 +1091,12 @@ for path in files:
     dt = time.time() - t0
     mb = size / (1024 * 1024)
     print(f"[remote] Archived to Drive: {path.name} ({mb:.1f} MiB in {dt:.1f}s)", flush=True)
+
+if files:
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(files))) as pool:
+        for fut in [pool.submit(_upload_one, p) for p in files]:
+            fut.result()
 PYEOF
 
   colab_exec_retry 3 660 --timeout 600 \
