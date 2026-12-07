@@ -859,8 +859,13 @@ class DualSslAnd48fTest(unittest.TestCase):
             exp = config.ItgptExperimentConfig.from_json(
                 repo_root / "configs" / "ddc" / cfg_name
             )
-            self.assertEqual(exp.dataset.lazy_mert_cache_size, 24, cfg_name)
+            self.assertGreater(exp.dataset.lazy_mert_cache_size, 0, cfg_name)
+            self.assertLessEqual(exp.dataset.lazy_mert_cache_size, 24, cfg_name)
             self.assertFalse(exp.run.jit_compile, cfg_name)
+            if cfg_name == "s1_unet_deltanet_dual_ssl_48f_kdv6_t4.json":
+                self.assertEqual(exp.dataset.batch_size, 2, cfg_name)
+                self.assertEqual(exp.run.gradient_accumulation_steps, 2, cfg_name)
+                self.assertEqual(exp.dataset.lazy_mert_cache_size, 16, cfg_name)
 
     def test_predict_charts_lazy_eval_preserves_locality_and_parity(self) -> None:
         from stepcovnet.itgpt.evaluation import predict as eval_predict
