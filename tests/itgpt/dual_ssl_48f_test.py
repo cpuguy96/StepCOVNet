@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import pathlib
 import tempfile
@@ -8,7 +9,7 @@ import unittest
 import numpy as np
 import torch
 
-from stepcovnet import runtime, slot48_eval
+from stepcovnet import beat_tracking, runtime, slot48_eval
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
@@ -38,6 +39,7 @@ def _write_single_song_pack(
     prim_dim: int,
     sec_dim: int,
     with_spectral48: bool,
+    prim_layers: int = 1,
 ) -> tuple[pathlib.Path, list[training_index.TrainingIndexEntry]]:
     """Create one synthetic song pack with 100 Hz primary MERT + secondary MuQ."""
     song_dir = root / "test_pack" / song_id
@@ -50,7 +52,12 @@ def _write_single_song_pack(
     n_prim_frames = int((n_beats + 1) * beat_sec * 100) + 7
     n_sec_frames = int((n_beats + 1) * beat_sec * 100) + 3
     rng = np.random.default_rng(7 if split_name == training_index.SPLIT_TRAIN else 19)
-    prim_arr = rng.normal(0.0, 0.25, size=(n_prim_frames, prim_dim)).astype(np.float16)
+    prim_shape = (
+        (n_prim_frames, prim_layers, prim_dim)
+        if int(prim_layers) > 1
+        else (n_prim_frames, prim_dim)
+    )
+    prim_arr = rng.normal(0.0, 0.25, size=prim_shape).astype(np.float16)
     sec_arr = rng.normal(0.0, 0.25, size=(n_sec_frames, sec_dim)).astype(np.float16)
     np.save(audio_path.with_suffix(".mert_l2_6_10_16.npy"), prim_arr)
     np.save(audio_path.with_suffix(".muq.npy"), sec_arr)
@@ -153,6 +160,7 @@ def _write_dual_ssl_dataset(
     prim_dim: int = 16,
     sec_dim: int = 12,
     with_spectral48: bool = True,
+    prim_layers: int = 1,
 ) -> tuple[pathlib.Path, pathlib.Path]:
     """Create disjoint train and val song packs with MERT + MuQ caches."""
     train_audio, train_entries = _write_single_song_pack(
@@ -163,6 +171,7 @@ def _write_dual_ssl_dataset(
         prim_dim=prim_dim,
         sec_dim=sec_dim,
         with_spectral48=with_spectral48,
+        prim_layers=prim_layers,
     )
     _, val_entries = _write_single_song_pack(
         root,
@@ -172,6 +181,7 @@ def _write_dual_ssl_dataset(
         prim_dim=prim_dim,
         sec_dim=sec_dim,
         with_spectral48=with_spectral48,
+        prim_layers=prim_layers,
     )
     entries = train_entries + val_entries
     idx_path = root / "training_index.json"
@@ -644,6 +654,7 @@ class DualSslAnd48fTest(unittest.TestCase):
         self.assertEqual(exp.dataset.secondary_mert_cache_suffix, ".muq.npy")
         self.assertEqual(exp.dataset.transient_cache_suffix, ".spectral48.npy")
         self.assertEqual(exp.model.model_arch, "conformer")
+        self.assertFalse(exp.dataset.preserve_primary_layers)
         self.assertTrue(exp.run.jit_compile)
         self.assertAlmostEqual(exp.run.subdiv_32nd_pos_weight, 2.0)
         self.assertIn("stage1_kd_teacher_v5", exp.run.kd_teacher_probs_path)
@@ -652,8 +663,190 @@ class DualSslAnd48fTest(unittest.TestCase):
         self.assertEqual(built.n_frames_per_beat, 48)
         self.assertEqual(built.feature_dim, 2048)
         self.assertEqual(built.secondary_feature_dim, 1024)
+        self.assertFalse(built.preserve_primary_layers)
+        self.assertNotIn("preserve_primary_layers", built.model_config())
         self.assertEqual(built.model_config()["secondary_feature_dim"], 1024)
         self.assertEqual(built.model_config()["n_frames_per_beat"], 48)
+
+    def test_preserve_primary_layers_roundtrip_grounding_and_beat_tracking_parity(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            n_beats, n_layers, prim_dim, sec_dim = 12, 4, 8, 6
+            idx_path, _ = _write_dual_ssl_dataset(
+                root,
+                n_beats=n_beats,
+                prim_dim=prim_dim,
+                sec_dim=sec_dim,
+                with_spectral48=False,
+                prim_layers=n_layers,
+            )
+            val_audio_path = root / "test_pack" / "dual_song_val" / "dual_song_val.wav"
+            beat_sec = 0.5
+            beat_grid = beat_tracking.BeatGrid(
+                beat_times=np.arange(n_beats, dtype=np.float64) * beat_sec,
+                downbeat_times=np.arange(0, n_beats, 4, dtype=np.float64) * beat_sec,
+                bpm=120.0,
+                tracker="beat_this",
+            )
+
+            for preserve in (True, False):
+                with self.subTest(preserve_primary_layers=preserve):
+                    out_dir = root / f"out_{int(preserve)}"
+                    exp = config.ItgptExperimentConfig(
+                        dataset=config.ItgptDatasetConfig(
+                            training_index_path=str(idx_path),
+                            data_root=str(root),
+                            batch_size=2,
+                            max_beats=64,
+                            audio_feature_type="mert",
+                            n_frames_per_beat=48,
+                            mert_cache_suffix=".mert_l2_6_10_16.npy",
+                            secondary_mert_cache_suffix=".muq.npy",
+                            preserve_primary_layers=preserve,
+                            difficulty_source="density",
+                            lazy_mert_cache_size=4,
+                            mert_cache_dtype="float32",
+                        ),
+                        model=config.ItgptModelConfig(
+                            model_arch="conformer",
+                            d_model=24,
+                            n_heads=2,
+                            n_enc_layers=1,
+                            cnn_hidden=4,
+                            dropout_rate=0.0,
+                            drop_path_rate=0.0,
+                            subbeat_skip_dim=12,
+                            use_audio_context=True,
+                            use_acoustic_novelty=True,
+                            use_frame_ssl_attention=True,
+                        ),
+                        run=config.ItgptRunConfig(
+                            epoch=1,
+                            steps_per_epoch=2,
+                            validation_steps=1,
+                            learning_rate=1e-3,
+                            eval_slot_f1_every=1,
+                            model_output_dir=str(out_dir),
+                            callback_root_dir="",
+                            model_name="packed4d_smoke",
+                            resume=False,
+                        ),
+                    )
+                    val_charts = datasets.load_split_charts(exp.dataset, "val")
+                    f_dim, m_layers, s_dim = datasets.resolve_ssl_feature_layout(
+                        val_charts, exp.dataset
+                    )
+                    expected_channels = (
+                        n_layers * prim_dim + sec_dim
+                        if preserve
+                        else prim_dim + sec_dim
+                    )
+                    self.assertEqual(
+                        val_charts[0].beat_audio.shape,
+                        (n_beats, constants.N_SLOTS, expected_channels),
+                    )
+                    self.assertEqual(
+                        (f_dim, m_layers, s_dim),
+                        (
+                            prim_dim + sec_dim,
+                            n_layers if preserve else 1,
+                            sec_dim,
+                        ),
+                    )
+
+                    trained = trainers.train_placement(
+                        exp, device="cpu", precision="fp32"
+                    )
+                    self.assertEqual(trained.feature_dim, prim_dim + sec_dim)
+                    self.assertEqual(trained.secondary_feature_dim, sec_dim)
+                    self.assertEqual(trained.n_mert_layers, n_layers if preserve else 1)
+                    self.assertEqual(bool(trained.preserve_primary_layers), preserve)
+                    if preserve:
+                        self.assertTrue(
+                            trained.model_config()["preserve_primary_layers"]
+                        )
+                    else:
+                        self.assertNotIn(
+                            "preserve_primary_layers", trained.model_config()
+                        )
+
+                    for ckpt_name in (
+                        "packed4d_smoke.pt",
+                        "best_slot_f1.pt",
+                        "best.pt",
+                    ):
+                        ckpt_path = out_dir / ckpt_name
+                        self.assertTrue(ckpt_path.is_file(), ckpt_name)
+                        reloaded = trainers.load_placement_model(
+                            ckpt_path, device="cpu"
+                        )
+                        self.assertEqual(
+                            bool(getattr(reloaded, "preserve_primary_layers", False)),
+                            preserve,
+                        )
+                        self.assertEqual(
+                            reloaded.mert_cache_suffix, ".mert_l2_6_10_16.npy"
+                        )
+                        self.assertEqual(
+                            reloaded.secondary_mert_cache_suffix, ".muq.npy"
+                        )
+
+                    reloaded = trainers.load_placement_model(
+                        out_dir / "packed4d_smoke.pt", device="cpu"
+                    )
+                    p_trained = evaluation.predict_chart_slots(
+                        trained, val_charts[0], max_beats=64
+                    )
+                    p_reloaded = evaluation.predict_chart_slots(
+                        reloaded, val_charts[0], max_beats=64
+                    )
+                    np.testing.assert_allclose(p_trained, p_reloaded, atol=1e-6)
+
+                    grounding = evaluation.evaluate_audio_grounding(
+                        reloaded,
+                        val_charts,
+                        max_beats=64,
+                        device=torch.device("cpu"),
+                        none_predictions=[
+                            p_reloaded,
+                            evaluation.predict_chart_slots(
+                                reloaded, val_charts[1], max_beats=64
+                            ),
+                        ],
+                    )
+                    self.assertEqual(grounding.n_charts, 2)
+                    self.assertTrue(
+                        np.isfinite(grounding.conditions["none"].slot_f1_at_05)
+                    )
+
+                    bt_primary, bt_by_nf, bt_by_sfx_nf = (
+                        beat_tracking.prepare_beat_ssl_for_onset_model(
+                            str(val_audio_path),
+                            beat_grid,
+                            reloaded,
+                            mert_layers=(2, 6, 10, 16),
+                            mert_cache_suffix=".mert_l2_6_10_16.npy",
+                            device="cpu",
+                            use_mert_cache=True,
+                        )
+                    )
+                    self.assertEqual(
+                        bt_primary.shape,
+                        (n_beats, constants.N_SLOTS, expected_channels),
+                    )
+                    np.testing.assert_allclose(
+                        bt_primary, val_charts[0].beat_audio, atol=1e-6
+                    )
+                    self.assertIn(48, bt_by_nf)
+                    self.assertIn((".mert_l2_6_10_16.npy+.muq.npy", 48), bt_by_sfx_nf)
+
+                    bt_chart = dataclasses.replace(val_charts[0], beat_audio=bt_primary)
+                    p_beat_tracking = evaluation.predict_chart_slots(
+                        reloaded, bt_chart, max_beats=64
+                    )
+                    np.testing.assert_allclose(p_beat_tracking, p_reloaded, atol=1e-6)
 
 
 if __name__ == "__main__":

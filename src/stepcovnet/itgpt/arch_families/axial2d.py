@@ -419,6 +419,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         secondary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
+        preserve_primary_layers: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
@@ -480,6 +481,7 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             secondary_feature_dim=secondary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
             subslot_offset_head=subslot_offset_head,
+            preserve_primary_layers=preserve_primary_layers,
         )
 
         self.early_bpm_film = common.ZeroInitFiLM(self.cond_dim, self.d_model)

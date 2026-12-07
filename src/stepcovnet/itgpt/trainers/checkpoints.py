@@ -111,6 +111,12 @@ def load_placement_model(
     model.secondary_mert_cache_suffix = str(  # type: ignore[attr-defined]
         checkpoint.get("secondary_mert_cache_suffix") or ""
     )
+    model.preserve_primary_layers = bool(  # type: ignore[attr-defined]
+        checkpoint.get(
+            "preserve_primary_layers",
+            getattr(model, "preserve_primary_layers", False),
+        )
+    )
     model.to(target_device)
     model.eval()
     return model

@@ -44,6 +44,7 @@ class BaseStage1PlacementModel(nn.Module):
     global_style_refiner: global_style.GlobalSongStyleRefiner | None
     use_frame_ssl_attention: bool
     subslot_offset_head: bool
+    preserve_primary_layers: bool
     offset_head: nn.Linear | None
 
     @staticmethod
@@ -268,6 +269,7 @@ class BaseStage1PlacementModel(nn.Module):
         secondary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
+        preserve_primary_layers: bool = False,
     ) -> None:
         """Validate common placement arguments and build shared submodules.
 
@@ -348,6 +350,7 @@ class BaseStage1PlacementModel(nn.Module):
         self.secondary_feature_dim = int(secondary_feature_dim)
         self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
         self.subslot_offset_head = bool(subslot_offset_head)
+        self.preserve_primary_layers = bool(preserve_primary_layers)
         self.subbeat_frames_out = (
             self.n_frames_per_beat
             if self.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
@@ -564,12 +567,22 @@ class BaseStage1PlacementModel(nn.Module):
         if self.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT:
             if self.beat_mert is None:
                 raise RuntimeError("beat_mert encoder is not initialized")
-            tail = (
-                (self.n_mert_layers, self.feature_dim)
-                if self.n_mert_layers > 1
-                else (self.feature_dim,)
-            )
-            mert_in = audio.reshape(n_beat_rows, self.n_frames_per_beat, *tail)
+            if (
+                self.n_mert_layers > 1
+                and self.secondary_feature_dim > 0
+                and audio.ndim == 4
+                and int(audio.shape[-1])
+                == self.n_mert_layers * self.beat_mert.primary_feature_dim
+                + self.secondary_feature_dim
+            ):
+                mert_in = audio.reshape(n_beat_rows, self.n_frames_per_beat, -1)
+            else:
+                tail = (
+                    (self.n_mert_layers, self.feature_dim)
+                    if self.n_mert_layers > 1
+                    else (self.feature_dim,)
+                )
+                mert_in = audio.reshape(n_beat_rows, self.n_frames_per_beat, *tail)
             hidden = self.beat_mert(mert_in)
         else:
             if self.beat_cnn is None:
@@ -705,6 +718,8 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["use_frame_ssl_attention"] = self.use_frame_ssl_attention
         if self.subslot_offset_head:
             cfg["subslot_offset_head"] = self.subslot_offset_head
+        if self.preserve_primary_layers:
+            cfg["preserve_primary_layers"] = self.preserve_primary_layers
         return cfg
 
     def _add_song_progress(

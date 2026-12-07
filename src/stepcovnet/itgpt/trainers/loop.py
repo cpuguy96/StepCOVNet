@@ -94,19 +94,30 @@ def train_placement(
         datasets_mod, experiment.dataset
     )
 
-    beat_shape = train_charts[0].beat_audio.shape
-    if experiment.dataset.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT:
-        feature_dim = int(beat_shape[-1])
-        n_mert_layers = int(beat_shape[-2]) if len(beat_shape) == 4 else 1
+    resolve_layout_fn: Any = getattr(datasets_mod, "resolve_ssl_feature_layout", None)
+    if (
+        experiment.dataset.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
+        and resolve_layout_fn is not None
+    ):
+        feature_dim, n_mert_layers, secondary_feature_dim = resolve_layout_fn(
+            train_charts, experiment.dataset
+        )
     else:
-        feature_dim = ddcl_constants.MERT_FEATURE_DIM
-        n_mert_layers = 1
-    resolve_sec_fn: Any = getattr(datasets_mod, "resolve_secondary_feature_dim", None)
-    secondary_feature_dim = (
-        int(resolve_sec_fn(train_charts, experiment.dataset))
-        if resolve_sec_fn is not None
-        else 0
-    )
+        beat_shape = train_charts[0].beat_audio.shape
+        if experiment.dataset.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT:
+            feature_dim = int(beat_shape[-1])
+            n_mert_layers = int(beat_shape[-2]) if len(beat_shape) == 4 else 1
+        else:
+            feature_dim = ddcl_constants.MERT_FEATURE_DIM
+            n_mert_layers = 1
+        resolve_sec_fn: Any = getattr(
+            datasets_mod, "resolve_secondary_feature_dim", None
+        )
+        secondary_feature_dim = (
+            int(resolve_sec_fn(train_charts, experiment.dataset))
+            if resolve_sec_fn is not None
+            else 0
+        )
 
     output_dir = pathlib.Path(experiment.run.model_output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -125,6 +136,8 @@ def train_placement(
     }
     if secondary_feature_dim > 0:
         build_kwargs["secondary_feature_dim"] = secondary_feature_dim
+    if experiment.dataset.preserve_primary_layers:
+        build_kwargs["preserve_primary_layers"] = True
     raw_model = build_model_fn(experiment, **build_kwargs)
     runtime.prepare_model_for_tpu(raw_model, target_device)
     raw_model = raw_model.to(target_device)
@@ -451,6 +464,9 @@ def train_placement(
                     secondary_mert_cache_suffix=str(
                         experiment.dataset.secondary_mert_cache_suffix
                     ),
+                    preserve_primary_layers=bool(
+                        experiment.dataset.preserve_primary_layers
+                    ),
                 )
 
                 pc.log_tb_scalars(
@@ -559,6 +575,8 @@ def train_placement(
         save_extra["secondary_mert_cache_suffix"] = str(
             experiment.dataset.secondary_mert_cache_suffix
         )
+    if experiment.dataset.preserve_primary_layers:
+        save_extra["preserve_primary_layers"] = True
     save_ckpt_fn(raw_model, save_path, extra=save_extra)
     print(f"saved {save_path}", flush=True)
 

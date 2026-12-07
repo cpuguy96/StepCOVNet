@@ -14,7 +14,16 @@ from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import features as ddcl_features
-from stepcovnet.itgpt import config, constants, datasets, encoders, models
+from stepcovnet.itgpt import (
+    arch_families,
+    config,
+    constants,
+    datasets,
+    encoders,
+    models,
+)
+from stepcovnet.itgpt.trainers import checkpoints
+from tests.itgpt._arch_families_helpers import _small_model_kwargs
 
 
 def _write_4d_primary_3d_secondary_pack(
@@ -303,6 +312,85 @@ class PackedDualSslTest(unittest.TestCase):
             logits_unpacked = mdl.forward_logits(in_unpacked)
             logits_packed = mdl.forward_logits(in_packed)
         torch.testing.assert_close(logits_packed, logits_unpacked, atol=1e-5, rtol=1e-5)
+
+        # Orthogonal BaseStage1PlacementModel families: packed 4D parity + preserve flag roundtrip.
+        for arch in (
+            arch_families.ARCH_CONFORMER,
+            arch_families.ARCH_BIGLA_CONFORMER,
+            arch_families.ARCH_STAGE1_AXIAL_2D,
+            arch_families.ARCH_UNET_BIGLA,
+        ):
+            with self.subTest(arch=arch):
+                runtime.set_seed(31)
+                kw = _small_model_kwargs(
+                    arch,
+                    feature_dim=d1 + d2,
+                    n_mert_layers=n_layers,
+                    secondary_feature_dim=d2,
+                    n_frames_per_beat=constants.N_SLOTS,
+                    use_frame_ssl_attention=True,
+                    preserve_primary_layers=True,
+                )
+                if arch != arch_families.ARCH_SUBBEAT_UNET_BIGRU:
+                    kw["drop_path_rate"] = 0.0
+                arch_mdl = arch_families.build_arch_model(arch, **kw).eval()
+                assert (
+                    arch_mdl.beat_mert is not None
+                    and arch_mdl.beat_mert.layer_gate is not None
+                )
+                with torch.no_grad():
+                    arch_mdl.beat_mert.layer_gate.weight.normal_(0.0, 0.2)
+                self.assertTrue(arch_mdl.preserve_primary_layers)
+                self.assertTrue(arch_mdl.model_config()["preserve_primary_layers"])
+                prim_48 = torch.randn(b_size, n_beats, constants.N_SLOTS, n_layers, d1)
+                sec_48 = torch.randn(b_size, n_beats, constants.N_SLOTS, d2)
+                in_unpacked_48 = {
+                    "audio": torch.cat(
+                        [
+                            prim_48,
+                            sec_48.unsqueeze(-2).expand(-1, -1, -1, n_layers, -1),
+                        ],
+                        dim=-1,
+                    ),
+                    "bpm": in_unpacked["bpm"],
+                    "difficulty": in_unpacked["difficulty"],
+                }
+                in_packed_48 = {
+                    "audio": torch.cat(
+                        [
+                            prim_48.reshape(
+                                b_size, n_beats, constants.N_SLOTS, n_layers * d1
+                            ),
+                            sec_48,
+                        ],
+                        dim=-1,
+                    ),
+                    "bpm": in_unpacked["bpm"],
+                    "difficulty": in_unpacked["difficulty"],
+                }
+                with torch.no_grad():
+                    y_u = arch_mdl.forward_logits(in_unpacked_48)
+                    y_p = arch_mdl.forward_logits(in_packed_48)
+                torch.testing.assert_close(y_p, y_u, atol=1e-5, rtol=1e-5)
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    ckpt = pathlib.Path(tmp) / f"{arch}.pt"
+                    checkpoints.save_checkpoint(
+                        arch_mdl,
+                        ckpt,
+                        extra={
+                            "mert_cache_suffix": ".mert_l2_6_10_16.npy",
+                            "secondary_mert_cache_suffix": ".muq.npy",
+                            "preserve_primary_layers": True,
+                        },
+                    )
+                    reloaded = checkpoints.load_placement_model(
+                        ckpt, device=torch.device("cpu")
+                    )
+                    self.assertTrue(reloaded.preserve_primary_layers)
+                    with torch.no_grad():
+                        y_r = reloaded.forward_logits(in_packed_48)
+                    torch.testing.assert_close(y_r, y_p, atol=1e-6, rtol=1e-6)
 
 
 if __name__ == "__main__":

@@ -57,6 +57,7 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         secondary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
+        preserve_primary_layers: bool = False,
     ) -> None:
         if n_heads < 1 or d_beat % n_heads != 0:
             raise ValueError(f"n_heads must divide d_beat, got {n_heads}, {d_beat}")
@@ -110,6 +111,7 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             secondary_feature_dim=secondary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
             subslot_offset_head=subslot_offset_head,
+            preserve_primary_layers=preserve_primary_layers,
         )
         self._init_self_conditioning(
             beat_width=self.d_beat,
@@ -258,6 +260,7 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
         secondary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
+        preserve_primary_layers: bool = False,
     ) -> None:
         super().__init__()
         self._init_hybrid_unet_mixer(
@@ -300,6 +303,7 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
             secondary_feature_dim=secondary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
             subslot_offset_head=subslot_offset_head,
+            preserve_primary_layers=preserve_primary_layers,
         )
 
 
@@ -362,6 +366,7 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
         secondary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
+        preserve_primary_layers: bool = False,
     ) -> None:
         super().__init__()
         self._init_hybrid_unet_mixer(
@@ -405,6 +410,7 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
             secondary_feature_dim=secondary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
             subslot_offset_head=subslot_offset_head,
+            preserve_primary_layers=preserve_primary_layers,
         )
 
 

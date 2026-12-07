@@ -112,6 +112,8 @@ class ItgptPlacementModel(nn.Module):
             attention over 4D primary SSL features via zero-init ``layer_gate``.
         subslot_offset_head: If True, add a zero-initialized ``offset_head``
             predicting sub-slot micro-offsets in ``[-0.5, +0.5]`` slots.
+        preserve_primary_layers: When True, record that Dual-SSL inputs pack
+            4D primary layers ``(L * D1 + D2)`` into 3D frames.
 
     Raises:
         ValueError: If frontend or width arguments are invalid.
@@ -143,6 +145,7 @@ class ItgptPlacementModel(nn.Module):
         secondary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
+        preserve_primary_layers: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -221,6 +224,7 @@ class ItgptPlacementModel(nn.Module):
         self.secondary_feature_dim = int(secondary_feature_dim)
         self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
         self.subslot_offset_head = bool(subslot_offset_head)
+        self.preserve_primary_layers = bool(preserve_primary_layers)
 
         self.beat_cnn: ItgptBeatCNNEncoder | None = None
         self.beat_mert: ItgptBeatMertEncoder | None = None
@@ -549,6 +553,8 @@ class ItgptPlacementModel(nn.Module):
             cfg["use_frame_ssl_attention"] = self.use_frame_ssl_attention
         if self.subslot_offset_head:
             cfg["subslot_offset_head"] = self.subslot_offset_head
+        if self.preserve_primary_layers:
+            cfg["preserve_primary_layers"] = self.preserve_primary_layers
         return cfg
 
 
@@ -577,6 +583,7 @@ def build_itgpt_placement_model(
     secondary_feature_dim: int = 0,
     use_frame_ssl_attention: bool = False,
     subslot_offset_head: bool = False,
+    preserve_primary_layers: bool = False,
 ) -> ItgptPlacementModel:
     """Build the PyTorch ITGPT placement network.
 
@@ -622,6 +629,8 @@ def build_itgpt_placement_model(
             attention over 4D primary SSL features via zero-init ``layer_gate``.
         subslot_offset_head: If True, add a zero-initialized ``offset_head``
             predicting sub-slot micro-offsets in ``[-0.5, +0.5]`` slots.
+        preserve_primary_layers: When True, record that Dual-SSL inputs pack
+            4D primary layers ``(L * D1 + D2)`` into 3D frames.
 
     Returns:
         Instantiated :class:`ItgptPlacementModel`.
@@ -650,4 +659,5 @@ def build_itgpt_placement_model(
         secondary_feature_dim=secondary_feature_dim,
         use_frame_ssl_attention=use_frame_ssl_attention,
         subslot_offset_head=subslot_offset_head,
+        preserve_primary_layers=preserve_primary_layers,
     )

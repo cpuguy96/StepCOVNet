@@ -511,6 +511,47 @@ def resolve_secondary_feature_dim(
     return int(getattr(charts[0], "_secondary_feature_dim", 0))
 
 
+def _resolve_dual_ssl_dims(
+    *,
+    prim_dim: int,
+    prim_layers: int,
+    sec_dim: int,
+    sec_layers: int,
+    preserve_primary_layers: bool,
+) -> tuple[int, int]:
+    """Return effective ``(feature_dim, n_mert_layers)`` for Dual-SSL charts."""
+    keep_layers = prim_layers > 1 and (
+        preserve_primary_layers or sec_layers == prim_layers
+    )
+    return prim_dim + sec_dim, (prim_layers if keep_layers else 1)
+
+
+def resolve_ssl_feature_layout(
+    charts: Sequence[ddcl_datasets.DdclChart],
+    dataset_config: config.ItgptDatasetConfig,
+) -> tuple[int, int, int]:
+    """Resolve ``(feature_dim, n_mert_layers, secondary_feature_dim)`` for charts.
+
+    Args:
+        charts: Loaded split charts.
+        dataset_config: ITGPT dataset configuration.
+
+    Returns:
+        Tuple ``(feature_dim, n_mert_layers, secondary_feature_dim)``.
+    """
+    if not charts:
+        return ddcl_constants.MERT_FEATURE_DIM, 1, 0
+    sec_dim = resolve_secondary_feature_dim(charts, dataset_config)
+    attr_dim = getattr(charts[0], "_ssl_feature_dim", None)
+    attr_layers = getattr(charts[0], "_primary_n_mert_layers", None)
+    if attr_dim is not None and attr_layers is not None:
+        return int(attr_dim), int(attr_layers), sec_dim
+    beat_shape = charts[0].beat_audio.shape
+    feature_dim = int(beat_shape[-1])
+    n_mert_layers = int(beat_shape[-2]) if len(beat_shape) == 4 else 1
+    return feature_dim, n_mert_layers, sec_dim
+
+
 def load_split_charts(
     dataset_config: config.ItgptDatasetConfig,
     split: str,
@@ -629,12 +670,19 @@ def load_split_charts(
                     else None
                 )
                 if use_lazy_dual and dual_lazy_cache is not None:
-                    _, sec_shape = ddcl_features.validate_dual_ssl_features(
+                    prim_shape, sec_shape = ddcl_features.validate_dual_ssl_features(
                         audio_key,
                         primary_cache_suffix=dataset_config.mert_cache_suffix,
                         secondary_cache_suffix=dataset_config.secondary_mert_cache_suffix,
                     )
                     sec_dim = int(sec_shape[-1])
+                    eff_feature_dim, eff_layers = _resolve_dual_ssl_dims(
+                        prim_dim=int(prim_shape[-1]),
+                        prim_layers=int(prim_shape[1]) if len(prim_shape) == 3 else 1,
+                        sec_dim=sec_dim,
+                        sec_layers=int(sec_shape[1]) if len(sec_shape) == 3 else 1,
+                        preserve_primary_layers=dataset_config.preserve_primary_layers,
+                    )
                     dual_loader = (
                         _make_lazy_dual_ssl_loader(
                             cache=dual_lazy_cache,
@@ -682,12 +730,15 @@ def load_split_charts(
                             fused.setflags(write=False)
                             c.beat_audio = fused
                         c._secondary_feature_dim = sec_dim  # type: ignore[attr-defined]
+                        c._primary_n_mert_layers = eff_layers  # type: ignore[attr-defined]
+                        c._ssl_feature_dim = eff_feature_dim  # type: ignore[attr-defined]
                 else:
                     sec_spec = ddcl_features.load_mert_features(
                         audio_key,
                         cache_suffix=dataset_config.secondary_mert_cache_suffix,
                     )
                     sec_dim = int(sec_spec.shape[-1])
+                    sec_layers = int(sec_spec.shape[1]) if sec_spec.ndim == 3 else 1
                     shared_sec_beats = (
                         ddcl_features.beats_to_mert_tensor(
                             sec_spec,
@@ -714,6 +765,16 @@ def load_split_charts(
                             )
                             shared_fused.setflags(write=False)
                     for c in group_charts:
+                        prim_shape_c = c.beat_audio.shape
+                        eff_feature_dim, eff_layers = _resolve_dual_ssl_dims(
+                            prim_dim=int(prim_shape_c[-1]),
+                            prim_layers=(
+                                int(prim_shape_c[-2]) if len(prim_shape_c) == 4 else 1
+                            ),
+                            sec_dim=sec_dim,
+                            sec_layers=sec_layers,
+                            preserve_primary_layers=dataset_config.preserve_primary_layers,
+                        )
                         if (
                             not c.timing_segments
                             and shared_fused is not None
@@ -743,6 +804,8 @@ def load_split_charts(
                             fused.setflags(write=False)
                             c.beat_audio = fused
                         c._secondary_feature_dim = sec_dim  # type: ignore[attr-defined]
+                        c._primary_n_mert_layers = eff_layers  # type: ignore[attr-defined]
+                        c._ssl_feature_dim = eff_feature_dim  # type: ignore[attr-defined]
 
             chart_idx += len(group)
     if chart_idx != len(charts):

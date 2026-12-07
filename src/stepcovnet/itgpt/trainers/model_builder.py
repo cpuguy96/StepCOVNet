@@ -115,6 +115,7 @@ def build_model(
     feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
     n_mert_layers: int = 1,
     secondary_feature_dim: int = 0,
+    preserve_primary_layers: bool | None = None,
 ) -> Any:
     """Construct a Stage-1 placement model from an experiment config.
 
@@ -126,6 +127,10 @@ def build_model(
         experiment: Placement experiment config.
         feature_dim: Per-frame feature width when ``audio_feature_type == "mert"``.
         n_mert_layers: Stacked MERT layer count (``1`` disables layer mixing).
+        secondary_feature_dim: Optional trailing slice width within
+            ``feature_dim`` belonging to a second SSL backbone (``0`` disables).
+        preserve_primary_layers: Optional override for
+            ``experiment.dataset.preserve_primary_layers``.
 
     Returns:
         Uncompiled Stage-1 placement model.
@@ -158,6 +163,13 @@ def build_model(
     }
     if int(secondary_feature_dim) > 0:
         common_kwargs["secondary_feature_dim"] = int(secondary_feature_dim)
+    resolved_preserve = (
+        bool(d_cfg.preserve_primary_layers)
+        if preserve_primary_layers is None
+        else bool(preserve_primary_layers)
+    )
+    if resolved_preserve:
+        common_kwargs["preserve_primary_layers"] = True
     arch_common_kwargs: dict[str, Any] = {
         **common_kwargs,
         "use_audio_context": m_cfg.use_audio_context,
