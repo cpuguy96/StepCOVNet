@@ -77,7 +77,13 @@ def evaluate_e2e_pipeline(
     cfg = decoding if decoding is not None else types.E2eDecodingConfig()
     seed_list = tuple(int(s) for s in seeds) if seeds else (int(cfg.seed),)
     target_device = runtime.resolve_device(device)
-    cache = stage1_cache.E2eStage1Cache(cache_dir, onset_fingerprint=onset_fingerprint)
+    cache = stage1_cache.E2eStage1Cache(
+        cache_dir,
+        onset_fingerprint=onset_fingerprint,
+        s1_bar_phase_tta=cfg.s1_bar_phase_tta,
+        s1_beat_vocab_blend_weight=cfg.s1_beat_vocab_blend_weight,
+        s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,
+    )
 
     t_total_start = time.monotonic()
     timings: dict[str, float] = {
@@ -319,7 +325,13 @@ def evaluate_e2e_decoding_sweep(
 
     target_device = runtime.resolve_device(device)
     base_cfg = decoding_configs[0]
-    cache = stage1_cache.E2eStage1Cache(cache_dir, onset_fingerprint=onset_fingerprint)
+    cache = stage1_cache.E2eStage1Cache(
+        cache_dir,
+        onset_fingerprint=onset_fingerprint,
+        s1_bar_phase_tta=base_cfg.s1_bar_phase_tta,
+        s1_beat_vocab_blend_weight=base_cfg.s1_beat_vocab_blend_weight,
+        s1_beat_hmm_alpha=base_cfg.s1_beat_hmm_alpha,
+    )
 
     n_cand = len(decoding_configs)
     timings_list: list[dict[str, float]] = [

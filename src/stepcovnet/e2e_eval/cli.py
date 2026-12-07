@@ -85,7 +85,13 @@ def _resolve_slot_probs_for_cli(
     device: Any,
 ) -> dict[str, dict[str, list[np.ndarray | None]]]:
     """Resolve and cache Stage-1 ``slot_probs`` for CLI runs enabling slot gating."""
-    cache = stage1_cache.E2eStage1Cache(cache_dir, onset_fingerprint=onset_fingerprint)
+    cache = stage1_cache.E2eStage1Cache(
+        cache_dir,
+        onset_fingerprint=onset_fingerprint,
+        s1_bar_phase_tta=decoding.s1_bar_phase_tta,
+        s1_beat_vocab_blend_weight=decoding.s1_beat_vocab_blend_weight,
+        s1_beat_hmm_alpha=decoding.s1_beat_hmm_alpha,
+    )
     out: dict[str, dict[str, list[np.ndarray | None]]] = {}
     for song in song_groups:
         song_slots: dict[str, list[np.ndarray | None]] = {}
@@ -161,10 +167,7 @@ def _resolve_slot_probs_for_cli(
                 pack_kw: dict[str, Any] = {"out_slot_probs": sp_by_key}
                 if query_times_by_key:
                     pack_kw["query_times_by_difficulty"] = query_times_by_key
-                if float(decoding.subslot_offset_scale) > 0.0:
-                    pack_kw["subslot_offset_scale"] = float(
-                        decoding.subslot_offset_scale
-                    )
+                stage_helpers.append_s1_pack_kwargs(pack_kw, decoding)
                 beat_tracking.predict_itgpt_pack_from_audio(
                     song.audio_path,
                     onset_model,
@@ -280,6 +283,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         snap_beats=bool(args.snap_beats),
         threshold=float(args.threshold),
         subslot_offset_scale=float(args.subslot_offset_scale),
+        s1_bar_phase_tta=bool(args.s1_bar_phase_tta),
+        s1_beat_vocab_blend_weight=float(args.s1_beat_vocab_blend_weight),
+        s1_beat_hmm_alpha=float(args.s1_beat_hmm_alpha),
         use_mert_cache=bool(args.mert_cache),
         selection_greedy=bool(args.selection_greedy),
         selection_temperature=float(args.selection_temperature),
@@ -317,6 +323,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         beat_tracker=args.beat_tracker,
         snap_beats=bool(args.snap_beats),
         subslot_offset_scale=float(args.subslot_offset_scale),
+        s1_bar_phase_tta=bool(args.s1_bar_phase_tta),
+        s1_beat_vocab_blend_weight=float(args.s1_beat_vocab_blend_weight),
+        s1_beat_hmm_alpha=float(args.s1_beat_hmm_alpha),
     )
     run_name = args.run_name.strip()
     if not run_name and args.output:

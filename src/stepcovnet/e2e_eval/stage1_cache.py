@@ -11,6 +11,29 @@ from stepcovnet import beat_tracking
 from stepcovnet.e2e_eval import types
 
 
+def extend_onset_fingerprint(
+    base_fingerprint: str,
+    *,
+    s1_bar_phase_tta: bool = False,
+    s1_beat_vocab_blend_weight: float = 0.0,
+    s1_beat_hmm_alpha: float = 0.0,
+) -> str:
+    """Return ``base_fingerprint`` isolated for non-default Stage-1 decoding options."""
+    bar_phase = bool(s1_bar_phase_tta)
+    blend_w = float(s1_beat_vocab_blend_weight)
+    hmm_alpha = float(s1_beat_hmm_alpha)
+    if not bar_phase and blend_w == 0.0 and hmm_alpha == 0.0:
+        return str(base_fingerprint)
+    return types.hash_cache_key(
+        [
+            str(base_fingerprint),
+            str(bar_phase),
+            f"{blend_w:.8g}",
+            f"{hmm_alpha:.8g}",
+        ]
+    )
+
+
 class E2eStage1Cache:
     """Disk cache for expensive beat grids and Stage-1 onset predictions.
 
@@ -26,9 +49,17 @@ class E2eStage1Cache:
         cache_dir: str | pathlib.Path | None,
         *,
         onset_fingerprint: str = "",
+        s1_bar_phase_tta: bool = False,
+        s1_beat_vocab_blend_weight: float = 0.0,
+        s1_beat_hmm_alpha: float = 0.0,
     ) -> None:
         self.cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else None
-        self.onset_fingerprint = str(onset_fingerprint)
+        self.onset_fingerprint = extend_onset_fingerprint(
+            onset_fingerprint,
+            s1_bar_phase_tta=s1_bar_phase_tta,
+            s1_beat_vocab_blend_weight=s1_beat_vocab_blend_weight,
+            s1_beat_hmm_alpha=s1_beat_hmm_alpha,
+        )
         self.cache_hits = 0
         self.cache_misses = 0
 
@@ -391,4 +422,4 @@ class E2eStage1Cache:
         )
 
 
-__all__ = ["E2eStage1Cache"]
+__all__ = ["E2eStage1Cache", "extend_onset_fingerprint"]

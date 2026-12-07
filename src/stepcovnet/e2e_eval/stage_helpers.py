@@ -72,6 +72,25 @@ def resolve_grid_target_density(
     return float(np.clip(base_density * ratio, 0.05, 4.0))
 
 
+def append_s1_pack_kwargs(
+    pack_kw: dict[str, Any],
+    decoding: types.E2eDecodingConfig,
+    *,
+    include_subslot_offset: bool = True,
+) -> None:
+    """Populate non-default Stage-1 onset decoding kwargs for ``predict_itgpt_pack_from_audio``."""
+    if include_subslot_offset and float(decoding.subslot_offset_scale) > 0.0:
+        pack_kw["subslot_offset_scale"] = float(decoding.subslot_offset_scale)
+    if bool(decoding.s1_bar_phase_tta):
+        pack_kw["s1_bar_phase_tta"] = True
+    if float(decoding.s1_beat_vocab_blend_weight) > 0.0:
+        pack_kw["s1_beat_vocab_blend_weight"] = float(
+            decoding.s1_beat_vocab_blend_weight
+        )
+    if float(decoding.s1_beat_hmm_alpha) > 0.0:
+        pack_kw["s1_beat_hmm_alpha"] = float(decoding.s1_beat_hmm_alpha)
+
+
 def resolve_song_onsets_for_mode(
     song: types.E2eSongGroup,
     *,
@@ -136,6 +155,13 @@ def resolve_song_onsets_for_mode(
                 )
         if missed_presets:
             hp_by_key: dict[str, np.ndarray] = {}
+            oracle_pack_kw: dict[str, Any] = {
+                "out_hold_probs": hp_by_key,
+                "query_times_by_difficulty": query_times_by_key,
+            }
+            append_s1_pack_kwargs(
+                oracle_pack_kw, decoding, include_subslot_offset=False
+            )
             beat_tracking.predict_itgpt_pack_from_audio(
                 song.audio_path,
                 onset_model,
@@ -146,8 +172,7 @@ def resolve_song_onsets_for_mode(
                 threshold=decoding.threshold,
                 use_mert_cache=decoding.use_mert_cache,
                 device=device,
-                out_hold_probs=hp_by_key,
-                query_times_by_difficulty=query_times_by_key,
+                **oracle_pack_kw,
             )
             for chart_idx, preset in zip(missed_indices, missed_presets, strict=True):
                 chart = song.charts[chart_idx]
@@ -225,8 +250,7 @@ def resolve_song_onsets_for_mode(
             pack_kw["out_hold_probs"] = hp_by_key
             if query_times_by_key:
                 pack_kw["query_times_by_difficulty"] = query_times_by_key
-        if float(decoding.subslot_offset_scale) > 0.0:
-            pack_kw["subslot_offset_scale"] = float(decoding.subslot_offset_scale)
+        append_s1_pack_kwargs(pack_kw, decoding)
         onsets_by_key, _used_grid = beat_tracking.predict_itgpt_pack_from_audio(
             song.audio_path,
             onset_model,

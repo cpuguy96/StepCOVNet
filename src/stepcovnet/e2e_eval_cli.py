@@ -175,6 +175,33 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--s1_bar_phase_tta",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Average Stage-1 predictions across all 4 %%4 beat-axis bar phases "
+            "(default: disabled)."
+        ),
+    )
+    parser.add_argument(
+        "--s1_beat_vocab_blend_weight",
+        type=float,
+        default=0.0,
+        help=(
+            "Stage-1 decode-time beat-vocab log-odds blend weight >= 0.0 "
+            "(default: 0.0, disabled)."
+        ),
+    )
+    parser.add_argument(
+        "--s1_beat_hmm_alpha",
+        type=float,
+        default=0.0,
+        help=(
+            "Stage-1 Soft Forward-Backward HMM marginal blend weight in [0, 1] "
+            "(default: 0.0, disabled)."
+        ),
+    )
+    parser.add_argument(
         "--device",
         type=str,
         default="auto",
@@ -419,6 +446,9 @@ def compute_onset_fingerprint(
     beat_tracker: str,
     snap_beats: bool,
     subslot_offset_scale: float = 0.0,
+    s1_bar_phase_tta: bool = False,
+    s1_beat_vocab_blend_weight: float = 0.0,
+    s1_beat_hmm_alpha: float = 0.0,
 ) -> str:
     """Build a stable cache fingerprint for Stage-1 onset model + grid config."""
     resolved = []
@@ -440,6 +470,14 @@ def compute_onset_fingerprint(
     scale = float(subslot_offset_scale)
     if scale != 0.0:
         payload["subslot_offset_scale"] = scale
+    if bool(s1_bar_phase_tta):
+        payload["s1_bar_phase_tta"] = True
+    blend_w = float(s1_beat_vocab_blend_weight)
+    if blend_w != 0.0:
+        payload["s1_beat_vocab_blend_weight"] = blend_w
+    hmm_alpha = float(s1_beat_hmm_alpha)
+    if hmm_alpha != 0.0:
+        payload["s1_beat_hmm_alpha"] = hmm_alpha
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
@@ -454,12 +492,26 @@ def _validate_decoding_knobs(
     slot_gate_width: float,
     rate_control_bands: str,
     subslot_offset_scale: float = 0.0,
+    s1_beat_vocab_blend_weight: float = 0.0,
+    s1_beat_hmm_alpha: float = 0.0,
     hold_lookahead: int = 0,
     mbr_beam: int = 4,
     mbr_mode: str = "mbr",
     hold_lookahead_margin: float = 0.0,
 ) -> None:
     beat_tracking.validate_subslot_offset_scale(subslot_offset_scale)
+    blend_w_f = float(s1_beat_vocab_blend_weight)
+    if not math.isfinite(blend_w_f) or blend_w_f < 0.0:
+        raise ValueError(
+            "s1_beat_vocab_blend_weight must be finite and >= 0.0, "
+            f"got {s1_beat_vocab_blend_weight!r}"
+        )
+    hmm_alpha_f = float(s1_beat_hmm_alpha)
+    if not math.isfinite(hmm_alpha_f) or not (0.0 <= hmm_alpha_f <= 1.0):
+        raise ValueError(
+            "s1_beat_hmm_alpha must be finite and in [0.0, 1.0], "
+            f"got {s1_beat_hmm_alpha!r}"
+        )
     alpha_f = float(alpha)
     if not math.isfinite(alpha_f) or alpha_f < 0.0:
         raise ValueError(
@@ -517,6 +569,10 @@ def validate_cli_args(
             ),
             rate_control_bands=str(getattr(args, "selection_rate_control_bands", "v4")),
             subslot_offset_scale=float(getattr(args, "subslot_offset_scale", 0.0)),
+            s1_beat_vocab_blend_weight=float(
+                getattr(args, "s1_beat_vocab_blend_weight", 0.0)
+            ),
+            s1_beat_hmm_alpha=float(getattr(args, "s1_beat_hmm_alpha", 0.0)),
             hold_lookahead=int(getattr(args, "selection_hold_lookahead", 0)),
             mbr_beam=int(getattr(args, "selection_mbr_beam", 4)),
             mbr_mode=str(getattr(args, "selection_mbr_mode", "mbr")),
@@ -625,6 +681,8 @@ def load_sweep_configs(
             slot_gate_width=cfg.selection_s1_slot_prob_gate_width,
             rate_control_bands=cfg.selection_rate_control_bands,
             subslot_offset_scale=cfg.subslot_offset_scale,
+            s1_beat_vocab_blend_weight=cfg.s1_beat_vocab_blend_weight,
+            s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,
             hold_lookahead=cfg.selection_hold_lookahead,
             mbr_beam=cfg.selection_mbr_beam,
             mbr_mode=cfg.selection_mbr_mode,
