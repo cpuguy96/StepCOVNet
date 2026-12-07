@@ -178,6 +178,9 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     s1_bar_phase_tta=True,
                     s1_beat_vocab_blend_weight=0.2,
                     s1_beat_hmm_alpha=0.1,
+                    s1_density_clamp_band=0.04,
+                    s1_density_clamp_max_shift=0.9,
+                    s1_gap4_nms_prob_cap=0.75,
                 )
                 self.assertTrue(mock_single_onsets.call_args.kwargs["s1_bar_phase_tta"])
                 self.assertAlmostEqual(
@@ -186,6 +189,16 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 )
                 self.assertAlmostEqual(
                     mock_single_onsets.call_args.kwargs["s1_beat_hmm_alpha"], 0.1
+                )
+                self.assertAlmostEqual(
+                    mock_single_onsets.call_args.kwargs["s1_density_clamp_band"], 0.04
+                )
+                self.assertAlmostEqual(
+                    mock_single_onsets.call_args.kwargs["s1_density_clamp_max_shift"],
+                    0.9,
+                )
+                self.assertAlmostEqual(
+                    mock_single_onsets.call_args.kwargs["s1_gap4_nms_prob_cap"], 0.75
                 )
                 self.assertIn("Challenge", out_single.notes)
                 codes_single = np.array(
@@ -211,6 +224,9 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     s1_bar_phase_tta=True,
                     s1_beat_vocab_blend_weight=0.25,
                     s1_beat_hmm_alpha=0.15,
+                    s1_density_clamp_band=0.04,
+                    s1_density_clamp_max_shift=0.85,
+                    s1_gap4_nms_prob_cap=0.7,
                     seed=7,
                 )
                 self.assertTrue(mock_pack_onsets.call_args.kwargs["s1_bar_phase_tta"])
@@ -220,6 +236,16 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 )
                 self.assertAlmostEqual(
                     mock_pack_onsets.call_args.kwargs["s1_beat_hmm_alpha"], 0.15
+                )
+                self.assertAlmostEqual(
+                    mock_pack_onsets.call_args.kwargs["s1_density_clamp_band"], 0.04
+                )
+                self.assertAlmostEqual(
+                    mock_pack_onsets.call_args.kwargs["s1_density_clamp_max_shift"],
+                    0.85,
+                )
+                self.assertAlmostEqual(
+                    mock_pack_onsets.call_args.kwargs["s1_gap4_nms_prob_cap"], 0.7
                 )
                 self.assertEqual(mock_mert.call_count, 1)
                 self.assertEqual(len(out_pack.notes), 5)
@@ -340,6 +366,9 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertFalse(parsed_defaults.s1_bar_phase_tta)
         self.assertAlmostEqual(parsed_defaults.s1_beat_vocab_blend_weight, 0.0)
         self.assertAlmostEqual(parsed_defaults.s1_beat_hmm_alpha, 0.0)
+        self.assertAlmostEqual(parsed_defaults.s1_density_clamp_band, 0.0)
+        self.assertAlmostEqual(parsed_defaults.s1_density_clamp_max_shift, 0.8)
+        self.assertAlmostEqual(parsed_defaults.s1_gap4_nms_prob_cap, 0.0)
 
         parsed_s1 = generate_script.PARSER.parse_args(
             [
@@ -352,11 +381,20 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 "0.25",
                 "--s1_beat_hmm_alpha",
                 "0.3",
+                "--s1_density_clamp_band",
+                "0.04",
+                "--s1_density_clamp_max_shift",
+                "0.9",
+                "--s1_gap4_nms_prob_cap",
+                "0.75",
             ]
         )
         self.assertTrue(parsed_s1.s1_bar_phase_tta)
         self.assertAlmostEqual(parsed_s1.s1_beat_vocab_blend_weight, 0.25)
         self.assertAlmostEqual(parsed_s1.s1_beat_hmm_alpha, 0.3)
+        self.assertAlmostEqual(parsed_s1.s1_density_clamp_band, 0.04)
+        self.assertAlmostEqual(parsed_s1.s1_density_clamp_max_shift, 0.9)
+        self.assertAlmostEqual(parsed_s1.s1_gap4_nms_prob_cap, 0.75)
 
         for bad_nk in ("0.0", "-0.1", "nan", "inf", "-inf"):
             with self.assertRaises(SystemExit):
@@ -401,6 +439,28 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     "out.sm",
                     "--s1_beat_hmm_alpha",
                     "1.2",
+                ]
+            )
+        with self.assertRaises(SystemExit):
+            generate_script.main(
+                [
+                    "--audio_path",
+                    "a.ogg",
+                    "--output_file",
+                    "out.sm",
+                    "--s1_density_clamp_band",
+                    "-0.1",
+                ]
+            )
+        with self.assertRaises(SystemExit):
+            generate_script.main(
+                [
+                    "--audio_path",
+                    "a.ogg",
+                    "--output_file",
+                    "out.sm",
+                    "--s1_gap4_nms_prob_cap",
+                    "1.5",
                 ]
             )
 

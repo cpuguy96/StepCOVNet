@@ -98,11 +98,19 @@ class StageHelpersTest(unittest.TestCase):
                 mode=types.MODE_ORACLE_GRID,
                 grid=ora,
                 onset_model=object(),
-                decoding=types.E2eDecodingConfig(subslot_offset_scale=1.0),
+                decoding=types.E2eDecodingConfig(
+                    subslot_offset_scale=1.0,
+                    s1_density_clamp_band=0.04,
+                    s1_density_clamp_max_shift=0.9,
+                    s1_gap4_nms_prob_cap=0.75,
+                ),
                 cache=cache,
                 device=torch.device("cpu"),
             )
         self.assertEqual(captured_kw.get("subslot_offset_scale"), 1.0)
+        self.assertEqual(captured_kw.get("s1_density_clamp_band"), 0.04)
+        self.assertEqual(captured_kw.get("s1_density_clamp_max_shift"), 0.9)
+        self.assertEqual(captured_kw.get("s1_gap4_nms_prob_cap"), 0.75)
 
     def test_should_compile_step_inductor_long_seq_and_overrides(self) -> None:
         # Short bucket (< 2048) stays eager unless repeated >= min_bucket_count.

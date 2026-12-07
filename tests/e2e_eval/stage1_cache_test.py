@@ -152,7 +152,30 @@ class Stage1CacheTest(unittest.TestCase):
             "fp1", s1_beat_vocab_blend_weight=0.25
         )
         fp_hmm = stage1_cache.extend_onset_fingerprint("fp1", s1_beat_hmm_alpha=0.35)
-        self.assertEqual(len({fp_base, fp_bar, fp_vocab, fp_hmm}), 4)
+        fp_clamp = stage1_cache.extend_onset_fingerprint(
+            "fp1", s1_density_clamp_band=0.04
+        )
+        fp_clamp_max = stage1_cache.extend_onset_fingerprint(
+            "fp1", s1_density_clamp_band=0.04, s1_density_clamp_max_shift=1.2
+        )
+        fp_gap4 = stage1_cache.extend_onset_fingerprint(
+            "fp1", s1_gap4_nms_prob_cap=0.75
+        )
+        # Backward compatibility: default 0.0 clamp & gap4 keep existing fp untouched.
+        self.assertEqual(
+            stage1_cache.extend_onset_fingerprint(
+                "fp1",
+                s1_bar_phase_tta=True,
+                s1_density_clamp_band=0.0,
+                s1_density_clamp_max_shift=1.2,
+                s1_gap4_nms_prob_cap=0.0,
+            ),
+            fp_bar,
+        )
+        self.assertEqual(
+            len({fp_base, fp_bar, fp_vocab, fp_hmm, fp_clamp, fp_clamp_max, fp_gap4}),
+            7,
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             cache_base = stage1_cache.E2eStage1Cache(

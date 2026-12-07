@@ -236,6 +236,48 @@ def _validate_s1_blend_and_hmm(
     return blend_w, hmm_alpha
 
 
+def validate_s1_density_clamp_and_nms(
+    s1_density_clamp_band: float,
+    s1_density_clamp_max_shift: float,
+    s1_gap4_nms_prob_cap: float,
+) -> tuple[float, float, float]:
+    """Validate Stage-1 per-chart density-band clamp and gap-4 NMS options.
+
+    Args:
+        s1_density_clamp_band: Relative density-band half-width ``>= 0.0``
+            (``0.0`` disables logit-shift clamping).
+        s1_density_clamp_max_shift: Maximum absolute additive logit shift
+            ``>= 0.0`` during density-band bisection.
+        s1_gap4_nms_prob_cap: Probability cap in ``[0.0, 1.0]`` for suppressing
+            the weaker slot in ``gap=4`` intra-beat pairs (``0.0`` disables).
+
+    Returns:
+        Validated ``(clamp_band, max_shift, gap4_nms_cap)`` floats.
+
+    Raises:
+        ValueError: If any parameter is non-finite or out of range.
+    """
+    band = float(s1_density_clamp_band)
+    if not np.isfinite(band) or band < 0.0:
+        raise ValueError(
+            "s1_density_clamp_band must be finite and >= 0.0, "
+            f"got {s1_density_clamp_band!r}"
+        )
+    max_shift = float(s1_density_clamp_max_shift)
+    if not np.isfinite(max_shift) or max_shift < 0.0:
+        raise ValueError(
+            "s1_density_clamp_max_shift must be finite and >= 0.0, "
+            f"got {s1_density_clamp_max_shift!r}"
+        )
+    nms_cap = float(s1_gap4_nms_prob_cap)
+    if not np.isfinite(nms_cap) or not (0.0 <= nms_cap <= 1.0):
+        raise ValueError(
+            "s1_gap4_nms_prob_cap must be finite and in [0.0, 1.0], "
+            f"got {s1_gap4_nms_prob_cap!r}"
+        )
+    return band, max_shift, nms_cap
+
+
 def _pad_stream_left(stream: np.ndarray, left_pad: int) -> np.ndarray:
     """Left-pad ``(n_beats, 2)`` stream metadata while preserving beat-0 BPM."""
     if left_pad <= 0:
@@ -508,6 +550,144 @@ def _resolve_member_beat_mert(
     )
 
 
+def _build_valid_slot_mask(
+    shape: tuple[int, int],
+    *,
+    allowed_slots: collections.abc.Collection[int] | None,
+    min_time_sec: float | None,
+    grid: beat_grid_mod.BeatGrid,
+) -> np.ndarray:
+    """Build a ``(n_beats, n_slots)`` mask for allowed and post-pad slots."""
+    n_beats, n_slots = int(shape[0]), int(shape[1])
+    valid_mask = np.ones((n_beats, n_slots), dtype=bool)
+    if allowed_slots is not None:
+        allowed_set = {int(s) for s in allowed_slots if 0 <= int(s) < n_slots}
+        slot_mask = np.array([s in allowed_set for s in range(n_slots)], dtype=bool)
+        valid_mask &= slot_mask[None, :]
+    if min_time_sec is not None:
+        bt_full = grid.beat_times_with_end
+        if bt_full.size > n_beats:
+            t0 = bt_full[:n_beats, None]
+            t1 = bt_full[1 : n_beats + 1, None]
+            frac = np.arange(n_slots, dtype=np.float64)[None, :] / float(n_slots)
+            slot_times = t0 + frac * (t1 - t0)
+            valid_mask &= slot_times >= float(min_time_sec)
+    return valid_mask
+
+
+def _clamp_probs_density_band(
+    probs: np.ndarray,
+    *,
+    threshold: float,
+    allowed_slots: collections.abc.Collection[int] | None,
+    min_time_sec: float | None,
+    grid: beat_grid_mod.BeatGrid,
+    target_n_steps: int,
+    band: float,
+    max_shift: float,
+) -> np.ndarray:
+    """Apply bounded 14-step logit-shift bisection to keep decoded count in band."""
+    if (
+        band <= 0.0
+        or max_shift <= 0.0
+        or target_n_steps <= 0
+        or probs.ndim != 2
+        or probs.size == 0
+    ):
+        return probs
+
+    valid_mask = _build_valid_slot_mask(
+        (int(probs.shape[0]), int(probs.shape[1])),
+        allowed_slots=allowed_slots,
+        min_time_sec=min_time_sec,
+        grid=grid,
+    )
+    prob_arr = np.asarray(probs, dtype=np.float64)
+    valid_p = prob_arr[valid_mask]
+    if valid_p.size == 0:
+        return probs
+
+    thresh_f = float(threshold)
+    max_p = float(np.max(valid_p))
+    n_raw = int(np.sum(valid_p >= thresh_f))
+    # Silence guardrail: never shift silent/zero-audio charts upward.
+    if max_p < 0.05 or (n_raw == 0 and max_p < 0.15):
+        return probs
+
+    lo = (1.0 - float(band)) * float(target_n_steps)
+    hi = (1.0 + float(band)) * float(target_n_steps)
+    if lo <= float(n_raw) <= hi:
+        return probs
+
+    clipped_valid = np.clip(valid_p, 1e-6, 1.0 - 1e-6)
+    valid_logits = np.log(clipped_valid / (1.0 - clipped_valid))
+
+    def _count_at(shift: float) -> int:
+        shifted_v = 1.0 / (1.0 + np.exp(-np.clip(valid_logits + shift, -60.0, 60.0)))
+        return int(np.sum(shifted_v >= thresh_f))
+
+    def _band_dist(cnt: int) -> float:
+        cnt_f = float(cnt)
+        if lo <= cnt_f <= hi:
+            return 0.0
+        return lo - cnt_f if cnt_f < lo else cnt_f - hi
+
+    is_over = float(n_raw) > hi
+    bound = -max_shift if is_over else +max_shift
+    cnt_bound = _count_at(bound)
+    if (is_over and float(cnt_bound) > hi) or (not is_over and float(cnt_bound) < lo):
+        best_b = bound
+    else:
+        b_lo, b_hi = (-max_shift, 0.0) if is_over else (0.0, max_shift)
+        best_b = bound
+        best_dist = _band_dist(cnt_bound)
+        for _ in range(14):
+            b_mid = 0.5 * (b_lo + b_hi)
+            cnt = _count_at(b_mid)
+            dist = _band_dist(cnt)
+            if dist < best_dist or (dist == best_dist and abs(b_mid) < abs(best_b)):
+                best_dist = dist
+                best_b = b_mid
+            if (float(cnt) > hi) if is_over else (float(cnt) >= lo):
+                b_hi = b_mid
+            else:
+                b_lo = b_mid
+
+    full_p = np.clip(prob_arr, 1e-6, 1.0 - 1e-6)
+    full_logits = np.log(full_p / (1.0 - full_p))
+    return 1.0 / (1.0 + np.exp(-np.clip(full_logits + best_b, -60.0, 60.0)))
+
+
+def _apply_gap4_nms(
+    active_mask: np.ndarray,
+    probs: np.ndarray,
+    prob_cap: float,
+) -> np.ndarray:
+    """Suppress weaker active slots in intra-beat ``gap=4`` pairs below ``prob_cap``."""
+    cap = float(prob_cap)
+    if cap <= 0.0 or active_mask.ndim != 2 or active_mask.size == 0:
+        return active_mask
+    out = active_mask.copy()
+    coords = np.argwhere(out)
+    if coords.shape[0] < 2:
+        return out
+    prob_arr = np.asarray(probs, dtype=np.float64)
+    order = np.argsort(-prob_arr[coords[:, 0], coords[:, 1]], kind="mergesort")
+    n_slots = int(out.shape[1])
+    for idx in order:
+        b_i = int(coords[idx, 0])
+        s_i = int(coords[idx, 1])
+        if not out[b_i, s_i]:
+            continue
+        p_curr = float(prob_arr[b_i, s_i])
+        for nbr_s in (s_i - 4, s_i + 4):
+            if 0 <= nbr_s < n_slots and out[b_i, nbr_s]:
+                p_nbr = float(prob_arr[b_i, nbr_s])
+                if p_nbr <= p_curr and p_nbr < cap:
+                    out[b_i, nbr_s] = False
+    return out
+
+
 def _decode_probs_with_fallback(
     probs: np.ndarray,
     grid: beat_grid_mod.BeatGrid,
@@ -519,10 +699,44 @@ def _decode_probs_with_fallback(
     target_n_steps: int,
     subslot_offsets: np.ndarray | None,
     subslot_offset_scale: float,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
 ) -> np.ndarray:
-    """Decode slot probabilities to timestamps with optional top-k fallback."""
+    """Decode slot probabilities to timestamps with optional clamping, NMS, and top-k."""
+    work_probs = (
+        _clamp_probs_density_band(
+            probs,
+            threshold=threshold,
+            allowed_slots=allowed_slots,
+            min_time_sec=min_time_sec,
+            grid=grid,
+            target_n_steps=target_n_steps,
+            band=s1_density_clamp_band,
+            max_shift=s1_density_clamp_max_shift,
+        )
+        if s1_density_clamp_band > 0.0
+        else probs
+    )
+    decode_probs = work_probs
+    if s1_gap4_nms_prob_cap > 0.0 and work_probs.ndim == 2 and work_probs.size > 0:
+        valid_mask = _build_valid_slot_mask(
+            (int(work_probs.shape[0]), int(work_probs.shape[1])),
+            allowed_slots=allowed_slots,
+            min_time_sec=None,
+            grid=grid,
+        )
+        active_mask = (
+            np.asarray(work_probs, dtype=np.float64) >= float(threshold)
+        ) & valid_mask
+        if np.any(active_mask):
+            nms_mask = _apply_gap4_nms(active_mask, work_probs, s1_gap4_nms_prob_cap)
+            decode_probs = np.where(
+                nms_mask, np.asarray(work_probs, dtype=np.float64), -1.0
+            )
+
     onset_times = onset_models.decode_itgpt_slots_to_times(
-        probs,
+        decode_probs,
         grid,
         threshold=threshold,
         use_slot_centers=False,
@@ -532,8 +746,8 @@ def _decode_probs_with_fallback(
     )
     if min_time_sec is not None and onset_times.size > 0:
         onset_times = onset_times[onset_times >= min_time_sec]
-    if onset_times.size == 0 and fallback_top_k and probs.size > 0:
-        masked_probs = np.asarray(probs, dtype=np.float64)
+    if onset_times.size == 0 and fallback_top_k and work_probs.size > 0:
+        masked_probs = np.asarray(work_probs, dtype=np.float64)
         if allowed_slots is not None and masked_probs.ndim == 2:
             n_slots = int(masked_probs.shape[1])
             allowed_set = {int(s) for s in allowed_slots if 0 <= int(s) < n_slots}
@@ -545,8 +759,13 @@ def _decode_probs_with_fallback(
         top_idx = np.argpartition(flat_probs, -k)[-k:]
         top_mask = np.zeros_like(flat_probs, dtype=np.float32)
         top_mask[top_idx] = 1.0
+        top_grid = top_mask.reshape(work_probs.shape)
+        if s1_gap4_nms_prob_cap > 0.0 and top_grid.ndim == 2:
+            top_grid = _apply_gap4_nms(
+                top_grid >= 0.5, work_probs, s1_gap4_nms_prob_cap
+            ).astype(np.float32)
         onset_times = onset_models.decode_itgpt_slots_to_times(
-            top_mask.reshape(probs.shape),
+            top_grid,
             grid,
             threshold=0.5,
             use_slot_centers=False,
@@ -589,6 +808,9 @@ def predict_itgpt_onsets_for_mert(
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -636,6 +858,13 @@ def predict_itgpt_onsets_for_mert(
         beat_hmm_params: Optional ``(vocab_patterns, log_uni, log_trans)``
             tuple required by ``predict_charts_slots_and_holds`` when
             ``s1_beat_hmm_alpha > 0``.
+        s1_density_clamp_band: Optional relative density-band half-width
+            ``>= 0.0`` for bounded Stage-1 logit-shift clamping (``0.0`` disables).
+        s1_density_clamp_max_shift: Maximum absolute additive logit shift
+            ``>= 0.0`` applied during density-band bisection (default ``0.8``).
+        s1_gap4_nms_prob_cap: Optional probability cap in ``[0.0, 1.0]`` for
+            suppressing the weaker slot in intra-beat ``gap=4`` active pairs
+            (``0.0`` disables).
 
     Returns:
         Sorted 1-D float64 array of predicted onset timestamps in seconds.
@@ -643,6 +872,11 @@ def predict_itgpt_onsets_for_mert(
     scale = onset_models.validate_subslot_offset_scale(subslot_offset_scale)
     blend_w, hmm_alpha = _validate_s1_blend_and_hmm(
         s1_beat_vocab_blend_weight, s1_beat_hmm_alpha
+    )
+    clamp_band, clamp_max_shift, gap4_nms_cap = validate_s1_density_clamp_and_nms(
+        s1_density_clamp_band,
+        s1_density_clamp_max_shift,
+        s1_gap4_nms_prob_cap,
     )
     orig_n_beats = int(beat_mert.shape[0])
     min_time_sec: float | None = None
@@ -795,6 +1029,9 @@ def predict_itgpt_onsets_for_mert(
         target_n_steps=target_n_steps,
         subslot_offsets=offset_grid,
         subslot_offset_scale=scale,
+        s1_density_clamp_band=clamp_band,
+        s1_density_clamp_max_shift=clamp_max_shift,
+        s1_gap4_nms_prob_cap=gap4_nms_cap,
     )
     if out_hold_probs is not None and hs_grid is not None:
         out_hold_probs["hold_start_probs"] = sample_hold_probs_at_times(
@@ -862,6 +1099,9 @@ def predict_itgpt_onsets_from_audio(
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
 ) -> tuple[np.ndarray, beat_grid_mod.BeatGrid]:
     """Run Beat This! + MERT + ITGPT-MERT onset placement on raw audio.
 
@@ -897,6 +1137,11 @@ def predict_itgpt_onsets_from_audio(
     scale = onset_models.validate_subslot_offset_scale(subslot_offset_scale)
     blend_w, hmm_alpha = _validate_s1_blend_and_hmm(
         s1_beat_vocab_blend_weight, s1_beat_hmm_alpha
+    )
+    clamp_band, clamp_max_shift, gap4_nms_cap = validate_s1_density_clamp_and_nms(
+        s1_density_clamp_band,
+        s1_density_clamp_max_shift,
+        s1_gap4_nms_prob_cap,
     )
 
     target_device = runtime.resolve_device(device)
@@ -959,6 +1204,11 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["s1_beat_hmm_alpha"] = hmm_alpha
     if beat_hmm_params is not None:
         predict_fn_kw["beat_hmm_params"] = beat_hmm_params
+    if clamp_band > 0.0:
+        predict_fn_kw["s1_density_clamp_band"] = clamp_band
+        predict_fn_kw["s1_density_clamp_max_shift"] = clamp_max_shift
+    if gap4_nms_cap > 0.0:
+        predict_fn_kw["s1_gap4_nms_prob_cap"] = gap4_nms_cap
     onset_times = beat_grid_mod.resolve_facade_hook(
         "_predict_itgpt_onsets_for_mert", predict_itgpt_onsets_for_mert
     )(
@@ -1017,6 +1267,9 @@ def predict_itgpt_pack_from_audio(
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
 ) -> tuple[dict[str, np.ndarray], beat_grid_mod.BeatGrid]:
     """Run Beat This! and MERT once and decode onsets for a full difficulty pack.
 
@@ -1049,6 +1302,11 @@ def predict_itgpt_pack_from_audio(
     scale = onset_models.validate_subslot_offset_scale(subslot_offset_scale)
     blend_w, hmm_alpha = _validate_s1_blend_and_hmm(
         s1_beat_vocab_blend_weight, s1_beat_hmm_alpha
+    )
+    clamp_band, clamp_max_shift, gap4_nms_cap = validate_s1_density_clamp_and_nms(
+        s1_density_clamp_band,
+        s1_density_clamp_max_shift,
+        s1_gap4_nms_prob_cap,
     )
 
     target_device = runtime.resolve_device(device)
@@ -1289,6 +1547,9 @@ def predict_itgpt_pack_from_audio(
                 target_n_steps=target_n_steps_list[p_idx],
                 subslot_offsets=preset_offsets,
                 subslot_offset_scale=scale,
+                s1_density_clamp_band=clamp_band,
+                s1_density_clamp_max_shift=clamp_max_shift,
+                s1_gap4_nms_prob_cap=gap4_nms_cap,
             )
             if filter_silence:
                 onset_times = onset_envelope.filter_silent_onsets(
@@ -1314,4 +1575,5 @@ __all__ = [
     "predict_itgpt_onsets_from_audio",
     "predict_itgpt_pack_from_audio",
     "sample_hold_probs_at_times",
+    "validate_s1_density_clamp_and_nms",
 ]

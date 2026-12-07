@@ -202,6 +202,33 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--s1_density_clamp_band",
+        type=float,
+        default=0.0,
+        help=(
+            "Stage-1 per-chart density-band clamp half-width >= 0.0 "
+            "(default: 0.0, disabled; e.g. 0.04)."
+        ),
+    )
+    parser.add_argument(
+        "--s1_density_clamp_max_shift",
+        type=float,
+        default=0.8,
+        help=(
+            "Maximum absolute Stage-1 additive logit shift >= 0.0 during "
+            "density-band clamping (default: 0.8)."
+        ),
+    )
+    parser.add_argument(
+        "--s1_gap4_nms_prob_cap",
+        type=float,
+        default=0.0,
+        help=(
+            "Stage-1 intra-beat gap=4 NMS probability cap in [0, 1] suppressing "
+            "the weaker slot when < cap (default: 0.0, disabled; e.g. 0.75)."
+        ),
+    )
+    parser.add_argument(
         "--device",
         type=str,
         default="auto",
@@ -461,6 +488,9 @@ def compute_onset_fingerprint(
     s1_bar_phase_tta: bool = False,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
 ) -> str:
     """Build a stable cache fingerprint for Stage-1 onset model + grid config."""
     resolved = []
@@ -490,6 +520,13 @@ def compute_onset_fingerprint(
     hmm_alpha = float(s1_beat_hmm_alpha)
     if hmm_alpha != 0.0:
         payload["s1_beat_hmm_alpha"] = hmm_alpha
+    clamp_band = float(s1_density_clamp_band)
+    if clamp_band != 0.0:
+        payload["s1_density_clamp_band"] = clamp_band
+        payload["s1_density_clamp_max_shift"] = float(s1_density_clamp_max_shift)
+    gap4_cap = float(s1_gap4_nms_prob_cap)
+    if gap4_cap != 0.0:
+        payload["s1_gap4_nms_prob_cap"] = gap4_cap
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
@@ -508,6 +545,9 @@ def _validate_decoding_knobs(
     subslot_offset_scale: float = 0.0,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
     hold_lookahead: int = 0,
     mbr_beam: int = 4,
     mbr_mode: str = "mbr",
@@ -526,6 +566,11 @@ def _validate_decoding_knobs(
             "s1_beat_hmm_alpha must be finite and in [0.0, 1.0], "
             f"got {s1_beat_hmm_alpha!r}"
         )
+    beat_tracking.validate_s1_density_clamp_and_nms(
+        s1_density_clamp_band,
+        s1_density_clamp_max_shift,
+        s1_gap4_nms_prob_cap,
+    )
     alpha_f = float(alpha)
     if not math.isfinite(alpha_f) or alpha_f < 0.0:
         raise ValueError(
@@ -596,6 +641,11 @@ def validate_cli_args(
                 getattr(args, "s1_beat_vocab_blend_weight", 0.0)
             ),
             s1_beat_hmm_alpha=float(getattr(args, "s1_beat_hmm_alpha", 0.0)),
+            s1_density_clamp_band=float(getattr(args, "s1_density_clamp_band", 0.0)),
+            s1_density_clamp_max_shift=float(
+                getattr(args, "s1_density_clamp_max_shift", 0.8)
+            ),
+            s1_gap4_nms_prob_cap=float(getattr(args, "s1_gap4_nms_prob_cap", 0.0)),
             hold_lookahead=int(getattr(args, "selection_hold_lookahead", 0)),
             mbr_beam=int(getattr(args, "selection_mbr_beam", 4)),
             mbr_mode=str(getattr(args, "selection_mbr_mode", "mbr")),
@@ -708,6 +758,9 @@ def load_sweep_configs(
             subslot_offset_scale=cfg.subslot_offset_scale,
             s1_beat_vocab_blend_weight=cfg.s1_beat_vocab_blend_weight,
             s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,
+            s1_density_clamp_band=cfg.s1_density_clamp_band,
+            s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
+            s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
             hold_lookahead=cfg.selection_hold_lookahead,
             mbr_beam=cfg.selection_mbr_beam,
             mbr_mode=cfg.selection_mbr_mode,

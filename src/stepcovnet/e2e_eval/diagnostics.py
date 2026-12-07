@@ -177,6 +177,9 @@ def check_stage1_silence_fp(
     threshold: float = 0.5,
     device: Any = "cpu",
     n_beats: int = 16,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
 ) -> dict[str, Any]:
     """Check whether Stage-1 placement emits false-positive onsets on zeroed audio.
 
@@ -186,6 +189,9 @@ def check_stage1_silence_fp(
         threshold: Slot probability cutoff.
         device: Target compute device.
         n_beats: Number of synthetic silent beats to evaluate.
+        s1_density_clamp_band: Optional Stage-1 density-band clamp half-width.
+        s1_density_clamp_max_shift: Max Stage-1 additive logit shift.
+        s1_gap4_nms_prob_cap: Optional Stage-1 intra-beat ``gap=4`` NMS cap.
 
     Returns:
         Dictionary with ``checked``, ``silence_n_pred``, and ``passed`` flags.
@@ -236,6 +242,12 @@ def check_stage1_silence_fp(
         "_predict_itgpt_onsets_for_mert",
         _bt_inference.predict_itgpt_onsets_for_mert,
     )
+    extra_kw: dict[str, Any] = {}
+    if float(s1_density_clamp_band) > 0.0:
+        extra_kw["s1_density_clamp_band"] = float(s1_density_clamp_band)
+        extra_kw["s1_density_clamp_max_shift"] = float(s1_density_clamp_max_shift)
+    if float(s1_gap4_nms_prob_cap) > 0.0:
+        extra_kw["s1_gap4_nms_prob_cap"] = float(s1_gap4_nms_prob_cap)
     onsets = predict_onsets(
         "silence_check",
         by_nf[primary_nf],
@@ -251,6 +263,7 @@ def check_stage1_silence_fp(
         beat_transient=silent_transient,
         beat_mert_by_n_frames=by_nf,
         beat_mert_by_suffix_n_frames=by_suffix_nf,
+        **extra_kw,
     )
     n_pred = int(np.asarray(onsets).size)
     return {

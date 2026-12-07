@@ -203,6 +203,33 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--s1_density_clamp_band",
+    type=float,
+    default=0.0,
+    help=(
+        "Stage-1 per-chart density-band clamp half-width >= 0.0 "
+        "(default: 0.0, disabled; e.g. 0.04)."
+    ),
+)
+PARSER.add_argument(
+    "--s1_density_clamp_max_shift",
+    type=float,
+    default=0.8,
+    help=(
+        "Maximum absolute Stage-1 additive logit shift >= 0.0 during "
+        "density-band clamping (default: 0.8)."
+    ),
+)
+PARSER.add_argument(
+    "--s1_gap4_nms_prob_cap",
+    type=float,
+    default=0.0,
+    help=(
+        "Stage-1 intra-beat gap=4 NMS probability cap in [0, 1] suppressing "
+        "the weaker slot when < cap (default: 0.0, disabled; e.g. 0.75)."
+    ),
+)
+PARSER.add_argument(
     "--all_difficulties",
     action="store_true",
     help=(
@@ -462,6 +489,14 @@ def main(argv: list[str] | None = None) -> int:
     s1_hmm_a = float(args.s1_beat_hmm_alpha)
     if not math.isfinite(s1_hmm_a) or not (0.0 <= s1_hmm_a <= 1.0):
         PARSER.error("--s1_beat_hmm_alpha must be finite and in [0.0, 1.0].")
+    try:
+        beat_tracking.validate_s1_density_clamp_and_nms(
+            args.s1_density_clamp_band,
+            args.s1_density_clamp_max_shift,
+            args.s1_gap4_nms_prob_cap,
+        )
+    except ValueError as exc:
+        PARSER.error(str(exc))
 
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
@@ -501,6 +536,9 @@ def main(argv: list[str] | None = None) -> int:
         s1_bar_phase_tta=args.s1_bar_phase_tta,
         s1_beat_vocab_blend_weight=args.s1_beat_vocab_blend_weight,
         s1_beat_hmm_alpha=args.s1_beat_hmm_alpha,
+        s1_density_clamp_band=args.s1_density_clamp_band,
+        s1_density_clamp_max_shift=args.s1_density_clamp_max_shift,
+        s1_gap4_nms_prob_cap=args.s1_gap4_nms_prob_cap,
         all_difficulties=args.all_difficulties,
         use_mert_cache=args.mert_cache,
         selection_greedy=args.selection_greedy,

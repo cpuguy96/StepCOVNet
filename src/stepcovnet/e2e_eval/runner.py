@@ -83,6 +83,9 @@ def evaluate_e2e_pipeline(
         s1_bar_phase_tta=cfg.s1_bar_phase_tta,
         s1_beat_vocab_blend_weight=cfg.s1_beat_vocab_blend_weight,
         s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,
+        s1_density_clamp_band=cfg.s1_density_clamp_band,
+        s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
+        s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
     )
 
     t_total_start = time.monotonic()
@@ -135,7 +138,12 @@ def evaluate_e2e_pipeline(
         }
         if check_silence_fp:
             silence_grounding = diagnostics.check_stage1_silence_fp(
-                onset_model, threshold=cfg.threshold, device=target_device
+                onset_model,
+                threshold=cfg.threshold,
+                device=target_device,
+                s1_density_clamp_band=cfg.s1_density_clamp_band,
+                s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
+                s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
             )
 
         if is_cuda:
@@ -353,6 +361,9 @@ def evaluate_e2e_decoding_sweep(
         s1_bar_phase_tta=base_cfg.s1_bar_phase_tta,
         s1_beat_vocab_blend_weight=base_cfg.s1_beat_vocab_blend_weight,
         s1_beat_hmm_alpha=base_cfg.s1_beat_hmm_alpha,
+        s1_density_clamp_band=base_cfg.s1_density_clamp_band,
+        s1_density_clamp_max_shift=base_cfg.s1_density_clamp_max_shift,
+        s1_gap4_nms_prob_cap=base_cfg.s1_gap4_nms_prob_cap,
     )
 
     n_cand = len(decoding_configs)

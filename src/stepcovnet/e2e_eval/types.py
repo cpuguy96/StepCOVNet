@@ -101,6 +101,12 @@ class E2eDecodingConfig:
             log-odds blend weight (``0.0`` disables).
         s1_beat_hmm_alpha: Optional Stage-1 Soft Forward-Backward HMM marginal
             blend weight in ``[0, 1]`` (``0.0`` disables).
+        s1_density_clamp_band: Optional Stage-1 per-chart density-band clamp
+            half-width ``>= 0.0`` (``0.0`` disables).
+        s1_density_clamp_max_shift: Maximum absolute Stage-1 additive logit shift
+            ``>= 0.0`` during density-band clamping (default ``0.8``).
+        s1_gap4_nms_prob_cap: Optional Stage-1 intra-beat ``gap=4`` NMS
+            probability cap in ``[0, 1]`` (``0.0`` disables).
         use_mert_cache: Reuse SHA-256 cached audio feature arrays.
         selection_greedy: Use greedy argmax decoding for Stage-2 selection.
         selection_temperature: Softmax temperature for stochastic Stage-2 sampling.
@@ -159,6 +165,9 @@ class E2eDecodingConfig:
     s1_bar_phase_tta: bool = False
     s1_beat_vocab_blend_weight: float = 0.0
     s1_beat_hmm_alpha: float = 0.0
+    s1_density_clamp_band: float = 0.0
+    s1_density_clamp_max_shift: float = 0.8
+    s1_gap4_nms_prob_cap: float = 0.0
     use_mert_cache: bool = True
     selection_greedy: bool = False
     selection_temperature: float = 1.0

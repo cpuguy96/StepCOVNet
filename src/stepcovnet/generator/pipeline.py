@@ -173,6 +173,9 @@ def generate_output_data(
     s1_bar_phase_tta: bool = False,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
     all_difficulties: bool = False,
     difficulties: collections.abc.Sequence[beat_tracking.DifficultyPreset]
     | None = None,
@@ -286,6 +289,13 @@ def generate_output_data(
             "s1_beat_hmm_alpha must be finite and in [0.0, 1.0], "
             f"got {s1_beat_hmm_alpha!r}"
         )
+    s1_clamp_band, s1_clamp_max_shift, s1_gap4_cap = (
+        beat_tracking.validate_s1_density_clamp_and_nms(
+            s1_density_clamp_band,
+            s1_density_clamp_max_shift,
+            s1_gap4_nms_prob_cap,
+        )
+    )
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     band_mode = sampling.validate_rate_control_bands(selection_rate_control_bands)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
@@ -352,6 +362,11 @@ def generate_output_data(
             pack_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
         if s1_hmm_a > 0.0:
             pack_kw["s1_beat_hmm_alpha"] = s1_hmm_a
+        if s1_clamp_band > 0.0:
+            pack_kw["s1_density_clamp_band"] = s1_clamp_band
+            pack_kw["s1_density_clamp_max_shift"] = s1_clamp_max_shift
+        if s1_gap4_cap > 0.0:
+            pack_kw["s1_gap4_nms_prob_cap"] = s1_gap4_cap
         onsets_by_diff, beat_grid = bt_mod.predict_itgpt_pack_from_audio(
             audio_path,
             onset_model,
@@ -615,6 +630,11 @@ def generate_output_data(
         single_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
     if s1_hmm_a > 0.0:
         single_kw["s1_beat_hmm_alpha"] = s1_hmm_a
+    if s1_clamp_band > 0.0:
+        single_kw["s1_density_clamp_band"] = s1_clamp_band
+        single_kw["s1_density_clamp_max_shift"] = s1_clamp_max_shift
+    if s1_gap4_cap > 0.0:
+        single_kw["s1_gap4_nms_prob_cap"] = s1_gap4_cap
     onsets, beat_grid = bt_mod.predict_itgpt_onsets_from_audio(
         audio_path,
         onset_model,

@@ -1057,6 +1057,221 @@ class InferenceTest(unittest.TestCase):
                 s1_beat_hmm_alpha=1.5,
             )
 
+    def test_density_clamp_band_silence_guardrail_and_gap4_nms(self) -> None:
+        n_beats = 10
+        bt = np.arange(n_beats, dtype=np.float64) * 0.5
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.arange(0, n_beats, 4, dtype=np.float64) * 0.5,
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        mert = np.zeros((n_beats, 24, 16), dtype=np.float32)
+
+        # Build an over-dense probability grid: 26 active slots vs target_n_steps=20 (1.3x).
+        over_probs = np.full((n_beats, 48), 0.02, dtype=np.float32)
+        slots_cycle = [0, 8, 12, 16, 24, 32, 36, 40]
+        assigned = 0
+        for b in range(n_beats):
+            for s in slots_cycle:
+                if assigned < 26:
+                    over_probs[b, s] = 0.51 + 0.015 * float(assigned)
+                    assigned += 1
+        # Add a high-prob disallowed slot (not in SLOTS_16TH_24TH) to verify masking.
+        over_probs[0, 1] = 0.99
+
+        # (a) 0.0 defaults = bit-exact no-op parity.
+        base_times = inference._decode_probs_with_fallback(
+            over_probs,
+            grid,
+            threshold=0.5,
+            allowed_slots=onset_models.SLOTS_16TH_24TH,
+            min_time_sec=None,
+            fallback_top_k=False,
+            target_n_steps=20,
+            subslot_offsets=None,
+            subslot_offset_scale=0.0,
+        )
+        noop_times = inference._decode_probs_with_fallback(
+            over_probs,
+            grid,
+            threshold=0.5,
+            allowed_slots=onset_models.SLOTS_16TH_24TH,
+            min_time_sec=None,
+            fallback_top_k=False,
+            target_n_steps=20,
+            subslot_offsets=None,
+            subslot_offset_scale=0.0,
+            s1_density_clamp_band=0.0,
+            s1_density_clamp_max_shift=0.8,
+            s1_gap4_nms_prob_cap=0.0,
+        )
+        np.testing.assert_array_equal(base_times, noop_times)
+        self.assertEqual(base_times.size, 26)
+
+        # (b1) Over-dense chart (1.3x target=20) shifts down into [0.96*20, 1.04*20].
+        clamped_down = inference._decode_probs_with_fallback(
+            over_probs,
+            grid,
+            threshold=0.5,
+            allowed_slots=onset_models.SLOTS_16TH_24TH,
+            min_time_sec=None,
+            fallback_top_k=False,
+            target_n_steps=20,
+            subslot_offsets=None,
+            subslot_offset_scale=0.0,
+            s1_density_clamp_band=0.04,
+            s1_density_clamp_max_shift=0.8,
+        )
+        self.assertGreaterEqual(clamped_down.size, int(np.ceil(0.96 * 20)))
+        self.assertLessEqual(clamped_down.size, int(np.floor(1.04 * 20)))
+
+        # (b2) Under-dense chart (12 active + 10 sub-threshold 0.38..0.48) shifts up.
+        under_probs = np.full((n_beats, 48), 0.02, dtype=np.float32)
+        assigned = 0
+        for b in range(n_beats):
+            for s in slots_cycle:
+                if assigned < 12:
+                    under_probs[b, s] = 0.75
+                elif assigned < 22:
+                    under_probs[b, s] = 0.38 + 0.01 * float(assigned - 12)
+                assigned += 1
+        clamped_up = inference._decode_probs_with_fallback(
+            under_probs,
+            grid,
+            threshold=0.5,
+            allowed_slots=onset_models.SLOTS_16TH_24TH,
+            min_time_sec=None,
+            fallback_top_k=False,
+            target_n_steps=20,
+            subslot_offsets=None,
+            subslot_offset_scale=0.0,
+            s1_density_clamp_band=0.04,
+            s1_density_clamp_max_shift=0.8,
+        )
+        self.assertGreaterEqual(clamped_up.size, int(np.ceil(0.96 * 20)))
+        self.assertLessEqual(clamped_up.size, int(np.floor(1.04 * 20)))
+
+        # Boundary check: when |b| hits max_shift without reaching target, stops at boundary.
+        extreme_under = np.full((n_beats, 48), 0.02, dtype=np.float32)
+        extreme_under[0, 0] = 0.60
+        extreme_under[0, 12] = 0.20
+        clamped_bound = inference._decode_probs_with_fallback(
+            extreme_under,
+            grid,
+            threshold=0.5,
+            allowed_slots=onset_models.SLOTS_16TH_24TH,
+            min_time_sec=None,
+            fallback_top_k=False,
+            target_n_steps=20,
+            subslot_offsets=None,
+            subslot_offset_scale=0.0,
+            s1_density_clamp_band=0.04,
+            s1_density_clamp_max_shift=0.8,
+        )
+        self.assertEqual(clamped_bound.size, 1)
+
+        # (c) Critical silence guardrail: max(probs) < 0.05 AND (0 active & max < 0.15).
+        silent_low = np.full((n_beats, 48), 0.03, dtype=np.float32)
+        silent_mid = np.full((n_beats, 48), 0.12, dtype=np.float32)
+        for silent_probs in (silent_low, silent_mid):
+            with mock.patch.object(
+                inference.itgpt_eval,
+                "predict_chart_slots",
+                return_value=silent_probs,
+            ):
+                zeros_times = inference.predict_itgpt_onsets_for_mert(
+                    "silent_song",
+                    mert,
+                    grid,
+                    object(),
+                    difficulty="Challenge",
+                    target_density=2.0,
+                    meter=10,
+                    threshold=0.5,
+                    max_beats=64,
+                    device=torch.device("cpu"),
+                    fallback_top_k=False,
+                    align_downbeat=False,
+                    s1_density_clamp_band=0.04,
+                    s1_density_clamp_max_shift=0.8,
+                )
+            self.assertEqual(zeros_times.size, 0)
+
+        # (d) gap=4 intra-beat NMS suppresses weaker slot ONLY when prob < cap.
+        nms_probs = np.zeros((1, 48), dtype=np.float32)
+        # Beat 0:
+        # - pair (8, 12): 0.90 vs 0.60 (< 0.75) -> 12 suppressed
+        nms_probs[0, 8] = 0.90
+        nms_probs[0, 12] = 0.60
+        # - pair (32, 36): 0.90 vs 0.80 (>= 0.75) -> both kept
+        nms_probs[0, 32] = 0.90
+        nms_probs[0, 36] = 0.80
+        # - gap=8 (0, 8): 0.55 vs 0.90 -> 0 kept (gap != 4)
+        nms_probs[0, 0] = 0.55
+        nms_times = inference._decode_probs_with_fallback(
+            nms_probs,
+            grid,
+            threshold=0.5,
+            allowed_slots=onset_models.SLOTS_16TH_24TH,
+            min_time_sec=None,
+            fallback_top_k=False,
+            target_n_steps=4,
+            subslot_offsets=None,
+            subslot_offset_scale=0.0,
+            s1_gap4_nms_prob_cap=0.75,
+        )
+        expected_times = np.array(
+            [0.0, (8.0 / 48.0) * 0.5, (32.0 / 48.0) * 0.5, (36.0 / 48.0) * 0.5],
+            dtype=np.float64,
+        )
+        np.testing.assert_allclose(nms_times, expected_times, atol=1e-7)
+
+        # Chain (8, 12, 16) with 0.65, 0.60, 0.55 (< 0.75): 12 suppressed, 8 & 16 kept.
+        chain_probs = np.zeros((1, 48), dtype=np.float32)
+        chain_probs[0, 8] = 0.65
+        chain_probs[0, 12] = 0.60
+        chain_probs[0, 16] = 0.55
+        chain_times = inference._decode_probs_with_fallback(
+            chain_probs,
+            grid,
+            threshold=0.5,
+            allowed_slots=onset_models.SLOTS_16TH_24TH,
+            min_time_sec=None,
+            fallback_top_k=False,
+            target_n_steps=2,
+            subslot_offsets=None,
+            subslot_offset_scale=0.0,
+            s1_gap4_nms_prob_cap=0.75,
+        )
+        np.testing.assert_allclose(
+            chain_times,
+            np.array([(8.0 / 48.0) * 0.5, (16.0 / 48.0) * 0.5], dtype=np.float64),
+            atol=1e-7,
+        )
+
+        # Validation errors for invalid clamp / NMS parameters.
+        for bad_kw in (
+            {"s1_density_clamp_band": -0.05},
+            {"s1_density_clamp_max_shift": -0.1},
+            {"s1_gap4_nms_prob_cap": 1.2},
+            {"s1_gap4_nms_prob_cap": -0.1},
+        ):
+            with self.assertRaises(ValueError):
+                inference.predict_itgpt_onsets_for_mert(
+                    "bad_clamp",
+                    mert,
+                    grid,
+                    object(),
+                    difficulty="Hard",
+                    target_density=1.0,
+                    meter=9,
+                    threshold=0.5,
+                    max_beats=64,
+                    device=torch.device("cpu"),
+                    **bad_kw,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -92,6 +92,9 @@ def _resolve_slot_probs_for_cli(
         s1_bar_phase_tta=decoding.s1_bar_phase_tta,
         s1_beat_vocab_blend_weight=decoding.s1_beat_vocab_blend_weight,
         s1_beat_hmm_alpha=decoding.s1_beat_hmm_alpha,
+        s1_density_clamp_band=decoding.s1_density_clamp_band,
+        s1_density_clamp_max_shift=decoding.s1_density_clamp_max_shift,
+        s1_gap4_nms_prob_cap=decoding.s1_gap4_nms_prob_cap,
     )
     out: dict[str, dict[str, list[np.ndarray | None]]] = {}
     for song in song_groups:
@@ -288,6 +291,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         s1_bar_phase_tta=bool(args.s1_bar_phase_tta),
         s1_beat_vocab_blend_weight=float(args.s1_beat_vocab_blend_weight),
         s1_beat_hmm_alpha=float(args.s1_beat_hmm_alpha),
+        s1_density_clamp_band=float(args.s1_density_clamp_band),
+        s1_density_clamp_max_shift=float(args.s1_density_clamp_max_shift),
+        s1_gap4_nms_prob_cap=float(args.s1_gap4_nms_prob_cap),
         use_mert_cache=bool(args.mert_cache),
         selection_greedy=bool(args.selection_greedy),
         selection_temperature=float(args.selection_temperature),
@@ -329,6 +335,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         s1_bar_phase_tta=bool(args.s1_bar_phase_tta),
         s1_beat_vocab_blend_weight=float(args.s1_beat_vocab_blend_weight),
         s1_beat_hmm_alpha=float(args.s1_beat_hmm_alpha),
+        s1_density_clamp_band=float(args.s1_density_clamp_band),
+        s1_density_clamp_max_shift=float(args.s1_density_clamp_max_shift),
+        s1_gap4_nms_prob_cap=float(args.s1_gap4_nms_prob_cap),
     )
     run_name = args.run_name.strip()
     if not run_name and args.output:

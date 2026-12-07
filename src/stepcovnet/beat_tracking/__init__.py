@@ -35,6 +35,7 @@ from stepcovnet.beat_tracking.inference import (
     predict_itgpt_onsets_from_audio,
     predict_itgpt_pack_from_audio,
     sample_hold_probs_at_times,
+    validate_s1_density_clamp_and_nms,
 )
 from stepcovnet.beat_tracking.lattice import (
     build_regularized_beat_grid,
@@ -208,4 +209,5 @@ __all__ = [
     "predict_itgpt_onsets_from_audio",
     "predict_itgpt_pack_from_audio",
     "sample_hold_probs_at_times",
+    "validate_s1_density_clamp_and_nms",
 ]

@@ -17,21 +17,37 @@ def extend_onset_fingerprint(
     s1_bar_phase_tta: bool = False,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
 ) -> str:
     """Return ``base_fingerprint`` isolated for non-default Stage-1 decoding options."""
     bar_phase = bool(s1_bar_phase_tta)
     blend_w = float(s1_beat_vocab_blend_weight)
     hmm_alpha = float(s1_beat_hmm_alpha)
-    if not bar_phase and blend_w == 0.0 and hmm_alpha == 0.0:
+    clamp_band = float(s1_density_clamp_band)
+    clamp_max_shift = float(s1_density_clamp_max_shift)
+    gap4_cap = float(s1_gap4_nms_prob_cap)
+    if (
+        not bar_phase
+        and blend_w == 0.0
+        and hmm_alpha == 0.0
+        and clamp_band == 0.0
+        and gap4_cap == 0.0
+    ):
         return str(base_fingerprint)
-    return types.hash_cache_key(
-        [
-            str(base_fingerprint),
-            str(bar_phase),
-            f"{blend_w:.8g}",
-            f"{hmm_alpha:.8g}",
-        ]
-    )
+    parts = [
+        str(base_fingerprint),
+        str(bar_phase),
+        f"{blend_w:.8g}",
+        f"{hmm_alpha:.8g}",
+    ]
+    if clamp_band != 0.0:
+        parts.append(f"clamp_band={clamp_band:.8g}")
+        parts.append(f"clamp_max={clamp_max_shift:.8g}")
+    if gap4_cap != 0.0:
+        parts.append(f"gap4_cap={gap4_cap:.8g}")
+    return types.hash_cache_key(parts)
 
 
 class E2eStage1Cache:
@@ -52,6 +68,9 @@ class E2eStage1Cache:
         s1_bar_phase_tta: bool = False,
         s1_beat_vocab_blend_weight: float = 0.0,
         s1_beat_hmm_alpha: float = 0.0,
+        s1_density_clamp_band: float = 0.0,
+        s1_density_clamp_max_shift: float = 0.8,
+        s1_gap4_nms_prob_cap: float = 0.0,
     ) -> None:
         self.cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else None
         self.onset_fingerprint = extend_onset_fingerprint(
@@ -59,6 +78,9 @@ class E2eStage1Cache:
             s1_bar_phase_tta=s1_bar_phase_tta,
             s1_beat_vocab_blend_weight=s1_beat_vocab_blend_weight,
             s1_beat_hmm_alpha=s1_beat_hmm_alpha,
+            s1_density_clamp_band=s1_density_clamp_band,
+            s1_density_clamp_max_shift=s1_density_clamp_max_shift,
+            s1_gap4_nms_prob_cap=s1_gap4_nms_prob_cap,
         )
         self.cache_hits = 0
         self.cache_misses = 0
