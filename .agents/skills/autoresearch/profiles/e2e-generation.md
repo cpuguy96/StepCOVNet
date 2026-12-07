@@ -89,7 +89,7 @@ Apply the same RSI discipline from [SKILL.md](../SKILL.md) across both inner tra
 
 ## Stage-blame attribution & hypothesis routing
 
-Every 3-mode report (`e2e`, `oracle_grid`, `oracle_onsets`) outputs `attribution.primary_bottleneck` and `ranked_bottlenecks` quantifying lost `e2e_score` per stage. Route the next wave of compute strictly to the highest-loss bottleneck:
+Every 3-mode report (`e2e`, `oracle_grid`, `oracle_onsets`) outputs `attribution.primary_bottleneck` and `ranked_bottlenecks` quantifying lost `e2e_score` per stage. Prioritize the highest-loss bottleneck **while enforcing the Worst-Song Coverage Gate** ([swarm-coordinator.md § Outer meta-loop Q1](../references/swarm-coordinator.md#outer-meta-loop-every-35-runs)): proactively inspect bottom-10 `modes.e2e.per_song` / `worst_songs` at every 3–5 run wave boundary and whenever gains shrink `< +20 bps` (`0.0020`), cluster them against GT chart metadata into actionable vs. audio-ceiling buckets, and dispatch any actionable bucket with zero active coverage in that same wave:
 
 | `primary_bottleneck` | Measured symptom | Highest-EV hypothesis class & target |
 | -------------------- | ---------------- | ------------------------------------ |
