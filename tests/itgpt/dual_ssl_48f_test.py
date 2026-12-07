@@ -849,17 +849,18 @@ class DualSslAnd48fTest(unittest.TestCase):
                     )
                     np.testing.assert_allclose(p_beat_tracking, p_reloaded, atol=1e-6)
 
-    def test_t4_dual_ssl_48f_configs_enable_cache64_and_jit_compile(self) -> None:
+    def test_t4_dual_ssl_48f_configs_cap_cache_and_disable_t4_inductor(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         for cfg_name in (
             "s1_conformer_dual_ssl_48f_kdv6_t4.json",
             "s1_bigla_conformer_dual_ssl_48f_kdv6_t4.json",
+            "s1_unet_deltanet_dual_ssl_48f_kdv6_t4.json",
         ):
             exp = config.ItgptExperimentConfig.from_json(
                 repo_root / "configs" / "ddc" / cfg_name
             )
-            self.assertEqual(exp.dataset.lazy_mert_cache_size, 64, cfg_name)
-            self.assertTrue(exp.run.jit_compile, cfg_name)
+            self.assertEqual(exp.dataset.lazy_mert_cache_size, 24, cfg_name)
+            self.assertFalse(exp.run.jit_compile, cfg_name)
 
     def test_predict_charts_lazy_eval_preserves_locality_and_parity(self) -> None:
         from stepcovnet.itgpt.evaluation import predict as eval_predict
