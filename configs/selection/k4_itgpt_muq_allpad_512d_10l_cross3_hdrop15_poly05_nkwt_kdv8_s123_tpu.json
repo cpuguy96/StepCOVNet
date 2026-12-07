@@ -12,7 +12,7 @@
     "mert_features_dir": "",
     "mert_file_suffix": ".muq.npy",
     "audio_radius": 5,
-    "context_len": 384,
+    "context_len": 256,
     "mirror_augment": true,
     "mirror_modes": [
       0
@@ -59,7 +59,7 @@
     "ddcl_target_steps": 1,
     "max_train_songs": -1,
     "max_val_songs": -1,
-    "batch_size": 16,
+    "batch_size": 24,
     "lazy_audio_cache_size": 420,
     "audio_cache_dtype": "float16"
   },
@@ -133,7 +133,7 @@
   },
   "run": {
     "epoch": 34,
-    "steps_per_epoch": 220,
+    "steps_per_epoch": 180,
     "learning_rate": 0.00028,
     "weight_decay": 0.01,
     "lr_schedule": "cosine",
@@ -170,9 +170,9 @@
     "early_stopping_min_epochs": 16,
     "mixed_precision": true,
     "eval_precision": "auto",
-    "seed": 777,
+    "seed": 123,
     "eval_every_epochs": 2,
-    "model_output_dir": "models/selection/k4_itgpt_512d10l_cross3_ctx384_hdrop15_poly05_nkwt_muq_kdv8_s777_tpu",
+    "model_output_dir": "models/selection/k4_itgpt_512d10l_cross3_hdrop15_poly05_nkwt_muq_kdv8_s123_tpu",
     "log_dir": "",
     "resume": false,
     "init_weights_path": "",
