@@ -288,12 +288,14 @@ if [[ -n "$DATASETS" ]]; then
 fi
 
 # 1. Provision (or auto-reuse) Colab GPU session
+SESSION_REUSED="$REUSE_SESSION"
 if [[ "$REUSE_SESSION" == "1" ]]; then
   echo "[colab-remote] Reusing existing session '$SESSION'..."
 else
   STATUS_OUT="$(timeout 30 "$COLAB" "${COLAB_GLOBAL[@]}" status -s "$SESSION" 2>&1 || true)"
   if [[ -n "$STATUS_OUT" && "$STATUS_OUT" != *"not found"* && "$STATUS_OUT" != *"No active sessions"* && "$STATUS_OUT" == *"$SESSION"* ]]; then
     echo "[colab-remote] Found active session '$SESSION'; auto-reusing it (will still stop on exit unless --keep is passed)..."
+    SESSION_REUSED="1"
   else
     local prov_out="$TMPD/provision_stdout.log"
     local prov_err="$TMPD/provision_stderr.log"
@@ -438,13 +440,124 @@ import io
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+
+
+def _ancestor_pids(proc_root: pathlib.Path, self_pid: int) -> set[int]:
+    ancestors = {self_pid, 1}
+    cur = self_pid
+    for _ in range(64):
+        stat_path = proc_root / str(cur) / "stat"
+        try:
+            text = stat_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            break
+        rpar = text.rfind(")")
+        if rpar < 0:
+            break
+        fields = text[rpar + 1 :].split()
+        if len(fields) < 2:
+            break
+        try:
+            ppid = int(fields[1])
+        except ValueError:
+            break
+        if ppid <= 1 or ppid in ancestors:
+            break
+        ancestors.add(ppid)
+        cur = ppid
+    return ancestors
+
+
+def _match_stale_target(args: list[str]) -> tuple[int, str] | None:
+    if not args:
+        return None
+    for arg in args:
+        if re.search(r"^/content/runs/.+/_runner\.py$", arg):
+            return 0, "_runner.py"
+    for arg in args:
+        if re.search(r"(?:^|/)scripts/train_[^/]+\.py$", arg):
+            return 1, pathlib.Path(arg).name
+    for arg in args:
+        if "torch/_inductor/compile_worker" in arg or "torch._inductor.compile_worker" in arg:
+            return 2, "compile_worker"
+    return None
+
+
+def _cleanup_stale_processes(
+    proc_root: pathlib.Path | str = "/proc",
+    self_pid: int | None = None,
+    kill_fn=None,
+    wait_timeout_s: float = 2.0,
+) -> list[tuple[int, str]]:
+    root = pathlib.Path(proc_root)
+    if not root.is_dir():
+        return []
+    me = os.getpid() if self_pid is None else int(self_pid)
+    killer = os.kill if kill_fn is None else kill_fn
+    ancestors = _ancestor_pids(root, me)
+    targets: list[tuple[int, int, str]] = []
+    for entry in root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid in ancestors:
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        args = [a.decode("utf-8", errors="replace") for a in raw.split(b"\x00") if a]
+        matched = _match_stale_target(args)
+        if matched is not None:
+            prio, label = matched
+            targets.append((prio, pid, label))
+    targets.sort()
+    killed: list[tuple[int, str]] = []
+    for _prio, pid, label in targets:
+        try:
+            killer(pid, signal.SIGKILL)
+            killed.append((pid, label))
+            print(f"[remote] Killed stale process pid={pid} ({label})", flush=True)
+        except ProcessLookupError:
+            pass
+        except OSError as exc:
+            print(f"[remote] WARNING: failed to SIGKILL stale pid={pid} ({label}): {exc}", flush=True)
+    if killed and wait_timeout_s > 0 and killer is os.kill:
+        deadline = time.monotonic() + wait_timeout_s
+        remaining = {pid for pid, _ in killed}
+        while remaining and time.monotonic() < deadline:
+            still = set()
+            for pid in remaining:
+                stat_p = root / str(pid) / "stat"
+                try:
+                    txt = stat_p.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                rpar = txt.rfind(")")
+                fields = txt[rpar + 1 :].split() if rpar >= 0 else []
+                if fields and fields[0] == "Z":
+                    continue
+                still.add(pid)
+            if not still:
+                break
+            remaining = still
+            time.sleep(0.05)
+    return killed
+
+
+if os.environ.get("STEPCOVNET_REUSE_SESSION", "0") == "1":
+    _cleanup_stale_processes()
 
 work = pathlib.Path("/content/StepCOVNet")
 work.mkdir(parents=True, exist_ok=True)
@@ -766,6 +879,7 @@ if [[ -n "$DATASETS" ]]; then
     --env "STEPCOVNET_EXTRA_ARGS=${EXTRA_ARGS}" \
     --env "STEPCOVNET_EVAL_CMD=${EVAL_CMD}" \
     --env "STEPCOVNET_DOWNLOAD_ALL=${DOWNLOAD_ALL}" \
+    --env "STEPCOVNET_REUSE_SESSION=${SESSION_REUSED}" \
     -f "$TMPD/bootstrap_and_start.py"
 else
   colab_exec_retry 3 240 --timeout 180 \
@@ -776,6 +890,7 @@ else
     --env "STEPCOVNET_EXTRA_ARGS=${EXTRA_ARGS}" \
     --env "STEPCOVNET_EVAL_CMD=${EVAL_CMD}" \
     --env "STEPCOVNET_DOWNLOAD_ALL=${DOWNLOAD_ALL}" \
+    --env "STEPCOVNET_REUSE_SESSION=${SESSION_REUSED}" \
     -f "$TMPD/bootstrap_and_start.py"
 fi
 REMOTE_RUNNING="1"
