@@ -18,6 +18,8 @@ class ItgptConfigTest(unittest.TestCase):
                 audio_feature_type="mert",
                 n_frames_per_beat=24,
                 mert_cache_suffix=".mert_l2_6_10.npy",
+                secondary_mert_cache_suffix=".muq.npy",
+                preserve_primary_layers=True,
                 lazy_mert_cache_size=128,
             ),
             model=config.ItgptModelConfig(
@@ -78,6 +80,13 @@ class ItgptConfigTest(unittest.TestCase):
         self.assertEqual(loaded.dataset.audio_feature_type, "mert")
         self.assertEqual(loaded.dataset.n_frames_per_beat, 24)
         self.assertEqual(loaded.dataset.mert_cache_suffix, ".mert_l2_6_10.npy")
+        self.assertEqual(loaded.dataset.secondary_mert_cache_suffix, ".muq.npy")
+        self.assertTrue(loaded.dataset.preserve_primary_layers)
+        self.assertFalse(
+            config.ItgptDatasetConfig(
+                training_index_path="x.json"
+            ).preserve_primary_layers
+        )
         self.assertEqual(loaded.dataset.lazy_mert_cache_size, 128)
         self.assertEqual(
             config.ItgptDatasetConfig(

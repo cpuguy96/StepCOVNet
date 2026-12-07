@@ -196,82 +196,120 @@ class ItgptBeatMertEncoder(nn.Module):
         ).to(hidden.dtype) / keep_prob
         return hidden * chan_mask
 
+    def _reduce_ssl_layers(self, hidden_4d: torch.Tensor) -> torch.Tensor:
+        """Reduce ``(N, F, L, D)`` SSL layers via frame attention or static weights."""
+        assert self.layer_logits is not None
+        if self.layer_gate is not None and self.layer_norm is not None:
+            prim_mean = hidden_4d[..., : self.primary_feature_dim].mean(dim=-2).float()
+            normed = self.layer_norm(prim_mean)
+            gate_logits = nn_func.linear(
+                normed,
+                self.layer_gate.weight.float(),
+                self.layer_gate.bias.float()
+                if self.layer_gate.bias is not None
+                else None,
+            )
+            attn = torch.softmax(
+                self.layer_logits.float().view(1, 1, self.n_mert_layers) + gate_logits,
+                dim=-1,
+            )
+            return torch.sum(
+                hidden_4d * attn.to(hidden_4d.dtype).unsqueeze(-1),
+                dim=-2,
+            )
+        weights = torch.softmax(self.layer_logits.float(), dim=0).to(hidden_4d.dtype)
+        return torch.sum(
+            hidden_4d * weights.view(1, 1, self.n_mert_layers, 1),
+            dim=-2,
+        )
+
+    def _fuse_dual_ssl(self, x_prim: torch.Tensor, x_sec: torch.Tensor) -> torch.Tensor:
+        """Normalize, optionally mask, and gated-fuse primary and secondary SSL."""
+        assert self.sec_norm is not None
+        assert self.sec_proj0 is not None
+        assert self.fusion_gate is not None
+        x_prim = self.norm(x_prim)
+        x_sec = self.sec_norm(x_sec)
+        if self.training:
+            time_keep = self._sample_time_mask(x_prim)
+            if time_keep is not None:
+                x_prim = x_prim * time_keep
+                x_sec = x_sec * time_keep
+            x_prim = self._apply_channel_dropout(x_prim)
+            x_sec = self._apply_channel_dropout(x_sec)
+        gate = torch.sigmoid(self.fusion_gate(torch.cat([x_prim, x_sec], dim=-1)))
+        fused = 2.0 * ((1.0 - gate) * self.proj0(x_prim) + gate * self.sec_proj0(x_sec))
+        return self.drop(nn_func.gelu(fused))
+
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         """Encode each beat's MERT or Dual-SSL frame sequence.
 
         Args:
-            inputs: ``(N, L, feature_dim)`` when ``n_mert_layers == 1``, or
-                ``(N, L, n_mert_layers, feature_dim)`` when ``n_mert_layers > 1``.
+            inputs: ``(N, F, feature_dim)`` when ``n_mert_layers == 1``,
+                ``(N, F, n_mert_layers, feature_dim)`` when ``n_mert_layers > 1``,
+                or packed 3D ``(N, F, n_mert_layers * primary_feature_dim +
+                secondary_feature_dim)`` for 4D primary + 3D secondary Dual-SSL.
 
         Returns:
-            ``(N, L, d_model)``.
+            ``(N, F, d_model)``.
         """
         hidden = inputs
         if (
             self.n_mert_layers > 1
             and self.layer_logits is not None
-            and hidden.ndim == 4
-        ):
-            if self.layer_gate is not None and self.layer_norm is not None:
-                prim_mean = hidden[..., : self.primary_feature_dim].mean(dim=-2).float()
-                normed = self.layer_norm(prim_mean)
-                gate_logits = nn_func.linear(
-                    normed,
-                    self.layer_gate.weight.float(),
-                    self.layer_gate.bias.float()
-                    if self.layer_gate.bias is not None
-                    else None,
-                )
-                attn = torch.softmax(
-                    self.layer_logits.float().view(1, 1, self.n_mert_layers)
-                    + gate_logits,
-                    dim=-1,
-                )
-                hidden = torch.sum(
-                    hidden * attn.to(hidden.dtype).unsqueeze(-1),
-                    dim=-2,
-                )
-            else:
-                weights = torch.softmax(self.layer_logits.float(), dim=0).to(
-                    hidden.dtype
-                )
-                hidden = torch.sum(
-                    hidden * weights.view(1, 1, self.n_mert_layers, 1),
-                    dim=-2,
-                )
-        if (
-            self.secondary_feature_dim > 0
+            and self.secondary_feature_dim > 0
             and self.sec_norm is not None
             and self.sec_proj0 is not None
             and self.fusion_gate is not None
+            and hidden.ndim == 3
+            and hidden.shape[-1]
+            == self.n_mert_layers * self.primary_feature_dim
+            + self.secondary_feature_dim
         ):
-            x_prim, x_sec = torch.split(
+            x_prim_flat, x_sec = torch.split(
                 hidden,
-                [self.primary_feature_dim, self.secondary_feature_dim],
+                [
+                    self.n_mert_layers * self.primary_feature_dim,
+                    self.secondary_feature_dim,
+                ],
                 dim=-1,
             )
-            x_prim = self.norm(x_prim)
-            x_sec = self.sec_norm(x_sec)
-            if self.training:
-                time_keep = self._sample_time_mask(x_prim)
-                if time_keep is not None:
-                    x_prim = x_prim * time_keep
-                    x_sec = x_sec * time_keep
-                x_prim = self._apply_channel_dropout(x_prim)
-                x_sec = self._apply_channel_dropout(x_sec)
-            gate = torch.sigmoid(self.fusion_gate(torch.cat([x_prim, x_sec], dim=-1)))
-            fused = 2.0 * (
-                (1.0 - gate) * self.proj0(x_prim) + gate * self.sec_proj0(x_sec)
+            x_prim = self._reduce_ssl_layers(
+                x_prim_flat.reshape(
+                    hidden.shape[0],
+                    hidden.shape[1],
+                    self.n_mert_layers,
+                    self.primary_feature_dim,
+                )
             )
-            hidden = self.drop(nn_func.gelu(fused))
+            hidden = self._fuse_dual_ssl(x_prim, x_sec)
         else:
-            hidden = self.norm(hidden)
-            if self.training:
-                time_keep = self._sample_time_mask(hidden)
-                if time_keep is not None:
-                    hidden = hidden * time_keep
-                hidden = self._apply_channel_dropout(hidden)
-            hidden = self.drop(nn_func.gelu(self.proj0(hidden)))
+            if (
+                self.n_mert_layers > 1
+                and self.layer_logits is not None
+                and hidden.ndim == 4
+            ):
+                hidden = self._reduce_ssl_layers(hidden)
+            if (
+                self.secondary_feature_dim > 0
+                and self.sec_norm is not None
+                and self.sec_proj0 is not None
+                and self.fusion_gate is not None
+            ):
+                x_prim, x_sec = torch.split(
+                    hidden,
+                    [self.primary_feature_dim, self.secondary_feature_dim],
+                    dim=-1,
+                )
+                hidden = self._fuse_dual_ssl(x_prim, x_sec)
+            else:
+                hidden = self.norm(hidden)
+                if self.training:
+                    time_keep = self._sample_time_mask(hidden)
+                    if time_keep is not None:
+                        hidden = hidden * time_keep
+                    hidden = self._apply_channel_dropout(hidden)
+                hidden = self.drop(nn_func.gelu(self.proj0(hidden)))
         hidden = nn_func.gelu(self.conv(hidden.transpose(1, 2))).transpose(1, 2)
         return self.proj1(hidden)
 

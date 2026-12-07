@@ -483,18 +483,30 @@ def fuse_beat_ssl_tensors(
     secondary: np.ndarray,
     *,
     dtype: np.dtype | type | None = None,
+    preserve_primary_layers: bool = False,
 ) -> np.ndarray:
     """Early-fuse beat-aligned primary and secondary SSL tensors along feature dim.
 
-    When one tensor carries a stacked-layer axis ``(n_beats, n_frames, L, D)``
-    while the other is 3D ``(n_beats, n_frames, D)`` (or has a different layer
-    count), reduces the layer axis by mean before concatenation so both streams
-    remain aligned at ``(n_beats, n_frames, D_prim + D_sec)``.
+    When ``preserve_primary_layers=False`` (default) and one tensor carries a
+    stacked-layer axis ``(n_beats, n_frames, L, D)`` while the other is 3D
+    ``(n_beats, n_frames, D)`` (or has a different layer count), reduces the
+    layer axis by mean before concatenation so both streams remain aligned at
+    ``(n_beats, n_frames, D_prim + D_sec)``.
+
+    When ``preserve_primary_layers=True`` and ``primary`` is 4D
+    ``(n_beats, n_frames, L, D1)`` while ``secondary`` is 3D
+    ``(n_beats, n_frames, D2)`` (or reduced from mismatched 4D), flattens
+    ``primary`` to ``(n_beats, n_frames, L * D1)`` and concatenates along the
+    feature axis to yield ``(n_beats, n_frames, L * D1 + D2)`` without
+    broadcasting ``secondary`` ``L`` times.
 
     Args:
         primary: Beat-aligned primary SSL tensor ``(n_beats, n_frames[, L], D1)``.
         secondary: Beat-aligned secondary SSL tensor ``(n_beats, n_frames[, L], D2)``.
         dtype: Optional output NumPy dtype (defaults to ``primary.dtype``).
+        preserve_primary_layers: If True and ``primary`` is 4D while
+            ``secondary`` is 3D (or mismatched 4D), pack ``primary`` layers
+            into ``L * D1`` channels rather than mean-pooling them.
 
     Returns:
         Concatenated array along the feature axis.
@@ -515,7 +527,16 @@ def fuse_beat_ssl_tensors(
         )
     prim = primary
     sec = secondary
-    if prim.ndim != sec.ndim or (prim.ndim == 4 and prim.shape[2] != sec.shape[2]):
+    if preserve_primary_layers and prim.ndim == 4:
+        if sec.ndim == 4 and prim.shape[2] != sec.shape[2]:
+            sec = sec.mean(axis=2, dtype=np.float32)
+        if sec.ndim == 3:
+            prim = prim.reshape(
+                int(prim.shape[0]),
+                int(prim.shape[1]),
+                int(prim.shape[2]) * int(prim.shape[3]),
+            )
+    elif prim.ndim != sec.ndim or (prim.ndim == 4 and prim.shape[2] != sec.shape[2]):
         if prim.ndim == 4:
             prim = prim.mean(axis=2, dtype=np.float32)
         if sec.ndim == 4:
@@ -535,6 +556,7 @@ def beats_to_dual_ssl_tensor(
     *,
     n_frames: int = constants.MERT_FRAMES_PER_BEAT,
     out_dtype: np.dtype | type | None = None,
+    preserve_primary_layers: bool = False,
 ) -> np.ndarray:
     """Beat-align and early-fuse paired 100 Hz primary + secondary SSL arrays.
 
@@ -544,13 +566,20 @@ def beats_to_dual_ssl_tensor(
         beat_times: Beat start times plus exclusive end ``(n_beats + 1,)``.
         n_frames: Sub-beat frames per beat (e.g. ``24`` or ``48``).
         out_dtype: Optional output dtype (defaults to primary beat tensor dtype).
+        preserve_primary_layers: Forwarded to :func:`fuse_beat_ssl_tensors`.
 
     Returns:
-        Fused beat-aligned tensor ``(n_beats, n_frames[, L], D1 + D2)``.
+        Fused beat-aligned tensor ``(n_beats, n_frames[, L], D1 + D2)`` or
+        packed ``(n_beats, n_frames, L * D1 + D2)``.
     """
     prim_beats = beats_to_mert_tensor(primary, beat_times, n_frames=n_frames)
     sec_beats = beats_to_mert_tensor(secondary, beat_times, n_frames=n_frames)
-    return fuse_beat_ssl_tensors(prim_beats, sec_beats, dtype=out_dtype)
+    return fuse_beat_ssl_tensors(
+        prim_beats,
+        sec_beats,
+        dtype=out_dtype,
+        preserve_primary_layers=preserve_primary_layers,
+    )
 
 
 def load_beat_this_activations(

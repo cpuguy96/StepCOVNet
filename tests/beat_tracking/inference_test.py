@@ -267,6 +267,302 @@ class InferenceTest(unittest.TestCase):
             single_sp["slot_probs"], np.array([0.95], dtype=np.float32)
         )
 
+    def test_dual_ssl_48f_composite_key_ensemble_lookup(self) -> None:
+        bt = np.arange(0.0, 2.5, 0.5, dtype=np.float64)
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+
+        class _MemberModel(nn.Module):
+            def __init__(
+                self, sfx: str, sec_sfx: str, nf: int, expected_dim: int, val: float
+            ) -> None:
+                super().__init__()
+                self.mert_cache_suffix = sfx
+                self.secondary_mert_cache_suffix = sec_sfx
+                self.n_frames_per_beat = nf
+                self.expected_dim = expected_dim
+                self.val = val
+                self.max_beats = 64
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                audio = inputs["audio"]
+                assert int(audio.shape[2]) == self.n_frames_per_beat
+                assert int(audio.shape[3]) == self.expected_dim
+                out = torch.zeros(
+                    (audio.shape[0], audio.shape[1], 48), dtype=torch.float32
+                )
+                out[:, :, 0] = self.val
+                return out
+
+        m_dual48 = _MemberModel(".mert.npy", ".muq.npy", 48, 20, 0.9)
+        m_single24 = _MemberModel(".mert.npy", "", 24, 8, 0.3)
+        ens = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_dual48, m_single24), weights=(0.75, 0.25)
+        )
+        mert_48_dual = np.ones((4, 48, 20), dtype=np.float32)
+        mert_24_single = np.ones((4, 24, 8), dtype=np.float32)
+        out_sp: dict[str, np.ndarray] = {}
+        times = inference.predict_itgpt_onsets_for_mert(
+            "dual_song",
+            mert_48_dual,
+            grid,
+            ens,
+            difficulty="Challenge",
+            target_density=2.0,
+            meter=10,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            beat_mert_by_n_frames={48: mert_48_dual, 24: mert_24_single},
+            beat_mert_by_suffix_n_frames={
+                (".mert.npy+.muq.npy", 48): mert_48_dual,
+                (".mert.npy", 24): mert_24_single,
+            },
+            out_slot_probs=out_sp,
+        )
+        # Weighted blend: 0.75 * 0.9 + 0.25 * 0.3 = 0.75 >= 0.5 on slot 0.
+        self.assertEqual(times.size, 4)
+        np.testing.assert_allclose(
+            out_sp["slot_probs"], np.full((4,), 0.75, dtype=np.float32), atol=1e-5
+        )
+
+    def test_shift_tta_edge_clamping_batched_call_and_default_off(self) -> None:
+        bt = np.arange(0.0, 2.5, 0.5, dtype=np.float64)
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+
+        class _ShiftEquivariant48(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.n_frames_per_beat = 48
+                self.max_beats = 64
+                self.use_transient_stream = True
+                self.hold_event_head = nn.Linear(2, 2)
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                # Output slot probs equal channel-0 of audio + transient.
+                return inputs["audio"][:, :, :, 0] + inputs["transient"][:, :, :, 0]
+
+            def forward_with_hold_probs(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+                probs = self.forward(inputs)
+                return probs, probs * 0.5, torch.zeros_like(probs)
+
+        mdl = _ShiftEquivariant48()
+        mert = np.zeros((4, 48, 4), dtype=np.float32)
+        mert[:, np.arange(48), 0] = np.linspace(0.05, 0.40, 48, dtype=np.float32)
+        mert[:, 24, 0] = 0.45  # interior peak
+        mert[:, 0, 0] = 0.35  # boundary slot 0
+        mert[:, 47, 0] = 0.25  # boundary slot 47
+        transient = np.zeros((4, 48, 32), dtype=np.float32)
+        transient[:, 24, 0] = 0.40  # total at slot 24 = 0.85
+
+        # Default OFF: single predict_chart_slots call, zero shift-TTA overhead.
+        with mock.patch.object(
+            inference.itgpt_eval,
+            "predict_charts_slots_and_holds",
+            wraps=inference.itgpt_eval.predict_charts_slots_and_holds,
+        ) as spy_batched:
+            times_off = inference.predict_itgpt_onsets_for_mert(
+                "tta_song",
+                mert,
+                grid,
+                mdl,
+                difficulty="Hard",
+                target_density=2.0,
+                meter=9,
+                threshold=0.5,
+                max_beats=64,
+                device=torch.device("cpu"),
+                align_downbeat=False,
+                beat_transient=transient,
+                s1_shift_tta=False,
+            )
+            self.assertEqual(spy_batched.call_count, 0)
+
+        # Shift TTA ON: single batched call with batch_size=3 and edge clamping.
+        out_hp: dict[str, np.ndarray] = {}
+        out_sp: dict[str, np.ndarray] = {}
+        with mock.patch.object(
+            inference.itgpt_eval,
+            "predict_charts_slots_and_holds",
+            wraps=inference.itgpt_eval.predict_charts_slots_and_holds,
+        ) as spy_batched:
+            times_on = inference.predict_itgpt_onsets_for_mert(
+                "tta_song",
+                mert,
+                grid,
+                mdl,
+                difficulty="Hard",
+                target_density=2.0,
+                meter=9,
+                threshold=0.5,
+                max_beats=64,
+                device=torch.device("cpu"),
+                align_downbeat=False,
+                beat_transient=transient,
+                out_hold_probs=out_hp,
+                out_slot_probs=out_sp,
+                s1_shift_tta=True,
+            )
+            self.assertEqual(spy_batched.call_count, 1)
+            charts_arg = spy_batched.call_args[0][1]
+            self.assertEqual(len(charts_arg), 3)
+            self.assertEqual(spy_batched.call_args.kwargs["batch_size"], 3)
+            # Check edge-clamped shifts on beat_audio and transient_features:
+            # delta = -1 -> idx [1, 2, ..., 47, 47]
+            np.testing.assert_allclose(charts_arg[0].beat_audio[:, 0], mert[:, 1])
+            np.testing.assert_allclose(charts_arg[0].beat_audio[:, -1], mert[:, -1])
+            np.testing.assert_allclose(
+                charts_arg[0].transient_features[:, 0], transient[:, 1]
+            )
+            # delta = +1 -> idx [0, 0, 1, ..., 46]
+            np.testing.assert_allclose(charts_arg[2].beat_audio[:, 0], mert[:, 0])
+            np.testing.assert_allclose(charts_arg[2].beat_audio[:, -1], mert[:, -2])
+            np.testing.assert_allclose(
+                charts_arg[2].transient_features[:, -1], transient[:, -2]
+            )
+
+        # Shift-equivariant interior peak at slot 24 unshifts cleanly to 0.85!
+        np.testing.assert_allclose(times_on, times_off)
+        np.testing.assert_allclose(
+            out_sp["slot_probs"], np.full((4,), 0.85, dtype=np.float32), atol=1e-5
+        )
+        np.testing.assert_allclose(
+            out_hp["hold_start_probs"],
+            np.full((4,), 0.425, dtype=np.float32),
+            atol=1e-5,
+        )
+
+        # Non-equivariant blend check: p_{-1}, p_0, p_{+1} weights 0.25/0.50/0.25.
+        p_m = np.zeros((2, 48), dtype=np.float32)
+        p_0 = np.zeros((2, 48), dtype=np.float32)
+        p_p = np.zeros((2, 48), dtype=np.float32)
+        # Peak shifted to slot 23 in p_{-1} and slot 25 in p_{+1} -> unshifts to 24!
+        p_m[:, 23] = 0.80
+        p_0[:, 24] = 0.60
+        p_p[:, 25] = 0.40
+        blended = inference._blend_shift_tta_probs(p_m, p_0, p_p, slot_shift=1)
+        self.assertAlmostEqual(
+            float(blended[0, 24]), 0.25 * 0.80 + 0.50 * 0.60 + 0.25 * 0.40, places=5
+        )
+        # Forward from predict_itgpt_onsets_from_audio forwards s1_shift_tta=True.
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(mert, {48: mert}, {(".mert.npy", 48): mert}),
+            ),
+            mock.patch.object(
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=transient,
+            ),
+            mock.patch.object(
+                inference.itgpt_eval,
+                "predict_charts_slots_and_holds",
+                wraps=inference.itgpt_eval.predict_charts_slots_and_holds,
+            ) as spy_from_audio,
+        ):
+            t_audio, _ = inference.predict_itgpt_onsets_from_audio(
+                "dummy.ogg",
+                mdl,
+                beat_grid=grid,
+                device=torch.device("cpu"),
+                filter_silence=False,
+                s1_shift_tta=True,
+            )
+            self.assertEqual(spy_from_audio.call_count, 1)
+            self.assertEqual(len(spy_from_audio.call_args[0][1]), 3)
+            self.assertGreater(t_audio.size, 0)
+
+        # Pack mode + 24f MERT + 48f transient scaling (slot_shift=2, tr_shift=2).
+        mert24 = np.zeros((4, 24, 4), dtype=np.float32)
+        mert24[:, 12, 0] = 0.50
+
+        class _PackModel24(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.n_frames_per_beat = 24
+                self.max_beats = 64
+                self.use_transient_stream = True
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                out = torch.zeros(
+                    (inputs["audio"].shape[0], inputs["audio"].shape[1], 48),
+                    dtype=torch.float32,
+                )
+                out[:, :, ::2] = inputs["audio"][:, :, :, 0]
+                out = out + inputs["transient"][:, :, :, 0]
+                return out
+
+        mdl24 = _PackModel24()
+        presets = (
+            onset_models.DifficultyPreset(
+                name="easy",
+                meter=4,
+                target_density=0.5,
+                allowed_slots=onset_models.SLOTS_16TH,
+            ),
+            onset_models.DifficultyPreset(
+                name="hard",
+                meter=9,
+                target_density=2.0,
+                allowed_slots=onset_models.SLOTS_16TH_24TH,
+            ),
+        )
+        out_pack_sp: dict[str, np.ndarray] = {}
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(mert24, {24: mert24}, {(".mert.npy", 24): mert24}),
+            ),
+            mock.patch.object(
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=transient,
+            ),
+            mock.patch.object(
+                inference.itgpt_eval,
+                "predict_charts_slots_and_holds",
+                wraps=inference.itgpt_eval.predict_charts_slots_and_holds,
+            ) as spy_pack,
+        ):
+            pack_onsets, _ = inference.predict_itgpt_pack_from_audio(
+                "dummy.ogg",
+                mdl24,
+                difficulties=presets,
+                beat_grid=grid,
+                device=torch.device("cpu"),
+                filter_silence=False,
+                out_slot_probs=out_pack_sp,
+                s1_shift_tta=True,
+            )
+            self.assertEqual(spy_pack.call_count, 1)
+            pack_charts = spy_pack.call_args[0][1]
+            self.assertEqual(len(pack_charts), 6)  # 3 shifts * 2 presets
+            self.assertEqual(spy_pack.call_args.kwargs["batch_size"], 6)
+            # 24f MERT shifted by -1 -> frame 12 moves to 11; 48f transient shifted by -2 -> slot 24 moves to 22.
+            np.testing.assert_allclose(pack_charts[0].beat_audio[:, 11, 0], 0.50)
+            np.testing.assert_allclose(
+                pack_charts[0].transient_features[:, 22, 0], 0.40
+            )
+            self.assertGreater(pack_onsets["hard"].size, 0)
+            np.testing.assert_allclose(
+                out_pack_sp["hard"], np.full((4,), 0.90, dtype=np.float32), atol=1e-5
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -466,6 +466,38 @@ def resolve_member_mert_suffix(model: Any, default_suffix: str) -> str:
     return text or default_suffix
 
 
+def resolve_member_secondary_mert_suffix(model: Any) -> str:
+    """Return the secondary SSL cache suffix requested by ``model``, else ``""``.
+
+    Args:
+        model: Loaded onset placement model object.
+
+    Returns:
+        Resolved secondary cache filename suffix (empty for single-SSL).
+    """
+    raw = getattr(model, "secondary_mert_cache_suffix", "")
+    return str(raw).strip() if raw is not None else ""
+
+
+def resolve_member_ssl_cache_key(model: Any, default_suffix: str) -> str:
+    """Return composite cache key ``sfx`` or ``f"{sfx}+{sec_sfx}"`` for ``model``."""
+    sfx = resolve_member_mert_suffix(model, default_suffix)
+    sec_sfx = resolve_member_secondary_mert_suffix(model)
+    return f"{sfx}+{sec_sfx}" if sec_sfx else sfx
+
+
+def _resolve_member_preserve_primary_layers(model: Any) -> bool:
+    """Return whether ``model`` expects packed 4D-primary + 3D-secondary SSL."""
+    base = getattr(model, "_orig_mod", model)
+    return bool(
+        getattr(
+            model,
+            "preserve_primary_layers",
+            getattr(base, "preserve_primary_layers", False),
+        )
+    )
+
+
 def prepare_beat_ssl_for_onset_model(
     audio_path: str,
     grid: beat_grid_mod.BeatGrid,
@@ -477,6 +509,11 @@ def prepare_beat_ssl_for_onset_model(
     use_mert_cache: bool,
 ) -> tuple[np.ndarray, dict[int, np.ndarray], dict[tuple[str, int], np.ndarray]]:
     """Load/extract each unique SSL backbone suffix once and beat-sync per ``n_frames``.
+
+    Supports both single-SSL and Dual-SSL (primary + secondary SSL early
+    fusion via ``secondary_mert_cache_suffix``) across ``24f`` and ``48f``.
+    Dual-SSL entries are keyed in ``by_suffix_and_n_frames`` using the
+    composite key ``(f"{sfx}+{sec_sfx}", n_frames)``.
 
     Args:
         audio_path: Path to the source audio file.
@@ -495,38 +532,70 @@ def prepare_beat_ssl_for_onset_model(
         if isinstance(itgpt_model, OnsetEnsembleModelWrapper) and itgpt_model.models
         else [itgpt_model]
     )
-    pair_order: list[tuple[str, int]] = []
-    seen_pairs: set[tuple[str, int]] = set()
+    pair_order: list[tuple[str, str, int]] = []
+    seen_pairs: set[tuple[str, str, int]] = set()
+    pair_preserve: dict[tuple[str, str, int], bool] = {}
     for m in members:
         sfx = resolve_member_mert_suffix(m, mert_cache_suffix)
+        sec_sfx = resolve_member_secondary_mert_suffix(m)
         nf = int(getattr(m, "n_frames_per_beat", 24))
-        pair = (sfx, nf)
+        preserve = _resolve_member_preserve_primary_layers(m)
+        pair = (sfx, sec_sfx, nf)
         if pair not in seen_pairs:
             seen_pairs.add(pair)
             pair_order.append(pair)
+            pair_preserve[pair] = preserve
+        else:
+            pair_preserve[pair] = pair_preserve[pair] or preserve
 
     raw_by_suffix: dict[str, np.ndarray] = {}
     by_suffix_nf: dict[tuple[str, int], np.ndarray] = {}
-    primary_suffix = pair_order[0][0]
+    primary_sfx, primary_sec_sfx, primary_nf = pair_order[0]
     by_nf_primary: dict[int, np.ndarray] = {}
-    for sfx, nf in pair_order:
+    load_fn = beat_grid_mod.resolve_facade_hook(
+        "_load_or_extract_mert_for_audio", load_or_extract_mert_for_audio
+    )
+    for sfx, sec_sfx, nf in pair_order:
         if sfx not in raw_by_suffix:
-            raw_by_suffix[sfx] = beat_grid_mod.resolve_facade_hook(
-                "_load_or_extract_mert_for_audio", load_or_extract_mert_for_audio
-            )(
+            raw_by_suffix[sfx] = load_fn(
                 audio_path,
                 mert_layers=mert_layers,
                 mert_cache_suffix=sfx,
                 device=device,
                 use_mert_cache=use_mert_cache,
             )
-        beat_arr = ddcl_features.beats_to_mert_tensor(
+        prim_beats = ddcl_features.beats_to_mert_tensor(
             raw_by_suffix[sfx], grid.beat_times_with_end, n_frames=nf
-        ).astype(np.float32)
-        by_suffix_nf[(sfx, nf)] = beat_arr
-        if sfx == primary_suffix:
+        )
+        if sec_sfx:
+            if sec_sfx not in raw_by_suffix:
+                raw_by_suffix[sec_sfx] = load_fn(
+                    audio_path,
+                    mert_layers=mert_layers,
+                    mert_cache_suffix=sec_sfx,
+                    device=device,
+                    use_mert_cache=use_mert_cache,
+                )
+            sec_beats = ddcl_features.beats_to_mert_tensor(
+                raw_by_suffix[sec_sfx], grid.beat_times_with_end, n_frames=nf
+            )
+            beat_arr = ddcl_features.fuse_beat_ssl_tensors(
+                prim_beats,
+                sec_beats,
+                dtype=np.float32,
+                preserve_primary_layers=pair_preserve[(sfx, sec_sfx, nf)],
+            )
+            cache_key = f"{sfx}+{sec_sfx}"
+        else:
+            beat_arr = prim_beats.astype(np.float32, copy=False)
+            cache_key = sfx
+        by_suffix_nf[(cache_key, nf)] = beat_arr
+        if sfx == primary_sfx and sec_sfx == primary_sec_sfx:
             by_nf_primary[nf] = beat_arr
-    return by_suffix_nf[pair_order[0]], by_nf_primary, by_suffix_nf
+    primary_cache_key = (
+        f"{primary_sfx}+{primary_sec_sfx}" if primary_sec_sfx else primary_sfx
+    )
+    return by_suffix_nf[(primary_cache_key, primary_nf)], by_nf_primary, by_suffix_nf
 
 
 def prepare_beat_mert_for_onset_model(
@@ -568,6 +637,8 @@ __all__ = [
     "needs_spectral48_transient",
     "extract_optional_spectral48",
     "resolve_member_mert_suffix",
+    "resolve_member_secondary_mert_suffix",
+    "resolve_member_ssl_cache_key",
     "prepare_beat_ssl_for_onset_model",
     "prepare_beat_mert_for_onset_model",
 ]

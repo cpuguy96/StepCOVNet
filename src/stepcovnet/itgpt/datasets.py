@@ -393,6 +393,7 @@ def _dual_ssl_ssd_cache_path(
     n_frames: int,
     mert_cache_dtype: str,
     beat_times: np.ndarray,
+    preserve_primary_layers: bool = False,
 ) -> pathlib.Path | None:
     """Build collision-safe local-SSD ``.npy`` path for fused Dual-SSL beats."""
     try:
@@ -403,10 +404,11 @@ def _dual_ssl_ssd_cache_path(
     beat_arr = np.ascontiguousarray(beat_times, dtype=np.float64)
     stream_hash = hashlib.sha256(beat_arr.tobytes()).hexdigest()[:16]
     n_beats = max(0, int(beat_arr.size) - 1)
+    packed_tag = "|packed" if preserve_primary_layers else ""
     raw_key = (
         f"{primary_path.resolve(strict=False)}|{p_stat.st_mtime_ns}|{p_stat.st_size}|"
         f"{secondary_path.resolve(strict=False)}|{s_stat.st_mtime_ns}|{s_stat.st_size}|"
-        f"{n_beats}|{mert_cache_dtype}|{int(n_frames)}|{stream_hash}"
+        f"{n_beats}|{mert_cache_dtype}|{int(n_frames)}|{stream_hash}{packed_tag}"
     )
     digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", song_key).strip("_")[:64] or "song"
@@ -424,6 +426,7 @@ def _make_lazy_dual_ssl_loader(
     secondary_cache_suffix: str,
     mert_cache_dtype: str,
     beat_cache_dir: pathlib.Path | None,
+    preserve_primary_layers: bool = False,
 ) -> Callable[[int], np.ndarray]:
     """Build a per-song lazy Dual-SSL loader backed by LRU + optional local SSD."""
     primary_path = pathlib.Path(audio_key).with_suffix(primary_cache_suffix)
@@ -437,6 +440,7 @@ def _make_lazy_dual_ssl_loader(
             n_frames=n_frames,
             mert_cache_dtype=mert_cache_dtype,
             beat_times=beat_times,
+            preserve_primary_layers=preserve_primary_layers,
         )
         if beat_cache_dir is not None
         else None
@@ -473,6 +477,7 @@ def _make_lazy_dual_ssl_loader(
             beat_times,
             n_frames=n_frames,
             out_dtype=expected_dtype,
+            preserve_primary_layers=preserve_primary_layers,
         )
         if ssd_path is not None:
             tmp_path: pathlib.Path | None = None
@@ -641,6 +646,7 @@ def load_split_charts(
                             secondary_cache_suffix=dataset_config.secondary_mert_cache_suffix,
                             mert_cache_dtype=dataset_config.mert_cache_dtype,
                             beat_cache_dir=beat_cache_dir,
+                            preserve_primary_layers=dataset_config.preserve_primary_layers,
                         )
                         if song_beat_times is not None
                         else None
@@ -668,7 +674,10 @@ def load_split_charts(
                                 n_frames=dataset_config.n_frames_per_beat,
                             )
                             fused = ddcl_features.fuse_beat_ssl_tensors(
-                                c.beat_audio, sec_beats, dtype=target_np_dtype
+                                c.beat_audio,
+                                sec_beats,
+                                dtype=target_np_dtype,
+                                preserve_primary_layers=dataset_config.preserve_primary_layers,
                             )
                             fused.setflags(write=False)
                             c.beat_audio = fused
@@ -701,6 +710,7 @@ def load_split_charts(
                                 longest.beat_audio,
                                 shared_sec_beats,
                                 dtype=target_np_dtype,
+                                preserve_primary_layers=dataset_config.preserve_primary_layers,
                             )
                             shared_fused.setflags(write=False)
                     for c in group_charts:
@@ -725,7 +735,10 @@ def load_split_charts(
                                     n_frames=dataset_config.n_frames_per_beat,
                                 )
                             fused = ddcl_features.fuse_beat_ssl_tensors(
-                                c.beat_audio, sec_beats, dtype=target_np_dtype
+                                c.beat_audio,
+                                sec_beats,
+                                dtype=target_np_dtype,
+                                preserve_primary_layers=dataset_config.preserve_primary_layers,
                             )
                             fused.setflags(write=False)
                             c.beat_audio = fused

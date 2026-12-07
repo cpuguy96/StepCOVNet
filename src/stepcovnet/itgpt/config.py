@@ -42,6 +42,10 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         secondary_mert_cache_suffix: Optional sibling filename suffix for a
             second SSL backbone (e.g. ``.muq.npy``) fused early with
             ``mert_cache_suffix`` (empty string disables).
+        preserve_primary_layers: When True and ``primary`` is 4D stacked-layer
+            SSL while ``secondary`` is 3D, pack primary layers into
+            ``L * D1 + D2`` channels instead of mean-pooling them during Dual-SSL
+            fusion.
         difficulty_source: Scalar conditioning signal passed as ``difficulty``
             (``"meter"`` uses chart ``#METER``; ``"density"`` uses scale-invariant
             chart mean steps per beat in ``[0, 6]``).
@@ -78,6 +82,7 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
     n_frames_per_beat: int = constants.N_FRAMES_PER_BEAT
     mert_cache_suffix: str = ddcl_constants.MERT_CACHE_SUFFIX
     secondary_mert_cache_suffix: str = ""
+    preserve_primary_layers: bool = False
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER
     lazy_mert_cache_size: int = 0
     mert_cache_dtype: str = ddcl_constants.MERT_CACHE_DTYPE_FLOAT32
@@ -139,6 +144,7 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
             "difficulty_source", self.difficulty_source, constants.DIFFICULTY_SOURCES
         )
         _serde.require_ge("lazy_mert_cache_size", self.lazy_mert_cache_size, 0)
+        self.preserve_primary_layers = bool(self.preserve_primary_layers)
         self.extra_sources = _serde.normalize_extra_sources(self.extra_sources)
         self.include_bundles = _serde.strip_strs(self.include_bundles)
         self.exclude_bundles = _serde.strip_strs(self.exclude_bundles)

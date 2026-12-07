@@ -366,12 +366,22 @@ class ItgptPlacementModel(nn.Module):
         if self.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT:
             if self.beat_mert is None:
                 raise RuntimeError("beat_mert encoder is not initialized")
-            tail = (
-                (self.n_mert_layers, self.feature_dim)
-                if self.n_mert_layers > 1
-                else (self.feature_dim,)
-            )
-            mert_in = audio.reshape(n_beat_rows, self.n_frames_per_beat, *tail)
+            if (
+                self.n_mert_layers > 1
+                and self.secondary_feature_dim > 0
+                and audio.ndim == 4
+                and int(audio.shape[-1])
+                == self.n_mert_layers * self.beat_mert.primary_feature_dim
+                + self.secondary_feature_dim
+            ):
+                mert_in = audio.reshape(n_beat_rows, self.n_frames_per_beat, -1)
+            else:
+                tail = (
+                    (self.n_mert_layers, self.feature_dim)
+                    if self.n_mert_layers > 1
+                    else (self.feature_dim,)
+                )
+                mert_in = audio.reshape(n_beat_rows, self.n_frames_per_beat, *tail)
             hidden = self.beat_mert(mert_in)
         else:
             if self.beat_cnn is None:

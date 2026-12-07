@@ -152,6 +152,89 @@ def sample_hold_probs_at_times(
     return out
 
 
+def _shift_intra_beat_frames(arr: np.ndarray, delta: int) -> np.ndarray:
+    """Shift intra-beat frame axis (axis 1) by ``delta`` with edge clamping."""
+    if delta == 0:
+        return arr
+    n_frames = int(arr.shape[1])
+    if n_frames <= 1:
+        return arr
+    idx = np.clip(
+        np.arange(n_frames, dtype=np.int64) - int(delta),
+        0,
+        n_frames - 1,
+    )
+    return np.ascontiguousarray(arr[:, idx])
+
+
+def _unshift_slot_probs(probs: np.ndarray, slot_delta: int) -> np.ndarray:
+    """Invert a ``+slot_delta`` intra-beat shift on ``(n_beats, n_slots)`` probs."""
+    if slot_delta == 0:
+        return probs
+    n_slots = int(probs.shape[1])
+    if n_slots <= 1:
+        return probs
+    idx = np.clip(
+        np.arange(n_slots, dtype=np.int64) + int(slot_delta),
+        0,
+        n_slots - 1,
+    )
+    return probs[:, idx]
+
+
+def _blend_shift_tta_probs(
+    p_minus: np.ndarray,
+    p_zero: np.ndarray,
+    p_plus: np.ndarray,
+    *,
+    slot_shift: int,
+) -> np.ndarray:
+    """Unshift ``±slot_shift`` slot probabilities and blend ``0.25 / 0.50 / 0.25``."""
+    p_m = _unshift_slot_probs(np.asarray(p_minus, dtype=np.float64), -slot_shift)
+    p_0 = np.asarray(p_zero, dtype=np.float64)
+    p_p = _unshift_slot_probs(np.asarray(p_plus, dtype=np.float64), +slot_shift)
+    return (0.25 * p_m + 0.50 * p_0 + 0.25 * p_p).astype(np.float32)
+
+
+def _shift_tta_steps(
+    member_mert: np.ndarray,
+    member_transient: np.ndarray | None,
+    *,
+    n_slots: int = itgpt_constants.N_SLOTS,
+) -> tuple[int, int]:
+    """Return ``(slot_shift, transient_shift)`` matching a 1-frame ``member_mert`` shift."""
+    mert_frames = max(1, int(member_mert.shape[1]))
+    slot_shift = max(1, int(round(float(n_slots) / float(mert_frames))))
+    tr_shift = (
+        max(
+            1,
+            int(round(float(member_transient.shape[1]) / float(mert_frames))),
+        )
+        if member_transient is not None
+        else 1
+    )
+    return slot_shift, tr_shift
+
+
+def _resolve_member_beat_mert(
+    member: Any,
+    *,
+    default_mert_cache_suffix: str,
+    aligned_by_suffix_nf: collections.abc.Mapping[tuple[str, int], np.ndarray],
+    aligned_by_nf: collections.abc.Mapping[int, np.ndarray],
+    fallback_beat_mert: np.ndarray,
+    member_nf: int,
+) -> np.ndarray:
+    """Look up precomputed beat-aligned features by composite SSL key and frame count."""
+    cache_key = onset_models.resolve_member_ssl_cache_key(
+        member, default_mert_cache_suffix
+    )
+    return aligned_by_suffix_nf.get(
+        (cache_key, member_nf),
+        aligned_by_nf.get(member_nf, fallback_beat_mert),
+    )
+
+
 def predict_itgpt_onsets_for_mert(
     song_key: str,
     beat_mert: np.ndarray,
@@ -176,6 +259,7 @@ def predict_itgpt_onsets_for_mert(
     default_mert_cache_suffix: str = beat_grid_mod.DEFAULT_MERT_CACHE_SUFFIX,
     out_hold_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
+    s1_shift_tta: bool = False,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -204,6 +288,9 @@ def predict_itgpt_onsets_for_mert(
             feature arrays for cross-backbone ensembles.
         default_mert_cache_suffix: Fallback suffix when an ensemble member does
             not declare ``mert_cache_suffix``.
+        s1_shift_tta: If True, batch edge-clamped ``-1 / 0 / +1`` intra-beat
+            frame shifts into one model call, unshift probabilities, and blend
+            ``0.25 * p_{-1} + 0.50 * p_0 + 0.25 * p_{+1}``.
 
     Returns:
         Sorted 1-D float64 array of predicted onset timestamps in seconds.
@@ -262,16 +349,6 @@ def predict_itgpt_onsets_for_mert(
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
     ) -> tuple[np.ndarray, np.ndarray | None]:
-        synth_chart = ddcl_datasets.DdclChart(
-            song_key=song_key,
-            difficulty=difficulty,
-            meter=int(meter),
-            beat_audio=member_mert,
-            stream=stream,
-            slots=dummy_slots,
-            memlen=0,
-            transient_features=member_transient,
-        )
         effective_max_beats = int(
             max_beats
             if max_beats is not None
@@ -281,6 +358,55 @@ def predict_itgpt_onsets_for_mert(
             out_hold_probs is not None
             and isinstance(member_model, torch.nn.Module)
             and onset_models.onset_model_supports_hold_probs(member_model)
+        )
+        if s1_shift_tta:
+            slot_shift, tr_shift = _shift_tta_steps(member_mert, member_transient)
+            shifted_charts = [
+                ddcl_datasets.DdclChart(
+                    song_key=song_key,
+                    difficulty=difficulty,
+                    meter=int(meter),
+                    beat_audio=_shift_intra_beat_frames(member_mert, delta),
+                    stream=stream,
+                    slots=dummy_slots,
+                    memlen=0,
+                    transient_features=(
+                        _shift_intra_beat_frames(member_transient, delta * tr_shift)
+                        if member_transient is not None
+                        else None
+                    ),
+                )
+                for delta in (-1, 0, 1)
+            ]
+            p_list, hs_list, _he_list = itgpt_eval.predict_charts_slots_and_holds(
+                member_model,
+                shifted_charts,
+                max_beats=effective_max_beats,
+                device=device,
+                batch_size=3,
+                include_hold_probs=want_hold,
+            )
+            blended_probs = _blend_shift_tta_probs(
+                p_list[0], p_list[1], p_list[2], slot_shift=slot_shift
+            )
+            blended_hs = (
+                _blend_shift_tta_probs(
+                    hs_list[0], hs_list[1], hs_list[2], slot_shift=slot_shift
+                )
+                if hs_list is not None
+                else None
+            )
+            return blended_probs, blended_hs
+
+        synth_chart = ddcl_datasets.DdclChart(
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=int(meter),
+            beat_audio=member_mert,
+            stream=stream,
+            slots=dummy_slots,
+            memlen=0,
+            transient_features=member_transient,
         )
         if want_hold:
             p_list, hs_list, _he_list = itgpt_eval.predict_charts_slots_and_holds(
@@ -316,12 +442,13 @@ def predict_itgpt_onsets_for_mert(
             member_nf = int(
                 getattr(member, "n_frames_per_beat", int(beat_mert.shape[1]))
             )
-            member_suffix = onset_models.resolve_member_mert_suffix(
-                member, default_mert_cache_suffix
-            )
-            member_mert = aligned_by_suffix_nf.get(
-                (member_suffix, member_nf),
-                aligned_by_nf.get(member_nf, beat_mert),
+            member_mert = _resolve_member_beat_mert(
+                member,
+                default_mert_cache_suffix=default_mert_cache_suffix,
+                aligned_by_suffix_nf=aligned_by_suffix_nf,
+                aligned_by_nf=aligned_by_nf,
+                fallback_beat_mert=beat_mert,
+                member_nf=member_nf,
             )
             member_transient = (
                 beat_transient
@@ -440,6 +567,7 @@ def predict_itgpt_onsets_from_audio(
     filter_silence: bool = True,
     out_hold_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
+    s1_shift_tta: bool = False,
 ) -> tuple[np.ndarray, beat_grid_mod.BeatGrid]:
     """Run Beat This! + MERT + ITGPT-MERT onset placement on raw audio.
 
@@ -521,6 +649,8 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["out_hold_probs"] = out_hold_probs
     if out_slot_probs is not None:
         predict_fn_kw["out_slot_probs"] = out_slot_probs
+    if s1_shift_tta:
+        predict_fn_kw["s1_shift_tta"] = True
     onset_times = beat_grid_mod.resolve_facade_hook(
         "_predict_itgpt_onsets_for_mert", predict_itgpt_onsets_for_mert
     )(
@@ -573,6 +703,7 @@ def predict_itgpt_pack_from_audio(
     out_hold_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
     query_times_by_difficulty: collections.abc.Mapping[str, np.ndarray] | None = None,
+    s1_shift_tta: bool = False,
 ) -> tuple[dict[str, np.ndarray], beat_grid_mod.BeatGrid]:
     """Run Beat This! and MERT once and decode onsets for a full difficulty pack.
 
@@ -693,6 +824,72 @@ def predict_itgpt_pack_from_audio(
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
     ) -> tuple[list[np.ndarray], list[np.ndarray] | None]:
+        effective_max_beats = int(
+            max_beats
+            if max_beats is not None
+            else getattr(member_model, "max_beats", itgpt_constants.MAX_BEATS)
+        )
+        want_hold = (
+            out_hold_probs is not None
+            and isinstance(member_model, torch.nn.Module)
+            and onset_models.onset_model_supports_hold_probs(member_model)
+        )
+        if s1_shift_tta:
+            slot_shift, tr_shift = _shift_tta_steps(member_mert, member_transient)
+            shifted_charts: list[ddcl_datasets.DdclChart] = []
+            for delta in (-1, 0, 1):
+                shifted_mert = _shift_intra_beat_frames(member_mert, delta)
+                shifted_tr = (
+                    _shift_intra_beat_frames(member_transient, delta * tr_shift)
+                    if member_transient is not None
+                    else None
+                )
+                for p_idx, preset in enumerate(difficulties):
+                    shifted_charts.append(
+                        ddcl_datasets.DdclChart(
+                            song_key=song_key,
+                            difficulty=preset.name,
+                            meter=int(preset.meter),
+                            beat_audio=shifted_mert,
+                            stream=streams[p_idx],
+                            slots=dummy_slots_list[p_idx],
+                            memlen=0,
+                            transient_features=shifted_tr,
+                        )
+                    )
+            probs_batch, hs_batch, _ = itgpt_eval.predict_charts_slots_and_holds(
+                member_model,
+                shifted_charts,
+                max_beats=effective_max_beats,
+                device=target_device,
+                amp_dtype=s1_amp_dtype,
+                batch_size=3 * n_presets,
+                include_hold_probs=want_hold,
+            )
+            blended_probs = [
+                _blend_shift_tta_probs(
+                    probs_batch[p_idx],
+                    probs_batch[n_presets + p_idx],
+                    probs_batch[2 * n_presets + p_idx],
+                    slot_shift=slot_shift,
+                )
+                for p_idx in range(n_presets)
+            ]
+            blended_hs = (
+                [
+                    _blend_shift_tta_probs(
+                        hs_batch[p_idx],
+                        hs_batch[n_presets + p_idx],
+                        hs_batch[2 * n_presets + p_idx],
+                        slot_shift=slot_shift,
+                    )
+                    for p_idx in range(n_presets)
+                ]
+                if hs_batch is not None
+                else None
+            )
+            return blended_probs, blended_hs
+
         synth_charts = [
             ddcl_datasets.DdclChart(
                 song_key=song_key,
@@ -706,16 +903,7 @@ def predict_itgpt_pack_from_audio(
             )
             for p_idx, preset in enumerate(difficulties)
         ]
-        effective_max_beats = int(
-            max_beats
-            if max_beats is not None
-            else getattr(member_model, "max_beats", itgpt_constants.MAX_BEATS)
-        )
         if isinstance(member_model, torch.nn.Module):
-            want_hold = (
-                out_hold_probs is not None
-                and onset_models.onset_model_supports_hold_probs(member_model)
-            )
             probs_batch, hs_batch, _ = itgpt_eval.predict_charts_slots_and_holds(
                 member_model,
                 synth_charts,
@@ -751,12 +939,13 @@ def predict_itgpt_pack_from_audio(
             member_nf = int(
                 getattr(member, "n_frames_per_beat", int(adj_beat_mert.shape[1]))
             )
-            member_suffix = onset_models.resolve_member_mert_suffix(
-                member, mert_cache_suffix
-            )
-            member_mert = aligned_by_suffix_nf.get(
-                (member_suffix, member_nf),
-                aligned_by_nf.get(member_nf, adj_beat_mert),
+            member_mert = _resolve_member_beat_mert(
+                member,
+                default_mert_cache_suffix=mert_cache_suffix,
+                aligned_by_suffix_nf=aligned_by_suffix_nf,
+                aligned_by_nf=aligned_by_nf,
+                fallback_beat_mert=adj_beat_mert,
+                member_nf=member_nf,
             )
             member_transient = (
                 adj_transient
