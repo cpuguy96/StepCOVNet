@@ -457,7 +457,7 @@ def _make_lazy_dual_ssl_loader(
     def _load_full_song() -> np.ndarray:
         if ssd_path is not None and ssd_path.is_file():
             try:
-                cached = np.load(ssd_path, mmap_mode="r")
+                cached = np.load(ssd_path, allow_pickle=False)
                 if (
                     cached.ndim >= 3
                     and cached.shape[0] >= expected_beats
@@ -493,10 +493,6 @@ def _make_lazy_dual_ssl_loader(
                 with tmp_path.open("wb") as handle:
                     np.save(handle, tensor)
                 tmp_path.replace(ssd_path)
-                try:
-                    return np.load(ssd_path, mmap_mode="r")
-                except (OSError, ValueError):
-                    pass
             except OSError:
                 if tmp_path is not None:
                     with contextlib.suppress(OSError):

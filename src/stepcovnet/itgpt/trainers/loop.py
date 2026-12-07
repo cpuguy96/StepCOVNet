@@ -300,7 +300,12 @@ def train_placement(
     )
     grad_accum = max(1, int(experiment.run.gradient_accumulation_steps))
     clipnorm = float(experiment.run.clipnorm)
-    pin_memory = target_device.type == "cuda"
+    resolve_pin_fn = common.resolve_facade_hook(
+        "resolve_train_pin_memory", model_builder.resolve_train_pin_memory
+    )
+    pin_memory = bool(
+        resolve_pin_fn(target_device, experiment.dataset.lazy_mert_cache_size)
+    )
     resolve_workers_fn = common.resolve_facade_hook(
         "resolve_train_num_workers", model_builder.resolve_train_num_workers
     )

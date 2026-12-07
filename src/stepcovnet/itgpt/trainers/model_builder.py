@@ -462,6 +462,38 @@ def resolve_train_num_workers(
     return 0
 
 
+def resolve_train_pin_memory(
+    device: torch.device,
+    lazy_mert_cache_size: int,
+    *,
+    ram_gib: float | None = None,
+) -> bool:
+    """Return whether DataLoader should pin CPU host tensors on CUDA.
+
+    Variable-length ``48f`` Dual-SSL batches cause PyTorch's
+    ``CachingHostAllocator`` to retain multi-GiB non-reclaimable pinned buffers
+    across padded buckets while adding a synchronous CPU memcpy per step.
+    Disable ``pin_memory`` when lazy MERT caching runs on constrained-RAM
+    (``<= 20 GiB``) CUDA hosts so Linux keeps free RAM for file page cache.
+
+    Args:
+        device: Target PyTorch device.
+        lazy_mert_cache_size: Configured lazy MERT cache size (``0`` disables).
+        ram_gib: Optional host RAM override in GiB.
+
+    Returns:
+        ``True`` on CUDA unless lazy MERT caching is active on a constrained
+        host (``<= 20 GiB``).
+    """
+    if device.type != "cuda":
+        return False
+    if int(lazy_mert_cache_size) > 0:
+        eff_ram = runtime.get_system_ram_gib() if ram_gib is None else ram_gib
+        if eff_ram is not None and eff_ram <= ddcl_datasets.CONSTRAINED_RAM_GIB:
+            return False
+    return True
+
+
 def resolve_song_locality_window(
     dataset_config: config.ItgptDatasetConfig,
 ) -> int:
@@ -494,5 +526,6 @@ __all__ = [
     "learning_rate_for_step",
     "resolve_song_locality_window",
     "resolve_train_num_workers",
+    "resolve_train_pin_memory",
     "set_optimizer_lr",
 ]

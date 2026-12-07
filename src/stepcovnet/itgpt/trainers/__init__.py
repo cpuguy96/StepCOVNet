@@ -65,6 +65,7 @@ from stepcovnet.itgpt.trainers.model_builder import (
     learning_rate_for_step,
     resolve_song_locality_window,
     resolve_train_num_workers,
+    resolve_train_pin_memory,
     set_optimizer_lr,
 )
 from stepcovnet.itgpt.trainers.prefetch import ThreadedPrefetchIter
@@ -133,6 +134,7 @@ __all__ = [
     "move_batch",
     "resolve_song_locality_window",
     "resolve_train_num_workers",
+    "resolve_train_pin_memory",
     "run_train_epoch",
     "run_val_loss_pass",
     "save_checkpoint",

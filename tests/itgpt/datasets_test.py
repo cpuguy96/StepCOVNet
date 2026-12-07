@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pathlib
+import tempfile
 import threading
 import time
 import types
@@ -635,6 +637,64 @@ class ItgptDatasetsTest(unittest.TestCase):
                 for t in threading.enumerate()
             )
         )
+
+    def test_lazy_dual_ssl_ssd_cache_keeps_os_page_cache_on_eviction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=1)
+            beat_dir = root / "ssd"
+            beat_dir.mkdir()
+            beat_times = np.array([0.0, 0.5, 1.0], dtype=np.float64)
+            loaders = []
+            ssd_paths = []
+            for idx in range(2):
+                audio_key = root / f"song_{idx}.ogg"
+                prim_p = audio_key.with_suffix(".mert.npy")
+                sec_p = audio_key.with_suffix(".muq.npy")
+                np.save(prim_p, np.full((120, 4), float(idx + 1), dtype=np.float16))
+                np.save(sec_p, np.full((120, 4), float(idx + 10), dtype=np.float16))
+                loaders.append(
+                    datasets._make_lazy_dual_ssl_loader(
+                        cache=cache,
+                        song_key=f"0:pack/s{idx}#t0",
+                        audio_key=str(audio_key),
+                        beat_times=beat_times,
+                        n_frames=8,
+                        primary_cache_suffix=".mert.npy",
+                        secondary_cache_suffix=".muq.npy",
+                        mert_cache_dtype="float16",
+                        beat_cache_dir=beat_dir,
+                    )
+                )
+                ssd_paths.append(loaders[-1]._lazy_ssd_path)  # type: ignore[attr-defined]
+
+            dontneed_paths: list[pathlib.Path] = []
+            with mock.patch.object(
+                ddcl_dataset_cache,
+                "advise_file_dontneed",
+                side_effect=lambda p: dontneed_paths.append(pathlib.Path(p)) or True,
+            ):
+                arr0 = loaders[0](2)
+                self.assertNotIsInstance(arr0, np.memmap)
+                self.assertEqual(arr0.shape, (2, 8, 8))
+                self.assertTrue(ssd_paths[0].is_file())
+                # Evict song 0 by loading song 1 from cold source, then reload song 0 from SSD.
+                _ = loaders[1](2)
+                dontneed_after_build = list(dontneed_paths)
+                dontneed_paths.clear()
+                arr0_ssd = loaders[0](2)
+
+            self.assertNotIsInstance(arr0_ssd, np.memmap)
+            np.testing.assert_array_equal(arr0_ssd, arr0)
+            # Source .mert/.muq files are advised DONTNEED; SSD cache files stay warm in OS page cache.
+            self.assertTrue(
+                any(
+                    p.suffix == ".npy" and p.parent == root
+                    for p in dontneed_after_build
+                )
+            )
+            self.assertNotIn(ssd_paths[0], dontneed_after_build)
+            self.assertNotIn(ssd_paths[1], dontneed_paths)
 
 
 if __name__ == "__main__":
