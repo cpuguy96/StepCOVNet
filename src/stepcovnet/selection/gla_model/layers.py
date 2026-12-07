@@ -439,26 +439,34 @@ class ChunkedGatedLinearAttention(nn.Module):
         qkv_dtype: torch.dtype = torch.float32,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         b, seq_len, _ = x.shape
-        qkv_key = (
-            x.dtype,
-            self.q_proj.weight.dtype,
-            self.k_proj.weight.dtype,
-            self.v_proj.weight.dtype,
-            self.q_proj.weight.device,
-            int(self.q_proj.weight._version),
-            int(self.k_proj.weight._version),
-            int(self.v_proj.weight._version),
+        can_cache = (
+            not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
         )
-        can_cache = not self.training and not torch.is_grad_enabled()
-        if can_cache and self._eval_qkv_w is not None and self._eval_qkv_key == qkv_key:
-            qkv_w = self._eval_qkv_w
+        if can_cache:
+            qkv_key = (
+                x.dtype,
+                self.q_proj.weight.dtype,
+                self.k_proj.weight.dtype,
+                self.v_proj.weight.dtype,
+                self.q_proj.weight.device,
+                int(self.q_proj.weight._version),
+                int(self.k_proj.weight._version),
+                int(self.v_proj.weight._version),
+            )
+            if self._eval_qkv_w is not None and self._eval_qkv_key == qkv_key:
+                qkv_w = self._eval_qkv_w
+            else:
+                qkv_w = torch.cat(
+                    (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), dim=0
+                ).to(x.dtype)
+                self._eval_qkv_key = qkv_key
+                self._eval_qkv_w = qkv_w
         else:
             qkv_w = torch.cat(
                 (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight), dim=0
             ).to(x.dtype)
-            if can_cache and not torch.compiler.is_compiling():
-                self._eval_qkv_key = qkv_key
-                self._eval_qkv_w = qkv_w
         q, k, v = (
             nn_func.linear(x, qkv_w)
             .view(b, seq_len, 3, self.n_heads, self.head_dim)
