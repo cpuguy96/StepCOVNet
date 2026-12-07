@@ -9,6 +9,7 @@ import hashlib
 import numpy as np
 
 from stepcovnet import beat_tracking
+from stepcovnet.selection.evaluation import sampling
 
 SCHEMA_VERSION = "e2e_eval_v1"
 
@@ -102,6 +103,10 @@ class E2eDecodingConfig:
         selection_crossover_penalty: Additive penalty on crossover-completing steps.
         selection_doublestep_penalty: Additive penalty on hold-coincident
             doublestep single steps.
+        selection_s1_hold_prior_alpha: Scaling weight for Stage-1 ``hold_event``
+            sustain prior added to Stage-2 hold-start logits (``0.0`` disables).
+        selection_s1_hold_prior_center: Centering probability threshold for the
+            Stage-1 ``hold_event`` sustain prior.
         selection_precision: Stage-2 inference autocast precision (``"auto"``,
             ``"fp16"``, ``"bf16"``, or ``None`` for fp32).
         compile_selection_step: Enable compiled stepping during Stage-2 decoding.
@@ -121,6 +126,8 @@ class E2eDecodingConfig:
     selection_rate_control: bool = True
     selection_crossover_penalty: float = 0.0
     selection_doublestep_penalty: float = 3.0
+    selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA
+    selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER
     selection_precision: str | None = "auto"
     compile_selection_step: bool | None = None
     seed: int = 42

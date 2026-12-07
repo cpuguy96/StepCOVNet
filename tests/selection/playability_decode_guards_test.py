@@ -80,13 +80,19 @@ class PlayabilityDecodeGuardsTest(unittest.TestCase):
             & ~sel_constants.IS_HOLD_END_CLASS
         )
         hold_jumps = sel_constants.IS_HOLD_START_CLASS & sel_constants.IS_JUMP_CLASS
-        # Guard blocks positive hold boost when gap < 0.75 beats or hold active.
+        # Guard blocks positive hold boost when gap < 0.50 beats or hold active.
         short_out = med_ctrl.apply(
             raw,
             holding=np.zeros((sel_constants.N_PANELS,), dtype=np.float32),
-            delta_beat_next=0.5,
+            delta_beat_next=0.25,
         )
         self.assertTrue(np.allclose(short_out[sel_constants.IS_HOLD_START_CLASS], 0.0))
+        half_beat_out = med_ctrl.apply(
+            raw,
+            holding=np.zeros((sel_constants.N_PANELS,), dtype=np.float32),
+            delta_beat_next=0.50,
+        )
+        self.assertGreater(float(half_beat_out[single_holds][0]), 0.5)
         active_h = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
         held_out = med_ctrl.apply(raw, holding=active_h, delta_beat_next=1.0)
         self.assertTrue(np.allclose(held_out[sel_constants.IS_HOLD_START_CLASS], 0.0))
@@ -147,7 +153,7 @@ class PlayabilityDecodeGuardsTest(unittest.TestCase):
                 for tap in (64, 16, 4, 1):
                     logits[..., tap] = 3.0
                 for hold_s in (128, 32, 8, 2):
-                    logits[..., hold_s] = -2.0
+                    logits[..., hold_s] = 0.4
                 for hold_e in (192, 48, 12, 3):
                     logits[..., hold_e] = 0.0
                 for jmp in (80, 68, 65, 20, 17, 5):

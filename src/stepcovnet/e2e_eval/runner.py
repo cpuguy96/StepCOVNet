@@ -10,6 +10,8 @@ import pathlib
 import time
 from typing import Any
 
+import numpy as np
+
 from stepcovnet import generator, runtime
 from stepcovnet.e2e_eval import (
     aggregation,
@@ -92,6 +94,7 @@ def evaluate_e2e_pipeline(
     }
 
     watchdog = watchdog_mod.LivePerfWatchdog()
+    hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     phase1_items = stage_helpers.resolve_phase1_for_songs(
         song_groups,
         modes=modes,
@@ -102,6 +105,7 @@ def evaluate_e2e_pipeline(
         timings_targets=(timings,),
         watchdog=watchdog,
         progress=progress,
+        out_hold_probs_by_song=hold_probs_by_song,
     )
 
     silence_grounding: dict[str, Any] = {
@@ -163,6 +167,7 @@ def evaluate_e2e_pipeline(
                     records_by_mode=records_by_mode,
                     counts_by_mode=counts_by_mode,
                     compile_step_inductor=(bucket_counts[bucket_len] >= 3),
+                    hold_probs_by_song=hold_probs_by_song,
                 )
             )
             stats_after = selection_eval.get_static_step_runner_stats()
@@ -331,16 +336,29 @@ def evaluate_e2e_decoding_sweep(
 
     t_start = time.monotonic()
     watchdog = watchdog_mod.LivePerfWatchdog()
+    hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
+    phase1_cfg = base_cfg
+    if float(phase1_cfg.selection_s1_hold_prior_alpha) == 0.0:
+        nonzero_alphas = [
+            float(c.selection_s1_hold_prior_alpha)
+            for c in decoding_configs
+            if float(c.selection_s1_hold_prior_alpha) != 0.0
+        ]
+        if nonzero_alphas:
+            phase1_cfg = dataclasses.replace(
+                base_cfg, selection_s1_hold_prior_alpha=nonzero_alphas[0]
+            )
     phase1_items = stage_helpers.resolve_phase1_for_songs(
         song_groups,
         modes=modes,
-        decoding=base_cfg,
+        decoding=phase1_cfg,
         onset_model=onset_model,
         cache=cache,
         device=target_device,
         timings_targets=timings_list,
         watchdog=watchdog,
         progress=progress,
+        out_hold_probs_by_song=hold_probs_by_song,
     )
     offloaded_stage1 = getattr(target_device, "type", None) == "cuda"
     if offloaded_stage1:
@@ -399,6 +417,7 @@ def evaluate_e2e_decoding_sweep(
                     records_list=records_list,
                     counts_list=counts_list,
                     compile_step_inductor=(bucket_counts[bucket_len] >= 3),
+                    hold_probs_by_song=hold_probs_by_song,
                 )
             )
             stats_after = selection_eval.get_static_step_runner_stats()

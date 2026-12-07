@@ -34,6 +34,7 @@ from stepcovnet.beat_tracking.inference import (
     predict_itgpt_onsets_for_mert,
     predict_itgpt_onsets_from_audio,
     predict_itgpt_pack_from_audio,
+    sample_hold_probs_at_times,
 )
 from stepcovnet.beat_tracking.lattice import (
     build_regularized_beat_grid,
@@ -72,6 +73,7 @@ from stepcovnet.beat_tracking.onset_models import (
     load_or_extract_mert_for_audio,
     needs_spectral48_transient,
     normalize_onset_weights,
+    onset_model_supports_hold_probs,
     prepare_beat_mert_for_onset_model,
     prepare_beat_ssl_for_onset_model,
     resolve_member_mert_suffix,
@@ -178,6 +180,7 @@ __all__ = [
     "estimate_beats",
     "is_itgpt_checkpoint",
     "OnsetEnsembleModelWrapper",
+    "onset_model_supports_hold_probs",
     "normalize_onset_weights",
     "load_onset_model_auto",
     "load_onset_models_auto",
@@ -200,4 +203,5 @@ __all__ = [
     "predict_itgpt_onsets_for_mert",
     "predict_itgpt_onsets_from_audio",
     "predict_itgpt_pack_from_audio",
+    "sample_hold_probs_at_times",
 ]

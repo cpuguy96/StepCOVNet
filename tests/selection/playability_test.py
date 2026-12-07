@@ -397,7 +397,18 @@ class PlayabilityTest(unittest.TestCase):
         )
         np.testing.assert_array_equal(out_normal_done, base)
 
-        # 3. Escalating penalty across 3 consecutive <=0.5b holds damps all hold-starts.
+        # 2b. A single completed <=0.5b hold leaves general hold-starts unpenalized.
+        out_single_short = evaluation._apply_short_hold_chain_guard(
+            base,
+            generated=[_code(up=2), _code(up=3)],
+            beats=np.array([0.0, 0.5, 1.0], dtype=np.float64),
+            t_idx=2,
+            holding=np.zeros((sel_constants.N_PANELS,), dtype=np.float32),
+            penalty=penalty,
+        )
+        np.testing.assert_array_equal(out_single_short, base)
+
+        # 3. Escalating penalty across >=2 consecutive <=0.5b holds damps hold-starts.
         chain_gen = [
             _code(up=2),
             _code(up=3, right=2),
@@ -414,7 +425,7 @@ class PlayabilityTest(unittest.TestCase):
         )
         self.assertAlmostEqual(
             float(out_chain[_code(left=2)] - base[_code(left=2)]),
-            -3.0 * penalty,
+            -2.0 * penalty,
         )
         self.assertAlmostEqual(
             float(out_chain[_code(left=1)] - base[_code(left=1)]),

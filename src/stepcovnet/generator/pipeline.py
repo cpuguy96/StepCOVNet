@@ -18,6 +18,7 @@ from stepcovnet.generator import (
 )
 from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.selection.evaluation import sampling
 
 
 def safe_estimate_sample_preview(
@@ -56,6 +57,9 @@ def predict_notes_for_onsets(
     selection_rate_control: bool,
     selection_crossover_penalty: float = 0.0,
     selection_doublestep_penalty: float = 0.0,
+    s1_hold_start_probs: np.ndarray | None = None,
+    selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
@@ -82,6 +86,9 @@ def predict_notes_for_onsets(
             note_kind_rate_control=selection_rate_control,
             crossover_penalty=selection_crossover_penalty,
             doublestep_penalty=selection_doublestep_penalty,
+            s1_hold_start_probs=s1_hold_start_probs,
+            s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+            s1_hold_prior_center=selection_s1_hold_prior_center,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
             seed=seed,
@@ -107,6 +114,9 @@ def predict_notes_for_onsets(
         note_kind_rate_control=selection_rate_control,
         crossover_penalty=selection_crossover_penalty,
         doublestep_penalty=selection_doublestep_penalty,
+        s1_hold_start_probs=s1_hold_start_probs,
+        s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+        s1_hold_prior_center=selection_s1_hold_prior_center,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         seed=seed,
@@ -139,6 +149,8 @@ def generate_output_data(
     selection_rate_control: bool = True,
     selection_crossover_penalty: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
+    selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int = 42,
@@ -252,6 +264,12 @@ def generate_output_data(
         if not presets:
             raise ValueError("difficulties must contain at least one DifficultyPreset")
 
+        hold_probs_by_diff: dict[str, np.ndarray] = {}
+        pack_kw: dict[str, Any] = {}
+        if float(
+            selection_s1_hold_prior_alpha
+        ) != 0.0 and bt_mod.onset_model_supports_hold_probs(onset_model):
+            pack_kw["out_hold_probs"] = hold_probs_by_diff
         onsets_by_diff, beat_grid = bt_mod.predict_itgpt_pack_from_audio(
             audio_path,
             onset_model,
@@ -261,6 +279,7 @@ def generate_output_data(
             threshold=threshold,
             use_mert_cache=use_mert_cache,
             device=arrow_models.model_device(onset_model),
+            **pack_kw,
         )
         if bpm is None:
             bpm = max(1, min(9999, int(round(beat_grid.bpm))))
@@ -285,6 +304,7 @@ def generate_output_data(
                         song_audio=preloaded.song_audio_map[
                             selection_audio.selection_audio_cache_key(member.experiment)
                         ],
+                        s1_hold_start_probs=hold_probs_by_diff.get(preset.name),
                     )
                     for member in preloaded.sel_ens.members
                 ]
@@ -312,6 +332,8 @@ def generate_output_data(
                 repetition_penalty_base=selection_rep_penalty,
                 crossover_penalty=selection_crossover_penalty,
                 doublestep_penalty=selection_doublestep_penalty,
+                s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+                s1_hold_prior_center=selection_s1_hold_prior_center,
                 note_kind_rate_control=selection_rate_control,
                 meta_stacker=preloaded.sel_ens.meta_stacker,
                 precision=eff_precision,
@@ -334,6 +356,7 @@ def generate_output_data(
                     meter=int(preset.meter),
                     target_density=preset.resolve_target_density(float(bpm)),
                     song_audio=preloaded.song_audio,
+                    s1_hold_start_probs=hold_probs_by_diff.get(preset.name),
                 )
                 for preset in presets
             ]
@@ -356,6 +379,8 @@ def generate_output_data(
                 repetition_penalty_base=selection_rep_penalty,
                 crossover_penalty=selection_crossover_penalty,
                 doublestep_penalty=selection_doublestep_penalty,
+                s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+                s1_hold_prior_center=selection_s1_hold_prior_center,
                 note_kind_rate_control=selection_rate_control,
                 precision=eff_precision,
                 seed=int(seed),
@@ -382,6 +407,12 @@ def generate_output_data(
             cover_art_ext=meta.cover_art_ext,
         )
 
+    single_hold_probs: dict[str, np.ndarray] = {}
+    single_kw: dict[str, Any] = {}
+    if float(
+        selection_s1_hold_prior_alpha
+    ) != 0.0 and bt_mod.onset_model_supports_hold_probs(onset_model):
+        single_kw["out_hold_probs"] = single_hold_probs
     onsets, beat_grid = bt_mod.predict_itgpt_onsets_from_audio(
         audio_path,
         onset_model,
@@ -392,6 +423,7 @@ def generate_output_data(
         threshold=threshold,
         use_mert_cache=use_mert_cache,
         device=arrow_models.model_device(onset_model),
+        **single_kw,
     )
     if bpm is None:
         bpm = max(1, min(9999, int(round(beat_grid.bpm))))
@@ -421,6 +453,9 @@ def generate_output_data(
         selection_rate_control=selection_rate_control,
         selection_crossover_penalty=selection_crossover_penalty,
         selection_doublestep_penalty=selection_doublestep_penalty,
+        s1_hold_start_probs=single_hold_probs.get("hold_start_probs"),
+        selection_s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+        selection_s1_hold_prior_center=selection_s1_hold_prior_center,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         seed=int(seed),

@@ -390,6 +390,8 @@ def sample_step_and_advance_state(
     hold_chain_penalty: float,
     crossover_penalty: float,
     doublestep_penalty: float,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
 ) -> None:
     """Finalize step-``t`` sampled arrow codes and advance per-chart stateful masks."""
@@ -416,10 +418,25 @@ def sample_step_and_advance_state(
             if rd is not None
             else kind_preserving_top_p
         )
+        row_s1_alpha = (
+            float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
+            if rd is not None
+            else s1_hold_prior_alpha
+        )
+        row_s1_center = (
+            float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
+            if rd is not None
+            else s1_hold_prior_center
+        )
         row_hold_bias = (
             float(rd.get("hold_start_bias", hold_start_bias))
             if rd is not None
             else hold_start_bias
+        ) + sampling.compute_s1_hold_prior_bias(
+            ch.s1_hold_start_probs,
+            t,
+            alpha=row_s1_alpha,
+            center=row_s1_center,
         )
         row_rep_penalty = (
             float(rd.get("repetition_penalty_base", repetition_penalty_base))

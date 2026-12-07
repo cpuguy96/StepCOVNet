@@ -74,7 +74,12 @@ class SamplingTest(unittest.TestCase):
     def test_rate_controller_finalize_and_blend(self) -> None:
         spec = sampling.resolve_pad_rate_control_spec("Hard")
         self.assertEqual(len(spec), 3)
+        self.assertEqual(
+            sampling.resolve_pad_rate_control_spec("Challenge")[0], (0.065, 0.160)
+        )
         ctrl = sampling.NoteKindRateController.for_difficulty("Challenge")
+        self.assertAlmostEqual(ctrl.min_hold_gap_beats, 0.50)
+        self.assertAlmostEqual(ctrl.min_raw_hold_prob, 0.06)
         raw = np.zeros(constants.N_ARROW_CLASSES, dtype=np.float64)
         holding = np.zeros(4, dtype=bool)
         adjusted = ctrl.apply(raw, holding=holding, delta_beat_next=0.5)
@@ -176,6 +181,78 @@ class SamplingTest(unittest.TestCase):
             repetition_penalty_base=1.0,
         )
         self.assertEqual(picked, down_tap)
+
+    def test_compute_s1_hold_prior_bias(self) -> None:
+        self.assertAlmostEqual(sampling.compute_s1_hold_prior_bias(None, 0), 0.0)
+        probs = np.array([0.05, 0.25, 0.75, float("nan"), 1.5], dtype=np.float32)
+        self.assertAlmostEqual(
+            sampling.compute_s1_hold_prior_bias(probs, 0, alpha=0.0), 0.0
+        )
+        self.assertAlmostEqual(sampling.compute_s1_hold_prior_bias(probs, -1), 0.0)
+        self.assertAlmostEqual(sampling.compute_s1_hold_prior_bias(probs, 99), 0.0)
+        self.assertAlmostEqual(sampling.compute_s1_hold_prior_bias(probs, 3), 0.0)
+        self.assertAlmostEqual(
+            sampling.compute_s1_hold_prior_bias(probs, 1, alpha=1.0, center=0.25),
+            0.0,
+            places=5,
+        )
+        self.assertAlmostEqual(
+            sampling.compute_s1_hold_prior_bias(probs, 0, alpha=1.0, center=0.25),
+            -0.20,
+            places=5,
+        )
+        self.assertAlmostEqual(
+            sampling.compute_s1_hold_prior_bias(probs, 2, alpha=1.0, center=0.25),
+            0.50,
+            places=5,
+        )
+        self.assertAlmostEqual(
+            sampling.compute_s1_hold_prior_bias(probs, 4, alpha=1.0, center=0.25),
+            0.75,
+            places=5,
+        )
+
+        # Positive Stage-1 hold prior increases hold probability over negative prior.
+        logits = np.zeros(constants.N_ARROW_CLASSES, dtype=np.float32)
+        holding = np.zeros(constants.N_PANELS, dtype=bool)
+        hold_code = int(np.flatnonzero(constants.IS_HOLD_START_CLASS)[0])
+        tap_code = 64  # single tap "1000"
+        logits[tap_code] = 2.0
+        logits[hold_code] = 1.7
+        self.assertEqual(
+            sampling.finalize_step_choice(
+                logits,
+                generated=[],
+                holding=holding,
+                is_last_step=False,
+                rng=np.random.default_rng(0),
+                greedy=True,
+                temperature=1.0,
+                top_p=0.95,
+                kind_preserving_top_p=True,
+                hold_start_bias=sampling.compute_s1_hold_prior_bias(probs, 0),
+                enforce_validity=True,
+                repetition_penalty_base=1.0,
+            ),
+            tap_code,
+        )
+        self.assertEqual(
+            sampling.finalize_step_choice(
+                logits,
+                generated=[],
+                holding=holding,
+                is_last_step=False,
+                rng=np.random.default_rng(0),
+                greedy=True,
+                temperature=1.0,
+                top_p=0.95,
+                kind_preserving_top_p=True,
+                hold_start_bias=sampling.compute_s1_hold_prior_bias(probs, 2),
+                enforce_validity=True,
+                repetition_penalty_base=1.0,
+            ),
+            hold_code,
+        )
 
 
 if __name__ == "__main__":

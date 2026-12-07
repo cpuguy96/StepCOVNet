@@ -90,6 +90,7 @@ def build_selection_chart_for_onsets(
     meter: int,
     target_density: float,
     song_audio: np.ndarray | None,
+    s1_hold_start_probs: np.ndarray | None = None,
 ) -> selection_datasets.SelectionChart:
     """Construct a :class:`SelectionChart` from placed onset timestamps.
 
@@ -102,12 +103,24 @@ def build_selection_chart_for_onsets(
         meter: StepMania numeric chart meter.
         target_density: Fallback chart density when ``onsets`` is empty.
         song_audio: Optional preloaded 100 Hz song audio feature array.
+        s1_hold_start_probs: Optional 1D array of Stage-1 ``hold_start``
+            probabilities aligned with ``onsets``.
 
     Returns:
         Populated :class:`selection_datasets.SelectionChart` ready for decoding.
     """
-    times_sec = np.sort(np.asarray(onsets, dtype=np.float64).reshape(-1))
+    raw_onsets = np.asarray(onsets, dtype=np.float64).reshape(-1)
+    order = np.argsort(raw_onsets, kind="mergesort")
+    times_sec = raw_onsets[order]
     n = int(times_sec.shape[0])
+    aligned_s1_holds: np.ndarray | None = None
+    if s1_hold_start_probs is not None:
+        hp_arr = np.asarray(s1_hold_start_probs, dtype=np.float32).reshape(-1)
+        if hp_arr.shape[0] != n:
+            raise ValueError(
+                f"s1_hold_start_probs length ({hp_arr.shape[0]}) must match onsets ({n})"
+            )
+        aligned_s1_holds = hp_arr[order]
     bpm_f = max(float(beat_grid.bpm) if beat_grid is not None else float(bpm), 1.0)
     beats = (
         beat_grid.times_to_beats(times_sec)
@@ -140,6 +153,7 @@ def build_selection_chart_for_onsets(
         hold_states=np.zeros((n, selection_constants.N_PANELS), dtype=np.float32),
         audio_path=str(audio_path),
         panel_recency=np.ones((n, selection_constants.N_PANELS), dtype=np.float32),
+        s1_hold_start_probs=aligned_s1_holds,
         _song_audio_loader=(lambda: song_audio) if song_audio is not None else None,
     )
 

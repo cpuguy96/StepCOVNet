@@ -234,9 +234,10 @@ def apply_short_hold_chain_guard(
     When an active hold has lasted ``<= 0.5`` beats, simultaneous
     ``hold_end + hold_start`` tokens (e.g. ``0032`` -> ``0203`` -> ``0320``) are
     penalized so clean releases win, while leaving normal ``>= 1.0``-beat holds
-    completely untouched. If one or more ``<= 0.5``-beat holds just ended within
-    ``1.0`` beat, subsequent hold-starts are damped proportionally to the chain
-    length.
+    completely untouched. If two or more ``<= 0.5``-beat holds just ended
+    consecutively within ``1.0`` beat, subsequent hold-starts are damped
+    proportionally to the excess chain length (leaving a single legitimate short
+    hold unpenalized).
 
     Args:
         logits: 1D float32 logit array of shape ``(256,)``.
@@ -291,25 +292,25 @@ def apply_short_hold_chain_guard(
         else:
             break
 
-    if not has_active_short_hold and n_short_recent == 0:
+    if not has_active_short_hold and n_short_recent < 2:
         return logits
 
     out = logits.copy()
     if has_active_short_hold:
         out[_IS_HOLD_END_AND_START_CLASS] -= float(penalty) * float(1 + n_short_recent)
-    if n_short_recent >= 1:
-        out[constants.IS_HOLD_START_CLASS] -= float(penalty) * float(n_short_recent)
+    if n_short_recent >= 2:
+        out[constants.IS_HOLD_START_CLASS] -= float(penalty) * float(n_short_recent - 1)
     return out
 
 
 DEFAULT_PAD_NOTE_KIND_BANDS: dict[
     str, tuple[tuple[float, float], tuple[float, float]]
 ] = {
-    "beginner": ((0.0, 0.010), (0.010, 0.040)),
-    "easy": ((0.015, 0.045), (0.015, 0.050)),
-    "medium": ((0.035, 0.080), (0.030, 0.065)),
-    "hard": ((0.045, 0.095), (0.035, 0.075)),
-    "challenge": ((0.025, 0.085), (0.040, 0.085)),
+    "beginner": ((0.0, 0.025), (0.010, 0.040)),
+    "easy": ((0.025, 0.095), (0.015, 0.050)),
+    "medium": ((0.045, 0.130), (0.030, 0.065)),
+    "hard": ((0.065, 0.150), (0.035, 0.075)),
+    "challenge": ((0.065, 0.160), (0.040, 0.085)),
 }
 
 
@@ -577,8 +578,8 @@ class NoteKindRateController:
     prior_steps: float = 25.0
     min_bias: float = -1.5
     max_bias: float = 2.5
-    min_hold_gap_beats: float = 0.75
-    min_raw_hold_prob: float = 0.005
+    min_hold_gap_beats: float = 0.50
+    min_raw_hold_prob: float = 0.06
     min_raw_jump_prob: float = 0.005
     steps: int = 0
     n_holds: int = 0
@@ -699,6 +700,43 @@ class NoteKindRateController:
             if int(digits[p]) == 2:
                 self.active_holds[p] = True
                 self.taps_while_held[p] = 0
+
+
+DEFAULT_S1_HOLD_PRIOR_ALPHA: float = 1.0
+DEFAULT_S1_HOLD_PRIOR_CENTER: float = 0.25
+
+
+def compute_s1_hold_prior_bias(
+    s1_hold_probs: np.ndarray | None,
+    t_idx: int,
+    *,
+    alpha: float = DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    center: float = DEFAULT_S1_HOLD_PRIOR_CENTER,
+) -> float:
+    """Compute additive Stage-2 hold-start logit prior from Stage-1 ``hold_event`` prob.
+
+    Args:
+        s1_hold_probs: Optional 1D array of per-step Stage-1 hold-start
+            probabilities aligned with the decoded onset sequence.
+        t_idx: Current step index.
+        alpha: Scaling weight multiplying ``(clip(p, 0, 1) - center)``.
+        center: Centering probability threshold above which hold starts are boosted.
+
+    Returns:
+        Scalar logit bias to add to ``hold_start_bias``, or ``0.0`` when inactive.
+    """
+    alpha_f = float(alpha)
+    if (
+        s1_hold_probs is None
+        or alpha_f == 0.0
+        or t_idx < 0
+        or t_idx >= int(s1_hold_probs.shape[0])
+    ):
+        return 0.0
+    p = float(s1_hold_probs[t_idx])
+    if not math.isfinite(p):
+        return 0.0
+    return alpha_f * (min(max(p, 0.0), 1.0) - float(center))
 
 
 def finalize_step_choice(
@@ -880,6 +918,9 @@ __all__ = [
     "apply_same_panel_streak_guard",
     "DEFAULT_PAD_NOTE_KIND_BANDS",
     "DEFAULT_PAD_HOLD_TAP_CAPS",
+    "DEFAULT_S1_HOLD_PRIOR_ALPHA",
+    "DEFAULT_S1_HOLD_PRIOR_CENTER",
+    "compute_s1_hold_prior_bias",
     "apply_crossover_penalty",
     "apply_doublestep_penalty",
     "resolve_pad_rate_control_spec",

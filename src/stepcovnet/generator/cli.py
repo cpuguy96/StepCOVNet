@@ -7,6 +7,7 @@ import pathlib
 
 from stepcovnet import beat_tracking, generator, pretrained, runtime, wsl_gpu
 from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.selection.evaluation import sampling
 
 __all__ = ["PARSER", "main"]
 
@@ -257,6 +258,24 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_s1_hold_prior_alpha",
+    type=float,
+    default=sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    help=(
+        "Scaling weight for Stage-1 hold_event sustain prior in Stage-2 "
+        f"decoding (default {sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA}; 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_s1_hold_prior_center",
+    type=float,
+    default=sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    help=(
+        "Centering threshold for Stage-1 hold_event sustain prior "
+        f"(default {sampling.DEFAULT_S1_HOLD_PRIOR_CENTER})."
+    ),
+)
+PARSER.add_argument(
     "--seed",
     type=int,
     default=42,
@@ -357,6 +376,8 @@ def main(argv: list[str] | None = None) -> int:
         selection_rate_control=args.selection_rate_control,
         selection_crossover_penalty=args.selection_crossover_penalty,
         selection_doublestep_penalty=args.selection_doublestep_penalty,
+        selection_s1_hold_prior_alpha=args.selection_s1_hold_prior_alpha,
+        selection_s1_hold_prior_center=args.selection_s1_hold_prior_center,
         seed=args.seed,
     )
 

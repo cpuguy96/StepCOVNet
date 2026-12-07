@@ -148,6 +148,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_rate_control=bool(args.selection_rate_control),
         selection_crossover_penalty=float(args.selection_crossover_penalty),
         selection_doublestep_penalty=float(args.selection_doublestep_penalty),
+        selection_s1_hold_prior_alpha=float(args.selection_s1_hold_prior_alpha),
+        selection_s1_hold_prior_center=float(args.selection_s1_hold_prior_center),
         selection_precision=(
             None if args.selection_precision == "fp32" else args.selection_precision
         ),

@@ -72,3 +72,33 @@ class Stage1CacheTest(unittest.TestCase):
             assert got is not None
             np.testing.assert_allclose(got, onsets)
             self.assertGreaterEqual(cache.cache_hits, 2)
+
+            hp = np.array([0.12, 0.87], dtype=np.float32)
+            self.assertIsNone(
+                cache.load_hold_probs(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
+            cache.save_hold_probs(
+                hp,
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            got_hp = cache.load_hold_probs(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            assert got_hp is not None
+            self.assertEqual(got_hp.dtype, np.float32)
+            np.testing.assert_allclose(got_hp, hp, atol=1e-6)
+            self.assertGreaterEqual(cache.cache_hits, 3)

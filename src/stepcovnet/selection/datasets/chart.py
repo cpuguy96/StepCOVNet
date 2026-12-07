@@ -32,6 +32,8 @@ class SelectionChart:
         audio_path: Resolved path to song audio file.
         panel_recency: Optional causal 4-panel recency prior to each step ``(N, 4)``.
         foot_stance: Optional causal 2-foot stance prior to each step ``(N, 15)``.
+        s1_hold_start_probs: Optional per-step Stage-1 hold-start probabilities
+            in ``[0, 1]`` aligned with ``times_sec``, shape ``(N,)``.
     """
 
     song_key: str
@@ -49,6 +51,7 @@ class SelectionChart:
     audio_path: str
     panel_recency: np.ndarray | None = None
     foot_stance: np.ndarray | None = None
+    s1_hold_start_probs: np.ndarray | None = None
     _song_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,

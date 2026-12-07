@@ -58,6 +58,16 @@ class OnsetEnsembleModelWrapper:
     weights: tuple[float, ...]
 
 
+def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or any ensemble member) exposes ``hold_event_head``."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        return any(onset_model_supports_hold_probs(m) for m in itgpt_model.models)
+    if not isinstance(itgpt_model, torch.nn.Module):
+        return False
+    base = getattr(itgpt_model, "_orig_mod", itgpt_model)
+    return getattr(base, "hold_event_head", None) is not None
+
+
 def normalize_onset_weights(
     n_models: int,
     weights: collections.abc.Sequence[float] | None,
@@ -543,6 +553,7 @@ def prepare_beat_mert_for_onset_model(
 __all__ = [
     "is_itgpt_checkpoint",
     "OnsetEnsembleModelWrapper",
+    "onset_model_supports_hold_probs",
     "normalize_onset_weights",
     "load_onset_model_auto",
     "load_onset_models_auto",

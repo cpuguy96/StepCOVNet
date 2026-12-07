@@ -71,3 +71,43 @@ class PackDecodeTest(unittest.TestCase):
             )
         self.assertEqual(len(res), 1)
         self.assertEqual(res[0][1].tolist(), [1, 4])
+
+        # Unsorted onsets + aligned Stage-1 hold probs are sorted together and forwarded.
+        captured: dict[str, object] = {}
+
+        def _capture_generate(
+            model: object,
+            charts: list[object],
+            experiment: object,
+            **kwargs: object,
+        ) -> list[np.ndarray]:
+            del model, experiment
+            captured["charts"] = charts
+            captured["kwargs"] = kwargs
+            return [np.array([1, 4], dtype=np.int64)]
+
+        with mock.patch.object(
+            selection_eval,
+            "generate_charts_autoregressive_batched",
+            side_effect=_capture_generate,
+        ):
+            pack_decode.decode_pack_arrows_for_onsets(
+                [(np.array([1.0, 0.5], dtype=np.float64), "challenge", 10, 1.0)],
+                arrow_model=wrap,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=pre,
+                s1_hold_start_probs=[np.array([0.85, 0.15], dtype=np.float32)],
+                selection_s1_hold_prior_alpha=1.25,
+                selection_s1_hold_prior_center=0.30,
+            )
+        charts_arg = captured["charts"]
+        assert isinstance(charts_arg, list) and len(charts_arg) == 1
+        hp = getattr(charts_arg[0], "s1_hold_start_probs", None)
+        assert hp is not None
+        np.testing.assert_allclose(hp, np.array([0.15, 0.85], dtype=np.float32))
+        kw_arg = captured["kwargs"]
+        assert isinstance(kw_arg, dict)
+        self.assertAlmostEqual(float(kw_arg["s1_hold_prior_alpha"]), 1.25)
+        self.assertAlmostEqual(float(kw_arg["s1_hold_prior_center"]), 0.30)

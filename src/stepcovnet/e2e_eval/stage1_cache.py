@@ -47,8 +47,9 @@ class E2eStage1Cache:
         )
         return self.cache_dir / "grids" / f"{digest}.json"
 
-    def _onsets_path(
+    def _chart_cache_path(
         self,
+        subdir: str,
         *,
         song_key: str,
         difficulty: str,
@@ -68,7 +69,43 @@ class E2eStage1Cache:
                 self.onset_fingerprint,
             ]
         )
-        return self.cache_dir / "onsets" / f"{digest}.npy"
+        return self.cache_dir / subdir / f"{digest}.npy"
+
+    def _onsets_path(
+        self,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> pathlib.Path | None:
+        return self._chart_cache_path(
+            "onsets",
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
+
+    def _hold_probs_path(
+        self,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> pathlib.Path | None:
+        return self._chart_cache_path(
+            "hold_probs",
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
 
     def load_grid(
         self,
@@ -219,6 +256,77 @@ class E2eStage1Cache:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         np.save(path, np.asarray(onsets, dtype=np.float64).reshape(-1))
+
+    def load_hold_probs(
+        self,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> np.ndarray | None:
+        """Load cached Stage-1 ``hold_start`` probabilities if present on disk.
+
+        Args:
+            song_key: Unique song identifier.
+            difficulty: Chart difficulty label.
+            meter: Chart numeric meter.
+            target_density: Target steps per beat.
+            beat_mode: Evaluation mode name.
+
+        Returns:
+            1D float32 probability array, or ``None`` on cache miss.
+        """
+        path = self._hold_probs_path(
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
+        if path is None or not path.is_file():
+            self.cache_misses += 1
+            return None
+        try:
+            arr = np.asarray(np.load(path), dtype=np.float32).reshape(-1)
+        except (OSError, ValueError):
+            self.cache_misses += 1
+            return None
+        self.cache_hits += 1
+        return arr
+
+    def save_hold_probs(
+        self,
+        hold_probs: np.ndarray,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> None:
+        """Persist Stage-1 ``hold_start`` probabilities to the disk cache.
+
+        Args:
+            hold_probs: 1D array of probabilities aligned with onsets.
+            song_key: Unique song identifier.
+            difficulty: Chart difficulty label.
+            meter: Chart numeric meter.
+            target_density: Target steps per beat.
+            beat_mode: Evaluation mode name.
+        """
+        path = self._hold_probs_path(
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.save(path, np.asarray(hold_probs, dtype=np.float32).reshape(-1))
 
 
 __all__ = ["E2eStage1Cache"]

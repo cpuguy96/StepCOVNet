@@ -38,6 +38,8 @@ def generate_charts_ensemble_autoregressive_batched(
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     seeds: Sequence[int] | None = None,
     seed: int = 42,
     precision: str | None = None,
@@ -166,6 +168,16 @@ def generate_charts_ensemble_autoregressive_batched(
                     float(rd.get("doublestep_penalty", doublestep_penalty))
                     if rd is not None
                     else doublestep_penalty
+                ),
+                s1_hold_prior_alpha=(
+                    float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
+                    if rd is not None
+                    else s1_hold_prior_alpha
+                ),
+                s1_hold_prior_center=(
+                    float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
+                    if rd is not None
+                    else s1_hold_prior_center
                 ),
                 seed=prep.resolved_seeds[orig_i],
                 precision=precision,
@@ -356,6 +368,8 @@ def generate_charts_ensemble_autoregressive_batched(
             hold_chain_penalty=hold_chain_penalty,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            s1_hold_prior_alpha=s1_hold_prior_alpha,
+            s1_hold_prior_center=s1_hold_prior_center,
             row_decoding=row_decoding,
         )
 
@@ -392,6 +406,8 @@ def generate_chart_ensemble_autoregressive(
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
@@ -462,6 +478,8 @@ def generate_chart_ensemble_autoregressive(
             hold_chain_penalty=hold_chain_penalty,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            s1_hold_prior_alpha=s1_hold_prior_alpha,
+            s1_hold_prior_center=s1_hold_prior_center,
             seeds=[seed],
             precision=precision,
             freerun_cache_mode=cache_mode,
@@ -549,7 +567,13 @@ def generate_chart_ensemble_autoregressive(
             temperature=temperature,
             top_p=top_p,
             kind_preserving_top_p=kind_preserving_top_p,
-            hold_start_bias=hold_start_bias,
+            hold_start_bias=hold_start_bias
+            + sampling.compute_s1_hold_prior_bias(
+                ref_chart.s1_hold_start_probs,
+                t,
+                alpha=s1_hold_prior_alpha,
+                center=s1_hold_prior_center,
+            ),
             enforce_validity=enforce_validity,
             repetition_penalty_base=repetition_penalty_base,
             beats=ref_chart.beats,

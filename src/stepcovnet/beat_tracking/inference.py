@@ -97,6 +97,61 @@ def align_inputs_to_downbeat_phase(
     return aligned_mert, aligned_grid, min_time_sec
 
 
+def sample_hold_probs_at_times(
+    hold_start_probs: np.ndarray,
+    grid: beat_grid_mod.BeatGrid,
+    times_sec: np.ndarray,
+    *,
+    slot_radius: int = 1,
+) -> np.ndarray:
+    """Sample beat-slot ``hold_start`` probabilities at arbitrary onset timestamps.
+
+    Args:
+        hold_start_probs: Stage-1 ``(n_beats, N_SLOTS)`` hold-start probabilities.
+        grid: Phase-aligned :class:`BeatGrid` corresponding to ``hold_start_probs``.
+        times_sec: 1D array of onset timestamps in seconds.
+        slot_radius: Non-negative half-width in 48th slots around the target slot
+            over which to take the local maximum (default ``1``).
+
+    Returns:
+        1D ``float32`` array of probabilities in ``[0, 1]`` aligned with
+        ``times_sec``.
+    """
+    times_arr = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    n_times = int(times_arr.shape[0])
+    if n_times == 0:
+        return np.zeros((0,), dtype=np.float32)
+    probs = np.asarray(hold_start_probs, dtype=np.float32)
+    adj_bt = np.asarray(grid.beat_times, dtype=np.float64).reshape(-1)
+    if (
+        probs.ndim != 2
+        or probs.shape[0] == 0
+        or probs.shape[1] == 0
+        or adj_bt.size == 0
+    ):
+        return np.zeros((n_times,), dtype=np.float32)
+
+    n_beats, n_slots = int(probs.shape[0]), int(probs.shape[1])
+    rad = max(0, int(slot_radius))
+    b_idx_f = np.interp(times_arr, adj_bt, np.arange(len(adj_bt), dtype=np.float64))
+    out = np.zeros((n_times,), dtype=np.float32)
+    for k, bf in enumerate(b_idx_f):
+        bi = int(np.floor(float(bf) + 1e-6))
+        si = int(round((float(bf) - float(bi)) * float(n_slots)))
+        if si >= n_slots:
+            bi += 1
+            si = 0
+        elif si < 0:
+            si = 0
+        if 0 <= bi < n_beats:
+            lo_s = max(0, si - rad)
+            hi_s = min(n_slots, si + rad + 1)
+            val = float(np.max(probs[bi, lo_s:hi_s]))
+            if np.isfinite(val):
+                out[k] = float(np.clip(val, 0.0, 1.0))
+    return out
+
+
 def predict_itgpt_onsets_for_mert(
     song_key: str,
     beat_mert: np.ndarray,
@@ -119,6 +174,7 @@ def predict_itgpt_onsets_for_mert(
         collections.abc.Mapping[tuple[str, int], np.ndarray] | None
     ) = None,
     default_mert_cache_suffix: str = beat_grid_mod.DEFAULT_MERT_CACHE_SUFFIX,
+    out_hold_probs: dict[str, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -204,7 +260,7 @@ def predict_itgpt_onsets_for_mert(
         member_model: Any,
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, np.ndarray | None]:
         synth_chart = ddcl_datasets.DdclChart(
             song_key=song_key,
             difficulty=difficulty,
@@ -220,13 +276,31 @@ def predict_itgpt_onsets_for_mert(
             if max_beats is not None
             else getattr(member_model, "max_beats", itgpt_constants.MAX_BEATS)
         )
-        return itgpt_eval.predict_chart_slots(
-            member_model,
-            synth_chart,
-            max_beats=effective_max_beats,
-            device=device,
+        want_hold = (
+            out_hold_probs is not None
+            and isinstance(member_model, torch.nn.Module)
+            and onset_models.onset_model_supports_hold_probs(member_model)
+        )
+        if want_hold:
+            p_list, hs_list, _he_list = itgpt_eval.predict_charts_slots_and_holds(
+                member_model,
+                [synth_chart],
+                max_beats=effective_max_beats,
+                device=device,
+                include_hold_probs=True,
+            )
+            return p_list[0], (hs_list[0] if hs_list is not None else None)
+        return (
+            itgpt_eval.predict_chart_slots(
+                member_model,
+                synth_chart,
+                max_beats=effective_max_beats,
+                device=device,
+            ),
+            None,
         )
 
+    hs_grid: np.ndarray | None = None
     if isinstance(itgpt_model, onset_models.OnsetEnsembleModelWrapper):
         if not itgpt_model.models or len(itgpt_model.models) != len(
             itgpt_model.weights
@@ -235,6 +309,8 @@ def predict_itgpt_onsets_for_mert(
                 "OnsetEnsembleModelWrapper must have matching non-empty models and weights"
             )
         probs_acc: np.ndarray | None = None
+        hs_acc: np.ndarray | None = None
+        hs_weight_sum = 0.0
         for member, weight in zip(itgpt_model.models, itgpt_model.weights, strict=True):
             member_nf = int(
                 getattr(member, "n_frames_per_beat", int(beat_mert.shape[1]))
@@ -251,18 +327,27 @@ def predict_itgpt_onsets_for_mert(
                 if onset_models.single_needs_spectral48_transient(member)
                 else None
             )
-            member_probs = np.asarray(
-                _predict_single_member(member, member_mert, member_transient),
-                dtype=np.float64,
+            raw_probs, raw_hs = _predict_single_member(
+                member, member_mert, member_transient
             )
+            member_probs = np.asarray(raw_probs, dtype=np.float64)
             if probs_acc is None:
                 probs_acc = float(weight) * member_probs
             else:
                 probs_acc += float(weight) * member_probs
+            if raw_hs is not None:
+                member_hs = np.asarray(raw_hs, dtype=np.float64)
+                if hs_acc is None:
+                    hs_acc = float(weight) * member_hs
+                else:
+                    hs_acc += float(weight) * member_hs
+                hs_weight_sum += float(weight)
         assert probs_acc is not None
         probs = probs_acc.astype(np.float32)
+        if hs_acc is not None and hs_weight_sum > 0.0:
+            hs_grid = (hs_acc / hs_weight_sum).astype(np.float32)
     else:
-        probs = _predict_single_member(itgpt_model, beat_mert, beat_transient)
+        probs, hs_grid = _predict_single_member(itgpt_model, beat_mert, beat_transient)
     onset_times = onset_models.decode_itgpt_slots_to_times(
         probs,
         grid,
@@ -294,6 +379,10 @@ def predict_itgpt_onsets_for_mert(
         )
         if min_time_sec is not None and onset_times.size > 0:
             onset_times = onset_times[onset_times >= min_time_sec]
+    if out_hold_probs is not None and hs_grid is not None:
+        out_hold_probs["hold_start_probs"] = sample_hold_probs_at_times(
+            hs_grid, grid, onset_times
+        )
     return onset_times
 
 
@@ -315,6 +404,7 @@ def predict_itgpt_onsets_from_audio(
     allowed_slots: collections.abc.Collection[int]
     | None = onset_models.SLOTS_16TH_24TH,
     filter_silence: bool = True,
+    out_hold_probs: dict[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, beat_grid_mod.BeatGrid]:
     """Run Beat This! + MERT + ITGPT-MERT onset placement on raw audio.
 
@@ -379,6 +469,21 @@ def predict_itgpt_onsets_from_audio(
         audio_path, grid, itgpt_model, device=target_device
     )
 
+    predict_fn_kw: dict[str, Any] = {
+        "difficulty": "generated",
+        "target_density": target_density,
+        "meter": meter,
+        "threshold": threshold,
+        "max_beats": max_beats,
+        "device": target_device,
+        "allowed_slots": allowed_slots,
+        "beat_transient": beat_transient,
+        "beat_mert_by_n_frames": beat_mert_by_nf,
+        "beat_mert_by_suffix_n_frames": beat_mert_by_suffix_nf,
+        "default_mert_cache_suffix": mert_cache_suffix,
+    }
+    if out_hold_probs is not None:
+        predict_fn_kw["out_hold_probs"] = out_hold_probs
     onset_times = beat_grid_mod.resolve_facade_hook(
         "_predict_itgpt_onsets_for_mert", predict_itgpt_onsets_for_mert
     )(
@@ -386,22 +491,42 @@ def predict_itgpt_onsets_from_audio(
         beat_mert,
         grid,
         itgpt_model,
-        difficulty="generated",
-        target_density=target_density,
-        meter=meter,
-        threshold=threshold,
-        max_beats=max_beats,
-        device=target_device,
-        allowed_slots=allowed_slots,
-        beat_transient=beat_transient,
-        beat_mert_by_n_frames=beat_mert_by_nf,
-        beat_mert_by_suffix_n_frames=beat_mert_by_suffix_nf,
-        default_mert_cache_suffix=mert_cache_suffix,
+        **predict_fn_kw,
     )
     if filter_silence:
+        pre_filter_times = onset_times
         onset_times = onset_envelope.filter_silent_onsets(
-            onset_times, audio_path, rms_env=rms_env
+            pre_filter_times, audio_path, rms_env=rms_env
         )
+        if (
+            out_hold_probs is not None
+            and "hold_start_probs" in out_hold_probs
+            and onset_times.size != pre_filter_times.size
+        ):
+            hp = out_hold_probs["hold_start_probs"]
+            if hp.shape[0] == pre_filter_times.shape[0]:
+                if rms_env is not None:
+                    audible = onset_envelope.audible_mask_for_times(
+                        pre_filter_times, rms_env
+                    )
+                    if audible.shape[0] == hp.shape[0] and int(np.sum(audible)) == int(
+                        onset_times.shape[0]
+                    ):
+                        out_hold_probs["hold_start_probs"] = hp[audible]
+                    elif onset_times.size > 0 and pre_filter_times.size > 0:
+                        idx = np.clip(
+                            np.searchsorted(pre_filter_times, onset_times),
+                            0,
+                            pre_filter_times.size - 1,
+                        )
+                        out_hold_probs["hold_start_probs"] = hp[idx]
+                elif onset_times.size > 0 and pre_filter_times.size > 0:
+                    idx = np.clip(
+                        np.searchsorted(pre_filter_times, onset_times),
+                        0,
+                        pre_filter_times.size - 1,
+                    )
+                    out_hold_probs["hold_start_probs"] = hp[idx]
     return onset_times, grid
 
 
@@ -422,6 +547,8 @@ def predict_itgpt_pack_from_audio(
     use_mert_cache: bool = True,
     device: str | torch.device | None = None,
     filter_silence: bool = True,
+    out_hold_probs: dict[str, np.ndarray] | None = None,
+    query_times_by_difficulty: collections.abc.Mapping[str, np.ndarray] | None = None,
 ) -> tuple[dict[str, np.ndarray], beat_grid_mod.BeatGrid]:
     """Run Beat This! and MERT once and decode onsets for a full difficulty pack.
 
@@ -541,7 +668,7 @@ def predict_itgpt_pack_from_audio(
         member_model: Any,
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
-    ) -> list[np.ndarray]:
+    ) -> tuple[list[np.ndarray], list[np.ndarray] | None]:
         synth_charts = [
             ddcl_datasets.DdclChart(
                 song_key=song_key,
@@ -561,15 +688,20 @@ def predict_itgpt_pack_from_audio(
             else getattr(member_model, "max_beats", itgpt_constants.MAX_BEATS)
         )
         if isinstance(member_model, torch.nn.Module):
-            probs_batch, _, _ = itgpt_eval.predict_charts_slots_and_holds(
+            want_hold = (
+                out_hold_probs is not None
+                and onset_models.onset_model_supports_hold_probs(member_model)
+            )
+            probs_batch, hs_batch, _ = itgpt_eval.predict_charts_slots_and_holds(
                 member_model,
                 synth_charts,
                 max_beats=effective_max_beats,
                 device=target_device,
                 amp_dtype=s1_amp_dtype,
                 batch_size=n_presets,
+                include_hold_probs=want_hold,
             )
-            return probs_batch
+            return probs_batch, hs_batch
         return [
             itgpt_eval.predict_chart_slots(
                 member_model,
@@ -578,8 +710,9 @@ def predict_itgpt_pack_from_audio(
                 device=target_device,
             )
             for sc in synth_charts
-        ]
+        ], None
 
+    hs_per_preset: list[np.ndarray] | None = None
     if isinstance(itgpt_model, onset_models.OnsetEnsembleModelWrapper):
         if not itgpt_model.models or len(itgpt_model.models) != len(
             itgpt_model.weights
@@ -588,6 +721,8 @@ def predict_itgpt_pack_from_audio(
                 "OnsetEnsembleModelWrapper must have matching non-empty models and weights"
             )
         probs_acc_list: list[np.ndarray] | None = None
+        hs_acc_list: list[np.ndarray] | None = None
+        hs_weight_sum = 0.0
         for member, weight in zip(itgpt_model.models, itgpt_model.weights, strict=True):
             member_nf = int(
                 getattr(member, "n_frames_per_beat", int(adj_beat_mert.shape[1]))
@@ -604,7 +739,7 @@ def predict_itgpt_pack_from_audio(
                 if onset_models.single_needs_spectral48_transient(member)
                 else None
             )
-            member_probs_list = _predict_member_pack(
+            member_probs_list, member_hs_list = _predict_member_pack(
                 member, member_mert, member_transient
             )
             if probs_acc_list is None:
@@ -617,56 +752,86 @@ def predict_itgpt_pack_from_audio(
                     probs_acc_list[p_idx] += float(weight) * np.asarray(
                         mp, dtype=np.float64
                     )
+            if member_hs_list is not None:
+                if hs_acc_list is None:
+                    hs_acc_list = [
+                        float(weight) * np.asarray(mh, dtype=np.float64)
+                        for mh in member_hs_list
+                    ]
+                else:
+                    for p_idx, mh in enumerate(member_hs_list):
+                        hs_acc_list[p_idx] += float(weight) * np.asarray(
+                            mh, dtype=np.float64
+                        )
+                hs_weight_sum += float(weight)
         assert probs_acc_list is not None
         probs_per_preset = [acc.astype(np.float32) for acc in probs_acc_list]
+        if hs_acc_list is not None and hs_weight_sum > 0.0:
+            hs_per_preset = [
+                (acc / hs_weight_sum).astype(np.float32) for acc in hs_acc_list
+            ]
     else:
-        probs_per_preset = _predict_member_pack(
+        probs_per_preset, hs_per_preset = _predict_member_pack(
             itgpt_model, adj_beat_mert, adj_transient
         )
 
     onsets_by_difficulty: dict[str, np.ndarray] = {}
     for p_idx, preset in enumerate(difficulties):
-        probs = probs_per_preset[p_idx]
-        onset_times = onset_models.decode_itgpt_slots_to_times(
-            probs,
-            adj_grid,
-            threshold=threshold,
-            use_slot_centers=False,
-            allowed_slots=preset.allowed_slots,
-        )
-        if min_time_sec is not None and onset_times.size > 0:
-            onset_times = onset_times[onset_times >= min_time_sec]
-        if onset_times.size == 0 and probs.size > 0:
-            masked_probs = np.asarray(probs, dtype=np.float64)
-            if preset.allowed_slots is not None and masked_probs.ndim == 2:
-                n_slots = int(masked_probs.shape[1])
-                allowed_set = {
-                    int(s) for s in preset.allowed_slots if 0 <= int(s) < n_slots
-                }
-                slot_mask = np.array(
-                    [s in allowed_set for s in range(n_slots)], dtype=bool
-                )
-                masked_probs = np.where(slot_mask[None, :], masked_probs, -1.0)
-            flat_probs = masked_probs.reshape(-1)
-            valid_count = int(np.sum(flat_probs >= 0.0))
-            k = min(max(1, valid_count), max(1, target_n_steps_list[p_idx]))
-            top_idx = np.argpartition(flat_probs, -k)[-k:]
-            top_mask = np.zeros_like(flat_probs, dtype=np.float32)
-            top_mask[top_idx] = 1.0
+        if (
+            query_times_by_difficulty is not None
+            and preset.name in query_times_by_difficulty
+        ):
+            onset_times = np.sort(
+                np.asarray(
+                    query_times_by_difficulty[preset.name], dtype=np.float64
+                ).reshape(-1)
+            )
+        else:
+            probs = probs_per_preset[p_idx]
             onset_times = onset_models.decode_itgpt_slots_to_times(
-                top_mask.reshape(probs.shape),
+                probs,
                 adj_grid,
-                threshold=0.5,
+                threshold=threshold,
                 use_slot_centers=False,
                 allowed_slots=preset.allowed_slots,
             )
             if min_time_sec is not None and onset_times.size > 0:
                 onset_times = onset_times[onset_times >= min_time_sec]
-        if filter_silence:
-            onset_times = onset_envelope.filter_silent_onsets(
-                onset_times, audio_path, rms_env=rms_env
-            )
+            if onset_times.size == 0 and probs.size > 0:
+                masked_probs = np.asarray(probs, dtype=np.float64)
+                if preset.allowed_slots is not None and masked_probs.ndim == 2:
+                    n_slots = int(masked_probs.shape[1])
+                    allowed_set = {
+                        int(s) for s in preset.allowed_slots if 0 <= int(s) < n_slots
+                    }
+                    slot_mask = np.array(
+                        [s in allowed_set for s in range(n_slots)], dtype=bool
+                    )
+                    masked_probs = np.where(slot_mask[None, :], masked_probs, -1.0)
+                flat_probs = masked_probs.reshape(-1)
+                valid_count = int(np.sum(flat_probs >= 0.0))
+                k = min(max(1, valid_count), max(1, target_n_steps_list[p_idx]))
+                top_idx = np.argpartition(flat_probs, -k)[-k:]
+                top_mask = np.zeros_like(flat_probs, dtype=np.float32)
+                top_mask[top_idx] = 1.0
+                onset_times = onset_models.decode_itgpt_slots_to_times(
+                    top_mask.reshape(probs.shape),
+                    adj_grid,
+                    threshold=0.5,
+                    use_slot_centers=False,
+                    allowed_slots=preset.allowed_slots,
+                )
+                if min_time_sec is not None and onset_times.size > 0:
+                    onset_times = onset_times[onset_times >= min_time_sec]
+            if filter_silence:
+                onset_times = onset_envelope.filter_silent_onsets(
+                    onset_times, audio_path, rms_env=rms_env
+                )
         onsets_by_difficulty[preset.name] = onset_times
+        if out_hold_probs is not None and hs_per_preset is not None:
+            out_hold_probs[preset.name] = sample_hold_probs_at_times(
+                hs_per_preset[p_idx], adj_grid, onset_times
+            )
     return onsets_by_difficulty, grid
 
 
@@ -677,4 +842,5 @@ __all__ = [
     "predict_itgpt_onsets_for_mert",
     "predict_itgpt_onsets_from_audio",
     "predict_itgpt_pack_from_audio",
+    "sample_hold_probs_at_times",
 ]

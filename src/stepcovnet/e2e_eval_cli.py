@@ -11,6 +11,7 @@ from typing import Any
 from stepcovnet import beat_tracking, e2e_eval
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.selection.evaluation import sampling
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -227,6 +228,24 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_s1_hold_prior_alpha",
+        type=float,
+        default=sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+        help=(
+            "Scaling weight for Stage-1 hold_event sustain prior in Stage-2 "
+            f"decoding (default {sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA}; 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_s1_hold_prior_center",
+        type=float,
+        default=sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+        help=(
+            "Centering threshold for Stage-1 hold_event sustain prior "
+            f"(default {sampling.DEFAULT_S1_HOLD_PRIOR_CENTER})."
+        ),
+    )
+    parser.add_argument(
         "--selection_precision",
         choices=("auto", "fp16", "bf16", "fp32"),
         default="auto",
@@ -326,6 +345,12 @@ def validate_cli_args(
         parser.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:
         parser.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
+    alpha = float(getattr(args, "selection_s1_hold_prior_alpha", 0.0))
+    if not (alpha >= 0.0 and alpha < float("inf")):
+        parser.error("--selection_s1_hold_prior_alpha must be finite and >= 0.0.")
+    center = float(getattr(args, "selection_s1_hold_prior_center", 0.25))
+    if not (0.0 <= center <= 1.0):
+        parser.error("--selection_s1_hold_prior_center must be in [0.0, 1.0].")
 
 
 def print_summary(report: dict[str, Any]) -> None:

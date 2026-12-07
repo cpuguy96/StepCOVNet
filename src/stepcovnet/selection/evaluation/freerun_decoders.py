@@ -33,6 +33,8 @@ def decode_freerun_ddc_batch(
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of DDC charts autoregressively."""
@@ -139,6 +141,8 @@ def decode_freerun_ddc_batch(
             hold_chain_penalty=hold_chain_penalty,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            s1_hold_prior_alpha=s1_hold_prior_alpha,
+            s1_hold_prior_center=s1_hold_prior_center,
             prev_tokens=prev_tokens,
         )
 
@@ -162,6 +166,8 @@ def decode_freerun_ddcl_batch(
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of DDCL charts autoregressively."""
@@ -275,6 +281,8 @@ def decode_freerun_ddcl_batch(
                 hold_chain_penalty=hold_chain_penalty,
                 crossover_penalty=crossover_penalty,
                 doublestep_penalty=doublestep_penalty,
+                s1_hold_prior_alpha=s1_hold_prior_alpha,
+                s1_hold_prior_center=s1_hold_prior_center,
                 prev_hist=prev_hist,
             )
         return
@@ -374,6 +382,8 @@ def decode_freerun_ddcl_batch(
             hold_chain_penalty=hold_chain_penalty,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            s1_hold_prior_alpha=s1_hold_prior_alpha,
+            s1_hold_prior_center=s1_hold_prior_center,
             prev_hist=prev_hist,
         )
 
@@ -398,6 +408,8 @@ def decode_freerun_itgpt_batch(
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of ITGPT charts autoregressively."""
@@ -493,6 +505,8 @@ def decode_freerun_itgpt_batch(
                 hold_chain_penalty=hold_chain_penalty,
                 crossover_penalty=crossover_penalty,
                 doublestep_penalty=doublestep_penalty,
+                s1_hold_prior_alpha=s1_hold_prior_alpha,
+                s1_hold_prior_center=s1_hold_prior_center,
                 prev_hist=prev_hist,
             )
         return
@@ -622,6 +636,8 @@ def decode_freerun_itgpt_batch(
             hold_chain_penalty=hold_chain_penalty,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            s1_hold_prior_alpha=s1_hold_prior_alpha,
+            s1_hold_prior_center=s1_hold_prior_center,
             prev_hist=prev_hist,
         )
 

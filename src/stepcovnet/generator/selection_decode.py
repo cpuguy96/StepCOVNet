@@ -9,6 +9,7 @@ from stepcovnet import beat_tracking
 from stepcovnet.generator import arrow_models, selection_audio
 from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.selection.evaluation import sampling
 
 
 def resolve_selection_precision_and_compile(
@@ -51,6 +52,9 @@ def predict_selection_arrow_codes_for_onsets(
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    s1_hold_start_probs: np.ndarray | None = None,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
@@ -66,6 +70,7 @@ def predict_selection_arrow_codes_for_onsets(
         meter=meter,
         target_density=target_density,
         song_audio=song_audio,
+        s1_hold_start_probs=s1_hold_start_probs,
     )
     sel_dev = arrow_models.model_device(selection_model)
     eff_precision, _ = resolve_selection_precision_and_compile(
@@ -85,6 +90,8 @@ def predict_selection_arrow_codes_for_onsets(
         repetition_penalty_base=repetition_penalty_base,
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
+        s1_hold_prior_alpha=s1_hold_prior_alpha,
+        s1_hold_prior_center=s1_hold_prior_center,
         note_kind_rate_control=note_kind_rate_control,
         precision=eff_precision,
         seed=seed,
@@ -113,6 +120,9 @@ def predict_selection_arrows_for_onsets(
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    s1_hold_start_probs: np.ndarray | None = None,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
@@ -170,6 +180,9 @@ def predict_selection_arrows_for_onsets(
         note_kind_rate_control=note_kind_rate_control,
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
+        s1_hold_start_probs=s1_hold_start_probs,
+        s1_hold_prior_alpha=s1_hold_prior_alpha,
+        s1_hold_prior_center=s1_hold_prior_center,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         seed=seed,
@@ -197,6 +210,9 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    s1_hold_start_probs: np.ndarray | None = None,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
@@ -214,6 +230,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             song_audio=song_audio_map[
                 selection_audio.selection_audio_cache_key(member.experiment)
             ],
+            s1_hold_start_probs=s1_hold_start_probs,
         )
         for member in ensemble.members
     ]
@@ -237,6 +254,8 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
         repetition_penalty_base=repetition_penalty_base,
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
+        s1_hold_prior_alpha=s1_hold_prior_alpha,
+        s1_hold_prior_center=s1_hold_prior_center,
         note_kind_rate_control=note_kind_rate_control,
         meta_stacker=ensemble.meta_stacker,
         precision=eff_precision,
@@ -266,6 +285,9 @@ def predict_selection_ensemble_arrows_for_onsets(
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
+    s1_hold_start_probs: np.ndarray | None = None,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
@@ -290,6 +312,9 @@ def predict_selection_ensemble_arrows_for_onsets(
         note_kind_rate_control=note_kind_rate_control,
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
+        s1_hold_start_probs=s1_hold_start_probs,
+        s1_hold_prior_alpha=s1_hold_prior_alpha,
+        s1_hold_prior_center=s1_hold_prior_center,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         seed=seed,
