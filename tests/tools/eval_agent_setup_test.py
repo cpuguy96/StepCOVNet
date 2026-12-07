@@ -111,6 +111,7 @@ class LiveSuiteAndCatalogTest(unittest.TestCase):
                 "git-and-ci.md",
                 "python-env.md",
                 "steering-capture.md",
+                "swarm-models.md",
             },
         )
         self.assertIn("onset-evaluation", skill_ids)
