@@ -67,7 +67,7 @@ class LivePerfWatchdog:
         progress: bool,
     ) -> None:
         """Record timing and warn on unexpected Phase-1 latency spikes."""
-        vram_str, _a, _r, _f = cuda_vram_brief(device)
+        vram_str, _a, _r, free_gb = cuda_vram_brief(device)
         if progress and (
             not cache_hit or total <= 12 or idx == 1 or idx == total or idx % 5 == 0
         ):
@@ -79,6 +79,8 @@ class LivePerfWatchdog:
             )
         if cache_hit:
             return
+        if free_gb is not None and free_gb < 1.0:
+            release_cuda_stage_cache(device)
         is_slow = (
             s1_s > 15.0
             or beat_s > 12.0

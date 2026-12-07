@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import types
 import unittest
+from unittest import mock
 
 import torch
 
@@ -97,3 +98,26 @@ class WatchdogTest(unittest.TestCase):
                 progress=False,
                 max_sec_per_song=200.0,
             )
+
+    def test_record_phase1_flushes_cuda_cache_when_free_vram_low(self) -> None:
+        fake_cuda = types.SimpleNamespace(type="cuda")
+        wd = watchdog.LivePerfWatchdog()
+        with (
+            mock.patch.object(
+                watchdog,
+                "cuda_vram_brief",
+                return_value=("vram=1.0/6.5G free=0.40/8.00G", 1.0, 6.5, 0.40),
+            ),
+            mock.patch.object(watchdog, "release_cuda_stage_cache") as mock_flush,
+        ):
+            wd.record_phase1(
+                1,
+                5,
+                "pack/low_vram",
+                beat_s=1.0,
+                s1_s=1.2,
+                cache_hit=False,
+                device=fake_cuda,
+                progress=False,
+            )
+        mock_flush.assert_called_once_with(fake_cuda)

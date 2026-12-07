@@ -587,6 +587,14 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
         self.assertAlmostEqual(v2_cfg.run.hold_event_dice_weight, 0.25)
         self.assertAlmostEqual(v2_cfg.run.hold_event_lr_mult, 3.0)
 
+    def test_should_preload_val_batches_skips_low_ram_hosts(self) -> None:
+        from stepcovnet.itgpt.trainers import loop as trainers_loop
+
+        self.assertFalse(trainers_loop.should_preload_val_batches(0, 40, ram_gib=12.7))
+        self.assertFalse(trainers_loop.should_preload_val_batches(16, 40, ram_gib=15.0))
+        self.assertTrue(trainers_loop.should_preload_val_batches(16, 40, ram_gib=48.0))
+        self.assertFalse(trainers_loop.should_preload_val_batches(16, 80, ram_gib=48.0))
+
 
 if __name__ == "__main__":
     unittest.main()

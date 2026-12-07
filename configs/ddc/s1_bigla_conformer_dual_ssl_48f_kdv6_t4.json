@@ -24,7 +24,7 @@
     "mert_cache_suffix": ".mert_l2_6_10_16.npy",
     "secondary_mert_cache_suffix": ".muq.npy",
     "difficulty_source": "density",
-    "lazy_mert_cache_size": 420,
+    "lazy_mert_cache_size": 16,
     "mert_cache_dtype": "float16",
     "exclude_normalized_ids": [
       "hold_release_rakshasa_and_carcasses",

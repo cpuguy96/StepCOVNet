@@ -29,6 +29,19 @@ from stepcovnet.itgpt.trainers import (
 )
 
 
+def should_preload_val_batches(
+    lazy_mert_cache_size: int,
+    validation_steps: int,
+    *,
+    ram_gib: float | None = None,
+) -> bool:
+    """Return whether validation batches should be prepacked into host RAM."""
+    eff_ram = runtime.get_system_ram_gib() if ram_gib is None else ram_gib
+    if eff_ram is not None and eff_ram < 24.0:
+        return False
+    return (int(lazy_mert_cache_size) <= 0) or (int(validation_steps) <= 64)
+
+
 def train_placement(
     experiment: config.ItgptExperimentConfig,
     *,
@@ -349,8 +362,9 @@ def train_placement(
         difficulty_source=experiment.dataset.difficulty_source,
         pad_buckets=tpu_pad_buckets,
     )
-    preload_val = (experiment.dataset.lazy_mert_cache_size <= 0) or (
-        validation_steps <= 64
+    preload_val = should_preload_val_batches(
+        experiment.dataset.lazy_mert_cache_size,
+        validation_steps,
     )
     prepacked_val_batches: list[tuple[Any, ...]] | None = None
     if preload_val:
