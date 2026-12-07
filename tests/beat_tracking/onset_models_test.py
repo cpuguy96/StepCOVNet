@@ -8,6 +8,7 @@ from unittest import mock
 import numpy as np
 import torch
 
+from stepcovnet import beat_tracking
 from stepcovnet.beat_tracking import beat_grid, onset_models, regularize
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import features as ddcl_features
@@ -420,6 +421,58 @@ class OnsetModelsTest(unittest.TestCase):
         self.assertAlmostEqual(float(out_fb[24][0, 0, 0]), 0.7, places=5)
         self.assertAlmostEqual(float(out_fb_2[48][0, 0, 0]), 0.7, places=5)
         self.assertEqual(float(np.abs(out_sil[24]).sum()), 0.0)
+
+    def test_normalize_onset_hold_weights_and_loader(self) -> None:
+        class _HoldMod(torch.nn.Module):
+            def __init__(self, with_hold: bool) -> None:
+                super().__init__()
+                if with_hold:
+                    self.hold_event_head = torch.nn.Linear(2, 2)
+
+        m_no = _HoldMod(False)
+        m_h1 = _HoldMod(True)
+        m_h2 = _HoldMod(True)
+
+        self.assertIsNone(onset_models.normalize_onset_hold_weights((m_no, m_h1), None))
+        # Non-hold-capable member is zeroed out and active hold-capable weights renormalize.
+        self.assertEqual(
+            onset_models.normalize_onset_hold_weights(
+                (m_no, m_h1, m_h2), [0.5, 0.1, 0.4]
+            ),
+            (0.0, 0.2, 0.8),
+        )
+        for bad_hw in ([0.5], [-0.1, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]):
+            with self.assertRaises(ValueError):
+                onset_models.normalize_onset_hold_weights((m_no, m_h1, m_h2), bad_hw)
+
+        ens_disabled = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_no, m_h1), weights=(0.5, 0.5), hold_weights=(1.0, 0.0)
+        )
+        self.assertFalse(onset_models.onset_model_supports_hold_probs(ens_disabled))
+
+        with (
+            mock.patch.object(beat_tracking, "is_itgpt_checkpoint", return_value=True),
+            mock.patch.object(
+                onset_models.itgpt_trainers,
+                "load_placement_model",
+                side_effect=[m_h1, m_h2],
+            ),
+        ):
+            ens = onset_models.load_onset_models_auto(
+                ["a.pt", "b.pt"],
+                weights=[1.0, 0.0],
+                hold_weights=[0.0, 2.0],
+                device="cpu",
+            )
+        self.assertIsInstance(ens, onset_models.OnsetEnsembleModelWrapper)
+        self.assertEqual(ens.weights, (1.0, 0.0))
+        self.assertEqual(ens.hold_weights, (0.0, 1.0))
+        self.assertTrue(onset_models.onset_model_supports_hold_probs(ens))
+
+        with self.assertRaises(ValueError):
+            onset_models.load_onset_models_auto(
+                ["a.pt", "b.pt"], hold_weights=[1.0], device="cpu"
+            )
 
 
 if __name__ == "__main__":

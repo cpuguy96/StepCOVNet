@@ -39,6 +39,41 @@ def test_eval_e2e_charts_cli_validation() -> None:
             [
                 "--training_index_paths",
                 "dummy.json",
+                "--onset_hold_weights",
+                "0.5",
+                "0.5",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--onset_model_paths",
+                "a.pt",
+                "b.pt",
+                "--onset_hold_weights",
+                "0.5",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--onset_model_paths",
+                "a.pt",
+                "b.pt",
+                "--onset_hold_weights",
+                "-0.1",
+                "1.0",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
                 "--arrow_model_path",
                 "a.pt",
                 "--arrow_model_paths",
@@ -157,6 +192,32 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
         snap_beats=True,
         s1_gap4_nms_prob_cap=0.75,
     )
+    fp_zero_hw_none = eval_e2e_charts._compute_onset_fingerprint(
+        onset_paths=["m.pt"],
+        onset_weights=None,
+        onset_hold_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+        subslot_offset_scale=0.0,
+    )
+    assert fp_zero_hw_none == fp_zero
+    fp_hw_set = eval_e2e_charts._compute_onset_fingerprint(
+        onset_paths=["m.pt", "n.pt"],
+        onset_weights=[0.7, 0.3],
+        onset_hold_weights=[0.2, 0.8],
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+    )
+    fp_hw_unset = eval_e2e_charts._compute_onset_fingerprint(
+        onset_paths=["m.pt", "n.pt"],
+        onset_weights=[0.7, 0.3],
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+    )
+    assert fp_hw_set != fp_hw_unset
     assert len({fp_zero, fp_bar, fp_vocab, fp_hmm, fp_clamp, fp_gap4}) == 6
     with pytest.raises(SystemExit):
         eval_e2e_charts.main(
@@ -681,3 +742,116 @@ def test_eval_e2e_charts_forwards_s1_bar_phase_and_blend_flags() -> None:
         assert captured_pack_kw[0]["s1_density_clamp_band"] == pytest.approx(0.04)
         assert captured_pack_kw[0]["s1_density_clamp_max_shift"] == pytest.approx(0.9)
         assert captured_pack_kw[0]["s1_gap4_nms_prob_cap"] == pytest.approx(0.75)
+
+
+def test_eval_e2e_charts_forwards_onset_hold_weights() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        idx_path = e2e_eval_test._write_temp_manifest(
+            root,
+            manifest_name="training_index.json",
+            songs=[
+                (
+                    "pack_a",
+                    "song_alpha",
+                    [
+                        (
+                            "challenge",
+                            10,
+                            [0.5, 1.0, 1.5, 2.0],
+                            ["1000", "0100", "0010", "0001"],
+                        )
+                    ],
+                )
+            ],
+        )
+        s1_a = root / "s1_a.pt"
+        s1_b = root / "s1_b.pt"
+        s1_a.write_bytes(b"s1a")
+        s1_b.write_bytes(b"s1b")
+        arrow_ckpt = root / "s2.pt"
+        arrow_ckpt.write_bytes(b"s2")
+        out_json = root / "out" / "eval_e2e.json"
+        fake_grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64),
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+        arrow_wrapper = e2e_eval_test._tiny_arrow_wrapper()
+        ens_obj = beat_tracking.OnsetEnsembleModelWrapper(
+            models=(object(), object()),
+            weights=(0.7, 0.3),
+            hold_weights=(0.2, 0.8),
+        )
+        with (
+            mock.patch.object(
+                eval_e2e_charts.beat_tracking,
+                "load_onset_models_auto",
+                return_value=ens_obj,
+                autospec=True,
+            ) as mock_load_ens,
+            mock.patch.object(
+                eval_e2e_charts.generator,
+                "load_arrow_model_auto",
+                return_value=arrow_wrapper,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "estimate_beats",
+                return_value=fake_grid,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                return_value=(
+                    {"challenge:10:0": np.array([0.5, 1.0, 1.5, 2.0])},
+                    fake_grid,
+                ),
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                return_value=[
+                    (
+                        np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+                        np.array([64, 16, 4, 1], dtype=np.int64),
+                    )
+                ],
+                autospec=True,
+            ),
+        ):
+            rc = eval_e2e_charts.main(
+                [
+                    "--training_index_paths",
+                    str(idx_path),
+                    "--onset_model_paths",
+                    str(s1_a),
+                    str(s1_b),
+                    "--onset_weights",
+                    "0.7",
+                    "0.3",
+                    "--onset_hold_weights",
+                    "0.2",
+                    "0.8",
+                    "--arrow_model_path",
+                    str(arrow_ckpt),
+                    "--modes",
+                    "e2e",
+                    "--device",
+                    "cpu",
+                    "--output",
+                    str(out_json),
+                ]
+            )
+            assert rc == 0
+        mock_load_ens.assert_called_once()
+        assert mock_load_ens.call_args.kwargs["weights"] == pytest.approx([0.7, 0.3])
+        assert mock_load_ens.call_args.kwargs["hold_weights"] == pytest.approx(
+            [0.2, 0.8]
+        )
+        report = json.loads(out_json.read_text(encoding="utf-8"))
+        assert report["metadata"]["onset_hold_weights"] == pytest.approx([0.2, 0.8])

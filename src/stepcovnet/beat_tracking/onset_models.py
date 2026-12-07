@@ -54,15 +54,27 @@ class OnsetEnsembleModelWrapper:
     Attributes:
         models: Tuple of loaded ITGPT onset placement models.
         weights: Normalized positive ensemble weights summing to 1.0.
+        hold_weights: Optional normalized weights for ``hold_start_probs``
+            aggregation (``None`` reuses ``weights``).
     """
 
     models: tuple[Any, ...]
     weights: tuple[float, ...]
+    hold_weights: tuple[float, ...] | None = None
 
 
 def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
-    """Return True if ``itgpt_model`` (or any ensemble member) exposes ``hold_event_head``."""
+    """Return True if ``itgpt_model`` (or any active ensemble member) exposes ``hold_event_head``."""
     if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        if itgpt_model.hold_weights is not None and len(
+            itgpt_model.hold_weights
+        ) == len(itgpt_model.models):
+            return any(
+                float(hw) > 0.0 and onset_model_supports_hold_probs(m)
+                for m, hw in zip(
+                    itgpt_model.models, itgpt_model.hold_weights, strict=True
+                )
+            )
         return any(onset_model_supports_hold_probs(m) for m in itgpt_model.models)
     if not isinstance(itgpt_model, torch.nn.Module):
         return False
@@ -107,12 +119,15 @@ def validate_subslot_offset_scale(subslot_offset_scale: float) -> float:
 def normalize_onset_weights(
     n_models: int,
     weights: collections.abc.Sequence[float] | None,
+    *,
+    label: str = "onset_weights",
 ) -> tuple[float, ...]:
     """Validate and normalize Stage-1 onset ensemble weights to sum to 1.0.
 
     Args:
         n_models: Number of onset models in the ensemble.
         weights: Optional sequence of non-negative weights matching ``n_models``.
+        label: Parameter label used in validation error messages.
 
     Returns:
         Normalized tuple of floats summing to 1.0.
@@ -127,15 +142,52 @@ def normalize_onset_weights(
         return tuple(1.0 / float(n_models) for _ in range(n_models))
     if len(weights) != n_models:
         raise ValueError(
-            f"onset_weights length ({len(weights)}) must match checkpoints ({n_models})"
+            f"{label} length ({len(weights)}) must match checkpoints ({n_models})"
         )
     vals = [float(w) for w in weights]
     if any(w < 0.0 or not np.isfinite(w) for w in vals):
-        raise ValueError(f"onset_weights must be finite non-negative, got {vals!r}")
+        raise ValueError(f"{label} must be finite non-negative, got {vals!r}")
     total = sum(vals)
     if total <= 0.0:
-        raise ValueError(f"onset_weights must have positive sum, got {vals!r}")
+        raise ValueError(f"{label} must have positive sum, got {vals!r}")
     return tuple(w / total for w in vals)
+
+
+def normalize_onset_hold_weights(
+    models: collections.abc.Sequence[Any],
+    hold_weights: collections.abc.Sequence[float] | None,
+) -> tuple[float, ...] | None:
+    """Validate and normalize ``hold_weights`` over active/hold-capable members.
+
+    Args:
+        models: Sequence of loaded Stage-1 ensemble member models.
+        hold_weights: Optional non-negative weights matching ``models`` (``None``
+            keeps hold aggregation coupled to ``weights``).
+
+    Returns:
+        Normalized tuple of floats summing to 1.0, or ``None`` when
+        ``hold_weights`` is ``None``.
+
+    Raises:
+        ValueError: If ``hold_weights`` are invalid or assign zero weight to all
+            hold-capable members.
+    """
+    if hold_weights is None:
+        return None
+    norm = normalize_onset_weights(
+        len(models), hold_weights, label="onset_hold_weights"
+    )
+    hold_capable = [onset_model_supports_hold_probs(m) for m in models]
+    if not any(hold_capable):
+        return norm
+    active = [w if cap else 0.0 for w, cap in zip(norm, hold_capable, strict=True)]
+    active_total = sum(active)
+    if active_total <= 0.0:
+        raise ValueError(
+            "onset_hold_weights must assign positive weight to at least one "
+            "hold-capable model"
+        )
+    return tuple(w / active_total for w in active)
 
 
 def load_onset_model_auto(
@@ -172,6 +224,7 @@ def load_onset_models_auto(
     ),
     *,
     weights: collections.abc.Sequence[float] | None = None,
+    hold_weights: collections.abc.Sequence[float] | None = None,
     device: str | torch.device | None = None,
 ) -> Any:
     """Load a single ITGPT onset checkpoint or a weighted Stage-1 ensemble.
@@ -180,6 +233,8 @@ def load_onset_models_auto(
         checkpoint_paths: Checkpoint path or non-empty sequence of checkpoint paths.
         weights: Optional non-negative ensemble weights matching
             ``checkpoint_paths``.
+        hold_weights: Optional non-negative hold-head ensemble weights matching
+            ``checkpoint_paths`` (``None`` reuses ``weights``).
         device: Optional target compute device.
 
     Returns:
@@ -187,21 +242,31 @@ def load_onset_models_auto(
         :class:`OnsetEnsembleModelWrapper` when given two or more paths.
 
     Raises:
-        ValueError: If ``checkpoint_paths`` is empty, ``weights`` are invalid,
-            or any path is not an ITGPT placement checkpoint.
+        ValueError: If ``checkpoint_paths`` is empty, ``weights`` or
+            ``hold_weights`` are invalid, or any path is not an ITGPT placement
+            checkpoint.
     """
     if isinstance(checkpoint_paths, (str, pathlib.Path)):
         normalize_onset_weights(1, weights)
+        if hold_weights is not None:
+            normalize_onset_weights(1, hold_weights, label="onset_hold_weights")
         return load_onset_model_auto(checkpoint_paths, device=device)
     path_list = list(checkpoint_paths)
     if not path_list:
         raise ValueError("Expected at least one onset checkpoint path")
     norm_weights = normalize_onset_weights(len(path_list), weights)
+    if hold_weights is not None:
+        normalize_onset_weights(
+            len(path_list), hold_weights, label="onset_hold_weights"
+        )
     if len(path_list) == 1:
         return load_onset_model_auto(path_list[0], device=device)
     target = runtime.resolve_device(device)
     models = tuple(load_onset_model_auto(p, device=target) for p in path_list)
-    return OnsetEnsembleModelWrapper(models=models, weights=norm_weights)
+    norm_hold_weights = normalize_onset_hold_weights(models, hold_weights)
+    return OnsetEnsembleModelWrapper(
+        models=models, weights=norm_weights, hold_weights=norm_hold_weights
+    )
 
 
 SLOTS_8TH: frozenset[int] = frozenset({0, 24})
@@ -838,6 +903,7 @@ __all__ = [
     "onset_model_supports_subslot_offset",
     "validate_subslot_offset_scale",
     "normalize_onset_weights",
+    "normalize_onset_hold_weights",
     "load_onset_model_auto",
     "load_onset_models_auto",
     "SLOTS_8TH",

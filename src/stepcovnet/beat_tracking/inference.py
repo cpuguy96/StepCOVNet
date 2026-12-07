@@ -578,6 +578,61 @@ def _resolve_member_beat_mert(
     )
 
 
+def _resolve_ensemble_member_weights(
+    itgpt_model: onset_models.OnsetEnsembleModelWrapper,
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Validate and return ``(weights, hold_weights)`` for an onset ensemble."""
+    n_models = len(itgpt_model.models)
+    if n_models == 0 or n_models != len(itgpt_model.weights):
+        raise ValueError(
+            "OnsetEnsembleModelWrapper must have matching non-empty models and weights"
+        )
+    hold_weights = itgpt_model.hold_weights
+    if hold_weights is None:
+        return itgpt_model.weights, itgpt_model.weights
+    if len(hold_weights) != n_models:
+        raise ValueError(
+            "OnsetEnsembleModelWrapper must have matching models and hold_weights"
+        )
+    return itgpt_model.weights, tuple(float(w) for w in hold_weights)
+
+
+def _prepare_member_inputs(
+    member: Any,
+    *,
+    default_mert_cache_suffix: str,
+    aligned_by_suffix_nf: collections.abc.Mapping[tuple[str, int], np.ndarray],
+    aligned_by_nf: collections.abc.Mapping[int, np.ndarray],
+    fallback_beat_mert: np.ndarray,
+    beat_transient: np.ndarray | None,
+    aligned_act_by_nf: collections.abc.Mapping[int, np.ndarray],
+    fallback_beat_act: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """Resolve per-member SSL, transient, and Beat This! activation inputs."""
+    member_nf = int(
+        getattr(member, "n_frames_per_beat", int(fallback_beat_mert.shape[1]))
+    )
+    member_mert = _resolve_member_beat_mert(
+        member,
+        default_mert_cache_suffix=default_mert_cache_suffix,
+        aligned_by_suffix_nf=aligned_by_suffix_nf,
+        aligned_by_nf=aligned_by_nf,
+        fallback_beat_mert=fallback_beat_mert,
+        member_nf=member_nf,
+    )
+    member_transient = (
+        beat_transient
+        if onset_models.single_needs_spectral48_transient(member)
+        else None
+    )
+    member_beat_act = (
+        aligned_act_by_nf.get(member_nf, fallback_beat_act)
+        if onset_models.single_needs_beat_this_activations(member)
+        else None
+    )
+    return member_mert, member_transient, member_beat_act
+
+
 def _build_valid_slot_mask(
     shape: tuple[int, int],
     *,
@@ -976,6 +1031,8 @@ def predict_itgpt_onsets_for_mert(
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
         member_beat_act: np.ndarray | None = None,
+        *,
+        want_hold_flag: bool = True,
     ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
         probs_list, hs_list, off_list = _predict_member_presets(
             member_model,
@@ -987,7 +1044,7 @@ def predict_itgpt_onsets_for_mert(
             max_beats=max_beats,
             device=device,
             amp_dtype=None,
-            out_hold_probs=out_hold_probs,
+            out_hold_probs=(out_hold_probs if want_hold_flag else None),
             scale=scale,
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
@@ -1005,62 +1062,61 @@ def predict_itgpt_onsets_for_mert(
     hs_grid: np.ndarray | None = None
     offset_grid: np.ndarray | None = None
     if isinstance(itgpt_model, onset_models.OnsetEnsembleModelWrapper):
-        if not itgpt_model.models or len(itgpt_model.models) != len(
-            itgpt_model.weights
-        ):
-            raise ValueError(
-                "OnsetEnsembleModelWrapper must have matching non-empty models and weights"
-            )
+        ens_weights, ens_hold_weights = _resolve_ensemble_member_weights(itgpt_model)
         probs_acc: np.ndarray | None = None
         hs_acc: np.ndarray | None = None
         hs_weight_sum = 0.0
         offset_acc: np.ndarray | None = None
         offset_weight_sum = 0.0
-        for member, weight in zip(itgpt_model.models, itgpt_model.weights, strict=True):
-            member_nf = int(
-                getattr(member, "n_frames_per_beat", int(beat_mert.shape[1]))
-            )
-            member_mert = _resolve_member_beat_mert(
+        for member, weight, hold_weight in zip(
+            itgpt_model.models, ens_weights, ens_hold_weights, strict=True
+        ):
+            w_slot = float(weight)
+            w_hold = float(hold_weight)
+            need_hold = out_hold_probs is not None and w_hold > 0.0
+            if w_slot <= 0.0 and not need_hold:
+                continue
+            member_mert, member_transient, member_beat_act = _prepare_member_inputs(
                 member,
                 default_mert_cache_suffix=default_mert_cache_suffix,
                 aligned_by_suffix_nf=aligned_by_suffix_nf,
                 aligned_by_nf=aligned_by_nf,
                 fallback_beat_mert=beat_mert,
-                member_nf=member_nf,
-            )
-            member_transient = (
-                beat_transient
-                if onset_models.single_needs_spectral48_transient(member)
-                else None
-            )
-            member_beat_act = (
-                aligned_act_by_nf.get(member_nf, beat_act)
-                if onset_models.single_needs_beat_this_activations(member)
-                else None
+                beat_transient=beat_transient,
+                aligned_act_by_nf=aligned_act_by_nf,
+                fallback_beat_act=beat_act,
             )
             raw_probs, raw_hs, raw_off = _predict_single_member(
-                member, member_mert, member_transient, member_beat_act
+                member,
+                member_mert,
+                member_transient,
+                member_beat_act,
+                want_hold_flag=need_hold,
             )
-            member_probs = np.asarray(raw_probs, dtype=np.float64)
-            if probs_acc is None:
-                probs_acc = float(weight) * member_probs
-            else:
-                probs_acc += float(weight) * member_probs
-            if raw_hs is not None:
+            if w_slot > 0.0:
+                member_probs = np.asarray(raw_probs, dtype=np.float64)
+                if probs_acc is None:
+                    probs_acc = w_slot * member_probs
+                else:
+                    probs_acc += w_slot * member_probs
+            if raw_hs is not None and need_hold:
                 member_hs = np.asarray(raw_hs, dtype=np.float64)
                 if hs_acc is None:
-                    hs_acc = float(weight) * member_hs
+                    hs_acc = w_hold * member_hs
                 else:
-                    hs_acc += float(weight) * member_hs
-                hs_weight_sum += float(weight)
-            if raw_off is not None:
+                    hs_acc += w_hold * member_hs
+                hs_weight_sum += w_hold
+            if raw_off is not None and w_slot > 0.0:
                 member_off = np.asarray(raw_off, dtype=np.float64)
                 if offset_acc is None:
-                    offset_acc = float(weight) * member_off
+                    offset_acc = w_slot * member_off
                 else:
-                    offset_acc += float(weight) * member_off
-                offset_weight_sum += float(weight)
-        assert probs_acc is not None
+                    offset_acc += w_slot * member_off
+                offset_weight_sum += w_slot
+        if probs_acc is None:
+            raise ValueError(
+                "OnsetEnsembleModelWrapper must have at least one positive weight"
+            )
         probs = probs_acc.astype(np.float32)
         if hs_acc is not None and hs_weight_sum > 0.0:
             hs_grid = (hs_acc / hs_weight_sum).astype(np.float32)
@@ -1494,6 +1550,8 @@ def predict_itgpt_pack_from_audio(
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
         member_beat_act: np.ndarray | None = None,
+        *,
+        want_hold_flag: bool = True,
     ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
         return _predict_member_presets(
             member_model,
@@ -1505,7 +1563,7 @@ def predict_itgpt_pack_from_audio(
             max_beats=max_beats,
             device=target_device,
             amp_dtype=s1_amp_dtype,
-            out_hold_probs=out_hold_probs,
+            out_hold_probs=(out_hold_probs if want_hold_flag else None),
             scale=scale,
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
@@ -1518,77 +1576,71 @@ def predict_itgpt_pack_from_audio(
     hs_per_preset: list[np.ndarray] | None = None
     offset_per_preset: list[np.ndarray] | None = None
     if isinstance(itgpt_model, onset_models.OnsetEnsembleModelWrapper):
-        if not itgpt_model.models or len(itgpt_model.models) != len(
-            itgpt_model.weights
-        ):
-            raise ValueError(
-                "OnsetEnsembleModelWrapper must have matching non-empty models and weights"
-            )
+        ens_weights, ens_hold_weights = _resolve_ensemble_member_weights(itgpt_model)
         probs_acc_list: list[np.ndarray] | None = None
         hs_acc_list: list[np.ndarray] | None = None
         hs_weight_sum = 0.0
         off_acc_list: list[np.ndarray] | None = None
         off_weight_sum = 0.0
-        for member, weight in zip(itgpt_model.models, itgpt_model.weights, strict=True):
-            member_nf = int(
-                getattr(member, "n_frames_per_beat", int(adj_beat_mert.shape[1]))
-            )
-            member_mert = _resolve_member_beat_mert(
+        for member, weight, hold_weight in zip(
+            itgpt_model.models, ens_weights, ens_hold_weights, strict=True
+        ):
+            w_slot = float(weight)
+            w_hold = float(hold_weight)
+            need_hold = out_hold_probs is not None and w_hold > 0.0
+            if w_slot <= 0.0 and not need_hold:
+                continue
+            member_mert, member_transient, member_beat_act = _prepare_member_inputs(
                 member,
                 default_mert_cache_suffix=mert_cache_suffix,
                 aligned_by_suffix_nf=aligned_by_suffix_nf,
                 aligned_by_nf=aligned_by_nf,
                 fallback_beat_mert=adj_beat_mert,
-                member_nf=member_nf,
-            )
-            member_transient = (
-                adj_transient
-                if onset_models.single_needs_spectral48_transient(member)
-                else None
-            )
-            member_beat_act = (
-                aligned_act_by_nf.get(member_nf)
-                if onset_models.single_needs_beat_this_activations(member)
-                else None
+                beat_transient=adj_transient,
+                aligned_act_by_nf=aligned_act_by_nf,
             )
             member_probs_list, member_hs_list, member_off_list = _predict_member_pack(
-                member, member_mert, member_transient, member_beat_act
+                member,
+                member_mert,
+                member_transient,
+                member_beat_act,
+                want_hold_flag=need_hold,
             )
-            if probs_acc_list is None:
-                probs_acc_list = [
-                    float(weight) * np.asarray(mp, dtype=np.float64)
-                    for mp in member_probs_list
-                ]
-            else:
-                for p_idx, mp in enumerate(member_probs_list):
-                    probs_acc_list[p_idx] += float(weight) * np.asarray(
-                        mp, dtype=np.float64
-                    )
-            if member_hs_list is not None:
+            if w_slot > 0.0:
+                if probs_acc_list is None:
+                    probs_acc_list = [
+                        w_slot * np.asarray(mp, dtype=np.float64)
+                        for mp in member_probs_list
+                    ]
+                else:
+                    for p_idx, mp in enumerate(member_probs_list):
+                        probs_acc_list[p_idx] += w_slot * np.asarray(
+                            mp, dtype=np.float64
+                        )
+            if member_hs_list is not None and need_hold:
                 if hs_acc_list is None:
                     hs_acc_list = [
-                        float(weight) * np.asarray(mh, dtype=np.float64)
+                        w_hold * np.asarray(mh, dtype=np.float64)
                         for mh in member_hs_list
                     ]
                 else:
                     for p_idx, mh in enumerate(member_hs_list):
-                        hs_acc_list[p_idx] += float(weight) * np.asarray(
-                            mh, dtype=np.float64
-                        )
-                hs_weight_sum += float(weight)
-            if member_off_list is not None:
+                        hs_acc_list[p_idx] += w_hold * np.asarray(mh, dtype=np.float64)
+                hs_weight_sum += w_hold
+            if member_off_list is not None and w_slot > 0.0:
                 if off_acc_list is None:
                     off_acc_list = [
-                        float(weight) * np.asarray(mo, dtype=np.float64)
+                        w_slot * np.asarray(mo, dtype=np.float64)
                         for mo in member_off_list
                     ]
                 else:
                     for p_idx, mo in enumerate(member_off_list):
-                        off_acc_list[p_idx] += float(weight) * np.asarray(
-                            mo, dtype=np.float64
-                        )
-                off_weight_sum += float(weight)
-        assert probs_acc_list is not None
+                        off_acc_list[p_idx] += w_slot * np.asarray(mo, dtype=np.float64)
+                off_weight_sum += w_slot
+        if probs_acc_list is None:
+            raise ValueError(
+                "OnsetEnsembleModelWrapper must have at least one positive weight"
+            )
         probs_per_preset = [acc.astype(np.float32) for acc in probs_acc_list]
         if hs_acc_list is not None and hs_weight_sum > 0.0:
             hs_per_preset = [

@@ -61,6 +61,16 @@ PARSER.add_argument(
     help="Optional non-negative ensemble weights matching --onset_model_paths.",
 )
 PARSER.add_argument(
+    "--onset_hold_weights",
+    nargs="+",
+    type=float,
+    default=None,
+    help=(
+        "Optional non-negative hold-head ensemble weights matching "
+        "--onset_model_paths (defaults to --onset_weights)."
+    ),
+)
+PARSER.add_argument(
     "--arrow_model_path",
     type=str,
     default=None,
@@ -478,6 +488,17 @@ def main(argv: list[str] | None = None) -> int:
         PARSER.error("Pass either --onset_model_path or --onset_model_paths, not both.")
     if args.onset_weights and not args.onset_model_paths:
         PARSER.error("--onset_weights requires --onset_model_paths.")
+    if args.onset_hold_weights is not None:
+        if not args.onset_model_paths:
+            PARSER.error("--onset_hold_weights requires --onset_model_paths.")
+        try:
+            beat_tracking.normalize_onset_weights(
+                len(args.onset_model_paths),
+                args.onset_hold_weights,
+                label="onset_hold_weights",
+            )
+        except ValueError as exc:
+            PARSER.error(str(exc))
     if args.arrow_model_paths and args.arrow_model_path:
         PARSER.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:
@@ -527,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
         onset_model = beat_tracking.load_onset_models_auto(
             args.onset_model_paths,
             weights=args.onset_weights,
+            hold_weights=args.onset_hold_weights,
             device=device,
         )
     else:

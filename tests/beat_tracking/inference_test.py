@@ -1479,6 +1479,239 @@ class InferenceTest(unittest.TestCase):
         self.assertEqual(single_seen[0].beat_activations.shape, (8, 48, 2))
         np.testing.assert_allclose(single_seen[0].beat_activations, 0.3, atol=1e-5)
 
+    def test_decoupled_hold_weights_parity_and_separation(self) -> None:
+        bt = np.arange(0.0, 2.5, 0.5, dtype=np.float64)
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+
+        class _MemberWithOffsetAndHold(nn.Module):
+            def __init__(
+                self, slot_val: float, hold_val: float, off_val: float
+            ) -> None:
+                super().__init__()
+                self.slot_val = float(slot_val)
+                self.hold_val = float(hold_val)
+                self.off_val = float(off_val)
+                self.n_frames_per_beat = 24
+                self.max_beats = 64
+                self.audio_feature_type = "mert"
+                self.hold_event_head = nn.Linear(2, 2)
+                self.subslot_offset_head = True
+                self.calls = 0
+
+            def _slot_logits(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                self.calls += 1
+                b_sz, n_b = int(inputs["audio"].shape[0]), int(inputs["audio"].shape[1])
+                logits = torch.full((b_sz, n_b, 48), -20.0, dtype=torch.float32)
+                logits[:, :, 0] = float(np.log(self.slot_val / (1.0 - self.slot_val)))
+                return logits
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                return torch.sigmoid(self._slot_logits(inputs))
+
+            def forward_with_aux(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+                logits = self._slot_logits(inputs)
+                hs_logit_val = float(np.log(self.hold_val / (1.0 - self.hold_val)))
+                hs_logits = torch.full_like(logits, hs_logit_val)
+                off = torch.full_like(logits, self.off_val)
+                return logits, {
+                    "hold_start_logits": hs_logits,
+                    "hold_end_logits": torch.zeros_like(logits),
+                    "subslot_offset": off,
+                }
+
+            def forward_with_hold_probs(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+                logits, aux = self.forward_with_aux(inputs)
+                return (
+                    torch.sigmoid(logits),
+                    torch.sigmoid(aux["hold_start_logits"]),
+                    torch.zeros_like(logits),
+                )
+
+        mert24 = np.ones((4, 24, 8), dtype=np.float32)
+        presets = (
+            onset_models.DifficultyPreset(
+                name="challenge",
+                meter=10,
+                target_density=1.0,
+                allowed_slots=onset_models.SLOTS_16TH_24TH,
+            ),
+        )
+
+        # (a) hold_weights=None is bit-exact identical to hold_weights=weights.
+        m_a0 = _MemberWithOffsetAndHold(0.85, 0.15, +0.4)
+        m_b0 = _MemberWithOffsetAndHold(0.35, 0.90, -0.2)
+        ens_none = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_a0, m_b0), weights=(0.75, 0.25), hold_weights=None
+        )
+        ens_same = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_a0, m_b0), weights=(0.75, 0.25), hold_weights=(0.75, 0.25)
+        )
+        hp_none: dict[str, np.ndarray] = {}
+        hp_same: dict[str, np.ndarray] = {}
+        sp_none: dict[str, np.ndarray] = {}
+        sp_same: dict[str, np.ndarray] = {}
+        t_none = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert24,
+            grid,
+            ens_none,
+            difficulty="Challenge",
+            target_density=1.0,
+            meter=10,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            out_hold_probs=hp_none,
+            out_slot_probs=sp_none,
+            subslot_offset_scale=1.0,
+        )
+        t_same = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert24,
+            grid,
+            ens_same,
+            difficulty="Challenge",
+            target_density=1.0,
+            meter=10,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            out_hold_probs=hp_same,
+            out_slot_probs=sp_same,
+            subslot_offset_scale=1.0,
+        )
+        np.testing.assert_array_equal(t_none, t_same)
+        np.testing.assert_array_equal(
+            hp_none["hold_start_probs"], hp_same["hold_start_probs"]
+        )
+        np.testing.assert_array_equal(sp_none["slot_probs"], sp_same["slot_probs"])
+
+        # (b) Decoupled weights=[1, 0] + hold_weights=[0, 1] separates slot/offset vs hold.
+        m_a = _MemberWithOffsetAndHold(0.88, 0.12, +0.4)
+        m_b = _MemberWithOffsetAndHold(0.20, 0.91, -0.4)
+        ens_decoupled = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_a, m_b), weights=(1.0, 0.0), hold_weights=(0.0, 1.0)
+        )
+        hp_dec: dict[str, np.ndarray] = {}
+        sp_dec: dict[str, np.ndarray] = {}
+        t_dec = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert24,
+            grid,
+            ens_decoupled,
+            difficulty="Challenge",
+            target_density=1.0,
+            meter=10,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            out_hold_probs=hp_dec,
+            out_slot_probs=sp_dec,
+            subslot_offset_scale=1.0,
+        )
+        self.assertEqual(m_a.calls, 1)
+        self.assertEqual(m_b.calls, 1)
+        np.testing.assert_allclose(sp_dec["slot_probs"], 0.88, atol=1e-6)
+        np.testing.assert_allclose(hp_dec["hold_start_probs"], 0.91, atol=1e-6)
+        np.testing.assert_allclose(t_dec, bt[:4] + 0.4 * 0.5 / 48.0, atol=1e-6)
+
+        # When out_hold_probs is None, weight=0.0 hold-only member is skipped cleanly.
+        m_a.calls = 0
+        m_b.calls = 0
+        t_no_hp = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert24,
+            grid,
+            ens_decoupled,
+            difficulty="Challenge",
+            target_density=1.0,
+            meter=10,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            out_hold_probs=None,
+            subslot_offset_scale=1.0,
+        )
+        self.assertEqual(m_a.calls, 1)
+        self.assertEqual(m_b.calls, 0)
+        np.testing.assert_array_equal(t_no_hp, t_dec)
+
+        # Same parity and separation for predict_itgpt_pack_from_audio.
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(mert24, {24: mert24}, {(".mert.npy", 24): mert24}),
+            ),
+            mock.patch.object(
+                onset_models, "extract_optional_spectral48", return_value=None
+            ),
+        ):
+            pack_hp_none: dict[str, np.ndarray] = {}
+            pack_hp_same: dict[str, np.ndarray] = {}
+            pack_none, _ = inference.predict_itgpt_pack_from_audio(
+                "dummy.ogg",
+                ens_none,
+                difficulties=presets,
+                beat_grid=grid,
+                device="cpu",
+                filter_silence=False,
+                out_hold_probs=pack_hp_none,
+                subslot_offset_scale=1.0,
+            )
+            pack_same, _ = inference.predict_itgpt_pack_from_audio(
+                "dummy.ogg",
+                ens_same,
+                difficulties=presets,
+                beat_grid=grid,
+                device="cpu",
+                filter_silence=False,
+                out_hold_probs=pack_hp_same,
+                subslot_offset_scale=1.0,
+            )
+            np.testing.assert_array_equal(
+                pack_none["challenge"], pack_same["challenge"]
+            )
+            np.testing.assert_array_equal(
+                pack_hp_none["challenge"], pack_hp_same["challenge"]
+            )
+
+            m_a.calls = 0
+            m_b.calls = 0
+            pack_hp_dec: dict[str, np.ndarray] = {}
+            pack_sp_dec: dict[str, np.ndarray] = {}
+            pack_dec, _ = inference.predict_itgpt_pack_from_audio(
+                "dummy.ogg",
+                ens_decoupled,
+                difficulties=presets,
+                beat_grid=grid,
+                device="cpu",
+                filter_silence=False,
+                out_hold_probs=pack_hp_dec,
+                out_slot_probs=pack_sp_dec,
+                subslot_offset_scale=1.0,
+            )
+            self.assertEqual(m_a.calls, 1)
+            self.assertEqual(m_b.calls, 1)
+            np.testing.assert_allclose(pack_sp_dec["challenge"], 0.88, atol=1e-6)
+            np.testing.assert_allclose(pack_hp_dec["challenge"], 0.91, atol=1e-6)
+            np.testing.assert_allclose(
+                pack_dec["challenge"], bt[:4] + 0.4 * 0.5 / 48.0, atol=1e-6
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

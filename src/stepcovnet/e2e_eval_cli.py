@@ -108,6 +108,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional non-negative ensemble weights matching --onset_model_paths.",
     )
     parser.add_argument(
+        "--onset_hold_weights",
+        nargs="+",
+        type=float,
+        default=None,
+        help=(
+            "Optional non-negative hold-head ensemble weights matching "
+            "--onset_model_paths (defaults to --onset_weights)."
+        ),
+    )
+    parser.add_argument(
         "--arrow_model_path",
         type=str,
         default=None,
@@ -499,6 +509,7 @@ def compute_onset_fingerprint(
     *,
     onset_paths: list[str],
     onset_weights: list[float] | None,
+    onset_hold_weights: list[float] | None = None,
     threshold: float,
     beat_tracker: str,
     snap_beats: bool,
@@ -527,6 +538,8 @@ def compute_onset_fingerprint(
         "beat_tracker": str(beat_tracker),
         "snap_beats": bool(snap_beats),
     }
+    if onset_hold_weights:
+        payload["onset_hold_weights"] = [float(w) for w in onset_hold_weights]
     scale = float(subslot_offset_scale)
     if scale != 0.0:
         payload["subslot_offset_scale"] = scale
@@ -636,6 +649,17 @@ def validate_cli_args(
         parser.error("Pass either --onset_model_path or --onset_model_paths, not both.")
     if args.onset_weights and not args.onset_model_paths:
         parser.error("--onset_weights requires --onset_model_paths.")
+    if args.onset_hold_weights is not None:
+        if not args.onset_model_paths:
+            parser.error("--onset_hold_weights requires --onset_model_paths.")
+        try:
+            beat_tracking.normalize_onset_weights(
+                len(args.onset_model_paths),
+                args.onset_hold_weights,
+                label="onset_hold_weights",
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.arrow_model_paths and args.arrow_model_path:
         parser.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:

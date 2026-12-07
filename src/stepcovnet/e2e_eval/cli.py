@@ -233,6 +233,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         onset_model = beat_tracking.load_onset_models_auto(
             onset_paths,
             weights=args.onset_weights,
+            hold_weights=args.onset_hold_weights,
             device=device,
         )
     else:
@@ -330,6 +331,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     fingerprint = _compute_onset_fingerprint(
         onset_paths=onset_paths,
         onset_weights=args.onset_weights,
+        onset_hold_weights=args.onset_hold_weights,
         threshold=float(args.threshold),
         beat_tracker=args.beat_tracker,
         snap_beats=bool(args.snap_beats),
@@ -451,6 +453,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "onset_model_paths": onset_paths,
                     "onset_weights": list(args.onset_weights)
                     if args.onset_weights
+                    else None,
+                    "onset_hold_weights": list(args.onset_hold_weights)
+                    if args.onset_hold_weights
                     else None,
                     "arrow_model_paths": arrow_paths,
                     "arrow_weights": list(args.arrow_weights)

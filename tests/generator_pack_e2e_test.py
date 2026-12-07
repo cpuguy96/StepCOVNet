@@ -267,6 +267,32 @@ class GeneratorPackE2ETest(unittest.TestCase):
                         str(out_sm),
                     ]
                 )
+            with self.assertRaises(SystemExit):
+                generate_script.main(
+                    [
+                        "--audio_path",
+                        "dummy.ogg",
+                        "--onset_hold_weights",
+                        "0.5",
+                        "0.5",
+                        "--output_file",
+                        str(out_sm),
+                    ]
+                )
+            with self.assertRaises(SystemExit):
+                generate_script.main(
+                    [
+                        "--audio_path",
+                        "dummy.ogg",
+                        "--onset_model_paths",
+                        "a.pt",
+                        "b.pt",
+                        "--onset_hold_weights",
+                        "0.5",
+                        "--output_file",
+                        str(out_sm),
+                    ]
+                )
 
             onset_ens = generator.beat_tracking.OnsetEnsembleModelWrapper(
                 models=(onset_model, onset_model),
@@ -318,6 +344,9 @@ class GeneratorPackE2ETest(unittest.TestCase):
                         "--onset_weights",
                         "0.6",
                         "0.4",
+                        "--onset_hold_weights",
+                        "0.2",
+                        "0.8",
                         "--arrow_model_paths",
                         *(str(p) for p in paths),
                         "--selection_crossover_penalty",
@@ -333,6 +362,9 @@ class GeneratorPackE2ETest(unittest.TestCase):
             mock_load_onset_ens.assert_called_once()
             self.assertEqual(
                 mock_load_onset_ens.call_args.kwargs["weights"], [0.6, 0.4]
+            )
+            self.assertEqual(
+                mock_load_onset_ens.call_args.kwargs["hold_weights"], [0.2, 0.8]
             )
             self.assertAlmostEqual(
                 mock_gen_out.call_args.kwargs["selection_crossover_penalty"], 1.25
