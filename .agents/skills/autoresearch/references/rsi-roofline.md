@@ -5,7 +5,7 @@ Applies to every accelerator lane (**GPU and TPU**), evaluation script, and oute
 ## End-to-end `dispatch -> next dispatch` speedups
 
 - **Optimize any `>5 min` bottleneck in parallel:** Profile outer infra (`--idle-timeout 25` + `--reuse-session` warm VM reuse, minimal `--datasets` streaming, persistent `/content/xla_cache`, Inductor cache) and inner loops (epoch time, free-run decoding, teacher caching, ensemble sweeps).
-- **Keep unit tests `<15s` per module:** Wrap heavy local runs (`pre_submit.py --fast`, `pyright`, multi-module `pytest`, OOF sweeps) in `flock /tmp/stepcovnet_heavy_cpu.lock` with `OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4`; run `-k <test>` when an OOF sweep holds the CPU.
+- **Keep unit tests `<15s` per module:** Wrap CPU-only runs (`pre_submit.py --fast`, `pyright`, multi-module `pytest`, CPU OOF sweeps) in `flock /tmp/stepcovnet_cpu_tests.lock env CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 ...`, and keep local RTX 2080 GPU evals/benchmarks behind `flock /tmp/stepcovnet_gpu.lock ...` so long GPU evals never block fast CPU tests; run `-k <test>` when a heavy CPU sweep holds `/tmp/stepcovnet_cpu_tests.lock`.
 
 ## Hardware roofline audit (never stop at high `train %`)
 

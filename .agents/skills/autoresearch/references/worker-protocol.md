@@ -18,7 +18,7 @@ Concise protocol for swarm workers (`lane-*`, `coder-*`, `analyst`, `researcher`
 
 ## Code, analysis & verification workers
 
-- **Host CPU mutex & write leases:** Edit only files in your assigned write lease. Run `bash scripts/colab_worktree.sh sync-data` after creating/rotating `share` worktrees or minting `data/` bundles. Wrap `pre_submit.py --fast`, `pyright`, multi-module `pytest`, and OOF sweeps in `flock /tmp/stepcovnet_heavy_cpu.lock ...` with `OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4`.
+- **Host CPU/GPU mutexes & write leases:** Edit only files in your assigned write lease. Run `bash scripts/colab_worktree.sh sync-data` after creating/rotating `share` worktrees or minting `data/` bundles. Split local locks so long RTX 2080 GPU runs never block fast CPU tests: wrap local GPU evals/benchmarks in `flock /tmp/stepcovnet_gpu.lock ...`, and wrap `pre_submit.py --fast`, `pyright`, multi-module `pytest`, and CPU OOF sweeps in `flock /tmp/stepcovnet_cpu_tests.lock env CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 ...`.
 - **Direct peer handoffs (CC `@coordinator`):**
   - `coder-*`: Post `@verifier @coordinator [done] PR #X <commit> <worktree>` once targeted tests + `pre_submit.py --fast` pass.
   - `verifier`: Emit `@coordinator` (or `@coder-<name> @coordinator` on `[BLOCK]` / `[WARN]`) with exact `file:line` / disk-metric evidence; do not duplicate already-green CI lint checks.

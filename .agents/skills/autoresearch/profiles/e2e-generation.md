@@ -85,7 +85,7 @@ Apply the same RSI discipline from [SKILL.md](../SKILL.md) across both inner tra
      --max-poll-seconds 420 \
      --idle-timeout 25
    ```
-   Wrap heavy local CPU tasks (`pre_submit.py --fast`, `pyright`, multi-module `pytest`, or large CPU E2E sweeps) in `flock /tmp/stepcovnet_heavy_cpu.lock ...` with `OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4`.
+   Split local locks: wrap local GPU E2E evals (`eval_e2e_charts.py`, GPU benchmarks) in `flock /tmp/stepcovnet_gpu.lock ...`, and wrap heavy CPU checks (`pre_submit.py --fast`, `pyright`, multi-module `pytest`, CPU E2E sweeps) in `flock /tmp/stepcovnet_cpu_tests.lock env CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 ...`.
 
 ## Stage-blame attribution & hypothesis routing
 
