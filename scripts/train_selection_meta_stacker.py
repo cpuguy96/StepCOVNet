@@ -19,7 +19,6 @@ from stepcovnet import wsl_gpu
 wsl_gpu.bootstrap_gpu_script("scripts/train_selection_meta_stacker.py")
 
 import numpy as np  # noqa: E402
-import torch  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -27,7 +26,6 @@ if str(ROOT) not in sys.path:
 
 from stepcovnet import runtime  # noqa: E402
 from stepcovnet.selection import (  # noqa: E402
-    constants,
     datasets,
     meta_stacker,
     meta_stacker_training,
@@ -99,213 +97,6 @@ def _find_cached_k4_logits(
     raise FileNotFoundError(
         f"Could not find valid 94v K4 logits cache for {ckpt_path} under {cache_dir}"
     )
-
-
-def _pack_batches(
-    items: list[dict[str, Any]],
-    *,
-    top_k: int,
-    f_cand: int,
-    f_step: int,
-    eff_bs: int,
-    device: torch.device,
-) -> list[tuple[torch.Tensor, ...]]:
-    """Pack sorted chart items into padded GPU mini-batches."""
-    tr_sorted = sorted(items, key=lambda it: int(it["targets"].shape[0]))
-    batches = [tr_sorted[i : i + eff_bs] for i in range(0, len(tr_sorted), eff_bs)]
-    prebuilt: list[tuple[torch.Tensor, ...]] = []
-    for grp in batches:
-        bsz = len(grp)
-        t_max = max(int(it["targets"].shape[0]) for it in grp)
-        b_base_k = np.zeros((bsz, t_max, top_k), dtype=np.float32)
-        b_cand = np.zeros((bsz, t_max, top_k, f_cand), dtype=np.float32)
-        b_step = np.zeros((bsz, t_max, f_step), dtype=np.float32)
-        b_valid = np.ones((bsz, t_max, top_k), dtype=bool)
-        b_base_full = np.zeros(
-            (bsz, t_max, constants.N_ARROW_CLASSES), dtype=np.float32
-        )
-        b_top_idx = np.zeros((bsz, t_max, top_k), dtype=np.int64)
-        b_tgt = np.full((bsz, t_max), -100, dtype=np.int64)
-        b_tw = np.ones((bsz, t_max), dtype=np.float32)
-        for r_i, it in enumerate(grp):
-            ln = int(it["targets"].shape[0])
-            b_base_k[r_i, :ln] = it["base_lp_topk"]
-            b_cand[r_i, :ln] = it["cand_xf"]
-            b_step[r_i, :ln] = it["step_xf"]
-            b_valid[r_i, :ln] = it["cand_valid"]
-            b_base_full[r_i, :ln] = it["base_lp_full"]
-            b_top_idx[r_i, :ln] = it["top_idx"]
-            b_tgt[r_i, :ln] = it["targets"]
-            if "traj_weights" in it:
-                b_tw[r_i, :ln] = it["traj_weights"]
-        prebuilt.append(
-            (
-                torch.from_numpy(b_base_k).to(device),
-                torch.from_numpy(b_cand).to(device),
-                torch.from_numpy(b_step).to(device),
-                torch.from_numpy(b_valid).to(device),
-                torch.from_numpy(b_base_full).to(device),
-                torch.from_numpy(b_top_idx).to(device),
-                torch.from_numpy(b_tgt).to(device),
-                torch.from_numpy(b_tw).to(device),
-            )
-        )
-    return prebuilt
-
-
-def _train_and_eval_fold(
-    train_items: list[dict[str, Any]],
-    val_items: list[dict[str, Any]],
-    *,
-    n_models: int,
-    top_k: int,
-    seq_dim: int,
-    model_families: tuple[str, ...],
-    model_backbones: tuple[str, ...],
-    use_kind_calibration_features: bool,
-    weights: tuple[float, ...],
-    epochs: int,
-    lr: float,
-    weight_decay: float,
-    dropout: float,
-    batch_charts: int,
-    seed: int,
-    device: torch.device,
-    loss_cfg: meta_stacker_training.MetaStackerLossConfig | None = None,
-    rollout_ss_prob: float = 0.0,
-    rollout_chart_frac: float = 0.25,
-    rollout_stochastic: bool = False,
-) -> tuple[
-    list[np.ndarray], list[list[np.ndarray]], meta_stacker.CausalEnsembleMetaStacker
-]:
-    """Train one meta-stacker instance and optionally record per-epoch val logits."""
-    eff_loss_cfg = (
-        loss_cfg
-        if loss_cfg is not None
-        else meta_stacker_training.MetaStackerLossConfig()
-    )
-    cand_tr = np.concatenate([it["cand_xf"] for it in train_items], axis=0)
-    step_tr = np.concatenate([it["step_xf"] for it in train_items], axis=0)
-    mu_xf = cand_tr.mean(axis=(0, 1)).astype(np.float32)
-    sd_xf = np.maximum(cand_tr.std(axis=(0, 1)), 1e-5).astype(np.float32)
-    mu_sc = step_tr.mean(axis=0).astype(np.float32)
-    sd_sc = np.maximum(step_tr.std(axis=0), 1e-5).astype(np.float32)
-    f_cand = int(cand_tr.shape[-1])
-    f_step = int(step_tr.shape[-1])
-    eff_bs = max(1, min(int(batch_charts), max(1, len(train_items) // 4)))
-
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(int(seed))
-        mdl = meta_stacker.CausalEnsembleMetaStacker(
-            n_models=n_models,
-            top_k=top_k,
-            seq_dim=seq_dim,
-            model_families=model_families,
-            model_backbones=model_backbones,
-            use_kind_calibration_features=use_kind_calibration_features,
-            weights=weights,
-            dropout=dropout,
-        ).to(device)
-        mdl.set_normalization(mu_xf, sd_xf, mu_sc, sd_sc)
-
-        opt = torch.optim.AdamW(
-            mdl.parameters(), lr=float(lr), weight_decay=float(weight_decay)
-        )
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(
-            opt, T_max=max(1, int(epochs)), eta_min=float(lr) * 0.1
-        )
-
-        tf_prebuilt = _pack_batches(
-            train_items,
-            top_k=top_k,
-            f_cand=f_cand,
-            f_step=f_step,
-            eff_bs=eff_bs,
-            device=device,
-        )
-
-        val_logits_by_epoch: list[list[np.ndarray]] = []
-        rng = np.random.default_rng(int(seed))
-        for ep_i in range(int(epochs)):
-            if float(rollout_ss_prob) > 0.0 and ep_i >= 1:
-                cur_ss = float(rollout_ss_prob) * (
-                    float(ep_i) / float(max(1, epochs - 1))
-                )
-                n_roll = max(
-                    1, int(round(len(train_items) * float(rollout_chart_frac)))
-                )
-                roll_indices = {
-                    int(idx)
-                    for idx in rng.choice(
-                        len(train_items),
-                        size=min(n_roll, len(train_items)),
-                        replace=False,
-                    )
-                }
-                ep_items: list[dict[str, Any]] = []
-                for idx_it, it in enumerate(train_items):
-                    if idx_it in roll_indices:
-                        ep_items.append(
-                            meta_stacker_training.build_rollout_chart_item(
-                                mdl,
-                                it["per_model_logits"],
-                                it["chart"],
-                                scheduled_sampling_prob=cur_ss,
-                                rng=rng,
-                                sample_stochastic=bool(rollout_stochastic),
-                                hold_span_bonus=float(eff_loss_cfg.hold_span_bonus),
-                            )
-                        )
-                    else:
-                        ep_items.append(it)
-                prebuilt = _pack_batches(
-                    ep_items,
-                    top_k=top_k,
-                    f_cand=f_cand,
-                    f_step=f_step,
-                    eff_bs=eff_bs,
-                    device=device,
-                )
-            else:
-                prebuilt = tf_prebuilt
-
-            mdl.train()
-            for b_idx in rng.permutation(len(prebuilt)):
-                t_bk, t_c, t_s, t_v, t_bf, t_ti, t_y, t_tw = prebuilt[int(b_idx)]
-                opt.zero_grad()
-                delta_z = mdl(t_bk, t_c, t_s, cand_valid_mask=t_v)
-                full_logits = mdl.apply_full_logits(t_bf, t_ti, delta_z)
-                loss = meta_stacker_training.compute_meta_stacker_loss(
-                    full_logits,
-                    t_bf,
-                    t_y,
-                    loss_cfg=eff_loss_cfg,
-                    traj_weights=t_tw,
-                )
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(mdl.parameters(), 1.0)
-                opt.step()
-            sched.step()
-
-            if val_items:
-                mdl.eval()
-                ep_val: list[np.ndarray] = []
-                with torch.no_grad():
-                    for it in val_items:
-                        t_bk = torch.from_numpy(it["base_lp_topk"][None]).to(device)
-                        t_c = torch.from_numpy(it["cand_xf"][None]).to(device)
-                        t_s = torch.from_numpy(it["step_xf"][None]).to(device)
-                        t_v = torch.from_numpy(it["cand_valid"][None]).to(device)
-                        t_bf = torch.from_numpy(it["base_lp_full"][None]).to(device)
-                        t_ti = torch.from_numpy(it["top_idx"][None]).to(device)
-                        delta_z = mdl(t_bk, t_c, t_s, cand_valid_mask=t_v)
-                        full_l = mdl.apply_full_logits(t_bf, t_ti, delta_z)[0]
-                        ep_val.append(full_l.detach().cpu().numpy().astype(np.float32))
-                val_logits_by_epoch.append(ep_val)
-
-    final_val = val_logits_by_epoch[-1] if val_logits_by_epoch else []
-    mdl.eval()
-    return final_val, val_logits_by_epoch, mdl
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -383,6 +174,24 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--rollout_chart_frac", type=float, default=0.25)
     parser.add_argument("--rollout_stochastic", action="store_true")
     parser.add_argument(
+        "--stage1_dt_jitter_sec",
+        type=float,
+        default=0.0,
+        help="Opt-in Stage-1 timing jitter std in seconds (default 0.0).",
+    )
+    parser.add_argument(
+        "--stage1_onset_drop_prob",
+        type=float,
+        default=0.0,
+        help="Opt-in Stage-1 onset dropout probability (default 0.0).",
+    )
+    parser.add_argument(
+        "--stage1_onset_insert_prob",
+        type=float,
+        default=0.0,
+        help="Opt-in Stage-1 spurious onset insertion probability (default 0.0).",
+    )
+    parser.add_argument(
         "--select_metric",
         type=str,
         choices=("nll", "composite"),
@@ -446,6 +255,11 @@ def main(argv: list[str] | None = None) -> None:
         jmp_dpo_weight=float(args.jmp_dpo_weight),
         other_dpo_weight=float(args.other_dpo_weight),
         tap_confusion_penalty=float(args.tap_confusion_penalty),
+    )
+    stage1_jitter_cfg = meta_stacker_training.Stage1JitterConfig(
+        dt_jitter_sec=float(args.stage1_dt_jitter_sec),
+        onset_drop_prob=float(args.stage1_onset_drop_prob),
+        onset_insert_prob=float(args.stage1_onset_insert_prob),
     )
 
     ref_exp = copy.deepcopy(exps[0])
@@ -523,7 +337,7 @@ def main(argv: list[str] | None = None) -> None:
     for fold_idx in range(int(args.folds)):
         tr_items = [it for it in items if it["fold"] != fold_idx]
         va_items = [it for it in items if it["fold"] == fold_idx]
-        _, ep_va_list, _ = _train_and_eval_fold(
+        _, ep_va_list, _ = meta_stacker_training.train_meta_stacker_fold(
             tr_items,
             va_items,
             n_models=n_models,
@@ -544,6 +358,7 @@ def main(argv: list[str] | None = None) -> None:
             rollout_ss_prob=float(args.rollout_ss_prob),
             rollout_chart_frac=float(args.rollout_chart_frac),
             rollout_stochastic=bool(args.rollout_stochastic),
+            stage1_jitter_cfg=stage1_jitter_cfg,
         )
         for ep_i, ep_va in enumerate(ep_va_list):
             for local_i, it in enumerate(va_items):
@@ -590,7 +405,7 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     # Fit final inference model over all 94 charts for OOF-selected best_ep epochs.
-    _, _, final_mdl = _train_and_eval_fold(
+    _, _, final_mdl = meta_stacker_training.train_meta_stacker_fold(
         items,
         [],
         n_models=n_models,
@@ -611,6 +426,7 @@ def main(argv: list[str] | None = None) -> None:
         rollout_ss_prob=float(args.rollout_ss_prob),
         rollout_chart_frac=float(args.rollout_chart_frac),
         rollout_stochastic=bool(args.rollout_stochastic),
+        stage1_jitter_cfg=stage1_jitter_cfg,
     )
     out_ckpt = (
         ROOT / args.output_checkpoint
@@ -628,6 +444,9 @@ def main(argv: list[str] | None = None) -> None:
             "use_kind_calibration_features": bool(args.use_kind_calibration_features),
             "model_backbones": list(model_backbones),
             "rollout_ss_prob": float(args.rollout_ss_prob),
+            "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),
+            "stage1_onset_drop_prob": float(args.stage1_onset_drop_prob),
+            "stage1_onset_insert_prob": float(args.stage1_onset_insert_prob),
         },
     )
     report_path = (
@@ -653,6 +472,9 @@ def main(argv: list[str] | None = None) -> None:
                 ),
                 "model_backbones": list(model_backbones),
                 "rollout_ss_prob": float(args.rollout_ss_prob),
+                "stage1_dt_jitter_sec": float(args.stage1_dt_jitter_sec),
+                "stage1_onset_drop_prob": float(args.stage1_onset_drop_prob),
+                "stage1_onset_insert_prob": float(args.stage1_onset_insert_prob),
                 "checkpoint": str(saved_path),
             },
             indent=2,
