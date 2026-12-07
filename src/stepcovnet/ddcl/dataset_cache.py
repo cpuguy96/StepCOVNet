@@ -384,7 +384,7 @@ def make_lazy_song_loader(
     def _load_full_song() -> np.ndarray:
         if ssd_path is not None and ssd_path.is_file():
             try:
-                cached = np.load(ssd_path)
+                cached = np.load(ssd_path, mmap_mode="r")
                 if (
                     cached.ndim >= 3
                     and cached.shape[0] >= expected_beats

@@ -173,6 +173,7 @@ class DdclDatasetsSplitCacheTest(unittest.TestCase):
                     side_effect=AssertionError("should read Ext4 cache"),
                 ):
                     second_audio = charts_2[0].beat_audio
+                self.assertIsInstance(second_audio, np.memmap)
                 np.testing.assert_array_equal(second_audio, first_audio)
 
             # On <=20 GiB host with local-SSD cache, effective LRU size is capped at 64.
