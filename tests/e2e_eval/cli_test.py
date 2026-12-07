@@ -66,6 +66,30 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
     assert parsed.selection_rate_control_bands == "v4"
     assert parsed.selection_s1_hold_prior_per_diff is False
     assert parsed.selection_s1_slot_prob_gate == pytest.approx(0.0)
+    assert parsed.subslot_offset_scale == pytest.approx(0.0)
+
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            ["--training_index_paths", "dummy.json", "--subslot_offset_scale", "-0.5"]
+        )
+
+    fp_zero = eval_e2e_charts._compute_onset_fingerprint(
+        onset_paths=["m.pt"],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+        subslot_offset_scale=0.0,
+    )
+    fp_one = eval_e2e_charts._compute_onset_fingerprint(
+        onset_paths=["m.pt"],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+        subslot_offset_scale=1.0,
+    )
+    assert fp_zero != fp_one
 
 
 def test_eval_e2e_charts_cli_slot_prob_gate_plumbing() -> None:

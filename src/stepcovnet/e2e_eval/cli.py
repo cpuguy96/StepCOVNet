@@ -161,6 +161,10 @@ def _resolve_slot_probs_for_cli(
                 pack_kw: dict[str, Any] = {"out_slot_probs": sp_by_key}
                 if query_times_by_key:
                     pack_kw["query_times_by_difficulty"] = query_times_by_key
+                if float(decoding.subslot_offset_scale) > 0.0:
+                    pack_kw["subslot_offset_scale"] = float(
+                        decoding.subslot_offset_scale
+                    )
                 beat_tracking.predict_itgpt_pack_from_audio(
                     song.audio_path,
                     onset_model,
@@ -275,6 +279,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         beat_tracker=args.beat_tracker,
         snap_beats=bool(args.snap_beats),
         threshold=float(args.threshold),
+        subslot_offset_scale=float(args.subslot_offset_scale),
         use_mert_cache=bool(args.mert_cache),
         selection_greedy=bool(args.selection_greedy),
         selection_temperature=float(args.selection_temperature),
@@ -307,6 +312,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         threshold=float(args.threshold),
         beat_tracker=args.beat_tracker,
         snap_beats=bool(args.snap_beats),
+        subslot_offset_scale=float(args.subslot_offset_scale),
     )
     run_name = args.run_name.strip()
     if not run_name and args.output:

@@ -563,6 +563,221 @@ class InferenceTest(unittest.TestCase):
                 out_pack_sp["hard"], np.full((4,), 0.90, dtype=np.float32), atol=1e-5
             )
 
+    def test_subslot_offset_24f_48f_tta_ensemble_and_zero_parity(self) -> None:
+        bt = np.arange(0.0, 2.0, 0.5, dtype=np.float64)
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+
+        class _SubslotToy(nn.Module):
+            def __init__(
+                self,
+                *,
+                n_frames_per_beat: int,
+                subslot_offset_head: bool,
+                offset_val: float,
+            ) -> None:
+                super().__init__()
+                self.n_frames_per_beat = n_frames_per_beat
+                self.max_beats = 64
+                self.subslot_offset_head = subslot_offset_head
+                self._offset_val = float(offset_val)
+
+            def _slot_signal(self, audio: torch.Tensor, ch: int) -> torch.Tensor:
+                vals = audio[:, :, :, ch]
+                if self.n_frames_per_beat == 24:
+                    out = torch.zeros(
+                        (audio.shape[0], audio.shape[1], 48), dtype=torch.float32
+                    )
+                    out[:, :, ::2] = vals
+                    return out
+                return vals
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                sig = self._slot_signal(inputs["audio"], 0)
+                return torch.sigmoid(sig * 15.0 - 10.0)
+
+            def forward_with_aux(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+                sig = self._slot_signal(inputs["audio"], 0)
+                logits = sig * 15.0 - 10.0
+                if not self.subslot_offset_head:
+                    return logits, None
+                off = self._slot_signal(inputs["audio"], 1) * self._offset_val
+                return logits, {"subslot_offset": off}
+
+        mert24 = np.zeros((4, 24, 4), dtype=np.float32)
+        mert24[:, 6, 0] = 1.0
+        mert24[:, 6, 1] = 1.0
+        mert48 = np.zeros((4, 48, 4), dtype=np.float32)
+        mert48[:, 12, 0] = 1.0
+        mert48[:, 12, 1] = 1.0
+        m_no_head = _SubslotToy(
+            n_frames_per_beat=48, subslot_offset_head=False, offset_val=0.4
+        )
+        m_48 = _SubslotToy(
+            n_frames_per_beat=48, subslot_offset_head=True, offset_val=0.8
+        )  # clamped to +0.5
+        m_24 = _SubslotToy(
+            n_frames_per_beat=24, subslot_offset_head=True, offset_val=-0.3
+        )
+
+        # Baseline: model without head even if scale=1.0 matches scale=0.0 exactly.
+        base_times = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert48,
+            grid,
+            m_no_head,
+            difficulty="Hard",
+            target_density=1.0,
+            meter=9,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            subslot_offset_scale=1.0,
+        )
+        zero_scale_48 = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert48,
+            grid,
+            m_48,
+            difficulty="Hard",
+            target_density=1.0,
+            meter=9,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            subslot_offset_scale=0.0,
+        )
+        np.testing.assert_array_equal(base_times, zero_scale_48)
+
+        # 48f bounded clamp (+0.8 -> +0.5 slot = +0.5 * 0.5 / 48).
+        beat_dur = 0.5
+        shifted_48 = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert48,
+            grid,
+            m_48,
+            difficulty="Hard",
+            target_density=1.0,
+            meter=9,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            subslot_offset_scale=1.0,
+        )
+        np.testing.assert_allclose(
+            shifted_48, base_times + 0.5 * beat_dur / 48.0, atol=1e-6
+        )
+
+        # 24f also shifts in 48-slot units (-0.3 * beat_dur / 48), NOT beat_dur / 24!
+        shifted_24 = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert24,
+            grid,
+            m_24,
+            difficulty="Hard",
+            target_density=1.0,
+            meter=9,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            subslot_offset_scale=1.0,
+        )
+        np.testing.assert_allclose(
+            shifted_24, base_times - 0.3 * beat_dur / 48.0, atol=1e-6
+        )
+
+        # s1_shift_tta=True + subslot_offset_scale=1.0 blends subslot_offset too.
+        shifted_tta = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert24,
+            grid,
+            m_24,
+            difficulty="Hard",
+            target_density=1.0,
+            meter=9,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            s1_shift_tta=True,
+            subslot_offset_scale=1.0,
+        )
+        np.testing.assert_allclose(shifted_tta, shifted_24, atol=1e-6)
+
+        # Heterogeneous ensemble: average over offset-capable members (m_48=+0.5, m_24=-0.3 -> +0.1).
+        ens = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_no_head, m_48, m_24), weights=(0.5, 0.25, 0.25)
+        )
+        ens_times = inference.predict_itgpt_onsets_for_mert(
+            "s",
+            mert48,
+            grid,
+            ens,
+            difficulty="Hard",
+            target_density=1.0,
+            meter=9,
+            threshold=0.5,
+            max_beats=64,
+            device=torch.device("cpu"),
+            align_downbeat=False,
+            beat_mert_by_n_frames={48: mert48, 24: mert24},
+            subslot_offset_scale=1.0,
+        )
+        np.testing.assert_allclose(
+            ens_times, base_times + 0.1 * beat_dur / 48.0, atol=1e-6
+        )
+
+        # from_audio and pack_from_audio forwarding.
+        presets = (
+            onset_models.DifficultyPreset(
+                name="hard",
+                meter=9,
+                target_density=1.0,
+                allowed_slots=onset_models.SLOTS_16TH_24TH,
+            ),
+        )
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(mert24, {24: mert24}, {(".mert.npy", 24): mert24}),
+            ),
+            mock.patch.object(
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+            ),
+        ):
+            audio_onsets, _ = inference.predict_itgpt_onsets_from_audio(
+                "dummy.ogg",
+                m_24,
+                beat_grid=grid,
+                device=torch.device("cpu"),
+                filter_silence=False,
+                subslot_offset_scale=1.0,
+            )
+            pack_onsets, _ = inference.predict_itgpt_pack_from_audio(
+                "dummy.ogg",
+                m_24,
+                difficulties=presets,
+                beat_grid=grid,
+                device=torch.device("cpu"),
+                filter_silence=False,
+                subslot_offset_scale=1.0,
+            )
+        np.testing.assert_allclose(audio_onsets, shifted_24, atol=1e-6)
+        np.testing.assert_allclose(pack_onsets["hard"], shifted_24, atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

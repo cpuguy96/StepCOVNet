@@ -68,6 +68,40 @@ def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
     return getattr(base, "hold_event_head", None) is not None
 
 
+def onset_model_supports_subslot_offset(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or any ensemble member) exposes ``subslot_offset_head``."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        return any(onset_model_supports_subslot_offset(m) for m in itgpt_model.models)
+    if not isinstance(itgpt_model, torch.nn.Module):
+        return False
+    base = getattr(itgpt_model, "_orig_mod", itgpt_model)
+    return bool(getattr(base, "subslot_offset_head", False)) or (
+        getattr(base, "offset_head", None) is not None
+    )
+
+
+def validate_subslot_offset_scale(subslot_offset_scale: float) -> float:
+    """Validate and return a finite non-negative ``subslot_offset_scale``.
+
+    Args:
+        subslot_offset_scale: Multiplicative scale applied to clamped ``[-0.5, 0.5]``
+            sub-slot offsets (``0.0`` disables sub-slot shifting).
+
+    Returns:
+        Validated float scale.
+
+    Raises:
+        ValueError: If ``subslot_offset_scale`` is negative or non-finite.
+    """
+    scale = float(subslot_offset_scale)
+    if not np.isfinite(scale) or scale < 0.0:
+        raise ValueError(
+            "subslot_offset_scale must be finite and >= 0.0, "
+            f"got {subslot_offset_scale!r}"
+        )
+    return scale
+
+
 def normalize_onset_weights(
     n_models: int,
     weights: collections.abc.Sequence[float] | None,
@@ -186,6 +220,8 @@ def decode_itgpt_slots_to_times(
     threshold: float = 0.5,
     use_slot_centers: bool = True,
     allowed_slots: collections.abc.Collection[int] | None = None,
+    subslot_offsets: np.ndarray | None = None,
+    subslot_offset_scale: float = 0.0,
 ) -> np.ndarray:
     """Decode ``(n_beats, n_slots)`` ITGPT probabilities to sorted onset times.
 
@@ -202,13 +238,20 @@ def decode_itgpt_slots_to_times(
         allowed_slots: Optional subset of valid slot indices (e.g.
             :data:`SLOTS_16TH_24TH`) to suppress noisy non-musical slots that
             would otherwise trigger 192-row StepMania measure blocks.
+        subslot_offsets: Optional ``(n_beats, n_slots)`` sub-slot offset
+            predictions in ``[-0.5, +0.5]`` slots.
+        subslot_offset_scale: Scale applied to clamped ``[-0.5, 0.5]``
+            ``subslot_offsets`` (``0.0`` disables and preserves exact baseline).
 
     Returns:
         Sorted 1D float64 array of onset timestamps in seconds.
 
     Raises:
-        ValueError: If ``probs`` is not 2D or exceeds ``beat_grid.n_beats``.
+        ValueError: If ``probs`` is not 2D, exceeds ``beat_grid.n_beats``,
+            ``subslot_offset_scale`` is invalid, or ``subslot_offsets`` shape
+            mismatches ``probs``.
     """
+    scale = validate_subslot_offset_scale(subslot_offset_scale)
     grid = np.asarray(probs, dtype=np.float64)
     if grid.ndim != 2 or grid.shape[1] < 1:
         raise ValueError(f"probs must be 2D (n_beats, n_slots), got {grid.shape}")
@@ -217,6 +260,14 @@ def decode_itgpt_slots_to_times(
         raise ValueError(
             f"probs has {grid.shape[0]} beats but beat_grid only has {bt_full.size - 1}"
         )
+    use_offsets = subslot_offsets is not None and scale > 0.0
+    offset_arr: np.ndarray | None = None
+    if use_offsets:
+        offset_arr = np.asarray(subslot_offsets, dtype=np.float64)
+        if offset_arr.shape != grid.shape:
+            raise ValueError(
+                f"subslot_offsets shape {offset_arr.shape} must match probs shape {grid.shape}"
+            )
     n_slots = int(grid.shape[1])
     if allowed_slots is not None:
         allowed_set = {int(s) for s in allowed_slots if 0 <= int(s) < n_slots}
@@ -225,9 +276,16 @@ def decode_itgpt_slots_to_times(
     slot_offset = 0.5 if use_slot_centers else 0.0
     times: list[float] = []
     for beat_idx, slot_idx in np.argwhere(grid >= float(threshold)):
-        t0 = float(bt_full[int(beat_idx)])
-        t1 = float(bt_full[int(beat_idx) + 1])
-        frac = (float(slot_idx) + slot_offset) / float(n_slots)
+        b_i = int(beat_idx)
+        s_i = int(slot_idx)
+        t0 = float(bt_full[b_i])
+        t1 = float(bt_full[b_i + 1])
+        delta_slots = 0.0
+        if offset_arr is not None:
+            raw_off = float(offset_arr[b_i, s_i])
+            if np.isfinite(raw_off):
+                delta_slots = scale * float(np.clip(raw_off, -0.5, 0.5))
+        frac = (float(s_i) + slot_offset + delta_slots) / float(n_slots)
         times.append(t0 + frac * (t1 - t0))
     if not times:
         return np.zeros(0, dtype=np.float64)
@@ -622,6 +680,8 @@ __all__ = [
     "is_itgpt_checkpoint",
     "OnsetEnsembleModelWrapper",
     "onset_model_supports_hold_probs",
+    "onset_model_supports_subslot_offset",
+    "validate_subslot_offset_scale",
     "normalize_onset_weights",
     "load_onset_model_auto",
     "load_onset_models_auto",

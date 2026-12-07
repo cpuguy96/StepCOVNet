@@ -143,6 +143,16 @@ def supports_draft_probs(fn: object) -> bool:
     )
 
 
+def supports_subslot_offset(model: object) -> bool:
+    """Return True if ``model`` exposes a ``subslot_offset_head``."""
+    unwrapped = getattr(model, "_orig_mod", model)
+    if not isinstance(unwrapped, nn.Module):
+        return False
+    return bool(getattr(unwrapped, "subslot_offset_head", False)) or (
+        getattr(unwrapped, "offset_head", None) is not None
+    )
+
+
 def forward_aux_with_self_cond(
     forward_aux_fn: typing.Callable[..., typing.Any],
     tensor_inputs: dict[str, torch.Tensor],
@@ -209,6 +219,7 @@ def _score_bucket_chunk(
     has_hold: bool,
     resolved_hold_fn: typing.Callable[..., typing.Any] | None,
     want_trans_probs: bool,
+    want_subslot_offsets: bool,
     blend_w: float,
     blend_temp: float,
     vocab_patterns: torch.Tensor | None,
@@ -218,6 +229,7 @@ def _score_bucket_chunk(
 ) -> tuple[
     torch.Tensor,
     np.ndarray,
+    np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
@@ -232,6 +244,7 @@ def _score_bucket_chunk(
     tensor_inputs = prepare_eval_tensor_inputs(inputs_t, target_device, amp_dtype)
     with runtime.autocast_context(target_device, amp_dtype):
         trans_probs_t: torch.Tensor | None = None
+        subslot_t: torch.Tensor | None = None
         if need_aux and callable(forward_aux_fn):
             logits, aux = forward_aux_with_self_cond(
                 forward_aux_fn,
@@ -275,6 +288,8 @@ def _score_bucket_chunk(
                 trans_probs_t = (
                     torch.sigmoid(aux["beat_transition_logits"]) * audio_nz_t
                 )
+            if want_subslot_offsets and aux is not None and "subslot_offset" in aux:
+                subslot_t = torch.clamp(aux["subslot_offset"].float(), -0.5, 0.5)
         elif has_hold and resolved_hold_fn is not None:
             probs, hs_probs, he_probs = typing.cast(
                 tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None],
@@ -293,7 +308,10 @@ def _score_bucket_chunk(
         if trans_probs_t is not None
         else None
     )
-    return mask_t, probs_np, hs_np, he_np, trans_np
+    subslot_np = (
+        subslot_t.detach().float().cpu().numpy() if subslot_t is not None else None
+    )
+    return mask_t, probs_np, hs_np, he_np, trans_np, subslot_np
 
 
 def predict_charts_slots_and_holds(
@@ -359,7 +377,8 @@ def predict_charts_slots_and_holds(
         self_cond_blend: Logit blend weight in ``[0, 1]`` between Pass-1 logits
             and final Pass-K logits (default ``1.0`` uses Pass-K logits directly).
         out_aux: Optional dictionary populated in-place with auxiliary per-chart
-            lists (currently ``"beat_transition_probs"`` when emitted).
+            lists (``"beat_transition_probs"`` and/or ``"subslot_offset"`` when
+            emitted by the model).
 
     Returns:
         Tuple ``(onset_preds, hold_start_preds, hold_end_preds)`` aligned with
@@ -435,7 +454,11 @@ def predict_charts_slots_and_holds(
         and has_trans_head
     )
     want_trans_aux = bool(has_trans_head and (need_dyn_hmm or out_aux is not None))
-    need_aux = bool(blend_w > 0.0 or want_trans_aux or sc_passes > 1)
+    has_subslot_head = supports_subslot_offset(unwrapped)
+    want_subslot_aux = bool(has_subslot_head and out_aux is not None)
+    need_aux = bool(
+        blend_w > 0.0 or want_trans_aux or want_subslot_aux or sc_passes > 1
+    )
     forward_aux_fn = getattr(unwrapped, "forward_with_aux", None) if need_aux else None
     vocab_patterns = (
         getattr(unwrapped, "beat_vocab_patterns", None) if blend_w > 0.0 else None
@@ -479,6 +502,11 @@ def predict_charts_slots_and_holds(
         if want_trans_aux and callable(forward_aux_fn)
         else None
     )
+    subslot_out: list[np.ndarray | None] | None = (
+        typing.cast(list[np.ndarray | None], [None] * n_charts)
+        if want_subslot_aux and callable(forward_aux_fn)
+        else None
+    )
 
     was_training = model.training
     model.eval()
@@ -490,31 +518,36 @@ def predict_charts_slots_and_holds(
                 for start in range(0, len(bucket_indices), eff_bs):
                     chunk_indices = bucket_indices[start : start + eff_bs]
                     chunk_charts = [charts[i] for i in chunk_indices]
-                    mask_t, probs_np, hs_np, he_np, trans_np = _score_bucket_chunk(
-                        model,
-                        chunk_charts,
-                        max_beats=max_beats,
-                        padded_len=padded_len,
-                        diff_src=diff_src,
-                        target_device=target_device,
-                        amp_dtype=amp_dtype,
-                        need_aux=need_aux,
-                        forward_aux_fn=forward_aux_fn,
-                        has_hold=has_hold,
-                        resolved_hold_fn=resolved_hold_fn,
-                        want_trans_probs=trans_out is not None,
-                        blend_w=blend_w,
-                        blend_temp=blend_temp,
-                        vocab_patterns=vocab_patterns,
-                        sc_passes=sc_passes,
-                        sc_mask_ratio=sc_mask_ratio,
-                        sc_blend=sc_blend,
+                    mask_t, probs_np, hs_np, he_np, trans_np, subslot_np = (
+                        _score_bucket_chunk(
+                            model,
+                            chunk_charts,
+                            max_beats=max_beats,
+                            padded_len=padded_len,
+                            diff_src=diff_src,
+                            target_device=target_device,
+                            amp_dtype=amp_dtype,
+                            need_aux=need_aux,
+                            forward_aux_fn=forward_aux_fn,
+                            has_hold=has_hold,
+                            resolved_hold_fn=resolved_hold_fn,
+                            want_trans_probs=trans_out is not None,
+                            want_subslot_offsets=subslot_out is not None,
+                            blend_w=blend_w,
+                            blend_temp=blend_temp,
+                            vocab_patterns=vocab_patterns,
+                            sc_passes=sc_passes,
+                            sc_mask_ratio=sc_mask_ratio,
+                            sc_blend=sc_blend,
+                        )
                     )
                     if hs_np is None or he_np is None:
                         hs_out = None
                         he_out = None
                     if trans_np is None:
                         trans_out = None
+                    if subslot_np is None:
+                        subslot_out = None
                     for row_idx, chart_idx in enumerate(chunk_indices):
                         n_real = int(mask_t[row_idx].sum().item())
                         onset_out[chart_idx] = probs_np[row_idx, :n_real]
@@ -524,6 +557,8 @@ def predict_charts_slots_and_holds(
                             he_out[chart_idx] = he_np[row_idx, :n_real]
                         if trans_out is not None and trans_np is not None:
                             trans_out[chart_idx] = trans_np[row_idx, :n_real]
+                        if subslot_out is not None and subslot_np is not None:
+                            subslot_out[chart_idx] = subslot_np[row_idx, :n_real]
     finally:
         if was_training:
             model.train()
@@ -534,8 +569,16 @@ def predict_charts_slots_and_holds(
         if trans_out is not None and all(arr is not None for arr in trans_out)
         else None
     )
-    if out_aux is not None and final_trans is not None:
-        out_aux["beat_transition_probs"] = final_trans
+    final_subslot = (
+        [typing.cast(np.ndarray, arr) for arr in subslot_out]
+        if subslot_out is not None and all(arr is not None for arr in subslot_out)
+        else None
+    )
+    if out_aux is not None:
+        if final_trans is not None:
+            out_aux["beat_transition_probs"] = final_trans
+        if final_subslot is not None:
+            out_aux["subslot_offset"] = final_subslot
     if hmm_alpha > 0.0 and beat_hmm_params is not None:
         final_onset = beat_hmm.blend_chart_prob_predictions(
             charts,
@@ -565,4 +608,5 @@ __all__ = [
     "prepare_eval_tensor_inputs",
     "resolve_self_cond_args",
     "supports_draft_probs",
+    "supports_subslot_offset",
 ]

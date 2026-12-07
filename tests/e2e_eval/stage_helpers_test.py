@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
@@ -79,6 +80,29 @@ class StageHelpersTest(unittest.TestCase):
             device=torch.device("cpu"),
         )
         self.assertIs(grid, ora)
+
+        captured_kw: dict[str, object] = {}
+
+        def _fake_pack(*_args: object, **kwargs: object) -> tuple[dict, object]:
+            captured_kw.update(kwargs)
+            return {"challenge:10:0": np.array([0.5], dtype=np.float64)}, ora
+
+        with mock.patch.object(
+            beat_tracking,
+            "predict_itgpt_pack_from_audio",
+            side_effect=_fake_pack,
+            autospec=True,
+        ):
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_ORACLE_GRID,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(subslot_offset_scale=1.0),
+                cache=cache,
+                device=torch.device("cpu"),
+            )
+        self.assertEqual(captured_kw.get("subslot_offset_scale"), 1.0)
 
     def test_should_compile_step_inductor_long_seq_and_overrides(self) -> None:
         # Short bucket (< 2048) stays eager unless repeated >= min_bucket_count.

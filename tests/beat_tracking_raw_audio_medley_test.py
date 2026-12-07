@@ -8,6 +8,7 @@ from unittest import mock
 
 import librosa
 import numpy as np
+import torch
 
 from stepcovnet import (
     beat_tracking,
@@ -547,6 +548,144 @@ class ItgptRawAudioMedleyTest(unittest.TestCase):
         self.assertIsNotNone(p_min_t)
         db0_new_idx = int(np.argmin(np.abs(p_grid.beat_times - bt16[5])))
         self.assertEqual(db0_new_idx % 4, 0)
+
+    def test_eval_raw_audio_onset_subslot_offset_cpu_integration(self) -> None:
+        # At 30 BPM (beat_dur = 2.0s), 0.5 slot = 20.83ms > 20ms match tolerance:
+        # scale=0.0 misses @20ms (ev_f1_20ms == 0.0), scale=1.0 shifts +0.5 slot -> 1.0!
+        beats = np.arange(8, dtype=np.float64) * 2.0
+        oracle_grid = beat_tracking.BeatGrid(
+            beat_times=beats,
+            downbeat_times=beats[::4],
+            bpm=30.0,
+            tracker="oracle",
+        )
+        beat_dur = 2.0
+        gt_times = beats[:4] + 0.5 * beat_dur / 48.0
+        song = eval_raw_audio_onset.SongEvalGroup(
+            song_key="pack/subslot_cpu",
+            audio_path="/songs/subslot.ogg",
+            oracle_grid=oracle_grid,
+            gt_bpm=30.0,
+            charts=(
+                eval_raw_audio_onset.SongEvalChart(
+                    song_key="pack/subslot_cpu",
+                    difficulty="hard",
+                    meter=9,
+                    gt_times_sec=gt_times,
+                    n_gt_beats=8,
+                    target_density=0.5,
+                ),
+            ),
+        )
+        fake_mert = np.zeros((1800, 8), dtype=np.float32)
+
+        class _OffsetEvalModel(torch.nn.Module):
+            def __init__(self, *, subslot_offset_head: bool) -> None:
+                super().__init__()
+                self.n_frames_per_beat = 24
+                self.max_beats = 64
+                self.subslot_offset_head = subslot_offset_head
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                b, t = int(inputs["audio"].shape[0]), int(inputs["audio"].shape[1])
+                probs = torch.zeros((b, t, 48), dtype=torch.float32)
+                probs[:, :4, 0] = 0.9
+                return probs
+
+            def forward_with_aux(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+                b, t = int(inputs["audio"].shape[0]), int(inputs["audio"].shape[1])
+                logits = torch.full((b, t, 48), -10.0, dtype=torch.float32)
+                logits[:, :4, 0] = 5.0
+                if not self.subslot_offset_head:
+                    return logits, None
+                off = torch.full((b, t, 48), 0.5, dtype=torch.float32)
+                return logits, {"subslot_offset": off}
+
+        mdl_on = _OffsetEvalModel(subslot_offset_head=True)
+        mdl_off = _OffsetEvalModel(subslot_offset_head=False)
+        with mock.patch.object(
+            beat_tracking,
+            "_load_or_extract_mert_for_audio",
+            return_value=fake_mert,
+        ):
+            rep_no_head = eval_raw_audio_onset.evaluate_raw_audio_modes(
+                [song],
+                mdl_off,
+                modes=("oracle",),
+                device="cpu",
+                subslot_offset_scale=1.0,
+            )
+            rep_scale0 = eval_raw_audio_onset.evaluate_raw_audio_modes(
+                [song],
+                mdl_on,
+                modes=("oracle",),
+                device="cpu",
+                subslot_offset_scale=0.0,
+            )
+            rep_scale1 = eval_raw_audio_onset.evaluate_raw_audio_modes(
+                [song],
+                mdl_on,
+                modes=("oracle",),
+                device="cpu",
+                subslot_offset_scale=1.0,
+            )
+        self.assertAlmostEqual(
+            rep_no_head["modes"]["oracle"]["ev_f1_20ms"], 0.0, places=4
+        )
+        self.assertAlmostEqual(
+            rep_scale0["modes"]["oracle"]["ev_f1_20ms"], 0.0, places=4
+        )
+        self.assertAlmostEqual(
+            rep_scale1["modes"]["oracle"]["ev_f1_20ms"], 1.0, places=4
+        )
+        self.assertAlmostEqual(rep_scale1["subslot_offset_scale"], 1.0, places=4)
+
+        # CLI main() parses --subslot_offset_scale and writes report JSON on CPU.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json = pathlib.Path(tmp) / "raw_onset.json"
+            with (
+                mock.patch.object(
+                    eval_raw_audio_onset.itgpt_trainers,
+                    "load_placement_model",
+                    return_value=mdl_on,
+                ),
+                mock.patch.object(
+                    eval_raw_audio_onset,
+                    "_load_song_groups",
+                    return_value=[song],
+                ),
+                mock.patch.object(
+                    beat_tracking,
+                    "_load_or_extract_mert_for_audio",
+                    return_value=fake_mert,
+                ),
+            ):
+                rc = eval_raw_audio_onset.main(
+                    [
+                        "--training_index_path",
+                        "dummy.json",
+                        "--model_path",
+                        "dummy.pt",
+                        "--modes",
+                        "oracle",
+                        "--device",
+                        "cpu",
+                        "--subslot_offset_scale",
+                        "1.0",
+                        "--output",
+                        str(out_json),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            import json
+
+            saved = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertAlmostEqual(
+                saved["modes"]["oracle"]["ev_f1_20ms"], 1.0, places=4
+            )
+            self.assertAlmostEqual(saved["subslot_offset_scale"], 1.0, places=4)
 
 
 if __name__ == "__main__":

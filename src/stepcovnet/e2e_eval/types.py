@@ -91,6 +91,9 @@ class E2eDecodingConfig:
         beat_tracker: Beat tracker backend (``"auto"``, ``"beat_this"``, ``"librosa"``).
         snap_beats: Align estimated beats to audio attack transients.
         threshold: Stage-1 slot occupancy probability threshold.
+        subslot_offset_scale: Optional scale applied to bounded ``[-0.5, +0.5]``
+            Stage-1 ``subslot_offset`` predictions during onset decoding
+            (``0.0`` disables and preserves exact baseline).
         use_mert_cache: Reuse SHA-256 cached audio feature arrays.
         selection_greedy: Use greedy argmax decoding for Stage-2 selection.
         selection_temperature: Softmax temperature for stochastic Stage-2 sampling.
@@ -136,6 +139,7 @@ class E2eDecodingConfig:
     beat_tracker: str = beat_tracking.TRACKER_AUTO
     snap_beats: bool = True
     threshold: float = 0.5
+    subslot_offset_scale: float = 0.0
     use_mert_cache: bool = True
     selection_greedy: bool = False
     selection_temperature: float = 1.0

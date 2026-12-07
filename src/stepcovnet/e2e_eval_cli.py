@@ -166,6 +166,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stage-1 onset probability threshold (default: 0.5).",
     )
     parser.add_argument(
+        "--subslot_offset_scale",
+        type=float,
+        default=0.0,
+        help=(
+            "Scale for Stage-1 subslot_offset timing refinement in [0, +inf) "
+            "(default: 0.0, disabled)."
+        ),
+    )
+    parser.add_argument(
         "--device",
         type=str,
         default="auto",
@@ -378,6 +387,7 @@ def compute_onset_fingerprint(
     threshold: float,
     beat_tracker: str,
     snap_beats: bool,
+    subslot_offset_scale: float = 0.0,
 ) -> str:
     """Build a stable cache fingerprint for Stage-1 onset model + grid config."""
     resolved = []
@@ -389,13 +399,16 @@ def compute_onset_fingerprint(
             else "missing"
         )
         resolved.append(f"{path.as_posix()}@{stat_tag}")
-    payload = {
+    payload: dict[str, Any] = {
         "onset_paths": resolved,
         "onset_weights": [float(w) for w in onset_weights] if onset_weights else [],
         "threshold": float(threshold),
         "beat_tracker": str(beat_tracker),
         "snap_beats": bool(snap_beats),
     }
+    scale = float(subslot_offset_scale)
+    if scale != 0.0:
+        payload["subslot_offset_scale"] = scale
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
@@ -409,7 +422,9 @@ def _validate_decoding_knobs(
     slot_gate: float,
     slot_gate_width: float,
     rate_control_bands: str,
+    subslot_offset_scale: float = 0.0,
 ) -> None:
+    beat_tracking.validate_subslot_offset_scale(subslot_offset_scale)
     alpha_f = float(alpha)
     if not math.isfinite(alpha_f) or alpha_f < 0.0:
         raise ValueError(
@@ -460,6 +475,7 @@ def validate_cli_args(
                 )
             ),
             rate_control_bands=str(getattr(args, "selection_rate_control_bands", "v4")),
+            subslot_offset_scale=float(getattr(args, "subslot_offset_scale", 0.0)),
         )
     except ValueError as exc:
         parser.error(str(exc))
@@ -561,6 +577,7 @@ def load_sweep_configs(
             slot_gate=cfg.selection_s1_slot_prob_gate,
             slot_gate_width=cfg.selection_s1_slot_prob_gate_width,
             rate_control_bands=cfg.selection_rate_control_bands,
+            subslot_offset_scale=cfg.subslot_offset_scale,
         )
         configs.append(cfg)
     return configs

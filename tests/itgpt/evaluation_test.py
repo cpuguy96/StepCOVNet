@@ -420,6 +420,80 @@ class ItgptEvaluationTest(unittest.TestCase):
         self.assertIsNotNone(he)
         self.assertFalse(np.allclose(preds[0], preds[1], atol=1e-4))
 
+    def test_predict_charts_subslot_offset_out_aux_and_parity(self):
+        chart = _mert_grounding_chart(n_beats=8)
+        feat_dim = int(chart.beat_audio.shape[-1])
+        m_no = arch_families.build_arch_model(
+            "conformer",
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            cnn_hidden=4,
+            dropout_rate=0.0,
+            cond_dim=8,
+            d_skip=8,
+            audio_feature_type="mert",
+            feature_dim=feat_dim,
+            hold_event_head=True,
+            subslot_offset_head=False,
+        ).eval()
+        m_yes = arch_families.build_arch_model(
+            "conformer",
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            cnn_hidden=4,
+            dropout_rate=0.0,
+            cond_dim=8,
+            d_skip=8,
+            audio_feature_type="mert",
+            feature_dim=feat_dim,
+            hold_event_head=True,
+            subslot_offset_head=True,
+        ).eval()
+        m_yes.load_state_dict(m_no.state_dict(), strict=False)
+        assert m_yes.offset_head is not None and m_yes.offset_head.bias is not None
+        with torch.no_grad():
+            m_yes.offset_head.bias.fill_(0.8)  # 0.5 * tanh(0.8) > 0
+
+        self.assertFalse(evaluation.supports_subslot_offset(m_no))
+        self.assertTrue(evaluation.supports_subslot_offset(m_yes))
+        self.assertFalse(evaluation.supports_subslot_offset(_ConstPredictor(0.5)))
+
+        aux_no: dict[str, list[np.ndarray]] = {}
+        preds_no, hs_no, he_no = evaluation.predict_charts_slots_and_holds(
+            m_no,
+            [chart],
+            max_beats=constants.CHUNK_ALIGN,
+            include_hold_probs=True,
+            out_aux=aux_no,
+        )
+        self.assertNotIn("subslot_offset", aux_no)
+
+        aux_yes: dict[str, list[np.ndarray]] = {}
+        with mock.patch.object(
+            m_yes, "forward_with_aux", wraps=m_yes.forward_with_aux
+        ) as spy_aux:
+            preds_yes, hs_yes, he_yes = evaluation.predict_charts_slots_and_holds(
+                m_yes,
+                [chart],
+                max_beats=constants.CHUNK_ALIGN,
+                include_hold_probs=True,
+                out_aux=aux_yes,
+            )
+            self.assertEqual(spy_aux.call_count, 1)
+        np.testing.assert_allclose(preds_yes[0], preds_no[0], atol=1e-6)
+        assert hs_no is not None and hs_yes is not None
+        assert he_no is not None and he_yes is not None
+        np.testing.assert_allclose(hs_yes[0], hs_no[0], atol=1e-6)
+        np.testing.assert_allclose(he_yes[0], he_no[0], atol=1e-6)
+        self.assertIn("subslot_offset", aux_yes)
+        off_arr = aux_yes["subslot_offset"][0]
+        self.assertEqual(off_arr.shape, (chart.n_beats, constants.N_SLOTS))
+        expected_val = float(0.5 * np.tanh(0.8))
+        np.testing.assert_allclose(off_arr, expected_val, atol=1e-5)
+        self.assertLessEqual(float(np.abs(off_arr).max()), 0.5 + 1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

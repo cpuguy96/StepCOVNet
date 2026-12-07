@@ -43,6 +43,7 @@ predict_charts_slots_and_holds = predict.predict_charts_slots_and_holds
 prepare_eval_tensor_inputs = predict.prepare_eval_tensor_inputs
 resolve_self_cond_args = predict.resolve_self_cond_args
 supports_draft_probs = predict.supports_draft_probs
+supports_subslot_offset = predict.supports_subslot_offset
 
 evaluate_hold_event_slots = slot48.evaluate_hold_event_slots
 evaluate_slot48 = slot48.evaluate_slot48
@@ -121,5 +122,6 @@ __all__ = [
     "slice_metrics_dict",
     "subdivision_slot_map",
     "supports_draft_probs",
+    "supports_subslot_offset",
     "validate_eval_charts",
 ]

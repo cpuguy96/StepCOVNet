@@ -144,6 +144,88 @@ class OnsetModelsTest(unittest.TestCase):
         np.testing.assert_allclose(packed[..., :24], 3.0)
         np.testing.assert_allclose(packed[..., 24:], 4.0)
 
+    def test_decode_subslot_offsets_bounded_clamping_and_zero_scale(self) -> None:
+        grid = beat_grid.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        probs = np.zeros((3, 48), dtype=np.float32)
+        probs[0, 12] = 0.9
+        probs[1, 24] = 0.8
+        probs[2, 36] = 0.7
+
+        base_times = onset_models.decode_itgpt_slots_to_times(
+            probs, grid, threshold=0.5, use_slot_centers=False
+        )
+        offsets = np.zeros((3, 48), dtype=np.float32)
+        offsets[0, 12] = 0.25  # +0.25 slot
+        offsets[1, 24] = -2.0  # clamped to -0.5 slot
+        offsets[2, 36] = np.nan  # non-finite falls back to 0.0
+
+        # scale=0.0 preserves exact baseline even when subslot_offsets is provided.
+        zero_scale_times = onset_models.decode_itgpt_slots_to_times(
+            probs,
+            grid,
+            threshold=0.5,
+            use_slot_centers=False,
+            subslot_offsets=offsets,
+            subslot_offset_scale=0.0,
+        )
+        np.testing.assert_array_equal(zero_scale_times, base_times)
+
+        shifted_times = onset_models.decode_itgpt_slots_to_times(
+            probs,
+            grid,
+            threshold=0.5,
+            use_slot_centers=False,
+            subslot_offsets=offsets,
+            subslot_offset_scale=1.0,
+        )
+        beat_dur = 0.5
+        expected = np.array(
+            [
+                0.0 + (12.0 + 0.25) * beat_dur / 48.0,
+                0.5 + (24.0 - 0.5) * beat_dur / 48.0,
+                1.0 + 36.0 * beat_dur / 48.0,
+            ],
+            dtype=np.float64,
+        )
+        np.testing.assert_allclose(shifted_times, expected, atol=1e-7)
+
+        with self.assertRaises(ValueError):
+            onset_models.decode_itgpt_slots_to_times(
+                probs,
+                grid,
+                subslot_offsets=offsets,
+                subslot_offset_scale=-0.1,
+            )
+        with self.assertRaises(ValueError):
+            onset_models.decode_itgpt_slots_to_times(
+                probs,
+                grid,
+                subslot_offsets=np.zeros((2, 48), dtype=np.float32),
+                subslot_offset_scale=1.0,
+            )
+
+        class _OffsetMod(torch.nn.Module):
+            def __init__(self, enabled: bool) -> None:
+                super().__init__()
+                self.subslot_offset_head = enabled
+
+        m_off = _OffsetMod(False)
+        m_on = _OffsetMod(True)
+        self.assertFalse(onset_models.onset_model_supports_subslot_offset(m_off))
+        self.assertTrue(onset_models.onset_model_supports_subslot_offset(m_on))
+        self.assertFalse(
+            onset_models.onset_model_supports_subslot_offset(unittest.mock.Mock())
+        )
+        ens = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_off, m_on), weights=(0.5, 0.5)
+        )
+        self.assertTrue(onset_models.onset_model_supports_subslot_offset(ens))
+
 
 if __name__ == "__main__":
     unittest.main()

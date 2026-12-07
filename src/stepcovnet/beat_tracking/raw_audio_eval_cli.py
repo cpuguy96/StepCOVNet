@@ -132,6 +132,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--subslot_offset_scale",
+        type=float,
+        default=0.0,
+        help=(
+            "Scale for Stage-1 subslot_offset timing refinement in [0, +inf) "
+            "(default: 0.0, disabled)."
+        ),
+    )
+    parser.add_argument(
         "--device",
         default="auto",
         help="Compute device ('auto', 'cuda', 'mps', 'cpu').",
@@ -320,6 +329,7 @@ def evaluate_raw_audio_modes(
     threshold: float = 0.5,
     allowed_slots: frozenset[int] | None = beat_tracking.SLOTS_16TH_24TH,
     device: Any = "cpu",
+    subslot_offset_scale: float = 0.0,
 ) -> dict[str, Any]:
     """Run end-to-end onset placement evaluation across beat-tracking modes.
 
@@ -330,11 +340,15 @@ def evaluate_raw_audio_modes(
         threshold: Slot probability threshold.
         allowed_slots: Optional allowed 48-slot beat subdivisions.
         device: Target compute device.
+        subslot_offset_scale: Optional scale applied to bounded ``[-0.5, +0.5]``
+            model ``subslot_offset`` predictions during timestamp decoding
+            (``0.0`` disables and preserves exact baseline).
 
     Returns:
         Structured report dict with per-mode aggregate metrics and per-song
         breakdowns.
     """
+    scale = beat_tracking.validate_subslot_offset_scale(subslot_offset_scale)
     target_device = runtime.resolve_device(device)
     n_frames = int(getattr(model, "n_frames_per_beat", 24))
     max_beats = int(getattr(model, "max_beats", 1024))
@@ -435,6 +449,7 @@ def evaluate_raw_audio_modes(
                     fallback_top_k=False,
                     allowed_slots=allowed_slots,
                     beat_transient=beat_transient,
+                    subslot_offset_scale=scale,
                 )
                 c20 = peak_pick.match_onsets(
                     pred_times, chart.gt_times_sec, tolerance_sec=0.020
@@ -492,6 +507,7 @@ def evaluate_raw_audio_modes(
         "n_songs": len(song_groups),
         "n_charts": sum(len(s.charts) for s in song_groups),
         "threshold": float(threshold),
+        "subslot_offset_scale": scale,
         "modes": mode_reports,
     }
 
@@ -563,6 +579,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         threshold=args.threshold,
         allowed_slots=allowed,
         device=device,
+        subslot_offset_scale=float(args.subslot_offset_scale),
     )
     _print_summary(report)
     if args.output:

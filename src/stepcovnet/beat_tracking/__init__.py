@@ -74,10 +74,12 @@ from stepcovnet.beat_tracking.onset_models import (
     needs_spectral48_transient,
     normalize_onset_weights,
     onset_model_supports_hold_probs,
+    onset_model_supports_subslot_offset,
     prepare_beat_mert_for_onset_model,
     prepare_beat_ssl_for_onset_model,
     resolve_member_mert_suffix,
     single_needs_spectral48_transient,
+    validate_subslot_offset_scale,
 )
 from stepcovnet.beat_tracking.regularize import (
     beat_this_available,
@@ -181,6 +183,8 @@ __all__ = [
     "is_itgpt_checkpoint",
     "OnsetEnsembleModelWrapper",
     "onset_model_supports_hold_probs",
+    "onset_model_supports_subslot_offset",
+    "validate_subslot_offset_scale",
     "normalize_onset_weights",
     "load_onset_model_auto",
     "load_onset_models_auto",
