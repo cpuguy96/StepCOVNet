@@ -91,7 +91,7 @@
     "ema_momentum": 0.992,
     "seed": 123,
     "mixed_precision": true,
-    "jit_compile": true,
+    "jit_compile": false,
     "eval_slot_f1_every": 2,
     "early_stopping_patience": 8,
     "backup_every_epochs": 2,
