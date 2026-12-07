@@ -17,7 +17,7 @@ Keep 1:1 hardware lanes (`lane-l4`, `lane-t4`, `lane-tpu`, `lane-local`, `lane-a
 - **`analyst` (read-only / CPU):** Error buckets, worst songs, quantified headroom (`score_stage1_run.py`, E2E reports).
 - **`researcher` (read-only / `search_web` + 30s CPU checks):** External-literature accuracy & silicon-performance moonshots — never invent Tier-C moonshots unilaterally while `researcher` is idle.
 - **`coder` / `coder-perf` (`workspace:"share"`):** Wave `N+1` Tier-C features/tests and proactive RSI/roofline hardware-ceiling speedups even when static checks print `Perf PASS`, with non-overlapping module leases.
-- **`perf-watch` (`workspace:"inherit"`, read-only):** Silent when healthy; alerts `@coordinator` only on Ep 2–3 / live anomalies (prefer in-launcher checks and retire if `avg_ctx > 100K`).
+- **`perf-watch` (`workspace:"inherit"`, read-only):** Hybrid trigger — schedules a self-triggering 30-min cron (`*/30 * * * *`, `MaxIterations` covering campaign budget) for `audit_swarm_burn.py` + active Colab roofline checks AND wakes on event-driven `@perf-watch` Ep-3 mentions from `lane-*`. Silent when healthy (posts `@coordinator` only on `[WARN]`/`[BLOCK]` or `>150K` ctx rotation flags; retire/rotate `perf-watch` itself if `avg_ctx > 100K`).
 
 ## Token-burn, context rotation & model tiering
 

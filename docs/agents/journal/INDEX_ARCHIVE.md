@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **108** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **109** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261205-12](2026-12-05/JRN-20261205-12.md) | 2026-12-05 22:17:37 | mistake | Enforce atomic sliced commits in `git-and-ci` rule instead of bundling unrelated work |
 | [JRN-20261205-11](2026-12-05/JRN-20261205-11.md) | 2026-12-05 21:59:39 | mistake | Ban hardcoded `EXP`/`NOTE`/`JRN` IDs in rules & skills (enforced in CI) |
 | [JRN-20261205-10](2026-12-05/JRN-20261205-10.md) | 2026-12-05 18:30:04 | convention | Replace static-threshold complacency with dynamic performance ratchet |
 | [JRN-20261205-09](2026-12-05/JRN-20261205-09.md) | 2026-12-05 18:07:40 | mistake | Enforce CI context-budget caps, tighten `continuous-rsi.md`, and split coordinator/worker playbooks |
