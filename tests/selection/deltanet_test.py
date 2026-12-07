@@ -353,3 +353,94 @@ def test_deltanet_forward_step_matches_full_and_static_in_place(seq_len: int) ->
     with torch.no_grad():
         y_zero, _ = layer.forward_step(torch.zeros((1, 1, d_model)), zero_state)
     assert float(y_zero.abs().max().item()) == 0.0
+
+
+def test_deltanet_fused_qkv_state_dict_compat_and_eval_cache_invalidation() -> None:
+    """Fused QKV keeps legacy state_dict keys and invalidates eval cache on train()."""
+    torch.manual_seed(77)
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
+    expected_keys = {
+        "q_proj.weight",
+        "k_proj.weight",
+        "v_proj.weight",
+        "a_proj.weight",
+        "a_proj.bias",
+        "b_proj.weight",
+        "b_proj.bias",
+        "out_gate.weight",
+        "group_norm.scale",
+        "out_proj.weight",
+    }
+    assert set(layer.state_dict().keys()) == expected_keys
+
+    x = torch.randn((2, 32, 32))
+    layer.eval()
+    with torch.no_grad():
+        y_eval_1 = layer(x)
+        assert layer._eval_qkv_w is not None
+        y_eval_2 = layer(x)
+    assert torch.equal(y_eval_1, y_eval_2)
+
+    layer.train(True)
+    assert layer._eval_qkv_w is None
+    with torch.no_grad():
+        layer.q_proj.weight.add_(0.25)
+    layer.eval()
+    with torch.no_grad():
+        y_eval_updated = layer(x)
+    assert (y_eval_updated - y_eval_1).abs().max().item() > 1e-2
+
+
+def test_deltanet_scan_bf16_and_xla_fallback_parity() -> None:
+    """Scan matches recurrent ref in fp32 (<1e-4) and bf16 (<5e-3) + XLA path."""
+    torch.manual_seed(88)
+    b, h, seq_len, d_h = 2, 2, 128, 16
+    q = torch.randn((b, h, seq_len, d_h), requires_grad=True)
+    k_raw = torch.randn((b, h, seq_len, d_h))
+    k = (k_raw / k_raw.norm(dim=-1, keepdim=True)).detach().requires_grad_(True)
+    v = (torch.randn((b, h, seq_len, d_h)) * 0.1).detach().requires_grad_(True)
+    log_a = torch.full((b, h, seq_len), -0.08, requires_grad=True)
+    beta = torch.full((b, h, seq_len), 0.6, requires_grad=True)
+
+    out_ref = deltanet.gated_deltanet_recurrent_ref(q, k, v, log_a, beta)
+    out_fp32 = deltanet._chunked_wy_deltanet_scan(q, k, v, log_a, beta, chunk_size=32)
+    assert (out_fp32 - out_ref).abs().max().item() < 1e-4
+
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        out_bf16 = deltanet._chunked_wy_deltanet_scan(
+            q, k, v, log_a, beta, chunk_size=32
+        )
+    assert (out_bf16 - out_ref).abs().max().item() < 5e-3
+
+    w = torch.randn_like(out_ref) / (out_ref.numel() ** 0.5)
+    g_bf16 = torch.autograd.grad((out_bf16 * w).sum(), [q, k, v, log_a, beta])
+    g_ref = torch.autograd.grad((out_ref * w).sum(), [q, k, v, log_a, beta])
+    for gb, gr in zip(g_bf16, g_ref, strict=True):
+        assert torch.isfinite(gb).all()
+        assert (gb - gr).abs().max().item() < 5e-3
+
+    # Check _resolve_tc_dtype directly across autocast and tensor dtypes.
+    assert deltanet._resolve_tc_dtype(q, v) == ("cpu", torch.float32)
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        assert deltanet._resolve_tc_dtype(q, v) == ("cpu", torch.bfloat16)
+    assert deltanet._resolve_tc_dtype(q, v.to(torch.float16)) == ("cpu", torch.float16)
+    assert deltanet._resolve_tc_dtype(q.to(torch.bfloat16), v) == (
+        "cpu",
+        torch.bfloat16,
+    )
+
+    # Verify XLA fallback path (_block_unitriangular_inv) matches solve_triangular.
+    orig_resolve = deltanet._resolve_tc_dtype
+    try:
+        deltanet._resolve_tc_dtype = lambda _q, _v: ("xla", torch.bfloat16)
+        out_xla = deltanet._chunked_wy_deltanet_scan(
+            q.detach(),
+            k.detach(),
+            v.detach(),
+            log_a.detach(),
+            beta.detach(),
+            chunk_size=32,
+        )
+    finally:
+        deltanet._resolve_tc_dtype = orig_resolve
+    assert (out_xla - out_bf16.detach()).abs().max().item() < 1e-4
