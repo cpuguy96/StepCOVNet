@@ -208,7 +208,14 @@ def fill_valid_action_mask(
     is_last_step: bool = False,
     allow_empty: bool = False,
 ) -> None:
-    """Copy the ``(256,)`` StepMania validity mask into ``out_row`` in-place."""
+    """Copy the ``(256,)`` StepMania validity mask into ``out_row`` in-place.
+
+    Args:
+        out_row: Destination boolean array of shape ``(256,)``.
+        holding: Length-4 active hold indicator array before the step.
+        is_last_step: Whether this step is the final chart step (forbids hold starts).
+        allow_empty: Whether the empty class (``0``) is permitted.
+    """
     hold_bits = (
         (1 if float(holding[0]) > 0.5 else 0)
         | (2 if float(holding[1]) > 0.5 else 0)

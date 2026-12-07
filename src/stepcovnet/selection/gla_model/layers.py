@@ -65,9 +65,18 @@ class K4EquivariantLinear(nn.Module):
     def _resolve_linear_params(
         self, dtype: torch.dtype
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Materialize transposed equivariant weight and expanded bias for ``dtype``.
+
+        Args:
+            dtype: Target parameter dtype matching the incoming activations.
+
+        Returns:
+            Tuple ``(w_t, bias_flat)`` ready for ``torch.nn.functional.linear``.
+        """
         w_ver = int(self.weight._version)
         b_ver = int(self.bias._version) if self.bias is not None else -1
-        key = (dtype, self.weight.device, w_ver, b_ver)
+        b_dtype = self.bias.dtype if self.bias is not None else None
+        key = (dtype, self.weight.dtype, b_dtype, self.weight.device, w_ver, b_ver)
         can_cache = (
             not self.training
             and not torch.is_grad_enabled()
@@ -102,12 +111,17 @@ class K4EquivariantLinear(nn.Module):
         """Apply exact K4-equivariant linear transformation to ``(..., 4, in_c)``."""
         orig_shape = x.shape[:-2]
         x_flat = x.reshape(*orig_shape, 4 * self.in_channels)
+        b_dtype = self.bias.dtype if self.bias is not None else None
         if (
             not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
             and self._eval_cache_val is not None
             and self._eval_cache_key
             == (
                 x.dtype,
+                self.weight.dtype,
+                b_dtype,
                 self.weight.device,
                 int(self.weight._version),
                 int(self.bias._version) if self.bias is not None else -1,
@@ -202,19 +216,31 @@ class K4EquivariantHead(nn.Module):
     def _resolve_head_params(
         self, dtype: torch.dtype
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Materialize 256-class orbit-tied weight matrix and bias for ``dtype``.
+
+        Args:
+            dtype: Target parameter dtype matching projected hidden states.
+
+        Returns:
+            Tuple ``(w_flat, b_cls)`` ready for ``torch.nn.functional.linear``.
+        """
         w_ver = int(self.orbit_weight._version)
         b_ver = int(self.orbit_bias._version) if self.orbit_bias is not None else -1
-        key = (dtype, self.orbit_weight.device, w_ver, b_ver)
+        b_dtype = self.orbit_bias.dtype if self.orbit_bias is not None else None
+        key = (
+            dtype,
+            self.orbit_weight.dtype,
+            b_dtype,
+            self.orbit_weight.device,
+            w_ver,
+            b_ver,
+        )
         can_cache = (
             not self.training
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
         )
-        if (
-            can_cache
-            and self._eval_head_key == key
-            and self._eval_head_val is not None
-        ):
+        if can_cache and self._eval_head_key == key and self._eval_head_val is not None:
             return self._eval_head_val
         w_gathered = self.orbit_weight[self.cls_to_orbit]  # (256, 4, D_g)
         w_cls = torch.bmm(self.stab_mix.to(w_gathered.dtype), w_gathered)
@@ -248,12 +274,17 @@ class K4EquivariantHead(nn.Module):
                 f"got {tuple(x.shape)}"
             )
 
+        b_dtype = self.orbit_bias.dtype if self.orbit_bias is not None else None
         if (
             not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
             and self._eval_head_val is not None
             and self._eval_head_key
             == (
                 z_flat.dtype,
+                self.orbit_weight.dtype,
+                b_dtype,
                 self.orbit_weight.device,
                 int(self.orbit_weight._version),
                 int(self.orbit_bias._version) if self.orbit_bias is not None else -1,
@@ -353,17 +384,16 @@ class ChunkedGatedLinearAttention(nn.Module):
         b, seq_len, _ = x.shape
         qkv_key = (
             x.dtype,
+            self.q_proj.weight.dtype,
+            self.k_proj.weight.dtype,
+            self.v_proj.weight.dtype,
             self.q_proj.weight.device,
             int(self.q_proj.weight._version),
             int(self.k_proj.weight._version),
             int(self.v_proj.weight._version),
         )
         can_cache = not self.training and not torch.is_grad_enabled()
-        if (
-            can_cache
-            and self._eval_qkv_w is not None
-            and self._eval_qkv_key == qkv_key
-        ):
+        if can_cache and self._eval_qkv_w is not None and self._eval_qkv_key == qkv_key:
             qkv_w = self._eval_qkv_w
         else:
             qkv_w = torch.cat(

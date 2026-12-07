@@ -94,6 +94,34 @@ class SelectionGlaLayersTest(unittest.TestCase):
         self.assertEqual(yf.shape, x.shape)
         self.assertEqual(yb.shape, x.shape)
 
+    def test_eval_cache_grad_and_dtype_conversion(self) -> None:
+        """Eval parameter cache skips grad-enabled passes and tracks weight dtype."""
+        lin = layers.K4EquivariantLinear(4, 4).eval()
+        head = layers.K4EquivariantHead(4).eval()
+        x = torch.randn(2, 3, 4, 4)
+
+        with torch.no_grad():
+            _ = head(lin(x))
+        self.assertIsNotNone(lin._eval_cache_val)
+        self.assertIsNotNone(head._eval_head_val)
+
+        # Eval mode with autograd enabled must not reuse cached detached tensors.
+        for _ in range(2):
+            lin.zero_grad(set_to_none=True)
+            head.zero_grad(set_to_none=True)
+            out = head(lin(x))
+            out.sum().backward()
+            self.assertIsNotNone(lin.weight.grad)
+            self.assertIsNotNone(head.orbit_weight.grad)
+
+        # Weight dtype cast in eval() must invalidate/miss fp32 cache cleanly.
+        lin.half()
+        head.half()
+        with torch.no_grad():
+            y_half = head(lin(x.half()))
+        self.assertEqual(y_half.dtype, torch.float32)
+        self.assertTrue(torch.isfinite(y_half).all())
+
 
 if __name__ == "__main__":
     unittest.main()

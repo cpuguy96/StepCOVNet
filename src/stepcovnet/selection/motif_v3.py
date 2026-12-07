@@ -444,6 +444,10 @@ def motif_v3_candidates_for_step(
         include_prev_cont: Append top-2 ``j_{t-1} + 1`` continuation rows.
         include_rhythm_context: Append 4 causal copy-trap gating cues (55 -> 59 dims).
         beats: Optional step beat positions for exact ``same_bar_phase``.
+        consec_du: Optional consecutive D/U alternation counts aligned with ``past_arrow_codes``.
+        out_feats: Optional preallocated ``(K_tot, D_cand)`` float32 buffer filled in-place.
+        out_targets: Optional preallocated ``(K_tot, 4)`` int64 buffer filled in-place.
+        out_valid: Optional preallocated ``(K_tot,)`` bool buffer filled in-place.
 
     Returns:
         Tuple ``(cand_feats, cand_targets, cand_valid)`` with shapes

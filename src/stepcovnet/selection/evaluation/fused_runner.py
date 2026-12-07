@@ -395,7 +395,11 @@ class FusedEnsembleStepRunner:
         return self.ens_logits_out
 
     def read_ens_logits_numpy(self) -> np.ndarray:
-        """Copy ``ens_logits_out`` into a reusable pinned CPU buffer and return its NumPy view."""
+        """Copy ``ens_logits_out`` into a reusable pinned CPU buffer and return its NumPy view.
+
+        Returns:
+            Float32 NumPy view of shape ``(batch_size, 256)`` backed by pinned host memory.
+        """
         host_t, host_np = self._host_ens_logits
         host_t.copy_(self.ens_logits_out)
         return host_np

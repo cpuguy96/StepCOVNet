@@ -54,6 +54,12 @@ for _arr in _BASE_CROSSED_LUT:
 
 
 def _build_single_press_code_entries() -> tuple[tuple[int, int, int], ...]:
+    """Precompute ``(code_i, panel, not_rel_mask)`` tuples for single-panel presses.
+
+    Returns:
+        Tuple of ``(code_i, panel, not_rel_mask)`` for all single-panel arrow codes,
+        where ``not_rel_mask`` has bit ``p`` set when panel ``p`` is not released.
+    """
     entries: list[tuple[int, int, int]] = []
     digits = constants.ARROW_TO_DIGITS
     for code_i in _SINGLE_PRESS_CODES:
@@ -319,7 +325,18 @@ def _compute_crossed_bitmasks(
     step_beat: float | None,
     step_time_sec: float | None,
 ) -> tuple[int, int, int]:
-    """Compute 4-bit crossed masks for ``(base, pin_L->R, pin_R->L)`` over panels."""
+    """Compute 4-bit crossed masks for ``(base, pin_L->R, pin_R->L)`` over panels.
+
+    Args:
+        foot_state: Current foot stance and held-panel ownership state.
+        step_beat: Beat position of the candidate step, or ``None``.
+        step_time_sec: Timestamp in seconds of the candidate step, or ``None``.
+
+    Returns:
+        Tuple ``(base_4, pinl_4, pinr_4)`` of 4-bit panel masks indicating whether a
+        single press on panel ``p`` produces a crossed stance under default release
+        ordering or when ``L``/``R`` is pinned on an unrelated held panel.
+    """
     fl = foot_state.foot_l_panel
     fr = foot_state.foot_r_panel
     last_foot = foot_state.last_foot

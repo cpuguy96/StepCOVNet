@@ -98,7 +98,20 @@ def static_kv_step_attention(
     dropout_p: float,
     training: bool,
 ) -> torch.Tensor:
-    """Update circular static KV buffers and compute single-step causal attention."""
+    """Update circular static KV buffers and compute single-step causal attention.
+
+    Args:
+        q: Query tensor ``(B, H, S, D)`` (with ``S == 1`` in single-step decode).
+        k_new: New key tensor ``(B, H, 1, D)`` for ``pos_idx``.
+        v_new: New value tensor ``(B, H, 1, D)`` for ``pos_idx``.
+        kv_cache: Circular static cache dict containing ``k``, ``v``, and ``step_of_slot``.
+        pos_idx: Current sequence step index (int or scalar CUDA tensor).
+        dropout_p: Attention dropout probability when ``training`` is True.
+        training: Whether the calling module is in training mode.
+
+    Returns:
+        Attention output tensor ``(B, H, S, D)``.
+    """
     k_buf = kv_cache["k"]
     v_buf = kv_cache["v"]
     step_of_slot = kv_cache["step_of_slot"]
