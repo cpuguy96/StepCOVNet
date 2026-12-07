@@ -476,7 +476,7 @@ def resolve_member_secondary_mert_suffix(model: Any) -> str:
         Resolved secondary cache filename suffix (empty for single-SSL).
     """
     raw = getattr(model, "secondary_mert_cache_suffix", "")
-    return str(raw).strip() if raw is not None else ""
+    return raw.strip() if isinstance(raw, str) else ""
 
 
 def resolve_member_ssl_cache_key(model: Any, default_suffix: str) -> str:
@@ -489,13 +489,12 @@ def resolve_member_ssl_cache_key(model: Any, default_suffix: str) -> str:
 def _resolve_member_preserve_primary_layers(model: Any) -> bool:
     """Return whether ``model`` expects packed 4D-primary + 3D-secondary SSL."""
     base = getattr(model, "_orig_mod", model)
-    return bool(
-        getattr(
-            model,
-            "preserve_primary_layers",
-            getattr(base, "preserve_primary_layers", False),
-        )
+    raw = getattr(
+        model,
+        "preserve_primary_layers",
+        getattr(base, "preserve_primary_layers", False),
     )
+    return bool(raw) if isinstance(raw, (bool, int, np.bool_)) else False
 
 
 def prepare_beat_ssl_for_onset_model(

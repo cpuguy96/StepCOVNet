@@ -644,7 +644,7 @@ class DualSslAnd48fTest(unittest.TestCase):
         self.assertEqual(exp.dataset.secondary_mert_cache_suffix, ".muq.npy")
         self.assertEqual(exp.dataset.transient_cache_suffix, ".spectral48.npy")
         self.assertEqual(exp.model.model_arch, "conformer")
-        self.assertFalse(exp.run.jit_compile)
+        self.assertTrue(exp.run.jit_compile)
         self.assertAlmostEqual(exp.run.subdiv_32nd_pos_weight, 2.0)
         self.assertIn("stage1_kd_teacher_v5", exp.run.kd_teacher_probs_path)
 
