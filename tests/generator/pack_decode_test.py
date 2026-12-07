@@ -101,6 +101,7 @@ class PackDecodeTest(unittest.TestCase):
                 s1_hold_start_probs=[np.array([0.85, 0.15], dtype=np.float32)],
                 selection_s1_hold_prior_alpha=1.25,
                 selection_s1_hold_prior_center=0.30,
+                selection_note_kind_temperature=0.55,
             )
         charts_arg = captured["charts"]
         assert isinstance(charts_arg, list) and len(charts_arg) == 1
@@ -111,3 +112,4 @@ class PackDecodeTest(unittest.TestCase):
         assert isinstance(kw_arg, dict)
         self.assertAlmostEqual(float(kw_arg["s1_hold_prior_alpha"]), 1.25)
         self.assertAlmostEqual(float(kw_arg["s1_hold_prior_center"]), 0.30)
+        self.assertAlmostEqual(float(kw_arg["note_kind_temperature"]), 0.55)

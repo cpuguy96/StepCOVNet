@@ -141,6 +141,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         use_mert_cache=bool(args.mert_cache),
         selection_greedy=bool(args.selection_greedy),
         selection_temperature=float(args.selection_temperature),
+        selection_note_kind_temperature=float(args.selection_note_kind_temperature),
         selection_top_p=float(args.selection_top_p),
         selection_kind_preserving_top_p=bool(args.selection_kind_preserving_top_p),
         selection_hold_bias=float(args.selection_hold_bias),

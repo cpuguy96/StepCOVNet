@@ -523,3 +523,90 @@ def test_evaluate_e2e_pipeline_3mode_and_stage1_cache() -> None:
             assert report2["cache_stats"]["hits"] == 5
             assert report2["cache_stats"]["misses"] == 0
             assert report2["perf_profile"]["cache_hit_pct"] == pytest.approx(100.0)
+
+
+def test_selection_note_kind_temperature_plumbing_in_e2e_cli_and_sweep() -> None:
+    from stepcovnet import e2e_eval_cli
+
+    parser = e2e_eval_cli.build_parser()
+    defaults = parser.parse_args(["--training_index_paths", "idx.json"])
+    assert defaults.selection_note_kind_temperature == pytest.approx(1.0)
+    custom = parser.parse_args(
+        [
+            "--training_index_paths",
+            "idx.json",
+            "--selection_note_kind_temperature",
+            "0.55",
+        ]
+    )
+    assert custom.selection_note_kind_temperature == pytest.approx(0.55)
+    e2e_eval_cli.validate_cli_args(parser, custom)
+
+    with pytest.raises(SystemExit):
+        bad = parser.parse_args(
+            [
+                "--training_index_paths",
+                "idx.json",
+                "--selection_note_kind_temperature",
+                "-0.1",
+            ]
+        )
+        e2e_eval_cli.validate_cli_args(parser, bad)
+
+    cfg = e2e_eval.E2eDecodingConfig(selection_note_kind_temperature=0.5)
+    assert cfg.selection_note_kind_temperature == pytest.approx(0.5)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        idx = _write_temp_manifest(
+            root,
+            manifest_name="idx.json",
+            songs=[
+                (
+                    "pack_a",
+                    "song_alpha",
+                    [("challenge", 10, [0.5, 1.0], ["1000", "0100"])],
+                )
+            ],
+        )
+        groups = e2e_eval.load_e2e_song_groups([idx], split="val")
+        arrow_model = _tiny_arrow_wrapper()
+        captured_kwargs: dict[str, object] = {}
+
+        def _fake_decode_pack(
+            chart_specs: list[tuple[np.ndarray, str, int, float]],
+            **kwargs: object,
+        ) -> list[tuple[np.ndarray, np.ndarray]]:
+            captured_kwargs.update(kwargs)
+            return [
+                (
+                    np.asarray(onsets, dtype=np.float64),
+                    np.array([64, 16], dtype=np.int64),
+                )
+                for onsets, *_ in chart_specs
+            ]
+
+        with mock.patch.object(
+            generator,
+            "decode_pack_arrows_for_onsets",
+            side_effect=_fake_decode_pack,
+            autospec=True,
+        ):
+            reports = e2e_eval.evaluate_e2e_decoding_sweep(
+                groups,
+                onset_model=object(),
+                arrow_model=arrow_model,
+                decoding_configs=[
+                    e2e_eval.E2eDecodingConfig(selection_note_kind_temperature=1.0),
+                    e2e_eval.E2eDecodingConfig(selection_note_kind_temperature=0.55),
+                ],
+                modes=("oracle_onsets",),
+            )
+        assert len(reports) == 2
+        assert reports[1]["decoding"][
+            "selection_note_kind_temperature"
+        ] == pytest.approx(0.55)
+        per_chart = captured_kwargs["per_chart_decoding"]
+        assert isinstance(per_chart, list) and len(per_chart) == 2
+        assert per_chart[0]["note_kind_temperature"] == pytest.approx(1.0)
+        assert per_chart[1]["note_kind_temperature"] == pytest.approx(0.55)

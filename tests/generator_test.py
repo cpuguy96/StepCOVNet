@@ -281,6 +281,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
             ["--audio_path", "a.ogg", "--output_file", "out.sm"]
         )
         self.assertAlmostEqual(parsed_defaults.selection_temperature, 1.0)
+        self.assertAlmostEqual(parsed_defaults.selection_note_kind_temperature, 1.0)
         self.assertAlmostEqual(parsed_defaults.selection_top_p, 0.95)
         self.assertTrue(parsed_defaults.selection_kind_preserving_top_p)
         self.assertTrue(parsed_defaults.selection_rate_control)
@@ -299,11 +300,14 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 "1.0",
                 "--selection_doublestep_penalty",
                 "0.0",
+                "--selection_note_kind_temperature",
+                "0.55",
             ]
         )
         self.assertFalse(parsed_no_rc.selection_rate_control)
         self.assertAlmostEqual(parsed_no_rc.selection_crossover_penalty, 1.0)
         self.assertAlmostEqual(parsed_no_rc.selection_doublestep_penalty, 0.0)
+        self.assertAlmostEqual(parsed_no_rc.selection_note_kind_temperature, 0.55)
 
     def test_preload_and_decode_arrows_for_onsets_solo_ensemble_and_empty(self):
         grid = _fake_grid()

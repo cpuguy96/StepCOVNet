@@ -37,6 +37,7 @@ def decode_arrows_for_onsets(
     s1_hold_start_probs: np.ndarray | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int = 42,
@@ -127,6 +128,7 @@ def decode_arrows_for_onsets(
             s1_hold_start_probs=aligned_hp,
             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             s1_hold_prior_center=selection_s1_hold_prior_center,
+            note_kind_temperature=selection_note_kind_temperature,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
             seed=seed,
@@ -186,6 +188,7 @@ def decode_pack_arrows_for_onsets(
     s1_hold_start_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     compile_step_inductor: bool = False,
@@ -400,6 +403,7 @@ def decode_pack_arrows_for_onsets(
                 s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                 s1_hold_prior_center=selection_s1_hold_prior_center,
                 note_kind_rate_control=selection_rate_control,
+                note_kind_temperature=selection_note_kind_temperature,
                 meta_stacker=sel_ens.meta_stacker,
                 precision=eff_precision,
                 compile_step=eff_compile,
@@ -483,6 +487,9 @@ def decode_pack_arrows_for_onsets(
                 ),
                 note_kind_rate_control=bool(
                     ovr.get("note_kind_rate_control", selection_rate_control)
+                ),
+                note_kind_temperature=float(
+                    ovr.get("note_kind_temperature", selection_note_kind_temperature)
                 ),
                 precision=eff_precision,
                 seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],

@@ -201,6 +201,15 @@ PARSER.add_argument(
     help="Sampling temperature for Stage-2 selection models.",
 )
 PARSER.add_argument(
+    "--selection_note_kind_temperature",
+    type=float,
+    default=1.0,
+    help=(
+        "Independent note-kind softmax temperature T_nk for Stage-2 selection "
+        "models (1.0 preserves unsharpened kind marginals; <1.0 sharpens kind)."
+    ),
+)
+PARSER.add_argument(
     "--selection_top_p",
     type=float,
     default=0.95,
@@ -378,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_doublestep_penalty=args.selection_doublestep_penalty,
         selection_s1_hold_prior_alpha=args.selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=args.selection_s1_hold_prior_center,
+        selection_note_kind_temperature=args.selection_note_kind_temperature,
         seed=args.seed,
     )
 

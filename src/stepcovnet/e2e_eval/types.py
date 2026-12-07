@@ -94,6 +94,9 @@ class E2eDecodingConfig:
         use_mert_cache: Reuse SHA-256 cached audio feature arrays.
         selection_greedy: Use greedy argmax decoding for Stage-2 selection.
         selection_temperature: Softmax temperature for stochastic Stage-2 sampling.
+        selection_note_kind_temperature: Independent softmax temperature ``T_nk``
+            for note-kind marginals during Stage-2 sampling (``1.0`` preserves
+            exact backward compatibility).
         selection_top_p: Nucleus sampling probability cutoff.
         selection_kind_preserving_top_p: Preserve note-kind marginals before
             within-kind nucleus truncation.
@@ -119,6 +122,7 @@ class E2eDecodingConfig:
     use_mert_cache: bool = True
     selection_greedy: bool = False
     selection_temperature: float = 1.0
+    selection_note_kind_temperature: float = 1.0
     selection_top_p: float = 0.95
     selection_kind_preserving_top_p: bool = True
     selection_hold_bias: float = 0.0

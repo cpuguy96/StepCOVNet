@@ -45,6 +45,7 @@ def generate_charts_ensemble_autoregressive_batched(
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
     note_kind_rate_control: bool = False,
+    note_kind_temperature: float = 1.0,
     meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
     compile_step: bool = True,
     compile_step_inductor: bool = False,
@@ -86,6 +87,8 @@ def generate_charts_ensemble_autoregressive_batched(
         note_kind_rate_control: When True and ``greedy=False``, apply bounded
             difficulty-conditioned proportional control over hold-start and
             jump rates.
+        note_kind_temperature: Independent softmax temperature ``T_nk`` for
+            note-kind marginals (``1.0`` preserves exact unsharpened marginals).
         meta_stacker: Optional trained :class:`CausalEnsembleMetaStacker`.
         compile_step: When True on CUDA, capture static-bucket CUDA Graphs
             (with ``torch.compile`` where beneficial) per member.
@@ -186,6 +189,11 @@ def generate_charts_ensemble_autoregressive_batched(
                     bool(rd.get("note_kind_rate_control", note_kind_rate_control))
                     if rd is not None
                     else note_kind_rate_control
+                ),
+                note_kind_temperature=(
+                    float(rd.get("note_kind_temperature", note_kind_temperature))
+                    if rd is not None
+                    else note_kind_temperature
                 ),
                 meta_stacker=meta_stacker,
                 compile_step=False,
@@ -370,6 +378,7 @@ def generate_charts_ensemble_autoregressive_batched(
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
+            note_kind_temperature=note_kind_temperature,
             row_decoding=row_decoding,
         )
 
@@ -412,6 +421,7 @@ def generate_chart_ensemble_autoregressive(
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
     note_kind_rate_control: bool = False,
+    note_kind_temperature: float = 1.0,
     meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
     compile_step: bool = False,
 ) -> np.ndarray:
@@ -445,6 +455,8 @@ def generate_chart_ensemble_autoregressive(
         note_kind_rate_control: When True and ``greedy=False``, apply bounded
             difficulty-conditioned proportional control over hold-start and
             jump rates to avoid zero-hold/zero-jump lock-in.
+        note_kind_temperature: Independent softmax temperature ``T_nk`` for
+            note-kind marginals (``1.0`` preserves exact unsharpened marginals).
         meta_stacker: Optional trained :class:`CausalEnsembleMetaStacker` that
             replaces ``blend_selection_logits`` with causal Top-K residual
             refinement per step.
@@ -484,6 +496,7 @@ def generate_chart_ensemble_autoregressive(
             precision=precision,
             freerun_cache_mode=cache_mode,
             note_kind_rate_control=note_kind_rate_control,
+            note_kind_temperature=note_kind_temperature,
             meta_stacker=meta_stacker,
             compile_step=True,
         )[0]
@@ -583,6 +596,7 @@ def generate_chart_ensemble_autoregressive(
             times_sec=ref_chart.times_sec,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            note_kind_temperature=note_kind_temperature,
         )
         generated.append(code)
         if rate_ctrl is not None:

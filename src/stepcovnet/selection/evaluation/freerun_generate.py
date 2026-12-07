@@ -44,6 +44,7 @@ def generate_charts_autoregressive_batched(
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
     note_kind_rate_control: bool = False,
+    note_kind_temperature: float = 1.0,
 ) -> list[np.ndarray]:
     """Autoregressively decode a batch of charts in length-grouped mini-batches.
 
@@ -79,6 +80,8 @@ def generate_charts_autoregressive_batched(
         note_kind_rate_control: When True and ``greedy=False``, apply bounded
             difficulty-conditioned proportional control over hold-start and
             jump rates to avoid zero-hold/zero-jump lock-in.
+        note_kind_temperature: Independent softmax temperature ``T_nk`` for
+            note-kind marginals (``1.0`` preserves exact unsharpened marginals).
 
     Returns:
         List of generated int64 arrays aligned with ``charts``.
@@ -151,6 +154,7 @@ def generate_charts_autoregressive_batched(
         "doublestep_penalty": doublestep_penalty,
         "s1_hold_prior_alpha": s1_hold_prior_alpha,
         "s1_hold_prior_center": s1_hold_prior_center,
+        "note_kind_temperature": note_kind_temperature,
         "freerun_cache_mode": cache_mode,
     }
     nonempty.sort(key=lambda s: s.n_steps, reverse=True)
@@ -222,6 +226,7 @@ def generate_chart_autoregressive(
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
     note_kind_rate_control: bool = False,
+    note_kind_temperature: float = 1.0,
 ) -> np.ndarray:
     """Autoregressively generate a full arrow sequence for ``chart`` timings.
 
@@ -255,6 +260,8 @@ def generate_chart_autoregressive(
         note_kind_rate_control: When True and ``greedy=False``, apply bounded
             difficulty-conditioned proportional control over hold-start and
             jump rates to avoid zero-hold/zero-jump lock-in.
+        note_kind_temperature: Independent softmax temperature ``T_nk`` for
+            note-kind marginals (``1.0`` preserves exact unsharpened marginals).
 
     Returns:
         Generated int64 arrow codes of shape ``(chart.n_steps,)``.
@@ -284,6 +291,7 @@ def generate_chart_autoregressive(
         precision=precision,
         freerun_cache_mode=freerun_cache_mode,
         note_kind_rate_control=note_kind_rate_control,
+        note_kind_temperature=note_kind_temperature,
     )[0]
 
 
@@ -305,6 +313,7 @@ def evaluate_freerun_charts(
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
+    note_kind_temperature: float = 1.0,
 ) -> dict[str, float]:
     """Evaluate free-running autoregressive generation validity and ergonomics.
 
@@ -370,6 +379,7 @@ def evaluate_freerun_charts(
             seed=seed,
             precision=precision,
             freerun_cache_mode=cache_mode,
+            note_kind_temperature=note_kind_temperature,
         )
         for chart, pred_codes in zip(charts, all_pred_codes, strict=True):
             if pred_codes.size == 0:

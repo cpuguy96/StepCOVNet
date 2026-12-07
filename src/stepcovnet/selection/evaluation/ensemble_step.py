@@ -392,6 +392,7 @@ def sample_step_and_advance_state(
     doublestep_penalty: float,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    note_kind_temperature: float = 1.0,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
 ) -> None:
     """Finalize step-``t`` sampled arrow codes and advance per-chart stateful masks."""
@@ -458,6 +459,11 @@ def sample_step_and_advance_state(
             if rd is not None
             else doublestep_penalty
         )
+        row_nk_temp = (
+            float(rd.get("note_kind_temperature", note_kind_temperature))
+            if rd is not None
+            else note_kind_temperature
+        )
         code = sampling.finalize_step_choice(
             row_logits,
             generated=generated_lists[b],
@@ -482,6 +488,7 @@ def sample_step_and_advance_state(
             precomputed_crossed_mask=crossed_full_np[b]
             if row_crossover > 0.0
             else None,
+            note_kind_temperature=row_nk_temp,
         )
         generated_lists[b].append(code)
         prev_tok_np[b, 0] = code

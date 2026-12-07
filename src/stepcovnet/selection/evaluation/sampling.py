@@ -107,6 +107,33 @@ def apply_itgpt_repetition_penalty(
     return penalized
 
 
+def _scale_kind_probs(
+    kind_probs: np.ndarray,
+    note_kind_temperature: float,
+) -> np.ndarray:
+    """Apply note-kind temperature ``T_nk`` to non-zero kind marginals.
+
+    Computes ``p_k ** (1 / T_nk)`` in log-space so masked-out (zero) kinds
+    never regain mass and very small ``T_nk`` values do not underflow to all
+    zeros. ``T_nk <= 0`` selects the argmax note kind deterministically.
+    """
+    t_nk = float(note_kind_temperature)
+    if abs(t_nk - 1.0) <= 1e-12:
+        return kind_probs
+    if t_nk <= 0.0:
+        out = np.zeros_like(kind_probs)
+        out[int(np.argmax(kind_probs))] = 1.0
+        return out
+    pos = kind_probs > 0.0
+    if not np.any(pos):
+        return kind_probs
+    log_k = np.log(kind_probs[pos]) / t_nk
+    log_k -= float(np.max(log_k))
+    out = np.zeros_like(kind_probs)
+    out[pos] = np.exp(log_k)
+    return out
+
+
 def sample_from_logits(
     logits: np.ndarray,
     rng: np.random.Generator,
@@ -115,6 +142,7 @@ def sample_from_logits(
     temperature: float = 1.0,
     top_p: float = 0.9,
     kind_preserving_top_p: bool = False,
+    note_kind_temperature: float = 1.0,
 ) -> int:
     """Select one arrow class from ``(256,)`` logits via argmax or nucleus sampling.
 
@@ -122,15 +150,20 @@ def sample_from_logits(
         logits: Unnormalized class scores of shape ``(256,)``.
         rng: NumPy random generator used when sampling stochastically.
         greedy: When True, return ``argmax(logits)``.
-        temperature: Softmax sampling temperature (``<= 0`` falls back to greedy).
+        temperature: Softmax sampling temperature for arrow direction logits
+            (``<= 0`` falls back to greedy).
         top_p: Cumulative probability mass kept for nucleus sampling.
         kind_preserving_top_p: When True and ``top_p > 0``, first sample
             note kind (``single_tap``, ``jump_or_hand``, ``hold_start``,
-            ``hold_end``, ``empty``) from its unsharpened ``T=1.0`` marginal
-            distribution, then apply ``temperature`` and ``top_p`` nucleus
-            truncation within that note kind. Prevents ``temperature < 1`` and
-            ``top_p`` from suppressing hold-start and jump tails under sharp
-            single-tap peaks.
+            ``hold_end``, ``empty``) from its ``T=1.0`` marginal distribution
+            (optionally tempered by ``note_kind_temperature``), then apply
+            ``temperature`` and ``top_p`` nucleus truncation within that note
+            kind. Prevents ``temperature < 1`` and ``top_p`` from suppressing
+            hold-start and jump tails under sharp single-tap peaks.
+        note_kind_temperature: Independent softmax temperature ``T_nk`` for
+            note-kind marginals (``1.0`` preserves exact unsharpened marginals;
+            ``< 1.0`` sharpens note-kind selection without sharpening
+            within-kind arrow entropy; ``<= 0.0`` selects the top note kind).
 
     Returns:
         Sampled arrow class integer in ``0..255``.
@@ -164,12 +197,21 @@ def sample_from_logits(
             else probs
         )
 
+    t_nk = float(note_kind_temperature)
+    has_nk_temp = abs(t_nk - 1.0) > 1e-12
+
     if kind_preserving_top_p and top_p > 0.0:
         kind_probs = NOTE_KIND_MASK_MAT @ kind_src
+        if has_nk_temp:
+            kind_probs = _scale_kind_probs(kind_probs, t_nk)
         kind_total = float(kind_probs.sum())
         if np.isfinite(kind_total) and kind_total > 0.0:
             kind_probs /= kind_total
-            chosen_kind = int(rng.choice(len(kind_probs), p=kind_probs))
+            chosen_kind = (
+                int(np.argmax(kind_probs))
+                if (has_nk_temp and t_nk <= 0.0)
+                else int(rng.choice(len(kind_probs), p=kind_probs))
+            )
             class_idx = _NOTE_KIND_CLASS_ARRAYS[chosen_kind]
             sub_probs = probs[class_idx]
             sub_total = float(sub_probs.sum())
@@ -186,6 +228,21 @@ def sample_from_logits(
                     kept_probs = kept_probs / float(kept_probs.sum())
                     return int(rng.choice(kept_idx, p=kept_probs))
                 return int(rng.choice(class_idx, p=sub_probs))
+
+    if has_nk_temp:
+        kind_probs = _scale_kind_probs(NOTE_KIND_MASK_MAT @ kind_src, t_nk)
+        factored = np.zeros_like(probs)
+        for k_i, class_idx in enumerate(_NOTE_KIND_CLASS_ARRAYS):
+            k_mass = float(kind_probs[k_i])
+            if k_mass <= 0.0:
+                continue
+            sub = probs[class_idx]
+            sub_sum = float(sub.sum())
+            if np.isfinite(sub_sum) and sub_sum > 0.0:
+                factored[class_idx] = k_mass * (sub / sub_sum)
+        f_total = float(factored.sum())
+        if np.isfinite(f_total) and f_total > 0.0:
+            probs = factored / f_total
 
     if 0.0 < top_p < 1.0:
         order = np.argsort(probs)[::-1]
@@ -763,6 +820,7 @@ def finalize_step_choice(
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
     streak_penalty: float = DEFAULT_STREAK_PENALTY,
+    note_kind_temperature: float = 1.0,
 ) -> int:
     """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
     logits_v = apply_itgpt_repetition_penalty(
@@ -825,6 +883,7 @@ def finalize_step_choice(
         temperature=temperature,
         top_p=top_p,
         kind_preserving_top_p=kind_preserving_top_p,
+        note_kind_temperature=note_kind_temperature,
     )
 
 

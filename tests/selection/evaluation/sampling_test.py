@@ -254,6 +254,116 @@ class SamplingTest(unittest.TestCase):
             hold_code,
         )
 
+    def test_note_kind_temperature_compat_sharpening_and_mask_safety(self) -> None:
+        logits = np.full(constants.N_ARROW_CLASSES, -1e9, dtype=np.float32)
+        tap_codes = [64, 16, 4, 1]  # equal within-kind arrow logits
+        hold_codes = [128, 32, 8, 2]
+        # Total tap prob ~ 0.70, total hold prob ~ 0.30 at T=1.0.
+        for code in tap_codes:
+            logits[code] = float(math.log(0.70 / 4.0))
+        for code in hold_codes:
+            logits[code] = float(math.log(0.30 / 4.0))
+
+        # T_nk=1.0 must match default bit-for-bit across both top-p modes.
+        for kp in (True, False):
+            rng_a = np.random.default_rng(101)
+            rng_b = np.random.default_rng(101)
+            seq_a = [
+                sampling.sample_from_logits(
+                    logits,
+                    rng_a,
+                    greedy=False,
+                    temperature=1.0,
+                    top_p=0.95,
+                    kind_preserving_top_p=kp,
+                )
+                for _ in range(32)
+            ]
+            seq_b = [
+                sampling.sample_from_logits(
+                    logits,
+                    rng_b,
+                    greedy=False,
+                    temperature=1.0,
+                    top_p=0.95,
+                    kind_preserving_top_p=kp,
+                    note_kind_temperature=1.0,
+                )
+                for _ in range(32)
+            ]
+            self.assertEqual(seq_a, seq_b)
+
+        # T_nk < 1.0 sharpens note-kind marginals toward tap_codes without resurrecting
+        # masked kinds and preserves uniform within-kind arrow choices when T_arrow=1.0.
+        for kp in (True, False):
+            rng = np.random.default_rng(202)
+            draws = [
+                sampling.sample_from_logits(
+                    logits,
+                    rng,
+                    greedy=False,
+                    temperature=1.0,
+                    top_p=1.0,
+                    kind_preserving_top_p=kp,
+                    note_kind_temperature=0.4,
+                )
+                for _ in range(1500)
+            ]
+            self.assertTrue(all(c in tap_codes or c in hold_codes for c in draws))
+            tap_frac = sum(1 for c in draws if c in tap_codes) / len(draws)
+            # Theoretical: 0.7^(2.5) / (0.7^2.5 + 0.3^2.5) ~= 0.893 vs 0.70 at T_nk=1.0.
+            self.assertGreater(tap_frac, 0.84)
+            tap_counts = [draws.count(c) for c in tap_codes]
+            self.assertGreater(min(tap_counts), 200)
+
+        # T_nk <= 0.0 selects top note kind deterministically while sampling arrows.
+        rng_zero = np.random.default_rng(303)
+        zero_draws = [
+            sampling.finalize_step_choice(
+                logits,
+                generated=[],
+                holding=np.zeros(constants.N_PANELS, dtype=bool),
+                is_last_step=False,
+                rng=rng_zero,
+                greedy=False,
+                temperature=1.0,
+                top_p=0.95,
+                kind_preserving_top_p=True,
+                hold_start_bias=0.0,
+                enforce_validity=True,
+                repetition_penalty_base=1.0,
+                note_kind_temperature=0.0,
+            )
+            for _ in range(200)
+        ]
+        self.assertTrue(all(c in tap_codes for c in zero_draws))
+        self.assertEqual(set(zero_draws), set(tap_codes))
+
+        # Independent T_arrow < 1.0 sharpens arrows within kind without flattening T_nk.
+        skewed = logits.copy()
+        skewed[64] = float(math.log(0.40))
+        skewed[16] = float(math.log(0.10))
+        skewed[4] = float(math.log(0.10))
+        skewed[1] = float(math.log(0.10))
+        rng_ind = np.random.default_rng(404)
+        ind_draws = [
+            sampling.sample_from_logits(
+                skewed,
+                rng_ind,
+                greedy=False,
+                temperature=0.25,
+                top_p=0.95,
+                kind_preserving_top_p=True,
+                note_kind_temperature=2.0,
+            )
+            for _ in range(800)
+        ]
+        # T_nk=2.0 boosts hold_codes (> 0.30) while T_arrow=0.25 concentrates taps on 64.
+        hold_frac = sum(1 for c in ind_draws if c in hold_codes) / len(ind_draws)
+        tap_draws = [c for c in ind_draws if c in tap_codes]
+        self.assertGreater(hold_frac, 0.35)
+        self.assertGreater(tap_draws.count(64) / len(tap_draws), 0.90)
+
 
 if __name__ == "__main__":
     unittest.main()

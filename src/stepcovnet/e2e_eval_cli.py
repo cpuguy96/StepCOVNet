@@ -183,6 +183,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Sampling temperature for Stage-2 selection models.",
     )
     parser.add_argument(
+        "--selection_note_kind_temperature",
+        type=float,
+        default=1.0,
+        help=(
+            "Independent note-kind softmax temperature T_nk for Stage-2 selection "
+            "models (1.0 preserves unsharpened kind marginals; <1.0 sharpens kind)."
+        ),
+    )
+    parser.add_argument(
         "--selection_top_p",
         type=float,
         default=0.95,
@@ -351,6 +360,9 @@ def validate_cli_args(
     center = float(getattr(args, "selection_s1_hold_prior_center", 0.25))
     if not (0.0 <= center <= 1.0):
         parser.error("--selection_s1_hold_prior_center must be in [0.0, 1.0].")
+    nk_temp = float(getattr(args, "selection_note_kind_temperature", 1.0))
+    if not (0.0 <= nk_temp < float("inf")):
+        parser.error("--selection_note_kind_temperature must be finite and >= 0.0.")
 
 
 def print_summary(report: dict[str, Any]) -> None:

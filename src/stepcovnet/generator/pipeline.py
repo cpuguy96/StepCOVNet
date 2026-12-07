@@ -60,6 +60,7 @@ def predict_notes_for_onsets(
     s1_hold_start_probs: np.ndarray | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
@@ -89,6 +90,7 @@ def predict_notes_for_onsets(
             s1_hold_start_probs=s1_hold_start_probs,
             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             s1_hold_prior_center=selection_s1_hold_prior_center,
+            note_kind_temperature=selection_note_kind_temperature,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
             seed=seed,
@@ -117,6 +119,7 @@ def predict_notes_for_onsets(
         s1_hold_start_probs=s1_hold_start_probs,
         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         s1_hold_prior_center=selection_s1_hold_prior_center,
+        note_kind_temperature=selection_note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         seed=seed,
@@ -151,6 +154,7 @@ def generate_output_data(
     selection_doublestep_penalty: float = 3.0,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int = 42,
@@ -190,6 +194,10 @@ def generate_output_data(
             Stage-2 selection models.
         selection_temperature: Softmax temperature for Stage-2 selection
             sampling when ``selection_greedy=False``.
+        selection_note_kind_temperature: Independent softmax temperature
+            ``T_nk`` for note-kind marginals (``1.0`` preserves unsharpened
+            marginals; ``< 1.0`` sharpens note-kind choice independently of
+            arrow directions).
         selection_top_p: Nucleus probability threshold for Stage-2 selection
             sampling when ``selection_greedy=False``.
         selection_kind_preserving_top_p: Preserve unclipped note-kind marginals
@@ -335,6 +343,7 @@ def generate_output_data(
                 s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                 s1_hold_prior_center=selection_s1_hold_prior_center,
                 note_kind_rate_control=selection_rate_control,
+                note_kind_temperature=selection_note_kind_temperature,
                 meta_stacker=preloaded.sel_ens.meta_stacker,
                 precision=eff_precision,
                 compile_step=eff_compile,
@@ -382,6 +391,7 @@ def generate_output_data(
                 s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                 s1_hold_prior_center=selection_s1_hold_prior_center,
                 note_kind_rate_control=selection_rate_control,
+                note_kind_temperature=selection_note_kind_temperature,
                 precision=eff_precision,
                 seed=int(seed),
             )
@@ -456,6 +466,7 @@ def generate_output_data(
         s1_hold_start_probs=single_hold_probs.get("hold_start_probs"),
         selection_s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=selection_s1_hold_prior_center,
+        selection_note_kind_temperature=selection_note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         seed=int(seed),

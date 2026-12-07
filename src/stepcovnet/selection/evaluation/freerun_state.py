@@ -245,6 +245,7 @@ def commit_freerun_step_choices(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    note_kind_temperature: float = 1.0,
     prev_hist: np.ndarray | None = None,
     prev_tokens: np.ndarray | None = None,
 ) -> None:
@@ -284,6 +285,7 @@ def commit_freerun_step_choices(
             times_sec=st.chart.times_sec,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            note_kind_temperature=note_kind_temperature,
         )
         advance_freerun_state(st, code, t_idx)
         if prev_hist is not None:
