@@ -21,6 +21,7 @@ from stepcovnet import e2e_eval, e2e_scoreboard
 from tools import audit_swarm_burn, audit_train_log_perf, common
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
+COLAB_STATE_DIR = pathlib.Path("/tmp")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -214,13 +215,14 @@ def _collect_swarm_telemetry(args: argparse.Namespace) -> dict[str, Any]:
                 perf_reports.append(rep)
 
     active_vms: list[str] = []
-    for st_path in sorted(pathlib.Path("/tmp").glob("colab_*.json")):
-        try:
-            data = json.loads(st_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if isinstance(data, dict) and data.get("status") == "running":
-            active_vms.append(st_path.name)
+    if COLAB_STATE_DIR.is_dir():
+        for st_path in sorted(COLAB_STATE_DIR.glob("colab_*.json")):
+            try:
+                data = json.loads(st_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(data, dict) and data.get("status") == "running":
+                active_vms.append(st_path.name)
 
     return {
         "burn_before": burn_before,

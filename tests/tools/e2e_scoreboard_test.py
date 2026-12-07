@@ -196,9 +196,34 @@ def test_e2e_scoreboard_cli_and_before_after(
 
 def test_paired_song_comparison_and_part2_telemetry(
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
+        fake_repo = root / "repo"
+        exp_dir = fake_repo / "docs" / "research" / "experiments"
+        note_dir = fake_repo / "docs" / "research" / "notes"
+        colab_run_dir = fake_repo / "experiments" / "colab" / "run_ok"
+        state_dir = root / "colab_state"
+        for d in (exp_dir, note_dir, colab_run_dir, state_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        (exp_dir / "EXP-20261207-01.md").write_text("# exp\n", encoding="utf-8")
+        (note_dir / "NOTE-20261207-01.md").write_text("# note\n", encoding="utf-8")
+        (colab_run_dir / "train.log").write_text(
+            "[ep 1/2] loss=0.500 (10.0s data=0.5s gpu=7.0s val=2.5s)\n"
+            "[ep 2/2] loss=0.400 (8.0s data=0.4s gpu=5.6s val=2.0s)\n",
+            encoding="utf-8",
+        )
+        (state_dir / "colab_exp1.json").write_text(
+            json.dumps({"status": "running"}), encoding="utf-8"
+        )
+        (state_dir / "colab_exp2.json").write_text(
+            json.dumps({"status": "stopped"}), encoding="utf-8"
+        )
+        (state_dir / "colab_bad.json").write_text("{bad", encoding="utf-8")
+        monkeypatch.setattr(e2e_sb_script, "REPO", fake_repo)
+        monkeypatch.setattr(e2e_sb_script, "COLAB_STATE_DIR", state_dir)
+
         b_path = root / "before.json"
         a_path = root / "after.json"
         _write_e2e_report(b_path, run_name="base", e2e_score=0.80, ev_f1_20ms=0.72)
@@ -257,6 +282,8 @@ def test_paired_song_comparison_and_part2_telemetry(
                 "--include-swarm-telemetry",
                 "--burn-after",
                 str(burn_after),
+                "--exp-prefix",
+                "EXP-20261207",
             ]
         )
         assert rc == 0
@@ -264,3 +291,7 @@ def test_paired_song_comparison_and_part2_telemetry(
         assert "Paired Per-Song Verification" in out
         assert "Autoresearch & Swarm Behavior" in out
         assert "2.50M/hr" in out
+        assert "EXP-20261207-01" in out
+        assert "NOTE-20261207-01" in out
+        assert "`1/1` `PASS`" in out
+        assert "Active Colab VM Lease Files:** `1`" in out
