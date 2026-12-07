@@ -271,6 +271,16 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
     )
     assert parsed_signed.selection_crossover_penalty == pytest.approx(-0.75)
     assert parsed_signed.selection_crossover_deadband == pytest.approx(1.25)
+    for band_preset in ("cp0", "cp0_hihold", "cp0_hihold2"):
+        parsed_band = eval_e2e_charts._build_parser().parse_args(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--selection_rate_control_bands",
+                band_preset,
+            ]
+        )
+        assert parsed_band.selection_rate_control_bands == band_preset
     assert parsed.selection_hold_lookahead == 0
     assert parsed.selection_mbr_beam == 4
     assert parsed.selection_mbr_mode == "mbr"

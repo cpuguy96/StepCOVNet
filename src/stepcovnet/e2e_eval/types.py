@@ -135,8 +135,9 @@ class E2eDecodingConfig:
             below which ``s1_hold_start_probs`` is attenuated (``0.0`` disables).
         selection_s1_slot_prob_gate_width: Linear transition width below
             ``selection_s1_slot_prob_gate``.
-        selection_rate_control_bands: Rate-control band preset (``"v4"`` default
-            or ``"cp0"`` reverted).
+        selection_rate_control_bands: Rate-control band preset (``"v4"`` default,
+            ``"cp0"`` reverted, or ``"cp0_hihold"`` / ``"cp0_hihold2"`` with
+            relaxed ``hold_max``).
         selection_s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
             ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_start_probs)``
             (``0.0`` disables).

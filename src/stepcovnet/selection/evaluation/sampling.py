@@ -6,7 +6,7 @@ import contextlib
 import contextvars
 import dataclasses
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 
 import numpy as np
 import torch
@@ -395,7 +395,61 @@ CP0_PAD_NOTE_KIND_BANDS: dict[str, tuple[tuple[float, float], tuple[float, float
 }
 
 
-VALID_RATE_CONTROL_BANDS: tuple[str, ...] = ("v4", "cp0")
+def _with_hold_max_overrides(
+    base_bands: Mapping[str, tuple[tuple[float, float], tuple[float, float]]],
+    hold_max_by_diff: Mapping[str, float],
+) -> dict[str, tuple[tuple[float, float], tuple[float, float]]]:
+    """Return a copy of ``base_bands`` overriding only ``hold_max`` per difficulty."""
+    return {
+        diff: ((float(hold_band[0]), float(hold_max_by_diff[diff])), jump_band)
+        for diff, (hold_band, jump_band) in base_bands.items()
+    }
+
+
+CP0_HIHOLD_PAD_NOTE_KIND_BANDS: dict[
+    str, tuple[tuple[float, float], tuple[float, float]]
+] = _with_hold_max_overrides(
+    CP0_PAD_NOTE_KIND_BANDS,
+    {
+        "beginner": 0.03,
+        "easy": 0.10,
+        "medium": 0.18,
+        "hard": 0.22,
+        "challenge": 0.22,
+    },
+)
+
+
+CP0_HIHOLD2_PAD_NOTE_KIND_BANDS: dict[
+    str, tuple[tuple[float, float], tuple[float, float]]
+] = _with_hold_max_overrides(
+    CP0_PAD_NOTE_KIND_BANDS,
+    {
+        "beginner": 0.04,
+        "easy": 0.14,
+        "medium": 0.25,
+        "hard": 0.28,
+        "challenge": 0.28,
+    },
+)
+
+
+_RATE_CONTROL_BAND_TABLES: dict[
+    str, dict[str, tuple[tuple[float, float], tuple[float, float]]]
+] = {
+    "v4": DEFAULT_PAD_NOTE_KIND_BANDS,
+    "cp0": CP0_PAD_NOTE_KIND_BANDS,
+    "cp0_hihold": CP0_HIHOLD_PAD_NOTE_KIND_BANDS,
+    "cp0_hihold2": CP0_HIHOLD2_PAD_NOTE_KIND_BANDS,
+}
+
+
+VALID_RATE_CONTROL_BANDS: tuple[str, ...] = (
+    "v4",
+    "cp0",
+    "cp0_hihold",
+    "cp0_hihold2",
+)
 
 
 _ACTIVE_RATE_CONTROL_BANDS: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -887,9 +941,7 @@ def resolve_pad_rate_control_spec(
     band_mode = validate_rate_control_bands(
         _ACTIVE_RATE_CONTROL_BANDS.get() if bands is None else bands
     )
-    band_table = (
-        CP0_PAD_NOTE_KIND_BANDS if band_mode == "cp0" else DEFAULT_PAD_NOTE_KIND_BANDS
-    )
+    band_table = _RATE_CONTROL_BAND_TABLES[band_mode]
     hold_band, jump_band = band_table.get(key, ((0.030, 0.085), (0.035, 0.075)))
     tap_cap = DEFAULT_PAD_HOLD_TAP_CAPS.get(key, 3)
     return hold_band, jump_band, tap_cap
@@ -1565,6 +1617,8 @@ __all__ = [
     "apply_same_panel_streak_guard",
     "DEFAULT_PAD_NOTE_KIND_BANDS",
     "CP0_PAD_NOTE_KIND_BANDS",
+    "CP0_HIHOLD_PAD_NOTE_KIND_BANDS",
+    "CP0_HIHOLD2_PAD_NOTE_KIND_BANDS",
     "VALID_RATE_CONTROL_BANDS",
     "validate_rate_control_bands",
     "rate_control_bands_scope",

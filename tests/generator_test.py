@@ -398,6 +398,19 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertAlmostEqual(parsed_s1.s1_density_clamp_max_shift, 0.9)
         self.assertAlmostEqual(parsed_s1.s1_gap4_nms_prob_cap, 0.75)
 
+        for band_preset in ("cp0", "cp0_hihold", "cp0_hihold2"):
+            parsed_band = generate_script.PARSER.parse_args(
+                [
+                    "--audio_path",
+                    "a.ogg",
+                    "--output_file",
+                    "out.sm",
+                    "--selection_rate_control_bands",
+                    band_preset,
+                ]
+            )
+            self.assertEqual(parsed_band.selection_rate_control_bands, band_preset)
+
         for bad_nk in ("0.0", "-0.1", "nan", "inf", "-inf"):
             with self.assertRaises(SystemExit):
                 generate_script.main(

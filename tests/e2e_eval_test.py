@@ -571,17 +571,33 @@ def test_selection_note_kind_temperature_plumbing_in_e2e_cli_and_sweep() -> None
                         "selection_rate_control_bands": "cp0",
                         "selection_s1_hold_prior_per_diff": True,
                         "selection_s1_slot_prob_gate": 0.78,
-                    }
+                    },
+                    {
+                        "selection_rate_control_bands": "cp0_hihold",
+                    },
+                    {
+                        "selection_rate_control_bands": "cp0_hihold2",
+                    },
                 ]
             ),
             encoding="utf-8",
         )
         loaded_cfgs = e2e_eval_cli.load_sweep_configs(str(sweep_json), cfg)
-        assert len(loaded_cfgs) == 1
+        assert len(loaded_cfgs) == 3
         assert loaded_cfgs[0].selection_note_kind_temperature == pytest.approx(0.55)
         assert loaded_cfgs[0].selection_rate_control_bands == "cp0"
         assert loaded_cfgs[0].selection_s1_hold_prior_per_diff is True
         assert loaded_cfgs[0].selection_s1_slot_prob_gate == pytest.approx(0.78)
+        assert loaded_cfgs[1].selection_rate_control_bands == "cp0_hihold"
+        assert loaded_cfgs[2].selection_rate_control_bands == "cp0_hihold2"
+
+        bad_band_json = root / "bad_band_sweep.json"
+        bad_band_json.write_text(
+            json.dumps([{"selection_rate_control_bands": "cp0_invalid"}]),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError):
+            e2e_eval_cli.load_sweep_configs(str(bad_band_json), cfg)
 
         for bad_val in (0.0, -0.2, float("nan"), float("inf")):
             bad_json = root / "bad_sweep.json"

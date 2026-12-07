@@ -369,7 +369,10 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         choices=list(sampling.VALID_RATE_CONTROL_BANDS),
         default="v4",
-        help="Note-kind rate control band preset ('v4' default or 'cp0' reverted).",
+        help=(
+            "Note-kind rate control band preset ('v4' default, 'cp0' reverted, "
+            "'cp0_hihold' / 'cp0_hihold2' relaxed hold_max)."
+        ),
     )
     parser.add_argument(
         "--selection_s1_hold_rate_control",

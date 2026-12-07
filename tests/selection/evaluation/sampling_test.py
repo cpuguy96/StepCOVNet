@@ -921,6 +921,90 @@ class SamplingTest(unittest.TestCase):
             )
         )
 
+    def test_cp0_hihold_presets_preserve_cp0_floor_and_relax_hold_max_only(
+        self,
+    ) -> None:
+        expected_cp0 = {
+            "beginner": ((0.0, 0.010), (0.010, 0.040), 1),
+            "easy": ((0.015, 0.045), (0.015, 0.050), 1),
+            "medium": ((0.035, 0.080), (0.030, 0.065), 2),
+            "hard": ((0.045, 0.095), (0.035, 0.075), 3),
+            "challenge": ((0.025, 0.085), (0.040, 0.085), 3),
+        }
+        expected_hihold_max = {
+            "beginner": 0.03,
+            "easy": 0.10,
+            "medium": 0.18,
+            "hard": 0.22,
+            "challenge": 0.22,
+        }
+        expected_hihold2_max = {
+            "beginner": 0.04,
+            "easy": 0.14,
+            "medium": 0.25,
+            "hard": 0.28,
+            "challenge": 0.28,
+        }
+
+        for diff, (cp0_hold, cp0_jump, cp0_cap) in expected_cp0.items():
+            self.assertEqual(
+                sampling.resolve_pad_rate_control_spec(diff, bands="cp0"),
+                (cp0_hold, cp0_jump, cp0_cap),
+            )
+            hi1_hold, hi1_jump, hi1_cap = sampling.resolve_pad_rate_control_spec(
+                diff, bands="cp0_hihold"
+            )
+            self.assertEqual(hi1_hold[0], cp0_hold[0])
+            self.assertAlmostEqual(hi1_hold[1], expected_hihold_max[diff], places=8)
+            self.assertEqual(hi1_jump, cp0_jump)
+            self.assertEqual(hi1_cap, cp0_cap)
+
+            hi2_hold, hi2_jump, hi2_cap = sampling.resolve_pad_rate_control_spec(
+                diff, bands="cp0_hihold2"
+            )
+            self.assertEqual(hi2_hold[0], cp0_hold[0])
+            self.assertAlmostEqual(hi2_hold[1], expected_hihold2_max[diff], places=8)
+            self.assertEqual(hi2_jump, cp0_jump)
+            self.assertEqual(hi2_cap, cp0_cap)
+
+        logits = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+        logits[64] = 2.0
+        logits[128] = 1.5
+        holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+
+        # At hold_rate ~= 0.18 on Challenge: cp0 clamps downward, while cp0_hihold /
+        # cp0_hihold2 do not penalize holds.
+        for preset, expect_clamped in (
+            ("cp0", True),
+            ("cp0_hihold", False),
+            ("cp0_hihold2", False),
+        ):
+            with sampling.rate_control_bands_scope(preset):
+                ctrl = sampling.NoteKindRateController.for_difficulty("Challenge")
+                ctrl.steps = 10000
+                ctrl.n_holds = 1800
+                ctrl.n_jumps = 500
+                out = ctrl.apply(logits, holding=holding, delta_beat_next=1.0)
+                delta = float(out[128] - logits[128])
+                if expect_clamped:
+                    self.assertLess(delta, -0.5)
+                else:
+                    self.assertAlmostEqual(delta, 0.0, places=6)
+
+        # Excessive hold rates above each raised ceiling are still penalized.
+        for preset, excess_holds in (
+            ("cp0_hihold", 2500),
+            ("cp0_hihold2", 3200),
+        ):
+            ctrl = sampling.NoteKindRateController.for_difficulty(
+                "Challenge", bands=preset
+            )
+            ctrl.steps = 10000
+            ctrl.n_holds = excess_holds
+            ctrl.n_jumps = 500
+            out = ctrl.apply(logits, holding=holding, delta_beat_next=1.0)
+            self.assertLess(float(out[128] - logits[128]), -0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
