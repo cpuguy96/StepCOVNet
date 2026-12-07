@@ -157,8 +157,7 @@ class FusedEnsembleStepRunner:
         act_frac: torch.Tensor | None = None
         rank_norm: torch.Tensor | None = None
         if meta_stacker is not None:
-            meta_stacker = meta_stacker.to(device)
-            meta_stacker.eval()
+            meta_stacker = meta_stacker.ensure_eval_on_device(device)
             self.meta_stacker = meta_stacker
             w_t, nk_onehot, act_frac, rank_norm = meta_stacker._ensure_gpu_meta_buffers(
                 device, weights

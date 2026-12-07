@@ -271,6 +271,80 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
         finally:
             evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
 
+    def test_fused_runner_recaptures_if_meta_stacker_to_reallocates_seq_gru(
+        self,
+    ) -> None:
+        """Calling meta_stacker.to(cuda) between songs invalidates stale graphs cleanly."""
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA not available")
+        cuda = torch.device("cuda")
+        fams = (constants.MODEL_TYPE_ITGPT, constants.MODEL_TYPE_K4_DDCL)
+        members = [
+            (m.to(cuda).eval(), exp)
+            for i, mt in enumerate(fams)
+            for m, exp in [_build_model_and_exp(mt, context_len=12, seed=920 + i)]
+        ]
+        torch.manual_seed(778)
+        ms = (
+            meta_stacker.CausalEnsembleMetaStacker(
+                n_models=len(members),
+                top_k=16,
+                seq_dim=16,
+                model_families=fams,
+                weights=(0.5, 0.5),
+            )
+            .to(cuda)
+            .eval()
+        )
+        c1 = _make_synthetic_chart(12, seed=5200, song_key="fused/re_a")
+        c2 = _make_synthetic_chart(14, seed=5201, song_key="fused/re_b")
+        try:
+            evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+            unfused_2 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c2, c2]],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=False,
+            )
+            ptr_before = int(ms.seq_gru.weight_ih_l0.data_ptr())
+            evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c1, c1]],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            self.assertEqual(int(ms.seq_gru.weight_ih_l0.data_ptr()), ptr_before)
+            caps_before = evaluation.get_static_step_runner_stats()["captures"]
+            ms.to(cuda)
+            fused_2 = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[c2, c2]],
+                [0.5, 0.5],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            caps_after = evaluation.get_static_step_runner_stats()["captures"]
+            self.assertGreater(caps_after, caps_before)
+            _assert_freerun_parity(
+                fused_2[0],
+                unfused_2[0],
+                model_type=constants.MODEL_TYPE_ITGPT,
+                err_msg="recapture parity mismatch after explicit meta_stacker.to(cuda)",
+            )
+        finally:
+            evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+
     def test_meta_stacker_single_step_gemm_gru_matches_sequence_gru(self) -> None:
         """Pure-GEMM T=1 GRU eval path matches nn.GRU sequence forward on CPU and CUDA."""
         devs = [torch.device("cpu")]

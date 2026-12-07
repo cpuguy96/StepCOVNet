@@ -151,9 +151,19 @@ _META_CG_CACHE: weakref.WeakKeyDictionary[
 ] = weakref.WeakKeyDictionary()
 
 
-def clear_meta_cg_cache() -> None:
-    """Clear all cached CUDAGraph runners for meta-stacker instances."""
-    _META_CG_CACHE.clear()
+def clear_meta_cg_cache(
+    meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
+) -> None:
+    """Clear cached CUDAGraph runners for ``meta_stacker`` or all instances.
+
+    Args:
+        meta_stacker: Optional instance whose entries should be evicted. When
+            omitted, clears the entire cache.
+    """
+    if meta_stacker is None:
+        _META_CG_CACHE.clear()
+    else:
+        _META_CG_CACHE.pop(meta_stacker, None)
 
 
 def get_or_create_meta_cg_runner(

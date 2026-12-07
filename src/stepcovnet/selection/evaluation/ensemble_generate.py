@@ -319,8 +319,7 @@ def generate_charts_ensemble_autoregressive_batched(
         prev_tok_np[real_b_cnt:, 0] = constants.BLANK_TOKEN_ID
 
         if meta_stacker is not None:
-            meta_stacker = meta_stacker.to(device)
-            meta_stacker.eval()
+            meta_stacker = meta_stacker.ensure_eval_on_device(device)
         meta_hidden: torch.Tensor | None = None
         weights_t = torch.tensor(weights, device=device, dtype=torch.float32).view(
             1, m_cnt, 1

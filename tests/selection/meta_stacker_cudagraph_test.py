@@ -119,6 +119,44 @@ class MetaStackerCudaGraphTest(unittest.TestCase):
             self.assertIs(r3, sentinel)
             self.assertEqual(ctor.call_count, 2)
 
+    def test_ensure_eval_on_device_skips_noop_and_apply_invalidates_cache(self) -> None:
+        mdl = meta_stacker.CausalEnsembleMetaStacker(
+            n_models=2, seq_dim=16, dropout=0.0
+        ).eval()
+        cpu = torch.device("cpu")
+        ver_before = mdl._apply_version
+        with mock.patch.object(mdl, "to", wraps=mdl.to) as spy_to:
+            mdl.ensure_eval_on_device(cpu)
+            self.assertEqual(spy_to.call_count, 0)
+            self.assertEqual(mdl._apply_version, ver_before)
+
+        w_t, nk_onehot, act_frac, rank_norm = mdl._ensure_gpu_meta_buffers(
+            cpu, [0.5, 0.5]
+        )
+        sentinel = mock.MagicMock(
+            spec=meta_stacker_cudagraph.MetaStackerCudaGraphRunner
+        )
+        with mock.patch.object(
+            meta_stacker_cudagraph,
+            "MetaStackerCudaGraphRunner",
+            return_value=sentinel,
+        ):
+            meta_stacker_cudagraph.get_or_create_meta_cg_runner(
+                mdl,
+                batch_size=2,
+                device=cpu,
+                weights_key=(0.5, 0.5),
+                w_t=w_t,
+                nk_onehot=nk_onehot,
+                act_frac=act_frac,
+                rank_norm=rank_norm,
+                tail_dim=4,
+            )
+        self.assertIn(mdl, meta_stacker_cudagraph._META_CG_CACHE)
+        mdl.to(cpu)
+        self.assertEqual(mdl._apply_version, ver_before + 1)
+        self.assertNotIn(mdl, meta_stacker_cudagraph._META_CG_CACHE)
+
 
 if __name__ == "__main__":
     unittest.main()

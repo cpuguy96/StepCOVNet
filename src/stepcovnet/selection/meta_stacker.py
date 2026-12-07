@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import collections.abc
 import pathlib
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 import torch
@@ -40,6 +40,20 @@ from stepcovnet.selection.meta_stacker_features import (
 )
 
 META_STACKER_FORMAT = "stepcovnet_selection_meta_stacker_v1"
+
+
+def _resolve_concrete_device(device: torch.device) -> torch.device:
+    """Resolve an unindexed ``cuda`` device to its active ``cuda:<idx>``.
+
+    Args:
+        device: Target compute device.
+
+    Returns:
+        Concrete :class:`torch.device` with explicit index on CUDA.
+    """
+    if device.type == "cuda" and device.index is None and torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    return device
 
 
 class CausalEnsembleMetaStacker(nn.Module):
@@ -121,6 +135,7 @@ class CausalEnsembleMetaStacker(nn.Module):
         self._gpu_bb_weights: torch.Tensor | None = None
         self._gpu_weights_key: tuple[float, ...] | None = None
         self._gpu_weights_t: torch.Tensor | None = None
+        self._apply_version = 0
 
         d = self.seq_dim
         cand_hid = max(16, d // 2)
@@ -155,6 +170,47 @@ class CausalEnsembleMetaStacker(nn.Module):
         nn.init.zeros_(last_linear.weight)
         nn.init.zeros_(last_linear.bias)
         self.alpha = nn.Parameter(torch.tensor(1.0, dtype=torch.float32))
+
+    def _apply(
+        self,
+        fn: collections.abc.Callable[[torch.Tensor], torch.Tensor],
+        recurse: bool = True,
+    ) -> Self:
+        """Apply a transform across parameters/buffers and invalidate cached graphs.
+
+        Args:
+            fn: Tensor transformation callable passed to :meth:`nn.Module._apply`.
+            recurse: Whether to apply recursively to child modules.
+
+        Returns:
+            ``self`` after applying ``fn``.
+        """
+        super()._apply(fn, recurse=recurse)
+        self._apply_version = int(getattr(self, "_apply_version", 0)) + 1
+        clear_meta_cg_cache(self)
+        return self
+
+    def ensure_eval_on_device(self, device: torch.device) -> CausalEnsembleMetaStacker:
+        """Move to ``device`` and enter ``eval()`` only when needed.
+
+        Avoids calling :meth:`torch.nn.Module.to` when all parameters and buffers
+        already reside on ``device``, because ``RNNBase._apply`` unconditionally
+        reallocates ``seq_gru`` flat weight buffers and leaves captured CUDA Graphs
+        reading freed parameter pointers.
+
+        Args:
+            device: Target compute device.
+
+        Returns:
+            ``self`` in ``eval()`` mode on ``device``.
+        """
+        target_dev = _resolve_concrete_device(device)
+        tensors = (*self.parameters(), *self.buffers())
+        if tensors and not all(t.device == target_dev for t in tensors):
+            self.to(target_dev)
+        if self.training:
+            self.eval()
+        return self
 
     def set_normalization(
         self,
@@ -433,22 +489,23 @@ class CausalEnsembleMetaStacker(nn.Module):
         device: torch.device,
         weights: collections.abc.Sequence[float],
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        target_dev = _resolve_concrete_device(device)
         k_val = max(1, min(int(self.top_k), constants.N_ARROW_CLASSES))
         if (
-            self._gpu_cache_dev != device
+            self._gpu_cache_dev != target_dev
             or self._gpu_note_kind_onehot is None
             or self._gpu_active_panel_frac is None
             or self._gpu_rank_norm is None
         ):
-            self._gpu_cache_dev = device
+            self._gpu_cache_dev = target_dev
             self._gpu_note_kind_onehot = torch.from_numpy(_NOTE_KIND_ONEHOT).to(
-                device=device, dtype=torch.float32
+                device=target_dev, dtype=torch.float32
             )
             self._gpu_active_panel_frac = torch.from_numpy(_ACTIVE_PANEL_FRAC).to(
-                device=device, dtype=torch.float32
+                device=target_dev, dtype=torch.float32
             )
             self._gpu_rank_norm = torch.arange(
-                k_val, device=device, dtype=torch.float32
+                k_val, device=target_dev, dtype=torch.float32
             ) / max(1.0, float(k_val - 1))
             if self._gpu_fam_groups:
                 fw_np = np.zeros(
@@ -457,25 +514,27 @@ class CausalEnsembleMetaStacker(nn.Module):
                 for fi, grp in enumerate(self._gpu_fam_groups):
                     if grp:
                         fw_np[fi, grp] = 1.0 / float(len(grp))
-                self._gpu_fam_weights = torch.from_numpy(fw_np).to(device=device)
+                self._gpu_fam_weights = torch.from_numpy(fw_np).to(device=target_dev)
             else:
                 self._gpu_fam_weights = None
         w_key = tuple(float(w) for w in weights)
         if (
             self._gpu_weights_t is None
             or self._gpu_weights_key != w_key
-            or self._gpu_weights_t.device != device
+            or self._gpu_weights_t.device != target_dev
         ):
+            if self._gpu_weights_t is not None and self.use_kind_calibration_features:
+                clear_meta_cg_cache(self)
             w_np = normalize_weights(self.n_models, w_key).astype(np.float32)
             self._gpu_weights_key = w_key
-            self._gpu_weights_t = torch.from_numpy(w_np).to(device=device)
+            self._gpu_weights_t = torch.from_numpy(w_np).to(device=target_dev)
             bb_w_np = (
                 compute_backbone_weights(self.n_models, w_np, self._gpu_bb_groups)
                 if self._gpu_bb_groups
                 else None
             )
             self._gpu_bb_weights = (
-                torch.from_numpy(bb_w_np).to(device=device)
+                torch.from_numpy(bb_w_np).to(device=target_dev)
                 if bb_w_np is not None
                 else None
             )

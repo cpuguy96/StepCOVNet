@@ -89,11 +89,20 @@ def setup_ensemble_runners(
     member_static_inputs: list[dict[str, Any]] = []
 
     if compile_step and device.type == "cuda" and m_cnt > 1:
+        gru_w = getattr(getattr(meta_stacker, "seq_gru", None), "weight_ih_l0", None)
         fused_rkey = (
             prep.b_cnt,
             prep.bucket_len,
             tuple(id(m) for m, _ in loaded_models),
-            id(meta_stacker) if meta_stacker is not None else 0,
+            (
+                (
+                    id(meta_stacker),
+                    int(getattr(meta_stacker, "_apply_version", 0)),
+                    int(gru_w.data_ptr()) if isinstance(gru_w, torch.Tensor) else 0,
+                )
+                if meta_stacker is not None
+                else 0
+            ),
             tuple(float(w) for w in weights),
             str(blend_mode),
             prep.amp_dtype,
