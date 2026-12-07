@@ -78,7 +78,7 @@
     "use_mert_attack_sustain": true,
     "use_abs_pos": false,
     "prophetnet_horizons": 1,
-    "history_dropout_max": 0.15,
+    "history_dropout_max": 0.12,
     "history_dropout_warmup_steps": 400,
     "use_motif_v3_attention": true,
     "use_motif_v3_pointer_copy": true,
@@ -104,7 +104,7 @@
       1.0,
       1.0
     ],
-    "polyloss_eps": 0.0,
+    "polyloss_eps": 0.5,
     "kd_teacher_logits_path": "data/allpad_kd_teacher_v9/allpad_w12_mert_muq_k4_top64.npz",
     "kd_kl_weight": 0.65,
     "kd_temperature": 1.25,
