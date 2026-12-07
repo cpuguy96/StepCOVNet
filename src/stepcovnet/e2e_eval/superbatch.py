@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
+import contextvars
 import time
 from typing import Any
 
@@ -10,6 +12,26 @@ import numpy as np
 
 from stepcovnet import beat_tracking, generator
 from stepcovnet.e2e_eval import diagnostics, scoring, types
+
+_ACTIVE_SLOT_PROBS_BY_SONG: contextvars.ContextVar[
+    collections.abc.Mapping[str, collections.abc.Mapping[str, list[np.ndarray | None]]]
+    | None
+] = contextvars.ContextVar("_ACTIVE_SLOT_PROBS_BY_SONG", default=None)
+
+
+@contextlib.contextmanager
+def slot_probs_scope(
+    slot_probs_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, list[np.ndarray | None]]
+    ]
+    | None,
+) -> collections.abc.Iterator[None]:
+    """Temporarily bind precomputed Stage-1 ``slot_probs`` for E2E decoding."""
+    token = _ACTIVE_SLOT_PROBS_BY_SONG.set(slot_probs_by_song)
+    try:
+        yield
+    finally:
+        _ACTIVE_SLOT_PROBS_BY_SONG.reset(token)
 
 
 def score_decoded_chart_batch(
@@ -96,8 +118,17 @@ def evaluate_superbatch_with_decoding(
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
     | None = None,
+    slot_probs_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, list[np.ndarray | None]]
+    ]
+    | None = None,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score 1+ same-bucket songs in a single Stage-2 super-batch call."""
+    eff_slot_by_song = (
+        slot_probs_by_song
+        if slot_probs_by_song is not None
+        else _ACTIVE_SLOT_PROBS_BY_SONG.get()
+    )
     if len(items) == 1:
         song, grids_by_mode, onsets_by_mode = items[0]
         return evaluate_song_with_decoding(
@@ -119,6 +150,11 @@ def evaluate_superbatch_with_decoding(
                 if hold_probs_by_song is not None
                 else None
             ),
+            slot_probs_by_mode=(
+                eff_slot_by_song.get(song.song_key)
+                if eff_slot_by_song is not None
+                else None
+            ),
         )
 
     flat_specs: list[tuple[np.ndarray, str, int, float]] = []
@@ -127,6 +163,7 @@ def evaluate_superbatch_with_decoding(
     flat_audio_paths: list[str] = []
     flat_preloaded: list[generator.PreloadedSelectionAudio] = []
     flat_holds: list[np.ndarray | None] = []
+    flat_slots: list[np.ndarray | None] = []
     flat_meta: list[
         tuple[
             types.E2eSongGroup,
@@ -144,11 +181,19 @@ def evaluate_superbatch_with_decoding(
             if hold_probs_by_song is not None
             else None
         )
+        song_slots_by_mode = (
+            eff_slot_by_song.get(song.song_key)
+            if eff_slot_by_song is not None
+            else None
+        )
         for mode in modes:
             grid = grids_by_mode[mode]
             chart_onsets = onsets_by_mode[mode]
             mode_holds = (
                 song_holds_by_mode.get(mode) if song_holds_by_mode is not None else None
+            )
+            mode_slots = (
+                song_slots_by_mode.get(mode) if song_slots_by_mode is not None else None
             )
             for seed_val in seed_list:
                 for chart_idx, (chart, onsets) in enumerate(
@@ -166,6 +211,16 @@ def evaluate_superbatch_with_decoding(
                         if mode_holds is not None and chart_idx < len(mode_holds)
                         else None
                     )
+                    sp_i = (
+                        mode_slots[chart_idx]
+                        if mode_slots is not None and chart_idx < len(mode_slots)
+                        else None
+                    )
+                    flat_slots.append(
+                        sp_i
+                        if (sp_i is not None and int(sp_i.shape[0]) == int(onsets.size))
+                        else None
+                    )
                     flat_meta.append((song, mode, int(seed_val), chart, grid))
 
     if not flat_specs:
@@ -180,6 +235,8 @@ def evaluate_superbatch_with_decoding(
         hold_kw["s1_hold_start_probs"] = flat_holds
         hold_kw["selection_s1_hold_prior_alpha"] = cfg.selection_s1_hold_prior_alpha
         hold_kw["selection_s1_hold_prior_center"] = cfg.selection_s1_hold_prior_center
+    if any(sp is not None for sp in flat_slots):
+        hold_kw["s1_slot_probs"] = flat_slots
     decoded_pack = generator.decode_pack_arrows_for_onsets(
         flat_specs,
         arrow_model=arrow_model,
@@ -200,6 +257,10 @@ def evaluate_superbatch_with_decoding(
         selection_rate_control=cfg.selection_rate_control,
         selection_crossover_penalty=cfg.selection_crossover_penalty,
         selection_doublestep_penalty=cfg.selection_doublestep_penalty,
+        selection_s1_hold_prior_per_diff=cfg.selection_s1_hold_prior_per_diff,
+        selection_s1_slot_prob_gate=cfg.selection_s1_slot_prob_gate,
+        selection_s1_slot_prob_gate_width=cfg.selection_s1_slot_prob_gate_width,
+        selection_rate_control_bands=cfg.selection_rate_control_bands,
         selection_precision=cfg.selection_precision,
         compile_selection_step=cfg.compile_selection_step,
         compile_step_inductor=compile_step_inductor,
@@ -248,15 +309,23 @@ def evaluate_song_with_decoding(
     compile_step_inductor: bool = False,
     hold_probs_by_mode: collections.abc.Mapping[str, list[np.ndarray | None]]
     | None = None,
+    slot_probs_by_mode: collections.abc.Mapping[str, list[np.ndarray | None]]
+    | None = None,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score one song across ``modes`` and ``seed_list`` in one Stage-2 call."""
     if not modes or not seed_list or not song.charts:
         return (0.0, 0, 0, 0, 0.0)
+    eff_slot_by_mode = slot_probs_by_mode
+    if eff_slot_by_mode is None:
+        scoped_slots = _ACTIVE_SLOT_PROBS_BY_SONG.get()
+        if scoped_slots is not None:
+            eff_slot_by_mode = scoped_slots.get(song.song_key)
 
     flat_specs: list[tuple[np.ndarray, str, int, float]] = []
     flat_grids: list[beat_tracking.BeatGrid | None] = []
     flat_seeds: list[int] = []
     flat_holds: list[np.ndarray | None] = []
+    flat_slots: list[np.ndarray | None] = []
     flat_meta: list[
         tuple[
             types.E2eSongGroup,
@@ -272,6 +341,9 @@ def evaluate_song_with_decoding(
         mode_holds = (
             hold_probs_by_mode.get(mode) if hold_probs_by_mode is not None else None
         )
+        mode_slots = (
+            eff_slot_by_mode.get(mode) if eff_slot_by_mode is not None else None
+        )
         for seed_val in seed_list:
             for chart_idx, (chart, onsets) in enumerate(
                 zip(song.charts, chart_onsets, strict=True)
@@ -286,6 +358,16 @@ def evaluate_song_with_decoding(
                     if mode_holds is not None and chart_idx < len(mode_holds)
                     else None
                 )
+                sp_i = (
+                    mode_slots[chart_idx]
+                    if mode_slots is not None and chart_idx < len(mode_slots)
+                    else None
+                )
+                flat_slots.append(
+                    sp_i
+                    if (sp_i is not None and int(sp_i.shape[0]) == int(onsets.size))
+                    else None
+                )
                 flat_meta.append((song, mode, int(seed_val), chart, grid))
 
     first_grid = grids_by_mode[modes[0]]
@@ -296,6 +378,8 @@ def evaluate_song_with_decoding(
         hold_kw["s1_hold_start_probs"] = flat_holds
         hold_kw["selection_s1_hold_prior_alpha"] = cfg.selection_s1_hold_prior_alpha
         hold_kw["selection_s1_hold_prior_center"] = cfg.selection_s1_hold_prior_center
+    if any(sp is not None for sp in flat_slots):
+        hold_kw["s1_slot_probs"] = flat_slots
     decoded_pack = generator.decode_pack_arrows_for_onsets(
         flat_specs,
         arrow_model=arrow_model,
@@ -315,6 +399,10 @@ def evaluate_song_with_decoding(
         selection_rate_control=cfg.selection_rate_control,
         selection_crossover_penalty=cfg.selection_crossover_penalty,
         selection_doublestep_penalty=cfg.selection_doublestep_penalty,
+        selection_s1_hold_prior_per_diff=cfg.selection_s1_hold_prior_per_diff,
+        selection_s1_slot_prob_gate=cfg.selection_s1_slot_prob_gate,
+        selection_s1_slot_prob_gate_width=cfg.selection_s1_slot_prob_gate_width,
+        selection_rate_control_bands=cfg.selection_rate_control_bands,
         selection_precision=cfg.selection_precision,
         compile_selection_step=cfg.compile_selection_step,
         compile_step_inductor=compile_step_inductor,
@@ -354,6 +442,10 @@ def _cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "doublestep_penalty": float(cfg.selection_doublestep_penalty),
         "s1_hold_prior_alpha": float(cfg.selection_s1_hold_prior_alpha),
         "s1_hold_prior_center": float(cfg.selection_s1_hold_prior_center),
+        "s1_hold_prior_per_diff": bool(cfg.selection_s1_hold_prior_per_diff),
+        "s1_slot_prob_gate": float(cfg.selection_s1_slot_prob_gate),
+        "s1_slot_prob_gate_width": float(cfg.selection_s1_slot_prob_gate_width),
+        "rate_control_bands": str(cfg.selection_rate_control_bands),
         "note_kind_rate_control": bool(cfg.selection_rate_control),
     }
 
@@ -377,8 +469,17 @@ def evaluate_sweep_superbatch(
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
     | None = None,
+    slot_probs_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, list[np.ndarray | None]]
+    ]
+    | None = None,
 ) -> tuple[float, int, int, int, float]:
     """Decode and score 1+ songs across all sweep candidates in packed super-batches."""
+    eff_slot_by_song = (
+        slot_probs_by_song
+        if slot_probs_by_song is not None
+        else _ACTIVE_SLOT_PROBS_BY_SONG.get()
+    )
     base_cfg = decoding_configs[0]
     flat_specs: list[tuple[np.ndarray, str, int, float]] = []
     flat_grids: list[beat_tracking.BeatGrid | None] = []
@@ -386,6 +487,7 @@ def evaluate_sweep_superbatch(
     flat_audio_paths: list[str] = []
     flat_preloaded: list[generator.PreloadedSelectionAudio] = []
     flat_holds: list[np.ndarray | None] = []
+    flat_slots: list[np.ndarray | None] = []
     flat_decoding: list[dict[str, Any] | None] = []
     flat_cand_idx: list[int] = []
     flat_meta: list[
@@ -410,12 +512,22 @@ def evaluate_sweep_superbatch(
                 if hold_probs_by_song is not None
                 else None
             )
+            song_slots_by_mode = (
+                eff_slot_by_song.get(song.song_key)
+                if eff_slot_by_song is not None
+                else None
+            )
             for mode in modes:
                 grid = grids_by_mode[mode]
                 chart_onsets = onsets_by_mode[mode]
                 mode_holds = (
                     song_holds_by_mode.get(mode)
                     if song_holds_by_mode is not None
+                    else None
+                )
+                mode_slots = (
+                    song_slots_by_mode.get(mode)
+                    if song_slots_by_mode is not None
                     else None
                 )
                 for seed_val in cand_seeds:
@@ -439,6 +551,19 @@ def evaluate_sweep_superbatch(
                             if mode_holds is not None and chart_idx < len(mode_holds)
                             else None
                         )
+                        sp_i = (
+                            mode_slots[chart_idx]
+                            if mode_slots is not None and chart_idx < len(mode_slots)
+                            else None
+                        )
+                        flat_slots.append(
+                            sp_i
+                            if (
+                                sp_i is not None
+                                and int(sp_i.shape[0]) == int(onsets.size)
+                            )
+                            else None
+                        )
                         flat_decoding.append(cand_ovr)
                         flat_cand_idx.append(c_idx)
                         flat_meta.append((song, mode, int(seed_val), chart, grid))
@@ -453,6 +578,8 @@ def evaluate_sweep_superbatch(
     hold_kw: dict[str, Any] = {}
     if any(h is not None for h in flat_holds):
         hold_kw["s1_hold_start_probs"] = flat_holds
+    if any(sp is not None for sp in flat_slots):
+        hold_kw["s1_slot_probs"] = flat_slots
     decoded_pack = generator.decode_pack_arrows_for_onsets(
         flat_specs,
         arrow_model=arrow_model,
@@ -473,6 +600,10 @@ def evaluate_sweep_superbatch(
         selection_rate_control=base_cfg.selection_rate_control,
         selection_crossover_penalty=base_cfg.selection_crossover_penalty,
         selection_doublestep_penalty=base_cfg.selection_doublestep_penalty,
+        selection_s1_hold_prior_per_diff=base_cfg.selection_s1_hold_prior_per_diff,
+        selection_s1_slot_prob_gate=base_cfg.selection_s1_slot_prob_gate,
+        selection_s1_slot_prob_gate_width=base_cfg.selection_s1_slot_prob_gate_width,
+        selection_rate_control_bands=base_cfg.selection_rate_control_bands,
         selection_precision=base_cfg.selection_precision,
         compile_selection_step=base_cfg.compile_selection_step,
         compile_step_inductor=compile_step_inductor,
@@ -520,4 +651,5 @@ __all__ = [
     "evaluate_superbatch_with_decoding",
     "evaluate_sweep_superbatch",
     "score_decoded_chart_batch",
+    "slot_probs_scope",
 ]

@@ -170,3 +170,49 @@ def test_step_aux_run_and_advance_state() -> None:
         doublestep_penalty=0.0,
     )
     assert len(generated_lists[0]) == 1
+
+    # Verify per-row decoding overrides (note_kind_temperature + s1_hold_prior_*).
+    gen_ovr = [[]]
+    prev_ovr = np.full((b_cnt, 1), constants.START_TOKEN_ID, dtype=np.int64)
+    hold_ovr = np.zeros((b_cnt, constants.N_PANELS), dtype=np.float32)
+    la_ovr = np.zeros((prep.real_b_cnt, constants.N_PANELS), dtype=np.float64)
+    ha_ovr = np.zeros((prep.real_b_cnt, constants.N_PANELS), dtype=bool)
+    fs_ovr = [hold_state.FootStanceState() for _ in range(prep.real_b_cnt)]
+    prep.ref_charts[0].s1_hold_start_probs = np.full((5,), 0.8, dtype=np.float32)
+    ensemble_step.sample_step_and_advance_state(
+        prep,
+        0,
+        ens_logits_np=ens_np,
+        active_mask=active_mask,
+        is_last_arr=is_last_arr,
+        rngs=[np.random.default_rng(13)],
+        rate_ctrls=[None],
+        generated_lists=gen_ovr,
+        prev_tok_np=prev_ovr,
+        consec_du_hists=[[0]],
+        holding_mat=hold_ovr,
+        last_active_mat=la_ovr,
+        has_active_mat=ha_ovr,
+        foot_states=fs_ovr,
+        legal_np=legal_np,
+        crossed_full_np=crossed_np,
+        greedy=False,
+        temperature=1.0,
+        top_p=0.95,
+        kind_preserving_top_p=True,
+        hold_start_bias=0.0,
+        enforce_validity=True,
+        repetition_penalty_base=1.07,
+        hold_chain_penalty=sampling.DEFAULT_HOLD_CHAIN_PENALTY,
+        crossover_penalty=0.0,
+        doublestep_penalty=0.0,
+        row_decoding=[
+            {
+                "greedy": False,
+                "note_kind_temperature": 0.55,
+                "s1_hold_prior_alpha": 1.2,
+                "s1_hold_prior_center": 0.15,
+            }
+        ],
+    )
+    assert len(gen_ovr[0]) == 1

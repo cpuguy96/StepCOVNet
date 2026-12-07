@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import pathlib
 from typing import Any
 
@@ -255,6 +256,37 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_s1_hold_prior_per_diff",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Use difficulty-calibrated Stage-1 hold_event prior alpha/center.",
+    )
+    parser.add_argument(
+        "--selection_s1_slot_prob_gate",
+        type=float,
+        default=0.0,
+        help=(
+            "Stage-1 slot_prob confidence floor below which hold_start_probs is "
+            "attenuated (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_s1_slot_prob_gate_width",
+        type=float,
+        default=sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+        help=(
+            "Linear transition width below --selection_s1_slot_prob_gate "
+            f"(default {sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH})."
+        ),
+    )
+    parser.add_argument(
+        "--selection_rate_control_bands",
+        type=str,
+        choices=list(sampling.VALID_RATE_CONTROL_BANDS),
+        default="v4",
+        help="Note-kind rate control band preset ('v4' default or 'cp0' reverted).",
+    )
+    parser.add_argument(
         "--selection_precision",
         choices=("auto", "fp16", "bf16", "fp32"),
         default="auto",
@@ -342,6 +374,39 @@ def compute_onset_fingerprint(
     ).hexdigest()[:16]
 
 
+def _validate_decoding_knobs(
+    *,
+    alpha: float,
+    center: float,
+    nk_temp: float,
+    slot_gate: float,
+    slot_gate_width: float,
+    rate_control_bands: str,
+) -> None:
+    alpha_f = float(alpha)
+    if not math.isfinite(alpha_f) or alpha_f < 0.0:
+        raise ValueError(
+            f"selection_s1_hold_prior_alpha must be finite and >= 0.0, got {alpha!r}"
+        )
+    center_f = float(center)
+    if not math.isfinite(center_f) or not (0.0 <= center_f <= 1.0):
+        raise ValueError(
+            f"selection_s1_hold_prior_center must be in [0.0, 1.0], got {center!r}"
+        )
+    sampling.validate_note_kind_temperature(nk_temp)
+    gate_f = float(slot_gate)
+    if not math.isfinite(gate_f) or not (0.0 <= gate_f <= 1.0):
+        raise ValueError(
+            f"selection_s1_slot_prob_gate must be in [0.0, 1.0], got {slot_gate!r}"
+        )
+    width_f = float(slot_gate_width)
+    if not math.isfinite(width_f) or width_f <= 0.0:
+        raise ValueError(
+            f"selection_s1_slot_prob_gate_width must be finite and > 0.0, got {slot_gate_width!r}"
+        )
+    sampling.validate_rate_control_bands(rate_control_bands)
+
+
 def validate_cli_args(
     parser: argparse.ArgumentParser, args: argparse.Namespace
 ) -> None:
@@ -354,15 +419,23 @@ def validate_cli_args(
         parser.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:
         parser.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
-    alpha = float(getattr(args, "selection_s1_hold_prior_alpha", 0.0))
-    if not (alpha >= 0.0 and alpha < float("inf")):
-        parser.error("--selection_s1_hold_prior_alpha must be finite and >= 0.0.")
-    center = float(getattr(args, "selection_s1_hold_prior_center", 0.25))
-    if not (0.0 <= center <= 1.0):
-        parser.error("--selection_s1_hold_prior_center must be in [0.0, 1.0].")
-    nk_temp = float(getattr(args, "selection_note_kind_temperature", 1.0))
-    if not (0.0 <= nk_temp < float("inf")):
-        parser.error("--selection_note_kind_temperature must be finite and >= 0.0.")
+    try:
+        _validate_decoding_knobs(
+            alpha=float(getattr(args, "selection_s1_hold_prior_alpha", 0.0)),
+            center=float(getattr(args, "selection_s1_hold_prior_center", 0.25)),
+            nk_temp=float(getattr(args, "selection_note_kind_temperature", 1.0)),
+            slot_gate=float(getattr(args, "selection_s1_slot_prob_gate", 0.0)),
+            slot_gate_width=float(
+                getattr(
+                    args,
+                    "selection_s1_slot_prob_gate_width",
+                    sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+                )
+            ),
+            rate_control_bands=str(getattr(args, "selection_rate_control_bands", "v4")),
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 def print_summary(report: dict[str, Any]) -> None:
@@ -453,7 +526,16 @@ def load_sweep_configs(
             raise ValueError(
                 f"Unknown decoding config field(s) in sweep: {sorted(unknown)}"
             )
-        configs.append(e2e_eval.E2eDecodingConfig(**{**base_cfg.__dict__, **overrides}))
+        cfg = e2e_eval.E2eDecodingConfig(**{**base_cfg.__dict__, **overrides})
+        _validate_decoding_knobs(
+            alpha=cfg.selection_s1_hold_prior_alpha,
+            center=cfg.selection_s1_hold_prior_center,
+            nk_temp=cfg.selection_note_kind_temperature,
+            slot_gate=cfg.selection_s1_slot_prob_gate,
+            slot_gate_width=cfg.selection_s1_slot_prob_gate_width,
+            rate_control_bands=cfg.selection_rate_control_bands,
+        )
+        configs.append(cfg)
     return configs
 
 

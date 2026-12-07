@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import dataclasses
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 import numpy as np
 import torch
@@ -107,6 +109,26 @@ def apply_itgpt_repetition_penalty(
     return penalized
 
 
+def validate_note_kind_temperature(note_kind_temperature: float) -> float:
+    """Validate that note-kind softmax temperature is finite and strictly positive.
+
+    Args:
+        note_kind_temperature: Candidate note-kind temperature ``T_nk``.
+
+    Returns:
+        Validated finite ``float`` strictly greater than ``0.0``.
+
+    Raises:
+        ValueError: If ``note_kind_temperature`` is non-finite or ``<= 0.0``.
+    """
+    t_nk = float(note_kind_temperature)
+    if not math.isfinite(t_nk) or t_nk <= 0.0:
+        raise ValueError(
+            f"note_kind_temperature must be finite and > 0.0, got {note_kind_temperature!r}"
+        )
+    return t_nk
+
+
 def _scale_kind_probs(
     kind_probs: np.ndarray,
     note_kind_temperature: float,
@@ -115,15 +137,11 @@ def _scale_kind_probs(
 
     Computes ``p_k ** (1 / T_nk)`` in log-space so masked-out (zero) kinds
     never regain mass and very small ``T_nk`` values do not underflow to all
-    zeros. ``T_nk <= 0`` selects the argmax note kind deterministically.
+    zeros.
     """
-    t_nk = float(note_kind_temperature)
+    t_nk = validate_note_kind_temperature(note_kind_temperature)
     if abs(t_nk - 1.0) <= 1e-12:
         return kind_probs
-    if t_nk <= 0.0:
-        out = np.zeros_like(kind_probs)
-        out[int(np.argmax(kind_probs))] = 1.0
-        return out
     pos = kind_probs > 0.0
     if not np.any(pos):
         return kind_probs
@@ -161,13 +179,14 @@ def sample_from_logits(
             kind. Prevents ``temperature < 1`` and ``top_p`` from suppressing
             hold-start and jump tails under sharp single-tap peaks.
         note_kind_temperature: Independent softmax temperature ``T_nk`` for
-            note-kind marginals (``1.0`` preserves exact unsharpened marginals;
-            ``< 1.0`` sharpens note-kind selection without sharpening
-            within-kind arrow entropy; ``<= 0.0`` selects the top note kind).
+            note-kind marginals (must be finite and ``> 0.0``; ``1.0``
+            preserves exact unsharpened marginals; ``< 1.0`` sharpens note-kind
+            selection without sharpening within-kind arrow entropy).
 
     Returns:
         Sampled arrow class integer in ``0..255``.
     """
+    t_nk = validate_note_kind_temperature(note_kind_temperature)
     if greedy or temperature <= 0.0:
         return int(np.argmax(logits))
     logits_f64 = logits.astype(np.float64)
@@ -197,7 +216,6 @@ def sample_from_logits(
             else probs
         )
 
-    t_nk = float(note_kind_temperature)
     has_nk_temp = abs(t_nk - 1.0) > 1e-12
 
     if kind_preserving_top_p and top_p > 0.0:
@@ -207,11 +225,7 @@ def sample_from_logits(
         kind_total = float(kind_probs.sum())
         if np.isfinite(kind_total) and kind_total > 0.0:
             kind_probs /= kind_total
-            chosen_kind = (
-                int(np.argmax(kind_probs))
-                if (has_nk_temp and t_nk <= 0.0)
-                else int(rng.choice(len(kind_probs), p=kind_probs))
-            )
+            chosen_kind = int(rng.choice(len(kind_probs), p=kind_probs))
             class_idx = _NOTE_KIND_CLASS_ARRAYS[chosen_kind]
             sub_probs = probs[class_idx]
             sub_total = float(sub_probs.sum())
@@ -369,6 +383,44 @@ DEFAULT_PAD_NOTE_KIND_BANDS: dict[
     "hard": ((0.065, 0.150), (0.035, 0.075)),
     "challenge": ((0.065, 0.160), (0.040, 0.085)),
 }
+
+
+CP0_PAD_NOTE_KIND_BANDS: dict[str, tuple[tuple[float, float], tuple[float, float]]] = {
+    "beginner": ((0.0, 0.010), (0.010, 0.040)),
+    "easy": ((0.015, 0.045), (0.015, 0.050)),
+    "medium": ((0.035, 0.080), (0.030, 0.065)),
+    "hard": ((0.045, 0.095), (0.035, 0.075)),
+    "challenge": ((0.025, 0.085), (0.040, 0.085)),
+}
+
+
+VALID_RATE_CONTROL_BANDS: tuple[str, ...] = ("v4", "cp0")
+
+
+_ACTIVE_RATE_CONTROL_BANDS: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "_ACTIVE_RATE_CONTROL_BANDS", default="v4"
+)
+
+
+def validate_rate_control_bands(bands: str) -> str:
+    """Validate note-kind rate control band preset name."""
+    norm = str(bands).strip().lower()
+    if norm not in VALID_RATE_CONTROL_BANDS:
+        raise ValueError(
+            f"rate_control_bands must be one of {VALID_RATE_CONTROL_BANDS}, got {bands!r}"
+        )
+    return norm
+
+
+@contextlib.contextmanager
+def rate_control_bands_scope(bands: str) -> Iterator[str]:
+    """Temporarily bind the active rate-control band preset in the current context."""
+    norm = validate_rate_control_bands(bands)
+    token = _ACTIVE_RATE_CONTROL_BANDS.set(norm)
+    try:
+        yield norm
+    finally:
+        _ACTIVE_RATE_CONTROL_BANDS.reset(token)
 
 
 DEFAULT_PAD_HOLD_TAP_CAPS: dict[str, int] = {
@@ -612,12 +664,18 @@ def apply_doublestep_penalty(
 
 def resolve_pad_rate_control_spec(
     difficulty: str,
+    *,
+    bands: str | None = None,
 ) -> tuple[tuple[float, float], tuple[float, float], int]:
     """Return ``((hold_min, hold_max), (jump_min, jump_max), tap_cap)``."""
     key = str(difficulty).strip().lower()
-    hold_band, jump_band = DEFAULT_PAD_NOTE_KIND_BANDS.get(
-        key, ((0.030, 0.085), (0.035, 0.075))
+    band_mode = validate_rate_control_bands(
+        _ACTIVE_RATE_CONTROL_BANDS.get() if bands is None else bands
     )
+    band_table = (
+        CP0_PAD_NOTE_KIND_BANDS if band_mode == "cp0" else DEFAULT_PAD_NOTE_KIND_BANDS
+    )
+    hold_band, jump_band = band_table.get(key, ((0.030, 0.085), (0.035, 0.075)))
     tap_cap = DEFAULT_PAD_HOLD_TAP_CAPS.get(key, 3)
     return hold_band, jump_band, tap_cap
 
@@ -649,10 +707,12 @@ class NoteKindRateController:
     )
 
     @classmethod
-    def for_difficulty(cls, difficulty: str) -> NoteKindRateController:
+    def for_difficulty(
+        cls, difficulty: str, *, bands: str | None = None
+    ) -> NoteKindRateController:
         """Construct a controller configured for ``difficulty``."""
         (h_min, h_max), (j_min, j_max), tap_cap = resolve_pad_rate_control_spec(
-            difficulty
+            difficulty, bands=bands
         )
         return cls(
             hold_min=h_min,
@@ -761,6 +821,93 @@ class NoteKindRateController:
 
 DEFAULT_S1_HOLD_PRIOR_ALPHA: float = 1.0
 DEFAULT_S1_HOLD_PRIOR_CENTER: float = 0.25
+DEFAULT_S1_SLOT_PROB_GATE_WIDTH: float = 0.15
+
+
+DEFAULT_S1_HOLD_PRIOR_BY_DIFFICULTY: dict[str, tuple[float, float]] = {
+    "beginner": (0.0, 0.25),
+    "easy": (1.0, 0.12),
+    "medium": (1.0, 0.18),
+    "hard": (1.0, 0.25),
+    "challenge": (1.0, 0.25),
+}
+
+
+def resolve_s1_hold_prior_params(
+    difficulty: str,
+    *,
+    alpha: float = DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    center: float = DEFAULT_S1_HOLD_PRIOR_CENTER,
+    per_difficulty: bool = False,
+) -> tuple[float, float]:
+    """Resolve effective ``(alpha, center)`` for Stage-1 hold-start prior."""
+    alpha_f = float(alpha)
+    center_f = float(center)
+    if not per_difficulty or alpha_f == 0.0:
+        return alpha_f, center_f
+    key = str(difficulty).strip().lower()
+    spec = DEFAULT_S1_HOLD_PRIOR_BY_DIFFICULTY.get(key)
+    if spec is None:
+        return alpha_f, center_f
+    diff_alpha, diff_center = spec
+    scale = alpha_f / DEFAULT_S1_HOLD_PRIOR_ALPHA
+    return float(diff_alpha * scale), float(diff_center)
+
+
+def compute_s1_slot_confidence_gate(
+    slot_prob: float,
+    *,
+    slot_gate: float = 0.0,
+    slot_gate_width: float = DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+) -> float:
+    """Return smooth confidence gate in ``[0, 1]`` from Stage-1 ``slot_prob``.
+
+    Returns ``1.0`` when ``slot_gate <= 0.0`` or inputs are non-finite.
+    """
+    gate_f = float(slot_gate)
+    if not math.isfinite(gate_f) or gate_f <= 0.0:
+        return 1.0
+    p_f = float(slot_prob)
+    if not math.isfinite(p_f):
+        return 1.0
+    width_f = float(slot_gate_width)
+    if not math.isfinite(width_f) or width_f <= 1e-6:
+        return 1.0 if p_f >= gate_f else 0.0
+    lo = gate_f - width_f
+    return float(min(max((p_f - lo) / width_f, 0.0), 1.0))
+
+
+def calibrate_s1_hold_start_probs(
+    s1_hold_probs: np.ndarray | None,
+    s1_slot_probs: np.ndarray | None,
+    *,
+    slot_gate: float = 0.0,
+    slot_gate_width: float = DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+) -> np.ndarray | None:
+    """Gate Stage-1 ``hold_start`` probabilities using Stage-1 ``slot_prob`` confidence."""
+    if s1_hold_probs is None or s1_slot_probs is None:
+        return s1_hold_probs
+    gate_f = float(slot_gate)
+    if not math.isfinite(gate_f) or gate_f <= 0.0:
+        return s1_hold_probs
+    hp = np.asarray(s1_hold_probs, dtype=np.float32).reshape(-1)
+    sp = np.asarray(s1_slot_probs, dtype=np.float32).reshape(-1)
+    if hp.shape[0] != sp.shape[0]:
+        raise ValueError(
+            f"s1_slot_probs length ({sp.shape[0]}) must match s1_hold_probs ({hp.shape[0]})"
+        )
+    if hp.size == 0:
+        return hp.copy()
+    width_f = float(slot_gate_width)
+    sp_clean = np.where(np.isfinite(sp), np.clip(sp, 0.0, 1.0), 1.0)
+    if not math.isfinite(width_f) or width_f <= 1e-6:
+        gates = np.where(sp_clean >= gate_f, 1.0, 0.0).astype(np.float32)
+    else:
+        gates = np.clip((sp_clean - (gate_f - width_f)) / width_f, 0.0, 1.0).astype(
+            np.float32
+        )
+    hp_clean = np.where(np.isfinite(hp), np.clip(hp, 0.0, 1.0), 0.0).astype(np.float32)
+    return (hp_clean * gates).astype(np.float32)
 
 
 def compute_s1_hold_prior_bias(
@@ -769,6 +916,9 @@ def compute_s1_hold_prior_bias(
     *,
     alpha: float = DEFAULT_S1_HOLD_PRIOR_ALPHA,
     center: float = DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_slot_probs: np.ndarray | None = None,
+    slot_gate: float = 0.0,
+    slot_gate_width: float = DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
 ) -> float:
     """Compute additive Stage-2 hold-start logit prior from Stage-1 ``hold_event`` prob.
 
@@ -776,8 +926,12 @@ def compute_s1_hold_prior_bias(
         s1_hold_probs: Optional 1D array of per-step Stage-1 hold-start
             probabilities aligned with the decoded onset sequence.
         t_idx: Current step index.
-        alpha: Scaling weight multiplying ``(clip(p, 0, 1) - center)``.
+        alpha: Scaling weight multiplying ``(clip(p, 0, 1) * gate - center)``.
         center: Centering probability threshold above which hold starts are boosted.
+        s1_slot_probs: Optional 1D array of per-step Stage-1 slot probabilities.
+        slot_gate: Confidence floor below which ``s1_hold_probs`` is attenuated
+            (``<= 0.0`` disables slot-probability gating).
+        slot_gate_width: Linear transition width below ``slot_gate``.
 
     Returns:
         Scalar logit bias to add to ``hold_start_bias``, or ``0.0`` when inactive.
@@ -793,7 +947,18 @@ def compute_s1_hold_prior_bias(
     p = float(s1_hold_probs[t_idx])
     if not math.isfinite(p):
         return 0.0
-    return alpha_f * (min(max(p, 0.0), 1.0) - float(center))
+    p_eff = min(max(p, 0.0), 1.0)
+    if (
+        s1_slot_probs is not None
+        and float(slot_gate) > 0.0
+        and 0 <= t_idx < int(s1_slot_probs.shape[0])
+    ):
+        p_eff *= compute_s1_slot_confidence_gate(
+            float(s1_slot_probs[t_idx]),
+            slot_gate=slot_gate,
+            slot_gate_width=slot_gate_width,
+        )
+    return alpha_f * (p_eff - float(center))
 
 
 def finalize_step_choice(
@@ -821,6 +986,10 @@ def finalize_step_choice(
     precomputed_crossed_mask: np.ndarray | None = None,
     streak_penalty: float = DEFAULT_STREAK_PENALTY,
     note_kind_temperature: float = 1.0,
+    s1_slot_prob: float | None = None,
+    s1_slot_gate: float = 0.0,
+    s1_slot_gate_width: float = DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+    s1_slot_penalty: float = 0.0,
 ) -> int:
     """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
     logits_v = apply_itgpt_repetition_penalty(
@@ -829,6 +998,21 @@ def finalize_step_choice(
     if hold_start_bias != 0.0:
         logits_v = logits_v.copy()
         logits_v[constants.IS_HOLD_START_CLASS] += float(hold_start_bias)
+    if (
+        s1_slot_prob is not None
+        and float(s1_slot_gate) > 0.0
+        and float(s1_slot_penalty) > 0.0
+    ):
+        gate = compute_s1_slot_confidence_gate(
+            float(s1_slot_prob),
+            slot_gate=s1_slot_gate,
+            slot_gate_width=s1_slot_gate_width,
+        )
+        if gate < 1.0:
+            pen = float(s1_slot_penalty) * (1.0 - gate)
+            logits_v = logits_v.copy()
+            logits_v[constants.IS_HOLD_START_CLASS] -= pen
+            logits_v[_PURE_JUMP_CLASS] -= pen
     logits_v = apply_short_hold_chain_guard(
         logits_v,
         generated,
@@ -965,6 +1149,7 @@ __all__ = [
     "FREERUN_CACHE_MODES",
     "NOTE_KIND_MASK_MAT",
     "validate_freerun_cache_mode",
+    "validate_note_kind_temperature",
     "supports_incremental_freerun_cache",
     "apply_itgpt_repetition_penalty",
     "sample_from_logits",
@@ -976,9 +1161,18 @@ __all__ = [
     "DEFAULT_STREAK_PENALTY",
     "apply_same_panel_streak_guard",
     "DEFAULT_PAD_NOTE_KIND_BANDS",
+    "CP0_PAD_NOTE_KIND_BANDS",
+    "VALID_RATE_CONTROL_BANDS",
+    "validate_rate_control_bands",
+    "rate_control_bands_scope",
     "DEFAULT_PAD_HOLD_TAP_CAPS",
     "DEFAULT_S1_HOLD_PRIOR_ALPHA",
     "DEFAULT_S1_HOLD_PRIOR_CENTER",
+    "DEFAULT_S1_SLOT_PROB_GATE_WIDTH",
+    "DEFAULT_S1_HOLD_PRIOR_BY_DIFFICULTY",
+    "resolve_s1_hold_prior_params",
+    "compute_s1_slot_confidence_gate",
+    "calibrate_s1_hold_start_probs",
     "compute_s1_hold_prior_bias",
     "apply_crossover_penalty",
     "apply_doublestep_penalty",

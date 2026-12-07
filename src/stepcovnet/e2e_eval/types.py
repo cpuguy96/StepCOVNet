@@ -110,6 +110,14 @@ class E2eDecodingConfig:
             sustain prior added to Stage-2 hold-start logits (``0.0`` disables).
         selection_s1_hold_prior_center: Centering probability threshold for the
             Stage-1 ``hold_event`` sustain prior.
+        selection_s1_hold_prior_per_diff: Use difficulty-calibrated Stage-1
+            hold-start prior ``(alpha, center)`` instead of global constants.
+        selection_s1_slot_prob_gate: Stage-1 ``slot_prob`` confidence floor
+            below which ``s1_hold_start_probs`` is attenuated (``0.0`` disables).
+        selection_s1_slot_prob_gate_width: Linear transition width below
+            ``selection_s1_slot_prob_gate``.
+        selection_rate_control_bands: Rate-control band preset (``"v4"`` default
+            or ``"cp0"`` reverted).
         selection_precision: Stage-2 inference autocast precision (``"auto"``,
             ``"fp16"``, ``"bf16"``, or ``None`` for fp32).
         compile_selection_step: Enable compiled stepping during Stage-2 decoding.
@@ -132,6 +140,10 @@ class E2eDecodingConfig:
     selection_doublestep_penalty: float = 3.0
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER
+    selection_s1_hold_prior_per_diff: bool = False
+    selection_s1_slot_prob_gate: float = 0.0
+    selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH
+    selection_rate_control_bands: str = "v4"
     selection_precision: str | None = "auto"
     compile_selection_step: bool | None = None
     seed: int = 42

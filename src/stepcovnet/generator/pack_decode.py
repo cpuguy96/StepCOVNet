@@ -13,6 +13,34 @@ from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection.evaluation import sampling
 
 
+def _align_optional_prob_sequence(
+    probs_seq: collections.abc.Sequence[np.ndarray | None] | None,
+    *,
+    name: str,
+    n_charts: int,
+) -> None:
+    if probs_seq is not None and len(probs_seq) != n_charts:
+        raise ValueError(
+            f"{name} length ({len(probs_seq)}) must match chart_specs ({n_charts})"
+        )
+
+
+def _align_chart_prob_array(
+    raw_arr: np.ndarray | None,
+    order: np.ndarray,
+    *,
+    name: str,
+) -> np.ndarray | None:
+    if raw_arr is None:
+        return None
+    arr = np.asarray(raw_arr, dtype=np.float32).reshape(-1)
+    if arr.shape[0] != order.shape[0]:
+        raise ValueError(
+            f"{name} length ({arr.shape[0]}) must match onsets ({order.shape[0]})"
+        )
+    return arr[order]
+
+
 def decode_arrows_for_onsets(
     onsets: np.ndarray,
     *,
@@ -35,8 +63,13 @@ def decode_arrows_for_onsets(
     selection_crossover_penalty: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
     s1_hold_start_probs: np.ndarray | None = None,
+    s1_slot_probs: np.ndarray | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    selection_s1_hold_prior_per_diff: bool = False,
+    selection_s1_slot_prob_gate: float = 0.0,
+    selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+    selection_rate_control_bands: str = "v4",
     selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -78,19 +111,17 @@ def decode_arrows_for_onsets(
         Tuple ``(pred_times_sec, pred_codes)`` containing non-zero arrow codes
         with matching ``float64`` timestamps and ``int64`` codes.
     """
+    sampling.validate_note_kind_temperature(selection_note_kind_temperature)
+    sampling.validate_rate_control_bands(selection_rate_control_bands)
     raw_onsets = np.asarray(onsets, dtype=np.float64).reshape(-1)
     order = np.argsort(raw_onsets, kind="mergesort")
     onset_arr = raw_onsets[order]
     if onset_arr.size == 0:
         return np.zeros((0,), dtype=np.float64), np.zeros((0,), dtype=np.int64)
-    aligned_hp: np.ndarray | None = None
-    if s1_hold_start_probs is not None:
-        hp_arr = np.asarray(s1_hold_start_probs, dtype=np.float32).reshape(-1)
-        if hp_arr.shape[0] != onset_arr.shape[0]:
-            raise ValueError(
-                f"s1_hold_start_probs length ({hp_arr.shape[0]}) must match onsets ({onset_arr.shape[0]})"
-            )
-        aligned_hp = hp_arr[order]
+    aligned_hp = _align_chart_prob_array(
+        s1_hold_start_probs, order, name="s1_hold_start_probs"
+    )
+    aligned_sp = _align_chart_prob_array(s1_slot_probs, order, name="s1_slot_probs")
     preload_fn = arrow_models.resolve_facade_hook(
         "preload_selection_audio_for_song",
         selection_audio.preload_selection_audio_for_song,
@@ -126,8 +157,13 @@ def decode_arrows_for_onsets(
             crossover_penalty=selection_crossover_penalty,
             doublestep_penalty=selection_doublestep_penalty,
             s1_hold_start_probs=aligned_hp,
+            s1_slot_probs=aligned_sp,
             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             s1_hold_prior_center=selection_s1_hold_prior_center,
+            s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
+            s1_slot_prob_gate=selection_s1_slot_prob_gate,
+            s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
+            rate_control_bands=selection_rate_control_bands,
             note_kind_temperature=selection_note_kind_temperature,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
@@ -155,8 +191,14 @@ def decode_arrows_for_onsets(
         crossover_penalty=selection_crossover_penalty,
         doublestep_penalty=selection_doublestep_penalty,
         s1_hold_start_probs=aligned_hp,
+        s1_slot_probs=aligned_sp,
         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         s1_hold_prior_center=selection_s1_hold_prior_center,
+        s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
+        s1_slot_prob_gate=selection_s1_slot_prob_gate,
+        s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
+        rate_control_bands=selection_rate_control_bands,
+        note_kind_temperature=selection_note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
         seed=seed,
@@ -186,8 +228,13 @@ def decode_pack_arrows_for_onsets(
     selection_crossover_penalty: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
     s1_hold_start_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
+    s1_slot_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    selection_s1_hold_prior_per_diff: bool = False,
+    selection_s1_slot_prob_gate: float = 0.0,
+    selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+    selection_rate_control_bands: str = "v4",
     selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -247,10 +294,14 @@ def decode_pack_arrows_for_onsets(
         List of ``(pred_times_sec, pred_codes)`` tuples aligned with
         ``chart_specs``.
     """
-    if s1_hold_start_probs is not None and len(s1_hold_start_probs) != len(chart_specs):
-        raise ValueError(
-            f"s1_hold_start_probs length ({len(s1_hold_start_probs)}) must match chart_specs ({len(chart_specs)})"
-        )
+    sampling.validate_note_kind_temperature(selection_note_kind_temperature)
+    default_bands = sampling.validate_rate_control_bands(selection_rate_control_bands)
+    _align_optional_prob_sequence(
+        s1_hold_start_probs, name="s1_hold_start_probs", n_charts=len(chart_specs)
+    )
+    _align_optional_prob_sequence(
+        s1_slot_probs, name="s1_slot_probs", n_charts=len(chart_specs)
+    )
     raw_spec_list = [
         (
             np.asarray(onsets, dtype=np.float64).reshape(-1),
@@ -262,20 +313,25 @@ def decode_pack_arrows_for_onsets(
     ]
     norm_specs: list[tuple[np.ndarray, str, int, float]] = []
     norm_s1_holds: list[np.ndarray | None] = []
+    norm_s1_slots: list[np.ndarray | None] = []
     for idx, (raw_onsets, diff_i, meter_i, td_i) in enumerate(raw_spec_list):
         order = np.argsort(raw_onsets, kind="mergesort")
         sorted_onsets = raw_onsets[order]
         norm_specs.append((sorted_onsets, diff_i, meter_i, td_i))
-        raw_hp = s1_hold_start_probs[idx] if s1_hold_start_probs is not None else None
-        if raw_hp is None:
-            norm_s1_holds.append(None)
-        else:
-            hp_arr = np.asarray(raw_hp, dtype=np.float32).reshape(-1)
-            if hp_arr.shape[0] != sorted_onsets.shape[0]:
-                raise ValueError(
-                    f"s1_hold_start_probs[{idx}] length ({hp_arr.shape[0]}) must match onsets ({sorted_onsets.shape[0]})"
-                )
-            norm_s1_holds.append(hp_arr[order])
+        norm_s1_holds.append(
+            _align_chart_prob_array(
+                s1_hold_start_probs[idx] if s1_hold_start_probs is not None else None,
+                order,
+                name=f"s1_hold_start_probs[{idx}]",
+            )
+        )
+        norm_s1_slots.append(
+            _align_chart_prob_array(
+                s1_slot_probs[idx] if s1_slot_probs is not None else None,
+                order,
+                name=f"s1_slot_probs[{idx}]",
+            )
+        )
     if beat_grids is not None and len(beat_grids) != len(norm_specs):
         raise ValueError(
             f"beat_grids length ({len(beat_grids)}) must match chart_specs ({len(norm_specs)})"
@@ -296,6 +352,72 @@ def decode_pack_arrows_for_onsets(
         raise ValueError(
             f"per_chart_decoding length ({len(per_chart_decoding)}) must match chart_specs ({len(norm_specs)})"
         )
+    resolved_bands: list[str] = []
+    cal_s1_holds: list[np.ndarray | None] = []
+    resolved_per_chart: list[dict[str, Any] | None] | None = (
+        []
+        if (per_chart_decoding is not None or selection_s1_hold_prior_per_diff)
+        else None
+    )
+    for idx in range(len(norm_specs)):
+        rd = per_chart_decoding[idx] if per_chart_decoding is not None else None
+        if rd is not None and "note_kind_temperature" in rd:
+            sampling.validate_note_kind_temperature(float(rd["note_kind_temperature"]))
+        band_i = (
+            sampling.validate_rate_control_bands(str(rd["rate_control_bands"]))
+            if (rd is not None and "rate_control_bands" in rd)
+            else default_bands
+        )
+        resolved_bands.append(band_i)
+        gate_i = (
+            float(rd.get("s1_slot_prob_gate", selection_s1_slot_prob_gate))
+            if rd is not None
+            else float(selection_s1_slot_prob_gate)
+        )
+        width_i = (
+            float(rd.get("s1_slot_prob_gate_width", selection_s1_slot_prob_gate_width))
+            if rd is not None
+            else float(selection_s1_slot_prob_gate_width)
+        )
+        cal_s1_holds.append(
+            sampling.calibrate_s1_hold_start_probs(
+                norm_s1_holds[idx],
+                norm_s1_slots[idx],
+                slot_gate=gate_i,
+                slot_gate_width=width_i,
+            )
+        )
+        if resolved_per_chart is not None:
+            per_diff_i = (
+                bool(rd.get("s1_hold_prior_per_diff", selection_s1_hold_prior_per_diff))
+                if rd is not None
+                else bool(selection_s1_hold_prior_per_diff)
+            )
+            if per_diff_i:
+                raw_alpha = (
+                    float(rd.get("s1_hold_prior_alpha", selection_s1_hold_prior_alpha))
+                    if rd is not None
+                    else float(selection_s1_hold_prior_alpha)
+                )
+                raw_center = (
+                    float(
+                        rd.get("s1_hold_prior_center", selection_s1_hold_prior_center)
+                    )
+                    if rd is not None
+                    else float(selection_s1_hold_prior_center)
+                )
+                eff_alpha, eff_center = sampling.resolve_s1_hold_prior_params(
+                    norm_specs[idx][1],
+                    alpha=raw_alpha,
+                    center=raw_center,
+                    per_difficulty=True,
+                )
+                rd_out = dict(rd) if rd is not None else {}
+                rd_out["s1_hold_prior_alpha"] = eff_alpha
+                rd_out["s1_hold_prior_center"] = eff_center
+                resolved_per_chart.append(rd_out)
+            else:
+                resolved_per_chart.append(rd)
 
     grid_per_idx: list[beat_tracking.BeatGrid | None] = [
         beat_grids[i] if beat_grids is not None else beat_grid
@@ -352,73 +474,87 @@ def decode_pack_arrows_for_onsets(
             )
         )
         loaded_pairs = [(m.model, m.experiment) for m in sel_ens.members]
-        for start in range(0, len(non_empty_indices), eff_chunk_size):
-            chunk_indices = non_empty_indices[start : start + eff_chunk_size]
-            chart_variants_per_chart = []
-            for orig_idx in chunk_indices:
-                item_loaded = (
-                    preloaded_audios[orig_idx]
-                    if preloaded_audios is not None
-                    else loaded
-                )
-                assert item_loaded.song_audio_map is not None
-                item_audio_path = (
-                    audio_paths[orig_idx] if audio_paths is not None else audio_path
-                )
-                chart_variants_per_chart.append(
-                    [
-                        selection_audio.build_selection_chart_for_onsets(
-                            norm_specs[orig_idx][0],
-                            audio_path=item_audio_path,
-                            bpm=bpm_per_idx[orig_idx],
-                            beat_grid=grid_per_idx[orig_idx],
-                            difficulty=norm_specs[orig_idx][1],
-                            meter=norm_specs[orig_idx][2],
-                            target_density=norm_specs[orig_idx][3],
-                            song_audio=item_loaded.song_audio_map[
-                                selection_audio.selection_audio_cache_key(
-                                    member.experiment
-                                )
-                            ],
-                            s1_hold_start_probs=norm_s1_holds[orig_idx],
+        band_groups: dict[str, list[int]] = {}
+        for orig_idx in non_empty_indices:
+            band_groups.setdefault(resolved_bands[orig_idx], []).append(orig_idx)
+        for band_mode, band_indices in band_groups.items():
+            with sampling.rate_control_bands_scope(band_mode):
+                for start in range(0, len(band_indices), eff_chunk_size):
+                    chunk_indices = band_indices[start : start + eff_chunk_size]
+                    chart_variants_per_chart = []
+                    for orig_idx in chunk_indices:
+                        item_loaded = (
+                            preloaded_audios[orig_idx]
+                            if preloaded_audios is not None
+                            else loaded
                         )
-                        for member in sel_ens.members
-                    ]
-                )
-            codes_list = selection_eval.generate_charts_ensemble_autoregressive_batched(
-                loaded_pairs,
-                chart_variants_per_chart,
-                sel_ens.weights,
-                blend_mode=sel_ens.blend_mode,
-                device=ens_dev,
-                greedy=selection_greedy,
-                temperature=selection_temperature,
-                top_p=selection_top_p,
-                kind_preserving_top_p=selection_kind_preserving_top_p,
-                hold_start_bias=selection_hold_bias,
-                enforce_validity=True,
-                repetition_penalty_base=selection_rep_penalty,
-                crossover_penalty=selection_crossover_penalty,
-                doublestep_penalty=selection_doublestep_penalty,
-                s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
-                s1_hold_prior_center=selection_s1_hold_prior_center,
-                note_kind_rate_control=selection_rate_control,
-                note_kind_temperature=selection_note_kind_temperature,
-                meta_stacker=sel_ens.meta_stacker,
-                precision=eff_precision,
-                compile_step=eff_compile,
-                compile_step_inductor=compile_step_inductor,
-                seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
-                per_chart_decoding=(
-                    [per_chart_decoding[orig_idx] for orig_idx in chunk_indices]
-                    if per_chart_decoding is not None
-                    else None
-                ),
-            )
-            for k, orig_idx in enumerate(chunk_indices):
-                results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
-                    chart_variants_per_chart[k][0].times_sec, codes_list[k]
-                )
+                        assert item_loaded.song_audio_map is not None
+                        item_audio_path = (
+                            audio_paths[orig_idx]
+                            if audio_paths is not None
+                            else audio_path
+                        )
+                        variants = []
+                        for member in sel_ens.members:
+                            ch = selection_audio.build_selection_chart_for_onsets(
+                                norm_specs[orig_idx][0],
+                                audio_path=item_audio_path,
+                                bpm=bpm_per_idx[orig_idx],
+                                beat_grid=grid_per_idx[orig_idx],
+                                difficulty=norm_specs[orig_idx][1],
+                                meter=norm_specs[orig_idx][2],
+                                target_density=norm_specs[orig_idx][3],
+                                song_audio=item_loaded.song_audio_map[
+                                    selection_audio.selection_audio_cache_key(
+                                        member.experiment
+                                    )
+                                ],
+                                s1_hold_start_probs=cal_s1_holds[orig_idx],
+                            )
+                            ch.s1_slot_probs = norm_s1_slots[orig_idx]
+                            variants.append(ch)
+                        chart_variants_per_chart.append(variants)
+                    codes_list = (
+                        selection_eval.generate_charts_ensemble_autoregressive_batched(
+                            loaded_pairs,
+                            chart_variants_per_chart,
+                            sel_ens.weights,
+                            blend_mode=sel_ens.blend_mode,
+                            device=ens_dev,
+                            greedy=selection_greedy,
+                            temperature=selection_temperature,
+                            top_p=selection_top_p,
+                            kind_preserving_top_p=selection_kind_preserving_top_p,
+                            hold_start_bias=selection_hold_bias,
+                            enforce_validity=True,
+                            repetition_penalty_base=selection_rep_penalty,
+                            crossover_penalty=selection_crossover_penalty,
+                            doublestep_penalty=selection_doublestep_penalty,
+                            s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
+                            s1_hold_prior_center=selection_s1_hold_prior_center,
+                            note_kind_rate_control=selection_rate_control,
+                            note_kind_temperature=selection_note_kind_temperature,
+                            meta_stacker=sel_ens.meta_stacker,
+                            precision=eff_precision,
+                            compile_step=eff_compile,
+                            compile_step_inductor=compile_step_inductor,
+                            seeds=[
+                                seed_per_idx[orig_idx] for orig_idx in chunk_indices
+                            ],
+                            per_chart_decoding=(
+                                [
+                                    resolved_per_chart[orig_idx]
+                                    for orig_idx in chunk_indices
+                                ]
+                                if resolved_per_chart is not None
+                                else None
+                            ),
+                        )
+                    )
+                    for k, orig_idx in enumerate(chunk_indices):
+                        results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
+                            chart_variants_per_chart[k][0].times_sec, codes_list[k]
+                        )
         return results
 
     assert loaded.sel_pair is not None
@@ -427,77 +563,87 @@ def decode_pack_arrows_for_onsets(
     eff_precision, _ = selection_decode.resolve_selection_precision_and_compile(
         sel_dev, selection_precision, compile_selection_step
     )
-    group_map: dict[tuple[tuple[str, Any], ...], list[int]] = {}
+    group_map: dict[tuple[str, tuple[tuple[str, Any], ...]], list[int]] = {}
     for orig_idx in non_empty_indices:
-        rd = per_chart_decoding[orig_idx] if per_chart_decoding is not None else None
-        gkey = tuple(sorted((rd or {}).items()))
+        rd = resolved_per_chart[orig_idx] if resolved_per_chart is not None else None
+        gkey = (resolved_bands[orig_idx], tuple(sorted((rd or {}).items())))
         group_map.setdefault(gkey, []).append(orig_idx)
-    for gkey, group_indices in group_map.items():
-        ovr = dict(gkey)
-        for start in range(0, len(group_indices), eff_chunk_size):
-            chunk_indices = group_indices[start : start + eff_chunk_size]
-            charts = [
-                selection_audio.build_selection_chart_for_onsets(
-                    norm_specs[orig_idx][0],
-                    audio_path=(
-                        audio_paths[orig_idx] if audio_paths is not None else audio_path
+    for (band_mode, ovr_items), group_indices in group_map.items():
+        ovr = dict(ovr_items)
+        with sampling.rate_control_bands_scope(band_mode):
+            for start in range(0, len(group_indices), eff_chunk_size):
+                chunk_indices = group_indices[start : start + eff_chunk_size]
+                charts = []
+                for orig_idx in chunk_indices:
+                    ch = selection_audio.build_selection_chart_for_onsets(
+                        norm_specs[orig_idx][0],
+                        audio_path=(
+                            audio_paths[orig_idx]
+                            if audio_paths is not None
+                            else audio_path
+                        ),
+                        bpm=bpm_per_idx[orig_idx],
+                        beat_grid=grid_per_idx[orig_idx],
+                        difficulty=norm_specs[orig_idx][1],
+                        meter=norm_specs[orig_idx][2],
+                        target_density=norm_specs[orig_idx][3],
+                        song_audio=(
+                            preloaded_audios[orig_idx].song_audio
+                            if preloaded_audios is not None
+                            else loaded.song_audio
+                        ),
+                        s1_hold_start_probs=cal_s1_holds[orig_idx],
+                    )
+                    ch.s1_slot_probs = norm_s1_slots[orig_idx]
+                    charts.append(ch)
+                codes_list = selection_eval.generate_charts_autoregressive_batched(
+                    sel_model,
+                    charts,
+                    sel_exp,
+                    device=sel_dev,
+                    batch_size=len(charts),
+                    greedy=bool(ovr.get("greedy", selection_greedy)),
+                    temperature=float(ovr.get("temperature", selection_temperature)),
+                    top_p=float(ovr.get("top_p", selection_top_p)),
+                    kind_preserving_top_p=bool(
+                        ovr.get(
+                            "kind_preserving_top_p", selection_kind_preserving_top_p
+                        )
                     ),
-                    bpm=bpm_per_idx[orig_idx],
-                    beat_grid=grid_per_idx[orig_idx],
-                    difficulty=norm_specs[orig_idx][1],
-                    meter=norm_specs[orig_idx][2],
-                    target_density=norm_specs[orig_idx][3],
-                    song_audio=(
-                        preloaded_audios[orig_idx].song_audio
-                        if preloaded_audios is not None
-                        else loaded.song_audio
+                    hold_start_bias=float(
+                        ovr.get("hold_start_bias", selection_hold_bias)
                     ),
-                    s1_hold_start_probs=norm_s1_holds[orig_idx],
+                    enforce_validity=True,
+                    repetition_penalty_base=float(
+                        ovr.get("repetition_penalty_base", selection_rep_penalty)
+                    ),
+                    crossover_penalty=float(
+                        ovr.get("crossover_penalty", selection_crossover_penalty)
+                    ),
+                    doublestep_penalty=float(
+                        ovr.get("doublestep_penalty", selection_doublestep_penalty)
+                    ),
+                    s1_hold_prior_alpha=float(
+                        ovr.get("s1_hold_prior_alpha", selection_s1_hold_prior_alpha)
+                    ),
+                    s1_hold_prior_center=float(
+                        ovr.get("s1_hold_prior_center", selection_s1_hold_prior_center)
+                    ),
+                    note_kind_rate_control=bool(
+                        ovr.get("note_kind_rate_control", selection_rate_control)
+                    ),
+                    note_kind_temperature=float(
+                        ovr.get(
+                            "note_kind_temperature", selection_note_kind_temperature
+                        )
+                    ),
+                    precision=eff_precision,
+                    seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
                 )
-                for orig_idx in chunk_indices
-            ]
-            codes_list = selection_eval.generate_charts_autoregressive_batched(
-                sel_model,
-                charts,
-                sel_exp,
-                device=sel_dev,
-                batch_size=len(charts),
-                greedy=bool(ovr.get("greedy", selection_greedy)),
-                temperature=float(ovr.get("temperature", selection_temperature)),
-                top_p=float(ovr.get("top_p", selection_top_p)),
-                kind_preserving_top_p=bool(
-                    ovr.get("kind_preserving_top_p", selection_kind_preserving_top_p)
-                ),
-                hold_start_bias=float(ovr.get("hold_start_bias", selection_hold_bias)),
-                enforce_validity=True,
-                repetition_penalty_base=float(
-                    ovr.get("repetition_penalty_base", selection_rep_penalty)
-                ),
-                crossover_penalty=float(
-                    ovr.get("crossover_penalty", selection_crossover_penalty)
-                ),
-                doublestep_penalty=float(
-                    ovr.get("doublestep_penalty", selection_doublestep_penalty)
-                ),
-                s1_hold_prior_alpha=float(
-                    ovr.get("s1_hold_prior_alpha", selection_s1_hold_prior_alpha)
-                ),
-                s1_hold_prior_center=float(
-                    ovr.get("s1_hold_prior_center", selection_s1_hold_prior_center)
-                ),
-                note_kind_rate_control=bool(
-                    ovr.get("note_kind_rate_control", selection_rate_control)
-                ),
-                note_kind_temperature=float(
-                    ovr.get("note_kind_temperature", selection_note_kind_temperature)
-                ),
-                precision=eff_precision,
-                seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
-            )
-            for k, orig_idx in enumerate(chunk_indices):
-                results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
-                    charts[k].times_sec, codes_list[k]
-                )
+                for k, orig_idx in enumerate(chunk_indices):
+                    results[orig_idx] = selection_audio.filter_nonzero_arrow_codes(
+                        charts[k].times_sec, codes_list[k]
+                    )
     return results
 
 

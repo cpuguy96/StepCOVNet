@@ -285,6 +285,37 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_s1_hold_prior_per_diff",
+    action=argparse.BooleanOptionalAction,
+    default=False,
+    help="Use difficulty-calibrated Stage-1 hold_event prior alpha/center.",
+)
+PARSER.add_argument(
+    "--selection_s1_slot_prob_gate",
+    type=float,
+    default=0.0,
+    help=(
+        "Stage-1 slot_prob confidence floor below which hold_start_probs is "
+        "attenuated (default 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_s1_slot_prob_gate_width",
+    type=float,
+    default=sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+    help=(
+        "Linear transition width below --selection_s1_slot_prob_gate "
+        f"(default {sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH})."
+    ),
+)
+PARSER.add_argument(
+    "--selection_rate_control_bands",
+    type=str,
+    choices=list(sampling.VALID_RATE_CONTROL_BANDS),
+    default="v4",
+    help="Note-kind rate control band preset ('v4' default or 'cp0' reverted).",
+)
+PARSER.add_argument(
     "--seed",
     type=int,
     default=42,
@@ -338,6 +369,16 @@ def main(argv: list[str] | None = None) -> int:
         PARSER.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:
         PARSER.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
+    try:
+        sampling.validate_note_kind_temperature(args.selection_note_kind_temperature)
+    except ValueError as exc:
+        PARSER.error(f"--selection_note_kind_temperature: {exc}")
+    gate = float(args.selection_s1_slot_prob_gate)
+    if not (0.0 <= gate <= 1.0):
+        PARSER.error("--selection_s1_slot_prob_gate must be in [0.0, 1.0].")
+    gate_w = float(args.selection_s1_slot_prob_gate_width)
+    if not (0.0 < gate_w < float("inf")):
+        PARSER.error("--selection_s1_slot_prob_gate_width must be finite and > 0.0.")
 
     wsl_gpu.guard_pytorch_gpu_job(__file__)
     device = runtime.resolve_device(args.device)
@@ -387,6 +428,10 @@ def main(argv: list[str] | None = None) -> int:
         selection_doublestep_penalty=args.selection_doublestep_penalty,
         selection_s1_hold_prior_alpha=args.selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=args.selection_s1_hold_prior_center,
+        selection_s1_hold_prior_per_diff=args.selection_s1_hold_prior_per_diff,
+        selection_s1_slot_prob_gate=args.selection_s1_slot_prob_gate,
+        selection_s1_slot_prob_gate_width=args.selection_s1_slot_prob_gate_width,
+        selection_rate_control_bands=args.selection_rate_control_bands,
         selection_note_kind_temperature=args.selection_note_kind_temperature,
         seed=args.seed,
     )

@@ -56,13 +56,22 @@ class SuperbatchTest(unittest.TestCase):
         decoded = [
             (np.array([0.5, 1.0], dtype=np.float64), np.array([1, 4], dtype=np.int64))
         ]
-        with mock.patch.object(
-            generator, "decode_pack_arrows_for_onsets", return_value=decoded
+        with (
+            mock.patch.object(
+                generator, "decode_pack_arrows_for_onsets", return_value=decoded
+            ) as mock_decode,
+            superbatch.slot_probs_scope(
+                {"pack/s": {"e2e": [np.array([0.92, 0.65], dtype=np.float32)]}}
+            ),
         ):
             _, n_flat, max_steps, _, _ = superbatch.evaluate_song_with_decoding(
                 song,
                 modes=("e2e",),
-                cfg=types.E2eDecodingConfig(),
+                cfg=types.E2eDecodingConfig(
+                    selection_rate_control_bands="cp0",
+                    selection_s1_hold_prior_per_diff=True,
+                    selection_s1_slot_prob_gate=0.78,
+                ),
                 seed_list=(42,),
                 grids_by_mode={"e2e": grid},
                 onsets_by_mode={"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
@@ -75,6 +84,14 @@ class SuperbatchTest(unittest.TestCase):
         self.assertEqual(n_flat, 1)
         self.assertEqual(max_steps, 2)
         self.assertEqual(len(records["e2e"]), 1)
+        call_kw = mock_decode.call_args.kwargs
+        self.assertEqual(call_kw["selection_rate_control_bands"], "cp0")
+        self.assertTrue(call_kw["selection_s1_hold_prior_per_diff"])
+        self.assertAlmostEqual(float(call_kw["selection_s1_slot_prob_gate"]), 0.78)
+        self.assertIn("s1_slot_probs", call_kw)
+        np.testing.assert_allclose(
+            call_kw["s1_slot_probs"][0], np.array([0.92, 0.65], dtype=np.float32)
+        )
 
     def test_score_decoded_chart_batch_guards_small_denom_and_gt_matched_jacks(
         self,

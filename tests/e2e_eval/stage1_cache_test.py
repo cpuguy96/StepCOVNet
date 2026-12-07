@@ -102,3 +102,44 @@ class Stage1CacheTest(unittest.TestCase):
             self.assertEqual(got_hp.dtype, np.float32)
             np.testing.assert_allclose(got_hp, hp, atol=1e-6)
             self.assertGreaterEqual(cache.cache_hits, 3)
+
+            sp = np.array([0.95, 0.62], dtype=np.float32)
+            self.assertIsNone(
+                cache.load_slot_probs(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
+            cache.save_slot_probs(
+                sp,
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            got_sp = cache.load_slot_probs(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+            )
+            assert got_sp is not None
+            self.assertEqual(got_sp.dtype, np.float32)
+            np.testing.assert_allclose(got_sp, sp, atol=1e-6)
+            # Existing hold_probs and onsets caches remain untouched.
+            np.testing.assert_allclose(
+                cache.load_hold_probs(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                ),
+                hp,
+                atol=1e-6,
+            )

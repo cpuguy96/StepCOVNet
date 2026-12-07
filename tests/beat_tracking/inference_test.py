@@ -173,6 +173,7 @@ class InferenceTest(unittest.TestCase):
         )
         query_t = np.array([0.5, 1.0, 1.5], dtype=np.float64)
         out_hp: dict[str, np.ndarray] = {}
+        out_sp: dict[str, np.ndarray] = {}
         with (
             mock.patch.object(
                 onset_models,
@@ -193,6 +194,7 @@ class InferenceTest(unittest.TestCase):
                 device=torch.device("cpu"),
                 filter_silence=False,
                 out_hold_probs=out_hp,
+                out_slot_probs=out_sp,
                 query_times_by_difficulty={"hard": query_t},
             )
         np.testing.assert_allclose(onsets_by_diff["hard"], query_t)
@@ -200,6 +202,69 @@ class InferenceTest(unittest.TestCase):
         self.assertEqual(out_hp["hard"].shape, (3,))
         np.testing.assert_allclose(
             out_hp["hard"], np.full((3,), 0.42, dtype=np.float32), atol=1e-4
+        )
+        self.assertIn("hard", out_sp)
+        self.assertEqual(out_sp["hard"].shape, (3,))
+        self.assertTrue(np.all((out_sp["hard"] >= 0.0) & (out_sp["hard"] <= 1.0)))
+
+        # Verify single-chart out_slot_probs silence-filter re-alignment.
+        single_hp: dict[str, np.ndarray] = {}
+        single_sp: dict[str, np.ndarray] = {}
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(mert, {24: mert}, {("mert", 24): mert}),
+            ),
+            mock.patch.object(
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+            ),
+            mock.patch.object(
+                inference.onset_envelope,
+                "load_audio_rms_envelope",
+                return_value=np.ones((4,), dtype=np.float32),
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_predict_itgpt_onsets_for_mert",
+                side_effect=lambda *_a, **kw: (
+                    kw["out_hold_probs"].__setitem__(
+                        "hold_start_probs", np.array([0.1, 0.8, 0.3], dtype=np.float32)
+                    ),
+                    kw["out_slot_probs"].__setitem__(
+                        "slot_probs", np.array([0.52, 0.95, 0.61], dtype=np.float32)
+                    ),
+                    np.array([0.5, 1.0, 1.5], dtype=np.float64),
+                )[-1],
+            ),
+            mock.patch.object(
+                inference.onset_envelope,
+                "filter_silent_onsets",
+                return_value=np.array([1.0], dtype=np.float64),
+            ),
+            mock.patch.object(
+                inference.onset_envelope,
+                "audible_mask_for_times",
+                return_value=np.array([False, True, False], dtype=bool),
+            ),
+        ):
+            filtered_t, _ = inference.predict_itgpt_onsets_from_audio(
+                "dummy.ogg",
+                wrapped,
+                beat_grid=grid,
+                device=torch.device("cpu"),
+                filter_silence=True,
+                out_hold_probs=single_hp,
+                out_slot_probs=single_sp,
+            )
+        np.testing.assert_allclose(filtered_t, np.array([1.0]))
+        np.testing.assert_allclose(
+            single_hp["hold_start_probs"], np.array([0.8], dtype=np.float32)
+        )
+        np.testing.assert_allclose(
+            single_sp["slot_probs"], np.array([0.95], dtype=np.float32)
         )
 
 

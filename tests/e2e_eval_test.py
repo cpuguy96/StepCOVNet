@@ -542,22 +542,55 @@ def test_selection_note_kind_temperature_plumbing_in_e2e_cli_and_sweep() -> None
     assert custom.selection_note_kind_temperature == pytest.approx(0.55)
     e2e_eval_cli.validate_cli_args(parser, custom)
 
-    with pytest.raises(SystemExit):
-        bad = parser.parse_args(
-            [
-                "--training_index_paths",
-                "idx.json",
-                "--selection_note_kind_temperature",
-                "-0.1",
-            ]
-        )
-        e2e_eval_cli.validate_cli_args(parser, bad)
+    for bad_nk in ("0.0", "-0.1", "nan", "inf", "-inf"):
+        with pytest.raises(SystemExit):
+            bad = parser.parse_args(
+                [
+                    "--training_index_paths",
+                    "idx.json",
+                    "--selection_note_kind_temperature",
+                    bad_nk,
+                ]
+            )
+            e2e_eval_cli.validate_cli_args(parser, bad)
 
     cfg = e2e_eval.E2eDecodingConfig(selection_note_kind_temperature=0.5)
     assert cfg.selection_note_kind_temperature == pytest.approx(0.5)
+    assert cfg.selection_rate_control_bands == "v4"
+    assert cfg.selection_s1_hold_prior_per_diff is False
+    assert cfg.selection_s1_slot_prob_gate == pytest.approx(0.0)
 
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
+        sweep_json = root / "sweep.json"
+        sweep_json.write_text(
+            json.dumps(
+                [
+                    {
+                        "selection_note_kind_temperature": 0.55,
+                        "selection_rate_control_bands": "cp0",
+                        "selection_s1_hold_prior_per_diff": True,
+                        "selection_s1_slot_prob_gate": 0.78,
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        loaded_cfgs = e2e_eval_cli.load_sweep_configs(str(sweep_json), cfg)
+        assert len(loaded_cfgs) == 1
+        assert loaded_cfgs[0].selection_note_kind_temperature == pytest.approx(0.55)
+        assert loaded_cfgs[0].selection_rate_control_bands == "cp0"
+        assert loaded_cfgs[0].selection_s1_hold_prior_per_diff is True
+        assert loaded_cfgs[0].selection_s1_slot_prob_gate == pytest.approx(0.78)
+
+        for bad_val in (0.0, -0.2, float("nan"), float("inf")):
+            bad_json = root / "bad_sweep.json"
+            bad_json.write_text(
+                json.dumps([{"selection_note_kind_temperature": bad_val}]),
+                encoding="utf-8",
+            )
+            with pytest.raises(ValueError):
+                e2e_eval_cli.load_sweep_configs(str(bad_json), cfg)
         idx = _write_temp_manifest(
             root,
             manifest_name="idx.json",

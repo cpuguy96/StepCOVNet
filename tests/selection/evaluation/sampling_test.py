@@ -316,28 +316,58 @@ class SamplingTest(unittest.TestCase):
             tap_counts = [draws.count(c) for c in tap_codes]
             self.assertGreater(min(tap_counts), 200)
 
-        # T_nk <= 0.0 selects top note kind deterministically while sampling arrows.
-        rng_zero = np.random.default_rng(303)
-        zero_draws = [
-            sampling.finalize_step_choice(
+        # Invalid T_nk (<= 0 or non-finite) must raise ValueError across greedy/top-p modes.
+        for bad_t_nk in (0.0, -0.5, float("nan"), float("inf"), float("-inf")):
+            for is_greedy in (False, True):
+                with self.assertRaises(ValueError):
+                    sampling.sample_from_logits(
+                        logits,
+                        np.random.default_rng(303),
+                        greedy=is_greedy,
+                        temperature=1.0,
+                        top_p=0.95,
+                        kind_preserving_top_p=True,
+                        note_kind_temperature=bad_t_nk,
+                    )
+
+        # greedy=True with non-1.0 finite T_nk returns exact argmax.
+        self.assertEqual(
+            sampling.sample_from_logits(
                 logits,
-                generated=[],
-                holding=np.zeros(constants.N_PANELS, dtype=bool),
-                is_last_step=False,
-                rng=rng_zero,
-                greedy=False,
+                np.random.default_rng(303),
+                greedy=True,
                 temperature=1.0,
                 top_p=0.95,
                 kind_preserving_top_p=True,
-                hold_start_bias=0.0,
-                enforce_validity=True,
-                repetition_penalty_base=1.0,
-                note_kind_temperature=0.0,
-            )
-            for _ in range(200)
-        ]
-        self.assertTrue(all(c in tap_codes for c in zero_draws))
-        self.assertEqual(set(zero_draws), set(tap_codes))
+                note_kind_temperature=0.5,
+            ),
+            int(np.argmax(logits)),
+        )
+
+        # Very small positive T_nk selects top note kind across both top-p modes while
+        # continuing to sample within-kind arrows.
+        for kp in (True, False):
+            rng_small = np.random.default_rng(303)
+            small_draws = [
+                sampling.finalize_step_choice(
+                    logits,
+                    generated=[],
+                    holding=np.zeros(constants.N_PANELS, dtype=bool),
+                    is_last_step=False,
+                    rng=rng_small,
+                    greedy=False,
+                    temperature=1.0,
+                    top_p=0.95,
+                    kind_preserving_top_p=kp,
+                    hold_start_bias=0.0,
+                    enforce_validity=True,
+                    repetition_penalty_base=1.0,
+                    note_kind_temperature=1e-3,
+                )
+                for _ in range(200)
+            ]
+            self.assertTrue(all(c in tap_codes for c in small_draws))
+            self.assertEqual(set(small_draws), set(tap_codes))
 
         # Independent T_arrow < 1.0 sharpens arrows within kind without flattening T_nk.
         skewed = logits.copy()
@@ -363,6 +393,108 @@ class SamplingTest(unittest.TestCase):
         tap_draws = [c for c in ind_draws if c in tap_codes]
         self.assertGreater(hold_frac, 0.35)
         self.assertGreater(tap_draws.count(64) / len(tap_draws), 0.90)
+
+    def test_s1_slot_prob_gating_per_diff_prior_and_rate_control_bands(self) -> None:
+        # Rate-control bands: default 'v4' parity vs reverted 'cp0' hold_min.
+        self.assertEqual(
+            sampling.resolve_pad_rate_control_spec("Easy")[0], (0.025, 0.095)
+        )
+        with sampling.rate_control_bands_scope("cp0"):
+            self.assertEqual(
+                sampling.resolve_pad_rate_control_spec("Easy")[0], (0.015, 0.045)
+            )
+            ctrl_cp0 = sampling.NoteKindRateController.for_difficulty("Challenge")
+            self.assertEqual((ctrl_cp0.hold_min, ctrl_cp0.hold_max), (0.025, 0.085))
+        self.assertEqual(
+            sampling.resolve_pad_rate_control_spec("Easy")[0], (0.025, 0.095)
+        )
+        with self.assertRaises(ValueError):
+            sampling.validate_rate_control_bands("invalid_preset")
+
+        # Per-difficulty s1_hold_prior calibration.
+        self.assertEqual(
+            sampling.resolve_s1_hold_prior_params("easy", per_difficulty=False),
+            (1.0, 0.25),
+        )
+        self.assertEqual(
+            sampling.resolve_s1_hold_prior_params("beginner", per_difficulty=True),
+            (0.0, 0.25),
+        )
+        self.assertEqual(
+            sampling.resolve_s1_hold_prior_params("easy", per_difficulty=True),
+            (1.0, 0.12),
+        )
+        self.assertEqual(
+            sampling.resolve_s1_hold_prior_params("medium", per_difficulty=True),
+            (1.0, 0.18),
+        )
+
+        # s1_slot_prob gating attenuates weak borderline slots and preserves strong ones.
+        hs = np.array([0.60, 0.60, 0.60], dtype=np.float32)
+        sp = np.array([0.55, 0.725, 0.92], dtype=np.float32)
+        self.assertIs(sampling.calibrate_s1_hold_start_probs(hs, sp, slot_gate=0.0), hs)
+        cal = sampling.calibrate_s1_hold_start_probs(
+            hs, sp, slot_gate=0.80, slot_gate_width=0.15
+        )
+        assert cal is not None
+        np.testing.assert_allclose(
+            cal, np.array([0.0, 0.30, 0.60], dtype=np.float32), atol=1e-5
+        )
+        self.assertAlmostEqual(
+            sampling.compute_s1_hold_prior_bias(
+                hs, 0, alpha=1.0, center=0.25, s1_slot_probs=sp, slot_gate=0.80
+            ),
+            -0.25,
+            places=5,
+        )
+        self.assertAlmostEqual(
+            sampling.compute_s1_hold_prior_bias(
+                hs, 2, alpha=1.0, center=0.25, s1_slot_probs=sp, slot_gate=0.80
+            ),
+            0.35,
+            places=5,
+        )
+
+        # finalize_step_choice optional s1_slot_penalty damps holds/jumps on low slot_prob.
+        logits = np.full(constants.N_ARROW_CLASSES, -1e9, dtype=np.float32)
+        logits[64] = 1.0  # single tap
+        logits[80] = 1.3  # jump
+        chosen_high = sampling.finalize_step_choice(
+            logits,
+            generated=[],
+            holding=np.zeros(constants.N_PANELS, dtype=bool),
+            is_last_step=False,
+            rng=np.random.default_rng(0),
+            greedy=True,
+            temperature=1.0,
+            top_p=0.95,
+            kind_preserving_top_p=True,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            s1_slot_prob=0.95,
+            s1_slot_gate=0.80,
+            s1_slot_penalty=1.0,
+        )
+        chosen_low = sampling.finalize_step_choice(
+            logits,
+            generated=[],
+            holding=np.zeros(constants.N_PANELS, dtype=bool),
+            is_last_step=False,
+            rng=np.random.default_rng(0),
+            greedy=True,
+            temperature=1.0,
+            top_p=0.95,
+            kind_preserving_top_p=True,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            s1_slot_prob=0.55,
+            s1_slot_gate=0.80,
+            s1_slot_penalty=1.0,
+        )
+        self.assertEqual(chosen_high, 80)
+        self.assertEqual(chosen_low, 64)
 
 
 if __name__ == "__main__":

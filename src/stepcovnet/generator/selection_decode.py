@@ -31,6 +31,61 @@ def resolve_selection_precision_and_compile(
     return eff_precision, eff_compile
 
 
+def _align_and_calibrate_s1_handoff(
+    onsets: np.ndarray,
+    *,
+    difficulty: str,
+    s1_hold_start_probs: np.ndarray | None,
+    s1_slot_probs: np.ndarray | None,
+    s1_hold_prior_alpha: float,
+    s1_hold_prior_center: float,
+    s1_hold_prior_per_diff: bool,
+    s1_slot_prob_gate: float,
+    s1_slot_prob_gate_width: float,
+    note_kind_temperature: float,
+    rate_control_bands: str,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, float, float, str]:
+    """Validate decoding knobs and align Stage-1 hold/slot priors with sorted onsets."""
+    sampling.validate_note_kind_temperature(note_kind_temperature)
+    band_mode = sampling.validate_rate_control_bands(rate_control_bands)
+    raw_onsets = np.asarray(onsets, dtype=np.float64).reshape(-1)
+    order = np.argsort(raw_onsets, kind="mergesort")
+    sorted_onsets = raw_onsets[order]
+    n = int(sorted_onsets.shape[0])
+
+    aligned_hp: np.ndarray | None = None
+    if s1_hold_start_probs is not None:
+        hp_arr = np.asarray(s1_hold_start_probs, dtype=np.float32).reshape(-1)
+        if hp_arr.shape[0] != n:
+            raise ValueError(
+                f"s1_hold_start_probs length ({hp_arr.shape[0]}) must match onsets ({n})"
+            )
+        aligned_hp = hp_arr[order]
+
+    aligned_sp: np.ndarray | None = None
+    if s1_slot_probs is not None:
+        sp_arr = np.asarray(s1_slot_probs, dtype=np.float32).reshape(-1)
+        if sp_arr.shape[0] != n:
+            raise ValueError(
+                f"s1_slot_probs length ({sp_arr.shape[0]}) must match onsets ({n})"
+            )
+        aligned_sp = sp_arr[order]
+
+    eff_hp = sampling.calibrate_s1_hold_start_probs(
+        aligned_hp,
+        aligned_sp,
+        slot_gate=s1_slot_prob_gate,
+        slot_gate_width=s1_slot_prob_gate_width,
+    )
+    eff_alpha, eff_center = sampling.resolve_s1_hold_prior_params(
+        difficulty,
+        alpha=s1_hold_prior_alpha,
+        center=s1_hold_prior_center,
+        per_difficulty=s1_hold_prior_per_diff,
+    )
+    return sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode
+
+
 def predict_selection_arrow_codes_for_onsets(
     onsets: np.ndarray,
     *,
@@ -53,8 +108,13 @@ def predict_selection_arrow_codes_for_onsets(
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
+    s1_slot_probs: np.ndarray | None = None,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_per_diff: bool = False,
+    s1_slot_prob_gate: float = 0.0,
+    s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+    rate_control_bands: str = "v4",
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -62,8 +122,23 @@ def predict_selection_arrow_codes_for_onsets(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 decoding and return ``(times_sec, codes)``."""
     del compile_selection_step
+    sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode = (
+        _align_and_calibrate_s1_handoff(
+            onsets,
+            difficulty=difficulty,
+            s1_hold_start_probs=s1_hold_start_probs,
+            s1_slot_probs=s1_slot_probs,
+            s1_hold_prior_alpha=s1_hold_prior_alpha,
+            s1_hold_prior_center=s1_hold_prior_center,
+            s1_hold_prior_per_diff=s1_hold_prior_per_diff,
+            s1_slot_prob_gate=s1_slot_prob_gate,
+            s1_slot_prob_gate_width=s1_slot_prob_gate_width,
+            note_kind_temperature=note_kind_temperature,
+            rate_control_bands=rate_control_bands,
+        )
+    )
     chart = selection_audio.build_selection_chart_for_onsets(
-        onsets,
+        sorted_onsets,
         audio_path=audio_path,
         bpm=bpm,
         beat_grid=beat_grid,
@@ -71,33 +146,35 @@ def predict_selection_arrow_codes_for_onsets(
         meter=meter,
         target_density=target_density,
         song_audio=song_audio,
-        s1_hold_start_probs=s1_hold_start_probs,
+        s1_hold_start_probs=eff_hp,
     )
+    chart.s1_slot_probs = aligned_sp
     sel_dev = arrow_models.model_device(selection_model)
     eff_precision, _ = resolve_selection_precision_and_compile(
         sel_dev, selection_precision, None
     )
-    codes = selection_eval.generate_chart_autoregressive(
-        selection_model,
-        chart,
-        selection_exp,
-        device=sel_dev,
-        greedy=greedy,
-        temperature=temperature,
-        top_p=top_p,
-        kind_preserving_top_p=kind_preserving_top_p,
-        hold_start_bias=hold_start_bias,
-        enforce_validity=True,
-        repetition_penalty_base=repetition_penalty_base,
-        crossover_penalty=crossover_penalty,
-        doublestep_penalty=doublestep_penalty,
-        s1_hold_prior_alpha=s1_hold_prior_alpha,
-        s1_hold_prior_center=s1_hold_prior_center,
-        note_kind_rate_control=note_kind_rate_control,
-        note_kind_temperature=note_kind_temperature,
-        precision=eff_precision,
-        seed=seed,
-    )
+    with sampling.rate_control_bands_scope(band_mode):
+        codes = selection_eval.generate_chart_autoregressive(
+            selection_model,
+            chart,
+            selection_exp,
+            device=sel_dev,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=True,
+            repetition_penalty_base=repetition_penalty_base,
+            crossover_penalty=crossover_penalty,
+            doublestep_penalty=doublestep_penalty,
+            s1_hold_prior_alpha=eff_alpha,
+            s1_hold_prior_center=eff_center,
+            note_kind_rate_control=note_kind_rate_control,
+            note_kind_temperature=note_kind_temperature,
+            precision=eff_precision,
+            seed=seed,
+        )
     return selection_audio.filter_nonzero_arrow_codes(chart.times_sec, codes)
 
 
@@ -123,8 +200,13 @@ def predict_selection_arrows_for_onsets(
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
+    s1_slot_probs: np.ndarray | None = None,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_per_diff: bool = False,
+    s1_slot_prob_gate: float = 0.0,
+    s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+    rate_control_bands: str = "v4",
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -184,8 +266,13 @@ def predict_selection_arrows_for_onsets(
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
         s1_hold_start_probs=s1_hold_start_probs,
+        s1_slot_probs=s1_slot_probs,
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
+        s1_hold_prior_per_diff=s1_hold_prior_per_diff,
+        s1_slot_prob_gate=s1_slot_prob_gate,
+        s1_slot_prob_gate_width=s1_slot_prob_gate_width,
+        rate_control_bands=rate_control_bands,
         note_kind_temperature=note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
@@ -215,17 +302,38 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
+    s1_slot_probs: np.ndarray | None = None,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_per_diff: bool = False,
+    s1_slot_prob_gate: float = 0.0,
+    s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+    rate_control_bands: str = "v4",
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 ensemble decoding and return ``(times_sec, codes)``."""
-    charts = [
-        selection_audio.build_selection_chart_for_onsets(
+    sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode = (
+        _align_and_calibrate_s1_handoff(
             onsets,
+            difficulty=difficulty,
+            s1_hold_start_probs=s1_hold_start_probs,
+            s1_slot_probs=s1_slot_probs,
+            s1_hold_prior_alpha=s1_hold_prior_alpha,
+            s1_hold_prior_center=s1_hold_prior_center,
+            s1_hold_prior_per_diff=s1_hold_prior_per_diff,
+            s1_slot_prob_gate=s1_slot_prob_gate,
+            s1_slot_prob_gate_width=s1_slot_prob_gate_width,
+            note_kind_temperature=note_kind_temperature,
+            rate_control_bands=rate_control_bands,
+        )
+    )
+    charts = []
+    for member in ensemble.members:
+        ch = selection_audio.build_selection_chart_for_onsets(
+            sorted_onsets,
             audio_path=audio_path,
             bpm=bpm,
             beat_grid=beat_grid,
@@ -235,39 +343,40 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             song_audio=song_audio_map[
                 selection_audio.selection_audio_cache_key(member.experiment)
             ],
-            s1_hold_start_probs=s1_hold_start_probs,
+            s1_hold_start_probs=eff_hp,
         )
-        for member in ensemble.members
-    ]
+        ch.s1_slot_probs = aligned_sp
+        charts.append(ch)
     loaded_pairs = [(m.model, m.experiment) for m in ensemble.members]
     ens_dev = arrow_models.model_device(ensemble)
     eff_precision, eff_compile = resolve_selection_precision_and_compile(
         ens_dev, selection_precision, compile_selection_step
     )
-    codes = selection_eval.generate_chart_ensemble_autoregressive(
-        loaded_pairs,
-        charts,
-        ensemble.weights,
-        blend_mode=ensemble.blend_mode,
-        device=ens_dev,
-        greedy=greedy,
-        temperature=temperature,
-        top_p=top_p,
-        kind_preserving_top_p=kind_preserving_top_p,
-        hold_start_bias=hold_start_bias,
-        enforce_validity=True,
-        repetition_penalty_base=repetition_penalty_base,
-        crossover_penalty=crossover_penalty,
-        doublestep_penalty=doublestep_penalty,
-        s1_hold_prior_alpha=s1_hold_prior_alpha,
-        s1_hold_prior_center=s1_hold_prior_center,
-        note_kind_rate_control=note_kind_rate_control,
-        note_kind_temperature=note_kind_temperature,
-        meta_stacker=ensemble.meta_stacker,
-        precision=eff_precision,
-        compile_step=eff_compile,
-        seed=seed,
-    )
+    with sampling.rate_control_bands_scope(band_mode):
+        codes = selection_eval.generate_chart_ensemble_autoregressive(
+            loaded_pairs,
+            charts,
+            ensemble.weights,
+            blend_mode=ensemble.blend_mode,
+            device=ens_dev,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=True,
+            repetition_penalty_base=repetition_penalty_base,
+            crossover_penalty=crossover_penalty,
+            doublestep_penalty=doublestep_penalty,
+            s1_hold_prior_alpha=eff_alpha,
+            s1_hold_prior_center=eff_center,
+            note_kind_rate_control=note_kind_rate_control,
+            note_kind_temperature=note_kind_temperature,
+            meta_stacker=ensemble.meta_stacker,
+            precision=eff_precision,
+            compile_step=eff_compile,
+            seed=seed,
+        )
     return selection_audio.filter_nonzero_arrow_codes(charts[0].times_sec, codes)
 
 
@@ -292,8 +401,13 @@ def predict_selection_ensemble_arrows_for_onsets(
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
+    s1_slot_probs: np.ndarray | None = None,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_per_diff: bool = False,
+    s1_slot_prob_gate: float = 0.0,
+    s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+    rate_control_bands: str = "v4",
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -320,8 +434,13 @@ def predict_selection_ensemble_arrows_for_onsets(
         crossover_penalty=crossover_penalty,
         doublestep_penalty=doublestep_penalty,
         s1_hold_start_probs=s1_hold_start_probs,
+        s1_slot_probs=s1_slot_probs,
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
+        s1_hold_prior_per_diff=s1_hold_prior_per_diff,
+        s1_slot_prob_gate=s1_slot_prob_gate,
+        s1_slot_prob_gate_width=s1_slot_prob_gate_width,
+        rate_control_bands=rate_control_bands,
         note_kind_temperature=note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,

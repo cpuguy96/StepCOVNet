@@ -9,6 +9,7 @@ from torch import nn
 from stepcovnet import beat_tracking
 from stepcovnet.generator import arrow_models, pack_decode, selection_audio
 from stepcovnet.selection import config as selection_config
+from stepcovnet.selection import datasets as selection_datasets
 from stepcovnet.selection import evaluation as selection_eval
 
 
@@ -113,3 +114,127 @@ class PackDecodeTest(unittest.TestCase):
         self.assertAlmostEqual(float(kw_arg["s1_hold_prior_alpha"]), 1.25)
         self.assertAlmostEqual(float(kw_arg["s1_hold_prior_center"]), 0.30)
         self.assertAlmostEqual(float(kw_arg["note_kind_temperature"]), 0.55)
+
+        # Solo decode_arrows_for_onsets forwards note_kind_temperature & s1_slot_probs.
+        solo_captured: dict[str, object] = {}
+
+        def _capture_solo(
+            model: object,
+            chart: object,
+            experiment: object,
+            **kwargs: object,
+        ) -> np.ndarray:
+            del model, experiment
+            solo_captured["chart"] = chart
+            solo_captured["kwargs"] = kwargs
+            return np.array([1, 4], dtype=np.int64)
+
+        with mock.patch.object(
+            selection_eval,
+            "generate_chart_autoregressive",
+            side_effect=_capture_solo,
+        ):
+            pack_decode.decode_arrows_for_onsets(
+                np.array([1.0, 0.5], dtype=np.float64),
+                arrow_model=wrap,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                difficulty="easy",
+                meter=4,
+                target_density=1.0,
+                preloaded_audio=pre,
+                s1_hold_start_probs=np.array([0.80, 0.40], dtype=np.float32),
+                s1_slot_probs=np.array([0.95, 0.55], dtype=np.float32),
+                selection_s1_hold_prior_per_diff=True,
+                selection_s1_slot_prob_gate=0.80,
+                selection_note_kind_temperature=0.55,
+                selection_rate_control_bands="cp0",
+            )
+        solo_ch = solo_captured["chart"]
+        assert isinstance(solo_ch, selection_datasets.SelectionChart)
+        solo_kw = solo_captured["kwargs"]
+        assert isinstance(solo_kw, dict)
+        self.assertAlmostEqual(float(solo_kw["note_kind_temperature"]), 0.55)
+        self.assertAlmostEqual(float(solo_kw["s1_hold_prior_center"]), 0.12)
+        assert solo_ch.s1_slot_probs is not None
+        np.testing.assert_allclose(
+            solo_ch.s1_slot_probs,
+            np.array([0.55, 0.95], dtype=np.float32),
+        )
+        assert solo_ch.s1_hold_start_probs is not None
+        np.testing.assert_allclose(
+            solo_ch.s1_hold_start_probs,
+            np.array([0.0, 0.80], dtype=np.float32),
+            atol=1e-5,
+        )
+
+        # Ensemble per_chart_decoding & per-diff calibration forwarding.
+        ens = arrow_models.SelectionEnsembleArrowModelWrapper(
+            members=(wrap, wrap), weights=(0.5, 0.5), blend_mode="probs"
+        )
+        ens_pre = selection_audio.PreloadedSelectionAudio(
+            sel_pair=None,
+            sel_ens=ens,
+            song_audio=None,
+            song_audio_map={
+                selection_audio.selection_audio_cache_key(exp): None,
+            },
+        )
+        ens_captured: dict[str, object] = {}
+
+        def _capture_ens(
+            loaded_models: object,
+            charts_per_chart: list[list[object]],
+            weights: object,
+            **kwargs: object,
+        ) -> list[np.ndarray]:
+            del loaded_models, weights
+            ens_captured["charts"] = charts_per_chart
+            ens_captured["kwargs"] = kwargs
+            return [np.array([1, 4], dtype=np.int64) for _ in charts_per_chart]
+
+        with mock.patch.object(
+            selection_eval,
+            "generate_charts_ensemble_autoregressive_batched",
+            side_effect=_capture_ens,
+        ):
+            pack_decode.decode_pack_arrows_for_onsets(
+                [
+                    (np.array([0.5, 1.0], dtype=np.float64), "easy", 4, 1.0),
+                    (np.array([0.5, 1.0], dtype=np.float64), "medium", 6, 1.5),
+                ],
+                arrow_model=ens,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=ens_pre,
+                s1_hold_start_probs=[
+                    np.array([0.50, 0.50], dtype=np.float32),
+                    np.array([0.50, 0.50], dtype=np.float32),
+                ],
+                s1_slot_probs=[
+                    np.array([0.50, 0.95], dtype=np.float32),
+                    np.array([0.90, 0.90], dtype=np.float32),
+                ],
+                per_chart_decoding=[
+                    {
+                        "note_kind_temperature": 0.45,
+                        "s1_hold_prior_per_diff": True,
+                        "s1_slot_prob_gate": 0.80,
+                    },
+                    {
+                        "note_kind_temperature": 0.65,
+                        "s1_hold_prior_per_diff": True,
+                        "s1_slot_prob_gate": 0.80,
+                    },
+                ],
+            )
+        ens_kw = ens_captured["kwargs"]
+        assert isinstance(ens_kw, dict)
+        pcd = ens_kw["per_chart_decoding"]
+        assert isinstance(pcd, list) and len(pcd) == 2
+        self.assertAlmostEqual(float(pcd[0]["note_kind_temperature"]), 0.45)
+        self.assertAlmostEqual(float(pcd[0]["s1_hold_prior_center"]), 0.12)
+        self.assertAlmostEqual(float(pcd[1]["note_kind_temperature"]), 0.65)
+        self.assertAlmostEqual(float(pcd[1]["s1_hold_prior_center"]), 0.18)

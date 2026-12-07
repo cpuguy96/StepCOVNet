@@ -69,3 +69,57 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(out.title, "Toy")
         self.assertEqual(out.bpm, 120)
         self.assertEqual(out.notes["Challenge"], [("0.5", "0001"), ("1.0", "0010")])
+
+        # Verify generate_output_data forwards selection_note_kind_temperature,
+        # s1_slot_probs gating, per-diff prior, and rate-control bands.
+        captured_kw: dict[str, object] = {}
+
+        def _fake_single_onsets(*_a: object, **kw: object) -> tuple[np.ndarray, object]:
+            if isinstance(kw.get("out_hold_probs"), dict):
+                kw["out_hold_probs"]["hold_start_probs"] = np.array(
+                    [0.6, 0.6], dtype=np.float32
+                )
+            if isinstance(kw.get("out_slot_probs"), dict):
+                kw["out_slot_probs"]["slot_probs"] = np.array(
+                    [0.50, 0.95], dtype=np.float32
+                )
+            return np.array([0.5, 1.0], dtype=np.float64), grid
+
+        def _fake_gen_ar(
+            _m: object, _ch: object, _exp: object, **kw: object
+        ) -> np.ndarray:
+            captured_kw.update(kw)
+            return np.array([1, 4], dtype=np.int64)
+
+        with (
+            mock.patch.object(
+                generator.beat_tracking,
+                "predict_itgpt_onsets_from_audio",
+                side_effect=_fake_single_onsets,
+            ),
+            mock.patch.object(
+                selection_eval,
+                "generate_chart_autoregressive",
+                side_effect=_fake_gen_ar,
+            ),
+        ):
+            generator.generate_output_data(
+                audio_path="song.ogg",
+                song_title="Toy",
+                onset_model=_FakeOnset(),
+                arrow_model=arrow_wrap,
+                selection_note_kind_temperature=0.55,
+                selection_s1_hold_prior_per_diff=True,
+                selection_s1_slot_prob_gate=0.80,
+                selection_rate_control_bands="cp0",
+            )
+        self.assertAlmostEqual(float(captured_kw["note_kind_temperature"]), 0.55)
+        self.assertAlmostEqual(float(captured_kw["s1_hold_prior_center"]), 0.25)
+
+        with self.assertRaises(ValueError):
+            generator.generate_output_data(
+                audio_path="song.ogg",
+                onset_model=_FakeOnset(),
+                arrow_model=arrow_wrap,
+                selection_note_kind_temperature=0.0,
+            )

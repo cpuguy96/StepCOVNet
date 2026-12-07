@@ -175,6 +175,7 @@ def predict_itgpt_onsets_for_mert(
     ) = None,
     default_mert_cache_suffix: str = beat_grid_mod.DEFAULT_MERT_CACHE_SUFFIX,
     out_hold_probs: dict[str, np.ndarray] | None = None,
+    out_slot_probs: dict[str, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -383,7 +384,40 @@ def predict_itgpt_onsets_for_mert(
         out_hold_probs["hold_start_probs"] = sample_hold_probs_at_times(
             hs_grid, grid, onset_times
         )
+    if out_slot_probs is not None:
+        out_slot_probs["slot_probs"] = sample_hold_probs_at_times(
+            probs, grid, onset_times
+        )
     return onset_times
+
+
+def _align_probs_after_silence_filter(
+    probs_dict: dict[str, np.ndarray] | None,
+    key: str,
+    pre_filter_times: np.ndarray,
+    onset_times: np.ndarray,
+    rms_env: Any,
+) -> None:
+    """Slice or re-index ``probs_dict[key]`` when silence filtering drops onsets."""
+    if probs_dict is None or key not in probs_dict:
+        return
+    hp = probs_dict[key]
+    if hp.shape[0] != pre_filter_times.shape[0]:
+        return
+    if rms_env is not None:
+        audible = onset_envelope.audible_mask_for_times(pre_filter_times, rms_env)
+        if audible.shape[0] == hp.shape[0] and int(np.sum(audible)) == int(
+            onset_times.shape[0]
+        ):
+            probs_dict[key] = hp[audible]
+            return
+    if onset_times.size > 0 and pre_filter_times.size > 0:
+        idx = np.clip(
+            np.searchsorted(pre_filter_times, onset_times),
+            0,
+            pre_filter_times.size - 1,
+        )
+        probs_dict[key] = hp[idx]
 
 
 def predict_itgpt_onsets_from_audio(
@@ -405,6 +439,7 @@ def predict_itgpt_onsets_from_audio(
     | None = onset_models.SLOTS_16TH_24TH,
     filter_silence: bool = True,
     out_hold_probs: dict[str, np.ndarray] | None = None,
+    out_slot_probs: dict[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, beat_grid_mod.BeatGrid]:
     """Run Beat This! + MERT + ITGPT-MERT onset placement on raw audio.
 
@@ -484,6 +519,8 @@ def predict_itgpt_onsets_from_audio(
     }
     if out_hold_probs is not None:
         predict_fn_kw["out_hold_probs"] = out_hold_probs
+    if out_slot_probs is not None:
+        predict_fn_kw["out_slot_probs"] = out_slot_probs
     onset_times = beat_grid_mod.resolve_facade_hook(
         "_predict_itgpt_onsets_for_mert", predict_itgpt_onsets_for_mert
     )(
@@ -498,35 +535,21 @@ def predict_itgpt_onsets_from_audio(
         onset_times = onset_envelope.filter_silent_onsets(
             pre_filter_times, audio_path, rms_env=rms_env
         )
-        if (
-            out_hold_probs is not None
-            and "hold_start_probs" in out_hold_probs
-            and onset_times.size != pre_filter_times.size
-        ):
-            hp = out_hold_probs["hold_start_probs"]
-            if hp.shape[0] == pre_filter_times.shape[0]:
-                if rms_env is not None:
-                    audible = onset_envelope.audible_mask_for_times(
-                        pre_filter_times, rms_env
-                    )
-                    if audible.shape[0] == hp.shape[0] and int(np.sum(audible)) == int(
-                        onset_times.shape[0]
-                    ):
-                        out_hold_probs["hold_start_probs"] = hp[audible]
-                    elif onset_times.size > 0 and pre_filter_times.size > 0:
-                        idx = np.clip(
-                            np.searchsorted(pre_filter_times, onset_times),
-                            0,
-                            pre_filter_times.size - 1,
-                        )
-                        out_hold_probs["hold_start_probs"] = hp[idx]
-                elif onset_times.size > 0 and pre_filter_times.size > 0:
-                    idx = np.clip(
-                        np.searchsorted(pre_filter_times, onset_times),
-                        0,
-                        pre_filter_times.size - 1,
-                    )
-                    out_hold_probs["hold_start_probs"] = hp[idx]
+        if onset_times.size != pre_filter_times.size:
+            _align_probs_after_silence_filter(
+                out_hold_probs,
+                "hold_start_probs",
+                pre_filter_times,
+                onset_times,
+                rms_env,
+            )
+            _align_probs_after_silence_filter(
+                out_slot_probs,
+                "slot_probs",
+                pre_filter_times,
+                onset_times,
+                rms_env,
+            )
     return onset_times, grid
 
 
@@ -548,6 +571,7 @@ def predict_itgpt_pack_from_audio(
     device: str | torch.device | None = None,
     filter_silence: bool = True,
     out_hold_probs: dict[str, np.ndarray] | None = None,
+    out_slot_probs: dict[str, np.ndarray] | None = None,
     query_times_by_difficulty: collections.abc.Mapping[str, np.ndarray] | None = None,
 ) -> tuple[dict[str, np.ndarray], beat_grid_mod.BeatGrid]:
     """Run Beat This! and MERT once and decode onsets for a full difficulty pack.
@@ -831,6 +855,10 @@ def predict_itgpt_pack_from_audio(
         if out_hold_probs is not None and hs_per_preset is not None:
             out_hold_probs[preset.name] = sample_hold_probs_at_times(
                 hs_per_preset[p_idx], adj_grid, onset_times
+            )
+        if out_slot_probs is not None:
+            out_slot_probs[preset.name] = sample_hold_probs_at_times(
+                probs_per_preset[p_idx], adj_grid, onset_times
             )
     return onsets_by_difficulty, grid
 

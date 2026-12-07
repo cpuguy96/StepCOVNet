@@ -63,6 +63,143 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
     )
     assert parsed.selection_hold_bias == 0.0
     assert parsed.selection_crossover_penalty == 0.0
+    assert parsed.selection_rate_control_bands == "v4"
+    assert parsed.selection_s1_hold_prior_per_diff is False
+    assert parsed.selection_s1_slot_prob_gate == pytest.approx(0.0)
+
+
+def test_eval_e2e_charts_cli_slot_prob_gate_plumbing() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        idx_path = e2e_eval_test._write_temp_manifest(
+            root,
+            manifest_name="training_index.json",
+            songs=[
+                (
+                    "pack_a",
+                    "song_alpha",
+                    [
+                        (
+                            "challenge",
+                            10,
+                            [0.5, 1.0, 1.5, 2.0],
+                            ["1000", "0100", "0010", "0001"],
+                        )
+                    ],
+                )
+            ],
+        )
+        onset_ckpt = root / "s1.pt"
+        onset_ckpt.write_bytes(b"s1")
+        arrow_ckpt = root / "s2.pt"
+        arrow_ckpt.write_bytes(b"s2")
+        fake_grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64),
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+        arrow_wrapper = e2e_eval_test._tiny_arrow_wrapper()
+        captured_kw: dict[str, object] = {}
+
+        def _fake_pack_from_audio(
+            *_args: object, **kwargs: object
+        ) -> tuple[dict, object]:
+            out_sp = kwargs.get("out_slot_probs")
+            if isinstance(out_sp, dict):
+                for p in kwargs["difficulties"]:  # type: ignore[index]
+                    out_sp[p.name] = np.array(
+                        [0.92, 0.65, 0.90, 0.88], dtype=np.float32
+                    )
+            return (
+                {"challenge:10:0": np.array([0.5, 1.0, 1.5, 2.0])},
+                fake_grid,
+            )
+
+        def _fake_decode_pack(
+            chart_specs: list[tuple[np.ndarray, str, int, float]],
+            *_args: object,
+            **kwargs: object,
+        ) -> list[tuple[np.ndarray, np.ndarray]]:
+            captured_kw.update(kwargs)
+            return [
+                (
+                    np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+                    np.array([64, 16, 4, 1], dtype=np.int64),
+                )
+                for _ in chart_specs
+            ]
+
+        with (
+            mock.patch.object(
+                eval_e2e_charts.beat_tracking,
+                "load_onset_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.generator,
+                "load_arrow_model_auto",
+                return_value=arrow_wrapper,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "estimate_beats",
+                return_value=fake_grid,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_pack_from_audio,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_predict_itgpt_onsets_for_mert",
+                return_value=np.zeros((0,), dtype=np.float64),
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "_needs_spectral48_transient",
+                return_value=False,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=_fake_decode_pack,
+                autospec=True,
+            ),
+        ):
+            rc = eval_e2e_charts.main(
+                [
+                    "--training_index_paths",
+                    str(idx_path),
+                    "--onset_model_path",
+                    str(onset_ckpt),
+                    "--arrow_model_path",
+                    str(arrow_ckpt),
+                    "--modes",
+                    "e2e",
+                    "--cache_dir",
+                    str(root / "cache"),
+                    "--selection_s1_slot_prob_gate",
+                    "0.78",
+                    "--selection_s1_hold_prior_per_diff",
+                    "--selection_rate_control_bands",
+                    "cp0",
+                    "--device",
+                    "cpu",
+                ]
+            )
+            assert rc == 0
+        assert captured_kw["selection_rate_control_bands"] == "cp0"
+        assert captured_kw["selection_s1_hold_prior_per_diff"] is True
+        assert float(captured_kw["selection_s1_slot_prob_gate"]) == pytest.approx(0.78)
+        assert "s1_slot_probs" in captured_kw
 
 
 def test_eval_e2e_charts_main_end_to_end(capsys: pytest.CaptureFixture[str]) -> None:

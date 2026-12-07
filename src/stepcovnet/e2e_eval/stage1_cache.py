@@ -257,8 +257,9 @@ class E2eStage1Cache:
         path.parent.mkdir(parents=True, exist_ok=True)
         np.save(path, np.asarray(onsets, dtype=np.float64).reshape(-1))
 
-    def load_hold_probs(
+    def _load_chart_float32(
         self,
+        subdir: str,
         *,
         song_key: str,
         difficulty: str,
@@ -266,19 +267,8 @@ class E2eStage1Cache:
         target_density: float,
         beat_mode: str,
     ) -> np.ndarray | None:
-        """Load cached Stage-1 ``hold_start`` probabilities if present on disk.
-
-        Args:
-            song_key: Unique song identifier.
-            difficulty: Chart difficulty label.
-            meter: Chart numeric meter.
-            target_density: Target steps per beat.
-            beat_mode: Evaluation mode name.
-
-        Returns:
-            1D float32 probability array, or ``None`` on cache miss.
-        """
-        path = self._hold_probs_path(
+        path = self._chart_cache_path(
+            subdir,
             song_key=song_key,
             difficulty=difficulty,
             meter=meter,
@@ -296,6 +286,49 @@ class E2eStage1Cache:
         self.cache_hits += 1
         return arr
 
+    def _save_chart_float32(
+        self,
+        subdir: str,
+        values: np.ndarray,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> None:
+        path = self._chart_cache_path(
+            subdir,
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.save(path, np.asarray(values, dtype=np.float32).reshape(-1))
+
+    def load_hold_probs(
+        self,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> np.ndarray | None:
+        """Load cached Stage-1 ``hold_start`` probabilities if present on disk."""
+        return self._load_chart_float32(
+            "hold_probs",
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
+
     def save_hold_probs(
         self,
         hold_probs: np.ndarray,
@@ -306,27 +339,56 @@ class E2eStage1Cache:
         target_density: float,
         beat_mode: str,
     ) -> None:
-        """Persist Stage-1 ``hold_start`` probabilities to the disk cache.
-
-        Args:
-            hold_probs: 1D array of probabilities aligned with onsets.
-            song_key: Unique song identifier.
-            difficulty: Chart difficulty label.
-            meter: Chart numeric meter.
-            target_density: Target steps per beat.
-            beat_mode: Evaluation mode name.
-        """
-        path = self._hold_probs_path(
+        """Persist Stage-1 ``hold_start`` probabilities to the disk cache."""
+        self._save_chart_float32(
+            "hold_probs",
+            hold_probs,
             song_key=song_key,
             difficulty=difficulty,
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
         )
-        if path is None:
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.save(path, np.asarray(hold_probs, dtype=np.float32).reshape(-1))
+
+    def load_slot_probs(
+        self,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> np.ndarray | None:
+        """Load cached Stage-1 ``slot_prob`` probabilities if present on disk."""
+        return self._load_chart_float32(
+            "slot_probs",
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
+
+    def save_slot_probs(
+        self,
+        slot_probs: np.ndarray,
+        *,
+        song_key: str,
+        difficulty: str,
+        meter: int,
+        target_density: float,
+        beat_mode: str,
+    ) -> None:
+        """Persist Stage-1 ``slot_prob`` probabilities to the disk cache."""
+        self._save_chart_float32(
+            "slot_probs",
+            slot_probs,
+            song_key=song_key,
+            difficulty=difficulty,
+            meter=meter,
+            target_density=target_density,
+            beat_mode=beat_mode,
+        )
 
 
 __all__ = ["E2eStage1Cache"]
