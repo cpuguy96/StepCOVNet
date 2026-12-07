@@ -252,6 +252,100 @@ class MetaStackerFeaturesTest(unittest.TestCase):
                                     ref[code_i] = 1.0
                             np.testing.assert_array_equal(out_row, ref)
 
+    def test_vectorized_chart_features_exact_step_parity_with_holds(self) -> None:
+        codes = [128, 0, 192, 65, 32, 0, 48, 16, 4, 1]
+        n_steps = len(codes)
+        n_models = 3
+        rng = np.random.default_rng(123)
+        scores = [
+            rng.normal(size=(n_steps, constants.N_ARROW_CLASSES)).astype(np.float32)
+            for _ in range(n_models)
+        ]
+        chart = datasets.SelectionChart(
+            song_key="mini_holds",
+            difficulty="hard",
+            meter=10,
+            bpm=135.0,
+            density=2.5,
+            times_sec=np.arange(n_steps, dtype=np.float64) * 0.22,
+            beats=np.arange(n_steps, dtype=np.float64) * 0.5,
+            arrow_codes=np.asarray(codes, dtype=np.int64),
+            delta_beat_prev=np.full((n_steps,), 0.5, dtype=np.float32),
+            delta_beat_next=np.full((n_steps,), 0.5, dtype=np.float32),
+            beat_phase=np.zeros((n_steps,), dtype=np.float32),
+            hold_states=np.zeros((n_steps, constants.N_PANELS), dtype=np.float32),
+            audio_path="",
+            panel_recency=np.ones((n_steps, constants.N_PANELS), dtype=np.float32),
+        )
+        t_idx, b_lp, c_xf, s_xf, c_val, full_lp = (
+            meta_stacker_features.build_chart_cand_features(
+                scores,
+                chart,
+                weights=(0.5, 0.3, 0.2),
+                model_families=("ddcl", "itgpt", "gla"),
+                model_backbones=("mert", "muq", "muq"),
+                use_kind_calibration_features=True,
+                top_k=10,
+                scores_are_logits=True,
+            )
+        )
+
+        holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+        fs = hold_state.FootStanceState()
+        for t in range(n_steps):
+            sf = meta_stacker_features.build_step_cand_features(
+                [m[t] for m in scores],
+                weights=(0.5, 0.3, 0.2),
+                model_families=("ddcl", "itgpt", "gla"),
+                model_backbones=("mert", "muq", "muq"),
+                use_kind_calibration_features=True,
+                holding=holding,
+                is_last_step=(t == n_steps - 1),
+                progress=float(t) / float(n_steps - 1),
+                delta_beat_prev=float(chart.delta_beat_prev[t]),
+                delta_beat_next=float(chart.delta_beat_next[t]),
+                difficulty=chart.difficulty,
+                foot_state=fs,
+                step_beat=float(chart.beats[t]),
+                step_time_sec=float(chart.times_sec[t]),
+                top_k=10,
+                scores_are_logits=True,
+            )
+            np.testing.assert_array_equal(sf.top_idx, t_idx[t])
+            np.testing.assert_array_equal(sf.cand_valid, c_val[t])
+            np.testing.assert_allclose(sf.base_lp_topk, b_lp[t], atol=1e-6)
+            np.testing.assert_allclose(sf.base_lp_full, full_lp[t], atol=1e-6)
+            np.testing.assert_allclose(sf.cand_xf, c_xf[t], atol=1e-5)
+            np.testing.assert_allclose(sf.step_xf, s_xf[t], atol=1e-5)
+            code = int(codes[t])
+            holding = hold_state.update_hold_state(holding, code)
+            fs = hold_state.update_foot_stance_state(
+                fs, code, float(chart.beats[t]), float(chart.times_sec[t])
+            )
+
+        empty_chart = datasets.SelectionChart(
+            song_key="empty",
+            difficulty="hard",
+            meter=10,
+            bpm=135.0,
+            density=0.0,
+            times_sec=np.zeros((0,), dtype=np.float64),
+            beats=np.zeros((0,), dtype=np.float64),
+            arrow_codes=np.zeros((0,), dtype=np.int64),
+            delta_beat_prev=np.zeros((0,), dtype=np.float32),
+            delta_beat_next=np.zeros((0,), dtype=np.float32),
+            beat_phase=np.zeros((0,), dtype=np.float32),
+            hold_states=np.zeros((0, constants.N_PANELS), dtype=np.float32),
+            audio_path="",
+        )
+        static_empty = meta_stacker_features.build_chart_static_features(
+            [np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)],
+            empty_chart,
+            top_k=8,
+        )
+        self.assertEqual(static_empty.top_idx.shape, (0, 8))
+        self.assertEqual(static_empty.top_w.shape, (0, 8))
+
 
 if __name__ == "__main__":
     unittest.main()

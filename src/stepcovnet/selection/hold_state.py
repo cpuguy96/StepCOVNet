@@ -164,6 +164,44 @@ def _build_valid_action_mask_lut() -> np.ndarray:
 _VALID_ACTION_MASK_LUT = _build_valid_action_mask_lut()
 
 
+def _build_hold_bits_tables() -> tuple[np.ndarray, np.ndarray]:
+    """Precompute read-only ``(16, 4)`` vector and ``(16, 256)`` transition LUTs."""
+    vec_lut = np.zeros((16, constants.N_PANELS), dtype=np.float32)
+    next_lut = np.zeros((16, constants.N_ARROW_CLASSES), dtype=np.uint8)
+    digits = constants.ARROW_TO_DIGITS
+    start_mask = np.sum(
+        ((digits == 2).astype(np.int64)) << np.arange(constants.N_PANELS), axis=-1
+    )
+    end_mask = np.sum(
+        ((digits == 3).astype(np.int64)) << np.arange(constants.N_PANELS), axis=-1
+    )
+    for bits in range(16):
+        for col in range(constants.N_PANELS):
+            vec_lut[bits, col] = 1.0 if ((bits >> col) & 1) else 0.0
+        next_lut[bits] = ((bits | start_mask) & ~end_mask).astype(np.uint8)
+    vec_lut.setflags(write=False)
+    next_lut.setflags(write=False)
+    return vec_lut, next_lut
+
+
+_HOLD_BITS_VEC_LUT, _HOLD_BITS_NEXT_LUT = _build_hold_bits_tables()
+
+
+def valid_action_mask_table() -> np.ndarray:
+    """Return the read-only ``(16, 2, 2, 256)`` hold-state validity mask LUT."""
+    return _VALID_ACTION_MASK_LUT
+
+
+def hold_bits_vec_table() -> np.ndarray:
+    """Return the read-only ``(16, 4)`` float32 hold-state vector LUT."""
+    return _HOLD_BITS_VEC_LUT
+
+
+def hold_bits_next_table() -> np.ndarray:
+    """Return the read-only ``(16, 256)`` uint8 hold-bits transition LUT."""
+    return _HOLD_BITS_NEXT_LUT
+
+
 def valid_action_mask(
     holding: np.ndarray,
     *,

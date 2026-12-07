@@ -25,8 +25,10 @@ from stepcovnet.selection.meta_stacker_features import (
     _NOTE_KIND_ONEHOT,
     DEFAULT_META_SEQ_DIM,
     DEFAULT_META_TOP_K,
+    ChartStaticMetaFeatures,
     StepMetaFeatures,
     build_chart_cand_features,
+    build_chart_static_features,
     build_step_cand_features,
     cand_feature_dim,
     compute_backbone_weights,
@@ -36,6 +38,7 @@ from stepcovnet.selection.meta_stacker_features import (
     normalize_weights,
     resolve_backbone_groups,
     resolve_family_groups,
+    step_crossed_row,
     step_feature_dim,
 )
 
@@ -1032,12 +1035,14 @@ def load_meta_stacker_checkpoint(
 
 __all__ = [
     "CausalEnsembleMetaStacker",
+    "ChartStaticMetaFeatures",
     "DEFAULT_META_SEQ_DIM",
     "DEFAULT_META_TOP_K",
     "META_STACKER_FORMAT",
     "MetaStackerCudaGraphRunner",
     "StepMetaFeatures",
     "build_chart_cand_features",
+    "build_chart_static_features",
     "build_step_cand_features",
     "cand_feature_dim",
     "clear_meta_cg_cache",
@@ -1052,5 +1057,6 @@ __all__ = [
     "resolve_backbone_groups",
     "resolve_family_groups",
     "save_meta_stacker_checkpoint",
+    "step_crossed_row",
     "step_feature_dim",
 ]

@@ -506,6 +506,145 @@ class MetaStackerTrainingTest(unittest.TestCase):
         ):
             self.assertIn(flag, proc.stdout)
 
+    def test_rollout_chart_item_matches_step_reference_and_stochastic(self) -> None:
+        codes = [128, 0, 192, 64, 16, 4, 65, 1]
+        chart = _make_chart(codes)
+        rng_l = np.random.default_rng(77)
+        logits = [
+            rng_l.normal(0.0, 1.5, size=(len(codes), constants.N_ARROW_CLASSES)).astype(
+                np.float32
+            )
+            for _ in range(2)
+        ]
+        mdl = meta_stacker.CausalEnsembleMetaStacker(
+            n_models=2,
+            top_k=8,
+            seq_dim=16,
+            model_families=("k4_ddcl", "k4_itgpt"),
+            model_backbones=("mert", "muq"),
+            use_kind_calibration_features=True,
+            weights=(0.6, 0.4),
+            dropout=0.0,
+        ).eval()
+        with torch.no_grad():
+            last_lin = mdl.head[-1]
+            assert isinstance(last_lin, torch.nn.Linear)
+            torch.nn.init.normal_(last_lin.weight, mean=0.0, std=0.1)
+            mdl.alpha.fill_(1.05)
+
+        item = meta_stacker_training.build_rollout_chart_item(
+            mdl,
+            logits,
+            chart,
+            scheduled_sampling_prob=0.5,
+            rng=np.random.default_rng(31),
+            sample_stochastic=False,
+            hold_span_bonus=0.25,
+        )
+        # Re-run step-by-step reference using the exact same RNG sequence.
+        rng_ref = np.random.default_rng(31)
+        use_pred_ref = rng_ref.random(len(codes)) < 0.5
+        holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+        fs = meta_stacker.hold_state.FootStanceState()
+        hidden: torch.Tensor | None = None
+        alpha_f = float(mdl.alpha.item())
+        for t in range(len(codes)):
+            is_last = t == len(codes) - 1
+            sf = meta_stacker.build_step_cand_features(
+                [m[t] for m in logits],
+                weights=mdl.weights,
+                model_families=mdl.model_families,
+                model_backbones=mdl.model_backbones,
+                use_kind_calibration_features=True,
+                holding=holding,
+                is_last_step=is_last,
+                progress=float(t) / float(len(codes) - 1),
+                delta_beat_prev=float(chart.delta_beat_prev[t]),
+                delta_beat_next=float(chart.delta_beat_next[t]),
+                difficulty=chart.difficulty,
+                foot_state=fs,
+                step_beat=float(chart.beats[t]),
+                step_time_sec=float(chart.times_sec[t]),
+                top_k=mdl.top_k,
+                scores_are_logits=True,
+            )
+            np.testing.assert_array_equal(item["top_idx"][t], sf.top_idx)
+            np.testing.assert_array_equal(item["cand_valid"][t], sf.cand_valid)
+            np.testing.assert_allclose(item["cand_xf"][t], sf.cand_xf, atol=1e-5)
+            np.testing.assert_allclose(item["step_xf"][t], sf.step_xf, atol=1e-5)
+
+            legal = meta_stacker.hold_state.valid_action_mask(
+                holding, is_last_step=is_last
+            )
+            gt_c = int(codes[t])
+            gt_ok = bool(legal[gt_c])
+            self.assertEqual(int(item["targets"][t]), gt_c if gt_ok else -100)
+
+            dz, hidden = mdl.forward_step(
+                torch.from_numpy(sf.base_lp_topk[None, :]),
+                torch.from_numpy(sf.cand_xf[None, :, :]),
+                torch.from_numpy(sf.step_xf[None, :]),
+                hidden=hidden,
+                cand_valid_mask=torch.from_numpy(sf.cand_valid[None, :]),
+            )
+            step_l = (sf.base_lp_full * alpha_f).copy()
+            np.add.at(step_l, sf.top_idx, dz[0].detach().numpy())
+            pred_c = int(np.argmax(np.where(legal, step_l, -1e9)))
+            chosen = pred_c if (bool(use_pred_ref[t]) or not gt_ok) else gt_c
+            holding = meta_stacker.hold_state.update_hold_state(holding, chosen)
+            fs = meta_stacker.hold_state.update_foot_stance_state(
+                fs, chosen, float(chart.beats[t]), float(chart.times_sec[t])
+            )
+
+        # Stochastic rollout and variable-length batched fold training stay finite/deterministic.
+        stoch = meta_stacker_training.build_rollout_chart_item(
+            mdl,
+            logits,
+            chart,
+            scheduled_sampling_prob=0.5,
+            rng=np.random.default_rng(19),
+            sample_stochastic=True,
+        )
+        self.assertTrue(np.all(np.isfinite(stoch["cand_xf"])))
+        self.assertTrue(np.all(np.isfinite(stoch["step_xf"])))
+
+        var_tr = [
+            _make_synthetic_item(
+                [128, 0, 192, 64, 16][: 4 + (i % 2)], song_key=f"vt_{i}", seed=i
+            )
+            for i in range(6)
+        ]
+        var_va = [
+            _make_synthetic_item([64, 16, 4, 1], song_key="vv_0", seed=50),
+            _make_synthetic_item([128, 0, 192, 64, 16, 4, 1], song_key="vv_1", seed=51),
+        ]
+        va_dt_only, _, _ = meta_stacker_training.train_meta_stacker_fold(
+            var_tr,
+            var_va,
+            n_models=2,
+            top_k=8,
+            seq_dim=16,
+            model_families=("k4_ddcl", "k4_itgpt"),
+            model_backbones=("mert", "muq"),
+            use_kind_calibration_features=True,
+            weights=(0.5, 0.5),
+            epochs=2,
+            lr=2e-3,
+            weight_decay=1e-2,
+            dropout=0.0,
+            batch_charts=2,
+            seed=7,
+            device=torch.device("cpu"),
+            rollout_ss_prob=0.3,
+            rollout_chart_frac=0.5,
+            stage1_jitter_cfg=meta_stacker_training.Stage1JitterConfig(
+                dt_jitter_sec=0.012
+            ),
+        )
+        self.assertEqual(len(va_dt_only), 2)
+        self.assertEqual(va_dt_only[0].shape, (4, constants.N_ARROW_CLASSES))
+        self.assertEqual(va_dt_only[1].shape, (7, constants.N_ARROW_CLASSES))
+
 
 if __name__ == "__main__":
     unittest.main()

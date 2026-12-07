@@ -101,8 +101,12 @@ class MetaStackerLossConfig:
 _ARROW_KIND_NP = np.asarray(constants.ARROW_TO_NOTE_KIND, dtype=np.int64)
 _NK_ONEHOT_NP = np.eye(constants.N_NOTE_KINDS, dtype=np.float32)[_ARROW_KIND_NP]
 _IS_TAP_NP = (_ARROW_KIND_NP == 0).astype(bool)
+_LOG1P_MAX_BEATS = math.log1p(float(constants.MAX_DELTA_BEATS))
+_KIND_CAL_CAND_EXTRA_DIM = 6
+_KIND_CAL_STEP_EXTRA_DIM = 15
 
 _DEV_TABLE_CACHE: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+_ROLLOUT_LUT_CACHE: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
 
 
 def _get_device_tables(
@@ -117,6 +121,24 @@ def _get_device_tables(
     is_tap_t = torch.from_numpy(_IS_TAP_NP).to(device=device, dtype=torch.bool)
     _DEV_TABLE_CACHE[key] = (arrow_kind_t, nk_onehot_t, is_tap_t)
     return arrow_kind_t, nk_onehot_t, is_tap_t
+
+
+def _get_rollout_device_luts(
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return cached ``(valid_lut_gpu, hold_vec_lut_gpu)`` tensors on ``device``."""
+    key = str(device)
+    cached = _ROLLOUT_LUT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    valid_lut = torch.from_numpy(
+        np.array(hold_state.valid_action_mask_table()[:, :, 0, :], copy=True)
+    ).to(device=device, dtype=torch.bool)
+    hold_vec_lut = torch.from_numpy(
+        np.array(hold_state.hold_bits_vec_table(), copy=True)
+    ).to(device=device, dtype=torch.float32)
+    _ROLLOUT_LUT_CACHE[key] = (valid_lut, hold_vec_lut)
+    return valid_lut, hold_vec_lut
 
 
 def compute_trajectory_step_weights(
@@ -290,8 +312,6 @@ def compute_meta_stacker_loss(
         return nn_func.cross_entropy(flat_logits, flat_tgt, ignore_index=-100)
 
     valid = flat_tgt != -100
-    if not bool(valid.any().item()):
-        return flat_logits.sum() * 0.0
 
     arrow_kind_t, nk_onehot_t, is_tap_t = _get_device_tables(flat_logits.device)
     safe_tgt = torch.where(valid, flat_tgt, 0)
@@ -330,10 +350,9 @@ def compute_meta_stacker_loss(
         assert probs_flat is not None
         tap_prob = probs_flat[:, is_tap_t].sum(dim=-1)
         hs_or_jmp = ((gt_kind == 2) | (gt_kind == 1)) & valid
-        if bool(hs_or_jmp.any().item()):
-            conf_w = torch.where(hs_or_jmp, step_w, 0.0)
-            tap_pen = (tap_prob * conf_w).sum() / conf_w.sum().clamp(min=1e-6)
-            total_loss = total_loss + float(cfg.tap_confusion_penalty) * tap_pen
+        conf_w = torch.where(hs_or_jmp, step_w, 0.0)
+        tap_pen = (tap_prob * conf_w).sum() / conf_w.sum().clamp(min=1e-6)
+        total_loss = total_loss + float(cfg.tap_confusion_penalty) * tap_pen
 
     if float(cfg.dpo_weight) > 0.0:
         flat_base = base_lp_full.reshape(-1, constants.N_ARROW_CLASSES)
@@ -360,10 +379,8 @@ def compute_meta_stacker_loss(
         if traj_weights is not None:
             dpo_w = dpo_w * traj_weights.reshape(-1).float().clamp(min=0.0)
         dpo_w = torch.where(valid, dpo_w, 0.0)
-        dpo_denom = dpo_w.sum()
-        if float(dpo_denom.item()) > 0.0:
-            dpo_loss = (dpo_tok * dpo_w).sum() / dpo_denom.clamp(min=1e-6)
-            total_loss = total_loss + float(cfg.dpo_weight) * dpo_loss
+        dpo_loss = (dpo_tok * dpo_w).sum() / dpo_w.sum().clamp(min=1e-6)
+        total_loss = total_loss + float(cfg.dpo_weight) * dpo_loss
 
     return total_loss
 
@@ -396,6 +413,170 @@ def _estimate_local_beats_per_sec(
     return local_bps
 
 
+def _apply_stage1_chart_jitter_with_map(
+    per_model_logits: collections.abc.Sequence[np.ndarray],
+    chart: datasets.SelectionChart,
+    *,
+    jitter_cfg: Stage1JitterConfig | None,
+    rng: np.random.Generator,
+) -> tuple[
+    list[np.ndarray],
+    datasets.SelectionChart,
+    bool,
+    np.ndarray | None,
+    np.ndarray,
+    bool,
+]:
+    """Perturb chart timings/onsets and return index maps for static feature reuse.
+
+    Args:
+        per_model_logits: Sequence of ``M`` per-chart ``(T, 256)`` logit arrays.
+        chart: Ground-truth :class:`SelectionChart`.
+        jitter_cfg: Optional :class:`Stage1JitterConfig` controlling perturbations.
+        rng: NumPy random generator for deterministic sampling.
+
+    Returns:
+        Tuple ``(logits_list, eff_chart, has_structural_changes, keep_idx,
+        ins_out_idx, jittered_dt)`` where ``keep_idx`` maps kept output positions
+        back to original step indices (``None`` when unchanged) and ``ins_out_idx``
+        lists inserted step indices in the output chart.
+    """
+    n_steps = int(chart.n_steps)
+    if jitter_cfg is None or not jitter_cfg.is_active or n_steps == 0:
+        return (
+            [np.asarray(m) for m in per_model_logits],
+            chart,
+            False,
+            None,
+            np.empty((0,), dtype=np.int64),
+            False,
+        )
+
+    logits_list = [np.asarray(m, dtype=np.float32) for m in per_model_logits]
+    times_sec = np.asarray(chart.times_sec, dtype=np.float64).copy()
+    beats = np.asarray(chart.beats, dtype=np.float64).copy()
+    codes = np.asarray(chart.arrow_codes, dtype=np.int64).copy()
+
+    dropped_any = False
+    keep_idx: np.ndarray | None = None
+    drop_p = float(jitter_cfg.onset_drop_prob)
+    if drop_p > 0.0 and n_steps > 1:
+        keep_mask = rng.random(n_steps) >= drop_p
+        if not bool(np.any(keep_mask)):
+            keep_mask[int(rng.integers(n_steps))] = True
+        if not bool(np.all(keep_mask)):
+            dropped_any = True
+            keep_idx = np.flatnonzero(keep_mask)
+            times_sec = times_sec[keep_idx]
+            beats = beats[keep_idx]
+            codes = codes[keep_idx]
+            logits_list = [m[keep_idx] for m in logits_list]
+
+    inserted_any = False
+    ins_out_idx = np.empty((0,), dtype=np.int64)
+    insert_p = float(jitter_cfg.onset_insert_prob)
+    n_cur = int(codes.shape[0])
+    if insert_p > 0.0 and n_cur >= 2:
+        dt_gaps = np.diff(times_sec)
+        db_gaps = np.diff(beats)
+        ins_mask = (
+            (rng.random(n_cur - 1) < insert_p) & (dt_gaps > 1e-4) & (db_gaps > 1e-4)
+        )
+        if bool(np.any(ins_mask)):
+            inserted_any = True
+            n_models = len(logits_list)
+            noise_std = float(jitter_cfg.insert_logit_noise_std)
+            ins_idx = np.flatnonzero(ins_mask)
+            k_ins = int(ins_idx.shape[0])
+            u = rng.uniform(0.25, 0.75, size=(k_ins,))
+            ins_times = times_sec[ins_idx] + u * dt_gaps[ins_idx]
+            ins_beats = beats[ins_idx] + u * db_gaps[ins_idx]
+            src_idx = np.where(u < 0.5, ins_idx, ins_idx + 1)
+
+            n_out = n_cur + k_ins
+            ins_out_idx = ins_idx + 1 + np.arange(k_ins, dtype=np.int64)
+            is_ins = np.zeros((n_out,), dtype=bool)
+            is_ins[ins_out_idx] = True
+            orig_mask = ~is_ins
+
+            out_times = np.empty((n_out,), dtype=np.float64)
+            out_times[orig_mask] = times_sec
+            out_times[ins_out_idx] = ins_times
+            times_sec = out_times
+
+            out_beats = np.empty((n_out,), dtype=np.float64)
+            out_beats[orig_mask] = beats
+            out_beats[ins_out_idx] = ins_beats
+            beats = out_beats
+
+            out_codes = np.empty((n_out,), dtype=np.int64)
+            out_codes[orig_mask] = codes
+            out_codes[ins_out_idx] = -100
+            codes = out_codes
+
+            stacked = np.stack(logits_list, axis=0)
+            out_logits = np.empty(
+                (n_models, n_out, constants.N_ARROW_CLASSES), dtype=np.float32
+            )
+            out_logits[:, orig_mask, :] = stacked
+            ins_vecs = stacked[:, src_idx, :]
+            if noise_std > 0.0:
+                ins_vecs = ins_vecs + rng.normal(
+                    0.0, noise_std, size=ins_vecs.shape
+                ).astype(np.float32)
+            out_logits[:, ins_out_idx, :] = ins_vecs
+            logits_list = [out_logits[m_i] for m_i in range(n_models)]
+            if keep_idx is None:
+                keep_idx = np.arange(n_cur, dtype=np.int64)
+
+    n_eff = int(codes.shape[0])
+    dt_jitter = float(jitter_cfg.dt_jitter_sec)
+    jittered_dt = False
+    if dt_jitter > 0.0 and n_eff >= 1:
+        jittered_dt = True
+        local_bps = _estimate_local_beats_per_sec(times_sec, beats, chart.bpm)
+        eps_sec = np.clip(
+            rng.normal(0.0, dt_jitter, size=(n_eff,)),
+            -3.0 * dt_jitter,
+            3.0 * dt_jitter,
+        )
+        times_sec = np.maximum.accumulate(np.maximum(0.0, times_sec + eps_sec))
+        beats = np.maximum.accumulate(beats + eps_sec * local_bps)
+
+    if not (dropped_any or inserted_any or jittered_dt):
+        return logits_list, chart, False, None, ins_out_idx, False
+
+    delta_prev = np.zeros((n_eff,), dtype=np.float32)
+    delta_next = np.zeros((n_eff,), dtype=np.float32)
+    if n_eff > 1:
+        diffs = np.clip(np.diff(beats), 0.0, float(constants.MAX_DELTA_BEATS)).astype(
+            np.float32
+        )
+        delta_prev[1:] = diffs
+        delta_next[:-1] = diffs
+    beat_phase = np.mod(beats, 1.0).astype(np.float32)
+    eff_chart = dataclasses.replace(
+        chart,
+        times_sec=times_sec,
+        beats=beats,
+        arrow_codes=codes,
+        delta_beat_prev=delta_prev,
+        delta_beat_next=delta_next,
+        beat_phase=beat_phase,
+        hold_states=np.zeros((n_eff, constants.N_PANELS), dtype=np.float32),
+        panel_recency=None,
+        foot_stance=None,
+    )
+    return (
+        logits_list,
+        eff_chart,
+        (dropped_any or inserted_any),
+        keep_idx,
+        ins_out_idx,
+        jittered_dt,
+    )
+
+
 def apply_stage1_chart_jitter(
     per_model_logits: collections.abc.Sequence[np.ndarray],
     chart: datasets.SelectionChart,
@@ -422,115 +603,500 @@ def apply_stage1_chart_jitter(
         where ``has_structural_changes`` is True when onsets were dropped or
         inserted.
     """
-    n_steps = int(chart.n_steps)
-    if jitter_cfg is None or not jitter_cfg.is_active or n_steps == 0:
-        return [np.asarray(m) for m in per_model_logits], chart, False
-
-    logits_list = [np.asarray(m, dtype=np.float32) for m in per_model_logits]
-    times_sec = np.asarray(chart.times_sec, dtype=np.float64).copy()
-    beats = np.asarray(chart.beats, dtype=np.float64).copy()
-    codes = np.asarray(chart.arrow_codes, dtype=np.int64).copy()
-
-    dropped_any = False
-    drop_p = float(jitter_cfg.onset_drop_prob)
-    if drop_p > 0.0 and n_steps > 1:
-        keep_mask = rng.random(n_steps) >= drop_p
-        if not bool(np.any(keep_mask)):
-            keep_mask[int(rng.integers(n_steps))] = True
-        if not bool(np.all(keep_mask)):
-            dropped_any = True
-            times_sec = times_sec[keep_mask]
-            beats = beats[keep_mask]
-            codes = codes[keep_mask]
-            logits_list = [m[keep_mask] for m in logits_list]
-
-    inserted_any = False
-    insert_p = float(jitter_cfg.onset_insert_prob)
-    n_cur = int(codes.shape[0])
-    if insert_p > 0.0 and n_cur >= 2:
-        dt_gaps = np.diff(times_sec)
-        db_gaps = np.diff(beats)
-        ins_mask = (
-            (rng.random(n_cur - 1) < insert_p) & (dt_gaps > 1e-4) & (db_gaps > 1e-4)
-        )
-        if bool(np.any(ins_mask)):
-            inserted_any = True
-            n_models = len(logits_list)
-            noise_std = float(jitter_cfg.insert_logit_noise_std)
-            new_times: list[float] = []
-            new_beats: list[float] = []
-            new_codes: list[int] = []
-            new_logits: list[list[np.ndarray]] = [[] for _ in range(n_models)]
-            for idx in range(n_cur):
-                new_times.append(float(times_sec[idx]))
-                new_beats.append(float(beats[idx]))
-                new_codes.append(int(codes[idx]))
-                for m_i in range(n_models):
-                    new_logits[m_i].append(logits_list[m_i][idx])
-                if idx < n_cur - 1 and bool(ins_mask[idx]):
-                    u = float(rng.uniform(0.25, 0.75))
-                    new_times.append(float(times_sec[idx] + u * dt_gaps[idx]))
-                    new_beats.append(float(beats[idx] + u * db_gaps[idx]))
-                    new_codes.append(-100)
-                    src_idx = idx if u < 0.5 else idx + 1
-                    noise = (
-                        rng.normal(
-                            0.0,
-                            noise_std,
-                            size=(n_models, constants.N_ARROW_CLASSES),
-                        ).astype(np.float32)
-                        if noise_std > 0.0
-                        else None
-                    )
-                    for m_i in range(n_models):
-                        vec = logits_list[m_i][src_idx].copy()
-                        if noise is not None:
-                            vec = vec + noise[m_i]
-                        new_logits[m_i].append(vec)
-            times_sec = np.asarray(new_times, dtype=np.float64)
-            beats = np.asarray(new_beats, dtype=np.float64)
-            codes = np.asarray(new_codes, dtype=np.int64)
-            logits_list = [np.stack(seq, axis=0) for seq in new_logits]
-
-    n_eff = int(codes.shape[0])
-    dt_jitter = float(jitter_cfg.dt_jitter_sec)
-    jittered_dt = False
-    if dt_jitter > 0.0 and n_eff >= 1:
-        jittered_dt = True
-        local_bps = _estimate_local_beats_per_sec(times_sec, beats, chart.bpm)
-        eps_sec = np.clip(
-            rng.normal(0.0, dt_jitter, size=(n_eff,)),
-            -3.0 * dt_jitter,
-            3.0 * dt_jitter,
-        )
-        times_sec = np.maximum.accumulate(np.maximum(0.0, times_sec + eps_sec))
-        beats = np.maximum.accumulate(beats + eps_sec * local_bps)
-
-    if not (dropped_any or inserted_any or jittered_dt):
-        return logits_list, chart, False
-
-    delta_prev = np.zeros((n_eff,), dtype=np.float32)
-    delta_next = np.zeros((n_eff,), dtype=np.float32)
-    if n_eff > 1:
-        diffs = np.clip(np.diff(beats), 0.0, float(constants.MAX_DELTA_BEATS)).astype(
-            np.float32
-        )
-        delta_prev[1:] = diffs
-        delta_next[:-1] = diffs
-    beat_phase = np.mod(beats, 1.0).astype(np.float32)
-    eff_chart = dataclasses.replace(
+    eff_logits, eff_chart, has_struct, _, _, _ = _apply_stage1_chart_jitter_with_map(
+        per_model_logits,
         chart,
-        times_sec=times_sec,
-        beats=beats,
-        arrow_codes=codes,
-        delta_beat_prev=delta_prev,
-        delta_beat_next=delta_next,
-        beat_phase=beat_phase,
-        hold_states=np.zeros((n_eff, constants.N_PANELS), dtype=np.float32),
+        jitter_cfg=jitter_cfg,
+        rng=rng,
+    )
+    return eff_logits, eff_chart, has_struct
+
+
+@dataclasses.dataclass(frozen=True)
+class _RolloutChartSpec:
+    """Prepared per-chart payload for batched causal scheduled-sampling rollout."""
+
+    static: meta_stacker.ChartStaticMetaFeatures
+    chart: datasets.SelectionChart
+    gt_codes: np.ndarray
+    traj_w: np.ndarray
+    use_pred_mask: np.ndarray
+
+
+def _top_w_from_base_lp_topk(base_lp_topk: np.ndarray) -> np.ndarray:
+    """Compute float32 candidate softmax weights from ``(T, K)`` base log-probs."""
+    arr = np.asarray(base_lp_topk, dtype=np.float64)
+    if arr.shape[0] == 0:
+        return np.zeros_like(arr, dtype=np.float32)
+    w = np.exp(arr - np.max(arr, axis=-1, keepdims=True))
+    w /= np.maximum(np.sum(w, axis=-1, keepdims=True), 1e-12)
+    return w.astype(np.float32)
+
+
+def _refresh_timing_scalars(
+    step_xf: np.ndarray,
+    eff_chart: datasets.SelectionChart,
+    *,
+    update_progress: bool,
+) -> None:
+    """Update ``progress``, ``delta_beat_prev``, and ``delta_beat_next`` columns."""
+    n_eff = int(eff_chart.n_steps)
+    if n_eff == 0:
+        return
+    if update_progress:
+        step_xf[:, 0] = (
+            np.arange(n_eff, dtype=np.float32) / float(max(1, n_eff - 1))
+            if n_eff > 1
+            else np.zeros((1,), dtype=np.float32)
+        )
+    step_xf[:, 10] = (
+        np.log1p(
+            np.clip(
+                np.asarray(eff_chart.delta_beat_prev, dtype=np.float64),
+                0.0,
+                float(constants.MAX_DELTA_BEATS),
+            )
+        )
+        / _LOG1P_MAX_BEATS
+    ).astype(np.float32)
+    step_xf[:, 11] = (
+        np.log1p(
+            np.clip(
+                np.asarray(eff_chart.delta_beat_next, dtype=np.float64),
+                0.0,
+                float(constants.MAX_DELTA_BEATS),
+            )
+        )
+        / _LOG1P_MAX_BEATS
+    ).astype(np.float32)
+
+
+def _build_static_from_cached_item(
+    item: dict[str, Any],
+    cached_top_w: np.ndarray,
+    eff_logits: list[np.ndarray],
+    eff_chart: datasets.SelectionChart,
+    *,
+    model: meta_stacker.CausalEnsembleMetaStacker,
+    keep_idx: np.ndarray | None,
+    ins_out_idx: np.ndarray,
+    jittered_dt: bool,
+) -> meta_stacker.ChartStaticMetaFeatures:
+    """Reuse precomputed chart static features for kept rows across jitter draws."""
+    n_eff = int(eff_chart.n_steps)
+    if keep_idx is None and ins_out_idx.size == 0:
+        step_xf = item["step_xf"].copy() if jittered_dt else item["step_xf"]
+        if jittered_dt:
+            _refresh_timing_scalars(step_xf, eff_chart, update_progress=False)
+        return meta_stacker.ChartStaticMetaFeatures(
+            top_idx=item["top_idx"],
+            base_lp_topk=item["base_lp_topk"],
+            cand_xf=item["cand_xf"],
+            step_xf=step_xf,
+            base_lp_full=item["base_lp_full"],
+            top_w=cached_top_w,
+        )
+
+    assert keep_idx is not None
+    if ins_out_idx.size == 0:
+        step_xf = item["step_xf"][keep_idx].copy()
+        _refresh_timing_scalars(step_xf, eff_chart, update_progress=True)
+        return meta_stacker.ChartStaticMetaFeatures(
+            top_idx=item["top_idx"][keep_idx],
+            base_lp_topk=item["base_lp_topk"][keep_idx],
+            cand_xf=item["cand_xf"][keep_idx],
+            step_xf=step_xf,
+            base_lp_full=item["base_lp_full"][keep_idx],
+            top_w=cached_top_w[keep_idx],
+        )
+
+    ins_chart = dataclasses.replace(
+        eff_chart,
+        times_sec=eff_chart.times_sec[ins_out_idx],
+        beats=eff_chart.beats[ins_out_idx],
+        arrow_codes=eff_chart.arrow_codes[ins_out_idx],
+        delta_beat_prev=eff_chart.delta_beat_prev[ins_out_idx],
+        delta_beat_next=eff_chart.delta_beat_next[ins_out_idx],
+        beat_phase=eff_chart.beat_phase[ins_out_idx],
+        hold_states=np.zeros(
+            (int(ins_out_idx.shape[0]), constants.N_PANELS), dtype=np.float32
+        ),
         panel_recency=None,
         foot_stance=None,
     )
-    return logits_list, eff_chart, (dropped_any or inserted_any)
+    ins_static = meta_stacker.build_chart_static_features(
+        [m[ins_out_idx] for m in eff_logits],
+        ins_chart,
+        weights=model.weights,
+        model_families=model.model_families,
+        model_backbones=model.model_backbones,
+        use_kind_calibration_features=model.use_kind_calibration_features,
+        top_k=model.top_k,
+        scores_are_logits=True,
+    )
+
+    is_ins = np.zeros((n_eff,), dtype=bool)
+    is_ins[ins_out_idx] = True
+    orig_mask = ~is_ins
+
+    k_val = int(ins_static.top_idx.shape[1])
+    f_cand = int(ins_static.cand_xf.shape[2])
+    f_step = int(ins_static.step_xf.shape[1])
+
+    top_idx = np.empty((n_eff, k_val), dtype=np.int64)
+    top_idx[orig_mask] = item["top_idx"][keep_idx]
+    top_idx[ins_out_idx] = ins_static.top_idx
+
+    base_lp_topk = np.empty((n_eff, k_val), dtype=np.float32)
+    base_lp_topk[orig_mask] = item["base_lp_topk"][keep_idx]
+    base_lp_topk[ins_out_idx] = ins_static.base_lp_topk
+
+    cand_xf = np.empty((n_eff, k_val, f_cand), dtype=np.float32)
+    cand_xf[orig_mask] = item["cand_xf"][keep_idx]
+    cand_xf[ins_out_idx] = ins_static.cand_xf
+
+    step_xf = np.empty((n_eff, f_step), dtype=np.float32)
+    step_xf[orig_mask] = item["step_xf"][keep_idx]
+    step_xf[ins_out_idx] = ins_static.step_xf
+    _refresh_timing_scalars(step_xf, eff_chart, update_progress=True)
+
+    base_lp_full = np.empty((n_eff, constants.N_ARROW_CLASSES), dtype=np.float32)
+    base_lp_full[orig_mask] = item["base_lp_full"][keep_idx]
+    base_lp_full[ins_out_idx] = ins_static.base_lp_full
+
+    top_w = np.empty((n_eff, k_val), dtype=np.float32)
+    top_w[orig_mask] = cached_top_w[keep_idx]
+    top_w[ins_out_idx] = ins_static.top_w
+
+    return meta_stacker.ChartStaticMetaFeatures(
+        top_idx=top_idx,
+        base_lp_topk=base_lp_topk,
+        cand_xf=cand_xf,
+        step_xf=step_xf,
+        base_lp_full=base_lp_full,
+        top_w=top_w,
+    )
+
+
+def _refresh_gt_dynamic_features(
+    static: meta_stacker.ChartStaticMetaFeatures,
+    eff_chart: datasets.SelectionChart,
+    gt_codes: np.ndarray,
+    traj_w: np.ndarray,
+    *,
+    n_models: int,
+    use_kind_calibration_features: bool,
+) -> dict[str, np.ndarray]:
+    """Refresh GT ``cand_valid``, ``crossed_k``, and ``hold_vec`` without model rollout."""
+    n_steps = int(eff_chart.n_steps)
+    k_val = int(static.top_idx.shape[1])
+    cand_xf = static.cand_xf.copy()
+    step_xf = static.step_xf.copy()
+    cand_valid = np.empty((n_steps, k_val), dtype=bool)
+
+    valid_col = 3 * n_models + 19
+    crossed_col = 3 * n_models + 20
+    f_cand = int(cand_xf.shape[-1])
+    pool_mean_off = 21 + (
+        _KIND_CAL_STEP_EXTRA_DIM if use_kind_calibration_features else 0
+    )
+    pool_std_off = pool_mean_off + f_cand
+
+    valid_lut = hold_state.valid_action_mask_table()
+    hold_vec_lut = hold_state.hold_bits_vec_table()
+    hold_next_lut = hold_state.hold_bits_next_table()
+
+    hold_bits = 0
+    foot_state = hold_state.FootStanceState()
+    beats_arr = np.asarray(eff_chart.beats, dtype=np.float64)
+    times_arr = np.asarray(eff_chart.times_sec, dtype=np.float64)
+
+    for t in range(n_steps):
+        t_idx_row = static.top_idx[t]
+        is_last_i = 1 if t == n_steps - 1 else 0
+        c_valid = valid_lut[hold_bits, is_last_i, 0, t_idx_row]
+        cand_valid[t] = c_valid
+        cand_xf[t, :, valid_col] = c_valid
+        b_val = float(beats_arr[t])
+        t_val = float(times_arr[t])
+        cand_xf[t, :, crossed_col] = meta_stacker.step_crossed_row(
+            foot_state, b_val, t_val
+        )[t_idx_row]
+        step_xf[t, 12:16] = hold_vec_lut[hold_bits]
+
+        code = int(gt_codes[t])
+        if 0 <= code < constants.N_ARROW_CLASSES:
+            hold_bits = int(hold_next_lut[hold_bits, code])
+        foot_state = hold_state.update_foot_stance_state(foot_state, code, b_val, t_val)
+
+    top_w_f64 = static.top_w.astype(np.float64)[:, :, None]
+    dyn_2 = cand_xf[:, :, valid_col : crossed_col + 1].astype(np.float64)
+    dyn_mean = np.sum(top_w_f64 * dyn_2, axis=1)
+    dyn_var = np.sum(top_w_f64 * (dyn_2 - dyn_mean[:, None, :]) ** 2, axis=1)
+    dyn_std = np.sqrt(np.maximum(dyn_var, 0.0) + 1e-6)
+    step_xf[:, pool_mean_off + valid_col : pool_mean_off + crossed_col + 1] = (
+        dyn_mean.astype(np.float32)
+    )
+    step_xf[:, pool_std_off + valid_col : pool_std_off + crossed_col + 1] = (
+        dyn_std.astype(np.float32)
+    )
+
+    return {
+        "top_idx": static.top_idx,
+        "base_lp_topk": static.base_lp_topk,
+        "cand_xf": cand_xf,
+        "step_xf": step_xf,
+        "cand_valid": cand_valid,
+        "base_lp_full": static.base_lp_full,
+        "targets": gt_codes,
+        "traj_weights": traj_w,
+    }
+
+
+@torch.no_grad()
+def _run_batched_rollout(
+    model: meta_stacker.CausalEnsembleMetaStacker,
+    specs: collections.abc.Sequence[_RolloutChartSpec],
+    *,
+    sample_stochastic: bool,
+    rng: np.random.Generator,
+    return_cpu: bool,
+) -> list[dict[str, Any]]:
+    """Run batched causal scheduled-sampling rollout over ``specs`` on ``model.device``.
+
+    Args:
+        model: Meta-stacker module (switched to eval for the duration of rollout).
+        specs: Prepared per-chart static features and sampling masks.
+        sample_stochastic: Sample rollout actions stochastically vs argmax.
+        rng: NumPy random generator used when ``sample_stochastic`` is True.
+        return_cpu: Return NumPy arrays on CPU when True, or device tensors when False.
+
+    Returns:
+        List of rolled-out item dictionaries aligned with ``specs``.
+    """
+    b_tot = len(specs)
+    if b_tot == 0:
+        return []
+
+    order = sorted(
+        range(b_tot),
+        key=lambda idx: int(specs[idx].gt_codes.shape[0]),
+        reverse=True,
+    )
+    lengths = [int(specs[idx].gt_codes.shape[0]) for idx in order]
+    t_max = lengths[0]
+    k_val = int(specs[order[0]].static.top_idx.shape[1])
+    f_cand = int(specs[order[0]].static.cand_xf.shape[2])
+    f_step = int(specs[order[0]].static.step_xf.shape[1])
+    device = model.alpha.device
+
+    b_top_idx_np = np.zeros((b_tot, t_max, k_val), dtype=np.int64)
+    b_base_k_np = np.zeros((b_tot, t_max, k_val), dtype=np.float32)
+    b_cand_np = np.zeros((b_tot, t_max, k_val, f_cand), dtype=np.float32)
+    b_step_np = np.zeros((b_tot, t_max, f_step), dtype=np.float32)
+    b_base_full_np = np.zeros(
+        (b_tot, t_max, constants.N_ARROW_CLASSES), dtype=np.float32
+    )
+    b_top_w_np = np.zeros((b_tot, t_max, k_val), dtype=np.float32)
+
+    for r_i, orig_idx in enumerate(order):
+        ln = lengths[r_i]
+        if ln == 0:
+            continue
+        st = specs[orig_idx].static
+        b_top_idx_np[r_i, :ln] = st.top_idx
+        b_base_k_np[r_i, :ln] = st.base_lp_topk
+        b_cand_np[r_i, :ln] = st.cand_xf
+        b_step_np[r_i, :ln] = st.step_xf
+        b_base_full_np[r_i, :ln] = st.base_lp_full
+        b_top_w_np[r_i, :ln] = st.top_w
+
+    b_top_idx_gpu = torch.from_numpy(b_top_idx_np).to(device)
+    b_base_k_gpu = torch.from_numpy(b_base_k_np).to(device)
+    b_cand_gpu = torch.from_numpy(b_cand_np).to(device)
+    b_step_gpu = torch.from_numpy(b_step_np).to(device)
+    b_base_full_gpu = torch.from_numpy(b_base_full_np).to(device)
+    b_top_w_gpu = torch.from_numpy(b_top_w_np).to(device)
+    b_cand_valid_gpu = torch.zeros(
+        (b_tot, t_max, k_val), dtype=torch.bool, device=device
+    )
+
+    valid_lut_gpu, hold_vec_lut_gpu = _get_rollout_device_luts(device)
+    valid_lut_cpu = hold_state.valid_action_mask_table()
+    hold_next_lut_cpu = hold_state.hold_bits_next_table()
+
+    hold_bits_arr = [0] * b_tot
+    foot_states = [hold_state.FootStanceState() for _ in range(b_tot)]
+    masked_targets = [specs[idx].gt_codes.copy() for idx in order]
+    beats_list = [np.asarray(specs[idx].chart.beats, dtype=np.float64) for idx in order]
+    times_list = [
+        np.asarray(specs[idx].chart.times_sec, dtype=np.float64) for idx in order
+    ]
+    top_idx_list = [specs[idx].static.top_idx for idx in order]
+    gt_list = [specs[idx].gt_codes for idx in order]
+    use_pred_list = [specs[idx].use_pred_mask for idx in order]
+
+    n_models = model.n_models
+    valid_col = 3 * n_models + 19
+    crossed_col = 3 * n_models + 20
+    pool_mean_off = 21 + (
+        _KIND_CAL_STEP_EXTRA_DIM if model.use_kind_calibration_features else 0
+    )
+    pool_std_off = pool_mean_off + f_cand
+
+    crossed_k_buf = np.empty((b_tot, k_val), dtype=np.float32)
+    hold_bits_buf = np.empty((b_tot,), dtype=np.int64)
+    is_last_buf = np.empty((b_tot,), dtype=np.int64)
+    gt_legal_flags = [False] * b_tot
+
+    was_training = model.training
+    model.eval()
+    try:
+        alpha_f = float(model.alpha.item())
+        hidden: torch.Tensor | None = None
+        b_act = b_tot
+        prev_b_act = b_tot
+        for t in range(t_max):
+            while b_act > 0 and lengths[b_act - 1] <= t:
+                b_act -= 1
+            if b_act == 0:
+                break
+            if hidden is not None and b_act < prev_b_act:
+                hidden = hidden[:, :b_act, :]
+            prev_b_act = b_act
+
+            for r_i in range(b_act):
+                hb = hold_bits_arr[r_i]
+                is_last_i = 1 if t == lengths[r_i] - 1 else 0
+                hold_bits_buf[r_i] = hb
+                is_last_buf[r_i] = is_last_i
+                b_val = float(beats_list[r_i][t])
+                t_val = float(times_list[r_i][t])
+                crossed_k_buf[r_i] = meta_stacker.step_crossed_row(
+                    foot_states[r_i], b_val, t_val
+                )[top_idx_list[r_i][t]]
+                gt_c = int(gt_list[r_i][t])
+                gt_ok = 0 <= gt_c < constants.N_ARROW_CLASSES and bool(
+                    valid_lut_cpu[hb, is_last_i, 0, gt_c]
+                )
+                gt_legal_flags[r_i] = gt_ok
+                if not gt_ok:
+                    masked_targets[r_i][t] = -100
+
+            hb_t = torch.from_numpy(hold_bits_buf[:b_act]).to(device)
+            il_t = torch.from_numpy(is_last_buf[:b_act]).to(device)
+            crossed_k_t = torch.from_numpy(crossed_k_buf[:b_act]).to(device)
+
+            legal_t = valid_lut_gpu[hb_t, il_t]
+            top_idx_t = b_top_idx_gpu[:b_act, t]
+            cand_valid_t = torch.gather(legal_t, -1, top_idx_t)
+            b_cand_valid_gpu[:b_act, t] = cand_valid_t
+
+            cand_step = b_cand_gpu[:b_act, t]
+            cand_step[:, :, valid_col] = cand_valid_t.float()
+            cand_step[:, :, crossed_col] = crossed_k_t
+
+            dyn_2 = cand_step[:, :, valid_col : crossed_col + 1]
+            tw_t = b_top_w_gpu[:b_act, t].unsqueeze(-1)
+            p_mean = (tw_t * dyn_2).sum(dim=1)
+            p_var = (tw_t * (dyn_2 - p_mean.unsqueeze(1)) ** 2).sum(dim=1)
+            p_std = torch.sqrt(p_var.clamp(min=0.0) + 1e-6)
+
+            step_step = b_step_gpu[:b_act, t]
+            step_step[:, 12:16] = hold_vec_lut_gpu[hb_t]
+            step_step[
+                :, pool_mean_off + valid_col : pool_mean_off + crossed_col + 1
+            ] = p_mean
+            step_step[:, pool_std_off + valid_col : pool_std_off + crossed_col + 1] = (
+                p_std
+            )
+
+            delta_z, hidden = model.forward_step(
+                b_base_k_gpu[:b_act, t],
+                cand_step,
+                step_step,
+                hidden=hidden,
+                cand_valid_mask=cand_valid_t,
+            )
+            step_l = b_base_full_gpu[:b_act, t] * alpha_f
+            step_l = step_l.scatter_add(-1, top_idx_t, delta_z)
+            masked_l = step_l.masked_fill(~legal_t, -1e9)
+
+            if sample_stochastic:
+                masked_np = masked_l.float().detach().cpu().numpy()
+                pred_codes: list[int] = []
+                for r_i in range(b_act):
+                    row_l = masked_np[r_i]
+                    shifted = row_l - float(np.max(row_l))
+                    probs = np.exp(shifted)
+                    p_sum = float(probs.sum())
+                    if p_sum > 0.0 and np.isfinite(p_sum):
+                        pred_codes.append(
+                            int(rng.choice(constants.N_ARROW_CLASSES, p=probs / p_sum))
+                        )
+                    else:
+                        pred_codes.append(int(np.argmax(row_l)))
+            else:
+                pred_codes = [int(c) for c in masked_l.argmax(dim=-1).tolist()]
+
+            for r_i in range(b_act):
+                chosen = (
+                    pred_codes[r_i]
+                    if (bool(use_pred_list[r_i][t]) or not gt_legal_flags[r_i])
+                    else int(gt_list[r_i][t])
+                )
+                if 0 <= chosen < constants.N_ARROW_CLASSES:
+                    hold_bits_arr[r_i] = int(
+                        hold_next_lut_cpu[hold_bits_arr[r_i], chosen]
+                    )
+                foot_states[r_i] = hold_state.update_foot_stance_state(
+                    foot_states[r_i],
+                    chosen,
+                    float(beats_list[r_i][t]),
+                    float(times_list[r_i][t]),
+                )
+    finally:
+        if was_training:
+            model.train()
+
+    results: list[dict[str, Any]] = [{} for _ in range(b_tot)]
+    if return_cpu:
+        top_idx_out = b_top_idx_gpu.detach().cpu().numpy()
+        base_k_out = b_base_k_gpu.detach().cpu().numpy()
+        cand_out = b_cand_gpu.detach().cpu().numpy()
+        step_out = b_step_gpu.detach().cpu().numpy()
+        valid_out = b_cand_valid_gpu.detach().cpu().numpy()
+        base_full_out = b_base_full_gpu.detach().cpu().numpy()
+        for r_i, orig_idx in enumerate(order):
+            ln = lengths[r_i]
+            results[orig_idx] = {
+                "top_idx": top_idx_out[r_i, :ln].copy(),
+                "base_lp_topk": base_k_out[r_i, :ln].copy(),
+                "cand_xf": cand_out[r_i, :ln].copy(),
+                "step_xf": step_out[r_i, :ln].copy(),
+                "cand_valid": valid_out[r_i, :ln].copy(),
+                "base_lp_full": base_full_out[r_i, :ln].copy(),
+                "targets": masked_targets[r_i],
+                "traj_weights": specs[orig_idx].traj_w,
+            }
+    else:
+        for r_i, orig_idx in enumerate(order):
+            ln = lengths[r_i]
+            results[orig_idx] = {
+                "top_idx": b_top_idx_gpu[r_i, :ln],
+                "base_lp_topk": b_base_k_gpu[r_i, :ln],
+                "cand_xf": b_cand_gpu[r_i, :ln],
+                "step_xf": b_step_gpu[r_i, :ln],
+                "cand_valid": b_cand_valid_gpu[r_i, :ln],
+                "base_lp_full": b_base_full_gpu[r_i, :ln],
+                "targets": torch.from_numpy(masked_targets[r_i]).to(
+                    device=device, dtype=torch.long
+                ),
+                "traj_weights": torch.from_numpy(
+                    np.asarray(specs[orig_idx].traj_w, dtype=np.float32)
+                ).to(device=device),
+            }
+    return results
 
 
 @torch.no_grad()
@@ -611,118 +1177,36 @@ def build_rollout_chart_item(
             "traj_weights": traj_w,
         }
 
-    was_training = model.training
-    model.eval()
-    try:
-        k_val = max(1, min(int(model.top_k), constants.N_ARROW_CLASSES))
-        f_cand = meta_stacker.cand_feature_dim(
-            model.n_models,
-            use_kind_calibration_features=model.use_kind_calibration_features,
-        )
-        f_step = meta_stacker.step_feature_dim(
-            model.n_models,
-            use_kind_calibration_features=model.use_kind_calibration_features,
-        )
-        top_idx_seq = np.empty((n_steps, k_val), dtype=np.int64)
-        base_lp_topk_seq = np.empty((n_steps, k_val), dtype=np.float32)
-        cand_xf_seq = np.empty((n_steps, k_val, f_cand), dtype=np.float32)
-        step_xf_seq = np.empty((n_steps, f_step), dtype=np.float32)
-        cand_valid_seq = np.empty((n_steps, k_val), dtype=bool)
-        base_lp_full_seq = np.empty(
-            (n_steps, constants.N_ARROW_CLASSES), dtype=np.float32
-        )
-
-        holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
-        foot_state = hold_state.FootStanceState()
-        hidden: torch.Tensor | None = None
-        masked_targets = gt_codes.copy()
-        device = model.alpha.device
-        alpha_f = float(model.alpha.item())
-
-        for t in range(n_steps):
-            progress = float(t) / float(max(1, n_steps - 1)) if n_steps > 1 else 0.0
-            is_last = t == n_steps - 1
-            feats = meta_stacker.build_step_cand_features(
-                [m[t] for m in eff_logits],
-                weights=model.weights,
-                model_families=model.model_families,
-                model_backbones=model.model_backbones,
-                use_kind_calibration_features=model.use_kind_calibration_features,
-                holding=holding,
-                is_last_step=is_last,
-                progress=progress,
-                delta_beat_prev=float(eff_chart.delta_beat_prev[t]),
-                delta_beat_next=float(eff_chart.delta_beat_next[t]),
-                difficulty=eff_chart.difficulty,
-                foot_state=foot_state,
-                step_beat=float(eff_chart.beats[t]),
-                step_time_sec=float(eff_chart.times_sec[t]),
-                top_k=model.top_k,
-                scores_are_logits=True,
+    static = meta_stacker.build_chart_static_features(
+        eff_logits,
+        eff_chart,
+        weights=model.weights,
+        model_families=model.model_families,
+        model_backbones=model.model_backbones,
+        use_kind_calibration_features=model.use_kind_calibration_features,
+        top_k=model.top_k,
+        scores_are_logits=True,
+    )
+    use_pred_mask = (
+        rng.random(n_steps) < ss_prob
+        if ss_prob > 0.0
+        else np.zeros((n_steps,), dtype=bool)
+    )
+    return _run_batched_rollout(
+        model,
+        [
+            _RolloutChartSpec(
+                static=static,
+                chart=eff_chart,
+                gt_codes=gt_codes,
+                traj_w=traj_w,
+                use_pred_mask=use_pred_mask,
             )
-            top_idx_seq[t] = feats.top_idx
-            base_lp_topk_seq[t] = feats.base_lp_topk
-            cand_xf_seq[t] = feats.cand_xf
-            step_xf_seq[t] = feats.step_xf
-            cand_valid_seq[t] = feats.cand_valid
-            base_lp_full_seq[t] = feats.base_lp_full
-
-            legal = hold_state.valid_action_mask(holding, is_last_step=is_last)
-            gt_code = int(gt_codes[t])
-            gt_is_legal = 0 <= gt_code < constants.N_ARROW_CLASSES and bool(
-                legal[gt_code]
-            )
-            if not gt_is_legal:
-                masked_targets[t] = -100
-
-            delta_z, hidden = model.forward_step(
-                torch.from_numpy(feats.base_lp_topk[None, :]).to(device),
-                torch.from_numpy(feats.cand_xf[None, :, :]).to(device),
-                torch.from_numpy(feats.step_xf[None, :]).to(device),
-                hidden=hidden,
-                cand_valid_mask=torch.from_numpy(feats.cand_valid[None, :]).to(device),
-            )
-            delta_np = delta_z[0].float().detach().cpu().numpy()
-            step_l = (feats.base_lp_full * alpha_f).astype(np.float32, copy=True)
-            np.add.at(step_l, feats.top_idx, delta_np.astype(np.float32))
-
-            masked_l = np.where(legal, step_l, -1e9)
-            if sample_stochastic:
-                shifted = masked_l - float(np.max(masked_l))
-                probs = np.exp(shifted)
-                p_sum = float(probs.sum())
-                if p_sum > 0.0 and np.isfinite(p_sum):
-                    pred_code = int(
-                        rng.choice(constants.N_ARROW_CLASSES, p=probs / p_sum)
-                    )
-                else:
-                    pred_code = int(np.argmax(masked_l))
-            else:
-                pred_code = int(np.argmax(masked_l))
-
-            use_pred = (float(rng.random()) < ss_prob) if ss_prob > 0.0 else False
-            chosen = pred_code if (use_pred or not gt_is_legal) else gt_code
-            holding = hold_state.update_hold_state(holding, chosen)
-            foot_state = hold_state.update_foot_stance_state(
-                foot_state,
-                chosen,
-                float(eff_chart.beats[t]),
-                float(eff_chart.times_sec[t]),
-            )
-    finally:
-        if was_training:
-            model.train()
-
-    return {
-        "top_idx": top_idx_seq,
-        "base_lp_topk": base_lp_topk_seq,
-        "cand_xf": cand_xf_seq,
-        "step_xf": step_xf_seq,
-        "cand_valid": cand_valid_seq,
-        "base_lp_full": base_lp_full_seq,
-        "targets": masked_targets,
-        "traj_weights": traj_w,
-    }
+        ],
+        sample_stochastic=sample_stochastic,
+        rng=rng,
+        return_cpu=True,
+    )[0]
 
 
 def pack_meta_stacker_batches(
@@ -787,6 +1271,165 @@ def pack_meta_stacker_batches(
             )
         )
     return prebuilt
+
+
+def _pack_gpu_batches(
+    gpu_items: collections.abc.Sequence[dict[str, torch.Tensor]],
+    *,
+    top_k: int,
+    f_cand: int,
+    f_step: int,
+    eff_bs: int,
+    device: torch.device,
+) -> list[tuple[torch.Tensor, ...]]:
+    """Pack pre-staged ``device`` chart tensor dicts into padded mini-batch tuples."""
+    tr_sorted = sorted(gpu_items, key=lambda it: int(it["targets"].shape[0]))
+    batches = [tr_sorted[i : i + eff_bs] for i in range(0, len(tr_sorted), eff_bs)]
+    prebuilt: list[tuple[torch.Tensor, ...]] = []
+    for grp in batches:
+        bsz = len(grp)
+        t_max = max(int(it["targets"].shape[0]) for it in grp)
+        b_base_k = torch.zeros((bsz, t_max, top_k), dtype=torch.float32, device=device)
+        b_cand = torch.zeros(
+            (bsz, t_max, top_k, f_cand), dtype=torch.float32, device=device
+        )
+        b_step = torch.zeros((bsz, t_max, f_step), dtype=torch.float32, device=device)
+        b_valid = torch.ones((bsz, t_max, top_k), dtype=torch.bool, device=device)
+        b_base_full = torch.zeros(
+            (bsz, t_max, constants.N_ARROW_CLASSES), dtype=torch.float32, device=device
+        )
+        b_top_idx = torch.zeros((bsz, t_max, top_k), dtype=torch.int64, device=device)
+        b_tgt = torch.full((bsz, t_max), -100, dtype=torch.int64, device=device)
+        b_tw = torch.ones((bsz, t_max), dtype=torch.float32, device=device)
+        for r_i, it in enumerate(grp):
+            ln = int(it["targets"].shape[0])
+            if ln == 0:
+                continue
+            b_base_k[r_i, :ln] = it["base_lp_topk"]
+            b_cand[r_i, :ln] = it["cand_xf"]
+            b_step[r_i, :ln] = it["step_xf"]
+            b_valid[r_i, :ln] = it["cand_valid"]
+            b_base_full[r_i, :ln] = it["base_lp_full"]
+            b_top_idx[r_i, :ln] = it["top_idx"]
+            b_tgt[r_i, :ln] = it["targets"]
+            b_tw[r_i, :ln] = it["traj_weights"]
+        prebuilt.append(
+            (b_base_k, b_cand, b_step, b_valid, b_base_full, b_top_idx, b_tgt, b_tw)
+        )
+    return prebuilt
+
+
+def _item_to_device_tensors(
+    it: dict[str, Any],
+    *,
+    device: torch.device,
+) -> dict[str, torch.Tensor]:
+    """Transfer a NumPy chart feature dict onto ``device`` once for reuse."""
+    ln = int(it["targets"].shape[0])
+    tw_arr = (
+        np.asarray(it["traj_weights"], dtype=np.float32)
+        if "traj_weights" in it
+        else np.ones((ln,), dtype=np.float32)
+    )
+    return {
+        "base_lp_topk": torch.from_numpy(
+            np.asarray(it["base_lp_topk"], dtype=np.float32)
+        ).to(device),
+        "cand_xf": torch.from_numpy(np.asarray(it["cand_xf"], dtype=np.float32)).to(
+            device
+        ),
+        "step_xf": torch.from_numpy(np.asarray(it["step_xf"], dtype=np.float32)).to(
+            device
+        ),
+        "cand_valid": torch.from_numpy(np.asarray(it["cand_valid"], dtype=bool)).to(
+            device
+        ),
+        "base_lp_full": torch.from_numpy(
+            np.asarray(it["base_lp_full"], dtype=np.float32)
+        ).to(device),
+        "top_idx": torch.from_numpy(np.asarray(it["top_idx"], dtype=np.int64)).to(
+            device
+        ),
+        "targets": torch.from_numpy(np.asarray(it["targets"], dtype=np.int64)).to(
+            device
+        ),
+        "traj_weights": torch.from_numpy(tw_arr).to(device),
+    }
+
+
+def _pack_val_batches(
+    val_items: collections.abc.Sequence[dict[str, Any]],
+    *,
+    top_k: int,
+    f_cand: int,
+    f_step: int,
+    device: torch.device,
+) -> list[
+    tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        list[tuple[int, int]],
+    ]
+]:
+    """Pre-pack validation charts onto ``device`` for batched causal evaluation."""
+    if not val_items:
+        return []
+    val_bs = max(1, min(16, len(val_items)))
+    indexed = sorted(
+        enumerate(val_items),
+        key=lambda pair: int(pair[1]["targets"].shape[0]),
+    )
+    out: list[
+        tuple[
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            list[tuple[int, int]],
+        ]
+    ] = []
+    for i in range(0, len(indexed), val_bs):
+        grp = indexed[i : i + val_bs]
+        bsz = len(grp)
+        t_max = max(int(it["targets"].shape[0]) for _, it in grp)
+        b_base_k = np.zeros((bsz, t_max, top_k), dtype=np.float32)
+        b_cand = np.zeros((bsz, t_max, top_k, f_cand), dtype=np.float32)
+        b_step = np.zeros((bsz, t_max, f_step), dtype=np.float32)
+        b_valid = np.ones((bsz, t_max, top_k), dtype=bool)
+        b_base_full = np.zeros(
+            (bsz, t_max, constants.N_ARROW_CLASSES), dtype=np.float32
+        )
+        b_top_idx = np.zeros((bsz, t_max, top_k), dtype=np.int64)
+        meta: list[tuple[int, int]] = []
+        for r_i, (orig_idx, it) in enumerate(grp):
+            ln = int(it["targets"].shape[0])
+            meta.append((orig_idx, ln))
+            if ln == 0:
+                continue
+            b_base_k[r_i, :ln] = it["base_lp_topk"]
+            b_cand[r_i, :ln] = it["cand_xf"]
+            b_step[r_i, :ln] = it["step_xf"]
+            b_valid[r_i, :ln] = it["cand_valid"]
+            b_base_full[r_i, :ln] = it["base_lp_full"]
+            b_top_idx[r_i, :ln] = it["top_idx"]
+        out.append(
+            (
+                torch.from_numpy(b_base_k).to(device),
+                torch.from_numpy(b_cand).to(device),
+                torch.from_numpy(b_step).to(device),
+                torch.from_numpy(b_valid).to(device),
+                torch.from_numpy(b_base_full).to(device),
+                torch.from_numpy(b_top_idx).to(device),
+                meta,
+            )
+        )
+    return out
 
 
 def train_meta_stacker_fold(
@@ -879,12 +1522,28 @@ def train_meta_stacker_fold(
             opt, T_max=max(1, int(epochs)), eta_min=float(lr) * 0.1
         )
 
-        tf_prebuilt = pack_meta_stacker_batches(
-            train_items,
+        train_gpu_items = [
+            _item_to_device_tensors(it, device=device) for it in train_items
+        ]
+        need_rollout_ever = jitter_active or float(rollout_ss_prob) > 0.0
+        cached_top_w = (
+            [_top_w_from_base_lp_topk(it["base_lp_topk"]) for it in train_items]
+            if need_rollout_ever
+            else []
+        )
+        tf_prebuilt = _pack_gpu_batches(
+            train_gpu_items,
             top_k=top_k,
             f_cand=f_cand,
             f_step=f_step,
             eff_bs=eff_bs,
+            device=device,
+        )
+        val_batches = _pack_val_batches(
+            val_items,
+            top_k=top_k,
+            f_cand=f_cand,
+            f_step=f_step,
             device=device,
         )
 
@@ -909,25 +1568,93 @@ def train_meta_stacker_fold(
                         replace=False,
                     )
                 }
-                ep_items: list[dict[str, Any]] = []
-                for idx_it, it in enumerate(train_items):
-                    if idx_it in roll_indices:
-                        ep_items.append(
-                            build_rollout_chart_item(
-                                mdl,
-                                it["per_model_logits"],
-                                it["chart"],
-                                scheduled_sampling_prob=cur_ss,
-                                rng=rng,
-                                sample_stochastic=bool(rollout_stochastic),
-                                hold_span_bonus=float(eff_loss_cfg.hold_span_bonus),
-                                stage1_jitter_cfg=stage1_jitter_cfg,
-                            )
+
+                ep_gpu_items: list[dict[str, torch.Tensor] | None] = list(
+                    train_gpu_items
+                )
+                roll_specs: list[_RolloutChartSpec] = []
+                roll_target_indices: list[int] = []
+                for idx_it in sorted(roll_indices):
+                    it = train_items[idx_it]
+                    (
+                        eff_logits,
+                        eff_chart,
+                        has_struct,
+                        keep_idx,
+                        ins_out_idx,
+                        jittered_dt,
+                    ) = _apply_stage1_chart_jitter_with_map(
+                        it["per_model_logits"],
+                        it["chart"],
+                        jitter_cfg=stage1_jitter_cfg,
+                        rng=rng,
+                    )
+                    n_steps = int(eff_chart.n_steps)
+                    gt_codes = np.asarray(eff_chart.arrow_codes, dtype=np.int64)
+                    traj_w = compute_trajectory_step_weights(
+                        gt_codes, hold_span_bonus=float(eff_loss_cfg.hold_span_bonus)
+                    )
+                    has_invalid_gt = bool(
+                        np.any((gt_codes < 0) | (gt_codes >= constants.N_ARROW_CLASSES))
+                    )
+                    static = _build_static_from_cached_item(
+                        it,
+                        cached_top_w[idx_it],
+                        eff_logits,
+                        eff_chart,
+                        model=mdl,
+                        keep_idx=keep_idx,
+                        ins_out_idx=ins_out_idx,
+                        jittered_dt=jittered_dt,
+                    )
+                    if n_steps == 0 or (
+                        cur_ss <= 0.0 and not has_struct and not has_invalid_gt
+                    ):
+                        if not jittered_dt and not has_struct:
+                            continue
+                        refreshed = _refresh_gt_dynamic_features(
+                            static,
+                            eff_chart,
+                            gt_codes,
+                            traj_w,
+                            n_models=n_models,
+                            use_kind_calibration_features=use_kind_calibration_features,
+                        )
+                        ep_gpu_items[idx_it] = _item_to_device_tensors(
+                            refreshed, device=device
                         )
                     else:
-                        ep_items.append(it)
-                prebuilt = pack_meta_stacker_batches(
-                    ep_items,
+                        use_pred_mask = (
+                            rng.random(n_steps) < cur_ss
+                            if cur_ss > 0.0
+                            else np.zeros((n_steps,), dtype=bool)
+                        )
+                        roll_specs.append(
+                            _RolloutChartSpec(
+                                static=static,
+                                chart=eff_chart,
+                                gt_codes=gt_codes,
+                                traj_w=traj_w,
+                                use_pred_mask=use_pred_mask,
+                            )
+                        )
+                        roll_target_indices.append(idx_it)
+
+                if roll_specs:
+                    rolled_gpu = _run_batched_rollout(
+                        mdl,
+                        roll_specs,
+                        sample_stochastic=bool(rollout_stochastic),
+                        rng=rng,
+                        return_cpu=False,
+                    )
+                    for idx_it, rolled_dict in zip(
+                        roll_target_indices, rolled_gpu, strict=True
+                    ):
+                        ep_gpu_items[idx_it] = rolled_dict
+
+                prebuilt = _pack_gpu_batches(
+                    [it for it in ep_gpu_items if it is not None],
                     top_k=top_k,
                     f_cand=f_cand,
                     f_step=f_step,
@@ -940,7 +1667,7 @@ def train_meta_stacker_fold(
             mdl.train()
             for b_idx in rng.permutation(len(prebuilt)):
                 t_bk, t_c, t_s, t_v, t_bf, t_ti, t_y, t_tw = prebuilt[int(b_idx)]
-                opt.zero_grad()
+                opt.zero_grad(set_to_none=True)
                 delta_z = mdl(t_bk, t_c, t_s, cand_valid_mask=t_v)
                 full_logits = mdl.apply_full_logits(t_bf, t_ti, delta_z)
                 loss = compute_meta_stacker_loss(
@@ -955,20 +1682,19 @@ def train_meta_stacker_fold(
                 opt.step()
             sched.step()
 
-            if val_items:
+            if val_batches:
                 mdl.eval()
-                ep_val: list[np.ndarray] = []
+                ep_val: list[np.ndarray] = [
+                    np.empty((0, constants.N_ARROW_CLASSES), dtype=np.float32)
+                    for _ in range(len(val_items))
+                ]
                 with torch.no_grad():
-                    for it in val_items:
-                        t_bk = torch.from_numpy(it["base_lp_topk"][None]).to(device)
-                        t_c = torch.from_numpy(it["cand_xf"][None]).to(device)
-                        t_s = torch.from_numpy(it["step_xf"][None]).to(device)
-                        t_v = torch.from_numpy(it["cand_valid"][None]).to(device)
-                        t_bf = torch.from_numpy(it["base_lp_full"][None]).to(device)
-                        t_ti = torch.from_numpy(it["top_idx"][None]).to(device)
-                        delta_z = mdl(t_bk, t_c, t_s, cand_valid_mask=t_v)
-                        full_l = mdl.apply_full_logits(t_bf, t_ti, delta_z)[0]
-                        ep_val.append(full_l.detach().cpu().numpy().astype(np.float32))
+                    for b_bk, b_c, b_s, b_v, b_bf, b_ti, meta in val_batches:
+                        delta_z = mdl(b_bk, b_c, b_s, cand_valid_mask=b_v)
+                        full_l = mdl.apply_full_logits(b_bf, b_ti, delta_z)
+                        full_np = full_l.detach().cpu().numpy().astype(np.float32)
+                        for r_i, (orig_idx, ln) in enumerate(meta):
+                            ep_val[orig_idx] = full_np[r_i, :ln].copy()
                 val_logits_by_epoch.append(ep_val)
 
     final_val = val_logits_by_epoch[-1] if val_logits_by_epoch else []
