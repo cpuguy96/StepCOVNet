@@ -199,6 +199,35 @@ def forward_k4_itgpt_step(
             )
             rope_cos_sin = (angles.cos(), angles.sin())
 
+    slot_idx: torch.Tensor | None = None
+    kv_valid_mask: torch.Tensor | None = None
+    ref_kv = (
+        cache["pre_states"][0]
+        if len(cache["pre_states"]) > 0
+        else (
+            cache["cross_interleaved_states"][0]
+            if len(cache["cross_interleaved_states"]) > 0
+            else (cache["post_states"][0] if len(cache["post_states"]) > 0 else None)
+        )
+    )
+    if isinstance(ref_kv, dict):
+        step_of_slot = ref_kv["step_of_slot"]
+        cap = int(ref_kv["k"].shape[-2])
+        pos_t = (
+            step_idx.to(device=step_of_slot.device, dtype=torch.long)
+            if isinstance(step_idx, torch.Tensor)
+            else torch.tensor(
+                int(step_idx), device=step_of_slot.device, dtype=torch.long
+            )
+        )
+        slot_idx = (pos_t % cap).view(1)
+        step_of_slot.index_copy_(0, slot_idx, pos_t.view(1))
+        kv_valid_mask = (
+            (step_of_slot >= 0)
+            & (step_of_slot <= pos_t)
+            & (step_of_slot > (pos_t - cap))
+        )
+
     pre_cond = step_aux_emb.to(h.dtype)
     next_pre_states: list[Any] = []
     for block, kv in zip(model.pre_cross_layers, cache["pre_states"], strict=True):
@@ -209,6 +238,8 @@ def forward_k4_itgpt_step(
             pos_idx=step_idx,
             max_cache_len=max_cache_len,
             rope_cos_sin=rope_cos_sin,
+            slot_idx=slot_idx,
+            kv_valid_mask=kv_valid_mask,
         )
         next_pre_states.append(next_kv)
 
@@ -250,6 +281,8 @@ def forward_k4_itgpt_step(
                     pos_idx=step_idx,
                     max_cache_len=max_cache_len,
                     rope_cos_sin=rope_cos_sin,
+                    slot_idx=slot_idx,
+                    kv_valid_mask=kv_valid_mask,
                 )
                 next_cross_self_states.append(next_self_kv)
 
@@ -262,6 +295,8 @@ def forward_k4_itgpt_step(
             pos_idx=step_idx,
             max_cache_len=max_cache_len,
             rope_cos_sin=rope_cos_sin,
+            slot_idx=slot_idx,
+            kv_valid_mask=kv_valid_mask,
         )
         next_post_states.append(next_kv)
 

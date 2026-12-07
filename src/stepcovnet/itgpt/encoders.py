@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import runtime
 from stepcovnet.itgpt import constants, transformer
 
 
@@ -241,18 +242,8 @@ class ItgptBeatMertEncoder(nn.Module):
         fused = 2.0 * ((1.0 - gate) * self.proj0(x_prim) + gate * self.sec_proj0(x_sec))
         return self.drop(nn_func.gelu(fused))
 
-    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        """Encode each beat's MERT or Dual-SSL frame sequence.
-
-        Args:
-            inputs: ``(N, F, feature_dim)`` when ``n_mert_layers == 1``,
-                ``(N, F, n_mert_layers, feature_dim)`` when ``n_mert_layers > 1``,
-                or packed 3D ``(N, F, n_mert_layers * primary_feature_dim +
-                secondary_feature_dim)`` for 4D primary + 3D secondary Dual-SSL.
-
-        Returns:
-            ``(N, F, d_model)``.
-        """
+    def _forward_chunk(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Encode one slice of beat rows through SSL fusion and beat conv."""
         hidden = inputs
         if (
             self.n_mert_layers > 1
@@ -312,6 +303,39 @@ class ItgptBeatMertEncoder(nn.Module):
                 hidden = self.drop(nn_func.gelu(self.proj0(hidden)))
         hidden = nn_func.gelu(self.conv(hidden.transpose(1, 2))).transpose(1, 2)
         return self.proj1(hidden)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Encode each beat's MERT or Dual-SSL frame sequence.
+
+        Args:
+            inputs: ``(N, F, feature_dim)`` when ``n_mert_layers == 1``,
+                ``(N, F, n_mert_layers, feature_dim)`` when ``n_mert_layers > 1``,
+                or packed 3D ``(N, F, n_mert_layers * primary_feature_dim +
+                secondary_feature_dim)`` for 4D primary + 3D secondary Dual-SSL.
+
+        Returns:
+            ``(N, F, d_model)``.
+        """
+        n_rows = int(inputs.shape[0])
+        # Beats are independent here (conv/norm operate only over F and C), so
+        # inference on long songs chunks along N to avoid huge peak intermediates.
+        if (
+            not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+            and not runtime.is_tpu_device(inputs.device)
+            and inputs.device.type == "cuda"
+            and n_rows > 256
+        ):
+            chunk_rows = 256
+            return torch.cat(
+                [
+                    self._forward_chunk(inputs[start : start + chunk_rows])
+                    for start in range(0, n_rows, chunk_rows)
+                ],
+                dim=0,
+            )
+        return self._forward_chunk(inputs)
 
 
 class ItgptConvHead(nn.Module):

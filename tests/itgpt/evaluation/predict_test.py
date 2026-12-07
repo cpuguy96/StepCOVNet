@@ -10,7 +10,14 @@ from torch import nn
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import constants, models
-from stepcovnet.itgpt.arch_families import conformer_families, selective_ssm
+from stepcovnet.itgpt.arch_families import (
+    axial2d,
+    conformer_families,
+    itgpt_v2,
+    selective_ssm,
+    unet_bigru,
+    unet_hybrid,
+)
 from stepcovnet.itgpt.evaluation import predict, types
 
 
@@ -303,3 +310,103 @@ def test_shared_audio_prefix_skips_when_hold_fwd_patched() -> None:
             itgpt_m, charts, max_beats=64, batch_size=2, include_hold_probs=True
         )
         assert spy_hold.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "model_factory",
+    [
+        lambda: unet_hybrid.Stage1HybridUNetDeltaNet(
+            d_sub24=16,
+            d_sub6=16,
+            d_beat=16,
+            n_heads=4,
+            n_layers=2,
+            conformer_interval=2,
+            gla_chunk_size=4,
+            n_frames_per_beat=24,
+            feature_dim=16,
+            hold_event_head=True,
+            use_transient_stream=True,
+            use_acoustic_novelty=True,
+            self_cond_prob=0.5,
+            dropout_rate=0.0,
+            drop_path_rate=0.0,
+        ),
+        lambda: axial2d.Stage1Axial2DNet(
+            d_model=16,
+            n_heads=4,
+            n_layers=2,
+            d_skip=8,
+            n_frames_per_beat=24,
+            feature_dim=16,
+            hold_event_head=True,
+            use_transient_stream=True,
+            use_acoustic_novelty=True,
+            self_cond_prob=0.5,
+            dropout_rate=0.0,
+            drop_path_rate=0.0,
+        ),
+        lambda: unet_bigru.Stage1SubBeatUNetBiGRU(
+            d_sub24=16,
+            d_sub6=16,
+            d_beat=16,
+            gru_layers=1,
+            n_frames_per_beat=24,
+            feature_dim=16,
+            hold_event_head=True,
+            use_transient_stream=True,
+            use_acoustic_novelty=True,
+            dropout_rate=0.0,
+        ),
+        lambda: itgpt_v2.ItgptPlacementV2(
+            d_model=16,
+            n_heads=4,
+            n_enc_layers=1,
+            d_skip=8,
+            n_frames_per_beat=24,
+            feature_dim=16,
+            hold_event_head=True,
+            use_transient_stream=True,
+            use_acoustic_novelty=True,
+            self_cond_prob=0.5,
+            dropout_rate=0.0,
+            drop_path_rate=0.0,
+        ),
+    ],
+)
+def test_shared_audio_prefix_parity_unet_axial_and_v2(model_factory) -> None:
+    """Shared B=1 audio prefix runs once and matches B=1 unshared predictions."""
+    torch.manual_seed(3)
+    rng = np.random.default_rng(13)
+    n_beats = 64
+    beat_audio = rng.standard_normal((n_beats, 24, 16)).astype(np.float32)
+    transient = rng.standard_normal((n_beats, 48, 32)).astype(np.float32)
+    mdl = model_factory().eval()
+    charts = [
+        _mert_chart(beat_audio, meter=2, difficulty="beginner", transient=transient),
+        _mert_chart(beat_audio, meter=6, difficulty="medium", transient=transient),
+        _mert_chart(beat_audio, meter=11, difficulty="challenge", transient=transient),
+    ]
+    p_ref, hs_ref, he_ref = predict.predict_charts_slots_and_holds(
+        mdl, charts, max_beats=64, batch_size=1, include_hold_probs=True
+    )
+    prefix_calls = 0
+    orig_encode = mdl.encode_audio_prefix
+
+    def _counting_encode(inputs: dict[str, torch.Tensor]):
+        nonlocal prefix_calls
+        prefix_calls += 1
+        assert int(inputs["audio"].shape[0]) == 1
+        return orig_encode(inputs)
+
+    mdl.encode_audio_prefix = _counting_encode  # type: ignore[method-assign]
+    p_sh, hs_sh, he_sh = predict.predict_charts_slots_and_holds(
+        mdl, charts, max_beats=64, batch_size=3, include_hold_probs=True
+    )
+    assert prefix_calls == 1
+    assert hs_ref is not None and hs_sh is not None
+    assert he_ref is not None and he_sh is not None
+    for idx in range(len(charts)):
+        np.testing.assert_allclose(p_sh[idx], p_ref[idx], atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(hs_sh[idx], hs_ref[idx], atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(he_sh[idx], he_ref[idx], atol=1e-5, rtol=1e-5)

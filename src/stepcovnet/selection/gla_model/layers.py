@@ -180,9 +180,18 @@ class K4EquivariantLinear(nn.Module):
         if (
             not self.training
             and not torch.is_grad_enabled()
-            and not torch.compiler.is_compiling()
             and self._eval_cache_val is not None
-            and self._eval_cache_key == self._eval_param_key(x.dtype)
+            and (
+                (
+                    torch.compiler.is_compiling()
+                    and self._eval_cache_key is not None
+                    and self._eval_cache_key[0] == x.dtype
+                )
+                or (
+                    not torch.compiler.is_compiling()
+                    and self._eval_cache_key == self._eval_param_key(x.dtype)
+                )
+            )
         ):
             w_t, bias_flat = self._eval_cache_val
             out = nn_func.linear(x_flat, w_t, bias_flat)
@@ -362,16 +371,27 @@ class K4EquivariantHead(nn.Module):
         if (
             not self.training
             and not torch.is_grad_enabled()
-            and not torch.compiler.is_compiling()
             and self._eval_head_val is not None
-            and self._eval_head_key
-            == (
-                z_flat.dtype,
-                self.orbit_weight.dtype,
-                b_dtype,
-                self.orbit_weight.device,
-                int(self.orbit_weight._version),
-                int(self.orbit_bias._version) if self.orbit_bias is not None else -1,
+            and (
+                (
+                    torch.compiler.is_compiling()
+                    and self._eval_head_key is not None
+                    and self._eval_head_key[0] == z_flat.dtype
+                )
+                or (
+                    not torch.compiler.is_compiling()
+                    and self._eval_head_key
+                    == (
+                        z_flat.dtype,
+                        self.orbit_weight.dtype,
+                        b_dtype,
+                        self.orbit_weight.device,
+                        int(self.orbit_weight._version),
+                        int(self.orbit_bias._version)
+                        if self.orbit_bias is not None
+                        else -1,
+                    )
+                )
             )
         ):
             w_flat, b_cls = self._eval_head_val

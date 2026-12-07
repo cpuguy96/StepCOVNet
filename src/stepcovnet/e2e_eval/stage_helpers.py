@@ -483,6 +483,17 @@ def group_phase2_superbatches(
     return groups
 
 
+def resolve_arrow_ensemble_size(arrow_model: Any) -> int:
+    """Return number of Stage-2 ensemble members wrapped by ``arrow_model``."""
+    members = getattr(arrow_model, "members", None)
+    if members is None:
+        return 1
+    try:
+        return max(1, len(members))
+    except TypeError:
+        return 1
+
+
 def should_compile_step_inductor(
     bucket_len: int,
     bucket_count: int,
@@ -490,16 +501,21 @@ def should_compile_step_inductor(
     override: bool | None = None,
     min_bucket_count: int = 3,
     long_seq_bucket_len: int = 2048,
+    ensemble_size: int = 1,
 ) -> bool:
     """Decide whether to TorchInductor-compile the fused CUDAGraph step runner.
 
-    Long-sequence buckets (``bucket_len >= long_seq_bucket_len``, default 2048)
-    execute enough sequential decode steps in a single super-batch to amortize
-    compilation immediately; shorter buckets require ``>= min_bucket_count``.
+    Long-sequence buckets (``bucket_len >= long_seq_bucket_len``, default 2048;
+    or ``>= 1024`` when ``ensemble_size >= 6``) execute enough sequential decode
+    steps in a single super-batch to amortize compilation immediately; shorter
+    buckets require ``>= min_bucket_count``.
     """
     if override is not None:
         return bool(override)
-    if int(long_seq_bucket_len) > 0 and int(bucket_len) >= int(long_seq_bucket_len):
+    eff_long_seq = int(long_seq_bucket_len)
+    if eff_long_seq > 1024 and int(ensemble_size) >= 6:
+        eff_long_seq = 1024
+    if eff_long_seq > 0 and int(bucket_len) >= eff_long_seq:
         return True
     return int(bucket_count) >= max(1, int(min_bucket_count))
 
@@ -586,6 +602,7 @@ def resolve_phase1_for_songs(
 __all__ = [
     "group_phase2_superbatches",
     "release_beat_this_cuda_cache",
+    "resolve_arrow_ensemble_size",
     "resolve_grid_for_mode",
     "resolve_grid_target_density",
     "resolve_phase1_for_songs",

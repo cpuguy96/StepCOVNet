@@ -135,27 +135,36 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             use_deltanet=use_deltanet,
         )
 
-    def _forward_with_draft(
+    def encode_audio_prefix(
+        self, inputs: dict[str, torch.Tensor]
+    ) -> dict[str, torch.Tensor | None]:
+        """Encode chart-invariant U-Net encoder + beat bottleneck representations."""
+        prefix, _ = self._encode_subbeat_unet_audio_prefix(inputs)
+        return prefix
+
+    def _forward_from_audio_prefix_with_draft(
         self,
-        inputs: dict[str, torch.Tensor],
+        prefix: dict[str, torch.Tensor | None],
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
         draft_probs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run one Sub-Beat U-Net + BiGLA/BiDeltaNet pass with optional draft probs."""
+        """Run difficulty/BPM-conditioned suffix from a cached audio prefix."""
         (
             hb,
             skip24,
             skip6,
             beat_mask,
+            audio_nonzero,
             m_1,
             m_6,
             m_24,
             joint_cond,
-            _,
             transient_feat,
             transient_feat48,
-        ) = self._encode_subbeat_unet(inputs)
+        ) = self._expand_unet_prefix_for_batch(prefix, bpm, difficulty)
         global_h = self._apply_draft_conditioning(
-            hb, draft_probs, beat_mask, inputs["audio"]
+            hb, draft_probs, beat_mask, None, audio_nonzero=audio_nonzero
         )
         attn_mask = common.build_sdpa_mask(beat_mask)
         common.mark_dynamic_dims(global_h, (0, 1))
@@ -177,9 +186,52 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             m_6,
             m_24,
             joint_cond,
-            audio=inputs["audio"],
+            audio_nonzero=audio_nonzero,
             transient_feat=transient_feat,
             transient_feat48=transient_feat48,
+        )
+
+    def forward_from_audio_prefix(
+        self,
+        prefix: dict[str, torch.Tensor | None],
+        *,
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run conditioned suffix (with self-conditioning) from ``encode_audio_prefix``."""
+        beat_mask = prefix["beat_mask"]
+        audio_nonzero = prefix["audio_nonzero"]
+        assert beat_mask is not None and audio_nonzero is not None
+        batch_size = int(bpm.shape[0])
+        bm_b = (
+            beat_mask.expand(batch_size, -1)
+            if int(beat_mask.shape[0]) != batch_size
+            else beat_mask
+        )
+        anz_b = (
+            audio_nonzero.expand(batch_size, -1)
+            if int(audio_nonzero.shape[0]) != batch_size
+            else audio_nonzero
+        )
+        return self._run_with_self_conditioning(
+            {"beat_mask": bm_b},
+            lambda draft: self._forward_from_audio_prefix_with_draft(
+                prefix, bpm, difficulty, draft
+            ),
+            draft_probs=draft_probs,
+            audio_nonzero=anz_b,
+        )
+
+    def _forward_with_draft(
+        self,
+        inputs: dict[str, torch.Tensor],
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run one Sub-Beat U-Net + BiGLA/BiDeltaNet pass with optional draft probs."""
+        prefix = self.encode_audio_prefix(inputs)
+        return self._forward_from_audio_prefix_with_draft(
+            prefix, inputs["bpm"], inputs["difficulty"], draft_probs
         )
 
     def model_config(self) -> dict[str, object]:

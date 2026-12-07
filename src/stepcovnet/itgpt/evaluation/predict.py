@@ -399,6 +399,121 @@ def _decode_logits_and_aux_to_numpy(
     )
 
 
+def _score_shared_prefix_charts(
+    model: nn.Module,
+    sub_charts: typing.Sequence[ddcl_datasets.DdclChart],
+    *,
+    max_beats: int,
+    padded_len: int,
+    diff_src: str,
+    target_device: torch.device,
+    amp_dtype: torch.dtype | None,
+    has_hold: bool,
+    want_trans_probs: bool,
+    want_subslot_offsets: bool,
+    blend_w: float,
+    blend_temp: float,
+    vocab_patterns: torch.Tensor | None,
+    sc_passes: int,
+    sc_mask_ratio: float,
+    sc_blend: float,
+    suffix_chunk_bs: int,
+) -> typing.Iterator[
+    tuple[
+        int,
+        int,
+        torch.Tensor,
+        np.ndarray,
+        np.ndarray | None,
+        np.ndarray | None,
+        np.ndarray | None,
+        np.ndarray | None,
+    ]
+]:
+    """Encode audio prefix once at ``B=1`` and yield decoded suffix slices."""
+    inputs_1, _, mask_1 = datasets.pack_charts_tensors(
+        [sub_charts[0]],
+        max_beats=max_beats,
+        padded_beats=padded_len,
+        difficulty_source=diff_src,
+    )
+    tensor_inputs_1 = prepare_eval_tensor_inputs(inputs_1, target_device, amp_dtype)
+    del inputs_1
+    with runtime.autocast_context(target_device, amp_dtype):
+        prefix = typing.cast(typing.Any, model).encode_audio_prefix(tensor_inputs_1)
+    del tensor_inputs_1
+    audio_nz_1 = typing.cast(torch.Tensor, prefix["audio_nonzero"])
+    beat_mask_1 = prefix.get("beat_mask")
+
+    for start in range(0, len(sub_charts), suffix_chunk_bs):
+        end = min(len(sub_charts), start + suffix_chunk_bs)
+        chunk_charts = sub_charts[start:end]
+        bpm_t, diff_t = _pack_scalar_cond_tensors(
+            chunk_charts,
+            padded_len=padded_len,
+            diff_src=diff_src,
+            device=target_device,
+        )
+        audio_nz_b = audio_nz_1.expand(len(chunk_charts), -1)
+        bm_b = (
+            beat_mask_1.expand(len(chunk_charts), -1)
+            if isinstance(beat_mask_1, torch.Tensor)
+            else None
+        )
+
+        def _prefix_aux_fn(
+            cond_inputs: dict[str, torch.Tensor],
+            *,
+            draft_probs: torch.Tensor | None = None,
+            bpm_cur: torch.Tensor = bpm_t,
+            diff_cur: torch.Tensor = diff_t,
+        ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+            del cond_inputs
+            return typing.cast(typing.Any, model).forward_from_audio_prefix(
+                prefix,
+                bpm=bpm_cur,
+                difficulty=diff_cur,
+                draft_probs=draft_probs,
+            )
+
+        with runtime.autocast_context(target_device, amp_dtype):
+            if sc_passes > 1:
+                cond_stub = {"beat_mask": bm_b} if bm_b is not None else {}
+                logits, aux = forward_aux_with_self_cond(
+                    _prefix_aux_fn,
+                    cond_stub,
+                    passes=sc_passes,
+                    mask_ratio=sc_mask_ratio,
+                    cond_blend=sc_blend,
+                    audio_nonzero=audio_nz_b,
+                    n_beats=int(audio_nz_b.shape[1]),
+                )
+            else:
+                logits, aux = _prefix_aux_fn({})
+        probs_np, hs_np, he_np, trans_np, subslot_np = _decode_logits_and_aux_to_numpy(
+            logits,
+            aux,
+            audio_nz_mask=audio_nz_b,
+            has_hold=has_hold,
+            want_trans_probs=want_trans_probs,
+            want_subslot_offsets=want_subslot_offsets,
+            blend_w=blend_w,
+            blend_temp=blend_temp,
+            vocab_patterns=vocab_patterns,
+        )
+        del logits, aux
+        yield (
+            start,
+            end,
+            mask_1.expand(len(chunk_charts), -1),
+            probs_np,
+            hs_np,
+            he_np,
+            trans_np,
+            subslot_np,
+        )
+
+
 def _score_bucket_chunk(
     model: nn.Module,
     chunk_charts: typing.Sequence[ddcl_datasets.DdclChart],
@@ -804,12 +919,85 @@ def predict_charts_slots_and_holds(
                             resolved_hold_fn=resolved_hold_fn,
                             sc_passes=sc_passes,
                         )
-                        if (
-                            target_device.type == "cuda"
-                            and not shares_prefix
-                            and padded_len >= 1024
-                        ):
-                            chunk_bs = max(1, min(eff_bs, 2048 // padded_len))
+
+                        def _store_slice(
+                            chunk_indices: list[int],
+                            mask_t: torch.Tensor,
+                            probs_np: np.ndarray,
+                            hs_np: np.ndarray | None,
+                            he_np: np.ndarray | None,
+                            trans_np: np.ndarray | None,
+                            subslot_np: np.ndarray | None,
+                        ) -> None:
+                            nonlocal hs_out, he_out, trans_out, subslot_out
+                            if hs_np is None or he_np is None:
+                                hs_out = None
+                                he_out = None
+                            if trans_np is None:
+                                trans_out = None
+                            if subslot_np is None:
+                                subslot_out = None
+                            for row_idx, chart_idx in enumerate(chunk_indices):
+                                n_real = int(mask_t[row_idx].sum().item())
+                                onset_out[chart_idx] = probs_np[row_idx, :n_real]
+                                if hs_out is not None and hs_np is not None:
+                                    hs_out[chart_idx] = hs_np[row_idx, :n_real]
+                                if he_out is not None and he_np is not None:
+                                    he_out[chart_idx] = he_np[row_idx, :n_real]
+                                if trans_out is not None and trans_np is not None:
+                                    trans_out[chart_idx] = trans_np[row_idx, :n_real]
+                                if subslot_out is not None and subslot_np is not None:
+                                    subslot_out[chart_idx] = subslot_np[
+                                        row_idx, :n_real
+                                    ]
+
+                        if shares_prefix:
+                            suffix_bs = (
+                                max(1, min(eff_bs, 2048 // padded_len))
+                                if target_device.type == "cuda" and padded_len >= 512
+                                else eff_bs
+                            )
+                            for (
+                                s_start,
+                                s_end,
+                                mask_t,
+                                probs_np,
+                                hs_np,
+                                he_np,
+                                trans_np,
+                                subslot_np,
+                            ) in _score_shared_prefix_charts(
+                                model,
+                                sub_charts_all,
+                                max_beats=max_beats,
+                                padded_len=padded_len,
+                                diff_src=diff_src,
+                                target_device=target_device,
+                                amp_dtype=amp_dtype,
+                                has_hold=has_hold,
+                                want_trans_probs=trans_out is not None,
+                                want_subslot_offsets=subslot_out is not None,
+                                blend_w=blend_w,
+                                blend_temp=blend_temp,
+                                vocab_patterns=vocab_patterns,
+                                sc_passes=sc_passes,
+                                sc_mask_ratio=sc_mask_ratio,
+                                sc_blend=sc_blend,
+                                suffix_chunk_bs=suffix_bs,
+                            ):
+                                _store_slice(
+                                    sub_indices[s_start:s_end],
+                                    mask_t,
+                                    probs_np,
+                                    hs_np,
+                                    he_np,
+                                    trans_np,
+                                    subslot_np,
+                                )
+                            continue
+
+                        if target_device.type == "cuda" and padded_len >= 512:
+                            chunk_bs = max(1, min(eff_bs, 1024 // padded_len))
                         else:
                             chunk_bs = eff_bs
                         for start in range(0, len(sub_indices), chunk_bs):
@@ -838,26 +1026,15 @@ def predict_charts_slots_and_holds(
                                     sc_blend=sc_blend,
                                 )
                             )
-                            if hs_np is None or he_np is None:
-                                hs_out = None
-                                he_out = None
-                            if trans_np is None:
-                                trans_out = None
-                            if subslot_np is None:
-                                subslot_out = None
-                            for row_idx, chart_idx in enumerate(chunk_indices):
-                                n_real = int(mask_t[row_idx].sum().item())
-                                onset_out[chart_idx] = probs_np[row_idx, :n_real]
-                                if hs_out is not None and hs_np is not None:
-                                    hs_out[chart_idx] = hs_np[row_idx, :n_real]
-                                if he_out is not None and he_np is not None:
-                                    he_out[chart_idx] = he_np[row_idx, :n_real]
-                                if trans_out is not None and trans_np is not None:
-                                    trans_out[chart_idx] = trans_np[row_idx, :n_real]
-                                if subslot_out is not None and subslot_np is not None:
-                                    subslot_out[chart_idx] = subslot_np[
-                                        row_idx, :n_real
-                                    ]
+                            _store_slice(
+                                chunk_indices,
+                                mask_t,
+                                probs_np,
+                                hs_np,
+                                he_np,
+                                trans_np,
+                                subslot_np,
+                            )
     finally:
         if was_training:
             model.train()

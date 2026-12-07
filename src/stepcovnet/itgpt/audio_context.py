@@ -5,6 +5,7 @@ from __future__ import annotations
 import torch
 from torch.nn import functional as nn_func
 
+from stepcovnet import runtime
 from stepcovnet.itgpt import constants
 
 SUBBEAT_CONTEXT_DIM = 4
@@ -270,6 +271,115 @@ def _normalize_audio_frames(audio: torch.Tensor) -> torch.Tensor:
     return x
 
 
+def _extract_subbeat_and_beat_vec_chunked(
+    audio: torch.Tensor,
+    valid_b: torch.Tensor,
+    *,
+    chunk_beats: int = 64,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute ``(frame_norm_2d, cos_dist, l2_raw_adj, beat_vec)`` in bounded VRAM.
+
+    Processes slices along ``T`` in float32 so ``(B, T, 48, 5120)`` Dual-SSL
+    inputs never materialize multi-GiB full-song float32 intermediates on CUDA.
+    """
+    batch_size = int(audio.shape[0])
+    n_beats = int(audio.shape[1])
+    n_sub = (
+        constants.CNN_FRAMES_OUT
+        if (
+            audio.ndim == 5
+            and int(audio.shape[2]) == constants.N_FRAMES_PER_BEAT
+            and int(audio.shape[3]) == constants.N_MELS
+            and int(audio.shape[4]) == constants.N_CHANNELS
+        )
+        else int(audio.shape[2])
+    )
+    n_total_sub = n_beats * n_sub
+    valid_b_f = valid_b.float()
+
+    frame_norm_chunks: list[torch.Tensor] = []
+    cos_chunks: list[torch.Tensor] = []
+    l2_chunks: list[torch.Tensor] = []
+    beat_vec_chunks: list[torch.Tensor] = []
+
+    prev_x_tail: torch.Tensor | None = None
+    prev_unit_tail: torch.Tensor | None = None
+    prev_norm_tail: torch.Tensor | None = None
+    prev_v_tail: torch.Tensor | None = None
+
+    for start in range(0, n_beats, chunk_beats):
+        end = min(n_beats, start + chunk_beats)
+        c_beats = end - start
+        vb_c = valid_b[:, start:end]
+        vbf_c = valid_b_f[:, start:end]
+        x_c = _normalize_audio_frames(audio[:, start:end]) * vbf_c.view(
+            batch_size, c_beats, 1, 1
+        )
+        beat_vec_chunks.append(x_c.mean(dim=2))
+
+        feat_dim = int(x_c.shape[-1])
+        x_c_flat = x_c.reshape(batch_size, c_beats * n_sub, feat_dim)
+        del x_c
+        norm_c = torch.linalg.vector_norm(x_c_flat, dim=-1, keepdim=True)
+        unit_c = x_c_flat / torch.clamp(norm_c, min=_NORM_EPS)
+        norm_c_1d = norm_c.squeeze(-1)
+        frame_norm_chunks.append(norm_c_1d.view(batch_size, c_beats, n_sub))
+        vf_c = (
+            vb_c.unsqueeze(-1)
+            .expand(batch_size, c_beats, n_sub)
+            .reshape(batch_size, -1)
+        )
+
+        if prev_x_tail is not None:
+            assert (
+                prev_unit_tail is not None
+                and prev_norm_tail is not None
+                and prev_v_tail is not None
+            )
+            x_in = torch.cat([prev_x_tail, x_c_flat], dim=1)
+            u_in = torch.cat([prev_unit_tail, unit_c], dim=1)
+            n_in = torch.cat([prev_norm_tail, norm_c_1d], dim=1)
+            v_in = torch.cat([prev_v_tail, vf_c], dim=1)
+        else:
+            x_in = x_c_flat
+            u_in = unit_c
+            n_in = norm_c_1d
+            v_in = vf_c
+
+        if int(x_in.shape[1]) > 1:
+            pair_v = (
+                v_in[:, 1:]
+                & v_in[:, :-1]
+                & (n_in[:, 1:] > _NORM_EPS)
+                & (n_in[:, :-1] > _NORM_EPS)
+            )
+            cos_adj = torch.clamp((u_in[:, 1:] * u_in[:, :-1]).sum(dim=-1), -1.0, 1.0)
+            cos_chunks.append(
+                torch.where(pair_v, 0.5 * (1.0 - cos_adj), torch.zeros_like(cos_adj))
+            )
+            l2_adj = torch.linalg.vector_norm(x_in[:, 1:] - x_in[:, :-1], dim=-1)
+            l2_chunks.append(torch.where(pair_v, l2_adj, torch.zeros_like(l2_adj)))
+
+        prev_x_tail = x_c_flat[:, -1:].clone()
+        prev_unit_tail = unit_c[:, -1:].clone()
+        prev_norm_tail = norm_c_1d[:, -1:].clone()
+        prev_v_tail = vf_c[:, -1:].clone()
+
+    frame_norm_2d = torch.cat(frame_norm_chunks, dim=1)
+    beat_vec = torch.cat(beat_vec_chunks, dim=1)
+    if n_total_sub > 1:
+        cos_dist = torch.cat(cos_chunks, dim=1)
+        l2_raw_adj = torch.cat(l2_chunks, dim=1)
+    else:
+        cos_dist = torch.zeros(
+            (batch_size, 0), dtype=torch.float32, device=audio.device
+        )
+        l2_raw_adj = torch.zeros(
+            (batch_size, 0), dtype=torch.float32, device=audio.device
+        )
+    return frame_norm_2d, cos_dist, l2_raw_adj, beat_vec
+
+
 def extract_audio_context(
     audio: torch.Tensor,
     beat_mask: torch.Tensor | None = None,
@@ -300,59 +410,101 @@ def extract_audio_context(
         Tuple ``(beat_ctx, subbeat_ctx)`` in ``float32`` with shapes
         ``(B, T, 16)`` and ``(B, T, 24, 4)``.
     """
-    x = _normalize_audio_frames(audio)
-    batch_size, n_beats, n_sub, feat_dim = x.shape
-    if beat_mask is None:
-        valid_b = torch.ones((batch_size, n_beats), dtype=torch.bool, device=x.device)
+    batch_size = int(audio.shape[0])
+    n_beats = int(audio.shape[1])
+    if audio.ndim == 4:
+        n_sub = int(audio.shape[2])
+    elif audio.ndim == 5:
+        n_sub = (
+            constants.CNN_FRAMES_OUT
+            if (
+                int(audio.shape[2]) == constants.N_FRAMES_PER_BEAT
+                and int(audio.shape[3]) == constants.N_MELS
+                and int(audio.shape[4]) == constants.N_CHANNELS
+            )
+            else int(audio.shape[2])
+        )
     else:
-        valid_b = beat_mask[:, :n_beats].to(device=x.device, dtype=torch.bool)
+        raise ValueError(
+            f"Expected 4D or 5D audio tensor, got shape {tuple(audio.shape)}"
+        )
+
+    if beat_mask is None:
+        valid_b = torch.ones(
+            (batch_size, n_beats), dtype=torch.bool, device=audio.device
+        )
+    else:
+        valid_b = beat_mask[:, :n_beats].to(device=audio.device, dtype=torch.bool)
 
     if n_beats == 0 or n_sub == 0:
         return (
             torch.zeros(
                 (batch_size, n_beats, BEAT_CONTEXT_DIM),
                 dtype=torch.float32,
-                device=x.device,
+                device=audio.device,
             ),
             torch.zeros(
                 (batch_size, n_beats, n_sub, SUBBEAT_CONTEXT_DIM),
                 dtype=torch.float32,
-                device=x.device,
+                device=audio.device,
             ),
         )
 
     valid_b_f = valid_b.float()
-    x = x * valid_b_f.view(batch_size, n_beats, 1, 1)
-
-    # 1. Sub-beat flux & norm contrast across flattened (B, T * n_sub, D).
     n_total_sub = n_beats * n_sub
-    x_flat = x.reshape(batch_size, n_total_sub, feat_dim)
     valid_f = (
         valid_b.unsqueeze(-1)
         .expand(batch_size, n_beats, n_sub)
         .reshape(batch_size, n_total_sub)
     )
-    x_norm = torch.linalg.vector_norm(x_flat, dim=-1, keepdim=True)
-    x_unit = x_flat / torch.clamp(x_norm, min=_NORM_EPS)
-
-    pair_valid = (
-        valid_f[:, 1:]
-        & valid_f[:, :-1]
-        & (x_norm[:, 1:, 0] > _NORM_EPS)
-        & (x_norm[:, :-1, 0] > _NORM_EPS)
+    use_chunked = (
+        audio.device.type == "cuda"
+        and not torch.compiler.is_compiling()
+        and not runtime.is_tpu_device(audio.device)
+        and int(audio.numel()) > 4_000_000
     )
-    cos_adj = torch.clamp((x_unit[:, 1:] * x_unit[:, :-1]).sum(dim=-1), -1.0, 1.0)
-    cos_dist = torch.where(pair_valid, 0.5 * (1.0 - cos_adj), torch.zeros_like(cos_adj))
-    flux_bwd_cos = nn_func.pad(cos_dist, (1, 0))
-    flux_fwd_cos = nn_func.pad(cos_dist, (0, 1))
+    if use_chunked:
+        chunk_beats = max(16, min(128, 256 // max(1, batch_size)))
+        frame_norm_2d, cos_dist, l2_raw_adj, beat_vec = (
+            _extract_subbeat_and_beat_vec_chunked(
+                audio, valid_b, chunk_beats=chunk_beats
+            )
+        )
+        flux_bwd_cos = nn_func.pad(cos_dist, (1, 0))
+        flux_fwd_cos = nn_func.pad(cos_dist, (0, 1))
+        flux_l2_raw = nn_func.pad(l2_raw_adj, (1, 0))
+    else:
+        x = _normalize_audio_frames(audio)
+        feat_dim = int(x.shape[-1])
+        x = x * valid_b_f.view(batch_size, n_beats, 1, 1)
 
-    l2_adj = torch.linalg.vector_norm(x_flat[:, 1:] - x_flat[:, :-1], dim=-1)
-    flux_l2_raw = nn_func.pad(
-        torch.where(pair_valid, l2_adj, torch.zeros_like(l2_adj)), (1, 0)
-    )
+        # 1. Sub-beat flux & norm contrast across flattened (B, T * n_sub, D).
+        x_flat = x.reshape(batch_size, n_total_sub, feat_dim)
+        x_norm = torch.linalg.vector_norm(x_flat, dim=-1, keepdim=True)
+        x_unit = x_flat / torch.clamp(x_norm, min=_NORM_EPS)
+
+        pair_valid = (
+            valid_f[:, 1:]
+            & valid_f[:, :-1]
+            & (x_norm[:, 1:, 0] > _NORM_EPS)
+            & (x_norm[:, :-1, 0] > _NORM_EPS)
+        )
+        cos_adj = torch.clamp((x_unit[:, 1:] * x_unit[:, :-1]).sum(dim=-1), -1.0, 1.0)
+        cos_dist = torch.where(
+            pair_valid, 0.5 * (1.0 - cos_adj), torch.zeros_like(cos_adj)
+        )
+        flux_bwd_cos = nn_func.pad(cos_dist, (1, 0))
+        flux_fwd_cos = nn_func.pad(cos_dist, (0, 1))
+
+        l2_adj = torch.linalg.vector_norm(x_flat[:, 1:] - x_flat[:, :-1], dim=-1)
+        flux_l2_raw = nn_func.pad(
+            torch.where(pair_valid, l2_adj, torch.zeros_like(l2_adj)), (1, 0)
+        )
+        frame_norm_2d = x_norm.squeeze(-1).view(batch_size, n_beats, n_sub)
+        beat_vec = x.mean(dim=2)
+
     flux_l2_z = _masked_clipped_zscore(flux_l2_raw, valid_f)
 
-    frame_norm_2d = x_norm.squeeze(-1).view(batch_size, n_beats, n_sub)
     beat_energy = frame_norm_2d.mean(dim=-1)
     beat_energy_exp = beat_energy.unsqueeze(-1)
     has_sub_energy = (
@@ -407,7 +559,6 @@ def extract_audio_context(
     beat_flux_l2_z = _masked_clipped_zscore(beat_l2_mean, valid_b)
 
     # 3. Song-mean-centered beat self-similarity, motif recurrence, and Foote novelty.
-    beat_vec = x.mean(dim=2)  # (B, T, D)
     n_valid = torch.clamp(valid_b_f.sum(dim=1, keepdim=True), min=1.0)
     song_mean = (beat_vec * valid_b_f.unsqueeze(-1)).sum(dim=1, keepdim=True) / (
         n_valid.unsqueeze(-1)
@@ -429,7 +580,9 @@ def extract_audio_context(
             lag_sims.append(nn_func.pad(sim_k, (lag, 0)))
         else:
             lag_sims.append(
-                torch.zeros((batch_size, n_beats), dtype=torch.float32, device=x.device)
+                torch.zeros(
+                    (batch_size, n_beats), dtype=torch.float32, device=audio.device
+                )
             )
 
     pair_ok = vec_valid.unsqueeze(2) & vec_valid.unsqueeze(1)
@@ -437,11 +590,11 @@ def extract_audio_context(
     ssm_pos = torch.where(pair_ok, torch.clamp(ssm, min=0.0), torch.zeros_like(ssm))
 
     tril_mask = torch.tril(
-        torch.ones((n_beats, n_beats), dtype=torch.bool, device=x.device),
+        torch.ones((n_beats, n_beats), dtype=torch.bool, device=audio.device),
         diagonal=-MOTIF_MIN_LAG_BEATS,
     ).unsqueeze(0)
     triu_mask = torch.triu(
-        torch.ones((n_beats, n_beats), dtype=torch.bool, device=x.device),
+        torch.ones((n_beats, n_beats), dtype=torch.bool, device=audio.device),
         diagonal=MOTIF_MIN_LAG_BEATS,
     ).unsqueeze(0)
     nonlocal_mask = (tril_mask | triu_mask) & pair_ok
@@ -505,24 +658,49 @@ def extract_acoustic_novelty(
     Returns:
         Float32 novelty tensor of shape ``(B, T, NOVELTY_CONTEXT_DIM)``.
     """
-    x = audio.float()
-    batch_size = int(x.shape[0])
-    n_beats = int(x.shape[1])
+    batch_size = int(audio.shape[0])
+    n_beats = int(audio.shape[1])
     if n_beats <= 0:
         return torch.zeros(
             (batch_size, 0, NOVELTY_CONTEXT_DIM),
             dtype=torch.float32,
-            device=x.device,
+            device=audio.device,
         )
 
     valid_b = beat_mask.to(dtype=torch.bool)
-    reduce_dims = tuple(range(2, x.ndim))
-    audio_nz = x.abs().amax(dim=reduce_dims) > 0.0
-    active = valid_b & audio_nz
-    active_f = active.to(dtype=torch.float32)
+    reduce_dims = tuple(range(2, audio.ndim))
+    if (
+        audio.device.type == "cuda"
+        and not torch.compiler.is_compiling()
+        and not runtime.is_tpu_device(audio.device)
+        and int(audio.numel()) > 4_000_000
+    ):
+        chunk_beats = max(16, min(128, 256 // max(1, batch_size)))
+        nz_chunks: list[torch.Tensor] = []
+        rms_chunks: list[torch.Tensor] = []
+        bf_chunks: list[torch.Tensor] = []
+        for start in range(0, n_beats, chunk_beats):
+            end = min(n_beats, start + chunk_beats)
+            xc = audio[:, start:end].float()
+            nz_c = xc.abs().amax(dim=reduce_dims) > 0.0
+            act_c = valid_b[:, start:end] & nz_c
+            act_f_c = act_c.to(dtype=torch.float32)
+            nz_chunks.append(act_f_c)
+            rms_chunks.append(
+                torch.sqrt(xc.pow(2).mean(dim=reduce_dims) + 1e-12) * act_f_c
+            )
+            bf_chunks.append(xc.mean(dim=2).reshape(batch_size, end - start, -1))
+        active_f = torch.cat(nz_chunks, dim=1)
+        rms = torch.cat(rms_chunks, dim=1)
+        beat_feat = torch.cat(bf_chunks, dim=1)
+    else:
+        x = audio.float()
+        audio_nz = x.abs().amax(dim=reduce_dims) > 0.0
+        active = valid_b & audio_nz
+        active_f = active.to(dtype=torch.float32)
 
-    rms = torch.sqrt(x.pow(2).mean(dim=reduce_dims) + 1e-12) * active_f
-    beat_feat = x.mean(dim=2).reshape(batch_size, n_beats, -1)
+        rms = torch.sqrt(x.pow(2).mean(dim=reduce_dims) + 1e-12) * active_f
+        beat_feat = x.mean(dim=2).reshape(batch_size, n_beats, -1)
 
     denom = active_f.sum(dim=1, keepdim=True).clamp(min=1.0)
     mean_feat = (beat_feat * active_f.unsqueeze(-1)).sum(dim=1, keepdim=True) / (

@@ -260,12 +260,10 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
         )
 
-    def _forward_with_draft(
-        self,
-        inputs: dict[str, torch.Tensor],
-        draft_probs: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run one ITGPT-v2 pass conditioned on optional Pass-1 draft probs."""
+    def encode_audio_prefix(
+        self, inputs: dict[str, torch.Tensor]
+    ) -> dict[str, torch.Tensor | None]:
+        """Encode chart-invariant sub-beat frontend + beat context/novelty."""
         (
             hidden,
             beat_ctx,
@@ -275,12 +273,67 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
             transient_feat48,
         ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
-        bpm_cond, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
+        beat_audio_delta = torch.zeros(
+            (batch_size, n_beats, self.d_model),
+            dtype=hidden.dtype,
+            device=hidden.device,
+        )
+        beat_audio_delta = self._add_beat_audio_context(
+            beat_audio_delta, inputs, beat_ctx, beat_mask
+        )
+        audio = inputs["audio"]
+        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        h_sub24 = hidden.reshape(
+            batch_size, n_beats, self.subbeat_frames_out, self.d_model
+        )
+        return {
+            "h_sub24": h_sub24,
+            "beat_audio_delta": beat_audio_delta,
+            "beat_mask": beat_mask,
+            "audio_nonzero": audio_nonzero,
+            "transient_feat": transient_feat,
+            "transient_feat48": transient_feat48,
+        }
 
+    def _forward_from_audio_prefix_with_draft(
+        self,
+        prefix: dict[str, torch.Tensor | None],
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run conditioned ITGPT-v2 suffix from a cached audio prefix."""
+        h_sub24 = prefix["h_sub24"]
+        beat_audio_delta = prefix["beat_audio_delta"]
+        beat_mask = prefix["beat_mask"]
+        audio_nonzero = prefix["audio_nonzero"]
+        assert (
+            h_sub24 is not None
+            and beat_audio_delta is not None
+            and beat_mask is not None
+            and audio_nonzero is not None
+        )
+        transient_feat = prefix.get("transient_feat")
+        transient_feat48 = prefix.get("transient_feat48")
+        batch_size = int(bpm.shape[0])
+        n_beats = int(beat_mask.shape[1])
         n_f = self.subbeat_frames_out
+        if int(h_sub24.shape[0]) != batch_size:
+            h_sub24 = h_sub24.expand(batch_size, n_beats, n_f, self.d_model)
+            beat_audio_delta = beat_audio_delta.expand(
+                batch_size, n_beats, self.d_model
+            )
+            beat_mask = beat_mask.expand(batch_size, n_beats)
+            audio_nonzero = audio_nonzero.expand(batch_size, n_beats)
+            if transient_feat is not None:
+                transient_feat = transient_feat.expand(batch_size, n_beats, -1, -1)
+            if transient_feat48 is not None:
+                transient_feat48 = transient_feat48.expand(batch_size, n_beats, -1, -1)
+
+        bpm_cond, joint_cond = self.cond_encoder(bpm, difficulty)
         compress_factor = n_f // 6
         # BPM-only early FiLM before hierarchical frame processing.
-        hidden_bt = hidden.reshape(batch_size, n_beats * n_f, self.d_model)
+        hidden_bt = h_sub24.reshape(batch_size, n_beats * n_f, self.d_model)
         valid_sub = common.expand_beat_mask(beat_mask, n_f)
         hidden_bt = self.early_bpm_film(hidden_bt, bpm_cond, mask=valid_sub)
         hidden = hidden_bt.reshape(batch_size * n_beats, n_f, self.d_model)
@@ -328,7 +381,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         hidden = self.level4(
             hidden, batch_size=batch_size, n_beats=n_hier, beat_mask=hier_mask
         )
-        h_sub24 = hidden.reshape(batch_size, n_hier, n_f, self.d_model)[
+        h_out24 = hidden.reshape(batch_size, n_hier, n_f, self.d_model)[
             :, left_shift : left_shift + n_beats
         ]
 
@@ -348,21 +401,20 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         ]
 
         m_beat = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
-        global_h = global_h * m_beat
-        global_h = self._add_beat_audio_context(global_h, inputs, beat_ctx, beat_mask)
+        global_h = (global_h + beat_audio_delta) * m_beat
 
         if self.level6_pos is not None:
             beat_idx = torch.arange(n_beats, dtype=torch.long, device=global_h.device)
             global_h = (
                 global_h + self.level6_pos(beat_idx).to(global_h.dtype).unsqueeze(0)
             ) * m_beat
-        global_h = self._add_song_progress(global_h, inputs, beat_mask)
+        global_h = self._add_song_progress(global_h, {}, beat_mask)
         global_h = self._apply_draft_conditioning(
-            global_h, draft_probs, beat_mask, inputs["audio"]
+            global_h, draft_probs, beat_mask, None, audio_nonzero=audio_nonzero
         )
 
-        diff_tok = self.diff_proj(inputs["difficulty"]).to(global_h.dtype)
-        bpm_tok = self.bpm_proj(inputs["bpm"]).to(global_h.dtype)
+        diff_tok = self.diff_proj(difficulty).to(global_h.dtype)
+        bpm_tok = self.bpm_proj(bpm).to(global_h.dtype)
         seq_h = torch.cat([diff_tok, bpm_tok, global_h], dim=1)
         cond_valid = torch.ones(
             (batch_size, 2), dtype=torch.bool, device=global_h.device
@@ -385,7 +437,7 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         logits = common.fp32_linear(global_h, self.onset_head)
         if self.subbeat_skip is not None:
             logits = logits + self.subbeat_skip(
-                h_sub24,
+                h_out24,
                 global_h,
                 beat_mask,
                 cond=joint_cond,
@@ -393,10 +445,53 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
                 transient_feat48=transient_feat48,
             )
         logits = self._add_slot48_transient_logits(
-            logits, h_sub24, transient_feat48, beat_mask
+            logits, h_out24, transient_feat48, beat_mask
         )
         return self._apply_aux_heads(
-            logits, global_h, audio=inputs["audio"], beat_mask=beat_mask
+            logits, global_h, beat_mask=beat_mask, audio_nonzero=audio_nonzero
+        )
+
+    def forward_from_audio_prefix(
+        self,
+        prefix: dict[str, torch.Tensor | None],
+        *,
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run conditioned suffix (with self-conditioning) from ``encode_audio_prefix``."""
+        beat_mask = prefix["beat_mask"]
+        audio_nonzero = prefix["audio_nonzero"]
+        assert beat_mask is not None and audio_nonzero is not None
+        batch_size = int(bpm.shape[0])
+        bm_b = (
+            beat_mask.expand(batch_size, -1)
+            if int(beat_mask.shape[0]) != batch_size
+            else beat_mask
+        )
+        anz_b = (
+            audio_nonzero.expand(batch_size, -1)
+            if int(audio_nonzero.shape[0]) != batch_size
+            else audio_nonzero
+        )
+        return self._run_with_self_conditioning(
+            {"beat_mask": bm_b},
+            lambda draft: self._forward_from_audio_prefix_with_draft(
+                prefix, bpm, difficulty, draft
+            ),
+            draft_probs=draft_probs,
+            audio_nonzero=anz_b,
+        )
+
+    def _forward_with_draft(
+        self,
+        inputs: dict[str, torch.Tensor],
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run one ITGPT-v2 pass conditioned on optional Pass-1 draft probs."""
+        prefix = self.encode_audio_prefix(inputs)
+        return self._forward_from_audio_prefix_with_draft(
+            prefix, inputs["bpm"], inputs["difficulty"], draft_probs
         )
 
     def model_config(self) -> dict[str, object]:

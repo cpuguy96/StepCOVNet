@@ -95,6 +95,8 @@ class K4ItgptSelfBlock(nn.Module):
         pos_idx: int | torch.Tensor,
         max_cache_len: int | None = None,
         rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
+        slot_idx: torch.Tensor | None = None,
+        kv_valid_mask: torch.Tensor | None = None,
     ) -> tuple[
         torch.Tensor, tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]
     ]:
@@ -112,6 +114,8 @@ class K4ItgptSelfBlock(nn.Module):
             pos_idx=pos_idx,
             max_cache_len=max_cache_len,
             rope_cos_sin=rope_cos_sin,
+            slot_idx=slot_idx,
+            kv_valid_mask=kv_valid_mask,
         )
         mix = mix_flat.view(b, n_g, seq_len, d_g).transpose(1, 2)
         x = x_step + mix

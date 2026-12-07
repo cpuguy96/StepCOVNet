@@ -122,6 +122,21 @@ class StageHelpersTest(unittest.TestCase):
         self.assertTrue(
             stage_helpers.should_compile_step_inductor(1024, 1, override=True)
         )
+        # Large ensembles (>= 6 models) auto-compile at bucket_len >= 1024.
+        self.assertTrue(
+            stage_helpers.should_compile_step_inductor(1024, 1, ensemble_size=8)
+        )
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(
+                1024, 1, long_seq_bucket_len=0, ensemble_size=8
+            )
+        )
+        self.assertEqual(
+            stage_helpers.resolve_arrow_ensemble_size(
+                type("_Ens", (), {"members": [1, 2, 3, 4, 5, 6, 7, 8]})()
+            ),
+            8,
+        )
 
     def test_set_arrow_model_device_and_release_beat_this_cache(self) -> None:
         class _MiniArrow(torch.nn.Module):

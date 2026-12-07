@@ -111,6 +111,8 @@ def static_kv_step_attention(
     pos_idx: int | torch.Tensor,
     dropout_p: float,
     training: bool,
+    slot_idx: torch.Tensor | None = None,
+    valid_mask: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Update circular static KV buffers and compute single-step causal attention.
 
@@ -122,6 +124,8 @@ def static_kv_step_attention(
         pos_idx: Current sequence step index (int or scalar CUDA tensor).
         dropout_p: Attention dropout probability when ``training`` is True.
         training: Whether the calling module is in training mode.
+        slot_idx: Optional precomputed ``(pos_idx % cap).view(1)`` index tensor.
+        valid_mask: Optional precomputed boolean mask ``(cap,)`` shared across layers.
 
     Returns:
         Attention output tensor ``(B, H, S, D)``.
@@ -130,18 +134,28 @@ def static_kv_step_attention(
     v_buf = kv_cache["v"]
     step_of_slot = kv_cache["step_of_slot"]
     cap = int(k_buf.shape[-2])
-    pos_t = (
-        pos_idx.to(device=k_buf.device, dtype=torch.long)
-        if isinstance(pos_idx, torch.Tensor)
-        else torch.tensor(int(pos_idx), device=k_buf.device, dtype=torch.long)
-    )
-    slot = (pos_t % cap).view(1)
+    if (
+        slot_idx is not None
+        and valid_mask is not None
+        and int(valid_mask.shape[-1]) == cap
+    ):
+        slot = slot_idx
+        valid = valid_mask
+    else:
+        pos_t = (
+            pos_idx.to(device=k_buf.device, dtype=torch.long)
+            if isinstance(pos_idx, torch.Tensor)
+            else torch.tensor(int(pos_idx), device=k_buf.device, dtype=torch.long)
+        )
+        slot = (pos_t % cap).view(1)
+        step_of_slot.index_copy_(0, slot, pos_t.view(1))
+        valid = (
+            (step_of_slot >= 0)
+            & (step_of_slot <= pos_t)
+            & (step_of_slot > (pos_t - cap))
+        )
     k_buf.index_copy_(2, slot, k_new.to(k_buf.dtype))
     v_buf.index_copy_(2, slot, v_new.to(v_buf.dtype))
-    step_of_slot.index_copy_(0, slot, pos_t.view(1))
-    valid = (
-        (step_of_slot >= 0) & (step_of_slot <= pos_t) & (step_of_slot > (pos_t - cap))
-    )
     if (
         not training
         and q.device.type == "cuda"

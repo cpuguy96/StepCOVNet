@@ -422,21 +422,27 @@ def generate_charts_ensemble_autoregressive_batched(
                     device=device,
                 )
             )
-            if t % 64 == 0 and t < diag_n_steps:
-                diag_row = diag_logits_src[diag_b_idx]
-                tops_row = diag_row.argmax(dim=-1).tolist()
-                stds_row = diag_row.std(dim=-1).tolist()
-                for mi_d, (top_v, std_v) in enumerate(
-                    zip(tops_row, stds_row, strict=True)
-                ):
-                    diag_member_tops[mi_d].append(int(top_v))
-                    diag_member_stds[mi_d].append(float(std_v))
-
             ens_logits_np = (
                 fused_runner.read_ens_logits_numpy()
                 if fused_runner is not None
                 else ens_logits_t.float().detach().cpu().numpy()
             )
+            if t % 64 == 0 and t < diag_n_steps:
+                diag_row = diag_logits_src[diag_b_idx]
+                diag_pair = (
+                    torch.stack(
+                        [
+                            diag_row.argmax(dim=-1).to(torch.float32),
+                            diag_row.std(dim=-1),
+                        ],
+                        dim=0,
+                    )
+                    .cpu()
+                    .numpy()
+                )
+                for mi_d in range(int(diag_pair.shape[1])):
+                    diag_member_tops[mi_d].append(int(diag_pair[0, mi_d]))
+                    diag_member_stds[mi_d].append(float(diag_pair[1, mi_d]))
             reported_ens_nonfinite = ensemble_step.report_nonfinite_step_diagnostics(
                 prep,
                 t,

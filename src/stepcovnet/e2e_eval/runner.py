@@ -195,6 +195,9 @@ def evaluate_e2e_pipeline(
                         override=cfg.compile_step_inductor,
                         min_bucket_count=cfg.inductor_min_bucket_count,
                         long_seq_bucket_len=cfg.inductor_long_seq_bucket_len,
+                        ensemble_size=stage_helpers.resolve_arrow_ensemble_size(
+                            arrow_model
+                        ),
                     ),
                     hold_probs_by_song=hold_probs_by_song,
                 )
@@ -474,6 +477,9 @@ def evaluate_e2e_decoding_sweep(
                         override=base_cfg.compile_step_inductor,
                         min_bucket_count=base_cfg.inductor_min_bucket_count,
                         long_seq_bucket_len=base_cfg.inductor_long_seq_bucket_len,
+                        ensemble_size=stage_helpers.resolve_arrow_ensemble_size(
+                            arrow_model
+                        ),
                     ),
                     hold_probs_by_song=hold_probs_by_song,
                 )

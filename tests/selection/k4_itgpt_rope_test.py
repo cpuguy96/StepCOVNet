@@ -36,3 +36,23 @@ def test_rope_primitives_and_static_kv_step_parity() -> None:
         step_outs.append(y_t)
     cat_out = torch.cat(step_outs, dim=1)
     assert torch.allclose(full_out, cat_out, atol=1e-5, rtol=1e-5)
+
+    # Precomputed slot_idx / kv_valid_mask path matches default static_kv_step_attention.
+    kv_shared = attn.init_static_kv(2, 5, device=x.device, dtype=x.dtype)
+    step_shared = []
+    step_of_slot = kv_shared["step_of_slot"]
+    cap = 5
+    for t in range(5):
+        pos_t = torch.tensor(t, device=x.device, dtype=torch.long)
+        slot_idx = (pos_t % cap).view(1)
+        step_of_slot.index_copy_(0, slot_idx, pos_t.view(1))
+        vm = (
+            (step_of_slot >= 0)
+            & (step_of_slot <= pos_t)
+            & (step_of_slot > (pos_t - cap))
+        )
+        y_t, kv_shared = attn.forward_step(
+            x[:, t : t + 1], kv_shared, pos_idx=t, slot_idx=slot_idx, kv_valid_mask=vm
+        )
+        step_shared.append(y_t)
+    assert torch.equal(cat_out, torch.cat(step_shared, dim=1))

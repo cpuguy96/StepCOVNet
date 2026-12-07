@@ -176,22 +176,10 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         nn.init.zeros_(self.beat_resid_head.weight)
         nn.init.zeros_(self.beat_resid_head.bias)
 
-    def _encode_subbeat_unet(
+    def _encode_subbeat_unet_audio_prefix(
         self, inputs: dict[str, torch.Tensor]
-    ) -> tuple[
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        bool,
-        torch.Tensor | None,
-        torch.Tensor | None,
-    ]:
-        """Run U-Net encoder down to beat resolution and return skip tensors."""
+    ) -> tuple[dict[str, torch.Tensor | None], bool]:
+        """Run chart-invariant U-Net encoder up to the pre-FiLM beat bottleneck."""
         (
             hidden,
             beat_ctx,
@@ -201,7 +189,6 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             transient_feat48,
         ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
-        _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
 
         n_f = self.subbeat_frames_out
         m_24 = common.expand_beat_mask(beat_mask, n_f).to(hidden.dtype)
@@ -225,7 +212,114 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         hb = self.down6_to_1((h6 * m_6).transpose(1, 2)).transpose(1, 2) * m_1
         hb = self._add_beat_audio_context(hb, inputs, beat_ctx, beat_mask)
         hb = self._add_song_progress(hb, inputs, beat_mask)
+        audio = inputs["audio"]
+        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        prefix: dict[str, torch.Tensor | None] = {
+            "hb": hb,
+            "skip24": skip24,
+            "skip6": skip6,
+            "beat_mask": beat_mask,
+            "audio_nonzero": audio_nonzero,
+            "transient_feat": transient_feat,
+            "transient_feat48": transient_feat48,
+        }
+        return prefix, all_valid_hint
+
+    def _expand_unet_prefix_for_batch(
+        self,
+        prefix: dict[str, torch.Tensor | None],
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor | None,
+        torch.Tensor | None,
+    ]:
+        """Expand a cached U-Net audio prefix to match ``bpm`` and apply bottleneck FiLM."""
+        hb = prefix["hb"]
+        skip24 = prefix["skip24"]
+        skip6 = prefix["skip6"]
+        beat_mask = prefix["beat_mask"]
+        audio_nonzero = prefix["audio_nonzero"]
+        assert (
+            hb is not None
+            and skip24 is not None
+            and skip6 is not None
+            and beat_mask is not None
+            and audio_nonzero is not None
+        )
+        transient_feat = prefix.get("transient_feat")
+        transient_feat48 = prefix.get("transient_feat48")
+        batch_size = int(bpm.shape[0])
+        if int(hb.shape[0]) != batch_size:
+            hb = hb.expand(batch_size, -1, -1)
+            skip24 = skip24.expand(batch_size, -1, -1)
+            skip6 = skip6.expand(batch_size, -1, -1)
+            beat_mask = beat_mask.expand(batch_size, -1)
+            audio_nonzero = audio_nonzero.expand(batch_size, -1)
+            if transient_feat is not None:
+                transient_feat = transient_feat.expand(batch_size, -1, -1, -1)
+            if transient_feat48 is not None:
+                transient_feat48 = transient_feat48.expand(batch_size, -1, -1, -1)
+        m_24 = common.expand_beat_mask(beat_mask, self.subbeat_frames_out).to(hb.dtype)
+        m_6 = common.expand_beat_mask(beat_mask, 6).to(hb.dtype)
+        m_1 = beat_mask.to(dtype=hb.dtype).unsqueeze(-1)
+        _, joint_cond = self.cond_encoder(bpm, difficulty)
         hb = self.bottleneck_film(hb, joint_cond, mask=m_1)
+        return (
+            hb,
+            skip24,
+            skip6,
+            beat_mask,
+            audio_nonzero,
+            m_1,
+            m_6,
+            m_24,
+            joint_cond,
+            transient_feat,
+            transient_feat48,
+        )
+
+    def _encode_subbeat_unet(
+        self, inputs: dict[str, torch.Tensor]
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        bool,
+        torch.Tensor | None,
+        torch.Tensor | None,
+    ]:
+        """Run U-Net encoder down to beat resolution and return skip tensors."""
+        prefix, all_valid_hint = self._encode_subbeat_unet_audio_prefix(inputs)
+        (
+            hb,
+            skip24,
+            skip6,
+            beat_mask,
+            _,
+            m_1,
+            m_6,
+            m_24,
+            joint_cond,
+            transient_feat,
+            transient_feat48,
+        ) = self._expand_unet_prefix_for_batch(
+            prefix, inputs["bpm"], inputs["difficulty"]
+        )
         return (
             hb,
             skip24,
@@ -252,6 +346,7 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         joint_cond: torch.Tensor,
         *,
         audio: torch.Tensor | None = None,
+        audio_nonzero: torch.Tensor | None = None,
         transient_feat: torch.Tensor | None = None,
         transient_feat48: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
@@ -297,7 +392,13 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             transient_feat48,
             beat_mask,
         )
-        return self._apply_aux_heads(logits, global_h, audio=audio, beat_mask=beat_mask)
+        return self._apply_aux_heads(
+            logits,
+            global_h,
+            audio=audio,
+            beat_mask=beat_mask,
+            audio_nonzero=audio_nonzero,
+        )
 
 
 class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
@@ -442,6 +543,54 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
             packed_out, batch_first=True, total_length=n_beats
         )
         return out * m_beat
+
+    def encode_audio_prefix(
+        self, inputs: dict[str, torch.Tensor]
+    ) -> dict[str, torch.Tensor | None]:
+        """Encode chart-invariant U-Net encoder + beat bottleneck representations."""
+        prefix, _ = self._encode_subbeat_unet_audio_prefix(inputs)
+        return prefix
+
+    def forward_from_audio_prefix(
+        self,
+        prefix: dict[str, torch.Tensor | None],
+        *,
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run conditioned BiGRU bottleneck + U-Net decoder from cached audio prefix."""
+        del draft_probs
+        (
+            hb,
+            skip24,
+            skip6,
+            beat_mask,
+            audio_nonzero,
+            m_1,
+            m_6,
+            m_24,
+            joint_cond,
+            transient_feat,
+            transient_feat48,
+        ) = self._expand_unet_prefix_for_batch(prefix, bpm, difficulty)
+        gru_out = self._run_masked_bigru(hb, beat_mask, all_valid_hint=False)
+        global_h = (
+            hb + nn_func.gelu(self.bottleneck_proj(self.bottleneck_norm(gru_out)))
+        ) * m_1
+        return self._decode_subbeat_unet(
+            global_h,
+            skip24,
+            skip6,
+            beat_mask,
+            m_1,
+            m_6,
+            m_24,
+            joint_cond,
+            audio_nonzero=audio_nonzero,
+            transient_feat=transient_feat,
+            transient_feat48=transient_feat48,
+        )
 
     def forward_with_aux(
         self,

@@ -14,7 +14,16 @@ class Bf16SafeLayerNorm(nn.LayerNorm):
     """LayerNorm evaluating mean and variance in float32 for TPU/CUDA BF16 safety."""
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
-        """Apply float32 LayerNorm and cast back to ``input.dtype``."""
+        """Apply float32 LayerNorm (or native CUDA FP16 kernel, which accumulates in fp32)."""
+        if (
+            input.device.type == "cuda"
+            and input.dtype == torch.float16
+            and (self.weight is None or self.weight.dtype == torch.float16)
+            and (self.bias is None or self.bias.dtype == torch.float16)
+        ):
+            return nn_func.layer_norm(
+                input, self.normalized_shape, self.weight, self.bias, self.eps
+            )
         w = self.weight.float() if self.weight is not None else None
         b = self.bias.float() if self.bias is not None else None
         out = nn_func.layer_norm(input.float(), self.normalized_shape, w, b, self.eps)
@@ -257,6 +266,8 @@ class K4RoPECausalSelfAttention(nn.Module):
         pos_idx: int | torch.Tensor,
         max_cache_len: int | None = None,
         rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
+        slot_idx: torch.Tensor | None = None,
+        kv_valid_mask: torch.Tensor | None = None,
     ) -> tuple[
         torch.Tensor, tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]
     ]:
@@ -278,6 +289,8 @@ class K4RoPECausalSelfAttention(nn.Module):
                 pos_idx=pos_idx,
                 dropout_p=self.dropout,
                 training=self.training,
+                slot_idx=slot_idx,
+                valid_mask=kv_valid_mask,
             )
             merged = out.transpose(1, 2).contiguous().view(b, seq_len, self.d_model)
             return self.out_drop(self.out_proj(merged)), kv_cache
