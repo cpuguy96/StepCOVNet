@@ -66,7 +66,7 @@ Every GPU/TPU/post-hoc experiment (zero exemptions for "defaults" or filler runs
 | --- | --- | --- |
 | **`L4` (Colab primary)** | **Exploit / Verify** | Highest-EV champion refinement, gated repeatability, Stage-2 transfer gate |
 | **`T4` (Colab secondary)** | **Orthogonal Explore** | Distinct Tier-B/C hypothesis class targeting #1 error slice |
-| **`TPU` (`V5E1` / `V6E1`)** | **Transformer Scale** | `itgpt_transformer` (`--device tpu`, `bf16` + compile); keep LSTMs on GPU |
+| **`TPU` (`V5E1` only)** | **Transformer Scale** | `itgpt_transformer` (`--device tpu`, `bf16` + compile; never `V6E1`); keep LSTMs on GPU |
 | **CPU / Zero-GPU** | **Diagnostics & Prep** | Raw-audio eval, `--diagnose_decoding`, soups, worst-song audits, Wave `N+1` Tier-C PRs |
 
 ## Swarm mode (multi-agent autoresearch)

@@ -118,6 +118,10 @@ done
 if [[ -z "$TPU" && "${GPU^^}" == "A100" && "$HIGH_MEM_EXPLICIT" == "0" ]]; then
   HIGH_MEM="0"
 fi
+if [[ -n "$TPU" && "${TPU^^}" != "V5E1" ]]; then
+  echo "ERROR: Unsupported TPU tier '${TPU}'. Policy allows '--tpu V5E1' only (V6E1 is disabled)." >&2
+  exit 2
+fi
 
 if ! [[ "$IDLE_TIMEOUT_MIN" =~ ^[0-9]+$ ]]; then
   echo "ERROR: --idle-timeout must be a non-negative integer in minutes (got: $IDLE_TIMEOUT_MIN)" >&2

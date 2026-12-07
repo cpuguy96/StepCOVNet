@@ -1,6 +1,6 @@
 # Profile: step-selection
 
-Autonomous hill-climbing loop for **PyTorch Stage-2 step selection** (`DDC` LSTM, `DDCL` ConvLSTM / MERT, and `ITGPT` Transformer in `src/stepcovnet/selection/`) across Colab GPUs/TPUs (`L4`, `T4`, `V5E1`, `V6E1`, `A100` standard-mem only — never `A100 --high-mem`) and local WSL GPU.
+Autonomous hill-climbing loop for **PyTorch Stage-2 step selection** (`DDC` LSTM, `DDCL` ConvLSTM / MERT, and `ITGPT` Transformer in `src/stepcovnet/selection/`) across Colab GPUs/TPUs (`L4`, `T4`, `V5E1` only — never `V6E1`, `A100` standard-mem only — never `A100 --high-mem`) and local WSL GPU.
 
 Use when improving 4-panel StepMania arrow sequence modeling (placement-conditioned pattern choice, hold-note starts/ends, jump/step coherence, MERT audio conditioning, causal hold validity, `final_data` scaling, or Stage-1 + Stage-2 `generator.py` wiring) via config tweaks (Tier A), schema/architecture changes (Tier B), or new code/losses/decoding (Tier C).
 
@@ -67,9 +67,9 @@ bash scripts/colab_run_remote.sh \
 - Pass `--checkpoint {RUN_DIR}/last.pt` eval when tracking late-epoch convergence/overfitting; re-attach with `--attach` when exit code `75` fires.
 - Live TensorBoard: off by default; pass `--live-tb` only if requested.
 
-### Colab TPU (`V5E1` / `V6E1` — `ITGPT` Transformer lane)
+### Colab TPU (`V5E1` only — `ITGPT` Transformer lane)
 
-Use `--tpu V5E1` (or `V6E1`) with `--extra-args "--device tpu"` for `itgpt_transformer` runs (`torch_tpu` `bfloat16`, BF16-safe LayerNorm, `torch.compile(backend="tpu")`, static-shape losses, and CPU free-run fallback apply automatically; keep `ddc_lstm` and `ddcl_convlstm` on GPUs):
+Use `--tpu V5E1` only (never `V6E1`) with `--extra-args "--device tpu"` for `itgpt_transformer` runs (`torch_tpu` `bfloat16`, BF16-safe LayerNorm, `torch.compile(backend="tpu")`, static-shape losses, and CPU free-run fallback apply automatically; keep `ddc_lstm` and `ddcl_convlstm` on GPUs):
 
 ```bash
 bash scripts/colab_run_remote.sh \

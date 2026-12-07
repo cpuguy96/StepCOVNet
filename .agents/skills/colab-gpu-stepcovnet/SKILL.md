@@ -1,11 +1,11 @@
 ---
 name: colab-gpu-stepcovnet
-description: Launches and manages StepCOVNet accelerated training runs on Google Colab GPUs and TPUs (GPUs L4 → T4 → local GPU → A100 standard-mem only, never A100 --high-mem, plus TPU V5E1/V6E1 for static-shape dense-matmul workloads, routed by general workload properties & perf-audit feedback) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
+description: Launches and manages StepCOVNet accelerated training runs on Google Colab GPUs and TPUs (GPUs L4 → T4 → local GPU → A100 standard-mem only, never A100 --high-mem, plus TPU V5E1 only — never V6E1 — for static-shape dense-matmul workloads, routed by general workload properties & perf-audit feedback) via google-colab-cli and private Google Drive (rclone), including fresh cloud-VM bootstrap, autonomous launch without pushing WIP code, optional Drive TensorBoard sync (off by default, never localhost on remote VMs), VM cleanup, and parallel worktrees.
 ---
 
 # Colab GPU / TPU (StepCOVNet)
 
-Run StepCOVNet training and eval on Google Colab GPUs (`L4`, `T4`, `A100` standard-mem) and TPUs (`V5E1`, `V6E1`) via `google-colab-cli` (`~/.local/bin/colab`) + Drive (`~/.local/bin/rclone`, remote `gdrive:StepCOVNet`).  
+Run StepCOVNet training and eval on Google Colab GPUs (`L4`, `T4`, `A100` standard-mem) and TPU (`V5E1` only, never `V6E1`) via `google-colab-cli` (`~/.local/bin/colab`) + Drive (`~/.local/bin/rclone`, remote `gdrive:StepCOVNet`).  
 For WSL/cloud bootstrap, expired-token refresh (`bash scripts/colab_sync.sh reconnect`), Drive dataset sync (`colab_sync.sh`), and parallel git worktrees (`colab_worktree.sh`), see [references/bootstrap-and-sync.md](references/bootstrap-and-sync.md).
 
 ## Policies
@@ -15,9 +15,9 @@ For WSL/cloud bootstrap, expired-token refresh (`bash scripts/colab_sync.sh reco
 
 | Workload profile | Target | Why & rule |
 | --- | --- | --- |
-| Static-shape, uniform control flow, large-chunk (`>=64`) dense matmuls (no cuDNN RNNs) | **`TPU V5E1` / `V6E1`** (`--extra-args "--device tpu"`) | `torch_tpu` `bf16` + `torch.compile(backend="tpu")` (`47 GiB` RAM) when `recompile=0, eager_fallback=0`. Never hold PJRT open in interactive Jupyter kernels when reusing the session for detached runs. |
+| Static-shape, uniform control flow, large-chunk (`>=64`) dense matmuls (no cuDNN RNNs) | **`TPU V5E1` only** (`--tpu V5E1 --extra-args "--device tpu"`, never `V6E1`) | `torch_tpu` `bf16` + `torch.compile(backend="tpu")` (`47 GiB` RAM) when `recompile=0, eager_fallback=0`. Never hold PJRT open in interactive Jupyter kernels when reusing the session for detached runs. |
 | Compute-dense or `<=20 GiB` VRAM, dynamic branching, multi-pass, or cuDNN RNNs | **`Colab L4`** (`24 GiB`, default) | Best accuracy/CU ROI; RAM-caches features (`max_data=0%`). |
-| Compact `fp16`-safe graphs (`<=12 GiB` VRAM) | **`Colab T4`** (`--high-mem` default) | Lowest CU/hr (`1.24`); keep `--high-mem` on `>12 GB` datasets (`300t/50v`) instead of lazy disk caches. |
+| Compact `fp16`-safe graphs (`<=12 GiB` VRAM) | **`Colab T4`** (`--high-mem` default) | Lowest CU/hr (`1.24`); keep `--high-mem` on `>12 GB` datasets (`300t/50v`, ~3.3x faster per epoch in RAM than lazy disk caches). |
 | `>20 GiB` scaling or fastest exploratory check | **`Colab A100`** (`--standard-mem` only) | Reroute follow-up seeds to `L4`/`T4` once `A100` `med_gpu` is within `~1.15x` of `L4`. |
 | `<5m` eval/soup or compute-dense `<=6.5 GiB` (`data <= 15%`, `0` WDDM spill) | **Local WSL GPU** | Move I/O-bound (`/mnt/c`) or `>7 GiB` jobs to Colab RAM. |
 
@@ -52,4 +52,4 @@ bash scripts/colab_run_remote.sh \
   --extra-args "--device tpu"
 ```
 
-Key flags: `--gpu <L4|T4|A100>`, `--tpu <V5E1|V6E1>`, `--standard-mem`, `--provision-timeout <SEC>` (default `240`), `--live-tb`, `--extra-args "..."`, `--archive-models <best|all|none>` (default `best` -> `MyDrive/StepCOVNet/runs/<run_name>/`; pull with `bash scripts/colab_sync.sh pull-runs <run_name>`), `--download-all`, `--keep`, `--idle-timeout <MIN>`, `--reuse-session`. Before long GPU inference/eval/teacher runs, inspect CUDA batching & host caching paths rather than burning cloud time on unbatched loops.
+Key flags: `--gpu <L4|T4|A100>`, `--tpu V5E1` (`V5E1` only; `V6E1` rejected), `--standard-mem`, `--provision-timeout <SEC>` (default `240`), `--live-tb`, `--extra-args "..."`, `--archive-models <best|all|none>` (default `best` -> `MyDrive/StepCOVNet/runs/<run_name>/`; pull with `bash scripts/colab_sync.sh pull-runs <run_name>`), `--download-all`, `--keep`, `--idle-timeout <MIN>`, `--reuse-session`. Before long GPU inference/eval/teacher runs, inspect CUDA batching & host caching paths rather than burning cloud time on unbatched loops.
