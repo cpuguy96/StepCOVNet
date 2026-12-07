@@ -311,8 +311,7 @@ cmd_push_data() {
       --exclude='*.mp3'
       --exclude='*.wav'
       --exclude='*.flac'
-      --exclude='*.ddc_mel.npy'
-      --exclude='*.mert*.npy'
+      --exclude='*.npy'
     )
   elif [[ "$exclude_mert" == "1" ]]; then
     tar_args+=(--exclude='*.mert*.npy')
