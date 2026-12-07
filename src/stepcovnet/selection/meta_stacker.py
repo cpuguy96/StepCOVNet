@@ -21,6 +21,7 @@ from stepcovnet.selection.meta_stacker_features import (
     _ACTIVE_PANEL_FRAC,
     _LOG1P_MAX_BEATS,
     _LOG_N_ARROW_CLASSES,
+    _LOG_N_NOTE_KINDS,
     _NOTE_KIND_ONEHOT,
     DEFAULT_META_SEQ_DIM,
     DEFAULT_META_TOP_K,
@@ -28,9 +29,12 @@ from stepcovnet.selection.meta_stacker_features import (
     build_chart_cand_features,
     build_step_cand_features,
     cand_feature_dim,
+    compute_backbone_weights,
     difficulty_to_index,
     fill_step_crossed_row,
+    infer_model_backbone,
     normalize_weights,
+    resolve_backbone_groups,
     resolve_family_groups,
     step_feature_dim,
 )
@@ -48,6 +52,8 @@ class CausalEnsembleMetaStacker(nn.Module):
         top_k: int = DEFAULT_META_TOP_K,
         seq_dim: int = DEFAULT_META_SEQ_DIM,
         model_families: collections.abc.Sequence[str] = (),
+        model_backbones: collections.abc.Sequence[str] = (),
+        use_kind_calibration_features: bool = False,
         weights: collections.abc.Sequence[float] = (),
         dropout: float = 0.3,
     ) -> None:
@@ -58,6 +64,10 @@ class CausalEnsembleMetaStacker(nn.Module):
             top_k: Number of Top-K candidates per step scored by the residual net.
             seq_dim: Hidden dimension of the 2-layer causal GRU backbone.
             model_families: Canonical family tags aligned with ensemble members.
+            model_backbones: Optional audio backbone tags (e.g. ``"mert"``,
+                ``"muq"``) aligned with ensemble members.
+            use_kind_calibration_features: Enable cross-backbone and 5-way
+                note-kind calibration features (default False for backward compat).
             weights: Normalized Stage-0 ensemble weights matching members.
             dropout: Dropout probability across MLP and GRU layers.
         """
@@ -66,11 +76,19 @@ class CausalEnsembleMetaStacker(nn.Module):
         self.top_k = int(top_k)
         self.seq_dim = max(8, int(seq_dim))
         self.dropout = float(dropout)
-        self.n_cand_feats = cand_feature_dim(self.n_models)
-        self.n_step_feats = step_feature_dim(self.n_models)
+        self.use_kind_calibration_features = bool(use_kind_calibration_features)
+        self.n_cand_feats = cand_feature_dim(
+            self.n_models,
+            use_kind_calibration_features=self.use_kind_calibration_features,
+        )
+        self.n_step_feats = step_feature_dim(
+            self.n_models,
+            use_kind_calibration_features=self.use_kind_calibration_features,
+        )
         self.model_families = tuple(str(f) for f in model_families) or tuple(
             f"model_{i}" for i in range(self.n_models)
         )
+        self.model_backbones = tuple(str(b) for b in model_backbones)
         self.weights = (
             tuple(float(w) for w in weights)
             if weights
@@ -95,6 +113,12 @@ class CausalEnsembleMetaStacker(nn.Module):
         self._gpu_rank_norm: torch.Tensor | None = None
         self._gpu_fam_groups = resolve_family_groups(self.n_models, self.model_families)
         self._gpu_fam_weights: torch.Tensor | None = None
+        self._gpu_bb_groups = (
+            resolve_backbone_groups(self.n_models, self.model_backbones)
+            if self.use_kind_calibration_features
+            else []
+        )
+        self._gpu_bb_weights: torch.Tensor | None = None
         self._gpu_weights_key: tuple[float, ...] | None = None
         self._gpu_weights_t: torch.Tensor | None = None
 
@@ -373,6 +397,8 @@ class CausalEnsembleMetaStacker(nn.Module):
             step_logits,
             weights=eff_weights,
             model_families=self.model_families,
+            model_backbones=self.model_backbones,
+            use_kind_calibration_features=self.use_kind_calibration_features,
             holding=holding,
             is_last_step=is_last_step,
             progress=progress,
@@ -443,6 +469,16 @@ class CausalEnsembleMetaStacker(nn.Module):
             w_np = normalize_weights(self.n_models, w_key).astype(np.float32)
             self._gpu_weights_key = w_key
             self._gpu_weights_t = torch.from_numpy(w_np).to(device=device)
+            bb_w_np = (
+                compute_backbone_weights(self.n_models, w_np, self._gpu_bb_groups)
+                if self._gpu_bb_groups
+                else None
+            )
+            self._gpu_bb_weights = (
+                torch.from_numpy(bb_w_np).to(device=device)
+                if bb_w_np is not None
+                else None
+            )
         assert (
             self._gpu_weights_t is not None
             and self._gpu_note_kind_onehot is not None
@@ -455,6 +491,89 @@ class CausalEnsembleMetaStacker(nn.Module):
             self._gpu_active_panel_frac,
             self._gpu_rank_norm,
         )
+
+    def _compute_kind_cal_gpu_extras(
+        self,
+        *,
+        probs: torch.Tensor,
+        base_p: torch.Tensor,
+        base_lp_k: torch.Tensor,
+        p_mk: torch.Tensor,
+        top_idx: torch.Tensor,
+        nk_onehot: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute cross-backbone and 5-way note-kind calibration features on GPU."""
+        b = int(probs.shape[0])
+        k_val = int(top_idx.shape[1])
+        target_dev = probs.device
+
+        nk_m = torch.matmul(probs, nk_onehot)
+        nk_base = torch.matmul(base_p, nk_onehot).clamp(1e-9, 1.0)
+        nk_base_lp = torch.log(nk_base)
+        cand_nk_oh = nk_onehot[top_idx]
+
+        cand_nk_base = torch.einsum("bkf,bf->bk", cand_nk_oh, nk_base)
+        cand_share_of_nk = torch.exp(base_lp_k) / cand_nk_base.clamp(min=1e-6)
+        nk_m_std_cand = torch.einsum(
+            "bkf,bf->bk", cand_nk_oh, nk_m.std(dim=1, unbiased=False)
+        )
+
+        bb_w = self._gpu_bb_weights
+        if bb_w is not None:
+            p_bb_k = torch.einsum("gm,bmk->bgk", bb_w, p_mk)
+            nk_bb = torch.einsum("gm,bmk->bgk", bb_w, nk_m)
+            bb_cand_p_diff = p_bb_k[:, 0, :] - p_bb_k[:, 1, :]
+            bb_cand_lp_diff = torch.log(p_bb_k[:, 0, :].clamp(min=1e-9)) - torch.log(
+                p_bb_k[:, 1, :].clamp(min=1e-9)
+            )
+            bb_nk_diff = nk_bb[:, 0, :] - nk_bb[:, 1, :]
+            cand_bb_nk_diff = torch.einsum("bkf,bf->bk", cand_nk_oh, bb_nk_diff)
+            bb_nk_l1 = 0.5 * bb_nk_diff.abs().sum(dim=-1)
+        else:
+            bb_cand_p_diff = torch.zeros(
+                (b, k_val), device=target_dev, dtype=torch.float32
+            )
+            bb_cand_lp_diff = torch.zeros(
+                (b, k_val), device=target_dev, dtype=torch.float32
+            )
+            bb_nk_diff = torch.zeros(
+                (b, constants.N_NOTE_KINDS), device=target_dev, dtype=torch.float32
+            )
+            cand_bb_nk_diff = torch.zeros(
+                (b, k_val), device=target_dev, dtype=torch.float32
+            )
+            bb_nk_l1 = torch.zeros((b,), device=target_dev, dtype=torch.float32)
+
+        cand_extra = torch.stack(
+            [
+                cand_nk_base,
+                cand_share_of_nk,
+                nk_m_std_cand,
+                bb_cand_p_diff,
+                bb_cand_lp_diff,
+                cand_bb_nk_diff,
+            ],
+            dim=-1,
+        )
+
+        nk_ent = -(nk_base * nk_base_lp).sum(dim=-1) / _LOG_N_NOTE_KINDS
+        nk_top2 = torch.topk(nk_base, k=2, dim=-1, sorted=True).values
+        nk_top1_top2_margin = torch.log(nk_top2[:, 0]) - torch.log(nk_top2[:, 1])
+        nk_hs_minus_tap_lp = nk_base_lp[:, 2] - nk_base_lp[:, 0]
+        nk_jmp_minus_tap_lp = nk_base_lp[:, 1] - nk_base_lp[:, 0]
+        step_extra = torch.cat(
+            [
+                nk_base,
+                nk_ent.unsqueeze(-1),
+                nk_top1_top2_margin.unsqueeze(-1),
+                nk_hs_minus_tap_lp.unsqueeze(-1),
+                nk_jmp_minus_tap_lp.unsqueeze(-1),
+                bb_nk_diff,
+                bb_nk_l1.unsqueeze(-1),
+            ],
+            dim=-1,
+        )
+        return cand_extra, step_extra
 
     def _refine_step_logits_from_gpu_inputs(
         self,
@@ -535,19 +654,28 @@ class CausalEnsembleMetaStacker(nn.Module):
             ],
             dim=-1,
         )
-        cand_xf = torch.cat(
-            [
-                lp_mk.transpose(1, 2),
-                lp_rel.transpose(1, 2),
-                p_mk.transpose(1, 2),
-                cand_stats,
-                nk_onehot[top_idx],
-                act_frac[top_idx].unsqueeze(-1),
-                cand_valid.float().unsqueeze(-1),
-                crossed_k.unsqueeze(-1),
-            ],
-            dim=-1,
-        )
+        cand_xf_parts = [
+            lp_mk.transpose(1, 2),
+            lp_rel.transpose(1, 2),
+            p_mk.transpose(1, 2),
+            cand_stats,
+            nk_onehot[top_idx],
+            act_frac[top_idx].unsqueeze(-1),
+            cand_valid.float().unsqueeze(-1),
+            crossed_k.unsqueeze(-1),
+        ]
+        step_extra_scalars: torch.Tensor | None = None
+        if self.use_kind_calibration_features:
+            cand_extra, step_extra_scalars = self._compute_kind_cal_gpu_extras(
+                probs=probs,
+                base_p=base_p,
+                base_lp_k=base_lp_k,
+                p_mk=p_mk,
+                top_idx=top_idx,
+                nk_onehot=nk_onehot,
+            )
+            cand_xf_parts.append(cand_extra)
+        cand_xf = torch.cat(cand_xf_parts, dim=-1)
 
         mix_ent = (
             -(base_p.clamp(min=1e-9) * torch.log(base_p.clamp(min=1e-9))).sum(dim=-1)
@@ -586,7 +714,11 @@ class CausalEnsembleMetaStacker(nn.Module):
             ],
             dim=-1,
         )
-        step_xf = torch.cat([scalars, cpu_tail_t[:, 3:], pool_mean, pool_std], dim=-1)
+        step_parts = [scalars, cpu_tail_t[:, 3:]]
+        if step_extra_scalars is not None:
+            step_parts.append(step_extra_scalars)
+        step_parts.extend([pool_mean, pool_std])
+        step_xf = torch.cat(step_parts, dim=-1)
         delta_z, next_hidden = self.forward_step(
             base_lp_k,
             cand_xf,
@@ -764,16 +896,21 @@ def save_meta_stacker_checkpoint(
     """
     out_path = pathlib.Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_out: dict[str, Any] = {
+        "n_models": int(model.n_models),
+        "top_k": int(model.top_k),
+        "seq_dim": int(model.seq_dim),
+        "model_families": list(model.model_families),
+        "weights": list(model.weights),
+        "dropout": float(model.dropout),
+    }
+    if model.model_backbones:
+        cfg_out["model_backbones"] = list(model.model_backbones)
+    if model.use_kind_calibration_features:
+        cfg_out["use_kind_calibration_features"] = True
     payload: dict[str, Any] = {
         "format": META_STACKER_FORMAT,
-        "config": {
-            "n_models": int(model.n_models),
-            "top_k": int(model.top_k),
-            "seq_dim": int(model.seq_dim),
-            "model_families": list(model.model_families),
-            "weights": list(model.weights),
-            "dropout": float(model.dropout),
-        },
+        "config": cfg_out,
         "state_dict": model.state_dict(),
     }
     if extra is not None:
@@ -820,6 +957,10 @@ def load_meta_stacker_checkpoint(
         top_k=int(cfg.get("top_k", DEFAULT_META_TOP_K)),
         seq_dim=int(cfg.get("seq_dim", DEFAULT_META_SEQ_DIM)),
         model_families=cfg.get("model_families", ()),
+        model_backbones=cfg.get("model_backbones", ()),
+        use_kind_calibration_features=bool(
+            cfg.get("use_kind_calibration_features", False)
+        ),
         weights=cfg.get("weights", ()),
         dropout=float(cfg.get("dropout", 0.3)),
     )
@@ -841,12 +982,15 @@ __all__ = [
     "build_step_cand_features",
     "cand_feature_dim",
     "clear_meta_cg_cache",
+    "compute_backbone_weights",
     "difficulty_to_index",
     "fill_step_crossed_row",
     "get_or_create_meta_cg_runner",
+    "infer_model_backbone",
     "is_meta_stacker_checkpoint",
     "load_meta_stacker_checkpoint",
     "normalize_weights",
+    "resolve_backbone_groups",
     "resolve_family_groups",
     "save_meta_stacker_checkpoint",
     "step_feature_dim",

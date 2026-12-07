@@ -5,6 +5,8 @@ from __future__ import annotations
 import collections.abc
 import dataclasses
 import math
+import pathlib
+from typing import Any
 
 import numpy as np
 
@@ -14,7 +16,10 @@ DEFAULT_META_TOP_K = 24
 DEFAULT_META_SEQ_DIM = 64
 
 _LOG_N_ARROW_CLASSES = math.log(float(constants.N_ARROW_CLASSES))
+_LOG_N_NOTE_KINDS = math.log(float(constants.N_NOTE_KINDS))
 _LOG1P_MAX_BEATS = math.log1p(float(constants.MAX_DELTA_BEATS))
+_KIND_CAL_CAND_EXTRA_DIM = 6
+_KIND_CAL_STEP_EXTRA_DIM = 15
 
 _PRESS_DIGITS_MASK: np.ndarray = (constants.ARROW_TO_DIGITS == 1) | (
     constants.ARROW_TO_DIGITS == 2
@@ -54,28 +59,48 @@ def difficulty_to_index(difficulty: str) -> int:
     return 3
 
 
-def cand_feature_dim(n_models: int) -> int:
+def cand_feature_dim(
+    n_models: int,
+    *,
+    use_kind_calibration_features: bool = False,
+) -> int:
     """Return per-candidate feature count for ``n_models`` ensemble members.
 
     Args:
         n_models: Number of Stage-2 models combined by the meta-stacker.
+        use_kind_calibration_features: Whether cross-backbone and note-kind
+            calibration features are appended.
 
     Returns:
-        Integer candidate feature count ``3 * n_models + 21``.
+        Integer candidate feature count ``3 * n_models + 21`` (or ``+ 27``
+        when ``use_kind_calibration_features`` is True).
     """
-    return 3 * int(n_models) + 21
+    extra = _KIND_CAL_CAND_EXTRA_DIM if use_kind_calibration_features else 0
+    return 3 * int(n_models) + 21 + extra
 
 
-def step_feature_dim(n_models: int) -> int:
+def step_feature_dim(
+    n_models: int,
+    *,
+    use_kind_calibration_features: bool = False,
+) -> int:
     """Return per-step context feature count for ``n_models`` ensemble members.
 
     Args:
         n_models: Number of Stage-2 models combined by the meta-stacker.
+        use_kind_calibration_features: Whether cross-backbone and note-kind
+            calibration features are appended.
 
     Returns:
-        Integer step context feature count ``21 + 2 * cand_feature_dim(n_models)``.
+        Integer step context feature count.
     """
-    return 21 + 2 * cand_feature_dim(n_models)
+    base_scalars = 21 + (
+        _KIND_CAL_STEP_EXTRA_DIM if use_kind_calibration_features else 0
+    )
+    return base_scalars + 2 * cand_feature_dim(
+        n_models,
+        use_kind_calibration_features=use_kind_calibration_features,
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -138,6 +163,102 @@ def resolve_family_groups(
     if len(by_fam) < 2:
         return []
     return list(by_fam.values())
+
+
+def resolve_backbone_groups(
+    n_models: int,
+    model_backbones: collections.abc.Sequence[str] | None,
+) -> list[list[int]]:
+    """Group model indices by sorted backbone tag when 2+ distinct backbones exist.
+
+    Args:
+        n_models: Expected number of ensemble models.
+        model_backbones: Optional sequence of backbone labels (e.g. ``"mert"``,
+            ``"muq"``) aligned with ensemble members.
+
+    Returns:
+        Sorted-by-backbone list of model index lists when at least 2 distinct
+        backbones are present; otherwise an empty list.
+
+    Raises:
+        ValueError: If ``model_backbones`` is non-empty and its length differs
+            from ``n_models``.
+    """
+    if not model_backbones:
+        return []
+    if len(model_backbones) != n_models:
+        raise ValueError(
+            f"model_backbones length ({len(model_backbones)}) must match models ({n_models})"
+        )
+    by_bb: dict[str, list[int]] = {}
+    for idx, bb in enumerate(model_backbones):
+        key = str(bb).strip().lower() or f"backbone_{idx}"
+        by_bb.setdefault(key, []).append(idx)
+    if len(by_bb) < 2:
+        return []
+    return [by_bb[key] for key in sorted(by_bb.keys())]
+
+
+def compute_backbone_weights(
+    n_models: int,
+    w_arr: np.ndarray,
+    backbone_groups: collections.abc.Sequence[collections.abc.Sequence[int]],
+) -> np.ndarray | None:
+    """Return ``(G, M)`` within-backbone normalized weights, or None if ``G < 2``.
+
+    Args:
+        n_models: Number of ensemble members ``M``.
+        w_arr: Ensemble weights of shape ``(M,)``.
+        backbone_groups: Grouped member indices from :func:`resolve_backbone_groups`.
+
+    Returns:
+        Float32 matrix of shape ``(G, M)`` where each row sums to ``1.0``, or
+        ``None`` when fewer than 2 backbone groups exist.
+    """
+    if len(backbone_groups) < 2:
+        return None
+    bb_w = np.zeros((len(backbone_groups), int(n_models)), dtype=np.float64)
+    for g_i, grp in enumerate(backbone_groups):
+        if not grp:
+            continue
+        grp_idx = np.asarray(grp, dtype=np.int64)
+        sub_w = np.maximum(np.asarray(w_arr[grp_idx], dtype=np.float64), 0.0)
+        tot = float(sub_w.sum())
+        if tot > 0.0:
+            bb_w[g_i, grp_idx] = sub_w / tot
+        else:
+            bb_w[g_i, grp_idx] = 1.0 / float(len(grp_idx))
+    return bb_w.astype(np.float32)
+
+
+def infer_model_backbone(
+    checkpoint_path: str | pathlib.Path,
+    experiment_config: Any = None,
+) -> str:
+    """Infer canonical audio backbone tag (``"mert"``, ``"muq"``, etc.) from metadata.
+
+    Args:
+        checkpoint_path: Path to the Stage-2 model checkpoint.
+        experiment_config: Optional loaded ``SelectionExperimentConfig`` object.
+
+    Returns:
+        Lowercase backbone string such as ``"muq"``, ``"mert"``, or ``"unknown"``.
+    """
+    ds = getattr(experiment_config, "dataset", None)
+    suffix = str(getattr(ds, "mert_file_suffix", "") or "").lower()
+    if "muq" in suffix:
+        return "muq"
+    if "mert" in suffix:
+        return "mert"
+    path_str = pathlib.Path(checkpoint_path).as_posix().lower()
+    if "muq" in path_str:
+        return "muq"
+    if "mert" in path_str:
+        return "mert"
+    audio_type = str(getattr(ds, "audio_feature_type", "") or "").lower()
+    if audio_type and audio_type != "none":
+        return audio_type
+    return "unknown"
 
 
 def _normalize_model_distributions(
@@ -232,12 +353,89 @@ def _crossed_mask_for_candidates(
     return out
 
 
+def _compute_kind_calibration_extras(
+    p_m: np.ndarray,
+    base_p: np.ndarray,
+    base_lp_k: np.ndarray,
+    p_mk: np.ndarray,
+    top_idx: np.ndarray,
+    bb_weights: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute cross-backbone and 5-way note-kind calibration features."""
+    k_val = int(top_idx.shape[0])
+    nk_m = p_m @ _NOTE_KIND_ONEHOT.astype(np.float64)
+    nk_base = np.clip(base_p @ _NOTE_KIND_ONEHOT.astype(np.float64), 1e-9, 1.0)
+    nk_base_lp = np.log(nk_base)
+    cand_nk_oh = _NOTE_KIND_ONEHOT[top_idx].astype(np.float64)
+
+    cand_nk_base = cand_nk_oh @ nk_base
+    cand_share_of_nk = np.exp(base_lp_k) / np.maximum(cand_nk_base, 1e-6)
+    nk_m_std_cand = cand_nk_oh @ nk_m.std(axis=0)
+
+    if bb_weights is not None:
+        bb_w_f64 = bb_weights.astype(np.float64)
+        p_bb_k = bb_w_f64 @ p_mk
+        nk_bb = bb_w_f64 @ nk_m
+        bb_cand_p_diff = p_bb_k[0] - p_bb_k[1]
+        bb_cand_lp_diff = np.log(np.clip(p_bb_k[0], 1e-9, 1.0)) - np.log(
+            np.clip(p_bb_k[1], 1e-9, 1.0)
+        )
+        bb_nk_diff = nk_bb[0] - nk_bb[1]
+        cand_bb_nk_diff = cand_nk_oh @ bb_nk_diff
+        bb_nk_l1 = 0.5 * float(np.sum(np.abs(bb_nk_diff)))
+    else:
+        bb_cand_p_diff = np.zeros((k_val,), dtype=np.float64)
+        bb_cand_lp_diff = np.zeros((k_val,), dtype=np.float64)
+        bb_nk_diff = np.zeros((constants.N_NOTE_KINDS,), dtype=np.float64)
+        cand_bb_nk_diff = np.zeros((k_val,), dtype=np.float64)
+        bb_nk_l1 = 0.0
+
+    cand_extra = np.stack(
+        [
+            cand_nk_base,
+            cand_share_of_nk,
+            nk_m_std_cand,
+            bb_cand_p_diff,
+            bb_cand_lp_diff,
+            cand_bb_nk_diff,
+        ],
+        axis=-1,
+    ).astype(np.float32)
+
+    nk_ent = float(-np.sum(nk_base * nk_base_lp) / _LOG_N_NOTE_KINDS)
+    nk_sorted = np.sort(nk_base)[::-1]
+    nk_top1_top2_margin = float(
+        math.log(float(nk_sorted[0])) - math.log(float(nk_sorted[1]))
+    )
+    nk_hs_minus_tap_lp = float(nk_base_lp[2] - nk_base_lp[0])
+    nk_jmp_minus_tap_lp = float(nk_base_lp[1] - nk_base_lp[0])
+    step_extra = np.concatenate(
+        [
+            nk_base.astype(np.float32),
+            np.array(
+                [
+                    nk_ent,
+                    nk_top1_top2_margin,
+                    nk_hs_minus_tap_lp,
+                    nk_jmp_minus_tap_lp,
+                ],
+                dtype=np.float32,
+            ),
+            bb_nk_diff.astype(np.float32),
+            np.array([bb_nk_l1], dtype=np.float32),
+        ]
+    ).astype(np.float32)
+    return cand_extra, step_extra
+
+
 def _extract_step_meta_features_from_dists(
     p_m: np.ndarray,
     lp_m: np.ndarray,
     *,
     w_arr: np.ndarray,
     fam_groups: list[list[int]],
+    bb_weights: np.ndarray | None = None,
+    use_kind_calibration_features: bool = False,
     holding: np.ndarray,
     is_last_step: bool,
     progress: float,
@@ -291,36 +489,45 @@ def _extract_step_meta_features_from_dists(
     rank_norm = np.arange(k_val, dtype=np.float32) / max(1.0, float(k_val - 1))
     gap_top1 = (base_lp_k - base_lp_k[0]).astype(np.float32)
 
-    cand_xf = np.concatenate(
-        [
-            lp_mk.T.astype(np.float32),
-            lp_rel.T.astype(np.float32),
-            p_mk.T.astype(np.float32),
-            np.stack(
-                [
-                    lp_mk.mean(axis=0),
-                    lp_mk.std(axis=0),
-                    lp_mk.min(axis=0),
-                    lp_mk.max(axis=0),
-                    p_mk.mean(axis=0),
-                    p_mk.std(axis=0),
-                    p_mk.max(axis=0),
-                    top1_vote,
-                    top3_vote,
-                    fam_range,
-                    fam_std,
-                    rank_norm.astype(np.float64),
-                    gap_top1.astype(np.float64),
-                ],
-                axis=-1,
-            ).astype(np.float32),
-            _NOTE_KIND_ONEHOT[top_idx],
-            _ACTIVE_PANEL_FRAC[top_idx, None],
-            cand_valid.astype(np.float32)[:, None],
-            crossed_k[:, None],
-        ],
-        axis=-1,
-    ).astype(np.float32)
+    cand_xf_parts = [
+        lp_mk.T.astype(np.float32),
+        lp_rel.T.astype(np.float32),
+        p_mk.T.astype(np.float32),
+        np.stack(
+            [
+                lp_mk.mean(axis=0),
+                lp_mk.std(axis=0),
+                lp_mk.min(axis=0),
+                lp_mk.max(axis=0),
+                p_mk.mean(axis=0),
+                p_mk.std(axis=0),
+                p_mk.max(axis=0),
+                top1_vote,
+                top3_vote,
+                fam_range,
+                fam_std,
+                rank_norm.astype(np.float64),
+                gap_top1.astype(np.float64),
+            ],
+            axis=-1,
+        ).astype(np.float32),
+        _NOTE_KIND_ONEHOT[top_idx],
+        _ACTIVE_PANEL_FRAC[top_idx, None],
+        cand_valid.astype(np.float32)[:, None],
+        crossed_k[:, None],
+    ]
+    step_extra_scalars: np.ndarray | None = None
+    if use_kind_calibration_features:
+        cand_extra, step_extra_scalars = _compute_kind_calibration_extras(
+            p_m,
+            base_p,
+            base_lp_k,
+            p_mk,
+            top_idx,
+            bb_weights,
+        )
+        cand_xf_parts.append(cand_extra)
+    cand_xf = np.concatenate(cand_xf_parts, axis=-1).astype(np.float32)
 
     base_p_clip = np.clip(base_p, 1e-9, 1.0)
     mix_ent = float(-np.sum(base_p_clip * np.log(base_p_clip)) / _LOG_N_ARROW_CLASSES)
@@ -357,29 +564,30 @@ def _extract_step_meta_features_from_dists(
     )
     pool_std = np.sqrt(np.maximum(pool_var, 0.0) + 1e-6)
 
-    scalars = np.concatenate(
-        [
-            np.array(
-                [
-                    float(progress),
-                    mix_ent,
-                    ent_mean,
-                    ent_std,
-                    js_div,
-                    top1_agree,
-                    fam_top1_spread,
-                    top1_top2_margin,
-                    top1_top5_margin,
-                    topk_mass,
-                    db_prev_norm,
-                    db_next_norm,
-                ],
-                dtype=np.float32,
-            ),
-            hold_vec,
-            diff_onehot,
-        ]
-    )
+    scalar_parts = [
+        np.array(
+            [
+                float(progress),
+                mix_ent,
+                ent_mean,
+                ent_std,
+                js_div,
+                top1_agree,
+                fam_top1_spread,
+                top1_top2_margin,
+                top1_top5_margin,
+                topk_mass,
+                db_prev_norm,
+                db_next_norm,
+            ],
+            dtype=np.float32,
+        ),
+        hold_vec,
+        diff_onehot,
+    ]
+    if step_extra_scalars is not None:
+        scalar_parts.append(step_extra_scalars)
+    scalars = np.concatenate(scalar_parts)
     step_xf = np.concatenate(
         [
             scalars,
@@ -403,6 +611,8 @@ def build_step_cand_features(
     *,
     weights: collections.abc.Sequence[float] | None = None,
     model_families: collections.abc.Sequence[str] | None = None,
+    model_backbones: collections.abc.Sequence[str] | None = None,
+    use_kind_calibration_features: bool = False,
     holding: np.ndarray,
     is_last_step: bool,
     progress: float,
@@ -421,6 +631,10 @@ def build_step_cand_features(
         step_scores: Sequence or stacked ``(M, 256)`` array of per-model scores.
         weights: Optional ensemble weights matching ``M``.
         model_families: Optional family names per model for cross-family spread.
+        model_backbones: Optional audio backbone tags per model (e.g. ``"mert"``,
+            ``"muq"``) for cross-backbone note-kind calibration features.
+        use_kind_calibration_features: Whether to append cross-backbone and
+            note-kind calibration features.
         holding: Active 4-panel hold vector prior to the current step.
         is_last_step: Whether this step is the final step of the chart.
         progress: Normalized chart position in ``[0.0, 1.0]``.
@@ -441,6 +655,12 @@ def build_step_cand_features(
     n_models = int(p_m.shape[0])
     w_arr = normalize_weights(n_models, weights)
     fam_groups = resolve_family_groups(n_models, model_families)
+    bb_groups = (
+        resolve_backbone_groups(n_models, model_backbones)
+        if use_kind_calibration_features
+        else []
+    )
+    bb_weights = compute_backbone_weights(n_models, w_arr, bb_groups)
     diff_idx = (
         int(difficulty)
         if isinstance(difficulty, (int, np.integer))
@@ -455,6 +675,8 @@ def build_step_cand_features(
         lp_m,
         w_arr=w_arr,
         fam_groups=fam_groups,
+        bb_weights=bb_weights,
+        use_kind_calibration_features=use_kind_calibration_features,
         holding=holding,
         is_last_step=is_last_step,
         progress=progress,
@@ -474,13 +696,17 @@ def build_chart_cand_features(
     *,
     weights: collections.abc.Sequence[float] | None = None,
     model_families: collections.abc.Sequence[str] | None = None,
+    model_backbones: collections.abc.Sequence[str] | None = None,
+    use_kind_calibration_features: bool = False,
     top_k: int = DEFAULT_META_TOP_K,
     scores_are_logits: bool = False,
+    history_codes: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Build strictly causal meta-stacker sequence tensors for an entire chart.
 
     Matches step-by-step :func:`build_step_cand_features` identically while
-    advancing causal hold and 2-foot stance states from ``chart.arrow_codes``.
+    advancing causal hold and 2-foot stance states from ``history_codes`` (or
+    ``chart.arrow_codes`` by default).
 
     Args:
         model_probs_list: Sequence of ``M`` per-chart ``(T, 256)`` probability
@@ -489,8 +715,13 @@ def build_chart_cand_features(
             difficulty, and arrow targets.
         weights: Optional ensemble weights matching ``M``.
         model_families: Optional family names per model.
+        model_backbones: Optional audio backbone tags per model.
+        use_kind_calibration_features: Whether to append cross-backbone and
+            note-kind calibration features.
         top_k: Candidate slate size per step.
         scores_are_logits: Set False for probability arrays (default), True for logits.
+        history_codes: Optional ``(T,)`` arrow code trajectory used to advance
+            causal hold and stance state instead of ``chart.arrow_codes``.
 
     Returns:
         Tuple ``(top_idx, base_lp_topk, cand_xf, step_xf, cand_valid, base_lp_full)``
@@ -504,8 +735,12 @@ def build_chart_cand_features(
         raise ValueError("model_probs_list must contain at least one model array")
     n_steps = int(chart.n_steps)
     k_val = max(1, min(int(top_k), constants.N_ARROW_CLASSES))
-    f_cand = cand_feature_dim(n_models)
-    f_step = step_feature_dim(n_models)
+    f_cand = cand_feature_dim(
+        n_models, use_kind_calibration_features=use_kind_calibration_features
+    )
+    f_step = step_feature_dim(
+        n_models, use_kind_calibration_features=use_kind_calibration_features
+    )
 
     if n_steps == 0:
         return (
@@ -522,9 +757,24 @@ def build_chart_cand_features(
             raise ValueError(
                 f"Expected shape ({n_steps}, {constants.N_ARROW_CLASSES}), got {arr.shape}"
             )
+    state_codes = (
+        np.asarray(history_codes, dtype=np.int64)
+        if history_codes is not None
+        else np.asarray(chart.arrow_codes, dtype=np.int64)
+    )
+    if state_codes.shape != (n_steps,):
+        raise ValueError(
+            f"Expected history_codes shape ({n_steps},), got {state_codes.shape}"
+        )
 
     w_arr = normalize_weights(n_models, weights)
     fam_groups = resolve_family_groups(n_models, model_families)
+    bb_groups = (
+        resolve_backbone_groups(n_models, model_backbones)
+        if use_kind_calibration_features
+        else []
+    )
+    bb_weights = compute_backbone_weights(n_models, w_arr, bb_groups)
     diff_idx = difficulty_to_index(chart.difficulty)
     diff_onehot = np.zeros((len(constants.DIFFICULTY_LABELS),), dtype=np.float32)
     diff_onehot[diff_idx] = 1.0
@@ -561,6 +811,8 @@ def build_chart_cand_features(
             lp_all[:, t, :],
             w_arr=w_arr,
             fam_groups=fam_groups,
+            bb_weights=bb_weights,
+            use_kind_calibration_features=use_kind_calibration_features,
             holding=holding,
             is_last_step=(t == n_steps - 1),
             progress=progress,
@@ -579,11 +831,11 @@ def build_chart_cand_features(
         cand_valid_seq[t] = feats.cand_valid
         base_lp_full_seq[t] = feats.base_lp_full
 
-        gt_code = int(chart.arrow_codes[t])
-        holding = hold_state.update_hold_state(holding, gt_code)
+        state_code = int(state_codes[t])
+        holding = hold_state.update_hold_state(holding, state_code)
         foot_state = hold_state.update_foot_stance_state(
             foot_state,
-            gt_code,
+            state_code,
             float(chart.beats[t]),
             float(chart.times_sec[t]),
         )
@@ -605,9 +857,12 @@ __all__ = [
     "build_chart_cand_features",
     "build_step_cand_features",
     "cand_feature_dim",
+    "compute_backbone_weights",
     "difficulty_to_index",
     "fill_step_crossed_row",
+    "infer_model_backbone",
     "normalize_weights",
+    "resolve_backbone_groups",
     "resolve_family_groups",
     "step_feature_dim",
 ]

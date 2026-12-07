@@ -29,6 +29,18 @@ class MetaStackerFeaturesTest(unittest.TestCase):
         self.assertEqual(meta_stacker_features.difficulty_to_index("unknown"), 3)
         self.assertEqual(meta_stacker_features.cand_feature_dim(4), 33)
         self.assertEqual(meta_stacker_features.step_feature_dim(4), 21 + 2 * 33)
+        self.assertEqual(
+            meta_stacker_features.cand_feature_dim(
+                4, use_kind_calibration_features=True
+            ),
+            39,
+        )
+        self.assertEqual(
+            meta_stacker_features.step_feature_dim(
+                4, use_kind_calibration_features=True
+            ),
+            36 + 2 * 39,
+        )
 
         w = meta_stacker_features.normalize_weights(3, [2.0, 1.0, 1.0])
         np.testing.assert_allclose(w, [0.5, 0.25, 0.25])
@@ -50,6 +62,33 @@ class MetaStackerFeaturesTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             meta_stacker_features.resolve_family_groups(2, ["a"])
+
+        self.assertEqual(meta_stacker_features.resolve_backbone_groups(2, None), [])
+        self.assertEqual(
+            meta_stacker_features.resolve_backbone_groups(2, ["mert", "mert"]), []
+        )
+        bb_grps = meta_stacker_features.resolve_backbone_groups(
+            3, ["muq", "mert", "muq"]
+        )
+        self.assertEqual(bb_grps, [[1], [0, 2]])
+        with self.assertRaises(ValueError):
+            meta_stacker_features.resolve_backbone_groups(2, ["mert"])
+
+        bb_w = meta_stacker_features.compute_backbone_weights(
+            3, np.array([0.2, 0.5, 0.3]), bb_grps
+        )
+        self.assertIsNotNone(bb_w)
+        assert bb_w is not None
+        np.testing.assert_allclose(bb_w[0], [0.0, 1.0, 0.0], atol=1e-6)
+        np.testing.assert_allclose(bb_w[1], [0.4, 0.0, 0.6], atol=1e-6)
+        self.assertEqual(
+            meta_stacker_features.infer_model_backbone("models/foo_muq/best.pt"),
+            "muq",
+        )
+        self.assertEqual(
+            meta_stacker_features.infer_model_backbone("experiments/foo_mert/best.pt"),
+            "mert",
+        )
 
     def test_crossed_row_and_step_vs_chart_features_small(self) -> None:
         out_row = np.ones((constants.N_ARROW_CLASSES,), dtype=np.float32)
@@ -120,6 +159,57 @@ class MetaStackerFeaturesTest(unittest.TestCase):
         )
         np.testing.assert_array_equal(step_feats.top_idx, t_idx[0])
         np.testing.assert_allclose(step_feats.cand_xf, c_xf[0], atol=1e-6)
+
+        t_idx_kc, _, c_xf_kc, s_xf_kc, _, _ = (
+            meta_stacker_features.build_chart_cand_features(
+                scores,
+                chart,
+                model_families=["f1", "f2"],
+                model_backbones=["mert", "muq"],
+                use_kind_calibration_features=True,
+                top_k=8,
+                scores_are_logits=True,
+            )
+        )
+        self.assertEqual(
+            c_xf_kc.shape,
+            (
+                n_steps,
+                8,
+                meta_stacker_features.cand_feature_dim(
+                    2, use_kind_calibration_features=True
+                ),
+            ),
+        )
+        self.assertEqual(
+            s_xf_kc.shape,
+            (
+                n_steps,
+                meta_stacker_features.step_feature_dim(
+                    2, use_kind_calibration_features=True
+                ),
+            ),
+        )
+        step_feats_kc = meta_stacker_features.build_step_cand_features(
+            [s[0] for s in scores],
+            model_families=["f1", "f2"],
+            model_backbones=["mert", "muq"],
+            use_kind_calibration_features=True,
+            holding=np.zeros((constants.N_PANELS,), dtype=np.float32),
+            is_last_step=False,
+            progress=0.0,
+            delta_beat_prev=0.5,
+            delta_beat_next=0.5,
+            difficulty="challenge",
+            foot_state=None,
+            step_beat=0.0,
+            step_time_sec=0.0,
+            top_k=8,
+            scores_are_logits=True,
+        )
+        np.testing.assert_array_equal(step_feats_kc.top_idx, t_idx_kc[0])
+        np.testing.assert_allclose(step_feats_kc.cand_xf, c_xf_kc[0], atol=1e-6)
+        np.testing.assert_allclose(step_feats_kc.step_xf, s_xf_kc[0], atol=1e-6)
 
 
 if __name__ == "__main__":
