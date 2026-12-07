@@ -756,6 +756,171 @@ class SamplingTest(unittest.TestCase):
             logits,
         )
 
+    def test_s1_hold_guided_rate_controller_bands_gate_k4_and_parity(self) -> None:
+        for bad in (-0.1, 1.1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                sampling.validate_s1_hold_rate_control(bad)
+            with self.assertRaises(ValueError):
+                sampling.validate_s1_hold_rc_gate(bad)
+
+        holding = np.zeros(constants.N_PANELS, dtype=np.float32)
+        logits = np.full(constants.N_ARROW_CLASSES, -4.0, dtype=np.float32)
+        logits[64] = 1.0  # single tap ("1000")
+        logits[128] = 0.2  # single hold start ("2000"), raw prob >= 0.06
+        logits[2] = 0.2  # single hold start ("0002")
+
+        # (a) Default 0.0 strength and 0.0 gate are bit-exact identical to baseline.
+        hp_high = np.full(10, 0.32, dtype=np.float32)
+        hp_low = np.full(10, 0.005, dtype=np.float32)
+        ctrl_base = sampling.NoteKindRateController.for_difficulty("Challenge")
+        ctrl_zero = sampling.NoteKindRateController.for_difficulty(
+            "Challenge",
+            s1_hold_start_probs=hp_high,
+            s1_hold_rate_control=0.0,
+            s1_hold_rc_gate=0.0,
+        )
+        self.assertEqual(
+            (ctrl_zero.hold_min, ctrl_zero.hold_max),
+            (ctrl_base.hold_min, ctrl_base.hold_max),
+        )
+        out_base = ctrl_base.apply(logits, holding=holding, delta_beat_next=1.0)
+        out_zero = ctrl_zero.apply(
+            logits, holding=holding, delta_beat_next=1.0, s1_hold_prob=0.0
+        )
+        np.testing.assert_array_equal(out_zero, out_base)
+
+        # Missing / non-finite s1_hold_start_probs gracefully falls back to base band.
+        self.assertEqual(
+            sampling.resolve_s1_hold_rate_bands(0.065, 0.160, None, strength=1.0),
+            (0.065, 0.160),
+        )
+        self.assertEqual(
+            sampling.resolve_s1_hold_rate_bands(
+                0.065, 0.160, np.array([np.nan, np.inf]), strength=1.0
+            ),
+            (0.065, 0.160),
+        )
+
+        # (b) High mean(s1_hp) lifts hold_max (even under cp0) & avoids downward clamp;
+        # low mean(s1_hp) drops hold_min & avoids false hold boosts.
+        with sampling.rate_control_bands_scope("cp0"):
+            ctrl_cp0_base = sampling.NoteKindRateController.for_difficulty("Challenge")
+            ctrl_cp0_high = sampling.NoteKindRateController.for_difficulty(
+                "Challenge",
+                s1_hold_start_probs=hp_high,
+                s1_hold_rate_control=1.0,
+            )
+            self.assertGreater(ctrl_cp0_high.hold_max, ctrl_cp0_base.hold_max)
+            self.assertGreater(ctrl_cp0_high.hold_max, 0.30)
+
+        ctrl_high = sampling.NoteKindRateController.for_difficulty(
+            "Challenge",
+            s1_hold_start_probs=hp_high,
+            s1_hold_rate_control=1.0,
+        )
+        self.assertGreater(ctrl_high.hold_max, ctrl_base.hold_max)
+        # Simulate hold-heavy history (h_rate ~ 0.22 > v4 hold_max 0.160, < 0.34):
+        # baseline clamps holds downward, while high-s1 controller does not.
+        for ctrl_i in (ctrl_base, ctrl_high):
+            ctrl_i.steps = 100
+            ctrl_i.n_holds = 22
+            ctrl_i.n_jumps = 5
+        clamped_base = ctrl_base.apply(logits, holding=holding, delta_beat_next=1.0)
+        unclamped_high = ctrl_high.apply(logits, holding=holding, delta_beat_next=1.0)
+        self.assertLess(float(clamped_base[128] - logits[128]), -0.5)
+        self.assertAlmostEqual(float(unclamped_high[128] - logits[128]), 0.0, places=6)
+
+        ctrl_low_base = sampling.NoteKindRateController.for_difficulty("Challenge")
+        ctrl_low_s1 = sampling.NoteKindRateController.for_difficulty(
+            "Challenge",
+            s1_hold_start_probs=hp_low,
+            s1_hold_rate_control=1.0,
+        )
+        ctrl_low_base.steps = 50
+        ctrl_low_base.n_holds = 0
+        ctrl_low_base.n_jumps = 3
+        ctrl_low_s1.steps = 50
+        ctrl_low_s1.n_holds = 0
+        ctrl_low_s1.n_jumps = 3
+        boosted_false = ctrl_low_base.apply(
+            logits, holding=holding, delta_beat_next=1.0
+        )
+        calm_low = ctrl_low_s1.apply(logits, holding=holding, delta_beat_next=1.0)
+        self.assertGreater(float(boosted_false[128] - logits[128]), 1.0)
+        self.assertAlmostEqual(float(calm_low[128] - logits[128]), 0.0, places=6)
+
+        # (c) Per-step gate blocks h_delta > 0 when s1_hp[t] < gate, allows >= gate,
+        # and still allows negative h_delta < 0 when over-holding.
+        ctrl_gated = sampling.NoteKindRateController.for_difficulty(
+            "Challenge",
+            s1_hold_start_probs=hp_high,
+            s1_hold_rate_control=0.5,
+            s1_hold_rc_gate=0.05,
+        )
+        ctrl_gated.n_jumps = 3  # isolate hold delta from jump delta
+        ctrl_gated.steps = 20
+        gated_off = ctrl_gated.apply(
+            logits, holding=holding, delta_beat_next=1.0, s1_hold_prob=0.01
+        )
+        np.testing.assert_array_equal(gated_off, logits)
+        gated_nan = ctrl_gated.apply(
+            logits, holding=holding, delta_beat_next=1.0, s1_hold_prob=float("nan")
+        )
+        np.testing.assert_array_equal(gated_nan, logits)
+        gated_on = ctrl_gated.apply(
+            logits, holding=holding, delta_beat_next=1.0, s1_hold_prob=0.25
+        )
+        self.assertGreater(float(gated_on[128] - logits[128]), 0.5)
+
+        ctrl_gated.n_holds = 40
+        ctrl_gated.steps = 50
+        neg_not_gated = ctrl_gated.apply(
+            logits, holding=holding, delta_beat_next=1.0, s1_hold_prob=0.0
+        )
+        self.assertLess(float(neg_not_gated[128] - logits[128]), -0.5)
+
+        # (d) Klein-4 equivariance and hard validity preservation.
+        ctrl_k4 = sampling.NoteKindRateController.for_difficulty(
+            "Challenge",
+            s1_hold_start_probs=hp_high,
+            s1_hold_rate_control=1.0,
+            s1_hold_rc_gate=0.05,
+        )
+        orig_out = ctrl_k4.apply(
+            logits, holding=holding, delta_beat_next=1.0, s1_hold_prob=0.25
+        )
+        for mode in range(4):
+            a_perm = constants.MIRROR_TABLES[mode]
+            mir_logits = hold_state.mirror_class_distribution(logits, mode)
+            mir_holding = hold_state.mirror_panel_features(holding, mode)
+            mir_out = ctrl_k4.apply(
+                mir_logits, holding=mir_holding, delta_beat_next=1.0, s1_hold_prob=0.25
+            )
+            np.testing.assert_allclose(mir_out[a_perm], orig_out, atol=1e-6)
+
+        picked = sampling.finalize_step_choice(
+            orig_out,
+            generated=[64],
+            holding=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+            is_last_step=True,
+            rng=np.random.default_rng(7),
+            greedy=False,
+            temperature=1.0,
+            top_p=0.95,
+            kind_preserving_top_p=True,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+        )
+        self.assertTrue(
+            bool(
+                hold_state.valid_action_mask(
+                    np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+                    is_last_step=True,
+                )[picked]
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

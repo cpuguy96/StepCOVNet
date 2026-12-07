@@ -380,6 +380,24 @@ PARSER.add_argument(
     help="Note-kind rate control band preset ('v4' default or 'cp0' reverted).",
 )
 PARSER.add_argument(
+    "--selection_s1_hold_rate_control",
+    type=float,
+    default=0.0,
+    help=(
+        "Blend weight in [0.0, 1.0] adapting NoteKindRateController hold bands "
+        "to chart mean(s1_hold_start_probs) (default 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_s1_hold_rc_gate",
+    type=float,
+    default=0.0,
+    help=(
+        "Minimum per-step Stage-1 hold probability required for positive "
+        "NoteKindRateController hold boosts (default 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
     "--selection_hold_lookahead",
     type=int,
     default=0,
@@ -469,6 +487,11 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         PARSER.error(f"--selection_note_kind_temperature: {exc}")
     try:
+        sampling.validate_s1_hold_rate_control(args.selection_s1_hold_rate_control)
+        sampling.validate_s1_hold_rc_gate(args.selection_s1_hold_rc_gate)
+    except ValueError as exc:
+        PARSER.error(str(exc))
+    try:
         sampling.validate_hold_lookahead_options(
             args.selection_hold_lookahead,
             args.selection_mbr_beam,
@@ -557,6 +580,8 @@ def main(argv: list[str] | None = None) -> int:
         selection_s1_slot_prob_gate=args.selection_s1_slot_prob_gate,
         selection_s1_slot_prob_gate_width=args.selection_s1_slot_prob_gate_width,
         selection_rate_control_bands=args.selection_rate_control_bands,
+        selection_s1_hold_rate_control=args.selection_s1_hold_rate_control,
+        selection_s1_hold_rc_gate=args.selection_s1_hold_rc_gate,
         selection_note_kind_temperature=args.selection_note_kind_temperature,
         selection_hold_lookahead=args.selection_hold_lookahead,
         selection_mbr_beam=args.selection_mbr_beam,

@@ -112,6 +112,50 @@ class StageHelpersTest(unittest.TestCase):
         self.assertEqual(captured_kw.get("s1_density_clamp_max_shift"), 0.9)
         self.assertEqual(captured_kw.get("s1_gap4_nms_prob_cap"), 0.75)
 
+        # Stage-1 hold probs are also requested when only s1_hold_rate_control > 0.
+        captured_rc_kw: dict[str, object] = {}
+
+        def _fake_pack_rc(*_args: object, **kwargs: object) -> tuple[dict, object]:
+            captured_rc_kw.update(kwargs)
+            if isinstance(kwargs.get("out_hold_probs"), dict):
+                kwargs["out_hold_probs"]["challenge:10:0"] = np.array(
+                    [0.3], dtype=np.float32
+                )
+            return {"challenge:10:0": np.array([0.5], dtype=np.float64)}, ora
+
+        out_hp: list[np.ndarray | None] = []
+        with (
+            mock.patch.object(
+                beat_tracking,
+                "onset_model_supports_hold_probs",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_pack_rc,
+                autospec=True,
+            ),
+        ):
+            stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=ora,
+                onset_model=object(),
+                decoding=types.E2eDecodingConfig(
+                    selection_s1_hold_prior_alpha=0.0,
+                    selection_s1_hold_rate_control=0.5,
+                ),
+                cache=stage1_cache.E2eStage1Cache(None),
+                device=torch.device("cpu"),
+                out_hold_probs=out_hp,
+            )
+        self.assertIn("out_hold_probs", captured_rc_kw)
+        self.assertEqual(len(out_hp), 1)
+        assert out_hp[0] is not None
+        np.testing.assert_allclose(out_hp[0], np.array([0.3], dtype=np.float32))
+
     def test_should_compile_step_inductor_long_seq_and_overrides(self) -> None:
         # Short bucket (< 2048) stays eager unless repeated >= min_bucket_count.
         self.assertFalse(stage_helpers.should_compile_step_inductor(1024, 1))

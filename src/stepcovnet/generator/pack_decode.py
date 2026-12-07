@@ -71,6 +71,8 @@ def decode_arrows_for_onsets(
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
+    selection_s1_hold_rate_control: float = 0.0,
+    selection_s1_hold_rc_gate: float = 0.0,
     selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -123,6 +125,8 @@ def decode_arrows_for_onsets(
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     sampling.validate_crossover_deadband(selection_crossover_deadband)
     sampling.validate_rate_control_bands(selection_rate_control_bands)
+    sampling.validate_s1_hold_rate_control(selection_s1_hold_rate_control)
+    sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     sampling.validate_hold_lookahead_options(
         selection_hold_lookahead,
         selection_mbr_beam,
@@ -181,6 +185,8 @@ def decode_arrows_for_onsets(
             s1_slot_prob_gate=selection_s1_slot_prob_gate,
             s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
             rate_control_bands=selection_rate_control_bands,
+            s1_hold_rate_control=selection_s1_hold_rate_control,
+            s1_hold_rc_gate=selection_s1_hold_rc_gate,
             note_kind_temperature=selection_note_kind_temperature,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
@@ -221,6 +227,8 @@ def decode_arrows_for_onsets(
         s1_slot_prob_gate=selection_s1_slot_prob_gate,
         s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
         rate_control_bands=selection_rate_control_bands,
+        s1_hold_rate_control=selection_s1_hold_rate_control,
+        s1_hold_rc_gate=selection_s1_hold_rc_gate,
         note_kind_temperature=selection_note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
@@ -264,6 +272,8 @@ def decode_pack_arrows_for_onsets(
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
+    selection_s1_hold_rate_control: float = 0.0,
+    selection_s1_hold_rc_gate: float = 0.0,
     selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -334,6 +344,8 @@ def decode_pack_arrows_for_onsets(
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     sampling.validate_crossover_deadband(selection_crossover_deadband)
     default_bands = sampling.validate_rate_control_bands(selection_rate_control_bands)
+    sampling.validate_s1_hold_rate_control(selection_s1_hold_rate_control)
+    sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
         selection_hold_lookahead,
         selection_mbr_beam,
@@ -609,6 +621,8 @@ def decode_pack_arrows_for_onsets(
                             doublestep_penalty=selection_doublestep_penalty,
                             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                             s1_hold_prior_center=selection_s1_hold_prior_center,
+                            s1_hold_rate_control=selection_s1_hold_rate_control,
+                            s1_hold_rc_gate=selection_s1_hold_rc_gate,
                             note_kind_rate_control=selection_rate_control,
                             note_kind_temperature=selection_note_kind_temperature,
                             meta_stacker=sel_ens.meta_stacker,
@@ -736,6 +750,18 @@ def decode_pack_arrows_for_onsets(
                                     selection_s1_hold_prior_center,
                                 )
                             ),
+                            s1_hold_rate_control=float(
+                                ovr.get(
+                                    "s1_hold_rate_control",
+                                    selection_s1_hold_rate_control,
+                                )
+                            ),
+                            s1_hold_rc_gate=float(
+                                ovr.get(
+                                    "s1_hold_rc_gate",
+                                    selection_s1_hold_rc_gate,
+                                )
+                            ),
                             note_kind_rate_control=bool(
                                 ovr.get(
                                     "note_kind_rate_control", selection_rate_control
@@ -799,6 +825,18 @@ def decode_pack_arrows_for_onsets(
                         s1_hold_prior_center=float(
                             ovr.get(
                                 "s1_hold_prior_center", selection_s1_hold_prior_center
+                            )
+                        ),
+                        s1_hold_rate_control=float(
+                            ovr.get(
+                                "s1_hold_rate_control",
+                                selection_s1_hold_rate_control,
+                            )
+                        ),
+                        s1_hold_rc_gate=float(
+                            ovr.get(
+                                "s1_hold_rc_gate",
+                                selection_s1_hold_rc_gate,
                             )
                         ),
                         note_kind_rate_control=bool(

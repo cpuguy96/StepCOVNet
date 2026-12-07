@@ -108,6 +108,8 @@ def evaluate_e2e_pipeline(
     needs_phase1_gpu = is_cuda and (
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
         or float(cfg.selection_s1_hold_prior_alpha) != 0.0
+        or float(cfg.selection_s1_hold_rate_control) > 0.0
+        or float(cfg.selection_s1_hold_rc_gate) > 0.0
         or bool(check_silence_fp)
     )
     offloaded_stage2 = False
@@ -397,12 +399,34 @@ def evaluate_e2e_decoding_sweep(
         ]
         if nonzero_alphas:
             phase1_cfg = dataclasses.replace(
-                base_cfg, selection_s1_hold_prior_alpha=nonzero_alphas[0]
+                phase1_cfg, selection_s1_hold_prior_alpha=nonzero_alphas[0]
+            )
+    if float(phase1_cfg.selection_s1_hold_rate_control) == 0.0:
+        nonzero_rc = [
+            float(c.selection_s1_hold_rate_control)
+            for c in decoding_configs
+            if float(c.selection_s1_hold_rate_control) > 0.0
+        ]
+        if nonzero_rc:
+            phase1_cfg = dataclasses.replace(
+                phase1_cfg, selection_s1_hold_rate_control=nonzero_rc[0]
+            )
+    if float(phase1_cfg.selection_s1_hold_rc_gate) == 0.0:
+        nonzero_gates = [
+            float(c.selection_s1_hold_rc_gate)
+            for c in decoding_configs
+            if float(c.selection_s1_hold_rc_gate) > 0.0
+        ]
+        if nonzero_gates:
+            phase1_cfg = dataclasses.replace(
+                phase1_cfg, selection_s1_hold_rc_gate=nonzero_gates[0]
             )
     is_cuda = getattr(target_device, "type", None) == "cuda"
     needs_phase1_gpu = is_cuda and (
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
         or float(phase1_cfg.selection_s1_hold_prior_alpha) != 0.0
+        or float(phase1_cfg.selection_s1_hold_rate_control) > 0.0
+        or float(phase1_cfg.selection_s1_hold_rc_gate) > 0.0
     )
     offloaded_stage2 = False
     offloaded_stage1 = False

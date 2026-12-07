@@ -75,6 +75,113 @@ class EnsembleGenerateTest(unittest.TestCase):
         self.assertEqual(len(codes_batched), 1)
         self.assertEqual(codes_batched[0].shape, (4,))
 
+    def test_s1_hold_rate_control_parity_zero_gt_leakage_and_validity(self) -> None:
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+                context_len=6,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_DDC,
+                lstm_units=8,
+                lstm_layers=1,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        torch.manual_seed(0)
+        m1 = models.build_selection_model(exp).eval()
+        m2 = models.build_selection_model(exp).eval()
+        dev = torch.device("cpu")
+        n_steps = 12
+        ch_a = _toy_chart(n_steps)
+        ch_a.s1_hold_start_probs = np.array(
+            [0.0, 0.35, 0.0, 0.35] * 3, dtype=np.float32
+        )
+        ch_b = _toy_chart(n_steps)
+        ch_b.s1_hold_start_probs = ch_a.s1_hold_start_probs.copy()
+        # Mutate GT arrow_codes completely to verify zero GT leakage.
+        ch_b.arrow_codes = np.full((n_steps,), 128, dtype=np.int64)
+
+        base_codes = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp), (m2, exp)],
+            [[ch_a, ch_a]],
+            [0.6, 0.4],
+            device=dev,
+            greedy=False,
+            note_kind_rate_control=True,
+            seeds=[17],
+        )
+        zero_codes = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp), (m2, exp)],
+            [[ch_a, ch_a]],
+            [0.6, 0.4],
+            device=dev,
+            greedy=False,
+            note_kind_rate_control=True,
+            s1_hold_rate_control=0.0,
+            s1_hold_rc_gate=0.0,
+            seeds=[17],
+        )
+        np.testing.assert_array_equal(zero_codes[0], base_codes[0])
+
+        single_base = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp), (m2, exp)],
+            [ch_a, ch_a],
+            [0.6, 0.4],
+            device=dev,
+            greedy=False,
+            note_kind_rate_control=True,
+            seed=17,
+        )
+        single_zero = ensemble_generate.generate_chart_ensemble_autoregressive(
+            [(m1, exp), (m2, exp)],
+            [ch_a, ch_a],
+            [0.6, 0.4],
+            device=dev,
+            greedy=False,
+            note_kind_rate_control=True,
+            s1_hold_rate_control=0.0,
+            s1_hold_rc_gate=0.0,
+            seed=17,
+        )
+        np.testing.assert_array_equal(single_zero, single_base)
+
+        # Enabled S1 hold rate control ignores GT arrow_codes and preserves validity.
+        s1_codes_a = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp), (m2, exp)],
+            [[ch_a, ch_a]],
+            [0.6, 0.4],
+            device=dev,
+            greedy=False,
+            note_kind_rate_control=True,
+            s1_hold_rate_control=1.0,
+            s1_hold_rc_gate=0.05,
+            seeds=[17],
+        )
+        s1_codes_b = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+            [(m1, exp), (m2, exp)],
+            [[ch_b, ch_b]],
+            [0.6, 0.4],
+            device=dev,
+            greedy=False,
+            note_kind_rate_control=True,
+            s1_hold_rate_control=1.0,
+            s1_hold_rc_gate=0.05,
+            seeds=[17],
+        )
+        np.testing.assert_array_equal(s1_codes_a[0], s1_codes_b[0])
+
+        from stepcovnet.selection import hold_state
+
+        holding = np.zeros(constants.N_PANELS, dtype=np.float32)
+        for idx, code in enumerate(s1_codes_a[0]):
+            legal = hold_state.valid_action_mask(
+                holding, is_last_step=(idx == n_steps - 1)
+            )
+            self.assertTrue(bool(legal[int(code)]))
+            holding = hold_state.update_hold_state(holding, int(code))
+
 
 if __name__ == "__main__":
     unittest.main()

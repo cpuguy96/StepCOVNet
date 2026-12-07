@@ -361,6 +361,8 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertAlmostEqual(parsed_no_rc.selection_doublestep_penalty, 0.0)
         self.assertAlmostEqual(parsed_no_rc.selection_note_kind_temperature, 0.55)
         self.assertEqual(parsed_defaults.selection_rate_control_bands, "v4")
+        self.assertAlmostEqual(parsed_defaults.selection_s1_hold_rate_control, 0.0)
+        self.assertAlmostEqual(parsed_defaults.selection_s1_hold_rc_gate, 0.0)
         self.assertFalse(parsed_defaults.selection_s1_hold_prior_per_diff)
         self.assertAlmostEqual(parsed_defaults.selection_s1_slot_prob_gate, 0.0)
         self.assertFalse(parsed_defaults.s1_bar_phase_tta)

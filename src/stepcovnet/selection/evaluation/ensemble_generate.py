@@ -46,6 +46,8 @@ def generate_charts_ensemble_autoregressive_batched(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
     seeds: Sequence[int] | None = None,
     seed: int = 42,
     precision: str | None = None,
@@ -94,6 +96,12 @@ def generate_charts_ensemble_autoregressive_batched(
             (``0.0`` disables).
         doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps (``<= 0`` disables).
+        s1_hold_prior_alpha: Additive prior scaling for Stage-1 hold-start probs.
+        s1_hold_prior_center: Centering threshold for Stage-1 hold-start prior.
+        s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
+            ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_probs)``.
+        s1_hold_rc_gate: Minimum per-step Stage-1 hold probability required for
+            positive rate-control hold boosts (``0.0`` disables gating).
         seeds: Optional per-chart sampling RNG seeds (defaults to ``seed + i``).
         seed: Base sampling RNG seed used when ``seeds`` is None.
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
@@ -138,6 +146,8 @@ def generate_charts_ensemble_autoregressive_batched(
         mbr_mode="mbr" if mbr_use_marginal else "map",
     )
     cd_default = sampling.validate_crossover_deadband(crossover_deadband)
+    s1_rc_default = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
+    s1_rc_gate_default = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     any_lookahead_active = (h_la > 0 and k_la > 1) or (
         per_chart_decoding is not None
         and any(
@@ -242,6 +252,16 @@ def generate_charts_ensemble_autoregressive_batched(
                         if rd is not None
                         else s1_hold_prior_center
                     ),
+                    s1_hold_rate_control=(
+                        float(rd.get("s1_hold_rate_control", s1_rc_default))
+                        if rd is not None
+                        else s1_rc_default
+                    ),
+                    s1_hold_rc_gate=(
+                        float(rd.get("s1_hold_rc_gate", s1_rc_gate_default))
+                        if rd is not None
+                        else s1_rc_gate_default
+                    ),
                     seed=prep.resolved_seeds[orig_i],
                     precision=precision,
                     freerun_cache_mode=cache_mode,
@@ -322,12 +342,25 @@ def generate_charts_ensemble_autoregressive_batched(
                 if rd is not None
                 else cd_default
             )
+            row_s1_rc = sampling.validate_s1_hold_rate_control(
+                float(rd.get("s1_hold_rate_control", s1_rc_default))
+                if rd is not None
+                else s1_rc_default
+            )
+            row_s1_rc_gate = sampling.validate_s1_hold_rc_gate(
+                float(rd.get("s1_hold_rc_gate", s1_rc_gate_default))
+                if rd is not None
+                else s1_rc_gate_default
+            )
             use_nk_rc = bool(row_rc and not row_greedy)
             rate_ctrls.append(
                 sampling.NoteKindRateController.for_difficulty(
                     ch.difficulty,
                     crossover_deadband=row_cd,
                     apply_note_kind=use_nk_rc,
+                    s1_hold_start_probs=ch.s1_hold_start_probs,
+                    s1_hold_rate_control=row_s1_rc,
+                    s1_hold_rc_gate=row_s1_rc_gate,
                 )
                 if (use_nk_rc or row_cd > 0.0)
                 else None
@@ -570,6 +603,8 @@ def generate_chart_ensemble_autoregressive(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
@@ -610,6 +645,12 @@ def generate_chart_ensemble_autoregressive(
             (``0.0`` disables).
         doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps (``<= 0`` disables).
+        s1_hold_prior_alpha: Additive prior scaling for Stage-1 hold-start probs.
+        s1_hold_prior_center: Centering threshold for Stage-1 hold-start prior.
+        s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
+            ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_probs)``.
+        s1_hold_rc_gate: Minimum per-step Stage-1 hold probability required for
+            positive rate-control hold boosts (``0.0`` disables gating).
         seed: Sampling RNG seed.
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
@@ -644,6 +685,8 @@ def generate_chart_ensemble_autoregressive(
             f"got {len(loaded_models)}"
         )
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
+    s1_rc_val = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
+    s1_rc_gate_val = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     if compile_step and cache_mode == "auto":
         return generate_charts_ensemble_autoregressive_batched(
             loaded_models,
@@ -664,6 +707,8 @@ def generate_chart_ensemble_autoregressive(
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
+            s1_hold_rate_control=s1_rc_val,
+            s1_hold_rc_gate=s1_rc_gate_val,
             seeds=[seed],
             precision=precision,
             freerun_cache_mode=cache_mode,
@@ -704,6 +749,9 @@ def generate_chart_ensemble_autoregressive(
                 ref_chart.difficulty,
                 crossover_deadband=cd_val,
                 apply_note_kind=use_nk_rc,
+                s1_hold_start_probs=ref_chart.s1_hold_start_probs,
+                s1_hold_rate_control=s1_rc_val,
+                s1_hold_rc_gate=s1_rc_gate_val,
             )
             if (use_nk_rc or cd_val > 0.0)
             else None
@@ -802,6 +850,13 @@ def generate_chart_ensemble_autoregressive(
                         step_beat=float(ref_chart.beats[t]),
                         step_time_sec=float(ref_chart.times_sec[t]),
                         legal_mask=rc_legal,
+                        s1_hold_prob=(
+                            sampling.get_s1_hold_prob_at_step(
+                                ref_chart.s1_hold_start_probs, t
+                            )
+                            if rate_ctrl.s1_hold_rc_gate > 0.0
+                            else None
+                        ),
                     )
                 code = sampling.finalize_step_choice(
                     ens_logits,

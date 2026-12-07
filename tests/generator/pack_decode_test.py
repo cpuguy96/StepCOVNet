@@ -150,6 +150,8 @@ class PackDecodeTest(unittest.TestCase):
                 selection_s1_slot_prob_gate=0.80,
                 selection_note_kind_temperature=0.55,
                 selection_rate_control_bands="cp0",
+                selection_s1_hold_rate_control=0.6,
+                selection_s1_hold_rc_gate=0.05,
             )
         solo_ch = solo_captured["chart"]
         assert isinstance(solo_ch, selection_datasets.SelectionChart)
@@ -157,6 +159,8 @@ class PackDecodeTest(unittest.TestCase):
         assert isinstance(solo_kw, dict)
         self.assertAlmostEqual(float(solo_kw["note_kind_temperature"]), 0.55)
         self.assertAlmostEqual(float(solo_kw["s1_hold_prior_center"]), 0.12)
+        self.assertAlmostEqual(float(solo_kw["s1_hold_rate_control"]), 0.6)
+        self.assertAlmostEqual(float(solo_kw["s1_hold_rc_gate"]), 0.05)
         assert solo_ch.s1_slot_probs is not None
         np.testing.assert_allclose(
             solo_ch.s1_slot_probs,

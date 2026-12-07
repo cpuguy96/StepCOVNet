@@ -112,9 +112,13 @@ class PipelineTest(unittest.TestCase):
                 selection_s1_hold_prior_per_diff=True,
                 selection_s1_slot_prob_gate=0.80,
                 selection_rate_control_bands="cp0",
+                selection_s1_hold_rate_control=0.75,
+                selection_s1_hold_rc_gate=0.05,
             )
         self.assertAlmostEqual(float(captured_kw["note_kind_temperature"]), 0.55)
         self.assertAlmostEqual(float(captured_kw["s1_hold_prior_center"]), 0.25)
+        self.assertAlmostEqual(float(captured_kw["s1_hold_rate_control"]), 0.75)
+        self.assertAlmostEqual(float(captured_kw["s1_hold_rc_gate"]), 0.05)
 
         with self.assertRaises(ValueError):
             generator.generate_output_data(

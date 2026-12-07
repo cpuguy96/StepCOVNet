@@ -362,6 +362,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Note-kind rate control band preset ('v4' default or 'cp0' reverted).",
     )
     parser.add_argument(
+        "--selection_s1_hold_rate_control",
+        type=float,
+        default=0.0,
+        help=(
+            "Blend weight in [0.0, 1.0] adapting NoteKindRateController hold "
+            "bands to chart mean(s1_hold_start_probs) (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_s1_hold_rc_gate",
+        type=float,
+        default=0.0,
+        help=(
+            "Minimum per-step Stage-1 hold probability required for positive "
+            "NoteKindRateController hold boosts (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--selection_hold_lookahead",
         type=int,
         default=0,
@@ -540,6 +558,8 @@ def _validate_decoding_knobs(
     slot_gate: float,
     slot_gate_width: float,
     rate_control_bands: str,
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
     crossover_penalty: float = 0.0,
     crossover_deadband: float = 0.0,
     subslot_offset_scale: float = 0.0,
@@ -593,6 +613,8 @@ def _validate_decoding_knobs(
             f"selection_s1_slot_prob_gate_width must be finite and > 0.0, got {slot_gate_width!r}"
         )
     sampling.validate_rate_control_bands(rate_control_bands)
+    sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
+    sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     if not math.isfinite(float(crossover_penalty)):
         raise ValueError(
             f"selection_crossover_penalty must be finite, got {crossover_penalty!r}"
@@ -632,6 +654,10 @@ def validate_cli_args(
                 )
             ),
             rate_control_bands=str(getattr(args, "selection_rate_control_bands", "v4")),
+            s1_hold_rate_control=float(
+                getattr(args, "selection_s1_hold_rate_control", 0.0)
+            ),
+            s1_hold_rc_gate=float(getattr(args, "selection_s1_hold_rc_gate", 0.0)),
             crossover_penalty=float(getattr(args, "selection_crossover_penalty", 0.0)),
             crossover_deadband=float(
                 getattr(args, "selection_crossover_deadband", 0.0)
@@ -753,6 +779,8 @@ def load_sweep_configs(
             slot_gate=cfg.selection_s1_slot_prob_gate,
             slot_gate_width=cfg.selection_s1_slot_prob_gate_width,
             rate_control_bands=cfg.selection_rate_control_bands,
+            s1_hold_rate_control=cfg.selection_s1_hold_rate_control,
+            s1_hold_rc_gate=cfg.selection_s1_hold_rc_gate,
             crossover_penalty=cfg.selection_crossover_penalty,
             crossover_deadband=cfg.selection_crossover_deadband,
             subslot_offset_scale=cfg.subslot_offset_scale,

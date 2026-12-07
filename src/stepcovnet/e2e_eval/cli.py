@@ -312,6 +312,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_s1_slot_prob_gate=float(args.selection_s1_slot_prob_gate),
         selection_s1_slot_prob_gate_width=float(args.selection_s1_slot_prob_gate_width),
         selection_rate_control_bands=str(args.selection_rate_control_bands),
+        selection_s1_hold_rate_control=float(args.selection_s1_hold_rate_control),
+        selection_s1_hold_rc_gate=float(args.selection_s1_hold_rc_gate),
         selection_precision=(
             None if args.selection_precision == "fp32" else args.selection_precision
         ),

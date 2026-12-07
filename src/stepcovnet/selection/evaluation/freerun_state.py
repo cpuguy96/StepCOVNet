@@ -56,6 +56,8 @@ def prepare_freerun_chart_state(
     note_kind_rate_control: bool = False,
     crossover_deadband: float = 0.0,
     apply_note_kind: bool | None = None,
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
 ) -> FreeRunChartState:
     """Build per-chart non-autoregressive caches and initial causal AR state."""
     n = chart.n_steps
@@ -95,6 +97,8 @@ def prepare_freerun_chart_state(
             chart, np.arange(n, dtype=np.int64), int(ds.ddcl_audio_steps)
         )
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
+    s1_rc_strength = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
+    s1_rc_gate = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     eff_nk = (
         bool(note_kind_rate_control)
         if apply_note_kind is None
@@ -133,6 +137,9 @@ def prepare_freerun_chart_state(
                 chart.difficulty,
                 crossover_deadband=cd_val,
                 apply_note_kind=eff_nk,
+                s1_hold_start_probs=chart.s1_hold_start_probs,
+                s1_hold_rate_control=s1_rc_strength,
+                s1_hold_rc_gate=s1_rc_gate,
             )
             if (eff_nk or cd_val > 0.0)
             else None
@@ -285,6 +292,13 @@ def commit_freerun_step_choices(
                 step_beat=float(st.chart.beats[t_idx]),
                 step_time_sec=float(st.chart.times_sec[t_idx]),
                 legal_mask=rc_legal,
+                s1_hold_prob=(
+                    sampling.get_s1_hold_prob_at_step(
+                        st.chart.s1_hold_start_probs, t_idx
+                    )
+                    if st.rate_ctrl.s1_hold_rc_gate > 0.0
+                    else None
+                ),
             )
         code = sampling.finalize_step_choice(
             step_logits,

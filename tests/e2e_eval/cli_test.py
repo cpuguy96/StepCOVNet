@@ -65,6 +65,8 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
     assert parsed.selection_crossover_penalty == 0.0
     assert parsed.selection_crossover_deadband == 0.0
     assert parsed.selection_rate_control_bands == "v4"
+    assert parsed.selection_s1_hold_rate_control == pytest.approx(0.0)
+    assert parsed.selection_s1_hold_rc_gate == pytest.approx(0.0)
     assert parsed.selection_s1_hold_prior_per_diff is False
     assert parsed.selection_s1_slot_prob_gate == pytest.approx(0.0)
     assert parsed.subslot_offset_scale == pytest.approx(0.0)
@@ -72,6 +74,24 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
     with pytest.raises(SystemExit):
         eval_e2e_charts.main(
             ["--training_index_paths", "dummy.json", "--subslot_offset_scale", "-0.5"]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--selection_s1_hold_rate_control",
+                "1.5",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--selection_s1_hold_rc_gate",
+                "-0.1",
+            ]
         )
 
     fp_zero = eval_e2e_charts._compute_onset_fingerprint(
@@ -336,12 +356,20 @@ def test_eval_e2e_charts_cli_slot_prob_gate_plumbing() -> None:
                     "--selection_s1_hold_prior_per_diff",
                     "--selection_rate_control_bands",
                     "cp0",
+                    "--selection_s1_hold_rate_control",
+                    "0.75",
+                    "--selection_s1_hold_rc_gate",
+                    "0.05",
                     "--device",
                     "cpu",
                 ]
             )
             assert rc == 0
         assert captured_kw["selection_rate_control_bands"] == "cp0"
+        assert float(captured_kw["selection_s1_hold_rate_control"]) == pytest.approx(
+            0.75
+        )
+        assert float(captured_kw["selection_s1_hold_rc_gate"]) == pytest.approx(0.05)
         assert captured_kw["selection_s1_hold_prior_per_diff"] is True
         assert float(captured_kw["selection_s1_slot_prob_gate"]) == pytest.approx(0.78)
         assert "s1_slot_probs" in captured_kw

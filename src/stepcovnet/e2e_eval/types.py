@@ -137,6 +137,12 @@ class E2eDecodingConfig:
             ``selection_s1_slot_prob_gate``.
         selection_rate_control_bands: Rate-control band preset (``"v4"`` default
             or ``"cp0"`` reverted).
+        selection_s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
+            ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_start_probs)``
+            (``0.0`` disables).
+        selection_s1_hold_rc_gate: Minimum per-step Stage-1 hold probability
+            required for positive ``NoteKindRateController`` hold boosts
+            (``0.0`` disables).
         selection_precision: Stage-2 inference autocast precision (``"auto"``,
             ``"fp16"``, ``"bf16"``, or ``None`` for fp32).
         compile_selection_step: Enable compiled stepping during Stage-2 decoding.
@@ -186,6 +192,8 @@ class E2eDecodingConfig:
     selection_s1_slot_prob_gate: float = 0.0
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH
     selection_rate_control_bands: str = "v4"
+    selection_s1_hold_rate_control: float = 0.0
+    selection_s1_hold_rc_gate: float = 0.0
     selection_precision: str | None = "auto"
     compile_selection_step: bool | None = None
     compile_step_inductor: bool | None = None

@@ -108,11 +108,15 @@ class RunnerTest(unittest.TestCase):
                 selection_hold_bias=0.0,
                 selection_crossover_penalty=1.0,
                 selection_crossover_deadband=0.0,
+                selection_s1_hold_rate_control=0.0,
+                selection_s1_hold_rc_gate=0.0,
             ),
             types.E2eDecodingConfig(
                 selection_hold_bias=0.5,
                 selection_crossover_penalty=-0.5,
                 selection_crossover_deadband=1.25,
+                selection_s1_hold_rate_control=0.75,
+                selection_s1_hold_rc_gate=0.05,
             ),
         ]
 
@@ -121,8 +125,12 @@ class RunnerTest(unittest.TestCase):
             assert ovrs is not None and len(ovrs) == len(chart_specs)
             assert ovrs[0]["crossover_penalty"] == 1.0
             assert ovrs[0]["crossover_deadband"] == 0.0
+            assert ovrs[0]["s1_hold_rate_control"] == 0.0
+            assert ovrs[0]["s1_hold_rc_gate"] == 0.0
             assert ovrs[1]["crossover_penalty"] == -0.5
             assert ovrs[1]["crossover_deadband"] == 1.25
+            assert ovrs[1]["s1_hold_rate_control"] == 0.75
+            assert ovrs[1]["s1_hold_rc_gate"] == 0.05
             out = []
             for spec, ov in zip(chart_specs, ovrs, strict=True):
                 code_val = 2 if float(ov["hold_start_bias"]) > 0.0 else 1

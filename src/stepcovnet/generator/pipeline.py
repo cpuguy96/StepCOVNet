@@ -67,6 +67,8 @@ def predict_notes_for_onsets(
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
+    selection_s1_hold_rate_control: float = 0.0,
+    selection_s1_hold_rc_gate: float = 0.0,
     selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -107,6 +109,8 @@ def predict_notes_for_onsets(
             s1_slot_prob_gate=selection_s1_slot_prob_gate,
             s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
             rate_control_bands=selection_rate_control_bands,
+            s1_hold_rate_control=selection_s1_hold_rate_control,
+            s1_hold_rc_gate=selection_s1_hold_rc_gate,
             note_kind_temperature=selection_note_kind_temperature,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
@@ -146,6 +150,8 @@ def predict_notes_for_onsets(
         s1_slot_prob_gate=selection_s1_slot_prob_gate,
         s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
         rate_control_bands=selection_rate_control_bands,
+        s1_hold_rate_control=selection_s1_hold_rate_control,
+        s1_hold_rc_gate=selection_s1_hold_rc_gate,
         note_kind_temperature=selection_note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
@@ -196,6 +202,8 @@ def generate_output_data(
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
+    selection_s1_hold_rate_control: float = 0.0,
+    selection_s1_hold_rc_gate: float = 0.0,
     selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -298,6 +306,10 @@ def generate_output_data(
     )
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     band_mode = sampling.validate_rate_control_bands(selection_rate_control_bands)
+    s1_rc_strength = sampling.validate_s1_hold_rate_control(
+        selection_s1_hold_rate_control
+    )
+    s1_rc_gate = sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
         selection_hold_lookahead,
         selection_mbr_beam,
@@ -350,9 +362,12 @@ def generate_output_data(
         hold_probs_by_diff: dict[str, np.ndarray] = {}
         slot_probs_by_diff: dict[str, np.ndarray] = {}
         pack_kw: dict[str, Any] = {}
-        if float(
-            selection_s1_hold_prior_alpha
-        ) != 0.0 and bt_mod.onset_model_supports_hold_probs(onset_model):
+        want_s1_holds = (
+            float(selection_s1_hold_prior_alpha) != 0.0
+            or s1_rc_strength > 0.0
+            or s1_rc_gate > 0.0
+        ) and bt_mod.onset_model_supports_hold_probs(onset_model)
+        if want_s1_holds:
             pack_kw["out_hold_probs"] = hold_probs_by_diff
         if float(selection_s1_slot_prob_gate) > 0.0:
             pack_kw["out_slot_probs"] = slot_probs_by_diff
@@ -459,6 +474,8 @@ def generate_output_data(
                         doublestep_penalty=selection_doublestep_penalty,
                         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                         s1_hold_prior_center=selection_s1_hold_prior_center,
+                        s1_hold_rate_control=s1_rc_strength,
+                        s1_hold_rc_gate=s1_rc_gate,
                         note_kind_rate_control=selection_rate_control,
                         note_kind_temperature=selection_note_kind_temperature,
                         meta_stacker=preloaded.sel_ens.meta_stacker,
@@ -524,6 +541,8 @@ def generate_output_data(
                             doublestep_penalty=selection_doublestep_penalty,
                             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                             s1_hold_prior_center=selection_s1_hold_prior_center,
+                            s1_hold_rate_control=s1_rc_strength,
+                            s1_hold_rc_gate=s1_rc_gate,
                             note_kind_rate_control=selection_rate_control,
                             note_kind_temperature=selection_note_kind_temperature,
                             precision=eff_precision,
@@ -561,6 +580,8 @@ def generate_output_data(
                                 doublestep_penalty=selection_doublestep_penalty,
                                 s1_hold_prior_alpha=eff_a,
                                 s1_hold_prior_center=eff_c,
+                                s1_hold_rate_control=s1_rc_strength,
+                                s1_hold_rc_gate=s1_rc_gate,
                                 note_kind_rate_control=selection_rate_control,
                                 note_kind_temperature=selection_note_kind_temperature,
                                 precision=eff_precision,
@@ -588,6 +609,8 @@ def generate_output_data(
                         doublestep_penalty=selection_doublestep_penalty,
                         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                         s1_hold_prior_center=selection_s1_hold_prior_center,
+                        s1_hold_rate_control=s1_rc_strength,
+                        s1_hold_rc_gate=s1_rc_gate,
                         note_kind_rate_control=selection_rate_control,
                         note_kind_temperature=selection_note_kind_temperature,
                         precision=eff_precision,
@@ -618,9 +641,12 @@ def generate_output_data(
     single_hold_probs: dict[str, np.ndarray] = {}
     single_slot_probs: dict[str, np.ndarray] = {}
     single_kw: dict[str, Any] = {}
-    if float(
-        selection_s1_hold_prior_alpha
-    ) != 0.0 and bt_mod.onset_model_supports_hold_probs(onset_model):
+    want_s1_holds_single = (
+        float(selection_s1_hold_prior_alpha) != 0.0
+        or s1_rc_strength > 0.0
+        or s1_rc_gate > 0.0
+    ) and bt_mod.onset_model_supports_hold_probs(onset_model)
+    if want_s1_holds_single:
         single_kw["out_hold_probs"] = single_hold_probs
     if float(selection_s1_slot_prob_gate) > 0.0:
         single_kw["out_slot_probs"] = single_slot_probs
@@ -684,6 +710,8 @@ def generate_output_data(
         selection_s1_slot_prob_gate=selection_s1_slot_prob_gate,
         selection_s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
         selection_rate_control_bands=selection_rate_control_bands,
+        selection_s1_hold_rate_control=s1_rc_strength,
+        selection_s1_hold_rc_gate=s1_rc_gate,
         selection_note_kind_temperature=selection_note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,

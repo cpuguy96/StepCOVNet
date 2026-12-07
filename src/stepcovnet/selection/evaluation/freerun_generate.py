@@ -42,6 +42,8 @@ def generate_charts_autoregressive_batched(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
     seeds: Sequence[int] | None = None,
     seed: int = 42,
     precision: str | None = None,
@@ -80,7 +82,13 @@ def generate_charts_autoregressive_batched(
             (``0.0`` disables).
         doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps (``<= 0`` disables).
-        seed: Base sampling RNG seed (per-chart seed ``seed + orig_idx``).
+        s1_hold_prior_alpha: Additive prior scaling for Stage-1 hold-start probs.
+        s1_hold_prior_center: Centering threshold for Stage-1 hold-start prior.
+        s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
+            ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_probs)``.
+        s1_hold_rc_gate: Minimum per-step Stage-1 hold probability required for
+            positive rate-control hold boosts (``0.0`` disables gating).
+        seeds: Optional per-chart sampling RNG seeds (defaults to ``seed + orig_idx``).
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
         freerun_cache_mode: Incremental caching mode (``"auto"``, ``"exact"``,
@@ -96,6 +104,8 @@ def generate_charts_autoregressive_batched(
     """
     cache_mode = sampling.validate_freerun_cache_mode(freerun_cache_mode)
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
+    s1_rc_strength = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
+    s1_rc_gate = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     apply_nk = bool(note_kind_rate_control and not greedy)
     model.eval()
     ds = experiment.dataset
@@ -151,6 +161,8 @@ def generate_charts_autoregressive_batched(
                     note_kind_rate_control=apply_nk,
                     crossover_deadband=cd_val,
                     apply_note_kind=apply_nk,
+                    s1_hold_rate_control=s1_rc_strength,
+                    s1_hold_rc_gate=s1_rc_gate,
                 )
             )
 
@@ -242,6 +254,8 @@ def generate_chart_autoregressive(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
@@ -277,6 +291,12 @@ def generate_chart_autoregressive(
             (``0.0`` disables).
         doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps (``<= 0`` disables).
+        s1_hold_prior_alpha: Additive prior scaling for Stage-1 hold-start probs.
+        s1_hold_prior_center: Centering threshold for Stage-1 hold-start prior.
+        s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
+            ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_probs)``.
+        s1_hold_rc_gate: Minimum per-step Stage-1 hold probability required for
+            positive rate-control hold boosts (``0.0`` disables gating).
         seed: Sampling RNG seed.
         precision: Optional inference precision (``"fp32"``, ``"bf16"``,
             ``"fp16"``, ``"auto"``).
@@ -313,6 +333,8 @@ def generate_chart_autoregressive(
         doublestep_penalty=doublestep_penalty,
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
+        s1_hold_rate_control=s1_hold_rate_control,
+        s1_hold_rc_gate=s1_hold_rc_gate,
         seed=seed,
         precision=precision,
         freerun_cache_mode=freerun_cache_mode,

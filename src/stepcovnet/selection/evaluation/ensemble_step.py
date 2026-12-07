@@ -421,6 +421,11 @@ def sample_step_and_advance_state(
                     precomputed_crossed_mask=crossed_full_np[b]
                     if rc.crossover_deadband > 0.0
                     else None,
+                    s1_hold_prob=(
+                        sampling.get_s1_hold_prob_at_step(ch.s1_hold_start_probs, t)
+                        if rc.s1_hold_rc_gate > 0.0
+                        else None
+                    ),
                 )
             rd = row_decoding[b] if row_decoding is not None else None
             row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy

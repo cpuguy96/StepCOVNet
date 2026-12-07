@@ -114,7 +114,11 @@ def resolve_song_onsets_for_mode(
     """Resolve Stage-1 onsets (and optional hold probs) for all charts of ``song``."""
     want_holds = (
         out_hold_probs is not None
-        and float(decoding.selection_s1_hold_prior_alpha) != 0.0
+        and (
+            float(decoding.selection_s1_hold_prior_alpha) != 0.0
+            or float(decoding.selection_s1_hold_rate_control) > 0.0
+            or float(decoding.selection_s1_hold_rc_gate) > 0.0
+        )
         and beat_tracking.onset_model_supports_hold_probs(onset_model)
     )
     if mode == types.MODE_ORACLE_ONSETS:

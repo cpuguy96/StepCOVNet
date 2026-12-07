@@ -44,9 +44,13 @@ def _align_and_calibrate_s1_handoff(
     s1_slot_prob_gate_width: float,
     note_kind_temperature: float,
     rate_control_bands: str,
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, float, float, str]:
     """Validate decoding knobs and align Stage-1 hold/slot priors with sorted onsets."""
     sampling.validate_note_kind_temperature(note_kind_temperature)
+    sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
+    sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     band_mode = sampling.validate_rate_control_bands(rate_control_bands)
     raw_onsets = np.asarray(onsets, dtype=np.float64).reshape(-1)
     order = np.argsort(raw_onsets, kind="mergesort")
@@ -116,6 +120,8 @@ def predict_selection_arrow_codes_for_onsets(
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -148,6 +154,8 @@ def predict_selection_arrow_codes_for_onsets(
             s1_slot_prob_gate_width=s1_slot_prob_gate_width,
             note_kind_temperature=note_kind_temperature,
             rate_control_bands=rate_control_bands,
+            s1_hold_rate_control=s1_hold_rate_control,
+            s1_hold_rc_gate=s1_hold_rc_gate,
         )
     )
     chart = selection_audio.build_selection_chart_for_onsets(
@@ -186,6 +194,8 @@ def predict_selection_arrow_codes_for_onsets(
                 doublestep_penalty=doublestep_penalty,
                 s1_hold_prior_alpha=eff_alpha,
                 s1_hold_prior_center=eff_center,
+                s1_hold_rate_control=s1_hold_rate_control,
+                s1_hold_rc_gate=s1_hold_rc_gate,
                 note_kind_rate_control=note_kind_rate_control,
                 note_kind_temperature=note_kind_temperature,
                 precision=eff_precision,
@@ -214,6 +224,8 @@ def predict_selection_arrow_codes_for_onsets(
                 doublestep_penalty=doublestep_penalty,
                 s1_hold_prior_alpha=eff_alpha,
                 s1_hold_prior_center=eff_center,
+                s1_hold_rate_control=s1_hold_rate_control,
+                s1_hold_rc_gate=s1_hold_rc_gate,
                 note_kind_rate_control=note_kind_rate_control,
                 note_kind_temperature=note_kind_temperature,
                 precision=eff_precision,
@@ -253,6 +265,8 @@ def predict_selection_arrows_for_onsets(
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -327,6 +341,8 @@ def predict_selection_arrows_for_onsets(
         s1_slot_prob_gate=s1_slot_prob_gate,
         s1_slot_prob_gate_width=s1_slot_prob_gate_width,
         rate_control_bands=rate_control_bands,
+        s1_hold_rate_control=s1_hold_rate_control,
+        s1_hold_rc_gate=s1_hold_rc_gate,
         note_kind_temperature=note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
@@ -368,6 +384,8 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -399,6 +417,8 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             s1_slot_prob_gate_width=s1_slot_prob_gate_width,
             note_kind_temperature=note_kind_temperature,
             rate_control_bands=rate_control_bands,
+            s1_hold_rate_control=s1_hold_rate_control,
+            s1_hold_rc_gate=s1_hold_rc_gate,
         )
     )
     charts = []
@@ -442,6 +462,8 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=eff_alpha,
             s1_hold_prior_center=eff_center,
+            s1_hold_rate_control=s1_hold_rate_control,
+            s1_hold_rc_gate=s1_hold_rc_gate,
             note_kind_rate_control=note_kind_rate_control,
             note_kind_temperature=note_kind_temperature,
             meta_stacker=ensemble.meta_stacker,
@@ -486,6 +508,8 @@ def predict_selection_ensemble_arrows_for_onsets(
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
@@ -524,6 +548,8 @@ def predict_selection_ensemble_arrows_for_onsets(
         s1_slot_prob_gate=s1_slot_prob_gate,
         s1_slot_prob_gate_width=s1_slot_prob_gate_width,
         rate_control_bands=rate_control_bands,
+        s1_hold_rate_control=s1_hold_rate_control,
+        s1_hold_rc_gate=s1_hold_rc_gate,
         note_kind_temperature=note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,

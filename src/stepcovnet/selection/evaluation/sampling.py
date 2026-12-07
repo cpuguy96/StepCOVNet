@@ -809,6 +809,73 @@ def apply_doublestep_penalty(
     return out
 
 
+def validate_s1_hold_rate_control(strength: float) -> float:
+    """Validate Stage-1 hold-guided rate control blend strength in ``[0.0, 1.0]``."""
+    s = float(strength)
+    if not math.isfinite(s) or not (0.0 <= s <= 1.0):
+        raise ValueError(
+            f"s1_hold_rate_control must be finite and in [0.0, 1.0], got {strength!r}"
+        )
+    return s
+
+
+def validate_s1_hold_rc_gate(gate: float) -> float:
+    """Validate Stage-1 hold-prob step gate for rate-control boosts in ``[0.0, 1.0]``."""
+    g = float(gate)
+    if not math.isfinite(g) or not (0.0 <= g <= 1.0):
+        raise ValueError(
+            f"s1_hold_rc_gate must be finite and in [0.0, 1.0], got {gate!r}"
+        )
+    return g
+
+
+def get_s1_hold_prob_at_step(
+    s1_hold_probs: np.ndarray | None,
+    t_idx: int,
+) -> float | None:
+    """Return scalar Stage-1 hold probability at ``t_idx``, or ``None`` if absent."""
+    if s1_hold_probs is None or t_idx < 0 or t_idx >= int(s1_hold_probs.shape[0]):
+        return None
+    return float(s1_hold_probs[t_idx])
+
+
+def resolve_s1_hold_rate_bands(
+    base_hold_min: float,
+    base_hold_max: float,
+    s1_hold_probs: np.ndarray | None,
+    *,
+    strength: float = 0.0,
+) -> tuple[float, float]:
+    """Blend chart-level Stage-1 ``mean(s1_hold_probs)`` into ``(hold_min, hold_max)``.
+
+    Args:
+        base_hold_min: Base difficulty hold-start rate lower bound.
+        base_hold_max: Base difficulty hold-start rate upper bound.
+        s1_hold_probs: Optional 1D Stage-1 hold-start probabilities for the chart.
+        strength: Blend weight in ``[0.0, 1.0]`` (``0.0`` returns base band).
+
+    Returns:
+        Effective ``(hold_min, hold_max)`` tuple.
+    """
+    s = validate_s1_hold_rate_control(strength)
+    base_lo = float(base_hold_min)
+    base_hi = float(base_hold_max)
+    if s == 0.0 or s1_hold_probs is None:
+        return base_lo, base_hi
+    arr = np.asarray(s1_hold_probs, dtype=np.float64).reshape(-1)
+    finite = arr[np.isfinite(arr)]
+    if finite.size == 0:
+        return base_lo, base_hi
+    mean_hp = float(np.mean(np.clip(finite, 0.0, 1.0)))
+    target_lo = (
+        0.0 if base_lo <= 0.0 else float(np.clip(0.50 * (mean_hp - 0.02), 0.0, 0.50))
+    )
+    target_hi = float(np.clip(max(mean_hp + 0.02, target_lo + 0.02), target_lo, 0.65))
+    eff_lo = (1.0 - s) * base_lo + s * target_lo
+    eff_hi = max(eff_lo, (1.0 - s) * base_hi + s * target_hi)
+    return float(eff_lo), float(eff_hi)
+
+
 def resolve_pad_rate_control_spec(
     difficulty: str,
     *,
@@ -847,6 +914,7 @@ class NoteKindRateController:
     crossover_max: float = 1.0
     crossover_deadband: float = 0.0
     crossover_min_raw_prob: float = DEFAULT_CROSSOVER_MIN_RAW_PROB
+    s1_hold_rc_gate: float = 0.0
     apply_note_kind: bool = True
     steps: int = 0
     n_holds: int = 0
@@ -863,6 +931,7 @@ class NoteKindRateController:
     def __post_init__(self) -> None:
         self.crossover_deadband = validate_crossover_deadband(self.crossover_deadband)
         self.crossover_min_raw_prob = float(self.crossover_min_raw_prob)
+        self.s1_hold_rc_gate = validate_s1_hold_rc_gate(self.s1_hold_rc_gate)
 
     @classmethod
     def for_difficulty(
@@ -872,10 +941,19 @@ class NoteKindRateController:
         bands: str | None = None,
         crossover_deadband: float = 0.0,
         apply_note_kind: bool = True,
+        s1_hold_start_probs: np.ndarray | None = None,
+        s1_hold_rate_control: float = 0.0,
+        s1_hold_rc_gate: float = 0.0,
     ) -> NoteKindRateController:
         """Construct a controller configured for ``difficulty``."""
         (h_min, h_max), (j_min, j_max), tap_cap = resolve_pad_rate_control_spec(
             difficulty, bands=bands
+        )
+        h_min, h_max = resolve_s1_hold_rate_bands(
+            h_min,
+            h_max,
+            s1_hold_start_probs,
+            strength=s1_hold_rate_control,
         )
         c_min, c_max = resolve_pad_crossover_band(difficulty)
         return cls(
@@ -887,6 +965,7 @@ class NoteKindRateController:
             crossover_min=c_min,
             crossover_max=c_max,
             crossover_deadband=validate_crossover_deadband(crossover_deadband),
+            s1_hold_rc_gate=validate_s1_hold_rc_gate(s1_hold_rc_gate),
             apply_note_kind=bool(apply_note_kind),
         )
 
@@ -927,6 +1006,7 @@ class NoteKindRateController:
         step_time_sec: float | None = None,
         legal_mask: np.ndarray | None = None,
         precomputed_crossed_mask: np.ndarray | None = None,
+        s1_hold_prob: float | None = None,
     ) -> np.ndarray:
         """Apply deadband hold/jump/crossover adjustments and hold tap-cap pressure."""
         h_delta = 0.0
@@ -948,6 +1028,15 @@ class NoteKindRateController:
                 or float(delta_beat_next) < self.min_hold_gap_beats
             ):
                 h_delta = 0.0
+
+            if (
+                h_delta > 0.0
+                and self.s1_hold_rc_gate > 0.0
+                and s1_hold_prob is not None
+            ):
+                hp_f = float(s1_hold_prob)
+                if not math.isfinite(hp_f) or hp_f < self.s1_hold_rc_gate:
+                    h_delta = 0.0
 
             if h_delta > 0.0 or j_delta > 0.0:
                 raw_probs = _compute_raw_probs(logits)
@@ -1494,6 +1583,10 @@ __all__ = [
     "apply_crossover_penalty",
     "apply_doublestep_penalty",
     "resolve_pad_rate_control_spec",
+    "validate_s1_hold_rate_control",
+    "validate_s1_hold_rc_gate",
+    "get_s1_hold_prob_at_step",
+    "resolve_s1_hold_rate_bands",
     "NoteKindRateController",
     "VALID_MBR_MODES",
     "validate_hold_lookahead_options",

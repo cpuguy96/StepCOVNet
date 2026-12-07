@@ -54,4 +54,6 @@ class TypesTest(unittest.TestCase):
         self.assertEqual(cfg.selection_hold_bias, 0.0)
         self.assertEqual(cfg.selection_crossover_penalty, 0.0)
         self.assertEqual(cfg.selection_crossover_deadband, 0.0)
+        self.assertEqual(cfg.selection_s1_hold_rate_control, 0.0)
+        self.assertEqual(cfg.selection_s1_hold_rc_gate, 0.0)
         self.assertEqual(types.SCHEMA_VERSION, "e2e_eval_v1")

@@ -218,6 +218,11 @@ def score_chart_step_logprobs(
             precomputed_crossed_mask=precomputed_crossed_mask
             if rate_ctrl.crossover_deadband > 0.0
             else None,
+            s1_hold_prob=(
+                sampling.get_s1_hold_prob_at_step(chart.s1_hold_start_probs, t_idx)
+                if rate_ctrl.s1_hold_rc_gate > 0.0
+                else None
+            ),
         )
     eff_bias = float(hold_start_bias) + sampling.compute_s1_hold_prior_bias(
         chart.s1_hold_start_probs,
