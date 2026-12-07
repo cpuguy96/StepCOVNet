@@ -71,6 +71,9 @@ def main(argv: list[str] | None = None) -> int:
     dev_norm = str(args.device).strip().lower()
     if dev_norm in ("", "auto", "cuda") or dev_norm.startswith("cuda:"):
         wsl_gpu.guard_pytorch_gpu_job(__file__)
+    from stepcovnet import runtime as step_runtime  # noqa: PLC0415
+
+    step_runtime.configure_inductor_cache_env()
     experiment = config.ItgptExperimentConfig.from_json(args.config)
     if args.epochs is not None:
         experiment.run.epoch = args.epochs

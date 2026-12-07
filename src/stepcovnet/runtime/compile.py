@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
+import os
 import pathlib
+import tempfile
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -30,14 +33,100 @@ def get_system_ram_gib() -> float | None:
     return None
 
 
+def default_inductor_cache_dir() -> str:
+    """Return a writable host-local directory for TorchInductor compile caches."""
+    override = os.environ.get("STEPCOVNET_INDUCTOR_CACHE_DIR", "").strip()
+    if override:
+        return override
+    content_dir = pathlib.Path("/content")
+    if content_dir.is_dir() and os.access(content_dir, os.W_OK):
+        return "/content/torchinductor_cache"
+    return str(pathlib.Path(tempfile.gettempdir()) / "stepcovnet_torchinductor_cache")
+
+
+def configure_inductor_cache_env(cache_dir: str | None = None) -> str:
+    """Enable persistent TorchInductor FX/autograd caches when not disabled."""
+    os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+    os.environ.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+    current = os.environ.get("TORCHINDUCTOR_CACHE_DIR", "").strip()
+    if current:
+        return current
+    target = (cache_dir or "").strip() or default_inductor_cache_dir()
+    try:
+        pathlib.Path(target).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return ""
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = target
+    return target
+
+
+def eager_compile_scope(
+    *, enabled: bool = True
+) -> contextlib.AbstractContextManager[Any]:
+    """Context manager forcing eager execution for compiled submodules (e.g. eval)."""
+    if not enabled:
+        return contextlib.nullcontext()
+    compiler_mod = getattr(torch, "compiler", None)
+    set_stance = getattr(compiler_mod, "set_stance", None)
+    if callable(set_stance):
+        return cast(contextlib.AbstractContextManager[Any], set_stance("force_eager"))
+    return contextlib.nullcontext()
+
+
+def mark_dynamic_dims(
+    tensor: object,
+    dims: int | tuple[int, ...] | list[int],
+) -> None:
+    """Mark variable batch/sequence dims dynamic before entering compiled frames."""
+    if tensor is None or not isinstance(tensor, torch.Tensor):
+        return
+    if torch.compiler.is_compiling():
+        return
+    if getattr(tensor.device, "type", "") in ("xla", "tpu"):
+        return
+    dynamo_mod = getattr(torch, "_dynamo", None)
+    maybe_mark = getattr(dynamo_mod, "maybe_mark_dynamic", None)
+    if not callable(maybe_mark):
+        return
+    dim_list = (dims,) if isinstance(dims, int) else tuple(dims)
+    ndim = int(tensor.ndim)
+    for dim in dim_list:
+        dim_idx = dim if dim >= 0 else ndim + dim
+        if 0 <= dim_idx < ndim:
+            maybe_mark(tensor, dim_idx)
+
+
 def configure_inductor_for_host() -> int | None:
-    """Cap TorchInductor compile worker count on constrained-RAM hosts."""
+    """Enable Inductor graph caches and cap compile threads on low-RAM hosts."""
+    configure_inductor_cache_env()
+    try:
+        import torch._inductor.config as inductor_config  # noqa: PLC0415
+
+        if os.environ.get(
+            "TORCHINDUCTOR_FX_GRAPH_CACHE", "1"
+        ).strip() != "0" and hasattr(inductor_config, "fx_graph_cache"):
+            inductor_config.fx_graph_cache = True
+        if os.environ.get(
+            "TORCHINDUCTOR_AUTOGRAD_CACHE", "1"
+        ).strip() != "0" and hasattr(inductor_config, "autograd_cache"):
+            cast(Any, inductor_config).autograd_cache = True
+        # Inductor NCHW->NHWC layout optimization is meant to stay off on dynamic shapes,
+        # yet Conv1d+SDPA blocks can trigger _aot_stage2b_bw_compile stride checks that
+        # specialize symbolic sequence dims to constants and cause per-length recompiles.
+        if os.environ.get(
+            "TORCHINDUCTOR_LAYOUT_OPTIMIZATION", ""
+        ).strip() != "1" and hasattr(inductor_config, "layout_optimization"):
+            inductor_config.layout_optimization = False
+    except Exception:  # noqa: BLE001
+        inductor_config = None
+
     mem_gib = device_mod.resolve_facade_attr("get_system_ram_gib", get_system_ram_gib)()
     if mem_gib is None or mem_gib > 36.0:
         return None
     max_threads = 2 if mem_gib <= 20.0 else 4
     try:
-        import torch._inductor.config as inductor_config  # noqa: PLC0415
+        if inductor_config is None:
+            import torch._inductor.config as inductor_config  # noqa: PLC0415
 
         current = int(getattr(inductor_config, "compile_threads", max_threads))
         if current > max_threads:

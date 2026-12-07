@@ -209,11 +209,15 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         m_1 = beat_mask.to(dtype=hidden.dtype).unsqueeze(-1)
 
         h24 = hidden.reshape(batch_size, n_beats * n_f, self.d_sub24)
+        common.mark_dynamic_dims(h24, (0, 1))
+        common.mark_dynamic_dims(m_24, (0, 1))
         for blk in self.enc24_blocks:
             h24 = blk(h24, m_24)
         skip24 = h24
 
         h6 = self.down24_to_6((h24 * m_24).transpose(1, 2)).transpose(1, 2) * m_6
+        common.mark_dynamic_dims(h6, (0, 1))
+        common.mark_dynamic_dims(m_6, (0, 1))
         for blk in self.enc6_blocks:
             h6 = blk(h6, m_6)
         skip6 = h6
@@ -255,6 +259,8 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         batch_size, n_beats = beat_mask.shape
         d6 = self.up1_to_6((global_h * m_1).transpose(1, 2)).transpose(1, 2) * m_6
         d6 = self.fuse6(torch.cat([d6, skip6], dim=-1)) * m_6
+        common.mark_dynamic_dims(d6, (0, 1))
+        common.mark_dynamic_dims(m_6, (0, 1))
         d6 = self.dec6_block(d6, m_6)
 
         d24 = self.up6_to_24((d6 * m_6).transpose(1, 2)).transpose(1, 2) * m_24
@@ -275,6 +281,8 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
                 + self.transient_skip_proj(t_flat)
             ) * m_24
         d24 = self.dec24_film(d24, joint_cond, mask=m_24)
+        common.mark_dynamic_dims(d24, (0, 1))
+        common.mark_dynamic_dims(m_24, (0, 1))
         d24 = self.dec24_block(d24, m_24)
         d24 = self.dec24_norm(d24) * m_24
 

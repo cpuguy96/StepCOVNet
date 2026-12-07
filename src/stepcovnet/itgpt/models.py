@@ -12,6 +12,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.encoders import (
@@ -412,6 +413,7 @@ class ItgptPlacementModel(nn.Module):
             )
             hidden = hidden + self.beat_act_proj(beat_act.to(hidden.dtype))
 
+        runtime.mark_dynamic_dims(hidden, 0)
         hidden = self.level1(hidden, batch_size=batch_size, n_beats=n_beats)
         hidden = self.level2(hidden, batch_size=batch_size, n_beats=n_beats)
         hidden = self.level3(hidden, batch_size=batch_size, n_beats=n_beats)
@@ -442,6 +444,7 @@ class ItgptPlacementModel(nn.Module):
         diff_tok = self.diff_proj(inputs["difficulty"]).to(global_h.dtype)
         bpm_tok = self.bpm_proj(inputs["bpm"]).to(global_h.dtype)
         global_h = torch.cat([diff_tok, bpm_tok, global_h], dim=1)
+        runtime.mark_dynamic_dims(global_h, (0, 1))
         for block in self.level6:
             global_h = block(global_h)
         global_h = global_h[:, 2:, :]

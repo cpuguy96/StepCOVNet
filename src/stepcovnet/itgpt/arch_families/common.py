@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet import _placement_common as pc
+from stepcovnet import runtime
 from stepcovnet.itgpt import (
     constants,
     transformer,
 )
 
 init_linear_or_conv = pc.init_xavier_uniform
+mark_dynamic_dims = runtime.mark_dynamic_dims
 
 
 ARCH_ITGPT_V2 = "itgpt_v2"
@@ -161,6 +165,14 @@ class DropPath(nn.Module):
         if not 0.0 <= float(drop_prob) < 1.0:
             raise ValueError(f"drop_prob must be in [0, 1), got {drop_prob}")
         self.drop_prob = float(drop_prob)
+        self._has_drop = bool(self.drop_prob > 0.0)
+        # Non-persistent tensor buffer prevents torch.compile from guarding and
+        # recompiling separate graphs for each per-layer stochastic depth rate.
+        self.register_buffer(
+            "_keep_prob",
+            torch.tensor(1.0 - self.drop_prob, dtype=torch.float32),
+            persistent=False,
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Apply stochastic depth scaling during training.
@@ -171,13 +183,15 @@ class DropPath(nn.Module):
         Returns:
             Scaled residual tensor of the same shape as ``x``.
         """
-        if not self.training or self.drop_prob == 0.0:
+        if not self.training or not self._has_drop:
             return x
-        keep_prob = 1.0 - self.drop_prob
+        keep_prob = cast(torch.Tensor, self._keep_prob).to(
+            device=x.device, dtype=torch.float32
+        )
         shape = (int(x.shape[0]),) + (1,) * (x.ndim - 1)
         random_tensor = (
             torch.rand(shape, dtype=torch.float32, device=x.device) < keep_prob
-        ).to(x.dtype) / keep_prob
+        ).to(x.dtype) / keep_prob.to(x.dtype)
         return x * random_tensor
 
 

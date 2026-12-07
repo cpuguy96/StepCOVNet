@@ -357,8 +357,18 @@ def log_epoch_diagnostics(
     peak_gpu_util_pct: float | None,
     peak_mem_util_pct: float | None,
     warned_flags: set[str],
+    steady_epoch: int | None = None,
 ) -> None:
     """Print per-epoch loss/timing line, steady GPU line, and any perf warnings."""
+    resolved_steady_ep = (
+        int(steady_epoch)
+        if steady_epoch is not None
+        else (
+            3
+            if (is_compiled and target_device.type == "cuda" and total_epochs >= 3)
+            else 2
+        )
+    )
     print(
         f"[ep {epoch_num:03d}/{total_epochs:03d}] "
         f"loss={mean_train_loss:.5f} val_loss={mean_val_loss:.5f}"
@@ -366,7 +376,7 @@ def log_epoch_diagnostics(
         f"({elapsed:.2f}s data={data_s:.2f}s gpu={gpu_s:.2f}s val={val_s:.2f}s)",
         flush=True,
     )
-    if epoch_num == 2:
+    if epoch_num in (2, resolved_steady_ep):
         print(
             runtime.format_steady_perf_line(
                 epoch_num=epoch_num,
@@ -388,8 +398,9 @@ def log_epoch_diagnostics(
         amp_dtype=amp_dtype,
         compiled=is_compiled,
         should_eval=True,
-        gpu_util_pct=peak_gpu_util_pct if epoch_num == 2 else None,
+        gpu_util_pct=peak_gpu_util_pct if epoch_num == resolved_steady_ep else None,
         warned_flags=warned_flags,
+        steady_epoch=resolved_steady_ep,
     ):
         print(perf_msg, flush=True)
 

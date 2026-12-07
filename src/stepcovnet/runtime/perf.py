@@ -233,6 +233,7 @@ def collect_epoch_perf_warnings(
     cuda_steady_gpu_threshold_s: float = 60.0,
     tpu_steady_gpu_threshold_s: float = 110.0,
     low_gpu_util_threshold_pct: float = 50.0,
+    steady_epoch: int = 2,
 ) -> list[str]:
     """Collect unified ``[PERF WARNING]`` messages for a completed epoch."""
     seen = warned_flags if warned_flags is not None else set()
@@ -246,12 +247,17 @@ def collect_epoch_perf_warnings(
             "increase prefetch or steps_per_chart)."
         )
 
+    steady_ep = max(2, int(steady_epoch))
     if (
         should_eval
         and float(val_s) > 0.0
         and "val_gt_gpu" not in seen
         and (
-            (int(epoch_num) >= 2 and float(gpu_s) > 0.0 and float(val_s) > float(gpu_s))
+            (
+                int(epoch_num) >= steady_ep
+                and float(gpu_s) > 0.0
+                and float(val_s) > float(gpu_s)
+            )
             or (int(epoch_num) == 1 and float(val_s) > 180.0)
         )
     ):
@@ -265,7 +271,7 @@ def collect_epoch_perf_warnings(
     ms_per_step = 1000.0 * float(gpu_s) / float(max(1, int(steps_per_epoch)))
     if (
         device.type == "cuda"
-        and int(epoch_num) >= 2
+        and int(epoch_num) >= steady_ep
         and float(gpu_s) > float(cuda_steady_gpu_threshold_s)
         and "cuda_steady_gpu" not in seen
     ):
@@ -281,7 +287,7 @@ def collect_epoch_perf_warnings(
         device_mod.resolve_facade_attr("is_tpu_device", device_mod.is_tpu_device)(
             device
         )
-        and int(epoch_num) >= 2
+        and int(epoch_num) >= steady_ep
         and float(gpu_s) > float(tpu_steady_gpu_threshold_s)
         and "tpu_remat" not in seen
     ):
@@ -292,7 +298,7 @@ def collect_epoch_perf_warnings(
         )
         seen.add("tpu_remat")
 
-    if device.type == "cuda" and int(epoch_num) == 2:
+    if device.type == "cuda" and int(epoch_num) == steady_ep:
         if amp_dtype is None and float(gpu_s) >= 5.0 and "cuda_fp32" not in seen:
             warnings.append(
                 f"[PERF WARNING] epoch 2: CUDA training running in fp32 without "

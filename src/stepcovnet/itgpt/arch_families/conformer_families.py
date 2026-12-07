@@ -209,6 +209,8 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         m_24 = common.expand_beat_mask(beat_mask, n_f).to(hidden.dtype)
         m_1 = beat_mask.to(dtype=hidden.dtype).unsqueeze(-1)
         h24 = hidden.reshape(batch_size, n_beats * n_f, self.d_model)
+        common.mark_dynamic_dims(h24, (0, 1))
+        common.mark_dynamic_dims(m_24, (0, 1))
         for blk in self.sub_frontend:
             h24 = blk(h24, m_24)
         h_sub24 = h24.reshape(batch_size, n_beats, n_f, self.d_model)
@@ -224,6 +226,9 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         )
 
         attn_mask = common.build_sdpa_mask(beat_mask)
+        common.mark_dynamic_dims(global_h, (0, 1))
+        common.mark_dynamic_dims(beat_mask, (0, 1))
+        common.mark_dynamic_dims(attn_mask, (0, 2, 3))
         for blk in self.blocks:
             global_h = blk(
                 global_h,

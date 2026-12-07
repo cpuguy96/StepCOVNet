@@ -314,6 +314,8 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
             hier_mask = beat_mask
             n_hier = n_beats
 
+        runtime.mark_dynamic_dims(hidden, 0)
+        runtime.mark_dynamic_dims(hier_mask, (0, 1))
         hidden = self.level1(
             hidden, batch_size=batch_size, n_beats=n_hier, beat_mask=hier_mask
         )
@@ -367,6 +369,9 @@ class ItgptPlacementV2(base_model.BaseStage1PlacementModel):
         )
         seq_mask = torch.cat([cond_valid, beat_mask], dim=1)
         seq_attn_mask = common.build_sdpa_mask(seq_mask)
+        runtime.mark_dynamic_dims(seq_h, (0, 1))
+        runtime.mark_dynamic_dims(seq_mask, (0, 1))
+        runtime.mark_dynamic_dims(seq_attn_mask, (0, 2, 3))
         for block in self.level6:
             seq_h = block(
                 seq_h,

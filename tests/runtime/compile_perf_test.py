@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import pathlib
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+import torch
+
+from stepcovnet import runtime
+from stepcovnet.runtime import compile as compile_mod
+from stepcovnet.runtime import perf as perf_mod
+from tools import audit_train_log_perf
+
+
+def test_configure_inductor_cache_env_sets_defaults_without_clobbering(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Enable FX/autograd caches and create cache dir when unset."""
+    monkeypatch.delenv("TORCHINDUCTOR_FX_GRAPH_CACHE", raising=False)
+    monkeypatch.delenv("TORCHINDUCTOR_AUTOGRAD_CACHE", raising=False)
+    monkeypatch.delenv("TORCHINDUCTOR_CACHE_DIR", raising=False)
+    target = tmp_path / "inductor_cache"
+
+    resolved = compile_mod.configure_inductor_cache_env(str(target))
+    assert resolved == str(target)
+    assert target.is_dir()
+    assert os_env("TORCHINDUCTOR_FX_GRAPH_CACHE") == "1"
+    assert os_env("TORCHINDUCTOR_AUTOGRAD_CACHE") == "1"
+    assert os_env("TORCHINDUCTOR_CACHE_DIR") == str(target)
+
+
+def test_configure_inductor_cache_env_respects_existing_overrides(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep caller-supplied Inductor cache env overrides untouched."""
+    existing = str(tmp_path / "custom_cache")
+    monkeypatch.setenv("TORCHINDUCTOR_FX_GRAPH_CACHE", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_AUTOGRAD_CACHE", "0")
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", existing)
+
+    resolved = compile_mod.configure_inductor_cache_env(str(tmp_path / "ignored"))
+    assert resolved == existing
+    assert os_env("TORCHINDUCTOR_FX_GRAPH_CACHE") == "0"
+    assert os_env("TORCHINDUCTOR_AUTOGRAD_CACHE") == "0"
+
+
+def os_env(name: str) -> str:
+    """Return environment variable value by name."""
+    import os  # noqa: PLC0415
+
+    return os.environ[name]
+
+
+def test_configure_inductor_for_host_sets_cache_and_disables_layout_opt(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Configure Inductor FX cache, autograd cache, and dynamic-safe layout opt."""
+    monkeypatch.delenv("TORCHINDUCTOR_FX_GRAPH_CACHE", raising=False)
+    monkeypatch.delenv("TORCHINDUCTOR_AUTOGRAD_CACHE", raising=False)
+    monkeypatch.delenv("TORCHINDUCTOR_LAYOUT_OPTIMIZATION", raising=False)
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "icache"))
+
+    fake_cfg = SimpleNamespace(
+        compile_threads=8,
+        fx_graph_cache=False,
+        autograd_cache=False,
+        layout_optimization=True,
+    )
+    import torch._inductor as torch_inductor  # noqa: PLC0415
+
+    with (
+        mock.patch.object(torch_inductor, "config", fake_cfg),
+        mock.patch.dict("sys.modules", {"torch._inductor.config": fake_cfg}),
+        mock.patch.object(runtime, "get_system_ram_gib", return_value=16.0),
+    ):
+        threads = compile_mod.configure_inductor_for_host()
+
+    assert threads == 2
+    assert fake_cfg.compile_threads == 2
+    assert fake_cfg.fx_graph_cache is True
+    assert fake_cfg.autograd_cache is True
+    assert fake_cfg.layout_optimization is False
+
+
+def test_eager_compile_scope_bypasses_and_restores_compiled_execution() -> None:
+    """Force eager execution inside eager_compile_scope and restore compile after."""
+    seen_compiling: list[bool] = []
+
+    @torch.compile(backend="eager")
+    def fn(x: torch.Tensor) -> torch.Tensor:
+        seen_compiling.append(bool(torch.compiler.is_compiling()))
+        return x + 1.0
+
+    try:
+        torch._dynamo.reset()
+        x = torch.ones(2, 4)
+        _ = fn(x)
+        with runtime.eager_compile_scope(enabled=True):
+            _ = fn(x)
+        _ = fn(x)
+        assert seen_compiling == [True, False, True]
+    finally:
+        torch._dynamo.reset()
+
+
+def test_mark_dynamic_dims_skips_compiling_and_tpu() -> None:
+    """Skip mark_dynamic_dims on None, compiling traces, and XLA/TPU tensors."""
+    t = torch.zeros(4, 16)
+    with mock.patch.object(torch._dynamo, "maybe_mark_dynamic") as mark_mock:
+        compile_mod.mark_dynamic_dims(None, (0, 1))
+        compile_mod.mark_dynamic_dims(t, (0, -1, 5))
+    assert [c.args for c in mark_mock.call_args_list] == [(t, 0), (t, 1)]
+
+    with (
+        mock.patch.object(torch.compiler, "is_compiling", return_value=True),
+        mock.patch.object(torch._dynamo, "maybe_mark_dynamic") as mark_mock,
+    ):
+        compile_mod.mark_dynamic_dims(t, (0, 1))
+    mark_mock.assert_not_called()
+
+    fake_tpu = mock.MagicMock(spec=torch.Tensor)
+    fake_tpu.device = SimpleNamespace(type="xla")
+    fake_tpu.ndim = 2
+    with mock.patch.object(torch._dynamo, "maybe_mark_dynamic") as mark_mock:
+        compile_mod.mark_dynamic_dims(fake_tpu, (0, 1))
+    mark_mock.assert_not_called()
+
+
+def test_collect_epoch_perf_warnings_respects_steady_epoch() -> None:
+    """Defer CUDA steady-state perf warnings to steady_epoch when requested."""
+    seen: set[str] = set()
+    cuda_dev = torch.device("cuda", 0)
+    ep2_msgs = perf_mod.collect_epoch_perf_warnings(
+        epoch_num=2,
+        device=cuda_dev,
+        data_s=1.0,
+        gpu_s=185.0,
+        val_s=28.0,
+        steps_per_epoch=200,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        gpu_util_pct=92.0,
+        warned_flags=seen,
+        steady_epoch=3,
+    )
+    assert ep2_msgs == []
+    assert seen == set()
+
+    ep3_msgs = perf_mod.collect_epoch_perf_warnings(
+        epoch_num=3,
+        device=cuda_dev,
+        data_s=1.0,
+        gpu_s=68.0,
+        val_s=9.0,
+        steps_per_epoch=200,
+        amp_dtype=torch.bfloat16,
+        compiled=True,
+        gpu_util_pct=92.0,
+        warned_flags=seen,
+        steady_epoch=3,
+    )
+    assert len(ep3_msgs) == 1
+    assert "epoch 3: CUDA steady-state GPU time 68.0s > 60.0s" in ep3_msgs[0]
+
+
+def test_audit_train_log_perf_exempts_ep2_cuda_compile_settle(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Pass strict audit when Ep 2 compiled CUDA settles to <=60s by Ep 3+."""
+    log_path = tmp_path / "train.log"
+    log_path.write_text(
+        "\n".join(
+            [
+                "[perf-meta] stage=itgpt_placement device=cuda amp=bf16 compile=true batch_size=4 steps_per_epoch=70 params=2000000",
+                "[ep 001/003] loss=0.30000 val_loss=0.25000 lr=1.00e-04 (590.00s data=2.00s gpu=585.00s val=3.00s)",
+                "[ep 002/003] loss=0.20000 val_loss=0.18000 val_slot_f1=0.7000 lr=2.00e-04 (196.00s data=1.00s gpu=185.00s val=10.00s)",
+                "[perf-steady] ep=2 gpu_s=185.00 steps=70 ms_per_step=2642.9 samples_per_s=1.5 gpu_util_pct=88 gpu_mem_pct=65",
+                "[ep 003/003] loss=0.16000 val_loss=0.15000 val_slot_f1=0.7500 lr=1.50e-04 (69.00s data=1.00s gpu=59.00s val=9.00s)",
+                "[perf-steady] ep=3 gpu_s=59.00 steps=70 ms_per_step=842.9 samples_per_s=4.7 gpu_util_pct=98 gpu_mem_pct=70",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    report = audit_train_log_perf.audit_train_log_perf(log_path)
+    assert report["status"] == "PASS"
+    assert report["reasons"] == []
+    assert report["median_steady_gpu_s"] == pytest.approx(59.0)

@@ -158,6 +158,9 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             hb, draft_probs, beat_mask, inputs["audio"]
         )
         attn_mask = common.build_sdpa_mask(beat_mask)
+        common.mark_dynamic_dims(global_h, (0, 1))
+        common.mark_dynamic_dims(beat_mask, (0, 1))
+        common.mark_dynamic_dims(attn_mask, (0, 2, 3))
         for blk in self.blocks:
             global_h = blk(
                 global_h,

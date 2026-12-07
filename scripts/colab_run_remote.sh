@@ -552,6 +552,11 @@ if os.environ.get("TPU_ACCELERATOR_TYPE", "").strip() or os.environ.get("PJRT_DE
     env.setdefault("XLA_PERSISTENT_CACHE_PATH", "/content/xla_cache")
     if os.environ.get("STEPCOVNET_TPU_DEFER_AND_FUSE", "").strip() == "1":
         env.setdefault("TORCH_TPU_DEFER_AND_FUSE", "1")
+else:
+    os.makedirs("/content/torchinductor_cache", exist_ok=True)
+    env.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+    env.setdefault("TORCHINDUCTOR_AUTOGRAD_CACHE", "1")
+    env.setdefault("TORCHINDUCTOR_CACHE_DIR", "/content/torchinductor_cache")
 
 log_path = run_dir / "train.log"
 rc = 1

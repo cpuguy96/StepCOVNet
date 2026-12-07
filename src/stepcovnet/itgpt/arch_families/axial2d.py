@@ -610,6 +610,8 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
 
         h24 = hidden.reshape(batch_size, n_beats * n_f, self.d_model)
         h24 = self.early_bpm_film(h24, bpm_cond, mask=m_24)
+        common.mark_dynamic_dims(h24, (0, 1))
+        common.mark_dynamic_dims(m_24, (0, 1))
         for blk in self.sub_frontend:
             h24 = blk(h24, m_24)
 
@@ -632,6 +634,10 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
 
         beat_attn_mask = common.build_sdpa_mask(beat_mask)
         win_attn_mask = self._build_window_attn_mask(beat_mask)
+        common.mark_dynamic_dims(h_2d, (0, 1))
+        common.mark_dynamic_dims(beat_mask, (0, 1))
+        common.mark_dynamic_dims(beat_attn_mask, (0, 2, 3))
+        common.mark_dynamic_dims(win_attn_mask, 0)
         for blk in self.blocks:
             h_2d = blk(
                 h_2d,

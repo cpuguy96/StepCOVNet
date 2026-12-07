@@ -37,8 +37,12 @@ try_tpu_compiled_adam_step = tpu.try_tpu_compiled_adam_step
 
 compile_for_device = compile_mod.compile_for_device
 compute_warmup_cosine_lr = compile_mod.compute_warmup_cosine_lr
+configure_inductor_cache_env = compile_mod.configure_inductor_cache_env
 configure_inductor_for_host = compile_mod.configure_inductor_for_host
+default_inductor_cache_dir = compile_mod.default_inductor_cache_dir
+eager_compile_scope = compile_mod.eager_compile_scope
 get_system_ram_gib = compile_mod.get_system_ram_gib
+mark_dynamic_dims = compile_mod.mark_dynamic_dims
 supports_fused_adam = compile_mod.supports_fused_adam
 to_cpu_state = compile_mod.to_cpu_state
 
@@ -86,8 +90,11 @@ __all__ = [
     "compile_tpu_callable",
     "compute_warmup_cosine_lr",
     "configure_cuda_performance",
+    "configure_inductor_cache_env",
     "configure_inductor_for_host",
     "create_summary_writer",
+    "default_inductor_cache_dir",
+    "eager_compile_scope",
     "ema_update_kernel",
     "facade",
     "format_amp_name",
@@ -100,6 +107,7 @@ __all__ = [
     "is_xla_available",
     "is_xla_device",
     "load_mono_audio_cached",
+    "mark_dynamic_dims",
     "mark_step",
     "optimizer_step",
     "prepare_model_for_tpu",

@@ -390,6 +390,10 @@ def train_placement(
 
     prefetch_iter: prefetch.ThreadedPrefetchIter | None = None
     perf_warned: set[str] = set()
+    steady_epoch = (
+        3 if (is_compiled and target_device.type == "cuda" and total_epochs >= 3) else 2
+    )
+    eager_eval_on_compiled = bool(is_compiled and not is_tpu)
     try:
         if train_workers == 0:
             prefetch_iter = prefetch_cls(train_iter, max_prefetch=2)
@@ -430,6 +434,7 @@ def train_placement(
                 clipnorm=clipnorm,
                 tpu_sync_every=tpu_sync_every,
                 global_step=global_step,
+                steady_epoch=steady_epoch,
             )
 
             stopped_early = False
@@ -438,7 +443,10 @@ def train_placement(
                 if ema is not None
                 else contextlib.nullcontext()
             )
-            with eval_ctx:
+            with (
+                eval_ctx,
+                runtime.eager_compile_scope(enabled=eager_eval_on_compiled),
+            ):
                 t_val0 = time.perf_counter()
                 mean_val_loss = eval_hooks.run_val_loss_pass(
                     raw_model=raw_model,
@@ -531,6 +539,7 @@ def train_placement(
                     peak_gpu_util_pct=peak_gpu_util_pct,
                     peak_mem_util_pct=peak_mem_util_pct,
                     warned_flags=perf_warned,
+                    steady_epoch=steady_epoch,
                 )
 
             if backup_every > 0 and (epoch_num % backup_every == 0 or stopped_early):
@@ -580,20 +589,21 @@ def train_placement(
     save_ckpt_fn(raw_model, save_path, extra=save_extra)
     print(f"saved {save_path}", flush=True)
 
-    eval_hooks.evaluate_final_checkpoints(
-        raw_model=raw_model,
-        eval_model=callables.eval_model,
-        val_charts=val_charts,
-        experiment=experiment,
-        output_dir=output_dir,
-        best_path=best_path,
-        best_slot_f1_path=best_slot_f1_path,
-        target_device=target_device,
-        is_tpu=is_tpu,
-        amp_dtype=amp_dtype,
-        val_eval_batch_size=val_eval_batch_size,
-        tpu_pad_buckets=tpu_pad_buckets,
-    )
+    with runtime.eager_compile_scope(enabled=eager_eval_on_compiled):
+        eval_hooks.evaluate_final_checkpoints(
+            raw_model=raw_model,
+            eval_model=callables.eval_model,
+            val_charts=val_charts,
+            experiment=experiment,
+            output_dir=output_dir,
+            best_path=best_path,
+            best_slot_f1_path=best_slot_f1_path,
+            target_device=target_device,
+            is_tpu=is_tpu,
+            amp_dtype=amp_dtype,
+            val_eval_batch_size=val_eval_batch_size,
+            tpu_pad_buckets=tpu_pad_buckets,
+        )
     return raw_model
 
 

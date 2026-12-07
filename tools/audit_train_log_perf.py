@@ -359,13 +359,26 @@ def audit_train_log_perf(
             f"data>{int(round(float(data_ratio_threshold) * 100))}%(ep={ep_str})"
         )
 
-    med_gpu_s = float(statistics.median(steady_gpu)) if steady_gpu else 0.0
-    med_val_s = float(statistics.median(steady_val)) if steady_val else 0.0
     is_tpu_log = (meta_device in ("tpu", "xla")) or ("TPU steady-state" in text)
     eff_steady_gpu_threshold_s = float(
         tpu_steady_gpu_threshold_s if is_tpu_log else steady_gpu_threshold_s
     )
-    if steady_gpu and med_gpu_s > eff_steady_gpu_threshold_s:
+    steady_gpu_values = steady_gpu
+    if (
+        meta_compile == "true"
+        and meta_device == "cuda"
+        and len(steady) >= 2
+        and steady[0][0] == 2
+        and steady_gpu[0] > eff_steady_gpu_threshold_s
+        and float(statistics.median(steady_gpu[1:])) <= eff_steady_gpu_threshold_s
+    ):
+        # Ep 2 can absorb final shape/autotune compile settle when Ep 3+ settles cleanly.
+        steady_gpu_values = steady_gpu[1:]
+    med_gpu_s = (
+        float(statistics.median(steady_gpu_values)) if steady_gpu_values else 0.0
+    )
+    med_val_s = float(statistics.median(steady_val)) if steady_val else 0.0
+    if steady_gpu_values and med_gpu_s > eff_steady_gpu_threshold_s:
         reasons.append(
             f"steady_gpu>{int(round(eff_steady_gpu_threshold_s))}s({med_gpu_s:.1f}s)"
         )

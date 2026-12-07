@@ -247,6 +247,7 @@ def run_train_epoch(
     clipnorm: float,
     tpu_sync_every: int,
     global_step: int,
+    steady_epoch: int = 2,
 ) -> tuple[float, int, float, float, float | None, float | None]:
     """Execute one training epoch and return mean loss, updated step, and timings."""
     lr_for_step_fn = common.resolve_facade_hook(
@@ -277,7 +278,8 @@ def run_train_epoch(
     counters = TrainEpochCounters(global_step=global_step)
     t_wait0 = time.perf_counter()
 
-    with runtime.GpuUtilSampler(target_device, enabled=(epoch_num == 2)) as gpu_sampler:
+    sample_gpu_util = epoch_num in (2, int(steady_epoch))
+    with runtime.GpuUtilSampler(target_device, enabled=sample_gpu_util) as gpu_sampler:
         for step_in_epoch in range(steps_per_epoch):
             raw_batch = next(train_iter)
             counters.data_s += time.perf_counter() - t_wait0
@@ -332,6 +334,20 @@ def run_train_epoch(
                 if raw_subslot_offsets is not None
                 else None
             )
+            if not is_tpu:
+                for key in (
+                    "audio",
+                    "mask",
+                    "beat_mask",
+                    "transient",
+                    "beat_this_act",
+                    "song_progress",
+                ):
+                    if key in inputs:
+                        runtime.mark_dynamic_dims(inputs[key], (0, 1))
+                runtime.mark_dynamic_dims(slots, (0, 1))
+                runtime.mark_dynamic_dims(mask, (0, 1))
+                runtime.mark_dynamic_dims(hold_slots, (0, 1))
 
             loss = compute_batch_loss(
                 inputs=inputs,
