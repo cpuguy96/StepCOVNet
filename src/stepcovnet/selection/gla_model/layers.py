@@ -185,9 +185,36 @@ class K4EquivariantLinear(nn.Module):
             and self._eval_cache_key == self._eval_param_key(x.dtype)
         ):
             w_t, bias_flat = self._eval_cache_val
-        else:
+            out = nn_func.linear(x_flat, w_t, bias_flat)
+        elif (
+            not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+        ):
             w_t, bias_flat = self._resolve_linear_params(x.dtype)
-        out = nn_func.linear(x_flat, w_t, bias_flat)
+            out = nn_func.linear(x_flat, w_t, bias_flat)
+        else:
+            # Build equivariant block matrix via unbind + cat (no gather/scatter_add
+            # or .t().contiguous() overhead in compiled/XLA backward).
+            w0, w1, w2, w3 = self.weight.to(x.dtype).unbind(0)
+            w_mat = torch.cat(
+                (
+                    torch.cat((w0, w1, w2, w3), dim=1),
+                    torch.cat((w1, w0, w3, w2), dim=1),
+                    torch.cat((w2, w3, w0, w1), dim=1),
+                    torch.cat((w3, w2, w1, w0), dim=1),
+                ),
+                dim=0,
+            )
+            out = torch.matmul(x_flat, w_mat)
+            if self.bias is not None:
+                bias_flat = (
+                    self.bias.unsqueeze(0)
+                    .expand(4, self.out_channels)
+                    .reshape(-1)
+                    .to(x.dtype)
+                )
+                out = out + bias_flat
         return out.reshape(*orig_shape, 4, self.out_channels)
 
 

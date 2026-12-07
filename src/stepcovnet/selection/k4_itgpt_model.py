@@ -16,6 +16,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import runtime
 from stepcovnet.selection import (
     constants,
     gla_model,
@@ -373,23 +374,32 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
             else None
         )
         shared_self_mask: torch.Tensor | None = None
-        if valid_mask is not None and seq_len > 0 and ref_self_block is not None:
-            pos = torch.arange(seq_len, device=h.device)
-            keep = (pos[:, None] >= pos[None, :]).view(1, 1, seq_len, seq_len)
-            vm = valid_mask.to(torch.bool)
-            diag = torch.eye(seq_len, device=h.device, dtype=torch.bool).view(
-                1, 1, seq_len, seq_len
-            )
-            base_mask = (keep & vm.view(b, 1, 1, seq_len)) | (
-                diag & (~vm.view(b, 1, seq_len, 1))
-            )
-            shared_self_mask = (
-                base_mask.unsqueeze(1)
-                .expand(b, 4, 1, seq_len, seq_len)
-                .reshape(b * 4, 1, seq_len, seq_len)
-            )
+        shared_self_mask_is_invalid = False
+        if seq_len > 0 and ref_self_block is not None:
+            on_tpu = runtime.is_tpu_device(h.device)
+            if valid_mask is not None:
+                pos = torch.arange(seq_len, device=h.device)
+                keep = (pos[:, None] >= pos[None, :]).view(1, 1, seq_len, seq_len)
+                vm = valid_mask.to(torch.bool)
+                diag = torch.eye(seq_len, device=h.device, dtype=torch.bool).view(
+                    1, 1, seq_len, seq_len
+                )
+                base_mask = (keep & vm.view(b, 1, 1, seq_len)) | (
+                    diag & (~vm.view(b, 1, seq_len, 1))
+                )
+                if on_tpu:
+                    shared_self_mask = ~base_mask
+                    shared_self_mask_is_invalid = True
+                else:
+                    shared_self_mask = base_mask
+            elif on_tpu:
+                pos = torch.arange(seq_len, device=h.device)
+                shared_self_mask = (pos[:, None] < pos[None, :]).view(
+                    1, 1, seq_len, seq_len
+                )
+                shared_self_mask_is_invalid = True
 
-        pre_cond = step_aux_emb.to(h.dtype)
+        pre_cond = step_aux_emb
         for block in self.pre_cross_layers:
             h = block(
                 h,
@@ -397,6 +407,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
                 valid_mask=valid_mask,
                 rope_cos_sin=rope_cos_sin,
                 self_attn_mask=shared_self_mask,
+                self_attn_mask_is_invalid=shared_self_mask_is_invalid,
             )
 
         post_cond = pre_cond if self.use_factored_step_input else None
@@ -407,8 +418,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
             if self.cross_audio_proj is not None and len(self.cross_layers) > 0:
                 if rdrop_dedup_audio and b > 1 and b % 2 == 0:
                     half = b // 2
-                    audio_kv_half = self.cross_audio_proj(audio_ctx[:half].to(h.dtype))
-                    audio_kv = torch.cat((audio_kv_half, audio_kv_half), dim=0)
+                    audio_kv = self.cross_audio_proj(audio_ctx[:half].to(h.dtype))
                 else:
                     audio_kv = self.cross_audio_proj(audio_ctx.to(h.dtype))
                 mem_mask: torch.Tensor | None = None
@@ -445,6 +455,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
                         valid_mask=valid_mask,
                         rope_cos_sin=rope_cos_sin,
                         self_attn_mask=shared_self_mask,
+                        self_attn_mask_is_invalid=shared_self_mask_is_invalid,
                     )
 
         for block in self.post_cross_layers:
@@ -454,6 +465,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
                 valid_mask=valid_mask,
                 rope_cos_sin=rope_cos_sin,
                 self_attn_mask=shared_self_mask,
+                self_attn_mask_is_invalid=shared_self_mask_is_invalid,
             )
 
         bi_delta, b_ctx_mem = self._compute_biaudio_fusion(

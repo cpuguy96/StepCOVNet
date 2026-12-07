@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.selection import constants, gla_model, k4_itgpt_rope, models
+from stepcovnet import runtime
+from stepcovnet.selection import gla_model, k4_itgpt_rope, models
 
 
 class K4ItgptSelfBlock(nn.Module):
@@ -55,29 +57,23 @@ class K4ItgptSelfBlock(nn.Module):
         valid_mask: torch.Tensor | None = None,
         rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
         self_attn_mask: torch.Tensor | None = None,
+        self_attn_mask_is_invalid: bool = False,
     ) -> torch.Tensor:
         """Transform ``(B, L, 4, D_g)`` causally and Klein-4 equivariantly."""
-        b, seq_len, n_g, d_g = x.shape
+        _, seq_len, _, _ = x.shape
         if seq_len == 0:
             return x
         h_in = (
             self.film1(x, cond) if (self.film1 is not None and cond is not None) else x
         )
-        h_flat = self.norm1(h_in).transpose(1, 2).reshape(b * n_g, seq_len, d_g)
-        vm_flat = (
-            valid_mask.unsqueeze(1).expand(b, n_g, seq_len).reshape(b * n_g, seq_len)
-            if (self_attn_mask is None and valid_mask is not None)
-            else None
-        )
-        mix = (
-            self.attn(
-                h_flat,
-                valid_mask=vm_flat,
-                rope_cos_sin=rope_cos_sin,
-                self_attn_mask=self_attn_mask,
-            )
-            .view(b, n_g, seq_len, d_g)
-            .transpose(1, 2)
+        h_norm = self.norm1(h_in)
+        vm_arg = valid_mask if self_attn_mask is None else None
+        mix = self.attn(
+            h_norm,
+            valid_mask=vm_arg,
+            rope_cos_sin=rope_cos_sin,
+            self_attn_mask=self_attn_mask,
+            self_attn_mask_is_invalid=self_attn_mask_is_invalid,
         )
         x = x + mix
         h_ff = (
@@ -205,30 +201,42 @@ class K4ItgptCrossBlock(nn.Module):
                 max_distance=self.max_distance,
             )
 
-        if int(kv_streams.shape[0]) == b:
+        kv_batch = int(kv_streams.shape[0])
+        is_rdrop_shared = bool(
+            rdrop_dedup_audio and b > 1 and b % 2 == 0 and kv_batch in (b, b // 2)
+        )
+        if kv_batch == b or is_rdrop_shared:
             qn_5d = self.norm_q(queries)
-            q_4d = (
-                self.q_proj(qn_5d)
-                .view(b, q_len, n_g, self.n_heads, self.head_dim)
-                .permute(0, 3, 2, 1, 4)
-                .reshape(b, self.n_heads, n_g * q_len, self.head_dim)
-            )
-            if rdrop_dedup_audio and b > 1 and b % 2 == 0:
-                half = b // 2
-                kvn_half = self.norm_kv(kv_streams[:half])
-                k_half = (
-                    self.k_proj(kvn_half)
-                    .view(half, kv_len, self.n_heads, self.head_dim)
+            if is_rdrop_shared:
+                b_kv = b // 2
+                r_mult = 2
+                q_4d = (
+                    self.q_proj(qn_5d)
+                    .view(2, b_kv, q_len, n_g, self.n_heads, self.head_dim)
+                    .permute(1, 4, 0, 3, 2, 5)
+                    .reshape(b_kv, self.n_heads, 2 * n_g * q_len, self.head_dim)
+                )
+                kvn = self.norm_kv(kv_streams[:b_kv])
+                k_base = (
+                    self.k_proj(kvn)
+                    .view(b_kv, kv_len, self.n_heads, self.head_dim)
                     .transpose(1, 2)
                 )
-                v_half = (
-                    self.v_proj(kvn_half)
-                    .view(half, kv_len, self.n_heads, self.head_dim)
+                v_base = (
+                    self.v_proj(kvn)
+                    .view(b_kv, kv_len, self.n_heads, self.head_dim)
                     .transpose(1, 2)
                 )
-                k_base = torch.cat((k_half, k_half), dim=0)
-                v_base = torch.cat((v_half, v_half), dim=0)
+                mem_mask_kv = memory_mask[:b_kv] if memory_mask is not None else None
             else:
+                b_kv = b
+                r_mult = 1
+                q_4d = (
+                    self.q_proj(qn_5d)
+                    .view(b, q_len, n_g, self.n_heads, self.head_dim)
+                    .permute(0, 3, 2, 1, 4)
+                    .reshape(b, self.n_heads, n_g * q_len, self.head_dim)
+                )
                 kvn = self.norm_kv(kv_streams)
                 k_base = (
                     self.k_proj(kvn)
@@ -240,33 +248,61 @@ class K4ItgptCrossBlock(nn.Module):
                     .view(b, kv_len, self.n_heads, self.head_dim)
                     .transpose(1, 2)
                 )
+                mem_mask_kv = memory_mask
 
-            attn_mask: torch.Tensor | None = memory_mask
-            if self.rel_pos_bias is not None and buckets is not None:
-                bias = (
-                    self.rel_pos_bias(buckets)
-                    .permute(2, 0, 1)
-                    .unsqueeze(0)
-                    .to(q_4d.dtype)
-                    .repeat(1, 1, n_g, 1)
+            if runtime.is_tpu_device(queries.device):
+                scale = 1.0 / math.sqrt(float(self.head_dim))
+                scores = torch.matmul(q_4d * scale, k_base.transpose(-2, -1))
+                if self.rel_pos_bias is not None and buckets is not None:
+                    bias_base = (
+                        self.rel_pos_bias(buckets).permute(2, 0, 1).to(scores.dtype)
+                    )
+                    scores = (
+                        scores.view(b_kv, self.n_heads, r_mult * n_g, q_len, kv_len)
+                        + bias_base.view(1, self.n_heads, 1, q_len, kv_len)
+                    ).view(b_kv, self.n_heads, r_mult * n_g * q_len, kv_len)
+                if mem_mask_kv is not None:
+                    scores = scores.masked_fill(~mem_mask_kv.to(torch.bool), -1e4)
+                probs = nn_func.softmax(scores.float(), dim=-1).to(q_4d.dtype)
+                if self.training and self.dropout > 0.0:
+                    probs = nn_func.dropout(probs, p=self.dropout, training=True)
+                attn_out = torch.matmul(probs, v_base)
+            else:
+                attn_mask: torch.Tensor | None = mem_mask_kv
+                if self.rel_pos_bias is not None and buckets is not None:
+                    bias = (
+                        self.rel_pos_bias(buckets)
+                        .permute(2, 0, 1)
+                        .unsqueeze(0)
+                        .to(q_4d.dtype)
+                        .repeat(1, 1, r_mult * n_g, 1)
+                    )
+                    if mem_mask_kv is not None:
+                        pad_mask = ~mem_mask_kv.to(torch.bool)
+                        bias = bias.masked_fill(pad_mask, -1e4)
+                    attn_mask = bias
+
+                attn_out = models._tpu_or_sdpa_attention(
+                    q_4d,
+                    k_base,
+                    v_base,
+                    attn_mask=attn_mask,
+                    dropout_p=self.dropout,
+                    training=self.training,
                 )
-                if memory_mask is not None:
-                    bias = bias.masked_fill(~memory_mask.to(torch.bool), -1e4)
-                attn_mask = bias
 
-            attn_out = models._tpu_or_sdpa_attention(
-                q_4d,
-                k_base,
-                v_base,
-                attn_mask=attn_mask,
-                dropout_p=self.dropout,
-                training=self.training,
-            )
-            merged = (
-                attn_out.view(b, self.n_heads, n_g, q_len, self.head_dim)
-                .permute(0, 3, 2, 1, 4)
-                .reshape(b, q_len, n_g, d_g)
-            )
+            if r_mult == 2:
+                merged = (
+                    attn_out.view(b_kv, self.n_heads, 2, n_g, q_len, self.head_dim)
+                    .permute(2, 0, 4, 3, 1, 5)
+                    .reshape(b, q_len, n_g, d_g)
+                )
+            else:
+                merged = (
+                    attn_out.view(b, self.n_heads, n_g, q_len, self.head_dim)
+                    .permute(0, 3, 2, 1, 4)
+                    .reshape(b, q_len, n_g, d_g)
+                )
             x = queries + self.attn_drop(self.out_proj(merged))
             ff_out = self.ffn_drop2(
                 self.ffn_out(
@@ -496,18 +532,20 @@ def apply_k4_sequence_tail(
             else None
         )
         h_flat = h.permute(0, 2, 1, 3).reshape(b * 4, seq_len, model.stream_dim)
-        h_v3, raw_cd = model.motif_v3_head(h_flat, cf_streams, ct_streams, cv_streams)
+        h_v3, folded_cd = model.motif_v3_head(
+            h_flat,
+            cf_streams,
+            ct_streams,
+            cv_streams,
+            k4_fold_table=model.k4_cls_table,
+        )
         h = h_v3.view(b, 4, seq_len, model.stream_dim).permute(0, 2, 1, 3)
         if (
             model.use_motif_v3_pointer_copy
             and motif_cand_targets is not None
             and k_cap > 0
         ):
-            cd_4 = raw_cd.view(b, 4, seq_len, constants.N_ARROW_CLASSES)
-            gather_idx = model.k4_cls_table.view(
-                1, 4, 1, constants.N_ARROW_CLASSES
-            ).expand(b, 4, seq_len, constants.N_ARROW_CLASSES)
-            copy_delta = torch.gather(cd_4, dim=-1, index=gather_idx).mean(dim=1)
+            copy_delta = folded_cd
 
     if model.causal_song_memory_head is not None:
         aud_for_mem = model._build_mem_audio(

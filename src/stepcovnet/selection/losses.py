@@ -265,6 +265,36 @@ def compute_selection_loss(
     return total, step0_ce
 
 
+def selection_rdrop_kl_from_log_probs(
+    log_p1: torch.Tensor,
+    log_p2: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """Compute masked symmetric KL divergence from precomputed log-probabilities.
+
+    Args:
+        log_p1: First stochastic pass log-probabilities ``(..., 256)``.
+        log_p2: Second stochastic pass log-probabilities ``(..., 256)``.
+        targets: Int64 class targets matching ``log_p1.shape[:-1]`` with
+            ``ignore_index`` marking padded positions.
+        ignore_index: Target index excluded from the KL average.
+
+    Returns:
+        Scalar float32 symmetric KL divergence tensor.
+    """
+    n_classes = int(log_p1.shape[-1])
+    lp1 = log_p1.float().reshape(-1, n_classes)
+    lp2 = log_p2.float().reshape(-1, n_classes)
+    flat_targets = targets.to(torch.long).reshape(-1)
+    valid_f = (flat_targets != ignore_index).float()
+    p1 = lp1.exp()
+    p2 = lp2.exp()
+    kl = 0.5 * torch.sum((p1 - p2) * (lp1 - lp2), dim=-1)
+    return (kl * valid_f).sum() / valid_f.sum().clamp(min=1.0)
+
+
 def selection_rdrop_kl(
     logits1: torch.Tensor,
     logits2: torch.Tensor,
@@ -287,17 +317,58 @@ def selection_rdrop_kl(
     n_classes = int(logits1.shape[-1])
     z1 = logits1.float().reshape(-1, n_classes)
     z2 = logits2.float().reshape(-1, n_classes)
-    flat_targets = targets.to(torch.long).reshape(-1)
-    valid_f = (flat_targets != ignore_index).float()
-    log_p1 = nn_func.log_softmax(z1, dim=-1)
-    log_p2 = nn_func.log_softmax(z2, dim=-1)
-    p1 = log_p1.exp()
-    p2 = log_p2.exp()
-    kl = 0.5 * (
-        torch.sum(p1 * (log_p1 - log_p2), dim=-1)
-        + torch.sum(p2 * (log_p2 - log_p1), dim=-1)
+    return selection_rdrop_kl_from_log_probs(
+        nn_func.log_softmax(z1, dim=-1),
+        nn_func.log_softmax(z2, dim=-1),
+        targets,
+        ignore_index=ignore_index,
     )
-    return (kl * valid_f).sum() / valid_f.sum().clamp(min=1.0)
+
+
+def selection_panel_marginal_ce_from_log_probs(
+    log_probs: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """Compute marginal 4-panel quaternary CE from precomputed 256-way log-probs.
+
+    Args:
+        log_probs: Float32 log-probabilities ``(..., 256)``.
+        targets: Int64 class targets matching ``log_probs.shape[:-1]`` with
+            ``ignore_index`` marking padded positions.
+        ignore_index: Target index excluded from the loss.
+
+    Returns:
+        Scalar float32 marginal 4-panel cross-entropy tensor.
+    """
+    flat_log_probs = log_probs.float().reshape(-1, constants.N_ARROW_CLASSES)
+    flat_targets = targets.to(torch.long).reshape(-1)
+    valid = flat_targets != ignore_index
+    valid_f = valid.float()
+    safe_t = torch.where(valid, flat_targets, torch.zeros_like(flat_targets))
+    log_probs_4d = flat_log_probs.reshape(-1, 4, 4, 4, 4)
+    panel_targets = (
+        torch.div(safe_t, 64, rounding_mode="floor") % 4,
+        torch.div(safe_t, 16, rounding_mode="floor") % 4,
+        torch.div(safe_t, 4, rounding_mode="floor") % 4,
+        safe_t % 4,
+    )
+    other_dims = ((2, 3, 4), (1, 3, 4), (1, 2, 4), (1, 2, 3))
+    denom = valid_f.sum().clamp(min=1.0)
+    panel_losses = [
+        (
+            nn_func.nll_loss(
+                torch.logsumexp(log_probs_4d, dim=dims),
+                p_target,
+                reduction="none",
+            )
+            * valid_f
+        ).sum()
+        / denom
+        for dims, p_target in zip(other_dims, panel_targets, strict=True)
+    ]
+    return torch.stack(panel_losses).mean()
 
 
 def selection_panel_marginal_ce(
@@ -323,33 +394,79 @@ def selection_panel_marginal_ce(
         Scalar float32 marginal 4-panel cross-entropy tensor.
     """
     n_classes = int(logits.shape[-1])
-    flat_logits = logits.float().reshape(-1, n_classes)
+    log_probs = nn_func.log_softmax(logits.float().reshape(-1, n_classes), dim=-1)
+    return selection_panel_marginal_ce_from_log_probs(
+        log_probs, targets, ignore_index=ignore_index
+    )
+
+
+def selection_note_kind_marginal_ce_from_log_probs(
+    log_probs: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    class_weights: Sequence[float] | None = None,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """Compute marginal 5-way note-kind CE from precomputed 256-way log-probs.
+
+    Args:
+        log_probs: Float32 log-probabilities ``(..., 256)``.
+        targets: Int64 class targets matching ``log_probs.shape[:-1]`` with
+            ``ignore_index`` marking padded positions.
+        class_weights: Optional positive weights of length ``5`` aligned with
+            ``constants.NOTE_KIND_NAMES``.
+        ignore_index: Target index excluded from the loss.
+
+    Returns:
+        Scalar float32 marginal 5-way note-kind cross-entropy tensor.
+
+    Raises:
+        ValueError: If ``class_weights`` has invalid length or non-positive values.
+    """
+    n_classes = int(log_probs.shape[-1])
+    flat_log_probs = log_probs.float().reshape(-1, n_classes)
     flat_targets = targets.to(torch.long).reshape(-1)
     valid = flat_targets != ignore_index
     valid_f = valid.float()
     safe_t = torch.where(valid, flat_targets, torch.zeros_like(flat_targets))
-    log_probs_4d = nn_func.log_softmax(flat_logits, dim=-1).reshape(-1, 4, 4, 4, 4)
-    panel_targets = (
-        torch.div(safe_t, 64, rounding_mode="floor") % 4,
-        torch.div(safe_t, 16, rounding_mode="floor") % 4,
-        torch.div(safe_t, 4, rounding_mode="floor") % 4,
-        safe_t % 4,
+
+    kind_lut, kind_indices = _get_note_kind_tables(flat_log_probs.device)
+    kind_log_probs = torch.stack(
+        [
+            torch.logsumexp(flat_log_probs.index_select(-1, idx_t), dim=-1)
+            for idx_t in kind_indices
+        ],
+        dim=-1,
     )
-    other_dims = ((2, 3, 4), (1, 3, 4), (1, 2, 4), (1, 2, 3))
-    denom = valid_f.sum().clamp(min=1.0)
-    panel_losses = [
-        (
-            nn_func.nll_loss(
-                torch.logsumexp(log_probs_4d, dim=dims),
-                p_target,
-                reduction="none",
+    kind_targets = kind_lut[safe_t]
+
+    if class_weights is not None and len(class_weights) > 0:
+        if len(class_weights) != constants.N_NOTE_KINDS:
+            raise ValueError(
+                f"class_weights must have length {constants.N_NOTE_KINDS}, "
+                f"got {len(class_weights)}"
             )
-            * valid_f
-        ).sum()
-        / denom
-        for dims, p_target in zip(other_dims, panel_targets, strict=True)
-    ]
-    return torch.stack(panel_losses).mean()
+        w_vals = [float(w) for w in class_weights]
+        if any(w <= 0.0 for w in w_vals):
+            raise ValueError(f"class_weights entries must be > 0, got {w_vals!r}")
+        weight_t = torch.tensor(
+            w_vals, dtype=torch.float32, device=flat_log_probs.device
+        )
+        per_step = nn_func.nll_loss(
+            kind_log_probs,
+            kind_targets,
+            weight=weight_t,
+            reduction="none",
+        )
+        denom = (weight_t[kind_targets] * valid_f).sum().clamp(min=1.0)
+    else:
+        per_step = nn_func.nll_loss(
+            kind_log_probs,
+            kind_targets,
+            reduction="none",
+        )
+        denom = valid_f.sum().clamp(min=1.0)
+    return (per_step * valid_f).sum() / denom
 
 
 def selection_note_kind_marginal_ce(
@@ -380,48 +497,13 @@ def selection_note_kind_marginal_ce(
         ValueError: If ``class_weights`` has invalid length or non-positive values.
     """
     n_classes = int(logits.shape[-1])
-    flat_logits = logits.float().reshape(-1, n_classes)
-    flat_targets = targets.to(torch.long).reshape(-1)
-    valid = flat_targets != ignore_index
-    valid_f = valid.float()
-    safe_t = torch.where(valid, flat_targets, torch.zeros_like(flat_targets))
-
-    kind_lut, kind_indices = _get_note_kind_tables(flat_logits.device)
-    log_probs = nn_func.log_softmax(flat_logits, dim=-1)
-    kind_log_probs = torch.stack(
-        [
-            torch.logsumexp(log_probs.index_select(-1, idx_t), dim=-1)
-            for idx_t in kind_indices
-        ],
-        dim=-1,
+    log_probs = nn_func.log_softmax(logits.float().reshape(-1, n_classes), dim=-1)
+    return selection_note_kind_marginal_ce_from_log_probs(
+        log_probs,
+        targets,
+        class_weights=class_weights,
+        ignore_index=ignore_index,
     )
-    kind_targets = kind_lut[safe_t]
-
-    if class_weights is not None and len(class_weights) > 0:
-        if len(class_weights) != constants.N_NOTE_KINDS:
-            raise ValueError(
-                f"class_weights must have length {constants.N_NOTE_KINDS}, "
-                f"got {len(class_weights)}"
-            )
-        w_vals = [float(w) for w in class_weights]
-        if any(w <= 0.0 for w in w_vals):
-            raise ValueError(f"class_weights entries must be > 0, got {w_vals!r}")
-        weight_t = torch.tensor(w_vals, dtype=torch.float32, device=flat_logits.device)
-        per_step = nn_func.nll_loss(
-            kind_log_probs,
-            kind_targets,
-            weight=weight_t,
-            reduction="none",
-        )
-        denom = (weight_t[kind_targets] * valid_f).sum().clamp(min=1.0)
-    else:
-        per_step = nn_func.nll_loss(
-            kind_log_probs,
-            kind_targets,
-            reduction="none",
-        )
-        denom = valid_f.sum().clamp(min=1.0)
-    return (per_step * valid_f).sum() / denom
 
 
 def selection_kd_kl(

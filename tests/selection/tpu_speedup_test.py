@@ -20,6 +20,8 @@ from stepcovnet.selection import (
     models,
     teacher_cache_cli,
     trainers,
+    trainers_setup,
+    trainers_step,
 )
 from tests.selection.selection_test import (
     _SMALL_DDCL_MERT_HIDDEN,
@@ -704,6 +706,107 @@ class TpuSpeedupPr8aTest(unittest.TestCase):
             self.assertEqual(spy_opt.call_count, 2)
             for kw in captured_opt_kwargs:
                 self.assertFalse(kw["compile_tpu"])
+
+    def test_fused_rdrop_loss_tail_exact_parity(self) -> None:
+        """Verify compute_fused_rdrop_loss_tail matches two-pass tail <= 1e-5."""
+        torch.manual_seed(77)
+        b_sz, seq_len, n_cls = 4, 12, constants.N_ARROW_CLASSES
+        logits_base = torch.randn(2 * b_sz, seq_len, n_cls)
+        targets_cat = torch.randint(0, n_cls, (2 * b_sz, seq_len))
+        targets_cat[:, -2:] = -100
+        kl_targets = targets_cat[:b_sz]
+        teacher_probs = torch.softmax(torch.randn(2 * b_sz, seq_len, n_cls), dim=-1)
+        cls_perm = torch.tensor(constants.MIRROR_TABLES[1], dtype=torch.long)
+
+        for perm in (None, cls_perm):
+            logits_ref = logits_base.clone().requires_grad_(True)
+            t_ref, s0_ref = trainers_step.compute_loss_tail(
+                logits_ref,
+                targets_cat,
+                future_logits=None,
+                future_targets_t=None,
+                horizon_weights=None,
+                vq_loss=None,
+                label_smoothing=0.0,
+                polyloss_eps=0.0,
+                logit_bias_t=None,
+                panel_aux_w=0.15,
+                note_kind_aux_w=0.2,
+                note_kind_class_weights=None,
+                kd_w=0.6,
+                teacher_probs_t=teacher_probs,
+                kd_temperature=1.0,
+            )
+            kl_ref = trainers_step.compute_rdrop_tail(
+                logits_ref[:b_sz], logits_ref[b_sz:], kl_targets, perm, 0.5
+            )
+            loss_ref = t_ref + kl_ref
+            loss_ref.backward()
+
+            logits_fused = logits_base.clone().requires_grad_(True)
+            loss_fused, s0_fused = trainers_step.compute_fused_rdrop_loss_tail(
+                logits_fused,
+                targets_cat,
+                kl_targets,
+                perm,
+                0.5,
+                future_logits=None,
+                future_targets_t=None,
+                horizon_weights=None,
+                vq_loss=None,
+                label_smoothing=0.0,
+                polyloss_eps=0.0,
+                logit_bias_t=None,
+                panel_aux_w=0.15,
+                note_kind_aux_w=0.2,
+                note_kind_class_weights=None,
+                kd_w=0.6,
+                teacher_probs_t=teacher_probs,
+                kd_temperature=1.0,
+            )
+            loss_fused.backward()
+
+            self.assertLess(float((loss_ref - loss_fused).abs().item()), 1e-5)
+            self.assertLess(float((s0_ref - s0_fused).abs().item()), 1e-5)
+            assert logits_ref.grad is not None and logits_fused.grad is not None
+            self.assertLess(
+                float((logits_ref.grad - logits_fused.grad).abs().max().item()), 1e-5
+            )
+
+    def test_iter_prefetched_batches_tpu_bf16_cand_cast(self) -> None:
+        """Verify iter_prefetched_batches pre-casts motif_cand_feats to bfloat16."""
+        raw_batch = {
+            "prev_tokens": np.zeros((2, 8), dtype=np.int64),
+            "motif_cand_feats": np.ones(
+                (2, 8, 4, constants.MOTIF_V3_CAND_PLUS_DIM), dtype=np.float32
+            ),
+            "step_audio": np.ones((2, 8, 2, 16), dtype=np.float32),
+        }
+        with _mock.patch.object(
+            datasets, "sample_sequence_batch", return_value=raw_batch
+        ):
+            ds_cfg = config.SelectionDatasetConfig(
+                training_index_path="unused.json",
+                context_len=8,
+                batch_size=2,
+            )
+            batches = list(
+                trainers_setup.iter_prefetched_batches(
+                    [],
+                    ds_cfg,
+                    np.random.default_rng(0),
+                    np.ones((1,), dtype=np.float64),
+                    steps_per_epoch=1,
+                    is_ddcl=False,
+                    include_motif_v3=True,
+                    pin_memory=False,
+                    tpu_bf16_audio=True,
+                    tpu_bf16_cand=True,
+                )
+            )
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0]["step_audio"].dtype, torch.bfloat16)
+        self.assertEqual(batches[0]["motif_cand_feats"].dtype, torch.bfloat16)
 
 
 if __name__ == "__main__":

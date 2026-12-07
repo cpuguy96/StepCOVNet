@@ -22,6 +22,7 @@ def _tpu_or_sdpa_attention(
     dropout_p: float,
     training: bool,
     is_causal: bool = False,
+    mask_is_invalid: bool = False,
 ) -> torch.Tensor:
     """Compute scaled dot-product attention with a TPU-friendly matmul path.
 
@@ -29,16 +30,28 @@ def _tpu_or_sdpa_attention(
         q: Query tensor ``(B, H, S, D)``.
         k: Key tensor ``(B, H, T, D)``.
         v: Value tensor ``(B, H, T, D)``.
-        attn_mask: Optional boolean keep-mask or additive float bias.
+        attn_mask: Optional boolean keep-mask (or invalid-mask when
+            ``mask_is_invalid`` is True) or additive float bias.
         dropout_p: Attention dropout probability when ``training`` is True.
         training: Whether the module is in training mode.
         is_causal: Use causal lower-triangular masking when ``attn_mask`` is None.
+        mask_is_invalid: When True and ``attn_mask`` is boolean, treat ``True``
+            entries as masked-out positions (avoids repeated ``~attn_mask``).
 
     Returns:
         Attention output tensor ``(B, H, S, D)``.
     """
     eff_drop = float(dropout_p) if training else 0.0
     if not runtime.is_tpu_device(q.device):
+        eff_mask = (
+            ~attn_mask
+            if (
+                attn_mask is not None
+                and mask_is_invalid
+                and attn_mask.dtype == torch.bool
+            )
+            else attn_mask
+        )
         head_dim = int(q.shape[-1])
         # CUDA Flash/MemEfficient SDPA rejects head_dim not divisible by 8 (e.g. d=20
         # in 320d K4 streams) and silently falls back to slow O(L^2) MATH attention.
@@ -54,9 +67,9 @@ def _tpu_or_sdpa_attention(
                 nn_func.pad(q, (0, pad_d)),
                 nn_func.pad(k, (0, pad_d)),
                 nn_func.pad(v, (0, pad_d)),
-                attn_mask=attn_mask,
+                attn_mask=eff_mask,
                 dropout_p=eff_drop,
-                is_causal=bool(is_causal and attn_mask is None),
+                is_causal=bool(is_causal and eff_mask is None),
                 scale=1.0 / math.sqrt(float(head_dim)),
             )
             return out_pad[..., :head_dim]
@@ -64,15 +77,16 @@ def _tpu_or_sdpa_attention(
             q,
             k,
             v,
-            attn_mask=attn_mask,
+            attn_mask=eff_mask,
             dropout_p=eff_drop,
-            is_causal=bool(is_causal and attn_mask is None),
+            is_causal=bool(is_causal and eff_mask is None),
         )
     scale = 1.0 / math.sqrt(float(q.shape[-1]))
-    scores = torch.matmul(q, k.transpose(-2, -1)) * scale
+    scores = torch.matmul(q * scale, k.transpose(-2, -1))
     if attn_mask is not None:
         if attn_mask.dtype == torch.bool:
-            scores = scores.masked_fill(~attn_mask, -1e4)
+            inv_mask = attn_mask if mask_is_invalid else ~attn_mask
+            scores = scores.masked_fill(inv_mask, -1e4)
         else:
             scores = scores + attn_mask.to(scores.dtype)
     elif is_causal:

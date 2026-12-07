@@ -142,8 +142,54 @@ class K4RoPECausalSelfAttention(nn.Module):
         valid_mask: torch.Tensor | None = None,
         rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
         self_attn_mask: torch.Tensor | None = None,
+        self_attn_mask_is_invalid: bool = False,
     ) -> torch.Tensor:
-        """Apply causal RoPE self-attention on flattened stream batch ``(B*4, L, D_g)``."""
+        """Apply causal RoPE self-attention on 4D ``(B, L, 4, D_g)`` or 3D ``(B*4, L, D_g)``."""
+        if x.ndim == 4:
+            b, seq_len, n_g, d_g = x.shape
+            if seq_len == 0:
+                return x
+            q, k, v = (
+                self.qkv(x)
+                .view(b, seq_len, n_g, 3, self.n_heads, self.head_dim)
+                .permute(3, 0, 2, 4, 1, 5)
+                .reshape(3, b, n_g * self.n_heads, seq_len, self.head_dim)
+            )
+            q = apply_rope(q, self.inv_freq, rope_cos_sin=rope_cos_sin)
+            k = apply_rope(k, self.inv_freq, rope_cos_sin=rope_cos_sin)
+
+            attn_mask = self_attn_mask
+            mask_is_inv = bool(self_attn_mask_is_invalid and attn_mask is not None)
+            use_is_causal = attn_mask is None and valid_mask is None
+            if attn_mask is None and valid_mask is not None:
+                pos = torch.arange(seq_len, device=x.device)
+                keep = pos[:, None] >= pos[None, :]
+                vm = valid_mask.to(torch.bool)
+                diag = torch.eye(seq_len, device=x.device, dtype=torch.bool).view(
+                    1, 1, seq_len, seq_len
+                )
+                attn_mask = (
+                    keep.view(1, 1, seq_len, seq_len) & vm.view(b, 1, 1, seq_len)
+                ) | (diag & (~vm.view(b, 1, seq_len, 1)))
+                mask_is_inv = False
+
+            out = models._tpu_or_sdpa_attention(
+                q,
+                k,
+                v,
+                attn_mask=attn_mask,
+                dropout_p=self.dropout,
+                training=self.training,
+                is_causal=use_is_causal,
+                mask_is_invalid=mask_is_inv,
+            )
+            merged = (
+                out.view(b, n_g, self.n_heads, seq_len, self.head_dim)
+                .permute(0, 3, 1, 2, 4)
+                .reshape(b, seq_len, n_g, d_g)
+            )
+            return self.out_drop(self.out_proj(merged))
+
         b, seq_len, _ = x.shape
         if seq_len == 0:
             return x
@@ -156,6 +202,7 @@ class K4RoPECausalSelfAttention(nn.Module):
         k = apply_rope(k, self.inv_freq, rope_cos_sin=rope_cos_sin)
 
         attn_mask = self_attn_mask
+        mask_is_inv = bool(self_attn_mask_is_invalid and attn_mask is not None)
         use_is_causal = attn_mask is None and valid_mask is None
         if attn_mask is None and valid_mask is not None:
             pos = torch.arange(seq_len, device=x.device)
@@ -167,6 +214,7 @@ class K4RoPECausalSelfAttention(nn.Module):
             attn_mask = (
                 keep.view(1, 1, seq_len, seq_len) & vm.view(b, 1, 1, seq_len)
             ) | (diag & (~vm.view(b, 1, seq_len, 1)))
+            mask_is_inv = False
 
         out = models._tpu_or_sdpa_attention(
             q,
@@ -176,6 +224,7 @@ class K4RoPECausalSelfAttention(nn.Module):
             dropout_p=self.dropout,
             training=self.training,
             is_causal=use_is_causal,
+            mask_is_invalid=mask_is_inv,
         )
         merged = out.transpose(1, 2).contiguous().view(b, seq_len, self.d_model)
         return self.out_drop(self.out_proj(merged))

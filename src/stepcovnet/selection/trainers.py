@@ -38,6 +38,7 @@ from stepcovnet.selection.trainers_step import (
     K4BatchMirror,
     compile_step_tail_fn,
     compute_batch_losses,
+    compute_fused_rdrop_loss_tail,
     compute_loss_tail,
     compute_rdrop_tail,
     forward_step_loss,
@@ -256,13 +257,20 @@ def train_selection(
         losses._get_note_kind_tables(
             first_param.device if first_param is not None else target_device
         )
+    rdrop_w = float(run_cfg.rdrop_kl_weight)
     loss_tail_fn = _compile_step_tail_fn(
         _compute_loss_tail_impl, target_device, enable=compile_loss_tail
     )
     rdrop_tail_fn = _compile_step_tail_fn(
         _compute_rdrop_tail_impl, target_device, enable=compile_tail
     )
-    rdrop_w = float(run_cfg.rdrop_kl_weight)
+    fused_rdrop_tail_fn = (
+        _compile_step_tail_fn(
+            compute_fused_rdrop_loss_tail, target_device, enable=compile_loss_tail
+        )
+        if (rdrop_w > 0.0 and run_cfg.fuse_rdrop_batch)
+        else compute_fused_rdrop_loss_tail
+    )
     if rdrop_w > 0.0 and not run_cfg.fuse_rdrop_batch:
         print(
             "[PERF WARNING] rdrop_kl_weight > 0 with fuse_rdrop_batch=False "
@@ -323,6 +331,7 @@ def train_selection(
                 pin_memory=pin_mem,
                 prefetch_size=6 if is_tpu else 4,
                 tpu_bf16_audio=bool(is_tpu and amp_dtype == torch.bfloat16),
+                tpu_bf16_cand=bool(is_tpu and amp_dtype == torch.bfloat16),
             )
             data_s = 0.0
             gpu_s = 0.0
@@ -491,6 +500,7 @@ def train_selection(
                             rdrop_w=rdrop_w,
                             k4_mirror=k4_mirror,
                             rdrop_rng=rdrop_rng,
+                            fused_rdrop_tail_fn=fused_rdrop_tail_fn,
                         )
 
                     if use_scaler:

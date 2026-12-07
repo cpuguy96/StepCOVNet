@@ -326,8 +326,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         ):
             if rdrop_dedup_audio and b > 1 and b % 2 == 0:
                 half = b // 2
-                audio_kv_half = self.cross_audio_proj(audio_ctx[:half].to(h.dtype))
-                audio_kv_t = torch.cat((audio_kv_half, audio_kv_half), dim=0)
+                audio_kv_t = self.cross_audio_proj(audio_ctx[:half].to(h.dtype))
             else:
                 audio_kv_t = self.cross_audio_proj(audio_ctx.to(h.dtype))
             audio_kv = audio_kv_t
@@ -435,8 +434,12 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
                 else None
             )
             h_flat = h.permute(0, 2, 1, 3).reshape(b * 4, seq_len, self.stream_dim)
-            h_v3, raw_cd = self.motif_v3_head(
-                h_flat, cf_streams, ct_streams, cv_streams
+            h_v3, folded_cd = self.motif_v3_head(
+                h_flat,
+                cf_streams,
+                ct_streams,
+                cv_streams,
+                k4_fold_table=self.k4_cls_table,
             )
             h = h_v3.view(b, 4, seq_len, self.stream_dim).permute(0, 2, 1, 3)
             if (
@@ -444,11 +447,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
                 and motif_cand_targets is not None
                 and k_cap > 0
             ):
-                cd_4 = raw_cd.view(b, 4, seq_len, constants.N_ARROW_CLASSES)
-                gather_idx = self.k4_cls_table.view(
-                    1, 4, 1, constants.N_ARROW_CLASSES
-                ).expand(b, 4, seq_len, constants.N_ARROW_CLASSES)
-                copy_delta = torch.gather(cd_4, dim=-1, index=gather_idx).mean(dim=1)
+                copy_delta = folded_cd
 
         if self.causal_song_memory_head is not None:
             aud_for_mem = self._build_mem_audio(

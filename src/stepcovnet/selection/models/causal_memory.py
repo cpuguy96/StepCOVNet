@@ -385,7 +385,7 @@ class FullSongCausalMemoryHead(nn.Module):
             v_full = torch.cat(
                 [self.null_v.to(dtype).expand(b, -1, -1, -1), v_hist], dim=2
             )
-            scores = torch.matmul(q, k_full.transpose(-2, -1)).float() * scale
+            scores = torch.matmul(q * scale, k_full.transpose(-2, -1)).float()
             if q_len == 1 and seq_len > 1:
                 keep = torch.ones((1, 1, 1, seq_len), device=h.device, dtype=torch.bool)
             else:
@@ -402,7 +402,7 @@ class FullSongCausalMemoryHead(nn.Module):
                 ).view(b, 1, 1, seq_len)
                 keep = keep & key_keep
             scores = scores.masked_fill(~keep, -1e9)
-            alpha = torch.softmax(scores, dim=-1) * keep.float()
+            alpha = torch.softmax(scores, dim=-1)
             ctx = (
                 torch.matmul(alpha.to(dtype), v_full)
                 .transpose(1, 2)

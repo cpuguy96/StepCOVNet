@@ -37,6 +37,7 @@ def iter_prefetched_batches(
     pin_memory: bool,
     prefetch_size: int = 4,
     tpu_bf16_audio: bool = False,
+    tpu_bf16_cand: bool = False,
 ) -> Iterator[dict[str, torch.Tensor]]:
     """Prefetch deterministic CPU batches on a background thread.
 
@@ -63,6 +64,8 @@ def iter_prefetched_batches(
         tpu_bf16_audio: Pre-cast host audio tensors to ``torch.bfloat16`` inside
             the background worker thread before queuing (saves main-thread TPU
             copy/cast stalls).
+        tpu_bf16_cand: Pre-cast host ``motif_cand_feats`` tensors to
+            ``torch.bfloat16`` inside the background worker thread before queuing.
 
     Yields:
         dict[str, torch.Tensor]: Batch dictionaries mapping tensor names to host tensors.
@@ -108,11 +111,10 @@ def iter_prefetched_batches(
                 tensors: dict[str, torch.Tensor] = {}
                 for k, v in raw.items():
                     t = torch.from_numpy(v)
-                    if tpu_bf16_audio and k in (
-                        "step_audio",
-                        "past_audio",
-                        "future_audio",
-                    ):
+                    if (
+                        tpu_bf16_audio
+                        and k in ("step_audio", "past_audio", "future_audio")
+                    ) or (tpu_bf16_cand and k == "motif_cand_feats"):
                         t = t.to(dtype=torch.bfloat16)
                     if pin_memory:
                         t = t.pin_memory()

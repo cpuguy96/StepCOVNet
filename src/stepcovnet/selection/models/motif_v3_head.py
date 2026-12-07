@@ -3,13 +3,54 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import runtime
 from stepcovnet.selection import constants
 from stepcovnet.selection.models import common
+
+
+class _ChunkedBmmScatterAdd(torch.autograd.Function):
+    """XLA/TPU-friendly dense ``scatter_add`` via chunked one-hot ``bmm``."""
+
+    @staticmethod
+    def forward(
+        ctx: Any,
+        flat_targets: torch.Tensor,
+        probs: torch.Tensor,
+        n_classes: int,
+        chunk_rows: int,
+    ) -> torch.Tensor:
+        """Scatter ``probs`` along last dim into ``n_classes`` buckets."""
+        ctx.save_for_backward(flat_targets)
+        orig_shape = probs.shape[:-1]
+        k = int(probs.shape[-1])
+        flat_t = flat_targets.reshape(-1, k)
+        flat_p = probs.reshape(-1, k)
+        n_rows = int(flat_p.shape[0])
+        if n_rows <= chunk_rows:
+            oh = nn_func.one_hot(flat_t, n_classes).to(flat_p.dtype)
+            out = torch.bmm(flat_p.unsqueeze(1), oh).squeeze(1)
+        else:
+            chunks: list[torch.Tensor] = []
+            for start in range(0, n_rows, chunk_rows):
+                end = min(n_rows, start + chunk_rows)
+                oh = nn_func.one_hot(flat_t[start:end], n_classes).to(flat_p.dtype)
+                chunks.append(torch.bmm(flat_p[start:end].unsqueeze(1), oh).squeeze(1))
+            out = torch.cat(chunks, dim=0)
+        return out.reshape(*orig_shape, n_classes)
+
+    @staticmethod
+    def backward(  # type: ignore[override]
+        ctx: Any, grad_out: torch.Tensor
+    ) -> tuple[None, torch.Tensor, None, None]:
+        """Gather upstream class gradients back onto candidate slots."""
+        (flat_targets,) = ctx.saved_tensors
+        return None, torch.gather(grad_out, dim=-1, index=flat_targets), None, None
 
 
 class MotifV3CandidateHead(nn.Module):
@@ -116,18 +157,25 @@ class MotifV3CandidateHead(nn.Module):
         cand_feats: torch.Tensor,
         cand_targets: torch.Tensor | None = None,
         cand_valid: torch.Tensor | None = None,
+        *,
+        k4_fold_table: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Attend over ``K`` candidates and optionally emit a K4 copy logit delta.
 
         Args:
-            h: Decoder hidden states ``(B, L, hidden_dim)``.
+            h: Decoder hidden states ``(B, L, hidden_dim)`` (or ``(B*4, L, hidden_dim)``
+                when ``k4_fold_table`` is passed).
             cand_feats: Candidate features ``(B, L, K, cand_dim)``.
             cand_targets: Optional K4 arrow targets ``(B, L, K, 4)`` int64.
             cand_valid: Optional boolean validity mask ``(B, L, K)``.
+            k4_fold_table: Optional ``(4, 256)`` Klein-4 involution table; when
+                provided for 4-stream ``(B*4, L, ...)`` inputs, folds the 4
+                streams into canonical ``(B, L, 256)`` before scattering.
 
         Returns:
             Tuple ``(h_enhanced, copy_logit_delta)`` with shapes
-            ``(B, L, hidden_dim)`` and ``(B, L, 256)`` float32.
+            ``(B, L, hidden_dim)`` and ``(B, L, 256)`` (or ``(B // 4, L, 256)``
+            when ``k4_fold_table`` is provided) float32.
         """
         b, seq_len, k_cap, _ = cand_feats.shape
         valid = (
@@ -184,8 +232,9 @@ class MotifV3CandidateHead(nn.Module):
             gate = torch.sigmoid(self.attn_gate(h_normed)) * has_any_f
             h_out = h + gate * attn_out
 
+        out_b = b // 4 if k4_fold_table is not None else b
         copy_delta = h.new_zeros(
-            (b, seq_len, constants.N_ARROW_CLASSES), dtype=torch.float32
+            (out_b, seq_len, constants.N_ARROW_CLASSES), dtype=torch.float32
         )
         if self.use_pointer_copy and cand_targets is not None and k_cap > 0:
             assert (
@@ -210,13 +259,45 @@ class MotifV3CandidateHead(nn.Module):
                 .clamp(0, constants.N_ARROW_CLASSES - 1)
                 .reshape(b, seq_len, k_cap * 4)
             )
-            copy_dist = k4_probs.new_zeros((b, seq_len, constants.N_ARROW_CLASSES))
-            copy_dist = copy_dist.scatter_add(-1, flat_targets, k4_probs)
             copy_gate = (
                 nn_func.softplus(self.copy_scale.float())
                 * torch.sigmoid(self.copy_gate_proj(h_out).float())
                 * has_any.float()
             )
-            copy_delta = copy_gate * copy_dist
+            if k4_fold_table is not None:
+                b_orig = b // 4
+                weighted_probs = (0.25 * copy_gate * k4_probs).view(
+                    b_orig, 4, seq_len, k_cap * 4
+                )
+                targets_4 = flat_targets.view(b_orig, 4, seq_len, k_cap * 4)
+                stream_idx = torch.arange(
+                    4, device=targets_4.device, dtype=torch.long
+                ).view(1, 4, 1, 1)
+                canon_targets = (
+                    k4_fold_table[stream_idx, targets_4]
+                    .transpose(1, 2)
+                    .reshape(b_orig, seq_len, 4 * k_cap * 4)
+                )
+                canon_probs = weighted_probs.transpose(1, 2).reshape(
+                    b_orig, seq_len, 4 * k_cap * 4
+                )
+                if runtime.is_tpu_device(h.device):
+                    copy_delta = _ChunkedBmmScatterAdd.apply(
+                        canon_targets, canon_probs, constants.N_ARROW_CLASSES, 2048
+                    )
+                else:
+                    copy_delta = canon_probs.new_zeros(
+                        (b_orig, seq_len, constants.N_ARROW_CLASSES)
+                    ).scatter_add(-1, canon_targets, canon_probs)
+            else:
+                if runtime.is_tpu_device(h.device):
+                    copy_dist = _ChunkedBmmScatterAdd.apply(
+                        flat_targets, k4_probs, constants.N_ARROW_CLASSES, 2048
+                    )
+                else:
+                    copy_dist = k4_probs.new_zeros(
+                        (b, seq_len, constants.N_ARROW_CLASSES)
+                    ).scatter_add(-1, flat_targets, k4_probs)
+                copy_delta = copy_gate * copy_dist
 
         return h_out, copy_delta
