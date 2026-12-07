@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import types
 import unittest
 from unittest import mock
 
 import numpy as np
 import torch
 
+from stepcovnet.dataset_prep import models as prep_models
+from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, datasets
@@ -282,6 +285,73 @@ class ItgptDatasetsTest(unittest.TestCase):
         chart.stream[18, 1] = 1520.0
         inputs, _, _ = datasets.pack_chart(chart, max_beats=constants.CHUNK_ALIGN)
         self.assertEqual(float(inputs["bpm"][0, 0]), 127.0)
+
+    def test_dual_ssl_lazy_keeps_timing_segments_charts_lazy(self):
+        seg_a = (
+            prep_models.TimingSegment(start_beat=0.0, start_time_sec=0.0, bpm=120.0),
+        )
+        seg_b = (
+            prep_models.TimingSegment(start_beat=0.0, start_time_sec=0.0, bpm=140.0),
+        )
+        c0 = _chart(n_beats=8)
+        c0.timing_segments = seg_a
+        c0.beat_audio = np.empty(0, dtype=np.float16)
+        c1 = _chart(n_beats=12)
+        c1.timing_segments = seg_a
+        c1.beat_audio = np.empty(0, dtype=np.float16)
+        c2 = _chart(n_beats=10)
+        c2.timing_segments = seg_b
+        c2.beat_audio = np.empty(0, dtype=np.float16)
+
+        entry = types.SimpleNamespace(
+            audio_relpath="pack/song/song.ogg",
+            normalized_bundle="pack",
+            normalized_id="song",
+        )
+        ds_cfg = config.ItgptDatasetConfig(
+            training_index_path="idx.json",
+            data_root="root",
+            audio_feature_type="mert",
+            n_frames_per_beat=48,
+            mert_cache_suffix=".mert_l2_6_10_16.npy",
+            secondary_mert_cache_suffix=".muq.npy",
+            lazy_mert_cache_size=4,
+            mert_cache_dtype="float16",
+        )
+        with (
+            mock.patch.object(
+                ddcl_datasets, "load_split_charts", return_value=[c0, c1, c2]
+            ),
+            mock.patch.object(
+                ddcl_datasets,
+                "list_split_sources",
+                return_value=[("data/final_data", [entry, entry, entry])],
+            ),
+            mock.patch.object(
+                ddcl_datasets.features,
+                "validate_dual_ssl_features",
+                return_value=((100, 1024), (100, 1024)),
+            ),
+            mock.patch.object(
+                ddcl_datasets, "resolve_beat_mert_cache_dir", return_value=None
+            ),
+            mock.patch.object(training_index, "song_key", return_value="pack/song"),
+        ):
+            loaded = datasets.load_split_charts(ds_cfg, "train")
+
+        self.assertEqual(len(loaded), 3)
+        for chart in loaded:
+            self.assertIsNotNone(chart._beat_audio_loader)
+            self.assertEqual(object.__getattribute__(chart, "beat_audio").size, 0)
+            self.assertEqual(chart._secondary_feature_dim, 1024)  # type: ignore[attr-defined]
+        self.assertEqual(
+            loaded[0]._beat_audio_loader.__defaults__[0],  # type: ignore[union-attr,index]
+            loaded[1]._beat_audio_loader.__defaults__[0],  # type: ignore[union-attr,index]
+        )
+        self.assertNotEqual(
+            loaded[0]._beat_audio_loader.__defaults__[0],  # type: ignore[union-attr,index]
+            loaded[2]._beat_audio_loader.__defaults__[0],  # type: ignore[union-attr,index]
+        )
 
 
 if __name__ == "__main__":
