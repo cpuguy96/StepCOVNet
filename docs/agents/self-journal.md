@@ -44,6 +44,9 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261207-04](journal/2026-12-07/JRN-20261207-04.md) | 2026-12-07 08:35:15 | mistake | Enforce same-turn `[WARN]` board receipts, 2-tick escalation cap, and post-compaction coordinator model audit |
+| [JRN-20261207-03](journal/2026-12-07/JRN-20261207-03.md) | 2026-12-07 07:49:30 | mistake | Capture question-form steering pushbacks and reconcile standing swarm roles post-compaction |
+| [JRN-20261207-02](journal/2026-12-07/JRN-20261207-02.md) | 2026-12-07 07:49:30 | mistake | Always post 15m telemetry tagging `@coordinator` instead of staying silent when healthy |
 | [JRN-20261207-01](journal/2026-12-07/JRN-20261207-01.md) | 2026-12-07 00:40:30 | convention | Switch perf-watch to 15-min cron and mandate immediate coordinator action |
 | [JRN-20261206-23](journal/2026-12-06/JRN-20261206-23.md) | 2026-12-06 23:11:30 | mistake | Enforce atomic same-turn replacement for standing Turn-1 swarm roles |
 | [JRN-20261206-22](journal/2026-12-06/JRN-20261206-22.md) | 2026-12-06 22:57:56 | mistake | Enforce immediate monitor [stall] triage and live mid-swarm hotfix propagation |
@@ -61,8 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261206-10](journal/2026-12-06/JRN-20261206-10.md) | 2026-12-06 06:05:33 | mistake | Promote public module APIs and public-only `__all__` on splits |
 | [JRN-20261206-09](journal/2026-12-06/JRN-20261206-09.md) | 2026-12-06 04:58:03 | mistake | Mirror per-submodule tests in same change and default to flat sibling splits |
 | [JRN-20261206-08](journal/2026-12-06/JRN-20261206-08.md) | 2026-12-06 04:04:50 | mistake | Refactor `src/` module boundaries first so `tests/` follow and mirror them |
-| [JRN-20261206-07](journal/2026-12-06/JRN-20261206-07.md) | 2026-12-06 03:04:55 | convention | Escalate skill/rule eval difficulty and variety on every iteration to prevent regressions |
-| [JRN-20261206-06](journal/2026-12-06/JRN-20261206-06.md) | 2026-12-06 02:59:09 | mistake | Switch file-size guard to soft hints with reduction playbook and enforce 100% RED→GREEN skill/rule evals |
-| [JRN-20261206-05](journal/2026-12-06/JRN-20261206-05.md) | 2026-12-06 02:49:07 | convention | Enforce right-sized Python modules via downward-only file-size ratchet |
-| [JRN-20261206-04](journal/2026-12-06/JRN-20261206-04.md) | 2026-12-06 02:43:52 | convention | Proactively drive both training and inference toward hardware ceilings for faster RSI |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
