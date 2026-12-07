@@ -11,7 +11,7 @@ ensure exact ``0.00e+00`` outputs for ``x == 0`` even after training.
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import cast
 
 import torch
 from torch import nn
@@ -366,15 +366,6 @@ class ChunkedGatedDeltaNet(nn.Module):
             ),
             persistent=False,
         )
-        self._eval_qkv_key: tuple[Any, ...] | None = None
-        self._eval_qkv_w: torch.Tensor | None = None
-
-    def train(self, mode: bool = True) -> ChunkedGatedDeltaNet:
-        """Clear cached QKV weights when switching back to train mode."""
-        if mode:
-            self._eval_qkv_key = None
-            self._eval_qkv_w = None
-        return super().train(mode)
 
     @staticmethod
     def _l2_norm(x: torch.Tensor) -> torch.Tensor:
@@ -389,41 +380,36 @@ class ChunkedGatedDeltaNet(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Project and mask ``(q, k, v, log_a, beta)`` for the Delta scan."""
         b, seq_len, _ = x.shape
-        can_cache = (
-            not self.training
-            and not torch.is_grad_enabled()
-            and not torch.compiler.is_compiling()
-        )
-        if can_cache:
-            qkv_key = (
-                x.dtype,
-                self.q_proj.weight.dtype,
-                self.k_proj.weight.dtype,
-                self.v_proj.weight.dtype,
-                self.q_proj.weight.device,
-                int(self.q_proj.weight._version),
-                int(self.k_proj.weight._version),
-                int(self.v_proj.weight._version),
-            )
-            if self._eval_qkv_w is not None and self._eval_qkv_key == qkv_key:
-                qkv_w = self._eval_qkv_w
-            else:
-                qkv_w = torch.cat(
-                    (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight),
-                    dim=0,
-                ).to(x.dtype)
-                self._eval_qkv_key = qkv_key
-                self._eval_qkv_w = qkv_w
-        else:
+        if (
+            isinstance(self.q_proj, nn.Linear)
+            and isinstance(self.k_proj, nn.Linear)
+            and isinstance(self.v_proj, nn.Linear)
+        ):
             qkv_w = torch.cat(
                 (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight),
                 dim=0,
             ).to(x.dtype)
-        q_raw, k_raw, v = (
-            nn_func.linear(x, qkv_w)
-            .view(b, seq_len, 3, self.n_heads, self.head_dim)
-            .permute(2, 0, 3, 1, 4)
-        )
+            q_raw, k_raw, v = (
+                nn_func.linear(x, qkv_w)
+                .view(b, seq_len, 3, self.n_heads, self.head_dim)
+                .permute(2, 0, 3, 1, 4)
+            )
+        else:
+            q_raw = (
+                self.q_proj(x)
+                .view(b, seq_len, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
+            k_raw = (
+                self.k_proj(x)
+                .view(b, seq_len, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
+            v = (
+                self.v_proj(x)
+                .view(b, seq_len, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
         q = self._l2_norm(q_raw.float())
         k = self._l2_norm(k_raw.float())
         log_a = nn_func.logsigmoid(self.a_proj(x).float()).transpose(1, 2)

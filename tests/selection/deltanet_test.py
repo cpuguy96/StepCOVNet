@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from stepcovnet.selection import deltanet
+from stepcovnet.selection import deltanet, weight_int8
 
 
 def _make_valid_mask(batch: int, seq_len: int, device: torch.device) -> torch.Tensor:
@@ -355,8 +355,8 @@ def test_deltanet_forward_step_matches_full_and_static_in_place(seq_len: int) ->
     assert float(y_zero.abs().max().item()) == 0.0
 
 
-def test_deltanet_fused_qkv_state_dict_compat_and_eval_cache_invalidation() -> None:
-    """Fused QKV keeps legacy state_dict keys and invalidates eval cache on train()."""
+def test_deltanet_fused_qkv_state_dict_compat_and_eval_mutation_safety() -> None:
+    """Fused QKV keeps legacy state_dict keys and stays fresh across eval updates."""
     torch.manual_seed(77)
     layer = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16)
     expected_keys = {
@@ -375,20 +375,53 @@ def test_deltanet_fused_qkv_state_dict_compat_and_eval_cache_invalidation() -> N
 
     x = torch.randn((2, 32, 32))
     layer.eval()
-    with torch.no_grad():
-        y_eval_1 = layer(x)
-        assert layer._eval_qkv_w is not None
-        y_eval_2 = layer(x)
-    assert torch.equal(y_eval_1, y_eval_2)
+    sd_a = {k: v.clone() for k, v in layer.state_dict().items()}
+    sd_b = {k: v.clone() for k, v in layer.state_dict().items()}
+    sd_b["q_proj.weight"] = sd_b["q_proj.weight"] + 0.5
 
-    layer.train(True)
-    assert layer._eval_qkv_w is None
+    layer.load_state_dict(sd_a, assign=True)
     with torch.no_grad():
-        layer.q_proj.weight.add_(0.25)
-    layer.eval()
+        y_a = layer(x)
+
+    layer.load_state_dict(sd_b, assign=True)
     with torch.no_grad():
-        y_eval_updated = layer(x)
-    assert (y_eval_updated - y_eval_1).abs().max().item() > 1e-2
+        y_b = layer(x)
+    assert (y_b - y_a).abs().max().item() > 1e-2
+
+    # In-place .data mutation in eval() must not serve stale fused weights.
+    with torch.no_grad():
+        layer.q_proj.weight.data.copy_(sd_a["q_proj.weight"])
+        y_reverted = layer(x)
+    assert torch.allclose(y_reverted, y_a, atol=1e-6)
+
+
+def test_deltanet_weight_int8_packing_compat() -> None:
+    """ChunkedGatedDeltaNet runs cleanly after pack_selection_weight_int8."""
+    torch.manual_seed(79)
+    layer = deltanet.ChunkedGatedDeltaNet(d_model=32, n_heads=4, chunk_size=16).eval()
+    x = torch.randn((2, 32, 32))
+    with torch.no_grad():
+        y_fp = layer(x)
+
+    packed_count = weight_int8.pack_selection_weight_int8(
+        layer, enabled=True, include_attention=True, min_numel=1
+    )
+    assert packed_count >= 3
+    assert isinstance(layer.q_proj, weight_int8.WeightInt8Linear)
+    with torch.no_grad():
+        y_int8 = layer(x)
+        y_step, _ = layer.forward_step(x[:, :1, :])
+    assert torch.isfinite(y_int8).all()
+    assert torch.isfinite(y_step).all()
+    assert (y_int8 - y_fp).abs().max().item() < 5e-2
+
+    weight_int8.pack_selection_weight_int8(
+        layer, enabled=False, include_attention=True, min_numel=1
+    )
+    assert isinstance(layer.q_proj, torch.nn.Linear)
+    with torch.no_grad():
+        y_restored = layer(x)
+    assert torch.allclose(y_restored, y_fp, atol=1e-6)
 
 
 def test_deltanet_scan_bf16_and_xla_fallback_parity() -> None:
