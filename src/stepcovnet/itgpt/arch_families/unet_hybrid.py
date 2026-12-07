@@ -55,6 +55,8 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
         use_acoustic_novelty: bool = False,
         use_global_song_style: bool = False,
         secondary_feature_dim: int = 0,
+        use_frame_ssl_attention: bool = False,
+        subslot_offset_head: bool = False,
     ) -> None:
         if n_heads < 1 or d_beat % n_heads != 0:
             raise ValueError(f"n_heads must divide d_beat, got {n_heads}, {d_beat}")
@@ -106,6 +108,8 @@ class BaseHybridUNetMixer(unet_bigru.BaseSubBeatUNetFamily):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             secondary_feature_dim=secondary_feature_dim,
+            use_frame_ssl_attention=use_frame_ssl_attention,
+            subslot_offset_head=subslot_offset_head,
         )
         self._init_self_conditioning(
             beat_width=self.d_beat,
@@ -252,6 +256,8 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
         secondary_feature_dim: int = 0,
+        use_frame_ssl_attention: bool = False,
+        subslot_offset_head: bool = False,
     ) -> None:
         super().__init__()
         self._init_hybrid_unet_mixer(
@@ -292,6 +298,8 @@ class Stage1HybridUNetBiGLA(BaseHybridUNetMixer):
             self_cond_dropout=self_cond_dropout,
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
             secondary_feature_dim=secondary_feature_dim,
+            use_frame_ssl_attention=use_frame_ssl_attention,
+            subslot_offset_head=subslot_offset_head,
         )
 
 
@@ -352,6 +360,8 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
         self_cond_mask_top_ratio: float = 0.0,
         use_global_song_style: bool = False,
         secondary_feature_dim: int = 0,
+        use_frame_ssl_attention: bool = False,
+        subslot_offset_head: bool = False,
     ) -> None:
         super().__init__()
         self._init_hybrid_unet_mixer(
@@ -393,6 +403,8 @@ class Stage1HybridUNetDeltaNet(BaseHybridUNetMixer):
             self_cond_mask_top_ratio=self_cond_mask_top_ratio,
             use_global_song_style=use_global_song_style,
             secondary_feature_dim=secondary_feature_dim,
+            use_frame_ssl_attention=use_frame_ssl_attention,
+            subslot_offset_head=subslot_offset_head,
         )
 
 

@@ -42,6 +42,9 @@ class BaseStage1PlacementModel(nn.Module):
     self_cond_mask_top_ratio: float
     use_global_song_style: bool
     global_style_refiner: global_style.GlobalSongStyleRefiner | None
+    use_frame_ssl_attention: bool
+    subslot_offset_head: bool
+    offset_head: nn.Linear | None
 
     @staticmethod
     def build_self_cond_draft_probs(
@@ -263,6 +266,8 @@ class BaseStage1PlacementModel(nn.Module):
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
         secondary_feature_dim: int = 0,
+        use_frame_ssl_attention: bool = False,
+        subslot_offset_head: bool = False,
     ) -> None:
         """Validate common placement arguments and build shared submodules.
 
@@ -341,6 +346,8 @@ class BaseStage1PlacementModel(nn.Module):
         self.use_acoustic_novelty = bool(use_acoustic_novelty)
         self.cond_dim = int(cond_dim)
         self.secondary_feature_dim = int(secondary_feature_dim)
+        self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
+        self.subslot_offset_head = bool(subslot_offset_head)
         self.subbeat_frames_out = (
             self.n_frames_per_beat
             if self.audio_feature_type == ddcl_constants.AUDIO_FEATURE_MERT
@@ -359,6 +366,7 @@ class BaseStage1PlacementModel(nn.Module):
                 mert_channel_dropout=self.mert_channel_dropout,
                 mert_time_mask_preserve_downbeat=self.mert_time_mask_preserve_downbeat,
                 secondary_feature_dim=self.secondary_feature_dim,
+                use_frame_ssl_attention=self.use_frame_ssl_attention,
             )
         else:
             self.beat_cnn = encoders.ItgptBeatCNNEncoder(sub_width, self.cnn_hidden)
@@ -454,6 +462,12 @@ class BaseStage1PlacementModel(nn.Module):
         if self.beat_transition_head:
             self.trans_head = nn.Linear(3 * beat_width, 1, bias=False)
             common.init_linear_or_conv(self.trans_head)
+        self.offset_head = None
+        if self.subslot_offset_head:
+            self.offset_head = nn.Linear(beat_width, constants.N_SLOTS)
+            nn.init.zeros_(self.offset_head.weight)
+            if self.offset_head.bias is not None:
+                nn.init.zeros_(self.offset_head.bias)
         self.draft_proj = None
         self.self_cond_prob = 0.0
         self.self_cond_dropout = 0.40
@@ -687,6 +701,10 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["use_global_song_style"] = self.use_global_song_style
         if self.secondary_feature_dim > 0:
             cfg["secondary_feature_dim"] = self.secondary_feature_dim
+        if self.use_frame_ssl_attention:
+            cfg["use_frame_ssl_attention"] = self.use_frame_ssl_attention
+        if self.subslot_offset_head:
+            cfg["subslot_offset_head"] = self.subslot_offset_head
         return cfg
 
     def _add_song_progress(
@@ -794,6 +812,10 @@ class BaseStage1PlacementModel(nn.Module):
                 if aux is None:
                     aux = {}
                 aux["draft_slot_logits"] = draft_slot_logits
+            if self.offset_head is not None:
+                if aux is None:
+                    aux = {}
+                aux["subslot_offset"] = 0.5 * torch.tanh(self.offset_head(h_fp32))
         return logits_fp32, aux
 
     def model_config(self) -> dict[str, object]:

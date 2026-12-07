@@ -43,6 +43,9 @@ OPTIONAL_WARMSTART_PREFIXES = (
     "beat_mert.sec_norm.",
     "beat_mert.sec_proj0.",
     "beat_mert.fusion_gate.",
+    "beat_mert.layer_gate.",
+    "layer_gate.",
+    "offset_head.",
 )
 
 

@@ -205,6 +205,9 @@ def train_placement(
         subdiv_16th_off_pos_weight=experiment.run.subdiv_16th_off_pos_weight,
         subdiv_24th_pos_weight=experiment.run.subdiv_24th_pos_weight,
         subdiv_32nd_pos_weight=experiment.run.subdiv_32nd_pos_weight,
+        asl_gamma_pos=experiment.run.asl_gamma_pos,
+        asl_gamma_neg=experiment.run.asl_gamma_neg,
+        asl_clip=experiment.run.asl_clip,
     ).to(target_device)
     build_opt_fn = common.resolve_facade_hook(
         "build_optimizer", model_builder.build_optimizer
@@ -319,6 +322,7 @@ def train_placement(
             num_workers=train_workers,
             difficulty_source=experiment.dataset.difficulty_source,
             include_hold_targets=flags.use_hold_event,
+            include_subslot_offsets=flags.use_subslot_offset,
             pad_buckets=tpu_pad_buckets,
             teacher_probs_per_chart=teacher_probs_per_chart,
         )

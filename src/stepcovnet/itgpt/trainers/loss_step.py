@@ -38,6 +38,8 @@ class LossFlags:
     use_beat_trans: bool
     draft_slot_loss_weight: float
     use_global_song_style_loss: bool
+    subslot_offset_loss_weight: float
+    use_subslot_offset: bool
     use_aux_forward: bool
     kd_weight: float
     kd_temperature: float
@@ -117,6 +119,10 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
     use_global_song_style_loss = bool(
         m_cfg.use_global_song_style and draft_slot_loss_weight > 0.0
     )
+    subslot_offset_loss_weight = float(r_cfg.subslot_offset_loss_weight)
+    use_subslot_offset = bool(
+        m_cfg.subslot_offset_head and subslot_offset_loss_weight > 0.0
+    )
     use_aux_forward = (
         use_beat_aux
         or use_hold_event
@@ -124,6 +130,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         or use_beat_card
         or use_beat_trans
         or use_global_song_style_loss
+        or use_subslot_offset
     )
     return LossFlags(
         beat_aux_weight=beat_aux_weight,
@@ -147,6 +154,8 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         use_beat_trans=use_beat_trans,
         draft_slot_loss_weight=draft_slot_loss_weight,
         use_global_song_style_loss=use_global_song_style_loss,
+        subslot_offset_loss_weight=subslot_offset_loss_weight,
+        use_subslot_offset=use_subslot_offset,
         use_aux_forward=use_aux_forward,
         kd_weight=float(r_cfg.kd_loss_weight),
         kd_temperature=float(r_cfg.kd_temperature),
@@ -222,6 +231,7 @@ def build_step_callables(
         dice_mask_3d: torch.Tensor | None = None,
         ece_centers_2d: torch.Tensor | None = None,
         vocab_patterns: torch.Tensor | None = None,
+        batch_subslot_offsets: torch.Tensor | None = None,
     ) -> torch.Tensor:
         eff_grid_w = grid_w_3d if grid_w_3d is not None else grid_w_3d_buf
         eff_pos_w = pos_w_3d if pos_w_3d is not None else pos_w_3d_buf
@@ -391,6 +401,22 @@ def build_step_callables(
                     logits_x, batch_slots, batch_mask
                 )
             )
+        if (
+            flags.use_subslot_offset
+            and aux_x is not None
+            and "subslot_offset" in aux_x
+            and batch_subslot_offsets is not None
+        ):
+            step_loss = (
+                step_loss
+                + flags.subslot_offset_loss_weight
+                * losses.compute_subslot_offset_loss(
+                    aux_x["subslot_offset"],
+                    batch_subslot_offsets,
+                    batch_slots,
+                    batch_mask,
+                )
+            )
         return step_loss
 
     def _rdrop_step_tail(
@@ -427,6 +453,7 @@ def build_step_callables(
         dice_mask_3d: torch.Tensor | None = None,
         ece_centers_2d: torch.Tensor | None = None,
         vocab_patterns: torch.Tensor | None = None,
+        batch_subslot_offsets: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if flags.use_aux_forward:
             step_logits, step_aux = (
@@ -455,6 +482,7 @@ def build_step_callables(
             dice_mask_3d=dice_mask_3d,
             ece_centers_2d=ece_centers_2d,
             vocab_patterns=vocab_patterns,
+            batch_subslot_offsets=batch_subslot_offsets,
         )
 
     def _build_self_cond_step(

@@ -93,6 +93,11 @@ class ItgptBeatMertEncoder(nn.Module):
             ``feature_dim`` belonging to a second SSL backbone (e.g. MuQ fused
             early with MERT; ``0`` disables Dual-SSL fusion for bit-exact
             single-SSL compatibility).
+        use_frame_ssl_attention: If True and ``n_mert_layers > 1``, compute
+            per-frame layer attention over 4D ``(N, F, L, D)`` SSL features via
+            ``softmax(layer_logits + layer_gate(layer_norm(mean_L)))`` with a
+            zero-initialized ``layer_gate`` (exact step-0 parity with static
+            ``layer_logits``).
     """
 
     def __init__(
@@ -105,6 +110,7 @@ class ItgptBeatMertEncoder(nn.Module):
         mert_channel_dropout: float = 0.0,
         mert_time_mask_preserve_downbeat: bool = False,
         secondary_feature_dim: int = 0,
+        use_frame_ssl_attention: bool = False,
     ) -> None:
         super().__init__()
         self.feature_dim = int(feature_dim)
@@ -125,6 +131,7 @@ class ItgptBeatMertEncoder(nn.Module):
                 f"feature_dim ({self.feature_dim})"
             )
         self.primary_feature_dim = self.feature_dim - self.secondary_feature_dim
+        self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
         if self.n_mert_layers > 1:
             self.layer_logits: nn.Parameter | None = nn.Parameter(
                 torch.zeros(self.n_mert_layers, dtype=torch.float32)
@@ -149,6 +156,16 @@ class ItgptBeatMertEncoder(nn.Module):
         self.proj1 = nn.Linear(self.d_model, self.d_model)
         for layer in (self.proj0, self.conv, self.proj1):
             transformer._init_linear_or_conv(layer)
+        self.layer_norm: nn.LayerNorm | None = None
+        self.layer_gate: nn.Linear | None = None
+        if self.use_frame_ssl_attention and self.n_mert_layers > 1:
+            self.layer_norm = nn.LayerNorm(
+                self.primary_feature_dim, elementwise_affine=False
+            )
+            self.layer_gate = nn.Linear(self.primary_feature_dim, self.n_mert_layers)
+            nn.init.zeros_(self.layer_gate.weight)
+            if self.layer_gate.bias is not None:
+                nn.init.zeros_(self.layer_gate.bias)
 
     def _sample_time_mask(self, hidden: torch.Tensor) -> torch.Tensor | None:
         """Sample contiguous beat-frame SpecAugment keep mask ``(N, L, 1)``."""
@@ -190,12 +207,38 @@ class ItgptBeatMertEncoder(nn.Module):
             ``(N, L, d_model)``.
         """
         hidden = inputs
-        if self.n_mert_layers > 1 and self.layer_logits is not None:
-            weights = torch.softmax(self.layer_logits.float(), dim=0).to(hidden.dtype)
-            hidden = torch.sum(
-                hidden * weights.view(1, 1, self.n_mert_layers, 1),
-                dim=-2,
-            )
+        if (
+            self.n_mert_layers > 1
+            and self.layer_logits is not None
+            and hidden.ndim == 4
+        ):
+            if self.layer_gate is not None and self.layer_norm is not None:
+                prim_mean = hidden[..., : self.primary_feature_dim].mean(dim=-2).float()
+                normed = self.layer_norm(prim_mean)
+                gate_logits = nn_func.linear(
+                    normed,
+                    self.layer_gate.weight.float(),
+                    self.layer_gate.bias.float()
+                    if self.layer_gate.bias is not None
+                    else None,
+                )
+                attn = torch.softmax(
+                    self.layer_logits.float().view(1, 1, self.n_mert_layers)
+                    + gate_logits,
+                    dim=-1,
+                )
+                hidden = torch.sum(
+                    hidden * attn.to(hidden.dtype).unsqueeze(-1),
+                    dim=-2,
+                )
+            else:
+                weights = torch.softmax(self.layer_logits.float(), dim=0).to(
+                    hidden.dtype
+                )
+                hidden = torch.sum(
+                    hidden * weights.view(1, 1, self.n_mert_layers, 1),
+                    dim=-2,
+                )
         if (
             self.secondary_feature_dim > 0
             and self.sec_norm is not None

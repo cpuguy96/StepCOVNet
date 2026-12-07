@@ -52,6 +52,8 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
         beat_transition_head: bool = False,
         use_global_song_style: bool = False,
         secondary_feature_dim: int = 0,
+        use_frame_ssl_attention: bool = False,
+        subslot_offset_head: bool = False,
     ) -> None:
         """Validate U-Net dimensions and construct encoder/decoder layers."""
         if d_sub24 < 4 or d_sub6 < 4 or d_beat < 4 or d_beat % 2 != 0:
@@ -90,6 +92,8 @@ class BaseSubBeatUNetFamily(base_model.BaseStage1PlacementModel):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             secondary_feature_dim=secondary_feature_dim,
+            use_frame_ssl_attention=use_frame_ssl_attention,
+            subslot_offset_head=subslot_offset_head,
         )
 
         sub_stride = self.subbeat_frames_out // 6
@@ -333,6 +337,8 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
         beat_transition_head: bool = False,
         use_global_song_style: bool = False,
         secondary_feature_dim: int = 0,
+        use_frame_ssl_attention: bool = False,
+        subslot_offset_head: bool = False,
     ) -> None:
         super().__init__()
         if gru_layers < 1:
@@ -367,6 +373,8 @@ class Stage1SubBeatUNetBiGRU(BaseSubBeatUNetFamily):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             secondary_feature_dim=secondary_feature_dim,
+            use_frame_ssl_attention=use_frame_ssl_attention,
+            subslot_offset_head=subslot_offset_head,
         )
 
         # Bottleneck: 3-layer BiGRU

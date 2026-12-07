@@ -417,6 +417,8 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         self_cond_mask_top_ratio: float = 0.0,
         use_global_song_style: bool = False,
         secondary_feature_dim: int = 0,
+        use_frame_ssl_attention: bool = False,
+        subslot_offset_head: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
@@ -476,6 +478,8 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
             beat_cardinality_head=beat_cardinality_head,
             beat_transition_head=beat_transition_head,
             secondary_feature_dim=secondary_feature_dim,
+            use_frame_ssl_attention=use_frame_ssl_attention,
+            subslot_offset_head=subslot_offset_head,
         )
 
         self.early_bpm_film = common.ZeroInitFiLM(self.cond_dim, self.d_model)

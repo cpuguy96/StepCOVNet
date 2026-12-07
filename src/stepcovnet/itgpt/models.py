@@ -104,6 +104,14 @@ class ItgptPlacementModel(nn.Module):
         hold_event_head: If True, add an auxiliary 48-slot head predicting
             ``hold_start`` and ``hold_end`` logits with a zero-initialized
             residual slot modulation into main ``onset_head`` logits.
+        hold_event_temporal_conv: If True (and ``hold_event_head=True``), add
+            a cross-beat depthwise temporal conv inside ``ItgptHoldEventHead``.
+        secondary_feature_dim: Optional trailing slice width within
+            ``feature_dim`` belonging to a second SSL backbone (``0`` disables).
+        use_frame_ssl_attention: If True, compute per-frame softmax layer
+            attention over 4D primary SSL features via zero-init ``layer_gate``.
+        subslot_offset_head: If True, add a zero-initialized ``offset_head``
+            predicting sub-slot micro-offsets in ``[-0.5, +0.5]`` slots.
 
     Raises:
         ValueError: If frontend or width arguments are invalid.
@@ -133,6 +141,8 @@ class ItgptPlacementModel(nn.Module):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         secondary_feature_dim: int = 0,
+        use_frame_ssl_attention: bool = False,
+        subslot_offset_head: bool = False,
     ) -> None:
         super().__init__()
         if d_model < 1 or n_heads < 1 or d_model % n_heads != 0:
@@ -209,6 +219,8 @@ class ItgptPlacementModel(nn.Module):
         self.hold_event_head = bool(hold_event_head)
         self.hold_event_temporal_conv = bool(hold_event_temporal_conv)
         self.secondary_feature_dim = int(secondary_feature_dim)
+        self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
+        self.subslot_offset_head = bool(subslot_offset_head)
 
         self.beat_cnn: ItgptBeatCNNEncoder | None = None
         self.beat_mert: ItgptBeatMertEncoder | None = None
@@ -222,6 +234,7 @@ class ItgptPlacementModel(nn.Module):
                 mert_channel_dropout=self.mert_channel_dropout,
                 mert_time_mask_preserve_downbeat=self.mert_time_mask_preserve_downbeat,
                 secondary_feature_dim=self.secondary_feature_dim,
+                use_frame_ssl_attention=self.use_frame_ssl_attention,
             )
         else:
             self.beat_cnn = ItgptBeatCNNEncoder(self.d_model, self.cnn_hidden)
@@ -321,6 +334,12 @@ class ItgptPlacementModel(nn.Module):
             if self.hold_event_head
             else None
         )
+        self.offset_head: nn.Linear | None = None
+        if self.subslot_offset_head:
+            self.offset_head = nn.Linear(self.d_model, constants.N_SLOTS)
+            nn.init.zeros_(self.offset_head.weight)
+            if self.offset_head.bias is not None:
+                nn.init.zeros_(self.offset_head.bias)
 
     def forward_with_aux(
         self, inputs: dict[str, torch.Tensor]
@@ -434,6 +453,18 @@ class ItgptPlacementModel(nn.Module):
                 aux = {}
             aux["hold_start_logits"] = hs_logits
             aux["hold_end_logits"] = he_logits
+        if self.offset_head is not None:
+            if aux is None:
+                aux = {}
+            aux["subslot_offset"] = 0.5 * torch.tanh(
+                nn_func.linear(
+                    global_h.float(),
+                    self.offset_head.weight.float(),
+                    self.offset_head.bias.float()
+                    if self.offset_head.bias is not None
+                    else None,
+                )
+            )
         return logits, aux
 
     def forward_with_hold_probs(
@@ -504,6 +535,10 @@ class ItgptPlacementModel(nn.Module):
         }
         if self.secondary_feature_dim > 0:
             cfg["secondary_feature_dim"] = self.secondary_feature_dim
+        if self.use_frame_ssl_attention:
+            cfg["use_frame_ssl_attention"] = self.use_frame_ssl_attention
+        if self.subslot_offset_head:
+            cfg["subslot_offset_head"] = self.subslot_offset_head
         return cfg
 
 
@@ -530,6 +565,8 @@ def build_itgpt_placement_model(
     hold_event_head: bool = False,
     hold_event_temporal_conv: bool = False,
     secondary_feature_dim: int = 0,
+    use_frame_ssl_attention: bool = False,
+    subslot_offset_head: bool = False,
 ) -> ItgptPlacementModel:
     """Build the PyTorch ITGPT placement network.
 
@@ -569,6 +606,12 @@ def build_itgpt_placement_model(
             residual slot modulation into main ``onset_head`` logits.
         hold_event_temporal_conv: If True (and ``hold_event_head=True``), add
             a cross-beat depthwise temporal conv inside ``ItgptHoldEventHead``.
+        secondary_feature_dim: Optional trailing slice width within
+            ``feature_dim`` belonging to a second SSL backbone (``0`` disables).
+        use_frame_ssl_attention: If True, compute per-frame softmax layer
+            attention over 4D primary SSL features via zero-init ``layer_gate``.
+        subslot_offset_head: If True, add a zero-initialized ``offset_head``
+            predicting sub-slot micro-offsets in ``[-0.5, +0.5]`` slots.
 
     Returns:
         Instantiated :class:`ItgptPlacementModel`.
@@ -595,4 +638,6 @@ def build_itgpt_placement_model(
         hold_event_head=hold_event_head,
         hold_event_temporal_conv=hold_event_temporal_conv,
         secondary_feature_dim=secondary_feature_dim,
+        use_frame_ssl_attention=use_frame_ssl_attention,
+        subslot_offset_head=subslot_offset_head,
     )

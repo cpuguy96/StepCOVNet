@@ -82,6 +82,57 @@ def pad_length(
     return max(constants.CHUNK_ALIGN, aligned)
 
 
+def compute_subslot_offset_targets(
+    chart: ddcl_datasets.DdclChart,
+    *,
+    usable_beats: int | None = None,
+    n_slots: int = constants.N_SLOTS,
+) -> np.ndarray:
+    """Compute continuous beat-slot offset residuals in ``[-0.5, +0.5]`` slots.
+
+    For each onset timestamp in ``chart.gt_times_sec``, converts to beat units
+    and computes ``clip(pos_in_slots - round(pos_in_slots), -0.5, +0.5)`` on the
+    corresponding positive slot ``(beat_idx, slot_idx)`` in ``chart.slots``.
+
+    Args:
+        chart: Loaded DDCL beat-grid chart.
+        usable_beats: Optional leading beat count cap (defaults to
+            ``chart.n_beats``).
+        n_slots: Sub-beat slots per beat (default ``48``).
+
+    Returns:
+        Float32 array of shape ``(usable_beats, n_slots)`` with zero on negative
+        slots or when timing metadata is absent.
+    """
+    usable = int(chart.n_beats) if usable_beats is None else max(0, int(usable_beats))
+    offsets = np.zeros((usable, n_slots), dtype=np.float32)
+    timing = chart.effective_timing_segments
+    if usable <= 0 or chart.gt_times_sec.size == 0 or not timing:
+        return offsets
+    beats = ddcl_slots.times_to_beats_array(
+        chart.gt_times_sec,
+        chart.offset_sec,
+        timing,
+    )
+    counts = np.zeros((usable, n_slots), dtype=np.float32)
+    for beat in beats:
+        beat_f = float(beat)
+        beat_idx = int(np.floor(beat_f + 1e-9))
+        if beat_idx < 0 or beat_idx >= usable:
+            continue
+        slot_idx = ddcl_slots.slot_index(beat_f, n_slots=n_slots)
+        if chart.slots[beat_idx, slot_idx] <= 0.5:
+            continue
+        pos_in_slots = beat_f * float(n_slots)
+        round_slot = float(np.round(pos_in_slots))
+        residual = float(np.clip(pos_in_slots - round_slot, -0.5, 0.5))
+        offsets[beat_idx, slot_idx] += residual
+        counts[beat_idx, slot_idx] += 1.0
+    nonzero = counts > 0.0
+    offsets[nonzero] /= counts[nonzero]
+    return offsets
+
+
 def _pack_charts_numpy(
     charts: Sequence[ddcl_datasets.DdclChart],
     *,
@@ -90,6 +141,7 @@ def _pack_charts_numpy(
     pad_buckets: Sequence[int] | None = None,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
+    include_subslot_offsets: bool = False,
     teacher_probs: Sequence[np.ndarray | None] | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into padded NumPy batch arrays.
@@ -159,6 +211,11 @@ def _pack_charts_numpy(
         if include_hold_targets
         else None
     )
+    subslot_offsets: np.ndarray | None = (
+        np.zeros((batch_size, padded, constants.N_SLOTS), dtype=np.float32)
+        if include_subslot_offsets
+        else None
+    )
     teacher_arr: np.ndarray | None = (
         np.zeros((batch_size, padded, constants.N_SLOTS), dtype=np.float16)
         if teacher_probs is not None
@@ -203,6 +260,10 @@ def _pack_charts_numpy(
                 hold_slots[idx, :usable, :, 0] = chart.hold_start_slots[:usable]
             if chart.hold_end_slots is not None:
                 hold_slots[idx, :usable, :, 1] = chart.hold_end_slots[:usable]
+        if subslot_offsets is not None and usable > 0:
+            subslot_offsets[idx, :usable] = compute_subslot_offset_targets(
+                chart, usable_beats=usable
+            )
         if (
             teacher_arr is not None
             and teacher_mask is not None
@@ -227,6 +288,8 @@ def _pack_charts_numpy(
         inputs["beat_act"] = beat_act
     if transient is not None:
         inputs["transient"] = transient
+    if subslot_offsets is not None:
+        inputs["_subslot_offsets"] = subslot_offsets
     if teacher_arr is not None and teacher_mask is not None:
         inputs["_teacher_probs"] = teacher_arr
         inputs["_teacher_mask"] = teacher_mask
@@ -241,6 +304,7 @@ def pack_chart(
     max_beats: int,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
+    include_subslot_offsets: bool = False,
     pad_buckets: Sequence[int] | None = None,
     padded_beats: int | None = None,
 ) -> tuple[Any, ...]:
@@ -256,6 +320,8 @@ def pack_chart(
             ``"density"`` for mean steps per beat).
         include_hold_targets: When True, append a ``(1, padded, 48, 2)``
             binary tensor containing ``[hold_start_slots, hold_end_slots]``.
+        include_subslot_offsets: When True, store continuous sub-slot offset
+            targets ``(1, padded, 48)`` under ``inputs["_subslot_offsets"]``.
         pad_buckets: Optional static pad bucket lengths.
         padded_beats: Optional explicit padded length override.
 
@@ -274,6 +340,7 @@ def pack_chart(
         pad_buckets=pad_buckets,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
+        include_subslot_offsets=include_subslot_offsets,
     )
 
 
@@ -699,6 +766,7 @@ def pack_charts_tensors(
     pad_buckets: Sequence[int] | None = None,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
+    include_subslot_offsets: bool = False,
     teacher_probs: Sequence[np.ndarray | None] | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into PyTorch tensors with leading batch axis ``B``.
@@ -715,6 +783,8 @@ def pack_charts_tensors(
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
         include_hold_targets: When True, include ``hold_slots`` as 4th element.
+        include_subslot_offsets: When True, store continuous sub-slot offset
+            targets ``(B, T, 48)`` under ``inputs["_subslot_offsets"]``.
         teacher_probs: Optional per-chart teacher slot probabilities aligned
             with ``charts``.
 
@@ -729,6 +799,7 @@ def pack_charts_tensors(
         pad_buckets=pad_buckets,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
+        include_subslot_offsets=include_subslot_offsets,
         teacher_probs=teacher_probs,
     )
     inputs_np = packed[0]
@@ -749,6 +820,7 @@ def pack_chart_tensors(
     max_beats: int,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
+    include_subslot_offsets: bool = False,
     pad_buckets: Sequence[int] | None = None,
     padded_beats: int | None = None,
     teacher_probs: np.ndarray | None = None,
@@ -765,6 +837,8 @@ def pack_chart_tensors(
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
         include_hold_targets: When True, include ``hold_slots`` as 4th element.
+        include_subslot_offsets: When True, store continuous sub-slot offset
+            targets ``(1, T, 48)`` under ``inputs["_subslot_offsets"]``.
         pad_buckets: Optional static pad bucket lengths.
         padded_beats: Optional explicit padded length override.
         teacher_probs: Optional cached teacher probabilities for ``chart``.
@@ -780,6 +854,7 @@ def pack_chart_tensors(
         pad_buckets=pad_buckets,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
+        include_subslot_offsets=include_subslot_offsets,
         teacher_probs=[teacher_probs] if teacher_probs is not None else None,
     )
 
@@ -802,6 +877,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
         include_hold_targets: Include ``hold_slots`` 4th tensor per batch.
+        include_subslot_offsets: Include ``inputs["_subslot_offsets"]`` targets.
         pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
         teacher_probs_per_chart: Optional sequence aligned with ``charts``
             holding per-chart cached teacher probabilities for Stage-1 KD.
@@ -821,6 +897,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         batch_size: int = 1,
         difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
         include_hold_targets: bool = False,
+        include_subslot_offsets: bool = False,
         pad_buckets: Sequence[int] | None = None,
         teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
     ) -> None:
@@ -847,6 +924,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         self.batch_size = int(batch_size)
         self.difficulty_source = str(difficulty_source)
         self.include_hold_targets = bool(include_hold_targets)
+        self.include_subslot_offsets = bool(include_subslot_offsets)
         self.pad_buckets = tuple(int(b) for b in pad_buckets) if pad_buckets else None
         self.teacher_probs_per_chart = (
             list(teacher_probs_per_chart)
@@ -899,6 +977,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                     max_beats=self.max_beats,
                     difficulty_source=self.difficulty_source,
                     include_hold_targets=self.include_hold_targets,
+                    include_subslot_offsets=self.include_subslot_offsets,
                     pad_buckets=self.pad_buckets,
                     teacher_probs=t_probs,
                 )
@@ -920,6 +999,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 padded_beats=batch_padded,
                 difficulty_source=self.difficulty_source,
                 include_hold_targets=self.include_hold_targets,
+                include_subslot_offsets=self.include_subslot_offsets,
                 teacher_probs=t_probs,
             )
 
@@ -934,6 +1014,7 @@ def build_dataloader(
     num_workers: int = 0,
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER,
     include_hold_targets: bool = False,
+    include_subslot_offsets: bool = False,
     pad_buckets: Sequence[int] | None = None,
     teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
 ) -> data.DataLoader:
@@ -950,6 +1031,8 @@ def build_dataloader(
         difficulty_source: Scalar conditioning signal (``"meter"`` or
             ``"density"``).
         include_hold_targets: When True, include ``hold_slots`` targets.
+        include_subslot_offsets: When True, include ``inputs["_subslot_offsets"]``
+            continuous sub-slot offset targets.
         pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
         teacher_probs_per_chart: Optional per-chart teacher probability list
             aligned with ``charts`` for Stage-1 KD.
@@ -971,6 +1054,7 @@ def build_dataloader(
         batch_size=batch_size,
         difficulty_source=difficulty_source,
         include_hold_targets=include_hold_targets,
+        include_subslot_offsets=include_subslot_offsets,
         pad_buckets=pad_buckets,
         teacher_probs_per_chart=teacher_probs_per_chart,
     )

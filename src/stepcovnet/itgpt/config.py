@@ -251,6 +251,14 @@ class ItgptModelConfig(_DataclassConfigMixin):
             :class:`stepcovnet.itgpt.global_style.GlobalSongStyleRefiner`
             residual head conditioning on whole-song subdivision/density
             statistics (``False`` disables without extra params).
+        use_frame_ssl_attention: If True, compute per-frame softmax layer
+            attention over 4D ``(B*T, F, L, D)`` primary SSL features via a
+            zero-initialized linear gate added to ``layer_logits`` (``False``
+            uses static scalar ``layer_logits`` with zero extra params).
+        subslot_offset_head: If True, add a zero-initialized ``offset_head``
+            predicting continuous sub-slot micro-offsets in ``[-0.5, +0.5]``
+            slots via ``0.5 * tanh(...)`` (``False`` disables without extra
+            params).
     """
 
     d_model: int = constants.D_MODEL
@@ -291,6 +299,8 @@ class ItgptModelConfig(_DataclassConfigMixin):
     beat_cardinality_head: bool = False
     beat_transition_head: bool = False
     use_global_song_style: bool = False
+    use_frame_ssl_attention: bool = False
+    subslot_offset_head: bool = False
 
     def __post_init__(self) -> None:
         """Validate model hyperparameters.
@@ -491,6 +501,15 @@ class ItgptRunConfig(_DataclassConfigMixin):
             Distance timing loss (``0.0`` disables).
         timing_peak_sharpness_weight: Weight on isolated-peak sharpness margin
             loss over flattened 48-slot streams (``0.0`` disables).
+        asl_gamma_pos: Positive focusing exponent for Asymmetric Focal Loss on
+            slot BCE (``0.0`` disables).
+        asl_gamma_neg: Negative focusing exponent for Asymmetric Focal Loss on
+            slot BCE (``0.0`` disables).
+        asl_clip: Asymmetric probability margin shift in ``[0.0, 1.0)`` subtracted
+            from negative slot probabilities before ``asl_gamma_neg`` focusing
+            (``0.0`` disables).
+        subslot_offset_loss_weight: Weight on masked Smooth-L1 loss for
+            ``model.subslot_offset_head`` micro-offsets (``0.0`` disables).
     """
 
     epoch: int = 8
@@ -551,6 +570,10 @@ class ItgptRunConfig(_DataclassConfigMixin):
     timing_kernel_dice_weight: float = 0.0
     timing_emd_loss_weight: float = 0.0
     timing_peak_sharpness_weight: float = 0.0
+    asl_gamma_pos: float = 0.0
+    asl_gamma_neg: float = 0.0
+    asl_clip: float = 0.0
+    subslot_offset_loss_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -646,6 +669,14 @@ class ItgptRunConfig(_DataclassConfigMixin):
         _serde.require_ge("timing_emd_loss_weight", self.timing_emd_loss_weight, 0.0)
         _serde.require_ge(
             "timing_peak_sharpness_weight", self.timing_peak_sharpness_weight, 0.0
+        )
+        _serde.require_ge("asl_gamma_pos", self.asl_gamma_pos, 0.0)
+        _serde.require_ge("asl_gamma_neg", self.asl_gamma_neg, 0.0)
+        _serde.require_in_range(
+            "asl_clip", self.asl_clip, 0.0, 1.0, inclusive_high=False
+        )
+        _serde.require_ge(
+            "subslot_offset_loss_weight", self.subslot_offset_loss_weight, 0.0
         )
 
 

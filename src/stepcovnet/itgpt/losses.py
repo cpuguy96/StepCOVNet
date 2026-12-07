@@ -17,6 +17,7 @@ compute_beat_count_loss = loss_weights.compute_beat_count_loss
 compute_chart_density_loss = loss_weights.compute_chart_density_loss
 compute_kd_bernoulli_loss = loss_weights.compute_kd_bernoulli_loss
 compute_soft_ece_loss = loss_weights.compute_soft_ece_loss
+compute_subslot_offset_loss = loss_weights.compute_subslot_offset_loss
 grid_importance_weights = loss_weights.grid_importance_weights
 match_fp32_device = loss_weights.match_fp32_device
 smooth_l1 = loss_weights.smooth_l1
@@ -86,11 +87,18 @@ class ItgptPlacementLoss(nn.Module):
             24th triplet slots ``[8, 16, 32, 40]`` (``1.0`` disables).
         subdiv_32nd_pos_weight: Multiplicative ``pos_weight`` override for
             32nd-note slots ``[6, 18, 30, 42]`` (``1.0`` disables).
+        asl_gamma_pos: Positive focusing exponent for Asymmetric Focal Loss
+            (``0.0`` disables).
+        asl_gamma_neg: Negative focusing exponent for Asymmetric Focal Loss
+            (``0.0`` disables).
+        asl_clip: Probability margin shift in ``[0.0, 1.0)`` subtracted from
+            negative slot probabilities before ``asl_gamma_neg`` focusing
+            (``0.0`` disables).
 
     Raises:
         ValueError: If ``label_smoothing`` is outside ``[0, 1)``, weights are
-            negative, ``pos_weight`` overrides are not positive, or
-            ``dice_slot_scope`` is invalid.
+            negative, ``pos_weight`` overrides are not positive, ``asl_*``
+            parameters are out of range, or ``dice_slot_scope`` is invalid.
     """
 
     def __init__(
@@ -109,6 +117,9 @@ class ItgptPlacementLoss(nn.Module):
         subdiv_16th_off_pos_weight: float = 1.0,
         subdiv_24th_pos_weight: float = 1.0,
         subdiv_32nd_pos_weight: float = 1.0,
+        asl_gamma_pos: float = 0.0,
+        asl_gamma_neg: float = 0.0,
+        asl_clip: float = 0.0,
     ) -> None:
         super().__init__()
         if not 0.0 <= float(label_smoothing) < 1.0:
@@ -139,6 +150,14 @@ class ItgptPlacementLoss(nn.Module):
         ):
             if float(val) <= 0.0:
                 raise ValueError(f"{name} must be positive, got {val}")
+        for name, val in (
+            ("asl_gamma_pos", asl_gamma_pos),
+            ("asl_gamma_neg", asl_gamma_neg),
+        ):
+            if float(val) < 0.0:
+                raise ValueError(f"{name} must be >= 0, got {val}")
+        if not 0.0 <= float(asl_clip) < 1.0:
+            raise ValueError(f"asl_clip must be in [0, 1), got {asl_clip}")
 
         self.label_smoothing = float(label_smoothing)
         self.dice_loss_weight = float(dice_loss_weight)
@@ -153,6 +172,10 @@ class ItgptPlacementLoss(nn.Module):
         self.subdiv_16th_off_pos_weight = float(subdiv_16th_off_pos_weight)
         self.subdiv_24th_pos_weight = float(subdiv_24th_pos_weight)
         self.subdiv_32nd_pos_weight = float(subdiv_32nd_pos_weight)
+        self.asl_gamma_pos = float(asl_gamma_pos)
+        self.asl_gamma_neg = float(asl_gamma_neg)
+        self.asl_clip = float(asl_clip)
+        self._use_asl = self.asl_gamma_pos > 0.0 or self.asl_gamma_neg > 0.0
         self._use_pos_weight = (
             self.bce_pos_weight != 1.0
             or self.subdiv_quarter_pos_weight != 1.0
@@ -255,6 +278,22 @@ class ItgptPlacementLoss(nn.Module):
         per_slot = bce_with_logits_elem(
             logits_fp32, targets_fp32, pos_weight=pos_weight
         )
+        if self._use_asl:
+            p_det = torch.sigmoid(logits_fp32).detach()
+            pos_mod: torch.Tensor | float = (
+                torch.pow(1.0 - p_det, self.asl_gamma_pos)
+                if self.asl_gamma_pos > 0.0
+                else 1.0
+            )
+            neg_mod: torch.Tensor | float = (
+                torch.pow(
+                    torch.clamp(p_det - self.asl_clip, min=0.0), self.asl_gamma_neg
+                )
+                if self.asl_gamma_neg > 0.0
+                else 1.0
+            )
+            w_asl = raw_targets_fp32 * pos_mod + (1.0 - raw_targets_fp32) * neg_mod
+            per_slot = per_slot * w_asl
         grid_w_buf: torch.Tensor = (
             grid_weights_3d if grid_weights_3d is not None else self._grid_weights_3d  # type: ignore[assignment]
         )
@@ -472,6 +511,7 @@ __all__ = [
     "compute_hold_event_loss",
     "compute_kd_bernoulli_loss",
     "compute_soft_ece_loss",
+    "compute_subslot_offset_loss",
     "compute_timing_emd_loss",
     "compute_timing_kernel_dice_loss",
     "compute_timing_peak_sharpness_loss",

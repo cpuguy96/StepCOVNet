@@ -328,6 +328,35 @@ def compute_beat_aux_loss(
     return (per_beat * mask_fp32).sum() / denom
 
 
+def compute_subslot_offset_loss(
+    pred_offset: torch.Tensor,
+    target_offset: torch.Tensor,
+    raw_targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    beta: float = 0.1,
+) -> torch.Tensor:
+    """Compute XLA-static masked FP32 Smooth-L1 loss for sub-slot micro-offsets.
+
+    Args:
+        pred_offset: Predicted offsets ``(B, T, 48)`` in ``[-0.5, +0.5]`` slots.
+        target_offset: Target slot residuals ``(B, T, 48)`` in ``[-0.5, +0.5]``.
+        raw_targets: Binary slot occupancy targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+        beta: Smooth-L1 transition threshold (default ``0.1``).
+
+    Returns:
+        Scalar float32 masked Smooth-L1 loss averaged over positive active slots.
+    """
+    delta_fp32 = as_fp32(pred_offset)
+    tgt_fp32 = as_fp32(target_offset)
+    raw_fp32 = as_fp32(raw_targets)
+    mask_3d = as_fp32(beat_mask).unsqueeze(-1)
+    pos_mask = (raw_fp32 > 0.5).to(dtype=torch.float32) * mask_3d
+    per_slot = smooth_l1(delta_fp32, tgt_fp32, beta=float(beta))
+    return (per_slot * pos_mask).sum() / torch.clamp(pos_mask.sum(), min=1.0)
+
+
 __all__ = [
     "as_3d_slot_weights",
     "as_fp32",
@@ -337,6 +366,7 @@ __all__ = [
     "compute_chart_density_loss",
     "compute_kd_bernoulli_loss",
     "compute_soft_ece_loss",
+    "compute_subslot_offset_loss",
     "grid_importance_weights",
     "match_fp32_device",
     "smooth_l1",

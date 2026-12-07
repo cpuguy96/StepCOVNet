@@ -153,6 +153,8 @@ def build_model(
         "beat_this_channels": d_cfg.beat_this_channels,
         "hold_event_head": m_cfg.hold_event_head,
         "hold_event_temporal_conv": m_cfg.hold_event_temporal_conv,
+        "use_frame_ssl_attention": bool(m_cfg.use_frame_ssl_attention),
+        "subslot_offset_head": bool(m_cfg.subslot_offset_head),
     }
     if int(secondary_feature_dim) > 0:
         common_kwargs["secondary_feature_dim"] = int(secondary_feature_dim)

@@ -62,9 +62,12 @@ def compute_batch_loss(
     amp_dtype: torch.dtype | None,
     self_cond_rng: random.Random,
     forward_and_loss_holder: list[Any],
+    subslot_offsets: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute scalar step loss (supporting R-Drop, self-conditioning, and fused TPU)."""
-    loss_kw = loss_step.tpu_loss_kwargs(target_device, buffers)
+    loss_kw = dict(loss_step.tpu_loss_kwargs(target_device, buffers))
+    if subslot_offsets is not None:
+        loss_kw["batch_subslot_offsets"] = subslot_offsets
     draft_fn = common.resolve_facade_hook(
         "build_self_cond_draft_probs",
         augmentation.build_self_cond_draft_probs,
@@ -288,6 +291,7 @@ def run_train_epoch(
             raw_hold_slots = raw_batch[3] if len(raw_batch) > 3 else None
             raw_teacher_probs = raw_inputs.pop("_teacher_probs", None)
             raw_teacher_mask = raw_inputs.pop("_teacher_mask", None)
+            raw_subslot_offsets = raw_inputs.pop("_subslot_offsets", None)
             if silence_neg_prob > 0.0:
                 real_beat_counts = [int(v) for v in raw_mask.sum(dim=1).tolist()]
                 raw_inputs, raw_slots, raw_hold_slots, raw_teacher_probs = aug_fn(
@@ -321,6 +325,13 @@ def run_train_epoch(
                 if raw_teacher_mask is not None
                 else None
             )
+            subslot_offsets = (
+                raw_subslot_offsets.to(
+                    target_device, non_blocking=non_blocking_kd
+                ).float()
+                if raw_subslot_offsets is not None
+                else None
+            )
 
             loss = compute_batch_loss(
                 inputs=inputs,
@@ -337,6 +348,7 @@ def run_train_epoch(
                 amp_dtype=amp_dtype,
                 self_cond_rng=self_cond_rng,
                 forward_and_loss_holder=forward_and_loss_holder,
+                subslot_offsets=subslot_offsets,
             )
 
             train_loss_accum = train_loss_accum + loss.detach().float()
