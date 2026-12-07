@@ -93,7 +93,7 @@
   },
   "run": {
     "epoch": 60,
-    "steps_per_epoch": 260,
+    "steps_per_epoch": 220,
     "learning_rate": 0.0006,
     "weight_decay": 0.002,
     "lr_schedule": "cosine",
