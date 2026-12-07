@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import collections
 import collections.abc
+import contextlib
 import time
 from typing import Any
 
 import numpy as np
 import torch
 
-from stepcovnet import beat_tracking, runtime
+from stepcovnet import beat_this_model, beat_tracking, runtime
+from stepcovnet.beat_tracking import onset_models
 from stepcovnet.e2e_eval import stage1_cache, types
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
 
@@ -334,6 +336,62 @@ def set_onset_model_device(onset_model: Any, target: Any) -> None:
         to_fn(target)
 
 
+def _move_module_if_needed(module: torch.nn.Module, target: torch.device) -> bool:
+    """Move ``module`` to ``target`` only when any parameter/buffer sits elsewhere."""
+    tensors = (*module.parameters(), *module.buffers())
+    if not tensors or all(t.device == target for t in tensors):
+        return False
+    module.to(target)
+    return True
+
+
+def set_arrow_model_device(arrow_model: Any, target: Any) -> bool:
+    """Move loaded Stage-2 selection modules between GPU and CPU cleanly."""
+    if arrow_model is None:
+        return False
+    target_dev = runtime.resolve_device(target) if isinstance(target, str) else target
+    if not isinstance(target_dev, torch.device):
+        return False
+    moved = False
+    if isinstance(arrow_model, torch.nn.Module):
+        return _move_module_if_needed(arrow_model, target_dev)
+    members = getattr(arrow_model, "members", None)
+    if members is not None:
+        for member in members:
+            if set_arrow_model_device(member, target_dev):
+                moved = True
+        meta_stacker = getattr(arrow_model, "meta_stacker", None)
+        if isinstance(meta_stacker, torch.nn.Module):
+            ensure_eval_fn = getattr(meta_stacker, "ensure_eval_on_device", None)
+            if target_dev.type != "cpu" and callable(ensure_eval_fn):
+                tensors = (*meta_stacker.parameters(), *meta_stacker.buffers())
+                if tensors and not all(t.device == target_dev for t in tensors):
+                    ensure_eval_fn(target_dev)
+                    moved = True
+            elif _move_module_if_needed(meta_stacker, target_dev):
+                moved = True
+        return moved
+    inner = getattr(arrow_model, "model", None)
+    if isinstance(inner, torch.nn.Module):
+        return _move_module_if_needed(inner, target_dev)
+    if (
+        isinstance(arrow_model, tuple)
+        and arrow_model
+        and isinstance(arrow_model[0], torch.nn.Module)
+    ):
+        return _move_module_if_needed(arrow_model[0], target_dev)
+    return False
+
+
+def release_beat_this_cuda_cache() -> None:
+    """Clear cached Beat This! bundles to free GPU VRAM after Phase-1."""
+    for attr in ("load_cached_bundle", "_load_cached_bundle"):
+        fn = getattr(beat_this_model, attr, None)
+        if fn is not None and callable(getattr(fn, "cache_clear", None)):
+            with contextlib.suppress(Exception):
+                fn.cache_clear()
+
+
 def resolve_stage2_batch_size(
     stage2_batch_size: int, device: Any, n_total_flat: int
 ) -> int:
@@ -469,44 +527,45 @@ def resolve_phase1_for_songs(
         song_bt = 0.0
         song_s1 = 0.0
         misses_before = int(cache.cache_misses)
-        for mode in modes:
-            t_bt = time.monotonic()
-            grid = resolve_grid_for_mode(
-                song,
-                mode=mode,
-                decoding=decoding,
-                cache=cache,
-                device=device,
-            )
-            dt_bt = time.monotonic() - t_bt
-            grids_by_mode[mode] = grid
-            song_bt += dt_bt
+        with onset_models.song_phase1_cache_scope():
+            for mode in modes:
+                t_bt = time.monotonic()
+                grid = resolve_grid_for_mode(
+                    song,
+                    mode=mode,
+                    decoding=decoding,
+                    cache=cache,
+                    device=device,
+                )
+                dt_bt = time.monotonic() - t_bt
+                grids_by_mode[mode] = grid
+                song_bt += dt_bt
 
-            t_s1 = time.monotonic()
-            mode_holds: list[np.ndarray | None] | None = (
-                [] if out_hold_probs_by_song is not None else None
-            )
-            onset_kw: dict[str, Any] = {}
-            if mode_holds is not None:
-                onset_kw["out_hold_probs"] = mode_holds
-            onsets_by_mode[mode] = resolve_song_onsets_for_mode(
-                song,
-                mode=mode,
-                grid=grid,
-                onset_model=onset_model,
-                decoding=decoding,
-                cache=cache,
-                device=device,
-                **onset_kw,
-            )
-            if mode_holds is not None:
-                holds_by_mode[mode] = mode_holds
-            dt_s1 = time.monotonic() - t_s1
-            song_s1 += dt_s1
-            for target_timings in timings_targets:
-                target_timings["beat_track_s"] += dt_bt
-                target_timings["stage1_s"] += dt_s1
-                target_timings[f"mode_elapsed:{mode}"] += dt_bt + dt_s1
+                t_s1 = time.monotonic()
+                mode_holds: list[np.ndarray | None] | None = (
+                    [] if out_hold_probs_by_song is not None else None
+                )
+                onset_kw: dict[str, Any] = {}
+                if mode_holds is not None:
+                    onset_kw["out_hold_probs"] = mode_holds
+                onsets_by_mode[mode] = resolve_song_onsets_for_mode(
+                    song,
+                    mode=mode,
+                    grid=grid,
+                    onset_model=onset_model,
+                    decoding=decoding,
+                    cache=cache,
+                    device=device,
+                    **onset_kw,
+                )
+                if mode_holds is not None:
+                    holds_by_mode[mode] = mode_holds
+                dt_s1 = time.monotonic() - t_s1
+                song_s1 += dt_s1
+                for target_timings in timings_targets:
+                    target_timings["beat_track_s"] += dt_bt
+                    target_timings["stage1_s"] += dt_s1
+                    target_timings[f"mode_elapsed:{mode}"] += dt_bt + dt_s1
         if watchdog is not None:
             watchdog.record_phase1(
                 song_idx,
@@ -526,11 +585,13 @@ def resolve_phase1_for_songs(
 
 __all__ = [
     "group_phase2_superbatches",
+    "release_beat_this_cuda_cache",
     "resolve_grid_for_mode",
     "resolve_grid_target_density",
     "resolve_phase1_for_songs",
     "resolve_song_onsets_for_mode",
     "resolve_stage2_batch_size",
+    "set_arrow_model_device",
     "set_onset_model_device",
     "should_compile_step_inductor",
     "song_stage2_sort_key",

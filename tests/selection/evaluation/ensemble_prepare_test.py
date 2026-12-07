@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from stepcovnet.selection import config, constants, datasets, models
-from stepcovnet.selection.evaluation import ensemble_prepare
+from stepcovnet.selection.evaluation import ensemble_prepare, static_runners
 
 
 def _toy_chart(n_steps: int = 6) -> datasets.SelectionChart:
@@ -107,3 +107,52 @@ def test_prepare_ensemble_batch_and_validation() -> None:
     assert prep.real_b_cnt == 1
     assert prep.all_use_fast_step
     assert len(prep.member_prepared) == 2
+
+
+def test_resolve_warm_bucket_dims_reuses_b32_for_tail_without_inductor() -> None:
+    """Warm B=32 fused runner is reused for smaller tail batches even when Inductor is off."""
+    exp = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=6,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_DDC,
+            lstm_units=8,
+            lstm_layers=1,
+        ),
+        run=config.SelectionRunConfig(),
+    )
+    m1 = models.build_selection_model(exp).eval()
+    m2 = models.build_selection_model(exp).eval()
+    loaded = [(m1, exp), (m2, exp)]
+    fake_key = (
+        32,
+        1024,
+        (id(m1), id(m2)),
+        0,
+        (0.5, 0.5),
+        "probs",
+        torch.float16,
+        (16,),
+        (),
+        (0, 0),
+        (None, None),
+        False,
+        False,
+    )
+    static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[fake_key] = object()
+    try:
+        w_b, w_len = ensemble_prepare.resolve_warm_bucket_dims(
+            loaded,
+            b_raw=13,
+            max_n=800,
+            compile_step=True,
+            compile_step_inductor=False,
+            device=torch.device("cuda"),
+            weight_int8=False,
+        )
+        assert (w_b, w_len) == (32, 1024)
+    finally:
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(fake_key, None)

@@ -346,23 +346,10 @@ class ItgptPlacementModel(nn.Module):
             if self.offset_head.bias is not None:
                 nn.init.zeros_(self.offset_head.bias)
 
-    def forward_with_aux(
+    def encode_audio_prefix(
         self, inputs: dict[str, torch.Tensor]
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run the hierarchical encoder and return float32 logits plus optional aux.
-
-        Args:
-            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
-
-        Returns:
-            Tuple ``(logits, aux)`` where ``logits`` has shape
-            ``(batch, beats, 48)`` in float32 and ``aux`` is a dict with
-            ``beat_active_logit`` and ``beat_count_pred`` when
-            ``beat_aux_head`` is True, else None.
-
-        Raises:
-            RuntimeError: If the active beat encoder was not initialized.
-        """
+    ) -> dict[str, torch.Tensor | None]:
+        """Encode chart-invariant sub-beat and beat-level representations."""
         audio = inputs["audio"]
         batch_size = audio.shape[0]
         n_beats = audio.shape[1]
@@ -441,8 +428,29 @@ class ItgptPlacementModel(nn.Module):
             global_h = global_h + self.song_progress_proj(
                 song_progress[:, :n_beats].to(global_h.dtype)
             )
-        diff_tok = self.diff_proj(inputs["difficulty"]).to(global_h.dtype)
-        bpm_tok = self.bpm_proj(inputs["bpm"]).to(global_h.dtype)
+        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        return {
+            "global_h": global_h,
+            "audio_nonzero": audio_nonzero,
+        }
+
+    def forward_from_audio_prefix(
+        self,
+        prefix: dict[str, torch.Tensor | None],
+        *,
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run difficulty/BPM-conditioned transformer suffix from cached prefix."""
+        del draft_probs
+        global_h = prefix["global_h"]
+        assert global_h is not None
+        batch_size = int(bpm.shape[0])
+        if int(global_h.shape[0]) != batch_size:
+            global_h = global_h.expand(batch_size, int(global_h.shape[1]), -1)
+        diff_tok = self.diff_proj(difficulty).to(global_h.dtype)
+        bpm_tok = self.bpm_proj(bpm).to(global_h.dtype)
         global_h = torch.cat([diff_tok, bpm_tok, global_h], dim=1)
         runtime.mark_dynamic_dims(global_h, (0, 1))
         for block in self.level6:
@@ -483,6 +491,28 @@ class ItgptPlacementModel(nn.Module):
                 )
             )
         return logits, aux
+
+    def forward_with_aux(
+        self, inputs: dict[str, torch.Tensor]
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run the hierarchical encoder and return float32 logits plus optional aux.
+
+        Args:
+            inputs: Dict with ``audio``, ``bpm``, and ``difficulty`` tensors.
+
+        Returns:
+            Tuple ``(logits, aux)`` where ``logits`` has shape
+            ``(batch, beats, 48)`` in float32 and ``aux`` is a dict with
+            ``beat_active_logit`` and ``beat_count_pred`` when
+            ``beat_aux_head`` is True, else None.
+
+        Raises:
+            RuntimeError: If the active beat encoder was not initialized.
+        """
+        prefix = self.encode_audio_prefix(inputs)
+        return self.forward_from_audio_prefix(
+            prefix, bpm=inputs["bpm"], difficulty=inputs["difficulty"]
+        )
 
     def forward_with_hold_probs(
         self, inputs: dict[str, torch.Tensor]

@@ -101,35 +101,52 @@ def evaluate_e2e_pipeline(
 
     watchdog = watchdog_mod.LivePerfWatchdog()
     hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
-    phase1_items = stage_helpers.resolve_phase1_for_songs(
-        song_groups,
-        modes=modes,
-        decoding=cfg,
-        onset_model=onset_model,
-        cache=cache,
-        device=target_device,
-        timings_targets=(timings,),
-        watchdog=watchdog,
-        progress=progress,
-        out_hold_probs_by_song=hold_probs_by_song,
+    is_cuda = getattr(target_device, "type", None) == "cuda"
+    needs_phase1_gpu = is_cuda and (
+        any(m != types.MODE_ORACLE_ONSETS for m in modes)
+        or float(cfg.selection_s1_hold_prior_alpha) != 0.0
+        or bool(check_silence_fp)
     )
+    offloaded_stage2 = False
+    offloaded_stage1 = False
+    try:
+        if needs_phase1_gpu:
+            offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
+            if offloaded_stage2:
+                watchdog_mod.release_cuda_stage_cache(target_device)
 
-    silence_grounding: dict[str, Any] = {
-        "checked": False,
-        "silence_n_pred": 0,
-        "passed": True,
-    }
-    if check_silence_fp:
-        silence_grounding = diagnostics.check_stage1_silence_fp(
-            onset_model, threshold=cfg.threshold, device=target_device
+        phase1_items = stage_helpers.resolve_phase1_for_songs(
+            song_groups,
+            modes=modes,
+            decoding=cfg,
+            onset_model=onset_model,
+            cache=cache,
+            device=target_device,
+            timings_targets=(timings,),
+            watchdog=watchdog,
+            progress=progress,
+            out_hold_probs_by_song=hold_probs_by_song,
         )
 
-    offloaded_stage1 = getattr(target_device, "type", None) == "cuda"
-    if offloaded_stage1:
-        stage_helpers.set_onset_model_device(onset_model, "cpu")
-    watchdog_mod.release_cuda_stage_cache(target_device)
+        silence_grounding: dict[str, Any] = {
+            "checked": False,
+            "silence_n_pred": 0,
+            "passed": True,
+        }
+        if check_silence_fp:
+            silence_grounding = diagnostics.check_stage1_silence_fp(
+                onset_model, threshold=cfg.threshold, device=target_device
+            )
 
-    try:
+        if is_cuda:
+            stage_helpers.set_onset_model_device(onset_model, "cpu")
+            offloaded_stage1 = True
+            stage_helpers.release_beat_this_cuda_cache()
+        watchdog_mod.release_cuda_stage_cache(target_device)
+        if is_cuda:
+            stage_helpers.set_arrow_model_device(arrow_model, target_device)
+            offloaded_stage2 = False
+
         sorted_phase2 = sorted(
             phase1_items,
             key=lambda item: stage_helpers.song_stage2_sort_key(item[0], item[2]),
@@ -208,6 +225,8 @@ def evaluate_e2e_pipeline(
             )
             del preloaded_sb
     finally:
+        if offloaded_stage2:
+            stage_helpers.set_arrow_model_device(arrow_model, target_device)
         if offloaded_stage1:
             stage_helpers.set_onset_model_device(onset_model, target_device)
 
@@ -366,24 +385,39 @@ def evaluate_e2e_decoding_sweep(
             phase1_cfg = dataclasses.replace(
                 base_cfg, selection_s1_hold_prior_alpha=nonzero_alphas[0]
             )
-    phase1_items = stage_helpers.resolve_phase1_for_songs(
-        song_groups,
-        modes=modes,
-        decoding=phase1_cfg,
-        onset_model=onset_model,
-        cache=cache,
-        device=target_device,
-        timings_targets=timings_list,
-        watchdog=watchdog,
-        progress=progress,
-        out_hold_probs_by_song=hold_probs_by_song,
+    is_cuda = getattr(target_device, "type", None) == "cuda"
+    needs_phase1_gpu = is_cuda and (
+        any(m != types.MODE_ORACLE_ONSETS for m in modes)
+        or float(phase1_cfg.selection_s1_hold_prior_alpha) != 0.0
     )
-    offloaded_stage1 = getattr(target_device, "type", None) == "cuda"
-    if offloaded_stage1:
-        stage_helpers.set_onset_model_device(onset_model, "cpu")
-    watchdog_mod.release_cuda_stage_cache(target_device)
-
+    offloaded_stage2 = False
+    offloaded_stage1 = False
     try:
+        if needs_phase1_gpu:
+            offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
+            if offloaded_stage2:
+                watchdog_mod.release_cuda_stage_cache(target_device)
+        phase1_items = stage_helpers.resolve_phase1_for_songs(
+            song_groups,
+            modes=modes,
+            decoding=phase1_cfg,
+            onset_model=onset_model,
+            cache=cache,
+            device=target_device,
+            timings_targets=timings_list,
+            watchdog=watchdog,
+            progress=progress,
+            out_hold_probs_by_song=hold_probs_by_song,
+        )
+        if is_cuda:
+            stage_helpers.set_onset_model_device(onset_model, "cpu")
+            offloaded_stage1 = True
+            stage_helpers.release_beat_this_cuda_cache()
+        watchdog_mod.release_cuda_stage_cache(target_device)
+        if is_cuda:
+            stage_helpers.set_arrow_model_device(arrow_model, target_device)
+            offloaded_stage2 = False
+
         sorted_phase2 = sorted(
             phase1_items,
             key=lambda item: stage_helpers.song_stage2_sort_key(item[0], item[2]),
@@ -470,6 +504,8 @@ def evaluate_e2e_decoding_sweep(
             )
             del preloaded_sb
     finally:
+        if offloaded_stage2:
+            stage_helpers.set_arrow_model_device(arrow_model, target_device)
         if offloaded_stage1:
             stage_helpers.set_onset_model_device(onset_model, target_device)
 

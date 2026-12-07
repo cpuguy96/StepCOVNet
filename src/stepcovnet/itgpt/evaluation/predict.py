@@ -60,16 +60,14 @@ def prepare_eval_tensor_inputs(
     device: torch.device,
     amp_dtype: torch.dtype | None,
 ) -> dict[str, torch.Tensor]:
-    """Move packed CPU input tensors to ``device`` and cast ``audio`` on-device."""
+    """Cast CPU inputs to target dtypes and move to ``device`` without GPU fp32 spikes."""
     non_blocking = device.type == "cuda"
     target_audio_dtype = amp_dtype if amp_dtype is not None else torch.float32
     tensor_inputs: dict[str, torch.Tensor] = {}
     for key, val in inputs_t.items():
-        moved = val.to(device=device, non_blocking=non_blocking)
         desired = target_audio_dtype if key == "audio" else torch.float32
-        if moved.dtype != desired:
-            moved = moved.to(dtype=desired)
-        tensor_inputs[key] = moved
+        src = val if val.dtype == desired else val.to(dtype=desired)
+        tensor_inputs[key] = src.to(device=device, non_blocking=non_blocking)
     return tensor_inputs
 
 
@@ -160,6 +158,8 @@ def forward_aux_with_self_cond(
     passes: int,
     mask_ratio: float,
     cond_blend: float,
+    audio_nonzero: torch.Tensor | None = None,
+    n_beats: int | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
     """Run baseline (passes=1) or iterative MaskGIT refinement via ``draft_probs``."""
     if passes <= 1:
@@ -167,11 +167,20 @@ def forward_aux_with_self_cond(
             tuple[torch.Tensor, dict[str, torch.Tensor] | None],
             forward_aux_fn(tensor_inputs),
         )
-    audio_t = tensor_inputs["audio"]
+    ref_t = tensor_inputs.get("audio")
+    if ref_t is not None:
+        batch_size = int(ref_t.shape[0])
+        seq_len = int(ref_t.shape[1])
+        dev = ref_t.device
+    else:
+        assert audio_nonzero is not None and n_beats is not None
+        batch_size = int(audio_nonzero.shape[0])
+        seq_len = int(n_beats)
+        dev = audio_nonzero.device
     zero_draft = torch.zeros(
-        (int(audio_t.shape[0]), int(audio_t.shape[1]), constants.N_SLOTS),
+        (batch_size, seq_len, constants.N_SLOTS),
         dtype=torch.float32,
-        device=audio_t.device,
+        device=dev,
     )
     logits_1, aux = typing.cast(
         tuple[torch.Tensor, dict[str, torch.Tensor] | None],
@@ -190,6 +199,7 @@ def forward_aux_with_self_cond(
                 tensor_inputs,
                 dropout_p=0.0,
                 mask_top_ratio=step_mask_ratio,
+                audio_nonzero=audio_nonzero,
             )
         )
         logits_curr, aux = typing.cast(
@@ -203,6 +213,155 @@ def forward_aux_with_self_cond(
     else:
         final_logits = logits_curr
     return final_logits, aux
+
+
+def _charts_share_audio_inputs(
+    charts: typing.Sequence[ddcl_datasets.DdclChart],
+) -> bool:
+    """Return True if all charts in ``charts`` point to identical audio sidecars."""
+    if len(charts) <= 1:
+        return False
+    c0 = charts[0]
+    n_b = int(c0.n_beats)
+    return all(
+        int(c.n_beats) == n_b
+        and c.beat_audio is c0.beat_audio
+        and getattr(c, "transient_features", None)
+        is getattr(c0, "transient_features", None)
+        and c.beat_activations is c0.beat_activations
+        for c in charts[1:]
+    )
+
+
+def _can_share_song_audio_prefix(
+    model: nn.Module,
+    chunk_charts: typing.Sequence[ddcl_datasets.DdclChart],
+    *,
+    forward_aux_fn: typing.Callable[..., typing.Any] | None,
+    has_hold: bool,
+    resolved_hold_fn: typing.Callable[..., typing.Any] | None,
+    sc_passes: int,
+) -> bool:
+    """Return True when ``chunk_charts`` can share a single B=1 audio prefix pass."""
+    if len(chunk_charts) <= 1 or not _charts_share_audio_inputs(chunk_charts):
+        return False
+    unwrapped = getattr(model, "_orig_mod", model)
+    if model is not unwrapped:
+        return False
+    encode_fn = getattr(unwrapped, "encode_audio_prefix", None)
+    suffix_fn = getattr(unwrapped, "forward_from_audio_prefix", None)
+    if not (callable(encode_fn) and callable(suffix_fn)):
+        return False
+    unwrapped_dict = getattr(unwrapped, "__dict__", {})
+    if (
+        "forward_with_aux" in unwrapped_dict
+        or "forward_with_hold_probs" in unwrapped_dict
+    ):
+        return False
+    if forward_aux_fn not in (None, getattr(unwrapped, "forward_with_aux", None)):
+        return False
+    if has_hold and resolved_hold_fn != getattr(
+        unwrapped, "forward_with_hold_probs", None
+    ):
+        return False
+    return sc_passes <= 1 or supports_draft_probs(suffix_fn)
+
+
+def _pack_scalar_cond_tensors(
+    charts: typing.Sequence[ddcl_datasets.DdclChart],
+    *,
+    padded_len: int,
+    diff_src: str,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pack per-chart ``(bpm, difficulty)`` scalar tensors without copying audio."""
+    batch_size = len(charts)
+    bpm_np = np.zeros((batch_size, 1), dtype=np.float32)
+    diff_np = np.zeros((batch_size, 1), dtype=np.float32)
+    for idx, chart in enumerate(charts):
+        usable = min(chart.n_beats, padded_len)
+        if usable > 0:
+            bpm_np[idx, 0] = float(np.median(chart.stream[:usable, 1]))
+        if diff_src == constants.DIFFICULTY_SOURCE_DENSITY:
+            diff_np[idx, 0] = float(np.sum(chart.slots[:usable])) / float(
+                max(1, usable)
+            )
+        else:
+            diff_np[idx, 0] = float(chart.meter)
+    non_blocking = device.type == "cuda"
+    return (
+        torch.from_numpy(bpm_np).to(device=device, non_blocking=non_blocking),
+        torch.from_numpy(diff_np).to(device=device, non_blocking=non_blocking),
+    )
+
+
+def _decode_logits_and_aux_to_numpy(
+    logits: torch.Tensor,
+    aux: dict[str, torch.Tensor] | None,
+    *,
+    audio_nz_mask: torch.Tensor,
+    has_hold: bool,
+    want_trans_probs: bool,
+    want_subslot_offsets: bool,
+    blend_w: float,
+    blend_temp: float,
+    vocab_patterns: torch.Tensor | None,
+) -> tuple[
+    np.ndarray,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray | None,
+]:
+    """Convert raw slot logits + aux dict into detached NumPy arrays."""
+    if blend_w > 0.0 and isinstance(vocab_patterns, torch.Tensor):
+        if aux is None or "beat_vocab_logits" not in aux:
+            raise ValueError(
+                "beat_vocab_blend_weight > 0 requires model "
+                "with beat_vocab_logits output"
+            )
+        audio_gate = audio_nz_mask.to(dtype=torch.float32).unsqueeze(-1)
+        blended_logits = losses.apply_beat_vocab_decode_blend(
+            logits,
+            aux["beat_vocab_logits"],
+            vocab_patterns,
+            audio_gate,
+            blend_weight=blend_w,
+            vocab_temp=blend_temp,
+        )
+        probs = torch.sigmoid(blended_logits)
+    else:
+        probs = torch.sigmoid(logits)
+    hs_probs = (
+        torch.sigmoid(aux["hold_start_logits"])
+        if has_hold and aux is not None and "hold_start_logits" in aux
+        else None
+    )
+    he_probs = (
+        torch.sigmoid(aux["hold_end_logits"])
+        if has_hold and aux is not None and "hold_end_logits" in aux
+        else None
+    )
+    trans_probs_t = (
+        torch.sigmoid(aux["beat_transition_logits"])
+        * audio_nz_mask.to(dtype=torch.float32)
+        if want_trans_probs and aux is not None and "beat_transition_logits" in aux
+        else None
+    )
+    subslot_t = (
+        torch.clamp(aux["subslot_offset"].float(), -0.5, 0.5)
+        if want_subslot_offsets and aux is not None and "subslot_offset" in aux
+        else None
+    )
+    return (
+        probs.detach().float().cpu().numpy(),
+        hs_probs.detach().float().cpu().numpy() if hs_probs is not None else None,
+        he_probs.detach().float().cpu().numpy() if he_probs is not None else None,
+        trans_probs_t.detach().float().cpu().numpy()
+        if trans_probs_t is not None
+        else None,
+        subslot_t.detach().float().cpu().numpy() if subslot_t is not None else None,
+    )
 
 
 def _score_bucket_chunk(
@@ -235,6 +394,86 @@ def _score_bucket_chunk(
     np.ndarray | None,
 ]:
     """Pack, transfer, and forward a single length-bucket chunk on ``target_device``."""
+    if _can_share_song_audio_prefix(
+        model,
+        chunk_charts,
+        forward_aux_fn=forward_aux_fn,
+        has_hold=has_hold,
+        resolved_hold_fn=resolved_hold_fn,
+        sc_passes=sc_passes,
+    ):
+        inputs_1, _, mask_1 = datasets.pack_charts_tensors(
+            [chunk_charts[0]],
+            max_beats=max_beats,
+            padded_beats=padded_len,
+            difficulty_source=diff_src,
+        )
+        tensor_inputs_1 = prepare_eval_tensor_inputs(inputs_1, target_device, amp_dtype)
+        del inputs_1
+        bpm_t, diff_t = _pack_scalar_cond_tensors(
+            chunk_charts,
+            padded_len=padded_len,
+            diff_src=diff_src,
+            device=target_device,
+        )
+        with runtime.autocast_context(target_device, amp_dtype):
+            prefix = typing.cast(typing.Any, model).encode_audio_prefix(tensor_inputs_1)
+            del tensor_inputs_1
+            audio_nz_1 = typing.cast(torch.Tensor, prefix["audio_nonzero"])
+            audio_nz_b = audio_nz_1.expand(len(chunk_charts), -1)
+            beat_mask_1 = prefix.get("beat_mask")
+            bm_b = (
+                beat_mask_1.expand(len(chunk_charts), -1)
+                if isinstance(beat_mask_1, torch.Tensor)
+                else None
+            )
+
+            def _prefix_aux_fn(
+                cond_inputs: dict[str, torch.Tensor],
+                *,
+                draft_probs: torch.Tensor | None = None,
+            ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+                del cond_inputs
+                return typing.cast(typing.Any, model).forward_from_audio_prefix(
+                    prefix,
+                    bpm=bpm_t,
+                    difficulty=diff_t,
+                    draft_probs=draft_probs,
+                )
+
+            if sc_passes > 1:
+                cond_stub = {"beat_mask": bm_b} if bm_b is not None else {}
+                logits, aux = forward_aux_with_self_cond(
+                    _prefix_aux_fn,
+                    cond_stub,
+                    passes=sc_passes,
+                    mask_ratio=sc_mask_ratio,
+                    cond_blend=sc_blend,
+                    audio_nonzero=audio_nz_b,
+                    n_beats=int(audio_nz_b.shape[1]),
+                )
+            else:
+                logits, aux = _prefix_aux_fn({})
+        probs_np, hs_np, he_np, trans_np, subslot_np = _decode_logits_and_aux_to_numpy(
+            logits,
+            aux,
+            audio_nz_mask=audio_nz_b,
+            has_hold=has_hold,
+            want_trans_probs=want_trans_probs,
+            want_subslot_offsets=want_subslot_offsets,
+            blend_w=blend_w,
+            blend_temp=blend_temp,
+            vocab_patterns=vocab_patterns,
+        )
+        return (
+            mask_1.expand(len(chunk_charts), -1),
+            probs_np,
+            hs_np,
+            he_np,
+            trans_np,
+            subslot_np,
+        )
+
     inputs_t, _, mask_t = datasets.pack_charts_tensors(
         chunk_charts,
         max_beats=max_beats,
@@ -242,9 +481,8 @@ def _score_bucket_chunk(
         difficulty_source=diff_src,
     )
     tensor_inputs = prepare_eval_tensor_inputs(inputs_t, target_device, amp_dtype)
+    del inputs_t
     with runtime.autocast_context(target_device, amp_dtype):
-        trans_probs_t: torch.Tensor | None = None
-        subslot_t: torch.Tensor | None = None
         if need_aux and callable(forward_aux_fn):
             logits, aux = forward_aux_with_self_cond(
                 forward_aux_fn,
@@ -253,44 +491,23 @@ def _score_bucket_chunk(
                 mask_ratio=sc_mask_ratio,
                 cond_blend=sc_blend,
             )
-            if blend_w > 0.0 and isinstance(vocab_patterns, torch.Tensor):
-                if aux is None or "beat_vocab_logits" not in aux:
-                    raise ValueError(
-                        "beat_vocab_blend_weight > 0 requires model "
-                        "with beat_vocab_logits output"
-                    )
-                blended_logits = losses.apply_beat_vocab_decode_blend(
+            audio_t = tensor_inputs["audio"]
+            audio_nz_t = audio_t.abs().amax(dim=tuple(range(2, audio_t.ndim))) > 0
+            probs_np, hs_np, he_np, trans_np, subslot_np = (
+                _decode_logits_and_aux_to_numpy(
                     logits,
-                    aux["beat_vocab_logits"],
-                    vocab_patterns,
-                    tensor_inputs["audio"],
-                    blend_weight=blend_w,
-                    vocab_temp=blend_temp,
+                    aux,
+                    audio_nz_mask=audio_nz_t,
+                    has_hold=has_hold,
+                    want_trans_probs=want_trans_probs,
+                    want_subslot_offsets=want_subslot_offsets,
+                    blend_w=blend_w,
+                    blend_temp=blend_temp,
+                    vocab_patterns=vocab_patterns,
                 )
-                probs = torch.sigmoid(blended_logits)
-            else:
-                probs = torch.sigmoid(logits)
-            hs_probs = (
-                torch.sigmoid(aux["hold_start_logits"])
-                if has_hold and aux is not None and "hold_start_logits" in aux
-                else None
             )
-            he_probs = (
-                torch.sigmoid(aux["hold_end_logits"])
-                if has_hold and aux is not None and "hold_end_logits" in aux
-                else None
-            )
-            if want_trans_probs and aux is not None and "beat_transition_logits" in aux:
-                audio_t = tensor_inputs["audio"]
-                audio_nz_t = (
-                    audio_t.abs().amax(dim=tuple(range(2, audio_t.ndim))) > 0
-                ).to(dtype=torch.float32)
-                trans_probs_t = (
-                    torch.sigmoid(aux["beat_transition_logits"]) * audio_nz_t
-                )
-            if want_subslot_offsets and aux is not None and "subslot_offset" in aux:
-                subslot_t = torch.clamp(aux["subslot_offset"].float(), -0.5, 0.5)
-        elif has_hold and resolved_hold_fn is not None:
+            return mask_t, probs_np, hs_np, he_np, trans_np, subslot_np
+        if has_hold and resolved_hold_fn is not None:
             probs, hs_probs, he_probs = typing.cast(
                 tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None],
                 resolved_hold_fn(tensor_inputs),
@@ -303,15 +520,7 @@ def _score_bucket_chunk(
     probs_np = probs.detach().float().cpu().numpy()
     hs_np = hs_probs.detach().float().cpu().numpy() if hs_probs is not None else None
     he_np = he_probs.detach().float().cpu().numpy() if he_probs is not None else None
-    trans_np = (
-        trans_probs_t.detach().float().cpu().numpy()
-        if trans_probs_t is not None
-        else None
-    )
-    subslot_np = (
-        subslot_t.detach().float().cpu().numpy() if subslot_t is not None else None
-    )
-    return mask_t, probs_np, hs_np, he_np, trans_np, subslot_np
+    return mask_t, probs_np, hs_np, he_np, None, None
 
 
 def predict_charts_slots_and_holds(
@@ -515,50 +724,83 @@ def predict_charts_slots_and_holds(
             for (padded_len, _has_act), bucket_indices in sorted(
                 buckets.items(), key=lambda kv: kv[0], reverse=True
             ):
-                for start in range(0, len(bucket_indices), eff_bs):
-                    chunk_indices = bucket_indices[start : start + eff_bs]
-                    chunk_charts = [charts[i] for i in chunk_indices]
-                    mask_t, probs_np, hs_np, he_np, trans_np, subslot_np = (
-                        _score_bucket_chunk(
-                            model,
-                            chunk_charts,
-                            max_beats=max_beats,
-                            padded_len=padded_len,
-                            diff_src=diff_src,
-                            target_device=target_device,
-                            amp_dtype=amp_dtype,
-                            need_aux=need_aux,
-                            forward_aux_fn=forward_aux_fn,
-                            has_hold=has_hold,
-                            resolved_hold_fn=resolved_hold_fn,
-                            want_trans_probs=trans_out is not None,
-                            want_subslot_offsets=subslot_out is not None,
-                            blend_w=blend_w,
-                            blend_temp=blend_temp,
-                            vocab_patterns=vocab_patterns,
-                            sc_passes=sc_passes,
-                            sc_mask_ratio=sc_mask_ratio,
-                            sc_blend=sc_blend,
+                if target_device.type == "cuda" and len(bucket_indices) > 1:
+                    audio_groups: dict[tuple[int, int, int, int], list[int]] = {}
+                    for chart_i in bucket_indices:
+                        ch = charts[chart_i]
+                        ak = (
+                            int(ch.n_beats),
+                            id(ch.beat_audio),
+                            id(getattr(ch, "transient_features", None)),
+                            id(ch.beat_activations),
                         )
+                        audio_groups.setdefault(ak, []).append(chart_i)
+                    sub_batches = list(audio_groups.values())
+                else:
+                    sub_batches = [bucket_indices]
+
+                for sub_indices in sub_batches:
+                    sub_charts_all = [charts[i] for i in sub_indices]
+                    shares_prefix = _can_share_song_audio_prefix(
+                        model,
+                        sub_charts_all,
+                        forward_aux_fn=forward_aux_fn,
+                        has_hold=has_hold,
+                        resolved_hold_fn=resolved_hold_fn,
+                        sc_passes=sc_passes,
                     )
-                    if hs_np is None or he_np is None:
-                        hs_out = None
-                        he_out = None
-                    if trans_np is None:
-                        trans_out = None
-                    if subslot_np is None:
-                        subslot_out = None
-                    for row_idx, chart_idx in enumerate(chunk_indices):
-                        n_real = int(mask_t[row_idx].sum().item())
-                        onset_out[chart_idx] = probs_np[row_idx, :n_real]
-                        if hs_out is not None and hs_np is not None:
-                            hs_out[chart_idx] = hs_np[row_idx, :n_real]
-                        if he_out is not None and he_np is not None:
-                            he_out[chart_idx] = he_np[row_idx, :n_real]
-                        if trans_out is not None and trans_np is not None:
-                            trans_out[chart_idx] = trans_np[row_idx, :n_real]
-                        if subslot_out is not None and subslot_np is not None:
-                            subslot_out[chart_idx] = subslot_np[row_idx, :n_real]
+                    if (
+                        target_device.type == "cuda"
+                        and not shares_prefix
+                        and padded_len >= 1024
+                    ):
+                        chunk_bs = max(1, min(eff_bs, 2048 // padded_len))
+                    else:
+                        chunk_bs = eff_bs
+                    for start in range(0, len(sub_indices), chunk_bs):
+                        chunk_indices = sub_indices[start : start + chunk_bs]
+                        chunk_charts = [charts[i] for i in chunk_indices]
+                        mask_t, probs_np, hs_np, he_np, trans_np, subslot_np = (
+                            _score_bucket_chunk(
+                                model,
+                                chunk_charts,
+                                max_beats=max_beats,
+                                padded_len=padded_len,
+                                diff_src=diff_src,
+                                target_device=target_device,
+                                amp_dtype=amp_dtype,
+                                need_aux=need_aux,
+                                forward_aux_fn=forward_aux_fn,
+                                has_hold=has_hold,
+                                resolved_hold_fn=resolved_hold_fn,
+                                want_trans_probs=trans_out is not None,
+                                want_subslot_offsets=subslot_out is not None,
+                                blend_w=blend_w,
+                                blend_temp=blend_temp,
+                                vocab_patterns=vocab_patterns,
+                                sc_passes=sc_passes,
+                                sc_mask_ratio=sc_mask_ratio,
+                                sc_blend=sc_blend,
+                            )
+                        )
+                        if hs_np is None or he_np is None:
+                            hs_out = None
+                            he_out = None
+                        if trans_np is None:
+                            trans_out = None
+                        if subslot_np is None:
+                            subslot_out = None
+                        for row_idx, chart_idx in enumerate(chunk_indices):
+                            n_real = int(mask_t[row_idx].sum().item())
+                            onset_out[chart_idx] = probs_np[row_idx, :n_real]
+                            if hs_out is not None and hs_np is not None:
+                                hs_out[chart_idx] = hs_np[row_idx, :n_real]
+                            if he_out is not None and he_np is not None:
+                                he_out[chart_idx] = he_np[row_idx, :n_real]
+                            if trans_out is not None and trans_np is not None:
+                                trans_out[chart_idx] = trans_np[row_idx, :n_real]
+                            if subslot_out is not None and subslot_np is not None:
+                                subslot_out[chart_idx] = subslot_np[row_idx, :n_real]
     finally:
         if was_training:
             model.train()

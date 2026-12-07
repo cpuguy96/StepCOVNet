@@ -86,7 +86,6 @@ def setup_ensemble_runners(
     m_cnt = len(loaded_models)
     fused_runner: fused_runner_mod.FusedEnsembleStepRunner | None = None
     used_fused_hit = False
-    member_static_inputs: list[dict[str, Any]] = []
 
     if compile_step and device.type == "cuda" and m_cnt > 1:
         gru_w = getattr(getattr(meta_stacker, "seq_gru", None), "weight_ih_l0", None)
@@ -125,6 +124,8 @@ def setup_ensemble_runners(
                     device=device,
                     amp_dtype=prep.amp_dtype,
                     act_dtype=prep.act_dtype,
+                    expand_to_batch=False,
+                    include_unique=True,
                 )
                 fresh_m = _init_cache_from_ms(
                     ms,
@@ -168,21 +169,20 @@ def setup_ensemble_runners(
                 bucket_len=prep.bucket_len,
                 device=device,
             )
+            fresh_caches_list: list[dict[str, Any]] = []
             for mp in prep.member_prepared:
-                member_static_inputs.append(
-                    fused_runner_mod.prefill_member_gpu_inputs(
-                        mp,
-                        b_cnt=prep.b_cnt,
-                        max_n=prep.max_n,
-                        bucket_len=prep.bucket_len,
-                        device=device,
-                        amp_dtype=prep.amp_dtype,
-                        act_dtype=prep.act_dtype,
-                    )
+                ms = fused_runner_mod.prefill_member_gpu_inputs(
+                    mp,
+                    b_cnt=prep.b_cnt,
+                    max_n=prep.max_n,
+                    bucket_len=prep.bucket_len,
+                    device=device,
+                    amp_dtype=prep.amp_dtype,
+                    act_dtype=prep.act_dtype,
+                    expand_to_batch=True,
+                    include_unique=False,
                 )
-                fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
-            try:
-                fresh_caches_list = [
+                fresh_caches_list.append(
                     _init_cache_from_ms(
                         ms,
                         batch_size=prep.b_cnt,
@@ -192,10 +192,12 @@ def setup_ensemble_runners(
                         act_dtype=prep.act_dtype,
                         static_cache=True,
                     )
-                    for ms in member_static_inputs
-                ]
+                )
+                del ms
+                fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
+            try:
                 fused_runner = fused_runner_mod.FusedEnsembleStepRunner(
-                    models_list=[ms["model"] for ms in member_static_inputs],
+                    models_list=[mp["model"] for mp in prep.member_prepared],
                     member_caches=fresh_caches_list,
                     member_aux_gidx=prep.member_aux_gidx,
                     member_v3_gidx=prep.member_v3_gidx,
@@ -216,7 +218,6 @@ def setup_ensemble_runners(
                 static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[fused_rkey] = fused_runner
                 static_runners.STATIC_STEP_RUNNER_STATS["captures"] += m_cnt
                 del fresh_caches_list
-                member_static_inputs.clear()
             except Exception as exc:  # noqa: BLE001
                 warnings.warn(
                     f"Fused ensemble CUDAGraph setup failed; falling back to per-member runners: {exc}",
@@ -240,19 +241,6 @@ def setup_ensemble_runners(
                 bucket_len=prep.bucket_len,
                 device=device,
             )
-        for mp in prep.member_prepared:
-            member_static_inputs.append(
-                fused_runner_mod.prefill_member_gpu_inputs(
-                    mp,
-                    b_cnt=prep.b_cnt,
-                    max_n=prep.max_n,
-                    bucket_len=prep.bucket_len,
-                    device=device,
-                    amp_dtype=prep.amp_dtype,
-                    act_dtype=prep.act_dtype,
-                )
-            )
-            fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
 
     if fused_runner is None:
         if compile_step and device.type == "cuda" and m_cnt > 1:
@@ -269,12 +257,24 @@ def setup_ensemble_runners(
                 bucket_len=prep.bucket_len,
                 device=device,
             )
-        for ms, mp in zip(member_static_inputs, prep.member_prepared, strict=True):
+        for mp in prep.member_prepared:
+            will_compile_member = bool(compile_step and device.type == "cuda")
+            ms = fused_runner_mod.prefill_member_gpu_inputs(
+                mp,
+                b_cnt=prep.b_cnt,
+                max_n=prep.max_n,
+                bucket_len=prep.bucket_len,
+                device=device,
+                amp_dtype=prep.amp_dtype,
+                act_dtype=prep.act_dtype,
+                expand_to_batch=True,
+                include_unique=will_compile_member,
+            )
             mdl_m = ms["model"]
             ds_m = ms["ds"]
             runner_m: static_runners.StaticMemberStepRunner | None = None
             dyn_cache_m: dict[str, Any] | None = None
-            if compile_step and device.type == "cuda":
+            if will_compile_member:
                 try:
                     use_compile_member = True
                     cand_rkey = (
@@ -358,8 +358,8 @@ def setup_ensemble_runners(
                 )
             mp["runner"] = runner_m
             mp["dyn_cache"] = dyn_cache_m
-
-    member_static_inputs.clear()
+            del ms
+            fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
     return fused_runner, used_fused_hit
 
 

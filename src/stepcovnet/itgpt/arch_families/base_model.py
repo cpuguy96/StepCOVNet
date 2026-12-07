@@ -54,6 +54,7 @@ class BaseStage1PlacementModel(nn.Module):
         *,
         dropout_p: float = 0.0,
         mask_top_ratio: float = 0.0,
+        audio_nonzero: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Compute audio-gated Pass-1 draft probabilities and MaskGIT mask.
 
@@ -83,9 +84,17 @@ class BaseStage1PlacementModel(nn.Module):
             raise ValueError(
                 f"self_cond_mask_top_ratio must be in [0, 1), got {mask_top_ratio}"
             )
-        audio = inputs["audio"]
-        beat_mask, _ = audio_context.resolve_beat_mask_with_hint(inputs, audio)
-        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        if audio_nonzero is None:
+            audio = inputs["audio"]
+            beat_mask, _ = audio_context.resolve_beat_mask_with_hint(inputs, audio)
+            audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        else:
+            raw_bm = inputs.get("beat_mask")
+            beat_mask = (
+                raw_bm.to(dtype=torch.bool)
+                if raw_bm is not None
+                else torch.ones_like(audio_nonzero, dtype=torch.bool)
+            )
         active_bool = beat_mask.to(dtype=torch.bool) & audio_nonzero
         p_raw = torch.sigmoid(logits.float()).detach()
         remasked_uncertain: torch.Tensor | None = None
@@ -167,7 +176,9 @@ class BaseStage1PlacementModel(nn.Module):
         global_h: torch.Tensor,
         draft_probs: torch.Tensor | None,
         beat_mask: torch.Tensor,
-        audio: torch.Tensor,
+        audio: torch.Tensor | None,
+        *,
+        audio_nonzero: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Add audio-gated projected draft slot probabilities + beat summary.
 
@@ -178,13 +189,16 @@ class BaseStage1PlacementModel(nn.Module):
             audio: Input audio tensor ``(B, T, ...)`` used to zero-gate
                 ``draft_probs`` on exact-zero beats so post-training ``zeros``
                 grounding remains exact.
+            audio_nonzero: Optional precomputed boolean ``(B, T)`` non-zero audio mask.
 
         Returns:
             Conditioned hidden states masked on padded beats.
         """
         if self.draft_proj is None or draft_probs is None:
             return global_h
-        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        if audio_nonzero is None:
+            assert audio is not None
+            audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
         m_beat = beat_mask.to(dtype=global_h.dtype).unsqueeze(-1)
         active_mask = (
             (beat_mask.to(dtype=torch.bool) & audio_nonzero)
@@ -205,6 +219,7 @@ class BaseStage1PlacementModel(nn.Module):
         ],
         *,
         draft_probs: torch.Tensor | None = None,
+        audio_nonzero: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Run 1-pass or deterministic eval 2-pass self-conditioned forward.
 
@@ -218,6 +233,7 @@ class BaseStage1PlacementModel(nn.Module):
             inputs: Model input dictionary containing ``audio`` and optional mask.
             forward_once: Single-pass callable taking optional ``draft_probs``.
             draft_probs: Optional explicit Pass-1 probability tensor ``(B, T, 48)``.
+            audio_nonzero: Optional precomputed boolean ``(B, T)`` non-zero audio mask.
 
         Returns:
             Final ``(logits, aux)`` tuple from Pass 1 or Pass 2.
@@ -235,6 +251,7 @@ class BaseStage1PlacementModel(nn.Module):
             inputs,
             dropout_p=0.0,
             mask_top_ratio=self.self_cond_mask_top_ratio,
+            audio_nonzero=audio_nonzero,
         )
         return forward_once(p_draft)
 
@@ -744,6 +761,7 @@ class BaseStage1PlacementModel(nn.Module):
         *,
         audio: torch.Tensor | None = None,
         beat_mask: torch.Tensor | None = None,
+        audio_nonzero: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
         """Apply optional aux heads and whole-song style refinement."""
         aux: dict[str, torch.Tensor] | None = None
@@ -797,7 +815,9 @@ class BaseStage1PlacementModel(nn.Module):
                         (batch_size, 1), dtype=torch.float32, device=h_fp32.device
                     )
                     trans_logits = torch.cat([zero_t0, pair_logits], dim=1)
-                if audio is not None:
+                if audio_nonzero is not None:
+                    trans_logits = trans_logits * audio_nonzero.to(dtype=torch.float32)
+                elif audio is not None:
                     audio_nz = (
                         audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
                     ).to(dtype=torch.float32)
@@ -814,9 +834,13 @@ class BaseStage1PlacementModel(nn.Module):
                     )
                 )
                 audio_nz = (
-                    audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
-                    if audio is not None
-                    else beat_mask_eff
+                    audio_nonzero.to(dtype=torch.bool)
+                    if audio_nonzero is not None
+                    else (
+                        audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+                        if audio is not None
+                        else beat_mask_eff
+                    )
                 )
                 logits_fp32, draft_slot_logits = self.global_style_refiner(
                     h_fp32,

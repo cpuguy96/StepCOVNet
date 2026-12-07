@@ -23,6 +23,8 @@ def prefill_member_gpu_inputs(
     device: torch.device,
     amp_dtype: torch.dtype | None,
     act_dtype: torch.dtype,
+    expand_to_batch: bool = True,
+    include_unique: bool = True,
 ) -> dict[str, Any]:
     """Prefill one ensemble member's padded GPU inputs with no grad or dangling temps.
 
@@ -176,32 +178,42 @@ def prefill_member_gpu_inputs(
                 u_pre_biaudio_ctx = pbi_s[inv_perm] if pbi_s is not None else None
                 del pa_s, pbi_s, inv_perm
 
+    inv_t: torch.Tensor | None = None
+    valid_pad_t: torch.Tensor | None = None
+    aux_pad_t: torch.Tensor | None = None
+    pre_audio_ctx: torch.Tensor | None = None
+    pre_biaudio_ctx: torch.Tensor | None = None
+    ddc_pre_step_mert: torch.Tensor | None = None
+    ddcl_pre_audio_feats: dict[str, torch.Tensor] | None = None
     if has_dups:
         inv_t = torch.tensor(inv_unique_idx, device=device, dtype=torch.long)
-        valid_pad_t = u_valid_pad_t.index_select(0, inv_t)
-        aux_pad_t = u_aux_pad_t.index_select(0, inv_t)
-        pre_audio_ctx = (
-            u_pre_audio_ctx.index_select(0, inv_t)
-            if u_pre_audio_ctx is not None
-            else None
-        )
-        pre_biaudio_ctx = (
-            u_pre_biaudio_ctx.index_select(0, inv_t)
-            if u_pre_biaudio_ctx is not None
-            else None
-        )
-        ddc_pre_step_mert = (
-            u_ddc_pre_step_mert.index_select(0, inv_t)
-            if u_ddc_pre_step_mert is not None
-            else None
-        )
-        ddcl_pre_audio_feats = (
-            {pk: pv.index_select(0, inv_t) for pk, pv in u_ddcl_pre_audio_feats.items()}
-            if u_ddcl_pre_audio_feats is not None
-            else None
-        )
+        if expand_to_batch:
+            valid_pad_t = u_valid_pad_t.index_select(0, inv_t)
+            aux_pad_t = u_aux_pad_t.index_select(0, inv_t)
+            pre_audio_ctx = (
+                u_pre_audio_ctx.index_select(0, inv_t)
+                if u_pre_audio_ctx is not None
+                else None
+            )
+            pre_biaudio_ctx = (
+                u_pre_biaudio_ctx.index_select(0, inv_t)
+                if u_pre_biaudio_ctx is not None
+                else None
+            )
+            ddc_pre_step_mert = (
+                u_ddc_pre_step_mert.index_select(0, inv_t)
+                if u_ddc_pre_step_mert is not None
+                else None
+            )
+            ddcl_pre_audio_feats = (
+                {
+                    pk: pv.index_select(0, inv_t)
+                    for pk, pv in u_ddcl_pre_audio_feats.items()
+                }
+                if u_ddcl_pre_audio_feats is not None
+                else None
+            )
     else:
-        inv_t = None
         valid_pad_t = u_valid_pad_t
         aux_pad_t = u_aux_pad_t
         pre_audio_ctx = u_pre_audio_ctx
@@ -225,12 +237,14 @@ def prefill_member_gpu_inputs(
         "ddcl_pre_audio_feats": ddcl_pre_audio_feats,
         "unique_count": u_cnt,
         "unique_inv_idx": inv_t,
-        "unique_valid_pad_t": u_valid_pad_t,
-        "unique_aux_pad_t": u_aux_pad_t,
-        "unique_pre_audio_ctx": u_pre_audio_ctx,
-        "unique_pre_biaudio_ctx": u_pre_biaudio_ctx,
-        "unique_ddc_pre_step_mert": u_ddc_pre_step_mert,
-        "unique_ddcl_pre_audio_feats": u_ddcl_pre_audio_feats,
+        "unique_valid_pad_t": u_valid_pad_t if include_unique else None,
+        "unique_aux_pad_t": u_aux_pad_t if include_unique else None,
+        "unique_pre_audio_ctx": u_pre_audio_ctx if include_unique else None,
+        "unique_pre_biaudio_ctx": u_pre_biaudio_ctx if include_unique else None,
+        "unique_ddc_pre_step_mert": u_ddc_pre_step_mert if include_unique else None,
+        "unique_ddcl_pre_audio_feats": u_ddcl_pre_audio_feats
+        if include_unique
+        else None,
     }
 
 

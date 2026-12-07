@@ -6,7 +6,7 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet import beat_tracking
+from stepcovnet import beat_this_model, beat_tracking
 from stepcovnet.e2e_eval import stage1_cache, stage_helpers, types
 
 
@@ -122,3 +122,17 @@ class StageHelpersTest(unittest.TestCase):
         self.assertTrue(
             stage_helpers.should_compile_step_inductor(1024, 1, override=True)
         )
+
+    def test_set_arrow_model_device_and_release_beat_this_cache(self) -> None:
+        class _MiniArrow(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.lin = torch.nn.Linear(4, 4)
+
+        m = _MiniArrow()
+        wrapper = type("_Wrap", (), {"model": m})()
+        # Already on CPU -> returns False (no redundant move).
+        self.assertFalse(stage_helpers.set_arrow_model_device(wrapper, "cpu"))
+        self.assertFalse(stage_helpers.set_arrow_model_device(object(), "cpu"))
+        beat_this_model.load_cached_bundle.cache_clear()
+        stage_helpers.release_beat_this_cuda_cache()

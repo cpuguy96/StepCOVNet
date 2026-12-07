@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest import mock
+
 import numpy as np
 import pytest
 import torch
@@ -7,7 +9,8 @@ from torch import nn
 
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.itgpt import constants
+from stepcovnet.itgpt import constants, models
+from stepcovnet.itgpt.arch_families import conformer_families, selective_ssm
 from stepcovnet.itgpt.evaluation import predict, types
 
 
@@ -102,3 +105,201 @@ def test_self_cond_validation_and_wrapper_resolution() -> None:
     assert isinstance(
         predict.as_predictor(_DummySlotHoldModel()), types.TorchSlotPredictor
     )
+
+
+def _mert_chart(
+    beat_audio: np.ndarray,
+    *,
+    meter: int,
+    difficulty: str,
+    transient: np.ndarray | None = None,
+) -> ddcl_datasets.DdclChart:
+    """Create a synthetic MERT DdclChart sharing ``beat_audio``."""
+    n_beats = int(beat_audio.shape[0])
+    slots = np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+    stream = np.zeros((n_beats, ddcl_constants.STREAM_DIM), dtype=np.float32)
+    stream[:, 1] = 140.0
+    return ddcl_datasets.DdclChart(
+        song_key="pack/shared",
+        difficulty=difficulty,
+        meter=meter,
+        beat_audio=beat_audio,
+        stream=stream,
+        slots=slots,
+        memlen=0,
+        transient_features=transient,
+    )
+
+
+def test_prepare_eval_tensor_inputs_casts_to_target_dtypes() -> None:
+    """``prepare_eval_tensor_inputs`` casts audio to ``amp_dtype`` and others to fp32."""
+    inputs_t = {
+        "audio": torch.ones((1, 4, 24, 8), dtype=torch.float32),
+        "bpm": torch.tensor([[120.0]], dtype=torch.float64),
+        "difficulty": torch.tensor([[8.0]], dtype=torch.float64),
+        "beat_mask": torch.ones((1, 4), dtype=torch.float32),
+    }
+    prepared = predict.prepare_eval_tensor_inputs(
+        inputs_t, torch.device("cpu"), torch.float16
+    )
+    assert prepared["audio"].dtype == torch.float16
+    assert prepared["bpm"].dtype == torch.float32
+    assert prepared["difficulty"].dtype == torch.float32
+
+
+@pytest.mark.parametrize("self_cond_prob", [0.0, 0.5])
+def test_shared_audio_prefix_parity_bigla_conformer(self_cond_prob: float) -> None:
+    """Shared B=1 audio prefix matches unshared B=1 calls and runs prefix once."""
+    torch.manual_seed(0)
+    rng = np.random.default_rng(7)
+    n_beats = 12
+    n_frames = 24
+    feat_dim = 16
+    beat_audio = rng.standard_normal((n_beats, n_frames, feat_dim)).astype(np.float32)
+    transient = rng.standard_normal((n_beats, 48, 32)).astype(np.float32)
+    model = conformer_families.Stage1BiGLAConformer(
+        d_model=16,
+        n_heads=4,
+        n_layers=2,
+        d_skip=8,
+        conformer_interval=2,
+        gla_chunk_size=4,
+        n_frames_per_beat=n_frames,
+        feature_dim=feat_dim,
+        hold_event_head=True,
+        subslot_offset_head=True,
+        use_transient_stream=True,
+        beat_transition_head=True,
+        self_cond_prob=self_cond_prob,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+    ).eval()
+    charts = [
+        _mert_chart(beat_audio, meter=2, difficulty="beginner", transient=transient),
+        _mert_chart(beat_audio, meter=6, difficulty="medium", transient=transient),
+        _mert_chart(beat_audio, meter=11, difficulty="challenge", transient=transient),
+    ]
+
+    aux_ref: dict[str, list[np.ndarray]] = {}
+    p_ref, hs_ref, he_ref = predict.predict_charts_slots_and_holds(
+        model,
+        charts,
+        max_beats=64,
+        batch_size=1,
+        include_hold_probs=True,
+        out_aux=aux_ref,
+    )
+
+    prefix_calls = 0
+    orig_encode = model.encode_audio_prefix
+
+    def _counting_encode(inputs: dict[str, torch.Tensor]):
+        nonlocal prefix_calls
+        prefix_calls += 1
+        assert int(inputs["audio"].shape[0]) == 1
+        return orig_encode(inputs)
+
+    model.encode_audio_prefix = _counting_encode  # type: ignore[method-assign]
+    aux_shared: dict[str, list[np.ndarray]] = {}
+    p_shared, hs_shared, he_shared = predict.predict_charts_slots_and_holds(
+        model,
+        charts,
+        max_beats=64,
+        batch_size=3,
+        include_hold_probs=True,
+        out_aux=aux_shared,
+    )
+
+    assert prefix_calls == 1
+    assert hs_ref is not None and hs_shared is not None
+    assert he_ref is not None and he_shared is not None
+    for idx in range(len(charts)):
+        np.testing.assert_allclose(p_shared[idx], p_ref[idx], atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(hs_shared[idx], hs_ref[idx], atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(he_shared[idx], he_ref[idx], atol=1e-5, rtol=1e-5)
+        np.testing.assert_allclose(
+            aux_shared["subslot_offset"][idx],
+            aux_ref["subslot_offset"][idx],
+            atol=1e-5,
+            rtol=1e-5,
+        )
+        np.testing.assert_allclose(
+            aux_shared["beat_transition_probs"][idx],
+            aux_ref["beat_transition_probs"][idx],
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
+
+def test_shared_audio_prefix_parity_ssm_and_itgpt() -> None:
+    """Shared B=1 audio prefix matches baseline for SelectiveSSM and ItgptPlacement."""
+    torch.manual_seed(1)
+    rng = np.random.default_rng(11)
+    beat_audio = rng.standard_normal((10, 24, 16)).astype(np.float32)
+    charts = [
+        _mert_chart(beat_audio, meter=3, difficulty="easy"),
+        _mert_chart(beat_audio, meter=10, difficulty="hard"),
+    ]
+    ssm = selective_ssm.Stage1SelectiveSSM(
+        d_model=16,
+        n_heads=4,
+        n_layers=2,
+        d_skip=8,
+        ssm_chunk_size=4,
+        feature_dim=16,
+        hold_event_head=True,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+    ).eval()
+    itgpt_m = models.ItgptPlacementModel(
+        d_model=16,
+        n_heads=4,
+        n_enc_layers=1,
+        audio_feature_type="mert",
+        n_frames_per_beat=24,
+        feature_dim=16,
+        max_beats=64,
+        hold_event_head=True,
+        dropout_rate=0.0,
+    ).eval()
+    for mdl in (ssm, itgpt_m):
+        p_ref, hs_ref, _ = predict.predict_charts_slots_and_holds(
+            mdl, charts, max_beats=64, batch_size=1, include_hold_probs=True
+        )
+        p_sh, hs_sh, _ = predict.predict_charts_slots_and_holds(
+            mdl, charts, max_beats=64, batch_size=2, include_hold_probs=True
+        )
+        assert hs_ref is not None and hs_sh is not None
+        for idx in range(len(charts)):
+            np.testing.assert_allclose(p_sh[idx], p_ref[idx], atol=1e-5, rtol=1e-5)
+            np.testing.assert_allclose(hs_sh[idx], hs_ref[idx], atol=1e-5, rtol=1e-5)
+
+
+def test_shared_audio_prefix_skips_when_hold_fwd_patched() -> None:
+    """Instance-patched forward_with_hold_probs bypasses prefix sharing cleanly."""
+    torch.manual_seed(2)
+    rng = np.random.default_rng(12)
+    beat_audio = rng.standard_normal((10, 24, 16)).astype(np.float32)
+    charts = [
+        _mert_chart(beat_audio, meter=3, difficulty="easy"),
+        _mert_chart(beat_audio, meter=10, difficulty="hard"),
+    ]
+    itgpt_m = models.ItgptPlacementModel(
+        d_model=16,
+        n_heads=4,
+        n_enc_layers=1,
+        audio_feature_type="mert",
+        n_frames_per_beat=24,
+        feature_dim=16,
+        max_beats=64,
+        hold_event_head=True,
+        dropout_rate=0.0,
+    ).eval()
+    orig_hold = itgpt_m.forward_with_hold_probs
+    with mock.patch.object(
+        itgpt_m, "forward_with_hold_probs", wraps=orig_hold
+    ) as spy_hold:
+        predict.predict_charts_slots_and_holds(
+            itgpt_m, charts, max_beats=64, batch_size=2, include_hold_probs=True
+        )
+        assert spy_hold.call_count == 1

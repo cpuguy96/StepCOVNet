@@ -4,7 +4,11 @@ import numpy as np
 import torch
 
 from stepcovnet.selection import config, constants, datasets, models
-from stepcovnet.selection.evaluation import ensemble_prepare, ensemble_runners
+from stepcovnet.selection.evaluation import (
+    ensemble_prepare,
+    ensemble_runners,
+    member_prefill,
+)
 
 
 def _toy_chart(n_steps: int = 4) -> datasets.SelectionChart:
@@ -82,3 +86,68 @@ def test_setup_ensemble_runners_cpu_fallback() -> None:
     assert fused_runner is None
     assert not used_hit
     assert all(mp["dyn_cache"] is not None for mp in prep.member_prepared)
+
+
+def test_prefill_member_gpu_inputs_dedup_allocation_flags() -> None:
+    """``expand_to_batch=False`` and ``include_unique=False`` skip redundant allocations."""
+    exp = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=6,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_DDC,
+            lstm_units=8,
+            lstm_layers=1,
+        ),
+        run=config.SelectionRunConfig(),
+    )
+    m1 = models.build_selection_model(exp).eval()
+    dev = torch.device("cpu")
+    ch = _toy_chart(4)
+    prep = ensemble_prepare.prepare_ensemble_batch(
+        [(m1, exp)],
+        [[ch], [ch]],
+        [1.0],
+        blend_mode="probs",
+        device=dev,
+        seeds=[42, 43],
+        seed=42,
+        precision="fp32",
+        cache_mode="auto",
+        meta_stacker=None,
+        compile_step=False,
+        compile_step_inductor=False,
+    )
+    assert prep is not None
+    mp = prep.member_prepared[0]
+
+    hit_ms = member_prefill.prefill_member_gpu_inputs(
+        mp,
+        b_cnt=2,
+        max_n=4,
+        bucket_len=1024,
+        device=dev,
+        amp_dtype=None,
+        act_dtype=torch.float32,
+        expand_to_batch=False,
+        include_unique=True,
+    )
+    assert hit_ms["unique_count"] == 1
+    assert hit_ms["valid_pad_t"] is None
+    assert hit_ms["unique_valid_pad_t"] is not None
+
+    cap_ms = member_prefill.prefill_member_gpu_inputs(
+        mp,
+        b_cnt=2,
+        max_n=4,
+        bucket_len=1024,
+        device=dev,
+        amp_dtype=None,
+        act_dtype=torch.float32,
+        expand_to_batch=True,
+        include_unique=False,
+    )
+    assert cap_ms["valid_pad_t"] is not None
+    assert cap_ms["unique_valid_pad_t"] is None

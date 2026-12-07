@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import collections.abc
+import contextlib
+import contextvars
 import dataclasses
 import pathlib
 from typing import Any
@@ -479,6 +481,31 @@ def needs_spectral48_transient(itgpt_model: Any) -> bool:
     return False
 
 
+_ACTIVE_PHASE1_AUDIO_CACHE: contextvars.ContextVar[dict[str, dict[Any, Any]] | None] = (
+    contextvars.ContextVar("_ACTIVE_PHASE1_AUDIO_CACHE", default=None)
+)
+
+
+@contextlib.contextmanager
+def song_phase1_cache_scope() -> collections.abc.Iterator[None]:
+    """Cache raw 100 Hz SSL, RMS envelope, and STFT frames across modes of one song."""
+    cache_state: dict[str, dict[Any, Any]] = {
+        "rms_env": {},
+        "raw_ssl": {},
+        "spectral48_frames": {},
+    }
+    token = _ACTIVE_PHASE1_AUDIO_CACHE.set(cache_state)
+    try:
+        yield
+    finally:
+        _ACTIVE_PHASE1_AUDIO_CACHE.reset(token)
+
+
+def get_active_phase1_audio_cache() -> dict[str, dict[Any, Any]] | None:
+    """Return active per-song Phase-1 audio cache dict when inside ``song_phase1_cache_scope``."""
+    return _ACTIVE_PHASE1_AUDIO_CACHE.get()
+
+
 def extract_optional_spectral48(
     audio_path: str,
     grid: beat_grid_mod.BeatGrid,
@@ -496,6 +523,25 @@ def extract_optional_spectral48(
         getattr(fn, "__module__", "") == spectral48.__name__
         and pathlib.Path(audio_path).is_file()
     ):
+        phase1_cache = _ACTIVE_PHASE1_AUDIO_CACHE.get()
+        if phase1_cache is not None:
+            sp_cache = phase1_cache["spectral48_frames"]
+            cached_frames = sp_cache.get(str(audio_path))
+            if cached_frames is None:
+                y, actual_sr = beat_grid_mod.load_mono_audio_cached(
+                    audio_path, sr=spectral48.SPECTRAL48_SR
+                )
+                cached_frames = spectral48.extract_spectral48_frame_features(
+                    audio_path,
+                    sr=int(actual_sr),
+                    y=y,
+                    device=device,
+                )
+                sp_cache[str(audio_path)] = cached_frames
+            feats, f_times = cached_frames
+            return spectral48.align_spectral48_features_to_beats(
+                feats, f_times, grid.beat_times_with_end
+            ).astype(np.float32)
         y, actual_sr = beat_grid_mod.load_mono_audio_cached(
             audio_path, sr=spectral48.SPECTRAL48_SR
         )
@@ -564,6 +610,7 @@ def prepare_beat_ssl_for_onset_model(
     mert_cache_suffix: str,
     device: str,
     use_mert_cache: bool,
+    out_dtype: np.dtype | type | None = None,
 ) -> tuple[np.ndarray, dict[int, np.ndarray], dict[tuple[str, int], np.ndarray]]:
     """Load/extract each unique SSL backbone suffix once and beat-sync per ``n_frames``.
 
@@ -612,39 +659,47 @@ def prepare_beat_ssl_for_onset_model(
     load_fn = beat_grid_mod.resolve_facade_hook(
         "_load_or_extract_mert_for_audio", load_or_extract_mert_for_audio
     )
+    phase1_cache = _ACTIVE_PHASE1_AUDIO_CACHE.get()
+    eff_out_dtype = np.float32 if out_dtype is None else out_dtype
+
+    def _load_raw_ssl(sfx_name: str) -> np.ndarray:
+        if sfx_name in raw_by_suffix:
+            return raw_by_suffix[sfx_name]
+        if phase1_cache is not None:
+            raw_cache = phase1_cache["raw_ssl"]
+            ck = (str(audio_path), sfx_name)
+            if ck in raw_cache:
+                raw_by_suffix[sfx_name] = raw_cache[ck]
+                return raw_by_suffix[sfx_name]
+        arr = load_fn(
+            audio_path,
+            mert_layers=mert_layers,
+            mert_cache_suffix=sfx_name,
+            device=device,
+            use_mert_cache=use_mert_cache,
+        )
+        raw_by_suffix[sfx_name] = arr
+        if phase1_cache is not None:
+            phase1_cache["raw_ssl"][(str(audio_path), sfx_name)] = arr
+        return arr
+
     for sfx, sec_sfx, nf in pair_order:
-        if sfx not in raw_by_suffix:
-            raw_by_suffix[sfx] = load_fn(
-                audio_path,
-                mert_layers=mert_layers,
-                mert_cache_suffix=sfx,
-                device=device,
-                use_mert_cache=use_mert_cache,
-            )
         prim_beats = ddcl_features.beats_to_mert_tensor(
-            raw_by_suffix[sfx], grid.beat_times_with_end, n_frames=nf
+            _load_raw_ssl(sfx), grid.beat_times_with_end, n_frames=nf
         )
         if sec_sfx:
-            if sec_sfx not in raw_by_suffix:
-                raw_by_suffix[sec_sfx] = load_fn(
-                    audio_path,
-                    mert_layers=mert_layers,
-                    mert_cache_suffix=sec_sfx,
-                    device=device,
-                    use_mert_cache=use_mert_cache,
-                )
             sec_beats = ddcl_features.beats_to_mert_tensor(
-                raw_by_suffix[sec_sfx], grid.beat_times_with_end, n_frames=nf
+                _load_raw_ssl(sec_sfx), grid.beat_times_with_end, n_frames=nf
             )
             beat_arr = ddcl_features.fuse_beat_ssl_tensors(
                 prim_beats,
                 sec_beats,
-                dtype=np.float32,
+                dtype=eff_out_dtype,
                 preserve_primary_layers=pair_preserve[(sfx, sec_sfx, nf)],
             )
             cache_key = f"{sfx}+{sec_sfx}"
         else:
-            beat_arr = prim_beats.astype(np.float32, copy=False)
+            beat_arr = prim_beats.astype(eff_out_dtype, copy=False)
             cache_key = sfx
         by_suffix_nf[(cache_key, nf)] = beat_arr
         if sfx == primary_sfx and sec_sfx == primary_sec_sfx:
@@ -698,6 +753,8 @@ __all__ = [
     "resolve_member_mert_suffix",
     "resolve_member_secondary_mert_suffix",
     "resolve_member_ssl_cache_key",
+    "get_active_phase1_audio_cache",
     "prepare_beat_ssl_for_onset_model",
     "prepare_beat_mert_for_onset_model",
+    "song_phase1_cache_scope",
 ]

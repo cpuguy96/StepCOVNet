@@ -188,12 +188,10 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
             use_global_song_style=use_global_song_style,
         )
 
-    def _forward_with_draft(
-        self,
-        inputs: dict[str, torch.Tensor],
-        draft_probs: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
-        """Run one Conformer / BiGLA-Conformer pass with optional draft probs."""
+    def encode_audio_prefix(
+        self, inputs: dict[str, torch.Tensor]
+    ) -> dict[str, torch.Tensor | None]:
+        """Encode chart-invariant sub-beat and beat-pooled audio representations."""
         (
             hidden,
             beat_ctx,
@@ -203,8 +201,6 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
             transient_feat48,
         ) = self._encode_subbeat_inputs(inputs)
         batch_size, n_beats = beat_mask.shape
-        _, joint_cond = self.cond_encoder(inputs["bpm"], inputs["difficulty"])
-
         n_f = self.subbeat_frames_out
         m_24 = common.expand_beat_mask(beat_mask, n_f).to(hidden.dtype)
         m_1 = beat_mask.to(dtype=hidden.dtype).unsqueeze(-1)
@@ -221,8 +217,52 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         )
         global_h = self._add_beat_audio_context(global_h, inputs, beat_ctx, beat_mask)
         global_h = self._add_song_progress(global_h, inputs, beat_mask)
+        audio = inputs["audio"]
+        audio_nonzero = audio.abs().amax(dim=tuple(range(2, audio.ndim))) > 0
+        return {
+            "global_h": global_h,
+            "h_sub24": h_sub24,
+            "beat_mask": beat_mask,
+            "audio_nonzero": audio_nonzero,
+            "transient_feat": transient_feat,
+            "transient_feat48": transient_feat48,
+        }
+
+    def _forward_from_audio_prefix_with_draft(
+        self,
+        prefix: dict[str, torch.Tensor | None],
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run difficulty/BPM-conditioned suffix from a cached audio prefix."""
+        global_h = prefix["global_h"]
+        h_sub24 = prefix["h_sub24"]
+        beat_mask = prefix["beat_mask"]
+        audio_nonzero = prefix["audio_nonzero"]
+        assert (
+            global_h is not None
+            and h_sub24 is not None
+            and beat_mask is not None
+            and audio_nonzero is not None
+        )
+        transient_feat = prefix.get("transient_feat")
+        transient_feat48 = prefix.get("transient_feat48")
+        batch_size = int(bpm.shape[0])
+        if int(global_h.shape[0]) != batch_size:
+            n_beats = int(global_h.shape[1])
+            global_h = global_h.expand(batch_size, n_beats, -1)
+            h_sub24 = h_sub24.expand(batch_size, n_beats, -1, -1)
+            beat_mask = beat_mask.expand(batch_size, n_beats)
+            audio_nonzero = audio_nonzero.expand(batch_size, n_beats)
+            if transient_feat is not None:
+                transient_feat = transient_feat.expand(batch_size, n_beats, -1, -1)
+            if transient_feat48 is not None:
+                transient_feat48 = transient_feat48.expand(batch_size, n_beats, -1, -1)
+
+        _, joint_cond = self.cond_encoder(bpm, difficulty)
         global_h = self._apply_draft_conditioning(
-            global_h, draft_probs, beat_mask, inputs["audio"]
+            global_h, draft_probs, beat_mask, None, audio_nonzero=audio_nonzero
         )
 
         attn_mask = common.build_sdpa_mask(beat_mask)
@@ -252,7 +292,50 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
             logits, h_sub24, transient_feat48, beat_mask
         )
         return self._apply_aux_heads(
-            logits, global_h, audio=inputs["audio"], beat_mask=beat_mask
+            logits, global_h, beat_mask=beat_mask, audio_nonzero=audio_nonzero
+        )
+
+    def forward_from_audio_prefix(
+        self,
+        prefix: dict[str, torch.Tensor | None],
+        *,
+        bpm: torch.Tensor,
+        difficulty: torch.Tensor,
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run conditioned suffix (with self-conditioning) from ``encode_audio_prefix``."""
+        beat_mask = prefix["beat_mask"]
+        audio_nonzero = prefix["audio_nonzero"]
+        assert beat_mask is not None and audio_nonzero is not None
+        batch_size = int(bpm.shape[0])
+        bm_b = (
+            beat_mask.expand(batch_size, -1)
+            if int(beat_mask.shape[0]) != batch_size
+            else beat_mask
+        )
+        anz_b = (
+            audio_nonzero.expand(batch_size, -1)
+            if int(audio_nonzero.shape[0]) != batch_size
+            else audio_nonzero
+        )
+        return self._run_with_self_conditioning(
+            {"beat_mask": bm_b},
+            lambda draft: self._forward_from_audio_prefix_with_draft(
+                prefix, bpm, difficulty, draft
+            ),
+            draft_probs=draft_probs,
+            audio_nonzero=anz_b,
+        )
+
+    def _forward_with_draft(
+        self,
+        inputs: dict[str, torch.Tensor],
+        draft_probs: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+        """Run one Conformer / BiGLA-Conformer pass with optional draft probs."""
+        prefix = self.encode_audio_prefix(inputs)
+        return self._forward_from_audio_prefix_with_draft(
+            prefix, inputs["bpm"], inputs["difficulty"], draft_probs
         )
 
 

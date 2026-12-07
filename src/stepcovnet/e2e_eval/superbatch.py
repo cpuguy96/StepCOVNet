@@ -350,30 +350,32 @@ def evaluate_song_with_decoding(
         mode_slots = (
             eff_slot_by_mode.get(mode) if eff_slot_by_mode is not None else None
         )
-        for seed_val in seed_list:
-            for chart_idx, (chart, onsets) in enumerate(
-                zip(song.charts, chart_onsets, strict=True)
-            ):
+        for chart_idx, (chart, onsets) in enumerate(
+            zip(song.charts, chart_onsets, strict=True)
+        ):
+            hp_i = (
+                mode_holds[chart_idx]
+                if mode_holds is not None and chart_idx < len(mode_holds)
+                else None
+            )
+            sp_raw = (
+                mode_slots[chart_idx]
+                if mode_slots is not None and chart_idx < len(mode_slots)
+                else None
+            )
+            sp_i = (
+                sp_raw
+                if (sp_raw is not None and int(sp_raw.shape[0]) == int(onsets.size))
+                else None
+            )
+            for seed_val in seed_list:
                 flat_specs.append(
                     (onsets, chart.difficulty, chart.meter, chart.target_density)
                 )
                 flat_grids.append(grid)
                 flat_seeds.append(int(seed_val) + chart_idx)
-                flat_holds.append(
-                    mode_holds[chart_idx]
-                    if mode_holds is not None and chart_idx < len(mode_holds)
-                    else None
-                )
-                sp_i = (
-                    mode_slots[chart_idx]
-                    if mode_slots is not None and chart_idx < len(mode_slots)
-                    else None
-                )
-                flat_slots.append(
-                    sp_i
-                    if (sp_i is not None and int(sp_i.shape[0]) == int(onsets.size))
-                    else None
-                )
+                flat_holds.append(hp_i)
+                flat_slots.append(sp_i)
                 flat_meta.append((song, mode, int(seed_val), chart, grid))
 
     first_grid = grids_by_mode[modes[0]]

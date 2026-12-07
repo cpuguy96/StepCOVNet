@@ -20,8 +20,9 @@ from stepcovnet import (
     runtime,
     wsl_gpu,
 )
+from stepcovnet.beat_tracking import onset_models
 from stepcovnet.dataset_prep import feature_extract
-from stepcovnet.e2e_eval import stage1_cache, stage_helpers, superbatch
+from stepcovnet.e2e_eval import stage1_cache, stage_helpers, superbatch, watchdog
 from stepcovnet.selection import weight_int8
 
 __all__ = [
@@ -95,108 +96,109 @@ def _resolve_slot_probs_for_cli(
     out: dict[str, dict[str, list[np.ndarray | None]]] = {}
     for song in song_groups:
         song_slots: dict[str, list[np.ndarray | None]] = {}
-        for mode in modes:
-            grid = (
-                song.oracle_grid
-                if mode in (e2e_eval.MODE_ORACLE_GRID, e2e_eval.MODE_ORACLE_ONSETS)
-                else cache.load_grid(
-                    song_key=song.song_key,
-                    beat_mode=mode,
-                    beat_tracker=decoding.beat_tracker,
-                    snap_beats=decoding.snap_beats,
+        with onset_models.song_phase1_cache_scope():
+            for mode in modes:
+                grid = (
+                    song.oracle_grid
+                    if mode in (e2e_eval.MODE_ORACLE_GRID, e2e_eval.MODE_ORACLE_ONSETS)
+                    else cache.load_grid(
+                        song_key=song.song_key,
+                        beat_mode=mode,
+                        beat_tracker=decoding.beat_tracker,
+                        snap_beats=decoding.snap_beats,
+                    )
                 )
-            )
-            if grid is None:
-                grid = beat_tracking.estimate_beats(
-                    song.audio_path,
-                    tracker=decoding.beat_tracker,
-                    device=device,
-                    snap_to_onsets=decoding.snap_beats,
-                )
-            resolved: list[np.ndarray | None] = []
-            missed_indices: list[int] = []
-            missed_presets: list[beat_tracking.DifficultyPreset] = []
-            eff_densities: list[float] = []
-            query_times_by_key: dict[str, np.ndarray] = {}
-            for idx, chart in enumerate(song.charts):
-                eff_td = stage_helpers.resolve_grid_target_density(
-                    chart.target_density,
-                    oracle_grid=song.oracle_grid,
-                    active_grid=grid,
-                )
-                eff_densities.append(eff_td)
-                expected_times = (
-                    np.asarray(chart.gt_times_sec, dtype=np.float64)
-                    if mode == e2e_eval.MODE_ORACLE_ONSETS
-                    else cache.load_onsets(
+                if grid is None:
+                    grid = beat_tracking.estimate_beats(
+                        song.audio_path,
+                        tracker=decoding.beat_tracker,
+                        device=device,
+                        snap_to_onsets=decoding.snap_beats,
+                    )
+                resolved: list[np.ndarray | None] = []
+                missed_indices: list[int] = []
+                missed_presets: list[beat_tracking.DifficultyPreset] = []
+                eff_densities: list[float] = []
+                query_times_by_key: dict[str, np.ndarray] = {}
+                for idx, chart in enumerate(song.charts):
+                    eff_td = stage_helpers.resolve_grid_target_density(
+                        chart.target_density,
+                        oracle_grid=song.oracle_grid,
+                        active_grid=grid,
+                    )
+                    eff_densities.append(eff_td)
+                    expected_times = (
+                        np.asarray(chart.gt_times_sec, dtype=np.float64)
+                        if mode == e2e_eval.MODE_ORACLE_ONSETS
+                        else cache.load_onsets(
+                            song_key=song.song_key,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=eff_td,
+                            beat_mode=mode,
+                        )
+                    )
+                    cached_sp = cache.load_slot_probs(
                         song_key=song.song_key,
                         difficulty=chart.difficulty,
                         meter=chart.meter,
                         target_density=eff_td,
                         beat_mode=mode,
                     )
-                )
-                cached_sp = cache.load_slot_probs(
-                    song_key=song.song_key,
-                    difficulty=chart.difficulty,
-                    meter=chart.meter,
-                    target_density=eff_td,
-                    beat_mode=mode,
-                )
-                if cached_sp is not None and (
-                    expected_times is None
-                    or int(cached_sp.size) == int(expected_times.size)
-                ):
-                    resolved.append(cached_sp)
-                else:
-                    resolved.append(None)
-                    preset_key = f"{chart.difficulty}:{chart.meter}:{idx}"
-                    missed_indices.append(idx)
-                    missed_presets.append(
-                        beat_tracking.DifficultyPreset(
-                            name=preset_key,
-                            meter=int(chart.meter),
-                            target_density=eff_td,
-                            allowed_slots=beat_tracking.SLOTS_16TH_24TH,
+                    if cached_sp is not None and (
+                        expected_times is None
+                        or int(cached_sp.size) == int(expected_times.size)
+                    ):
+                        resolved.append(cached_sp)
+                    else:
+                        resolved.append(None)
+                        preset_key = f"{chart.difficulty}:{chart.meter}:{idx}"
+                        missed_indices.append(idx)
+                        missed_presets.append(
+                            beat_tracking.DifficultyPreset(
+                                name=preset_key,
+                                meter=int(chart.meter),
+                                target_density=eff_td,
+                                allowed_slots=beat_tracking.SLOTS_16TH_24TH,
+                            )
                         )
+                        if expected_times is not None:
+                            query_times_by_key[preset_key] = expected_times
+                if missed_presets:
+                    sp_by_key: dict[str, np.ndarray] = {}
+                    pack_kw: dict[str, Any] = {"out_slot_probs": sp_by_key}
+                    if query_times_by_key:
+                        pack_kw["query_times_by_difficulty"] = query_times_by_key
+                    stage_helpers.append_s1_pack_kwargs(pack_kw, decoding)
+                    beat_tracking.predict_itgpt_pack_from_audio(
+                        song.audio_path,
+                        onset_model,
+                        difficulties=missed_presets,
+                        beat_grid=grid,
+                        beat_tracker=decoding.beat_tracker,
+                        snap_beats=decoding.snap_beats,
+                        threshold=decoding.threshold,
+                        use_mert_cache=decoding.use_mert_cache,
+                        device=device,
+                        **pack_kw,
                     )
-                    if expected_times is not None:
-                        query_times_by_key[preset_key] = expected_times
-            if missed_presets:
-                sp_by_key: dict[str, np.ndarray] = {}
-                pack_kw: dict[str, Any] = {"out_slot_probs": sp_by_key}
-                if query_times_by_key:
-                    pack_kw["query_times_by_difficulty"] = query_times_by_key
-                stage_helpers.append_s1_pack_kwargs(pack_kw, decoding)
-                beat_tracking.predict_itgpt_pack_from_audio(
-                    song.audio_path,
-                    onset_model,
-                    difficulties=missed_presets,
-                    beat_grid=grid,
-                    beat_tracker=decoding.beat_tracker,
-                    snap_beats=decoding.snap_beats,
-                    threshold=decoding.threshold,
-                    use_mert_cache=decoding.use_mert_cache,
-                    device=device,
-                    **pack_kw,
-                )
-                for chart_idx, preset in zip(
-                    missed_indices, missed_presets, strict=True
-                ):
-                    chart = song.charts[chart_idx]
-                    sp_arr = sp_by_key.get(preset.name)
-                    if sp_arr is not None:
-                        sp_arr = np.asarray(sp_arr, dtype=np.float32).reshape(-1)
-                        cache.save_slot_probs(
-                            sp_arr,
-                            song_key=song.song_key,
-                            difficulty=chart.difficulty,
-                            meter=chart.meter,
-                            target_density=eff_densities[chart_idx],
-                            beat_mode=mode,
-                        )
-                    resolved[chart_idx] = sp_arr
-            song_slots[mode] = resolved
+                    for chart_idx, preset in zip(
+                        missed_indices, missed_presets, strict=True
+                    ):
+                        chart = song.charts[chart_idx]
+                        sp_arr = sp_by_key.get(preset.name)
+                        if sp_arr is not None:
+                            sp_arr = np.asarray(sp_arr, dtype=np.float32).reshape(-1)
+                            cache.save_slot_probs(
+                                sp_arr,
+                                song_key=song.song_key,
+                                difficulty=chart.difficulty,
+                                meter=chart.meter,
+                                target_density=eff_densities[chart_idx],
+                                beat_mode=mode,
+                            )
+                        resolved[chart_idx] = sp_arr
+                song_slots[mode] = resolved
         out[song.song_key] = song_slots
     return out
 
@@ -337,6 +339,66 @@ def main(argv: Sequence[str] | None = None) -> int:
         need_slot_probs = any(
             float(c.selection_s1_slot_prob_gate) > 0.0 for c in sweep_cfgs
         )
+        offloaded_s2 = False
+        try:
+            if need_slot_probs and device.type == "cuda":
+                offloaded_s2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
+                if offloaded_s2:
+                    watchdog.release_cuda_stage_cache(device)
+            slot_ctx = (
+                superbatch.slot_probs_scope(
+                    _resolve_slot_probs_for_cli(
+                        song_groups,
+                        modes=args.modes,
+                        decoding=decoding,
+                        onset_model=onset_model,
+                        cache_dir=args.cache_dir if args.cache_dir else None,
+                        onset_fingerprint=fingerprint,
+                        device=device,
+                    )
+                )
+                if need_slot_probs
+                else contextlib.nullcontext()
+            )
+            with slot_ctx:
+                reports = e2e_eval.evaluate_e2e_decoding_sweep(
+                    song_groups,
+                    onset_model,
+                    arrow_model,
+                    sweep_cfgs,
+                    modes=args.modes,
+                    seeds=args.seeds,
+                    device=device,
+                    cache_dir=args.cache_dir if args.cache_dir else None,
+                    onset_fingerprint=fingerprint,
+                    run_name_prefix=run_name or "sweep",
+                    progress=bool(args.progress),
+                    max_sec_per_song=float(args.max_sec_per_song),
+                    stage2_batch_size=int(args.stage2_batch_size),
+                )
+        finally:
+            if offloaded_s2:
+                stage_helpers.set_arrow_model_device(arrow_model, device)
+        ranked_reports = sorted(
+            reports,
+            key=lambda r: float(
+                r["modes"].get(args.modes[0], {}).get("e2e_score", 0.0)
+            ),
+            reverse=True,
+        )
+        for rep in ranked_reports:
+            _print_summary(rep)
+        if args.output:
+            _write_sweep_reports(pathlib.Path(args.output), ranked_reports)
+        return 0
+
+    need_slot_probs = float(decoding.selection_s1_slot_prob_gate) > 0.0
+    offloaded_s2 = False
+    try:
+        if need_slot_probs and device.type == "cuda":
+            offloaded_s2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
+            if offloaded_s2:
+                watchdog.release_cuda_stage_cache(device)
         slot_ctx = (
             superbatch.slot_probs_scope(
                 _resolve_slot_probs_for_cli(
@@ -353,84 +415,42 @@ def main(argv: Sequence[str] | None = None) -> int:
             else contextlib.nullcontext()
         )
         with slot_ctx:
-            reports = e2e_eval.evaluate_e2e_decoding_sweep(
+            report = e2e_eval.evaluate_e2e_pipeline(
                 song_groups,
                 onset_model,
                 arrow_model,
-                sweep_cfgs,
                 modes=args.modes,
+                decoding=decoding,
                 seeds=args.seeds,
+                check_silence_fp=bool(args.check_silence_fp),
                 device=device,
                 cache_dir=args.cache_dir if args.cache_dir else None,
                 onset_fingerprint=fingerprint,
-                run_name_prefix=run_name or "sweep",
+                run_name=run_name,
                 progress=bool(args.progress),
                 max_sec_per_song=float(args.max_sec_per_song),
                 stage2_batch_size=int(args.stage2_batch_size),
+                metadata={
+                    "training_index_paths": list(args.training_index_paths),
+                    "split": args.split,
+                    "exclude_normalized_ids": sorted(excluded),
+                    "exclude_bundles": sorted(excluded_bundles),
+                    "exclude_difficulties": sorted(excluded_difficulties),
+                    "onset_model_paths": onset_paths,
+                    "onset_weights": list(args.onset_weights)
+                    if args.onset_weights
+                    else None,
+                    "arrow_model_paths": arrow_paths,
+                    "arrow_weights": list(args.arrow_weights)
+                    if args.arrow_weights
+                    else None,
+                    "arrow_blend_mode": args.arrow_blend_mode,
+                    "arrow_meta_stacker_path": args.arrow_meta_stacker_path,
+                },
             )
-        ranked_reports = sorted(
-            reports,
-            key=lambda r: float(
-                r["modes"].get(args.modes[0], {}).get("e2e_score", 0.0)
-            ),
-            reverse=True,
-        )
-        for rep in ranked_reports:
-            _print_summary(rep)
-        if args.output:
-            _write_sweep_reports(pathlib.Path(args.output), ranked_reports)
-        return 0
-
-    need_slot_probs = float(decoding.selection_s1_slot_prob_gate) > 0.0
-    slot_ctx = (
-        superbatch.slot_probs_scope(
-            _resolve_slot_probs_for_cli(
-                song_groups,
-                modes=args.modes,
-                decoding=decoding,
-                onset_model=onset_model,
-                cache_dir=args.cache_dir if args.cache_dir else None,
-                onset_fingerprint=fingerprint,
-                device=device,
-            )
-        )
-        if need_slot_probs
-        else contextlib.nullcontext()
-    )
-    with slot_ctx:
-        report = e2e_eval.evaluate_e2e_pipeline(
-            song_groups,
-            onset_model,
-            arrow_model,
-            modes=args.modes,
-            decoding=decoding,
-            seeds=args.seeds,
-            check_silence_fp=bool(args.check_silence_fp),
-            device=device,
-            cache_dir=args.cache_dir if args.cache_dir else None,
-            onset_fingerprint=fingerprint,
-            run_name=run_name,
-            progress=bool(args.progress),
-            max_sec_per_song=float(args.max_sec_per_song),
-            stage2_batch_size=int(args.stage2_batch_size),
-            metadata={
-                "training_index_paths": list(args.training_index_paths),
-                "split": args.split,
-                "exclude_normalized_ids": sorted(excluded),
-                "exclude_bundles": sorted(excluded_bundles),
-                "exclude_difficulties": sorted(excluded_difficulties),
-                "onset_model_paths": onset_paths,
-                "onset_weights": list(args.onset_weights)
-                if args.onset_weights
-                else None,
-                "arrow_model_paths": arrow_paths,
-                "arrow_weights": list(args.arrow_weights)
-                if args.arrow_weights
-                else None,
-                "arrow_blend_mode": args.arrow_blend_mode,
-                "arrow_meta_stacker_path": args.arrow_meta_stacker_path,
-            },
-        )
+    finally:
+        if offloaded_s2:
+            stage_helpers.set_arrow_model_device(arrow_model, device)
 
     _print_summary(report)
     if args.output:
