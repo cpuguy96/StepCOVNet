@@ -14,7 +14,7 @@
     "exclude_difficulties": [
       "edit"
     ],
-    "batch_size": 4,
+    "batch_size": 2,
     "max_train_songs": -1,
     "max_val_songs": -1,
     "cache_features": true,
@@ -86,7 +86,7 @@
     "warmup_epochs": 2,
     "weight_decay": 0.02,
     "clipnorm": 1.0,
-    "gradient_accumulation_steps": 1,
+    "gradient_accumulation_steps": 2,
     "use_ema": true,
     "ema_momentum": 0.992,
     "seed": 777,
