@@ -129,7 +129,7 @@
     "model_output_dir": "models_wsl/ddc/s1_unet_deltanet_dual_ssl_48f_kdv6_t4",
     "callback_root_dir": "",
     "model_name": "s1_unet_deltanet_dual_ssl_48f_kdv6_t4",
-    "resume": false,
+    "resume": true,
     "timing_kernel_dice_weight": 0.12,
     "timing_emd_loss_weight": 0.06,
     "timing_peak_sharpness_weight": 0.05,
