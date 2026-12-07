@@ -301,7 +301,8 @@ class ItgptDatasetsTest(unittest.TestCase):
         c1.beat_audio = np.empty(0, dtype=np.float16)
         c2 = _chart(n_beats=10)
         c2.timing_segments = seg_b
-        c2.beat_audio = np.empty(0, dtype=np.float16)
+        # Simulate ddcl_datasets leaving an eager primary-only tensor on split-timing charts.
+        c2.beat_audio = np.ones((10, 48, 1024), dtype=np.float16)
 
         entry = types.SimpleNamespace(
             audio_relpath="pack/song/song.ogg",

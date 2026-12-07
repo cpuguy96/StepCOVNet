@@ -712,6 +712,7 @@ def load_split_charts(
                         )
                         for c in sub_charts:
                             if dual_loader is not None:
+                                c.beat_audio = np.empty(0, dtype=target_np_dtype)
                                 c._beat_audio_loader = (
                                     lambda _fn=dual_loader, _nb=c.n_beats: _fn(_nb)
                                 )
