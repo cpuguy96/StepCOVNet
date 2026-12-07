@@ -106,6 +106,7 @@ def predict_selection_arrow_codes_for_onsets(
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
@@ -133,6 +134,7 @@ def predict_selection_arrow_codes_for_onsets(
         hold_lookahead_margin=hold_lookahead_margin,
         mbr_mode=mbr_mode,
     )
+    cd_val = sampling.validate_crossover_deadband(crossover_deadband)
     sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode = (
         _align_and_calibrate_s1_handoff(
             onsets,
@@ -180,6 +182,7 @@ def predict_selection_arrow_codes_for_onsets(
                 enforce_validity=True,
                 repetition_penalty_base=repetition_penalty_base,
                 crossover_penalty=crossover_penalty,
+                crossover_deadband=cd_val,
                 doublestep_penalty=doublestep_penalty,
                 s1_hold_prior_alpha=eff_alpha,
                 s1_hold_prior_center=eff_center,
@@ -207,6 +210,7 @@ def predict_selection_arrow_codes_for_onsets(
                 enforce_validity=True,
                 repetition_penalty_base=repetition_penalty_base,
                 crossover_penalty=crossover_penalty,
+                crossover_deadband=cd_val,
                 doublestep_penalty=doublestep_penalty,
                 s1_hold_prior_alpha=eff_alpha,
                 s1_hold_prior_center=eff_center,
@@ -239,6 +243,7 @@ def predict_selection_arrows_for_onsets(
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
@@ -278,8 +283,11 @@ def predict_selection_arrows_for_onsets(
         hold_start_bias: Additive logit bias applied to legal hold-start classes.
         repetition_penalty_base: N-gram repetition penalty base.
         note_kind_rate_control: Apply bounded hold/jump rate control when True.
-        crossover_penalty: Optional additive logit penalty on
-            crossover-completing single steps.
+        crossover_penalty: Signed additive logit penalty on
+            crossover-completing single steps (``0.0`` disables; ``> 0``
+            penalizes crossovers; ``< 0`` boosts eligible crossed taps).
+        crossover_deadband: Optional max upward logit bonus for crossover-rate
+            deadband control (``0.0`` disables).
         doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps.
         selection_precision: Inference autocast precision (``"auto"``,
@@ -309,6 +317,7 @@ def predict_selection_arrows_for_onsets(
         repetition_penalty_base=repetition_penalty_base,
         note_kind_rate_control=note_kind_rate_control,
         crossover_penalty=crossover_penalty,
+        crossover_deadband=crossover_deadband,
         doublestep_penalty=doublestep_penalty,
         s1_hold_start_probs=s1_hold_start_probs,
         s1_slot_probs=s1_slot_probs,
@@ -349,6 +358,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
@@ -375,6 +385,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
         hold_lookahead_margin=hold_lookahead_margin,
         mbr_mode=mbr_mode,
     )
+    cd_val = sampling.validate_crossover_deadband(crossover_deadband)
     sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode = (
         _align_and_calibrate_s1_handoff(
             onsets,
@@ -427,6 +438,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             enforce_validity=True,
             repetition_penalty_base=repetition_penalty_base,
             crossover_penalty=crossover_penalty,
+            crossover_deadband=cd_val,
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=eff_alpha,
             s1_hold_prior_center=eff_center,
@@ -464,6 +476,7 @@ def predict_selection_ensemble_arrows_for_onsets(
     repetition_penalty_base: float,
     note_kind_rate_control: bool,
     crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
@@ -501,6 +514,7 @@ def predict_selection_ensemble_arrows_for_onsets(
         repetition_penalty_base=repetition_penalty_base,
         note_kind_rate_control=note_kind_rate_control,
         crossover_penalty=crossover_penalty,
+        crossover_deadband=crossover_deadband,
         doublestep_penalty=doublestep_penalty,
         s1_hold_start_probs=s1_hold_start_probs,
         s1_slot_probs=s1_slot_probs,

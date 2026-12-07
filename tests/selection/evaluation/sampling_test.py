@@ -496,6 +496,266 @@ class SamplingTest(unittest.TestCase):
         self.assertEqual(chosen_high, 80)
         self.assertEqual(chosen_low, 64)
 
+    def test_signed_crossover_bonus_parity_raw_prob_gate_and_doublestep_guard(
+        self,
+    ) -> None:
+        # Stance: L=0, R=2, last_foot='R' -> next is L; tapping R(1) crosses (L=3 > R=2).
+        fs_cross = hold_state.FootStanceState(
+            last_foot="R",
+            foot_l_panel=0,
+            foot_r_panel=2,
+            prev_panel=2,
+        )
+        logits = np.full(constants.N_ARROW_CLASSES, -1e9, dtype=np.float32)
+        logits[64] = float(math.log(0.55))  # L tap (uncrossed)
+        logits[16] = float(math.log(0.25))  # D tap (uncrossed)
+        logits[1] = float(math.log(0.10))  # R tap (crossed, raw_p >= 0.04)
+        logits[2] = float(math.log(0.10))  # R hold-start (crossed, NOT single tap)
+
+        # (a) 0.0 exact no-op parity.
+        self.assertIs(
+            sampling.apply_crossover_penalty(logits, fs_cross, penalty=0.0), logits
+        )
+        scored_zero = sampling.score_step_logits(
+            logits,
+            generated=[],
+            holding=np.zeros(constants.N_PANELS, dtype=bool),
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            foot_state=fs_cross,
+            crossover_penalty=0.0,
+        )
+        np.testing.assert_array_equal(scored_zero, logits)
+
+        # Positive penalty preserves existing behavior (penalizes crossed tap & hold-start).
+        out_pos = sampling.apply_crossover_penalty(logits, fs_cross, penalty=1.5)
+        self.assertAlmostEqual(float(out_pos[1] - logits[1]), -1.5, places=5)
+        self.assertAlmostEqual(float(out_pos[2] - logits[2]), -1.5, places=5)
+        self.assertAlmostEqual(float(out_pos[64] - logits[64]), 0.0, places=5)
+
+        # Negative penalty boosts ONLY eligible crossed single-tap with raw_p >= 0.04.
+        out_neg = sampling.apply_crossover_penalty(logits, fs_cross, penalty=-1.5)
+        self.assertAlmostEqual(float(out_neg[1] - logits[1]), 1.5, places=5)
+        self.assertAlmostEqual(float(out_neg[2] - logits[2]), 0.0, places=5)
+        self.assertAlmostEqual(float(out_neg[64] - logits[64]), 0.0, places=5)
+        self.assertAlmostEqual(float(out_neg[16] - logits[16]), 0.0, places=5)
+
+        # precomputed_crossed_mask parity with score_step_logits.
+        crossed_mask = np.zeros(constants.N_ARROW_CLASSES, dtype=np.float32)
+        crossed_mask[1] = 1.0
+        crossed_mask[2] = 1.0
+        scored_neg = sampling.score_step_logits(
+            logits,
+            generated=[],
+            holding=np.zeros(constants.N_PANELS, dtype=bool),
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            foot_state=fs_cross,
+            crossover_penalty=-1.5,
+            precomputed_crossed_mask=crossed_mask,
+        )
+        np.testing.assert_allclose(scored_neg, out_neg, atol=1e-6)
+
+        # (c) raw_p < 0.04 candidate is NEVER boosted.
+        low_p_logits = np.full(constants.N_ARROW_CLASSES, -1e9, dtype=np.float32)
+        low_p_logits[64] = float(math.log(0.97))
+        low_p_logits[1] = float(math.log(0.03))
+        self.assertIs(
+            sampling.apply_crossover_penalty(low_p_logits, fs_cross, penalty=-2.0),
+            low_p_logits,
+        )
+
+        # (d) Hold-coincident doublestep crossed candidate is NEVER boosted.
+        # L pinned on U(2), last_foot='R' on R(3) -> tapping L(64) forces chosen='R' (doublestep!).
+        fs_ds_cross = hold_state.FootStanceState(
+            last_foot="R",
+            foot_l_panel=2,
+            foot_r_panel=3,
+            held_owner=((2, "L"),),
+            prev_panel=3,
+        )
+        ds_logits = np.full(constants.N_ARROW_CLASSES, -1e9, dtype=np.float32)
+        ds_logits[64] = float(math.log(0.25))  # crossed AND doublestep
+        ds_logits[16] = float(math.log(0.75))  # uncrossed doublestep
+        self.assertIs(
+            sampling.apply_crossover_penalty(ds_logits, fs_ds_cross, penalty=-2.0),
+            ds_logits,
+        )
+
+        # Same hold, but last_foot='L' -> tapping L(64) uses R (non-doublestep crossover!) -> boosted.
+        fs_legal_cross = hold_state.FootStanceState(
+            last_foot="L",
+            foot_l_panel=2,
+            foot_r_panel=3,
+            held_owner=((2, "L"),),
+            prev_panel=2,
+        )
+        out_hold_cross = sampling.apply_crossover_penalty(
+            ds_logits, fs_legal_cross, penalty=-2.0
+        )
+        self.assertAlmostEqual(float(out_hold_cross[64] - ds_logits[64]), 2.0, places=5)
+        self.assertAlmostEqual(float(out_hold_cross[16] - ds_logits[16]), 0.0, places=5)
+
+    def test_signed_crossover_bonus_k4_symmetry(self) -> None:
+        rng = np.random.default_rng(987)
+        logits = rng.standard_normal(constants.N_ARROW_CLASSES).astype(np.float32)
+        states_and_holds = (
+            (
+                hold_state.FootStanceState(
+                    last_foot="R", foot_l_panel=0, foot_r_panel=2, prev_panel=2
+                ),
+                np.zeros(constants.N_PANELS, dtype=np.float32),
+            ),
+            (
+                hold_state.FootStanceState(
+                    last_foot="L",
+                    foot_l_panel=2,
+                    foot_r_panel=3,
+                    held_owner=((2, "L"),),
+                    prev_panel=2,
+                ),
+                np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32),
+            ),
+            (
+                hold_state.FootStanceState(
+                    last_foot="R",
+                    foot_l_panel=2,
+                    foot_r_panel=3,
+                    held_owner=((2, "L"),),
+                    prev_panel=3,
+                ),
+                np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32),
+            ),
+            (
+                hold_state.FootStanceState(
+                    last_foot=None, foot_l_panel=0, foot_r_panel=1, prev_panel=None
+                ),
+                np.zeros(constants.N_PANELS, dtype=np.float32),
+            ),
+        )
+        for st, holding in states_and_holds:
+            legal = hold_state.valid_action_mask(holding, is_last_step=False)
+            orig_out = sampling.apply_crossover_penalty(
+                logits, st, penalty=-1.5, legal_mask=legal
+            )
+            ctrl_orig = sampling.NoteKindRateController.for_difficulty(
+                "Challenge", crossover_deadband=1.5, apply_note_kind=False
+            )
+            ctrl_orig_out = ctrl_orig.apply(
+                logits,
+                holding=holding,
+                delta_beat_next=0.5,
+                foot_state=st,
+                legal_mask=legal,
+            )
+            for mode in range(4):
+                p_perm = constants.MIRROR_PANEL_PERMS[mode]
+                a_perm = constants.MIRROR_TABLES[mode]
+                swap_lr = mode in (1, 3)
+
+                def _swap_foot(f: str | None, *, do_swap: bool = swap_lr) -> str | None:
+                    if not do_swap or f not in ("L", "R"):
+                        return f
+                    return "R" if f == "L" else "L"
+
+                mir_l = st.foot_r_panel if swap_lr else st.foot_l_panel
+                mir_r = st.foot_l_panel if swap_lr else st.foot_r_panel
+                mir_st = hold_state.FootStanceState(
+                    last_foot=_swap_foot(st.last_foot),
+                    foot_l_panel=int(p_perm[mir_l]) if mir_l is not None else None,
+                    foot_r_panel=int(p_perm[mir_r]) if mir_r is not None else None,
+                    held_owner=tuple(
+                        sorted(
+                            (int(p_perm[p_h]), _swap_foot(owner) or owner)
+                            for p_h, owner in st.held_owner
+                        )
+                    ),
+                    prev_panel=(
+                        int(p_perm[st.prev_panel])
+                        if st.prev_panel is not None
+                        else None
+                    ),
+                )
+                mir_logits = hold_state.mirror_class_distribution(logits, mode)
+                mir_holding = hold_state.mirror_panel_features(holding, mode)
+                mir_legal = hold_state.valid_action_mask(
+                    mir_holding, is_last_step=False
+                )
+                mir_out = sampling.apply_crossover_penalty(
+                    mir_logits, mir_st, penalty=-1.5, legal_mask=mir_legal
+                )
+                np.testing.assert_allclose(mir_out[a_perm], orig_out, atol=1e-6)
+
+                ctrl_mir = sampling.NoteKindRateController.for_difficulty(
+                    "Challenge", crossover_deadband=1.5, apply_note_kind=False
+                )
+                ctrl_mir_out = ctrl_mir.apply(
+                    mir_logits,
+                    holding=mir_holding,
+                    delta_beat_next=0.5,
+                    foot_state=mir_st,
+                    legal_mask=mir_legal,
+                )
+                np.testing.assert_allclose(
+                    ctrl_mir_out[a_perm], ctrl_orig_out, atol=1e-6
+                )
+
+    def test_crossover_deadband_controller_ramps_and_shuts_off(self) -> None:
+        with self.assertRaises(ValueError):
+            sampling.validate_crossover_deadband(-0.1)
+        with self.assertRaises(ValueError):
+            sampling.validate_crossover_deadband(float("nan"))
+
+        fs_cross = hold_state.FootStanceState(
+            last_foot="R", foot_l_panel=0, foot_r_panel=2, prev_panel=2
+        )
+        holding = np.zeros(constants.N_PANELS, dtype=np.float32)
+        logits = np.full(constants.N_ARROW_CLASSES, -1e9, dtype=np.float32)
+        logits[64] = float(math.log(0.75))
+        logits[1] = float(math.log(0.25))  # crossed tap, raw_p >= 0.04
+
+        # Disabled (0.0) is an exact no-op on crossovers.
+        ctrl_off = sampling.NoteKindRateController.for_difficulty(
+            "Challenge", crossover_deadband=0.0, apply_note_kind=False
+        )
+        self.assertIs(
+            ctrl_off.apply(
+                logits, holding=holding, delta_beat_next=0.5, foot_state=fs_cross
+            ),
+            logits,
+        )
+
+        # Enabled deadband boosts crossed tap while running rate < crossover_min (0.16).
+        ctrl = sampling.NoteKindRateController.for_difficulty(
+            "Challenge", crossover_deadband=1.5, apply_note_kind=False
+        )
+        boosted = ctrl.apply(
+            logits, holding=holding, delta_beat_next=0.5, foot_state=fs_cross
+        )
+        self.assertAlmostEqual(float(boosted[1] - logits[1]), 1.5, places=5)
+        self.assertAlmostEqual(float(boosted[64] - logits[64]), 0.0, places=5)
+
+        # Non-single-press (jump=80) does not increment single_steps or crossovers.
+        ctrl.update(80, is_crossover=True)
+        self.assertEqual(ctrl.n_single_steps, 0)
+        self.assertEqual(ctrl.n_crossovers, 0)
+
+        # Feed single steps reaching Challenge target (>= 0.16): deadband shuts off cleanly.
+        for i in range(60):
+            ctrl.update(1 if i % 5 == 0 else 64, is_crossover=(i % 5 == 0))
+        self.assertEqual(ctrl.n_single_steps, 60)
+        self.assertEqual(ctrl.n_crossovers, 12)
+        self.assertIs(
+            ctrl.apply(
+                logits, holding=holding, delta_beat_next=0.5, foot_state=fs_cross
+            ),
+            logits,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -196,19 +196,6 @@ def score_chart_step_logprobs(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Score one step's logits with rate control, guards, and legality mask."""
     is_last = t_idx == n_steps - 1
-    row_logits = raw_logits
-    if rate_ctrl is not None:
-        row_logits = rate_ctrl.apply(
-            row_logits,
-            holding=holding,
-            delta_beat_next=float(chart.delta_beat_next[t_idx]),
-        )
-    eff_bias = float(hold_start_bias) + sampling.compute_s1_hold_prior_bias(
-        chart.s1_hold_start_probs,
-        t_idx,
-        alpha=s1_hold_prior_alpha,
-        center=s1_hold_prior_center,
-    )
     legal = (
         precomputed_legal_mask
         if precomputed_legal_mask is not None
@@ -217,6 +204,26 @@ def score_chart_step_logprobs(
             if enforce_validity
             else np.ones((constants.N_ARROW_CLASSES,), dtype=bool)
         )
+    )
+    row_logits = raw_logits
+    if rate_ctrl is not None:
+        row_logits = rate_ctrl.apply(
+            row_logits,
+            holding=holding,
+            delta_beat_next=float(chart.delta_beat_next[t_idx]),
+            foot_state=foot_state,
+            step_beat=float(chart.beats[t_idx]),
+            step_time_sec=float(chart.times_sec[t_idx]),
+            legal_mask=legal if enforce_validity else None,
+            precomputed_crossed_mask=precomputed_crossed_mask
+            if rate_ctrl.crossover_deadband > 0.0
+            else None,
+        )
+    eff_bias = float(hold_start_bias) + sampling.compute_s1_hold_prior_bias(
+        chart.s1_hold_start_probs,
+        t_idx,
+        alpha=s1_hold_prior_alpha,
+        center=s1_hold_prior_center,
     )
     lv = sampling.score_step_logits(
         row_logits,
@@ -235,7 +242,7 @@ def score_chart_step_logprobs(
         doublestep_penalty=doublestep_penalty,
         precomputed_legal_mask=legal if enforce_validity else None,
         precomputed_crossed_mask=precomputed_crossed_mask
-        if crossover_penalty > 0.0
+        if crossover_penalty != 0.0
         else None,
     )
     return (
@@ -305,5 +312,5 @@ def advance_beam_step_state(
     nfs = hold_state.update_foot_stance_state(foot_state, action, beat, time_sec)
     rc_c = clone_rate_ctrl(rate_ctrl)
     if rc_c is not None:
-        rc_c.update(action)
+        rc_c.update(action, is_crossover=hold_state.is_crossed_stance(nfs))
     return nh, nlb, nha, nfs, rc_c

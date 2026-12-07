@@ -281,8 +281,17 @@ PARSER.add_argument(
     type=float,
     default=0.0,
     help=(
-        "Additive logit penalty on crossover-completing single steps during "
-        "Stage-2 decoding (default 0.0; >0 penalizes crossovers)."
+        "Signed logit penalty on crossover-completing single steps during "
+        "Stage-2 decoding (default 0.0; >0 penalizes, <0 boosts eligible crossed taps)."
+    ),
+)
+PARSER.add_argument(
+    "--selection_crossover_deadband",
+    type=float,
+    default=0.0,
+    help=(
+        "Optional max upward logit bonus for crossover-rate deadband control "
+        "when running chart crossover_rate falls below target (default 0.0 disables)."
     ),
 )
 PARSER.add_argument(
@@ -502,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_rep_penalty=args.selection_rep_penalty,
         selection_rate_control=args.selection_rate_control,
         selection_crossover_penalty=args.selection_crossover_penalty,
+        selection_crossover_deadband=args.selection_crossover_deadband,
         selection_doublestep_penalty=args.selection_doublestep_penalty,
         selection_s1_hold_prior_alpha=args.selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=args.selection_s1_hold_prior_center,

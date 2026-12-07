@@ -539,6 +539,103 @@ _SINGLE_TAP_CODE_BY_PANEL: tuple[int, ...] = (64, 16, 4, 1)
 _PIN_ALIVE_MASK: np.ndarray = (constants.ARROW_TO_DIGITS != 3) & (~_PRESS_DIGITS_MASK)
 
 
+DEFAULT_CROSSOVER_MIN_RAW_PROB: float = 0.04
+
+
+DEFAULT_PAD_CROSSOVER_BANDS: dict[str, tuple[float, float]] = {
+    "beginner": (0.0, 0.030),
+    "easy": (0.040, 0.100),
+    "medium": (0.100, 0.160),
+    "hard": (0.140, 0.210),
+    "challenge": (0.160, 0.220),
+}
+
+
+def resolve_pad_crossover_band(difficulty: str) -> tuple[float, float]:
+    """Return ``(crossover_min, crossover_max)`` target band for ``difficulty``."""
+    key = str(difficulty).strip().lower()
+    return DEFAULT_PAD_CROSSOVER_BANDS.get(key, (0.120, 0.200))
+
+
+def validate_crossover_deadband(crossover_deadband: float) -> float:
+    """Validate that crossover deadband max logit bonus is finite and ``>= 0.0``.
+
+    Args:
+        crossover_deadband: Maximum upward logit bonus for crossover deadband.
+
+    Returns:
+        Validated finite ``float`` ``>= 0.0``.
+
+    Raises:
+        ValueError: If ``crossover_deadband`` is non-finite or ``< 0.0``.
+    """
+    val = float(crossover_deadband)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(
+            f"crossover_deadband must be finite and >= 0.0, got {crossover_deadband!r}"
+        )
+    return val
+
+
+def _compute_raw_probs(
+    logits: np.ndarray,
+    *,
+    valid_mask: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """Compute softmax probabilities over finite (and optionally legal) logits."""
+    finite = logits > -1e8
+    if valid_mask is not None:
+        finite = finite & np.asarray(valid_mask, dtype=bool)
+    if not np.any(finite):
+        return None
+    scaled = np.where(finite, logits.astype(np.float64), -np.inf)
+    scaled -= float(np.max(scaled[finite]))
+    raw_probs = np.exp(scaled)
+    raw_total = float(raw_probs.sum())
+    if not np.isfinite(raw_total) or raw_total <= 0.0:
+        return None
+    return raw_probs / raw_total
+
+
+def _doublestep_single_press_mask(
+    foot_state: hold_state.FootStanceState,
+) -> np.ndarray | None:
+    """Return boolean mask of single-panel presses forcing a hold-coincident doublestep."""
+    if (
+        foot_state.last_foot not in ("L", "R")
+        or foot_state.prev_panel is None
+        or not foot_state.held_owner
+    ):
+        return None
+
+    pinned_l = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
+    pinned_r = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
+    has_other = False
+    for p_h, owner in foot_state.held_owner:
+        if owner == "L":
+            pinned_l |= _PIN_ALIVE_MASK[:, int(p_h)]
+            if foot_state.last_foot == "R":
+                has_other = True
+        elif owner == "R":
+            pinned_r |= _PIN_ALIVE_MASK[:, int(p_h)]
+            if foot_state.last_foot == "L":
+                has_other = True
+    if not has_other:
+        return None
+
+    other_pinned = (
+        pinned_r & (~pinned_l)
+        if foot_state.last_foot == "L"
+        else pinned_l & (~pinned_r)
+    )
+    doublestep_mask = (
+        _SINGLE_PRESS_MASK
+        & (~_PRESS_DIGITS_MASK[:, int(foot_state.prev_panel)])
+        & other_pinned
+    )
+    return doublestep_mask if np.any(doublestep_mask) else None
+
+
 def apply_crossover_penalty(
     logits: np.ndarray,
     foot_state: hold_state.FootStanceState,
@@ -546,52 +643,132 @@ def apply_crossover_penalty(
     penalty: float = 0.0,
     step_beat: float | None = None,
     step_time_sec: float | None = None,
+    legal_mask: np.ndarray | None = None,
+    precomputed_crossed_mask: np.ndarray | None = None,
+    min_raw_prob: float = DEFAULT_CROSSOVER_MIN_RAW_PROB,
 ) -> np.ndarray:
-    """Subtract ``penalty`` from single-panel presses resulting in a crossed stance.
+    """Adjust logits on single-panel presses resulting in a crossed stance.
 
-    Evaluates causal next-foot placement via
-    :func:`stepcovnet.selection.hold_state.update_foot_stance_state` and
-    penalizes single-panel actions (taps or hold-starts, including simultaneous
-    hold releases) where ``x(L) > x(R)`` after the step.
+    When ``penalty > 0.0``, subtracts ``penalty`` from single-panel actions
+    (taps or hold-starts, including simultaneous hold releases) where
+    ``x(L) > x(R)`` after the step. When ``penalty < 0.0``, applies an additive
+    crossover bonus ``-penalty`` strictly to legal, non-doublestep single-tap
+    candidates (``IS_SINGLE_TAP_CLASS``) whose raw softmax probability meets
+    ``raw_p >= min_raw_prob``, preserving strict Klein-4 symmetry.
 
     Args:
         logits: 1D float32 logit array of shape ``(256,)``.
         foot_state: Causal 2-foot stance prior to the current step.
-        penalty: Non-negative additive logit penalty (``<= 0`` disables).
+        penalty: Signed additive logit penalty (``0.0`` disables; ``> 0``
+            penalizes crossed steps; ``< 0`` boosts eligible crossed taps).
         step_beat: Optional beat position of the current step for jack checks.
         step_time_sec: Optional timestamp in seconds of the current step.
+        legal_mask: Optional boolean ``(256,)`` validity mask used when
+            ``penalty < 0.0`` to ensure only legal actions are boosted.
+        precomputed_crossed_mask: Optional ``(256,)`` float/bool indicator of
+            crossed-stance single-panel actions matching ``foot_state``.
+        min_raw_prob: Minimum raw legal probability required before a negative
+            ``penalty`` boosts a crossed tap candidate (default ``0.04``).
 
     Returns:
-        Penalized copy of ``logits``, or ``logits`` unchanged when inactive or
-        when no single-panel action induces a crossed stance.
+        Adjusted copy of ``logits``, or ``logits`` unchanged when inactive or
+        when no eligible candidate matches.
+
+    Raises:
+        ValueError: If ``penalty`` is non-finite.
     """
-    if penalty <= 0.0:
+    pen_f = float(penalty)
+    if not math.isfinite(pen_f):
+        raise ValueError(f"crossover_penalty must be finite, got {penalty!r}")
+    if pen_f == 0.0:
         return logits
-    penalized_codes: list[int] = []
-    if not foot_state.held_owner:
-        for panel in range(constants.N_PANELS):
-            nxt = hold_state.update_foot_stance_state(
-                foot_state,
-                _SINGLE_TAP_CODE_BY_PANEL[panel],
-                step_beat,
-                step_time_sec,
-            )
-            if hold_state.is_crossed_stance(nxt):
-                penalized_codes.extend(_SINGLE_PRESS_CODES_BY_PANEL[panel].tolist())
+
+    if pen_f > 0.0:
+        if precomputed_crossed_mask is not None:
+            crossed = precomputed_crossed_mask > 0.0
+            if not np.any(crossed):
+                return logits
+            out = logits.copy()
+            out[crossed] -= pen_f
+            return out
+        penalized_codes: list[int] = []
+        if not foot_state.held_owner:
+            for panel in range(constants.N_PANELS):
+                nxt = hold_state.update_foot_stance_state(
+                    foot_state,
+                    _SINGLE_TAP_CODE_BY_PANEL[panel],
+                    step_beat,
+                    step_time_sec,
+                )
+                if hold_state.is_crossed_stance(nxt):
+                    penalized_codes.extend(_SINGLE_PRESS_CODES_BY_PANEL[panel].tolist())
+        else:
+            for code_i in _SINGLE_PRESS_CODES.tolist():
+                nxt = hold_state.update_foot_stance_state(
+                    foot_state,
+                    code_i,
+                    step_beat,
+                    step_time_sec,
+                )
+                if hold_state.is_crossed_stance(nxt):
+                    penalized_codes.append(code_i)
+        if not penalized_codes:
+            return logits
+        out = logits.copy()
+        out[penalized_codes] -= pen_f
+        return out
+
+    bonus = -pen_f
+    if legal_mask is not None:
+        eff_legal = np.asarray(legal_mask, dtype=bool) & (logits > -1e8)
+    elif foot_state.held_owner:
+        held_arr = np.zeros((constants.N_PANELS,), dtype=np.float32)
+        for p_h, _owner in foot_state.held_owner:
+            if 0 <= int(p_h) < constants.N_PANELS:
+                held_arr[int(p_h)] = 1.0
+        eff_legal = hold_state.valid_action_mask(held_arr, is_last_step=False) & (
+            logits > -1e8
+        )
     else:
-        for code_i in _SINGLE_PRESS_CODES.tolist():
-            nxt = hold_state.update_foot_stance_state(
-                foot_state,
-                code_i,
-                step_beat,
-                step_time_sec,
-            )
-            if hold_state.is_crossed_stance(nxt):
-                penalized_codes.append(code_i)
-    if not penalized_codes:
+        eff_legal = logits > -1e8
+
+    raw_probs = _compute_raw_probs(logits, valid_mask=eff_legal)
+    if raw_probs is None:
+        return logits
+    cand_mask = (
+        constants.IS_SINGLE_TAP_CLASS & eff_legal & (raw_probs >= float(min_raw_prob))
+    )
+    if not np.any(cand_mask):
+        return logits
+
+    ds_mask = _doublestep_single_press_mask(foot_state)
+    if ds_mask is not None:
+        cand_mask &= ~ds_mask
+        if not np.any(cand_mask):
+            return logits
+
+    if precomputed_crossed_mask is not None:
+        cand_mask &= precomputed_crossed_mask > 0.0
+        if not np.any(cand_mask):
+            return logits
+        out = logits.copy()
+        out[cand_mask] += bonus
+        return out
+
+    crossed_hits: list[int] = []
+    for code_i in np.flatnonzero(cand_mask).tolist():
+        nxt = hold_state.update_foot_stance_state(
+            foot_state,
+            code_i,
+            step_beat,
+            step_time_sec,
+        )
+        if hold_state.is_crossed_stance(nxt):
+            crossed_hits.append(code_i)
+    if not crossed_hits:
         return logits
     out = logits.copy()
-    out[penalized_codes] -= float(penalty)
+    out[crossed_hits] += bonus
     return out
 
 
@@ -622,40 +799,10 @@ def apply_doublestep_penalty(
         Penalized copy of ``logits``, or ``logits`` unchanged when inactive or
         when no single-panel action triggers a hold-coincident doublestep.
     """
-    if (
-        penalty <= 0.0
-        or foot_state.last_foot not in ("L", "R")
-        or foot_state.prev_panel is None
-        or not foot_state.held_owner
-    ):
+    if penalty <= 0.0:
         return logits
-
-    pinned_l = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
-    pinned_r = np.zeros((constants.N_ARROW_CLASSES,), dtype=bool)
-    has_other = False
-    for p_h, owner in foot_state.held_owner:
-        if owner == "L":
-            pinned_l |= _PIN_ALIVE_MASK[:, int(p_h)]
-            if foot_state.last_foot == "R":
-                has_other = True
-        elif owner == "R":
-            pinned_r |= _PIN_ALIVE_MASK[:, int(p_h)]
-            if foot_state.last_foot == "L":
-                has_other = True
-    if not has_other:
-        return logits
-
-    other_pinned = (
-        pinned_r & (~pinned_l)
-        if foot_state.last_foot == "L"
-        else pinned_l & (~pinned_r)
-    )
-    doublestep_mask = (
-        _SINGLE_PRESS_MASK
-        & (~_PRESS_DIGITS_MASK[:, int(foot_state.prev_panel)])
-        & other_pinned
-    )
-    if not np.any(doublestep_mask):
+    doublestep_mask = _doublestep_single_press_mask(foot_state)
+    if doublestep_mask is None:
         return logits
     out = logits.copy()
     out[doublestep_mask] -= float(penalty)
@@ -682,7 +829,7 @@ def resolve_pad_rate_control_spec(
 
 @dataclasses.dataclass
 class NoteKindRateController:
-    """Deadband note-kind rate controller and active-hold tap-cap release guard."""
+    """Deadband note-kind/crossover rate controller and active-hold tap-cap release guard."""
 
     hold_min: float
     hold_max: float
@@ -696,9 +843,16 @@ class NoteKindRateController:
     min_hold_gap_beats: float = 0.50
     min_raw_hold_prob: float = 0.06
     min_raw_jump_prob: float = 0.005
+    crossover_min: float = 0.0
+    crossover_max: float = 1.0
+    crossover_deadband: float = 0.0
+    crossover_min_raw_prob: float = DEFAULT_CROSSOVER_MIN_RAW_PROB
+    apply_note_kind: bool = True
     steps: int = 0
     n_holds: int = 0
     n_jumps: int = 0
+    n_single_steps: int = 0
+    n_crossovers: int = 0
     active_holds: np.ndarray = dataclasses.field(
         default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=bool)
     )
@@ -706,20 +860,34 @@ class NoteKindRateController:
         default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=np.int32)
     )
 
+    def __post_init__(self) -> None:
+        self.crossover_deadband = validate_crossover_deadband(self.crossover_deadband)
+        self.crossover_min_raw_prob = float(self.crossover_min_raw_prob)
+
     @classmethod
     def for_difficulty(
-        cls, difficulty: str, *, bands: str | None = None
+        cls,
+        difficulty: str,
+        *,
+        bands: str | None = None,
+        crossover_deadband: float = 0.0,
+        apply_note_kind: bool = True,
     ) -> NoteKindRateController:
         """Construct a controller configured for ``difficulty``."""
         (h_min, h_max), (j_min, j_max), tap_cap = resolve_pad_rate_control_spec(
             difficulty, bands=bands
         )
+        c_min, c_max = resolve_pad_crossover_band(difficulty)
         return cls(
             hold_min=h_min,
             hold_max=h_max,
             jump_min=j_min,
             jump_max=j_max,
             max_taps_while_held=tap_cap,
+            crossover_min=c_min,
+            crossover_max=c_max,
+            crossover_deadband=validate_crossover_deadband(crossover_deadband),
+            apply_note_kind=bool(apply_note_kind),
         )
 
     def _deadband_delta(self, rate: float, lo: float, hi: float) -> float:
@@ -729,35 +897,61 @@ class NoteKindRateController:
             return float(np.clip((hi - rate) * self.gain, self.min_bias, 0.0))
         return 0.0
 
+    def _crossover_deadband_delta(self) -> float:
+        if self.crossover_deadband <= 0.0 or self.crossover_min <= 0.0:
+            return 0.0
+        denom = float(self.n_single_steps) + self.prior_steps
+        if denom <= 0.0:
+            return 0.0
+        c_rate = (
+            float(self.n_crossovers) + self.prior_steps * self.crossover_min * 0.5
+        ) / denom
+        if c_rate < self.crossover_min:
+            return float(
+                np.clip(
+                    (self.crossover_min - c_rate) * self.gain,
+                    0.0,
+                    self.crossover_deadband,
+                )
+            )
+        return 0.0
+
     def apply(
         self,
         logits: np.ndarray,
         *,
         holding: np.ndarray,
         delta_beat_next: float,
+        foot_state: hold_state.FootStanceState | None = None,
+        step_beat: float | None = None,
+        step_time_sec: float | None = None,
+        legal_mask: np.ndarray | None = None,
+        precomputed_crossed_mask: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Apply deadband hold/jump logit adjustments and active-hold release pressure."""
-        denom = float(self.steps) + self.prior_steps
-        h_rate = (float(self.n_holds) + self.prior_steps * self.hold_min * 0.5) / denom
-        j_rate = (float(self.n_jumps) + self.prior_steps * self.jump_min * 0.5) / denom
-        h_delta = self._deadband_delta(h_rate, self.hold_min, self.hold_max)
-        j_delta = self._deadband_delta(j_rate, self.jump_min, self.jump_max)
+        """Apply deadband hold/jump/crossover adjustments and hold tap-cap pressure."""
+        h_delta = 0.0
+        j_delta = 0.0
+        overheld_panels: list[int] = []
+        if self.apply_note_kind:
+            denom = float(self.steps) + self.prior_steps
+            h_rate = (
+                float(self.n_holds) + self.prior_steps * self.hold_min * 0.5
+            ) / denom
+            j_rate = (
+                float(self.n_jumps) + self.prior_steps * self.jump_min * 0.5
+            ) / denom
+            h_delta = self._deadband_delta(h_rate, self.hold_min, self.hold_max)
+            j_delta = self._deadband_delta(j_rate, self.jump_min, self.jump_max)
 
-        if h_delta > 0.0 and (
-            float(np.sum(holding)) > 0.5
-            or float(delta_beat_next) < self.min_hold_gap_beats
-        ):
-            h_delta = 0.0
+            if h_delta > 0.0 and (
+                float(np.sum(holding)) > 0.5
+                or float(delta_beat_next) < self.min_hold_gap_beats
+            ):
+                h_delta = 0.0
 
-        if h_delta > 0.0 or j_delta > 0.0:
-            finite = logits > -1e8
-            if np.any(finite):
-                scaled = np.where(finite, logits.astype(np.float64), -np.inf)
-                scaled -= float(np.max(scaled[finite]))
-                raw_probs = np.exp(scaled)
-                raw_total = float(raw_probs.sum())
-                if np.isfinite(raw_total) and raw_total > 0.0:
-                    raw_probs /= raw_total
+            if h_delta > 0.0 or j_delta > 0.0:
+                raw_probs = _compute_raw_probs(logits)
+                if raw_probs is not None:
                     if (
                         h_delta > 0.0
                         and float(raw_probs[constants.IS_HOLD_START_CLASS].sum())
@@ -771,38 +965,61 @@ class NoteKindRateController:
                     ):
                         j_delta = 0.0
 
-        overheld_panels = [
-            p
-            for p in range(constants.N_PANELS)
-            if holding[p] > 0.5
-            and int(self.taps_while_held[p]) >= self.max_taps_while_held
-        ]
-        if h_delta == 0.0 and j_delta == 0.0 and not overheld_panels:
+            overheld_panels = [
+                p
+                for p in range(constants.N_PANELS)
+                if holding[p] > 0.5
+                and int(self.taps_while_held[p]) >= self.max_taps_while_held
+            ]
+
+        c_delta = self._crossover_deadband_delta() if foot_state is not None else 0.0
+        if h_delta == 0.0 and j_delta == 0.0 and not overheld_panels and c_delta == 0.0:
             return logits
 
-        out = logits.copy()
-        if h_delta > 0.0:
-            out[_SINGLE_HOLD_START_CLASS] += h_delta
-        elif h_delta < 0.0:
-            out[constants.IS_HOLD_START_CLASS] += h_delta
-        if j_delta != 0.0:
-            out[_PURE_JUMP_CLASS] += j_delta
-        for p in overheld_panels:
-            not_release = constants.ARROW_TO_DIGITS[:, p] != 3
-            pen = (
-                20.0 if int(self.taps_while_held[p]) > self.max_taps_while_held else 4.0
+        out = logits
+        if h_delta != 0.0 or j_delta != 0.0 or overheld_panels:
+            out = logits.copy()
+            if h_delta > 0.0:
+                out[_SINGLE_HOLD_START_CLASS] += h_delta
+            elif h_delta < 0.0:
+                out[constants.IS_HOLD_START_CLASS] += h_delta
+            if j_delta != 0.0:
+                out[_PURE_JUMP_CLASS] += j_delta
+            for p in overheld_panels:
+                not_release = constants.ARROW_TO_DIGITS[:, p] != 3
+                pen = (
+                    20.0
+                    if int(self.taps_while_held[p]) > self.max_taps_while_held
+                    else 4.0
+                )
+                out[not_release] -= pen
+
+        if c_delta > 0.0 and foot_state is not None:
+            out = apply_crossover_penalty(
+                out,
+                foot_state,
+                penalty=-c_delta,
+                step_beat=step_beat,
+                step_time_sec=step_time_sec,
+                legal_mask=legal_mask,
+                precomputed_crossed_mask=precomputed_crossed_mask,
+                min_raw_prob=self.crossover_min_raw_prob,
             )
-            out[not_release] -= pen
         return out
 
-    def update(self, code: int) -> None:
-        """Advance step, note-kind, and taps-while-held counters from ``code``."""
+    def update(self, code: int, *, is_crossover: bool = False) -> None:
+        """Advance step, note-kind, crossover, and taps-while-held counters."""
         self.steps += 1
-        if constants.IS_HOLD_START_CLASS[code]:
+        code_i = int(code)
+        if constants.IS_HOLD_START_CLASS[code_i]:
             self.n_holds += 1
-        if constants.IS_JUMP_CLASS[code]:
+        if constants.IS_JUMP_CLASS[code_i]:
             self.n_jumps += 1
-        digits = constants.ARROW_TO_DIGITS[int(code)]
+        if 0 <= code_i < constants.N_ARROW_CLASSES and bool(_SINGLE_PRESS_MASK[code_i]):
+            self.n_single_steps += 1
+            if is_crossover:
+                self.n_crossovers += 1
+        digits = constants.ARROW_TO_DIGITS[code_i]
         for p in range(constants.N_PANELS):
             if int(digits[p]) == 3:
                 self.active_holds[p] = False
@@ -1061,29 +1278,35 @@ def score_step_logits(
     logits_v = apply_same_panel_streak_guard(
         logits_v, generated, penalty=streak_penalty
     )
-    if crossover_penalty > 0.0 and foot_state is not None:
-        if precomputed_crossed_mask is not None:
-            if np.any(precomputed_crossed_mask > 0.0):
-                logits_v = logits_v.copy()
-                logits_v[precomputed_crossed_mask > 0.0] -= float(crossover_penalty)
-        else:
-            step_beat = (
-                float(beats[t_idx])
-                if beats is not None and 0 <= t_idx < int(beats.shape[0])
-                else None
-            )
-            step_time = (
-                float(times_sec[t_idx])
-                if times_sec is not None and 0 <= t_idx < int(times_sec.shape[0])
-                else None
-            )
-            logits_v = apply_crossover_penalty(
-                logits_v,
-                foot_state,
-                penalty=crossover_penalty,
-                step_beat=step_beat,
-                step_time_sec=step_time,
-            )
+    legal_mask: np.ndarray | None = (
+        (
+            precomputed_legal_mask
+            if precomputed_legal_mask is not None
+            else hold_state.valid_action_mask(holding, is_last_step=is_last_step)
+        )
+        if (enforce_validity or float(crossover_penalty) < 0.0)
+        else None
+    )
+    if float(crossover_penalty) != 0.0 and foot_state is not None:
+        step_beat = (
+            float(beats[t_idx])
+            if beats is not None and 0 <= t_idx < int(beats.shape[0])
+            else None
+        )
+        step_time = (
+            float(times_sec[t_idx])
+            if times_sec is not None and 0 <= t_idx < int(times_sec.shape[0])
+            else None
+        )
+        logits_v = apply_crossover_penalty(
+            logits_v,
+            foot_state,
+            penalty=crossover_penalty,
+            step_beat=step_beat,
+            step_time_sec=step_time,
+            legal_mask=legal_mask if float(crossover_penalty) < 0.0 else None,
+            precomputed_crossed_mask=precomputed_crossed_mask,
+        )
     if doublestep_penalty > 0.0 and foot_state is not None:
         logits_v = apply_doublestep_penalty(
             logits_v,
@@ -1091,12 +1314,8 @@ def score_step_logits(
             penalty=doublestep_penalty,
         )
     if enforce_validity:
-        legal = (
-            precomputed_legal_mask
-            if precomputed_legal_mask is not None
-            else hold_state.valid_action_mask(holding, is_last_step=is_last_step)
-        )
-        logits_v = np.where(legal, logits_v, -1e9)
+        assert legal_mask is not None
+        logits_v = np.where(legal_mask, logits_v, -1e9)
     return logits_v
 
 
@@ -1268,6 +1487,10 @@ __all__ = [
     "compute_s1_slot_confidence_gate",
     "calibrate_s1_hold_start_probs",
     "compute_s1_hold_prior_bias",
+    "DEFAULT_CROSSOVER_MIN_RAW_PROB",
+    "DEFAULT_PAD_CROSSOVER_BANDS",
+    "resolve_pad_crossover_band",
+    "validate_crossover_deadband",
     "apply_crossover_penalty",
     "apply_doublestep_penalty",
     "resolve_pad_rate_control_spec",

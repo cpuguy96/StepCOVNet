@@ -61,6 +61,7 @@ def decode_arrows_for_onsets(
     selection_rep_penalty: float = 1.07,
     selection_rate_control: bool = True,
     selection_crossover_penalty: float = 0.0,
+    selection_crossover_deadband: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
@@ -103,8 +104,11 @@ def decode_arrows_for_onsets(
         selection_hold_bias: Additive logit bias applied to legal hold-start classes.
         selection_rep_penalty: N-gram repetition penalty base (``1.0`` disables).
         selection_rate_control: Apply bounded hold/jump rate control when True.
-        selection_crossover_penalty: Additive logit penalty on crossover-completing
-            single steps.
+        selection_crossover_penalty: Signed logit penalty on crossover-completing
+            single steps (``0.0`` disables; ``> 0`` penalizes, ``< 0`` boosts
+            eligible crossed taps).
+        selection_crossover_deadband: Optional max upward logit bonus for
+            crossover-rate deadband control (``0.0`` disables).
         selection_doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps.
         selection_precision: Inference autocast precision (``"auto"``,
@@ -117,6 +121,7 @@ def decode_arrows_for_onsets(
         with matching ``float64`` timestamps and ``int64`` codes.
     """
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
+    sampling.validate_crossover_deadband(selection_crossover_deadband)
     sampling.validate_rate_control_bands(selection_rate_control_bands)
     sampling.validate_hold_lookahead_options(
         selection_hold_lookahead,
@@ -166,6 +171,7 @@ def decode_arrows_for_onsets(
             repetition_penalty_base=selection_rep_penalty,
             note_kind_rate_control=selection_rate_control,
             crossover_penalty=selection_crossover_penalty,
+            crossover_deadband=selection_crossover_deadband,
             doublestep_penalty=selection_doublestep_penalty,
             s1_hold_start_probs=aligned_hp,
             s1_slot_probs=aligned_sp,
@@ -205,6 +211,7 @@ def decode_arrows_for_onsets(
         repetition_penalty_base=selection_rep_penalty,
         note_kind_rate_control=selection_rate_control,
         crossover_penalty=selection_crossover_penalty,
+        crossover_deadband=selection_crossover_deadband,
         doublestep_penalty=selection_doublestep_penalty,
         s1_hold_start_probs=aligned_hp,
         s1_slot_probs=aligned_sp,
@@ -247,6 +254,7 @@ def decode_pack_arrows_for_onsets(
     selection_rep_penalty: float = 1.07,
     selection_rate_control: bool = True,
     selection_crossover_penalty: float = 0.0,
+    selection_crossover_deadband: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
     s1_hold_start_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     s1_slot_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
@@ -302,8 +310,11 @@ def decode_pack_arrows_for_onsets(
         selection_hold_bias: Additive logit bias applied to legal hold-start classes.
         selection_rep_penalty: N-gram repetition penalty base (``1.0`` disables).
         selection_rate_control: Apply bounded hold/jump rate control when True.
-        selection_crossover_penalty: Additive logit penalty on crossover-completing
-            single steps.
+        selection_crossover_penalty: Signed logit penalty on crossover-completing
+            single steps (``0.0`` disables; ``> 0`` penalizes, ``< 0`` boosts
+            eligible crossed taps).
+        selection_crossover_deadband: Optional max upward logit bonus for
+            crossover-rate deadband control (``0.0`` disables).
         selection_doublestep_penalty: Additive logit penalty on hold-coincident
             doublestep single steps (default ``3.0``; ``0.0`` disables).
         selection_precision: Inference autocast precision (``"auto"``,
@@ -321,6 +332,7 @@ def decode_pack_arrows_for_onsets(
         ``chart_specs``.
     """
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
+    sampling.validate_crossover_deadband(selection_crossover_deadband)
     default_bands = sampling.validate_rate_control_bands(selection_rate_control_bands)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
         selection_hold_lookahead,
@@ -593,6 +605,7 @@ def decode_pack_arrows_for_onsets(
                             enforce_validity=True,
                             repetition_penalty_base=selection_rep_penalty,
                             crossover_penalty=selection_crossover_penalty,
+                            crossover_deadband=selection_crossover_deadband,
                             doublestep_penalty=selection_doublestep_penalty,
                             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                             s1_hold_prior_center=selection_s1_hold_prior_center,
@@ -702,6 +715,11 @@ def decode_pack_arrows_for_onsets(
                                     "crossover_penalty", selection_crossover_penalty
                                 )
                             ),
+                            crossover_deadband=float(
+                                ovr.get(
+                                    "crossover_deadband", selection_crossover_deadband
+                                )
+                            ),
                             doublestep_penalty=float(
                                 ovr.get(
                                     "doublestep_penalty", selection_doublestep_penalty
@@ -766,6 +784,9 @@ def decode_pack_arrows_for_onsets(
                         ),
                         crossover_penalty=float(
                             ovr.get("crossover_penalty", selection_crossover_penalty)
+                        ),
+                        crossover_deadband=float(
+                            ovr.get("crossover_deadband", selection_crossover_deadband)
                         ),
                         doublestep_penalty=float(
                             ovr.get("doublestep_penalty", selection_doublestep_penalty)

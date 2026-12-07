@@ -298,6 +298,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_rep_penalty=float(args.selection_rep_penalty),
         selection_rate_control=bool(args.selection_rate_control),
         selection_crossover_penalty=float(args.selection_crossover_penalty),
+        selection_crossover_deadband=float(args.selection_crossover_deadband),
         selection_doublestep_penalty=float(args.selection_doublestep_penalty),
         selection_s1_hold_prior_alpha=float(args.selection_s1_hold_prior_alpha),
         selection_s1_hold_prior_center=float(args.selection_s1_hold_prior_center),

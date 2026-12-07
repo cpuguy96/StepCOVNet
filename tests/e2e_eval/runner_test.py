@@ -105,16 +105,24 @@ class RunnerTest(unittest.TestCase):
         )
         cfgs = [
             types.E2eDecodingConfig(
-                selection_hold_bias=0.0, selection_crossover_penalty=1.0
+                selection_hold_bias=0.0,
+                selection_crossover_penalty=1.0,
+                selection_crossover_deadband=0.0,
             ),
             types.E2eDecodingConfig(
-                selection_hold_bias=0.5, selection_crossover_penalty=0.0
+                selection_hold_bias=0.5,
+                selection_crossover_penalty=-0.5,
+                selection_crossover_deadband=1.25,
             ),
         ]
 
         def _fake_decode(chart_specs, **kwargs):
             ovrs = kwargs.get("per_chart_decoding")
             assert ovrs is not None and len(ovrs) == len(chart_specs)
+            assert ovrs[0]["crossover_penalty"] == 1.0
+            assert ovrs[0]["crossover_deadband"] == 0.0
+            assert ovrs[1]["crossover_penalty"] == -0.5
+            assert ovrs[1]["crossover_deadband"] == 1.25
             out = []
             for spec, ov in zip(chart_specs, ovrs, strict=True):
                 code_val = 2 if float(ov["hold_start_bias"]) > 0.0 else 1

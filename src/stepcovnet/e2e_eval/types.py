@@ -113,7 +113,10 @@ class E2eDecodingConfig:
         selection_hold_bias: Additive logit bias on legal hold-start classes.
         selection_rep_penalty: N-gram repetition penalty base.
         selection_rate_control: Enable bounded hold/jump rate control.
-        selection_crossover_penalty: Additive penalty on crossover-completing steps.
+        selection_crossover_penalty: Signed penalty on crossover-completing steps
+            (``0.0`` disables; ``> 0`` penalizes, ``< 0`` boosts eligible crossed taps).
+        selection_crossover_deadband: Optional max upward logit bonus for
+            crossover-rate deadband control (``0.0`` disables).
         selection_doublestep_penalty: Additive penalty on hold-coincident
             doublestep single steps.
         selection_s1_hold_prior_alpha: Scaling weight for Stage-1 ``hold_event``
@@ -166,6 +169,7 @@ class E2eDecodingConfig:
     selection_rep_penalty: float = 1.07
     selection_rate_control: bool = True
     selection_crossover_penalty: float = 0.0
+    selection_crossover_deadband: float = 0.0
     selection_doublestep_penalty: float = 3.0
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER

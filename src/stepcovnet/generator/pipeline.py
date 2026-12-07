@@ -57,6 +57,7 @@ def predict_notes_for_onsets(
     selection_rep_penalty: float,
     selection_rate_control: bool,
     selection_crossover_penalty: float = 0.0,
+    selection_crossover_deadband: float = 0.0,
     selection_doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
@@ -96,6 +97,7 @@ def predict_notes_for_onsets(
             repetition_penalty_base=selection_rep_penalty,
             note_kind_rate_control=selection_rate_control,
             crossover_penalty=selection_crossover_penalty,
+            crossover_deadband=selection_crossover_deadband,
             doublestep_penalty=selection_doublestep_penalty,
             s1_hold_start_probs=s1_hold_start_probs,
             s1_slot_probs=s1_slot_probs,
@@ -134,6 +136,7 @@ def predict_notes_for_onsets(
         repetition_penalty_base=selection_rep_penalty,
         note_kind_rate_control=selection_rate_control,
         crossover_penalty=selection_crossover_penalty,
+        crossover_deadband=selection_crossover_deadband,
         doublestep_penalty=selection_doublestep_penalty,
         s1_hold_start_probs=s1_hold_start_probs,
         s1_slot_probs=s1_slot_probs,
@@ -182,6 +185,7 @@ def generate_output_data(
     selection_rep_penalty: float = 1.07,
     selection_rate_control: bool = True,
     selection_crossover_penalty: float = 0.0,
+    selection_crossover_deadband: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
@@ -248,9 +252,11 @@ def generate_output_data(
         selection_rate_control: When True and ``selection_greedy=False``, apply
             bounded difficulty-conditioned proportional control over hold-start
             and jump rates to avoid zero-hold/zero-jump style lock-in.
-        selection_crossover_penalty: Additive logit penalty on
+        selection_crossover_penalty: Signed logit penalty on
             crossover-completing single steps during Stage-2 decoding
-            (default ``0.0``; ``>0`` penalizes crossovers).
+            (default ``0.0``; ``>0`` penalizes, ``<0`` boosts eligible crossed taps).
+        selection_crossover_deadband: Optional max upward logit bonus for
+            crossover-rate deadband control (default ``0.0`` disables).
         selection_doublestep_penalty: Additive logit penalty on
             hold-coincident doublestep single steps during Stage-2 decoding
             (default ``3.0``; ``0.0`` disables).
@@ -434,6 +440,7 @@ def generate_output_data(
                         enforce_validity=True,
                         repetition_penalty_base=selection_rep_penalty,
                         crossover_penalty=selection_crossover_penalty,
+                        crossover_deadband=selection_crossover_deadband,
                         doublestep_penalty=selection_doublestep_penalty,
                         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                         s1_hold_prior_center=selection_s1_hold_prior_center,
@@ -498,6 +505,7 @@ def generate_output_data(
                             enforce_validity=True,
                             repetition_penalty_base=selection_rep_penalty,
                             crossover_penalty=selection_crossover_penalty,
+                            crossover_deadband=selection_crossover_deadband,
                             doublestep_penalty=selection_doublestep_penalty,
                             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                             s1_hold_prior_center=selection_s1_hold_prior_center,
@@ -534,6 +542,7 @@ def generate_output_data(
                                 enforce_validity=True,
                                 repetition_penalty_base=selection_rep_penalty,
                                 crossover_penalty=selection_crossover_penalty,
+                                crossover_deadband=selection_crossover_deadband,
                                 doublestep_penalty=selection_doublestep_penalty,
                                 s1_hold_prior_alpha=eff_a,
                                 s1_hold_prior_center=eff_c,
@@ -560,6 +569,7 @@ def generate_output_data(
                         enforce_validity=True,
                         repetition_penalty_base=selection_rep_penalty,
                         crossover_penalty=selection_crossover_penalty,
+                        crossover_deadband=selection_crossover_deadband,
                         doublestep_penalty=selection_doublestep_penalty,
                         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                         s1_hold_prior_center=selection_s1_hold_prior_center,
@@ -644,6 +654,7 @@ def generate_output_data(
         selection_rep_penalty=selection_rep_penalty,
         selection_rate_control=selection_rate_control,
         selection_crossover_penalty=selection_crossover_penalty,
+        selection_crossover_deadband=selection_crossover_deadband,
         selection_doublestep_penalty=selection_doublestep_penalty,
         s1_hold_start_probs=single_hold_probs.get("hold_start_probs"),
         s1_slot_probs=single_slot_probs.get("slot_probs"),

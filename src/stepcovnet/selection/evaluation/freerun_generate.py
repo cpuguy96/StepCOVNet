@@ -38,6 +38,7 @@ def generate_charts_autoregressive_batched(
     repetition_penalty_base: float = 1.0,
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
@@ -71,8 +72,12 @@ def generate_charts_autoregressive_batched(
         repetition_penalty_base: ITGPT n-gram repetition penalty base.
         hold_chain_penalty: Logit penalty curbing ``<= 0.5``-beat alternating
             hold-chain loops (``<= 0`` disables).
-        crossover_penalty: Optional additive logit penalty on
-            crossover-completing single steps (``<= 0`` disables).
+        crossover_penalty: Signed additive logit penalty on
+            crossover-completing single steps (``0.0`` disables; ``> 0``
+            penalizes crossovers; ``< 0`` boosts eligible crossed taps).
+        crossover_deadband: Optional max upward logit bonus applied when
+            running crossover rate falls below per-difficulty GT floor
+            (``0.0`` disables).
         doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps (``<= 0`` disables).
         seed: Base sampling RNG seed (per-chart seed ``seed + orig_idx``).
@@ -90,6 +95,8 @@ def generate_charts_autoregressive_batched(
         List of generated int64 arrays aligned with ``charts``.
     """
     cache_mode = sampling.validate_freerun_cache_mode(freerun_cache_mode)
+    cd_val = sampling.validate_crossover_deadband(crossover_deadband)
+    apply_nk = bool(note_kind_rate_control and not greedy)
     model.eval()
     ds = experiment.dataset
     mc = experiment.model
@@ -141,7 +148,9 @@ def generate_charts_autoregressive_batched(
                     cand_dim=cand_dim,
                     seed=seed,
                     exact_seed=int(seeds[orig_idx]) if seeds is not None else None,
-                    note_kind_rate_control=(note_kind_rate_control and not greedy),
+                    note_kind_rate_control=apply_nk,
+                    crossover_deadband=cd_val,
+                    apply_note_kind=apply_nk,
                 )
             )
 
@@ -229,6 +238,7 @@ def generate_chart_autoregressive(
     repetition_penalty_base: float = 1.0,
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
@@ -259,8 +269,12 @@ def generate_chart_autoregressive(
             (``1.07`` in ITGPT §5.1; ``1.0`` disables).
         hold_chain_penalty: Logit penalty curbing ``<= 0.5``-beat alternating
             hold-chain loops (``<= 0`` disables).
-        crossover_penalty: Optional additive logit penalty on
-            crossover-completing single steps (``<= 0`` disables).
+        crossover_penalty: Signed additive logit penalty on
+            crossover-completing single steps (``0.0`` disables; ``> 0``
+            penalizes crossovers; ``< 0`` boosts eligible crossed taps).
+        crossover_deadband: Optional max upward logit bonus applied when
+            running crossover rate falls below per-difficulty GT floor
+            (``0.0`` disables).
         doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps (``<= 0`` disables).
         seed: Sampling RNG seed.
@@ -295,6 +309,7 @@ def generate_chart_autoregressive(
         repetition_penalty_base=repetition_penalty_base,
         hold_chain_penalty=hold_chain_penalty,
         crossover_penalty=crossover_penalty,
+        crossover_deadband=crossover_deadband,
         doublestep_penalty=doublestep_penalty,
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,

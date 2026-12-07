@@ -502,6 +502,86 @@ class PlayabilityDecodeGuardsTest(unittest.TestCase):
         )
         self.assertEqual(metrics.compute_chart_validity_violations(penalized_ens)[0], 0)
 
+        # Negative crossover_penalty & crossover_deadband lift borderline crossovers
+        # with 0.0 parity when 0.0 and doublestep == 0 preserved.
+        class _BorderlineCrossDdcModel(torch.nn.Module):
+            def forward(self, prev_t, aux_t, hidden=None, **_kwargs):  # noqa: ARG002
+                step_idx = 0 if hidden is None else int(hidden[0][0, 0, 0].item())
+                logits = torch.full(
+                    (prev_t.shape[0], prev_t.shape[1], sel_constants.N_ARROW_CLASSES),
+                    -10.0,
+                    dtype=torch.float32,
+                    device=prev_t.device,
+                )
+                for b_idx in range(prev_t.shape[1]):
+                    phase = (step_idx + b_idx) % 4
+                    if phase == 0:
+                        logits[:, b_idx, 64] = 4.0  # L
+                    elif phase == 1:
+                        logits[:, b_idx, 4] = 4.0  # U (R foot; L=0, R=2)
+                    elif phase == 2:
+                        logits[:, b_idx, 64] = 3.2  # L (uncrossed winner by 0.6)
+                        logits[:, b_idx, 1] = 2.6  # R (crossed, raw_p > 0.30)
+                        logits[:, b_idx, 16] = 1.0  # D
+                    else:
+                        logits[:, b_idx, 16] = 4.0  # D
+                next_h = torch.full(
+                    (1, prev_t.shape[0], 1),
+                    float(step_idx + int(prev_t.shape[1])),
+                    dtype=torch.float32,
+                    device=prev_t.device,
+                )
+                return {"logits": logits, "hidden": (next_h, next_h)}
+
+        mdl_b = _BorderlineCrossDdcModel()
+        b_def = evaluation.generate_chart_autoregressive(
+            mdl_b, chart, exp, device=torch.device("cpu"), greedy=True
+        )
+        b_zero = evaluation.generate_chart_autoregressive(
+            mdl_b,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=True,
+            crossover_penalty=0.0,
+            crossover_deadband=0.0,
+        )
+        self.assertTrue(np.array_equal(b_def, b_zero))
+
+        b_bonus = evaluation.generate_chart_autoregressive(
+            mdl_b,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=True,
+            crossover_penalty=-1.5,
+        )
+        b_db = evaluation.generate_chart_autoregressive(
+            mdl_b,
+            chart,
+            exp,
+            device=torch.device("cpu"),
+            greedy=True,
+            crossover_deadband=1.5,
+        )
+        b_ens_db = evaluation.generate_charts_ensemble_autoregressive_batched(
+            [(mdl_b, exp)],
+            [[chart]],
+            [1.0],
+            device=torch.device("cpu"),
+            greedy=True,
+            crossover_deadband=1.5,
+        )[0]
+        b_def_stats = playability.analyze_choreography(b_def, beats=beats, times=times)
+        self.assertEqual(b_def_stats["crossover_rate"], 0.0)
+        for cand_codes in (b_bonus, b_db, b_ens_db):
+            st = playability.analyze_choreography(cand_codes, beats=beats, times=times)
+            self.assertGreater(st["crossover_rate"], 0.15)
+            self.assertEqual(st["doublestep_rate"], 0.0)
+            self.assertEqual(
+                metrics.compute_chart_validity_violations(cand_codes)[0], 0
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

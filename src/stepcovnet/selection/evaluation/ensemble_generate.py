@@ -42,6 +42,7 @@ def generate_charts_ensemble_autoregressive_batched(
     repetition_penalty_base: float = 1.07,
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
@@ -85,8 +86,12 @@ def generate_charts_ensemble_autoregressive_batched(
         repetition_penalty_base: N-gram repetition penalty base.
         hold_chain_penalty: Logit penalty curbing ``<= 0.5``-beat alternating
             hold-chain loops (``<= 0`` disables).
-        crossover_penalty: Optional additive logit penalty on
-            crossover-completing single steps (``<= 0`` disables).
+        crossover_penalty: Signed additive logit penalty on
+            crossover-completing single steps (``0.0`` disables; ``> 0``
+            penalizes crossovers; ``< 0`` boosts eligible crossed taps).
+        crossover_deadband: Optional max upward logit bonus applied when
+            running crossover rate falls below per-difficulty GT floor
+            (``0.0`` disables).
         doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps (``<= 0`` disables).
         seeds: Optional per-chart sampling RNG seeds (defaults to ``seed + i``).
@@ -132,6 +137,7 @@ def generate_charts_ensemble_autoregressive_batched(
         hold_lookahead_margin=hold_lookahead_margin,
         mbr_mode="mbr" if mbr_use_marginal else "map",
     )
+    cd_default = sampling.validate_crossover_deadband(crossover_deadband)
     any_lookahead_active = (h_la > 0 and k_la > 1) or (
         per_chart_decoding is not None
         and any(
@@ -215,6 +221,11 @@ def generate_charts_ensemble_autoregressive_batched(
                         float(rd.get("crossover_penalty", crossover_penalty))
                         if rd is not None
                         else crossover_penalty
+                    ),
+                    crossover_deadband=(
+                        float(rd.get("crossover_deadband", cd_default))
+                        if rd is not None
+                        else cd_default
                     ),
                     doublestep_penalty=(
                         float(rd.get("doublestep_penalty", doublestep_penalty))
@@ -306,9 +317,19 @@ def generate_charts_ensemble_autoregressive_batched(
                 else note_kind_rate_control
             )
             row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
+            row_cd = sampling.validate_crossover_deadband(
+                float(rd.get("crossover_deadband", cd_default))
+                if rd is not None
+                else cd_default
+            )
+            use_nk_rc = bool(row_rc and not row_greedy)
             rate_ctrls.append(
-                sampling.NoteKindRateController.for_difficulty(ch.difficulty)
-                if (row_rc and not row_greedy)
+                sampling.NoteKindRateController.for_difficulty(
+                    ch.difficulty,
+                    crossover_deadband=row_cd,
+                    apply_note_kind=use_nk_rc,
+                )
+                if (use_nk_rc or row_cd > 0.0)
                 else None
             )
         holding_mat = np.zeros((b_cnt, constants.N_PANELS), dtype=np.float32)
@@ -332,11 +353,13 @@ def generate_charts_ensemble_autoregressive_batched(
         need_legal_mask = bool(meta_stacker is not None or enforce_validity)
         need_crossed_mask = bool(
             meta_stacker is not None
-            or crossover_penalty > 0.0
+            or crossover_penalty != 0.0
+            or cd_default > 0.0
             or (
                 row_decoding is not None
                 and any(
-                    float((rd or {}).get("crossover_penalty", crossover_penalty)) > 0.0
+                    float((rd or {}).get("crossover_penalty", crossover_penalty)) != 0.0
+                    or float((rd or {}).get("crossover_deadband", cd_default)) > 0.0
                     for rd in row_decoding
                 )
             )
@@ -537,6 +560,7 @@ def generate_chart_ensemble_autoregressive(
     repetition_penalty_base: float = 1.07,
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
     crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
@@ -572,8 +596,12 @@ def generate_chart_ensemble_autoregressive(
         repetition_penalty_base: N-gram repetition penalty base.
         hold_chain_penalty: Logit penalty curbing ``<= 0.5``-beat alternating
             hold-chain loops (``<= 0`` disables).
-        crossover_penalty: Optional additive logit penalty on
-            crossover-completing single steps (``<= 0`` disables).
+        crossover_penalty: Signed additive logit penalty on
+            crossover-completing single steps (``0.0`` disables; ``> 0``
+            penalizes crossovers; ``< 0`` boosts eligible crossed taps).
+        crossover_deadband: Optional max upward logit bonus applied when
+            running crossover rate falls below per-difficulty GT floor
+            (``0.0`` disables).
         doublestep_penalty: Optional additive logit penalty on
             hold-coincident doublestep single steps (``<= 0`` disables).
         seed: Sampling RNG seed.
@@ -609,6 +637,7 @@ def generate_chart_ensemble_autoregressive(
             f"meta_stacker expects {meta_stacker.n_models} models, "
             f"got {len(loaded_models)}"
         )
+    cd_val = sampling.validate_crossover_deadband(crossover_deadband)
     if compile_step and cache_mode == "auto":
         return generate_charts_ensemble_autoregressive_batched(
             loaded_models,
@@ -625,6 +654,7 @@ def generate_chart_ensemble_autoregressive(
             repetition_penalty_base=repetition_penalty_base,
             hold_chain_penalty=hold_chain_penalty,
             crossover_penalty=crossover_penalty,
+            crossover_deadband=cd_val,
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
@@ -662,9 +692,14 @@ def generate_chart_ensemble_autoregressive(
             for (mdl, exp), ch in zip(loaded_models, chart_variants, strict=True)
         ]
         rng = np.random.default_rng(int(seed))
+        use_nk_rc = bool(note_kind_rate_control and not greedy)
         rate_ctrl = (
-            sampling.NoteKindRateController.for_difficulty(ref_chart.difficulty)
-            if (note_kind_rate_control and not greedy)
+            sampling.NoteKindRateController.for_difficulty(
+                ref_chart.difficulty,
+                crossover_deadband=cd_val,
+                apply_note_kind=use_nk_rc,
+            )
+            if (use_nk_rc or cd_val > 0.0)
             else None
         )
         generated: list[int] = []
@@ -748,10 +783,19 @@ def generate_chart_ensemble_autoregressive(
                 code = int(forced_code)
             else:
                 if rate_ctrl is not None:
+                    rc_legal = (
+                        hold_state.valid_action_mask(holding, is_last_step=(t == n - 1))
+                        if (enforce_validity and rate_ctrl.crossover_deadband > 0.0)
+                        else None
+                    )
                     ens_logits = rate_ctrl.apply(
                         ens_logits,
                         holding=holding,
                         delta_beat_next=float(ref_chart.delta_beat_next[t]),
+                        foot_state=foot_state,
+                        step_beat=float(ref_chart.beats[t]),
+                        step_time_sec=float(ref_chart.times_sec[t]),
+                        legal_mask=rc_legal,
                     )
                 code = sampling.finalize_step_choice(
                     ens_logits,
@@ -782,8 +826,6 @@ def generate_chart_ensemble_autoregressive(
                     note_kind_temperature=note_kind_temperature,
                 )
             generated.append(code)
-            if rate_ctrl is not None:
-                rate_ctrl.update(code)
             holding = hold_state.update_hold_state(holding, code)
             last_active_beat, has_active = hold_state.update_panel_recency_state(
                 last_active_beat, has_active, code, float(ref_chart.beats[t])
@@ -794,6 +836,10 @@ def generate_chart_ensemble_autoregressive(
                 float(ref_chart.beats[t]),
                 float(ref_chart.times_sec[t]),
             )
+            if rate_ctrl is not None:
+                rate_ctrl.update(
+                    code, is_crossover=hold_state.is_crossed_stance(foot_state)
+                )
         return np.asarray(generated, dtype=np.int64)
 
 

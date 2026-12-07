@@ -318,7 +318,8 @@ def decode_logits_constrained_hold_mbr(
         s1_hold_prior_center: Stage-1 hold-start prior center.
         repetition_penalty_base: N-gram repetition penalty base (``<= 1`` disables).
         hold_chain_penalty: Short alternating hold-chain penalty (``<= 0`` disables).
-        crossover_penalty: Crossover penalty (``<= 0`` disables).
+        crossover_penalty: Signed crossover logit penalty (``0.0`` disables;
+            ``> 0`` penalizes, ``< 0`` boosts eligible crossed taps).
         doublestep_penalty: Hold-coincident doublestep penalty (``<= 0`` disables).
         streak_penalty: Same-panel streak penalty (``<= 0`` disables).
         note_kind_temperature: Independent note-kind softmax temperature ``T_nk``.
@@ -345,7 +346,7 @@ def decode_logits_constrained_hold_mbr(
     has_hist_penalties = bool(
         repetition_penalty_base > 1.0
         or hold_chain_penalty > 0.0
-        or crossover_penalty > 0.0
+        or crossover_penalty != 0.0
         or doublestep_penalty > 0.0
         or streak_penalty > 0.0
     )

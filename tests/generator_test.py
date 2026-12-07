@@ -309,6 +309,7 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertTrue(parsed_defaults.selection_rate_control)
         self.assertAlmostEqual(parsed_defaults.selection_hold_bias, 0.0)
         self.assertAlmostEqual(parsed_defaults.selection_crossover_penalty, 0.0)
+        self.assertAlmostEqual(parsed_defaults.selection_crossover_deadband, 0.0)
         self.assertAlmostEqual(parsed_defaults.selection_doublestep_penalty, 3.0)
 
         parsed_no_rc = generate_script.PARSER.parse_args(
@@ -319,7 +320,9 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 "out.sm",
                 "--no-selection_rate_control",
                 "--selection_crossover_penalty",
-                "1.0",
+                "-0.75",
+                "--selection_crossover_deadband",
+                "1.5",
                 "--selection_doublestep_penalty",
                 "0.0",
                 "--selection_note_kind_temperature",
@@ -327,7 +330,8 @@ class GeneratorEndToEndTest(unittest.TestCase):
             ]
         )
         self.assertFalse(parsed_no_rc.selection_rate_control)
-        self.assertAlmostEqual(parsed_no_rc.selection_crossover_penalty, 1.0)
+        self.assertAlmostEqual(parsed_no_rc.selection_crossover_penalty, -0.75)
+        self.assertAlmostEqual(parsed_no_rc.selection_crossover_deadband, 1.5)
         self.assertAlmostEqual(parsed_no_rc.selection_doublestep_penalty, 0.0)
         self.assertAlmostEqual(parsed_no_rc.selection_note_kind_temperature, 0.55)
         self.assertEqual(parsed_defaults.selection_rate_control_bands, "v4")

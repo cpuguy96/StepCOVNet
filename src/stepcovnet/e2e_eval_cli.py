@@ -262,7 +262,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--selection_crossover_penalty",
         type=float,
         default=0.0,
-        help="Additive logit penalty on crossover-completing single steps.",
+        help=(
+            "Signed logit penalty on crossover-completing single steps "
+            "(default 0.0; >0 penalizes, <0 boosts eligible crossed taps)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_crossover_deadband",
+        type=float,
+        default=0.0,
+        help=(
+            "Optional max upward logit bonus for crossover-rate deadband control "
+            "when running chart crossover_rate falls below target (default 0.0 disables)."
+        ),
     )
     parser.add_argument(
         "--selection_doublestep_penalty",
@@ -491,6 +503,8 @@ def _validate_decoding_knobs(
     slot_gate: float,
     slot_gate_width: float,
     rate_control_bands: str,
+    crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
     subslot_offset_scale: float = 0.0,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
@@ -534,6 +548,11 @@ def _validate_decoding_knobs(
             f"selection_s1_slot_prob_gate_width must be finite and > 0.0, got {slot_gate_width!r}"
         )
     sampling.validate_rate_control_bands(rate_control_bands)
+    if not math.isfinite(float(crossover_penalty)):
+        raise ValueError(
+            f"selection_crossover_penalty must be finite, got {crossover_penalty!r}"
+        )
+    sampling.validate_crossover_deadband(crossover_deadband)
     sampling.validate_hold_lookahead_options(
         hold_lookahead,
         mbr_beam,
@@ -568,6 +587,10 @@ def validate_cli_args(
                 )
             ),
             rate_control_bands=str(getattr(args, "selection_rate_control_bands", "v4")),
+            crossover_penalty=float(getattr(args, "selection_crossover_penalty", 0.0)),
+            crossover_deadband=float(
+                getattr(args, "selection_crossover_deadband", 0.0)
+            ),
             subslot_offset_scale=float(getattr(args, "subslot_offset_scale", 0.0)),
             s1_beat_vocab_blend_weight=float(
                 getattr(args, "s1_beat_vocab_blend_weight", 0.0)
@@ -680,6 +703,8 @@ def load_sweep_configs(
             slot_gate=cfg.selection_s1_slot_prob_gate,
             slot_gate_width=cfg.selection_s1_slot_prob_gate_width,
             rate_control_bands=cfg.selection_rate_control_bands,
+            crossover_penalty=cfg.selection_crossover_penalty,
+            crossover_deadband=cfg.selection_crossover_deadband,
             subslot_offset_scale=cfg.subslot_offset_scale,
             s1_beat_vocab_blend_weight=cfg.s1_beat_vocab_blend_weight,
             s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,

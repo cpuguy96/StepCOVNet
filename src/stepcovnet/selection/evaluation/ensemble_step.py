@@ -414,6 +414,13 @@ def sample_step_and_advance_state(
                     row_logits,
                     holding=holding_mat[b],
                     delta_beat_next=float(ch.delta_beat_next[t]),
+                    foot_state=foot_states[b],
+                    step_beat=float(ch.beats[t]),
+                    step_time_sec=float(ch.times_sec[t]),
+                    legal_mask=legal_np[b] if enforce_validity else None,
+                    precomputed_crossed_mask=crossed_full_np[b]
+                    if rc.crossover_deadband > 0.0
+                    else None,
                 )
             rd = row_decoding[b] if row_decoding is not None else None
             row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
@@ -495,14 +502,12 @@ def sample_step_and_advance_state(
                 doublestep_penalty=row_doublestep,
                 precomputed_legal_mask=legal_np[b] if enforce_validity else None,
                 precomputed_crossed_mask=crossed_full_np[b]
-                if row_crossover > 0.0
+                if row_crossover != 0.0
                 else None,
                 note_kind_temperature=row_nk_temp,
             )
         generated_lists[b].append(code)
         prev_tok_np[b, 0] = code
-        if rc is not None:
-            rc.update(code)
         consec_du_hists[b].append(motif.update_consec_du(consec_du_hists[b][-1], code))
         holding_mat[b] = hold_state.update_hold_state(holding_mat[b], code)
         last_active_mat[b], has_active_mat[b] = hold_state.update_panel_recency_state(
@@ -517,6 +522,8 @@ def sample_step_and_advance_state(
             float(ch.beats[t]),
             float(ch.times_sec[t]),
         )
+        if rc is not None:
+            rc.update(code, is_crossover=hold_state.is_crossed_stance(foot_states[b]))
 
 
 def log_collapse_diagnostics_if_needed(

@@ -151,7 +151,9 @@ from stepcovnet.selection.evaluation.metrics_eval import (
     evaluate_selection_charts_with_ema,
 )
 from stepcovnet.selection.evaluation.sampling import (
+    DEFAULT_CROSSOVER_MIN_RAW_PROB,
     DEFAULT_HOLD_CHAIN_PENALTY,
+    DEFAULT_PAD_CROSSOVER_BANDS,
     DEFAULT_PAD_HOLD_TAP_CAPS,
     DEFAULT_PAD_NOTE_KIND_BANDS,
     DEFAULT_S1_HOLD_PRIOR_ALPHA,
@@ -174,10 +176,12 @@ from stepcovnet.selection.evaluation.sampling import (
     compute_s1_hold_prior_bias,
     finalize_step_choice,
     normalize_ensemble_weights,
+    resolve_pad_crossover_band,
     resolve_pad_rate_control_spec,
     sample_from_logits,
     score_step_logits,
     supports_incremental_freerun_cache,
+    validate_crossover_deadband,
     validate_freerun_cache_mode,
     validate_hold_lookahead_options,
 )
@@ -342,6 +346,10 @@ __all__ = [
     "DEFAULT_S1_HOLD_PRIOR_ALPHA",
     "DEFAULT_S1_HOLD_PRIOR_CENTER",
     "compute_s1_hold_prior_bias",
+    "DEFAULT_CROSSOVER_MIN_RAW_PROB",
+    "DEFAULT_PAD_CROSSOVER_BANDS",
+    "resolve_pad_crossover_band",
+    "validate_crossover_deadband",
     "apply_crossover_penalty",
     "apply_doublestep_penalty",
     "resolve_pad_rate_control_spec",

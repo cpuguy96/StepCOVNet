@@ -54,6 +54,8 @@ def prepare_freerun_chart_state(
     seed: int,
     exact_seed: int | None = None,
     note_kind_rate_control: bool = False,
+    crossover_deadband: float = 0.0,
+    apply_note_kind: bool | None = None,
 ) -> FreeRunChartState:
     """Build per-chart non-autoregressive caches and initial causal AR state."""
     n = chart.n_steps
@@ -92,6 +94,12 @@ def prepare_freerun_chart_state(
         ddcl_fr = datasets.build_ddcl_future_rhythm(
             chart, np.arange(n, dtype=np.int64), int(ds.ddcl_audio_steps)
         )
+    cd_val = sampling.validate_crossover_deadband(crossover_deadband)
+    eff_nk = (
+        bool(note_kind_rate_control)
+        if apply_note_kind is None
+        else bool(apply_note_kind)
+    )
     return FreeRunChartState(
         orig_idx=orig_idx,
         chart=chart,
@@ -121,8 +129,12 @@ def prepare_freerun_chart_state(
         ),
         ddcl_future_rhythm=ddcl_fr,
         rate_ctrl=(
-            sampling.NoteKindRateController.for_difficulty(chart.difficulty)
-            if note_kind_rate_control
+            sampling.NoteKindRateController.for_difficulty(
+                chart.difficulty,
+                crossover_deadband=cd_val,
+                apply_note_kind=eff_nk,
+            )
+            if (eff_nk or cd_val > 0.0)
             else None
         ),
     )
@@ -195,7 +207,9 @@ def advance_freerun_state(st: FreeRunChartState, code: int, t_idx: int) -> None:
         float(st.chart.times_sec[t_idx]),
     )
     if st.rate_ctrl is not None:
-        st.rate_ctrl.update(code)
+        st.rate_ctrl.update(
+            code, is_crossover=hold_state.is_crossed_stance(st.foot_state)
+        )
 
 
 def freerun_motif_cand_kwargs(
@@ -253,11 +267,24 @@ def commit_freerun_step_choices(
     for b in range(active_b):
         st = mb[b]
         step_logits = logits_np[b]
-        if st.rate_ctrl is not None and not greedy:
+        if st.rate_ctrl is not None and (
+            not greedy or st.rate_ctrl.crossover_deadband > 0.0
+        ):
+            rc_legal = (
+                hold_state.valid_action_mask(
+                    st.holding, is_last_step=(t_idx == st.n_steps - 1)
+                )
+                if (enforce_validity and st.rate_ctrl.crossover_deadband > 0.0)
+                else None
+            )
             step_logits = st.rate_ctrl.apply(
                 step_logits,
                 holding=st.holding,
                 delta_beat_next=float(st.chart.delta_beat_next[t_idx]),
+                foot_state=st.foot_state,
+                step_beat=float(st.chart.beats[t_idx]),
+                step_time_sec=float(st.chart.times_sec[t_idx]),
+                legal_mask=rc_legal,
             )
         code = sampling.finalize_step_choice(
             step_logits,

@@ -63,6 +63,7 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
     )
     assert parsed.selection_hold_bias == 0.0
     assert parsed.selection_crossover_penalty == 0.0
+    assert parsed.selection_crossover_deadband == 0.0
     assert parsed.selection_rate_control_bands == "v4"
     assert parsed.selection_s1_hold_prior_per_diff is False
     assert parsed.selection_s1_slot_prob_gate == pytest.approx(0.0)
@@ -131,6 +132,27 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
         eval_e2e_charts.main(
             ["--training_index_paths", "dummy.json", "--s1_beat_hmm_alpha", "1.5"]
         )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            [
+                "--training_index_paths",
+                "dummy.json",
+                "--selection_crossover_deadband",
+                "-0.1",
+            ]
+        )
+    parsed_signed = eval_e2e_charts._build_parser().parse_args(
+        [
+            "--training_index_paths",
+            "dummy.json",
+            "--selection_crossover_penalty",
+            "-0.75",
+            "--selection_crossover_deadband",
+            "1.25",
+        ]
+    )
+    assert parsed_signed.selection_crossover_penalty == pytest.approx(-0.75)
+    assert parsed_signed.selection_crossover_deadband == pytest.approx(1.25)
     assert parsed.selection_hold_lookahead == 0
     assert parsed.selection_mbr_beam == 4
     assert parsed.selection_mbr_mode == "mbr"
