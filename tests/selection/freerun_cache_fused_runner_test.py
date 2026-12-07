@@ -211,9 +211,10 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
                 compile_step=True,
             )
             stats_end = evaluation.get_static_step_runner_stats()
-            self.assertGreater(stats_end["captures"], caps_mid)
+            self.assertEqual(stats_end["captures"], caps_mid)
+            self.assertGreater(stats_end["hits"], stats_b18["hits"])
             self.assertIn(
-                16, {int(k[0]) for k in evaluation._FUSED_ENSEMBLE_RUNNER_CACHE}
+                32, {int(k[0]) for k in evaluation._FUSED_ENSEMBLE_RUNNER_CACHE}
             )
             for idx_b, (got_arr, exp_arr) in enumerate(
                 zip(fused_b3, [unfused_2[0], unfused_1[0], unfused_2[0]], strict=True)
