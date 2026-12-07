@@ -416,6 +416,10 @@ def make_lazy_song_loader(
                 with tmp_path.open("wb") as handle:
                     np.save(handle, tensor)
                 tmp_path.replace(ssd_path)
+                try:
+                    return np.load(ssd_path, mmap_mode="r")
+                except (OSError, ValueError):
+                    pass
             except OSError:
                 if tmp_path is not None:
                     with contextlib.suppress(OSError):

@@ -595,6 +595,93 @@ class ItgptTrainersRdropWorkersTest(unittest.TestCase):
         self.assertTrue(trainers_loop.should_preload_val_batches(16, 40, ram_gib=48.0))
         self.assertFalse(trainers_loop.should_preload_val_batches(16, 80, ram_gib=48.0))
 
+    def test_resolve_song_locality_window_and_dataloader_wiring(self) -> None:
+        from stepcovnet.ddcl import datasets as ddcl_datasets
+
+        off_cfg = config.ItgptDatasetConfig(
+            training_index_path="idx.json", lazy_mert_cache_size=0
+        )
+        self.assertEqual(trainers.resolve_song_locality_window(off_cfg), 0)
+
+        cfg_64 = config.ItgptDatasetConfig(
+            training_index_path="idx.json", lazy_mert_cache_size=64
+        )
+        with (
+            mock.patch.object(
+                ddcl_datasets,
+                "resolve_beat_mert_cache_dir",
+                return_value=pathlib.Path("/tmp/cache"),
+            ),
+            mock.patch.object(
+                ddcl_datasets, "effective_lazy_cache_size", return_value=64
+            ),
+        ):
+            win = trainers.resolve_song_locality_window(cfg_64)
+            self.assertGreater(win, 0)
+            self.assertLessEqual(win, 64)
+
+        chart = _synthetic_chart()
+        report = _mock_report(0.5, 0.55)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            experiment = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path=str(pathlib.Path(tmpdir) / "missing.json"),
+                    max_beats=constants.CHUNK_ALIGN,
+                    lazy_mert_cache_size=64,
+                ),
+                model=config.ItgptModelConfig(
+                    d_model=32,
+                    n_heads=4,
+                    n_enc_layers=1,
+                    cnn_hidden=8,
+                    dropout_rate=0.0,
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    validation_steps=1,
+                    model_output_dir=str(pathlib.Path(tmpdir) / "models"),
+                    callback_root_dir="",
+                    model_name="locality_wiring",
+                    resume=False,
+                ),
+            )
+            with (
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.datasets.load_split_charts",
+                    return_value=[chart],
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.evaluate_slot48",
+                    return_value=report,
+                ),
+                mock.patch(
+                    "stepcovnet.itgpt.trainers.evaluation.report_as_dict",
+                    side_effect=lambda r, *, weights: {
+                        **r.as_dict(),
+                        "weights": weights,
+                    },
+                ),
+                mock.patch.object(
+                    trainers,
+                    "resolve_song_locality_window",
+                    return_value=56,
+                ),
+                mock.patch.object(
+                    trainers.datasets,
+                    "build_dataloader",
+                    wraps=trainers.datasets.build_dataloader,
+                ) as mock_loader,
+            ):
+                trainers.train_placement(experiment, device="cpu")
+            self.assertEqual(mock_loader.call_count, 2)
+            self.assertEqual(
+                mock_loader.call_args_list[0].kwargs["song_locality_songs"], 56
+            )
+            self.assertEqual(
+                mock_loader.call_args_list[1].kwargs["song_locality_songs"], 1
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

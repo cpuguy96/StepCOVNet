@@ -63,6 +63,7 @@ from stepcovnet.itgpt.trainers.model_builder import (
     build_optimizer,
     compile_placement_blocks,
     learning_rate_for_step,
+    resolve_song_locality_window,
     resolve_train_num_workers,
     set_optimizer_lr,
 )
@@ -130,6 +131,7 @@ __all__ = [
     "load_placement_model",
     "load_teacher_probs_bundle",
     "move_batch",
+    "resolve_song_locality_window",
     "resolve_train_num_workers",
     "run_train_epoch",
     "run_val_loss_pass",

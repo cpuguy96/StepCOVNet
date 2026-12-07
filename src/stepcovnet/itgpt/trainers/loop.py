@@ -338,30 +338,38 @@ def train_placement(
             flush=True,
         )
 
+    resolve_locality_fn = common.resolve_facade_hook(
+        "resolve_song_locality_window", model_builder.resolve_song_locality_window
+    )
+    train_locality_songs = int(resolve_locality_fn(experiment.dataset))
+    train_loader_kwargs: dict[str, Any] = {
+        "max_beats": experiment.dataset.max_beats,
+        "seed": experiment.run.seed + start_epoch,
+        "batch_size": experiment.dataset.batch_size,
+        "pin_memory": pin_memory,
+        "num_workers": train_workers,
+        "difficulty_source": experiment.dataset.difficulty_source,
+        "include_hold_targets": flags.use_hold_event,
+        "include_subslot_offsets": flags.use_subslot_offset,
+        "pad_buckets": tpu_pad_buckets,
+        "teacher_probs_per_chart": teacher_probs_per_chart,
+    }
+    if train_locality_songs > 0:
+        train_loader_kwargs["song_locality_songs"] = train_locality_songs
     train_iter: Any = iter(
-        datasets_mod.build_dataloader(
-            train_charts,
-            max_beats=experiment.dataset.max_beats,
-            seed=experiment.run.seed + start_epoch,
-            batch_size=experiment.dataset.batch_size,
-            pin_memory=pin_memory,
-            num_workers=train_workers,
-            difficulty_source=experiment.dataset.difficulty_source,
-            include_hold_targets=flags.use_hold_event,
-            include_subslot_offsets=flags.use_subslot_offset,
-            pad_buckets=tpu_pad_buckets,
-            teacher_probs_per_chart=teacher_probs_per_chart,
-        )
+        datasets_mod.build_dataloader(train_charts, **train_loader_kwargs)
     )
-    val_loader = datasets_mod.build_dataloader(
-        val_charts,
-        max_beats=experiment.dataset.max_beats,
-        seed=experiment.run.seed + 1,
-        batch_size=1,
-        pin_memory=pin_memory,
-        difficulty_source=experiment.dataset.difficulty_source,
-        pad_buckets=tpu_pad_buckets,
-    )
+    val_loader_kwargs: dict[str, Any] = {
+        "max_beats": experiment.dataset.max_beats,
+        "seed": experiment.run.seed + 1,
+        "batch_size": 1,
+        "pin_memory": pin_memory,
+        "difficulty_source": experiment.dataset.difficulty_source,
+        "pad_buckets": tpu_pad_buckets,
+    }
+    if train_locality_songs > 0:
+        val_loader_kwargs["song_locality_songs"] = 1
+    val_loader = datasets_mod.build_dataloader(val_charts, **val_loader_kwargs)
     preload_val = should_preload_val_batches(
         experiment.dataset.lazy_mert_cache_size,
         validation_steps,

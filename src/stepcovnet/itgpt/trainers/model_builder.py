@@ -11,6 +11,7 @@ from torch import nn
 from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import arch_families, config, constants, models
 
 
@@ -461,11 +462,37 @@ def resolve_train_num_workers(
     return 0
 
 
+def resolve_song_locality_window(
+    dataset_config: config.ItgptDatasetConfig,
+) -> int:
+    """Return bounded song-working-set size ``<= effective_lazy_cache_size``.
+
+    Args:
+        dataset_config: ITGPT dataset configuration.
+
+    Returns:
+        Maximum unique songs per working-set block, or ``0`` when lazy MERT
+        caching is disabled.
+    """
+    requested = int(dataset_config.lazy_mert_cache_size)
+    if requested <= 0:
+        return 0
+    has_ssd_cache = ddcl_datasets.resolve_beat_mert_cache_dir() is not None
+    effective = int(
+        ddcl_datasets.effective_lazy_cache_size(requested, has_ssd_cache=has_ssd_cache)
+    )
+    if effective <= 1:
+        return max(0, effective)
+    # Keep ~12% headroom for songs split across timing subgroups (#t0, #t1).
+    return max(1, effective - (effective // 8))
+
+
 __all__ = [
     "build_model",
     "build_optimizer",
     "compile_placement_blocks",
     "learning_rate_for_step",
+    "resolve_song_locality_window",
     "resolve_train_num_workers",
     "set_optimizer_lr",
 ]

@@ -14,6 +14,7 @@ from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import features as ddcl_features
 from stepcovnet.itgpt import (
     arch_families,
@@ -847,6 +848,119 @@ class DualSslAnd48fTest(unittest.TestCase):
                         reloaded, bt_chart, max_beats=64
                     )
                     np.testing.assert_allclose(p_beat_tracking, p_reloaded, atol=1e-6)
+
+    def test_t4_dual_ssl_48f_configs_enable_cache64_and_jit_compile(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        for cfg_name in (
+            "s1_conformer_dual_ssl_48f_kdv6_t4.json",
+            "s1_bigla_conformer_dual_ssl_48f_kdv6_t4.json",
+        ):
+            exp = config.ItgptExperimentConfig.from_json(
+                repo_root / "configs" / "ddc" / cfg_name
+            )
+            self.assertEqual(exp.dataset.lazy_mert_cache_size, 64, cfg_name)
+            self.assertTrue(exp.run.jit_compile, cfg_name)
+
+    def test_predict_charts_lazy_eval_preserves_locality_and_parity(self) -> None:
+        from stepcovnet.itgpt.evaluation import predict as eval_predict
+
+        exp = config.ItgptExperimentConfig(
+            dataset=config.ItgptDatasetConfig(
+                training_index_path="idx.json",
+                max_beats=128,
+                audio_feature_type="mert",
+                n_frames_per_beat=48,
+                mert_cache_suffix=".mert_l2_6_10_16.npy",
+                secondary_mert_cache_suffix=".muq.npy",
+            ),
+            model=config.ItgptModelConfig(
+                model_arch="conformer",
+                d_model=24,
+                n_heads=2,
+                n_enc_layers=1,
+                cnn_hidden=4,
+                dropout_rate=0.0,
+                drop_path_rate=0.0,
+                subbeat_skip_dim=12,
+            ),
+        )
+        mdl = trainers.build_model(exp, feature_dim=16, secondary_feature_dim=8)
+        mdl.eval()
+        rng = np.random.default_rng(19)
+        eager_charts: list[ddcl_datasets.DdclChart] = []
+        lazy_charts: list[ddcl_datasets.DdclChart] = []
+        eval_cache = ddcl_datasets.LazyMertBeatCache(max_songs=4)
+        load_counts: dict[str, int] = {}
+
+        song_audios = [
+            rng.normal(0.0, 1.0, size=(72, 48, 16)).astype(np.float16) for _ in range(4)
+        ]
+
+        # Interleave 4 songs across different beat buckets so naive bucket-first
+        # evaluation with max_songs=4 would visit across buckets.
+        for d_idx in range(2):
+            for s_idx in range(4):
+                nb = 24 if d_idx == 0 else 72
+                sk = f"pack/song_{s_idx}"
+                song_audio = song_audios[s_idx]
+                slots = np.zeros((nb, constants.N_SLOTS), dtype=np.float32)
+                stream = np.zeros((nb, ddcl_constants.STREAM_DIM), dtype=np.float32)
+                stream[:, 1] = 140.0 + s_idx
+
+                def _load_song(
+                    _sk: str = sk,
+                    _arr: np.ndarray = song_audio,
+                ) -> np.ndarray:
+                    load_counts[_sk] = load_counts.get(_sk, 0) + 1
+                    return _arr
+
+                def _resolve(
+                    _sk: str = sk,
+                    _nb: int = nb,
+                    _fn=_load_song,
+                ) -> np.ndarray:
+                    return eval_cache.get_or_load(_sk, _fn)[:_nb]
+
+                eager_charts.append(
+                    ddcl_datasets.DdclChart(
+                        song_key=sk,
+                        difficulty=f"d{d_idx}",
+                        meter=5 + d_idx,
+                        beat_audio=song_audio[:nb],
+                        stream=stream,
+                        slots=slots,
+                        memlen=0,
+                    )
+                )
+                lazy_charts.append(
+                    ddcl_datasets.DdclChart(
+                        song_key=sk,
+                        difficulty=f"d{d_idx}",
+                        meter=5 + d_idx,
+                        beat_audio=np.empty(0, dtype=np.float16),
+                        stream=stream,
+                        slots=slots,
+                        memlen=0,
+                        _beat_audio_loader=_resolve,
+                    )
+                )
+
+        eager_preds, _, _ = eval_predict.predict_charts_slots_and_holds(
+            mdl, eager_charts, max_beats=128, batch_size=2
+        )
+        lazy_preds, _, _ = eval_predict.predict_charts_slots_and_holds(
+            mdl, lazy_charts, max_beats=128, batch_size=2
+        )
+        self.assertEqual(load_counts, {f"pack/song_{i}": 1 for i in range(4)})
+        for ep, lp in zip(eager_preds, lazy_preds, strict=True):
+            np.testing.assert_allclose(lp, ep, atol=1e-5)
+
+        # Shared song_key + n_beats lazy charts share the underlying buffer base.
+        same_a, same_b = (
+            lazy_charts[0],
+            dataclasses.replace(lazy_charts[0], difficulty="d9"),
+        )
+        self.assertTrue(eval_predict._charts_share_audio_inputs([same_a, same_b]))
 
 
 if __name__ == "__main__":

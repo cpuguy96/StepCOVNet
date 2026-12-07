@@ -489,6 +489,10 @@ def _make_lazy_dual_ssl_loader(
                 with tmp_path.open("wb") as handle:
                     np.save(handle, tensor)
                 tmp_path.replace(ssd_path)
+                try:
+                    return np.load(ssd_path, mmap_mode="r")
+                except (OSError, ValueError):
+                    pass
             except OSError:
                 if tmp_path is not None:
                     with contextlib.suppress(OSError):
@@ -943,11 +947,14 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
         teacher_probs_per_chart: Optional sequence aligned with ``charts``
             holding per-chart cached teacher probabilities for Stage-1 KD.
+        song_locality_songs: Optional working-set song block size (``> 0``) to
+            keep shuffled songs resident in a bounded lazy-MERT cache window
+            before advancing to the next block (``0`` disables).
 
     Raises:
         ValueError: If ``charts`` is empty, ``batch_size < 1``,
-            ``teacher_probs_per_chart`` length mismatches ``charts``, or
-            ``difficulty_source`` is invalid.
+            ``song_locality_songs < 0``, ``teacher_probs_per_chart`` length
+            mismatches ``charts``, or ``difficulty_source`` is invalid.
     """
 
     def __init__(
@@ -962,12 +969,17 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         include_subslot_offsets: bool = False,
         pad_buckets: Sequence[int] | None = None,
         teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
+        song_locality_songs: int = 0,
     ) -> None:
         super().__init__()
         if not charts:
             raise ValueError("charts must be non-empty")
         if int(batch_size) < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        if int(song_locality_songs) < 0:
+            raise ValueError(
+                f"song_locality_songs must be >= 0, got {song_locality_songs}"
+            )
         if difficulty_source not in constants.DIFFICULTY_SOURCES:
             raise ValueError(
                 "difficulty_source must be one of "
@@ -993,6 +1005,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             if teacher_probs_per_chart is not None
             else None
         )
+        self.song_locality_songs = int(song_locality_songs)
         self._padded_lengths = [
             pad_length(chart.n_beats, self.max_beats, pad_buckets=self.pad_buckets)
             for chart in self.charts
@@ -1014,6 +1027,98 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 self._buckets.append(indices)
                 for idx in indices:
                     self._chart_to_bucket[idx] = bucket_id
+        self._song_groups: list[list[int]] = []
+        if self.song_locality_songs > 0:
+            song_grouped: dict[str, list[int]] = {}
+            for idx, chart in enumerate(self.charts):
+                song_grouped.setdefault(chart.song_key, []).append(idx)
+            self._song_groups = list(song_grouped.values())
+
+    def _pack_indices(
+        self,
+        indices: Sequence[int],
+        *,
+        padded_beats: int | None = None,
+    ) -> tuple[Any, ...]:
+        batch_charts = [self.charts[i] for i in indices]
+        t_probs = (
+            [self.teacher_probs_per_chart[i] for i in indices]
+            if self.teacher_probs_per_chart is not None
+            else None
+        )
+        return pack_charts_tensors(
+            batch_charts,
+            max_beats=self.max_beats,
+            padded_beats=padded_beats,
+            difficulty_source=self.difficulty_source,
+            include_hold_targets=self.include_hold_targets,
+            include_subslot_offsets=self.include_subslot_offsets,
+            pad_buckets=self.pad_buckets if padded_beats is None else None,
+            teacher_probs=t_probs,
+        )
+
+    def _build_locality_block_batches(
+        self,
+        block_indices: list[int],
+        rng: np.random.Generator,
+    ) -> list[list[int]]:
+        """Build length-bucketed batches inside one song working-set block."""
+        if self.batch_size == 1:
+            order = rng.permutation(len(block_indices))
+            return [[block_indices[int(pos)]] for pos in order]
+
+        block_buckets: dict[int, list[int]] = {}
+        for idx in block_indices:
+            block_buckets.setdefault(self._chart_to_bucket[idx], []).append(idx)
+
+        batches: list[list[int]] = []
+        for bucket_indices in block_buckets.values():
+            shuffled = [
+                bucket_indices[int(pos)] for pos in rng.permutation(len(bucket_indices))
+            ]
+            n_full = len(shuffled) // self.batch_size
+            for b_idx in range(n_full):
+                start = b_idx * self.batch_size
+                batches.append(shuffled[start : start + self.batch_size])
+            rem = len(shuffled) % self.batch_size
+            if rem > 0 and float(rng.random()) < (float(rem) / float(self.batch_size)):
+                tail = shuffled[-rem:]
+                needed = self.batch_size - rem
+                if len(shuffled) >= self.batch_size:
+                    pool = shuffled[:-rem]
+                    extra = rng.choice(pool, size=needed, replace=False)
+                else:
+                    extra = rng.choice(shuffled, size=needed, replace=True)
+                batches.append(tail + [int(x) for x in extra])
+
+        if not batches:
+            largest = max(block_buckets.values(), key=len)
+            chosen = rng.choice(largest, size=self.batch_size, replace=True)
+            batches.append([int(x) for x in chosen])
+
+        batch_order = rng.permutation(len(batches))
+        return [batches[int(pos)] for pos in batch_order]
+
+    def _iter_song_locality(
+        self,
+        rng: np.random.Generator,
+    ) -> Iterator[tuple[Any, ...]]:
+        """Yield batches grouped by shuffled song working-set blocks."""
+        n_songs = len(self._song_groups)
+        block_size = min(self.song_locality_songs, n_songs)
+        n_blocks = max(1, (n_songs + block_size - 1) // block_size)
+        while True:
+            song_perm = rng.permutation(n_songs)
+            for block_song_ids in np.array_split(song_perm, n_blocks):
+                block_indices = [
+                    idx for sid in block_song_ids for idx in self._song_groups[int(sid)]
+                ]
+                for indices in self._build_locality_block_batches(block_indices, rng):
+                    if self.batch_size == 1:
+                        yield self._pack_indices(indices)
+                    else:
+                        batch_padded = max(self._padded_lengths[i] for i in indices)
+                        yield self._pack_indices(indices, padded_beats=batch_padded)
 
     def __iter__(self) -> Iterator[tuple[Any, ...]]:
         """Yield packed chart batches indefinitely.
@@ -1024,46 +1129,21 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         worker_info = torch.utils.data.get_worker_info()
         worker_offset = 0 if worker_info is None else int(worker_info.id) + 1
         rng = np.random.default_rng(self.seed + worker_offset * 100003)
+        if self.song_locality_songs > 0:
+            yield from self._iter_song_locality(rng)
+            return
         n_charts = len(self.charts)
         if self.batch_size == 1:
             while True:
                 chart_idx = int(rng.integers(0, n_charts))
-                chart = self.charts[chart_idx]
-                t_probs = (
-                    [self.teacher_probs_per_chart[chart_idx]]
-                    if self.teacher_probs_per_chart is not None
-                    else None
-                )
-                yield pack_charts_tensors(
-                    [chart],
-                    max_beats=self.max_beats,
-                    difficulty_source=self.difficulty_source,
-                    include_hold_targets=self.include_hold_targets,
-                    include_subslot_offsets=self.include_subslot_offsets,
-                    pad_buckets=self.pad_buckets,
-                    teacher_probs=t_probs,
-                )
+                yield self._pack_indices([chart_idx])
         while True:
             anchor = int(rng.integers(0, n_charts))
             bucket = self._buckets[self._chart_to_bucket[anchor]]
             other_offsets = rng.integers(0, len(bucket), size=self.batch_size - 1)
             indices = [anchor, *(bucket[int(offset)] for offset in other_offsets)]
-            batch_charts = [self.charts[i] for i in indices]
             batch_padded = max(self._padded_lengths[i] for i in indices)
-            t_probs = (
-                [self.teacher_probs_per_chart[i] for i in indices]
-                if self.teacher_probs_per_chart is not None
-                else None
-            )
-            yield pack_charts_tensors(
-                batch_charts,
-                max_beats=self.max_beats,
-                padded_beats=batch_padded,
-                difficulty_source=self.difficulty_source,
-                include_hold_targets=self.include_hold_targets,
-                include_subslot_offsets=self.include_subslot_offsets,
-                teacher_probs=t_probs,
-            )
+            yield self._pack_indices(indices, padded_beats=batch_padded)
 
 
 def build_dataloader(
@@ -1079,6 +1159,7 @@ def build_dataloader(
     include_subslot_offsets: bool = False,
     pad_buckets: Sequence[int] | None = None,
     teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
+    song_locality_songs: int = 0,
 ) -> data.DataLoader:
     """Build a PyTorch :class:`data.DataLoader` yielding pre-batched chart tuples.
 
@@ -1098,13 +1179,16 @@ def build_dataloader(
         pad_buckets: Optional static pad bucket lengths (e.g. for TPU).
         teacher_probs_per_chart: Optional per-chart teacher probability list
             aligned with ``charts`` for Stage-1 KD.
+        song_locality_songs: Optional working-set song block size (``> 0``) to
+            bound lazy-MERT cache eviction across epochs.
 
     Returns:
         Configured :class:`data.DataLoader` (``batch_size=None`` because charts are
         already packed with leading batch axis and have dynamic/bucketed lengths).
 
     Raises:
-        ValueError: If ``num_workers`` is negative or ``batch_size < 1``.
+        ValueError: If ``num_workers`` is negative, ``song_locality_songs < 0``,
+            or ``batch_size < 1``.
     """
     workers = int(num_workers)
     if workers < 0:
@@ -1119,6 +1203,7 @@ def build_dataloader(
         include_subslot_offsets=include_subslot_offsets,
         pad_buckets=pad_buckets,
         teacher_probs_per_chart=teacher_probs_per_chart,
+        song_locality_songs=song_locality_songs,
     )
     if workers > 0:
         return data.DataLoader(

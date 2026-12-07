@@ -354,6 +354,114 @@ class ItgptDatasetsTest(unittest.TestCase):
             loaded[2]._beat_audio_loader.__defaults__[0],  # type: ignore[union-attr,index]
         )
 
+    def test_song_locality_working_set_batches_avoid_lru_thrashing(self) -> None:
+        # 10 songs x 3 difficulties across two length buckets with LRU capacity 4.
+        n_songs = 10
+        cache = ddcl_datasets.LazyMertBeatCache(max_songs=4)
+        load_counts: dict[str, int] = {}
+        charts: list[ddcl_datasets.DdclChart] = []
+        for s_idx in range(n_songs):
+            song_key = f"pack/song_{s_idx}"
+            beat_lens = (40, 48, 80) if s_idx % 2 == 0 else (72, 88, 96)
+            for d_idx, nb in enumerate(beat_lens):
+                slots = np.zeros((nb, constants.N_SLOTS), dtype=np.float32)
+                slots[0, 0] = 1.0
+                stream = np.zeros((nb, ddcl_constants.STREAM_DIM), dtype=np.float32)
+                stream[:, 1] = 130.0 + s_idx
+
+                def _load_song(
+                    _sk: str = song_key,
+                    _max_b: int = max(beat_lens),
+                    _val: float = float(s_idx + 1),
+                ) -> np.ndarray:
+                    load_counts[_sk] = load_counts.get(_sk, 0) + 1
+                    return np.full((_max_b, 24, 8), _val, dtype=np.float16)
+
+                def _resolve(
+                    _sk: str = song_key,
+                    _nb: int = nb,
+                    _fn=_load_song,
+                ) -> np.ndarray:
+                    return cache.get_or_load(_sk, _fn)[:_nb]
+
+                charts.append(
+                    ddcl_datasets.DdclChart(
+                        song_key=song_key,
+                        difficulty=f"diff_{d_idx}",
+                        meter=5 + d_idx,
+                        beat_audio=np.empty(0, dtype=np.float16),
+                        stream=stream,
+                        slots=slots,
+                        memlen=0,
+                        _beat_audio_loader=_resolve,
+                    )
+                )
+
+        with self.assertRaises(ValueError):
+            datasets.ItgptRandomChartDataset(
+                charts, max_beats=128, seed=0, batch_size=2, song_locality_songs=-1
+            )
+
+        # Working-set block size <= cache size (4) loads each song once per corpus pass.
+        train_loader = datasets.build_dataloader(
+            charts,
+            max_beats=128,
+            seed=42,
+            batch_size=2,
+            song_locality_songs=4,
+        )
+        train_it = iter(train_loader)
+        seen_vals: set[int] = set()
+        for _ in range(18):
+            b_in, _, _ = next(train_it)
+            self.assertEqual(int(b_in["audio"].shape[0]), 2)
+            for row in range(2):
+                seen_vals.add(int(round(float(b_in["audio"][row, 0, 0, 0].item()))))
+        self.assertEqual(len(seen_vals), n_songs)
+        self.assertTrue(all(cnt <= 2 for cnt in load_counts.values()), load_counts)
+
+        # Val batch_size=1 with song_locality_songs=1 visits all charts of each song
+        # consecutively so a 1-song LRU loads each visited song exactly once.
+        val_cache = ddcl_datasets.LazyMertBeatCache(max_songs=1)
+        val_loads: dict[str, int] = {}
+        val_charts: list[ddcl_datasets.DdclChart] = []
+        for c in charts[:12]:  # 4 songs x 3 difficulties
+            sk = c.song_key
+
+            def _val_load(_sk: str = sk, _nb: int = 100) -> np.ndarray:
+                val_loads[_sk] = val_loads.get(_sk, 0) + 1
+                return np.ones((_nb, 24, 8), dtype=np.float16)
+
+            def _val_resolve(
+                _sk: str = sk, _nb: int = c.n_beats, _fn=_val_load
+            ) -> np.ndarray:
+                return val_cache.get_or_load(_sk, _fn)[:_nb]
+
+            val_charts.append(
+                ddcl_datasets.DdclChart(
+                    song_key=c.song_key,
+                    difficulty=c.difficulty,
+                    meter=c.meter,
+                    beat_audio=np.empty(0, dtype=np.float16),
+                    stream=c.stream,
+                    slots=c.slots,
+                    memlen=0,
+                    _beat_audio_loader=_val_resolve,
+                )
+            )
+        val_it = iter(
+            datasets.build_dataloader(
+                val_charts,
+                max_beats=128,
+                seed=7,
+                batch_size=1,
+                song_locality_songs=1,
+            )
+        )
+        for _ in range(len(val_charts)):
+            next(val_it)
+        self.assertEqual(val_loads, {f"pack/song_{i}": 1 for i in range(4)})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -215,6 +215,39 @@ def forward_aux_with_self_cond(
     return final_logits, aux
 
 
+def _is_lazy_chart(chart: ddcl_datasets.DdclChart) -> bool:
+    """Return True when ``chart`` defers ``beat_audio`` loading via lazy loader."""
+    try:
+        loader = object.__getattribute__(chart, "_beat_audio_loader")
+        raw_audio = object.__getattribute__(chart, "beat_audio")
+    except AttributeError:
+        return False
+    return (
+        loader is not None and isinstance(raw_audio, np.ndarray) and raw_audio.size == 0
+    )
+
+
+def _chart_audio_identity(chart: ddcl_datasets.DdclChart) -> tuple[typing.Any, ...]:
+    """Return an audio identity key without triggering lazy SSD loads."""
+    if _is_lazy_chart(chart):
+        loader = object.__getattribute__(chart, "_beat_audio_loader")
+        defaults = getattr(loader, "__defaults__", None)
+        if defaults:
+            return ("lazy", id(defaults[0]))
+        return ("lazy_song", chart.song_key, round(float(chart.offset_sec), 6))
+    return ("eager", id(chart.beat_audio))
+
+
+def _same_audio_buffer(a: np.ndarray, b: np.ndarray) -> bool:
+    """Return True when ``a`` and ``b`` point to identical beat-audio buffers."""
+    return a is b or (
+        a.shape == b.shape
+        and a.strides == b.strides
+        and a.base is not None
+        and a.base is b.base
+    )
+
+
 def _charts_share_audio_inputs(
     charts: typing.Sequence[ddcl_datasets.DdclChart],
 ) -> bool:
@@ -223,9 +256,11 @@ def _charts_share_audio_inputs(
         return False
     c0 = charts[0]
     n_b = int(c0.n_beats)
+    ref_audio = c0.beat_audio
     return all(
-        int(c.n_beats) == n_b
-        and c.beat_audio is c0.beat_audio
+        c.song_key == c0.song_key
+        and int(c.n_beats) == n_b
+        and _same_audio_buffer(c.beat_audio, ref_audio)
         and getattr(c, "transient_features", None)
         is getattr(c0, "transient_features", None)
         and c.beat_activations is c0.beat_activations
@@ -692,13 +727,24 @@ def predict_charts_slots_and_holds(
         )
 
     eff_bs = max(1, int(batch_size))
-    buckets: dict[tuple[int, bool], list[int]] = {}
-    for idx, chart in enumerate(charts):
-        padded = datasets.pad_length(chart.n_beats, max_beats, pad_buckets=pad_buckets)
-        has_act = chart.beat_activations is not None
-        buckets.setdefault((padded, has_act), []).append(idx)
-
     n_charts = len(charts)
+    if any(_is_lazy_chart(chart) for chart in charts) and target_device.type != "xla":
+        song_groups: dict[str, list[int]] = {}
+        for idx, chart in enumerate(charts):
+            song_groups.setdefault(chart.song_key, []).append(idx)
+        song_lists = list(song_groups.values())
+        lazy_block_songs = 1 if target_device.type == "cuda" else 16
+        index_blocks = [
+            [
+                idx
+                for group in song_lists[start : start + lazy_block_songs]
+                for idx in group
+            ]
+            for start in range(0, len(song_lists), lazy_block_songs)
+        ]
+    else:
+        index_blocks = [list(range(n_charts))]
+
     onset_out: list[np.ndarray | None] = [None] * n_charts
     hs_out: list[np.ndarray | None] | None = (
         typing.cast(list[np.ndarray | None], [None] * n_charts) if has_hold else None
@@ -721,86 +767,97 @@ def predict_charts_slots_and_holds(
     model.eval()
     try:
         with torch.no_grad():
-            for (padded_len, _has_act), bucket_indices in sorted(
-                buckets.items(), key=lambda kv: kv[0], reverse=True
-            ):
-                if target_device.type == "cuda" and len(bucket_indices) > 1:
-                    audio_groups: dict[tuple[int, int, int, int], list[int]] = {}
-                    for chart_i in bucket_indices:
-                        ch = charts[chart_i]
-                        ak = (
-                            int(ch.n_beats),
-                            id(ch.beat_audio),
-                            id(getattr(ch, "transient_features", None)),
-                            id(ch.beat_activations),
-                        )
-                        audio_groups.setdefault(ak, []).append(chart_i)
-                    sub_batches = list(audio_groups.values())
-                else:
-                    sub_batches = [bucket_indices]
-
-                for sub_indices in sub_batches:
-                    sub_charts_all = [charts[i] for i in sub_indices]
-                    shares_prefix = _can_share_song_audio_prefix(
-                        model,
-                        sub_charts_all,
-                        forward_aux_fn=forward_aux_fn,
-                        has_hold=has_hold,
-                        resolved_hold_fn=resolved_hold_fn,
-                        sc_passes=sc_passes,
+            for block_chart_indices in index_blocks:
+                buckets: dict[tuple[int, bool], list[int]] = {}
+                for idx in block_chart_indices:
+                    chart = charts[idx]
+                    padded = datasets.pad_length(
+                        chart.n_beats, max_beats, pad_buckets=pad_buckets
                     )
-                    if (
-                        target_device.type == "cuda"
-                        and not shares_prefix
-                        and padded_len >= 1024
-                    ):
-                        chunk_bs = max(1, min(eff_bs, 2048 // padded_len))
-                    else:
-                        chunk_bs = eff_bs
-                    for start in range(0, len(sub_indices), chunk_bs):
-                        chunk_indices = sub_indices[start : start + chunk_bs]
-                        chunk_charts = [charts[i] for i in chunk_indices]
-                        mask_t, probs_np, hs_np, he_np, trans_np, subslot_np = (
-                            _score_bucket_chunk(
-                                model,
-                                chunk_charts,
-                                max_beats=max_beats,
-                                padded_len=padded_len,
-                                diff_src=diff_src,
-                                target_device=target_device,
-                                amp_dtype=amp_dtype,
-                                need_aux=need_aux,
-                                forward_aux_fn=forward_aux_fn,
-                                has_hold=has_hold,
-                                resolved_hold_fn=resolved_hold_fn,
-                                want_trans_probs=trans_out is not None,
-                                want_subslot_offsets=subslot_out is not None,
-                                blend_w=blend_w,
-                                blend_temp=blend_temp,
-                                vocab_patterns=vocab_patterns,
-                                sc_passes=sc_passes,
-                                sc_mask_ratio=sc_mask_ratio,
-                                sc_blend=sc_blend,
+                    has_act = chart.beat_activations is not None
+                    buckets.setdefault((padded, has_act), []).append(idx)
+                for (padded_len, _has_act), bucket_indices in sorted(
+                    buckets.items(), key=lambda kv: kv[0], reverse=True
+                ):
+                    if target_device.type == "cuda" and len(bucket_indices) > 1:
+                        audio_groups: dict[tuple[typing.Any, ...], list[int]] = {}
+                        for chart_i in bucket_indices:
+                            ch = charts[chart_i]
+                            ak = (
+                                int(ch.n_beats),
+                                _chart_audio_identity(ch),
+                                id(getattr(ch, "transient_features", None)),
+                                id(ch.beat_activations),
                             )
+                            audio_groups.setdefault(ak, []).append(chart_i)
+                        sub_batches = list(audio_groups.values())
+                    else:
+                        sub_batches = [bucket_indices]
+
+                    for sub_indices in sub_batches:
+                        sub_charts_all = [charts[i] for i in sub_indices]
+                        shares_prefix = _can_share_song_audio_prefix(
+                            model,
+                            sub_charts_all,
+                            forward_aux_fn=forward_aux_fn,
+                            has_hold=has_hold,
+                            resolved_hold_fn=resolved_hold_fn,
+                            sc_passes=sc_passes,
                         )
-                        if hs_np is None or he_np is None:
-                            hs_out = None
-                            he_out = None
-                        if trans_np is None:
-                            trans_out = None
-                        if subslot_np is None:
-                            subslot_out = None
-                        for row_idx, chart_idx in enumerate(chunk_indices):
-                            n_real = int(mask_t[row_idx].sum().item())
-                            onset_out[chart_idx] = probs_np[row_idx, :n_real]
-                            if hs_out is not None and hs_np is not None:
-                                hs_out[chart_idx] = hs_np[row_idx, :n_real]
-                            if he_out is not None and he_np is not None:
-                                he_out[chart_idx] = he_np[row_idx, :n_real]
-                            if trans_out is not None and trans_np is not None:
-                                trans_out[chart_idx] = trans_np[row_idx, :n_real]
-                            if subslot_out is not None and subslot_np is not None:
-                                subslot_out[chart_idx] = subslot_np[row_idx, :n_real]
+                        if (
+                            target_device.type == "cuda"
+                            and not shares_prefix
+                            and padded_len >= 1024
+                        ):
+                            chunk_bs = max(1, min(eff_bs, 2048 // padded_len))
+                        else:
+                            chunk_bs = eff_bs
+                        for start in range(0, len(sub_indices), chunk_bs):
+                            chunk_indices = sub_indices[start : start + chunk_bs]
+                            chunk_charts = [charts[i] for i in chunk_indices]
+                            mask_t, probs_np, hs_np, he_np, trans_np, subslot_np = (
+                                _score_bucket_chunk(
+                                    model,
+                                    chunk_charts,
+                                    max_beats=max_beats,
+                                    padded_len=padded_len,
+                                    diff_src=diff_src,
+                                    target_device=target_device,
+                                    amp_dtype=amp_dtype,
+                                    need_aux=need_aux,
+                                    forward_aux_fn=forward_aux_fn,
+                                    has_hold=has_hold,
+                                    resolved_hold_fn=resolved_hold_fn,
+                                    want_trans_probs=trans_out is not None,
+                                    want_subslot_offsets=subslot_out is not None,
+                                    blend_w=blend_w,
+                                    blend_temp=blend_temp,
+                                    vocab_patterns=vocab_patterns,
+                                    sc_passes=sc_passes,
+                                    sc_mask_ratio=sc_mask_ratio,
+                                    sc_blend=sc_blend,
+                                )
+                            )
+                            if hs_np is None or he_np is None:
+                                hs_out = None
+                                he_out = None
+                            if trans_np is None:
+                                trans_out = None
+                            if subslot_np is None:
+                                subslot_out = None
+                            for row_idx, chart_idx in enumerate(chunk_indices):
+                                n_real = int(mask_t[row_idx].sum().item())
+                                onset_out[chart_idx] = probs_np[row_idx, :n_real]
+                                if hs_out is not None and hs_np is not None:
+                                    hs_out[chart_idx] = hs_np[row_idx, :n_real]
+                                if he_out is not None and he_np is not None:
+                                    he_out[chart_idx] = he_np[row_idx, :n_real]
+                                if trans_out is not None and trans_np is not None:
+                                    trans_out[chart_idx] = trans_np[row_idx, :n_real]
+                                if subslot_out is not None and subslot_np is not None:
+                                    subslot_out[chart_idx] = subslot_np[
+                                        row_idx, :n_real
+                                    ]
     finally:
         if was_training:
             model.train()
