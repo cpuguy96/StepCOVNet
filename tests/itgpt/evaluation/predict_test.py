@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import pathlib
+import tempfile
+import threading
 from unittest import mock
 
 import numpy as np
@@ -8,6 +12,7 @@ import torch
 from torch import nn
 
 from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import dataset_cache as ddcl_dataset_cache
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import constants, models
 from stepcovnet.itgpt.arch_families import (
@@ -410,3 +415,108 @@ def test_shared_audio_prefix_parity_unet_axial_and_v2(model_factory) -> None:
         np.testing.assert_allclose(p_sh[idx], p_ref[idx], atol=1e-5, rtol=1e-5)
         np.testing.assert_allclose(hs_sh[idx], hs_ref[idx], atol=1e-5, rtol=1e-5)
         np.testing.assert_allclose(he_sh[idx], he_ref[idx], atol=1e-5, rtol=1e-5)
+
+
+def test_lazy_eval_prefetch_and_posix_fadvise_dontneed() -> None:
+    """Lazy multi-block val eval prefetches next block and calls POSIX_FADV_DONTNEED."""
+    rng = np.random.default_rng(23)
+    mdl = conformer_families.Stage1BiGLAConformer(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        d_skip=8,
+        conformer_interval=2,
+        gla_chunk_size=4,
+        n_frames_per_beat=24,
+        feature_dim=16,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+    ).eval()
+    n_songs = 18  # >16 so CPU lazy_block_songs=16 creates 2 blocks
+    cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=24)
+    load_counts: dict[str, int] = {}
+    eager_charts: list[ddcl_datasets.DdclChart] = []
+    lazy_charts: list[ddcl_datasets.DdclChart] = []
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = pathlib.Path(tmpdir)
+        for s_idx in range(n_songs):
+            sk = f"pack/val_song_{s_idx}"
+            nb = 12
+            arr = rng.standard_normal((nb, 24, 16)).astype(np.float16)
+            ssd_path = tmp / f"val_{s_idx}.npy"
+            np.save(ssd_path, arr)
+            slots = np.zeros((nb, constants.N_SLOTS), dtype=np.float32)
+            stream = np.zeros((nb, ddcl_constants.STREAM_DIM), dtype=np.float32)
+            stream[:, 1] = 135.0
+
+            def _make_loader(
+                _sk: str = sk,
+                _p: pathlib.Path = ssd_path,
+                _nb: int = nb,
+            ):
+                def _load_full() -> np.ndarray:
+                    load_counts[_sk] = load_counts.get(_sk, 0) + 1
+                    return np.load(_p, mmap_mode="r")
+
+                def _resolve() -> np.ndarray:
+                    return cache.get_or_load(_sk, _load_full)[:_nb]
+
+                _resolve._lazy_cache = cache  # type: ignore[attr-defined]
+                _resolve._lazy_song_key = _sk  # type: ignore[attr-defined]
+                _resolve._lazy_ssd_path = _p  # type: ignore[attr-defined]
+                return _resolve
+
+            eager_charts.append(
+                ddcl_datasets.DdclChart(
+                    song_key=sk,
+                    difficulty="hard",
+                    meter=8,
+                    beat_audio=arr,
+                    stream=stream,
+                    slots=slots,
+                    memlen=0,
+                )
+            )
+            lazy_charts.append(
+                ddcl_datasets.DdclChart(
+                    song_key=sk,
+                    difficulty="hard",
+                    meter=8,
+                    beat_audio=np.empty(0, dtype=np.float16),
+                    stream=stream,
+                    slots=slots,
+                    memlen=0,
+                    _beat_audio_loader=_make_loader(),
+                )
+            )
+
+        eager_preds, _, _ = predict.predict_charts_slots_and_holds(
+            mdl, eager_charts, max_beats=64, batch_size=2
+        )
+        fadvise_events: list[int] = []
+        real_fadvise = getattr(os, "posix_fadvise", None)
+        if real_fadvise is not None:
+
+            def _spy_fadvise(fd: int, offset: int, length: int, advice: int) -> None:
+                fadvise_events.append(advice)
+                real_fadvise(fd, offset, length, advice)
+
+            with mock.patch("os.posix_fadvise", side_effect=_spy_fadvise):
+                lazy_preds, _, _ = predict.predict_charts_slots_and_holds(
+                    mdl, lazy_charts, max_beats=64, batch_size=2
+                )
+            assert fadvise_events.count(os.POSIX_FADV_DONTNEED) >= n_songs
+            assert os.POSIX_FADV_WILLNEED in fadvise_events
+        else:
+            lazy_preds, _, _ = predict.predict_charts_slots_and_holds(
+                mdl, lazy_charts, max_beats=64, batch_size=2
+            )
+
+        assert load_counts == {f"pack/val_song_{i}": 1 for i in range(n_songs)}
+        for ep, lp in zip(eager_preds, lazy_preds, strict=True):
+            np.testing.assert_allclose(lp, ep, atol=1e-5, rtol=1e-5)
+        assert not any(
+            t.name.startswith("itgpt-eval-prefetch") and t.is_alive()
+            for t in threading.enumerate()
+        )

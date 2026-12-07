@@ -5,12 +5,13 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import hashlib
+import mmap
 import os
 import pathlib
 import re
 import shutil
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -29,7 +30,234 @@ def resolve_facade_hook(name: str, default: Any, *aliases: str) -> Any:
     )
 
 
-LazyMertBeatCache = ssl_cache.BoundedArrayLruCache
+def _advise_file(
+    path: str | os.PathLike[str] | pathlib.Path,
+    advice_name: str,
+) -> bool:
+    """Apply ``os.posix_fadvise`` (by constant name) to ``path`` if supported."""
+    fadvise = getattr(os, "posix_fadvise", None)
+    advice = getattr(os, advice_name, None)
+    if fadvise is None or advice is None:
+        return False
+    try:
+        fd = os.open(os.fspath(path), os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fadvise(fd, 0, 0, int(advice))
+        return True
+    except (OSError, ValueError):
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def advise_file_willneed(path: str | os.PathLike[str] | pathlib.Path) -> bool:
+    """Advise the OS kernel to readahead ``path`` asynchronously.
+
+    Args:
+        path: File path to hint via ``POSIX_FADV_WILLNEED``.
+
+    Returns:
+        True if ``posix_fadvise`` succeeded, else False.
+    """
+    return _advise_file(path, "POSIX_FADV_WILLNEED")
+
+
+def advise_file_dontneed(path: str | os.PathLike[str] | pathlib.Path) -> bool:
+    """Advise the OS kernel to drop clean page-cache pages for ``path``.
+
+    Args:
+        path: File path to release via ``POSIX_FADV_DONTNEED``.
+
+    Returns:
+        True if ``posix_fadvise`` succeeded, else False.
+    """
+    return _advise_file(path, "POSIX_FADV_DONTNEED")
+
+
+def warm_mmap_array(arr: np.ndarray) -> None:
+    """Prefetch OS pages for a read-only ``np.memmap`` slice without allocating copies.
+
+    Args:
+        arr: Cached NumPy array (no-op for non-memmap or empty arrays).
+    """
+    if not isinstance(arr, np.memmap) or arr.size == 0:
+        return
+    filename = getattr(arr, "filename", None)
+    if filename:
+        advise_file_willneed(filename)
+    mmap_obj = getattr(arr, "_mmap", None)
+    madv_willneed = getattr(mmap, "MADV_WILLNEED", None)
+    if (
+        mmap_obj is not None
+        and madv_willneed is not None
+        and hasattr(mmap_obj, "madvise")
+    ):
+        with contextlib.suppress(OSError, ValueError):
+            mmap_obj.madvise(int(madv_willneed))
+    if arr.flags.c_contiguous:
+        with contextlib.suppress(ValueError, TypeError):
+            _ = int(arr.view(np.uint8).reshape(-1)[::4096].sum())
+
+
+class LazyMertBeatCache(ssl_cache.BoundedArrayLruCache):
+    """Thread-safe bounded LRU cache with single-flight loading and POSIX eviction.
+
+    Attributes:
+        max_songs: Maximum number of songs retained in the LRU cache.
+    """
+
+    def __init__(self, max_songs: int) -> None:
+        super().__init__(max_songs)
+        self._inflight: dict[str, threading.Event] = {}
+
+    @property
+    def max_songs(self) -> int:
+        """Return the maximum number of songs retained in the LRU cache."""
+        return self._max_songs
+
+    def contains(self, song_key: str) -> bool:
+        """Return True if ``song_key`` is currently resident in the cache."""
+        with self._lock:
+            return song_key in self._cache
+
+    def prioritize_keys(self, keys: Iterable[str]) -> None:
+        """Move still-needed keys to the MRU end so LRU evicts dead keys first.
+
+        Args:
+            keys: Cache keys that should remain resident before upcoming loads.
+        """
+        with self._lock:
+            for key in keys:
+                if key in self._cache:
+                    self._cache.move_to_end(key)
+
+    def get_or_load(
+        self,
+        song_key: str,
+        loader: Callable[[], np.ndarray],
+    ) -> np.ndarray:
+        """Return cached read-only array for ``song_key`` or load and cache it.
+
+        Deduplicates concurrent cold loads for the same ``song_key`` and issues
+        ``POSIX_FADV_DONTNEED`` when evicted entries are file-backed ``np.memmap``
+        arrays.
+
+        Args:
+            song_key: Unique song key in the LRU cache.
+            loader: Zero-arg callable producing the full-song array on miss.
+
+        Returns:
+            Read-only NumPy array (or ``np.memmap``) for ``song_key``.
+        """
+        while True:
+            wait_ev: threading.Event | None = None
+            with self._lock:
+                cached = self._cache.get(song_key)
+                if cached is not None:
+                    self._cache.move_to_end(song_key)
+                    return cached
+                wait_ev = self._inflight.get(song_key)
+                if wait_ev is None:
+                    own_ev = threading.Event()
+                    self._inflight[song_key] = own_ev
+                    break
+            wait_ev.wait()
+
+        evicted: list[np.ndarray] = []
+        try:
+            loaded = loader()
+            loaded.setflags(write=False)
+            with self._lock:
+                existing = self._cache.get(song_key)
+                if existing is not None:
+                    self._cache.move_to_end(song_key)
+                    return existing
+                self._cache[song_key] = loaded
+                while len(self._cache) > self._max_songs:
+                    _, ev_arr = self._cache.popitem(last=False)
+                    evicted.append(ev_arr)
+                return loaded
+        finally:
+            with self._lock:
+                self._inflight.pop(song_key, None)
+            own_ev.set()
+            for ev_arr in evicted:
+                ev_filename = getattr(ev_arr, "filename", None)
+                if isinstance(ev_arr, np.memmap) and ev_filename:
+                    advise_file_dontneed(ev_filename)
+
+
+def extract_lazy_chart_meta(
+    chart: Any,
+) -> tuple[
+    LazyMertBeatCache | None, str, pathlib.Path | None, tuple[pathlib.Path, ...]
+]:
+    """Extract lazy cache, song key, SSD cache path, and source paths without loading.
+
+    Args:
+        chart: ``DdclChart`` instance (eager or lazy).
+
+    Returns:
+        Tuple ``(cache, song_key, ssd_path, source_paths)``.
+    """
+    cache: LazyMertBeatCache | None = None
+    song_key = str(getattr(chart, "song_key", ""))
+    ssd_path: pathlib.Path | None = None
+    source_paths: tuple[pathlib.Path, ...] = ()
+    try:
+        loader = object.__getattribute__(chart, "_beat_audio_loader")
+    except AttributeError:
+        loader = None
+    candidates: list[Any] = []
+    if loader is not None:
+        candidates.append(loader)
+        defaults = getattr(loader, "__defaults__", None)
+        if defaults:
+            candidates.extend(defaults)
+    for cand in candidates:
+        if any(
+            hasattr(cand, attr)
+            for attr in ("_lazy_cache", "_lazy_ssd_path", "_lazy_song_key")
+        ):
+            cache = getattr(cand, "_lazy_cache", None)
+            song_key = str(getattr(cand, "_lazy_song_key", song_key))
+            ssd_path = getattr(cand, "_lazy_ssd_path", None)
+            source_paths = tuple(getattr(cand, "_lazy_source_paths", ()) or ())
+            break
+    if ssd_path is None:
+        try:
+            raw_audio = object.__getattribute__(chart, "beat_audio")
+        except AttributeError:
+            raw_audio = None
+        raw_filename = getattr(raw_audio, "filename", None)
+        if isinstance(raw_audio, np.memmap) and raw_filename:
+            ssd_path = pathlib.Path(raw_filename)
+    return cache, song_key, ssd_path, source_paths
+
+
+def advise_charts_dontneed(charts: Sequence[Any]) -> int:
+    """Release Linux page-cache pages for all file-backed arrays in ``charts``.
+
+    Args:
+        charts: Charts whose SSD/raw SSL files can be dropped from page cache.
+
+    Returns:
+        Number of unique file paths for which ``POSIX_FADV_DONTNEED`` succeeded.
+    """
+    seen: set[pathlib.Path] = set()
+    advised = 0
+    for chart in charts:
+        _, _, ssd_path, source_paths = extract_lazy_chart_meta(chart)
+        for path in (ssd_path, *source_paths):
+            if path is None or path in seen:
+                continue
+            seen.add(path)
+            if advise_file_dontneed(path):
+                advised += 1
+    return advised
 
 
 @dataclasses.dataclass
@@ -404,6 +632,7 @@ def make_lazy_song_loader(
             beat_times,
             n_frames=n_frames,
         )
+        advise_file_dontneed(mert_path)
         if mert_cache_dtype == constants.MERT_CACHE_DTYPE_FLOAT16:
             tensor = tensor.astype(np.float16, copy=False)
         if ssd_path is not None:
@@ -429,6 +658,10 @@ def make_lazy_song_loader(
     def _load_prefix(n_beats: int) -> np.ndarray:
         return cache.get_or_load(song_key, _load_full_song)[:n_beats]
 
+    _load_prefix._lazy_cache = cache  # type: ignore[attr-defined]
+    _load_prefix._lazy_song_key = song_key  # type: ignore[attr-defined]
+    _load_prefix._lazy_ssd_path = ssd_path  # type: ignore[attr-defined]
+    _load_prefix._lazy_source_paths = (mert_path,)  # type: ignore[attr-defined]
     return _load_prefix
 
 

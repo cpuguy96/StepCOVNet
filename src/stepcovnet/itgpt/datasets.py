@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import dataclasses
 import hashlib
@@ -20,6 +21,7 @@ from stepcovnet import slot48_eval
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config as ddcl_config
 from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import dataset_cache as ddcl_dataset_cache
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.ddcl import features as ddcl_features
 from stepcovnet.ddcl import slots as ddcl_slots
@@ -479,6 +481,8 @@ def _make_lazy_dual_ssl_loader(
             out_dtype=expected_dtype,
             preserve_primary_layers=preserve_primary_layers,
         )
+        ddcl_dataset_cache.advise_file_dontneed(primary_path)
+        ddcl_dataset_cache.advise_file_dontneed(secondary_path)
         if ssd_path is not None:
             tmp_path: pathlib.Path | None = None
             try:
@@ -502,6 +506,10 @@ def _make_lazy_dual_ssl_loader(
     def _load_prefix(n_beats: int) -> np.ndarray:
         return cache.get_or_load(song_key, _load_full_song)[:n_beats]
 
+    _load_prefix._lazy_cache = cache  # type: ignore[attr-defined]
+    _load_prefix._lazy_song_key = song_key  # type: ignore[attr-defined]
+    _load_prefix._lazy_ssd_path = ssd_path  # type: ignore[attr-defined]
+    _load_prefix._lazy_source_paths = (primary_path, secondary_path)  # type: ignore[attr-defined]
     return _load_prefix
 
 
@@ -925,6 +933,55 @@ def pack_chart_tensors(
     )
 
 
+_SONG_LOOKAHEAD_LIMIT = 4
+
+
+def _is_lazy_chart(chart: ddcl_datasets.DdclChart) -> bool:
+    """Return True when ``chart`` defers ``beat_audio`` loading via a lazy loader."""
+    try:
+        loader = object.__getattribute__(chart, "_beat_audio_loader")
+        raw_audio = object.__getattribute__(chart, "beat_audio")
+    except AttributeError:
+        return False
+    return (
+        loader is not None and isinstance(raw_audio, np.ndarray) and raw_audio.size == 0
+    )
+
+
+def _warm_chart_song(
+    chart: ddcl_datasets.DdclChart,
+    *,
+    protected_keys: frozenset[str] = frozenset(),
+) -> None:
+    """Warm one lazy song's disk cache/mmap pages in a background lookahead thread.
+
+    Args:
+        chart: Representative chart for the song to warm.
+        protected_keys: Cache keys that must remain MRU-protected before loading.
+    """
+    cache, _, ssd_path, source_paths = ddcl_dataset_cache.extract_lazy_chart_meta(chart)
+    if ssd_path is not None and ssd_path.is_file():
+        ddcl_dataset_cache.advise_file_willneed(ssd_path)
+    else:
+        for path in source_paths:
+            ddcl_dataset_cache.advise_file_willneed(path)
+    if cache is not None and protected_keys:
+        cache.prioritize_keys(protected_keys)
+    arr = chart.beat_audio
+    ddcl_dataset_cache.warm_mmap_array(arr)
+
+
+def _is_song_warm(
+    cache: ddcl_dataset_cache.LazyMertBeatCache | None,
+    song_key: str,
+    warmed_keys: set[str],
+) -> bool:
+    """Return True if ``song_key`` is already cached or warmed for the active block."""
+    if cache is not None:
+        return cache.contains(song_key)
+    return song_key in warmed_keys
+
+
 class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
     """Infinite PyTorch iterable dataset sampling padded chart batches per step.
 
@@ -1099,11 +1156,11 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         batch_order = rng.permutation(len(batches))
         return [batches[int(pos)] for pos in batch_order]
 
-    def _iter_song_locality(
+    def _iter_locality_blocks(
         self,
         rng: np.random.Generator,
-    ) -> Iterator[tuple[Any, ...]]:
-        """Yield batches grouped by shuffled song working-set blocks."""
+    ) -> Iterator[list[list[int]]]:
+        """Yield shuffled block batch schedules in exact RNG call order."""
         n_songs = len(self._song_groups)
         block_size = min(self.song_locality_songs, n_songs)
         n_blocks = max(1, (n_songs + block_size - 1) // block_size)
@@ -1113,12 +1170,223 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
                 block_indices = [
                     idx for sid in block_song_ids for idx in self._song_groups[int(sid)]
                 ]
-                for indices in self._build_locality_block_batches(block_indices, rng):
+                yield self._build_locality_block_batches(block_indices, rng)
+
+    def _collect_block_song_reps(
+        self,
+        batches: Sequence[Sequence[int]],
+    ) -> list[
+        tuple[
+            str,
+            ddcl_datasets.DdclChart,
+            ddcl_dataset_cache.LazyMertBeatCache | None,
+            pathlib.Path | None,
+        ]
+    ]:
+        """Return ordered unique ``(song_key, longest_chart, cache, ssd_path)``."""
+        reps: dict[
+            str,
+            tuple[
+                ddcl_datasets.DdclChart,
+                ddcl_dataset_cache.LazyMertBeatCache | None,
+                pathlib.Path | None,
+            ],
+        ] = {}
+        for batch in batches:
+            for idx in batch:
+                ch = self.charts[idx]
+                cache, pk, ssd_path, _ = ddcl_dataset_cache.extract_lazy_chart_meta(ch)
+                prev = reps.get(pk)
+                if prev is None or ch.n_beats > prev[0].n_beats:
+                    reps[pk] = (ch, cache, ssd_path)
+        return [(pk, ch, cache, ssd_path) for pk, (ch, cache, ssd_path) in reps.items()]
+
+    def _schedule_lookahead_songs(
+        self,
+        executor: concurrent.futures.ThreadPoolExecutor,
+        in_flight: dict[str, concurrent.futures.Future[None]],
+        *,
+        curr_remaining_batches: Sequence[Sequence[int]],
+        next_batches: Sequence[Sequence[int]],
+        warmed_block_keys: set[str],
+        warmed_next_keys: set[str],
+        advised_next: set[str],
+        allow_next_block_load: bool,
+    ) -> None:
+        """Queue up to ``_SONG_LOOKAHEAD_LIMIT`` cold songs without thrashing LRU."""
+        for pk in [k for k, fut in in_flight.items() if fut.done()]:
+            in_flight.pop(pk).result()
+
+        curr_reps = self._collect_block_song_reps(curr_remaining_batches)
+        protected_keys = frozenset(pk for pk, _, _, _ in curr_reps)
+
+        for pk, rep_ch, rep_cache, _ in curr_reps:
+            if len(in_flight) >= _SONG_LOOKAHEAD_LIMIT:
+                return
+            if pk in in_flight or _is_song_warm(rep_cache, pk, warmed_block_keys):
+                continue
+            in_flight[pk] = executor.submit(_warm_chart_song, rep_ch)
+            warmed_block_keys.add(pk)
+
+        if len(in_flight) >= _SONG_LOOKAHEAD_LIMIT:
+            return
+
+        next_reps = self._collect_block_song_reps(next_batches)
+        for pk_next, rep_ch_next, rep_cache_next, ssd_path in next_reps:
+            if pk_next in protected_keys:
+                continue
+            if (
+                len(advised_next) < _SONG_LOOKAHEAD_LIMIT
+                and pk_next not in advised_next
+            ):
+                if ssd_path is not None and ssd_path.is_file():
+                    ddcl_dataset_cache.advise_file_willneed(ssd_path)
+                advised_next.add(pk_next)
+            if not allow_next_block_load:
+                continue
+            if rep_cache_next is None and protected_keys:
+                continue
+            if len(in_flight) >= _SONG_LOOKAHEAD_LIMIT:
+                break
+            if pk_next in in_flight or _is_song_warm(
+                rep_cache_next, pk_next, warmed_next_keys
+            ):
+                continue
+            cache_cap = (
+                rep_cache_next.max_songs
+                if rep_cache_next is not None
+                else self.song_locality_songs
+            )
+            queued_next = {k for k in in_flight if k not in protected_keys}
+            already_warmed_next = {
+                k for k in warmed_next_keys if k not in protected_keys
+            }
+            occupied = len(protected_keys) + len(queued_next | already_warmed_next)
+            if occupied >= cache_cap:
+                continue
+            keep_keys = frozenset(protected_keys | queued_next | already_warmed_next)
+            in_flight[pk_next] = executor.submit(
+                _warm_chart_song, rep_ch_next, protected_keys=keep_keys
+            )
+            warmed_next_keys.add(pk_next)
+
+    def _pack_batch_with_overlap(
+        self,
+        indices: Sequence[int],
+        executor: concurrent.futures.ThreadPoolExecutor,
+        in_flight: dict[str, concurrent.futures.Future[None]],
+        warmed_block_keys: set[str],
+        *,
+        on_ready_to_pack: Callable[[], None] | None = None,
+    ) -> tuple[Any, ...]:
+        """Materialize ``indices`` overlapping multi-song cold loads, then pack."""
+        if len(indices) > 1:
+            for idx in indices[1:]:
+                ch = self.charts[idx]
+                ch_cache, pk, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(ch)
+                if pk not in in_flight and not _is_song_warm(
+                    ch_cache, pk, warmed_block_keys
+                ):
+                    in_flight[pk] = executor.submit(_warm_chart_song, ch)
+        first_ch = self.charts[indices[0]]
+        _, first_pk, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(first_ch)
+        first_fut = in_flight.pop(first_pk, None)
+        if first_fut is not None:
+            first_fut.result()
+        else:
+            _ = first_ch.beat_audio
+        warmed_block_keys.add(first_pk)
+        for idx in indices[1:]:
+            _, pk, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(self.charts[idx])
+            fut = in_flight.pop(pk, None)
+            if fut is not None:
+                fut.result()
+            warmed_block_keys.add(pk)
+        if on_ready_to_pack is not None:
+            on_ready_to_pack()
+        if self.batch_size == 1:
+            return self._pack_indices(indices)
+        batch_padded = max(self._padded_lengths[i] for i in indices)
+        return self._pack_indices(indices, padded_beats=batch_padded)
+
+    def _iter_song_locality(
+        self,
+        rng: np.random.Generator,
+    ) -> Iterator[tuple[Any, ...]]:
+        """Yield batches grouped by shuffled song working-set blocks."""
+        block_gen = self._iter_locality_blocks(rng)
+        if not any(_is_lazy_chart(chart) for chart in self.charts):
+            for block_batches in block_gen:
+                for indices in block_batches:
                     if self.batch_size == 1:
                         yield self._pack_indices(indices)
                     else:
                         batch_padded = max(self._padded_lengths[i] for i in indices)
                         yield self._pack_indices(indices, padded_beats=batch_padded)
+            return
+
+        curr_batches = next(block_gen)
+        next_batches = next(block_gen)
+        in_flight: dict[str, concurrent.futures.Future[None]] = {}
+        warmed_block_keys: set[str] = set()
+        warmed_next_keys: set[str] = set()
+        advised_next: set[str] = set()
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="itgpt-song-prefetch",
+        )
+        try:
+            while True:
+                for b_idx, indices in enumerate(curr_batches):
+                    remaining_curr = curr_batches[b_idx:]
+                    after_curr = curr_batches[b_idx + 1 :]
+                    has_after = bool(after_curr)
+
+                    def _schedule_ahead(
+                        _rem: Sequence[Sequence[int]] = remaining_curr,
+                        _next_b: Sequence[Sequence[int]] = next_batches,
+                        _wb: set[str] = warmed_block_keys,
+                        _wn: set[str] = warmed_next_keys,
+                    ) -> None:
+                        self._schedule_lookahead_songs(
+                            executor,
+                            in_flight,
+                            curr_remaining_batches=_rem,
+                            next_batches=_next_b,
+                            warmed_block_keys=_wb,
+                            warmed_next_keys=_wn,
+                            advised_next=advised_next,
+                            allow_next_block_load=True,
+                        )
+
+                    packed = self._pack_batch_with_overlap(
+                        indices,
+                        executor,
+                        in_flight,
+                        warmed_block_keys,
+                        on_ready_to_pack=_schedule_ahead if has_after else None,
+                    )
+                    if not has_after:
+                        self._schedule_lookahead_songs(
+                            executor,
+                            in_flight,
+                            curr_remaining_batches=(),
+                            next_batches=next_batches,
+                            warmed_block_keys=warmed_block_keys,
+                            warmed_next_keys=warmed_next_keys,
+                            advised_next=advised_next,
+                            allow_next_block_load=True,
+                        )
+                    yield packed
+                curr_batches = next_batches
+                next_batches = next(block_gen)
+                warmed_block_keys = warmed_next_keys
+                warmed_next_keys = set()
+                advised_next.clear()
+        finally:
+            for fut in in_flight.values():
+                fut.cancel()
+            executor.shutdown(wait=True, cancel_futures=True)
 
     def __iter__(self) -> Iterator[tuple[Any, ...]]:
         """Yield packed chart batches indefinitely.

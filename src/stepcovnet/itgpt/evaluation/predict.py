@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import inspect
 import typing
 
@@ -10,6 +11,7 @@ import torch
 from torch import nn
 
 from stepcovnet import runtime
+from stepcovnet.ddcl import dataset_cache as ddcl_dataset_cache
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import arch_families, beat_hmm, constants, datasets, losses
 from stepcovnet.itgpt.evaluation import types
@@ -213,6 +215,60 @@ def forward_aux_with_self_cond(
     else:
         final_logits = logits_curr
     return final_logits, aux
+
+
+def _warm_eval_charts(
+    charts: typing.Sequence[ddcl_datasets.DdclChart],
+    *,
+    protected_keys: frozenset[str] = frozenset(),
+) -> None:
+    """Warm upcoming validation song charts in a background lookahead thread."""
+    for chart in charts:
+        cache, _, ssd_path, source_paths = ddcl_dataset_cache.extract_lazy_chart_meta(
+            chart
+        )
+        if ssd_path is not None and ssd_path.is_file():
+            ddcl_dataset_cache.advise_file_willneed(ssd_path)
+        else:
+            for path in source_paths:
+                ddcl_dataset_cache.advise_file_willneed(path)
+        if cache is not None and protected_keys:
+            cache.prioritize_keys(protected_keys)
+        arr = chart.beat_audio
+        ddcl_dataset_cache.warm_mmap_array(arr)
+
+
+def _select_eval_prefetch_charts(
+    charts: typing.Sequence[ddcl_datasets.DdclChart],
+    curr_indices: typing.Sequence[int],
+    next_indices: typing.Sequence[int],
+) -> tuple[frozenset[str], list[ddcl_datasets.DdclChart]]:
+    """Select next-block representative charts safe to warm without LRU eviction."""
+    curr_keys: set[str] = set()
+    for idx in curr_indices:
+        _, pk, _, _ = ddcl_dataset_cache.extract_lazy_chart_meta(charts[idx])
+        curr_keys.add(pk)
+    next_reps: dict[
+        str, tuple[ddcl_datasets.DdclChart, ddcl_dataset_cache.LazyMertBeatCache | None]
+    ] = {}
+    for idx in next_indices:
+        ch = charts[idx]
+        ch_cache, pk, ssd_path, _ = ddcl_dataset_cache.extract_lazy_chart_meta(ch)
+        if ssd_path is not None and ssd_path.is_file():
+            ddcl_dataset_cache.advise_file_willneed(ssd_path)
+        if pk in curr_keys:
+            continue
+        prev = next_reps.get(pk)
+        if prev is None or ch.n_beats > prev[0].n_beats:
+            next_reps[pk] = (ch, ch_cache)
+    to_warm: list[ddcl_datasets.DdclChart] = []
+    for ch, ch_cache in next_reps.values():
+        if ch_cache is None:
+            continue
+        if len(curr_keys) + len(to_warm) >= min(ch_cache.max_songs, len(curr_keys) + 4):
+            break
+        to_warm.append(ch)
+    return frozenset(curr_keys), to_warm
 
 
 def _is_lazy_chart(chart: ddcl_datasets.DdclChart) -> bool:
@@ -880,9 +936,38 @@ def predict_charts_slots_and_holds(
 
     was_training = model.training
     model.eval()
+    has_lazy_blocks = (
+        len(index_blocks) > 1
+        and target_device.type != "xla"
+        and any(_is_lazy_chart(chart) for chart in charts)
+    )
+    eval_executor: concurrent.futures.ThreadPoolExecutor | None = (
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="itgpt-eval-prefetch",
+        )
+        if has_lazy_blocks
+        else None
+    )
+    pending_prefetch: concurrent.futures.Future[None] | None = None
     try:
         with torch.no_grad():
-            for block_chart_indices in index_blocks:
+            for block_idx, block_chart_indices in enumerate(index_blocks):
+                if pending_prefetch is not None:
+                    pending_prefetch.result()
+                    pending_prefetch = None
+                if eval_executor is not None and block_idx + 1 < len(index_blocks):
+                    protected_keys, next_warm_charts = _select_eval_prefetch_charts(
+                        charts,
+                        block_chart_indices,
+                        index_blocks[block_idx + 1],
+                    )
+                    if next_warm_charts:
+                        pending_prefetch = eval_executor.submit(
+                            _warm_eval_charts,
+                            next_warm_charts,
+                            protected_keys=protected_keys,
+                        )
                 buckets: dict[tuple[int, bool], list[int]] = {}
                 for idx in block_chart_indices:
                     chart = charts[idx]
@@ -1035,7 +1120,15 @@ def predict_charts_slots_and_holds(
                                 trans_np,
                                 subslot_np,
                             )
+                if target_device.type != "xla":
+                    ddcl_dataset_cache.advise_charts_dontneed(
+                        [charts[i] for i in block_chart_indices]
+                    )
     finally:
+        if pending_prefetch is not None:
+            pending_prefetch.cancel()
+        if eval_executor is not None:
+            eval_executor.shutdown(wait=True, cancel_futures=True)
         if was_training:
             model.train()
 

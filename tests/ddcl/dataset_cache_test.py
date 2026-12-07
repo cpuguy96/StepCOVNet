@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import os
+import pathlib
+import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -20,8 +26,12 @@ class DatasetCacheModuleTest(unittest.TestCase):
         a = cache.get_or_load("s1", lambda: np.ones((2, 4, 8), dtype=np.float32))
         self.assertEqual(a.shape, (2, 4, 8))
         cache.get_or_load("s2", lambda: np.ones((2, 4, 8), dtype=np.float32))
+        cache.prioritize_keys(["s1"])
         cache.get_or_load("s3", lambda: np.ones((2, 4, 8), dtype=np.float32))
         self.assertEqual(cache.cached_song_count, 2)
+        self.assertTrue(cache.contains("s1"))
+        self.assertFalse(cache.contains("s2"))
+        self.assertTrue(cache.contains("s3"))
 
         tr = np.arange(24, dtype=np.float32).reshape(3, 2, 4)
         self.assertEqual(dataset_cache.slice_or_pad_transient(tr, 5).shape, (5, 2, 4))
@@ -30,3 +40,67 @@ class DatasetCacheModuleTest(unittest.TestCase):
             dataset_cache.effective_lazy_cache_size(128, has_ssd_cache=False), 128
         )
         self.assertGreater(constants.N_SLOTS, 0)
+
+    def test_lazy_cache_single_flight_and_posix_fadvise(self) -> None:
+        cache = dataset_cache.LazyMertBeatCache(max_songs=1)
+        load_calls = 0
+        barrier = threading.Barrier(4)
+        results: list[np.ndarray] = []
+
+        def _slow_loader() -> np.ndarray:
+            nonlocal load_calls
+            load_calls += 1
+            time.sleep(0.02)
+            return np.full((2, 4, 4), 7.0, dtype=np.float16)
+
+        def _worker() -> None:
+            barrier.wait()
+            results.append(cache.get_or_load("shared_song", _slow_loader))
+
+        threads = [threading.Thread(target=_worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5.0)
+        self.assertEqual(load_calls, 1)
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(r is results[0] for r in results))
+
+        # A failing loader must release waiters so a subsequent load succeeds.
+        def _boom() -> np.ndarray:
+            raise RuntimeError("boom")
+
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            cache.get_or_load("fail_song", _boom)
+        ok_arr = cache.get_or_load(
+            "fail_song", lambda: np.ones((2, 4, 4), dtype=np.float16)
+        )
+        self.assertEqual(ok_arr.shape, (2, 4, 4))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = pathlib.Path(tmpdir) / "s1.npy"
+            p2 = pathlib.Path(tmpdir) / "s2.npy"
+            np.save(p1, np.ones((4, 8, 16), dtype=np.float16))
+            np.save(p2, np.ones((4, 8, 16), dtype=np.float16))
+            mmap_cache = dataset_cache.LazyMertBeatCache(max_songs=1)
+            fadvise_calls: list[int] = []
+            real_fadvise = getattr(os, "posix_fadvise", None)
+            if real_fadvise is not None:
+
+                def _spy_fadvise(
+                    fd: int, offset: int, length: int, advice: int
+                ) -> None:
+                    fadvise_calls.append(advice)
+                    real_fadvise(fd, offset, length, advice)
+
+                with mock.patch("os.posix_fadvise", side_effect=_spy_fadvise):
+                    m1 = mmap_cache.get_or_load(
+                        "s1", lambda: np.load(p1, mmap_mode="r")
+                    )
+                    dataset_cache.warm_mmap_array(m1)
+                    self.assertIn(os.POSIX_FADV_WILLNEED, fadvise_calls)
+                    mmap_cache.get_or_load("s2", lambda: np.load(p2, mmap_mode="r"))
+                    self.assertIn(os.POSIX_FADV_DONTNEED, fadvise_calls)
+            self.assertFalse(
+                dataset_cache.advise_file_dontneed(pathlib.Path(tmpdir) / "missing.npy")
+            )

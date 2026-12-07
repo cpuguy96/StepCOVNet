@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -10,6 +12,7 @@ import torch
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import dataset_cache as ddcl_dataset_cache
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import config, constants, datasets
 
@@ -461,6 +464,177 @@ class ItgptDatasetsTest(unittest.TestCase):
         for _ in range(len(val_charts)):
             next(val_it)
         self.assertEqual(val_loads, {f"pack/song_{i}": 1 for i in range(4)})
+
+    def test_song_locality_async_lookahead_seed_parity_and_overlap_benchmark(
+        self,
+    ) -> None:
+        n_songs = 16
+        delay_s = 0.015
+        gpu_step_s = 0.015
+        cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=6)
+        load_counts: dict[str, int] = {}
+        eager_charts: list[ddcl_datasets.DdclChart] = []
+        lazy_charts: list[ddcl_datasets.DdclChart] = []
+
+        for s_idx in range(n_songs):
+            song_key = f"pack/async_song_{s_idx}"
+            nb = 48 if s_idx % 2 == 0 else 72
+            slots = np.zeros((nb, constants.N_SLOTS), dtype=np.float32)
+            slots[0, s_idx % constants.N_SLOTS] = 1.0
+            stream = np.zeros((nb, ddcl_constants.STREAM_DIM), dtype=np.float32)
+            stream[:, 1] = 125.0 + s_idx
+            song_arr = np.full((nb, 24, 8), float(s_idx + 1), dtype=np.float16)
+
+            def _make_loader(
+                _sk: str = song_key,
+                _nb: int = nb,
+                _arr: np.ndarray = song_arr,
+            ):
+                def _load_full() -> np.ndarray:
+                    load_counts[_sk] = load_counts.get(_sk, 0) + 1
+                    time.sleep(delay_s)
+                    return _arr
+
+                def _resolve() -> np.ndarray:
+                    return cache.get_or_load(_sk, _load_full)[:_nb]
+
+                _resolve._lazy_cache = cache  # type: ignore[attr-defined]
+                _resolve._lazy_song_key = _sk  # type: ignore[attr-defined]
+                return _resolve
+
+            eager_charts.append(
+                ddcl_datasets.DdclChart(
+                    song_key=song_key,
+                    difficulty="hard",
+                    meter=8 + (s_idx % 4),
+                    beat_audio=song_arr,
+                    stream=stream,
+                    slots=slots,
+                    memlen=0,
+                )
+            )
+            lazy_charts.append(
+                ddcl_datasets.DdclChart(
+                    song_key=song_key,
+                    difficulty="hard",
+                    meter=8 + (s_idx % 4),
+                    beat_audio=np.empty(0, dtype=np.float16),
+                    stream=stream,
+                    slots=slots,
+                    memlen=0,
+                    _beat_audio_loader=_make_loader(),
+                )
+            )
+
+        # 1. Bit-exact seed/batch parity against non-prefetched eager iteration.
+        for bs in (1, 2):
+            eager_it = iter(
+                datasets.build_dataloader(
+                    eager_charts,
+                    max_beats=128,
+                    seed=99,
+                    batch_size=bs,
+                    song_locality_songs=4,
+                )
+            )
+            lazy_it = iter(
+                datasets.build_dataloader(
+                    lazy_charts,
+                    max_beats=128,
+                    seed=99,
+                    batch_size=bs,
+                    song_locality_songs=4,
+                )
+            )
+            n_steps = n_songs // bs
+            for _ in range(n_steps):
+                e_in, e_slots, e_mask = next(eager_it)
+                l_in, l_slots, l_mask = next(lazy_it)
+                self.assertEqual(set(e_in.keys()), set(l_in.keys()))
+                for key in e_in:
+                    self.assertTrue(torch.equal(e_in[key], l_in[key]), key)
+                self.assertTrue(torch.equal(e_slots, l_slots))
+                self.assertTrue(torch.equal(e_mask, l_mask))
+                self.assertLessEqual(cache.cached_song_count, cache.max_songs)
+            if hasattr(lazy_it, "_dataset_fetcher"):
+                lazy_it._dataset_fetcher.dataset_iter.close()  # type: ignore[attr-defined]
+            del lazy_it, eager_it
+
+        # 2. Simulated 15ms/song disk delay vs 15ms/step compute overlap benchmark.
+        load_counts.clear()
+        fresh_cache = ddcl_dataset_cache.LazyMertBeatCache(max_songs=6)
+        bench_charts: list[ddcl_datasets.DdclChart] = []
+        for s_idx in range(n_songs):
+            sk = f"pack/bench_song_{s_idx}"
+            nb = 48
+            slots = np.zeros((nb, constants.N_SLOTS), dtype=np.float32)
+            stream = np.zeros((nb, ddcl_constants.STREAM_DIM), dtype=np.float32)
+            stream[:, 1] = 130.0
+            arr = np.full((nb, 24, 8), float(s_idx + 1), dtype=np.float16)
+
+            def _bench_loader(_sk: str = sk, _nb: int = nb, _arr: np.ndarray = arr):
+                def _load_full() -> np.ndarray:
+                    load_counts[_sk] = load_counts.get(_sk, 0) + 1
+                    time.sleep(delay_s)
+                    return _arr
+
+                def _resolve() -> np.ndarray:
+                    return fresh_cache.get_or_load(_sk, _load_full)[:_nb]
+
+                _resolve._lazy_cache = fresh_cache  # type: ignore[attr-defined]
+                _resolve._lazy_song_key = _sk  # type: ignore[attr-defined]
+                return _resolve
+
+            bench_charts.append(
+                ddcl_datasets.DdclChart(
+                    song_key=sk,
+                    difficulty="hard",
+                    meter=9,
+                    beat_audio=np.empty(0, dtype=np.float16),
+                    stream=stream,
+                    slots=slots,
+                    memlen=0,
+                    _beat_audio_loader=_bench_loader(),
+                )
+            )
+
+        # Measure synchronous baseline (no async lookahead).
+        t_sync0 = time.perf_counter()
+        for _ in range(n_songs):
+            time.sleep(delay_s)
+            time.sleep(gpu_step_s)
+        sync_elapsed = time.perf_counter() - t_sync0
+
+        bench_loader = datasets.build_dataloader(
+            bench_charts,
+            max_beats=128,
+            seed=7,
+            batch_size=1,
+            song_locality_songs=4,
+        )
+        bench_it = iter(bench_loader)
+        t_async0 = time.perf_counter()
+        for step_i in range(n_songs):
+            _ = next(bench_it)
+            if step_i < n_songs - 1:
+                self.assertTrue(
+                    all(cnt == 1 for cnt in load_counts.values()), load_counts
+                )
+            time.sleep(gpu_step_s)
+        async_elapsed = time.perf_counter() - t_async0
+        bench_it._dataset_fetcher.dataset_iter.close()  # type: ignore[attr-defined]
+        del bench_it
+
+        self.assertEqual(len(load_counts), n_songs)
+        self.assertTrue(all(1 <= cnt <= 2 for cnt in load_counts.values()), load_counts)
+        self.assertLessEqual(sum(load_counts.values()), n_songs + 4)
+        self.assertLess(async_elapsed, sync_elapsed * 0.6)
+        self.assertFalse(
+            any(
+                t.name.startswith("itgpt-song-prefetch") and t.is_alive()
+                for t in threading.enumerate()
+            )
+        )
 
 
 if __name__ == "__main__":
