@@ -1,0 +1,506 @@
+from __future__ import annotations
+
+import json
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+import torch
+
+from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import datasets as ddcl_datasets
+from stepcovnet.itgpt import (
+    arch_families,
+    config,
+    constants,
+    datasets,
+    evaluation,
+    models,
+    teacher_cache,
+    teacher_cache_io,
+    trainers,
+)
+
+
+def _make_chart(
+    song_key: str,
+    difficulty: str,
+    meter: int,
+    n_beats: int,
+    *,
+    n_frames: int = constants.CNN_FRAMES_OUT,
+    feature_dim: int = 8,
+    seed: int = 0,
+) -> ddcl_datasets.DdclChart:
+    rng = np.random.default_rng(seed)
+    beat_audio = rng.standard_normal((n_beats, n_frames, feature_dim)).astype(
+        np.float16
+    )
+    stream = np.zeros((n_beats, ddcl_constants.STREAM_DIM), dtype=np.float32)
+    stream[:, 0] = float(meter)
+    stream[:, 1] = 140.0
+    slots = np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+    slots[::2, 0] = 1.0
+    slots[1::3, 12] = 1.0
+    return ddcl_datasets.DdclChart(
+        song_key=song_key,
+        difficulty=difficulty,
+        meter=meter,
+        beat_audio=beat_audio,
+        stream=stream,
+        slots=slots,
+        memlen=0,
+    )
+
+
+def _write_cfg(
+    path: pathlib.Path,
+    tmp: pathlib.Path,
+    *,
+    n_frames_per_beat: int,
+    mert_cache_suffix: str = ".mert.npy",
+    secondary_mert_cache_suffix: str = "",
+    transient_cache_suffix: str = "",
+) -> pathlib.Path:
+    exp_cfg = config.ItgptExperimentConfig(
+        dataset=config.ItgptDatasetConfig(
+            training_index_path=str(tmp / "idx.json"),
+            data_root=str(tmp),
+            max_beats=128,
+            audio_feature_type="mert",
+            n_frames_per_beat=n_frames_per_beat,
+            mert_cache_suffix=mert_cache_suffix,
+            secondary_mert_cache_suffix=secondary_mert_cache_suffix,
+            transient_cache_suffix=transient_cache_suffix,
+            mert_cache_dtype="float16",
+        ),
+        model=config.ItgptModelConfig(
+            d_model=16,
+            n_heads=4,
+            n_enc_layers=1,
+            cnn_hidden=4,
+        ),
+        run=config.ItgptRunConfig(
+            epoch=1,
+            steps_per_epoch=1,
+            model_output_dir=str(tmp / "out"),
+        ),
+    )
+    path.write_text(json.dumps(exp_cfg.as_dict()), encoding="utf-8")
+    return path
+
+
+class HeterogeneousTeacherCacheTest(unittest.TestCase):
+    def test_heterogeneous_multi_group_24f_and_48f_parity_and_cli(self) -> None:
+        torch.manual_seed(7)
+        charts_mert24 = [
+            _make_chart("pack/a", "Easy", 5, 12, n_frames=24, feature_dim=8, seed=1),
+            _make_chart("pack/b", "Hard", 10, 16, n_frames=24, feature_dim=8, seed=2),
+        ]
+        # Permuted order + lowercase difficulty to test canonical alignment.
+        charts_muq24 = [
+            _make_chart("pack/b", "hard", 10, 16, n_frames=24, feature_dim=12, seed=3),
+            _make_chart("pack/a", "easy", 5, 12, n_frames=24, feature_dim=12, seed=4),
+        ]
+        charts_dual48 = [
+            _make_chart("pack/b", "Hard", 10, 16, n_frames=48, feature_dim=16, seed=5),
+            _make_chart("pack/a", "Easy", 5, 12, n_frames=48, feature_dim=16, seed=6),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            cfg_a = _write_cfg(tmp / "cfg_mert24.json", tmp, n_frames_per_beat=24)
+            cfg_b = _write_cfg(
+                tmp / "cfg_muq24.json",
+                tmp,
+                n_frames_per_beat=24,
+                mert_cache_suffix=".muq.npy",
+            )
+            cfg_c = _write_cfg(
+                tmp / "cfg_dual48.json",
+                tmp,
+                n_frames_per_beat=48,
+                secondary_mert_cache_suffix=".muq.npy",
+            )
+
+            m_a = models.build_itgpt_placement_model(
+                d_model=16,
+                n_heads=4,
+                n_enc_layers=1,
+                cnn_hidden=4,
+                dropout_rate=0.0,
+                max_beats=128,
+                audio_feature_type="mert",
+                n_frames_per_beat=24,
+                feature_dim=8,
+            )
+            ckpt_a = tmp / "mert24.pt"
+            trainers.save_checkpoint(m_a, ckpt_a)
+
+            m_b = arch_families.Stage1SubBeatUNetBiGRU(
+                d_sub24=16,
+                d_sub6=16,
+                d_beat=16,
+                gru_layers=1,
+                cnn_hidden=4,
+                dropout_rate=0.0,
+                cond_dim=8,
+                feature_dim=12,
+            )
+            ckpt_b = tmp / "muq24_unet.pt"
+            torch.save(
+                {"model_config": m_b.model_config(), "state_dict": m_b.state_dict()},
+                ckpt_b,
+            )
+
+            m_c = arch_families.build_arch_model(
+                arch_families.ARCH_CONFORMER,
+                d_model=16,
+                n_heads=4,
+                n_layers=1,
+                cnn_hidden=4,
+                dropout_rate=0.0,
+                audio_feature_type="mert",
+                n_frames_per_beat=48,
+                feature_dim=16,
+            )
+            ckpt_c = tmp / "dual48.pt"
+            torch.save(
+                {"model_config": m_c.model_config(), "state_dict": m_c.state_dict()},
+                ckpt_c,
+            )
+
+            manifest_path = tmp / "groups.json"
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "groups": [
+                            {
+                                "name": "mert24",
+                                "config": str(cfg_a),
+                                "checkpoints": [str(ckpt_a)],
+                                "weight": 0.25,
+                            },
+                            {
+                                "name": "muq24",
+                                "config": str(cfg_b),
+                                "checkpoints": [str(ckpt_b)],
+                                "weight": 0.35,
+                            },
+                            {
+                                "name": "dual48",
+                                "config": str(cfg_c),
+                                "checkpoints": [str(ckpt_c)],
+                                "weight": 0.40,
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            def _fake_load(ds_cfg: config.ItgptDatasetConfig, _split: str):
+                if ds_cfg.n_frames_per_beat == 48:
+                    return charts_dual48
+                if ds_cfg.mert_cache_suffix == ".muq.npy":
+                    return charts_muq24
+                return charts_mert24
+
+            out_npz = tmp / "kdv6_probs.npz"
+            summary_path = tmp / "kdv6_summary.json"
+            with mock.patch.object(
+                datasets, "load_split_charts", side_effect=_fake_load
+            ):
+                report = teacher_cache.run_cache_teacher_probs(
+                    groups_json=manifest_path,
+                    output_path=out_npz,
+                    split="train",
+                    blend_mode="probs",
+                    batch_size=2,
+                    device="cpu",
+                    precision="fp32",
+                    summary_json=str(summary_path),
+                )
+
+            self.assertEqual(report["mode"], "multi_group")
+            self.assertEqual(report["matched_charts"], 2)
+            self.assertEqual(report["total_beats"], 28)
+            self.assertEqual(len(report["groups"]), 3)  # type: ignore[arg-type]
+
+            # Check manual reference probabilities match saved bundle.
+            p_a, _, _ = evaluation.predict_charts_slots_and_holds(
+                m_a, charts_mert24, max_beats=128, device=torch.device("cpu")
+            )
+            p_b_raw, _, _ = evaluation.predict_charts_slots_and_holds(
+                m_b, charts_muq24, max_beats=128, device=torch.device("cpu")
+            )
+            p_c_raw, _, _ = evaluation.predict_charts_slots_and_holds(
+                m_c, charts_dual48, max_beats=128, device=torch.device("cpu")
+            )
+            p_b = [p_b_raw[1], p_b_raw[0]]
+            p_c = [p_c_raw[1], p_c_raw[0]]
+            expected = teacher_cache.blend_per_chart_probs(
+                [p_a, p_b, p_c], [0.25, 0.35, 0.40], blend_mode="probs"
+            )
+            bundle = trainers.load_teacher_probs_bundle(out_npz)
+            aligned, matched = trainers.align_teacher_probs_to_charts(
+                charts_mert24, bundle
+            )
+            self.assertEqual(matched, 2)
+            for got, exp in zip(aligned, expected, strict=True):
+                assert got is not None
+                np.testing.assert_allclose(got.astype(np.float32), exp, atol=1e-3)
+
+            # Verify repeatable --group CLI (:: syntax and JSON syntax) in logits mode.
+            cli_out = tmp / "cli_groups.npz"
+            argv = [
+                "--group",
+                f"{cfg_a}::{ckpt_a}::0.25",
+                "--group",
+                json.dumps(
+                    {"config": str(cfg_b), "checkpoints": [str(ckpt_b)], "weight": 0.35}
+                ),
+                "--group",
+                f"{cfg_c}::{ckpt_c}::0.40",
+                "--blend_mode",
+                "logits",
+                "--device",
+                "cpu",
+                "--precision",
+                "fp32",
+                "--output",
+                str(cli_out),
+            ]
+            with mock.patch.object(
+                datasets, "load_split_charts", side_effect=_fake_load
+            ):
+                rc = teacher_cache.main(argv)
+            self.assertEqual(rc, 0)
+            self.assertTrue(cli_out.is_file())
+
+    def test_multi_group_parity_errors(self) -> None:
+        c0 = [_make_chart("pack/a", "Easy", 5, 10, seed=1)]
+        c_missing = [_make_chart("pack/b", "Easy", 5, 10, seed=2)]
+        c_beats = [_make_chart("pack/a", "Easy", 5, 12, seed=3)]
+        c_dup = [
+            _make_chart("pack/a", "Easy", 5, 10, seed=1),
+            _make_chart("pack/a", "easy", 5, 10, seed=2),
+        ]
+
+        with self.assertRaises(ValueError):
+            teacher_cache_io.align_charts_and_predictions(
+                c0, c_missing, (), group_label="group[1]"
+            )
+        with self.assertRaises(ValueError):
+            teacher_cache_io.align_charts_and_predictions(
+                c0, c_beats, (), group_label="group[1]"
+            )
+        with self.assertRaises(ValueError):
+            teacher_cache_io.build_reference_chart_index(c_dup, label="dup")
+
+    def test_input_bundles_blend_zero_forward_passes_and_parity(self) -> None:
+        charts = [
+            _make_chart("pack/a", "Easy", 6, 12, seed=10),
+            _make_chart("pack/b", "Hard", 11, 18, seed=11),
+        ]
+        charts_perm = [charts[1], charts[0]]
+
+        p1 = [
+            np.full((12, constants.N_SLOTS), 0.2, dtype=np.float32),
+            np.full((18, constants.N_SLOTS), 0.8, dtype=np.float32),
+        ]
+        p2_perm = [
+            np.full((18, constants.N_SLOTS), 0.4, dtype=np.float32),
+            np.full((12, constants.N_SLOTS), 0.6, dtype=np.float32),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            cfg_path = _write_cfg(
+                tmp / "cfg.json",
+                tmp,
+                n_frames_per_beat=48,
+                secondary_mert_cache_suffix=".muq.npy",
+                transient_cache_suffix=".spectral48.npy",
+            )
+            b1 = evaluation.save_val_probs_npz(tmp / "b1.npz", charts, p1)
+            b2 = evaluation.save_val_probs_npz(tmp / "b2.npz", charts_perm, p2_perm)
+            out_npz = tmp / "blended.npz"
+
+            seen_ds_cfgs: list[config.ItgptDatasetConfig] = []
+
+            def _fake_load(ds_cfg: config.ItgptDatasetConfig, _split: str):
+                seen_ds_cfgs.append(ds_cfg)
+                return charts
+
+            with (
+                mock.patch.object(
+                    datasets, "load_split_charts", side_effect=_fake_load
+                ),
+                mock.patch.object(
+                    teacher_cache,
+                    "load_stage1_model",
+                    side_effect=AssertionError("Must not load models in bundle mode"),
+                ),
+                mock.patch.object(
+                    evaluation,
+                    "predict_charts_slots_and_holds",
+                    side_effect=AssertionError("Must not run forward passes"),
+                ),
+            ):
+                report = teacher_cache.run_cache_teacher_probs(
+                    input_bundles=[b1, b2],
+                    weights=[0.25, 0.75],
+                    config_path=cfg_path,
+                    blend_mode="probs",
+                    output_path=out_npz,
+                )
+
+            self.assertEqual(report["mode"], "input_bundles")
+            self.assertEqual(report["n_forward_passes"], 0)
+            self.assertEqual(report["matched_charts"], 2)
+            # Verify metadata-only fast path cleared heavy sidecar loading.
+            self.assertEqual(seen_ds_cfgs[0].secondary_mert_cache_suffix, "")
+            self.assertEqual(seen_ds_cfgs[0].transient_cache_suffix, "")
+            self.assertGreaterEqual(seen_ds_cfgs[0].lazy_mert_cache_size, 1)
+
+            bundle = trainers.load_teacher_probs_bundle(out_npz)
+            aligned, matched = trainers.align_teacher_probs_to_charts(charts, bundle)
+            self.assertEqual(matched, 2)
+            assert aligned[0] is not None and aligned[1] is not None
+            np.testing.assert_allclose(aligned[0], 0.5, atol=1e-3)
+            np.testing.assert_allclose(aligned[1], 0.5, atol=1e-3)
+
+            # Without --config, reconstruct targets from bundle[0] and blend in logits.
+            out_nocfg = tmp / "blended_nocfg.npz"
+            with mock.patch.object(
+                teacher_cache,
+                "load_stage1_model",
+                side_effect=AssertionError("Must not load models"),
+            ):
+                report_nocfg = teacher_cache.run_cache_teacher_probs(
+                    input_bundles=[b1, b2],
+                    weights=[0.5, 0.5],
+                    blend_mode="logits",
+                    output_path=out_nocfg,
+                )
+            self.assertEqual(report_nocfg["matched_charts"], 2)
+
+            # Parity failure when bundle has mismatched n_beats.
+            bad_charts = [_make_chart("pack/a", "Easy", 6, 14, seed=10), charts[1]]
+            b_bad = evaluation.save_val_probs_npz(
+                tmp / "bad.npz",
+                bad_charts,
+                [
+                    np.full((14, constants.N_SLOTS), 0.2, dtype=np.float32),
+                    p1[1],
+                ],
+            )
+            with self.assertRaises(ValueError):
+                teacher_cache.run_cache_teacher_probs(
+                    input_bundles=[b1, b_bad],
+                    output_path=tmp / "fail.npz",
+                )
+
+    def test_train_only_active_slot_calibration_preserves_inactive_slots(self) -> None:
+        charts = [_make_chart("pack/cal", "Hard", 10, 20, seed=99)]
+        rng = np.random.default_rng(123)
+        slots = charts[0].slots
+        raw_p = np.zeros_like(slots, dtype=np.float32)
+        # Inactive slots strictly <= 1e-4 (mix of 0.0, 1e-5, 1e-4).
+        raw_p[:] = rng.choice(
+            np.array([0.0, 1e-5, 1e-4], dtype=np.float32), size=raw_p.shape
+        )
+        # Positive slots with precision-skewed probs (some in [0.38, 0.49], some > 0.6).
+        pos_mask = slots >= 0.5
+        raw_p[pos_mask] = rng.uniform(0.38, 0.85, size=int(np.count_nonzero(pos_mask)))
+        # Active negatives in (1e-4, 0.32].
+        act_neg = (~pos_mask) & (rng.random(slots.shape) < 0.25)
+        raw_p[act_neg] = rng.uniform(0.01, 0.32, size=int(np.count_nonzero(act_neg)))
+
+        cal = teacher_cache.calibrate_active_slots_probs([raw_p], charts)
+        self.assertEqual(cal.inactive_slot_max_abs_diff, 0.0)
+        self.assertGreater(cal.logit_bias, 0.0)
+        self.assertGreater(cal.uncalibrated_precision, cal.uncalibrated_recall)
+        self.assertLess(abs(cal.calibrated_precision - cal.calibrated_recall), 0.02)
+        self.assertGreaterEqual(cal.calibrated_f1, cal.uncalibrated_f1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            b_in = evaluation.save_val_probs_npz(tmp / "raw.npz", charts, [raw_p])
+            out_cal = tmp / "cal.npz"
+            summary_path = tmp / "summary.json"
+            report = teacher_cache.run_cache_teacher_probs(
+                input_bundles=[b_in],
+                output_path=out_cal,
+                split="train",
+                calibrate_active_slots=True,
+                summary_json=str(summary_path),
+            )
+            self.assertEqual(report["calibration_split"], "train_only")
+            self.assertEqual(report["inactive_slot_max_abs_diff"], 0.0)
+            self.assertIn("calibration_logit_bias_active_p_gt_1e4", report)
+            self.assertIn("n_inactive_slots", report)
+            self.assertLess(
+                abs(
+                    float(report["slot_precision_at_05"])  # type: ignore[arg-type]
+                    - float(report["slot_recall_at_05"])  # type: ignore[arg-type]
+                ),
+                0.02,
+            )
+
+            # Train-only guard: val split must fail loudly.
+            with self.assertRaises(ValueError):
+                teacher_cache.run_cache_teacher_probs(
+                    input_bundles=[b_in],
+                    output_path=tmp / "val_cal.npz",
+                    split="val",
+                    calibrate_active_slots=True,
+                )
+
+    def test_cli_validation_and_group_parsing_errors(self) -> None:
+        with self.assertRaises(ValueError):
+            teacher_cache.parse_group_spec("")
+        with self.assertRaises(ValueError):
+            teacher_cache.parse_group_spec("only_config")
+        with self.assertRaises(ValueError):
+            teacher_cache.parse_group_spec("cfg.json::a.pt::not_a_float")
+        with self.assertRaises(ValueError):
+            teacher_cache.parse_group_spec("cfg.json::a.pt::-0.5")
+        with self.assertRaises(ValueError):
+            teacher_cache.parse_group_spec("{bad json")
+        with self.assertRaises(ValueError):
+            teacher_cache.parse_group_spec("[]")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            with self.assertRaises(FileNotFoundError):
+                teacher_cache.load_groups_manifest(tmp / "missing.json")
+            with self.assertRaises(ValueError):
+                teacher_cache.run_cache_teacher_probs(output_path=tmp / "x.npz")
+            with self.assertRaises(ValueError):
+                teacher_cache.run_cache_teacher_probs(
+                    config_path="a.json",
+                    checkpoints=["a.pt"],
+                    groups=["b.json::b.pt"],
+                    output_path=tmp / "x.npz",
+                )
+            with self.assertRaises(ValueError):
+                teacher_cache.run_cache_teacher_probs(
+                    config_path="a.json",
+                    groups=["b.json::b.pt"],
+                    output_path=tmp / "x.npz",
+                )
+            with self.assertRaises(ValueError):
+                teacher_cache.run_cache_teacher_probs(
+                    checkpoints=["a.pt"],
+                    output_path=tmp / "x.npz",
+                )
+            with self.assertRaises(ValueError):
+                teacher_cache.calibrate_active_slots_probs(
+                    [np.zeros((2, 48), dtype=np.float32)],
+                    [_make_chart("s", "Easy", 5, 2)],
+                    active_threshold=0.5,
+                )

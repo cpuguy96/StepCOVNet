@@ -1,4 +1,4 @@
-"""Cache blended Stage-1 multi-family teacher slot probabilities for KD."""
+"""Cache blended Stage-1 multi-family and multi-group teacher slot probabilities."""
 
 from __future__ import annotations
 
@@ -17,18 +17,41 @@ from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.itgpt import arch_families, config, datasets, evaluation, trainers
+from stepcovnet.itgpt import (
+    arch_families,
+    config,
+    datasets,
+    evaluation,
+    teacher_cache_blend,
+    teacher_cache_io,
+    trainers,
+)
 
-VALID_BLEND_MODES = ("probs", "logits")
-_LOGIT_EPS = 1e-5
+VALID_BLEND_MODES = teacher_cache_blend.VALID_BLEND_MODES
+ActiveSlotCalibrationResult = teacher_cache_blend.ActiveSlotCalibrationResult
+blend_per_chart_probs = teacher_cache_blend.blend_per_chart_probs
+calibrate_active_slots_probs = teacher_cache_blend.calibrate_active_slots_probs
+resolve_blend_weights = teacher_cache_blend.resolve_blend_weights
+verify_cached_bundle_parity = teacher_cache_blend.verify_cached_bundle_parity
+
+TeacherGroupSpec = teacher_cache_io.TeacherGroupSpec
+load_groups_manifest = teacher_cache_io.load_groups_manifest
+parse_group_spec = teacher_cache_io.parse_group_spec
+resolve_group_specs = teacher_cache_io.resolve_group_specs
 
 __all__ = [
+    "ActiveSlotCalibrationResult",
+    "TeacherGroupSpec",
     "VALID_BLEND_MODES",
     "blend_per_chart_probs",
     "build_parser",
+    "calibrate_active_slots_probs",
+    "load_groups_manifest",
     "load_stage1_model",
     "main",
+    "parse_group_spec",
     "resolve_blend_weights",
+    "resolve_group_specs",
     "run_cache_teacher_probs",
     "verify_cached_bundle_parity",
 ]
@@ -42,11 +65,19 @@ def build_parser() -> argparse.ArgumentParser:
     """
     parser = argparse.ArgumentParser(
         description=(
-            "Evaluate one or more Stage-1 placement checkpoints across split charts "
-            "and write a compact float16 teacher probability bundle (.npz) for KD."
+            "Evaluate homogeneous or heterogeneous Stage-1 placement checkpoints, "
+            "or blend pre-cached .npz teacher bundles, and write a compact float16 "
+            "teacher probability bundle (.npz) for KD."
         ),
     )
-    parser.add_argument("--config", required=True, help="Path to ITGPT JSON config.")
+    parser.add_argument(
+        "--config",
+        default="",
+        help=(
+            "Path to ITGPT JSON config (required for --checkpoints; optional for "
+            "--input_bundles to load ground-truth split slots)."
+        ),
+    )
     parser.add_argument(
         "--split",
         default=training_index.SPLIT_TRAIN,
@@ -56,21 +87,47 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--checkpoints",
         nargs="+",
-        required=True,
-        help="One or more Stage-1 placement .pt checkpoints.",
+        default=None,
+        help="One or more Stage-1 placement .pt checkpoints sharing --config.",
     )
     parser.add_argument(
         "--weights",
         nargs="+",
         type=float,
         default=None,
-        help="Optional non-negative blend weights matching --checkpoints.",
+        help=(
+            "Optional non-negative blend weights matching --checkpoints, "
+            "groups, or --input_bundles."
+        ),
+    )
+    parser.add_argument(
+        "--group",
+        action="append",
+        default=None,
+        help=(
+            "Repeatable homogeneous teacher group spec: "
+            "'<config>::<ckpt1>,<ckpt2>[::<weight>]' or JSON object string."
+        ),
+    )
+    parser.add_argument(
+        "--groups_json",
+        default="",
+        help="Optional JSON manifest describing heterogeneous teacher groups.",
+    )
+    parser.add_argument(
+        "--input_bundles",
+        nargs="+",
+        default=None,
+        help=(
+            "Pre-cached Stage-1 teacher .npz bundles to align and blend on CPU "
+            "with zero GPU forward passes."
+        ),
     )
     parser.add_argument(
         "--blend_mode",
         default="probs",
         choices=VALID_BLEND_MODES,
-        help="Blend per-model predictions in 'probs' (default) or 'logits' space.",
+        help="Blend per-model/bundle predictions in 'probs' (default) or 'logits'.",
     )
     parser.add_argument(
         "--batch_size",
@@ -106,111 +163,22 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Optional path to write JSON caching summary and parity metrics.",
     )
+    parser.add_argument(
+        "--calibrate_active_slots",
+        action="store_true",
+        default=False,
+        help=(
+            "Apply train-only active-slot (p > --active_slot_threshold) logit "
+            "shift so P ≈ R at 0.5 while leaving inactive slots untouched."
+        ),
+    )
+    parser.add_argument(
+        "--active_slot_threshold",
+        type=float,
+        default=1e-4,
+        help="Active-slot probability cutoff for calibration (default: 1e-4).",
+    )
     return parser
-
-
-def resolve_blend_weights(
-    n_models: int,
-    raw_weights: Sequence[float] | None,
-) -> list[float]:
-    """Validate and normalize non-negative ensemble blend weights.
-
-    Args:
-        n_models: Number of checkpoints.
-        raw_weights: Optional sequence of non-negative weights (defaults to
-            uniform ``1 / n_models``).
-
-    Returns:
-        Normalized weights summing to ``1.0``.
-
-    Raises:
-        ValueError: If ``n_models < 1``, length mismatches, any weight is
-            negative, or the weight sum is not positive.
-    """
-    if n_models < 1:
-        raise ValueError(f"n_models must be >= 1, got {n_models}")
-    if raw_weights is None:
-        return [1.0 / float(n_models)] * n_models
-    weights = [float(w) for w in raw_weights]
-    if len(weights) != n_models:
-        raise ValueError(
-            f"--weights count ({len(weights)}) must match --checkpoints ({n_models})"
-        )
-    if any(w < 0.0 or not np.isfinite(w) for w in weights):
-        raise ValueError(f"Weights must be finite and non-negative, got {weights}")
-    total = float(sum(weights))
-    if total <= 0.0:
-        raise ValueError(f"Weight sum must be positive, got {total}")
-    return [w / total for w in weights]
-
-
-def blend_per_chart_probs(
-    per_model_probs: Sequence[Sequence[np.ndarray]],
-    weights: Sequence[float],
-    *,
-    blend_mode: str = "probs",
-) -> list[np.ndarray]:
-    """Blend per-chart slot probabilities across models in prob or logit space.
-
-    Args:
-        per_model_probs: Outer sequence over models; each element is a list of
-            per-chart ``(n_beats, 48)`` probability arrays.
-        weights: Normalized positive/non-negative model weights summing to 1.
-        blend_mode: ``"probs"`` or ``"logits"``.
-
-    Returns:
-        List of blended ``float32`` per-chart probability arrays ``(n_beats, 48)``.
-
-    Raises:
-        ValueError: If inputs are empty, lengths mismatch, or ``blend_mode``
-            is invalid.
-    """
-    if not per_model_probs:
-        raise ValueError("per_model_probs must be non-empty")
-    if len(per_model_probs) != len(weights):
-        raise ValueError(
-            f"per_model_probs ({len(per_model_probs)}) and weights ({len(weights)}) "
-            "must have matching lengths"
-        )
-    if blend_mode not in VALID_BLEND_MODES:
-        raise ValueError(
-            f"blend_mode must be one of {VALID_BLEND_MODES}, got {blend_mode!r}"
-        )
-    n_charts = len(per_model_probs[0])
-    for idx, probs_list in enumerate(per_model_probs[1:], start=1):
-        if len(probs_list) != n_charts:
-            raise ValueError(
-                f"Model {idx} chart count ({len(probs_list)}) != {n_charts}"
-            )
-
-    blended: list[np.ndarray] = []
-    for chart_idx in range(n_charts):
-        if blend_mode == "probs":
-            acc = np.zeros_like(
-                np.asarray(per_model_probs[0][chart_idx], dtype=np.float64)
-            )
-            for probs_list, w in zip(per_model_probs, weights, strict=True):
-                if w > 0.0:
-                    acc += float(w) * np.asarray(
-                        probs_list[chart_idx], dtype=np.float64
-                    )
-            blended.append(np.clip(acc, 0.0, 1.0).astype(np.float32))
-        else:
-            acc_logits = np.zeros_like(
-                np.asarray(per_model_probs[0][chart_idx], dtype=np.float64)
-            )
-            for probs_list, w in zip(per_model_probs, weights, strict=True):
-                if w > 0.0:
-                    p = np.clip(
-                        np.asarray(probs_list[chart_idx], dtype=np.float64),
-                        _LOGIT_EPS,
-                        1.0 - _LOGIT_EPS,
-                    )
-                    acc_logits += float(w) * np.log(p / (1.0 - p))
-            clipped = np.clip(acc_logits, -60.0, 60.0)
-            probs = 1.0 / (1.0 + np.exp(-clipped))
-            blended.append(probs.astype(np.float32))
-    return blended
 
 
 def load_stage1_model(
@@ -240,162 +208,23 @@ def load_stage1_model(
     return trainers.load_placement_model(path, device=device)
 
 
-def verify_cached_bundle_parity(
-    bundle_path: str | pathlib.Path,
-    charts: Sequence[ddcl_datasets.DdclChart],
-    expected_probs: Sequence[np.ndarray],
-    *,
-    reference_npz_path: str | pathlib.Path | None = None,
-) -> dict[str, object]:
-    """Verify round-trip bundle alignment and optional reference parity stats.
-
-    Args:
-        bundle_path: Saved teacher ``.npz`` path.
-        charts: Split charts aligned with ``expected_probs``.
-        expected_probs: Blended ``float32`` predictions before fp16 save.
-        reference_npz_path: Optional reference ``.npz`` bundle (e.g.
-            ``val_probs_best_slot_f1.npz``) to measure per-chart parity against.
-
-    Returns:
-        Dictionary of round-trip alignment, slot-F1, and optional reference
-        parity metrics.
-
-    Raises:
-        ValueError: If any chart fails round-trip alignment or shape parity.
-    """
-    bundle = trainers.load_teacher_probs_bundle(bundle_path)
-    aligned, matched = trainers.align_teacher_probs_to_charts(charts, bundle)
-    if matched != len(charts):
-        raise ValueError(
-            f"Saved bundle matched {matched}/{len(charts)} charts; duplicate or "
-            "missing (song_key, difficulty, meter) keys detected."
-        )
-
-    max_quant_err = 0.0
-    pred_parts: list[np.ndarray] = []
-    tgt_parts: list[np.ndarray] = []
-    total_beats = 0
-    for chart, cached_arr, raw_arr in zip(charts, aligned, expected_probs, strict=True):
-        if cached_arr is None:
-            raise ValueError(f"Missing aligned chart {chart.song_key}")
-        n_b = int(min(chart.n_beats, raw_arr.shape[0]))
-        if cached_arr.shape != (n_b, raw_arr.shape[1]):
-            raise ValueError(
-                f"Shape mismatch for {chart.song_key}: "
-                f"cached={cached_arr.shape} vs expected={(n_b, raw_arr.shape[1])}"
-            )
-        diff = float(np.max(np.abs(cached_arr.astype(np.float32) - raw_arr[:n_b])))
-        if diff > max_quant_err:
-            max_quant_err = diff
-        pred_parts.append(cached_arr.astype(np.float32))
-        tgt_parts.append(np.asarray(chart.slots[:n_b], dtype=np.float32))
-        total_beats += n_b
-
-    pred_flat = np.concatenate(pred_parts, axis=0)
-    tgt_flat = np.concatenate(tgt_parts, axis=0)
-    counts = evaluation.counts_at_threshold(pred_flat, tgt_flat, 0.5)
-    tp = int(counts.true_positives)
-    fp = int(counts.false_positives)
-    fn = int(counts.false_negatives)
-    precision = float(tp / max(1, tp + fp))
-    recall = float(tp / max(1, tp + fn))
-    summary: dict[str, object] = {
-        "n_charts": len(charts),
-        "matched_charts": matched,
-        "total_beats": total_beats,
-        "fp16_roundtrip_max_abs_diff": max_quant_err,
-        "mean_pred_prob": float(np.mean(pred_flat)),
-        "mean_target_density": float(np.sum(tgt_flat) / max(1, total_beats)),
-        "slot_f1_at_05": float(counts.f_score),
-        "slot_precision_at_05": precision,
-        "slot_recall_at_05": recall,
-    }
-
-    if reference_npz_path is not None and str(reference_npz_path).strip():
-        ref_bundle = trainers.load_teacher_probs_bundle(reference_npz_path)
-        ref_aligned, ref_matched = trainers.align_teacher_probs_to_charts(
-            charts, ref_bundle
-        )
-        per_chart_mae: list[float] = []
-        per_chart_max: list[float] = []
-        for pred_arr, ref_arr in zip(aligned, ref_aligned, strict=True):
-            if pred_arr is None or ref_arr is None:
-                continue
-            n_b = int(min(pred_arr.shape[0], ref_arr.shape[0]))
-            delta = np.abs(
-                pred_arr[:n_b].astype(np.float32) - ref_arr[:n_b].astype(np.float32)
-            )
-            per_chart_mae.append(float(np.mean(delta)))
-            per_chart_max.append(float(np.max(delta)))
-        summary["reference_verify"] = {
-            "path": str(reference_npz_path),
-            "matched_charts": ref_matched,
-            "mean_chart_mae": float(np.mean(per_chart_mae)) if per_chart_mae else None,
-            "max_chart_mae": float(np.max(per_chart_mae)) if per_chart_mae else None,
-            "max_abs_diff": float(np.max(per_chart_max)) if per_chart_max else None,
-        }
-    return summary
-
-
-def run_cache_teacher_probs(
-    *,
-    config_path: str | pathlib.Path,
+def _score_checkpoints_on_charts(
     checkpoints: Sequence[str | pathlib.Path],
-    output_path: str | pathlib.Path,
-    split: str = training_index.SPLIT_TRAIN,
-    weights: Sequence[float] | None = None,
-    blend_mode: str = "probs",
-    batch_size: int = 8,
-    device: str = "auto",
-    precision: str = "auto",
-    val_verify_npz: str = "",
-    summary_json: str = "",
-) -> dict[str, object]:
-    """Load split charts, score Stage-1 checkpoints, blend, and save ``.npz``.
-
-    Args:
-        config_path: ITGPT JSON config path.
-        checkpoints: Non-empty sequence of Stage-1 ``.pt`` checkpoints.
-        output_path: Destination ``.npz`` file path.
-        split: Dataset split (``"train"`` or ``"val"``).
-        weights: Optional blend weights matching ``checkpoints``.
-        blend_mode: ``"probs"`` or ``"logits"``.
-        batch_size: Length-bucketed inference batch size.
-        device: Inference device selector.
-        precision: Autocast precision selector.
-        val_verify_npz: Optional reference ``.npz`` path for parity comparison.
-        summary_json: Optional output JSON path for summary report.
-
-    Returns:
-        Summary dictionary including blend metadata and verification stats.
-
-    Raises:
-        ValueError: If ``batch_size < 1`` or no charts are loaded.
-    """
-    if int(batch_size) < 1:
-        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
-    norm_weights = resolve_blend_weights(len(checkpoints), weights)
-    if blend_mode not in VALID_BLEND_MODES:
-        raise ValueError(
-            f"blend_mode must be one of {VALID_BLEND_MODES}, got {blend_mode!r}"
-        )
-
-    t0 = time.perf_counter()
-    experiment = config.ItgptExperimentConfig.from_json(config_path)
-    target_device = runtime.resolve_device(device)
-    amp_dtype = runtime.resolve_amp_dtype(precision, target_device)
-    charts = datasets.load_split_charts(experiment.dataset, split)
-    if not charts:
-        raise ValueError(f"No charts loaded for split={split!r} from {config_path}")
-
+    charts: Sequence[ddcl_datasets.DdclChart],
+    *,
+    dataset_cfg: config.ItgptDatasetConfig,
+    target_device: torch.device,
+    amp_dtype: torch.dtype | None,
+    batch_size: int,
+) -> list[list[np.ndarray]]:
     per_model_probs: list[list[np.ndarray]] = []
     for ckpt_path in checkpoints:
         model = load_stage1_model(ckpt_path, device=target_device)
         preds, _, _ = evaluation.predict_charts_slots_and_holds(
             model,
             charts,
-            max_beats=experiment.dataset.max_beats,
-            difficulty_source=experiment.dataset.difficulty_source,
+            max_beats=dataset_cfg.max_beats,
+            difficulty_source=dataset_cfg.difficulty_source,
             device=target_device,
             amp_dtype=amp_dtype,
             batch_size=int(batch_size),
@@ -406,30 +235,297 @@ def run_cache_teacher_probs(
         if target_device.type == "cuda":
             torch.cuda.empty_cache()
         gc.collect()
+    return per_model_probs
 
-    blended_probs = blend_per_chart_probs(
-        per_model_probs, norm_weights, blend_mode=blend_mode
+
+def _run_multi_group_mode(
+    *,
+    group_specs: Sequence[TeacherGroupSpec],
+    split: str,
+    weights: Sequence[float] | None,
+    blend_mode: str,
+    batch_size: int,
+    device: str,
+    precision: str,
+) -> tuple[list[ddcl_datasets.DdclChart], list[np.ndarray], dict[str, object]]:
+    raw_group_weights = (
+        weights if weights is not None else [g.weight for g in group_specs]
     )
-    saved_path = evaluation.save_val_probs_npz(output_path, charts, blended_probs)
+    norm_group_weights = resolve_blend_weights(
+        len(group_specs), raw_group_weights, label="groups"
+    )
+    target_device = runtime.resolve_device(device)
+    amp_dtype = runtime.resolve_amp_dtype(precision, target_device)
+
+    ref_charts: list[ddcl_datasets.DdclChart] | None = None
+    accum: list[np.ndarray] | None = None
+    group_summaries: list[dict[str, object]] = []
+    flat_checkpoints: list[str] = []
+    flat_weights: list[float] = []
+
+    for g_idx, (group, group_w) in enumerate(
+        zip(group_specs, norm_group_weights, strict=True)
+    ):
+        norm_ckpt_weights = resolve_blend_weights(
+            len(group.checkpoints),
+            group.checkpoint_weights,
+            label=f"group[{g_idx}] checkpoints",
+        )
+        experiment = config.ItgptExperimentConfig.from_json(group.config_path)
+        group_charts = datasets.load_split_charts(experiment.dataset, split)
+        if not group_charts:
+            raise ValueError(
+                f"No charts loaded for split={split!r} from group[{g_idx}] "
+                f"({group.config_path})"
+            )
+        if ref_charts is None:
+            teacher_cache_io.build_reference_chart_index(group_charts, label="group[0]")
+            ref_charts_check = group_charts
+        else:
+            teacher_cache_io.align_charts_and_predictions(
+                ref_charts, group_charts, (), group_label=f"group[{g_idx}]"
+            )
+            ref_charts_check = ref_charts
+
+        group_preds = _score_checkpoints_on_charts(
+            group.checkpoints,
+            group_charts,
+            dataset_cfg=experiment.dataset,
+            target_device=target_device,
+            amp_dtype=amp_dtype,
+            batch_size=batch_size,
+        )
+        if g_idx == 0:
+            aligned_preds = group_preds
+            ref_charts = teacher_cache_io.strip_chart_audio_payload(ref_charts_check)
+        else:
+            aligned_preds = teacher_cache_io.align_charts_and_predictions(
+                ref_charts_check,
+                group_charts,
+                group_preds,
+                group_label=f"group[{g_idx}]",
+            )
+        del group_charts, group_preds
+        gc.collect()
+
+        for ckpt_path, ckpt_w, preds in zip(
+            group.checkpoints, norm_ckpt_weights, aligned_preds, strict=True
+        ):
+            eff_w = float(group_w) * float(ckpt_w)
+            accum = teacher_cache_blend.accumulate_weighted_probs(
+                accum, preds, eff_w, blend_mode=blend_mode
+            )
+            flat_checkpoints.append(str(ckpt_path))
+            flat_weights.append(eff_w)
+
+        group_summaries.append(
+            {
+                "name": group.name or f"group_{g_idx}",
+                "config": str(group.config_path),
+                "weight": float(group_w),
+                "checkpoints": [str(p) for p in group.checkpoints],
+                "checkpoint_weights": norm_ckpt_weights,
+            }
+        )
+
+    assert ref_charts is not None and accum is not None
+    blended_probs = teacher_cache_blend.finalize_blended_probs(
+        accum, blend_mode=blend_mode
+    )
+    meta: dict[str, object] = {
+        "mode": "multi_group",
+        "groups": group_summaries,
+        "checkpoints": flat_checkpoints,
+        "weights": flat_weights,
+        "batch_size": int(batch_size),
+        "device": str(target_device),
+        "precision": precision,
+    }
+    return ref_charts, blended_probs, meta
+
+
+def run_cache_teacher_probs(
+    *,
+    output_path: str | pathlib.Path,
+    config_path: str | pathlib.Path = "",
+    checkpoints: Sequence[str | pathlib.Path] | None = None,
+    split: str = training_index.SPLIT_TRAIN,
+    weights: Sequence[float] | None = None,
+    groups: Sequence[TeacherGroupSpec | str] | None = None,
+    groups_json: str | pathlib.Path = "",
+    input_bundles: Sequence[str | pathlib.Path] | None = None,
+    blend_mode: str = "probs",
+    batch_size: int = 8,
+    device: str = "auto",
+    precision: str = "auto",
+    val_verify_npz: str = "",
+    summary_json: str = "",
+    calibrate_active_slots: bool = False,
+    active_slot_threshold: float = 1e-4,
+) -> dict[str, object]:
+    """Load split charts, score Stage-1 checkpoints or blend bundles, and save ``.npz``.
+
+    Args:
+        output_path: Destination ``.npz`` file path.
+        config_path: ITGPT JSON config path (required for single-config
+            ``checkpoints``; optional for ``input_bundles``).
+        checkpoints: Stage-1 ``.pt`` checkpoints for single-config mode.
+        split: Dataset split (``"train"`` or ``"val"``).
+        weights: Optional blend weights matching ``checkpoints``, groups, or
+            ``input_bundles``.
+        groups: Optional heterogeneous group specs (``--group``).
+        groups_json: Optional JSON manifest of heterogeneous teacher groups.
+        input_bundles: Optional pre-cached teacher ``.npz`` bundles to blend on
+            CPU without running model forward passes.
+        blend_mode: ``"probs"`` or ``"logits"``.
+        batch_size: Length-bucketed inference batch size.
+        device: Inference device selector.
+        precision: Autocast precision selector.
+        val_verify_npz: Optional reference ``.npz`` path for parity comparison.
+        summary_json: Optional output JSON path for summary report.
+        calibrate_active_slots: If True (train split only), shift active-slot
+            logits (``p > active_slot_threshold``) so ``P ≈ R`` at ``0.5``
+            while leaving inactive slots unchanged.
+        active_slot_threshold: Cutoff probability separating active from
+            untouched inactive slots during calibration (default ``1e-4``).
+
+    Returns:
+        Summary dictionary including blend metadata and verification stats.
+
+    Raises:
+        ValueError: If arguments are mutually inconsistent, ``batch_size < 1``,
+            ``calibrate_active_slots`` is requested on non-train split, or no
+            charts are loaded.
+    """
+    if int(batch_size) < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    if blend_mode not in VALID_BLEND_MODES:
+        raise ValueError(
+            f"blend_mode must be one of {VALID_BLEND_MODES}, got {blend_mode!r}"
+        )
+    if calibrate_active_slots and split != training_index.SPLIT_TRAIN:
+        raise ValueError(
+            "Active-slot calibration is train-only (requires split='train', "
+            f"got split={split!r})"
+        )
+
+    has_bundles = bool(input_bundles)
+    has_groups = bool(groups) or bool(str(groups_json).strip())
+    has_single = bool(checkpoints)
+    if sum((has_bundles, has_groups, has_single)) != 1:
+        raise ValueError(
+            "Specify exactly one source mode: (--config + --checkpoints), "
+            "(--group / --groups_json), or (--input_bundles)."
+        )
+    if has_groups and str(config_path).strip():
+        raise ValueError(
+            "--config cannot be combined with --group/--groups_json; "
+            "each group specifies its own config."
+        )
+    if has_single and not str(config_path).strip():
+        raise ValueError("--config is required when using --checkpoints")
+
+    t0 = time.perf_counter()
+    if has_bundles:
+        assert input_bundles is not None
+        charts, blended_probs, mode_meta = teacher_cache_io.run_input_bundles_blend(
+            input_bundles=input_bundles,
+            config_path=config_path,
+            split=split,
+            weights=weights,
+            blend_mode=blend_mode,
+        )
+    elif has_groups:
+        group_specs = resolve_group_specs(groups=groups, groups_json=groups_json)
+        charts, blended_probs, mode_meta = _run_multi_group_mode(
+            group_specs=group_specs,
+            split=split,
+            weights=weights,
+            blend_mode=blend_mode,
+            batch_size=int(batch_size),
+            device=device,
+            precision=precision,
+        )
+    else:
+        assert checkpoints is not None
+        norm_weights = resolve_blend_weights(len(checkpoints), weights)
+        experiment = config.ItgptExperimentConfig.from_json(config_path)
+        target_device = runtime.resolve_device(device)
+        amp_dtype = runtime.resolve_amp_dtype(precision, target_device)
+        charts = datasets.load_split_charts(experiment.dataset, split)
+        if not charts:
+            raise ValueError(f"No charts loaded for split={split!r} from {config_path}")
+        per_model_probs = _score_checkpoints_on_charts(
+            checkpoints,
+            charts,
+            dataset_cfg=experiment.dataset,
+            target_device=target_device,
+            amp_dtype=amp_dtype,
+            batch_size=int(batch_size),
+        )
+        blended_probs = blend_per_chart_probs(
+            per_model_probs, norm_weights, blend_mode=blend_mode
+        )
+        mode_meta = {
+            "checkpoints": [str(p) for p in checkpoints],
+            "weights": norm_weights,
+            "batch_size": int(batch_size),
+            "device": str(target_device),
+            "precision": precision,
+        }
+
+    pre_calibration_probs: list[np.ndarray] | None = None
+    cal_meta: dict[str, object] = {}
+    final_probs = blended_probs
+    if calibrate_active_slots:
+        pre_calibration_probs = blended_probs
+        cal_result = calibrate_active_slots_probs(
+            blended_probs,
+            charts,
+            active_threshold=float(active_slot_threshold),
+        )
+        final_probs = cal_result.calibrated_probs
+        cal_meta = {
+            "calibration_split": "train_only",
+            "calibration_logit_bias_active_p_gt_1e4": cal_result.logit_bias,
+            "calibration_active_threshold": cal_result.active_threshold,
+            "n_active_slots": cal_result.n_active_slots,
+            "n_inactive_slots": cal_result.n_inactive_slots,
+            "uncalibrated_slot_f1_at_05": cal_result.uncalibrated_f1,
+            "uncalibrated_slot_precision_at_05": cal_result.uncalibrated_precision,
+            "uncalibrated_slot_recall_at_05": cal_result.uncalibrated_recall,
+        }
+
+    saved_path = evaluation.save_val_probs_npz(output_path, charts, final_probs)
     verify_stats = verify_cached_bundle_parity(
         saved_path,
         charts,
-        blended_probs,
+        final_probs,
         reference_npz_path=val_verify_npz or None,
+        pre_calibration_probs=pre_calibration_probs,
+        active_threshold=float(active_slot_threshold),
     )
+    inactive_diff = verify_stats.get("inactive_slot_max_abs_diff", 0.0)
+    if (
+        calibrate_active_slots
+        and isinstance(inactive_diff, int | float)
+        and float(inactive_diff) != 0.0
+    ):
+        raise AssertionError(
+            "Active-slot calibration modified inactive slots: "
+            f"inactive_slot_max_abs_diff={inactive_diff}"
+        )
+
     elapsed_sec = time.perf_counter() - t0
     report: dict[str, object] = {
         "output": str(saved_path),
         "split": split,
         "blend_mode": blend_mode,
-        "checkpoints": [str(p) for p in checkpoints],
-        "weights": norm_weights,
-        "batch_size": int(batch_size),
-        "device": str(target_device),
-        "precision": precision,
+        **mode_meta,
         "elapsed_sec": round(elapsed_sec, 3),
         "size_mb": round(saved_path.stat().st_size / (1024.0 * 1024.0), 3),
         **verify_stats,
+        **cal_meta,
     }
     if summary_json.strip():
         out_json = pathlib.Path(summary_json)
@@ -454,12 +550,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_path=args.output,
         split=args.split,
         weights=args.weights,
+        groups=args.group,
+        groups_json=args.groups_json,
+        input_bundles=args.input_bundles,
         blend_mode=args.blend_mode,
         batch_size=args.batch_size,
         device=args.device,
         precision=args.precision,
         val_verify_npz=args.val_verify_npz,
         summary_json=args.summary_json,
+        calibrate_active_slots=bool(args.calibrate_active_slots),
+        active_slot_threshold=float(args.active_slot_threshold),
     )
     print(json.dumps(report, indent=2))
     return 0
