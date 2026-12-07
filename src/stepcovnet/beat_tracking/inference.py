@@ -278,6 +278,13 @@ def validate_s1_density_clamp_and_nms(
     return band, max_shift, nms_cap
 
 
+def _intra_beat_shift_scale(arr: np.ndarray | None, mert_frames: int) -> int:
+    """Return intra-beat frame shift multiplier for ``arr`` relative to ``mert_frames``."""
+    if arr is None:
+        return 1
+    return max(1, int(round(float(arr.shape[1]) / float(max(1, mert_frames)))))
+
+
 def _pad_stream_left(stream: np.ndarray, left_pad: int) -> np.ndarray:
     """Left-pad ``(n_beats, 2)`` stream metadata while preserving beat-0 BPM."""
     if left_pad <= 0:
@@ -294,9 +301,11 @@ def _build_tta_charts(
     preset_specs: collections.abc.Sequence[tuple[str, int, np.ndarray, np.ndarray]],
     member_mert: np.ndarray,
     member_transient: np.ndarray | None,
+    member_beat_act: np.ndarray | None = None,
     phases: tuple[int, ...],
     deltas: tuple[int, ...],
     tr_shift: int,
+    act_shift: int = 1,
 ) -> list[ddcl_datasets.DdclChart]:
     """Build batched ``DdclChart`` inputs across bar phases, frame shifts, and presets."""
     charts: list[ddcl_datasets.DdclChart] = []
@@ -305,6 +314,11 @@ def _build_tta_charts(
         phase_tr = (
             apply_beat_trim_or_pad(member_transient, trim_start=0, left_pad=k)
             if member_transient is not None
+            else None
+        )
+        phase_act = (
+            apply_beat_trim_or_pad(member_beat_act, trim_start=0, left_pad=k)
+            if member_beat_act is not None
             else None
         )
         phase_specs = [
@@ -323,6 +337,11 @@ def _build_tta_charts(
                 if phase_tr is not None
                 else None
             )
+            shifted_act = (
+                _shift_intra_beat_frames(phase_act, delta * act_shift)
+                if phase_act is not None
+                else None
+            )
             for name, meter, p_stream, p_slots in phase_specs:
                 charts.append(
                     ddcl_datasets.DdclChart(
@@ -334,6 +353,7 @@ def _build_tta_charts(
                         slots=p_slots,
                         memlen=0,
                         transient_features=shifted_tr,
+                        beat_activations=shifted_act,
                     )
                 )
     return charts
@@ -404,6 +424,7 @@ def _predict_member_presets(
     preset_specs: collections.abc.Sequence[tuple[str, int, np.ndarray, np.ndarray]],
     member_mert: np.ndarray,
     member_transient: np.ndarray | None,
+    member_beat_act: np.ndarray | None = None,
     max_beats: int | None,
     device: torch.device,
     amp_dtype: torch.dtype | None,
@@ -441,14 +462,21 @@ def _predict_member_presets(
     slot_shift, tr_shift = (
         _shift_tta_steps(member_mert, member_transient) if s1_shift_tta else (0, 1)
     )
+    act_shift = (
+        _intra_beat_shift_scale(member_beat_act, int(member_mert.shape[1]))
+        if s1_shift_tta
+        else 1
+    )
     charts = _build_tta_charts(
         song_key=song_key,
         preset_specs=preset_specs,
         member_mert=member_mert,
         member_transient=member_transient,
+        member_beat_act=member_beat_act,
         phases=phases,
         deltas=deltas,
         tr_shift=tr_shift,
+        act_shift=act_shift,
     )
     need_batched = bool(
         s1_shift_tta
@@ -795,6 +823,8 @@ def predict_itgpt_onsets_for_mert(
     | None = onset_models.SLOTS_16TH_24TH,
     align_downbeat: bool = True,
     beat_transient: np.ndarray | None = None,
+    beat_act: np.ndarray | None = None,
+    beat_act_by_n_frames: collections.abc.Mapping[int, np.ndarray] | None = None,
     beat_mert_by_n_frames: dict[int, np.ndarray] | None = None,
     beat_mert_by_suffix_n_frames: (
         collections.abc.Mapping[tuple[str, int], np.ndarray] | None
@@ -888,6 +918,9 @@ def predict_itgpt_onsets_for_mert(
         if beat_mert_by_suffix_n_frames is not None
         else {}
     )
+    aligned_act_by_nf: dict[int, np.ndarray] = (
+        dict(beat_act_by_n_frames) if beat_act_by_n_frames is not None else {}
+    )
     if align_downbeat:
         trim_start, left_pad, grid, min_time_sec = compute_downbeat_phase_adjustment(
             orig_n_beats, grid
@@ -913,6 +946,17 @@ def predict_itgpt_onsets_for_mert(
             beat_transient = apply_beat_trim_or_pad(
                 beat_transient, trim_start=trim_start, left_pad=left_pad
             )
+        if beat_act is not None:
+            beat_act = apply_beat_trim_or_pad(
+                beat_act, trim_start=trim_start, left_pad=left_pad
+            )
+        if aligned_act_by_nf:
+            aligned_act_by_nf = {
+                nf: apply_beat_trim_or_pad(
+                    arr, trim_start=trim_start, left_pad=left_pad
+                )
+                for nf, arr in aligned_act_by_nf.items()
+            }
     n_beats = int(beat_mert.shape[0])
     stream = np.zeros((n_beats, 2), dtype=np.float32)
     stream[:, 0] = float(meter)
@@ -931,6 +975,7 @@ def predict_itgpt_onsets_for_mert(
         member_model: Any,
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
+        member_beat_act: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
         probs_list, hs_list, off_list = _predict_member_presets(
             member_model,
@@ -938,6 +983,7 @@ def predict_itgpt_onsets_for_mert(
             preset_specs=[(difficulty, int(meter), stream, dummy_slots)],
             member_mert=member_mert,
             member_transient=member_transient,
+            member_beat_act=member_beat_act,
             max_beats=max_beats,
             device=device,
             amp_dtype=None,
@@ -987,8 +1033,13 @@ def predict_itgpt_onsets_for_mert(
                 if onset_models.single_needs_spectral48_transient(member)
                 else None
             )
+            member_beat_act = (
+                aligned_act_by_nf.get(member_nf, beat_act)
+                if onset_models.single_needs_beat_this_activations(member)
+                else None
+            )
             raw_probs, raw_hs, raw_off = _predict_single_member(
-                member, member_mert, member_transient
+                member, member_mert, member_transient, member_beat_act
             )
             member_probs = np.asarray(raw_probs, dtype=np.float64)
             if probs_acc is None:
@@ -1016,8 +1067,16 @@ def predict_itgpt_onsets_for_mert(
         if offset_acc is not None and offset_weight_sum > 0.0:
             offset_grid = (offset_acc / offset_weight_sum).astype(np.float32)
     else:
+        single_nf = int(
+            getattr(itgpt_model, "n_frames_per_beat", int(beat_mert.shape[1]))
+        )
+        single_beat_act = (
+            aligned_act_by_nf.get(single_nf, beat_act)
+            if onset_models.single_needs_beat_this_activations(itgpt_model)
+            else None
+        )
         probs, hs_grid, offset_grid = _predict_single_member(
-            itgpt_model, beat_mert, beat_transient
+            itgpt_model, beat_mert, beat_transient, single_beat_act
         )
     onset_times = _decode_probs_with_fallback(
         probs,
@@ -1174,6 +1233,9 @@ def predict_itgpt_onsets_from_audio(
     beat_transient = onset_models.extract_optional_spectral48(
         audio_path, grid, itgpt_model, device=target_device
     )
+    beat_act_by_nf = onset_models.extract_optional_beat_this_act(
+        audio_path, grid, itgpt_model, device=target_device
+    )
 
     predict_fn_kw: dict[str, Any] = {
         "difficulty": "generated",
@@ -1188,6 +1250,8 @@ def predict_itgpt_onsets_from_audio(
         "beat_mert_by_suffix_n_frames": beat_mert_by_suffix_nf,
         "default_mert_cache_suffix": mert_cache_suffix,
     }
+    if beat_act_by_nf is not None:
+        predict_fn_kw["beat_act_by_n_frames"] = beat_act_by_nf
     if out_hold_probs is not None:
         predict_fn_kw["out_hold_probs"] = out_hold_probs
     if out_slot_probs is not None:
@@ -1355,6 +1419,9 @@ def predict_itgpt_pack_from_audio(
     beat_transient = onset_models.extract_optional_spectral48(
         audio_path, grid, itgpt_model, device=target_device
     )
+    beat_act_by_nf = onset_models.extract_optional_beat_this_act(
+        audio_path, grid, itgpt_model, device=target_device
+    )
 
     song_key = pathlib.Path(audio_path).stem
     orig_n_beats = int(beat_mert.shape[0])
@@ -1381,6 +1448,14 @@ def predict_itgpt_pack_from_audio(
         apply_beat_trim_or_pad(beat_transient, trim_start=trim_start, left_pad=left_pad)
         if beat_transient is not None
         else None
+    )
+    aligned_act_by_nf = (
+        {
+            nf: apply_beat_trim_or_pad(arr, trim_start=trim_start, left_pad=left_pad)
+            for nf, arr in beat_act_by_nf.items()
+        }
+        if beat_act_by_nf is not None
+        else {}
     )
 
     n_beats = int(adj_beat_mert.shape[0])
@@ -1418,6 +1493,7 @@ def predict_itgpt_pack_from_audio(
         member_model: Any,
         member_mert: np.ndarray,
         member_transient: np.ndarray | None,
+        member_beat_act: np.ndarray | None = None,
     ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
         return _predict_member_presets(
             member_model,
@@ -1425,6 +1501,7 @@ def predict_itgpt_pack_from_audio(
             preset_specs=pack_preset_specs,
             member_mert=member_mert,
             member_transient=member_transient,
+            member_beat_act=member_beat_act,
             max_beats=max_beats,
             device=target_device,
             amp_dtype=s1_amp_dtype,
@@ -1469,8 +1546,13 @@ def predict_itgpt_pack_from_audio(
                 if onset_models.single_needs_spectral48_transient(member)
                 else None
             )
+            member_beat_act = (
+                aligned_act_by_nf.get(member_nf)
+                if onset_models.single_needs_beat_this_activations(member)
+                else None
+            )
             member_probs_list, member_hs_list, member_off_list = _predict_member_pack(
-                member, member_mert, member_transient
+                member, member_mert, member_transient, member_beat_act
             )
             if probs_acc_list is None:
                 probs_acc_list = [
@@ -1517,8 +1599,16 @@ def predict_itgpt_pack_from_audio(
                 (acc / off_weight_sum).astype(np.float32) for acc in off_acc_list
             ]
     else:
+        single_nf = int(
+            getattr(itgpt_model, "n_frames_per_beat", int(adj_beat_mert.shape[1]))
+        )
+        single_beat_act = (
+            aligned_act_by_nf.get(single_nf)
+            if onset_models.single_needs_beat_this_activations(itgpt_model)
+            else None
+        )
         probs_per_preset, hs_per_preset, offset_per_preset = _predict_member_pack(
-            itgpt_model, adj_beat_mert, adj_transient
+            itgpt_model, adj_beat_mert, adj_transient, single_beat_act
         )
 
     onsets_by_difficulty: dict[str, np.ndarray] = {}

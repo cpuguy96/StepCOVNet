@@ -67,11 +67,13 @@ from stepcovnet.beat_tracking.onset_models import (
     DifficultyPreset,
     OnsetEnsembleModelWrapper,
     decode_itgpt_slots_to_times,
+    extract_optional_beat_this_act,
     extract_optional_spectral48,
     is_itgpt_checkpoint,
     load_onset_model_auto,
     load_onset_models_auto,
     load_or_extract_mert_for_audio,
+    needs_beat_this_activations,
     needs_spectral48_transient,
     normalize_onset_weights,
     onset_model_supports_hold_probs,
@@ -79,6 +81,7 @@ from stepcovnet.beat_tracking.onset_models import (
     prepare_beat_mert_for_onset_model,
     prepare_beat_ssl_for_onset_model,
     resolve_member_mert_suffix,
+    single_needs_beat_this_activations,
     single_needs_spectral48_transient,
     validate_subslot_offset_scale,
 )
@@ -126,6 +129,9 @@ _load_or_extract_mert_for_audio = onset_models.load_or_extract_mert_for_audio
 _single_needs_spectral48_transient = onset_models.single_needs_spectral48_transient
 _needs_spectral48_transient = onset_models.needs_spectral48_transient
 _extract_optional_spectral48 = onset_models.extract_optional_spectral48
+_single_needs_beat_this_activations = onset_models.single_needs_beat_this_activations
+_needs_beat_this_activations = onset_models.needs_beat_this_activations
+_extract_optional_beat_this_act = onset_models.extract_optional_beat_this_act
 _resolve_member_mert_suffix = onset_models.resolve_member_mert_suffix
 _prepare_beat_ssl_for_onset_model = onset_models.prepare_beat_ssl_for_onset_model
 _prepare_beat_mert_for_onset_model = onset_models.prepare_beat_mert_for_onset_model
@@ -199,6 +205,9 @@ __all__ = [
     "single_needs_spectral48_transient",
     "needs_spectral48_transient",
     "extract_optional_spectral48",
+    "single_needs_beat_this_activations",
+    "needs_beat_this_activations",
+    "extract_optional_beat_this_act",
     "resolve_member_mert_suffix",
     "prepare_beat_ssl_for_onset_model",
     "prepare_beat_mert_for_onset_model",

@@ -237,12 +237,38 @@ def check_stage1_silence_fp(
         if needs_trans(onset_model)
         else None
     )
+    needs_beat_act = _resolve_bt_hook(
+        "needs_beat_this_activations",
+        "_needs_beat_this_activations",
+        _bt_models.needs_beat_this_activations,
+    )
+    single_needs_beat_act = _resolve_bt_hook(
+        "single_needs_beat_this_activations",
+        "_single_needs_beat_this_activations",
+        _bt_models.single_needs_beat_this_activations,
+    )
+    silent_beat_act_by_nf: dict[int, np.ndarray] | None = None
+    if needs_beat_act(onset_model):
+        silent_beat_act_by_nf = {}
+        for m in members:
+            if single_needs_beat_act(m):
+                nf = int(getattr(m, "n_frames_per_beat", 24))
+                if nf not in silent_beat_act_by_nf:
+                    silent_beat_act_by_nf[nf] = np.zeros(
+                        (n_beats, nf, 2), dtype=np.float32
+                    )
+        if not silent_beat_act_by_nf:
+            silent_beat_act_by_nf[primary_nf] = np.zeros(
+                (n_beats, primary_nf, 2), dtype=np.float32
+            )
     predict_onsets = _resolve_bt_hook(
         "predict_itgpt_onsets_for_mert",
         "_predict_itgpt_onsets_for_mert",
         _bt_inference.predict_itgpt_onsets_for_mert,
     )
     extra_kw: dict[str, Any] = {}
+    if silent_beat_act_by_nf is not None:
+        extra_kw["beat_act_by_n_frames"] = silent_beat_act_by_nf
     if float(s1_density_clamp_band) > 0.0:
         extra_kw["s1_density_clamp_band"] = float(s1_density_clamp_band)
         extra_kw["s1_density_clamp_max_shift"] = float(s1_density_clamp_max_shift)

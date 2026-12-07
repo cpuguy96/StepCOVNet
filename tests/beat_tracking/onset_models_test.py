@@ -3,11 +3,14 @@ from __future__ import annotations
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
 
-from stepcovnet.beat_tracking import beat_grid, onset_models
+from stepcovnet.beat_tracking import beat_grid, onset_models, regularize
+from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.ddcl import features as ddcl_features
 
 
 class _DummyMertModel(torch.nn.Module):
@@ -225,6 +228,198 @@ class OnsetModelsTest(unittest.TestCase):
             models=(m_off, m_on), weights=(0.5, 0.5)
         )
         self.assertTrue(onset_models.onset_model_supports_subslot_offset(ens))
+
+    def test_extract_optional_beat_this_act_noop_for_existing_models(self) -> None:
+        """Models without use_beat_this_activations=True return None with zero extra work."""
+
+        class _Member(torch.nn.Module):
+            def __init__(self, nf: int, *, use_act: bool = False) -> None:
+                super().__init__()
+                self.n_frames_per_beat = nf
+                self.use_beat_this_activations = use_act
+
+        m_off_24 = _Member(24, use_act=False)
+        m_off_48 = _Member(48, use_act=False)
+        m_mock = mock.Mock(n_frames_per_beat=24)
+        ens_off = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_off_24, m_off_48, m_mock), weights=(0.4, 0.4, 0.2)
+        )
+        self.assertFalse(onset_models.single_needs_beat_this_activations(m_off_24))
+        self.assertFalse(onset_models.single_needs_beat_this_activations(m_mock))
+        self.assertFalse(onset_models.needs_beat_this_activations(ens_off))
+
+        grid = beat_grid.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        with (
+            mock.patch.object(
+                ddcl_features,
+                "load_beat_this_activations",
+                side_effect=AssertionError("should not load sibling activations"),
+            ),
+            mock.patch.object(
+                onset_models.beat_this_model,
+                "predict_frame_activations_from_audio",
+                side_effect=AssertionError("should not run Beat This! fallback"),
+            ),
+        ):
+            self.assertIsNone(
+                onset_models.extract_optional_beat_this_act(
+                    "nonexistent.ogg", grid, m_off_24, device="cpu"
+                )
+            )
+            self.assertIsNone(
+                onset_models.extract_optional_beat_this_act(
+                    "nonexistent.ogg", grid, ens_off, device="cpu"
+                )
+            )
+
+    def test_extract_optional_beat_this_act_sources_mixed_and_silence_isolation(
+        self,
+    ) -> None:
+        """Verify sibling .beat_this_act.npy, phase1_cache reuse, fallback, and song isolation."""
+
+        class _Member(torch.nn.Module):
+            def __init__(self, nf: int, *, use_act: bool) -> None:
+                super().__init__()
+                self.n_frames_per_beat = nf
+                self.use_beat_this_activations = use_act
+
+        m_on_24 = _Member(24, use_act=True)
+        m_on_48 = _Member(48, use_act=True)
+        m_off_12 = _Member(12, use_act=False)
+        mixed_ens = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_on_24, m_off_12, m_on_48), weights=(0.4, 0.2, 0.4)
+        )
+        self.assertTrue(onset_models.needs_beat_this_activations(mixed_ens))
+
+        grid = beat_grid.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        # (i) Sibling .beat_this_act.npy path for mixed 24f + 48f ensemble.
+        with tempfile.TemporaryDirectory() as tmp:
+            audio_path = pathlib.Path(tmp) / "song.wav"
+            audio_path.write_bytes(b"RIFF")
+            src_act = np.stack(
+                [
+                    np.linspace(0.0, 1.0, 200, dtype=np.float32),
+                    np.full((200,), 0.25, dtype=np.float32),
+                ],
+                axis=-1,
+            )
+            np.save(
+                audio_path.with_suffix(ddcl_constants.BEAT_THIS_ACT_CACHE_SUFFIX),
+                src_act,
+            )
+            with mock.patch.object(
+                onset_models.beat_this_model,
+                "predict_frame_activations_from_audio",
+                side_effect=AssertionError(
+                    "sibling .beat_this_act.npy should avoid fallback"
+                ),
+            ):
+                out_sib = onset_models.extract_optional_beat_this_act(
+                    str(audio_path), grid, mixed_ens, device="cpu"
+                )
+        assert out_sib is not None
+        self.assertEqual(sorted(out_sib.keys()), [24, 48])
+        self.assertNotIn(12, out_sib)
+        for nf in (24, 48):
+            expected = ddcl_features.beats_to_beat_activations_tensor(
+                src_act, grid.beat_times_with_end, n_frames=nf
+            )
+            self.assertEqual(out_sib[nf].shape, (4, nf, 2))
+            self.assertEqual(out_sib[nf].dtype, np.float32)
+            np.testing.assert_allclose(out_sib[nf], expected, atol=1e-6)
+
+        # (ii) Phase-1 cache populated once by estimate_beats_beat_this (0 duplicate Beat This! call).
+        beat_logits = torch.full((200,), -10.0, dtype=torch.float32)
+        db_logits = torch.full((200,), -10.0, dtype=torch.float32)
+        for idx in (0, 25, 50, 75, 100):
+            beat_logits[idx] = 6.0
+        db_logits[0] = 6.0
+        db_logits[100] = 6.0
+        expected_probs = (
+            torch.sigmoid(torch.stack([beat_logits, db_logits], dim=-1))
+            .numpy()
+            .astype(np.float32)
+        )
+
+        with (
+            mock.patch.object(
+                regularize.beat_this_model.librosa,
+                "load",
+                return_value=(np.zeros(44100 * 4, dtype=np.float32), 22050),
+            ),
+            mock.patch.object(
+                regularize.beat_this_model,
+                "predict_logits_from_waveform",
+                return_value=(beat_logits, db_logits),
+            ) as mock_logits,
+            mock.patch.object(
+                onset_models.beat_this_model,
+                "predict_frame_activations_from_audio",
+                side_effect=AssertionError(
+                    "phase1_cache hit should avoid duplicate Beat This! call"
+                ),
+            ),
+            onset_models.song_phase1_cache_scope(),
+        ):
+            est_grid = regularize.estimate_beats_beat_this(
+                "cached_song.ogg", device="cpu"
+            )
+            cache = onset_models.get_active_phase1_audio_cache()
+            assert cache is not None
+            self.assertIn("cached_song.ogg", cache["beat_this_act"])
+            np.testing.assert_allclose(
+                cache["beat_this_act"]["cached_song.ogg"], expected_probs, atol=1e-6
+            )
+            out_cached = onset_models.extract_optional_beat_this_act(
+                "cached_song.ogg", est_grid, mixed_ens, device="cpu"
+            )
+        self.assertEqual(mock_logits.call_count, 1)
+        assert out_cached is not None
+        for nf in (24, 48):
+            np.testing.assert_allclose(
+                out_cached[nf],
+                ddcl_features.beats_to_beat_activations_tensor(
+                    expected_probs, est_grid.beat_times_with_end, n_frames=nf
+                ),
+                atol=1e-6,
+            )
+
+        # (iii) Fallback path (e.g. ORACLE_GRID without Phase-1 Beat This! run) + song/silence isolation.
+        song_fallback = np.full((200, 2), 0.7, dtype=np.float32)
+        silence_fallback = np.zeros((200, 2), dtype=np.float32)
+        with mock.patch.object(
+            onset_models.beat_this_model,
+            "predict_frame_activations_from_audio",
+            side_effect=[song_fallback, silence_fallback],
+        ) as mock_fb:
+            with onset_models.song_phase1_cache_scope():
+                out_fb = onset_models.extract_optional_beat_this_act(
+                    "unseen_song.ogg", grid, m_on_24, device="cpu"
+                )
+                # Second lookup for same song inside scope hits phase1_cache without re-running Beat This!.
+                out_fb_2 = onset_models.extract_optional_beat_this_act(
+                    "unseen_song.ogg", grid, m_on_48, device="cpu"
+                )
+            # New scope for silent audio never reuses stale cache from unseen_song.ogg.
+            with onset_models.song_phase1_cache_scope():
+                out_sil = onset_models.extract_optional_beat_this_act(
+                    "silence.ogg", grid, m_on_24, device="cpu"
+                )
+        self.assertEqual(mock_fb.call_count, 2)
+        assert out_fb is not None and out_fb_2 is not None and out_sil is not None
+        self.assertAlmostEqual(float(out_fb[24][0, 0, 0]), 0.7, places=5)
+        self.assertAlmostEqual(float(out_fb_2[48][0, 0, 0]), 0.7, places=5)
+        self.assertEqual(float(np.abs(out_sil[24]).sum()), 0.0)
 
 
 if __name__ == "__main__":

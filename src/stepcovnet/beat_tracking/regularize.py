@@ -11,7 +11,7 @@ import torch
 
 from stepcovnet import beat_this_model, constants, runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
-from stepcovnet.beat_tracking import lattice
+from stepcovnet.beat_tracking import lattice, onset_models
 
 
 def beat_this_available() -> bool:
@@ -50,12 +50,44 @@ def estimate_beats_beat_this(
     """
     resolved = runtime.resolve_device(None if device == "auto" else device)
     use_fp16 = (resolved.type == "cuda") if float16 is None else bool(float16)
-    raw_beats, raw_downbeats = beat_this_model.predict_beats_from_audio(
-        str(audio_path),
-        checkpoint_path=checkpoint_path,
-        device=resolved,
-        float16=use_fp16,
-    )
+    phase1_cache = onset_models.get_active_phase1_audio_cache()
+    pred_fn = beat_this_model.predict_beats_from_audio
+    if (
+        phase1_cache is not None
+        and getattr(pred_fn, "__module__", "") == beat_this_model.__name__
+    ):
+        waveform, sr = runtime.load_mono_audio_cached(
+            str(audio_path),
+            sr=beat_this_model.BEAT_THIS_SR,
+            load_fn=beat_this_model.librosa.load,
+        )
+        beat_logits, downbeat_logits = beat_this_model.predict_logits_from_waveform(
+            waveform,
+            int(sr),
+            checkpoint_path=checkpoint_path,
+            device=resolved,
+            float16=use_fp16,
+        )
+        if checkpoint_path == beat_this_model.DEFAULT_CHECKPOINT:
+            probs = torch.sigmoid(
+                torch.stack([beat_logits.float(), downbeat_logits.float()], dim=-1)
+            )
+            phase1_cache["beat_this_act"][str(audio_path)] = (
+                probs.detach().cpu().numpy().astype(np.float32)
+            )
+        raw_beats, raw_downbeats = beat_this_model.postprocess_minimal(
+            beat_logits,
+            downbeat_logits,
+            fps=beat_this_model.BEAT_THIS_FPS,
+            sub_frame=True,
+        )
+    else:
+        raw_beats, raw_downbeats = pred_fn(
+            str(audio_path),
+            checkpoint_path=checkpoint_path,
+            device=resolved,
+            float16=use_fp16,
+        )
     beats = beat_grid_mod.clean_beat_times(np.asarray(raw_beats, dtype=np.float64))
     downbeats = beat_grid_mod.clean_beat_times(
         np.asarray(raw_downbeats, dtype=np.float64)

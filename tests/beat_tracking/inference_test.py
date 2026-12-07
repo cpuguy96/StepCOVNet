@@ -8,8 +8,9 @@ import torch
 from torch import nn
 
 from stepcovnet import beat_tracking
-from stepcovnet.beat_tracking import beat_grid, inference, onset_models
-from stepcovnet.itgpt import arch_families
+from stepcovnet.beat_tracking import beat_grid, inference, onset_models, regularize
+from stepcovnet.ddcl import constants as ddcl_constants
+from stepcovnet.itgpt import arch_families, models
 
 
 class InferenceTest(unittest.TestCase):
@@ -1271,6 +1272,212 @@ class InferenceTest(unittest.TestCase):
                     device=torch.device("cpu"),
                     **bad_kw,
                 )
+
+    def test_beat_this_activations_e2e_tta_mixed_ensemble_and_zero_duplicate(
+        self,
+    ) -> None:
+        """Verify E2E Stage-1 wiring, TTA trim/pad & shift parity, mixed ensemble, and 0 duplicate Beat This!."""
+        # Pickup beat at 0.0 (9 beats, downbeat starts at 0.5 -> trim_start=1 in align_downbeat -> 8 beats).
+        bt = np.arange(9, dtype=np.float64) * 0.5
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([0.5, 2.5], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        mert24 = np.zeros((9, 24, 8), dtype=np.float32)
+        mert48 = np.zeros((9, 48, 8), dtype=np.float32)
+        mert24[:, 12, 0] = 0.5
+        mert48[:, 24, 0] = 0.5
+
+        m_act_48 = arch_families.build_arch_model(
+            "conformer",
+            d_model=16,
+            n_heads=2,
+            n_layers=1,
+            dropout_rate=0.0,
+            audio_feature_type=ddcl_constants.AUDIO_FEATURE_MERT,
+            n_frames_per_beat=48,
+            feature_dim=8,
+            use_beat_this_activations=True,
+            use_audio_context=False,
+        ).eval()
+        m_act_48.max_beats = 16
+        m_plain_24 = models.build_itgpt_placement_model(
+            d_model=16,
+            n_heads=2,
+            n_enc_layers=1,
+            dropout_rate=0.0,
+            max_beats=16,
+            audio_feature_type=ddcl_constants.AUDIO_FEATURE_MERT,
+            n_frames_per_beat=24,
+            feature_dim=8,
+            use_beat_this_activations=False,
+        ).eval()
+        mixed_ens = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_act_48, m_plain_24), weights=(0.6, 0.4)
+        )
+
+        # Build 50 Hz Beat This! logits -> 9 beats -> phase1_cache without duplicate forward pass.
+        beat_logits = torch.full((300,), -8.0, dtype=torch.float32)
+        db_logits = torch.full((300,), -8.0, dtype=torch.float32)
+        for idx in range(0, 250, 25):
+            beat_logits[idx] = 4.0
+        db_logits[25] = 4.0
+        db_logits[125] = 4.0
+        db_logits[225] = 4.0
+
+        seen_charts_by_model: list[tuple[bool, list[object]]] = []
+        orig_predict_batch = inference.itgpt_eval.predict_charts_slots_and_holds
+
+        def _spy_predict_batch(model, charts, **kw):
+            seen_charts_by_model.append(
+                (bool(getattr(model, "use_beat_this_activations", False)), list(charts))
+            )
+            return orig_predict_batch(model, charts, **kw)
+
+        presets = (
+            onset_models.DifficultyPreset(
+                name="hard",
+                meter=9,
+                target_density=1.5,
+                allowed_slots=onset_models.SLOTS_16TH_24TH,
+            ),
+        )
+        with (
+            mock.patch.object(
+                regularize.beat_this_model.librosa,
+                "load",
+                return_value=(np.zeros(44100 * 5, dtype=np.float32), 22050),
+            ),
+            mock.patch.object(
+                regularize.beat_this_model,
+                "predict_logits_from_waveform",
+                return_value=(beat_logits, db_logits),
+            ) as mock_bt_logits,
+            mock.patch.object(
+                onset_models.beat_this_model,
+                "predict_frame_activations_from_audio",
+                side_effect=AssertionError("must reuse phase1_cache['beat_this_act']"),
+            ),
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(
+                    mert48,
+                    {48: mert48, 24: mert24},
+                    {
+                        (".mert_l2_6_10_16.npy", 48): mert48,
+                        (".mert_l2_6_10_16.npy", 24): mert24,
+                    },
+                ),
+            ),
+            mock.patch.object(
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+            ),
+            mock.patch.object(
+                inference.itgpt_eval,
+                "predict_charts_slots_and_holds",
+                side_effect=_spy_predict_batch,
+            ),
+            onset_models.song_phase1_cache_scope(),
+        ):
+            _ = regularize.estimate_beats(
+                "tta_song.ogg",
+                tracker="beat_this",
+                device="cpu",
+                regularize_tempo=False,
+            )
+            pack_out, _ = inference.predict_itgpt_pack_from_audio(
+                "tta_song.ogg",
+                mixed_ens,
+                difficulties=presets,
+                beat_grid=grid,
+                device=torch.device("cpu"),
+                filter_silence=False,
+                s1_shift_tta=True,
+                s1_bar_phase_tta=True,
+            )
+        self.assertEqual(mock_bt_logits.call_count, 1)
+        self.assertIn("hard", pack_out)
+        self.assertEqual(len(seen_charts_by_model), 2)
+
+        act_flag_0, act_charts = seen_charts_by_model[0]
+        act_flag_1, plain_charts = seen_charts_by_model[1]
+        self.assertTrue(act_flag_0)
+        self.assertFalse(act_flag_1)
+        # 4 bar phases * 3 intra-beat shifts * 1 preset = 12 charts.
+        self.assertEqual(len(act_charts), 12)
+        self.assertEqual(len(plain_charts), 12)
+        self.assertTrue(all(c.beat_activations is None for c in plain_charts))
+        self.assertTrue(all(c.beat_activations is not None for c in act_charts))
+
+        # Verify trim_start=1 + bar_phase left_pad + intra-beat shift parity against beat_audio.
+        # Phase k=0, delta=-1 -> index 0; k=0, delta=0 -> index 1; k=0, delta=+1 -> index 2.
+        # Phase k=2, delta=0 -> index 2*3 + 1 = 7 (left-padded by 2 zeroed beats -> 4 + 2 = 6 beats).
+        c_k0_m1 = act_charts[0]
+        c_k0_0 = act_charts[1]
+        c_k0_p1 = act_charts[2]
+        c_k2_0 = act_charts[7]
+        self.assertEqual(c_k0_0.beat_activations.shape, (8, 48, 2))
+        self.assertEqual(c_k2_0.beat_activations.shape, (10, 48, 2))
+        self.assertEqual(float(np.abs(c_k2_0.beat_activations[:2]).sum()), 0.0)
+        np.testing.assert_allclose(c_k2_0.beat_activations[2:], c_k0_0.beat_activations)
+        np.testing.assert_allclose(
+            c_k0_m1.beat_activations,
+            inference._shift_intra_beat_frames(c_k0_0.beat_activations, -1),
+        )
+        np.testing.assert_allclose(
+            c_k0_p1.beat_activations,
+            inference._shift_intra_beat_frames(c_k0_0.beat_activations, +1),
+        )
+
+        # Also verify single-chart predict_itgpt_onsets_from_audio passes beat_activations cleanly.
+        single_seen: list[object] = []
+
+        def _spy_single(model, synth_chart, **_kw):
+            single_seen.append(synth_chart)
+            return np.zeros((synth_chart.n_beats, 48), dtype=np.float32)
+
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(
+                    mert48,
+                    {48: mert48},
+                    {(".mert_l2_6_10_16.npy", 48): mert48},
+                ),
+            ),
+            mock.patch.object(
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+            ),
+            mock.patch.object(
+                onset_models.beat_this_model,
+                "predict_frame_activations_from_audio",
+                return_value=np.full((300, 2), 0.3, dtype=np.float32),
+            ),
+            mock.patch.object(
+                inference.itgpt_eval,
+                "predict_chart_slots",
+                side_effect=_spy_single,
+            ),
+        ):
+            _times, _ = inference.predict_itgpt_onsets_from_audio(
+                "single_act.ogg",
+                m_act_48,
+                beat_grid=grid,
+                device=torch.device("cpu"),
+                filter_silence=False,
+            )
+        self.assertEqual(len(single_seen), 1)
+        assert single_seen[0].beat_activations is not None
+        self.assertEqual(single_seen[0].beat_activations.shape, (8, 48, 2))
+        np.testing.assert_allclose(single_seen[0].beat_activations, 0.3, atol=1e-5)
 
 
 if __name__ == "__main__":

@@ -72,6 +72,50 @@ def test_sm_quantization_perf_profile_multiseed_silence_and_sweep() -> None:
         assert sil["silence_n_pred"] == 1
         assert sil["passed"] is False
 
+    # Silence grounding with real use_beat_this_activations=True model passes zeroed beat_act.
+    from stepcovnet.itgpt import models as itgpt_models
+
+    act_model = itgpt_models.build_itgpt_placement_model(
+        d_model=16,
+        n_heads=2,
+        n_enc_layers=1,
+        dropout_rate=0.0,
+        max_beats=16,
+        audio_feature_type="mert",
+        n_frames_per_beat=24,
+        feature_dim=8,
+        use_beat_this_activations=True,
+    ).eval()
+    assert act_model.beat_act_proj is not None
+    with torch.no_grad():
+        # Non-zero weight must still produce zero delta on zeroed silence beat_act.
+        act_model.beat_act_proj.weight.fill_(2.0)
+        act_model.beat_act_proj.bias.zero_()
+        act_model.onset_head.bias.fill_(-6.0)
+    captured_beat_act: list[np.ndarray | None] = []
+    orig_pred = beat_tracking.predict_itgpt_onsets_for_mert
+
+    def _spy_silence_pred(*args, **kwargs):
+        by_nf_act = kwargs.get("beat_act_by_n_frames") or {}
+        captured_beat_act.append(by_nf_act.get(24))
+        return orig_pred(*args, **kwargs)
+
+    with mock.patch.object(
+        beat_tracking,
+        "_predict_itgpt_onsets_for_mert",
+        side_effect=_spy_silence_pred,
+    ):
+        sil_act = e2e_eval.check_stage1_silence_fp(
+            act_model, threshold=0.5, device="cpu"
+        )
+    assert len(captured_beat_act) == 1
+    assert captured_beat_act[0] is not None
+    assert captured_beat_act[0].shape == (16, 24, 2)
+    assert float(np.abs(captured_beat_act[0]).sum()) == 0.0
+    assert sil_act["checked"] is True
+    assert sil_act["silence_n_pred"] == 0
+    assert sil_act["passed"] is True
+
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         idx = _write_temp_manifest(

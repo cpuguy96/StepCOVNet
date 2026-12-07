@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from stepcovnet import pretrained, runtime, ssl_features
+from stepcovnet import beat_this_model, pretrained, runtime, ssl_features
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.ddcl import features as ddcl_features
 from stepcovnet.ddcl import spectral48
@@ -481,6 +481,29 @@ def needs_spectral48_transient(itgpt_model: Any) -> bool:
     return False
 
 
+def single_needs_beat_this_activations(model: Any) -> bool:
+    """Return True if a single Stage-1 model uses Beat This! frame activations."""
+    base = getattr(model, "_orig_mod", model)
+    raw = getattr(
+        model,
+        "use_beat_this_activations",
+        getattr(base, "use_beat_this_activations", False),
+    )
+    return bool(raw) if isinstance(raw, (bool, int, np.bool_)) else False
+
+
+def needs_beat_this_activations(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an ensemble member) needs Beat This! activations."""
+    if single_needs_beat_this_activations(itgpt_model):
+        return True
+    members = getattr(itgpt_model, "models", ())
+    if isinstance(members, collections.abc.Iterable) and not isinstance(
+        members, (str, bytes, dict)
+    ):
+        return any(single_needs_beat_this_activations(m) for m in members)
+    return False
+
+
 _ACTIVE_PHASE1_AUDIO_CACHE: contextvars.ContextVar[dict[str, dict[Any, Any]] | None] = (
     contextvars.ContextVar("_ACTIVE_PHASE1_AUDIO_CACHE", default=None)
 )
@@ -488,11 +511,12 @@ _ACTIVE_PHASE1_AUDIO_CACHE: contextvars.ContextVar[dict[str, dict[Any, Any]] | N
 
 @contextlib.contextmanager
 def song_phase1_cache_scope() -> collections.abc.Iterator[None]:
-    """Cache raw 100 Hz SSL, RMS envelope, and STFT frames across modes of one song."""
+    """Cache raw 100 Hz SSL, RMS, Beat This! activations, and STFT frames per song."""
     cache_state: dict[str, dict[Any, Any]] = {
         "rms_env": {},
         "raw_ssl": {},
         "spectral48_frames": {},
+        "beat_this_act": {},
     }
     token = _ACTIVE_PHASE1_AUDIO_CACHE.set(cache_state)
     try:
@@ -553,6 +577,82 @@ def extract_optional_spectral48(
             device=device,
         ).astype(np.float32)
     return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
+
+
+def extract_optional_beat_this_act(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
+) -> dict[int, np.ndarray] | None:
+    """Resolve and beat-sync 50 Hz Beat This! activations iff a model requests them.
+
+    Resolution order for raw 50 Hz ``(time, 2)`` activations:
+        1. Sibling ``.beat_this_act.npy`` via :func:`ddcl_features.load_beat_this_activations`.
+        2. Per-song Phase-1 cache ``phase1_cache["beat_this_act"]`` populated by
+           :func:`regularize.estimate_beats_beat_this`.
+        3. Fallback :func:`beat_this_model.predict_frame_activations_from_audio`.
+
+    Args:
+        audio_path: Path to the source audio file.
+        grid: Estimated or oracle :class:`BeatGrid`.
+        itgpt_model: Loaded placement model or :class:`OnsetEnsembleModelWrapper`.
+        device: Optional compute device for fallback Beat This! extraction.
+
+    Returns:
+        Mapping ``{n_frames_per_beat: (n_beats, n_frames_per_beat, 2) float32}``
+        for members with ``use_beat_this_activations=True``, or ``None`` when no
+        member uses Beat This! activations.
+    """
+    if not beat_grid_mod.resolve_facade_hook(
+        "_needs_beat_this_activations", needs_beat_this_activations
+    )(itgpt_model):
+        return None
+
+    members = (
+        list(itgpt_model.models)
+        if isinstance(itgpt_model, OnsetEnsembleModelWrapper) and itgpt_model.models
+        else [itgpt_model]
+    )
+    frame_counts: list[int] = []
+    seen_nf: set[int] = set()
+    for m in members:
+        if single_needs_beat_this_activations(m):
+            nf = int(getattr(m, "n_frames_per_beat", 24))
+            if nf not in seen_nf:
+                seen_nf.add(nf)
+                frame_counts.append(nf)
+    if not frame_counts:
+        frame_counts = [int(getattr(members[0], "n_frames_per_beat", 24))]
+
+    act_50hz: np.ndarray | None = None
+    phase1_cache = _ACTIVE_PHASE1_AUDIO_CACHE.get()
+    try:
+        act_50hz = ddcl_features.load_beat_this_activations(audio_path)
+    except FileNotFoundError:
+        act_50hz = None
+
+    if act_50hz is None and phase1_cache is not None:
+        act_50hz = phase1_cache["beat_this_act"].get(str(audio_path))
+
+    if act_50hz is None:
+        target_device = runtime.resolve_device(device)
+        act_50hz = beat_this_model.predict_frame_activations_from_audio(
+            str(audio_path),
+            device=target_device,
+            float16=(target_device.type == "cuda"),
+        )
+        if phase1_cache is not None:
+            phase1_cache["beat_this_act"][str(audio_path)] = act_50hz
+
+    beat_times = grid.beat_times_with_end
+    return {
+        nf: ddcl_features.beats_to_beat_activations_tensor(
+            act_50hz, beat_times, n_frames=nf
+        ).astype(np.float32, copy=False)
+        for nf in frame_counts
+    }
 
 
 def resolve_member_mert_suffix(model: Any, default_suffix: str) -> str:
@@ -750,6 +850,9 @@ __all__ = [
     "single_needs_spectral48_transient",
     "needs_spectral48_transient",
     "extract_optional_spectral48",
+    "single_needs_beat_this_activations",
+    "needs_beat_this_activations",
+    "extract_optional_beat_this_act",
     "resolve_member_mert_suffix",
     "resolve_member_secondary_mert_suffix",
     "resolve_member_ssl_cache_key",
