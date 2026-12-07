@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **110** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **111** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-02](2026-12-06/JRN-20261206-02.md) | 2026-12-06 01:51:26 | mistake | Audit per-song E2E stage rates and fix WDDM VRAM spillover instead of rationalizing totals |
 | [JRN-20261206-01](2026-12-06/JRN-20261206-01.md) | 2026-12-06 00:31:59 | mistake | Ban perf-denominator gaming on E2E `[PERF WARNING]`s and batch Stage-2 modes/seeds |
 | [JRN-20261205-12](2026-12-05/JRN-20261205-12.md) | 2026-12-05 22:17:37 | mistake | Enforce atomic sliced commits in `git-and-ci` rule instead of bundling unrelated work |
 | [JRN-20261205-11](2026-12-05/JRN-20261205-11.md) | 2026-12-05 21:59:39 | mistake | Ban hardcoded `EXP`/`NOTE`/`JRN` IDs in rules & skills (enforced in CI) |

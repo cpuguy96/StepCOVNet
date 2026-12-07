@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-22](journal/2026-12-06/JRN-20261206-22.md) | 2026-12-06 22:57:56 | mistake | Enforce immediate monitor [stall] triage and live mid-swarm hotfix propagation |
 | [JRN-20261206-21](journal/2026-12-06/JRN-20261206-21.md) | 2026-12-06 22:48:50 | mistake | Execute clear low-risk RSI fixes without asking and split GPU vs CPU locks |
 | [JRN-20261206-20](journal/2026-12-06/JRN-20261206-20.md) | 2026-12-06 22:40:40 | convention | Run perf-watch on hybrid 30-min silent-on-PASS cron plus Ep-3 event pings |
 | [JRN-20261206-19](journal/2026-12-06/JRN-20261206-19.md) | 2026-12-06 22:15:38 | convention | Enforce TPU `V5E1`-only policy and mechanically disable `V6E1` |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261206-05](journal/2026-12-06/JRN-20261206-05.md) | 2026-12-06 02:49:07 | convention | Enforce right-sized Python modules via downward-only file-size ratchet |
 | [JRN-20261206-04](journal/2026-12-06/JRN-20261206-04.md) | 2026-12-06 02:43:52 | convention | Proactively drive both training and inference toward hardware ceilings for faster RSI |
 | [JRN-20261206-03](journal/2026-12-06/JRN-20261206-03.md) | 2026-12-06 02:13:46 | mistake | Instrument `src/` with durable telemetry first instead of throwaway probes |
-| [JRN-20261206-02](journal/2026-12-06/JRN-20261206-02.md) | 2026-12-06 01:51:26 | mistake | Audit per-song E2E stage rates and fix WDDM VRAM spillover instead of rationalizing totals |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
