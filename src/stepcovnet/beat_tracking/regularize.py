@@ -347,14 +347,26 @@ def regularize_beat_grid(
     anchor_t = float(bt[bt.size // 2])
 
     global_fit_ok = True
-    for _ in range(3):
-        k = np.rint((bt - anchor_t) / ibi)
-        resid = bt - (anchor_t + k * ibi)
-        mask = np.abs(resid) <= max(inlier_tol_sec, 0.12 * ibi)
+    # Progressive outward span expansion prevents localized spur bursts from
+    # biasing the initial slope or phase-wrapping at track boundaries.
+    for span_sec in (2.5, 8.0, 24.0, 72.0, 1e9, 1e9):
+        local = bt[np.abs(bt - anchor_t) <= span_sec]
+        if local.size < 4:
+            local = bt
+        k = np.rint((local - anchor_t) / ibi)
+        resid = local - (anchor_t + k * ibi)
+        tol = (
+            max(float(inlier_tol_sec), 0.12 * ibi)
+            if span_sec < 1e8
+            else min(float(inlier_tol_sec), 0.26 * ibi)
+        )
+        mask = np.abs(resid) <= tol
         if int(np.sum(mask)) < 4 or np.unique(k[mask]).size < 2:
+            if span_sec < 1e8:
+                continue
             global_fit_ok = False
             break
-        slope, intercept = np.polyfit(k[mask], bt[mask], 1)
+        slope, intercept = np.polyfit(k[mask], local[mask], 1)
         if not (slope > 1e-4 and np.isfinite(slope) and np.isfinite(intercept)):
             global_fit_ok = False
             break
@@ -365,9 +377,22 @@ def regularize_beat_grid(
     resid_all = np.abs(bt - (anchor_t + k_all * ibi))
     inlier_mask = resid_all <= float(inlier_tol_sec)
     inlier_fraction = float(np.mean(inlier_mask))
+    k_span = (
+        int(np.floor((bt[-1] - anchor_t) / ibi))
+        - int(np.ceil((bt[0] - anchor_t) / ibi))
+        + 1
+    )
+    lattice_coverage = float(np.unique(k_all[inlier_mask]).size) / float(max(1, k_span))
+    global_accepted = global_fit_ok and (
+        inlier_fraction >= float(min_inlier_fraction)
+        or (
+            lattice_coverage >= float(min_inlier_fraction)
+            and inlier_fraction >= float(min_inlier_fraction) - 0.08
+        )
+    )
     octave_global_used = False
 
-    if not global_fit_ok or inlier_fraction < float(min_inlier_fraction):
+    if not global_accepted:
         db_all = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
         oct_fit = (
             fit_octave_aware_global_lattice(
@@ -598,6 +623,15 @@ def regularize_beat_grid(
                 k_all, resid_all, inlier_mask = oct_k, oct_resid, oct_mask
                 octave_global_used = True
 
+    if octave_aware and 60.0 / max(ibi, 1e-6) > 250.0:
+        db_all = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
+        ibi, anchor_t = choose_musical_octave_and_phase(
+            bt, db_all, ibi, anchor_t, max_bpm=250.0
+        )
+        k_all = np.rint((bt - anchor_t) / ibi)
+        resid_all = np.abs(bt - (anchor_t + k_all * ibi))
+        inlier_mask = resid_all <= float(inlier_tol_sec)
+
     # Safe integer-BPM lock: eliminate ~0.01–0.02 BPM estimation drift on
     # steady studio/electronic tracks while preserving genuinely fractional BPMs.
     cont_bpm = 60.0 / max(ibi, 1e-6)
@@ -620,11 +654,8 @@ def regularize_beat_grid(
         int_drift = abs(
             float(np.median(signed_int[-q_n:])) - float(np.median(signed_int[:q_n]))
         )
-        req_frac = (
-            float(np.mean(inlier_mask)) - 0.02
-            if octave_global_used
-            else float(min_inlier_fraction)
-        )
+        base_req = min(float(min_inlier_fraction), float(np.mean(inlier_mask)))
+        req_frac = base_req - 0.02 if octave_global_used else base_req
         if (
             float(np.mean(resid_int_all <= float(inlier_tol_sec))) >= req_frac
             and float(np.median(np.abs(signed_int)))

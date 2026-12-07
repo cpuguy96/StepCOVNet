@@ -169,7 +169,11 @@ def optimal_attack_shift_sec(
     shifts_sec: np.ndarray,
     max_shift_sec: float,
 ) -> float:
-    """Find the scalar shift maximizing mean attack-onset energy on ``bt``.
+    """Find the scalar shift maximizing attack-onset energy on ``bt``.
+
+    Uses the mean attack-onset energy across interior beats, switching to a
+    mean+median consensus when outlier spikes or localized phase splices pull
+    the mean peak more than ``2.5 ms`` away from the median peak.
 
     Args:
         bt: 1-D array of beat timestamps in seconds.
@@ -184,15 +188,24 @@ def optimal_attack_shift_sec(
     env_end = float(env_times[-1])
     interior = bt[(bt >= max_shift_sec) & (bt <= env_end - max_shift_sec)]
     score_bt = interior if interior.size > 0 else bt
-    best_shift = 0.0
-    best_score = -float("inf")
-    for shift in shifts_sec:
-        shifted = score_bt + float(shift)
-        score = float(np.mean(np.interp(shifted, env_times, onset_env)))
-        if score > best_score:
-            best_score = score
-            best_shift = float(shift)
-    return best_shift
+    shifts = np.asarray(shifts_sec, dtype=np.float64).reshape(-1)
+    if shifts.size == 0 or score_bt.size == 0:
+        return 0.0
+    vals = np.interp(score_bt[None, :] + shifts[:, None], env_times, onset_env)
+    mean_scores = np.mean(vals, axis=1)
+    mean_max = float(np.max(mean_scores))
+    if mean_max <= 1e-12:
+        return float(shifts[0])
+    sh_mean = float(shifts[int(np.argmax(mean_scores))])
+    med_scores = np.median(vals, axis=1)
+    med_max = float(np.max(med_scores))
+    if med_max <= 1e-12:
+        return sh_mean
+    sh_med = float(shifts[int(np.argmax(med_scores))])
+    if abs(sh_mean - sh_med) <= 0.0025:
+        return sh_mean
+    combined = 0.5 * (mean_scores / mean_max) + 0.5 * (med_scores / med_max)
+    return float(shifts[int(np.argmax(combined))])
 
 
 def onset_comb_profile(

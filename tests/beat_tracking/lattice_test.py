@@ -54,6 +54,35 @@ class LatticeTest(unittest.TestCase):
             snapped = lattice.snap_beats_to_onsets(grid, str(wav))
             self.assertEqual(snapped.n_beats, grid.n_beats)
 
+    def test_optimal_attack_shift_resists_outlier_spikes_and_handles_breakdowns(
+        self,
+    ) -> None:
+        env_times = np.arange(0.0, 20.0, 0.001, dtype=np.float64)
+        bt = np.arange(1.0, 19.0, 0.5, dtype=np.float64)
+        shifts = np.arange(-0.020, 0.0205, 0.001, dtype=np.float64)
+
+        # 1. 75% of beats align cleanly at 0ms (amp=1.0); 25% have extreme spikes
+        #    at -7ms (amp=6.0) which would drag pure mean to -7ms.
+        env = np.zeros_like(env_times)
+        n_majority = (3 * bt.size) // 4
+        for t in bt[:n_majority]:
+            env += 1.0 * np.exp(-0.5 * ((env_times - t) / 0.002) ** 2)
+        for t in bt[n_majority:]:
+            env += 6.0 * np.exp(-0.5 * ((env_times - (t - 0.007)) / 0.002) ** 2)
+        shift = lattice.optimal_attack_shift_sec(bt, env, env_times, shifts, 0.020)
+        self.assertLessEqual(abs(shift), 0.001)
+
+        # 2. >60% silent breakdown beats (median=0 everywhere), remaining beats
+        #    peaking at -10ms: must still recover -10ms via mean fallback.
+        env_bd = np.zeros_like(env_times)
+        n_silent = (2 * bt.size) // 3
+        for t in bt[n_silent:]:
+            env_bd += 1.0 * np.exp(-0.5 * ((env_times - (t - 0.010)) / 0.002) ** 2)
+        shift_bd = lattice.optimal_attack_shift_sec(
+            bt, env_bd, env_times, shifts, 0.020
+        )
+        self.assertAlmostEqual(shift_bd, -0.010, delta=0.001)
+
 
 if __name__ == "__main__":
     unittest.main()

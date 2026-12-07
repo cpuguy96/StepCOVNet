@@ -49,6 +49,45 @@ class RegularizeTest(unittest.TestCase):
                 )
             self.assertAlmostEqual(est.bpm, 120.0, delta=1.0)
 
+    def test_regularize_recovers_global_lattice_with_localized_spur_burst(
+        self,
+    ) -> None:
+        # 148 BPM steady song with a localized 16-26s burst of spurious extra
+        # detections (inflating raw beat count so raw inlier fraction < 0.85,
+        # while lattice coverage >= 0.85).
+        ibi = 60.0 / 148.0
+        true_bt = 0.25 + np.arange(320, dtype=np.float64) * ibi
+        spurs = np.array(
+            [true_bt[k] + offset for k in range(40, 65) for offset in (-0.09, 0.09)],
+            dtype=np.float64,
+        )
+        raw_bt = np.sort(np.concatenate([true_bt, spurs]))
+        grid = beat_grid.BeatGrid(
+            beat_times=raw_bt,
+            downbeat_times=true_bt[::4],
+            bpm=151.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        reg = regularize.regularize_beat_grid(
+            grid, audio_duration_sec=float(true_bt[-1]) + 0.5
+        )
+        self.assertLess(float(np.std(np.diff(reg.beat_times))), 1e-9)
+        self.assertAlmostEqual(reg.bpm, 148.0, delta=0.15)
+
+    def test_regularize_folds_double_time_global_grid_below_250_bpm(self) -> None:
+        ibi_225 = 60.0 / 225.0
+        true_225 = 0.4 + np.arange(80, dtype=np.float64) * ibi_225
+        dbl_450 = 0.4 + np.arange(160, dtype=np.float64) * (0.5 * ibi_225)
+        grid = beat_grid.BeatGrid(
+            beat_times=dbl_450,
+            downbeat_times=true_225[::4],
+            bpm=450.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        reg = regularize.regularize_beat_grid(grid)
+        self.assertAlmostEqual(reg.bpm, 225.0, places=3)
+        self.assertLess(float(np.std(np.diff(reg.beat_times))), 1e-9)
+
 
 if __name__ == "__main__":
     unittest.main()
