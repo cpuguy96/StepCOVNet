@@ -444,6 +444,65 @@ class ChunkedGatedDeltaNet(nn.Module):
             )
         return self._finish_output(o, x)
 
+    def init_static_state(
+        self,
+        batch_size: int,
+        device: torch.device,
+        dtype: torch.dtype | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """Allocate pre-sized DeltaNet recurrent matrix buffer for static-step decoding."""
+        del dtype  # State buffer stays float32 to match gated_deltanet_recurrent_ref.
+        return {
+            "state": torch.zeros(
+                (batch_size, self.n_heads, self.head_dim, self.head_dim),
+                device=device,
+                dtype=torch.float32,
+            )
+        }
+
+    def forward_step(
+        self,
+        x_step: torch.Tensor,
+        state: torch.Tensor | dict[str, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | dict[str, torch.Tensor]]:
+        """Run exact single-step ``O(1)`` Gated DeltaNet recurrence for free-run decoding."""
+        b = int(x_step.shape[0])
+        q, k, v, log_a, beta = self._prep(x_step, valid_mask=None)
+        if isinstance(state, dict):
+            static_buf: torch.Tensor | None = state["state"]
+            cur_state = static_buf
+        else:
+            static_buf = None
+            cur_state = (
+                q.new_zeros(
+                    (b, self.n_heads, self.head_dim, self.head_dim),
+                    dtype=torch.float32,
+                )
+                if state is None
+                else state.float()
+            )
+        dev_type = _resolve_device_type(x_step)
+        with torch.amp.autocast(device_type=dev_type, enabled=False):
+            g_t = torch.exp(log_a[:, :, 0].float()).unsqueeze(-1).unsqueeze(-1)
+            s_decayed = cur_state * g_t
+            k_t = k[:, :, 0, :].float()
+            v_t = v[:, :, 0, :].float()
+            beta_t = beta[:, :, 0].float().unsqueeze(-1)
+            pred_t = torch.matmul(k_t.unsqueeze(-2), s_decayed).squeeze(-2)
+            delta_t = beta_t * (v_t - pred_t)
+            next_state = s_decayed + torch.matmul(
+                k_t.unsqueeze(-1), delta_t.unsqueeze(-2)
+            )
+            o_t = torch.matmul(q[:, :, 0, :].float().unsqueeze(-2), next_state).squeeze(
+                -2
+            )
+            o = o_t.unsqueeze(2)
+        out = self._finish_output(o, x_step)
+        if static_buf is not None:
+            static_buf.copy_(next_state)
+            return out, state  # type: ignore[return-value]
+        return out, next_state
+
 
 def bidirectional_gated_deltanet_forward(
     dn_fwd: ChunkedGatedDeltaNet,

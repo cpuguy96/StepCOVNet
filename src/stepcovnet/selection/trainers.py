@@ -107,6 +107,7 @@ def train_selection(
         constants.MODEL_TYPE_ITGPT,
         constants.MODEL_TYPE_GLA,
         constants.MODEL_TYPE_K4_GLA,
+        constants.MODEL_TYPE_K4_DELTANET,
         constants.MODEL_TYPE_K4_ITGPT,
     )
     use_ddc_step_mert = bool(
@@ -173,6 +174,7 @@ def train_selection(
         constants.MODEL_TYPE_ITGPT,
         constants.MODEL_TYPE_GLA,
         constants.MODEL_TYPE_K4_GLA,
+        constants.MODEL_TYPE_K4_DELTANET,
         constants.MODEL_TYPE_K4_ITGPT,
         *constants.DDCL_MODEL_TYPES,
     ):

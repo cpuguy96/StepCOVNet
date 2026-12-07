@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.itgpt import transformer as itgpt_tx
-from stepcovnet.selection import constants, models
+from stepcovnet.selection import constants, deltanet, models
 from stepcovnet.selection.gla_model import layers
 from stepcovnet.selection.models import common as sel_common
 
@@ -396,12 +396,16 @@ def build_cand_k4_perm_table(cand_dim: int) -> torch.Tensor:
 
 
 class _K4HybridBlock(nn.Module):
-    """Causal per-stream GLA/LocalAttn + cross-stream K4-equivariant FFN block."""
+    """Causal per-stream GLA/DeltaNet/LocalAttn + cross-stream K4-equivariant FFN block."""
 
     def __init__(
         self,
         stream_dim: int,
-        mixer: layers.ChunkedGatedLinearAttention | _LocalCausalAttention,
+        mixer: (
+            layers.ChunkedGatedLinearAttention
+            | deltanet.ChunkedGatedDeltaNet
+            | _LocalCausalAttention
+        ),
         *,
         dropout: float = 0.0,
         use_film: bool = True,

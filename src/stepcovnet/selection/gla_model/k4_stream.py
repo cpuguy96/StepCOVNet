@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet.itgpt import transformer as itgpt_tx
-from stepcovnet.selection import constants, models
+from stepcovnet.selection import constants, deltanet, models
 from stepcovnet.selection.gla_model import base, blocks, layers
 
 
@@ -75,12 +75,13 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         use_causal_song_memory: bool = False,
         causal_song_memory_dim: int = 64,
         k4_gla_cross_every: int = 0,
+        use_deltanet: bool = False,
     ) -> None:
         super().__init__()
         d_model_i = int(d_model)
         if d_model_i < 16 or d_model_i % 4 != 0:
             raise ValueError(
-                f"d_model must be >= 16 and divisible by 4 for k4_gla, got {d_model}"
+                f"d_model must be >= 16 and divisible by 4 for k4_gla/k4_deltanet, got {d_model}"
             )
         self.stream_dim = d_model_i // 4
         self.stream_heads = blocks._resolve_divisor_heads(stream_heads, self.stream_dim)
@@ -89,6 +90,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         self.n_layers = max(1, int(n_layers))
         self.local_every = max(1, int(local_every))
         self.k4_gla_cross_every = max(0, int(k4_gla_cross_every))
+        self.use_deltanet = bool(use_deltanet)
         self.prophetnet_horizons = max(1, int(prophetnet_horizons))
         self.use_factored_step_input = bool(use_factored_step_input)
         self.use_k4_equivariant_head = True
@@ -211,11 +213,20 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
                             dropout=float(dropout),
                         )
                         if (li % self.local_every == self.local_every - 1)
-                        else layers.ChunkedGatedLinearAttention(
-                            self.stream_dim,
-                            self.stream_heads,
-                            chunk_size=gla_chunk_size,
-                            dropout=float(dropout),
+                        else (
+                            deltanet.ChunkedGatedDeltaNet(
+                                self.stream_dim,
+                                self.stream_heads,
+                                chunk_size=gla_chunk_size,
+                                dropout=float(dropout),
+                            )
+                            if self.use_deltanet
+                            else layers.ChunkedGatedLinearAttention(
+                                self.stream_dim,
+                                self.stream_heads,
+                                chunk_size=gla_chunk_size,
+                                dropout=float(dropout),
+                            )
                         )
                     ),
                     dropout=float(dropout),
@@ -539,7 +550,13 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
             layer_states: list[Any] = []
             for blk in self.layers:
                 mixer = cast(Any, blk).mixer
-                if isinstance(mixer, layers.ChunkedGatedLinearAttention):
+                if isinstance(
+                    mixer,
+                    (
+                        layers.ChunkedGatedLinearAttention,
+                        deltanet.ChunkedGatedDeltaNet,
+                    ),
+                ):
                     layer_states.append(
                         mixer.init_static_state(b * 4, device=aux.device)
                     )

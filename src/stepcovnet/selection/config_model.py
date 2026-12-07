@@ -18,8 +18,8 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
 
     Attributes:
         model_type: Backbone family (``ddc_lstm``, ``ddcl_convlstm``,
-            ``itgpt_transformer``, ``gla_hybrid``, ``k4_gla``, ``k4_itgpt``,
-            ``k4_ddcl``).
+            ``itgpt_transformer``, ``gla_hybrid``, ``k4_gla``, ``k4_deltanet``,
+            ``k4_itgpt``, ``k4_ddcl``).
         lstm_units: LSTM hidden size for DDC (``128``) and DDCL (``256``).
         lstm_layers: Number of stacked LSTM layers (paper: ``2``).
         dropout_rate: Primary dropout rate (DDC: ``0.5``, ITGPT: ``0.1``).
@@ -118,8 +118,8 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
             in :class:`DdcSelectionModel` (default ``0.3``).
         use_causal_song_memory: Enable end-to-end learned causal song
             memory attention + Klein-4 equivariant pointer-copy logit bias for
-            ``ddc``, ``ddcl``, ``itgpt``, ``gla_hybrid``, ``k4_gla``, and
-            ``k4_itgpt`` models (default ``False``).
+            ``ddc``, ``ddcl``, ``itgpt``, ``gla_hybrid``, ``k4_gla``,
+            ``k4_deltanet``, and ``k4_itgpt`` models (default ``False``).
         causal_song_memory_dim: Hidden width inside
             :class:`FullSongCausalMemoryHead` (default ``64``).
         mtp_horizons: Number of auxiliary multi-token prediction heads
@@ -127,19 +127,21 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
             training (default ``0`` disables MTP heads).
         use_k4_equivariant_head: Replace dense ``Linear(d, 256)`` output heads
             with orbit-shared :class:`K4EquivariantHead` (default ``False``).
-        n_layers: Number of causal decoder layers for ``gla_hybrid`` and
-            ``k4_gla`` (default ``9``).
-        gla_chunk_size: Intra-chunk matmul size for ``gla_hybrid`` and
-            ``k4_gla`` ``ChunkedGatedLinearAttention`` (default ``16``).
+        n_layers: Number of causal decoder layers for ``gla_hybrid``,
+            ``k4_gla``, and ``k4_deltanet`` (default ``9``).
+        gla_chunk_size: Intra-chunk matmul size for ``gla_hybrid``,
+            ``k4_gla`` ``ChunkedGatedLinearAttention``, and ``k4_deltanet``
+            ``ChunkedGatedDeltaNet`` (default ``16``).
         gla_local_window: Sliding-window causal self-attention radius for
-            ``gla_hybrid`` and ``k4_gla`` local attention blocks (default
-            ``32``).
+            ``gla_hybrid``, ``k4_gla``, and ``k4_deltanet`` local attention
+            blocks (default ``32``).
         gla_local_every: Interval between local attention layers in the
-            ``gla_hybrid`` and ``k4_gla`` stack (default ``3`` -> 2:1
-            GLA/LocalAttn).
+            ``gla_hybrid``, ``k4_gla``, and ``k4_deltanet`` stack (default
+            ``3`` -> 2:1 GLA/DeltaNet:LocalAttn).
         k4_gla_cross_every: Optional interval between shared-audio K4
-            cross-attention sublayers interleaved into ``k4_gla`` (default
-            ``0`` disables cross-attention for backward compatibility).
+            cross-attention sublayers interleaved into ``k4_gla`` and
+            ``k4_deltanet`` (default ``0`` disables cross-attention for backward
+            compatibility).
         ddcl_attn_layers: Number of causal RoPE self-attention + K4 cross-stream
             mixing blocks applied after ``step_lstm`` in ``k4_ddcl`` (default
             ``0`` disables for backward compatibility).
@@ -263,6 +265,7 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
         )
         if self.model_type in (
             constants.MODEL_TYPE_K4_GLA,
+            constants.MODEL_TYPE_K4_DELTANET,
             constants.MODEL_TYPE_K4_ITGPT,
         ) and (int(self.d_model) < 16 or int(self.d_model) % 4 != 0):
             raise ValueError(

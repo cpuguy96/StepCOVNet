@@ -21,6 +21,7 @@ from stepcovnet.selection.models import factory
         (constants.MODEL_TYPE_K4_ITGPT, True),
         (constants.MODEL_TYPE_GLA, True),
         (constants.MODEL_TYPE_K4_GLA, True),
+        (constants.MODEL_TYPE_K4_DELTANET, True),
     ],
 )
 def test_build_selection_model_variants_and_is_attention_seq_model(

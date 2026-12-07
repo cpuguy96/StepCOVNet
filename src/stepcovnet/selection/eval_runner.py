@@ -45,8 +45,9 @@ def maybe_compile_eval_model(
     if isinstance(
         model, (gla_model.GlaHybridSelectionModel, gla_model.K4StreamGlaSelectionModel)
     ):
+        kind = "DeltaNet" if getattr(model, "use_deltanet", False) else "GLA"
         print(
-            "[selection eval] Skipping dynamic torch.compile for GLA model on CUDA "
+            f"[selection eval] Skipping dynamic torch.compile for {kind} model on CUDA "
             "(avoids n_chunks unroll recompiles; using eager).",
             flush=True,
         )

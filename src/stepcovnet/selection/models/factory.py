@@ -217,7 +217,11 @@ def build_selection_model(
             use_causal_song_memory=mc.use_causal_song_memory,
             causal_song_memory_dim=mc.causal_song_memory_dim,
         )
-    if mc.model_type in (constants.MODEL_TYPE_GLA, constants.MODEL_TYPE_K4_GLA):
+    if mc.model_type in (
+        constants.MODEL_TYPE_GLA,
+        constants.MODEL_TYPE_K4_GLA,
+        constants.MODEL_TYPE_K4_DELTANET,
+    ):
         from stepcovnet.selection import gla_model  # noqa: PLC0415
 
         shared_gla_kw: dict[str, Any] = {
@@ -258,7 +262,10 @@ def build_selection_model(
             "use_causal_song_memory": mc.use_causal_song_memory,
             "causal_song_memory_dim": mc.causal_song_memory_dim,
         }
-        if mc.model_type == constants.MODEL_TYPE_K4_GLA:
+        if mc.model_type in (
+            constants.MODEL_TYPE_K4_GLA,
+            constants.MODEL_TYPE_K4_DELTANET,
+        ):
             return gla_model.K4StreamGlaSelectionModel(
                 **shared_gla_kw,
                 hold_state_slice=ds.hold_state_slice,
@@ -266,6 +273,7 @@ def build_selection_model(
                 motif_slice=ds.motif_slice,
                 foot_stance_slice=ds.foot_stance_slice,
                 k4_gla_cross_every=mc.k4_gla_cross_every,
+                use_deltanet=(mc.model_type == constants.MODEL_TYPE_K4_DELTANET),
             )
         return gla_model.GlaHybridSelectionModel(
             **shared_gla_kw,

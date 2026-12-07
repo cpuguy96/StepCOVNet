@@ -304,3 +304,52 @@ def test_deltanet_25_step_adamw_bf16_l1024_stability() -> None:
     zf, zb = deltanet.bidirectional_gated_deltanet_forward(dn_fwd, dn_bwd, zeros)
     assert float(zf.abs().max().item()) == 0.0
     assert float(zb.abs().max().item()) == 0.0
+
+
+@pytest.mark.parametrize("seq_len", [1, 16, 37])
+def test_deltanet_forward_step_matches_full_and_static_in_place(seq_len: int) -> None:
+    """O(1) forward_step matches full forward (<= 1e-4) with zero-alloc static copy."""
+    torch.manual_seed(55)
+    b, d_model, n_heads, chunk_size = 2, 32, 4, 16
+    layer = deltanet.ChunkedGatedDeltaNet(
+        d_model=d_model, n_heads=n_heads, chunk_size=chunk_size, dropout=0.1
+    ).eval()
+    x = torch.randn((b, seq_len, d_model))
+
+    with torch.no_grad():
+        y_full = layer(x, recurrent=False)
+        y_rec = layer(x, recurrent=True)
+
+        # Static dict state (in-place buffer update for CUDAGraph compatibility).
+        stat_state = layer.init_static_state(b, x.device, x.dtype)
+        assert set(stat_state.keys()) == {"state"}
+        buf = stat_state["state"]
+        assert tuple(buf.shape) == (b, n_heads, d_model // n_heads, d_model // n_heads)
+        assert buf.dtype == torch.float32
+        buf_ptr = buf.data_ptr()
+
+        stat_steps: list[torch.Tensor] = []
+        dyn_state: torch.Tensor | dict[str, torch.Tensor] | None = None
+        dyn_steps: list[torch.Tensor] = []
+        for t in range(seq_len):
+            y_stat_t, ret_state = layer.forward_step(x[:, t : t + 1, :], stat_state)
+            assert ret_state is stat_state
+            assert stat_state["state"].data_ptr() == buf_ptr
+            stat_steps.append(y_stat_t)
+
+            y_dyn_t, dyn_state = layer.forward_step(x[:, t : t + 1, :], dyn_state)
+            assert isinstance(dyn_state, torch.Tensor)
+            dyn_steps.append(y_dyn_t)
+
+        y_stat = torch.cat(stat_steps, dim=1)
+        y_dyn = torch.cat(dyn_steps, dim=1)
+
+    assert (y_stat - y_full).abs().max().item() <= 1e-4
+    assert (y_stat - y_rec).abs().max().item() <= 1e-6
+    assert (y_dyn - y_stat).abs().max().item() == 0.0
+
+    # Zero inputs preserve exact zero-grounding across forward_step.
+    zero_state = layer.init_static_state(1, x.device, x.dtype)
+    with torch.no_grad():
+        y_zero, _ = layer.forward_step(torch.zeros((1, 1, d_model)), zero_state)
+    assert float(y_zero.abs().max().item()) == 0.0
