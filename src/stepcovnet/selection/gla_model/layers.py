@@ -10,7 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.selection import constants
+from stepcovnet.selection import constants, weight_int8
 
 
 class K4EquivariantLinear(nn.Module):
@@ -54,13 +54,67 @@ class K4EquivariantLinear(nn.Module):
         self.register_buffer("cayley", cayley, persistent=False)
         self._eval_cache_key: tuple[Any, ...] | None = None
         self._eval_cache_val: tuple[torch.Tensor, torch.Tensor | None] | None = None
+        self.use_weight_int8: bool = False
+        self._eval_int8_key: tuple[Any, ...] | None = None
+        self._eval_int8_val: (
+            tuple[torch.Tensor, torch.Tensor, torch.Tensor | None] | None
+        ) = None
 
     def train(self, mode: bool = True) -> K4EquivariantLinear:
         """Clear materialized eval weights when switching back to train mode."""
         if mode:
             self._eval_cache_key = None
             self._eval_cache_val = None
+            self._eval_int8_key = None
+            self._eval_int8_val = None
         return super().train(mode)
+
+    def set_weight_int8(
+        self, enabled: bool = True, *, dtype: torch.dtype | None = None
+    ) -> None:
+        """Enable or disable eval-only per-channel INT8 weight packing."""
+        self.use_weight_int8 = bool(enabled)
+        if not self.use_weight_int8:
+            self._eval_int8_key = None
+            self._eval_int8_val = None
+            return
+        self._eval_cache_key = None
+        self._eval_cache_val = None
+        if not self.training and not torch.is_grad_enabled():
+            self._resolve_int8_params(dtype or self.weight.dtype)
+
+    def _eval_param_key(self, dtype: torch.dtype) -> tuple[Any, ...]:
+        b_dtype = self.bias.dtype if self.bias is not None else None
+        return (
+            dtype,
+            self.weight.dtype,
+            b_dtype,
+            self.weight.device,
+            int(self.weight._version),
+            int(self.bias._version) if self.bias is not None else -1,
+        )
+
+    def _resolve_int8_params(
+        self, dtype: torch.dtype
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Materialize and cache INT8-packed K4 weights for ``eval()`` inference."""
+        key = self._eval_param_key(dtype)
+        can_cache = (
+            not self.training
+            and not torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+        )
+        if can_cache and self._eval_int8_key == key and self._eval_int8_val is not None:
+            return self._eval_int8_val
+        w_t, bias_flat = self._resolve_linear_params(dtype)
+        w_int8, scales = weight_int8.quantize_per_channel_int8(w_t, scale_dtype=dtype)
+        if can_cache:
+            self._eval_int8_key = key
+            self._eval_int8_val = (w_int8, scales, bias_flat)
+            # Release FP materialized cache so weight-only INT8 saves VRAM.
+            self._eval_cache_key = None
+            self._eval_cache_val = None
+        return w_int8, scales, bias_flat
 
     def _resolve_linear_params(
         self, dtype: torch.dtype
@@ -111,21 +165,24 @@ class K4EquivariantLinear(nn.Module):
         """Apply exact K4-equivariant linear transformation to ``(..., 4, in_c)``."""
         orig_shape = x.shape[:-2]
         x_flat = x.reshape(*orig_shape, 4 * self.in_channels)
-        b_dtype = self.bias.dtype if self.bias is not None else None
+        if self.use_weight_int8 and not self.training and not torch.is_grad_enabled():
+            if (torch.compiler.is_compiling() and self._eval_int8_val is not None) or (
+                not torch.compiler.is_compiling()
+                and self._eval_int8_val is not None
+                and self._eval_int8_key == self._eval_param_key(x.dtype)
+            ):
+                w_int8, scales, bias_flat = self._eval_int8_val
+            else:
+                w_int8, scales, bias_flat = self._resolve_int8_params(x.dtype)
+            out = weight_int8.int8_weight_linear(x_flat, w_int8, scales, bias_flat)
+            return out.reshape(*orig_shape, 4, self.out_channels)
+
         if (
             not self.training
             and not torch.is_grad_enabled()
             and not torch.compiler.is_compiling()
             and self._eval_cache_val is not None
-            and self._eval_cache_key
-            == (
-                x.dtype,
-                self.weight.dtype,
-                b_dtype,
-                self.weight.device,
-                int(self.weight._version),
-                int(self.bias._version) if self.bias is not None else -1,
-            )
+            and self._eval_cache_key == self._eval_param_key(x.dtype)
         ):
             w_t, bias_flat = self._eval_cache_val
         else:

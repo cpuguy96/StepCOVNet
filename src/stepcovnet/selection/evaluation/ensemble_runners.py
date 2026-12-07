@@ -26,8 +26,32 @@ def _init_cache_from_ms(
     amp_dtype: torch.dtype | None,
     act_dtype: torch.dtype,
     static_cache: bool,
+    use_unique_rows: bool = False,
 ) -> dict[str, Any]:
     """Build padded member cache from prefilled member GPU inputs ``ms``."""
+    if (
+        use_unique_rows
+        and not static_cache
+        and valid_pad_t is None
+        and ms.get("unique_inv_idx") is not None
+    ):
+        return fused_runner_mod.init_member_cache_padded(
+            ms["model"],
+            ms["ds"],
+            ms["mc"],
+            batch_size=int(ms["unique_count"]),
+            bucket_len=bucket_len,
+            valid_pad_t=ms["unique_valid_pad_t"],
+            aux_pad_t=ms["unique_aux_pad_t"],
+            pre_audio_ctx=ms["unique_pre_audio_ctx"],
+            pre_biaudio_ctx=ms["unique_pre_biaudio_ctx"],
+            ddc_pre_step_mert=ms["unique_ddc_pre_step_mert"],
+            ddcl_pre_audio_feats=ms["unique_ddcl_pre_audio_feats"],
+            device=device,
+            amp_dtype=amp_dtype,
+            act_dtype=act_dtype,
+            static_cache=False,
+        )
     return fused_runner_mod.init_member_cache_padded(
         ms["model"],
         ms["ds"],
@@ -78,6 +102,7 @@ def setup_ensemble_runners(
             tuple(prep.member_aux_gidx),
             tuple(prep.member_v3_gidx),
             bool(compile_step_inductor),
+            bool(prep.weight_int8),
         )
         cached_fused = static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.get(fused_rkey)
         if cached_fused is not None:
@@ -100,9 +125,13 @@ def setup_ensemble_runners(
                     amp_dtype=prep.amp_dtype,
                     act_dtype=prep.act_dtype,
                     static_cache=False,
+                    use_unique_rows=True,
                 )
                 ok_m = static_runners.copy_static_song_cache_inputs(
-                    cached_fused.member_caches[mi], fresh_m, batch_size=prep.b_cnt
+                    cached_fused.member_caches[mi],
+                    fresh_m,
+                    batch_size=prep.b_cnt,
+                    src_row_index=ms.get("unique_inv_idx"),
                 )
                 del fresh_m, ms
                 fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
@@ -248,6 +277,7 @@ def setup_ensemble_runners(
                         ms["cand_dim"] if ms["include_motif_v3"] else 0,
                         use_compile_member,
                         int(ds_m.context_len),
+                        bool(prep.weight_int8),
                     )
                     per_model_cache = static_runners.STATIC_STEP_RUNNER_CACHE.get(mdl_m)
                     if per_model_cache is None:
@@ -263,8 +293,11 @@ def setup_ensemble_runners(
                             amp_dtype=prep.amp_dtype,
                             act_dtype=prep.act_dtype,
                             static_cache=False,
+                            use_unique_rows=True,
                         )
-                        if cached_runner.reset_for_song(fresh_inputs):
+                        if cached_runner.reset_for_song(
+                            fresh_inputs, src_row_index=ms.get("unique_inv_idx")
+                        ):
                             runner_m = cached_runner
                             static_runners.STATIC_STEP_RUNNER_STATS["hits"] += 1
                     if runner_m is None:

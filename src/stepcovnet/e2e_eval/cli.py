@@ -22,6 +22,7 @@ from stepcovnet import (
 )
 from stepcovnet.dataset_prep import feature_extract
 from stepcovnet.e2e_eval import stage1_cache, stage_helpers, superbatch
+from stepcovnet.selection import weight_int8
 
 __all__ = [
     "SCRIPT_REL",
@@ -241,6 +242,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         arrow_paths = [resolved_arrow]
         arrow_model = generator.load_arrow_model_auto(resolved_arrow, device=device)
 
+    if bool(args.selection_weight_int8):
+        members = getattr(arrow_model, "members", None)
+        if members is not None:
+            for member in members:
+                weight_int8.pack_selection_weight_int8(
+                    member.model, enabled=True, keep_fp_weight=False
+                )
+        elif hasattr(arrow_model, "model"):
+            weight_int8.pack_selection_weight_int8(
+                arrow_model.model, enabled=True, keep_fp_weight=False
+            )
+
     excluded = feature_extract.parse_excluded_ids(args.exclude_normalized_ids)
     excluded_bundles = feature_extract.parse_excluded_ids(args.exclude_bundles)
     excluded_difficulties = feature_extract.parse_excluded_ids(
@@ -283,6 +296,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             None if args.selection_precision == "fp32" else args.selection_precision
         ),
         compile_selection_step=args.compile_selection_step,
+        compile_step_inductor=args.compile_step_inductor,
+        inductor_long_seq_bucket_len=int(args.inductor_long_seq_bucket_len),
+        selection_weight_int8=bool(args.selection_weight_int8),
         seed=int(args.seed),
     )
     fingerprint = _compute_onset_fingerprint(

@@ -14,7 +14,14 @@ from torch import nn
 from stepcovnet import runtime
 from stepcovnet.selection import config, constants, models
 from stepcovnet.selection import meta_stacker as meta_stacker_mod
-from stepcovnet.selection.evaluation import eval_common, freerun_state, static_runners
+from stepcovnet.selection.evaluation import (
+    eval_common,
+    member_prefill,
+    static_runners,
+)
+
+prefill_member_gpu_inputs = member_prefill.prefill_member_gpu_inputs
+trim_cuda_prefill_pool_if_high = member_prefill.trim_cuda_prefill_pool_if_high
 
 
 class FusedEnsembleStepRunner:
@@ -602,164 +609,6 @@ def log_ensemble_collapse_diagnostic(
         f"members=[{', '.join(member_parts)}]",
         flush=True,
     )
-
-
-def prefill_member_gpu_inputs(
-    mp: dict[str, Any],
-    *,
-    b_cnt: int,
-    max_n: int,
-    bucket_len: int,
-    device: torch.device,
-    amp_dtype: torch.dtype | None,
-    act_dtype: torch.dtype,
-) -> dict[str, Any]:
-    """Prefill one ensemble member's padded GPU inputs with no grad or dangling temps."""
-    mdl: nn.Module = mp["model"]
-    ds: config.SelectionDatasetConfig = mp["ds"]
-    mc: config.SelectionModelConfig = mp["mc"]
-    proxies: list[freerun_state.FreeRunChartState] = mp["proxies"]
-    can_fast = bool(mp["can_fast"])
-    use_ddc_step_mert = bool(mp["use_ddc_step_mert"])
-    use_step_audio = bool(mp["use_step_audio"])
-
-    valid_np = np.zeros((b_cnt, bucket_len), dtype=bool)
-    aux_pad_np = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
-    for b, px in enumerate(proxies):
-        valid_np[b, : px.n_steps] = True
-        aux_pad_np[b, : px.n_steps] = px.aux_base
-    valid_pad_t = torch.from_numpy(valid_np).to(device)
-    aux_pad_t = torch.from_numpy(aux_pad_np).to(device)
-
-    pre_audio_ctx: torch.Tensor | None = None
-    pre_biaudio_ctx: torch.Tensor | None = None
-    ddc_pre_step_mert: torch.Tensor | None = None
-    ddcl_pre_audio_feats: dict[str, torch.Tensor] | None = None
-    valid_mask_max: torch.Tensor | None = (
-        valid_pad_t[:, :max_n] if any(px.n_steps < max_n for px in proxies) else None
-    )
-
-    if can_fast:
-        with torch.no_grad():
-            if mc.model_type == constants.MODEL_TYPE_DDC:
-                if (
-                    use_ddc_step_mert
-                    and proxies[0].step_audio_full is not None
-                    and hasattr(mdl, "encode_step_mert")
-                ):
-                    a_sh = proxies[0].step_audio_full.shape[1:]
-                    sm_np = np.zeros(
-                        (b_cnt, max_n, *a_sh), dtype=proxies[0].step_audio_full.dtype
-                    )
-                    for b, px in enumerate(proxies):
-                        assert px.step_audio_full is not None
-                        sm_np[b, : px.n_steps] = px.step_audio_full
-                    with runtime.autocast_context(device, amp_dtype):
-                        aud_t_tmp = eval_common.to_audio_tensor(
-                            sm_np, device, amp_dtype
-                        )
-                        ddc_pre_step_mert = cast(Any, mdl).encode_step_mert(
-                            aud_t_tmp, act_dtype
-                        )
-                        del aud_t_tmp
-                    del sm_np
-                if mc.use_biaudio_encoder and isinstance(mdl, models.DdcSelectionModel):
-                    with runtime.autocast_context(device, amp_dtype):
-                        if ddc_pre_step_mert is not None:
-                            pre_biaudio_ctx = mdl.encode_biaudio_context(
-                                aux_pad_t,
-                                step_mert_emb=ddc_pre_step_mert,
-                                valid_mask=valid_mask_max,
-                            )
-                        else:
-                            pre_biaudio_ctx = mdl.encode_biaudio_context(
-                                aux_pad_t, valid_mask=valid_mask_max
-                            )
-            elif mc.model_type in constants.DDCL_MODEL_TYPES:
-                has_audio = proxies[0].step_audio_full is not None
-                if hasattr(mdl, "precompute_freerun_audio_features") and (
-                    has_audio or mc.use_ddcl_future_rhythm
-                ):
-                    tail_shape = (
-                        proxies[0].step_audio_full.shape[1:]
-                        if proxies[0].step_audio_full is not None
-                        else ()
-                    )
-                    aud_dtype = (
-                        proxies[0].step_audio_full.dtype
-                        if proxies[0].step_audio_full is not None
-                        else np.float32
-                    )
-                    px_for_ddcl = sorted(proxies, key=lambda p: p.n_steps, reverse=True)
-                    paf_sorted = freerun_state.precompute_ddcl_chunked_audio(
-                        mdl,
-                        px_for_ddcl,
-                        device=device,
-                        amp_dtype=amp_dtype,
-                        has_audio=has_audio,
-                        use_future_rhythm=bool(mc.use_ddcl_future_rhythm),
-                        k_steps=int(ds.ddcl_audio_steps),
-                        tail_shape=tail_shape,
-                        aud_dtype=aud_dtype,
-                        chunk_steps=128,
-                    )
-                    inv_perm = torch.empty((b_cnt,), device=device, dtype=torch.long)
-                    for sorted_i, px in enumerate(px_for_ddcl):
-                        inv_perm[px.orig_idx] = sorted_i
-                    ddcl_pre_audio_feats = {
-                        pk: pv[inv_perm] for pk, pv in paf_sorted.items()
-                    }
-                    del paf_sorted, inv_perm
-                if mc.use_biaudio_encoder and hasattr(mdl, "encode_biaudio_context"):
-                    with runtime.autocast_context(device, amp_dtype):
-                        pre_biaudio_ctx = cast(Any, mdl).encode_biaudio_context(
-                            aux_pad_t, valid_mask=valid_mask_max
-                        )
-            else:
-                px_sorted = sorted(proxies, key=lambda p: p.n_steps, reverse=True)
-                pa_s, pbi_s, _, _ = freerun_state.precompute_seq_audio_and_biaudio(
-                    mdl,
-                    px_sorted,
-                    ds,
-                    mc,
-                    device=device,
-                    amp_dtype=amp_dtype,
-                    use_step_audio=use_step_audio,
-                    chunk_steps=512,
-                )
-                inv_perm = torch.empty((b_cnt,), device=device, dtype=torch.long)
-                for sorted_i, px in enumerate(px_sorted):
-                    inv_perm[px.orig_idx] = sorted_i
-                pre_audio_ctx = pa_s[inv_perm] if pa_s is not None else None
-                pre_biaudio_ctx = pbi_s[inv_perm] if pbi_s is not None else None
-                del pa_s, pbi_s, inv_perm
-
-    return {
-        "model": mdl,
-        "ds": ds,
-        "mc": mc,
-        "can_fast": can_fast,
-        "include_motif_v3": bool(mp["include_motif_v3"]),
-        "cand_slots": int(mp["cand_slots"]),
-        "cand_dim": int(mp["cand_dim"]),
-        "valid_pad_t": valid_pad_t,
-        "aux_pad_t": aux_pad_t,
-        "pre_audio_ctx": pre_audio_ctx,
-        "pre_biaudio_ctx": pre_biaudio_ctx,
-        "ddc_pre_step_mert": ddc_pre_step_mert,
-        "ddcl_pre_audio_feats": ddcl_pre_audio_feats,
-    }
-
-
-def trim_cuda_prefill_pool_if_high(
-    device: torch.device, max_frac: float = 0.65
-) -> None:
-    """Release inactive PyTorch caching-allocator blocks during multi-model prefill."""
-    snap = eval_common.resolve_facade_hook(
-        "_cuda_vram_snapshot", static_runners.cuda_vram_snapshot
-    )(device)
-    if snap is not None and snap[3] > 0.0 and snap[1] > max_frac * snap[3]:
-        torch.cuda.empty_cache()
 
 
 __all__ = [

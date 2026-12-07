@@ -73,6 +73,7 @@ def decode_arrows_for_onsets(
     selection_note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
+    selection_weight_int8: bool = False,
     seed: int = 42,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Decode arrow codes for placed onset timestamps using Stage-2 selection.
@@ -167,6 +168,7 @@ def decode_arrows_for_onsets(
             note_kind_temperature=selection_note_kind_temperature,
             selection_precision=selection_precision,
             compile_selection_step=compile_selection_step,
+            selection_weight_int8=selection_weight_int8,
             seed=seed,
         )
     assert loaded.sel_pair is not None
@@ -201,6 +203,7 @@ def decode_arrows_for_onsets(
         note_kind_temperature=selection_note_kind_temperature,
         selection_precision=selection_precision,
         compile_selection_step=compile_selection_step,
+        selection_weight_int8=selection_weight_int8,
         seed=seed,
     )
 
@@ -239,6 +242,7 @@ def decode_pack_arrows_for_onsets(
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
     compile_step_inductor: bool = False,
+    selection_weight_int8: bool = False,
     seeds: collections.abc.Sequence[int] | None = None,
     seed: int = 42,
     max_batch_size: int = 16,
@@ -474,6 +478,13 @@ def decode_pack_arrows_for_onsets(
             )
         )
         loaded_pairs = [(m.model, m.experiment) for m in sel_ens.members]
+        member_audio_keys = [
+            selection_audio.selection_audio_cache_key(member.experiment)
+            for member in sel_ens.members
+        ]
+        # Deduplicate chart construction across members sharing audio keys, seeds, and sweeps.
+        chart_obj_cache: dict[tuple[Any, ...], Any] = {}
+        onsets_bytes_by_idx: dict[int, bytes] = {}
         band_groups: dict[str, list[int]] = {}
         for orig_idx in non_empty_indices:
             band_groups.setdefault(resolved_bands[orig_idx], []).append(orig_idx)
@@ -494,24 +505,49 @@ def decode_pack_arrows_for_onsets(
                             if audio_paths is not None
                             else audio_path
                         )
+                        if orig_idx not in onsets_bytes_by_idx:
+                            onsets_bytes_by_idx[orig_idx] = norm_specs[orig_idx][
+                                0
+                            ].tobytes()
+                        obytes = onsets_bytes_by_idx[orig_idx]
+                        hp_arr = cal_s1_holds[orig_idx]
+                        sp_arr = norm_s1_slots[orig_idx]
+                        hp_id = id(hp_arr) if hp_arr is not None else 0
+                        sp_id = id(sp_arr) if sp_arr is not None else 0
+                        base_chart_key = (
+                            obytes,
+                            item_audio_path,
+                            int(bpm_per_idx[orig_idx]),
+                            id(grid_per_idx[orig_idx]),
+                            str(norm_specs[orig_idx][1]),
+                            int(norm_specs[orig_idx][2]),
+                            round(float(norm_specs[orig_idx][3]), 6),
+                            hp_id,
+                            sp_id,
+                        )
                         variants = []
-                        for member in sel_ens.members:
-                            ch = selection_audio.build_selection_chart_for_onsets(
-                                norm_specs[orig_idx][0],
-                                audio_path=item_audio_path,
-                                bpm=bpm_per_idx[orig_idx],
-                                beat_grid=grid_per_idx[orig_idx],
-                                difficulty=norm_specs[orig_idx][1],
-                                meter=norm_specs[orig_idx][2],
-                                target_density=norm_specs[orig_idx][3],
-                                song_audio=item_loaded.song_audio_map[
-                                    selection_audio.selection_audio_cache_key(
-                                        member.experiment
-                                    )
-                                ],
-                                s1_hold_start_probs=cal_s1_holds[orig_idx],
+                        for audio_key in member_audio_keys:
+                            song_aud = item_loaded.song_audio_map[audio_key]
+                            full_ckey = (
+                                base_chart_key,
+                                audio_key,
+                                id(song_aud) if song_aud is not None else 0,
                             )
-                            ch.s1_slot_probs = norm_s1_slots[orig_idx]
+                            ch = chart_obj_cache.get(full_ckey)
+                            if ch is None:
+                                ch = selection_audio.build_selection_chart_for_onsets(
+                                    norm_specs[orig_idx][0],
+                                    audio_path=item_audio_path,
+                                    bpm=bpm_per_idx[orig_idx],
+                                    beat_grid=grid_per_idx[orig_idx],
+                                    difficulty=norm_specs[orig_idx][1],
+                                    meter=norm_specs[orig_idx][2],
+                                    target_density=norm_specs[orig_idx][3],
+                                    song_audio=song_aud,
+                                    s1_hold_start_probs=hp_arr,
+                                )
+                                ch.s1_slot_probs = sp_arr
+                                chart_obj_cache[full_ckey] = ch
                             variants.append(ch)
                         chart_variants_per_chart.append(variants)
                     codes_list = (
@@ -538,6 +574,7 @@ def decode_pack_arrows_for_onsets(
                             precision=eff_precision,
                             compile_step=eff_compile,
                             compile_step_inductor=compile_step_inductor,
+                            weight_int8=selection_weight_int8,
                             seeds=[
                                 seed_per_idx[orig_idx] for orig_idx in chunk_indices
                             ],
@@ -638,6 +675,7 @@ def decode_pack_arrows_for_onsets(
                         )
                     ),
                     precision=eff_precision,
+                    weight_int8=selection_weight_int8,
                     seeds=[seed_per_idx[orig_idx] for orig_idx in chunk_indices],
                 )
                 for k, orig_idx in enumerate(chunk_indices):

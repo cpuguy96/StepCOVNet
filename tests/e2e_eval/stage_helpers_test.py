@@ -79,3 +79,22 @@ class StageHelpersTest(unittest.TestCase):
             device=torch.device("cpu"),
         )
         self.assertIs(grid, ora)
+
+    def test_should_compile_step_inductor_long_seq_and_overrides(self) -> None:
+        # Short bucket (< 2048) stays eager unless repeated >= min_bucket_count.
+        self.assertFalse(stage_helpers.should_compile_step_inductor(1024, 1))
+        self.assertFalse(stage_helpers.should_compile_step_inductor(1024, 2))
+        self.assertTrue(stage_helpers.should_compile_step_inductor(1024, 3))
+        # Long-sequence bucket (>= 2048) auto-compiles even on single super-batch.
+        self.assertTrue(stage_helpers.should_compile_step_inductor(2048, 1))
+        self.assertTrue(stage_helpers.should_compile_step_inductor(2560, 1))
+        # Configurable threshold and explicit overrides.
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(2048, 1, long_seq_bucket_len=0)
+        )
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(2048, 5, override=False)
+        )
+        self.assertTrue(
+            stage_helpers.should_compile_step_inductor(1024, 1, override=True)
+        )

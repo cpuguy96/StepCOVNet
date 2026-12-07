@@ -238,3 +238,61 @@ class PackDecodeTest(unittest.TestCase):
         self.assertAlmostEqual(float(pcd[0]["s1_hold_prior_center"]), 0.12)
         self.assertAlmostEqual(float(pcd[1]["note_kind_temperature"]), 0.65)
         self.assertAlmostEqual(float(pcd[1]["s1_hold_prior_center"]), 0.18)
+
+    def test_decode_pack_deduplicates_ensemble_chart_construction(self) -> None:
+        exp = selection_config.SelectionExperimentConfig(
+            dataset=selection_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="none",
+            ),
+            model=selection_config.SelectionModelConfig(),
+            run=selection_config.SelectionRunConfig(),
+        )
+        wrap = arrow_models.SelectionArrowModelWrapper(
+            model=nn.Linear(4, 4), experiment=exp
+        )
+        ens = arrow_models.SelectionEnsembleArrowModelWrapper(
+            members=(wrap, wrap, wrap), weights=(0.4, 0.3, 0.3), blend_mode="probs"
+        )
+        ens_pre = selection_audio.PreloadedSelectionAudio(
+            sel_pair=None,
+            sel_ens=ens,
+            song_audio=None,
+            song_audio_map={selection_audio.selection_audio_cache_key(exp): None},
+        )
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        onsets = np.array([0.5, 1.0], dtype=np.float64)
+        with (
+            mock.patch.object(
+                selection_audio,
+                "build_selection_chart_for_onsets",
+                wraps=selection_audio.build_selection_chart_for_onsets,
+            ) as build_spy,
+            mock.patch.object(
+                selection_eval,
+                "generate_charts_ensemble_autoregressive_batched",
+                return_value=[np.array([1, 4], dtype=np.int64)] * 3,
+            ) as gen_mock,
+        ):
+            res = pack_decode.decode_pack_arrows_for_onsets(
+                [
+                    (onsets, "challenge", 10, 1.0),
+                    (onsets, "challenge", 10, 1.0),
+                    (onsets, "challenge", 10, 1.0),
+                ],
+                arrow_model=ens,
+                audio_path="song.ogg",
+                bpm=120,
+                beat_grid=grid,
+                preloaded_audio=ens_pre,
+                selection_weight_int8=True,
+            )
+        self.assertEqual(len(res), 3)
+        # 3 identical chart specs x 3 members sharing audio key -> built once!
+        self.assertEqual(build_spy.call_count, 1)
+        self.assertTrue(bool(gen_mock.call_args.kwargs["weight_int8"]))

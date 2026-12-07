@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
 from typing import Any
 
@@ -11,6 +12,7 @@ from torch import nn
 
 from stepcovnet.selection import config, constants, datasets, hold_state
 from stepcovnet.selection import meta_stacker as meta_stacker_mod
+from stepcovnet.selection import weight_int8 as weight_int8_mod
 from stepcovnet.selection.evaluation import (
     ensemble_member,
     ensemble_prepare,
@@ -49,6 +51,7 @@ def generate_charts_ensemble_autoregressive_batched(
     meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
     compile_step: bool = True,
     compile_step_inductor: bool = False,
+    weight_int8: bool = False,
     per_chart_decoding: Sequence[dict[str, Any] | None] | None = None,
 ) -> list[np.ndarray]:
     """Autoregressively decode multiple charts simultaneously with a weighted ensemble.
@@ -94,7 +97,7 @@ def generate_charts_ensemble_autoregressive_batched(
             (with ``torch.compile`` where beneficial) per member.
         compile_step_inductor: When True alongside ``compile_step=True``,
             Inductor-compile ensemble members and combiner inside the fused
-            CUDAGraph (amortized for buckets with ``>= 8`` super-batches).
+            CUDAGraph (auto-enabled for repeated buckets or long-seq buckets).
 
     Returns:
         List of generated int64 arrow code arrays aligned with
@@ -108,297 +111,318 @@ def generate_charts_ensemble_autoregressive_batched(
             f"chart_variants_per_chart ({len(chart_variants_per_chart)})"
         )
     cache_mode = sampling.validate_freerun_cache_mode(freerun_cache_mode)
-    prep = ensemble_prepare.prepare_ensemble_batch(
-        loaded_models,
-        chart_variants_per_chart,
-        weights,
-        blend_mode=blend_mode,
-        device=device,
-        seeds=seeds,
-        seed=seed,
-        precision=precision,
-        cache_mode=cache_mode,
-        meta_stacker=meta_stacker,
-        compile_step=compile_step,
-        compile_step_inductor=compile_step_inductor,
-    )
-    if prep is None:
-        return [np.zeros(0, dtype=np.int64) for _ in chart_variants_per_chart]
-
-    if not prep.all_use_fast_step:
-        for orig_i in prep.real_nonempty:
-            rd = per_chart_decoding[orig_i] if per_chart_decoding is not None else None
-            prep.results[orig_i] = generate_chart_ensemble_autoregressive(
-                loaded_models,
-                prep.chart_variants_per_chart[orig_i],
-                weights,
-                blend_mode=blend_mode,
-                device=device,
-                greedy=bool(rd.get("greedy", greedy)) if rd is not None else greedy,
-                temperature=(
-                    float(rd.get("temperature", temperature))
-                    if rd is not None
-                    else temperature
-                ),
-                top_p=float(rd.get("top_p", top_p)) if rd is not None else top_p,
-                kind_preserving_top_p=(
-                    bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
-                    if rd is not None
-                    else kind_preserving_top_p
-                ),
-                hold_start_bias=(
-                    float(rd.get("hold_start_bias", hold_start_bias))
-                    if rd is not None
-                    else hold_start_bias
-                ),
-                enforce_validity=enforce_validity,
-                repetition_penalty_base=(
-                    float(rd.get("repetition_penalty_base", repetition_penalty_base))
-                    if rd is not None
-                    else repetition_penalty_base
-                ),
-                hold_chain_penalty=(
-                    float(rd.get("hold_chain_penalty", hold_chain_penalty))
-                    if rd is not None
-                    else hold_chain_penalty
-                ),
-                crossover_penalty=(
-                    float(rd.get("crossover_penalty", crossover_penalty))
-                    if rd is not None
-                    else crossover_penalty
-                ),
-                doublestep_penalty=(
-                    float(rd.get("doublestep_penalty", doublestep_penalty))
-                    if rd is not None
-                    else doublestep_penalty
-                ),
-                s1_hold_prior_alpha=(
-                    float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
-                    if rd is not None
-                    else s1_hold_prior_alpha
-                ),
-                s1_hold_prior_center=(
-                    float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
-                    if rd is not None
-                    else s1_hold_prior_center
-                ),
-                seed=prep.resolved_seeds[orig_i],
-                precision=precision,
-                freerun_cache_mode=cache_mode,
-                note_kind_rate_control=(
-                    bool(rd.get("note_kind_rate_control", note_kind_rate_control))
-                    if rd is not None
-                    else note_kind_rate_control
-                ),
-                note_kind_temperature=(
-                    float(rd.get("note_kind_temperature", note_kind_temperature))
-                    if rd is not None
-                    else note_kind_temperature
-                ),
-                meta_stacker=meta_stacker,
-                compile_step=False,
+    stack = contextlib.ExitStack()
+    if weight_int8:
+        stack.enter_context(
+            weight_int8_mod.selection_weight_int8_scope(
+                [m for m, _ in loaded_models], enabled=True
             )
+        )
+    try:
+        prep = ensemble_prepare.prepare_ensemble_batch(
+            loaded_models,
+            chart_variants_per_chart,
+            weights,
+            blend_mode=blend_mode,
+            device=device,
+            seeds=seeds,
+            seed=seed,
+            precision=precision,
+            cache_mode=cache_mode,
+            meta_stacker=meta_stacker,
+            compile_step=compile_step,
+            compile_step_inductor=compile_step_inductor,
+            weight_int8=bool(weight_int8),
+        )
+        if prep is None:
+            return [np.zeros(0, dtype=np.int64) for _ in chart_variants_per_chart]
+
+        if not prep.all_use_fast_step:
+            for orig_i in prep.real_nonempty:
+                rd = (
+                    per_chart_decoding[orig_i]
+                    if per_chart_decoding is not None
+                    else None
+                )
+                prep.results[orig_i] = generate_chart_ensemble_autoregressive(
+                    loaded_models,
+                    prep.chart_variants_per_chart[orig_i],
+                    weights,
+                    blend_mode=blend_mode,
+                    device=device,
+                    greedy=bool(rd.get("greedy", greedy)) if rd is not None else greedy,
+                    temperature=(
+                        float(rd.get("temperature", temperature))
+                        if rd is not None
+                        else temperature
+                    ),
+                    top_p=float(rd.get("top_p", top_p)) if rd is not None else top_p,
+                    kind_preserving_top_p=(
+                        bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
+                        if rd is not None
+                        else kind_preserving_top_p
+                    ),
+                    hold_start_bias=(
+                        float(rd.get("hold_start_bias", hold_start_bias))
+                        if rd is not None
+                        else hold_start_bias
+                    ),
+                    enforce_validity=enforce_validity,
+                    repetition_penalty_base=(
+                        float(
+                            rd.get("repetition_penalty_base", repetition_penalty_base)
+                        )
+                        if rd is not None
+                        else repetition_penalty_base
+                    ),
+                    hold_chain_penalty=(
+                        float(rd.get("hold_chain_penalty", hold_chain_penalty))
+                        if rd is not None
+                        else hold_chain_penalty
+                    ),
+                    crossover_penalty=(
+                        float(rd.get("crossover_penalty", crossover_penalty))
+                        if rd is not None
+                        else crossover_penalty
+                    ),
+                    doublestep_penalty=(
+                        float(rd.get("doublestep_penalty", doublestep_penalty))
+                        if rd is not None
+                        else doublestep_penalty
+                    ),
+                    s1_hold_prior_alpha=(
+                        float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
+                        if rd is not None
+                        else s1_hold_prior_alpha
+                    ),
+                    s1_hold_prior_center=(
+                        float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
+                        if rd is not None
+                        else s1_hold_prior_center
+                    ),
+                    seed=prep.resolved_seeds[orig_i],
+                    precision=precision,
+                    freerun_cache_mode=cache_mode,
+                    note_kind_rate_control=(
+                        bool(rd.get("note_kind_rate_control", note_kind_rate_control))
+                        if rd is not None
+                        else note_kind_rate_control
+                    ),
+                    note_kind_temperature=(
+                        float(rd.get("note_kind_temperature", note_kind_temperature))
+                        if rd is not None
+                        else note_kind_temperature
+                    ),
+                    meta_stacker=meta_stacker,
+                    compile_step=False,
+                )
+            return [
+                r if r is not None else np.zeros(0, dtype=np.int64)
+                for r in prep.results[: prep.real_n_total]
+            ]
+
+        m_cnt = len(loaded_models)
+        real_b_cnt = prep.real_b_cnt
+        b_cnt = prep.b_cnt
+        row_decoding = (
+            [
+                per_chart_decoding[orig_i] if orig_i < prep.real_n_total else None
+                for orig_i in prep.nonempty_orig
+            ]
+            if per_chart_decoding is not None
+            else None
+        )
+        reported_nonfinite_members: set[int] = set()
+        reported_ens_nonfinite = False
+        diag_b_idx = max(range(real_b_cnt), key=lambda bi: prep.ref_charts[bi].n_steps)
+        diag_n_steps = int(prep.ref_charts[diag_b_idx].n_steps)
+        diag_member_tops: list[list[int]] = [[] for _ in prep.member_prepared]
+        diag_member_stds: list[list[float]] = [[] for _ in prep.member_prepared]
+        generated_lists: list[list[int]] = [[] for _ in range(real_b_cnt)]
+        consec_du_hists: list[list[int]] = [[0] for _ in range(real_b_cnt)]
+        rngs = [
+            np.random.default_rng(prep.resolved_seeds[prep.nonempty_orig[b]])
+            for b in range(real_b_cnt)
+        ]
+        rate_ctrls = []
+        for b, ch in enumerate(prep.ref_charts[:real_b_cnt]):
+            rd = row_decoding[b] if row_decoding is not None else None
+            row_rc = (
+                bool(rd.get("note_kind_rate_control", note_kind_rate_control))
+                if rd is not None
+                else note_kind_rate_control
+            )
+            row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
+            rate_ctrls.append(
+                sampling.NoteKindRateController.for_difficulty(ch.difficulty)
+                if (row_rc and not row_greedy)
+                else None
+            )
+        holding_mat = np.zeros((b_cnt, constants.N_PANELS), dtype=np.float32)
+        last_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=np.float64)
+        has_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=bool)
+        foot_states = [hold_state.FootStanceState() for _ in range(real_b_cnt)]
+        prev_tok_np = np.full((b_cnt, 1), constants.START_TOKEN_ID, dtype=np.int64)
+        prev_tok_np[real_b_cnt:, 0] = constants.BLANK_TOKEN_ID
+
+        if meta_stacker is not None:
+            meta_stacker = meta_stacker.to(device)
+            meta_stacker.eval()
+        meta_hidden: torch.Tensor | None = None
+        weights_t = torch.tensor(weights, device=device, dtype=torch.float32).view(
+            1, m_cnt, 1
+        )
+        logits_stack = torch.empty(
+            (b_cnt, m_cnt, constants.N_ARROW_CLASSES),
+            device=device,
+            dtype=torch.float32,
+        )
+        need_legal_mask = bool(meta_stacker is not None or enforce_validity)
+        need_crossed_mask = bool(
+            meta_stacker is not None
+            or crossover_penalty > 0.0
+            or (
+                row_decoding is not None
+                and any(
+                    float((rd or {}).get("crossover_penalty", crossover_penalty)) > 0.0
+                    for rd in row_decoding
+                )
+            )
+        )
+        legal_np = np.ones((b_cnt, constants.N_ARROW_CLASSES), dtype=bool)
+        crossed_full_np = np.zeros((b_cnt, constants.N_ARROW_CLASSES), dtype=np.float32)
+
+        fused_runner, used_fused_hit = ensemble_runners.setup_ensemble_runners(
+            prep,
+            loaded_models=loaded_models,
+            weights=weights,
+            blend_mode=blend_mode,
+            meta_stacker=meta_stacker,
+            device=device,
+            compile_step=compile_step,
+            compile_step_inductor=compile_step_inductor,
+        )
+
+        for t in range(prep.max_n):
+            active_mask = t < prep.n_steps_arr
+            is_last_arr = np.asarray(prep.n_steps_arr - 1 == t, dtype=bool)
+            prev_tok_step_np = np.where(
+                active_mask[:, None], prev_tok_np, constants.BLANK_TOKEN_ID
+            )
+            aux_np_by_grp, v3_np_by_grp = ensemble_step.build_step_aux_and_v3_inputs(
+                prep,
+                t,
+                active_mask=active_mask,
+                is_last_arr=is_last_arr,
+                generated_lists=generated_lists,
+                consec_du_hists=consec_du_hists,
+                holding_mat=holding_mat,
+                last_active_mat=last_active_mat,
+                has_active_mat=has_active_mat,
+                foot_states=foot_states,
+                legal_np=legal_np,
+                crossed_full_np=crossed_full_np,
+                need_legal_mask=need_legal_mask,
+                need_crossed_mask=need_crossed_mask,
+            )
+            ens_logits_t, diag_logits_src, meta_hidden = (
+                ensemble_step.run_ensemble_step_logits(
+                    prep,
+                    t,
+                    fused_runner=fused_runner,
+                    prev_tok_step_np=prev_tok_step_np,
+                    aux_np_by_grp=aux_np_by_grp,
+                    v3_np_by_grp=v3_np_by_grp,
+                    legal_np=legal_np,
+                    crossed_full_np=crossed_full_np,
+                    holding_mat=holding_mat,
+                    is_last_arr=is_last_arr,
+                    foot_states=foot_states,
+                    logits_stack=logits_stack,
+                    weights=weights,
+                    weights_t=weights_t,
+                    blend_mode=blend_mode,
+                    meta_stacker=meta_stacker,
+                    meta_hidden=meta_hidden,
+                    device=device,
+                )
+            )
+            if t % 64 == 0 and t < diag_n_steps:
+                diag_row = diag_logits_src[diag_b_idx]
+                tops_row = diag_row.argmax(dim=-1).tolist()
+                stds_row = diag_row.std(dim=-1).tolist()
+                for mi_d, (top_v, std_v) in enumerate(
+                    zip(tops_row, stds_row, strict=True)
+                ):
+                    diag_member_tops[mi_d].append(int(top_v))
+                    diag_member_stds[mi_d].append(float(std_v))
+
+            ens_logits_np = (
+                fused_runner.read_ens_logits_numpy()
+                if fused_runner is not None
+                else ens_logits_t.float().detach().cpu().numpy()
+            )
+            reported_ens_nonfinite = ensemble_step.report_nonfinite_step_diagnostics(
+                prep,
+                t,
+                ens_logits_np=ens_logits_np,
+                diag_logits_src=diag_logits_src,
+                crossed_full_np=crossed_full_np,
+                fused_runner=fused_runner,
+                meta_stacker=meta_stacker,
+                used_fused_hit=used_fused_hit,
+                compile_step_inductor=compile_step_inductor,
+                reported_ens_nonfinite=reported_ens_nonfinite,
+                reported_nonfinite_members=reported_nonfinite_members,
+            )
+            ensemble_step.sample_step_and_advance_state(
+                prep,
+                t,
+                ens_logits_np=ens_logits_np,
+                active_mask=active_mask,
+                is_last_arr=is_last_arr,
+                rngs=rngs,
+                rate_ctrls=rate_ctrls,
+                generated_lists=generated_lists,
+                prev_tok_np=prev_tok_np,
+                consec_du_hists=consec_du_hists,
+                holding_mat=holding_mat,
+                last_active_mat=last_active_mat,
+                has_active_mat=has_active_mat,
+                foot_states=foot_states,
+                legal_np=legal_np,
+                crossed_full_np=crossed_full_np,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias,
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=repetition_penalty_base,
+                hold_chain_penalty=hold_chain_penalty,
+                crossover_penalty=crossover_penalty,
+                doublestep_penalty=doublestep_penalty,
+                s1_hold_prior_alpha=s1_hold_prior_alpha,
+                s1_hold_prior_center=s1_hold_prior_center,
+                note_kind_temperature=note_kind_temperature,
+                row_decoding=row_decoding,
+            )
+
+        for b, orig_i in enumerate(prep.real_nonempty):
+            prep.results[orig_i] = np.asarray(generated_lists[b], dtype=np.int64)
+        ensemble_step.log_collapse_diagnostics_if_needed(
+            prep,
+            reported_ens_nonfinite=reported_ens_nonfinite,
+            diag_member_tops=diag_member_tops,
+            diag_member_stds=diag_member_stds,
+            fused=(fused_runner is not None),
+        )
         return [
             r if r is not None else np.zeros(0, dtype=np.int64)
             for r in prep.results[: prep.real_n_total]
         ]
-
-    m_cnt = len(loaded_models)
-    real_b_cnt = prep.real_b_cnt
-    b_cnt = prep.b_cnt
-    row_decoding = (
-        [
-            per_chart_decoding[orig_i] if orig_i < prep.real_n_total else None
-            for orig_i in prep.nonempty_orig
-        ]
-        if per_chart_decoding is not None
-        else None
-    )
-    reported_nonfinite_members: set[int] = set()
-    reported_ens_nonfinite = False
-    diag_b_idx = max(range(real_b_cnt), key=lambda bi: prep.ref_charts[bi].n_steps)
-    diag_n_steps = int(prep.ref_charts[diag_b_idx].n_steps)
-    diag_member_tops: list[list[int]] = [[] for _ in prep.member_prepared]
-    diag_member_stds: list[list[float]] = [[] for _ in prep.member_prepared]
-    generated_lists: list[list[int]] = [[] for _ in range(real_b_cnt)]
-    consec_du_hists: list[list[int]] = [[0] for _ in range(real_b_cnt)]
-    rngs = [
-        np.random.default_rng(prep.resolved_seeds[prep.nonempty_orig[b]])
-        for b in range(real_b_cnt)
-    ]
-    rate_ctrls = []
-    for b, ch in enumerate(prep.ref_charts[:real_b_cnt]):
-        rd = row_decoding[b] if row_decoding is not None else None
-        row_rc = (
-            bool(rd.get("note_kind_rate_control", note_kind_rate_control))
-            if rd is not None
-            else note_kind_rate_control
-        )
-        row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
-        rate_ctrls.append(
-            sampling.NoteKindRateController.for_difficulty(ch.difficulty)
-            if (row_rc and not row_greedy)
-            else None
-        )
-    holding_mat = np.zeros((b_cnt, constants.N_PANELS), dtype=np.float32)
-    last_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=np.float64)
-    has_active_mat = np.zeros((real_b_cnt, constants.N_PANELS), dtype=bool)
-    foot_states = [hold_state.FootStanceState() for _ in range(real_b_cnt)]
-    prev_tok_np = np.full((b_cnt, 1), constants.START_TOKEN_ID, dtype=np.int64)
-    prev_tok_np[real_b_cnt:, 0] = constants.BLANK_TOKEN_ID
-
-    if meta_stacker is not None:
-        meta_stacker = meta_stacker.to(device)
-        meta_stacker.eval()
-    meta_hidden: torch.Tensor | None = None
-    weights_t = torch.tensor(weights, device=device, dtype=torch.float32).view(
-        1, m_cnt, 1
-    )
-    logits_stack = torch.empty(
-        (b_cnt, m_cnt, constants.N_ARROW_CLASSES), device=device, dtype=torch.float32
-    )
-    need_legal_mask = bool(meta_stacker is not None or enforce_validity)
-    need_crossed_mask = bool(
-        meta_stacker is not None
-        or crossover_penalty > 0.0
-        or (
-            row_decoding is not None
-            and any(
-                float((rd or {}).get("crossover_penalty", crossover_penalty)) > 0.0
-                for rd in row_decoding
-            )
-        )
-    )
-    legal_np = np.ones((b_cnt, constants.N_ARROW_CLASSES), dtype=bool)
-    crossed_full_np = np.zeros((b_cnt, constants.N_ARROW_CLASSES), dtype=np.float32)
-
-    fused_runner, used_fused_hit = ensemble_runners.setup_ensemble_runners(
-        prep,
-        loaded_models=loaded_models,
-        weights=weights,
-        blend_mode=blend_mode,
-        meta_stacker=meta_stacker,
-        device=device,
-        compile_step=compile_step,
-        compile_step_inductor=compile_step_inductor,
-    )
-
-    for t in range(prep.max_n):
-        active_mask = t < prep.n_steps_arr
-        is_last_arr = np.asarray(prep.n_steps_arr - 1 == t, dtype=bool)
-        prev_tok_step_np = np.where(
-            active_mask[:, None], prev_tok_np, constants.BLANK_TOKEN_ID
-        )
-        aux_np_by_grp, v3_np_by_grp = ensemble_step.build_step_aux_and_v3_inputs(
-            prep,
-            t,
-            active_mask=active_mask,
-            is_last_arr=is_last_arr,
-            generated_lists=generated_lists,
-            consec_du_hists=consec_du_hists,
-            holding_mat=holding_mat,
-            last_active_mat=last_active_mat,
-            has_active_mat=has_active_mat,
-            foot_states=foot_states,
-            legal_np=legal_np,
-            crossed_full_np=crossed_full_np,
-            need_legal_mask=need_legal_mask,
-            need_crossed_mask=need_crossed_mask,
-        )
-        ens_logits_t, diag_logits_src, meta_hidden = (
-            ensemble_step.run_ensemble_step_logits(
-                prep,
-                t,
-                fused_runner=fused_runner,
-                prev_tok_step_np=prev_tok_step_np,
-                aux_np_by_grp=aux_np_by_grp,
-                v3_np_by_grp=v3_np_by_grp,
-                legal_np=legal_np,
-                crossed_full_np=crossed_full_np,
-                holding_mat=holding_mat,
-                is_last_arr=is_last_arr,
-                foot_states=foot_states,
-                logits_stack=logits_stack,
-                weights=weights,
-                weights_t=weights_t,
-                blend_mode=blend_mode,
-                meta_stacker=meta_stacker,
-                meta_hidden=meta_hidden,
-                device=device,
-            )
-        )
-        if t % 64 == 0 and t < diag_n_steps:
-            diag_row = diag_logits_src[diag_b_idx]
-            tops_row = diag_row.argmax(dim=-1).tolist()
-            stds_row = diag_row.std(dim=-1).tolist()
-            for mi_d, (top_v, std_v) in enumerate(zip(tops_row, stds_row, strict=True)):
-                diag_member_tops[mi_d].append(int(top_v))
-                diag_member_stds[mi_d].append(float(std_v))
-
-        ens_logits_np = (
-            fused_runner.read_ens_logits_numpy()
-            if fused_runner is not None
-            else ens_logits_t.float().detach().cpu().numpy()
-        )
-        reported_ens_nonfinite = ensemble_step.report_nonfinite_step_diagnostics(
-            prep,
-            t,
-            ens_logits_np=ens_logits_np,
-            diag_logits_src=diag_logits_src,
-            crossed_full_np=crossed_full_np,
-            fused_runner=fused_runner,
-            meta_stacker=meta_stacker,
-            used_fused_hit=used_fused_hit,
-            compile_step_inductor=compile_step_inductor,
-            reported_ens_nonfinite=reported_ens_nonfinite,
-            reported_nonfinite_members=reported_nonfinite_members,
-        )
-        ensemble_step.sample_step_and_advance_state(
-            prep,
-            t,
-            ens_logits_np=ens_logits_np,
-            active_mask=active_mask,
-            is_last_arr=is_last_arr,
-            rngs=rngs,
-            rate_ctrls=rate_ctrls,
-            generated_lists=generated_lists,
-            prev_tok_np=prev_tok_np,
-            consec_du_hists=consec_du_hists,
-            holding_mat=holding_mat,
-            last_active_mat=last_active_mat,
-            has_active_mat=has_active_mat,
-            foot_states=foot_states,
-            legal_np=legal_np,
-            crossed_full_np=crossed_full_np,
-            greedy=greedy,
-            temperature=temperature,
-            top_p=top_p,
-            kind_preserving_top_p=kind_preserving_top_p,
-            hold_start_bias=hold_start_bias,
-            enforce_validity=enforce_validity,
-            repetition_penalty_base=repetition_penalty_base,
-            hold_chain_penalty=hold_chain_penalty,
-            crossover_penalty=crossover_penalty,
-            doublestep_penalty=doublestep_penalty,
-            s1_hold_prior_alpha=s1_hold_prior_alpha,
-            s1_hold_prior_center=s1_hold_prior_center,
-            note_kind_temperature=note_kind_temperature,
-            row_decoding=row_decoding,
-        )
-
-    for b, orig_i in enumerate(prep.real_nonempty):
-        prep.results[orig_i] = np.asarray(generated_lists[b], dtype=np.int64)
-    ensemble_step.log_collapse_diagnostics_if_needed(
-        prep,
-        reported_ens_nonfinite=reported_ens_nonfinite,
-        diag_member_tops=diag_member_tops,
-        diag_member_stds=diag_member_stds,
-        fused=(fused_runner is not None),
-    )
-    return [
-        r if r is not None else np.zeros(0, dtype=np.int64)
-        for r in prep.results[: prep.real_n_total]
-    ]
+    finally:
+        stack.close()
 
 
 @torch.inference_mode()
@@ -428,6 +452,7 @@ def generate_chart_ensemble_autoregressive(
     note_kind_temperature: float = 1.0,
     meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
     compile_step: bool = False,
+    weight_int8: bool = False,
 ) -> np.ndarray:
     """Autoregressively decode one chart with a weighted multi-model ensemble.
 
@@ -503,116 +528,123 @@ def generate_chart_ensemble_autoregressive(
             note_kind_temperature=note_kind_temperature,
             meta_stacker=meta_stacker,
             compile_step=True,
+            weight_int8=weight_int8,
         )[0]
     ref_chart = chart_variants[0]
     n = ref_chart.n_steps
     if n == 0:
         return np.zeros(0, dtype=np.int64)
 
-    states = [
-        ensemble_member.init_ensemble_member_state(
-            mdl,
-            exp,
-            ch,
-            device=device,
-            precision=precision,
-            freerun_cache_mode=cache_mode,
+    with weight_int8_mod.selection_weight_int8_scope(
+        [m for m, _ in loaded_models], enabled=bool(weight_int8)
+    ):
+        states = [
+            ensemble_member.init_ensemble_member_state(
+                mdl,
+                exp,
+                ch,
+                device=device,
+                precision=precision,
+                freerun_cache_mode=cache_mode,
+            )
+            for (mdl, exp), ch in zip(loaded_models, chart_variants, strict=True)
+        ]
+        rng = np.random.default_rng(int(seed))
+        rate_ctrl = (
+            sampling.NoteKindRateController.for_difficulty(ref_chart.difficulty)
+            if (note_kind_rate_control and not greedy)
+            else None
         )
-        for (mdl, exp), ch in zip(loaded_models, chart_variants, strict=True)
-    ]
-    rng = np.random.default_rng(int(seed))
-    rate_ctrl = (
-        sampling.NoteKindRateController.for_difficulty(ref_chart.difficulty)
-        if (note_kind_rate_control and not greedy)
-        else None
-    )
-    generated: list[int] = []
-    holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
-    last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
-    has_active = np.zeros((constants.N_PANELS,), dtype=bool)
-    foot_state = hold_state.FootStanceState()
-    meta_hidden: torch.Tensor | None = None
+        generated: list[int] = []
+        holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+        last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
+        has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+        foot_state = hold_state.FootStanceState()
+        meta_hidden: torch.Tensor | None = None
 
-    for t in range(n):
-        step_logits = [
-            ensemble_member.step_ensemble_member_logits(
-                st,
-                t,
+        for t in range(n):
+            step_logits = [
+                ensemble_member.step_ensemble_member_logits(
+                    st,
+                    t,
+                    generated=generated,
+                    holding=holding,
+                    last_active_beat=last_active_beat,
+                    has_active=has_active,
+                    device=device,
+                    foot_state=foot_state,
+                )
+                for st in states
+            ]
+            if meta_stacker is not None:
+                progress = float(t) / float(max(1, n - 1)) if n > 1 else 0.0
+                ens_logits, meta_hidden = meta_stacker.refine_step_logits(
+                    step_logits,
+                    weights=weights,
+                    holding=holding,
+                    is_last_step=(t == n - 1),
+                    progress=progress,
+                    delta_beat_prev=float(ref_chart.delta_beat_prev[t]),
+                    delta_beat_next=float(ref_chart.delta_beat_next[t]),
+                    difficulty=ref_chart.difficulty,
+                    foot_state=foot_state,
+                    step_beat=float(ref_chart.beats[t]),
+                    step_time_sec=float(ref_chart.times_sec[t]),
+                    hidden=meta_hidden,
+                    device=device,
+                )
+            else:
+                ens_logits = sampling.blend_selection_logits(
+                    step_logits, weights, mode=blend_mode
+                )
+            if rate_ctrl is not None:
+                ens_logits = rate_ctrl.apply(
+                    ens_logits,
+                    holding=holding,
+                    delta_beat_next=float(ref_chart.delta_beat_next[t]),
+                )
+            code = sampling.finalize_step_choice(
+                ens_logits,
                 generated=generated,
                 holding=holding,
-                last_active_beat=last_active_beat,
-                has_active=has_active,
-                device=device,
-                foot_state=foot_state,
-            )
-            for st in states
-        ]
-        if meta_stacker is not None:
-            progress = float(t) / float(max(1, n - 1)) if n > 1 else 0.0
-            ens_logits, meta_hidden = meta_stacker.refine_step_logits(
-                step_logits,
-                weights=weights,
-                holding=holding,
                 is_last_step=(t == n - 1),
-                progress=progress,
-                delta_beat_prev=float(ref_chart.delta_beat_prev[t]),
-                delta_beat_next=float(ref_chart.delta_beat_next[t]),
-                difficulty=ref_chart.difficulty,
+                rng=rng,
+                greedy=greedy,
+                temperature=temperature,
+                top_p=top_p,
+                kind_preserving_top_p=kind_preserving_top_p,
+                hold_start_bias=hold_start_bias
+                + sampling.compute_s1_hold_prior_bias(
+                    ref_chart.s1_hold_start_probs,
+                    t,
+                    alpha=s1_hold_prior_alpha,
+                    center=s1_hold_prior_center,
+                ),
+                enforce_validity=enforce_validity,
+                repetition_penalty_base=repetition_penalty_base,
+                beats=ref_chart.beats,
+                t_idx=t,
+                hold_chain_penalty=hold_chain_penalty,
                 foot_state=foot_state,
-                step_beat=float(ref_chart.beats[t]),
-                step_time_sec=float(ref_chart.times_sec[t]),
-                hidden=meta_hidden,
-                device=device,
+                times_sec=ref_chart.times_sec,
+                crossover_penalty=crossover_penalty,
+                doublestep_penalty=doublestep_penalty,
+                note_kind_temperature=note_kind_temperature,
             )
-        else:
-            ens_logits = sampling.blend_selection_logits(
-                step_logits, weights, mode=blend_mode
+            generated.append(code)
+            if rate_ctrl is not None:
+                rate_ctrl.update(code)
+            holding = hold_state.update_hold_state(holding, code)
+            last_active_beat, has_active = hold_state.update_panel_recency_state(
+                last_active_beat, has_active, code, float(ref_chart.beats[t])
             )
-        if rate_ctrl is not None:
-            ens_logits = rate_ctrl.apply(
-                ens_logits,
-                holding=holding,
-                delta_beat_next=float(ref_chart.delta_beat_next[t]),
+            foot_state = hold_state.update_foot_stance_state(
+                foot_state,
+                code,
+                float(ref_chart.beats[t]),
+                float(ref_chart.times_sec[t]),
             )
-        code = sampling.finalize_step_choice(
-            ens_logits,
-            generated=generated,
-            holding=holding,
-            is_last_step=(t == n - 1),
-            rng=rng,
-            greedy=greedy,
-            temperature=temperature,
-            top_p=top_p,
-            kind_preserving_top_p=kind_preserving_top_p,
-            hold_start_bias=hold_start_bias
-            + sampling.compute_s1_hold_prior_bias(
-                ref_chart.s1_hold_start_probs,
-                t,
-                alpha=s1_hold_prior_alpha,
-                center=s1_hold_prior_center,
-            ),
-            enforce_validity=enforce_validity,
-            repetition_penalty_base=repetition_penalty_base,
-            beats=ref_chart.beats,
-            t_idx=t,
-            hold_chain_penalty=hold_chain_penalty,
-            foot_state=foot_state,
-            times_sec=ref_chart.times_sec,
-            crossover_penalty=crossover_penalty,
-            doublestep_penalty=doublestep_penalty,
-            note_kind_temperature=note_kind_temperature,
-        )
-        generated.append(code)
-        if rate_ctrl is not None:
-            rate_ctrl.update(code)
-        holding = hold_state.update_hold_state(holding, code)
-        last_active_beat, has_active = hold_state.update_panel_recency_state(
-            last_active_beat, has_active, code, float(ref_chart.beats[t])
-        )
-        foot_state = hold_state.update_foot_stance_state(
-            foot_state, code, float(ref_chart.beats[t]), float(ref_chart.times_sec[t])
-        )
-    return np.asarray(generated, dtype=np.int64)
+        return np.asarray(generated, dtype=np.int64)
 
 
 __all__ = [

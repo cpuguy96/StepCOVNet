@@ -145,11 +145,35 @@ def reset_static_mutable_state(dst_cache: dict[str, Any], *, batch_size: int) ->
                         mem_s[mk].zero_()
 
 
+def _copy_static_tensor_maybe_indexed(
+    dst_v: torch.Tensor,
+    src_v: torch.Tensor,
+    src_row_index: torch.Tensor | None,
+) -> bool:
+    """Copy ``src_v`` into ``dst_v``, gathering unique batch rows when indexed."""
+    if src_row_index is None or int(src_v.shape[0]) == int(dst_v.shape[0]):
+        if tuple(dst_v.shape) != tuple(src_v.shape):
+            return False
+        if dst_v.data_ptr() == src_v.data_ptr() and dst_v.dtype == src_v.dtype:
+            return True
+        with torch.no_grad():
+            dst_v.copy_(src_v.to(dst_v.dtype))
+        return True
+    if int(dst_v.shape[0]) == int(src_row_index.shape[0]) and tuple(
+        dst_v.shape[1:]
+    ) == tuple(src_v.shape[1:]):
+        with torch.no_grad():
+            dst_v.copy_(src_v.index_select(0, src_row_index).to(dst_v.dtype))
+        return True
+    return False
+
+
 def copy_static_song_cache_inputs(
     dst_cache: dict[str, Any],
     fresh_cache: dict[str, Any],
     *,
     batch_size: int,
+    src_row_index: torch.Tensor | None = None,
 ) -> bool:
     """Update static buffers in ``dst_cache`` for a new song and reset mutable state.
 
@@ -176,9 +200,9 @@ def copy_static_song_cache_inputs(
         if (dst_v is None) != (src_v is None):
             return False
         assert isinstance(dst_v, torch.Tensor) and isinstance(src_v, torch.Tensor)
-        if tuple(dst_v.shape) != tuple(src_v.shape):
+        row_idx = None if key == "step_pos" else src_row_index
+        if not _copy_static_tensor_maybe_indexed(dst_v, src_v, row_idx):
             return False
-        dst_v.copy_(src_v.to(dst_v.dtype))
 
     dst_paf = dst_cache.get("precomputed_audio_feats")
     src_paf = fresh_cache.get("precomputed_audio_feats")
@@ -189,9 +213,8 @@ def copy_static_song_cache_inputs(
             return False
         for pk, dst_pv in dst_paf.items():
             src_pv = src_paf[pk]
-            if tuple(dst_pv.shape) != tuple(src_pv.shape):
+            if not _copy_static_tensor_maybe_indexed(dst_pv, src_pv, src_row_index):
                 return False
-            dst_pv.copy_(src_pv.to(dst_pv.dtype))
 
     dst_ckv = dst_cache.get("cross_kv")
     src_ckv = fresh_cache.get("cross_kv")
@@ -199,10 +222,10 @@ def copy_static_song_cache_inputs(
         if len(dst_ckv) != len(src_ckv):
             return False
         for (dk, dv), (fk, fv) in zip(dst_ckv, src_ckv, strict=True):
-            if tuple(dk.shape) != tuple(fk.shape) or tuple(dv.shape) != tuple(fv.shape):
+            if not _copy_static_tensor_maybe_indexed(
+                dk, fk, src_row_index
+            ) or not _copy_static_tensor_maybe_indexed(dv, fv, src_row_index):
                 return False
-            dk.copy_(fk.to(dk.dtype))
-            dv.copy_(fv.to(dv.dtype))
 
     reset_static_mutable_state(dst_cache, batch_size=batch_size)
     return True
@@ -339,10 +362,18 @@ class StaticMemberStepRunner:
         self._step_fn = step_fn
         self._graph = graph
 
-    def reset_for_song(self, fresh_cache: dict[str, Any]) -> bool:
+    def reset_for_song(
+        self,
+        fresh_cache: dict[str, Any],
+        *,
+        src_row_index: torch.Tensor | None = None,
+    ) -> bool:
         """Copy new song static tensors into buffers and reset recurrent/KV states."""
         return copy_static_song_cache_inputs(
-            self.cache, fresh_cache, batch_size=self.batch_size
+            self.cache,
+            fresh_cache,
+            batch_size=self.batch_size,
+            src_row_index=src_row_index,
         )
 
     def run_step(

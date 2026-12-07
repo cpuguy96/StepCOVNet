@@ -299,6 +299,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="Enable static-bucket compiled stepping during Stage-2 decoding.",
     )
     parser.add_argument(
+        "--compile_step_inductor",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Override TorchInductor compilation inside fused CUDAGraph step runners "
+            "(default None = auto for >=3 buckets or long-seq bucket >=2048)."
+        ),
+    )
+    parser.add_argument(
+        "--inductor_long_seq_bucket_len",
+        type=int,
+        default=2048,
+        help=(
+            "Minimum Stage-2 bucket length to auto-compile with TorchInductor even "
+            "on a single super-batch (default 2048; <=0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_weight_int8",
+        action="store_true",
+        default=False,
+        help=(
+            "Enable opt-in weight-only INT8 packing (torch._weight_int8pack_mm) "
+            "for Stage-2 eval linear/FFN layers."
+        ),
+    )
+    parser.add_argument(
         "--seed",
         type=int,
         default=42,

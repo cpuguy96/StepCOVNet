@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
 from typing import Any
 
@@ -11,6 +12,7 @@ from torch import nn
 
 from stepcovnet import metrics, runtime
 from stepcovnet.selection import config, constants, datasets, hold_state
+from stepcovnet.selection import weight_int8 as weight_int8_mod
 from stepcovnet.selection.evaluation import (
     eval_common,
     freerun_decoders,
@@ -45,6 +47,7 @@ def generate_charts_autoregressive_batched(
     freerun_cache_mode: str = "auto",
     note_kind_rate_control: bool = False,
     note_kind_temperature: float = 1.0,
+    weight_int8: bool = False,
 ) -> list[np.ndarray]:
     """Autoregressively decode a batch of charts in length-grouped mini-batches.
 
@@ -97,110 +100,117 @@ def generate_charts_autoregressive_batched(
         raise ValueError(
             f"seeds length ({len(seeds)}) must match charts ({len(charts)})"
         )
-
-    amp_dtype = eval_common.resolve_facade_hook(
-        "_resolve_eval_amp_dtype", eval_common.resolve_eval_amp_dtype
-    )(device, precision)
-    use_ddc_step_mert = bool(
-        mc.model_type == constants.MODEL_TYPE_DDC
-        and mc.use_ddc_step_mert
-        and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
-    )
-    use_step_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE and (
-        mc.model_type != constants.MODEL_TYPE_DDC or use_ddc_step_mert
-    )
-    include_motif_v3 = config.uses_motif_v3(ds, mc)
-    motif_v3_k = config.effective_motif_top_k(ds, mc)
-    cand_slots = config.effective_motif_v3_num_candidates(ds, mc)
-    cand_dim = config.effective_motif_v3_cand_dim(ds, mc)
-
-    nonempty: list[freerun_state.FreeRunChartState] = []
-    for orig_idx, chart in enumerate(charts):
-        if chart.n_steps <= 0:
-            results[orig_idx] = np.zeros(0, dtype=np.int64)
-            continue
-        nonempty.append(
-            freerun_state.prepare_freerun_chart_state(
-                orig_idx,
-                chart,
-                ds,
-                mc,
-                use_step_audio=use_step_audio,
-                use_ddc_step_mert=use_ddc_step_mert,
-                include_motif_v3=include_motif_v3,
-                motif_v3_k=motif_v3_k,
-                cand_slots=cand_slots,
-                cand_dim=cand_dim,
-                seed=seed,
-                exact_seed=int(seeds[orig_idx]) if seeds is not None else None,
-                note_kind_rate_control=(note_kind_rate_control and not greedy),
-            )
+    stack = contextlib.ExitStack()
+    if weight_int8:
+        stack.enter_context(
+            weight_int8_mod.selection_weight_int8_scope([model], enabled=True)
         )
+    try:
+        amp_dtype = eval_common.resolve_facade_hook(
+            "_resolve_eval_amp_dtype", eval_common.resolve_eval_amp_dtype
+        )(device, precision)
+        use_ddc_step_mert = bool(
+            mc.model_type == constants.MODEL_TYPE_DDC
+            and mc.use_ddc_step_mert
+            and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+        )
+        use_step_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE and (
+            mc.model_type != constants.MODEL_TYPE_DDC or use_ddc_step_mert
+        )
+        include_motif_v3 = config.uses_motif_v3(ds, mc)
+        motif_v3_k = config.effective_motif_top_k(ds, mc)
+        cand_slots = config.effective_motif_v3_num_candidates(ds, mc)
+        cand_dim = config.effective_motif_v3_cand_dim(ds, mc)
 
-    eff_bs = max(1, int(batch_size))
-    decode_kw: dict[str, Any] = {
-        "device": device,
-        "amp_dtype": amp_dtype,
-        "include_motif_v3": include_motif_v3,
-        "greedy": greedy,
-        "temperature": temperature,
-        "top_p": top_p,
-        "kind_preserving_top_p": kind_preserving_top_p,
-        "hold_start_bias": hold_start_bias,
-        "enforce_validity": enforce_validity,
-        "repetition_penalty_base": repetition_penalty_base,
-        "hold_chain_penalty": hold_chain_penalty,
-        "crossover_penalty": crossover_penalty,
-        "doublestep_penalty": doublestep_penalty,
-        "s1_hold_prior_alpha": s1_hold_prior_alpha,
-        "s1_hold_prior_center": s1_hold_prior_center,
-        "note_kind_temperature": note_kind_temperature,
-        "freerun_cache_mode": cache_mode,
-    }
-    nonempty.sort(key=lambda s: s.n_steps, reverse=True)
-    use_seq_step_cache = (
-        cache_mode == "auto" and sampling.supports_incremental_freerun_cache(model)
-    )
-    if mc.model_type in sampling.SEQ_ATTN_MODEL_TYPES and not use_seq_step_cache:
-        ctx = int(ds.context_len)
-        groups = [
-            [s for s in nonempty if s.n_steps <= ctx],
-            [s for s in nonempty if s.n_steps > ctx],
-        ]
-    else:
-        groups = [nonempty]
-
-    for grp in groups:
-        for start in range(0, len(grp), eff_bs):
-            mb = grp[start : start + eff_bs]
-            if not mb:
+        nonempty: list[freerun_state.FreeRunChartState] = []
+        for orig_idx, chart in enumerate(charts):
+            if chart.n_steps <= 0:
+                results[orig_idx] = np.zeros(0, dtype=np.int64)
                 continue
-            if mc.model_type == constants.MODEL_TYPE_DDC:
-                freerun_decoders.decode_freerun_ddc_batch(
-                    model,
-                    mb,
-                    ds,
-                    mc,
-                    use_ddc_step_mert=use_ddc_step_mert,
-                    **decode_kw,
-                )
-            elif mc.model_type in constants.DDCL_MODEL_TYPES:
-                freerun_decoders.decode_freerun_ddcl_batch(
-                    model, mb, ds, mc, **decode_kw
-                )
-            else:
-                freerun_decoders.decode_freerun_itgpt_batch(
-                    model,
-                    mb,
+            nonempty.append(
+                freerun_state.prepare_freerun_chart_state(
+                    orig_idx,
+                    chart,
                     ds,
                     mc,
                     use_step_audio=use_step_audio,
-                    **decode_kw,
+                    use_ddc_step_mert=use_ddc_step_mert,
+                    include_motif_v3=include_motif_v3,
+                    motif_v3_k=motif_v3_k,
+                    cand_slots=cand_slots,
+                    cand_dim=cand_dim,
+                    seed=seed,
+                    exact_seed=int(seeds[orig_idx]) if seeds is not None else None,
+                    note_kind_rate_control=(note_kind_rate_control and not greedy),
                 )
-            for st in mb:
-                results[st.orig_idx] = np.asarray(st.generated, dtype=np.int64)
+            )
 
-    return [r if r is not None else np.zeros(0, dtype=np.int64) for r in results]
+        eff_bs = max(1, int(batch_size))
+        decode_kw: dict[str, Any] = {
+            "device": device,
+            "amp_dtype": amp_dtype,
+            "include_motif_v3": include_motif_v3,
+            "greedy": greedy,
+            "temperature": temperature,
+            "top_p": top_p,
+            "kind_preserving_top_p": kind_preserving_top_p,
+            "hold_start_bias": hold_start_bias,
+            "enforce_validity": enforce_validity,
+            "repetition_penalty_base": repetition_penalty_base,
+            "hold_chain_penalty": hold_chain_penalty,
+            "crossover_penalty": crossover_penalty,
+            "doublestep_penalty": doublestep_penalty,
+            "s1_hold_prior_alpha": s1_hold_prior_alpha,
+            "s1_hold_prior_center": s1_hold_prior_center,
+            "note_kind_temperature": note_kind_temperature,
+            "freerun_cache_mode": cache_mode,
+        }
+        nonempty.sort(key=lambda s: s.n_steps, reverse=True)
+        use_seq_step_cache = (
+            cache_mode == "auto" and sampling.supports_incremental_freerun_cache(model)
+        )
+        if mc.model_type in sampling.SEQ_ATTN_MODEL_TYPES and not use_seq_step_cache:
+            ctx = int(ds.context_len)
+            groups = [
+                [s for s in nonempty if s.n_steps <= ctx],
+                [s for s in nonempty if s.n_steps > ctx],
+            ]
+        else:
+            groups = [nonempty]
+
+        for grp in groups:
+            for start in range(0, len(grp), eff_bs):
+                mb = grp[start : start + eff_bs]
+                if not mb:
+                    continue
+                if mc.model_type == constants.MODEL_TYPE_DDC:
+                    freerun_decoders.decode_freerun_ddc_batch(
+                        model,
+                        mb,
+                        ds,
+                        mc,
+                        use_ddc_step_mert=use_ddc_step_mert,
+                        **decode_kw,
+                    )
+                elif mc.model_type in constants.DDCL_MODEL_TYPES:
+                    freerun_decoders.decode_freerun_ddcl_batch(
+                        model, mb, ds, mc, **decode_kw
+                    )
+                else:
+                    freerun_decoders.decode_freerun_itgpt_batch(
+                        model,
+                        mb,
+                        ds,
+                        mc,
+                        use_step_audio=use_step_audio,
+                        **decode_kw,
+                    )
+                for st in mb:
+                    results[st.orig_idx] = np.asarray(st.generated, dtype=np.int64)
+
+        return [r if r is not None else np.zeros(0, dtype=np.int64) for r in results]
+    finally:
+        stack.close()
 
 
 @torch.inference_mode()
@@ -227,6 +237,7 @@ def generate_chart_autoregressive(
     freerun_cache_mode: str = "auto",
     note_kind_rate_control: bool = False,
     note_kind_temperature: float = 1.0,
+    weight_int8: bool = False,
 ) -> np.ndarray:
     """Autoregressively generate a full arrow sequence for ``chart`` timings.
 
@@ -292,6 +303,7 @@ def generate_chart_autoregressive(
         freerun_cache_mode=freerun_cache_mode,
         note_kind_rate_control=note_kind_rate_control,
         note_kind_temperature=note_kind_temperature,
+        weight_int8=weight_int8,
     )[0]
 
 

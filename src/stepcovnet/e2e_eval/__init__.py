@@ -38,6 +38,7 @@ from stepcovnet.e2e_eval.stage_helpers import (
     resolve_song_onsets_for_mode,
     resolve_stage2_batch_size,
     set_onset_model_device,
+    should_compile_step_inductor,
     song_stage2_sort_key,
 )
 from stepcovnet.e2e_eval.superbatch import (
@@ -157,5 +158,6 @@ __all__ = [
     "score_decoded_chart_batch",
     "score_generated_chart",
     "set_onset_model_device",
+    "should_compile_step_inductor",
     "song_stage2_sort_key",
 ]

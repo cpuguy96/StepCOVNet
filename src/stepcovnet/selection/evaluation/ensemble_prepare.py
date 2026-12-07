@@ -61,6 +61,7 @@ class EnsembleBatchPrep:
     n_steps_denom: np.ndarray
     n_steps_gt1: np.ndarray
     cpu_tail_np: np.ndarray
+    weight_int8: bool = False
 
 
 def resolve_warm_bucket_dims(
@@ -71,6 +72,7 @@ def resolve_warm_bucket_dims(
     compile_step: bool,
     compile_step_inductor: bool,
     device: torch.device,
+    weight_int8: bool = False,
 ) -> tuple[int, int]:
     """Resolve static ``(batch_bucket, bucket_len)`` reusing warm CUDA Graph buckets."""
     batch_bucket = (
@@ -90,7 +92,8 @@ def resolve_warm_bucket_dims(
         and max_n <= int(k[1]) <= max_warm_len
         and k[2] == model_ids_t
         and len(k) >= 12
-        and bool(k[-1]) == bool(compile_step_inductor)
+        and bool(k[11]) == bool(compile_step_inductor)
+        and (len(k) < 13 or bool(k[12]) == bool(weight_int8))
     ]
     if fused_warm:
         w_len, w_b = min(fused_warm)
@@ -199,6 +202,7 @@ def prepare_ensemble_batch(
     meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None,
     compile_step: bool,
     compile_step_inductor: bool,
+    weight_int8: bool = False,
 ) -> EnsembleBatchPrep | None:
     """Validate inputs, pad static CUDA buckets, and prepare features for decoding."""
     if blend_mode not in sampling.VALID_ENSEMBLE_BLEND_MODES:
@@ -256,6 +260,7 @@ def prepare_ensemble_batch(
         compile_step=compile_step,
         compile_step_inductor=compile_step_inductor,
         device=device,
+        weight_int8=weight_int8,
     )
     if compile_step and device.type == "cuda" and b_raw < batch_bucket:
         shortest_orig = min(
@@ -354,6 +359,7 @@ def prepare_ensemble_batch(
         n_steps_denom=n_steps_denom,
         n_steps_gt1=n_steps_gt1,
         cpu_tail_np=cpu_tail_np,
+        weight_int8=bool(weight_int8),
     )
 
 

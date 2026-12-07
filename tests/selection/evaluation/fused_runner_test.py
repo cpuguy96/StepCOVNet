@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
 
-from stepcovnet.selection import config, constants, models
-from stepcovnet.selection.evaluation import fused_runner
+from stepcovnet.selection import config, constants, datasets, models
+from stepcovnet.selection.evaluation import (
+    ensemble_features,
+    fused_runner,
+    static_runners,
+)
 
 
 class FusedRunnerTest(unittest.TestCase):
@@ -84,6 +89,155 @@ class FusedRunnerTest(unittest.TestCase):
             diag_member_stds=[[0.5, 0.4]],
             fused=False,
         )
+
+    def test_prefill_member_gpu_inputs_deduplicates_duplicate_variants(self) -> None:
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_NONE,
+                context_len=8,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=constants.MODEL_TYPE_K4_ITGPT,
+                d_model=32,
+                n_heads=4,
+                n_audio_layers=0,
+                n_pre_cross_layers=1,
+                n_cross_layers=0,
+                n_post_cross_layers=1,
+                use_biaudio_encoder=True,
+                biaudio_layers=1,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        mdl = models.build_selection_model(exp).eval()
+        ch_a = datasets.SelectionChart(
+            song_key="pack/a",
+            difficulty="Challenge",
+            meter=10,
+            bpm=140.0,
+            density=4.0,
+            times_sec=np.linspace(0.0, 0.8, 5, dtype=np.float64),
+            beats=np.linspace(0.0, 1.5, 5, dtype=np.float64),
+            arrow_codes=np.ones((5,), dtype=np.int64),
+            delta_beat_prev=np.full((5,), 0.5, dtype=np.float32),
+            delta_beat_next=np.full((5,), 0.5, dtype=np.float32),
+            beat_phase=np.zeros((5,), dtype=np.float32),
+            hold_states=np.zeros((5, 4), dtype=np.float32),
+            audio_path="",
+        )
+        ch_b = datasets.SelectionChart(
+            song_key="pack/b",
+            difficulty="Hard",
+            meter=8,
+            bpm=120.0,
+            density=3.0,
+            times_sec=np.linspace(0.0, 0.6, 3, dtype=np.float64),
+            beats=np.linspace(0.0, 1.0, 3, dtype=np.float64),
+            arrow_codes=np.ones((3,), dtype=np.int64),
+            delta_beat_prev=np.full((3,), 0.5, dtype=np.float32),
+            delta_beat_next=np.full((3,), 0.5, dtype=np.float32),
+            beat_phase=np.zeros((3,), dtype=np.float32),
+            hold_states=np.zeros((3, 4), dtype=np.float32),
+            audio_path="",
+        )
+        # 4 rows across 2 unique charts (simulating seeds/sweeps/padding).
+        prepared, _, _ = ensemble_features.build_member_prepared(
+            [(mdl, exp)],
+            [[ch_a], [ch_b], [ch_a], [ch_b]],
+            real_nonempty=[0, 1, 2, 3],
+            nonempty_orig=[0, 1, 2, 3],
+            real_n_total=4,
+            shortest_orig=1,
+            cache_mode="auto",
+        )
+        seen_batches: list[int] = []
+        orig_biaudio = mdl.encode_biaudio_context
+
+        def _spy_biaudio(aux, *args, **kwargs):
+            seen_batches.append(int(aux.shape[0]))
+            return orig_biaudio(aux, *args, **kwargs)
+
+        with mock.patch.object(mdl, "encode_biaudio_context", side_effect=_spy_biaudio):
+            ms = fused_runner.prefill_member_gpu_inputs(
+                prepared[0],
+                b_cnt=4,
+                max_n=5,
+                bucket_len=8,
+                device=torch.device("cpu"),
+                amp_dtype=None,
+                act_dtype=torch.float32,
+            )
+        self.assertEqual(seen_batches, [2])
+        self.assertEqual(ms["unique_count"], 2)
+        self.assertEqual(ms["unique_inv_idx"].tolist(), [0, 1, 0, 1])
+        self.assertEqual(tuple(ms["pre_biaudio_ctx"].shape[:2]), (4, 5))
+        torch.testing.assert_close(ms["pre_biaudio_ctx"][0], ms["pre_biaudio_ctx"][2])
+        torch.testing.assert_close(ms["pre_biaudio_ctx"][1], ms["pre_biaudio_ctx"][3])
+
+        # Indexed copy_static_song_cache_inputs must match full-batch cache init.
+        full_cache = fused_runner.init_member_cache_padded(
+            mdl,
+            exp.dataset,
+            exp.model,
+            batch_size=4,
+            bucket_len=8,
+            valid_pad_t=ms["valid_pad_t"],
+            aux_pad_t=ms["aux_pad_t"],
+            pre_audio_ctx=ms["pre_audio_ctx"],
+            pre_biaudio_ctx=ms["pre_biaudio_ctx"],
+            ddc_pre_step_mert=None,
+            ddcl_pre_audio_feats=None,
+            device=torch.device("cpu"),
+            amp_dtype=None,
+            act_dtype=torch.float32,
+            static_cache=True,
+        )
+        dst_cache = fused_runner.init_member_cache_padded(
+            mdl,
+            exp.dataset,
+            exp.model,
+            batch_size=4,
+            bucket_len=8,
+            valid_pad_t=torch.zeros_like(ms["valid_pad_t"]),
+            aux_pad_t=torch.zeros_like(ms["aux_pad_t"]),
+            pre_audio_ctx=None,
+            pre_biaudio_ctx=torch.zeros_like(ms["pre_biaudio_ctx"]),
+            ddc_pre_step_mert=None,
+            ddcl_pre_audio_feats=None,
+            device=torch.device("cpu"),
+            amp_dtype=None,
+            act_dtype=torch.float32,
+            static_cache=True,
+        )
+        u_cache = fused_runner.init_member_cache_padded(
+            mdl,
+            exp.dataset,
+            exp.model,
+            batch_size=2,
+            bucket_len=8,
+            valid_pad_t=ms["unique_valid_pad_t"],
+            aux_pad_t=ms["unique_aux_pad_t"],
+            pre_audio_ctx=ms["unique_pre_audio_ctx"],
+            pre_biaudio_ctx=ms["unique_pre_biaudio_ctx"],
+            ddc_pre_step_mert=None,
+            ddcl_pre_audio_feats=None,
+            device=torch.device("cpu"),
+            amp_dtype=None,
+            act_dtype=torch.float32,
+            static_cache=False,
+        )
+        ok = static_runners.copy_static_song_cache_inputs(
+            dst_cache,
+            u_cache,
+            batch_size=4,
+            src_row_index=ms["unique_inv_idx"],
+        )
+        self.assertTrue(ok)
+        torch.testing.assert_close(
+            dst_cache["biaudio_delta"], full_cache["biaudio_delta"]
+        )
+        torch.testing.assert_close(dst_cache["b_ctx_mem"], full_cache["b_ctx_mem"])
 
 
 if __name__ == "__main__":

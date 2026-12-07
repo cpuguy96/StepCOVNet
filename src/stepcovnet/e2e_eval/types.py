@@ -121,6 +121,15 @@ class E2eDecodingConfig:
         selection_precision: Stage-2 inference autocast precision (``"auto"``,
             ``"fp16"``, ``"bf16"``, or ``None`` for fp32).
         compile_selection_step: Enable compiled stepping during Stage-2 decoding.
+        compile_step_inductor: Override TorchInductor compilation inside fused
+            CUDAGraph step runners (``None`` = auto policy).
+        inductor_min_bucket_count: Minimum super-batches in a bucket to trigger
+            auto TorchInductor compilation (default ``3``).
+        inductor_long_seq_bucket_len: Minimum ``bucket_len`` that auto-enables
+            TorchInductor even on a single super-batch (default ``2048``; ``<= 0``
+            disables long-sequence auto-compile).
+        selection_weight_int8: Enable eval-only weight-only INT8 packing via
+            ``torch._weight_int8pack_mm`` for Stage-2 linear/FFN layers.
         seed: Random seed for Stage-2 selection decoding.
     """
 
@@ -146,6 +155,10 @@ class E2eDecodingConfig:
     selection_rate_control_bands: str = "v4"
     selection_precision: str | None = "auto"
     compile_selection_step: bool | None = None
+    compile_step_inductor: bool | None = None
+    inductor_min_bucket_count: int = 3
+    inductor_long_seq_bucket_len: int = 2048
+    selection_weight_int8: bool = False
     seed: int = 42
 
 

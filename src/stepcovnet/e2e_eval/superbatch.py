@@ -195,10 +195,24 @@ def evaluate_superbatch_with_decoding(
             mode_slots = (
                 song_slots_by_mode.get(mode) if song_slots_by_mode is not None else None
             )
-            for seed_val in seed_list:
-                for chart_idx, (chart, onsets) in enumerate(
-                    zip(song.charts, chart_onsets, strict=True)
-                ):
+            for chart_idx, chart in enumerate(song.charts):
+                onsets = chart_onsets[chart_idx]
+                hp_i = (
+                    mode_holds[chart_idx]
+                    if mode_holds is not None and chart_idx < len(mode_holds)
+                    else None
+                )
+                sp_raw = (
+                    mode_slots[chart_idx]
+                    if mode_slots is not None and chart_idx < len(mode_slots)
+                    else None
+                )
+                sp_i = (
+                    sp_raw
+                    if (sp_raw is not None and int(sp_raw.shape[0]) == int(onsets.size))
+                    else None
+                )
+                for seed_val in seed_list:
                     flat_specs.append(
                         (onsets, chart.difficulty, chart.meter, chart.target_density)
                     )
@@ -206,21 +220,8 @@ def evaluate_superbatch_with_decoding(
                     flat_seeds.append(int(seed_val) + chart_idx)
                     flat_audio_paths.append(song.audio_path)
                     flat_preloaded.append(preloaded)
-                    flat_holds.append(
-                        mode_holds[chart_idx]
-                        if mode_holds is not None and chart_idx < len(mode_holds)
-                        else None
-                    )
-                    sp_i = (
-                        mode_slots[chart_idx]
-                        if mode_slots is not None and chart_idx < len(mode_slots)
-                        else None
-                    )
-                    flat_slots.append(
-                        sp_i
-                        if (sp_i is not None and int(sp_i.shape[0]) == int(onsets.size))
-                        else None
-                    )
+                    flat_holds.append(hp_i)
+                    flat_slots.append(sp_i)
                     flat_meta.append((song, mode, int(seed_val), chart, grid))
 
     if not flat_specs:
@@ -264,6 +265,7 @@ def evaluate_superbatch_with_decoding(
         selection_precision=cfg.selection_precision,
         compile_selection_step=cfg.compile_selection_step,
         compile_step_inductor=compile_step_inductor,
+        selection_weight_int8=cfg.selection_weight_int8,
         seeds=flat_seeds,
         max_batch_size=max_batch_size,
         **hold_kw,
@@ -406,6 +408,7 @@ def evaluate_song_with_decoding(
         selection_precision=cfg.selection_precision,
         compile_selection_step=cfg.compile_selection_step,
         compile_step_inductor=compile_step_inductor,
+        selection_weight_int8=cfg.selection_weight_int8,
         seeds=flat_seeds,
         max_batch_size=max_batch_size,
         **hold_kw,
@@ -481,6 +484,7 @@ def evaluate_sweep_superbatch(
         else _ACTIVE_SLOT_PROBS_BY_SONG.get()
     )
     base_cfg = decoding_configs[0]
+    cand_ovrs = [_cand_decoding_overrides(cand_cfg) for cand_cfg in decoding_configs]
     flat_specs: list[tuple[np.ndarray, str, int, float]] = []
     flat_grids: list[beat_tracking.BeatGrid | None] = []
     flat_seeds: list[int] = []
@@ -500,40 +504,49 @@ def evaluate_sweep_superbatch(
         ]
     ] = []
 
-    for c_idx, (cand_cfg, cand_seeds) in enumerate(
-        zip(decoding_configs, seeds_per_cand, strict=True)
+    for (song, grids_by_mode, onsets_by_mode), preloaded in zip(
+        items, preloaded_per_song, strict=True
     ):
-        cand_ovr = _cand_decoding_overrides(cand_cfg)
-        for (song, grids_by_mode, onsets_by_mode), preloaded in zip(
-            items, preloaded_per_song, strict=True
-        ):
-            song_holds_by_mode = (
-                hold_probs_by_song.get(song.song_key)
-                if hold_probs_by_song is not None
-                else None
+        song_holds_by_mode = (
+            hold_probs_by_song.get(song.song_key)
+            if hold_probs_by_song is not None
+            else None
+        )
+        song_slots_by_mode = (
+            eff_slot_by_song.get(song.song_key)
+            if eff_slot_by_song is not None
+            else None
+        )
+        for mode in modes:
+            grid = grids_by_mode[mode]
+            chart_onsets = onsets_by_mode[mode]
+            mode_holds = (
+                song_holds_by_mode.get(mode) if song_holds_by_mode is not None else None
             )
-            song_slots_by_mode = (
-                eff_slot_by_song.get(song.song_key)
-                if eff_slot_by_song is not None
-                else None
+            mode_slots = (
+                song_slots_by_mode.get(mode) if song_slots_by_mode is not None else None
             )
-            for mode in modes:
-                grid = grids_by_mode[mode]
-                chart_onsets = onsets_by_mode[mode]
-                mode_holds = (
-                    song_holds_by_mode.get(mode)
-                    if song_holds_by_mode is not None
+            for chart_idx, (chart, onsets) in enumerate(
+                zip(song.charts, chart_onsets, strict=True)
+            ):
+                hp_i = (
+                    mode_holds[chart_idx]
+                    if mode_holds is not None and chart_idx < len(mode_holds)
                     else None
                 )
-                mode_slots = (
-                    song_slots_by_mode.get(mode)
-                    if song_slots_by_mode is not None
+                sp_raw = (
+                    mode_slots[chart_idx]
+                    if mode_slots is not None and chart_idx < len(mode_slots)
                     else None
                 )
-                for seed_val in cand_seeds:
-                    for chart_idx, (chart, onsets) in enumerate(
-                        zip(song.charts, chart_onsets, strict=True)
-                    ):
+                sp_i = (
+                    sp_raw
+                    if (sp_raw is not None and int(sp_raw.shape[0]) == int(onsets.size))
+                    else None
+                )
+                for c_idx, cand_seeds in enumerate(seeds_per_cand):
+                    cand_ovr = cand_ovrs[c_idx]
+                    for seed_val in cand_seeds:
                         flat_specs.append(
                             (
                                 onsets,
@@ -546,24 +559,8 @@ def evaluate_sweep_superbatch(
                         flat_seeds.append(int(seed_val) + chart_idx)
                         flat_audio_paths.append(song.audio_path)
                         flat_preloaded.append(preloaded)
-                        flat_holds.append(
-                            mode_holds[chart_idx]
-                            if mode_holds is not None and chart_idx < len(mode_holds)
-                            else None
-                        )
-                        sp_i = (
-                            mode_slots[chart_idx]
-                            if mode_slots is not None and chart_idx < len(mode_slots)
-                            else None
-                        )
-                        flat_slots.append(
-                            sp_i
-                            if (
-                                sp_i is not None
-                                and int(sp_i.shape[0]) == int(onsets.size)
-                            )
-                            else None
-                        )
+                        flat_holds.append(hp_i)
+                        flat_slots.append(sp_i)
                         flat_decoding.append(cand_ovr)
                         flat_cand_idx.append(c_idx)
                         flat_meta.append((song, mode, int(seed_val), chart, grid))
@@ -607,6 +604,7 @@ def evaluate_sweep_superbatch(
         selection_precision=base_cfg.selection_precision,
         compile_selection_step=base_cfg.compile_selection_step,
         compile_step_inductor=compile_step_inductor,
+        selection_weight_int8=base_cfg.selection_weight_int8,
         seeds=flat_seeds,
         max_batch_size=max_batch_size,
         per_chart_decoding=flat_decoding,

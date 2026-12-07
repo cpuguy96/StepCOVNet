@@ -166,7 +166,13 @@ def evaluate_e2e_pipeline(
                     timings=timings,
                     records_by_mode=records_by_mode,
                     counts_by_mode=counts_by_mode,
-                    compile_step_inductor=(bucket_counts[bucket_len] >= 3),
+                    compile_step_inductor=stage_helpers.should_compile_step_inductor(
+                        bucket_len,
+                        bucket_counts[bucket_len],
+                        override=cfg.compile_step_inductor,
+                        min_bucket_count=cfg.inductor_min_bucket_count,
+                        long_seq_bucket_len=cfg.inductor_long_seq_bucket_len,
+                    ),
                     hold_probs_by_song=hold_probs_by_song,
                 )
             )
@@ -416,7 +422,13 @@ def evaluate_e2e_decoding_sweep(
                     timings_list=timings_list,
                     records_list=records_list,
                     counts_list=counts_list,
-                    compile_step_inductor=(bucket_counts[bucket_len] >= 3),
+                    compile_step_inductor=stage_helpers.should_compile_step_inductor(
+                        bucket_len,
+                        bucket_counts[bucket_len],
+                        override=base_cfg.compile_step_inductor,
+                        min_bucket_count=base_cfg.inductor_min_bucket_count,
+                        long_seq_bucket_len=base_cfg.inductor_long_seq_bucket_len,
+                    ),
                     hold_probs_by_song=hold_probs_by_song,
                 )
             )

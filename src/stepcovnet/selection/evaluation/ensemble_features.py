@@ -47,17 +47,32 @@ def build_member_prepared(
     """Deduplicate CPU feature extraction and prepare per-member evaluation state."""
     b_cnt = len(nonempty_orig)
     chart_content_keys: dict[int, tuple[Any, ...]] = {}
+    times_bytes_by_chart: dict[int, bytes] = {}
+    timing_keys: dict[int, tuple[Any, ...]] = {}
+    seen_chart_objs: dict[int, tuple[tuple[Any, ...], bytes, tuple[Any, ...]]] = {}
     for orig_i in real_nonempty:
         ch0 = chart_variants_per_chart[orig_i][0]
-        chart_content_keys[orig_i] = (
-            ch0.audio_path,
-            ch0.n_steps,
-            ch0.difficulty,
-            int(ch0.meter),
-            round(float(ch0.bpm), 4),
-            ch0.times_sec.tobytes(),
-            ch0.beats.tobytes(),
-        )
+        cached_keys = seen_chart_objs.get(id(ch0))
+        if cached_keys is None:
+            t_bytes = ch0.times_sec.tobytes()
+            b_bytes = ch0.beats.tobytes()
+            ck = (
+                ch0.audio_path,
+                ch0.n_steps,
+                ch0.difficulty,
+                int(ch0.meter),
+                round(float(ch0.bpm), 4),
+                t_bytes,
+                b_bytes,
+            )
+            tk = (ch0.n_steps, round(float(ch0.bpm), 4), t_bytes, b_bytes)
+            cached_keys = (ck, t_bytes, tk)
+            seen_chart_objs[id(ch0)] = cached_keys
+        (
+            chart_content_keys[orig_i],
+            times_bytes_by_chart[orig_i],
+            timing_keys[orig_i],
+        ) = cached_keys
 
     aux_base_cache: dict[tuple[Any, ...], np.ndarray] = {}
     motif_idx_cache: dict[tuple[Any, ...], motif.CausalMotifIndex] = {}
@@ -78,10 +93,23 @@ def build_member_prepared(
         use_step_audio = ds.audio_feature_type != constants.AUDIO_TYPE_NONE and (
             mc.model_type != constants.MODEL_TYPE_DDC or use_ddc_step_mert
         )
+        is_pooled = (
+            (
+                mc.model_type in constants.DDCL_MODEL_TYPES
+                and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
+            )
+            or use_ddc_step_mert
+            or eval_common.resolve_facade_hook(
+                "_should_pool_seq_mert", eval_common.should_pool_seq_mert
+            )(mc, ds)
+        )
         include_motif_v3 = config.uses_motif_v3(ds, mc)
         motif_v3_k = config.effective_motif_top_k(ds, mc)
         cand_slots = config.effective_motif_v3_num_candidates(ds, mc)
         cand_dim = config.effective_motif_v3_cand_dim(ds, mc)
+        base_aux_key = datasets._aux_cache_key(ds, 0)
+        ds_audio_type = str(ds.audio_feature_type)
+        has_ds_audio = ds_audio_type != constants.AUDIO_TYPE_NONE
 
         proxies: list[freerun_state.FreeRunChartState] = []
         aux_key_per_b: list[tuple[Any, ...]] = []
@@ -89,9 +117,26 @@ def build_member_prepared(
         for b, orig_i in enumerate(nonempty_orig):
             cache_orig_i = shortest_orig if orig_i >= real_n_total else orig_i
             ck = chart_content_keys[cache_orig_i]
+            t_bytes = times_bytes_by_chart[cache_orig_i]
+            tk = timing_keys[cache_orig_i]
             ch = chart_variants_per_chart[orig_i][mi]
             n_s = ch.n_steps
-            ax_key = (ck, aux_spec_key(ds, ch))
+            song_arr = (
+                ch.load_song_audio()
+                if (
+                    has_ds_audio
+                    or use_step_audio
+                    or ds.use_motif_input
+                    or ds.motif_slice is not None
+                    or include_motif_v3
+                )
+                else None
+            )
+            audio_id = id(song_arr) if song_arr is not None else 0
+            ax_key = (
+                ck,
+                (base_aux_key, ds_audio_type, audio_id if has_ds_audio else 0),
+            )
             aux_key_per_b.append(ax_key)
             if ax_key not in aux_base_cache:
                 aux_base_cache[ax_key] = datasets.build_aux_features(
@@ -101,21 +146,10 @@ def build_member_prepared(
 
             step_aud: np.ndarray | None = None
             if use_step_audio:
-                is_pooled = (
-                    (
-                        mc.model_type in constants.DDCL_MODEL_TYPES
-                        and ds.audio_feature_type == constants.AUDIO_TYPE_MERT
-                    )
-                    or use_ddc_step_mert
-                    or eval_common.resolve_facade_hook(
-                        "_should_pool_seq_mert", eval_common.should_pool_seq_mert
-                    )(mc, ds)
-                )
-                song_arr = ch.load_song_audio()
                 assert song_arr is not None
                 sa_key = (
-                    ck,
-                    id(song_arr),
+                    t_bytes,
+                    audio_id,
                     "pooled" if is_pooled else "raw",
                     int(ds.audio_radius),
                 )
@@ -135,7 +169,7 @@ def build_member_prepared(
                 mc.model_type in constants.DDCL_MODEL_TYPES
                 and mc.use_ddcl_future_rhythm
             ):
-                rk = (ck, int(ds.ddcl_audio_steps))
+                rk = (tk, int(ds.ddcl_audio_steps))
                 if rk not in rhythm_cache:
                     rhythm_cache[rk] = datasets.build_ddcl_future_rhythm(
                         ch, np.arange(n_s, dtype=np.int64), int(ds.ddcl_audio_steps)
@@ -144,11 +178,9 @@ def build_member_prepared(
 
             if ds.use_motif_input or ds.motif_slice is not None or include_motif_v3:
                 m_top = motif_v3_k if include_motif_v3 else ds.active_motif_top_k
-                song_arr_m = ch.load_song_audio()
-                audio_id_m = id(song_arr_m) if song_arr_m is not None else 0
                 mk = (
                     ck,
-                    audio_id_m,
+                    audio_id,
                     float(ds.motif_min_lag_beats),
                     float(ds.motif_min_sim),
                     int(m_top),

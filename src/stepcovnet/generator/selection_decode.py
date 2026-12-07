@@ -118,6 +118,7 @@ def predict_selection_arrow_codes_for_onsets(
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
+    selection_weight_int8: bool = False,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 decoding and return ``(times_sec, codes)``."""
@@ -173,6 +174,7 @@ def predict_selection_arrow_codes_for_onsets(
             note_kind_rate_control=note_kind_rate_control,
             note_kind_temperature=note_kind_temperature,
             precision=eff_precision,
+            weight_int8=selection_weight_int8,
             seed=seed,
         )
     return selection_audio.filter_nonzero_arrow_codes(chart.times_sec, codes)
@@ -312,6 +314,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     note_kind_temperature: float = 1.0,
     selection_precision: str | None = "auto",
     compile_selection_step: bool | None = None,
+    selection_weight_int8: bool = False,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 ensemble decoding and return ``(times_sec, codes)``."""
@@ -375,6 +378,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             meta_stacker=ensemble.meta_stacker,
             precision=eff_precision,
             compile_step=eff_compile,
+            weight_int8=selection_weight_int8,
             seed=seed,
         )
     return selection_audio.filter_nonzero_arrow_codes(charts[0].times_sec, codes)

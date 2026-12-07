@@ -399,6 +399,27 @@ def group_phase2_superbatches(
     return groups
 
 
+def should_compile_step_inductor(
+    bucket_len: int,
+    bucket_count: int,
+    *,
+    override: bool | None = None,
+    min_bucket_count: int = 3,
+    long_seq_bucket_len: int = 2048,
+) -> bool:
+    """Decide whether to TorchInductor-compile the fused CUDAGraph step runner.
+
+    Long-sequence buckets (``bucket_len >= long_seq_bucket_len``, default 2048)
+    execute enough sequential decode steps in a single super-batch to amortize
+    compilation immediately; shorter buckets require ``>= min_bucket_count``.
+    """
+    if override is not None:
+        return bool(override)
+    if int(long_seq_bucket_len) > 0 and int(bucket_len) >= int(long_seq_bucket_len):
+        return True
+    return int(bucket_count) >= max(1, int(min_bucket_count))
+
+
 def resolve_phase1_for_songs(
     song_groups: collections.abc.Sequence[types.E2eSongGroup],
     *,
@@ -485,5 +506,6 @@ __all__ = [
     "resolve_song_onsets_for_mode",
     "resolve_stage2_batch_size",
     "set_onset_model_device",
+    "should_compile_step_inductor",
     "song_stage2_sort_key",
 ]
