@@ -1,8 +1,8 @@
 """Chunked parallel WY Gated DeltaNet with zero-grounding guarantees.
 
 Implements loop-free intra-chunk WY householder factorization via nilpotent
-unitriangular inversion ``(I + A)^{-1}`` and inter-chunk Kogge-Stone affine
-prefix scan over chunk-boundary recurrence operators ``(P_c, H_c)``.
+unitriangular solve ``(I + A)^{-1}`` and factored sequential inter-chunk state
+scan over chunk-boundary recurrence operators.
 
 Strict zero-grounding invariants (no learnable biases on Q/K/V/gate/out
 projections and zero-bias :class:`ItgptRmsNorm` before ``out_proj``)
@@ -24,6 +24,20 @@ def _resolve_device_type(x: torch.Tensor) -> str:
     """Return a PyTorch autocast-compatible device type string."""
     dev_type = x.device.type
     return dev_type if dev_type in ("cuda", "cpu", "tpu", "xla") else "cpu"
+
+
+def _resolve_tc_dtype(q: torch.Tensor, v: torch.Tensor) -> tuple[str, torch.dtype]:
+    """Return ``(device_type, tensor_core_dtype)`` for chunk matmuls."""
+    dev_type = _resolve_device_type(q)
+    if torch.is_autocast_enabled(dev_type):
+        ac_dtype = torch.get_autocast_dtype(dev_type)
+        if ac_dtype in (torch.bfloat16, torch.float16):
+            return dev_type, ac_dtype
+    if v.dtype in (torch.bfloat16, torch.float16):
+        return dev_type, v.dtype
+    if q.dtype in (torch.bfloat16, torch.float16):
+        return dev_type, q.dtype
+    return dev_type, torch.float32
 
 
 def _block_unitriangular_inv(strict_tril_a: torch.Tensor) -> torch.Tensor:
@@ -73,40 +87,6 @@ def _block_unitriangular_inv(strict_tril_a: torch.Tensor) -> torch.Tensor:
 
     inv_flat = _invert_pow2(flat)
     return inv_flat.reshape(*lead_shape, n, n)[..., :c, :c]
-
-
-def _kogge_stone_affine_scan(
-    p_chunk: torch.Tensor,
-    h_chunk: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Run out-of-place Kogge-Stone parallel affine prefix scan over chunks.
-
-    Computes cumulative operators for ``M_{c+1} = P_c @ M_c + H_c`` across
-    chunk dimension ``dim=2`` in ``ceil(log2(num_chunks))`` parallel steps.
-
-    Args:
-        p_chunk: Per-chunk transition matrices ``(B, H, num_chunks, D_h, D_h)``.
-        h_chunk: Per-chunk additive states ``(B, H, num_chunks, D_h, D_h)``.
-
-    Returns:
-        Tuple ``(cum_p, cum_h)`` of the same shape containing cumulative
-        transitions and states after each chunk starting from ``M_0 = 0``.
-    """
-    num_chunks = int(p_chunk.shape[2])
-    a = p_chunk
-    b = h_chunk
-    offset = 1
-    while offset < num_chunks:
-        a_left = a[:, :, :-offset]
-        b_left = b[:, :, :-offset]
-        a_right = a[:, :, offset:]
-        b_right = b[:, :, offset:]
-        a_comb = torch.matmul(a_right, a_left)
-        b_comb = torch.matmul(a_right, b_left) + b_right
-        a = torch.cat([a[:, :, :offset], a_comb], dim=2)
-        b = torch.cat([b[:, :, :offset], b_comb], dim=2)
-        offset *= 2
-    return a, b
 
 
 def gated_deltanet_recurrent_ref(
@@ -170,11 +150,11 @@ def _chunked_wy_deltanet_scan(
     eye_c: torch.Tensor | None = None,
     eye_dh: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Run loop-free chunked WY Gated DeltaNet scan in ``fp32``.
+    """Run factored chunked WY Gated DeltaNet scan with fp32 state accumulation.
 
-    All intra-chunk WY solves, boundary transition operators ``(P_c, H_c)``,
-    and Kogge-Stone scans execute with autocast disabled in ``torch.float32``
-    to prevent ``bf16`` cumulative exponential drift.
+    Keeps cumulative log-decays, exponentials, triangular WY solves, and
+    inter-chunk state accumulation in ``torch.float32`` while dispatching chunk
+    matmuls in active autocast TensorCore precision (``bf16``/``fp16``).
 
     Args:
         q: Query tensor ``(B, H, L, D_h)``.
@@ -188,18 +168,18 @@ def _chunked_wy_deltanet_scan(
         causal_tril_mask: Optional boolean mask ``(1, 1, 1, C, C)`` with
             ``j <= i`` true.
         eye_c: Optional identity matrix ``(1, 1, 1, C, C)``.
-        eye_dh: Optional identity matrix ``(1, 1, 1, D_h, D_h)``.
+        eye_dh: Unused legacy parameter retained for signature compatibility.
 
     Returns:
         Output tensor ``(B, H, L, D_h)`` in ``torch.float32``.
     """
-    del eye_c
+    del eye_dh
     b, h, seq_len, d_h = q.shape
     if seq_len == 0:
         return q.float()
     c = int(chunk_size)
     pad = (c - (seq_len % c)) % c
-    dev_type = _resolve_device_type(q)
+    dev_type, tc_dtype = _resolve_tc_dtype(q, v)
 
     with torch.amp.autocast(device_type=dev_type, enabled=False):
         qf = q.float()
@@ -240,12 +220,10 @@ def _chunked_wy_deltanet_scan(
                 diagonal=0,
             ).view(1, 1, 1, c, c)
         )
-        eye_dh_t = (
-            eye_dh.to(device=device, dtype=torch.float32)
-            if eye_dh is not None
-            else torch.eye(d_h, device=device, dtype=torch.float32).view(
-                1, 1, 1, d_h, d_h
-            )
+        eye_c_t = (
+            eye_c.to(device=device, dtype=torch.float32)
+            if eye_c is not None
+            else torch.eye(c, device=device, dtype=torch.float32).view(1, 1, 1, c, c)
         )
 
         g_cum = torch.cumsum(lac, dim=-1)
@@ -254,32 +232,66 @@ def _chunked_wy_deltanet_scan(
         g_strict = torch.where(strict_mask, g_causal, 0.0)
         g_intra = torch.where(causal_mask, g_causal, 0.0)
 
-        kk = torch.matmul(kc, kc.transpose(-1, -2))
+        qc_tc = qc.to(tc_dtype)
+        kc_tc = kc.to(tc_dtype)
+        kk = torch.matmul(kc_tc, kc_tc.transpose(-1, -2)).float()
         mat_a = bc.unsqueeze(-1) * kk * g_strict
-        mat_t = _block_unitriangular_inv(mat_a)
 
         exp_g = torch.exp(g_cum)
         k_scaled = kc * (bc * exp_g).unsqueeze(-1)
-        w_chunk = torch.matmul(mat_t, k_scaled)
-        u_chunk = torch.matmul(mat_t, vc * bc.unsqueeze(-1))
+        v_scaled = vc * bc.unsqueeze(-1)
+        if dev_type in ("tpu", "xla"):
+            mat_t = _block_unitriangular_inv(mat_a)
+            w_chunk = torch.matmul(mat_t, k_scaled)
+            u_chunk = torch.matmul(mat_t, v_scaled)
+        else:
+            wu_chunk = torch.linalg.solve_triangular(
+                eye_c_t + mat_a,
+                torch.cat([k_scaled, v_scaled], dim=-1),
+                upper=False,
+                unitriangular=True,
+            )
+            w_chunk, u_chunk = wu_chunk.split(d_h, dim=-1)
+
+        q_scaled = qc * exp_g.unsqueeze(-1)
+        attn_intra = torch.matmul(qc_tc, kc_tc.transpose(-1, -2)).float() * g_intra
+
+        if num_chunks == 1:
+            o_chunk = torch.matmul(
+                attn_intra.to(tc_dtype), u_chunk.to(tc_dtype)
+            ).float()
+            return o_chunk.reshape(b, h, total_len, d_h)[:, :, :seq_len, :]
 
         g_end = g_cum[..., -1:]
         exp_g_to_end = torch.exp((g_end - g_cum).clamp(min=-60.0, max=0.0))
         exp_g_end = exp_g[..., -1].unsqueeze(-1).unsqueeze(-1)
-        k_decay = kc * exp_g_to_end.unsqueeze(-1)
+        k_decay_t = (kc * exp_g_to_end.unsqueeze(-1)).transpose(-1, -2)
 
-        k_decay_t = k_decay.transpose(-1, -2)
-        p_chunk = exp_g_end * eye_dh_t - torch.matmul(k_decay_t, w_chunk)
-        h_chunk = torch.matmul(k_decay_t, u_chunk)
+        qw_tc = torch.cat([q_scaled, w_chunk], dim=-2).to(tc_dtype)
+        kd_t_tc = k_decay_t.to(tc_dtype)
+        u_list = u_chunk.unbind(dim=2)
+        qw_list = qw_tc.unbind(dim=2)
+        kd_t_list = kd_t_tc.unbind(dim=2)
+        ge_list = exp_g_end.unbind(dim=2)
 
-        _, cum_h = _kogge_stone_affine_scan(p_chunk, h_chunk)
-        zeros_first = torch.zeros_like(cum_h[:, :, :1])
-        m_before = torch.cat([zeros_first, cum_h[:, :, :-1]], dim=2)
+        v_new_list: list[torch.Tensor] = [u_list[0]]
+        o_inter_list: list[torch.Tensor] = [torch.zeros_like(u_list[0])]
+        state = torch.matmul(kd_t_list[0], u_list[0].to(tc_dtype)).float()
+        for idx in range(1, num_chunks):
+            state_tc = state.to(tc_dtype)
+            qw_s = torch.matmul(qw_list[idx], state_tc).float()
+            o_inter_c, w_s = qw_s.split(c, dim=-2)
+            v_new_c = u_list[idx] - w_s
+            o_inter_list.append(o_inter_c)
+            v_new_list.append(v_new_c)
+            if idx + 1 < num_chunks:
+                kv_update = torch.matmul(kd_t_list[idx], v_new_c.to(tc_dtype)).float()
+                state = state * ge_list[idx] + kv_update
 
-        v_new = u_chunk - torch.matmul(w_chunk, m_before)
-        q_scaled = qc * exp_g.unsqueeze(-1)
-        attn_intra = torch.matmul(qc, kc.transpose(-1, -2)) * g_intra
-        o_chunk = torch.matmul(q_scaled, m_before) + torch.matmul(attn_intra, v_new)
+        v_new = torch.stack(v_new_list, dim=2)
+        o_inter = torch.stack(o_inter_list, dim=2)
+        o_intra = torch.matmul(attn_intra.to(tc_dtype), v_new.to(tc_dtype)).float()
+        o_chunk = o_inter + o_intra
         return o_chunk.reshape(b, h, total_len, d_h)[:, :, :seq_len, :]
 
 
@@ -368,13 +380,36 @@ class ChunkedGatedDeltaNet(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Project and mask ``(q, k, v, log_a, beta)`` for the Delta scan."""
         b, seq_len, _ = x.shape
-        q_raw = (
-            self.q_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
-        )
-        k_raw = (
-            self.k_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
-        )
-        v = self.v_proj(x).view(b, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        if (
+            isinstance(self.q_proj, nn.Linear)
+            and isinstance(self.k_proj, nn.Linear)
+            and isinstance(self.v_proj, nn.Linear)
+        ):
+            qkv_w = torch.cat(
+                (self.q_proj.weight, self.k_proj.weight, self.v_proj.weight),
+                dim=0,
+            ).to(x.dtype)
+            q_raw, k_raw, v = (
+                nn_func.linear(x, qkv_w)
+                .view(b, seq_len, 3, self.n_heads, self.head_dim)
+                .permute(2, 0, 3, 1, 4)
+            )
+        else:
+            q_raw = (
+                self.q_proj(x)
+                .view(b, seq_len, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
+            k_raw = (
+                self.k_proj(x)
+                .view(b, seq_len, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
+            v = (
+                self.v_proj(x)
+                .view(b, seq_len, self.n_heads, self.head_dim)
+                .transpose(1, 2)
+            )
         q = self._l2_norm(q_raw.float())
         k = self._l2_norm(k_raw.float())
         log_a = nn_func.logsigmoid(self.a_proj(x).float()).transpose(1, 2)
