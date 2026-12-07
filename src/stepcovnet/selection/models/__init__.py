@@ -75,6 +75,9 @@ from stepcovnet.selection.models.itgpt_attention import (
 from stepcovnet.selection.models.itgpt_attention import (
     _tpu_or_sdpa_attention as _tpu_or_sdpa_attention,
 )
+from stepcovnet.selection.models.itgpt_attention import (
+    static_kv_step_attention as static_kv_step_attention,
+)
 from stepcovnet.selection.models.itgpt_audio import (
     CosineResidualVectorQuantizer as CosineResidualVectorQuantizer,
 )

@@ -407,6 +407,9 @@ def motif_v3_candidates_for_step(
     include_rhythm_context: bool = False,
     beats: np.ndarray | Sequence[float] | None = None,
     consec_du: np.ndarray | Sequence[int] | None = None,
+    out_feats: np.ndarray | None = None,
+    out_targets: np.ndarray | None = None,
+    out_valid: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Build all-``K`` causal Motif v3 candidate features and K4 copy targets.
 
@@ -453,9 +456,21 @@ def motif_v3_candidates_for_step(
     n_cont = constants.MOTIF_V3_PREV_CONT_SLOTS if include_prev_cont else 0
     total_k = k_cap + n_cont
     cand_dim = MOTIF_V3_CAND_PLUS_DIM if include_rhythm_context else MOTIF_V3_CAND_DIM
-    cand_feats = np.zeros((total_k, cand_dim), dtype=np.float32)
-    cand_targets = np.zeros((total_k, 4), dtype=np.int64)
-    cand_valid = np.zeros((total_k,), dtype=bool)
+    if out_feats is not None:
+        cand_feats = out_feats
+        cand_feats.fill(0.0)
+    else:
+        cand_feats = np.zeros((total_k, cand_dim), dtype=np.float32)
+    if out_targets is not None:
+        cand_targets = out_targets
+        cand_targets.fill(0)
+    else:
+        cand_targets = np.zeros((total_k, 4), dtype=np.int64)
+    if out_valid is not None:
+        cand_valid = out_valid
+        cand_valid.fill(False)
+    else:
+        cand_valid = np.zeros((total_k,), dtype=bool)
     n_past = len(past_arrow_codes)
     if t_idx <= 0 or n_past <= 0:
         return cand_feats, cand_targets, cand_valid

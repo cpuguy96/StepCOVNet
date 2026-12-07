@@ -88,6 +88,55 @@ def _tpu_or_sdpa_attention(
     return torch.matmul(probs, v)
 
 
+def static_kv_step_attention(
+    q: torch.Tensor,
+    k_new: torch.Tensor,
+    v_new: torch.Tensor,
+    kv_cache: dict[str, torch.Tensor],
+    *,
+    pos_idx: int | torch.Tensor,
+    dropout_p: float,
+    training: bool,
+) -> torch.Tensor:
+    """Update circular static KV buffers and compute single-step causal attention."""
+    k_buf = kv_cache["k"]
+    v_buf = kv_cache["v"]
+    step_of_slot = kv_cache["step_of_slot"]
+    cap = int(k_buf.shape[-2])
+    pos_t = (
+        pos_idx.to(device=k_buf.device, dtype=torch.long)
+        if isinstance(pos_idx, torch.Tensor)
+        else torch.tensor(int(pos_idx), device=k_buf.device, dtype=torch.long)
+    )
+    slot = (pos_t % cap).view(1)
+    k_buf.index_copy_(2, slot, k_new.to(k_buf.dtype))
+    v_buf.index_copy_(2, slot, v_new.to(v_buf.dtype))
+    step_of_slot.index_copy_(0, slot, pos_t.view(1))
+    valid = (
+        (step_of_slot >= 0) & (step_of_slot <= pos_t) & (step_of_slot > (pos_t - cap))
+    )
+    if (
+        not training
+        and q.device.type == "cuda"
+        and int(q.shape[-2]) == 1
+        and k_buf.dtype == q.dtype
+    ):
+        scale = 1.0 / math.sqrt(float(q.shape[-1]))
+        scores = torch.matmul(q, k_buf.transpose(-2, -1)) * scale
+        neg_inf = -65504.0 if scores.dtype == torch.float16 else -1e9
+        scores = scores.masked_fill(~valid.view(1, 1, 1, cap), neg_inf)
+        probs = nn_func.softmax(scores.float(), dim=-1).to(q.dtype)
+        return torch.matmul(probs, v_buf)
+    return _tpu_or_sdpa_attention(
+        q,
+        k_buf.to(q.dtype),
+        v_buf.to(q.dtype),
+        attn_mask=valid.view(1, 1, 1, cap),
+        dropout_p=dropout_p,
+        training=training,
+    )
+
+
 def _t5_relative_position_bucket(
     rel_pos: torch.Tensor,
     *,

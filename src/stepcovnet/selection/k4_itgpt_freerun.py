@@ -40,6 +40,7 @@ def init_k4_itgpt_freerun_cache(
     cross_kv: list[tuple[torch.Tensor, torch.Tensor]] = []
     cross_rel_tables: list[tuple[torch.Tensor, torch.Tensor, int] | None] = []
     mem_mask_streams: torch.Tensor | None = None
+    mem_bias_streams: torch.Tensor | None = None
     resolved_audio_ctx = cache["audio_ctx"]
     if (
         model.has_audio
@@ -54,6 +55,10 @@ def init_k4_itgpt_freerun_cache(
         elif valid_mask is not None:
             mem_mask = valid_mask[:, None, None, :].to(torch.bool)
         mem_mask_streams = mem_mask
+        if mem_mask is not None:
+            mem_bias_streams = torch.zeros(
+                mem_mask.shape, device=mem_mask.device, dtype=target_dtype
+            ).masked_fill(~mem_mask, -1e4)
         cross_kv = [
             cast(Any, cross).precompute_kv(audio_kv) for cross in model.cross_layers
         ]
@@ -102,6 +107,7 @@ def init_k4_itgpt_freerun_cache(
     cache["cross_rel_tables"] = cross_rel_tables
     cache["cross_kv_shared"] = True
     cache["mem_mask_streams"] = mem_mask_streams
+    cache["mem_bias_streams"] = mem_bias_streams
     cache["max_cache_len"] = max_cache_len
     cache["static_cache"] = bool(static_cache)
     return cache
@@ -133,6 +139,9 @@ def slice_k4_itgpt_freerun_cache(
     sliced["cross_kv_shared"] = cache.get("cross_kv_shared", False)
     sliced["mem_mask_streams"] = model._slice_state_entry(
         cache.get("mem_mask_streams"), cross_rows
+    )
+    sliced["mem_bias_streams"] = model._slice_state_entry(
+        cache.get("mem_bias_streams"), cross_rows
     )
     sliced["max_cache_len"] = cache.get("max_cache_len")
     sliced["static_cache"] = cache.get("static_cache", False)
@@ -168,11 +177,38 @@ def forward_k4_itgpt_step(
     h = model.tok_drop(model.tok_ln(h))
 
     max_cache_len = cache.get("max_cache_len")
+    rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None
+    ref_blk = (
+        model.pre_cross_layers[0]
+        if len(model.pre_cross_layers) > 0
+        else (
+            model.cross_interleaved_self[0]
+            if len(model.cross_interleaved_self) > 0
+            else (
+                model.post_cross_layers[0] if len(model.post_cross_layers) > 0 else None
+            )
+        )
+    )
+    if ref_blk is not None:
+        inv_freq = cast(Any, ref_blk).attn.inv_freq
+        if int(inv_freq.numel()) > 0:
+            angles = (
+                step_idx.to(device=inv_freq.device, dtype=inv_freq.dtype) * inv_freq
+                if isinstance(step_idx, torch.Tensor)
+                else float(step_idx) * inv_freq
+            )
+            rope_cos_sin = (angles.cos(), angles.sin())
+
     pre_cond = step_aux_emb.to(h.dtype)
     next_pre_states: list[Any] = []
     for block, kv in zip(model.pre_cross_layers, cache["pre_states"], strict=True):
         h, next_kv = cast(Any, block).forward_step(
-            h, pre_cond, kv, pos_idx=step_idx, max_cache_len=max_cache_len
+            h,
+            pre_cond,
+            kv,
+            pos_idx=step_idx,
+            max_cache_len=max_cache_len,
+            rope_cos_sin=rope_cos_sin,
         )
         next_pre_states.append(next_kv)
 
@@ -186,6 +222,7 @@ def forward_k4_itgpt_step(
         cross_kv = cache["cross_kv"]
         if model.cross_audio_proj is not None and len(model.cross_layers) > 0:
             mem_mask_streams = cache.get("mem_mask_streams")
+            mem_bias_streams = cache.get("mem_bias_streams")
             cross_rel_tables = cache.get("cross_rel_tables") or [None] * len(
                 model.cross_layers
             )
@@ -203,6 +240,7 @@ def forward_k4_itgpt_step(
                     kv_pair,
                     pos_idx=step_idx,
                     memory_mask=mem_mask_streams,
+                    mem_bias_mask=mem_bias_streams,
                     rel_bias_table=rel_tbl,
                 )
                 h, next_self_kv = cast(Any, self_blk).forward_step(
@@ -211,13 +249,19 @@ def forward_k4_itgpt_step(
                     self_kv,
                     pos_idx=step_idx,
                     max_cache_len=max_cache_len,
+                    rope_cos_sin=rope_cos_sin,
                 )
                 next_cross_self_states.append(next_self_kv)
 
     next_post_states: list[Any] = []
     for block, kv in zip(model.post_cross_layers, cache["post_states"], strict=True):
         h, next_kv = cast(Any, block).forward_step(
-            h, post_cond, kv, pos_idx=step_idx, max_cache_len=max_cache_len
+            h,
+            post_cond,
+            kv,
+            pos_idx=step_idx,
+            max_cache_len=max_cache_len,
+            rope_cos_sin=rope_cos_sin,
         )
         next_post_states.append(next_kv)
 

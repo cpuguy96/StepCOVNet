@@ -139,20 +139,30 @@ class FullSongCausalMemoryHead(nn.Module):
         """Allocate fixed-shape buffers for graph-capturable O(1)-alloc stepping."""
         b = max(1, int(batch_size))
         m_cap = max(1, int(max_steps))
+        k_buf = torch.zeros(
+            (b, self.n_heads, m_cap + 1, self.head_dim), device=device, dtype=dtype
+        )
+        v_buf = torch.zeros(
+            (b, self.n_heads, m_cap + 1, self.head_dim), device=device, dtype=dtype
+        )
+        k_buf[:, :, 0:1].copy_(self.null_k.to(device=device, dtype=dtype))
+        v_buf[:, :, 0:1].copy_(self.null_v.to(device=device, dtype=dtype))
         return {
             "static": True,
+            "has_null_slot0": True,
             "prev_h": torch.zeros((b, 1, self.hidden_dim), device=device, dtype=dtype),
             "prev_aud": torch.zeros(
                 (b, 1, self.audio_rhythm_dim), device=device, dtype=dtype
             ),
-            "k_buf": torch.zeros(
-                (b, self.n_heads, m_cap, self.head_dim), device=device, dtype=dtype
+            "k_buf": k_buf,
+            "v_buf": v_buf,
+            "arrow_buf": torch.full(
+                (b, m_cap),
+                constants.N_ARROW_CLASSES,
+                device=device,
+                dtype=torch.long,
             ),
-            "v_buf": torch.zeros(
-                (b, self.n_heads, m_cap, self.head_dim), device=device, dtype=dtype
-            ),
-            "arrow_buf": torch.zeros((b, m_cap), device=device, dtype=torch.long),
-            "slots": torch.arange(m_cap, device=device, dtype=torch.long),
+            "slots": torch.arange(m_cap + 1, device=device, dtype=torch.long),
         }
 
     def forward(
@@ -253,31 +263,55 @@ class FullSongCausalMemoryHead(nn.Module):
                 prev_tokens[:, 0:1].to(torch.long).clamp(0, constants.VOCAB_SIZE - 1)
             )
             k_new, v_new = self._project_kv(prev_h, prev_aud, cur_arrow, dtype)
-            write_slot = torch.clamp(step_t - 1, min=0).reshape(1)
-            k_buf.index_copy_(2, write_slot, k_new)
-            v_buf.index_copy_(2, write_slot, v_new)
-            arrow_buf.index_copy_(1, write_slot, cur_arrow)
-            valid_hist = slots < step_t
-            m_cap = int(k_buf.shape[2])
-            keep_full = torch.cat(
-                [valid_hist.new_ones((1,), dtype=torch.bool), valid_hist], dim=0
-            ).view(1, 1, 1, m_cap + 1)
-            k_full = torch.cat(
-                [self.null_k.to(dtype).expand(b, -1, -1, -1), k_buf], dim=2
-            )
-            v_full = torch.cat(
-                [self.null_v.to(dtype).expand(b, -1, -1, -1), v_buf], dim=2
-            )
-            scores = (
-                torch.matmul(q, k_full.transpose(-2, -1)).float() * scale
-            ).masked_fill(~keep_full, -1e9)
-            alpha = torch.softmax(scores, dim=-1)
-            ctx = (
-                torch.matmul(alpha.to(dtype), v_full)
-                .transpose(1, 2)
-                .contiguous()
-                .view(b, q_len, self.mem_dim)
-            )
+            if memory_state.get("has_null_slot0", False):
+                m_cap_total = int(k_buf.shape[2])
+                m_hist = int(arrow_buf.shape[1])
+                write_k_slot = torch.clamp(step_t, min=1, max=m_cap_total - 1).reshape(
+                    1
+                )
+                write_a_slot = torch.clamp(step_t - 1, min=0, max=m_hist - 1).reshape(1)
+                k_buf.index_copy_(2, write_k_slot, k_new)
+                v_buf.index_copy_(2, write_k_slot, v_new)
+                arrow_buf.index_copy_(1, write_a_slot, cur_arrow)
+                keep_full = (slots <= step_t).view(1, 1, 1, m_cap_total)
+                scores = (
+                    torch.matmul(q, k_buf.transpose(-2, -1)).float() * scale
+                ).masked_fill(~keep_full, -1e9)
+                alpha = torch.softmax(scores, dim=-1)
+                ctx = (
+                    torch.matmul(alpha.to(dtype), v_buf)
+                    .transpose(1, 2)
+                    .contiguous()
+                    .view(b, q_len, self.mem_dim)
+                )
+                valid_hist = slots[1:] <= step_t
+                m_cap = m_hist
+            else:
+                write_slot = torch.clamp(step_t - 1, min=0).reshape(1)
+                k_buf.index_copy_(2, write_slot, k_new)
+                v_buf.index_copy_(2, write_slot, v_new)
+                arrow_buf.index_copy_(1, write_slot, cur_arrow)
+                valid_hist = slots < step_t
+                m_cap = int(k_buf.shape[2])
+                keep_full = torch.cat(
+                    [valid_hist.new_ones((1,), dtype=torch.bool), valid_hist], dim=0
+                ).view(1, 1, 1, m_cap + 1)
+                k_full = torch.cat(
+                    [self.null_k.to(dtype).expand(b, -1, -1, -1), k_buf], dim=2
+                )
+                v_full = torch.cat(
+                    [self.null_v.to(dtype).expand(b, -1, -1, -1), v_buf], dim=2
+                )
+                scores = (
+                    torch.matmul(q, k_full.transpose(-2, -1)).float() * scale
+                ).masked_fill(~keep_full, -1e9)
+                alpha = torch.softmax(scores, dim=-1)
+                ctx = (
+                    torch.matmul(alpha.to(dtype), v_full)
+                    .transpose(1, 2)
+                    .contiguous()
+                    .view(b, q_len, self.mem_dim)
+                )
             attn_out = self.out_norm(self.out_drop(self.out_proj(ctx)))
             h_out = h_q + torch.sigmoid(self.attn_gate(q_in)) * attn_out
             hw = nn_func.softmax(self.head_copy_logits.float(), dim=0).view(
@@ -290,10 +324,13 @@ class FullSongCausalMemoryHead(nn.Module):
                 & valid_hist.view(1, m_cap)
             )
             p_copy = p_copy * is_arrow.unsqueeze(1).float()
-            safe_arrows = arrow_buf.clamp(0, constants.N_ARROW_CLASSES - 1).unsqueeze(1)
-            copy_dist = p_copy.new_zeros(
-                (b, q_len, constants.N_ARROW_CLASSES)
+            safe_arrows = torch.where(
+                is_arrow, arrow_buf, constants.N_ARROW_CLASSES
+            ).unsqueeze(1)
+            copy_dist_buf = p_copy.new_zeros(
+                (b, q_len, constants.N_ARROW_CLASSES + 1)
             ).scatter_add_(-1, safe_arrows, p_copy)
+            copy_dist = copy_dist_buf[:, :, : constants.N_ARROW_CLASSES]
             beta = nn_func.softplus(self.copy_scale.float()) * torch.sigmoid(
                 self.copy_gate_proj(h_out).float()
             )

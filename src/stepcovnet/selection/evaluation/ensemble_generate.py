@@ -335,7 +335,11 @@ def generate_charts_ensemble_autoregressive_batched(
                 diag_member_tops[mi_d].append(int(top_v))
                 diag_member_stds[mi_d].append(float(std_v))
 
-        ens_logits_np = ens_logits_t.float().detach().cpu().numpy()
+        ens_logits_np = (
+            fused_runner.read_ens_logits_numpy()
+            if fused_runner is not None
+            else ens_logits_t.float().detach().cpu().numpy()
+        )
         reported_ens_nonfinite = ensemble_step.report_nonfinite_step_diagnostics(
             prep,
             t,

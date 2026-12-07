@@ -104,6 +104,9 @@ class FusedEnsembleStepRunner:
             device=device,
             dtype=torch.float32,
         )
+        self._host_ens_logits = static_runners.alloc_pinned_host_pair(
+            (self.batch_size, constants.N_ARROW_CLASSES), torch.float32
+        )
         self.weights_t = torch.tensor(weights, device=device, dtype=torch.float32).view(
             1, m_cnt, 1
         )
@@ -234,6 +237,10 @@ class FusedEnsembleStepRunner:
                     or bool(self.compile_member_mask[mi])
                 )
                 if compile_mi:
+                    # Warm eval-only materialized parameter caches (e.g. K4 linear/head)
+                    # before Dynamo traces so compiled graphs treat them as constants.
+                    self.step_idx_t.fill_(0)
+                    raw_m_fn()
                     try:
                         c_m_fn = torch.compile(
                             raw_m_fn, mode="default", fullgraph=False
@@ -284,7 +291,7 @@ class FusedEnsembleStepRunner:
                 return torch.log(blended_p)
 
             self._tail_fn = _raw_tail
-            self._fuse_tail_in_graph = bool(self.meta_stacker is None)
+            self._fuse_tail_in_graph = True
 
             side = torch.cuda.Stream(device=device)
             side.wait_stream(torch.cuda.current_stream(device))
@@ -386,6 +393,12 @@ class FusedEnsembleStepRunner:
             with torch.no_grad():
                 self.ens_logits_out.copy_(self._tail_fn())
         return self.ens_logits_out
+
+    def read_ens_logits_numpy(self) -> np.ndarray:
+        """Copy ``ens_logits_out`` into a reusable pinned CPU buffer and return its NumPy view."""
+        host_t, host_np = self._host_ens_logits
+        host_t.copy_(self.ens_logits_out)
+        return host_np
 
 
 def guard_cuda_vram_headroom(

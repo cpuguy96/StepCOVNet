@@ -74,18 +74,27 @@ def apply_rope(
 
 
 def apply_rope_at_pos(
-    x: torch.Tensor, inv_freq: torch.Tensor, pos_idx: int | torch.Tensor
+    x: torch.Tensor,
+    inv_freq: torch.Tensor,
+    pos_idx: int | torch.Tensor,
+    *,
+    rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """Apply rotary position embeddings at scalar position ``pos_idx`` in float32."""
     rot_pairs = int(inv_freq.numel())
     if rot_pairs == 0:
         return x
-    angles = (
-        pos_idx.to(device=inv_freq.device, dtype=inv_freq.dtype) * inv_freq
-        if isinstance(pos_idx, torch.Tensor)
-        else float(pos_idx) * inv_freq
-    )
-    return _rotate_with_cos_sin(x, angles.cos(), angles.sin(), rot_pairs)
+    if rope_cos_sin is not None:
+        cos, sin = rope_cos_sin
+    else:
+        angles = (
+            pos_idx.to(device=inv_freq.device, dtype=inv_freq.dtype) * inv_freq
+            if isinstance(pos_idx, torch.Tensor)
+            else float(pos_idx) * inv_freq
+        )
+        cos = angles.cos()
+        sin = angles.sin()
+    return _rotate_with_cos_sin(x, cos, sin, rot_pairs)
 
 
 class K4RoPECausalSelfAttention(nn.Module):
@@ -198,6 +207,7 @@ class K4RoPECausalSelfAttention(nn.Module):
         *,
         pos_idx: int | torch.Tensor,
         max_cache_len: int | None = None,
+        rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> tuple[
         torch.Tensor, tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]
     ]:
@@ -208,32 +218,15 @@ class K4RoPECausalSelfAttention(nn.Module):
             .view(b, seq_len, 3, self.n_heads, self.head_dim)
             .permute(2, 0, 3, 1, 4)
         )
-        q = apply_rope_at_pos(q, self.inv_freq, pos_idx)
-        k = apply_rope_at_pos(k, self.inv_freq, pos_idx)
+        q = apply_rope_at_pos(q, self.inv_freq, pos_idx, rope_cos_sin=rope_cos_sin)
+        k = apply_rope_at_pos(k, self.inv_freq, pos_idx, rope_cos_sin=rope_cos_sin)
         if isinstance(kv_cache, dict):
-            k_buf = kv_cache["k"]
-            v_buf = kv_cache["v"]
-            step_of_slot = kv_cache["step_of_slot"]
-            cap = int(k_buf.shape[-2])
-            pos_t = (
-                pos_idx.to(device=k_buf.device, dtype=torch.long)
-                if isinstance(pos_idx, torch.Tensor)
-                else torch.tensor(int(pos_idx), device=k_buf.device, dtype=torch.long)
-            )
-            slot = (pos_t % cap).view(1)
-            k_buf.index_copy_(2, slot, k.to(k_buf.dtype))
-            v_buf.index_copy_(2, slot, v.to(v_buf.dtype))
-            step_of_slot.index_copy_(0, slot, pos_t.view(1))
-            valid = (
-                (step_of_slot >= 0)
-                & (step_of_slot <= pos_t)
-                & (step_of_slot > (pos_t - cap))
-            )
-            out = models._tpu_or_sdpa_attention(
+            out = models.static_kv_step_attention(
                 q,
-                k_buf.to(q.dtype),
-                v_buf.to(q.dtype),
-                attn_mask=valid.view(1, 1, 1, cap),
+                k,
+                v,
+                kv_cache,
+                pos_idx=pos_idx,
                 dropout_p=self.dropout,
                 training=self.training,
             )

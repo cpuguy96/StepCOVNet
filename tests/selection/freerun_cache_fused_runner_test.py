@@ -154,7 +154,7 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
             self.assertGreaterEqual(hits_after - hits_before, 2)
             self.assertTrue(
                 all(
-                    not runner._fuse_tail_in_graph
+                    runner._fuse_tail_in_graph
                     for runner in evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.values()
                 )
             )
@@ -224,8 +224,8 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
                     model_type=constants.MODEL_TYPE_ITGPT,
                     err_msg=f"eager B=16 parity mismatch at index {idx_b}",
                 )
-            # Under compile_step_inductor=True, meta_stacker still stays outside CUDAGraph
-            # (_fuse_tail_in_graph=False) and warm B=48 is reused for B_raw=17 (bucket=32).
+            # Under compile_step_inductor=True, eager meta_stacker stays fused inside
+            # CUDAGraph (_fuse_tail_in_graph=True) and warm B=48 is reused for B_raw=17 (bucket=32).
             evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
             with mock.patch("torch.compile", side_effect=lambda fn, **kw: fn):
                 fused_b48 = evaluation.generate_charts_ensemble_autoregressive_batched(
@@ -242,7 +242,7 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
                 self.assertEqual(len(fused_b48), 33)
                 self.assertTrue(
                     all(
-                        not runner._fuse_tail_in_graph
+                        runner._fuse_tail_in_graph
                         for runner in evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.values()
                     )
                 )

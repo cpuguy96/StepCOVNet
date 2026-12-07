@@ -201,6 +201,28 @@ def valid_action_mask(
     ].copy()
 
 
+def fill_valid_action_mask(
+    out_row: np.ndarray,
+    holding: np.ndarray,
+    *,
+    is_last_step: bool = False,
+    allow_empty: bool = False,
+) -> None:
+    """Copy the ``(256,)`` StepMania validity mask into ``out_row`` in-place."""
+    hold_bits = (
+        (1 if float(holding[0]) > 0.5 else 0)
+        | (2 if float(holding[1]) > 0.5 else 0)
+        | (4 if float(holding[2]) > 0.5 else 0)
+        | (8 if float(holding[3]) > 0.5 else 0)
+    )
+    np.copyto(
+        out_row,
+        _VALID_ACTION_MASK_LUT[
+            hold_bits, 1 if is_last_step else 0, 1 if allow_empty else 0
+        ],
+    )
+
+
 def update_hold_state(holding: np.ndarray, arrow_code: int) -> np.ndarray:
     """Advance a 4-panel hold state vector by one emitted arrow class.
 

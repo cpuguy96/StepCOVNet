@@ -134,9 +134,15 @@ def reset_static_mutable_state(dst_cache: dict[str, Any], *, batch_size: int) ->
     for mem_key in ("memory_state", "mem_state"):
         mem_s = dst_cache.get(mem_key)
         if isinstance(mem_s, dict):
+            has_null0 = bool(mem_s.get("has_null_slot0", False))
             for mk in ("prev_h", "prev_aud", "k_buf", "v_buf", "arrow_buf"):
                 if mk in mem_s and isinstance(mem_s[mk], torch.Tensor):
-                    mem_s[mk].zero_()
+                    if has_null0 and mk in ("k_buf", "v_buf"):
+                        mem_s[mk][:, :, 1:].zero_()
+                    elif has_null0 and mk == "arrow_buf":
+                        mem_s[mk].fill_(constants.N_ARROW_CLASSES)
+                    else:
+                        mem_s[mk].zero_()
 
 
 def copy_static_song_cache_inputs(
@@ -159,6 +165,7 @@ def copy_static_song_cache_inputs(
         "biaudio_ctx",
         "mem_mask",
         "mem_mask_streams",
+        "mem_bias_streams",
         "step_pos",
     )
     for key in static_tensor_keys:

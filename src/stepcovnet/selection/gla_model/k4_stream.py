@@ -503,6 +503,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         cross_kv: list[tuple[torch.Tensor, torch.Tensor]] = []
         cross_rel_tables: list[tuple[torch.Tensor, torch.Tensor, int] | None] = []
         mem_mask_streams: torch.Tensor | None = None
+        mem_bias_streams: torch.Tensor | None = None
         resolved_audio_ctx = cache["audio_ctx"]
         if (
             self.cross_audio_proj is not None
@@ -516,6 +517,10 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
             elif valid_mask is not None:
                 mem_mask = valid_mask[:, None, None, :].to(torch.bool)
             mem_mask_streams = mem_mask
+            if mem_mask is not None:
+                mem_bias_streams = torch.zeros(
+                    mem_mask.shape, device=mem_mask.device, dtype=target_dtype
+                ).masked_fill(~mem_mask, -1e4)
             cross_kv = [
                 cast(Any, cross).precompute_kv(audio_kv) for cross in self.cross_layers
             ]
@@ -552,6 +557,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         cache["cross_rel_tables"] = cross_rel_tables
         cache["cross_kv_shared"] = True
         cache["mem_mask_streams"] = mem_mask_streams
+        cache["mem_bias_streams"] = mem_bias_streams
         cache["static_cache"] = bool(static_cache)
         return cache
 
@@ -574,6 +580,9 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
         sliced["cross_kv_shared"] = cache.get("cross_kv_shared", False)
         sliced["mem_mask_streams"] = self._slice_state_entry(
             cache.get("mem_mask_streams"), cross_rows
+        )
+        sliced["mem_bias_streams"] = self._slice_state_entry(
+            cache.get("mem_bias_streams"), cross_rows
         )
         sliced["static_cache"] = cache.get("static_cache", False)
         return sliced
@@ -619,6 +628,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
             self.cross_layers
         )
         mem_mask_streams = cache.get("mem_mask_streams")
+        mem_bias_streams = cache.get("mem_bias_streams")
         next_layer_states: list[Any] = []
         for li, (block, state) in enumerate(
             zip(self.layers, cache["layer_states"], strict=True)
@@ -634,6 +644,7 @@ class K4StreamGlaSelectionModel(base._BaseGlaSelectionModel):
                     cross_kv[cross_idx],
                     pos_idx=step_idx,
                     memory_mask=mem_mask_streams,
+                    mem_bias_mask=mem_bias_streams,
                     rel_bias_table=cross_rel_tables[cross_idx],
                 )
 

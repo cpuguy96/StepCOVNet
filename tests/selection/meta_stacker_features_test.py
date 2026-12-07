@@ -211,6 +211,47 @@ class MetaStackerFeaturesTest(unittest.TestCase):
         np.testing.assert_allclose(step_feats_kc.cand_xf, c_xf_kc[0], atol=1e-6)
         np.testing.assert_allclose(step_feats_kc.step_xf, s_xf_kc[0], atol=1e-6)
 
+    def test_fill_step_crossed_row_exact_parity(self) -> None:
+        rng = np.random.default_rng(17)
+        out_row = np.empty((constants.N_ARROW_CLASSES,), dtype=np.float32)
+        for held_opts in (
+            (),
+            ((0, "L"),),
+            ((3, "R"),),
+            ((1, "L"), (2, "R")),
+            ((2, "L"), (0, "?")),
+            ((1, "R"), (3, "L")),
+        ):
+            for last_foot in (None, "L", "R"):
+                for fl in (None, 0, 1, 2, 3):
+                    for fr in (None, 0, 1, 2, 3):
+                        if rng.random() > 0.35 and not held_opts:
+                            continue
+                        prev_p = int(rng.integers(0, 4))
+                        st = hold_state.FootStanceState(
+                            last_foot=last_foot,
+                            foot_l_panel=fl,
+                            foot_r_panel=fr,
+                            held_owner=held_opts,
+                            prev_panel=prev_p,
+                            prev_single_beat=10.0,
+                            prev_single_time=5.0,
+                        )
+                        for sb, st_t in ((10.2, 5.1), (11.0, 5.5), (None, 5.1)):
+                            meta_stacker_features.fill_step_crossed_row(
+                                out_row, st, sb, st_t
+                            )
+                            ref = np.zeros(
+                                (constants.N_ARROW_CLASSES,), dtype=np.float32
+                            )
+                            for code_i in meta_stacker_features._SINGLE_PRESS_CODES:
+                                nxt = hold_state.update_foot_stance_state(
+                                    st, code_i, sb, st_t
+                                )
+                                if hold_state.is_crossed_stance(nxt):
+                                    ref[code_i] = 1.0
+                            np.testing.assert_array_equal(out_row, ref)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -98,6 +98,7 @@ class K4ItgptSelfBlock(nn.Module):
         *,
         pos_idx: int | torch.Tensor,
         max_cache_len: int | None = None,
+        rope_cos_sin: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> tuple[
         torch.Tensor, tuple[torch.Tensor, torch.Tensor] | dict[str, torch.Tensor]
     ]:
@@ -110,7 +111,11 @@ class K4ItgptSelfBlock(nn.Module):
         )
         h_flat = self.norm1(h_in).transpose(1, 2).reshape(b * n_g, seq_len, d_g)
         mix_flat, next_kv = self.attn.forward_step(
-            h_flat, kv_cache, pos_idx=pos_idx, max_cache_len=max_cache_len
+            h_flat,
+            kv_cache,
+            pos_idx=pos_idx,
+            max_cache_len=max_cache_len,
+            rope_cos_sin=rope_cos_sin,
         )
         mix = mix_flat.view(b, n_g, seq_len, d_g).transpose(1, 2)
         x = x_step + mix
@@ -366,6 +371,7 @@ class K4ItgptCrossBlock(nn.Module):
         *,
         pos_idx: int | torch.Tensor,
         memory_mask: torch.Tensor | None = None,
+        mem_bias_mask: torch.Tensor | None = None,
         rel_bias_table: tuple[torch.Tensor, torch.Tensor, int] | None = None,
     ) -> torch.Tensor:
         """Cross-attend single-step ``(B, 1, 4, D_g)`` queries to cached audio KVs."""
@@ -389,7 +395,9 @@ class K4ItgptCrossBlock(nn.Module):
                 .view(b * n_g, q_len, self.n_heads, self.head_dim)
                 .transpose(1, 2)
             )
-        attn_mask: torch.Tensor | None = memory_mask
+        attn_mask: torch.Tensor | None = (
+            mem_bias_mask.to(q.dtype) if mem_bias_mask is not None else memory_mask
+        )
         if self.rel_pos_bias is not None:
             if rel_bias_table is not None:
                 bias_1d, k_indices, table_len = rel_bias_table
@@ -418,7 +426,9 @@ class K4ItgptCrossBlock(nn.Module):
                 bias = (
                     self.rel_pos_bias(buckets).permute(2, 0, 1).unsqueeze(0).to(q.dtype)
                 )
-            if memory_mask is not None:
+            if mem_bias_mask is not None:
+                bias = bias + mem_bias_mask.to(q.dtype)
+            elif memory_mask is not None:
                 bias = bias.masked_fill(~memory_mask.to(torch.bool), -1e4)
             attn_mask = bias
 

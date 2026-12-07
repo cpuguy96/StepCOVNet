@@ -170,29 +170,12 @@ class _LocalCausalAttention(nn.Module):
             .permute(2, 0, 3, 1, 4)
         )
         if isinstance(kv_cache, dict):
-            k_buf = kv_cache["k"]
-            v_buf = kv_cache["v"]
-            step_of_slot = kv_cache["step_of_slot"]
-            cap = int(k_buf.shape[-2])
-            pos_t = (
-                pos_idx.to(device=k_buf.device, dtype=torch.long)
-                if isinstance(pos_idx, torch.Tensor)
-                else torch.tensor(int(pos_idx), device=k_buf.device, dtype=torch.long)
-            )
-            slot = (pos_t % cap).view(1)
-            k_buf.index_copy_(2, slot, k.to(k_buf.dtype))
-            v_buf.index_copy_(2, slot, v.to(v_buf.dtype))
-            step_of_slot.index_copy_(0, slot, pos_t.view(1))
-            valid = (
-                (step_of_slot >= 0)
-                & (step_of_slot <= pos_t)
-                & (step_of_slot > (pos_t - cap))
-            )
-            out = models._tpu_or_sdpa_attention(
+            out = models.static_kv_step_attention(
                 q,
-                k_buf.to(q.dtype),
-                v_buf.to(q.dtype),
-                attn_mask=valid.view(1, 1, 1, cap),
+                k,
+                v,
+                kv_cache,
+                pos_idx=pos_idx,
                 dropout_p=self.dropout,
                 training=self.training,
             )

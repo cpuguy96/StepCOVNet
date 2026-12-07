@@ -39,6 +39,41 @@ _SINGLE_PRESS_PANEL_ONEHOT_4X256: np.ndarray = np.zeros(
 )
 for _code_i, _panel_i in _SINGLE_PRESS_PANEL_OF_CODE.items():
     _SINGLE_PRESS_PANEL_ONEHOT_4X256[_panel_i, _code_i] = 1.0
+_BASE_CROSSED_LUT: tuple[np.ndarray, ...] = tuple(
+    np.ascontiguousarray(
+        np.array(
+            [1.0 if (mask & (1 << p)) else 0.0 for p in range(constants.N_PANELS)],
+            dtype=np.float32,
+        )
+        @ _SINGLE_PRESS_PANEL_ONEHOT_4X256
+    )
+    for mask in range(16)
+)
+for _arr in _BASE_CROSSED_LUT:
+    _arr.setflags(write=False)
+
+
+def _build_single_press_code_entries() -> tuple[tuple[int, int, int], ...]:
+    entries: list[tuple[int, int, int]] = []
+    digits = constants.ARROW_TO_DIGITS
+    for code_i in _SINGLE_PRESS_CODES:
+        panel = _SINGLE_PRESS_PANEL_OF_CODE[code_i]
+        not_rel_mask = 0
+        for p_other in range(constants.N_PANELS):
+            if p_other != panel and int(digits[code_i, p_other]) != 3:
+                not_rel_mask |= 1 << p_other
+        entries.append((code_i, panel, not_rel_mask))
+    return tuple(entries)
+
+
+_SINGLE_PRESS_CODE_ENTRIES: tuple[tuple[int, int, int], ...] = (
+    _build_single_press_code_entries()
+)
+_CROSSED_ROW_CACHE: dict[tuple[int, int, int, int, int], np.ndarray] = {}
+_CROSSED_ROW_CACHE_MAX = 4096
+_PANEL_X: tuple[int, ...] = (-1, 0, 0, 1)
+_FAST_JACK_MAX_BEATS = 0.25 + 1e-6
+_FAST_JACK_MAX_SEC = 0.15 + 1e-6
 _NOTE_KIND_ONEHOT: np.ndarray = np.eye(constants.N_NOTE_KINDS, dtype=np.float32)[
     constants.ARROW_TO_NOTE_KIND
 ]
@@ -279,6 +314,69 @@ def _normalize_model_distributions(
     return clipped, np.log(clipped)
 
 
+def _compute_crossed_bitmasks(
+    foot_state: hold_state.FootStanceState,
+    step_beat: float | None,
+    step_time_sec: float | None,
+) -> tuple[int, int, int]:
+    """Compute 4-bit crossed masks for ``(base, pin_L->R, pin_R->L)`` over panels."""
+    fl = foot_state.foot_l_panel
+    fr = foot_state.foot_r_panel
+    last_foot = foot_state.last_foot
+    prev_panel = foot_state.prev_panel
+    delta_beats = (
+        float(step_beat) - foot_state.prev_single_beat
+        if (step_beat is not None and foot_state.prev_single_beat is not None)
+        else None
+    )
+    delta_times = (
+        float(step_time_sec) - foot_state.prev_single_time
+        if (step_time_sec is not None and foot_state.prev_single_time is not None)
+        else None
+    )
+
+    base_4 = 0
+    pinl_4 = 0
+    pinr_4 = 0
+    for panel in range(constants.N_PANELS):
+        # pin_L -> chosen = "R"
+        if fl is not None and _PANEL_X[fl] > _PANEL_X[panel]:
+            pinl_4 |= 1 << panel
+        # pin_R -> chosen = "L"
+        if fr is not None and _PANEL_X[panel] > _PANEL_X[fr]:
+            pinr_4 |= 1 << panel
+
+        if last_foot is not None:
+            if prev_panel is not None and panel == prev_panel:
+                if panel in (0, 3):
+                    is_jack = True
+                elif delta_beats is not None:
+                    is_jack = delta_beats <= _FAST_JACK_MAX_BEATS
+                elif delta_times is not None:
+                    is_jack = delta_times <= _FAST_JACK_MAX_SEC
+                else:
+                    is_jack = False
+                chosen = last_foot if is_jack else ("R" if last_foot == "L" else "L")
+            else:
+                chosen = "R" if last_foot == "L" else "L"
+        elif panel == 0:
+            chosen = "L"
+        elif panel == 3:
+            chosen = "R"
+        elif fl in (0, 3) and fr in (1, 2):
+            chosen = "R" if panel == fr else "L"
+        elif fr in (0, 3) and fl in (1, 2):
+            chosen = "L" if panel == fl else "R"
+        else:
+            chosen = None
+
+        nl = panel if chosen == "L" else fl
+        nr = panel if chosen == "R" else fr
+        if nl is not None and nr is not None and _PANEL_X[nl] > _PANEL_X[nr]:
+            base_4 |= 1 << panel
+    return base_4, pinl_4, pinr_4
+
+
 def fill_step_crossed_row(
     out_row: np.ndarray,
     foot_state: hold_state.FootStanceState | None,
@@ -286,34 +384,50 @@ def fill_step_crossed_row(
     step_time_sec: float | None,
 ) -> None:
     """Populate a ``(256,)`` crossed-stance indicator row for single-panel presses."""
-    out_row.fill(0.0)
     if foot_state is None:
+        out_row.fill(0.0)
         return
+    base_4, pinl_4, pinr_4 = _compute_crossed_bitmasks(
+        foot_state, step_beat, step_time_sec
+    )
     if not foot_state.held_owner:
-        panel_crossed = np.array(
-            [
-                1.0
-                if hold_state.is_crossed_stance(
-                    hold_state.update_foot_stance_state(
-                        foot_state,
-                        _SINGLE_TAP_CODE_BY_PANEL[p_i],
-                        step_beat,
-                        step_time_sec,
-                    )
-                )
-                else 0.0
-                for p_i in range(constants.N_PANELS)
-            ],
-            dtype=np.float32,
-        )
-        out_row[:] = panel_crossed @ _SINGLE_PRESS_PANEL_ONEHOT_4X256
-    else:
-        for code_i in _SINGLE_PRESS_CODES:
-            nxt = hold_state.update_foot_stance_state(
-                foot_state, code_i, step_beat, step_time_sec
-            )
-            if hold_state.is_crossed_stance(nxt):
-                out_row[code_i] = 1.0
+        np.copyto(out_row, _BASE_CROSSED_LUT[base_4])
+        return
+
+    l_mask = 0
+    r_mask = 0
+    for p_held, owner in foot_state.held_owner:
+        if owner == "L":
+            l_mask |= 1 << int(p_held)
+        elif owner == "R":
+            r_mask |= 1 << int(p_held)
+    if l_mask == 0 and r_mask == 0:
+        np.copyto(out_row, _BASE_CROSSED_LUT[base_4])
+        return
+
+    cache_key = (l_mask, r_mask, base_4, pinl_4, pinr_4)
+    cached = _CROSSED_ROW_CACHE.get(cache_key)
+    if cached is not None:
+        np.copyto(out_row, cached)
+        return
+
+    row = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+    for code_i, panel, not_rel_mask in _SINGLE_PRESS_CODE_ENTRIES:
+        pl = (not_rel_mask & l_mask) != 0
+        pr = (not_rel_mask & r_mask) != 0
+        if pl and not pr:
+            is_c = (pinl_4 >> panel) & 1
+        elif pr and not pl:
+            is_c = (pinr_4 >> panel) & 1
+        else:
+            is_c = (base_4 >> panel) & 1
+        if is_c:
+            row[code_i] = 1.0
+    if len(_CROSSED_ROW_CACHE) >= _CROSSED_ROW_CACHE_MAX:
+        _CROSSED_ROW_CACHE.clear()
+    row.setflags(write=False)
+    _CROSSED_ROW_CACHE[cache_key] = row
+    np.copyto(out_row, row)
 
 
 def _crossed_mask_for_candidates(

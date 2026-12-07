@@ -113,17 +113,18 @@ def build_step_aux_and_v3_inputs(
                 continue
             m_idx = m_idxs[b]
             if m_idx is not None:
-                cf_np[b, 0], ct_np[b, 0], cv_np[b, 0] = (
-                    motif.motif_v3_candidates_for_step(
-                        t,
-                        generated_lists[b],
-                        m_idx,
-                        min_sim=mot_sim,
-                        include_prev_cont=use_pc,
-                        include_rhythm_context=use_rc,
-                        beats=prep.ref_charts[b].beats,
-                        consec_du=consec_du_hists[b],
-                    )
+                motif.motif_v3_candidates_for_step(
+                    t,
+                    generated_lists[b],
+                    m_idx,
+                    min_sim=mot_sim,
+                    include_prev_cont=use_pc,
+                    include_rhythm_context=use_rc,
+                    beats=prep.ref_charts[b].beats,
+                    consec_du=consec_du_hists[b],
+                    out_feats=cf_np[b, 0],
+                    out_targets=ct_np[b, 0],
+                    out_valid=cv_np[b, 0],
                 )
         v3_np_by_grp.append((cf_np, ct_np, cv_np))
 
@@ -136,8 +137,10 @@ def build_step_aux_and_v3_inputs(
                     crossed_full_np[b].fill(0.0)
                 continue
             if need_legal_mask:
-                legal_np[b] = hold_state.valid_action_mask(
-                    holding_mat[b], is_last_step=bool(is_last_arr[b])
+                hold_state.fill_valid_action_mask(
+                    legal_np[b],
+                    holding_mat[b],
+                    is_last_step=bool(is_last_arr[b]),
                 )
             if need_crossed_mask:
                 meta_stacker_mod.fill_step_crossed_row(
