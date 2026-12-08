@@ -104,6 +104,8 @@ class StageHelpersTest(unittest.TestCase):
                     s1_density_clamp_band=0.04,
                     s1_density_clamp_max_shift=0.9,
                     s1_gap4_nms_prob_cap=0.75,
+                    s1_quiet_rel_db=-18.0,
+                    s1_quiet_window_sec=0.3,
                 ),
                 cache=cache,
                 device=torch.device("cpu"),
@@ -112,6 +114,13 @@ class StageHelpersTest(unittest.TestCase):
         self.assertEqual(captured_kw.get("s1_density_clamp_band"), 0.04)
         self.assertEqual(captured_kw.get("s1_density_clamp_max_shift"), 0.9)
         self.assertEqual(captured_kw.get("s1_gap4_nms_prob_cap"), 0.75)
+        self.assertEqual(captured_kw.get("s1_quiet_rel_db"), -18.0)
+        self.assertEqual(captured_kw.get("s1_quiet_window_sec"), 0.3)
+
+        default_kw: dict[str, object] = {}
+        stage_helpers.append_s1_pack_kwargs(default_kw, types.E2eDecodingConfig())
+        self.assertNotIn("s1_quiet_rel_db", default_kw)
+        self.assertNotIn("s1_quiet_window_sec", default_kw)
 
         # Stage-1 hold probs are also requested when only s1_hold_rate_control > 0.
         captured_rc_kw: dict[str, object] = {}

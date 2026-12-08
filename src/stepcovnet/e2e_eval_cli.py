@@ -239,6 +239,23 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--s1_quiet_rel_db",
+        type=float,
+        default=None,
+        help=(
+            "Optional Stage-1 relative quiet-gap acoustic gate threshold in dB "
+            "below 95th-percentile RMS (default: None, disabled; e.g. -18.0)."
+        ),
+    )
+    parser.add_argument(
+        "--s1_quiet_window_sec",
+        type=float,
+        default=0.25,
+        help=(
+            "Local RMS half-window in seconds for --s1_quiet_rel_db (default: 0.25)."
+        ),
+    )
+    parser.add_argument(
         "--device",
         type=str,
         default="auto",
@@ -533,6 +550,8 @@ def compute_onset_fingerprint(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_quiet_rel_db: float | None = None,
+    s1_quiet_window_sec: float = 0.25,
 ) -> str:
     """Build a stable cache fingerprint for Stage-1 onset model + grid config."""
     resolved = []
@@ -571,6 +590,9 @@ def compute_onset_fingerprint(
     gap4_cap = float(s1_gap4_nms_prob_cap)
     if gap4_cap != 0.0:
         payload["s1_gap4_nms_prob_cap"] = gap4_cap
+    if s1_quiet_rel_db is not None:
+        payload["s1_quiet_rel_db"] = float(s1_quiet_rel_db)
+        payload["s1_quiet_window_sec"] = float(s1_quiet_window_sec)
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
@@ -594,6 +616,8 @@ def _validate_decoding_knobs(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_quiet_rel_db: float | None = None,
+    s1_quiet_window_sec: float = 0.25,
     hold_lookahead: int = 0,
     mbr_beam: int = 4,
     mbr_mode: str = "mbr",
@@ -618,6 +642,7 @@ def _validate_decoding_knobs(
         s1_density_clamp_max_shift,
         s1_gap4_nms_prob_cap,
     )
+    beat_tracking.validate_s1_quiet_gate(s1_quiet_rel_db, s1_quiet_window_sec)
     alpha_f = float(alpha)
     if not math.isfinite(alpha_f) or alpha_f < 0.0:
         raise ValueError(
@@ -679,6 +704,7 @@ def validate_cli_args(
         parser.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
     if args.arrow_meta_stacker_path and not args.arrow_model_paths:
         parser.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
+    raw_q_db = getattr(args, "s1_quiet_rel_db", None)
     try:
         _validate_decoding_knobs(
             alpha=float(getattr(args, "selection_s1_hold_prior_alpha", 0.0)),
@@ -711,6 +737,8 @@ def validate_cli_args(
                 getattr(args, "s1_density_clamp_max_shift", 0.8)
             ),
             s1_gap4_nms_prob_cap=float(getattr(args, "s1_gap4_nms_prob_cap", 0.0)),
+            s1_quiet_rel_db=(None if raw_q_db is None else float(raw_q_db)),
+            s1_quiet_window_sec=float(getattr(args, "s1_quiet_window_sec", 0.25)),
             hold_lookahead=int(getattr(args, "selection_hold_lookahead", 0)),
             mbr_beam=int(getattr(args, "selection_mbr_beam", 4)),
             mbr_mode=str(getattr(args, "selection_mbr_mode", "mbr")),
@@ -835,6 +863,8 @@ def load_sweep_configs(
             s1_density_clamp_band=cfg.s1_density_clamp_band,
             s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
             s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
+            s1_quiet_rel_db=cfg.s1_quiet_rel_db,
+            s1_quiet_window_sec=cfg.s1_quiet_window_sec,
             hold_lookahead=cfg.selection_hold_lookahead,
             mbr_beam=cfg.selection_mbr_beam,
             mbr_mode=cfg.selection_mbr_mode,

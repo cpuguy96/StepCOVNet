@@ -185,6 +185,8 @@ def generate_output_data(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_quiet_rel_db: float | None = None,
+    s1_quiet_window_sec: float = 0.25,
     all_difficulties: bool = False,
     difficulties: collections.abc.Sequence[beat_tracking.DifficultyPreset]
     | None = None,
@@ -308,6 +310,9 @@ def generate_output_data(
             s1_gap4_nms_prob_cap,
         )
     )
+    quiet_rel_db, quiet_win = beat_tracking.validate_s1_quiet_gate(
+        s1_quiet_rel_db, s1_quiet_window_sec
+    )
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     band_mode = sampling.validate_rate_control_bands(selection_rate_control_bands)
     s1_rc_strength = sampling.validate_s1_hold_rate_control(
@@ -386,6 +391,9 @@ def generate_output_data(
             pack_kw["s1_density_clamp_max_shift"] = s1_clamp_max_shift
         if s1_gap4_cap > 0.0:
             pack_kw["s1_gap4_nms_prob_cap"] = s1_gap4_cap
+        if quiet_rel_db is not None:
+            pack_kw["s1_quiet_rel_db"] = quiet_rel_db
+            pack_kw["s1_quiet_window_sec"] = quiet_win
         onsets_by_diff, beat_grid = bt_mod.predict_itgpt_pack_from_audio(
             audio_path,
             onset_model,
@@ -667,6 +675,9 @@ def generate_output_data(
         single_kw["s1_density_clamp_max_shift"] = s1_clamp_max_shift
     if s1_gap4_cap > 0.0:
         single_kw["s1_gap4_nms_prob_cap"] = s1_gap4_cap
+    if quiet_rel_db is not None:
+        single_kw["s1_quiet_rel_db"] = quiet_rel_db
+        single_kw["s1_quiet_window_sec"] = quiet_win
     onsets, beat_grid = bt_mod.predict_itgpt_onsets_from_audio(
         audio_path,
         onset_model,

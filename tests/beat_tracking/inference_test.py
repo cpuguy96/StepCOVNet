@@ -1712,6 +1712,229 @@ class InferenceTest(unittest.TestCase):
                 pack_dec["challenge"], bt[:4] + 0.4 * 0.5 / 48.0, atol=1e-6
             )
 
+    def test_s1_quiet_rel_db_gate_and_legacy_parity(self) -> None:
+        bt = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64)
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+
+        class _QuietTestModel(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.n_frames_per_beat = 24
+                self.max_beats = 64
+                self.mert_dim = 8
+                self.hold_event_head = True
+
+            def _logits(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, torch.Tensor]:
+                audio = inputs["audio"]
+                bsz, nb = int(audio.shape[0]), int(audio.shape[1])
+                logits = torch.full((bsz, nb, 48), -8.0, dtype=torch.float32)
+                # Activate slot 0 on beats 1, 3, 5 (times 0.5, 1.5, 2.5).
+                logits[:, 1, 0] = 2.0
+                logits[:, 3, 0] = 0.4
+                logits[:, 5, 0] = 3.0
+                hold_logits = torch.zeros((bsz, nb, 48), dtype=torch.float32)
+                hold_logits[:, 1, 0] = -1.0
+                hold_logits[:, 3, 0] = 2.0
+                hold_logits[:, 5, 0] = 1.5
+                return logits, hold_logits
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                logits, _ = self._logits(inputs)
+                return torch.sigmoid(logits)
+
+            def forward_with_aux(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+                logits, hold_logits = self._logits(inputs)
+                return logits, {
+                    "hold_start_logits": hold_logits,
+                    "hold_end_logits": torch.zeros_like(logits),
+                }
+
+            def forward_with_hold_probs(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+                logits, hold_logits = self._logits(inputs)
+                return (
+                    torch.sigmoid(logits),
+                    torch.sigmoid(hold_logits),
+                    torch.zeros_like(logits),
+                )
+
+        model = _QuietTestModel()
+        mert = np.zeros((len(bt), 24, 8), dtype=np.float32)
+        presets = [
+            onset_models.DifficultyPreset(
+                name="challenge",
+                meter=10,
+                target_density=1.0,
+                allowed_slots=onset_models.SLOTS_16TH_24TH,
+            )
+        ]
+
+        # Build an RMS envelope with loud regions at 0.5s & 2.5s and a -25 dB
+        # quiet gap at 1.5s that is still > -50 dBFS (defeating legacy filter).
+        t_rms = np.linspace(0.0, 3.0, 129, dtype=np.float64)
+        rms = np.where((t_rms >= 1.0) & (t_rms <= 2.0), 0.028, 0.5).astype(np.float64)
+        ref_rms = float(np.percentile(rms, 95))
+        rms_env = (rms, t_rms, ref_rms)
+
+        with self.assertRaises(ValueError):
+            inference.validate_s1_quiet_gate(1.0, 0.25)
+        with self.assertRaises(ValueError):
+            inference.validate_s1_quiet_gate(-18.0, -0.05)
+
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(mert, {24: mert}, {(".mert.npy", 24): mert}),
+            ),
+            mock.patch.object(
+                onset_models, "extract_optional_spectral48", return_value=None
+            ),
+            mock.patch.object(
+                inference.onset_envelope,
+                "load_audio_rms_envelope",
+                return_value=rms_env,
+            ) as mock_rms_load,
+        ):
+            # 1) Legacy parity when s1_quiet_rel_db=None: keeps all 3 onsets.
+            hp_legacy: dict[str, np.ndarray] = {}
+            sp_legacy: dict[str, np.ndarray] = {}
+            t_legacy, _ = inference.predict_itgpt_onsets_from_audio(
+                "dummy.ogg",
+                model,
+                beat_grid=grid,
+                device=torch.device("cpu"),
+                filter_silence=True,
+                out_hold_probs=hp_legacy,
+                out_slot_probs=sp_legacy,
+                s1_quiet_rel_db=None,
+            )
+            t_mert_direct = inference.predict_itgpt_onsets_for_mert(
+                "dummy",
+                mert,
+                grid,
+                model,
+                difficulty="generated",
+                target_density=2.0,
+                meter=10,
+                threshold=0.5,
+                max_beats=None,
+                device=torch.device("cpu"),
+                s1_quiet_rel_db=None,
+            )
+            np.testing.assert_array_equal(t_legacy, t_mert_direct)
+            np.testing.assert_allclose(t_legacy, np.array([0.5, 1.5, 2.5]))
+            self.assertEqual(mock_rms_load.call_count, 1)
+
+            # 2) Opt-in s1_quiet_rel_db=-18.0 cuts 1.5s FP and keeps probs aligned
+            #    with zero extra RMS audio loads.
+            mock_rms_load.reset_mock()
+            hp_gated: dict[str, np.ndarray] = {}
+            sp_gated: dict[str, np.ndarray] = {}
+            t_gated, _ = inference.predict_itgpt_onsets_from_audio(
+                "dummy.ogg",
+                model,
+                beat_grid=grid,
+                device=torch.device("cpu"),
+                filter_silence=True,
+                out_hold_probs=hp_gated,
+                out_slot_probs=sp_gated,
+                s1_quiet_rel_db=-18.0,
+                s1_quiet_window_sec=0.25,
+            )
+            self.assertEqual(mock_rms_load.call_count, 1)
+            np.testing.assert_allclose(t_gated, np.array([0.5, 2.5]))
+            np.testing.assert_allclose(
+                hp_gated["hold_start_probs"],
+                hp_legacy["hold_start_probs"][[0, 2]],
+            )
+            np.testing.assert_allclose(
+                sp_gated["slot_probs"],
+                sp_legacy["slot_probs"][[0, 2]],
+            )
+
+            # 3) predict_itgpt_pack_from_audio legacy parity + gated alignment.
+            mock_rms_load.reset_mock()
+            pack_hp_leg: dict[str, np.ndarray] = {}
+            pack_sp_leg: dict[str, np.ndarray] = {}
+            pack_leg, _ = inference.predict_itgpt_pack_from_audio(
+                "dummy.ogg",
+                model,
+                difficulties=presets,
+                beat_grid=grid,
+                device="cpu",
+                filter_silence=True,
+                out_hold_probs=pack_hp_leg,
+                out_slot_probs=pack_sp_leg,
+                s1_quiet_rel_db=None,
+            )
+            np.testing.assert_allclose(pack_leg["challenge"], np.array([0.5, 1.5, 2.5]))
+            self.assertEqual(mock_rms_load.call_count, 1)
+
+            mock_rms_load.reset_mock()
+            pack_hp_gate: dict[str, np.ndarray] = {}
+            pack_sp_gate: dict[str, np.ndarray] = {}
+            pack_gate, _ = inference.predict_itgpt_pack_from_audio(
+                "dummy.ogg",
+                model,
+                difficulties=presets,
+                beat_grid=grid,
+                device="cpu",
+                filter_silence=True,
+                out_hold_probs=pack_hp_gate,
+                out_slot_probs=pack_sp_gate,
+                s1_quiet_rel_db=-18.0,
+                s1_quiet_window_sec=0.25,
+            )
+            self.assertEqual(mock_rms_load.call_count, 1)
+            np.testing.assert_allclose(pack_gate["challenge"], np.array([0.5, 2.5]))
+            np.testing.assert_allclose(
+                pack_hp_gate["challenge"],
+                pack_hp_leg["challenge"][[0, 2]],
+            )
+            np.testing.assert_allclose(
+                pack_sp_gate["challenge"],
+                pack_sp_leg["challenge"][[0, 2]],
+            )
+
+        # 4) Direct predict_itgpt_onsets_for_mert with rms_env also honors gate.
+        hp_mert: dict[str, np.ndarray] = {}
+        sp_mert: dict[str, np.ndarray] = {}
+        t_mert_gated = inference.predict_itgpt_onsets_for_mert(
+            "dummy",
+            mert,
+            grid,
+            model,
+            difficulty="generated",
+            target_density=2.0,
+            meter=10,
+            threshold=0.5,
+            max_beats=None,
+            device=torch.device("cpu"),
+            out_hold_probs=hp_mert,
+            out_slot_probs=sp_mert,
+            s1_quiet_rel_db=-18.0,
+            s1_quiet_window_sec=0.25,
+            rms_env=rms_env,
+        )
+        np.testing.assert_allclose(t_mert_gated, np.array([0.5, 2.5]))
+        np.testing.assert_allclose(
+            hp_mert["hold_start_probs"], hp_legacy["hold_start_probs"][[0, 2]]
+        )
+        np.testing.assert_allclose(
+            sp_mert["slot_probs"], sp_legacy["slot_probs"][[0, 2]]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

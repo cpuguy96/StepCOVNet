@@ -98,6 +98,9 @@ def append_s1_pack_kwargs(
         )
     if float(decoding.s1_gap4_nms_prob_cap) > 0.0:
         pack_kw["s1_gap4_nms_prob_cap"] = float(decoding.s1_gap4_nms_prob_cap)
+    if decoding.s1_quiet_rel_db is not None:
+        pack_kw["s1_quiet_rel_db"] = float(decoding.s1_quiet_rel_db)
+        pack_kw["s1_quiet_window_sec"] = float(decoding.s1_quiet_window_sec)
 
 
 def resolve_song_onsets_for_mode(

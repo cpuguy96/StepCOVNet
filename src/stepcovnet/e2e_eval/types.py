@@ -107,6 +107,10 @@ class E2eDecodingConfig:
             ``>= 0.0`` during density-band clamping (default ``0.8``).
         s1_gap4_nms_prob_cap: Optional Stage-1 intra-beat ``gap=4`` NMS
             probability cap in ``[0, 1]`` (``0.0`` disables).
+        s1_quiet_rel_db: Optional Stage-1 relative quiet-gap acoustic gate
+            threshold in dB below track 95th-percentile RMS (``None`` disables).
+        s1_quiet_window_sec: Half-width in seconds of the local RMS window
+            when ``s1_quiet_rel_db`` is enabled (default ``0.25``).
         use_mert_cache: Reuse SHA-256 cached audio feature arrays.
         selection_greedy: Use greedy argmax decoding for Stage-2 selection.
         selection_temperature: Softmax temperature for stochastic Stage-2 sampling.
@@ -178,6 +182,8 @@ class E2eDecodingConfig:
     s1_density_clamp_band: float = 0.0
     s1_density_clamp_max_shift: float = 0.8
     s1_gap4_nms_prob_cap: float = 0.0
+    s1_quiet_rel_db: float | None = None
+    s1_quiet_window_sec: float = 0.25
     use_mert_cache: bool = True
     selection_greedy: bool = False
     selection_temperature: float = 1.0

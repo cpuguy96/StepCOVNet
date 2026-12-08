@@ -201,21 +201,24 @@ def audible_mask_for_times(
     *,
     half_window_sec: float = beat_grid_mod.DEFAULT_SILENCE_WINDOW_SEC,
     min_rel_db: float = beat_grid_mod.DEFAULT_SILENCE_REL_DB,
-    min_abs_db: float = beat_grid_mod.DEFAULT_SILENCE_ABS_DB,
+    min_abs_db: float | None = beat_grid_mod.DEFAULT_SILENCE_ABS_DB,
 ) -> np.ndarray:
     """Return boolean mask marking timestamps inside audible music regions.
 
-    A timestamp is marked silent only when its local peak RMS (within
-    ``±half_window_sec``) falls below **both** ``min_rel_db`` relative to the
-    song's 95th-percentile RMS and ``min_abs_db`` dBFS.
+    When ``min_abs_db`` is provided, a timestamp is marked silent only when its
+    local peak RMS (within ``±half_window_sec``) falls below **both**
+    ``min_rel_db`` relative to the song's 95th-percentile RMS and
+    ``min_abs_db`` dBFS. When ``min_abs_db`` is ``None``, enforces pure relative
+    loudness ``rel_db >= min_rel_db`` without an absolute dBFS bypass.
 
     Args:
         times_sec: 1D array of query timestamps in seconds.
         rms_env: Output tuple ``(rms, t_rms, ref_rms)`` from
-            :func:`_load_audio_rms_envelope`.
+            :func:`load_audio_rms_envelope`.
         half_window_sec: Half-width of local energy window around each timestamp.
         min_rel_db: Relative loudness floor in dB below 95th-percentile RMS.
-        min_abs_db: Absolute loudness floor in dBFS.
+        min_abs_db: Optional absolute loudness floor in dBFS (``None`` disables
+            the absolute bypass so relative gating applies on loud tracks).
 
     Returns:
         Boolean array matching ``times_sec.shape`` (``True`` = audible).
@@ -234,6 +237,8 @@ def audible_mask_for_times(
         if hi > lo:
             local_max[i] = float(np.max(rms[int(lo) : int(hi)]))
     rel_db = 20.0 * np.log10((local_max + 1e-12) / (float(ref_rms) + 1e-12))
+    if min_abs_db is None:
+        return rel_db >= float(min_rel_db)
     abs_db = 20.0 * np.log10(local_max + 1e-12)
     return (rel_db >= float(min_rel_db)) | (abs_db >= float(min_abs_db))
 
@@ -245,9 +250,9 @@ def filter_silent_onsets(
     rms_env: tuple[np.ndarray, np.ndarray, float] | None = None,
     half_window_sec: float = beat_grid_mod.DEFAULT_SILENCE_WINDOW_SEC,
     min_rel_db: float = beat_grid_mod.DEFAULT_SILENCE_REL_DB,
-    min_abs_db: float = beat_grid_mod.DEFAULT_SILENCE_ABS_DB,
+    min_abs_db: float | None = beat_grid_mod.DEFAULT_SILENCE_ABS_DB,
 ) -> np.ndarray:
-    """Drop decoded onsets falling inside extended digital silence.
+    """Drop decoded onsets falling inside extended digital silence or quiet gaps.
 
     Args:
         onset_times: Sorted 1D float64 array of predicted onset timestamps.
@@ -255,7 +260,8 @@ def filter_silent_onsets(
         rms_env: Optional precomputed RMS envelope tuple.
         half_window_sec: Local energy window half-width in seconds.
         min_rel_db: Relative loudness threshold below track 95th percentile.
-        min_abs_db: Absolute loudness threshold in dBFS.
+        min_abs_db: Optional absolute loudness threshold in dBFS (``None`` enforces
+            pure relative gating via ``min_rel_db``).
 
     Returns:
         Filtered float64 onset timestamps (or ``onset_times`` unchanged if

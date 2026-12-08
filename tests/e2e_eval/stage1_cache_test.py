@@ -161,7 +161,13 @@ class Stage1CacheTest(unittest.TestCase):
         fp_gap4 = stage1_cache.extend_onset_fingerprint(
             "fp1", s1_gap4_nms_prob_cap=0.75
         )
-        # Backward compatibility: default 0.0 clamp & gap4 keep existing fp untouched.
+        fp_quiet = stage1_cache.extend_onset_fingerprint(
+            "fp1", s1_quiet_rel_db=-18.0, s1_quiet_window_sec=0.25
+        )
+        fp_quiet_win = stage1_cache.extend_onset_fingerprint(
+            "fp1", s1_quiet_rel_db=-18.0, s1_quiet_window_sec=0.35
+        )
+        # Backward compatibility: default 0.0 clamp & gap4 and None quiet gate keep existing fp untouched.
         self.assertEqual(
             stage1_cache.extend_onset_fingerprint(
                 "fp1",
@@ -169,12 +175,32 @@ class Stage1CacheTest(unittest.TestCase):
                 s1_density_clamp_band=0.0,
                 s1_density_clamp_max_shift=1.2,
                 s1_gap4_nms_prob_cap=0.0,
+                s1_quiet_rel_db=None,
+                s1_quiet_window_sec=0.5,
             ),
             fp_bar,
         )
         self.assertEqual(
-            len({fp_base, fp_bar, fp_vocab, fp_hmm, fp_clamp, fp_clamp_max, fp_gap4}),
-            7,
+            stage1_cache.extend_onset_fingerprint(
+                "fp1", s1_quiet_rel_db=None, s1_quiet_window_sec=0.5
+            ),
+            "fp1",
+        )
+        self.assertEqual(
+            len(
+                {
+                    fp_base,
+                    fp_bar,
+                    fp_vocab,
+                    fp_hmm,
+                    fp_clamp,
+                    fp_clamp_max,
+                    fp_gap4,
+                    fp_quiet,
+                    fp_quiet_win,
+                }
+            ),
+            9,
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -183,6 +209,9 @@ class Stage1CacheTest(unittest.TestCase):
             )
             cache_bar = stage1_cache.E2eStage1Cache(
                 pathlib.Path(tmp), onset_fingerprint="fp1", s1_bar_phase_tta=True
+            )
+            cache_quiet = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp1", s1_quiet_rel_db=-18.0
             )
             cache_base.save_onsets(
                 np.array([0.5], dtype=np.float64),
@@ -194,6 +223,15 @@ class Stage1CacheTest(unittest.TestCase):
             )
             self.assertIsNone(
                 cache_bar.load_onsets(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                )
+            )
+            self.assertIsNone(
+                cache_quiet.load_onsets(
                     song_key="p/s",
                     difficulty="challenge",
                     meter=9,

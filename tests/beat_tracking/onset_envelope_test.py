@@ -55,6 +55,55 @@ class OnsetEnvelopeTest(unittest.TestCase):
             self.assertGreaterEqual(start, 0.0)
             self.assertGreater(length, 0.0)
 
+    def test_min_abs_db_none_cuts_loud_track_quiet_gap_fp_while_preserving_notes(
+        self,
+    ) -> None:
+        sr = 22050
+        t = np.arange(sr * 3, dtype=np.float32) / float(sr)
+        # Main song sections (0..1s and 2..3s) at ~ -6 dBFS; quiet gap (1..2s)
+        # is ~25 dB quieter (~ -31 dBFS), which is > -50 dBFS so legacy
+        # min_abs_db=-50.0 bypasses it, whereas min_abs_db=None cuts it.
+        amp = np.where((t >= 1.0) & (t < 2.0), 0.028, 0.5).astype(np.float32)
+        y = amp * np.sin(2.0 * np.pi * 220.0 * t).astype(np.float32)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = pathlib.Path(tmp) / "quiet_gap.wav"
+            sf.write(str(wav), y, sr)
+            rms_loaded = onset_envelope.load_audio_rms_envelope(str(wav))
+            assert rms_loaded is not None
+
+            query_times = np.array([0.5, 1.5, 2.5], dtype=np.float64)
+            # Legacy default (min_abs_db=-50.0) keeps the -25 dB quiet-gap FP
+            # because abs_db (~ -34 dBFS) >= -50.0 dBFS.
+            legacy_mask = onset_envelope.audible_mask_for_times(
+                query_times,
+                rms_loaded,
+                half_window_sec=0.25,
+                min_rel_db=-18.0,
+            )
+            self.assertEqual(legacy_mask.tolist(), [True, True, True])
+
+            # Pure relative gate (min_abs_db=None) drops the 1.5s quiet-gap FP
+            # while keeping the audible notes at 0.5s and 2.5s.
+            rel_mask = onset_envelope.audible_mask_for_times(
+                query_times,
+                rms_loaded,
+                half_window_sec=0.25,
+                min_rel_db=-18.0,
+                min_abs_db=None,
+            )
+            self.assertEqual(rel_mask.tolist(), [True, False, True])
+
+            filtered = onset_envelope.filter_silent_onsets(
+                query_times,
+                str(wav),
+                rms_env=rms_loaded,
+                half_window_sec=0.25,
+                min_rel_db=-18.0,
+                min_abs_db=None,
+            )
+            np.testing.assert_allclose(filtered, np.array([0.5, 2.5]))
+
 
 if __name__ == "__main__":
     unittest.main()

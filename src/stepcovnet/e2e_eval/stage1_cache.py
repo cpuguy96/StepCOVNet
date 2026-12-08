@@ -22,6 +22,8 @@ def extend_onset_fingerprint(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_quiet_rel_db: float | None = None,
+    s1_quiet_window_sec: float = 0.25,
 ) -> str:
     """Return ``base_fingerprint`` isolated for non-default Stage-1 decoding options."""
     bar_phase = bool(s1_bar_phase_tta)
@@ -30,12 +32,15 @@ def extend_onset_fingerprint(
     clamp_band = float(s1_density_clamp_band)
     clamp_max_shift = float(s1_density_clamp_max_shift)
     gap4_cap = float(s1_gap4_nms_prob_cap)
+    quiet_rel_db = None if s1_quiet_rel_db is None else float(s1_quiet_rel_db)
+    quiet_win = float(s1_quiet_window_sec)
     if (
         not bar_phase
         and blend_w == 0.0
         and hmm_alpha == 0.0
         and clamp_band == 0.0
         and gap4_cap == 0.0
+        and quiet_rel_db is None
     ):
         return str(base_fingerprint)
     parts = [
@@ -49,6 +54,9 @@ def extend_onset_fingerprint(
         parts.append(f"clamp_max={clamp_max_shift:.8g}")
     if gap4_cap != 0.0:
         parts.append(f"gap4_cap={gap4_cap:.8g}")
+    if quiet_rel_db is not None:
+        parts.append(f"quiet_rel_db={quiet_rel_db:.8g}")
+        parts.append(f"quiet_win={quiet_win:.8g}")
     return types.hash_cache_key(parts)
 
 
@@ -89,6 +97,8 @@ class E2eStage1Cache:
         s1_density_clamp_band: float = 0.0,
         s1_density_clamp_max_shift: float = 0.8,
         s1_gap4_nms_prob_cap: float = 0.0,
+        s1_quiet_rel_db: float | None = None,
+        s1_quiet_window_sec: float = 0.25,
     ) -> None:
         self.cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else None
         self.onset_fingerprint = extend_onset_fingerprint(
@@ -99,6 +109,8 @@ class E2eStage1Cache:
             s1_density_clamp_band=s1_density_clamp_band,
             s1_density_clamp_max_shift=s1_density_clamp_max_shift,
             s1_gap4_nms_prob_cap=s1_gap4_nms_prob_cap,
+            s1_quiet_rel_db=s1_quiet_rel_db,
+            s1_quiet_window_sec=s1_quiet_window_sec,
         )
         self.cache_hits = 0
         self.cache_misses = 0

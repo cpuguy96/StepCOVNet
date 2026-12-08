@@ -278,6 +278,39 @@ def validate_s1_density_clamp_and_nms(
     return band, max_shift, nms_cap
 
 
+def validate_s1_quiet_gate(
+    s1_quiet_rel_db: float | None,
+    s1_quiet_window_sec: float,
+) -> tuple[float | None, float]:
+    """Validate Stage-1 relative quiet-gap acoustic gate options.
+
+    Args:
+        s1_quiet_rel_db: Optional relative loudness cutoff in dB below track
+            95th-percentile RMS (``None`` disables; finite ``<= 0.0`` enables).
+        s1_quiet_window_sec: Half-width in seconds of the local RMS window
+            around each onset (finite ``>= 0.0``).
+
+    Returns:
+        Validated ``(rel_db_or_none, window_sec)`` tuple.
+
+    Raises:
+        ValueError: If either parameter is non-finite or out of range.
+    """
+    rel_db = None if s1_quiet_rel_db is None else float(s1_quiet_rel_db)
+    if rel_db is not None and (not np.isfinite(rel_db) or rel_db > 0.0):
+        raise ValueError(
+            "s1_quiet_rel_db must be None or finite and <= 0.0, "
+            f"got {s1_quiet_rel_db!r}"
+        )
+    win_sec = float(s1_quiet_window_sec)
+    if not np.isfinite(win_sec) or win_sec < 0.0:
+        raise ValueError(
+            "s1_quiet_window_sec must be finite and >= 0.0, "
+            f"got {s1_quiet_window_sec!r}"
+        )
+    return rel_db, win_sec
+
+
 def _intra_beat_shift_scale(arr: np.ndarray | None, mert_frames: int) -> int:
     """Return intra-beat frame shift multiplier for ``arr`` relative to ``mert_frames``."""
     if arr is None:
@@ -896,6 +929,9 @@ def predict_itgpt_onsets_for_mert(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_quiet_rel_db: float | None = None,
+    s1_quiet_window_sec: float = 0.25,
+    rms_env: tuple[np.ndarray, np.ndarray, float] | None = None,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -950,6 +986,12 @@ def predict_itgpt_onsets_for_mert(
         s1_gap4_nms_prob_cap: Optional probability cap in ``[0.0, 1.0]`` for
             suppressing the weaker slot in intra-beat ``gap=4`` active pairs
             (``0.0`` disables).
+        s1_quiet_rel_db: Optional relative quiet-gap acoustic gate threshold in
+            dB below track 95th-percentile RMS (``None`` disables).
+        s1_quiet_window_sec: Half-width in seconds of the local RMS window
+            when ``s1_quiet_rel_db`` is enabled (default ``0.25``).
+        rms_env: Optional precomputed ``(rms, t_rms, ref_rms)`` tuple used to
+            apply ``s1_quiet_rel_db`` directly when calling without audio.
 
     Returns:
         Sorted 1-D float64 array of predicted onset timestamps in seconds.
@@ -962,6 +1004,9 @@ def predict_itgpt_onsets_for_mert(
         s1_density_clamp_band,
         s1_density_clamp_max_shift,
         s1_gap4_nms_prob_cap,
+    )
+    quiet_rel_db, quiet_win = validate_s1_quiet_gate(
+        s1_quiet_rel_db, s1_quiet_window_sec
     )
     orig_n_beats = int(beat_mert.shape[0])
     min_time_sec: float | None = None
@@ -1148,6 +1193,15 @@ def predict_itgpt_onsets_for_mert(
         s1_density_clamp_max_shift=clamp_max_shift,
         s1_gap4_nms_prob_cap=gap4_nms_cap,
     )
+    if quiet_rel_db is not None and rms_env is not None:
+        onset_times = onset_envelope.filter_silent_onsets(
+            onset_times,
+            "",
+            rms_env=rms_env,
+            half_window_sec=quiet_win,
+            min_rel_db=quiet_rel_db,
+            min_abs_db=None,
+        )
     if out_hold_probs is not None and hs_grid is not None:
         out_hold_probs["hold_start_probs"] = sample_hold_probs_at_times(
             hs_grid, grid, onset_times
@@ -1165,6 +1219,10 @@ def _align_probs_after_silence_filter(
     pre_filter_times: np.ndarray,
     onset_times: np.ndarray,
     rms_env: Any,
+    *,
+    half_window_sec: float = beat_grid_mod.DEFAULT_SILENCE_WINDOW_SEC,
+    min_rel_db: float = beat_grid_mod.DEFAULT_SILENCE_REL_DB,
+    min_abs_db: float | None = beat_grid_mod.DEFAULT_SILENCE_ABS_DB,
 ) -> None:
     """Slice or re-index ``probs_dict[key]`` when silence filtering drops onsets."""
     if probs_dict is None or key not in probs_dict:
@@ -1173,7 +1231,13 @@ def _align_probs_after_silence_filter(
     if hp.shape[0] != pre_filter_times.shape[0]:
         return
     if rms_env is not None:
-        audible = onset_envelope.audible_mask_for_times(pre_filter_times, rms_env)
+        audible = onset_envelope.audible_mask_for_times(
+            pre_filter_times,
+            rms_env,
+            half_window_sec=half_window_sec,
+            min_rel_db=min_rel_db,
+            min_abs_db=min_abs_db,
+        )
         if audible.shape[0] == hp.shape[0] and int(np.sum(audible)) == int(
             onset_times.shape[0]
         ):
@@ -1186,6 +1250,62 @@ def _align_probs_after_silence_filter(
             pre_filter_times.size - 1,
         )
         probs_dict[key] = hp[idx]
+
+
+def _apply_silence_and_quiet_gates(
+    onset_times: np.ndarray,
+    audio_path: str,
+    *,
+    rms_env: tuple[np.ndarray, np.ndarray, float] | None,
+    filter_silence: bool,
+    quiet_rel_db: float | None,
+    quiet_window_sec: float,
+    out_hold_probs: dict[str, np.ndarray] | None = None,
+    out_slot_probs: dict[str, np.ndarray] | None = None,
+) -> np.ndarray:
+    """Apply legacy silence filter and/or relative quiet-gap gate, keeping probs aligned."""
+    gates: list[tuple[float, float, float | None]] = []
+    if filter_silence:
+        gates.append(
+            (
+                beat_grid_mod.DEFAULT_SILENCE_WINDOW_SEC,
+                beat_grid_mod.DEFAULT_SILENCE_REL_DB,
+                beat_grid_mod.DEFAULT_SILENCE_ABS_DB,
+            )
+        )
+    if quiet_rel_db is not None:
+        gates.append((quiet_window_sec, quiet_rel_db, None))
+    for half_w, rel_db, abs_db in gates:
+        pre_filter_times = onset_times
+        if abs_db is None:
+            onset_times = onset_envelope.filter_silent_onsets(
+                pre_filter_times,
+                audio_path,
+                rms_env=rms_env,
+                half_window_sec=half_w,
+                min_rel_db=rel_db,
+                min_abs_db=None,
+            )
+        else:
+            onset_times = onset_envelope.filter_silent_onsets(
+                pre_filter_times, audio_path, rms_env=rms_env
+            )
+        if onset_times.size != pre_filter_times.size:
+            for probs_dict, key in (
+                (out_hold_probs, "hold_start_probs"),
+                (out_slot_probs, "slot_probs"),
+            ):
+                _align_probs_after_silence_filter(
+                    probs_dict,
+                    key,
+                    pre_filter_times,
+                    onset_times,
+                    rms_env,
+                    half_window_sec=half_w,
+                    min_rel_db=rel_db,
+                    min_abs_db=abs_db,
+                )
+    return onset_times
 
 
 def predict_itgpt_onsets_from_audio(
@@ -1217,6 +1337,8 @@ def predict_itgpt_onsets_from_audio(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_quiet_rel_db: float | None = None,
+    s1_quiet_window_sec: float = 0.25,
 ) -> tuple[np.ndarray, beat_grid_mod.BeatGrid]:
     """Run Beat This! + MERT + ITGPT-MERT onset placement on raw audio.
 
@@ -1258,6 +1380,9 @@ def predict_itgpt_onsets_from_audio(
         s1_density_clamp_max_shift,
         s1_gap4_nms_prob_cap,
     )
+    quiet_rel_db, quiet_win = validate_s1_quiet_gate(
+        s1_quiet_rel_db, s1_quiet_window_sec
+    )
 
     target_device = runtime.resolve_device(device)
     grid = (
@@ -1273,7 +1398,9 @@ def predict_itgpt_onsets_from_audio(
         )
     )
     rms_env = (
-        onset_envelope.load_audio_rms_envelope(audio_path) if filter_silence else None
+        onset_envelope.load_audio_rms_envelope(audio_path)
+        if (filter_silence or quiet_rel_db is not None)
+        else None
     )
     beat_mert, beat_mert_by_nf, beat_mert_by_suffix_nf = (
         onset_models.prepare_beat_ssl_for_onset_model(
@@ -1329,6 +1456,9 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["s1_density_clamp_max_shift"] = clamp_max_shift
     if gap4_nms_cap > 0.0:
         predict_fn_kw["s1_gap4_nms_prob_cap"] = gap4_nms_cap
+    if quiet_rel_db is not None:
+        predict_fn_kw["s1_quiet_rel_db"] = quiet_rel_db
+        predict_fn_kw["s1_quiet_window_sec"] = quiet_win
     onset_times = beat_grid_mod.resolve_facade_hook(
         "_predict_itgpt_onsets_for_mert", predict_itgpt_onsets_for_mert
     )(
@@ -1338,26 +1468,16 @@ def predict_itgpt_onsets_from_audio(
         itgpt_model,
         **predict_fn_kw,
     )
-    if filter_silence:
-        pre_filter_times = onset_times
-        onset_times = onset_envelope.filter_silent_onsets(
-            pre_filter_times, audio_path, rms_env=rms_env
-        )
-        if onset_times.size != pre_filter_times.size:
-            _align_probs_after_silence_filter(
-                out_hold_probs,
-                "hold_start_probs",
-                pre_filter_times,
-                onset_times,
-                rms_env,
-            )
-            _align_probs_after_silence_filter(
-                out_slot_probs,
-                "slot_probs",
-                pre_filter_times,
-                onset_times,
-                rms_env,
-            )
+    onset_times = _apply_silence_and_quiet_gates(
+        onset_times,
+        audio_path,
+        rms_env=rms_env,
+        filter_silence=filter_silence,
+        quiet_rel_db=quiet_rel_db,
+        quiet_window_sec=quiet_win,
+        out_hold_probs=out_hold_probs,
+        out_slot_probs=out_slot_probs,
+    )
     return onset_times, grid
 
 
@@ -1390,6 +1510,8 @@ def predict_itgpt_pack_from_audio(
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
+    s1_quiet_rel_db: float | None = None,
+    s1_quiet_window_sec: float = 0.25,
 ) -> tuple[dict[str, np.ndarray], beat_grid_mod.BeatGrid]:
     """Run Beat This! and MERT once and decode onsets for a full difficulty pack.
 
@@ -1428,6 +1550,9 @@ def predict_itgpt_pack_from_audio(
         s1_density_clamp_max_shift,
         s1_gap4_nms_prob_cap,
     )
+    quiet_rel_db, quiet_win = validate_s1_quiet_gate(
+        s1_quiet_rel_db, s1_quiet_window_sec
+    )
 
     target_device = runtime.resolve_device(device)
     s1_amp_dtype = (
@@ -1449,7 +1574,7 @@ def predict_itgpt_pack_from_audio(
         )
     )
     rms_env: tuple[np.ndarray, np.ndarray, float] | None = None
-    if filter_silence:
+    if filter_silence or quiet_rel_db is not None:
         phase1_cache = onset_models.get_active_phase1_audio_cache()
         if phase1_cache is not None:
             rms_cache = phase1_cache["rms_env"]
@@ -1693,10 +1818,14 @@ def predict_itgpt_pack_from_audio(
                 s1_density_clamp_max_shift=clamp_max_shift,
                 s1_gap4_nms_prob_cap=gap4_nms_cap,
             )
-            if filter_silence:
-                onset_times = onset_envelope.filter_silent_onsets(
-                    onset_times, audio_path, rms_env=rms_env
-                )
+            onset_times = _apply_silence_and_quiet_gates(
+                onset_times,
+                audio_path,
+                rms_env=rms_env,
+                filter_silence=filter_silence,
+                quiet_rel_db=quiet_rel_db,
+                quiet_window_sec=quiet_win,
+            )
         onsets_by_difficulty[preset.name] = onset_times
         if out_hold_probs is not None and hs_per_preset is not None:
             out_hold_probs[preset.name] = sample_hold_probs_at_times(
@@ -1718,4 +1847,5 @@ __all__ = [
     "predict_itgpt_pack_from_audio",
     "sample_hold_probs_at_times",
     "validate_s1_density_clamp_and_nms",
+    "validate_s1_quiet_gate",
 ]

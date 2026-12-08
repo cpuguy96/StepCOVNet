@@ -162,6 +162,8 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
     assert parsed.s1_density_clamp_band == pytest.approx(0.0)
     assert parsed.s1_density_clamp_max_shift == pytest.approx(0.8)
     assert parsed.s1_gap4_nms_prob_cap == pytest.approx(0.0)
+    assert parsed.s1_quiet_rel_db is None
+    assert parsed.s1_quiet_window_sec == pytest.approx(0.25)
     fp_bar = eval_e2e_charts._compute_onset_fingerprint(
         onset_paths=["m.pt"],
         onset_weights=None,
@@ -202,6 +204,15 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
         snap_beats=True,
         s1_gap4_nms_prob_cap=0.75,
     )
+    fp_quiet = eval_e2e_charts._compute_onset_fingerprint(
+        onset_paths=["m.pt"],
+        onset_weights=None,
+        threshold=0.5,
+        beat_tracker="auto",
+        snap_beats=True,
+        s1_quiet_rel_db=-18.0,
+        s1_quiet_window_sec=0.25,
+    )
     fp_zero_hw_none = eval_e2e_charts._compute_onset_fingerprint(
         onset_paths=["m.pt"],
         onset_weights=None,
@@ -228,7 +239,15 @@ def test_eval_e2e_charts_cli_post_defaults() -> None:
         snap_beats=True,
     )
     assert fp_hw_set != fp_hw_unset
-    assert len({fp_zero, fp_bar, fp_vocab, fp_hmm, fp_clamp, fp_gap4}) == 6
+    assert len({fp_zero, fp_bar, fp_vocab, fp_hmm, fp_clamp, fp_gap4, fp_quiet}) == 7
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            ["--training_index_paths", "dummy.json", "--s1_quiet_rel_db", "1.0"]
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts.main(
+            ["--training_index_paths", "dummy.json", "--s1_quiet_window_sec", "-0.1"]
+        )
     with pytest.raises(SystemExit):
         eval_e2e_charts.main(
             [
@@ -754,6 +773,10 @@ def test_eval_e2e_charts_forwards_s1_bar_phase_and_blend_flags() -> None:
                     "0.9",
                     "--s1_gap4_nms_prob_cap",
                     "0.75",
+                    "--s1_quiet_rel_db",
+                    "-18.0",
+                    "--s1_quiet_window_sec",
+                    "0.3",
                     "--device",
                     "cpu",
                 ]
@@ -765,6 +788,8 @@ def test_eval_e2e_charts_forwards_s1_bar_phase_and_blend_flags() -> None:
         assert captured_pack_kw[0]["s1_density_clamp_band"] == pytest.approx(0.04)
         assert captured_pack_kw[0]["s1_density_clamp_max_shift"] == pytest.approx(0.9)
         assert captured_pack_kw[0]["s1_gap4_nms_prob_cap"] == pytest.approx(0.75)
+        assert captured_pack_kw[0]["s1_quiet_rel_db"] == pytest.approx(-18.0)
+        assert captured_pack_kw[0]["s1_quiet_window_sec"] == pytest.approx(0.3)
 
 
 def test_eval_e2e_charts_forwards_onset_hold_weights() -> None:

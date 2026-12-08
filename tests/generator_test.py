@@ -181,6 +181,8 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     s1_density_clamp_band=0.04,
                     s1_density_clamp_max_shift=0.9,
                     s1_gap4_nms_prob_cap=0.75,
+                    s1_quiet_rel_db=-18.0,
+                    s1_quiet_window_sec=0.3,
                 )
                 self.assertTrue(mock_single_onsets.call_args.kwargs["s1_bar_phase_tta"])
                 self.assertAlmostEqual(
@@ -199,6 +201,12 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 )
                 self.assertAlmostEqual(
                     mock_single_onsets.call_args.kwargs["s1_gap4_nms_prob_cap"], 0.75
+                )
+                self.assertAlmostEqual(
+                    mock_single_onsets.call_args.kwargs["s1_quiet_rel_db"], -18.0
+                )
+                self.assertAlmostEqual(
+                    mock_single_onsets.call_args.kwargs["s1_quiet_window_sec"], 0.3
                 )
                 self.assertIn("Challenge", out_single.notes)
                 codes_single = np.array(
@@ -227,6 +235,8 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     s1_density_clamp_band=0.04,
                     s1_density_clamp_max_shift=0.85,
                     s1_gap4_nms_prob_cap=0.7,
+                    s1_quiet_rel_db=-18.0,
+                    s1_quiet_window_sec=0.35,
                     seed=7,
                 )
                 self.assertTrue(mock_pack_onsets.call_args.kwargs["s1_bar_phase_tta"])
@@ -246,6 +256,12 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 )
                 self.assertAlmostEqual(
                     mock_pack_onsets.call_args.kwargs["s1_gap4_nms_prob_cap"], 0.7
+                )
+                self.assertAlmostEqual(
+                    mock_pack_onsets.call_args.kwargs["s1_quiet_rel_db"], -18.0
+                )
+                self.assertAlmostEqual(
+                    mock_pack_onsets.call_args.kwargs["s1_quiet_window_sec"], 0.35
                 )
                 self.assertEqual(mock_mert.call_count, 1)
                 self.assertEqual(len(out_pack.notes), 5)
@@ -371,6 +387,8 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertAlmostEqual(parsed_defaults.s1_density_clamp_band, 0.0)
         self.assertAlmostEqual(parsed_defaults.s1_density_clamp_max_shift, 0.8)
         self.assertAlmostEqual(parsed_defaults.s1_gap4_nms_prob_cap, 0.0)
+        self.assertIsNone(parsed_defaults.s1_quiet_rel_db)
+        self.assertAlmostEqual(parsed_defaults.s1_quiet_window_sec, 0.25)
 
         parsed_s1 = generate_script.PARSER.parse_args(
             [
@@ -389,6 +407,10 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 "0.9",
                 "--s1_gap4_nms_prob_cap",
                 "0.75",
+                "--s1_quiet_rel_db",
+                "-18.0",
+                "--s1_quiet_window_sec",
+                "0.3",
             ]
         )
         self.assertTrue(parsed_s1.s1_bar_phase_tta)
@@ -397,6 +419,8 @@ class GeneratorEndToEndTest(unittest.TestCase):
         self.assertAlmostEqual(parsed_s1.s1_density_clamp_band, 0.04)
         self.assertAlmostEqual(parsed_s1.s1_density_clamp_max_shift, 0.9)
         self.assertAlmostEqual(parsed_s1.s1_gap4_nms_prob_cap, 0.75)
+        self.assertAlmostEqual(parsed_s1.s1_quiet_rel_db, -18.0)
+        self.assertAlmostEqual(parsed_s1.s1_quiet_window_sec, 0.3)
 
         for band_preset in ("cp0", "cp0_hihold", "cp0_hihold2"):
             parsed_band = generate_script.PARSER.parse_args(
@@ -476,6 +500,28 @@ class GeneratorEndToEndTest(unittest.TestCase):
                     "out.sm",
                     "--s1_gap4_nms_prob_cap",
                     "1.5",
+                ]
+            )
+        with self.assertRaises(SystemExit):
+            generate_script.main(
+                [
+                    "--audio_path",
+                    "a.ogg",
+                    "--output_file",
+                    "out.sm",
+                    "--s1_quiet_rel_db",
+                    "1.0",
+                ]
+            )
+        with self.assertRaises(SystemExit):
+            generate_script.main(
+                [
+                    "--audio_path",
+                    "a.ogg",
+                    "--output_file",
+                    "out.sm",
+                    "--s1_quiet_window_sec",
+                    "-0.1",
                 ]
             )
 
