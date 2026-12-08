@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import torch
 
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import constants
-from stepcovnet.itgpt.arch_families import axial2d
+from stepcovnet.itgpt.arch_families import axial2d, conformer_blocks
+from stepcovnet.itgpt.trainers import model_builder
 
 
 class Axial2dTest(unittest.TestCase):
@@ -112,6 +114,113 @@ class Axial2dTest(unittest.TestCase):
             )
             fast = blk.local_grid_attn.forward_beat_grid(h_norm, attn_mask=win_mask)
             self.assertLess(float((ref - fast).abs().max().item()), 1e-6)
+
+    def test_axial2d_subbeat_factoring_and_selective_compile(self) -> None:
+        torch.manual_seed(13)
+        mdl = axial2d.Stage1Axial2DNet(
+            d_model=16,
+            n_heads=2,
+            n_layers=3,
+            cnn_hidden=4,
+            dropout_rate=0.0,
+            drop_path_rate=0.0,
+            cond_dim=8,
+            d_skip=4,
+            conformer_interval=3,
+            gla_chunk_size=2,
+            feature_dim=16,
+            use_audio_context=True,
+            use_acoustic_novelty=True,
+        ).eval()
+        keys_before = list(mdl.state_dict().keys())
+
+        # Direct _forward_subbeat_axial parity with full Axial2DBlock subbeat stages.
+        blk0 = mdl.blocks[0]
+        assert isinstance(blk0, axial2d.Axial2DBlock)
+        h_2d = torch.randn(1, 4, constants.CNN_FRAMES_OUT, 16)
+        joint_cond = torch.randn(1, 8)
+        bm = torch.ones(1, 4, dtype=torch.bool)
+        win_mask = mdl._build_window_attn_mask(bm)
+        m_2d = torch.ones(1, 4, 1, 1)
+        m_24 = torch.ones(1, 4 * constants.CNN_FRAMES_OUT, 1)
+        m_bt = torch.ones(constants.CNN_FRAMES_OUT, 1, 4)
+        with torch.no_grad():
+            sub_out = blk0._forward_subbeat_axial(
+                h_2d,
+                joint_cond,
+                beat_mask=bm,
+                win_attn_mask=win_mask,
+                m_2d=m_2d,
+                m_24=m_24,
+                m_bt=m_bt,
+            )
+        self.assertEqual(tuple(sub_out.shape), tuple(h_2d.shape))
+
+        inputs = {
+            "audio": torch.randn(1, 4, constants.CNN_FRAMES_OUT, 16),
+            "bpm": torch.tensor([[140.0]]),
+            "difficulty": torch.tensor([[8.0]]),
+            "beat_mask": torch.ones(1, 4),
+        }
+        with torch.no_grad():
+            ref_logits, _ = mdl.forward_with_aux(inputs)
+
+        compiled_mods: list[tuple[torch.nn.Module, object]] = []
+        compiled_fns: list[tuple[object, object]] = []
+
+        def _spy_mod_compile(
+            self_mod: torch.nn.Module, *args: object, **kwargs: object
+        ) -> None:
+            del args
+            compiled_mods.append((self_mod, kwargs.get("dynamic")))
+
+        orig_torch_compile = torch.compile
+
+        def _spy_torch_compile(fn: object, *args: object, **kwargs: object) -> object:
+            del args
+            compiled_fns.append((fn, kwargs.get("dynamic")))
+            return orig_torch_compile(
+                fn, backend="eager", dynamic=kwargs.get("dynamic")
+            )  # type: ignore[call-overload]
+
+        with (
+            mock.patch.object(
+                torch.nn.Module,
+                "compile",
+                autospec=True,
+                side_effect=_spy_mod_compile,
+            ),
+            mock.patch.object(
+                torch, "compile", autospec=True, side_effect=_spy_torch_compile
+            ),
+        ):
+            model_builder.compile_placement_blocks(mdl)
+            # Idempotent second call must not re-wrap function compile targets.
+            model_builder.compile_placement_blocks(mdl)
+
+        self.assertEqual(list(mdl.state_dict().keys()), keys_before)
+        compiled_mod_objs = [m for m, _ in compiled_mods]
+        self.assertIn(mdl.beat_mert, compiled_mod_objs)
+        self.assertIn(mdl.sub_frontend[0], compiled_mod_objs)
+        self.assertIn(mdl.subbeat_skip, compiled_mod_objs)
+        # Only Conformer inter_beat_block (block 2) is compiled; BiDelta blocks 0,1 skipped.
+        self.assertNotIn(mdl.blocks[0], compiled_mod_objs)
+        self.assertNotIn(mdl.blocks[0].inter_beat_block, compiled_mod_objs)
+        self.assertNotIn(mdl.blocks[1].inter_beat_block, compiled_mod_objs)
+        self.assertIsInstance(
+            mdl.blocks[2].inter_beat_block, conformer_blocks.AdaLNZeroConformerBlock
+        )
+        self.assertIn(mdl.blocks[2].inter_beat_block, compiled_mod_objs)
+        self.assertTrue(all(dyn is None for _, dyn in compiled_mods))
+        self.assertEqual(len(compiled_fns), 5)  # 3 subbeat_axial + ctx + novelty
+        self.assertTrue(all(dyn is None for _, dyn in compiled_fns))
+
+        try:
+            with torch.no_grad():
+                comp_logits, _ = mdl.forward_with_aux(inputs)
+            self.assertLess(float((ref_logits - comp_logits).abs().max().item()), 1e-5)
+        finally:
+            torch._dynamo.reset()
 
 
 if __name__ == "__main__":

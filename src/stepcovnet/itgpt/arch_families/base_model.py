@@ -46,6 +46,13 @@ class BaseStage1PlacementModel(nn.Module):
     subslot_offset_head: bool
     preserve_primary_layers: bool
     offset_head: nn.Linear | None
+    _compiled_extract_audio_context: (
+        Callable[[torch.Tensor, torch.Tensor | None], tuple[torch.Tensor, torch.Tensor]]
+        | None
+    )
+    _compiled_extract_acoustic_novelty: (
+        Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None
+    )
 
     @staticmethod
     def build_self_cond_draft_probs(
@@ -423,6 +430,8 @@ class BaseStage1PlacementModel(nn.Module):
                 audio_context.NOVELTY_CONTEXT_DIM, beat_width, bias=False
             )
             nn.init.zeros_(self.novelty_proj.weight)
+        self._compiled_extract_audio_context = None
+        self._compiled_extract_acoustic_novelty = None
 
         self.song_progress_proj = None
         if self.use_song_progress:
@@ -629,9 +638,16 @@ class BaseStage1PlacementModel(nn.Module):
 
         beat_ctx: torch.Tensor | None = None
         if self.use_audio_context and self.sub_ctx_proj is not None:
-            beat_ctx, subbeat_ctx = audio_context.extract_audio_context(
-                audio, beat_mask
-            )
+            if self._compiled_extract_audio_context is not None:
+                common.mark_dynamic_dims(audio, (0, 1))
+                common.mark_dynamic_dims(beat_mask, (0, 1))
+                beat_ctx, subbeat_ctx = self._compiled_extract_audio_context(
+                    audio, beat_mask
+                )
+            else:
+                beat_ctx, subbeat_ctx = audio_context.extract_audio_context(
+                    audio, beat_mask
+                )
             sub_flat = subbeat_ctx.reshape(
                 n_beat_rows,
                 sub_frames,
@@ -689,7 +705,16 @@ class BaseStage1PlacementModel(nn.Module):
                 global_h + self.beat_ctx_proj(beat_ctx.to(global_h.dtype))
             ) * m_beat
         if self.use_acoustic_novelty and self.novelty_proj is not None:
-            novelty = audio_context.extract_acoustic_novelty(inputs["audio"], beat_mask)
+            if self._compiled_extract_acoustic_novelty is not None:
+                common.mark_dynamic_dims(inputs["audio"], (0, 1))
+                common.mark_dynamic_dims(beat_mask, (0, 1))
+                novelty = self._compiled_extract_acoustic_novelty(
+                    inputs["audio"], beat_mask
+                )
+            else:
+                novelty = audio_context.extract_acoustic_novelty(
+                    inputs["audio"], beat_mask
+                )
             global_h = (
                 global_h + self.novelty_proj(novelty.to(global_h.dtype))
             ) * m_beat

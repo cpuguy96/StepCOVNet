@@ -96,7 +96,13 @@ def depthwise_conv1d(conv: nn.Conv1d, x: torch.Tensor) -> torch.Tensor:
     Returns:
         Convolved tensor with the same dtype as ``x``.
     """
-    if x.is_cuda and x.dtype == torch.float16:
+    if x.is_cuda and (
+        x.dtype == torch.float16
+        or (
+            torch.is_autocast_enabled("cuda")
+            and torch.get_autocast_dtype("cuda") == torch.float16
+        )
+    ):
         with torch.amp.autocast(device_type="cuda", enabled=False):
             bias = conv.bias.float() if conv.bias is not None else None
             out = nn_func.conv1d(

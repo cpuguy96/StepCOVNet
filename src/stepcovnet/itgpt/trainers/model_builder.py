@@ -12,7 +12,7 @@ from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.itgpt import arch_families, config, constants, models
+from stepcovnet.itgpt import arch_families, audio_context, config, constants, models
 
 
 def build_optimizer(
@@ -372,15 +372,15 @@ def build_model(
 
 
 def compile_placement_blocks(model: nn.Module) -> None:
-    """Compile repeated Stage-1 blocks in-place with dynamic shapes.
+    """Compile repeated Stage-1 blocks in-place with automatic dynamic shapes.
 
-    Compiling ``beat_mert`` / ``beat_cnn`` plus repeated backbone blocks
-    (``level1``–``level5`` and ``level6`` for ITGPT/ITGPT-v2; ``enc24_blocks``,
-    ``enc6_blocks``, ``dec6_block``, ``dec24_block`` for SubBeatUNetBiGRU /
-    HybridUNetBiGLA; ``sub_frontend`` and ``blocks`` for
-    Conformer/BiGLA-Conformer/HybridUNetBiGLA) avoids
-    monolithic FX graph unrolling (~4.5x faster first-step compile with zero
-    beat-length recompiles) while preserving ``state_dict()`` keys for
+    Selectively compiles ``beat_mert``, ``beat_cnn``, ``level1``–``level6``
+    (ITGPT/ITGPT-v2), ``enc24_blocks`` & ``dec24_block`` (UNet variants),
+    ``sub_frontend``, ``subbeat_skip``, :class:`Axial2DBlock` sub-beat axial
+    compute (plus ``inter_beat_block`` when Conformer),
+    :class:`AdaLNZeroConformerBlock`, and ``audio_context`` extractors using
+    ``dynamic=None`` while skipping ``AdaLNZeroBiDeltaBlock`` /
+    ``ChunkedGatedDeltaNet`` chunk loops. Preserves ``state_dict()`` keys for
     checkpointing and EMA.
 
     Args:
@@ -396,31 +396,61 @@ def compile_placement_blocks(model: nn.Module) -> None:
     )
     if hasattr(torch._dynamo.config, "force_parameter_static_shapes"):
         torch._dynamo.config.force_parameter_static_shapes = False
-    beat_mert = getattr(model, "beat_mert", None)
-    if isinstance(beat_mert, nn.Module):
-        beat_mert.compile(dynamic=True)
-    beat_cnn = getattr(model, "beat_cnn", None)
-    if isinstance(beat_cnn, nn.Module):
-        beat_cnn.compile(dynamic=True)
-    for level_name in ("level1", "level2", "level3", "level4", "level5"):
-        level_mod = getattr(model, level_name, None)
-        if isinstance(level_mod, nn.Module):
-            level_mod.compile(dynamic=True)
+    for single_name in (
+        "beat_mert",
+        "beat_cnn",
+        "level1",
+        "level2",
+        "level3",
+        "level4",
+        "level5",
+        "dec24_block",
+        "subbeat_skip",
+    ):
+        single_mod = getattr(model, single_name, None)
+        if isinstance(single_mod, nn.Module):
+            single_mod.compile(dynamic=None)
     for list_name in (
         "level6",
         "enc24_blocks",
-        "enc6_blocks",
         "sub_frontend",
-        "blocks",
     ):
         block_list = getattr(model, list_name, None)
         if isinstance(block_list, nn.ModuleList):
             for block in block_list:
-                block.compile(dynamic=True)
-    for single_name in ("dec6_block", "dec24_block"):
-        single_mod = getattr(model, single_name, None)
-        if isinstance(single_mod, nn.Module):
-            single_mod.compile(dynamic=True)
+                block.compile(dynamic=None)
+    blocks = getattr(model, "blocks", None)
+    if isinstance(blocks, nn.ModuleList):
+        for block in blocks:
+            if isinstance(block, arch_families.Axial2DBlock):
+                if getattr(block, "_compiled_subbeat_axial", None) is None:
+                    block._compiled_subbeat_axial = torch.compile(
+                        block._forward_subbeat_axial,
+                        dynamic=None,
+                    )
+                inter_beat = getattr(block, "inter_beat_block", None)
+                if isinstance(inter_beat, arch_families.AdaLNZeroConformerBlock):
+                    inter_beat.compile(dynamic=None)
+            elif isinstance(block, arch_families.AdaLNZeroConformerBlock):
+                block.compile(dynamic=None)
+    if (
+        getattr(model, "use_audio_context", False)
+        and hasattr(model, "_compiled_extract_audio_context")
+        and getattr(model, "_compiled_extract_audio_context", None) is None
+    ):
+        model._compiled_extract_audio_context = torch.compile(  # type: ignore[assignment]
+            audio_context.extract_audio_context,
+            dynamic=None,
+        )
+    if (
+        getattr(model, "use_acoustic_novelty", False)
+        and hasattr(model, "_compiled_extract_acoustic_novelty")
+        and getattr(model, "_compiled_extract_acoustic_novelty", None) is None
+    ):
+        model._compiled_extract_acoustic_novelty = torch.compile(  # type: ignore[assignment]
+            audio_context.extract_acoustic_novelty,
+            dynamic=None,
+        )
 
 
 def resolve_train_num_workers(
