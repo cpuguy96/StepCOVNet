@@ -79,6 +79,10 @@ class ItgptPlacementLoss(nn.Module):
             ``SmoothL1(beta=0.25)`` loss (``0.0`` disables).
         soft_ece_loss_weight: Weight on differentiable Gaussian-kernel Soft-ECE
             calibration loss (``0.0`` disables).
+        soft_ece_min_prob: Inclusive lower probability bound for Soft-ECE
+            bins/samples (default ``0.0`` preserves legacy behavior).
+        soft_ece_max_prob: Inclusive upper probability bound for Soft-ECE
+            bins/samples (default ``1.0`` preserves legacy behavior).
         subdiv_quarter_pos_weight: Multiplicative ``pos_weight`` override for
             quarter slots ``[0]`` (``1.0`` disables).
         subdiv_16th_off_pos_weight: Multiplicative ``pos_weight`` override for
@@ -120,6 +124,8 @@ class ItgptPlacementLoss(nn.Module):
         chart_density_loss_weight: float = 0.0,
         beat_count_loss_weight: float = 0.0,
         soft_ece_loss_weight: float = 0.0,
+        soft_ece_min_prob: float = 0.0,
+        soft_ece_max_prob: float = 1.0,
         subdiv_quarter_pos_weight: float = 1.0,
         subdiv_16th_off_pos_weight: float = 1.0,
         subdiv_24th_pos_weight: float = 1.0,
@@ -151,6 +157,16 @@ class ItgptPlacementLoss(nn.Module):
         ):
             if float(val) < 0.0:
                 raise ValueError(f"{name} must be >= 0, got {val}")
+        min_ece_p = float(soft_ece_min_prob)
+        max_ece_p = float(soft_ece_max_prob)
+        if not (0.0 <= min_ece_p <= 1.0 and 0.0 <= max_ece_p <= 1.0) or (
+            min_ece_p >= max_ece_p
+        ):
+            raise ValueError(
+                "soft_ece_min_prob and soft_ece_max_prob must satisfy "
+                "0 <= min < max <= 1, "
+                f"got [{soft_ece_min_prob}, {soft_ece_max_prob}]"
+            )
         for name, val in (
             ("subdiv_quarter_pos_weight", subdiv_quarter_pos_weight),
             ("subdiv_16th_off_pos_weight", subdiv_16th_off_pos_weight),
@@ -183,6 +199,8 @@ class ItgptPlacementLoss(nn.Module):
         self.chart_density_loss_weight = float(chart_density_loss_weight)
         self.beat_count_loss_weight = float(beat_count_loss_weight)
         self.soft_ece_loss_weight = float(soft_ece_loss_weight)
+        self.soft_ece_min_prob = min_ece_p
+        self.soft_ece_max_prob = max_ece_p
         self.subdiv_quarter_pos_weight = float(subdiv_quarter_pos_weight)
         self.subdiv_16th_off_pos_weight = float(subdiv_16th_off_pos_weight)
         self.subdiv_24th_pos_weight = float(subdiv_24th_pos_weight)
@@ -209,7 +227,12 @@ class ItgptPlacementLoss(nn.Module):
             triplet24_pos_weight=self.subdiv_24th_pos_weight,
             subdiv_32nd_pos_weight=self.subdiv_32nd_pos_weight,
         )
-        ece_centers = torch.linspace(0.15, 0.85, 8, dtype=torch.float32)
+        ece_low, ece_high = (
+            (self.soft_ece_min_prob, self.soft_ece_max_prob)
+            if (self.soft_ece_min_prob > 0.0 or self.soft_ece_max_prob < 1.0)
+            else (0.15, 0.85)
+        )
+        ece_centers = torch.linspace(ece_low, ece_high, 8, dtype=torch.float32)
         if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
             dice_mask = torch.zeros(constants.N_SLOTS, dtype=torch.float32)
             for slot_idx in constants.INDICES_FINE_SUBDIV:
@@ -398,7 +421,12 @@ class ItgptPlacementLoss(nn.Module):
             )
             total_loss = total_loss + self.soft_ece_loss_weight * (
                 compute_soft_ece_loss(
-                    probs, raw_targets_fp32, mask_fp32, bin_centers=centers_buf
+                    probs,
+                    raw_targets_fp32,
+                    mask_fp32,
+                    bin_centers=centers_buf,
+                    min_prob=self.soft_ece_min_prob,
+                    max_prob=self.soft_ece_max_prob,
                 )
             )
         return total_loss
@@ -452,6 +480,52 @@ def compute_bernoulli_rdrop_kl(
     return masked.mean()
 
 
+def compute_hold_end_active_loss(
+    hold_end_logits: torch.Tensor,
+    hold_targets: torch.Tensor,
+    slot_targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Compute conditional BCE of ``hold_end_logits`` on occupied active-hold steps.
+
+    Masks strictly to ``((active_hold_slots > 0.5) | (hold_end_targets > 0.5))
+    & (slot_targets > 0.5)`` within valid beats so ``cont_hold`` negatives are
+    not drowned out by empty slots. Returns exact ``0.0`` when no occupied
+    active-hold slots exist (XLA/TPU static-shape safe).
+
+    Args:
+        hold_end_logits: Raw logits ``(B, T, 48)`` for hold-end slots (``3``).
+        hold_targets: Hold targets ``(B, T, 48, 3|4)`` with channel ``1`` as
+            ``hold_end`` and channel ``2`` as ``active_hold``.
+        slot_targets: Binary slot occupancy targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+
+    Returns:
+        Scalar float32 conditional BCE loss (``0.0`` when active mask is empty).
+
+    Raises:
+        ValueError: If ``hold_targets`` has fewer than 3 channels.
+    """
+    he_z = as_fp32(hold_end_logits)
+    tgt = as_fp32(hold_targets)
+    if int(tgt.shape[-1]) < 3:
+        raise ValueError(
+            "compute_hold_end_active_loss requires hold_targets with >= 3 channels "
+            "[hold_start, hold_end, active_hold, ...], "
+            f"got {tuple(hold_targets.shape)}"
+        )
+    he_tgt = tgt[..., 1]
+    active_hold = tgt[..., 2]
+    slots_fp32 = as_fp32(slot_targets)
+    mask_3d = as_fp32(beat_mask).unsqueeze(-1)
+    cond_mask = (
+        ((active_hold > 0.5) | (he_tgt > 0.5)) & (slots_fp32 > 0.5) & (mask_3d > 0.5)
+    ).to(dtype=torch.float32)
+    per_slot = bce_with_logits_elem(he_z, he_tgt) * cond_mask
+    denom = torch.clamp(cond_mask.sum(), min=1.0)
+    return per_slot.sum() / denom
+
+
 def compute_hold_event_loss(
     hold_start_logits: torch.Tensor,
     hold_end_logits: torch.Tensor,
@@ -464,6 +538,8 @@ def compute_hold_event_loss(
     normalize_by_valid_beats: bool = False,
     jump_neg_weight: float = 1.0,
     end_loss_mult: float = 1.0,
+    slot_targets: torch.Tensor | None = None,
+    end_active_loss_weight: float = 0.0,
 ) -> torch.Tensor:
     """Compute masked grid-weighted BCE (+ optional soft Dice) for hold heads.
 
@@ -486,20 +562,32 @@ def compute_hold_event_loss(
             (``1.0`` disables).
         end_loss_mult: Relative multiplier weighting the ``hold_end`` loss term
             relative to ``hold_start`` (``1.0`` preserves exact ``0.5 * (hs + he)``).
+        slot_targets: Optional binary slot occupancy targets ``(B, T, 48)``
+            required when ``end_active_loss_weight > 0.0``.
+        end_active_loss_weight: Non-negative weight on conditional ``hold_end``
+            BCE strictly masked to occupied active-hold steps
+            (``0.0`` disables).
 
     Returns:
         Scalar float32 mean loss.
 
     Raises:
-        ValueError: If ``jump_neg_weight < 1.0``, ``end_loss_mult < 1.0``, or
-            ``jump_neg_weight > 1.0`` without 4-channel ``hold_targets``.
+        ValueError: If ``jump_neg_weight < 1.0``, ``end_loss_mult < 1.0``,
+            ``end_active_loss_weight < 0.0``, ``jump_neg_weight > 1.0`` without
+            4-channel ``hold_targets``, or ``end_active_loss_weight > 0.0``
+            without ``slot_targets`` and 3+ channel ``hold_targets``.
     """
     jump_neg_w = float(jump_neg_weight)
     end_mult = float(end_loss_mult)
+    end_active_w = float(end_active_loss_weight)
     if jump_neg_w < 1.0:
         raise ValueError(f"jump_neg_weight must be >= 1.0, got {jump_neg_weight}")
     if end_mult < 1.0:
         raise ValueError(f"end_loss_mult must be >= 1.0, got {end_loss_mult}")
+    if end_active_w < 0.0:
+        raise ValueError(
+            f"end_active_loss_weight must be >= 0.0, got {end_active_loss_weight}"
+        )
 
     hs_z = as_fp32(hold_start_logits)
     he_z = as_fp32(hold_end_logits)
@@ -570,6 +658,12 @@ def compute_hold_event_loss(
             else 0.5 * (hs_dice + end_mult * he_dice)
         )
         total = total + dice_w * dice_term
+    if end_active_w > 0.0:
+        if slot_targets is None:
+            raise ValueError("end_active_loss_weight > 0.0 requires slot_targets")
+        total = total + end_active_w * compute_hold_end_active_loss(
+            he_z, tgt, slot_targets, mask_fp32
+        )
     return total
 
 
@@ -590,6 +684,7 @@ __all__ = [
     "compute_beat_vocab_targets",
     "compute_bernoulli_rdrop_kl",
     "compute_chart_density_loss",
+    "compute_hold_end_active_loss",
     "compute_hold_event_loss",
     "compute_kd_bernoulli_loss",
     "compute_soft_ece_loss",

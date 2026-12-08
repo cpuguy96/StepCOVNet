@@ -201,47 +201,78 @@ def compute_soft_ece_loss(
     bin_centers: torch.Tensor | None = None,
     sigma: float = 0.08,
     active_prob_threshold: float = 0.05,
+    min_prob: float = 0.0,
+    max_prob: float = 1.0,
 ) -> torch.Tensor:
     """Compute differentiable Gaussian-kernel Soft-ECE over active slots.
 
     Evaluates soft bin calibration over slots where ``(p >= 0.05) | (y >= 0.5)``
-    within valid beats using static tensor shapes (TPU/XLA safe) and detached
-    bin-mass denominators so gradients only pull predicted probabilities toward
-    empirical accuracy.
+    within valid beats (optionally restricted to ``[min_prob, max_prob]``) using
+    static tensor shapes (TPU/XLA safe) and detached bin-mass denominators so
+    gradients only pull predicted probabilities toward empirical accuracy.
 
     Args:
         probs: Predicted slot probabilities ``(B, T, 48)``.
         targets: Binary slot targets ``(B, T, 48)``.
         beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
         bin_centers: Optional 1D bin center tensor (defaults to 8 centers in
-            ``[0.15, 0.85]``).
+            ``[0.15, 0.85]``, or ``[min_prob, max_prob]`` when restricted).
         sigma: Gaussian kernel bandwidth (default ``0.08``).
         active_prob_threshold: Minimum predicted probability for inclusion when
             target is 0 (default ``0.05``).
+        min_prob: Inclusive lower probability bound for Soft-ECE bins/samples
+            (default ``0.0``).
+        max_prob: Inclusive upper probability bound for Soft-ECE bins/samples
+            (default ``1.0``).
 
     Returns:
         Scalar float32 Soft-ECE calibration loss.
+
+    Raises:
+        ValueError: If ``min_prob`` / ``max_prob`` are outside ``[0.0, 1.0]`` or
+            ``min_prob >= max_prob``.
     """
+    min_p = float(min_prob)
+    max_p = float(max_prob)
+    if not (0.0 <= min_p <= 1.0 and 0.0 <= max_p <= 1.0) or min_p >= max_p:
+        raise ValueError(
+            "min_prob and max_prob must satisfy 0 <= min_prob < max_prob <= 1, "
+            f"got [{min_prob}, {max_prob}]"
+        )
     p_fp32 = as_fp32(probs)
     y_fp32 = as_fp32(targets)
     m3 = as_fp32(beat_mask).unsqueeze(-1)
-    act_mask = (
-        ((p_fp32.detach() >= float(active_prob_threshold)) | (y_fp32 >= 0.5))
-        & (m3 > 0.5)
-    ).float()
+    p_det = p_fp32.detach()
+    is_restricted = min_p > 0.0 or max_p < 1.0
+    active_cond = (p_det >= float(active_prob_threshold)) | (y_fp32 >= 0.5)
+    if is_restricted:
+        active_cond = active_cond & (p_det >= min_p) & (p_det <= max_p)
+    act_mask = (active_cond & (m3 > 0.5)).float()
+
     if bin_centers is None:
+        c_low, c_high = (min_p, max_p) if is_restricted else (0.15, 0.85)
         centers = torch.linspace(
-            0.15, 0.85, 8, dtype=torch.float32, device=p_fp32.device
+            c_low, c_high, 8, dtype=torch.float32, device=p_fp32.device
         ).view(1, -1)
     else:
         centers = match_fp32_device(bin_centers, p_fp32)
         if centers.ndim == 1:
             centers = centers.view(1, -1)
+
     p_flat = p_fp32.reshape(-1, 1)
     y_flat = y_fp32.reshape(-1, 1)
     m_flat = act_mask.reshape(-1, 1)
     inv_two_var = 1.0 / (2.0 * float(sigma) * float(sigma))
-    w = torch.softmax(-((p_flat - centers) ** 2) * inv_two_var, dim=-1) * m_flat
+    logits_w = -((p_flat - centers) ** 2) * inv_two_var
+    if is_restricted and bin_centers is not None:
+        in_bin = (centers >= min_p - 1e-6) & (centers <= max_p + 1e-6)
+        w = (
+            torch.softmax(torch.where(in_bin, logits_w, -1e9), dim=-1)
+            * in_bin.float()
+            * m_flat
+        )
+    else:
+        w = torch.softmax(logits_w, dim=-1) * m_flat
     w_sum = w.sum(dim=0)
     w_sum_det = torch.clamp(w_sum.detach(), min=1e-4)
     bin_weights = w_sum.detach() / torch.clamp(w_sum.detach().sum(), min=1.0)

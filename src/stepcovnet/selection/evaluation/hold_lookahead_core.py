@@ -28,6 +28,9 @@ def _build_next_hold_bits_lut() -> np.ndarray:
 
 NEXT_HOLD_BITS_LUT: np.ndarray = _build_next_hold_bits_lut()
 
+_ALL_ARROW_CLASSES_MASK: np.ndarray = np.ones((constants.N_ARROW_CLASSES,), dtype=bool)
+_ALL_ARROW_CLASSES_MASK.setflags(write=False)
+
 
 def hold_bits_from_array(holding: np.ndarray) -> int:
     """Convert a length-4 hold indicator vector into a ``0..15`` bitmask."""
@@ -299,7 +302,7 @@ def decode_logits_constrained_hold_mbr(
     hold_chain_penalty: float = 0.0,
     crossover_penalty: float = 0.0,
     doublestep_penalty: float = 0.0,
-    streak_penalty: float = 0.0,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     note_kind_temperature: float = 1.0,
     enforce_validity: bool = True,
 ) -> np.ndarray:
@@ -334,7 +337,8 @@ def decode_logits_constrained_hold_mbr(
         crossover_penalty: Signed crossover logit penalty (``0.0`` disables;
             ``> 0`` penalizes, ``< 0`` boosts eligible crossed taps).
         doublestep_penalty: Hold-coincident doublestep penalty (``<= 0`` disables).
-        streak_penalty: Same-panel streak penalty (``<= 0`` disables).
+        streak_penalty: Same-panel streak penalty (``<= 0`` disables; defaults
+            to ``sampling.DEFAULT_STREAK_PENALTY``).
         note_kind_temperature: Independent note-kind softmax temperature ``T_nk``.
         enforce_validity: Enforce exact 4-panel StepMania validity mask.
 
@@ -413,7 +417,7 @@ def decode_logits_constrained_hold_mbr(
             hold_start_bias=float(hold_start_bias),
             s1_hold_prior_bias=s1_bias,
             s1_hold_prior_jump_guard=jump_guard,
-            enforce_validity=enforce_validity,
+            enforce_validity=False,
             repetition_penalty_base=repetition_penalty_base,
             beats=beats,
             t_idx=step_idx,
@@ -425,10 +429,12 @@ def decode_logits_constrained_hold_mbr(
             precomputed_legal_mask=legal if enforce_validity else None,
             streak_penalty=streak_penalty,
         )
-        return (
-            log_softmax_legal(lv, legal, note_kind_temperature=note_kind_temperature),
-            legal,
+        full_lp = log_softmax_legal(
+            lv,
+            _ALL_ARROW_CLASSES_MASK,
+            note_kind_temperature=note_kind_temperature,
         )
+        return np.where(legal, full_lp, -1e9), legal
 
     for t in range(n):
         hb_t = (

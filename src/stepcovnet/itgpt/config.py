@@ -453,6 +453,10 @@ class ItgptRunConfig(_DataclassConfigMixin):
             ``SmoothL1(beta=0.25)`` calibration loss (``0.0`` disables).
         soft_ece_loss_weight: Weight on differentiable Gaussian-kernel Soft-ECE
             calibration loss over active slots (``0.0`` disables).
+        soft_ece_min_prob: Minimum predicted probability included in Soft-ECE
+            bins and samples (default ``0.0`` preserves legacy behavior).
+        soft_ece_max_prob: Maximum predicted probability included in Soft-ECE
+            bins and samples (default ``1.0`` preserves legacy behavior).
         positive_only_smoothing: When True and ``label_smoothing > 0``, smooth
             only positive targets (``1 -> 1 - eps``) while keeping negative
             targets at ``0.0``.
@@ -528,6 +532,10 @@ class ItgptRunConfig(_DataclassConfigMixin):
         hold_event_end_loss_mult: Relative multiplier weighting the
             ``hold_end`` loss term inside :func:`compute_hold_event_loss`
             (``1.0`` preserves exact ``0.5 * (hs + he)``).
+        hold_event_end_active_loss_weight: Weight on conditional ``hold_end``
+            BCE strictly masked to occupied active-hold steps
+            (``((active_hold | hold_end) & slot_targets)``) inside
+            :func:`compute_hold_event_loss` (``0.0`` disables).
     """
 
     epoch: int = 8
@@ -567,6 +575,8 @@ class ItgptRunConfig(_DataclassConfigMixin):
     chart_density_loss_weight: float = 0.0
     beat_count_loss_weight: float = 0.0
     soft_ece_loss_weight: float = 0.0
+    soft_ece_min_prob: float = 0.0
+    soft_ece_max_prob: float = 1.0
     positive_only_smoothing: bool = False
     subdiv_quarter_pos_weight: float = 1.0
     subdiv_16th_off_pos_weight: float = 1.0
@@ -596,6 +606,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
     inside_hold_fp_neg_weight: float = 1.0
     hold_event_jump_neg_weight: float = 1.0
     hold_event_end_loss_mult: float = 1.0
+    hold_event_end_active_loss_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -655,6 +666,17 @@ class ItgptRunConfig(_DataclassConfigMixin):
         )
         _serde.require_ge("beat_count_loss_weight", self.beat_count_loss_weight, 0.0)
         _serde.require_ge("soft_ece_loss_weight", self.soft_ece_loss_weight, 0.0)
+        _serde.require_in_range(
+            "soft_ece_min_prob", self.soft_ece_min_prob, 0.0, 1.0, inclusive_high=True
+        )
+        _serde.require_in_range(
+            "soft_ece_max_prob", self.soft_ece_max_prob, 0.0, 1.0, inclusive_high=True
+        )
+        if float(self.soft_ece_min_prob) >= float(self.soft_ece_max_prob):
+            raise ValueError(
+                "soft_ece_min_prob must be < soft_ece_max_prob, got "
+                f"{self.soft_ece_min_prob} >= {self.soft_ece_max_prob}"
+            )
         _serde.require_gt(
             "subdiv_quarter_pos_weight", self.subdiv_quarter_pos_weight, 0.0
         )
@@ -711,6 +733,11 @@ class ItgptRunConfig(_DataclassConfigMixin):
         )
         _serde.require_ge(
             "hold_event_end_loss_mult", self.hold_event_end_loss_mult, 1.0
+        )
+        _serde.require_ge(
+            "hold_event_end_active_loss_weight",
+            self.hold_event_end_active_loss_weight,
+            0.0,
         )
 
 

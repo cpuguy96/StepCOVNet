@@ -227,6 +227,8 @@ def train_placement(
         chart_density_loss_weight=experiment.run.chart_density_loss_weight,
         beat_count_loss_weight=experiment.run.beat_count_loss_weight,
         soft_ece_loss_weight=experiment.run.soft_ece_loss_weight,
+        soft_ece_min_prob=experiment.run.soft_ece_min_prob,
+        soft_ece_max_prob=experiment.run.soft_ece_max_prob,
         subdiv_quarter_pos_weight=experiment.run.subdiv_quarter_pos_weight,
         subdiv_16th_off_pos_weight=experiment.run.subdiv_16th_off_pos_weight,
         subdiv_24th_pos_weight=experiment.run.subdiv_24th_pos_weight,
