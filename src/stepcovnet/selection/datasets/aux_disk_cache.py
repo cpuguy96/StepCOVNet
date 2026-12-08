@@ -75,6 +75,8 @@ def _resolve_mert_sidecar_path(
     mirror_root: str,
 ) -> str:
     """Resolve the MERT/SSL ``.npy`` sidecar path matching ``loader._load_mert_array``."""
+    if not audio_path or not pathlib.Path(audio_path).name:
+        return ""
     eff_root = data_root
     if not eff_root:
         parents = pathlib.Path(audio_path).parents

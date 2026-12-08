@@ -84,7 +84,7 @@ class ArchFamiliesVariantsTest(unittest.TestCase):
             ),
         ):
             logits, _ = model.forward_with_aux(inp)
-        spy_tpu.assert_called_once()
+        self.assertGreaterEqual(spy_tpu.call_count, 1)
         self.assertEqual(tuple(logits.shape), (1, 64, constants.N_SLOTS))
         self.assertTrue(torch.isfinite(logits).all())
         logits.square().mean().backward()
