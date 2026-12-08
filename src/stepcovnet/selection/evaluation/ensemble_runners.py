@@ -158,6 +158,7 @@ def setup_ensemble_runners(
                 used_fused_hit = True
                 static_runners.STATIC_STEP_RUNNER_STATS["hits"] += m_cnt
             else:
+                cached_fused = None
                 static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(fused_rkey, None)
                 gc.collect()
                 torch.cuda.empty_cache()
@@ -171,6 +172,7 @@ def setup_ensemble_runners(
                 b_cnt=prep.b_cnt,
                 bucket_len=prep.bucket_len,
                 device=device,
+                active_fused_key=fused_rkey,
             )
             fresh_caches_list: list[dict[str, Any]] = []
             for mp in prep.member_prepared:

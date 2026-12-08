@@ -460,6 +460,7 @@ def guard_cuda_vram_headroom(
     device: torch.device,
     min_free_gb: float = 1.0,
     max_reserved_frac: float = 0.85,
+    active_fused_key: tuple[Any, ...] | None = None,
 ) -> bool:
     """Flush stale runners and inactive CUDA pools before WDDM shared-RAM spillover."""
     snap = eval_common.resolve_facade_hook(
@@ -472,6 +473,14 @@ def guard_cuda_vram_headroom(
     if free_gb >= min_free_gb and not over_reserved:
         return False
 
+    evicted_fused = 0
+    for k in list(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.keys()):
+        if active_fused_key is None or k != active_fused_key:
+            popped = static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(k, None)
+            del popped
+            evicted_fused += 1
+    if evicted_fused > 0:
+        static_runners.STATIC_STEP_RUNNER_STATS["evictions"] += evicted_fused
     static_runners.evict_stale_static_runners(
         loaded_models, b_cnt=b_cnt, bucket_len=bucket_len, device=device
     )

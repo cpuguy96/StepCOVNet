@@ -6,7 +6,7 @@ from unittest import mock
 import numpy as np
 import torch
 
-from stepcovnet.selection import config, constants, datasets, models
+from stepcovnet.selection import config, constants, datasets, evaluation, models
 from stepcovnet.selection.evaluation import (
     ensemble_features,
     fused_runner,
@@ -238,6 +238,37 @@ class FusedRunnerTest(unittest.TestCase):
             dst_cache["biaudio_delta"], full_cache["biaudio_delta"]
         )
         torch.testing.assert_close(dst_cache["b_ctx_mem"], full_cache["b_ctx_mem"])
+
+    def test_guard_cuda_vram_headroom_evicts_non_active_fused_runners(self) -> None:
+        k_old = (32, 1024, (1,))
+        k_active = (32, 1536, (1,))
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k_old] = object()
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k_active] = object()
+        try:
+            with (
+                mock.patch.object(
+                    evaluation,
+                    "_cuda_vram_snapshot",
+                    side_effect=[
+                        (5.8, 6.2, 0.7, 8.0),
+                        (3.2, 3.6, 3.3, 8.0),
+                    ],
+                ),
+                mock.patch("torch.cuda.empty_cache"),
+            ):
+                flushed = fused_runner.guard_cuda_vram_headroom(
+                    [],
+                    b_cnt=32,
+                    bucket_len=1536,
+                    device=torch.device("cuda"),
+                    active_fused_key=k_active,
+                )
+            self.assertTrue(flushed)
+            self.assertNotIn(k_old, static_runners.FUSED_ENSEMBLE_RUNNER_CACHE)
+            self.assertIn(k_active, static_runners.FUSED_ENSEMBLE_RUNNER_CACHE)
+        finally:
+            static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.clear()
 
 
 if __name__ == "__main__":
