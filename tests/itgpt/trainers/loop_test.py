@@ -77,3 +77,72 @@ class LoopTest(unittest.TestCase):
                 mdl = trainers.train_placement(exp, device="cpu")
             self.assertIsNotNone(mdl)
             self.assertTrue((pathlib.Path(tmp) / "out" / "toy.pt").is_file())
+
+    def test_train_placement_wave18_supervision_options(self) -> None:
+        slots = np.zeros((6, constants.N_SLOTS), dtype=np.float32)
+        slots[0, 12] = 1.0
+        slots[1, 8] = 1.0
+        slots[2, 15] = 1.0
+        chart = ddcl_datasets.DdclChart(
+            song_key="pack/song_w18",
+            difficulty="hard",
+            meter=8,
+            beat_audio=np.zeros(
+                (
+                    6,
+                    constants.N_FRAMES_PER_BEAT,
+                    constants.N_MELS,
+                    constants.N_CHANNELS,
+                ),
+                dtype=np.float32,
+            ),
+            stream=np.zeros((6, ddcl_constants.STREAM_DIM), dtype=np.float32),
+            slots=slots,
+            memlen=0,
+        )
+        report = evaluation.Slot48EvalReport(
+            f1_at_05=0.5,
+            f1_max=0.6,
+            best_threshold=0.5,
+            null_f1_at_05=0.1,
+            n_charts=1,
+            n_beats=6,
+            counts_at_05=evaluation.Slot48Counts(1, 0, 1),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            exp = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(
+                    training_index_path="dummy.json",
+                    max_beats=64,
+                    batch_size=1,
+                ),
+                model=config.ItgptModelConfig(
+                    model_arch="itgpt",
+                    d_model=16,
+                    n_heads=2,
+                    n_enc_layers=1,
+                    cnn_hidden=4,
+                ),
+                run=config.ItgptRunConfig(
+                    epoch=1,
+                    steps_per_epoch=1,
+                    validation_steps=1,
+                    eval_slot_f1_every=1,
+                    dice_loss_weight=0.08,
+                    dice_slot_scope="subdiv_grouped",
+                    grid_weight_24th=1.5,
+                    grid_weight_swung16=1.0,
+                    subdiv_swung16_pos_weight=5.0,
+                    subdiv_confusion_neg_weight=2.5,
+                    callback_root_dir=str(pathlib.Path(tmp) / "callbacks"),
+                    model_output_dir=str(pathlib.Path(tmp) / "out"),
+                    model_name="toy_w18",
+                ),
+            )
+            with (
+                mock.patch.object(datasets, "load_split_charts", return_value=[chart]),
+                mock.patch.object(evaluation, "evaluate_slot48", return_value=report),
+            ):
+                mdl = trainers.train_placement(exp, device="cpu")
+            self.assertIsNotNone(mdl)
+            self.assertTrue((pathlib.Path(tmp) / "out" / "toy_w18.pt").is_file())

@@ -527,6 +527,140 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
         self.assertEqual(float(trans_logits_2.grad[0, 3].item()), 0.0)
         self.assertGreater(float(t_loss.item()), 0.0)
 
+    def test_wave18_placement_loss_default_neutral_and_active_modes(self) -> None:
+        torch.manual_seed(29)
+        logits = torch.randn((2, 4, constants.N_SLOTS), dtype=torch.float32)
+        targets = torch.zeros_like(logits)
+        targets[0, 0, 12] = 1.0
+        targets[0, 1, 8] = 1.0
+        targets[1, 0, 15] = 1.0
+        targets[1, 1, 39] = 1.0
+        mask = torch.tensor(
+            [[1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]], dtype=torch.float32
+        )
+
+        # Default-neutral parity vs explicit neutral kwargs.
+        crit_def = losses.ItgptPlacementLoss(
+            label_smoothing=0.02, positive_only_smoothing=True, dice_loss_weight=0.08
+        )
+        crit_explicit = losses.ItgptPlacementLoss(
+            label_smoothing=0.02,
+            positive_only_smoothing=True,
+            dice_loss_weight=0.08,
+            subdiv_swung16_pos_weight=1.0,
+            grid_weight_24th=None,
+            grid_weight_swung16=None,
+            subdiv_confusion_neg_weight=1.0,
+        )
+        l_def = crit_def(logits, targets, mask)
+        l_exp = crit_explicit(logits, targets, mask)
+        self.assertTrue(torch.equal(l_def, l_exp))
+
+        # Validation errors.
+        for bad_kw in (
+            {"grid_weight_24th": 0.0},
+            {"grid_weight_swung16": -1.0},
+            {"subdiv_swung16_pos_weight": 0.0},
+            {"subdiv_confusion_neg_weight": 0.9},
+        ):
+            with self.assertRaises(ValueError):
+                losses.ItgptPlacementLoss(**bad_kw)  # type: ignore[arg-type]
+
+        # Grid weight & swung16 pos_weight selectively scale target slots.
+        crit_base = losses.ItgptPlacementLoss(label_smoothing=0.0, dice_loss_weight=0.0)
+        crit_sw = losses.ItgptPlacementLoss(
+            label_smoothing=0.0,
+            dice_loss_weight=0.0,
+            grid_weight_24th=1.5,
+            grid_weight_swung16=1.0,
+            subdiv_swung16_pos_weight=5.0,
+        )
+        z_a = logits.clone().requires_grad_(True)
+        z_b = logits.clone().requires_grad_(True)
+        crit_base(z_a, targets, mask).backward()
+        crit_sw(z_b, targets, mask).backward()
+        assert z_a.grad is not None and z_b.grad is not None
+        # Quarter/16th slots unchanged.
+        self.assertTrue(
+            torch.equal(
+                z_a.grad[:, :, [0, 12, 24, 36]], z_b.grad[:, :, [0, 12, 24, 36]]
+            )
+        )
+        # Swung-16 positive slot (15) has larger gradient magnitude (grid 1.0 vs 0.5 & pos_w 5.0).
+        self.assertGreater(
+            float(z_b.grad[1, 0, 15].abs().item()),
+            float(z_a.grad[1, 0, 15].abs().item()),
+        )
+
+        # Confusion neg weight boosts negative BCE on neighbors, leaves positive & label-smoothed positives alone.
+        crit_pos_smooth = losses.ItgptPlacementLoss(
+            label_smoothing=0.02, positive_only_smoothing=True, dice_loss_weight=0.0
+        )
+        crit_conf = losses.ItgptPlacementLoss(
+            label_smoothing=0.02,
+            positive_only_smoothing=True,
+            dice_loss_weight=0.0,
+            subdiv_confusion_neg_weight=2.5,
+        )
+        z_c = logits.clone().requires_grad_(True)
+        z_d = logits.clone().requires_grad_(True)
+        crit_pos_smooth(z_c, targets, mask).backward()
+        crit_conf(z_d, targets, mask).backward()
+        assert z_c.grad is not None and z_d.grad is not None
+        # Beat (0,0) has GT=12 (16th_off): slot 15 neg grad is boosted 2.5x; slot 12 pos grad unchanged.
+        torch.testing.assert_close(
+            z_d.grad[0, 0, 15], z_c.grad[0, 0, 15] * 2.5, atol=1e-6, rtol=1e-6
+        )
+        torch.testing.assert_close(
+            z_d.grad[0, 0, 12], z_c.grad[0, 0, 12], atol=1e-6, rtol=1e-6
+        )
+        # Quarter/8th slots unchanged.
+        torch.testing.assert_close(
+            z_d.grad[:, :, [0, 24]], z_c.grad[:, :, [0, 24]], atol=1e-6, rtol=1e-6
+        )
+
+        # Combined with inside_hold_fp_neg_weight multiplies cleanly.
+        hold_slots = torch.zeros((2, 4, constants.N_SLOTS, 4), dtype=torch.float32)
+        hold_slots[0, 0, 15, 2] = 1.0
+        crit_hold_conf = losses.ItgptPlacementLoss(
+            label_smoothing=0.0,
+            dice_loss_weight=0.0,
+            subdiv_confusion_neg_weight=2.5,
+            inside_hold_fp_neg_weight=2.0,
+        )
+        z_e = logits.clone().requires_grad_(True)
+        crit_hold_conf(z_e, targets, mask, hold_slots=hold_slots).backward()
+        z_base_plain = logits.clone().requires_grad_(True)
+        crit_base(z_base_plain, targets, mask).backward()
+        assert z_e.grad is not None and z_base_plain.grad is not None
+        torch.testing.assert_close(
+            z_e.grad[0, 0, 15], z_base_plain.grad[0, 0, 15] * 5.0, atol=1e-6, rtol=1e-6
+        )
+
+        # subdiv_grouped Dice: zero-gated when no fine subdiv targets, non-zero only on subdiv slots when active.
+        crit_grouped = losses.ItgptPlacementLoss(
+            label_smoothing=0.0,
+            dice_loss_weight=0.08,
+            dice_slot_scope="subdiv_grouped",
+        )
+        quarter_only = torch.zeros_like(targets)
+        quarter_only[0, 0, 0] = 1.0
+        self.assertTrue(
+            torch.equal(
+                crit_base(logits, quarter_only, mask),
+                crit_grouped(logits, quarter_only, mask),
+            )
+        )
+        z_g = logits.clone().requires_grad_(True)
+        z_b2 = logits.clone().requires_grad_(True)
+        crit_grouped(z_g, targets, mask).backward()
+        crit_base(z_b2, targets, mask).backward()
+        assert z_g.grad is not None and z_b2.grad is not None
+        grad_delta = (z_g.grad - z_b2.grad).abs()
+        self.assertEqual(float(grad_delta[:, :, [0, 24]].max().item()), 0.0)
+        self.assertEqual(float(grad_delta[:, 2:, :].max().item()), 0.0)
+        self.assertGreater(float(grad_delta[:, :2, [12, 8, 15, 39]].max().item()), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

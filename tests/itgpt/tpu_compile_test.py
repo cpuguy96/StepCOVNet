@@ -49,7 +49,7 @@ def _make_synthetic_chart(
 
 
 @pytest.mark.parametrize("backend", ["eager", "aot_eager"])
-@pytest.mark.parametrize("dice_scope", ["all", "fine_subdiv"])
+@pytest.mark.parametrize("dice_scope", ["all", "fine_subdiv", "subdiv_grouped"])
 def test_itgpt_placement_loss_fullgraph_compile_and_parity(
     backend: str,
     dice_scope: str,
@@ -69,6 +69,10 @@ def test_itgpt_placement_loss_fullgraph_compile_and_parity(
         subdiv_quarter_pos_weight=0.90,
         subdiv_16th_off_pos_weight=1.35,
         subdiv_24th_pos_weight=1.55,
+        subdiv_swung16_pos_weight=5.0 if dice_scope == "subdiv_grouped" else 1.0,
+        grid_weight_24th=1.5 if dice_scope == "subdiv_grouped" else None,
+        grid_weight_swung16=1.0 if dice_scope == "subdiv_grouped" else None,
+        subdiv_confusion_neg_weight=2.5 if dice_scope == "subdiv_grouped" else 1.0,
     )
 
     bsz, n_beats = 2, 16
@@ -80,6 +84,7 @@ def test_itgpt_placement_loss_fullgraph_compile_and_parity(
     targets[0, 0, 0] = 1.0
     targets[0, 2, 12] = 1.0
     targets[1, 1, 8] = 1.0
+    targets[1, 2, 15] = 1.0
     targets[1, 4, 24] = 1.0
     mask = torch.ones(bsz, n_beats, dtype=torch.float32)
     mask[:, 12:] = 0.0
@@ -254,6 +259,8 @@ def test_all_ten_heads_loss_fullgraph_compile_and_parity() -> None:
             temperature=1.0,
             grid_weights=grid_w_3d,
             normalize_by_valid_beats=True,
+            targets=targets,
+            mask_rare_fn_slots=True,
         )
         total = total + 0.50 * losses.compute_bernoulli_rdrop_kl(
             logits1,
@@ -285,6 +292,7 @@ def test_all_ten_heads_loss_fullgraph_compile_and_parity() -> None:
     targets[0, 0, 0] = 1.0
     targets[0, 1, 12] = 1.0
     targets[1, 2, 8] = 1.0
+    targets[1, 3, 15] = 1.0
     mask = torch.ones(bsz, n_beats, dtype=torch.float32)
     mask[:, 12:] = 0.0
     hold_targets = torch.zeros(bsz, n_beats, constants.N_SLOTS, 2, dtype=torch.float32)

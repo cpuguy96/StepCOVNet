@@ -407,7 +407,10 @@ class ItgptRunConfig(_DataclassConfigMixin):
         dice_slot_scope: Slot subset over which soft-Dice is computed
             (``"all"`` uses all 48 slots; ``"fine_subdiv"`` restricts Dice to
             16th off-beats ``(12, 36)`` and 24th triplets ``(8, 16, 32, 40)``
-            so sparse low-meter charts stay calibrated).
+            so sparse low-meter charts stay calibrated; ``"subdiv_grouped"``
+            evaluates 3 independent zero-target-gated Soft-Dice terms for
+            ``16th_off``, ``24th``, and ``swung16`` averaged over active
+            groups).
         bce_pos_weight: Positive class weight passed to
             ``binary_cross_entropy_with_logits`` (``1.0`` disables).
         gradient_accumulation_steps: Number of micro-batches to accumulate
@@ -468,6 +471,16 @@ class ItgptRunConfig(_DataclassConfigMixin):
             24th triplet slots ``[8, 16, 32, 40]`` (``1.0`` disables).
         subdiv_32nd_pos_weight: Multiplicative ``pos_weight`` override for
             32nd-note slots ``[6, 18, 30, 42]`` (``1.0`` disables).
+        subdiv_swung16_pos_weight: Multiplicative ``pos_weight`` override for
+            swung-16th slots ``[15, 39]`` (``1.0`` disables).
+        grid_weight_24th: Optional grid importance weight override for 24th
+            triplet slots ``[8, 16, 32, 40]`` (``None`` preserves
+            ``GRID_WEIGHT_24TH``).
+        grid_weight_swung16: Optional grid importance weight override for
+            swung-16th slots ``[15, 39]`` (``None`` preserves
+            ``GRID_WEIGHT_MICRO``).
+        subdiv_confusion_neg_weight: Negative-class BCE multiplier ``>= 1.0``
+            on half-beat confusable-neighbor slots (``1.0`` disables).
         kd_teacher_probs_path: Optional ``.npz`` path containing cached teacher
             slot probabilities keyed by ``(song_key, difficulty, meter)`` for
             Stage-1 knowledge distillation.
@@ -475,6 +488,11 @@ class ItgptRunConfig(_DataclassConfigMixin):
             loss against ``kd_teacher_probs_path`` (``0.0`` disables).
         kd_temperature: Distillation temperature ``T > 0`` applied to both
             student logits and clamped teacher logits (default ``1.5``).
+        kd_mask_rare_fn_slots: When True, zero KD KL on rare subdivision
+            slots ``(8, 15, 16, 32, 39, 40)`` where ``(targets > 0.5)`` and
+            ``teacher_probs < kd_mask_rare_fn_threshold``.
+        kd_mask_rare_fn_threshold: Teacher probability threshold in ``[0, 1]``
+            for ``kd_mask_rare_fn_slots`` (default ``0.35``).
         tpu_sync_every_steps: Number of training steps between TPU/XLA barrier
             syncs (default ``1``; setting ``4`` or ``8`` batches XLA graphs to
             eliminate per-step host sync stalls on V5E1).
@@ -582,9 +600,15 @@ class ItgptRunConfig(_DataclassConfigMixin):
     subdiv_16th_off_pos_weight: float = 1.0
     subdiv_24th_pos_weight: float = 1.0
     subdiv_32nd_pos_weight: float = 1.0
+    subdiv_swung16_pos_weight: float = 1.0
+    grid_weight_24th: float | None = None
+    grid_weight_swung16: float | None = None
+    subdiv_confusion_neg_weight: float = 1.0
     kd_teacher_probs_path: str = ""
     kd_loss_weight: float = 0.0
     kd_temperature: float = 1.5
+    kd_mask_rare_fn_slots: bool = False
+    kd_mask_rare_fn_threshold: float = constants.KD_MASK_RARE_FN_THRESHOLD_DEFAULT
     tpu_sync_every_steps: int = 1
     beat_vocab_loss_weight: float = 0.0
     beat_vocab_consistency_weight: float = 0.0
@@ -685,8 +709,25 @@ class ItgptRunConfig(_DataclassConfigMixin):
         )
         _serde.require_gt("subdiv_24th_pos_weight", self.subdiv_24th_pos_weight, 0.0)
         _serde.require_gt("subdiv_32nd_pos_weight", self.subdiv_32nd_pos_weight, 0.0)
+        _serde.require_gt(
+            "subdiv_swung16_pos_weight", self.subdiv_swung16_pos_weight, 0.0
+        )
+        if self.grid_weight_24th is not None:
+            _serde.require_gt("grid_weight_24th", self.grid_weight_24th, 0.0)
+        if self.grid_weight_swung16 is not None:
+            _serde.require_gt("grid_weight_swung16", self.grid_weight_swung16, 0.0)
+        _serde.require_ge(
+            "subdiv_confusion_neg_weight", self.subdiv_confusion_neg_weight, 1.0
+        )
         _serde.require_ge("kd_loss_weight", self.kd_loss_weight, 0.0)
         _serde.require_gt("kd_temperature", self.kd_temperature, 0.0)
+        _serde.require_in_range(
+            "kd_mask_rare_fn_threshold",
+            self.kd_mask_rare_fn_threshold,
+            0.0,
+            1.0,
+            inclusive_high=True,
+        )
         _serde.require_ge("tpu_sync_every_steps", self.tpu_sync_every_steps, 1)
         _serde.require_ge("beat_vocab_loss_weight", self.beat_vocab_loss_weight, 0.0)
         _serde.require_ge(
