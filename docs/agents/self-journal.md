@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261208-02](journal/2026-12-08/JRN-20261208-02.md) | 2026-12-08 01:44:00 | mistake | Resolve 3-way git push conflict with coordinator periodic push cadence |
 | [JRN-20261208-01](journal/2026-12-08/JRN-20261208-01.md) | 2026-12-08 01:21:00 | convention | Enforce downward-ratcheting perf gates and concise 4-table mid-swarm status check-in |
 | [JRN-20261207-13](journal/2026-12-07/JRN-20261207-13.md) | 2026-12-07 21:49:30 | mistake | Close `perf-watch` sub-ceiling and local E2E `[PERF WARNING]` blind spot and fix in-process SSL reload thrashing |
 | [JRN-20261207-12](journal/2026-12-07/JRN-20261207-12.md) | 2026-12-07 21:36:00 | mistake | Enforce read-only blind OOD holdout audit and ban scalar val decode micro-tuning in `e2e-generation.md` |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261206-21](journal/2026-12-06/JRN-20261206-21.md) | 2026-12-06 22:48:50 | mistake | Execute clear low-risk RSI fixes without asking and split GPU vs CPU locks |
 | [JRN-20261206-20](journal/2026-12-06/JRN-20261206-20.md) | 2026-12-06 22:40:40 | convention | Run perf-watch on hybrid 30-min silent-on-PASS cron plus Ep-3 event pings |
 | [JRN-20261206-19](journal/2026-12-06/JRN-20261206-19.md) | 2026-12-06 22:15:38 | convention | Enforce TPU `V5E1`-only policy and mechanically disable `V6E1` |
-| [JRN-20261206-18](journal/2026-12-06/JRN-20261206-18.md) | 2026-12-06 22:15:38 | mistake | Mandate pre-GREEN cold-start contradiction and adjacent-role audit in `agent-maintenance` |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*
