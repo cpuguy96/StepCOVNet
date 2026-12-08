@@ -43,6 +43,8 @@ def generate_charts_autoregressive_batched(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seeds: Sequence[int] | None = None,
@@ -108,6 +110,9 @@ def generate_charts_autoregressive_batched(
     """
     cache_mode = sampling.validate_freerun_cache_mode(freerun_cache_mode)
     jump_guard = sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
+    he_alpha_val, he_center_val = sampling.validate_s1_hold_end_params(
+        s1_hold_end_alpha, s1_hold_end_center
+    )
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
     s1_rc_strength = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
@@ -189,6 +194,8 @@ def generate_charts_autoregressive_batched(
             "s1_hold_prior_alpha": s1_hold_prior_alpha,
             "s1_hold_prior_center": s1_hold_prior_center,
             "s1_hold_prior_jump_guard": jump_guard,
+            "s1_hold_end_alpha": he_alpha_val,
+            "s1_hold_end_center": he_center_val,
             "note_kind_temperature": note_kind_temperature,
             "freerun_cache_mode": cache_mode,
         }
@@ -261,6 +268,8 @@ def generate_chart_autoregressive(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
@@ -344,6 +353,8 @@ def generate_chart_autoregressive(
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+        s1_hold_end_alpha=s1_hold_end_alpha,
+        s1_hold_end_center=s1_hold_end_center,
         s1_hold_rate_control=s1_hold_rate_control,
         s1_hold_rc_gate=s1_hold_rc_gate,
         seed=seed,

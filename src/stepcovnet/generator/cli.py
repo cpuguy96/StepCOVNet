@@ -390,6 +390,24 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--s1_hold_end_alpha",
+    type=float,
+    default=sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    help=(
+        "Active-hold-gated scaling weight for Stage-1 hold_end prior in Stage-2 "
+        f"decoding (default {sampling.DEFAULT_S1_HOLD_END_ALPHA}; 0.0 disables)."
+    ),
+)
+PARSER.add_argument(
+    "--s1_hold_end_center",
+    type=float,
+    default=sampling.DEFAULT_S1_HOLD_END_CENTER,
+    help=(
+        "Centering threshold for active-hold-gated Stage-1 hold_end prior "
+        f"(default {sampling.DEFAULT_S1_HOLD_END_CENTER})."
+    ),
+)
+PARSER.add_argument(
     "--selection_s1_slot_prob_gate",
     type=float,
     default=0.0,
@@ -634,6 +652,8 @@ def main(argv: list[str] | None = None) -> int:
         selection_s1_hold_prior_center=args.selection_s1_hold_prior_center,
         selection_s1_hold_prior_per_diff=args.selection_s1_hold_prior_per_diff,
         selection_s1_hold_prior_jump_guard=args.selection_s1_hold_prior_jump_guard,
+        s1_hold_end_alpha=args.s1_hold_end_alpha,
+        s1_hold_end_center=args.s1_hold_end_center,
         selection_s1_slot_prob_gate=args.selection_s1_slot_prob_gate,
         selection_s1_slot_prob_gate_width=args.selection_s1_slot_prob_gate_width,
         selection_rate_control_bands=args.selection_rate_control_bands,

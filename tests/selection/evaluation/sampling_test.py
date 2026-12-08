@@ -1291,6 +1291,219 @@ class SamplingTest(unittest.TestCase):
             )
             self.assertEqual(picked_guarded, jump_code)
 
+    def test_s1_hold_end_bias_active_hold_gating_and_neutral_default(self) -> None:
+        from stepcovnet.selection.evaluation import hold_lookahead_core
+
+        he_probs = np.array([0.93, 0.43, 0.68], dtype=np.float32)
+        held = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        free = np.zeros((4,), dtype=np.float32)
+
+        # 1) Default alpha=0.0 and no active holds both yield exact 0.0 bias.
+        self.assertEqual(
+            sampling.compute_s1_hold_end_bias(he_probs, 0, holding=held, alpha=0.0),
+            0.0,
+        )
+        self.assertEqual(
+            sampling.compute_s1_hold_end_bias(he_probs, 0, holding=free, alpha=2.0),
+            0.0,
+        )
+        self.assertAlmostEqual(
+            sampling.compute_s1_hold_end_bias(
+                he_probs, 0, holding=held, alpha=2.0, center=0.68
+            ),
+            2.0 * (0.93 - 0.68),
+            places=5,
+        )
+        self.assertAlmostEqual(
+            sampling.compute_s1_hold_end_bias(
+                he_probs, 1, holding=held, alpha=2.0, center=0.68
+            ),
+            2.0 * (0.43 - 0.68),
+            places=5,
+        )
+        # Slot gating attenuates the centered delta toward 0.0 (never flips sign).
+        gated_pos = sampling.compute_s1_hold_end_bias(
+            np.array([0.80], dtype=np.float32),
+            0,
+            holding=held,
+            alpha=2.0,
+            center=0.68,
+            s1_slot_probs=np.array([0.30], dtype=np.float32),
+            slot_gate=0.40,
+            slot_gate_width=0.20,
+        )
+        self.assertGreater(gated_pos, 0.0)
+        self.assertAlmostEqual(gated_pos, 2.0 * 0.5 * (0.80 - 0.68), places=5)
+        gated_zero = sampling.compute_s1_hold_end_bias(
+            np.array([0.80], dtype=np.float32),
+            0,
+            holding=held,
+            alpha=2.0,
+            center=0.68,
+            s1_slot_probs=np.array([0.10], dtype=np.float32),
+            slot_gate=0.40,
+            slot_gate_width=0.20,
+        )
+        self.assertEqual(gated_zero, 0.0)
+        gated_neg = sampling.compute_s1_hold_end_bias(
+            np.array([0.50], dtype=np.float32),
+            0,
+            holding=held,
+            alpha=2.0,
+            center=0.68,
+            s1_slot_probs=np.array([0.30], dtype=np.float32),
+            slot_gate=0.40,
+            slot_gate_width=0.20,
+        )
+        self.assertAlmostEqual(gated_neg, 2.0 * 0.5 * (0.50 - 0.68), places=5)
+
+        # 2) score_step_logits: zero effect when holding==0 or bias==0.0.
+        raw = np.linspace(-1.0, 1.0, constants.N_ARROW_CLASSES, dtype=np.float32)
+        base_free = sampling.score_step_logits(
+            raw,
+            generated=[],
+            holding=free,
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+            s1_hold_end_bias=0.0,
+        )
+        gated_free = sampling.score_step_logits(
+            raw,
+            generated=[],
+            holding=free,
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+            s1_hold_end_bias=3.0,
+        )
+        np.testing.assert_array_equal(gated_free, base_free)
+
+        # 3) When holding > 0, delta_he applies strictly to IS_HOLD_END_CLASS.
+        base_held = sampling.score_step_logits(
+            raw,
+            generated=[],
+            holding=held,
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+            s1_hold_end_bias=0.0,
+        )
+        delta_pos = sampling.compute_s1_hold_end_bias(
+            he_probs, 0, holding=held, alpha=2.0, center=0.68
+        )
+        pos_held = sampling.score_step_logits(
+            raw,
+            generated=[],
+            holding=held,
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+            s1_hold_end_bias=delta_pos,
+        )
+        legal_held = hold_state.valid_action_mask(held, is_last_step=False)
+        he_legal = legal_held & constants.IS_HOLD_END_CLASS
+        non_he = ~constants.IS_HOLD_END_CLASS
+        np.testing.assert_allclose(
+            pos_held[he_legal] - base_held[he_legal], delta_pos, atol=1e-5
+        )
+        np.testing.assert_array_equal(pos_held[non_he], base_held[non_he])
+
+        # Disallowing all IS_HOLD_END_CLASS in valid_mask leaves logits untouched.
+        no_he_mask = legal_held & (~constants.IS_HOLD_END_CLASS)
+        masked_out = sampling.score_step_logits(
+            raw,
+            generated=[],
+            holding=held,
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+            precomputed_legal_mask=no_he_mask,
+            s1_hold_end_bias=delta_pos,
+        )
+        base_no_he = sampling.score_step_logits(
+            raw,
+            generated=[],
+            holding=held,
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+            precomputed_legal_mask=no_he_mask,
+            s1_hold_end_bias=0.0,
+        )
+        np.testing.assert_array_equal(masked_out, base_no_he)
+
+        # 4) Lookahead decoder parity at alpha=0.0 & directional hold-release flip.
+        hold_left = int(np.flatnonzero(constants.ARROW_TO_DIGITS[:, 0] == 2)[0])
+        rel_left = int(
+            np.flatnonzero(
+                (constants.ARROW_TO_DIGITS[:, 0] == 3)
+                & (constants.ARROW_TO_DIGITS[:, 1] == 0)
+                & (constants.ARROW_TO_DIGITS[:, 2] == 0)
+                & (constants.ARROW_TO_DIGITS[:, 3] == 0)
+            )[0]
+        )
+        tap_right = int(
+            np.flatnonzero(
+                (constants.ARROW_TO_DIGITS[:, 0] == 0)
+                & (constants.ARROW_TO_DIGITS[:, 1] == 0)
+                & (constants.ARROW_TO_DIGITS[:, 2] == 0)
+                & (constants.ARROW_TO_DIGITS[:, 3] == 1)
+            )[0]
+        )
+        seq_logits = np.full((3, constants.N_ARROW_CLASSES), -20.0, dtype=np.float32)
+        seq_logits[0, hold_left] = 5.0
+        seq_logits[1, rel_left] = 2.0
+        seq_logits[1, tap_right] = 2.2
+        seq_logits[2, rel_left] = 5.0
+        he_seq = np.array([0.99, 0.98, 0.98], dtype=np.float32)
+        codes_none = hold_lookahead_core.decode_logits_constrained_hold_mbr(
+            seq_logits,
+            horizon=0,
+            beam_width=1,
+            streak_penalty=0.0,
+        )
+        codes_zero_a = hold_lookahead_core.decode_logits_constrained_hold_mbr(
+            seq_logits,
+            horizon=0,
+            beam_width=1,
+            streak_penalty=0.0,
+            s1_hold_end_probs=he_seq,
+            s1_hold_end_alpha=0.0,
+            s1_hold_end_center=0.68,
+        )
+        np.testing.assert_array_equal(codes_zero_a, codes_none)
+        self.assertEqual(int(codes_zero_a[1]), tap_right)
+
+        codes_pos_a = hold_lookahead_core.decode_logits_constrained_hold_mbr(
+            seq_logits,
+            horizon=0,
+            beam_width=1,
+            streak_penalty=0.0,
+            s1_hold_end_probs=he_seq,
+            s1_hold_end_alpha=2.0,
+            s1_hold_end_center=0.68,
+        )
+        self.assertEqual(int(codes_pos_a[1]), rel_left)
+
 
 if __name__ == "__main__":
     unittest.main()

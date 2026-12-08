@@ -476,7 +476,12 @@ def _predict_member_presets(
         ]
         | None
     ) = None,
-) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
+) -> tuple[
+    list[np.ndarray],
+    list[np.ndarray] | None,
+    list[np.ndarray] | None,
+    list[np.ndarray] | None,
+]:
     """Run Stage-1 onset/hold/subslot prediction for one model across presets & TTA."""
     n_beats = int(member_mert.shape[0])
     n_presets = len(preset_specs)
@@ -540,6 +545,7 @@ def _predict_member_presets(
             ],
             None,
             None,
+            None,
         )
 
     predict_kw: dict[str, Any] = {
@@ -566,7 +572,7 @@ def _predict_member_presets(
         if resolved_hmm_params is not None:
             predict_kw["beat_hmm_params"] = resolved_hmm_params
 
-    probs_batch, hs_batch, _ = itgpt_eval.predict_charts_slots_and_holds(
+    probs_batch, hs_batch, he_batch = itgpt_eval.predict_charts_slots_and_holds(
         member_model,
         charts,
         **predict_kw,
@@ -584,6 +590,14 @@ def _predict_member_presets(
         or [],
         _reduce_tta_outputs(
             hs_batch,
+            n_presets=n_presets,
+            phases=phases,
+            deltas=deltas,
+            slot_shift=slot_shift,
+            target_len=target_len,
+        ),
+        _reduce_tta_outputs(
+            he_batch,
             n_presets=n_presets,
             phases=phases,
             deltas=deltas,
@@ -928,6 +942,7 @@ def predict_itgpt_onsets_for_mert(
     ) = None,
     default_mert_cache_suffix: str = beat_grid_mod.DEFAULT_MERT_CACHE_SUFFIX,
     out_hold_probs: dict[str, np.ndarray] | None = None,
+    out_hold_end_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
     s1_shift_tta: bool = False,
     subslot_offset_scale: float = 0.0,
@@ -969,7 +984,9 @@ def predict_itgpt_onsets_for_mert(
             feature arrays for cross-backbone ensembles.
         default_mert_cache_suffix: Fallback suffix when an ensemble member does
             not declare ``mert_cache_suffix``.
-        out_hold_probs: Optional mutable dict populated with ``"hold_start_probs"``.
+        out_hold_probs: Optional mutable dict populated with ``"hold_start_probs"``
+            and (when calibrated ``hold_event_end_active_loss_weight > 0`` members
+            exist) ``"hold_end_probs"``.
         out_slot_probs: Optional mutable dict populated with ``"slot_probs"``.
         s1_shift_tta: If True, batch edge-clamped ``-1 / 0 / +1`` intra-beat
             frame shifts into one model call, unshift probabilities, and blend
@@ -1080,6 +1097,8 @@ def predict_itgpt_onsets_for_mert(
     flat_slots = dummy_slots.reshape(-1)
     flat_slots[: min(target_n_steps, flat_slots.size)] = 1.0
 
+    hold_sentinel = out_hold_probs if out_hold_probs is not None else out_hold_end_probs
+
     def _predict_single_member(
         member_model: Any,
         member_mert: np.ndarray,
@@ -1087,8 +1106,8 @@ def predict_itgpt_onsets_for_mert(
         member_beat_act: np.ndarray | None = None,
         *,
         want_hold_flag: bool = True,
-    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
-        probs_list, hs_list, off_list = _predict_member_presets(
+    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+        probs_list, hs_list, he_list, off_list = _predict_member_presets(
             member_model,
             song_key=song_key,
             preset_specs=[(difficulty, int(meter), stream, dummy_slots)],
@@ -1098,7 +1117,7 @@ def predict_itgpt_onsets_for_mert(
             max_beats=max_beats,
             device=device,
             amp_dtype=None,
-            out_hold_probs=(out_hold_probs if want_hold_flag else None),
+            out_hold_probs=(hold_sentinel if want_hold_flag else None),
             scale=scale,
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
@@ -1110,16 +1129,20 @@ def predict_itgpt_onsets_for_mert(
         return (
             probs_list[0],
             (hs_list[0] if hs_list is not None else None),
+            (he_list[0] if he_list is not None else None),
             (off_list[0] if off_list is not None else None),
         )
 
     hs_grid: np.ndarray | None = None
+    he_grid: np.ndarray | None = None
     offset_grid: np.ndarray | None = None
     if isinstance(itgpt_model, onset_models.OnsetEnsembleModelWrapper):
         ens_weights, ens_hold_weights = _resolve_ensemble_member_weights(itgpt_model)
         probs_acc: np.ndarray | None = None
         hs_acc: np.ndarray | None = None
         hs_weight_sum = 0.0
+        he_acc: np.ndarray | None = None
+        he_weight_sum = 0.0
         offset_acc: np.ndarray | None = None
         offset_weight_sum = 0.0
         for member, weight, hold_weight in zip(
@@ -1127,7 +1150,14 @@ def predict_itgpt_onsets_for_mert(
         ):
             w_slot = float(weight)
             w_hold = float(hold_weight)
-            need_hold = out_hold_probs is not None and w_hold > 0.0
+            need_hs = out_hold_probs is not None and w_hold > 0.0
+            need_he = (
+                (out_hold_probs is not None or out_hold_end_probs is not None)
+                and w_hold > 0.0
+                and onset_models.resolve_member_hold_end_active_loss_weight(member)
+                > 0.0
+            )
+            need_hold = need_hs or need_he
             if w_slot <= 0.0 and not need_hold:
                 continue
             member_mert, member_transient, member_beat_act = _prepare_member_inputs(
@@ -1140,7 +1170,7 @@ def predict_itgpt_onsets_for_mert(
                 aligned_act_by_nf=aligned_act_by_nf,
                 fallback_beat_act=beat_act,
             )
-            raw_probs, raw_hs, raw_off = _predict_single_member(
+            raw_probs, raw_hs, raw_he, raw_off = _predict_single_member(
                 member,
                 member_mert,
                 member_transient,
@@ -1153,13 +1183,20 @@ def predict_itgpt_onsets_for_mert(
                     probs_acc = w_slot * member_probs
                 else:
                     probs_acc += w_slot * member_probs
-            if raw_hs is not None and need_hold:
+            if raw_hs is not None and need_hs:
                 member_hs = np.asarray(raw_hs, dtype=np.float64)
                 if hs_acc is None:
                     hs_acc = w_hold * member_hs
                 else:
                     hs_acc += w_hold * member_hs
                 hs_weight_sum += w_hold
+            if raw_he is not None and need_he:
+                member_he = np.asarray(raw_he, dtype=np.float64)
+                if he_acc is None:
+                    he_acc = w_hold * member_he
+                else:
+                    he_acc += w_hold * member_he
+                he_weight_sum += w_hold
             if raw_off is not None and w_slot > 0.0:
                 member_off = np.asarray(raw_off, dtype=np.float64)
                 if offset_acc is None:
@@ -1174,6 +1211,8 @@ def predict_itgpt_onsets_for_mert(
         probs = probs_acc.astype(np.float32)
         if hs_acc is not None and hs_weight_sum > 0.0:
             hs_grid = (hs_acc / hs_weight_sum).astype(np.float32)
+        if he_acc is not None and he_weight_sum > 0.0:
+            he_grid = (he_acc / he_weight_sum).astype(np.float32)
         if offset_acc is not None and offset_weight_sum > 0.0:
             offset_grid = (offset_acc / offset_weight_sum).astype(np.float32)
     else:
@@ -1185,9 +1224,11 @@ def predict_itgpt_onsets_for_mert(
             if onset_models.single_needs_beat_this_activations(itgpt_model)
             else None
         )
-        probs, hs_grid, offset_grid = _predict_single_member(
+        probs, hs_grid, he_grid, offset_grid = _predict_single_member(
             itgpt_model, beat_mert, beat_transient, single_beat_act
         )
+        if onset_models.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
+            he_grid = None
     onset_times = _decode_probs_with_fallback(
         probs,
         grid,
@@ -1215,6 +1256,14 @@ def predict_itgpt_onsets_for_mert(
         out_hold_probs["hold_start_probs"] = sample_hold_probs_at_times(
             hs_grid, grid, onset_times
         )
+    if he_grid is not None and (
+        out_hold_probs is not None or out_hold_end_probs is not None
+    ):
+        he_probs = sample_hold_probs_at_times(he_grid, grid, onset_times)
+        if out_hold_probs is not None:
+            out_hold_probs["hold_end_probs"] = he_probs
+        if out_hold_end_probs is not None:
+            out_hold_end_probs["hold_end_probs"] = he_probs.copy()
     if out_slot_probs is not None:
         out_slot_probs["slot_probs"] = sample_hold_probs_at_times(
             probs, grid, onset_times
@@ -1270,6 +1319,7 @@ def _apply_silence_and_quiet_gates(
     quiet_rel_db: float | None,
     quiet_window_sec: float,
     out_hold_probs: dict[str, np.ndarray] | None = None,
+    out_hold_end_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Apply legacy silence filter and/or relative quiet-gap gate, keeping probs aligned."""
@@ -1302,6 +1352,8 @@ def _apply_silence_and_quiet_gates(
         if onset_times.size != pre_filter_times.size:
             for probs_dict, key in (
                 (out_hold_probs, "hold_start_probs"),
+                (out_hold_probs, "hold_end_probs"),
+                (out_hold_end_probs, "hold_end_probs"),
                 (out_slot_probs, "slot_probs"),
             ):
                 _align_probs_after_silence_filter(
@@ -1336,6 +1388,7 @@ def predict_itgpt_onsets_from_audio(
     | None = onset_models.SLOTS_16TH_24TH,
     filter_silence: bool = True,
     out_hold_probs: dict[str, np.ndarray] | None = None,
+    out_hold_end_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
     s1_shift_tta: bool = False,
     subslot_offset_scale: float = 0.0,
@@ -1446,6 +1499,8 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["beat_act_by_n_frames"] = beat_act_by_nf
     if out_hold_probs is not None:
         predict_fn_kw["out_hold_probs"] = out_hold_probs
+    if out_hold_end_probs is not None:
+        predict_fn_kw["out_hold_end_probs"] = out_hold_end_probs
     if out_slot_probs is not None:
         predict_fn_kw["out_slot_probs"] = out_slot_probs
     if s1_shift_tta:
@@ -1485,6 +1540,7 @@ def predict_itgpt_onsets_from_audio(
         quiet_rel_db=quiet_rel_db,
         quiet_window_sec=quiet_win,
         out_hold_probs=out_hold_probs,
+        out_hold_end_probs=out_hold_end_probs,
         out_slot_probs=out_slot_probs,
     )
     return onset_times, grid
@@ -1508,6 +1564,7 @@ def predict_itgpt_pack_from_audio(
     device: str | torch.device | None = None,
     filter_silence: bool = True,
     out_hold_probs: dict[str, np.ndarray] | None = None,
+    out_hold_end_probs: dict[str, np.ndarray] | None = None,
     out_slot_probs: dict[str, np.ndarray] | None = None,
     query_times_by_difficulty: collections.abc.Mapping[str, np.ndarray] | None = None,
     s1_shift_tta: bool = False,
@@ -1687,7 +1744,15 @@ def predict_itgpt_pack_from_audio(
         member_beat_act: np.ndarray | None = None,
         *,
         want_hold_flag: bool = True,
-    ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
+    ) -> tuple[
+        list[np.ndarray],
+        list[np.ndarray] | None,
+        list[np.ndarray] | None,
+        list[np.ndarray] | None,
+    ]:
+        hold_sentinel = (
+            out_hold_probs if out_hold_probs is not None else out_hold_end_probs
+        )
         return _predict_member_presets(
             member_model,
             song_key=song_key,
@@ -1698,7 +1763,7 @@ def predict_itgpt_pack_from_audio(
             max_beats=max_beats,
             device=target_device,
             amp_dtype=s1_amp_dtype,
-            out_hold_probs=(out_hold_probs if want_hold_flag else None),
+            out_hold_probs=(hold_sentinel if want_hold_flag else None),
             scale=scale,
             s1_shift_tta=s1_shift_tta,
             s1_bar_phase_tta=s1_bar_phase_tta,
@@ -1710,12 +1775,15 @@ def predict_itgpt_pack_from_audio(
         )
 
     hs_per_preset: list[np.ndarray] | None = None
+    he_per_preset: list[np.ndarray] | None = None
     offset_per_preset: list[np.ndarray] | None = None
     if isinstance(itgpt_model, onset_models.OnsetEnsembleModelWrapper):
         ens_weights, ens_hold_weights = _resolve_ensemble_member_weights(itgpt_model)
         probs_acc_list: list[np.ndarray] | None = None
         hs_acc_list: list[np.ndarray] | None = None
         hs_weight_sum = 0.0
+        he_acc_list: list[np.ndarray] | None = None
+        he_weight_sum = 0.0
         off_acc_list: list[np.ndarray] | None = None
         off_weight_sum = 0.0
         for member, weight, hold_weight in zip(
@@ -1723,7 +1791,14 @@ def predict_itgpt_pack_from_audio(
         ):
             w_slot = float(weight)
             w_hold = float(hold_weight)
-            need_hold = out_hold_probs is not None and w_hold > 0.0
+            need_hs = out_hold_probs is not None and w_hold > 0.0
+            need_he = (
+                out_hold_end_probs is not None
+                and w_hold > 0.0
+                and onset_models.resolve_member_hold_end_active_loss_weight(member)
+                > 0.0
+            )
+            need_hold = need_hs or need_he
             if w_slot <= 0.0 and not need_hold:
                 continue
             member_mert, member_transient, member_beat_act = _prepare_member_inputs(
@@ -1735,12 +1810,14 @@ def predict_itgpt_pack_from_audio(
                 beat_transient=adj_transient,
                 aligned_act_by_nf=aligned_act_by_nf,
             )
-            member_probs_list, member_hs_list, member_off_list = _predict_member_pack(
-                member,
-                member_mert,
-                member_transient,
-                member_beat_act,
-                want_hold_flag=need_hold,
+            member_probs_list, member_hs_list, member_he_list, member_off_list = (
+                _predict_member_pack(
+                    member,
+                    member_mert,
+                    member_transient,
+                    member_beat_act,
+                    want_hold_flag=need_hold,
+                )
             )
             if w_slot > 0.0:
                 if probs_acc_list is None:
@@ -1753,7 +1830,7 @@ def predict_itgpt_pack_from_audio(
                         probs_acc_list[p_idx] += w_slot * np.asarray(
                             mp, dtype=np.float64
                         )
-            if member_hs_list is not None and need_hold:
+            if member_hs_list is not None and need_hs:
                 if hs_acc_list is None:
                     hs_acc_list = [
                         w_hold * np.asarray(mh, dtype=np.float64)
@@ -1763,6 +1840,16 @@ def predict_itgpt_pack_from_audio(
                     for p_idx, mh in enumerate(member_hs_list):
                         hs_acc_list[p_idx] += w_hold * np.asarray(mh, dtype=np.float64)
                 hs_weight_sum += w_hold
+            if member_he_list is not None and need_he:
+                if he_acc_list is None:
+                    he_acc_list = [
+                        w_hold * np.asarray(mhe, dtype=np.float64)
+                        for mhe in member_he_list
+                    ]
+                else:
+                    for p_idx, mhe in enumerate(member_he_list):
+                        he_acc_list[p_idx] += w_hold * np.asarray(mhe, dtype=np.float64)
+                he_weight_sum += w_hold
             if member_off_list is not None and w_slot > 0.0:
                 if off_acc_list is None:
                     off_acc_list = [
@@ -1784,6 +1871,10 @@ def predict_itgpt_pack_from_audio(
             hs_per_preset = [
                 (acc / hs_weight_sum).astype(np.float32) for acc in hs_acc_list
             ]
+        if he_acc_list is not None and he_weight_sum > 0.0:
+            he_per_preset = [
+                (acc / he_weight_sum).astype(np.float32) for acc in he_acc_list
+            ]
         if off_acc_list is not None and off_weight_sum > 0.0:
             offset_per_preset = [
                 (acc / off_weight_sum).astype(np.float32) for acc in off_acc_list
@@ -1797,9 +1888,13 @@ def predict_itgpt_pack_from_audio(
             if onset_models.single_needs_beat_this_activations(itgpt_model)
             else None
         )
-        probs_per_preset, hs_per_preset, offset_per_preset = _predict_member_pack(
-            itgpt_model, adj_beat_mert, adj_transient, single_beat_act
+        probs_per_preset, hs_per_preset, he_per_preset, offset_per_preset = (
+            _predict_member_pack(
+                itgpt_model, adj_beat_mert, adj_transient, single_beat_act
+            )
         )
+        if onset_models.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
+            he_per_preset = None
 
     onsets_by_difficulty: dict[str, np.ndarray] = {}
     for p_idx, preset in enumerate(difficulties):
@@ -1843,6 +1938,10 @@ def predict_itgpt_pack_from_audio(
         if out_hold_probs is not None and hs_per_preset is not None:
             out_hold_probs[preset.name] = sample_hold_probs_at_times(
                 hs_per_preset[p_idx], adj_grid, onset_times
+            )
+        if out_hold_end_probs is not None and he_per_preset is not None:
+            out_hold_end_probs[preset.name] = sample_hold_probs_at_times(
+                he_per_preset[p_idx], adj_grid, onset_times
             )
         if out_slot_probs is not None:
             out_slot_probs[preset.name] = sample_hold_probs_at_times(

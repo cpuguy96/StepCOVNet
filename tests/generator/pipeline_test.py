@@ -127,3 +127,56 @@ class PipelineTest(unittest.TestCase):
                 arrow_model=arrow_wrap,
                 selection_note_kind_temperature=0.0,
             )
+
+        # s1_hold_end_probs / s1_hold_end_alpha / s1_hold_end_center roundtrip.
+        captured_he_kw: dict[str, object] = {}
+        captured_he_chart: list[object] = []
+
+        def _fake_single_he(*_a: object, **kw: object) -> tuple[np.ndarray, object]:
+            if isinstance(kw.get("out_hold_probs"), dict):
+                kw["out_hold_probs"]["hold_start_probs"] = np.array(
+                    [0.6, 0.6], dtype=np.float32
+                )
+                kw["out_hold_probs"]["hold_end_probs"] = np.array(
+                    [0.35, 0.91], dtype=np.float32
+                )
+            return np.array([0.5, 1.0], dtype=np.float64), grid
+
+        def _fake_gen_he(
+            _m: object, ch: object, _exp: object, **kw: object
+        ) -> np.ndarray:
+            captured_he_chart.append(ch)
+            captured_he_kw.update(kw)
+            return np.array([1, 4], dtype=np.int64)
+
+        with (
+            mock.patch.object(
+                generator.beat_tracking,
+                "onset_model_supports_hold_end_probs",
+                return_value=True,
+            ),
+            mock.patch.object(
+                generator.beat_tracking,
+                "predict_itgpt_onsets_from_audio",
+                side_effect=_fake_single_he,
+            ),
+            mock.patch.object(
+                selection_eval,
+                "generate_chart_autoregressive",
+                side_effect=_fake_gen_he,
+            ),
+        ):
+            generator.generate_output_data(
+                audio_path="song.ogg",
+                song_title="Toy",
+                onset_model=_FakeOnset(),
+                arrow_model=arrow_wrap,
+                s1_hold_end_alpha=1.5,
+                s1_hold_end_center=0.68,
+            )
+        self.assertAlmostEqual(float(captured_he_kw["s1_hold_end_alpha"]), 1.5)
+        self.assertAlmostEqual(float(captured_he_kw["s1_hold_end_center"]), 0.68)
+        np.testing.assert_allclose(
+            captured_he_chart[0].s1_hold_end_probs,  # type: ignore[attr-defined]
+            np.array([0.35, 0.91], dtype=np.float32),
+        )

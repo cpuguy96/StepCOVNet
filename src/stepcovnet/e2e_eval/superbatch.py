@@ -118,6 +118,10 @@ def evaluate_superbatch_with_decoding(
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
     | None = None,
+    hold_end_probs_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, list[np.ndarray | None]]
+    ]
+    | None = None,
     slot_probs_by_song: collections.abc.Mapping[
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
@@ -150,6 +154,11 @@ def evaluate_superbatch_with_decoding(
                 if hold_probs_by_song is not None
                 else None
             ),
+            hold_end_probs_by_mode=(
+                hold_end_probs_by_song.get(song.song_key)
+                if hold_end_probs_by_song is not None
+                else None
+            ),
             slot_probs_by_mode=(
                 eff_slot_by_song.get(song.song_key)
                 if eff_slot_by_song is not None
@@ -163,6 +172,7 @@ def evaluate_superbatch_with_decoding(
     flat_audio_paths: list[str] = []
     flat_preloaded: list[generator.PreloadedSelectionAudio] = []
     flat_holds: list[np.ndarray | None] = []
+    flat_hold_ends: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
     flat_meta: list[
         tuple[
@@ -181,6 +191,11 @@ def evaluate_superbatch_with_decoding(
             if hold_probs_by_song is not None
             else None
         )
+        song_hold_ends_by_mode = (
+            hold_end_probs_by_song.get(song.song_key)
+            if hold_end_probs_by_song is not None
+            else None
+        )
         song_slots_by_mode = (
             eff_slot_by_song.get(song.song_key)
             if eff_slot_by_song is not None
@@ -192,6 +207,11 @@ def evaluate_superbatch_with_decoding(
             mode_holds = (
                 song_holds_by_mode.get(mode) if song_holds_by_mode is not None else None
             )
+            mode_hold_ends = (
+                song_hold_ends_by_mode.get(mode)
+                if song_hold_ends_by_mode is not None
+                else None
+            )
             mode_slots = (
                 song_slots_by_mode.get(mode) if song_slots_by_mode is not None else None
             )
@@ -200,6 +220,11 @@ def evaluate_superbatch_with_decoding(
                 hp_i = (
                     mode_holds[chart_idx]
                     if mode_holds is not None and chart_idx < len(mode_holds)
+                    else None
+                )
+                he_i = (
+                    mode_hold_ends[chart_idx]
+                    if mode_hold_ends is not None and chart_idx < len(mode_hold_ends)
                     else None
                 )
                 sp_raw = (
@@ -221,6 +246,7 @@ def evaluate_superbatch_with_decoding(
                     flat_audio_paths.append(song.audio_path)
                     flat_preloaded.append(preloaded)
                     flat_holds.append(hp_i)
+                    flat_hold_ends.append(he_i)
                     flat_slots.append(sp_i)
                     flat_meta.append((song, mode, int(seed_val), chart, grid))
 
@@ -236,6 +262,10 @@ def evaluate_superbatch_with_decoding(
         hold_kw["s1_hold_start_probs"] = flat_holds
         hold_kw["selection_s1_hold_prior_alpha"] = cfg.selection_s1_hold_prior_alpha
         hold_kw["selection_s1_hold_prior_center"] = cfg.selection_s1_hold_prior_center
+    if any(he is not None for he in flat_hold_ends):
+        hold_kw["s1_hold_end_probs"] = flat_hold_ends
+        hold_kw["s1_hold_end_alpha"] = cfg.s1_hold_end_alpha
+        hold_kw["s1_hold_end_center"] = cfg.s1_hold_end_center
     if any(sp is not None for sp in flat_slots):
         hold_kw["s1_slot_probs"] = flat_slots
     decoded_pack = generator.decode_pack_arrows_for_onsets(
@@ -319,6 +349,8 @@ def evaluate_song_with_decoding(
     compile_step_inductor: bool = False,
     hold_probs_by_mode: collections.abc.Mapping[str, list[np.ndarray | None]]
     | None = None,
+    hold_end_probs_by_mode: collections.abc.Mapping[str, list[np.ndarray | None]]
+    | None = None,
     slot_probs_by_mode: collections.abc.Mapping[str, list[np.ndarray | None]]
     | None = None,
 ) -> tuple[float, int, int, int, float]:
@@ -335,6 +367,7 @@ def evaluate_song_with_decoding(
     flat_grids: list[beat_tracking.BeatGrid | None] = []
     flat_seeds: list[int] = []
     flat_holds: list[np.ndarray | None] = []
+    flat_hold_ends: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
     flat_meta: list[
         tuple[
@@ -351,6 +384,11 @@ def evaluate_song_with_decoding(
         mode_holds = (
             hold_probs_by_mode.get(mode) if hold_probs_by_mode is not None else None
         )
+        mode_hold_ends = (
+            hold_end_probs_by_mode.get(mode)
+            if hold_end_probs_by_mode is not None
+            else None
+        )
         mode_slots = (
             eff_slot_by_mode.get(mode) if eff_slot_by_mode is not None else None
         )
@@ -360,6 +398,11 @@ def evaluate_song_with_decoding(
             hp_i = (
                 mode_holds[chart_idx]
                 if mode_holds is not None and chart_idx < len(mode_holds)
+                else None
+            )
+            he_i = (
+                mode_hold_ends[chart_idx]
+                if mode_hold_ends is not None and chart_idx < len(mode_hold_ends)
                 else None
             )
             sp_raw = (
@@ -379,6 +422,7 @@ def evaluate_song_with_decoding(
                 flat_grids.append(grid)
                 flat_seeds.append(int(seed_val) + chart_idx)
                 flat_holds.append(hp_i)
+                flat_hold_ends.append(he_i)
                 flat_slots.append(sp_i)
                 flat_meta.append((song, mode, int(seed_val), chart, grid))
 
@@ -390,6 +434,10 @@ def evaluate_song_with_decoding(
         hold_kw["s1_hold_start_probs"] = flat_holds
         hold_kw["selection_s1_hold_prior_alpha"] = cfg.selection_s1_hold_prior_alpha
         hold_kw["selection_s1_hold_prior_center"] = cfg.selection_s1_hold_prior_center
+    if any(he is not None for he in flat_hold_ends):
+        hold_kw["s1_hold_end_probs"] = flat_hold_ends
+        hold_kw["s1_hold_end_alpha"] = cfg.s1_hold_end_alpha
+        hold_kw["s1_hold_end_center"] = cfg.s1_hold_end_center
     if any(sp is not None for sp in flat_slots):
         hold_kw["s1_slot_probs"] = flat_slots
     decoded_pack = generator.decode_pack_arrows_for_onsets(
@@ -466,6 +514,8 @@ def _cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "s1_hold_prior_center": float(cfg.selection_s1_hold_prior_center),
         "s1_hold_prior_per_diff": bool(cfg.selection_s1_hold_prior_per_diff),
         "s1_hold_prior_jump_guard": str(cfg.selection_s1_hold_prior_jump_guard),
+        "s1_hold_end_alpha": float(cfg.s1_hold_end_alpha),
+        "s1_hold_end_center": float(cfg.s1_hold_end_center),
         "s1_slot_prob_gate": float(cfg.selection_s1_slot_prob_gate),
         "s1_slot_prob_gate_width": float(cfg.selection_s1_slot_prob_gate_width),
         "rate_control_bands": str(cfg.selection_rate_control_bands),
@@ -498,6 +548,10 @@ def evaluate_sweep_superbatch(
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
     | None = None,
+    hold_end_probs_by_song: collections.abc.Mapping[
+        str, collections.abc.Mapping[str, list[np.ndarray | None]]
+    ]
+    | None = None,
     slot_probs_by_song: collections.abc.Mapping[
         str, collections.abc.Mapping[str, list[np.ndarray | None]]
     ]
@@ -517,6 +571,7 @@ def evaluate_sweep_superbatch(
     flat_audio_paths: list[str] = []
     flat_preloaded: list[generator.PreloadedSelectionAudio] = []
     flat_holds: list[np.ndarray | None] = []
+    flat_hold_ends: list[np.ndarray | None] = []
     flat_slots: list[np.ndarray | None] = []
     flat_decoding: list[dict[str, Any] | None] = []
     flat_cand_idx: list[int] = []
@@ -538,6 +593,11 @@ def evaluate_sweep_superbatch(
             if hold_probs_by_song is not None
             else None
         )
+        song_hold_ends_by_mode = (
+            hold_end_probs_by_song.get(song.song_key)
+            if hold_end_probs_by_song is not None
+            else None
+        )
         song_slots_by_mode = (
             eff_slot_by_song.get(song.song_key)
             if eff_slot_by_song is not None
@@ -549,6 +609,11 @@ def evaluate_sweep_superbatch(
             mode_holds = (
                 song_holds_by_mode.get(mode) if song_holds_by_mode is not None else None
             )
+            mode_hold_ends = (
+                song_hold_ends_by_mode.get(mode)
+                if song_hold_ends_by_mode is not None
+                else None
+            )
             mode_slots = (
                 song_slots_by_mode.get(mode) if song_slots_by_mode is not None else None
             )
@@ -558,6 +623,11 @@ def evaluate_sweep_superbatch(
                 hp_i = (
                     mode_holds[chart_idx]
                     if mode_holds is not None and chart_idx < len(mode_holds)
+                    else None
+                )
+                he_i = (
+                    mode_hold_ends[chart_idx]
+                    if mode_hold_ends is not None and chart_idx < len(mode_hold_ends)
                     else None
                 )
                 sp_raw = (
@@ -586,6 +656,7 @@ def evaluate_sweep_superbatch(
                         flat_audio_paths.append(song.audio_path)
                         flat_preloaded.append(preloaded)
                         flat_holds.append(hp_i)
+                        flat_hold_ends.append(he_i)
                         flat_slots.append(sp_i)
                         flat_decoding.append(cand_ovr)
                         flat_cand_idx.append(c_idx)
@@ -601,6 +672,8 @@ def evaluate_sweep_superbatch(
     hold_kw: dict[str, Any] = {}
     if any(h is not None for h in flat_holds):
         hold_kw["s1_hold_start_probs"] = flat_holds
+    if any(he is not None for he in flat_hold_ends):
+        hold_kw["s1_hold_end_probs"] = flat_hold_ends
     if any(sp is not None for sp in flat_slots):
         hold_kw["s1_slot_probs"] = flat_slots
     decoded_pack = generator.decode_pack_arrows_for_onsets(

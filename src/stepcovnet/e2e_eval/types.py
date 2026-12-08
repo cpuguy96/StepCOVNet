@@ -138,6 +138,11 @@ class E2eDecodingConfig:
         selection_s1_hold_prior_jump_guard: Jump-protection mode for positive
             Stage-1 hold-start prior (``"none"``, ``"scale_non_jump"``,
             ``"gate_jump"``, or ``"preserve_jump_odds"``).
+        s1_hold_end_alpha: Active-hold-gated scaling weight for Stage-1
+            ``hold_end`` prior added to Stage-2 ``IS_HOLD_END_CLASS`` logits
+            (``0.0`` disables).
+        s1_hold_end_center: Centering probability threshold for the active-hold
+            Stage-1 ``hold_end`` prior (default ``0.68``).
         selection_s1_slot_prob_gate: Stage-1 ``slot_prob`` confidence floor
             below which ``s1_hold_start_probs`` is attenuated (``0.0`` disables).
         selection_s1_slot_prob_gate_width: Linear transition width below
@@ -200,6 +205,8 @@ class E2eDecodingConfig:
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER
     selection_s1_hold_prior_per_diff: bool = False
     selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER
     selection_s1_slot_prob_gate: float = 0.0
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH
     selection_rate_control_bands: str = "v4"

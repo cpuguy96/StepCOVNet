@@ -1186,6 +1186,8 @@ class NoteKindRateController:
 
 DEFAULT_S1_HOLD_PRIOR_ALPHA: float = 1.0
 DEFAULT_S1_HOLD_PRIOR_CENTER: float = 0.25
+DEFAULT_S1_HOLD_END_ALPHA: float = 0.0
+DEFAULT_S1_HOLD_END_CENTER: float = 0.68
 DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD: str = "none"
 VALID_S1_HOLD_PRIOR_JUMP_GUARDS: tuple[str, ...] = (
     "none",
@@ -1354,6 +1356,63 @@ def compute_s1_hold_prior_bias(
     return alpha_f * (p_eff - float(center))
 
 
+def validate_s1_hold_end_params(alpha: float, center: float) -> tuple[float, float]:
+    """Validate Stage-1 ``hold_end`` prior scaling ``alpha`` and ``center``."""
+    alpha_f = float(alpha)
+    if not math.isfinite(alpha_f) or alpha_f < 0.0:
+        raise ValueError(f"s1_hold_end_alpha must be finite and >= 0.0, got {alpha!r}")
+    center_f = float(center)
+    if not math.isfinite(center_f) or not (0.0 <= center_f <= 1.0):
+        raise ValueError(
+            f"s1_hold_end_center must be finite and in [0.0, 1.0], got {center!r}"
+        )
+    return alpha_f, center_f
+
+
+def compute_s1_hold_end_bias(
+    s1_hold_end_probs: np.ndarray | None,
+    t_idx: int,
+    *,
+    holding: np.ndarray | None,
+    alpha: float = DEFAULT_S1_HOLD_END_ALPHA,
+    center: float = DEFAULT_S1_HOLD_END_CENTER,
+    s1_slot_probs: np.ndarray | None = None,
+    slot_gate: float = 0.0,
+    slot_gate_width: float = DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+) -> float:
+    """Compute active-hold-gated Stage-2 ``hold_end`` logit bias from Stage-1 probs.
+
+    Returns ``0.0`` when ``alpha == 0.0``, ``s1_hold_end_probs`` is ``None`` or
+    out of bounds, or no panel is currently held (``not np.any(holding > 0)``).
+    """
+    alpha_f = float(alpha)
+    if (
+        s1_hold_end_probs is None
+        or not math.isfinite(alpha_f)
+        or alpha_f == 0.0
+        or holding is None
+        or not bool(np.any(np.asarray(holding) > 0.0))
+        or t_idx < 0
+        or t_idx >= int(s1_hold_end_probs.shape[0])
+    ):
+        return 0.0
+    p = float(s1_hold_end_probs[t_idx])
+    if not math.isfinite(p):
+        return 0.0
+    delta = min(max(p, 0.0), 1.0) - float(center)
+    if (
+        s1_slot_probs is not None
+        and float(slot_gate) > 0.0
+        and 0 <= t_idx < int(s1_slot_probs.shape[0])
+    ):
+        delta *= compute_s1_slot_confidence_gate(
+            float(s1_slot_probs[t_idx]),
+            slot_gate=slot_gate,
+            slot_gate_width=slot_gate_width,
+        )
+    return alpha_f * delta
+
+
 def apply_s1_hold_prior_with_jump_guard(
     logits: np.ndarray,
     delta: float,
@@ -1486,6 +1545,7 @@ def score_step_logits(
     s1_slot_penalty: float = 0.0,
     s1_hold_prior_bias: float = 0.0,
     s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_bias: float = 0.0,
 ) -> np.ndarray:
     """Apply repetition, hold, playability penalties, and validity mask to step logits."""
     guard = validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
@@ -1517,6 +1577,24 @@ def score_step_logits(
                 jump_guard=guard,
                 valid_mask=legal_mask if enforce_validity else None,
             )
+    he_bias = float(s1_hold_end_bias)
+    if (
+        he_bias != 0.0
+        and math.isfinite(he_bias)
+        and bool(np.any(np.asarray(holding) > 0.0))
+    ):
+        he_mask = (
+            legal_mask
+            if legal_mask is not None
+            else (
+                precomputed_legal_mask
+                if precomputed_legal_mask is not None
+                else hold_state.valid_action_mask(holding, is_last_step=is_last_step)
+            )
+        )
+        if bool(np.any(he_mask[constants.IS_HOLD_END_CLASS])):
+            logits_v = logits_v.copy()
+            logits_v[constants.IS_HOLD_END_CLASS] += he_bias
     if (
         s1_slot_prob is not None
         and float(s1_slot_gate) > 0.0
@@ -1606,6 +1684,7 @@ def finalize_step_choice(
     s1_slot_penalty: float = 0.0,
     s1_hold_prior_bias: float = 0.0,
     s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_bias: float = 0.0,
 ) -> int:
     """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
     logits_v = score_step_logits(
@@ -1632,6 +1711,7 @@ def finalize_step_choice(
         s1_slot_penalty=s1_slot_penalty,
         s1_hold_prior_bias=s1_hold_prior_bias,
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+        s1_hold_end_bias=s1_hold_end_bias,
     )
     return sample_from_logits(
         logits_v,
@@ -1743,15 +1823,19 @@ __all__ = [
     "DEFAULT_PAD_HOLD_TAP_CAPS",
     "DEFAULT_S1_HOLD_PRIOR_ALPHA",
     "DEFAULT_S1_HOLD_PRIOR_CENTER",
+    "DEFAULT_S1_HOLD_END_ALPHA",
+    "DEFAULT_S1_HOLD_END_CENTER",
     "DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD",
     "VALID_S1_HOLD_PRIOR_JUMP_GUARDS",
     "DEFAULT_S1_SLOT_PROB_GATE_WIDTH",
     "DEFAULT_S1_HOLD_PRIOR_BY_DIFFICULTY",
     "validate_s1_hold_prior_jump_guard",
+    "validate_s1_hold_end_params",
     "resolve_s1_hold_prior_params",
     "compute_s1_slot_confidence_gate",
     "calibrate_s1_hold_start_probs",
     "compute_s1_hold_prior_bias",
+    "compute_s1_hold_end_bias",
     "apply_s1_hold_prior_with_jump_guard",
     "DEFAULT_CROSSOVER_MIN_RAW_PROB",
     "DEFAULT_PAD_CROSSOVER_BANDS",

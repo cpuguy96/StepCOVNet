@@ -298,6 +298,9 @@ def decode_logits_constrained_hold_mbr(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_probs: np.ndarray | None = None,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     repetition_penalty_base: float = 1.0,
     hold_chain_penalty: float = 0.0,
     crossover_penalty: float = 0.0,
@@ -367,6 +370,7 @@ def decode_logits_constrained_hold_mbr(
         or crossover_penalty != 0.0
         or doublestep_penalty > 0.0
         or streak_penalty > 0.0
+        or (s1_hold_end_probs is not None and float(s1_hold_end_alpha) != 0.0)
     )
     base_lps = (
         None
@@ -409,6 +413,13 @@ def decode_logits_constrained_hold_mbr(
             center=s1_hold_prior_center,
         )
         h_arr = array_from_hold_bits(hb_i)
+        s1_he_bias = sampling.compute_s1_hold_end_bias(
+            s1_hold_end_probs,
+            step_idx,
+            holding=h_arr,
+            alpha=s1_hold_end_alpha,
+            center=s1_hold_end_center,
+        )
         lv = sampling.score_step_logits(
             arr[step_idx],
             generated=gen_hist,
@@ -417,6 +428,7 @@ def decode_logits_constrained_hold_mbr(
             hold_start_bias=float(hold_start_bias),
             s1_hold_prior_bias=s1_bias,
             s1_hold_prior_jump_guard=jump_guard,
+            s1_hold_end_bias=s1_he_bias,
             enforce_validity=False,
             repetition_penalty_base=repetition_penalty_base,
             beats=beats,

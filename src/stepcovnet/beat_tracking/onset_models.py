@@ -6,6 +6,7 @@ import collections.abc
 import contextlib
 import contextvars
 import dataclasses
+import json
 import pathlib
 from typing import Any
 
@@ -80,6 +81,102 @@ def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
         return False
     base = getattr(itgpt_model, "_orig_mod", itgpt_model)
     return getattr(base, "hold_event_head", None) is not None
+
+
+def _extract_hold_end_active_loss_weight(obj: Any, *, _depth: int = 0) -> float:
+    """Extract ``hold_event_end_active_loss_weight`` from a model or config object."""
+    if obj is None or _depth > 3:
+        return 0.0
+    if isinstance(obj, collections.abc.Mapping):
+        raw = obj.get("hold_event_end_active_loss_weight")
+        if isinstance(raw, (int, float, np.number)) and not isinstance(raw, bool):
+            val = float(raw)
+            return val if np.isfinite(val) and val > 0.0 else 0.0
+        for nested_key in ("run", "run_config", "config", "experiment"):
+            if nested_key in obj:
+                nested = _extract_hold_end_active_loss_weight(
+                    obj[nested_key], _depth=_depth + 1
+                )
+                if nested > 0.0:
+                    return nested
+        return 0.0
+    raw_attr = getattr(obj, "hold_event_end_active_loss_weight", None)
+    if isinstance(raw_attr, (int, float, np.number)) and not isinstance(raw_attr, bool):
+        val = float(raw_attr)
+        if np.isfinite(val) and val > 0.0:
+            return val
+    for nested_attr in ("run", "run_config", "config", "experiment", "model_config"):
+        sub = getattr(obj, nested_attr, None)
+        if sub is not None and not callable(sub):
+            nested = _extract_hold_end_active_loss_weight(sub, _depth=_depth + 1)
+            if nested > 0.0:
+                return nested
+    return 0.0
+
+
+def resolve_member_hold_end_active_loss_weight(model: Any) -> float:
+    """Return configured ``hold_event_end_active_loss_weight`` for a Stage-1 model."""
+    val = _extract_hold_end_active_loss_weight(model)
+    if val > 0.0:
+        return val
+    base = getattr(model, "_orig_mod", model)
+    if base is not model:
+        return _extract_hold_end_active_loss_weight(base)
+    return 0.0
+
+
+def onset_model_supports_hold_end_probs(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an active member) has calibrated ``hold_end``."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        weights = (
+            itgpt_model.hold_weights
+            if itgpt_model.hold_weights is not None
+            and len(itgpt_model.hold_weights) == len(itgpt_model.models)
+            else itgpt_model.weights
+        )
+        return any(
+            float(w) > 0.0 and onset_model_supports_hold_end_probs(m)
+            for m, w in zip(itgpt_model.models, weights, strict=True)
+        )
+    return (
+        onset_model_supports_hold_probs(itgpt_model)
+        and resolve_member_hold_end_active_loss_weight(itgpt_model) > 0.0
+    )
+
+
+def _resolve_checkpoint_hold_end_active_loss_weight(
+    checkpoint_path: str | pathlib.Path,
+) -> float:
+    """Read ``hold_event_end_active_loss_weight`` from sibling or repo Stage-1 JSON config."""
+    ckpt_p = pathlib.Path(checkpoint_path)
+    parent = ckpt_p.parent
+    run_name = parent.name
+    candidates: list[pathlib.Path] = [
+        parent / "config.json",
+        parent / "experiment.json",
+    ]
+    if run_name:
+        candidates.append(parent / f"{run_name}.json")
+        candidates.append(
+            pathlib.Path(__file__).resolve().parents[3]
+            / "configs"
+            / "ddc"
+            / f"{run_name}.json"
+        )
+        candidates.append(pathlib.Path("configs") / "ddc" / f"{run_name}.json")
+    seen: set[pathlib.Path] = set()
+    for cfg_path in candidates:
+        if cfg_path in seen or not cfg_path.is_file():
+            continue
+        seen.add(cfg_path)
+        try:
+            payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            continue
+        val = _extract_hold_end_active_loss_weight(payload)
+        if val > 0.0:
+            return val
+    return 0.0
 
 
 def onset_model_supports_subslot_offset(itgpt_model: Any) -> bool:
@@ -215,7 +312,13 @@ def load_onset_model_auto(
             "Expected an ITGPT placement checkpoint, got unsupported checkpoint: "
             f"{checkpoint_path}"
         )
-    return itgpt_trainers.load_placement_model(str(checkpoint_path), device=target)
+    model = itgpt_trainers.load_placement_model(str(checkpoint_path), device=target)
+    if model is not None and resolve_member_hold_end_active_loss_weight(model) <= 0.0:
+        he_weight = _resolve_checkpoint_hold_end_active_loss_weight(checkpoint_path)
+        if he_weight > 0.0:
+            with contextlib.suppress(AttributeError, TypeError):
+                model.hold_event_end_active_loss_weight = he_weight
+    return model
 
 
 def load_onset_models_auto(
@@ -941,7 +1044,9 @@ __all__ = [
     "is_itgpt_checkpoint",
     "OnsetEnsembleModelWrapper",
     "onset_model_supports_hold_probs",
+    "onset_model_supports_hold_end_probs",
     "onset_model_supports_subslot_offset",
+    "resolve_member_hold_end_active_loss_weight",
     "validate_subslot_offset_scale",
     "normalize_onset_weights",
     "normalize_onset_hold_weights",

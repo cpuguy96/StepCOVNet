@@ -87,6 +87,8 @@ def resolve_single_lookahead_choice(
     s1_hold_prior_center: float,
     note_kind_temperature: float,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
 ) -> int | None:
     """Evaluate single-chart ``H``-step ``K``-beam lookahead at step ``t``.
 
@@ -120,6 +122,8 @@ def resolve_single_lookahead_choice(
         s1_hold_prior_center=s1_hold_prior_center,
         note_kind_temperature=note_kind_temperature,
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+        s1_hold_end_alpha=s1_hold_end_alpha,
+        s1_hold_end_center=s1_hold_end_center,
     )
     hb_0 = hold_lookahead_core.hold_bits_from_array(holding)
     cand_0 = hold_lookahead_core.select_lookahead_candidates(
@@ -255,6 +259,8 @@ def resolve_single_lookahead_choice(
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=note_kind_temperature,
                     s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+                    s1_hold_end_alpha=s1_hold_end_alpha,
+                    s1_hold_end_center=s1_hold_end_center,
                 )
                 c_tau = hold_lookahead_core.select_lookahead_candidates(
                     lp_tau,

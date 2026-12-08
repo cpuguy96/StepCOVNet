@@ -267,6 +267,8 @@ def commit_freerun_step_choices(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     note_kind_temperature: float = 1.0,
     prev_hist: np.ndarray | None = None,
     prev_tokens: np.ndarray | None = None,
@@ -329,6 +331,13 @@ def commit_freerun_step_choices(
                 center=s1_hold_prior_center,
             ),
             s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+            s1_hold_end_bias=sampling.compute_s1_hold_end_bias(
+                getattr(st.chart, "s1_hold_end_probs", None),
+                t_idx,
+                holding=st.holding,
+                alpha=s1_hold_end_alpha,
+                center=s1_hold_end_center,
+            ),
         )
         advance_freerun_state(st, code, t_idx)
         if prev_hist is not None:

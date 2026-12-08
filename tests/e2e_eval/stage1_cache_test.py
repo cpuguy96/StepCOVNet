@@ -411,6 +411,38 @@ class Stage1CacheTest(unittest.TestCase):
             np.testing.assert_allclose(got_408, onsets_408)
             np.testing.assert_allclose(got_353_after, onsets_353)
 
+            # hold_end_probs saves/loads independently without breaking onset/hold caches.
+            he_353 = np.array([0.81, 0.42, 0.90], dtype=np.float32)
+            cache.save_hold_end_probs(
+                he_353,
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_353,
+            )
+            got_he = cache.load_hold_end_probs(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_353,
+            )
+            assert got_he is not None
+            np.testing.assert_allclose(got_he, he_353, atol=1e-6)
+            self.assertIsNone(
+                cache.load_hold_end_probs(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                    beat_times=beats_408,
+                )
+            )
+
             # Explicit beat_grid_digest also isolates entries.
             self.assertIsNone(
                 cache.load_onsets(

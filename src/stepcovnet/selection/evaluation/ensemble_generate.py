@@ -47,6 +47,8 @@ def generate_charts_ensemble_autoregressive_batched(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seeds: Sequence[int] | None = None,
@@ -152,6 +154,9 @@ def generate_charts_ensemble_autoregressive_batched(
     cd_default = sampling.validate_crossover_deadband(crossover_deadband)
     jump_guard_default = sampling.validate_s1_hold_prior_jump_guard(
         s1_hold_prior_jump_guard
+    )
+    he_alpha_default, he_center_default = sampling.validate_s1_hold_end_params(
+        s1_hold_end_alpha, s1_hold_end_center
     )
     s1_rc_default = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate_default = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
@@ -263,6 +268,16 @@ def generate_charts_ensemble_autoregressive_batched(
                         str(rd.get("s1_hold_prior_jump_guard", jump_guard_default))
                         if rd is not None
                         else jump_guard_default
+                    ),
+                    s1_hold_end_alpha=(
+                        float(rd.get("s1_hold_end_alpha", he_alpha_default))
+                        if rd is not None
+                        else he_alpha_default
+                    ),
+                    s1_hold_end_center=(
+                        float(rd.get("s1_hold_end_center", he_center_default))
+                        if rd is not None
+                        else he_center_default
                     ),
                     s1_hold_rate_control=(
                         float(rd.get("s1_hold_rate_control", s1_rc_default))
@@ -539,6 +554,8 @@ def generate_charts_ensemble_autoregressive_batched(
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=note_kind_temperature,
                     s1_hold_prior_jump_guard=jump_guard_default,
+                    s1_hold_end_alpha=he_alpha_default,
+                    s1_hold_end_center=he_center_default,
                     row_decoding=row_decoding,
                 )
                 if any_lookahead_active
@@ -574,6 +591,8 @@ def generate_charts_ensemble_autoregressive_batched(
                 s1_hold_prior_alpha=s1_hold_prior_alpha,
                 s1_hold_prior_center=s1_hold_prior_center,
                 s1_hold_prior_jump_guard=jump_guard_default,
+                s1_hold_end_alpha=he_alpha_default,
+                s1_hold_end_center=he_center_default,
                 note_kind_temperature=note_kind_temperature,
                 row_decoding=row_decoding,
                 forced_choices=forced_choices,
@@ -618,6 +637,8 @@ def generate_chart_ensemble_autoregressive(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
@@ -704,6 +725,9 @@ def generate_chart_ensemble_autoregressive(
         )
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
     jump_guard = sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
+    he_alpha_val, he_center_val = sampling.validate_s1_hold_end_params(
+        s1_hold_end_alpha, s1_hold_end_center
+    )
     s1_rc_val = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate_val = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     if compile_step and cache_mode == "auto":
@@ -727,6 +751,8 @@ def generate_chart_ensemble_autoregressive(
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
             s1_hold_prior_jump_guard=jump_guard,
+            s1_hold_end_alpha=he_alpha_val,
+            s1_hold_end_center=he_center_val,
             s1_hold_rate_control=s1_rc_val,
             s1_hold_rc_gate=s1_rc_gate_val,
             seeds=[seed],
@@ -850,6 +876,8 @@ def generate_chart_ensemble_autoregressive(
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=note_kind_temperature,
                     s1_hold_prior_jump_guard=jump_guard,
+                    s1_hold_end_alpha=he_alpha_val,
+                    s1_hold_end_center=he_center_val,
                 )
                 if lookahead_active
                 else None
@@ -907,6 +935,13 @@ def generate_chart_ensemble_autoregressive(
                         center=s1_hold_prior_center,
                     ),
                     s1_hold_prior_jump_guard=jump_guard,
+                    s1_hold_end_bias=sampling.compute_s1_hold_end_bias(
+                        getattr(ref_chart, "s1_hold_end_probs", None),
+                        t,
+                        holding=holding,
+                        alpha=he_alpha_val,
+                        center=he_center_val,
+                    ),
                 )
             generated.append(code)
             holding = hold_state.update_hold_state(holding, code)
