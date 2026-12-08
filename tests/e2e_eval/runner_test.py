@@ -4,9 +4,10 @@ import unittest
 from unittest import mock
 
 import numpy as np
+import torch
 
-from stepcovnet import beat_tracking, generator, ssl_features
-from stepcovnet.e2e_eval import runner, types
+from stepcovnet import beat_tracking, generator, runtime, ssl_features
+from stepcovnet.e2e_eval import runner, stage1_cache, stage_helpers, types
 
 
 class RunnerTest(unittest.TestCase):
@@ -226,3 +227,173 @@ class RunnerTest(unittest.TestCase):
                 run_name="long_unit",
             )
         self.assertTrue(bool(decode_mock.call_args.kwargs["compile_step_inductor"]))
+
+    def test_runner_forwards_s1_quiet_args_to_stage1_cache(self) -> None:
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=5,
+            target_density=0.5,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None,
+            sel_ens=None,
+            song_audio=None,
+            song_audio_map=None,
+        )
+        decoded = [
+            (np.array([0.5, 1.0], dtype=np.float64), np.array([1, 4], dtype=np.int64))
+        ]
+        cfg = types.E2eDecodingConfig(
+            s1_quiet_rel_db=-18.0,
+            s1_quiet_window_sec=0.35,
+        )
+        seen_fingerprints: list[str] = []
+        orig_cls = stage1_cache.E2eStage1Cache
+
+        def _capture_cache(*args, **kwargs):
+            inst = orig_cls(*args, **kwargs)
+            seen_fingerprints.append(inst.onset_fingerprint)
+            return inst
+
+        with (
+            mock.patch.object(
+                stage1_cache, "E2eStage1Cache", side_effect=_capture_cache
+            ),
+            mock.patch.object(
+                generator, "preload_selection_audio_for_song", return_value=preloaded
+            ),
+            mock.patch.object(
+                generator, "decode_pack_arrows_for_onsets", return_value=decoded
+            ),
+        ):
+            runner.evaluate_e2e_pipeline(
+                [song],
+                onset_model=object(),
+                arrow_model=object(),
+                decoding=cfg,
+                modes=(types.MODE_ORACLE_ONSETS,),
+                onset_fingerprint="base_fp",
+            )
+            runner.evaluate_e2e_decoding_sweep(
+                [song],
+                onset_model=object(),
+                arrow_model=object(),
+                decoding_configs=[cfg],
+                modes=(types.MODE_ORACLE_ONSETS,),
+                onset_fingerprint="base_fp",
+            )
+
+        expected_fp = stage1_cache.extend_onset_fingerprint(
+            "base_fp",
+            s1_quiet_rel_db=-18.0,
+            s1_quiet_window_sec=0.35,
+        )
+        self.assertEqual(seen_fingerprints, [expected_fp, expected_fp])
+        self.assertNotEqual(expected_fp, "base_fp")
+
+    def test_runner_finally_releases_ssl_before_restoring_arrow_on_phase1_error(
+        self,
+    ) -> None:
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=5,
+            target_density=0.5,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        cuda_dev = torch.device("cuda", 0)
+        arrow_sentinel = object()
+
+        for fn_name in ("evaluate_e2e_pipeline", "evaluate_e2e_decoding_sweep"):
+            events: list[str] = []
+
+            def _fake_set_arrow(model, target, events_log=events):
+                assert model is arrow_sentinel
+                if target == "cpu":
+                    events_log.append("offload_arrow")
+                    return True
+                events_log.append(f"restore_arrow:{target}")
+                return True
+
+            def _fake_release_ssl(*, intentional=True, events_log=events):
+                events_log.append(f"release_ssl:{intentional}")
+                return 1
+
+            with (
+                mock.patch.object(runtime, "resolve_device", return_value=cuda_dev),
+                mock.patch.object(
+                    stage_helpers, "set_arrow_model_device", side_effect=_fake_set_arrow
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_phase1_for_songs",
+                    side_effect=RuntimeError("phase1 boom"),
+                ),
+                mock.patch.object(
+                    ssl_features,
+                    "release_cached_ssl_models",
+                    side_effect=_fake_release_ssl,
+                ),
+                mock.patch("stepcovnet.e2e_eval.watchdog.release_cuda_stage_cache"),
+                self.assertRaisesRegex(RuntimeError, "phase1 boom"),
+            ):
+                if fn_name == "evaluate_e2e_pipeline":
+                    runner.evaluate_e2e_pipeline(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+                else:
+                    runner.evaluate_e2e_decoding_sweep(
+                        [song],
+                        onset_model=object(),
+                        arrow_model=arrow_sentinel,
+                        decoding_configs=[types.E2eDecodingConfig()],
+                        modes=(types.MODE_E2E,),
+                        device="cuda",
+                    )
+            self.assertEqual(
+                events,
+                ["offload_arrow", "release_ssl:True", f"restore_arrow:{cuda_dev}"],
+                msg=fn_name,
+            )

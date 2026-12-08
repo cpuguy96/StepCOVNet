@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import collections
 import collections.abc
+import concurrent.futures
 import contextlib
+import pathlib
 import time
 from typing import Any
 
@@ -12,7 +14,7 @@ import numpy as np
 import torch
 
 from stepcovnet import beat_this_model, beat_tracking, runtime
-from stepcovnet.beat_tracking import onset_models
+from stepcovnet.beat_tracking import onset_envelope, onset_models
 from stepcovnet.e2e_eval import stage1_cache, types
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
 
@@ -556,66 +558,110 @@ def resolve_phase1_for_songs(
     """Resolve BeatGrid + Stage-1 onsets for all songs before entering Stage-2."""
     phase1_items: list[types.Phase2Item] = []
     n_total = len(song_groups)
-    for song_idx, song in enumerate(song_groups, start=1):
-        grids_by_mode: dict[str, beat_tracking.BeatGrid] = {}
-        onsets_by_mode: dict[str, list[np.ndarray]] = {}
-        holds_by_mode: dict[str, list[np.ndarray | None]] = {}
-        song_bt = 0.0
-        song_s1 = 0.0
-        misses_before = int(cache.cache_misses)
-        with onset_models.song_phase1_cache_scope():
-            for mode in modes:
-                t_bt = time.monotonic()
-                grid = resolve_grid_for_mode(
-                    song,
-                    mode=mode,
-                    decoding=decoding,
-                    cache=cache,
-                    device=device,
-                )
-                dt_bt = time.monotonic() - t_bt
-                grids_by_mode[mode] = grid
-                song_bt += dt_bt
+    use_prefetch = n_total > 1 and any(m != types.MODE_ORACLE_ONSETS for m in modes)
+    prefetch_executor: concurrent.futures.ThreadPoolExecutor | None = (
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="phase1-audio-prefetch",
+        )
+        if use_prefetch
+        else None
+    )
+    pending_prefetch: (
+        tuple[
+            str,
+            concurrent.futures.Future[tuple[np.ndarray, np.ndarray, float] | None],
+        ]
+        | None
+    ) = None
+    prev_had_miss = True
+    try:
+        for song_idx, song in enumerate(song_groups, start=1):
+            prefetched_rms: tuple[np.ndarray, np.ndarray, float] | None = None
+            if pending_prefetch is not None:
+                pf_path, pf_fut = pending_prefetch
+                pending_prefetch = None
+                if pf_path == str(song.audio_path):
+                    with contextlib.suppress(Exception):
+                        prefetched_rms = pf_fut.result()
+            if prefetch_executor is not None and prev_had_miss and song_idx < n_total:
+                next_audio = song_groups[song_idx].audio_path
+                if next_audio and pathlib.Path(next_audio).is_file():
+                    pending_prefetch = (
+                        str(next_audio),
+                        prefetch_executor.submit(
+                            onset_envelope.load_audio_rms_envelope, next_audio
+                        ),
+                    )
+            grids_by_mode: dict[str, beat_tracking.BeatGrid] = {}
+            onsets_by_mode: dict[str, list[np.ndarray]] = {}
+            holds_by_mode: dict[str, list[np.ndarray | None]] = {}
+            song_bt = 0.0
+            song_s1 = 0.0
+            misses_before = int(cache.cache_misses)
+            with onset_models.song_phase1_cache_scope():
+                if prefetched_rms is not None:
+                    phase1_cache = onset_models.get_active_phase1_audio_cache()
+                    if phase1_cache is not None:
+                        phase1_cache["rms_env"][str(song.audio_path)] = prefetched_rms
+                for mode in modes:
+                    t_bt = time.monotonic()
+                    grid = resolve_grid_for_mode(
+                        song,
+                        mode=mode,
+                        decoding=decoding,
+                        cache=cache,
+                        device=device,
+                    )
+                    dt_bt = time.monotonic() - t_bt
+                    grids_by_mode[mode] = grid
+                    song_bt += dt_bt
 
-                t_s1 = time.monotonic()
-                mode_holds: list[np.ndarray | None] | None = (
-                    [] if out_hold_probs_by_song is not None else None
-                )
-                onset_kw: dict[str, Any] = {}
-                if mode_holds is not None:
-                    onset_kw["out_hold_probs"] = mode_holds
-                onsets_by_mode[mode] = resolve_song_onsets_for_mode(
-                    song,
-                    mode=mode,
-                    grid=grid,
-                    onset_model=onset_model,
-                    decoding=decoding,
-                    cache=cache,
+                    t_s1 = time.monotonic()
+                    mode_holds: list[np.ndarray | None] | None = (
+                        [] if out_hold_probs_by_song is not None else None
+                    )
+                    onset_kw: dict[str, Any] = {}
+                    if mode_holds is not None:
+                        onset_kw["out_hold_probs"] = mode_holds
+                    onsets_by_mode[mode] = resolve_song_onsets_for_mode(
+                        song,
+                        mode=mode,
+                        grid=grid,
+                        onset_model=onset_model,
+                        decoding=decoding,
+                        cache=cache,
+                        device=device,
+                        **onset_kw,
+                    )
+                    if mode_holds is not None:
+                        holds_by_mode[mode] = mode_holds
+                    dt_s1 = time.monotonic() - t_s1
+                    song_s1 += dt_s1
+                    for target_timings in timings_targets:
+                        target_timings["beat_track_s"] += dt_bt
+                        target_timings["stage1_s"] += dt_s1
+                        target_timings[f"mode_elapsed:{mode}"] += dt_bt + dt_s1
+            prev_had_miss = int(cache.cache_misses) > misses_before
+            if watchdog is not None:
+                watchdog.record_phase1(
+                    song_idx,
+                    n_total,
+                    song.song_key,
+                    beat_s=song_bt,
+                    s1_s=song_s1,
+                    cache_hit=(not prev_had_miss),
                     device=device,
-                    **onset_kw,
+                    progress=progress,
                 )
-                if mode_holds is not None:
-                    holds_by_mode[mode] = mode_holds
-                dt_s1 = time.monotonic() - t_s1
-                song_s1 += dt_s1
-                for target_timings in timings_targets:
-                    target_timings["beat_track_s"] += dt_bt
-                    target_timings["stage1_s"] += dt_s1
-                    target_timings[f"mode_elapsed:{mode}"] += dt_bt + dt_s1
-        if watchdog is not None:
-            watchdog.record_phase1(
-                song_idx,
-                n_total,
-                song.song_key,
-                beat_s=song_bt,
-                s1_s=song_s1,
-                cache_hit=(int(cache.cache_misses) == misses_before),
-                device=device,
-                progress=progress,
-            )
-        if out_hold_probs_by_song is not None:
-            out_hold_probs_by_song[song.song_key] = holds_by_mode
-        phase1_items.append((song, grids_by_mode, onsets_by_mode))
+            if out_hold_probs_by_song is not None:
+                out_hold_probs_by_song[song.song_key] = holds_by_mode
+            phase1_items.append((song, grids_by_mode, onsets_by_mode))
+    finally:
+        if pending_prefetch is not None:
+            pending_prefetch[1].cancel()
+        if prefetch_executor is not None:
+            prefetch_executor.shutdown(wait=True, cancel_futures=True)
     return phase1_items
 
 
