@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **125** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **126** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-17](2026-12-06/JRN-20261206-17.md) | 2026-12-06 22:05:27 | mistake | Codify Turn-1 vs. On-Demand swarm startup schedule including immediate perf agents |
 | [JRN-20261206-16](2026-12-06/JRN-20261206-16.md) | 2026-12-06 21:47:24 | convention | Enforce proactive `perf-watch` and `coder-perf` performance agents in swarm setup and tiering |
 | [JRN-20261206-15](2026-12-06/JRN-20261206-15.md) | 2026-12-06 21:41:06 | convention | Pin Orchestrator coordinator to top model and assign role-based Hydrogen worker effort tiers |
 | [JRN-20261206-14](2026-12-06/JRN-20261206-14.md) | 2026-12-06 15:43:50 | mistake | Parallelize directory and multi-file targeted pytest runs via xdist |
