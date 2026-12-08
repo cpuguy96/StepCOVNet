@@ -276,16 +276,20 @@ def infer_model_backbone(
     checkpoint_path: str | pathlib.Path,
     experiment_config: Any = None,
 ) -> str:
-    """Infer canonical audio backbone tag (``"mert"``, ``"muq"``, etc.) from metadata.
+    """Infer canonical audio backbone tag (``"mert"``, ``"muq"``, ``"dual_ssl"``, etc.) from metadata.
 
     Args:
         checkpoint_path: Path to the Stage-2 model checkpoint.
         experiment_config: Optional loaded ``SelectionExperimentConfig`` object.
 
     Returns:
-        Lowercase backbone string such as ``"muq"``, ``"mert"``, or ``"unknown"``.
+        Lowercase backbone string such as ``"dual_ssl"``, ``"muq"``, ``"mert"``,
+        or ``"unknown"``.
     """
     ds = getattr(experiment_config, "dataset", None)
+    sec_suffix = str(getattr(ds, "secondary_mert_file_suffix", "") or "").strip()
+    if sec_suffix:
+        return "dual_ssl"
     suffix = str(getattr(ds, "mert_file_suffix", "") or "").lower()
     if "muq" in suffix:
         return "muq"

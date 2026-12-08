@@ -63,6 +63,7 @@ def _validate_soup_compatibility(
         "aux_dim",
         "audio_feature_type",
         "mert_file_suffix",
+        "secondary_mert_file_suffix",
         "audio_radius",
         "motif_version",
         "motif_top_k",

@@ -393,6 +393,13 @@ class BatchedTeacherLogitsTest(unittest.TestCase):
                 teacher_cache.dataset_cache_key(exp_a.dataset, "val"),
                 teacher_cache.dataset_cache_key(exp_b.dataset, "val"),
             )
+            ds_dual = dataclasses.replace(
+                exp_a.dataset, secondary_mert_file_suffix=".muq.npy"
+            )
+            self.assertNotEqual(
+                teacher_cache.dataset_cache_key(exp_a.dataset, "val"),
+                teacher_cache.dataset_cache_key(ds_dual, "val"),
+            )
 
             ckpt_a = root / "teacher_420.pt"
             ckpt_b = root / "teacher_160.pt"

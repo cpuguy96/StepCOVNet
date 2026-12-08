@@ -51,6 +51,9 @@ class SelectionDatasetConfig(_serde.DataclassConfigMixin):
         audio_feature_type: Step audio source (``none``, ``mel``, ``mert``).
         mert_features_dir: Optional directory for cached ``.mert.npy`` files.
         mert_file_suffix: Filename suffix for MERT caches (default ``.mert.npy``).
+        secondary_mert_file_suffix: Optional second SSL cache suffix (e.g.
+            ``.muq.npy``) concatenated along the feature axis when
+            ``audio_feature_type == "mert"``.
         audio_radius: Past/future frames around each placed step
             (``2*radius + 1`` frames; ``10`` for ITGPT 21-frame, ``7`` for DDCL).
         context_len: Step sequence window length (``64`` DDC/DDCL, ``500`` ITGPT).
@@ -123,6 +126,7 @@ class SelectionDatasetConfig(_serde.DataclassConfigMixin):
     audio_feature_type: str = constants.AUDIO_TYPE_NONE
     mert_features_dir: str = ""
     mert_file_suffix: str = ".mert.npy"
+    secondary_mert_file_suffix: str = ""
     audio_radius: int = constants.ITGPT_AUDIO_RADIUS
     context_len: int = constants.DDC_CONTEXT_LEN
     mirror_augment: bool = True
@@ -166,6 +170,19 @@ class SelectionDatasetConfig(_serde.DataclassConfigMixin):
         _serde.require_choice(
             "audio_feature_type", self.audio_feature_type, constants.VALID_AUDIO_TYPES
         )
+        self.secondary_mert_file_suffix = (
+            str(self.secondary_mert_file_suffix).strip()
+            if self.secondary_mert_file_suffix is not None
+            else ""
+        )
+        if (
+            self.secondary_mert_file_suffix
+            and self.audio_feature_type != constants.AUDIO_TYPE_MERT
+        ):
+            raise ValueError(
+                "secondary_mert_file_suffix requires audio_feature_type == 'mert', "
+                f"got {self.audio_feature_type!r}"
+            )
         coerce_and_check_bounds(
             self,
             int,

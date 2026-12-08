@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 
 from stepcovnet.selection import (
+    config,
     constants,
     datasets,
     hold_state,
@@ -88,6 +89,37 @@ class MetaStackerFeaturesTest(unittest.TestCase):
         self.assertEqual(
             meta_stacker_features.infer_model_backbone("experiments/foo_mert/best.pt"),
             "mert",
+        )
+        single_mert_exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type="mert",
+                mert_file_suffix=".mert_l2_6_10_16.npy",
+            ),
+            model=config.SelectionModelConfig(),
+            run=config.SelectionRunConfig(),
+        )
+        dual_ssl_exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type="mert",
+                mert_file_suffix=".mert_l2_6_10_16.npy",
+                secondary_mert_file_suffix=".muq.npy",
+            ),
+            model=config.SelectionModelConfig(),
+            run=config.SelectionRunConfig(),
+        )
+        self.assertEqual(
+            meta_stacker_features.infer_model_backbone(
+                "experiments/foo_mert/best.pt", single_mert_exp
+            ),
+            "mert",
+        )
+        self.assertEqual(
+            meta_stacker_features.infer_model_backbone(
+                "experiments/foo_mert/best.pt", dual_ssl_exp
+            ),
+            "dual_ssl",
         )
 
     def test_crossed_row_and_step_vs_chart_features_small(self) -> None:

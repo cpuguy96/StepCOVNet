@@ -509,6 +509,69 @@ class SelectionDatasetsLoaderTest(unittest.TestCase):
             self.assertEqual(len(tr_charts), 1)
             self.assertIsNone(tr_charts[0].load_song_audio())
 
+    def test_dual_ssl_concat_alignment_and_legacy_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "final_data"
+            root.mkdir()
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=6
+            )
+            tr_mert = root / "pack" / "song_train" / "song_train.mert.npy"
+            val_mert = root / "pack" / "song_val" / "song_val.mert.npy"
+
+            p_tr = np.arange(102 * 6, dtype=np.float32).reshape(102, 6) * 0.01
+            s_tr = (np.arange(99 * 4, dtype=np.float32).reshape(99, 4) + 1000.0) * 0.01
+            np.save(tr_mert, p_tr)
+            np.save(root / "pack" / "song_train" / "song_train.muq.npy", s_tr)
+
+            # Frame mismatch > 4 on val song (100 vs 105) must raise ValueError.
+            p_val = np.ones((100, 6), dtype=np.float32)
+            s_val_bad = np.ones((105, 4), dtype=np.float32)
+            np.save(val_mert, p_val)
+            np.save(root / "pack" / "song_val" / "song_val.muq.npy", s_val_bad)
+
+            # Legacy parity: empty secondary suffix loads primary only and ignores mismatch.
+            legacy_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_cache_dtype="float16",
+                secondary_mert_file_suffix="",
+            )
+            leg_tr = loader.load_selection_split(legacy_cfg, split="train")[
+                0
+            ].load_song_audio()
+            leg_val = loader.load_selection_split(legacy_cfg, split="val")[
+                0
+            ].load_song_audio()
+            assert leg_tr is not None and leg_val is not None
+            self.assertEqual(leg_tr.shape, (102, 6))
+            self.assertEqual(leg_val.shape, (100, 6))
+
+            # Dual-SSL concat slices min(F1, F2)=99 along axis=-1 in cache_dtype.
+            dual_cfg = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                mert_file_suffix=".mert.npy",
+                secondary_mert_file_suffix=".muq.npy",
+                audio_cache_dtype="float16",
+            )
+            dual_tr = loader.load_selection_split(dual_cfg, split="train")[
+                0
+            ].load_song_audio()
+            assert dual_tr is not None
+            self.assertEqual(dual_tr.shape, (99, 10))
+            self.assertEqual(dual_tr.dtype, np.float16)
+            expected = np.concatenate(
+                [p_tr[:99].astype(np.float16), s_tr[:99].astype(np.float16)], axis=-1
+            )
+            np.testing.assert_array_equal(dual_tr, expected)
+
+            dual_val_chart = loader.load_selection_split(dual_cfg, split="val")[0]
+            with self.assertRaises(ValueError):
+                dual_val_chart.load_song_audio()
+
 
 if __name__ == "__main__":
     unittest.main()

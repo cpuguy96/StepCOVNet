@@ -734,6 +734,73 @@ class GeneratorEndToEndTest(unittest.TestCase):
                 np.testing.assert_allclose(chunked[idx][0], ref_t)
                 np.testing.assert_array_equal(chunked[idx][1], ref_c)
 
+    def test_preload_dual_ssl_selection_audio_concat_and_cache_key(self):
+        single_exp = sel_config.SelectionExperimentConfig(
+            dataset=sel_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="mert",
+                mert_file_suffix=".mert_l2_6_10_16.npy",
+            ),
+            model=sel_config.SelectionModelConfig(
+                model_type=sel_constants.MODEL_TYPE_DDC,
+                lstm_units=8,
+                lstm_layers=1,
+                use_ddc_step_mert=True,
+                mert_dim=4,
+            ),
+            run=sel_config.SelectionRunConfig(),
+        )
+        dual_exp = sel_config.SelectionExperimentConfig(
+            dataset=sel_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="mert",
+                mert_file_suffix=".mert_l2_6_10_16.npy",
+                secondary_mert_file_suffix=".muq.npy",
+            ),
+            model=sel_config.SelectionModelConfig(
+                model_type=sel_constants.MODEL_TYPE_DDC,
+                lstm_units=8,
+                lstm_layers=1,
+                use_ddc_step_mert=True,
+                mert_dim=7,
+            ),
+            run=sel_config.SelectionRunConfig(),
+        )
+        ens = generator.SelectionEnsembleArrowModelWrapper(
+            members=(
+                generator.SelectionArrowModelWrapper(
+                    model=sel_models.build_selection_model(single_exp).eval(),
+                    experiment=single_exp,
+                ),
+                generator.SelectionArrowModelWrapper(
+                    model=sel_models.build_selection_model(dual_exp).eval(),
+                    experiment=dual_exp,
+                ),
+            ),
+            weights=(0.5, 0.5),
+            blend_mode="probs",
+        )
+        p_arr = np.full((31, 4), 1.5, dtype=np.float32)
+        s_arr = np.full((28, 3), 2.5, dtype=np.float32)
+        with mock.patch.object(
+            beat_tracking,
+            "load_or_extract_mert_for_audio",
+            side_effect=lambda *_a, mert_cache_suffix, **_kw: (
+                p_arr if mert_cache_suffix == ".mert_l2_6_10_16.npy" else s_arr
+            ),
+        ):
+            preloaded = generator.preload_selection_audio_for_song("song.ogg", ens)
+        assert preloaded.song_audio_map is not None
+        self.assertIn(("mert", ".mert_l2_6_10_16.npy"), preloaded.song_audio_map)
+        self.assertIn(
+            ("mert", ".mert_l2_6_10_16.npy+.muq.npy"), preloaded.song_audio_map
+        )
+        dual_audio = preloaded.song_audio_map[("mert", ".mert_l2_6_10_16.npy+.muq.npy")]
+        assert dual_audio is not None
+        self.assertEqual(dual_audio.shape, (28, 7))
+        np.testing.assert_allclose(dual_audio[:, :4], 1.5)
+        np.testing.assert_allclose(dual_audio[:, 4:], 2.5)
+
 
 if __name__ == "__main__":
     unittest.main()

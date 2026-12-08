@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import pathlib
 import tempfile
@@ -261,6 +262,22 @@ class SoupSelectionCheckpointsTest(unittest.TestCase):
                 atol=1e-6,
                 rtol=1e-6,
             )
+
+            # 5. Mismatch rejection when secondary_mert_file_suffix differs.
+            dual_ckpt = root / "dual_ssl.pt"
+            dual_exp = config.SelectionExperimentConfig(
+                dataset=dataclasses.replace(
+                    ds_cfg, secondary_mert_file_suffix=".muq.npy"
+                ),
+                model=mc_cfg,
+                run=config.SelectionRunConfig(),
+            )
+            models.save_selection_checkpoint(m0, dual_exp, dual_ckpt)
+            with self.assertRaisesRegex(ValueError, "secondary_mert_file_suffix"):
+                soup_selection_checkpoints.soup_selection_checkpoints(
+                    [ckpts[0], dual_ckpt],
+                    root / "bad_dual_soup.pt",
+                )
 
 
 if __name__ == "__main__":

@@ -36,6 +36,21 @@ class CommonTest(unittest.TestCase):
     def test_probs_temperature_and_scoring(self) -> None:
         ds_cfg = config.SelectionDatasetConfig(training_index_path="idx.json")
         self.assertIsInstance(common.dataset_cache_key(ds_cfg, "val"), tuple)
+        ds_mert = config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type="mert",
+            mert_file_suffix=".mert_l2_6_10_16.npy",
+        )
+        ds_dual = config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type="mert",
+            mert_file_suffix=".mert_l2_6_10_16.npy",
+            secondary_mert_file_suffix=".muq.npy",
+        )
+        self.assertNotEqual(
+            common.dataset_cache_key(ds_mert, "val"),
+            common.dataset_cache_key(ds_dual, "val"),
+        )
         self.assertEqual(
             common.resolve_facade_hook("softmax_np", common.softmax_np),
             common.softmax_np,

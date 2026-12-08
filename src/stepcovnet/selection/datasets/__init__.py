@@ -6,6 +6,9 @@ from stepcovnet.selection.datasets.audio import (
     _SongAudioCache as _SongAudioCache,
 )
 from stepcovnet.selection.datasets.audio import (
+    concat_dual_ssl_arrays as concat_dual_ssl_arrays,
+)
+from stepcovnet.selection.datasets.audio import (
     corrupt_step_audio as corrupt_step_audio,
 )
 from stepcovnet.selection.datasets.audio import (
@@ -107,6 +110,7 @@ __all__ = [
     "build_ddcl_future_rhythm",
     "build_ddcl_step_examples",
     "chart_sampling_weights",
+    "concat_dual_ssl_arrays",
     "corrupt_step_audio",
     "gather_ddcl_mert_pooled_windows",
     "gather_step_audio_windows",

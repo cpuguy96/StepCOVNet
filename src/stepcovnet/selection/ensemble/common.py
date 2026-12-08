@@ -64,6 +64,7 @@ def dataset_cache_key(
         ds_cfg.audio_feature_type,
         ds_cfg.mert_features_dir,
         ds_cfg.mert_file_suffix,
+        ds_cfg.secondary_mert_file_suffix,
         ds_cfg.include_bundles,
         ds_cfg.exclude_bundles,
         ds_cfg.exclude_difficulties,

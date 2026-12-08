@@ -2,12 +2,62 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from stepcovnet import ssl_cache
 from stepcovnet.selection import constants
 
 _SongAudioCache = ssl_cache.BoundedArrayLruCache
+MAX_DUAL_SSL_FRAME_DIFF = 4
+
+
+def concat_dual_ssl_arrays(
+    primary: np.ndarray,
+    secondary: np.ndarray,
+    *,
+    audio_path: str = "",
+    primary_suffix: str = "",
+    secondary_suffix: str = "",
+    dtype: Any = None,
+) -> np.ndarray:
+    """Validate frame alignment and concatenate primary and secondary SSL arrays.
+
+    Args:
+        primary: Primary 100 Hz SSL array ``(F1, D1)``.
+        secondary: Secondary 100 Hz SSL array ``(F2, D2)``.
+        audio_path: Optional source audio path for error context.
+        primary_suffix: Optional primary cache suffix for error context.
+        secondary_suffix: Optional secondary cache suffix for error context.
+        dtype: Optional output numpy dtype (e.g. ``np.float16`` or ``np.float32``).
+
+    Returns:
+        Concatenated 2D array of shape ``(min(F1, F2), D1 + D2)``.
+
+    Raises:
+        ValueError: If inputs are not 2D or ``abs(F1 - F2) > MAX_DUAL_SSL_FRAME_DIFF``.
+    """
+    if primary.ndim != 2 or secondary.ndim != 2:
+        raise ValueError(
+            "Dual-SSL arrays must be 2D (frames, dim); "
+            f"got primary={primary.shape!r} and secondary={secondary.shape!r}"
+        )
+    f1, f2 = int(primary.shape[0]), int(secondary.shape[0])
+    if abs(f1 - f2) > MAX_DUAL_SSL_FRAME_DIFF:
+        label = f" for {audio_path}" if audio_path else ""
+        p_lbl = primary_suffix or "primary"
+        s_lbl = secondary_suffix or "secondary"
+        raise ValueError(
+            f"Dual-SSL frame count mismatch{label}: "
+            f"{p_lbl}={f1} vs {s_lbl}={f2} "
+            f"(|F1 - F2|={abs(f1 - f2)} > {MAX_DUAL_SSL_FRAME_DIFF})"
+        )
+    min_frames = min(f1, f2)
+    out = np.concatenate([primary[:min_frames], secondary[:min_frames]], axis=-1)
+    if dtype is not None:
+        return out.astype(dtype, copy=False)
+    return out
 
 
 def gather_step_audio_windows(
