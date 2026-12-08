@@ -262,6 +262,13 @@ def resolve_song_onsets_for_mode(
             out_hold_end_probs.extend(resolved_hold_ends)
         return gt_onsets
 
+    # Always persist ``hold_end_probs`` on an onset cache miss when the model has an
+    # active hold_end head: the forward pass already ran, and a later run enabling
+    # ``--s1_hold_end_alpha`` then gets a full Stage-1 cache HIT.
+    opportunistic_he_cache = (
+        not want_hold_ends
+        and beat_tracking.onset_model_supports_hold_end_probs(onset_model)
+    )
     resolved: list[np.ndarray | None] = []
     resolved_holds = []
     resolved_hold_ends = []
@@ -339,7 +346,7 @@ def resolve_song_onsets_for_mode(
         pack_kw: dict[str, Any] = {}
         if want_holds:
             pack_kw["out_hold_probs"] = hp_by_key
-        if want_hold_ends:
+        if want_hold_ends or opportunistic_he_cache:
             pack_kw["out_hold_end_probs"] = he_by_key
         if (want_holds or want_hold_ends) and query_times_by_key:
             pack_kw["query_times_by_difficulty"] = query_times_by_key
@@ -358,7 +365,9 @@ def resolve_song_onsets_for_mode(
         )
         for chart_idx, preset in zip(missed_indices, missed_presets, strict=True):
             chart = song.charts[chart_idx]
-            if resolved[chart_idx] is None:
+            onset_was_missing = resolved[chart_idx] is None
+            n_onsets = 0
+            if onset_was_missing:
                 onset_arr = np.sort(
                     np.asarray(onsets_by_key[preset.name], dtype=np.float64).reshape(-1)
                 )
@@ -372,6 +381,21 @@ def resolve_song_onsets_for_mode(
                     beat_times=grid.beat_times,
                 )
                 resolved[chart_idx] = onset_arr
+                n_onsets = int(onset_arr.size)
+            if opportunistic_he_cache and onset_was_missing:
+                he_extra = he_by_key.get(preset.name)
+                if he_extra is not None:
+                    he_extra = np.asarray(he_extra, dtype=np.float32).reshape(-1)
+                    if int(he_extra.size) == n_onsets:
+                        cache.save_hold_end_probs(
+                            he_extra,
+                            song_key=song.song_key,
+                            difficulty=chart.difficulty,
+                            meter=chart.meter,
+                            target_density=eff_densities[chart_idx],
+                            beat_mode=mode,
+                            beat_times=grid.beat_times,
+                        )
             if want_holds and resolved_holds[chart_idx] is None:
                 hp_arr = hp_by_key.get(preset.name)
                 if hp_arr is not None:

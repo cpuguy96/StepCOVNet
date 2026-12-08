@@ -83,24 +83,30 @@ def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
     return getattr(base, "hold_event_head", None) is not None
 
 
-def _extract_hold_end_active_loss_weight(obj: Any, *, _depth: int = 0) -> float:
-    """Extract ``hold_event_end_active_loss_weight`` from a model or config object."""
+_HOLD_END_LOSS_KEY = "hold_event_end_active_loss_weight"
+_HOLD_END_NEG_KEY = "hold_event_end_active_neg_weight"
+
+
+def _extract_hold_end_active_loss_weight(
+    obj: Any, *, _depth: int = 0, key: str = _HOLD_END_LOSS_KEY
+) -> float:
+    """Extract a positive ``key`` scalar (default loss weight) from a model or config."""
     if obj is None or _depth > 3:
         return 0.0
     if isinstance(obj, collections.abc.Mapping):
-        raw = obj.get("hold_event_end_active_loss_weight")
+        raw = obj.get(key)
         if isinstance(raw, (int, float, np.number)) and not isinstance(raw, bool):
             val = float(raw)
             return val if np.isfinite(val) and val > 0.0 else 0.0
         for nested_key in ("run", "run_config", "config", "experiment"):
             if nested_key in obj:
                 nested = _extract_hold_end_active_loss_weight(
-                    obj[nested_key], _depth=_depth + 1
+                    obj[nested_key], _depth=_depth + 1, key=key
                 )
                 if nested > 0.0:
                     return nested
         return 0.0
-    raw_attr = getattr(obj, "hold_event_end_active_loss_weight", None)
+    raw_attr = getattr(obj, key, None)
     if isinstance(raw_attr, (int, float, np.number)) and not isinstance(raw_attr, bool):
         val = float(raw_attr)
         if np.isfinite(val) and val > 0.0:
@@ -108,10 +114,22 @@ def _extract_hold_end_active_loss_weight(obj: Any, *, _depth: int = 0) -> float:
     for nested_attr in ("run", "run_config", "config", "experiment", "model_config"):
         sub = getattr(obj, nested_attr, None)
         if sub is not None and not callable(sub):
-            nested = _extract_hold_end_active_loss_weight(sub, _depth=_depth + 1)
+            nested = _extract_hold_end_active_loss_weight(
+                sub, _depth=_depth + 1, key=key
+            )
             if nested > 0.0:
                 return nested
     return 0.0
+
+
+def resolve_member_hold_end_active_neg_weight(model: Any) -> float:
+    """Return ``hold_event_end_active_neg_weight`` for a Stage-1 model (default ``1.0``)."""
+    val = _extract_hold_end_active_loss_weight(model, key=_HOLD_END_NEG_KEY)
+    if val <= 0.0:
+        base = getattr(model, "_orig_mod", model)
+        if base is not model:
+            val = _extract_hold_end_active_loss_weight(base, key=_HOLD_END_NEG_KEY)
+    return val if val > 0.0 else 1.0
 
 
 def resolve_member_hold_end_active_loss_weight(model: Any) -> float:
@@ -145,9 +163,9 @@ def onset_model_supports_hold_end_probs(itgpt_model: Any) -> bool:
 
 
 def _resolve_checkpoint_hold_end_active_loss_weight(
-    checkpoint_path: str | pathlib.Path,
+    checkpoint_path: str | pathlib.Path, *, key: str = _HOLD_END_LOSS_KEY
 ) -> float:
-    """Read ``hold_event_end_active_loss_weight`` from sibling or repo Stage-1 JSON config."""
+    """Read ``key`` (default ``hold_event_end_active_loss_weight``) from Stage-1 JSON config."""
     ckpt_p = pathlib.Path(checkpoint_path)
     parent = ckpt_p.parent
     run_name = parent.name
@@ -173,7 +191,7 @@ def _resolve_checkpoint_hold_end_active_loss_weight(
             payload = json.loads(cfg_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             continue
-        val = _extract_hold_end_active_loss_weight(payload)
+        val = _extract_hold_end_active_loss_weight(payload, key=key)
         if val > 0.0:
             return val
     return 0.0
@@ -318,6 +336,15 @@ def load_onset_model_auto(
         if he_weight > 0.0:
             with contextlib.suppress(AttributeError, TypeError):
                 model.hold_event_end_active_loss_weight = he_weight
+    if model is not None and (
+        _extract_hold_end_active_loss_weight(model, key=_HOLD_END_NEG_KEY) <= 0.0
+    ):
+        he_neg = _resolve_checkpoint_hold_end_active_loss_weight(
+            checkpoint_path, key=_HOLD_END_NEG_KEY
+        )
+        if he_neg > 0.0:
+            with contextlib.suppress(AttributeError, TypeError):
+                model.hold_event_end_active_neg_weight = he_neg
     return model
 
 
