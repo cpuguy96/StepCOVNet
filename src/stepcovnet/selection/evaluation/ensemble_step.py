@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.selection import hold_state, motif, motif_v3_batch
+from stepcovnet.selection import hold_state, motif_v2_batch, motif_v3_batch
 from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     ensemble_prepare,
@@ -56,6 +56,7 @@ def build_step_aux_and_v3_inputs(
     )
 
     aux_np_by_grp: list[np.ndarray] = []
+    mot_step_cache: dict[tuple[Any, ...], np.ndarray] = {}
     for grp in prep.aux_groups:
         aux_step_np = grp["aux_step_np"]
         aux_bases_b = grp["aux_bases_b"]
@@ -63,9 +64,16 @@ def build_step_aux_and_v3_inputs(
         rec_sl = grp["rec_sl"]
         mot_sl = grp["mot_sl"]
         foot_sl = grp["foot_sl"]
-        m_idxs = grp["motif_idxs"]
-        mot_sim = grp["motif_min_sim"]
-        mot_ver = grp["motif_version"]
+        mot_feats_b = motif_v2_batch.build_v2_group_step_features(
+            grp,
+            t,
+            real_b_cnt=real_b_cnt,
+            max_n=prep.max_n,
+            active_mask=active_mask,
+            generated_lists=generated_lists,
+            generated_codes_pad=prep.generated_codes_pad,
+            step_cache=mot_step_cache,
+        )
         for b in range(real_b_cnt):
             if not active_mask[b]:
                 aux_step_np[b, 0].fill(0.0)
@@ -76,16 +84,8 @@ def build_step_aux_and_v3_inputs(
                 row[hold_sl[0] : hold_sl[1]] = holding_mat[b]
             if rec_sl is not None and rec_feats_b is not None:
                 row[rec_sl[0] : rec_sl[1]] = rec_feats_b[b]
-            if mot_sl is not None:
-                m_idx = m_idxs[b]
-                if m_idx is not None:
-                    row[mot_sl[0] : mot_sl[1]] = motif.motif_features_for_step(
-                        t,
-                        generated_lists[b],
-                        m_idx,
-                        min_sim=mot_sim,
-                        version=mot_ver,
-                    )
+            if mot_sl is not None and mot_feats_b is not None:
+                row[mot_sl[0] : mot_sl[1]] = mot_feats_b[b]
             if foot_sl is not None and foot_feats_b is not None:
                 ff = foot_feats_b[b]
                 assert ff is not None

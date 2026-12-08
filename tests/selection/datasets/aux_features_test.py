@@ -578,6 +578,58 @@ class SelectionDatasetsAuxFeaturesTest(unittest.TestCase):
                 self.assertIn("[selection_aux] cache MISS", buf_rec.getvalue())
                 self.assertIsNotNone(charts[0]._mert_accent_cache)
 
+    def test_build_aux_features_skip_dynamic_cols_bit_exact_static_and_cache(
+        self,
+    ) -> None:
+        """``skip_dynamic_cols=True`` matches all static columns bit-for-bit without poisoning cache."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            ds = config.SelectionDatasetConfig(
+                training_index_path=str(idx_path),
+                data_root=str(root),
+                audio_feature_type="mert",
+                audio_radius=2,
+                use_beat_phase=True,
+                use_hold_state_input=True,
+                use_panel_recency_input=True,
+                use_difficulty_input=True,
+                use_density_input=True,
+                use_mert_accent_input=True,
+                use_motif_input=True,
+                motif_version=2,
+                motif_top_k=4,
+                motif_min_lag_beats=1.0,
+                motif_min_sim=0.0,
+                use_foot_stance_input=True,
+                use_sustain_to_next_input=True,
+                use_future_rhythm_lookahead=True,
+            )
+            ch = loader.load_selection_split(ds, split="train")[0]
+            ch = dataclasses.replace(ch, panel_recency=None, foot_stance=None)
+            a_skip = aux_features.build_aux_features(
+                ch, ds, mirror_mode=0, skip_dynamic_cols=True
+            )
+            a_full = aux_features.build_aux_features(
+                ch, ds, mirror_mode=0, skip_dynamic_cols=False
+            )
+            self.assertEqual(a_skip.shape, a_full.shape)
+            dyn_cols = np.zeros((ds.aux_dim,), dtype=bool)
+            for sl in (
+                ds.hold_state_slice,
+                ds.panel_recency_slice,
+                ds.motif_slice,
+                ds.foot_stance_slice,
+            ):
+                assert sl is not None
+                dyn_cols[sl[0] : sl[1]] = True
+            np.testing.assert_array_equal(a_skip[:, ~dyn_cols], a_full[:, ~dyn_cols])
+            np.testing.assert_array_equal(a_skip[:, dyn_cols], 0.0)
+            # Full call must not be poisoned by earlier skip_dynamic_cols=True call.
+            self.assertFalse(np.array_equal(a_skip, a_full))
+
 
 if __name__ == "__main__":
     unittest.main()

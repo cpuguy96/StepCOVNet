@@ -187,10 +187,20 @@ class StageHelpersTest(unittest.TestCase):
         self.assertTrue(
             stage_helpers.should_compile_step_inductor(2048, 2, ensemble_size=10)
         )
-        # Break-even total_steps gating rejects small OOD runs and tiny-step batches.
+        # Break-even total_steps scales with ensemble_size (1x vs 10x capped at 4x).
         self.assertFalse(
             stage_helpers.should_compile_step_inductor(
-                1024, 3, ensemble_size=10, total_steps=2500
+                1024, 3, ensemble_size=1, total_steps=2453
+            )
+        )
+        self.assertTrue(
+            stage_helpers.should_compile_step_inductor(
+                1024, 3, ensemble_size=10, total_steps=2453
+            )
+        )
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(
+                1024, 3, ensemble_size=10, total_steps=2000
             )
         )
         self.assertFalse(
@@ -201,6 +211,11 @@ class StageHelpersTest(unittest.TestCase):
         self.assertTrue(
             stage_helpers.should_compile_step_inductor(
                 1024, 5, ensemble_size=10, total_steps=4800
+            )
+        )
+        self.assertTrue(
+            stage_helpers.should_compile_step_inductor(
+                1024, 4, ensemble_size=1, total_steps=4096
             )
         )
         self.assertTrue(

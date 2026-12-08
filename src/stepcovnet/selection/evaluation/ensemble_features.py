@@ -9,6 +9,7 @@ import numpy as np
 from torch import nn
 
 from stepcovnet.selection import config, constants, datasets, models, motif
+from stepcovnet.selection.datasets import aux_features
 from stepcovnet.selection.evaluation import (
     ensemble_member,
     eval_common,
@@ -75,6 +76,7 @@ def build_member_prepared(
         ) = cached_keys
 
     aux_base_cache: dict[tuple[Any, ...], np.ndarray] = {}
+    frame_norms_cache: dict[int, np.ndarray | None] = {}
     motif_idx_cache: dict[tuple[Any, ...], motif.CausalMotifIndex] = {}
     step_audio_cache: dict[tuple[Any, ...], np.ndarray] = {}
     rhythm_cache: dict[tuple[Any, ...], np.ndarray] = {}
@@ -139,8 +141,37 @@ def build_member_prepared(
             )
             aux_key_per_b.append(ax_key)
             if ax_key not in aux_base_cache:
+                norms: np.ndarray | None = None
+                if (
+                    ds.use_mert_accent_input
+                    and song_arr is not None
+                    and (
+                        ch._mert_accent_cache is None
+                        or ch._mert_accent_cache[0] != int(ds.audio_radius)
+                    )
+                ):
+                    if audio_id not in frame_norms_cache:
+                        seen_times: set[int] = set()
+                        group_charts: list[datasets.SelectionChart] = []
+                        for idx in real_nonempty:
+                            for ch_j in chart_variants_per_chart[idx]:
+                                if ch_j.load_song_audio() is song_arr:
+                                    t_id = id(ch_j.times_sec)
+                                    if t_id not in seen_times:
+                                        seen_times.add(t_id)
+                                        group_charts.append(ch_j)
+                        frame_norms_cache[audio_id] = (
+                            aux_features._compute_group_frame_norms(
+                                song_arr, group_charts or [ch]
+                            )
+                        )
+                    norms = frame_norms_cache[audio_id]
                 aux_base_cache[ax_key] = datasets.build_aux_features(
-                    ch, ds, mirror_mode=0
+                    ch,
+                    ds,
+                    mirror_mode=0,
+                    skip_dynamic_cols=True,
+                    precomputed_frame_norms=norms,
                 )
             aux_b = aux_base_cache[ax_key]
 

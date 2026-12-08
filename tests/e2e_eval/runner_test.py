@@ -271,15 +271,33 @@ class RunnerTest(unittest.TestCase):
             )
             self.assertTrue(bool(decode_mock.call_args.kwargs["compile_step_inductor"]))
 
-            # 2 x 1100 steps (2200 < 4096) in L=1536 stays pure CUDAGraph.
+            # 2 x 1100 steps in L=1536: eager for single-model (2200 < 4096), compiled for 10-model (2200*4 >= 8192).
             decode_mock.reset_mock()
             _ = runner.evaluate_e2e_pipeline(
                 [song_1536_a, song_1536_b],
                 onset_model=object(),
+                arrow_model=object(),
+                modes=(types.MODE_ORACLE_ONSETS,),
+                stage2_batch_size=1,
+                run_name="mid_multi_batch_1536_single",
+            )
+            self.assertEqual(decode_mock.call_count, 2)
+            self.assertFalse(
+                any(
+                    bool(call.kwargs["compile_step_inductor"])
+                    for call in decode_mock.call_args_list
+                )
+            )
+
+            # 2 x 900 steps (1800 * 4 = 7200 < 8192) stays pure CUDAGraph even for 10-model.
+            decode_mock.reset_mock()
+            _ = runner.evaluate_e2e_pipeline(
+                [_make_song(i, 900) for i in range(2)],
+                onset_model=object(),
                 arrow_model=ens_10,
                 modes=(types.MODE_ORACLE_ONSETS,),
                 stage2_batch_size=1,
-                run_name="mid_multi_batch_1536",
+                run_name="small_multi_batch_900x2",
             )
             self.assertEqual(decode_mock.call_count, 2)
             self.assertFalse(
@@ -307,7 +325,23 @@ class RunnerTest(unittest.TestCase):
                 )
             )
 
-            # 3 x 800 steps in L=1024 (2400 < 4096) skips Inductor; 5 x 900 (4500 >= 4096) enables it.
+            # 3 x 800 steps in L=1024 (2400): single-model stays eager; 10-model compiles!
+            decode_mock.reset_mock()
+            _ = runner.evaluate_e2e_pipeline(
+                [_make_song(i, 800) for i in range(3)],
+                onset_model=object(),
+                arrow_model=object(),
+                modes=(types.MODE_ORACLE_ONSETS,),
+                stage2_batch_size=1,
+                run_name="single_3x800",
+            )
+            self.assertFalse(
+                any(
+                    bool(call.kwargs["compile_step_inductor"])
+                    for call in decode_mock.call_args_list
+                )
+            )
+
             decode_mock.reset_mock()
             _ = runner.evaluate_e2e_pipeline(
                 [_make_song(i, 800) for i in range(3)],
@@ -317,8 +351,8 @@ class RunnerTest(unittest.TestCase):
                 stage2_batch_size=1,
                 run_name="ood_like_3x800",
             )
-            self.assertFalse(
-                any(
+            self.assertTrue(
+                all(
                     bool(call.kwargs["compile_step_inductor"])
                     for call in decode_mock.call_args_list
                 )

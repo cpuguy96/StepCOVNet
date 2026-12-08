@@ -12,7 +12,11 @@ from torch import nn
 
 from stepcovnet.selection import config
 from stepcovnet.selection import meta_stacker as meta_stacker_mod
-from stepcovnet.selection.evaluation import ensemble_prepare, static_runners
+from stepcovnet.selection.evaluation import (
+    ensemble_prepare,
+    member_prefill_inplace,
+    static_runners,
+)
 from stepcovnet.selection.evaluation import fused_runner as fused_runner_mod
 
 
@@ -115,6 +119,7 @@ def setup_ensemble_runners(
         cached_fused = static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.get(fused_rkey)
         if cached_fused is not None:
             stream_ok = True
+            hit_gpu_cache: dict[str, dict[Any, Any]] = {}
             for mi, mp in enumerate(prep.member_prepared):
                 ms = fused_runner_mod.prefill_member_gpu_inputs(
                     mp,
@@ -126,28 +131,22 @@ def setup_ensemble_runners(
                     act_dtype=prep.act_dtype,
                     expand_to_batch=False,
                     include_unique=True,
+                    shared_gpu_cache=hit_gpu_cache,
                 )
-                fresh_m = _init_cache_from_ms(
+                ok_m = member_prefill_inplace.copy_ms_into_static_cache(
+                    cached_fused.member_caches[mi],
                     ms,
                     batch_size=prep.b_cnt,
                     bucket_len=prep.bucket_len,
-                    device=device,
-                    amp_dtype=prep.amp_dtype,
                     act_dtype=prep.act_dtype,
-                    static_cache=False,
-                    use_unique_rows=True,
                 )
-                ok_m = static_runners.copy_static_song_cache_inputs(
-                    cached_fused.member_caches[mi],
-                    fresh_m,
-                    batch_size=prep.b_cnt,
-                    src_row_index=ms.get("unique_inv_idx"),
-                )
-                del fresh_m, ms
+                del ms
                 fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
                 if not ok_m:
                     stream_ok = False
                     break
+            hit_gpu_cache.clear()
+            del hit_gpu_cache
             if stream_ok:
                 if cached_fused.meta_hidden_buf is not None:
                     cached_fused.meta_hidden_buf.zero_()
@@ -175,6 +174,7 @@ def setup_ensemble_runners(
                 active_fused_key=fused_rkey,
             )
             fresh_caches_list: list[dict[str, Any]] = []
+            cap_gpu_cache: dict[str, dict[Any, Any]] = {}
             for mp in prep.member_prepared:
                 ms = fused_runner_mod.prefill_member_gpu_inputs(
                     mp,
@@ -186,6 +186,7 @@ def setup_ensemble_runners(
                     act_dtype=prep.act_dtype,
                     expand_to_batch=True,
                     include_unique=False,
+                    shared_gpu_cache=cap_gpu_cache,
                 )
                 fresh_caches_list.append(
                     _init_cache_from_ms(
@@ -200,6 +201,8 @@ def setup_ensemble_runners(
                 )
                 del ms
                 fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
+            cap_gpu_cache.clear()
+            del cap_gpu_cache
             try:
                 fused_runner = fused_runner_mod.FusedEnsembleStepRunner(
                     models_list=[mp["model"] for mp in prep.member_prepared],
@@ -262,6 +265,7 @@ def setup_ensemble_runners(
                 bucket_len=prep.bucket_len,
                 device=device,
             )
+        fb_gpu_cache: dict[str, dict[Any, Any]] = {}
         for mp in prep.member_prepared:
             will_compile_member = bool(compile_step and device.type == "cuda")
             ms = fused_runner_mod.prefill_member_gpu_inputs(
@@ -274,6 +278,7 @@ def setup_ensemble_runners(
                 act_dtype=prep.act_dtype,
                 expand_to_batch=True,
                 include_unique=will_compile_member,
+                shared_gpu_cache=fb_gpu_cache,
             )
             mdl_m = ms["model"]
             ds_m = ms["ds"]
@@ -365,6 +370,8 @@ def setup_ensemble_runners(
             mp["dyn_cache"] = dyn_cache_m
             del ms
             fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
+        fb_gpu_cache.clear()
+        del fb_gpu_cache
     return fused_runner, used_fused_hit
 
 

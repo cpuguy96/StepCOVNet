@@ -358,6 +358,7 @@ def precompute_ddcl_chunked_audio(
     tail_shape: tuple[int, ...],
     aud_dtype: Any,
     chunk_steps: int = 128,
+    shared_aud_cache: dict[Any, Any] | None = None,
 ) -> dict[str, torch.Tensor]:
     """Precompute DDCL/K4-DDCL audio and future-rhythm branch features in time chunks."""
     b_cnt = len(mb)
@@ -378,25 +379,59 @@ def precompute_ddcl_chunked_audio(
     valid_t: torch.Tensor | None = None
     k_pad = max(0, int(k_steps) - 1)
     if has_audio:
-        aud_pad_np = np.zeros((b_cnt, max_n, *tail_shape), dtype=aud_dtype)
-        for b, st in enumerate(mb):
-            assert st.step_audio_full is not None
-            aud_pad_np[b, : st.n_steps] = st.step_audio_full
-        aud_t = eval_common.to_audio_tensor(aud_pad_np, device, amp_dtype)
-        if k_pad > 0:
-            pad_spec = (0, 0) * len(tail_shape) + (k_pad, k_pad)
-            aud_padded = nn_func.pad(aud_t, pad_spec)
+        aud_key = (
+            "ddcl_aud",
+            max_n,
+            k_pad,
+            amp_dtype,
+            tuple((int(st.n_steps), id(st.step_audio_full)) for st in mb),
+        )
+        cached_aud = (
+            shared_aud_cache.get(aud_key) if shared_aud_cache is not None else None
+        )
+        if cached_aud is not None:
+            aud_padded, valid_t = cached_aud
         else:
-            aud_padded = aud_t
-        if mb[-1].n_steps < max_n:
-            valid_np = np.zeros((b_cnt, max_n), dtype=bool)
+            aud_pad_np = np.zeros((b_cnt, max_n, *tail_shape), dtype=aud_dtype)
             for b, st in enumerate(mb):
-                valid_np[b, : st.n_steps] = True
-            valid_t = (
-                torch.from_numpy(valid_np)
-                .to(device)
-                .view(b_cnt, max_n, 1, *((1,) * len(tail_shape)))
-            )
+                assert st.step_audio_full is not None
+                aud_pad_np[b, : st.n_steps] = st.step_audio_full
+            aud_t = eval_common.to_audio_tensor(aud_pad_np, device, amp_dtype)
+            if k_pad > 0:
+                pad_spec = (0, 0) * len(tail_shape) + (k_pad, k_pad)
+                aud_padded = nn_func.pad(aud_t, pad_spec)
+            else:
+                aud_padded = aud_t
+            if mb[-1].n_steps < max_n:
+                valid_np = np.zeros((b_cnt, max_n), dtype=bool)
+                for b, st in enumerate(mb):
+                    valid_np[b, : st.n_steps] = True
+                valid_t = (
+                    torch.from_numpy(valid_np)
+                    .to(device)
+                    .view(b_cnt, max_n, 1, *((1,) * len(tail_shape)))
+                )
+            if shared_aud_cache is not None:
+                shared_aud_cache[aud_key] = (aud_padded, valid_t)
+
+    fr_full_t: torch.Tensor | None = None
+    if use_future_rhythm:
+        fr_key = (
+            "ddcl_fr",
+            max_n,
+            tuple((int(st.n_steps), id(st.ddcl_future_rhythm)) for st in mb),
+        )
+        fr_full_t = (
+            shared_aud_cache.get(fr_key) if shared_aud_cache is not None else None
+        )
+        if fr_full_t is None:
+            fr_full_np = np.zeros((b_cnt, max_n, *fr_tail), dtype=fr_dtype)
+            for b, st in enumerate(mb):
+                assert st.ddcl_future_rhythm is not None
+                fr_full_np[b, : st.n_steps] = st.ddcl_future_rhythm
+            fr_full_t = torch.from_numpy(fr_full_np).to(device)
+            if shared_aud_cache is not None:
+                shared_aud_cache[fr_key] = fr_full_t
 
     chunks_by_key: dict[str, list[torch.Tensor]] = {}
     for c0 in range(0, max_n, cs):
@@ -422,14 +457,8 @@ def precompute_ddcl_chunked_audio(
                 fut_chunk = fut_chunk * v_c
             kw["past_audio_seq"] = past_chunk
             kw["future_audio_seq"] = fut_chunk
-        if use_future_rhythm:
-            fr_chunk = np.zeros((b_cnt, c1 - c0, *fr_tail), dtype=fr_dtype)
-            for b, st in enumerate(mb):
-                assert st.ddcl_future_rhythm is not None
-                limit = min(c1, st.n_steps)
-                if limit > c0:
-                    fr_chunk[b, : limit - c0] = st.ddcl_future_rhythm[c0:limit]
-            kw["future_rhythm_seq"] = torch.from_numpy(fr_chunk).to(device)
+        if fr_full_t is not None:
+            kw["future_rhythm_seq"] = fr_full_t[:, c0:c1]
         with runtime.autocast_context(device, amp_dtype):
             chunk_feats = cast(Any, model).precompute_freerun_audio_features(**kw)
         for key, val in chunk_feats.items():
@@ -447,33 +476,55 @@ def precompute_seq_audio_and_biaudio(
     amp_dtype: torch.dtype | None,
     use_step_audio: bool,
     chunk_steps: int = 512,
+    pre_aux_pad_t: torch.Tensor | None = None,
+    pre_valid_pad_t: torch.Tensor | None = None,
+    shared_aud_cache: dict[Any, Any] | None = None,
 ) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor, torch.Tensor | None]:
     """Precompute non-autoregressive audio_ctx and biaudio_ctx for sequence models."""
     b_cnt = len(mb)
     max_n = mb[0].n_steps
-    valid_pad_t: torch.Tensor | None = None
-    if mb[-1].n_steps < max_n:
-        valid_np = np.zeros((b_cnt, max_n), dtype=bool)
+    if pre_aux_pad_t is not None:
+        aux_pad_t = pre_aux_pad_t
+        valid_pad_t = pre_valid_pad_t
+    else:
+        valid_pad_t = None
+        if mb[-1].n_steps < max_n:
+            valid_np = np.zeros((b_cnt, max_n), dtype=bool)
+            for b, st in enumerate(mb):
+                valid_np[b, : st.n_steps] = True
+            valid_pad_t = torch.from_numpy(valid_np).to(device)
+        aux_pad = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
         for b, st in enumerate(mb):
-            valid_np[b, : st.n_steps] = True
-        valid_pad_t = torch.from_numpy(valid_np).to(device)
-    aux_pad = np.zeros((b_cnt, max_n, ds.aux_dim), dtype=np.float32)
-    for b, st in enumerate(mb):
-        aux_pad[b, : st.n_steps] = st.aux_base
-    aux_pad_t = torch.from_numpy(aux_pad).to(device)
+            aux_pad[b, : st.n_steps] = st.aux_base
+        aux_pad_t = torch.from_numpy(aux_pad).to(device)
 
     seq_model: Any = model
     pre_audio_ctx: torch.Tensor | None = None
     if use_step_audio and mb[0].step_audio_full is not None:
-        a_shape = mb[0].step_audio_full.shape[1:]
-        aud_pad = np.zeros((b_cnt, max_n, *a_shape), dtype=mb[0].step_audio_full.dtype)
-        for b, st in enumerate(mb):
-            assert st.step_audio_full is not None
-            aud_pad[b, : st.n_steps] = st.step_audio_full
+        aud_key = (
+            "seq_aud",
+            max_n,
+            amp_dtype,
+            tuple((int(st.n_steps), id(st.step_audio_full)) for st in mb),
+        )
+        aud_t: torch.Tensor | None = (
+            shared_aud_cache.get(aud_key) if shared_aud_cache is not None else None
+        )
+        if aud_t is None:
+            a_shape = mb[0].step_audio_full.shape[1:]
+            aud_pad = np.zeros(
+                (b_cnt, max_n, *a_shape), dtype=mb[0].step_audio_full.dtype
+            )
+            for b, st in enumerate(mb):
+                assert st.step_audio_full is not None
+                aud_pad[b, : st.n_steps] = st.step_audio_full
+            aud_t = eval_common.to_audio_tensor(aud_pad, device, amp_dtype)
+            if shared_aud_cache is not None:
+                shared_aud_cache[aud_key] = aud_t
         with runtime.autocast_context(device, amp_dtype):
             if max_n <= chunk_steps:
                 pre_audio_ctx, _ = seq_model.encode_audio_context(
-                    eval_common.to_audio_tensor(aud_pad, device, amp_dtype),
+                    aud_t,
                     aux_pad_t,
                     valid_mask=valid_pad_t,
                 )
@@ -483,9 +534,7 @@ def precompute_seq_audio_and_biaudio(
                     s1 = min(max_n, s0 + chunk_steps)
                     vm_c = valid_pad_t[:, s0:s1] if valid_pad_t is not None else None
                     ctx_c, _ = seq_model.encode_audio_context(
-                        eval_common.to_audio_tensor(
-                            aud_pad[:, s0:s1], device, amp_dtype
-                        ),
+                        aud_t[:, s0:s1],
                         aux_pad_t[:, s0:s1],
                         valid_mask=vm_c,
                     )

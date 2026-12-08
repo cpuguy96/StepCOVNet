@@ -83,6 +83,8 @@ def build_aux_features(
     mirror_mode: int = 0,
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
+    skip_dynamic_cols: bool = False,
+    precomputed_frame_norms: np.ndarray | None = None,
 ) -> np.ndarray:
     """Build per-step auxiliary scalar feature matrix ``(N, aux_dim)``.
 
@@ -98,6 +100,12 @@ def build_aux_features(
         audio_corruption: Grounding corruption mode applied to audio-derived
             ``mert_accent`` and ``motif`` columns.
         corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
+        skip_dynamic_cols: When True (free-run decode), leave autoregressive
+            dynamic columns (``hold_states``, ``panel_recency``, ``motif``,
+            ``foot_stance``) zero-filled instead of computing them on dummy
+            codes; never shares the full-matrix cache slot.
+        precomputed_frame_norms: Optional ``(F,)`` float32 song frame L2 norms
+            shared across charts of the same song.
 
     Returns:
         Float32 array of shape ``(N, dataset_config.aux_dim)``.
@@ -105,7 +113,14 @@ def build_aux_features(
     mode_corr = str(audio_corruption).strip().lower()
     cache_key: tuple[Any, ...] | None = None
     if mode_corr == constants.GROUNDING_NONE:
-        cache_key = _aux_cache_key(dataset_config, mirror_mode)
+        base_key = _aux_cache_key(dataset_config, mirror_mode)
+        if skip_dynamic_cols:
+            cached = chart._aux_cache.get(base_key)
+            if cached is not None:
+                return cached
+            cache_key = (base_key, "skip_dyn")
+        else:
+            cache_key = base_key
         cached = chart._aux_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -118,16 +133,24 @@ def build_aux_features(
     if dataset_config.use_beat_phase:
         cols.append(chart.beat_phase[:, np.newaxis])
     if dataset_config.use_hold_state_input:
-        hs = hold_state.mirror_panel_features(chart.hold_states, mirror_mode)
-        cols.append(hs.astype(np.float32, copy=False))
+        if skip_dynamic_cols:
+            cols.append(np.zeros((n, constants.N_PANELS), dtype=np.float32))
+        else:
+            hs = hold_state.mirror_panel_features(chart.hold_states, mirror_mode)
+            cols.append(hs.astype(np.float32, copy=False))
     if dataset_config.use_panel_recency_input:
-        pr = (
-            chart.panel_recency
-            if chart.panel_recency is not None
-            else hold_state.compute_causal_panel_recency(chart.arrow_codes, chart.beats)
-        )
-        pr = hold_state.mirror_panel_features(pr, mirror_mode)
-        cols.append(pr.astype(np.float32, copy=False))
+        if skip_dynamic_cols:
+            cols.append(np.zeros((n, constants.N_PANELS), dtype=np.float32))
+        else:
+            pr = (
+                chart.panel_recency
+                if chart.panel_recency is not None
+                else hold_state.compute_causal_panel_recency(
+                    chart.arrow_codes, chart.beats
+                )
+            )
+            pr = hold_state.mirror_panel_features(pr, mirror_mode)
+            cols.append(pr.astype(np.float32, copy=False))
     if dataset_config.use_difficulty_input:
         meter_col = np.full(
             (n, 1), min(float(chart.meter), 30.0) / 30.0, dtype=np.float32
@@ -146,35 +169,44 @@ def build_aux_features(
             radius=dataset_config.audio_radius,
             audio_corruption=mode_corr,
             corruption_seed=corruption_seed,
+            precomputed_frame_norms=precomputed_frame_norms,
         )
         cols.append(accent)
     if dataset_config.use_motif_input:
-        motif_idx = chart.get_motif_index(
-            min_lag_beats=dataset_config.motif_min_lag_beats,
-            min_sim=dataset_config.motif_min_sim,
-            top_k=dataset_config.active_motif_top_k,
-            fallback_min_lag_beats=dataset_config.active_motif_fallback_min_lag_beats,
-            audio_corruption=mode_corr,
-            corruption_seed=corruption_seed,
-        )
-        mirrored_codes = chart.get_mirrored_arrow_codes(mirror_mode)
-        motif_feats = motif.compute_motif_features_sequence(
-            mirrored_codes,
-            motif_idx,
-            min_sim=dataset_config.motif_min_sim,
-            version=dataset_config.motif_version,
-        )
-        cols.append(motif_feats)
-    if dataset_config.use_foot_stance_input:
-        fs = (
-            chart.foot_stance
-            if chart.foot_stance is not None
-            else hold_state.compute_causal_foot_stance(
-                chart.arrow_codes, chart.beats, chart.times_sec
+        if skip_dynamic_cols:
+            cols.append(
+                np.zeros((n, dataset_config.motif_feature_dim), dtype=np.float32)
             )
-        )
-        fs = hold_state.mirror_foot_stance_features(fs, mirror_mode)
-        cols.append(fs.astype(np.float32, copy=False))
+        else:
+            motif_idx = chart.get_motif_index(
+                min_lag_beats=dataset_config.motif_min_lag_beats,
+                min_sim=dataset_config.motif_min_sim,
+                top_k=dataset_config.active_motif_top_k,
+                fallback_min_lag_beats=dataset_config.active_motif_fallback_min_lag_beats,
+                audio_corruption=mode_corr,
+                corruption_seed=corruption_seed,
+            )
+            mirrored_codes = chart.get_mirrored_arrow_codes(mirror_mode)
+            motif_feats = motif.compute_motif_features_sequence(
+                mirrored_codes,
+                motif_idx,
+                min_sim=dataset_config.motif_min_sim,
+                version=dataset_config.motif_version,
+            )
+            cols.append(motif_feats)
+    if dataset_config.use_foot_stance_input:
+        if skip_dynamic_cols:
+            cols.append(np.zeros((n, constants.FOOT_STANCE_DIM), dtype=np.float32))
+        else:
+            fs = (
+                chart.foot_stance
+                if chart.foot_stance is not None
+                else hold_state.compute_causal_foot_stance(
+                    chart.arrow_codes, chart.beats, chart.times_sec
+                )
+            )
+            fs = hold_state.mirror_foot_stance_features(fs, mirror_mode)
+            cols.append(fs.astype(np.float32, copy=False))
     if dataset_config.use_sustain_to_next_input:
         s2n = chart.get_sustain_to_next_features(
             radius=dataset_config.audio_radius,

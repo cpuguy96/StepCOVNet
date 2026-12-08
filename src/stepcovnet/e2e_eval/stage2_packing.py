@@ -110,19 +110,19 @@ def release_beat_this_cuda_cache() -> None:
 def resolve_stage2_batch_size(
     stage2_batch_size: int, device: Any, n_total_flat: int
 ) -> int:
-    """Choose Stage-2 max batch size (``0`` = auto ``32`` on >=7.5 GiB CUDA when large)."""
+    """Choose Stage-2 max batch size (``0`` = auto ``32``/``24``/``16`` on >=7.5 GiB CUDA)."""
     if int(stage2_batch_size) > 0:
         return max(1, int(stage2_batch_size))
     dev_obj = runtime.resolve_device(device) if isinstance(device, str) else device
     if (
         getattr(dev_obj, "type", None) == "cuda"
         and torch.cuda.is_available()
-        and n_total_flat >= 24
+        and n_total_flat >= 17
     ):
         try:
             _free_b, total_bytes = torch.cuda.mem_get_info(dev_obj)
             if float(total_bytes) / float(1024**3) >= 7.5:
-                return 32
+                return 32 if n_total_flat >= 25 else 24
         except RuntimeError:
             pass
     return 16
@@ -255,11 +255,14 @@ def should_compile_step_inductor(
     """Decide whether to TorchInductor-compile the fused CUDAGraph step runner.
 
     Compilation pays a one-time ``~25-35s`` overhead per bucket and only breaks
-    even when amortized across enough autoregressive steps (``total_steps >=
-    min_total_steps`` when step counts are known, or ``bucket_count >=
-    min_bucket_count`` / ``>= 2`` long-sequence buckets ``>= long_seq_bucket_len``).
-    Never triggers on unamortized singleton buckets unless ``override=True`` or
-    oversize sub-batching raises ``total_steps >= min_total_steps``.
+    even when amortized across enough autoregressive member-steps. For
+    single-model runs, break-even requires ``total_steps >= min_total_steps``
+    (default ``4096``); for multi-model ensembles, ``effective_steps =
+    total_steps * min(max(ensemble_size, 1), 4)`` is compared against
+    ``2 * min_total_steps`` (default ``8192``) alongside ``bucket_count >= 2``
+    (or ``total_steps >= min_total_steps``), or ``>= 2`` long-sequence buckets
+    ``>= long_seq_bucket_len``. When ``total_steps`` is unknown, falls back to
+    ``bucket_count >= min_bucket_count``.
 
     Args:
         bucket_len: Static padded sequence length of this bucket.
@@ -267,19 +270,20 @@ def should_compile_step_inductor(
         override: Explicit user override (``None`` uses break-even heuristics).
         min_bucket_count: Minimum super-batches to compile without step counts.
         long_seq_bucket_len: Long-sequence threshold for ``>= 2`` super-batches.
-        ensemble_size: Number of ensemble members (preserved for caller parity).
+        ensemble_size: Number of ensemble members scaling step amortization.
         total_steps: Estimated total decode step iterations across ``bucket_len``.
-        min_total_steps: Minimum total decode steps required for break-even.
+        min_total_steps: Minimum total decode steps required for single-model break-even.
 
     Returns:
         True when TorchInductor compilation is expected to break even.
     """
-    _ = ensemble_size
     if override is not None:
         return bool(override)
     eff_min_buckets = max(1, int(min_bucket_count))
     eff_long_seq = int(long_seq_bucket_len)
     eff_min_steps = max(0, int(min_total_steps))
+    eff_ens = max(1, int(ensemble_size))
+    ens_scale = min(eff_ens, 4)
 
     if total_steps is not None:
         steps_i = int(total_steps)
@@ -291,9 +295,11 @@ def should_compile_step_inductor(
         ):
             return True
         if eff_min_steps > 0:
-            return steps_i >= eff_min_steps and (
-                int(bucket_count) >= 2 or steps_i >= eff_min_steps
-            )
+            if eff_ens > 1:
+                return steps_i * ens_scale >= 2 * eff_min_steps and (
+                    int(bucket_count) >= 2 or steps_i >= eff_min_steps
+                )
+            return steps_i >= eff_min_steps
         return int(bucket_count) >= eff_min_buckets
 
     if int(bucket_count) >= eff_min_buckets:

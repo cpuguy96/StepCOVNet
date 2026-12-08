@@ -173,6 +173,7 @@ class SelectionChart:
         radius: int = constants.DDCL_AUDIO_RADIUS,
         audio_corruption: str = constants.GROUNDING_NONE,
         corruption_seed: int = 0,
+        precomputed_frame_norms: np.ndarray | None = None,
     ) -> np.ndarray:
         """Return ``(N, 6)`` MERT-native norm/attack/sustain features, cached when clean.
 
@@ -180,6 +181,8 @@ class SelectionChart:
             radius: Frame radius for pre/post attack windows.
             audio_corruption: Grounding mode (``"none"``, ``"shuffle"``, ``"zeros"``).
             corruption_seed: Deterministic seed when ``audio_corruption="shuffle"``.
+            precomputed_frame_norms: Optional ``(F,)`` float32 frame L2 norms
+                precomputed once per song.
 
         Returns:
             Float32 array of shape ``(N, MERT_ACCENT_DIM)``.
@@ -195,6 +198,7 @@ class SelectionChart:
                 self.times_sec,
                 radius=r_key,
                 audio_corruption=mode,
+                precomputed_frame_norms=precomputed_frame_norms,
             )
             arr.setflags(write=False)
             self._mert_accent_cache = (r_key, arr)
@@ -205,6 +209,7 @@ class SelectionChart:
             radius=r_key,
             audio_corruption=mode,
             corruption_seed=corruption_seed,
+            precomputed_frame_norms=precomputed_frame_norms,
         )
 
     def get_motif_index(

@@ -79,7 +79,9 @@ def resolve_warm_bucket_dims(
 ) -> tuple[int, int]:
     """Resolve static ``(batch_bucket, bucket_len)`` reusing warm CUDA Graph buckets."""
     batch_bucket = (
-        16 if b_raw <= 16 else (32 if b_raw <= 32 else ((b_raw + 15) // 16) * 16)
+        16
+        if b_raw <= 16
+        else (24 if b_raw <= 24 else (32 if b_raw <= 32 else ((b_raw + 15) // 16) * 16))
     )
     bucket_len = 1024 if max_n <= 1024 else ((max_n + 511) // 512) * 512
     if not (compile_step and device.type == "cuda"):
