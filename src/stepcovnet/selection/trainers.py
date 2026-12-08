@@ -527,6 +527,10 @@ def train_selection(
                             if is_tpu
                             else True
                         )
+                        # Mode D (EXP-20261204-06 / JRN-20261204-04): on Stage-2 TPU
+                        # v5e-1, compiled 1,250-tensor AdamW is slower (376.8ms vs
+                        # 359.6ms/step) and adds ~90s Ep 1 compile vs compiled
+                        # clip_grad_norm + eager AdamW(foreach=True) + compiled EMA.
                         runtime.optimizer_step(
                             optimizer,
                             target_device,

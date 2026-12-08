@@ -99,6 +99,59 @@ def compute_selection_class_log_prior(
     return torch.from_numpy(np.log(probs).astype(np.float32))
 
 
+def selection_step0_losses_from_log_probs(
+    log_probs: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    label_smoothing: float = 0.0,
+    polyloss_eps: float = 0.0,
+    ignore_index: int = -100,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute step-0 supervised loss (with optional PolyLoss-1) and pure CE from log-probs.
+
+    Args:
+        log_probs: Precomputed log-probabilities ``(..., 256)`` in float32.
+        targets: Int64 class targets matching ``log_probs.shape[:-1]`` with
+            ``ignore_index`` marking padded positions.
+        label_smoothing: Optional smoothing factor in ``[0, 1)``.
+        polyloss_eps: Optional PolyLoss-1 perturbation ``eps >= 0`` adding
+            ``eps * (1 - p_target)`` on valid steps (``0.0`` = exact CE).
+        ignore_index: Target index excluded from the loss.
+
+    Returns:
+        Tuple ``(supervised_loss, step0_ce_loss)`` in float32.
+
+    Raises:
+        ValueError: If ``polyloss_eps < 0`` or ``label_smoothing`` is not in ``[0, 1)``.
+    """
+    eps = float(polyloss_eps)
+    if eps < 0.0:
+        raise ValueError(f"polyloss_eps must be >= 0, got {polyloss_eps}")
+    ls = float(label_smoothing)
+    if not (0.0 <= ls < 1.0):
+        raise ValueError(f"label_smoothing must be in [0, 1), got {label_smoothing}")
+    n_classes = int(log_probs.shape[-1])
+    flat_lp = log_probs.float().reshape(-1, n_classes)
+    flat_targets = targets.to(torch.long).reshape(-1)
+    valid = flat_targets != ignore_index
+    valid_f = valid.float()
+    denom = valid_f.sum().clamp(min=1.0)
+    safe_targets = torch.where(valid, flat_targets, torch.zeros_like(flat_targets))
+    log_p_target = flat_lp.gather(-1, safe_targets.unsqueeze(-1)).squeeze(-1)
+    if ls == 0.0:
+        ce_per_step = -log_p_target
+    else:
+        ce_per_step = (1.0 - ls) * (-log_p_target) - ls * flat_lp.mean(dim=-1)
+    ce_loss = (ce_per_step * valid_f).sum() / denom
+    if eps > 0.0:
+        p_target = log_p_target.exp()
+        sup_per_step = ce_per_step + eps * (1.0 - p_target)
+        sup_loss = (sup_per_step * valid_f).sum() / denom
+    else:
+        sup_loss = ce_loss
+    return sup_loss, ce_loss
+
+
 def selection_cross_entropy(
     logits: torch.Tensor,
     targets: torch.Tensor,
@@ -120,12 +173,26 @@ def selection_cross_entropy(
 
     Returns:
         Scalar float32 cross-entropy (or PolyLoss-1) tensor.
+
+    Raises:
+        ValueError: If ``polyloss_eps < 0``.
     """
     eps = float(polyloss_eps)
     if eps < 0.0:
         raise ValueError(f"polyloss_eps must be >= 0, got {polyloss_eps}")
     n_classes = int(logits.shape[-1])
     flat_logits = logits.float().reshape(-1, n_classes)
+    ls = float(label_smoothing)
+    if eps > 0.0 and 0.0 <= ls < 1.0:
+        log_probs = nn_func.log_softmax(flat_logits, dim=-1)
+        sup_loss, _ = selection_step0_losses_from_log_probs(
+            log_probs,
+            targets,
+            label_smoothing=ls,
+            polyloss_eps=eps,
+            ignore_index=ignore_index,
+        )
+        return sup_loss
     flat_targets = targets.to(torch.long).reshape(-1)
     valid = flat_targets != ignore_index
     valid_f = valid.float()
@@ -134,12 +201,8 @@ def selection_cross_entropy(
         flat_logits,
         safe_targets,
         reduction="none",
-        label_smoothing=float(label_smoothing),
+        label_smoothing=ls,
     )
-    if eps > 0.0:
-        log_probs = nn_func.log_softmax(flat_logits, dim=-1)
-        p_target = log_probs.gather(-1, safe_targets.unsqueeze(-1)).squeeze(-1).exp()
-        per_step = per_step + eps * (1.0 - p_target)
     return (per_step * valid_f).sum() / valid_f.sum().clamp(min=1.0)
 
 
@@ -185,26 +248,45 @@ def compute_selection_loss(
     Returns:
         Tuple ``(total_loss, step0_ce_loss)``.
     """
-    step0_ce = selection_cross_entropy(
-        logits,
-        targets,
-        label_smoothing=label_smoothing,
-        ignore_index=ignore_index,
-    )
     bias_dev = (
         logit_bias.to(device=logits.device, dtype=torch.float32)
         if logit_bias is not None
         else None
     )
     eps = float(polyloss_eps)
+    if eps < 0.0:
+        raise ValueError(f"polyloss_eps must be >= 0, got {polyloss_eps}")
+    ls = float(label_smoothing)
     if bias_dev is None and eps == 0.0:
+        step0_ce = selection_cross_entropy(
+            logits,
+            targets,
+            label_smoothing=ls,
+            ignore_index=ignore_index,
+        )
         step0_sup = step0_ce
+    elif bias_dev is None and 0.0 <= ls < 1.0:
+        n_classes = int(logits.shape[-1])
+        log_probs = nn_func.log_softmax(logits.float().reshape(-1, n_classes), dim=-1)
+        step0_sup, step0_ce = selection_step0_losses_from_log_probs(
+            log_probs,
+            targets,
+            label_smoothing=ls,
+            polyloss_eps=eps,
+            ignore_index=ignore_index,
+        )
     else:
+        step0_ce = selection_cross_entropy(
+            logits,
+            targets,
+            label_smoothing=ls,
+            ignore_index=ignore_index,
+        )
         sup_logits = logits.float() + bias_dev if bias_dev is not None else logits
         step0_sup = selection_cross_entropy(
             sup_logits,
             targets,
-            label_smoothing=label_smoothing,
+            label_smoothing=ls,
             polyloss_eps=eps,
             ignore_index=ignore_index,
         )
@@ -506,6 +588,43 @@ def selection_note_kind_marginal_ce(
     )
 
 
+def selection_kd_kl_from_log_probs(
+    student_log_probs: torch.Tensor,
+    teacher_probs: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int = -100,
+) -> torch.Tensor:
+    """Compute ``T=1`` masked KL divergence ``KL(p_teacher || p_student)`` from log-probs.
+
+    Args:
+        student_log_probs: Precomputed student log-probabilities ``(..., 256)``.
+        teacher_probs: Canonical/mirrored teacher probability distributions at
+            ``T=1``, matching ``student_log_probs.shape``.
+        targets: Int64 class targets matching ``student_log_probs.shape[:-1]``
+            with ``ignore_index`` marking padded positions.
+        ignore_index: Target index excluded from the KL average.
+
+    Returns:
+        Scalar float32 KL divergence tensor.
+    """
+    n_classes = int(student_log_probs.shape[-1])
+    log_q = student_log_probs.float().reshape(-1, n_classes)
+    p_t = teacher_probs.float().reshape(-1, n_classes).clamp(min=0.0)
+    flat_targets = targets.to(torch.long).reshape(-1)
+    teacher_sum = p_t.sum(dim=-1)
+    valid_f = ((flat_targets != ignore_index) & (teacher_sum > 0.0)).float()
+    p_t_scaled = p_t / teacher_sum.clamp(min=1e-12).unsqueeze(-1)
+    log_p_t = torch.log(p_t_scaled.clamp(min=1e-12))
+    kl_elem = torch.where(
+        p_t_scaled > 0.0,
+        p_t_scaled * (log_p_t - log_q),
+        torch.zeros_like(p_t_scaled),
+    )
+    per_step = kl_elem.sum(dim=-1)
+    return (per_step * valid_f).sum() / valid_f.sum().clamp(min=1.0)
+
+
 def selection_kd_kl(
     student_logits: torch.Tensor,
     teacher_probs: torch.Tensor,
@@ -540,17 +659,21 @@ def selection_kd_kl(
         raise ValueError(f"temperature must be > 0, got {temperature}")
     n_classes = int(student_logits.shape[-1])
     z_s = student_logits.float().reshape(-1, n_classes)
+    if temp == 1.0:
+        return selection_kd_kl_from_log_probs(
+            nn_func.log_softmax(z_s, dim=-1),
+            teacher_probs,
+            targets,
+            ignore_index=ignore_index,
+        )
     p_t = teacher_probs.float().reshape(-1, n_classes).clamp(min=0.0)
     flat_targets = targets.to(torch.long).reshape(-1)
     teacher_sum = p_t.sum(dim=-1)
     valid_f = ((flat_targets != ignore_index) & (teacher_sum > 0.0)).float()
 
     log_q_t = nn_func.log_softmax(z_s / temp, dim=-1)
-    if temp == 1.0:
-        p_t_scaled = p_t / teacher_sum.clamp(min=1e-12).unsqueeze(-1)
-    else:
-        powered = p_t.pow(1.0 / temp)
-        p_t_scaled = powered / powered.sum(dim=-1, keepdim=True).clamp(min=1e-12)
+    powered = p_t.pow(1.0 / temp)
+    p_t_scaled = powered / powered.sum(dim=-1, keepdim=True).clamp(min=1e-12)
 
     log_p_t = torch.log(p_t_scaled.clamp(min=1e-12))
     kl_elem = torch.where(

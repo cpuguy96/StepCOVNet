@@ -120,24 +120,20 @@ def compute_fused_rdrop_loss_tail(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute fused R-Drop selection loss + KL penalty sharing one ``log_softmax``."""
     b_sz = int(kl_targets.shape[0])
-    if (
-        float(label_smoothing) == 0.0
-        and float(polyloss_eps) == 0.0
-        and logit_bias_t is None
-        and not future_logits
-    ):
+    ls = float(label_smoothing)
+    eps = float(polyloss_eps)
+    if 0.0 <= ls < 1.0 and eps >= 0.0 and logit_bias_t is None and not future_logits:
         n_classes = int(logits_cat.shape[-1])
         flat_logits = logits_cat.float().reshape(-1, n_classes)
         log_probs = nn_func.log_softmax(flat_logits, dim=-1)
-        flat_targets = targets_cat.to(torch.long).reshape(-1)
-        valid = flat_targets != -100
-        valid_f = valid.float()
-        safe_targets = torch.where(valid, flat_targets, torch.zeros_like(flat_targets))
-        s0_loss = (
-            -log_probs.gather(-1, safe_targets.unsqueeze(-1)).squeeze(-1) * valid_f
-        ).sum() / valid_f.sum().clamp(min=1.0)
+        step0_sup, s0_loss = losses.selection_step0_losses_from_log_probs(
+            log_probs,
+            targets_cat,
+            label_smoothing=ls,
+            polyloss_eps=eps,
+        )
         w0 = float(horizon_weights[0]) if horizon_weights else 1.0
-        t_loss = s0_loss * w0
+        t_loss = step0_sup * w0
         if vq_loss is not None:
             t_loss = t_loss + vq_loss.float()
         if panel_aux_w > 0.0:
@@ -159,12 +155,18 @@ def compute_fused_rdrop_loss_tail(
                 )
             )
         if kd_w > 0.0 and teacher_probs_t is not None:
-            t_loss = t_loss + kd_w * losses.selection_kd_kl(
-                logits_cat,
-                teacher_probs_t,
-                targets_cat,
-                temperature=kd_temperature,
-            )
+            if float(kd_temperature) == 1.0:
+                kd_term = losses.selection_kd_kl_from_log_probs(
+                    log_probs, teacher_probs_t, targets_cat
+                )
+            else:
+                kd_term = losses.selection_kd_kl(
+                    logits_cat,
+                    teacher_probs_t,
+                    targets_cat,
+                    temperature=kd_temperature,
+                )
+            t_loss = t_loss + kd_w * kd_term
         lp_2b = log_probs.reshape(2 * b_sz, -1, n_classes)
         lp1 = lp_2b[:b_sz]
         lp2_raw = lp_2b[b_sz:]
