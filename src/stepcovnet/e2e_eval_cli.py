@@ -374,6 +374,24 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--s1_hold_end_alpha",
+        type=float,
+        default=sampling.DEFAULT_S1_HOLD_END_ALPHA,
+        help=(
+            "Active-hold-gated scaling weight for Stage-1 hold_end prior in Stage-2 "
+            f"decoding (default {sampling.DEFAULT_S1_HOLD_END_ALPHA}; 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--s1_hold_end_center",
+        type=float,
+        default=sampling.DEFAULT_S1_HOLD_END_CENTER,
+        help=(
+            "Centering threshold for active-hold-gated Stage-1 hold_end prior "
+            f"(default {sampling.DEFAULT_S1_HOLD_END_CENTER})."
+        ),
+    )
+    parser.add_argument(
         "--selection_s1_slot_prob_gate",
         type=float,
         default=0.0,
@@ -623,6 +641,8 @@ def _validate_decoding_knobs(
     mbr_mode: str = "mbr",
     hold_lookahead_margin: float = 0.0,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
 ) -> None:
     beat_tracking.validate_subslot_offset_scale(subslot_offset_scale)
     blend_w_f = float(s1_beat_vocab_blend_weight)
@@ -679,6 +699,7 @@ def _validate_decoding_knobs(
         mbr_mode=mbr_mode,
     )
     sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
+    sampling.validate_s1_hold_end_params(s1_hold_end_alpha, s1_hold_end_center)
 
 
 def validate_cli_args(
@@ -751,6 +772,12 @@ def validate_cli_args(
                     "selection_s1_hold_prior_jump_guard",
                     sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
                 )
+            ),
+            s1_hold_end_alpha=float(
+                getattr(args, "s1_hold_end_alpha", sampling.DEFAULT_S1_HOLD_END_ALPHA)
+            ),
+            s1_hold_end_center=float(
+                getattr(args, "s1_hold_end_center", sampling.DEFAULT_S1_HOLD_END_CENTER)
             ),
         )
     except ValueError as exc:
@@ -870,6 +897,8 @@ def load_sweep_configs(
             mbr_mode=cfg.selection_mbr_mode,
             hold_lookahead_margin=cfg.selection_hold_lookahead_margin,
             s1_hold_prior_jump_guard=cfg.selection_s1_hold_prior_jump_guard,
+            s1_hold_end_alpha=cfg.s1_hold_end_alpha,
+            s1_hold_end_center=cfg.s1_hold_end_center,
         )
         configs.append(cfg)
     return configs

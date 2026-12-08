@@ -396,6 +396,8 @@ def sample_step_and_advance_state(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     note_kind_temperature: float = 1.0,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
     forced_choices: Mapping[int, int] | None = None,
@@ -467,6 +469,23 @@ def sample_step_and_advance_state(
                 alpha=row_s1_alpha,
                 center=row_s1_center,
             )
+            row_s1_he_alpha = (
+                float(rd.get("s1_hold_end_alpha", s1_hold_end_alpha))
+                if rd is not None
+                else s1_hold_end_alpha
+            )
+            row_s1_he_center = (
+                float(rd.get("s1_hold_end_center", s1_hold_end_center))
+                if rd is not None
+                else s1_hold_end_center
+            )
+            row_s1_he_bias = sampling.compute_s1_hold_end_bias(
+                getattr(ch, "s1_hold_end_probs", None),
+                t,
+                holding=holding_mat[b],
+                alpha=row_s1_he_alpha,
+                center=row_s1_he_center,
+            )
             row_rep_penalty = (
                 float(rd.get("repetition_penalty_base", repetition_penalty_base))
                 if rd is not None
@@ -519,6 +538,7 @@ def sample_step_and_advance_state(
                 note_kind_temperature=row_nk_temp,
                 s1_hold_prior_bias=row_s1_prior_bias,
                 s1_hold_prior_jump_guard=row_s1_jump_guard,
+                s1_hold_end_bias=row_s1_he_bias,
             )
         generated_lists[b].append(code)
         prev_tok_np[b, 0] = code

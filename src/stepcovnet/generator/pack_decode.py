@@ -64,11 +64,14 @@ def decode_arrows_for_onsets(
     selection_crossover_deadband: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
     s1_hold_start_probs: np.ndarray | None = None,
+    s1_hold_end_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
     selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -127,6 +130,7 @@ def decode_arrows_for_onsets(
     sampling.validate_crossover_deadband(selection_crossover_deadband)
     sampling.validate_rate_control_bands(selection_rate_control_bands)
     sampling.validate_s1_hold_prior_jump_guard(selection_s1_hold_prior_jump_guard)
+    sampling.validate_s1_hold_end_params(s1_hold_end_alpha, s1_hold_end_center)
     sampling.validate_s1_hold_rate_control(selection_s1_hold_rate_control)
     sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     sampling.validate_hold_lookahead_options(
@@ -142,6 +146,9 @@ def decode_arrows_for_onsets(
         return np.zeros((0,), dtype=np.float64), np.zeros((0,), dtype=np.int64)
     aligned_hp = _align_chart_prob_array(
         s1_hold_start_probs, order, name="s1_hold_start_probs"
+    )
+    aligned_he = _align_chart_prob_array(
+        s1_hold_end_probs, order, name="s1_hold_end_probs"
     )
     aligned_sp = _align_chart_prob_array(s1_slot_probs, order, name="s1_slot_probs")
     preload_fn = arrow_models.resolve_facade_hook(
@@ -180,11 +187,14 @@ def decode_arrows_for_onsets(
             crossover_deadband=selection_crossover_deadband,
             doublestep_penalty=selection_doublestep_penalty,
             s1_hold_start_probs=aligned_hp,
+            s1_hold_end_probs=aligned_he,
             s1_slot_probs=aligned_sp,
             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             s1_hold_prior_center=selection_s1_hold_prior_center,
             s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
             s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+            s1_hold_end_alpha=s1_hold_end_alpha,
+            s1_hold_end_center=s1_hold_end_center,
             s1_slot_prob_gate=selection_s1_slot_prob_gate,
             s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
             rate_control_bands=selection_rate_control_bands,
@@ -223,11 +233,14 @@ def decode_arrows_for_onsets(
         crossover_deadband=selection_crossover_deadband,
         doublestep_penalty=selection_doublestep_penalty,
         s1_hold_start_probs=aligned_hp,
+        s1_hold_end_probs=aligned_he,
         s1_slot_probs=aligned_sp,
         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         s1_hold_prior_center=selection_s1_hold_prior_center,
         s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
         s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+        s1_hold_end_alpha=s1_hold_end_alpha,
+        s1_hold_end_center=s1_hold_end_center,
         s1_slot_prob_gate=selection_s1_slot_prob_gate,
         s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
         rate_control_bands=selection_rate_control_bands,
@@ -269,11 +282,14 @@ def decode_pack_arrows_for_onsets(
     selection_crossover_deadband: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
     s1_hold_start_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
+    s1_hold_end_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     s1_slot_probs: collections.abc.Sequence[np.ndarray | None] | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
     selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -352,6 +368,7 @@ def decode_pack_arrows_for_onsets(
     default_jump_guard = sampling.validate_s1_hold_prior_jump_guard(
         selection_s1_hold_prior_jump_guard
     )
+    sampling.validate_s1_hold_end_params(s1_hold_end_alpha, s1_hold_end_center)
     sampling.validate_s1_hold_rate_control(selection_s1_hold_rate_control)
     sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
@@ -362,6 +379,9 @@ def decode_pack_arrows_for_onsets(
     )
     _align_optional_prob_sequence(
         s1_hold_start_probs, name="s1_hold_start_probs", n_charts=len(chart_specs)
+    )
+    _align_optional_prob_sequence(
+        s1_hold_end_probs, name="s1_hold_end_probs", n_charts=len(chart_specs)
     )
     _align_optional_prob_sequence(
         s1_slot_probs, name="s1_slot_probs", n_charts=len(chart_specs)
@@ -377,6 +397,7 @@ def decode_pack_arrows_for_onsets(
     ]
     norm_specs: list[tuple[np.ndarray, str, int, float]] = []
     norm_s1_holds: list[np.ndarray | None] = []
+    norm_s1_hold_ends: list[np.ndarray | None] = []
     norm_s1_slots: list[np.ndarray | None] = []
     for idx, (raw_onsets, diff_i, meter_i, td_i) in enumerate(raw_spec_list):
         order = np.argsort(raw_onsets, kind="mergesort")
@@ -387,6 +408,13 @@ def decode_pack_arrows_for_onsets(
                 s1_hold_start_probs[idx] if s1_hold_start_probs is not None else None,
                 order,
                 name=f"s1_hold_start_probs[{idx}]",
+            )
+        )
+        norm_s1_hold_ends.append(
+            _align_chart_prob_array(
+                s1_hold_end_probs[idx] if s1_hold_end_probs is not None else None,
+                order,
+                name=f"s1_hold_end_probs[{idx}]",
             )
         )
         norm_s1_slots.append(
@@ -575,8 +603,10 @@ def decode_pack_arrows_for_onsets(
                             ].tobytes()
                         obytes = onsets_bytes_by_idx[orig_idx]
                         hp_arr = cal_s1_holds[orig_idx]
+                        he_arr = norm_s1_hold_ends[orig_idx]
                         sp_arr = norm_s1_slots[orig_idx]
                         hp_id = id(hp_arr) if hp_arr is not None else 0
+                        he_id = id(he_arr) if he_arr is not None else 0
                         sp_id = id(sp_arr) if sp_arr is not None else 0
                         base_chart_key = (
                             obytes,
@@ -587,6 +617,7 @@ def decode_pack_arrows_for_onsets(
                             int(norm_specs[orig_idx][2]),
                             round(float(norm_specs[orig_idx][3]), 6),
                             hp_id,
+                            he_id,
                             sp_id,
                         )
                         variants = []
@@ -609,6 +640,7 @@ def decode_pack_arrows_for_onsets(
                                     target_density=norm_specs[orig_idx][3],
                                     song_audio=song_aud,
                                     s1_hold_start_probs=hp_arr,
+                                    s1_hold_end_probs=he_arr,
                                 )
                                 ch.s1_slot_probs = sp_arr
                                 chart_obj_cache[full_ckey] = ch
@@ -634,6 +666,8 @@ def decode_pack_arrows_for_onsets(
                             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                             s1_hold_prior_center=selection_s1_hold_prior_center,
                             s1_hold_prior_jump_guard=default_jump_guard,
+                            s1_hold_end_alpha=s1_hold_end_alpha,
+                            s1_hold_end_center=s1_hold_end_center,
                             s1_hold_rate_control=selection_s1_hold_rate_control,
                             s1_hold_rc_gate=selection_s1_hold_rc_gate,
                             note_kind_rate_control=selection_rate_control,
@@ -702,6 +736,7 @@ def decode_pack_arrows_for_onsets(
                             else loaded.song_audio
                         ),
                         s1_hold_start_probs=cal_s1_holds[orig_idx],
+                        s1_hold_end_probs=norm_s1_hold_ends[orig_idx],
                     )
                     ch.s1_slot_probs = norm_s1_slots[orig_idx]
                     charts.append(ch)
@@ -768,6 +803,12 @@ def decode_pack_arrows_for_onsets(
                                     "s1_hold_prior_jump_guard",
                                     default_jump_guard,
                                 )
+                            ),
+                            s1_hold_end_alpha=float(
+                                ovr.get("s1_hold_end_alpha", s1_hold_end_alpha)
+                            ),
+                            s1_hold_end_center=float(
+                                ovr.get("s1_hold_end_center", s1_hold_end_center)
                             ),
                             s1_hold_rate_control=float(
                                 ovr.get(
@@ -851,6 +892,12 @@ def decode_pack_arrows_for_onsets(
                                 "s1_hold_prior_jump_guard",
                                 default_jump_guard,
                             )
+                        ),
+                        s1_hold_end_alpha=float(
+                            ovr.get("s1_hold_end_alpha", s1_hold_end_alpha)
+                        ),
+                        s1_hold_end_center=float(
+                            ovr.get("s1_hold_end_center", s1_hold_end_center)
                         ),
                         s1_hold_rate_control=float(
                             ovr.get(

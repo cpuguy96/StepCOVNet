@@ -60,11 +60,14 @@ def predict_notes_for_onsets(
     selection_crossover_deadband: float = 0.0,
     selection_doublestep_penalty: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
+    s1_hold_end_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
     selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -103,11 +106,14 @@ def predict_notes_for_onsets(
             crossover_deadband=selection_crossover_deadband,
             doublestep_penalty=selection_doublestep_penalty,
             s1_hold_start_probs=s1_hold_start_probs,
+            s1_hold_end_probs=s1_hold_end_probs,
             s1_slot_probs=s1_slot_probs,
             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             s1_hold_prior_center=selection_s1_hold_prior_center,
             s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
             s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+            s1_hold_end_alpha=s1_hold_end_alpha,
+            s1_hold_end_center=s1_hold_end_center,
             s1_slot_prob_gate=selection_s1_slot_prob_gate,
             s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
             rate_control_bands=selection_rate_control_bands,
@@ -145,11 +151,14 @@ def predict_notes_for_onsets(
         crossover_deadband=selection_crossover_deadband,
         doublestep_penalty=selection_doublestep_penalty,
         s1_hold_start_probs=s1_hold_start_probs,
+        s1_hold_end_probs=s1_hold_end_probs,
         s1_slot_probs=s1_slot_probs,
         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         s1_hold_prior_center=selection_s1_hold_prior_center,
         s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
         s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+        s1_hold_end_alpha=s1_hold_end_alpha,
+        s1_hold_end_center=s1_hold_end_center,
         s1_slot_prob_gate=selection_s1_slot_prob_gate,
         s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
         rate_control_bands=selection_rate_control_bands,
@@ -205,6 +214,8 @@ def generate_output_data(
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
     selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -319,6 +330,7 @@ def generate_output_data(
         selection_s1_hold_rate_control
     )
     s1_rc_gate = sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
+    sampling.validate_s1_hold_end_params(s1_hold_end_alpha, s1_hold_end_center)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
         selection_hold_lookahead,
         selection_mbr_beam,
@@ -369,6 +381,7 @@ def generate_output_data(
             raise ValueError("difficulties must contain at least one DifficultyPreset")
 
         hold_probs_by_diff: dict[str, np.ndarray] = {}
+        hold_end_probs_by_diff: dict[str, np.ndarray] = {}
         slot_probs_by_diff: dict[str, np.ndarray] = {}
         pack_kw: dict[str, Any] = {}
         want_s1_holds = (
@@ -376,8 +389,13 @@ def generate_output_data(
             or s1_rc_strength > 0.0
             or s1_rc_gate > 0.0
         ) and bt_mod.onset_model_supports_hold_probs(onset_model)
+        want_s1_hold_ends = float(
+            s1_hold_end_alpha
+        ) != 0.0 and bt_mod.onset_model_supports_hold_end_probs(onset_model)
         if want_s1_holds:
             pack_kw["out_hold_probs"] = hold_probs_by_diff
+        if want_s1_hold_ends:
+            pack_kw["out_hold_end_probs"] = hold_end_probs_by_diff
         if float(selection_s1_slot_prob_gate) > 0.0:
             pack_kw["out_slot_probs"] = slot_probs_by_diff
         if bool(s1_bar_phase_tta):
@@ -449,6 +467,7 @@ def generate_output_data(
                             selection_audio.selection_audio_cache_key(member.experiment)
                         ],
                         s1_hold_start_probs=cal_holds_by_diff.get(preset.name),
+                        s1_hold_end_probs=hold_end_probs_by_diff.get(preset.name),
                     )
                     ch.s1_slot_probs = slot_probs_by_diff.get(preset.name)
                     variants.append(ch)
@@ -487,6 +506,8 @@ def generate_output_data(
                         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                         s1_hold_prior_center=selection_s1_hold_prior_center,
                         s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+                        s1_hold_end_alpha=s1_hold_end_alpha,
+                        s1_hold_end_center=s1_hold_end_center,
                         s1_hold_rate_control=s1_rc_strength,
                         s1_hold_rc_gate=s1_rc_gate,
                         note_kind_rate_control=selection_rate_control,
@@ -520,6 +541,7 @@ def generate_output_data(
                     target_density=preset.resolve_target_density(float(bpm)),
                     song_audio=preloaded.song_audio,
                     s1_hold_start_probs=cal_holds_by_diff.get(preset.name),
+                    s1_hold_end_probs=hold_end_probs_by_diff.get(preset.name),
                 )
                 ch.s1_slot_probs = slot_probs_by_diff.get(preset.name)
                 charts.append(ch)
@@ -555,6 +577,8 @@ def generate_output_data(
                             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                             s1_hold_prior_center=selection_s1_hold_prior_center,
                             s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+                            s1_hold_end_alpha=s1_hold_end_alpha,
+                            s1_hold_end_center=s1_hold_end_center,
                             s1_hold_rate_control=s1_rc_strength,
                             s1_hold_rc_gate=s1_rc_gate,
                             note_kind_rate_control=selection_rate_control,
@@ -594,6 +618,8 @@ def generate_output_data(
                             s1_hold_prior_alpha=eff_a,
                             s1_hold_prior_center=eff_c,
                             s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+                            s1_hold_end_alpha=s1_hold_end_alpha,
+                            s1_hold_end_center=s1_hold_end_center,
                             s1_hold_rate_control=s1_rc_strength,
                             s1_hold_rc_gate=s1_rc_gate,
                             note_kind_rate_control=selection_rate_control,
@@ -623,6 +649,8 @@ def generate_output_data(
                         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                         s1_hold_prior_center=selection_s1_hold_prior_center,
                         s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+                        s1_hold_end_alpha=s1_hold_end_alpha,
+                        s1_hold_end_center=s1_hold_end_center,
                         s1_hold_rate_control=s1_rc_strength,
                         s1_hold_rc_gate=s1_rc_gate,
                         note_kind_rate_control=selection_rate_control,
@@ -660,7 +688,10 @@ def generate_output_data(
         or s1_rc_strength > 0.0
         or s1_rc_gate > 0.0
     ) and bt_mod.onset_model_supports_hold_probs(onset_model)
-    if want_s1_holds_single:
+    want_s1_hold_ends_single = float(
+        s1_hold_end_alpha
+    ) != 0.0 and bt_mod.onset_model_supports_hold_end_probs(onset_model)
+    if want_s1_holds_single or want_s1_hold_ends_single:
         single_kw["out_hold_probs"] = single_hold_probs
     if float(selection_s1_slot_prob_gate) > 0.0:
         single_kw["out_slot_probs"] = single_slot_probs
@@ -720,11 +751,14 @@ def generate_output_data(
         selection_crossover_deadband=selection_crossover_deadband,
         selection_doublestep_penalty=selection_doublestep_penalty,
         s1_hold_start_probs=single_hold_probs.get("hold_start_probs"),
+        s1_hold_end_probs=single_hold_probs.get("hold_end_probs"),
         s1_slot_probs=single_slot_probs.get("slot_probs"),
         selection_s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         selection_s1_hold_prior_center=selection_s1_hold_prior_center,
         selection_s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
         selection_s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
+        s1_hold_end_alpha=s1_hold_end_alpha,
+        s1_hold_end_center=s1_hold_end_center,
         selection_s1_slot_prob_gate=selection_s1_slot_prob_gate,
         selection_s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
         selection_rate_control_bands=selection_rate_control_bands,

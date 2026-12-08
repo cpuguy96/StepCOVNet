@@ -106,10 +106,12 @@ def evaluate_e2e_pipeline(
 
     watchdog = watchdog_mod.LivePerfWatchdog()
     hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
+    hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     is_cuda = getattr(target_device, "type", None) == "cuda"
     needs_phase1_gpu = is_cuda and (
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
         or float(cfg.selection_s1_hold_prior_alpha) != 0.0
+        or float(cfg.s1_hold_end_alpha) != 0.0
         or float(cfg.selection_s1_hold_rate_control) > 0.0
         or float(cfg.selection_s1_hold_rc_gate) > 0.0
         or bool(check_silence_fp)
@@ -133,6 +135,7 @@ def evaluate_e2e_pipeline(
             watchdog=watchdog,
             progress=progress,
             out_hold_probs_by_song=hold_probs_by_song,
+            out_hold_end_probs_by_song=hold_end_probs_by_song,
         )
 
         silence_grounding: dict[str, Any] = {
@@ -213,6 +216,7 @@ def evaluate_e2e_pipeline(
                         ),
                     ),
                     hold_probs_by_song=hold_probs_by_song,
+                    hold_end_probs_by_song=hold_end_probs_by_song,
                 )
             )
             stats_after = selection_eval.get_static_step_runner_stats()
@@ -396,6 +400,7 @@ def evaluate_e2e_decoding_sweep(
     t_start = time.monotonic()
     watchdog = watchdog_mod.LivePerfWatchdog()
     hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
+    hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     phase1_cfg = base_cfg
     if float(phase1_cfg.selection_s1_hold_prior_alpha) == 0.0:
         nonzero_alphas = [
@@ -406,6 +411,16 @@ def evaluate_e2e_decoding_sweep(
         if nonzero_alphas:
             phase1_cfg = dataclasses.replace(
                 phase1_cfg, selection_s1_hold_prior_alpha=nonzero_alphas[0]
+            )
+    if float(phase1_cfg.s1_hold_end_alpha) == 0.0:
+        nonzero_he_alphas = [
+            float(c.s1_hold_end_alpha)
+            for c in decoding_configs
+            if float(c.s1_hold_end_alpha) != 0.0
+        ]
+        if nonzero_he_alphas:
+            phase1_cfg = dataclasses.replace(
+                phase1_cfg, s1_hold_end_alpha=nonzero_he_alphas[0]
             )
     if float(phase1_cfg.selection_s1_hold_rate_control) == 0.0:
         nonzero_rc = [
@@ -431,6 +446,7 @@ def evaluate_e2e_decoding_sweep(
     needs_phase1_gpu = is_cuda and (
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
         or float(phase1_cfg.selection_s1_hold_prior_alpha) != 0.0
+        or float(phase1_cfg.s1_hold_end_alpha) != 0.0
         or float(phase1_cfg.selection_s1_hold_rate_control) > 0.0
         or float(phase1_cfg.selection_s1_hold_rc_gate) > 0.0
     )
@@ -452,6 +468,7 @@ def evaluate_e2e_decoding_sweep(
             watchdog=watchdog,
             progress=progress,
             out_hold_probs_by_song=hold_probs_by_song,
+            out_hold_end_probs_by_song=hold_end_probs_by_song,
         )
         if is_cuda:
             stage_helpers.set_onset_model_device(onset_model, "cpu")
@@ -524,6 +541,7 @@ def evaluate_e2e_decoding_sweep(
                         ),
                     ),
                     hold_probs_by_song=hold_probs_by_song,
+                    hold_end_probs_by_song=hold_end_probs_by_song,
                 )
             )
             stats_after = selection_eval.get_static_step_runner_stats()

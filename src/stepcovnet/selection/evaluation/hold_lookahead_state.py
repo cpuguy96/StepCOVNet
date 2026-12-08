@@ -148,7 +148,9 @@ def beam_row_decoding_params(
     s1_hold_prior_center: float,
     note_kind_temperature: float,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
-) -> tuple[float, float, float, float, float, float, float, float, str]:
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+) -> tuple[float, float, float, float, float, float, float, float, str, float, float]:
     """Resolve per-chart decoding parameters from optional ``rd`` override."""
     if rd is None:
         return (
@@ -161,6 +163,8 @@ def beam_row_decoding_params(
             s1_hold_prior_center,
             note_kind_temperature,
             s1_hold_prior_jump_guard,
+            s1_hold_end_alpha,
+            s1_hold_end_center,
         )
     return (
         float(rd.get("hold_start_bias", hold_start_bias)),
@@ -172,6 +176,8 @@ def beam_row_decoding_params(
         float(rd.get("s1_hold_prior_center", s1_hold_prior_center)),
         float(rd.get("note_kind_temperature", note_kind_temperature)),
         str(rd.get("s1_hold_prior_jump_guard", s1_hold_prior_jump_guard)),
+        float(rd.get("s1_hold_end_alpha", s1_hold_end_alpha)),
+        float(rd.get("s1_hold_end_center", s1_hold_end_center)),
     )
 
 
@@ -195,6 +201,8 @@ def score_chart_step_logprobs(
     s1_hold_prior_center: float,
     note_kind_temperature: float,
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -234,6 +242,13 @@ def score_chart_step_logprobs(
         alpha=s1_hold_prior_alpha,
         center=s1_hold_prior_center,
     )
+    s1_he_bias = sampling.compute_s1_hold_end_bias(
+        getattr(chart, "s1_hold_end_probs", None),
+        t_idx,
+        holding=holding,
+        alpha=s1_hold_end_alpha,
+        center=s1_hold_end_center,
+    )
     lv = sampling.score_step_logits(
         row_logits,
         generated=generated,
@@ -242,6 +257,7 @@ def score_chart_step_logprobs(
         hold_start_bias=float(hold_start_bias),
         s1_hold_prior_bias=s1_bias,
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+        s1_hold_end_bias=s1_he_bias,
         enforce_validity=enforce_validity,
         repetition_penalty_base=repetition_penalty_base,
         beats=chart.beats,

@@ -903,3 +903,168 @@ def test_eval_e2e_charts_forwards_onset_hold_weights() -> None:
         )
         report = json.loads(out_json.read_text(encoding="utf-8"))
         assert report["metadata"]["onset_hold_weights"] == pytest.approx([0.2, 0.8])
+
+
+def test_eval_e2e_cli_s1_hold_end_flags_and_roundtrip() -> None:
+    parser = eval_e2e_charts._build_parser()
+    defaults = parser.parse_args(
+        [
+            "--training_index_paths",
+            "dummy.json",
+            "--onset_model_path",
+            "s1.pt",
+            "--arrow_model_path",
+            "s2.pt",
+        ]
+    )
+    assert defaults.s1_hold_end_alpha == pytest.approx(0.0)
+    assert defaults.s1_hold_end_center == pytest.approx(0.68)
+
+    with pytest.raises(SystemExit):
+        eval_e2e_charts._validate_cli_args(
+            parser,
+            parser.parse_args(
+                [
+                    "--training_index_paths",
+                    "dummy.json",
+                    "--onset_model_path",
+                    "s1.pt",
+                    "--arrow_model_path",
+                    "s2.pt",
+                    "--s1_hold_end_alpha",
+                    "-0.5",
+                ]
+            ),
+        )
+    with pytest.raises(SystemExit):
+        eval_e2e_charts._validate_cli_args(
+            parser,
+            parser.parse_args(
+                [
+                    "--training_index_paths",
+                    "dummy.json",
+                    "--onset_model_path",
+                    "s1.pt",
+                    "--arrow_model_path",
+                    "s2.pt",
+                    "--s1_hold_end_center",
+                    "1.2",
+                ]
+            ),
+        )
+
+    captured_kw: dict[str, object] = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        idx_path = e2e_eval_test._write_temp_manifest(
+            root,
+            manifest_name="training_index.json",
+            songs=[
+                (
+                    "pack_a",
+                    "song_alpha",
+                    [
+                        (
+                            "challenge",
+                            10,
+                            [0.5, 1.0, 1.5, 2.0],
+                            ["1000", "0100", "0010", "0001"],
+                        )
+                    ],
+                )
+            ],
+        )
+        onset_ckpt = root / "s1.pt"
+        onset_ckpt.write_bytes(b"s1")
+        arrow_ckpt = root / "s2.pt"
+        arrow_ckpt.write_bytes(b"s2")
+        fake_grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0, 2.5], dtype=np.float64),
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+        arrow_wrapper = e2e_eval_test._tiny_arrow_wrapper()
+
+        def _fake_pack(*_a: object, **kw: object) -> tuple[dict, object]:
+            if isinstance(kw.get("out_hold_end_probs"), dict):
+                kw["out_hold_end_probs"]["challenge:10:0"] = np.array(
+                    [0.8, 0.9, 0.4, 0.7], dtype=np.float32
+                )
+            return {"challenge:10:0": np.array([0.5, 1.0, 1.5, 2.0])}, fake_grid
+
+        def _fake_decode(
+            *_a: object, **kw: object
+        ) -> list[tuple[np.ndarray, np.ndarray]]:
+            captured_kw.update(kw)
+            return [
+                (
+                    np.array([0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+                    np.array([64, 16, 4, 1], dtype=np.int64),
+                )
+            ]
+
+        with (
+            mock.patch.object(
+                eval_e2e_charts.beat_tracking,
+                "load_onset_model_auto",
+                return_value=object(),
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.beat_tracking,
+                "onset_model_supports_hold_end_probs",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                eval_e2e_charts.generator,
+                "load_arrow_model_auto",
+                return_value=arrow_wrapper,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "estimate_beats",
+                return_value=fake_grid,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_pack,
+                autospec=True,
+            ),
+            mock.patch.object(
+                generator,
+                "decode_pack_arrows_for_onsets",
+                side_effect=_fake_decode,
+                autospec=True,
+            ),
+        ):
+            rc = eval_e2e_charts.main(
+                [
+                    "--training_index_paths",
+                    str(idx_path),
+                    "--onset_model_path",
+                    str(onset_ckpt),
+                    "--arrow_model_path",
+                    str(arrow_ckpt),
+                    "--modes",
+                    "e2e",
+                    "--s1_hold_end_alpha",
+                    "1.5",
+                    "--s1_hold_end_center",
+                    "0.72",
+                    "--device",
+                    "cpu",
+                ]
+            )
+            assert rc == 0
+        assert float(captured_kw["s1_hold_end_alpha"]) == pytest.approx(1.5)
+        assert float(captured_kw["s1_hold_end_center"]) == pytest.approx(0.72)
+        assert "s1_hold_end_probs" in captured_kw
+        np.testing.assert_allclose(
+            captured_kw["s1_hold_end_probs"][0],
+            np.array([0.8, 0.9, 0.4, 0.7], dtype=np.float32),
+        )

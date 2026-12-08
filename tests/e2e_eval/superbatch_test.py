@@ -159,3 +159,74 @@ class SuperbatchTest(unittest.TestCase):
             [1 if i % 2 == 0 else 4 for i in range(13)], dtype=np.int64
         )
         self.assertGreater(_run_case(13, 0.25, codes_jack, codes_alt), 0.60)
+
+    def test_superbatch_forwards_s1_hold_end_probs_and_sweep_overrides(self) -> None:
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5, 1.0], dtype=np.float64),
+            gt_arrow_codes=np.array([1, 4], dtype=np.int64),
+            n_gt_beats=5,
+            target_density=0.5,
+            gt_beats=np.array([1.0, 2.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=grid,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        preloaded = generator.PreloadedSelectionAudio(
+            sel_pair=None,
+            sel_ens=None,
+            song_audio=None,
+            song_audio_map=None,
+        )
+        timings = {"stage2_s": 0.0, "scoring_s": 0.0, "mode_elapsed:e2e": 0.0}
+        records: dict[str, list[dict[str, object]]] = {"e2e": []}
+        counts: dict[str, dict[str, list[tuple[int, float, int]]]] = {
+            "e2e": {"pack/s": []}
+        }
+        decoded = [
+            (np.array([0.5, 1.0], dtype=np.float64), np.array([1, 4], dtype=np.int64))
+        ]
+        he_probs = np.array([0.82, 0.41], dtype=np.float32)
+        with mock.patch.object(
+            generator, "decode_pack_arrows_for_onsets", return_value=decoded
+        ) as mock_decode:
+            superbatch.evaluate_song_with_decoding(
+                song,
+                modes=("e2e",),
+                cfg=types.E2eDecodingConfig(
+                    s1_hold_end_alpha=1.25, s1_hold_end_center=0.70
+                ),
+                seed_list=(42,),
+                grids_by_mode={"e2e": grid},
+                onsets_by_mode={"e2e": [np.array([0.5, 1.0], dtype=np.float64)]},
+                preloaded=preloaded,
+                arrow_model=object(),
+                timings=timings,
+                records_by_mode=records,  # type: ignore[arg-type]
+                counts_by_mode=counts,
+                hold_end_probs_by_mode={"e2e": [he_probs]},
+            )
+        call_kw = mock_decode.call_args.kwargs
+        self.assertAlmostEqual(float(call_kw["s1_hold_end_alpha"]), 1.25)
+        self.assertAlmostEqual(float(call_kw["s1_hold_end_center"]), 0.70)
+        np.testing.assert_allclose(call_kw["s1_hold_end_probs"][0], he_probs)
+
+        ovr = superbatch._cand_decoding_overrides(
+            types.E2eDecodingConfig(s1_hold_end_alpha=2.0, s1_hold_end_center=0.65)
+        )
+        self.assertAlmostEqual(float(ovr["s1_hold_end_alpha"]), 2.0)
+        self.assertAlmostEqual(float(ovr["s1_hold_end_center"]), 0.65)
