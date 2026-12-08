@@ -364,7 +364,7 @@ def _pack_scalar_cond_tensors(
     padded_len: int,
     diff_src: str,
     device: torch.device,
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, bool]:
     """Pack per-chart ``(bpm, difficulty)`` scalar tensors without copying audio."""
     batch_size = len(charts)
     bpm_np = np.zeros((batch_size, 1), dtype=np.float32)
@@ -379,10 +379,12 @@ def _pack_scalar_cond_tensors(
             )
         else:
             diff_np[idx, 0] = float(chart.meter)
+    same_bpm = batch_size <= 1 or bool(np.all(bpm_np == bpm_np[0]))
     non_blocking = device.type == "cuda"
     return (
         torch.from_numpy(bpm_np).to(device=device, non_blocking=non_blocking),
         torch.from_numpy(diff_np).to(device=device, non_blocking=non_blocking),
+        same_bpm,
     )
 
 
@@ -474,6 +476,10 @@ def _score_shared_prefix_charts(
     sc_mask_ratio: float,
     sc_blend: float,
     suffix_chunk_bs: int,
+    shared_inputs_cache: (
+        dict[tuple[typing.Any, ...], tuple[dict[str, torch.Tensor], torch.Tensor]]
+        | None
+    ) = None,
 ) -> typing.Iterator[
     tuple[
         int,
@@ -487,29 +493,57 @@ def _score_shared_prefix_charts(
     ]
 ]:
     """Encode audio prefix once at ``B=1`` and yield decoded suffix slices."""
-    inputs_1, _, mask_1 = datasets.pack_charts_tensors(
-        [sub_charts[0]],
-        max_beats=max_beats,
-        padded_beats=padded_len,
-        difficulty_source=diff_src,
+    c0 = sub_charts[0]
+    cache_key: tuple[typing.Any, ...] | None = None
+    if shared_inputs_cache is not None and not _is_lazy_chart(c0):
+        tr = getattr(c0, "transient_features", None)
+        ba = c0.beat_activations
+        cache_key = (
+            int(c0.n_beats),
+            int(max_beats),
+            int(padded_len),
+            id(c0.beat_audio),
+            c0.beat_audio.shape,
+            id(tr) if tr is not None else None,
+            id(ba) if ba is not None else None,
+            str(target_device),
+            str(amp_dtype),
+        )
+    cached_entry = (
+        shared_inputs_cache.get(cache_key)
+        if shared_inputs_cache is not None and cache_key is not None
+        else None
     )
-    tensor_inputs_1 = prepare_eval_tensor_inputs(inputs_1, target_device, amp_dtype)
-    del inputs_1
+    if cached_entry is not None:
+        tensor_inputs_1, mask_1 = cached_entry
+    else:
+        inputs_1, _, mask_1 = datasets.pack_charts_tensors(
+            [c0],
+            max_beats=max_beats,
+            padded_beats=padded_len,
+            difficulty_source=diff_src,
+        )
+        tensor_inputs_1 = prepare_eval_tensor_inputs(inputs_1, target_device, amp_dtype)
+        del inputs_1
+        if shared_inputs_cache is not None and cache_key is not None:
+            shared_inputs_cache[cache_key] = (tensor_inputs_1, mask_1)
     with runtime.autocast_context(target_device, amp_dtype):
         prefix = typing.cast(typing.Any, model).encode_audio_prefix(tensor_inputs_1)
-    del tensor_inputs_1
+    if cached_entry is None and shared_inputs_cache is None:
+        del tensor_inputs_1
     audio_nz_1 = typing.cast(torch.Tensor, prefix["audio_nonzero"])
     beat_mask_1 = prefix.get("beat_mask")
 
     for start in range(0, len(sub_charts), suffix_chunk_bs):
         end = min(len(sub_charts), start + suffix_chunk_bs)
         chunk_charts = sub_charts[start:end]
-        bpm_t, diff_t = _pack_scalar_cond_tensors(
+        bpm_t, diff_t, same_bpm = _pack_scalar_cond_tensors(
             chunk_charts,
             padded_len=padded_len,
             diff_src=diff_src,
             device=target_device,
         )
+        prefix["_shared_bpm"] = same_bpm
         audio_nz_b = audio_nz_1.expand(len(chunk_charts), -1)
         bm_b = (
             beat_mask_1.expand(len(chunk_charts), -1)
@@ -616,7 +650,7 @@ def _score_bucket_chunk(
         )
         tensor_inputs_1 = prepare_eval_tensor_inputs(inputs_1, target_device, amp_dtype)
         del inputs_1
-        bpm_t, diff_t = _pack_scalar_cond_tensors(
+        bpm_t, diff_t, same_bpm = _pack_scalar_cond_tensors(
             chunk_charts,
             padded_len=padded_len,
             diff_src=diff_src,
@@ -624,6 +658,7 @@ def _score_bucket_chunk(
         )
         with runtime.autocast_context(target_device, amp_dtype):
             prefix = typing.cast(typing.Any, model).encode_audio_prefix(tensor_inputs_1)
+            prefix["_shared_bpm"] = same_bpm
             del tensor_inputs_1
             audio_nz_1 = typing.cast(torch.Tensor, prefix["audio_nonzero"])
             audio_nz_b = audio_nz_1.expand(len(chunk_charts), -1)
@@ -756,6 +791,10 @@ def predict_charts_slots_and_holds(
     self_cond_mask_ratio: float = 0.0,
     self_cond_blend: float = 1.0,
     out_aux: dict[str, list[np.ndarray]] | None = None,
+    shared_inputs_cache: (
+        dict[tuple[typing.Any, ...], tuple[dict[str, torch.Tensor], torch.Tensor]]
+        | None
+    ) = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
     """Run single-pass or iterative length-bucketed inference for onset/hold probs.
 
@@ -951,7 +990,7 @@ def predict_charts_slots_and_holds(
     )
     pending_prefetch: concurrent.futures.Future[None] | None = None
     try:
-        with torch.no_grad():
+        with torch.inference_mode():
             for block_idx, block_chart_indices in enumerate(index_blocks):
                 if pending_prefetch is not None:
                     pending_prefetch.result()
@@ -1038,7 +1077,7 @@ def predict_charts_slots_and_holds(
 
                         if shares_prefix:
                             suffix_bs = (
-                                max(1, min(eff_bs, 2048 // padded_len))
+                                max(1, min(eff_bs, 2560 // padded_len))
                                 if target_device.type == "cuda" and padded_len >= 512
                                 else eff_bs
                             )
@@ -1069,6 +1108,7 @@ def predict_charts_slots_and_holds(
                                 sc_mask_ratio=sc_mask_ratio,
                                 sc_blend=sc_blend,
                                 suffix_chunk_bs=suffix_bs,
+                                shared_inputs_cache=shared_inputs_cache,
                             ):
                                 _store_slice(
                                     sub_indices[s_start:s_end],

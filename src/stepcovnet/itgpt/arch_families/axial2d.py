@@ -111,6 +111,54 @@ class LocalGridWindowAttention(nn.Module):
         merged = attn_out.transpose(1, 2).contiguous().view(n_rows, q_len, self.d_model)
         return self.out_proj(merged)
 
+    def forward_beat_grid(
+        self,
+        h_norm: torch.Tensor,
+        *,
+        attn_mask: torch.Tensor,
+    ) -> torch.Tensor:
+        """Project Q/K/V once on ``(B, T, F, D)`` before forming ``±1`` beat K/V windows."""
+        batch_size, n_beats, n_frames, _ = h_norm.shape
+        n_rows = batch_size * n_beats
+        q = (
+            (
+                self.q_proj(h_norm).reshape(n_rows, n_frames, self.d_model)
+                + self.q_pos_emb.to(dtype=h_norm.dtype)
+            )
+            .view(n_rows, n_frames, self.n_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+        k_beat = self.k_proj(h_norm)
+        k_pad = nn_func.pad(k_beat, (0, 0, 0, 0, 1, 1))
+        k_win = torch.cat([k_pad[:, :-2], k_pad[:, 1:-1], k_pad[:, 2:]], dim=2).reshape(
+            n_rows, 3 * n_frames, self.d_model
+        )
+        k = (
+            (k_win + self.k_pos_emb.to(dtype=h_norm.dtype))
+            .view(n_rows, 3 * n_frames, self.n_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+        v_beat = self.v_proj(h_norm)
+        v_pad = nn_func.pad(v_beat, (0, 0, 0, 0, 1, 1))
+        v = (
+            torch.cat([v_pad[:, :-2], v_pad[:, 1:-1], v_pad[:, 2:]], dim=2)
+            .reshape(n_rows, 3 * n_frames, self.n_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+        dropout_p = self.dropout if self.training else 0.0
+        attn_out = nn_func.scaled_dot_product_attention(
+            q,
+            k,
+            v,
+            attn_mask=attn_mask,
+            dropout_p=dropout_p,
+            is_causal=False,
+        )
+        merged = (
+            attn_out.transpose(1, 2).contiguous().view(n_rows, n_frames, self.d_model)
+        )
+        return self.out_proj(merged)
+
 
 class PhaseAlignedBarConv(nn.Module):
     """Mask-safe phase-aligned dilated conv along ``T_beats`` per sub-beat slot.
@@ -153,24 +201,31 @@ class PhaseAlignedBarConv(nn.Module):
         self,
         h_2d: torch.Tensor,
         beat_mask: torch.Tensor,
+        *,
+        m_2d: torch.Tensor | None = None,
+        m_bt: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Apply phase-aligned bar convolution to ``(B, T, 24, d_model)``.
 
         Args:
             h_2d: 2D grid tensor ``(B, T, 24, d_model)``.
             beat_mask: Boolean valid-beat mask ``(B, T)``.
+            m_2d: Optional precomputed float mask ``(B, T, 1, 1)``.
+            m_bt: Optional precomputed float mask ``(B * 24, 1, T)``.
 
         Returns:
             Updated 2D tensor ``(B, T, 24, d_model)`` zeroed on padded beats.
         """
         batch_size, n_beats, n_frames, _ = h_2d.shape
-        m_2d = beat_mask.to(dtype=h_2d.dtype).view(batch_size, n_beats, 1, 1)
-        m_bt = (
-            beat_mask.to(dtype=h_2d.dtype)
-            .unsqueeze(1)
-            .expand(batch_size, n_frames, n_beats)
-            .reshape(batch_size * n_frames, 1, n_beats)
-        )
+        if m_2d is None:
+            m_2d = beat_mask.to(dtype=h_2d.dtype).view(batch_size, n_beats, 1, 1)
+        if m_bt is None:
+            m_bt = (
+                beat_mask.to(dtype=h_2d.dtype)
+                .unsqueeze(1)
+                .expand(batch_size, n_frames, n_beats)
+                .reshape(batch_size * n_frames, 1, n_beats)
+            )
         x_bt = (
             (self.norm(h_2d) * m_2d)
             .permute(0, 2, 3, 1)
@@ -285,6 +340,10 @@ class Axial2DBlock(nn.Module):
         beat_mask: torch.Tensor,
         beat_attn_mask: torch.Tensor,
         win_attn_mask: torch.Tensor,
+        m_2d: torch.Tensor | None = None,
+        m_1: torch.Tensor | None = None,
+        m_24: torch.Tensor | None = None,
+        m_bt: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Apply one 2D Sub-beat Local-Grid + Inter-Beat Axial block.
 
@@ -294,14 +353,21 @@ class Axial2DBlock(nn.Module):
             beat_mask: Boolean valid-beat mask ``(B, T)``.
             beat_attn_mask: Boolean SDPA mask ``(B, 1, T, T)``.
             win_attn_mask: Boolean window SDPA mask ``(B * T, 1, 24, 72)``.
+            m_2d: Optional precomputed float mask ``(B, T, 1, 1)``.
+            m_1: Optional precomputed float mask ``(B, T, 1)``.
+            m_24: Optional precomputed float mask ``(B, T * 24, 1)``.
+            m_bt: Optional precomputed float mask ``(B * 24, 1, T)``.
 
         Returns:
             Updated 2D grid activations ``(B, T, 24, d_model)``.
         """
         batch_size, n_beats, n_frames, _ = h_2d.shape
-        m_2d = beat_mask.to(dtype=h_2d.dtype).view(batch_size, n_beats, 1, 1)
-        m_1 = beat_mask.to(dtype=h_2d.dtype).unsqueeze(-1)
-        m_24 = common.expand_beat_mask(beat_mask, n_frames).to(h_2d.dtype)
+        if m_2d is None:
+            m_2d = beat_mask.to(dtype=h_2d.dtype).view(batch_size, n_beats, 1, 1)
+        if m_1 is None:
+            m_1 = beat_mask.to(dtype=h_2d.dtype).unsqueeze(-1)
+        if m_24 is None:
+            m_24 = common.expand_beat_mask(beat_mask, n_frames).to(h_2d.dtype)
 
         # 1. Continuous T*24 sub-beat conv across beat boundaries.
         h_2d = self.sub_conv(
@@ -315,12 +381,9 @@ class Axial2DBlock(nn.Module):
             .chunk(6, dim=-1)
         )
         h_norm = (self.norm_sub_attn(h_2d) * (1.0 + s1) + b1) * m_2d
-        h_pad = nn_func.pad(h_norm, (0, 0, 0, 0, 1, 1))
-        h_win = torch.cat([h_pad[:, :-2], h_pad[:, 1:-1], h_pad[:, 2:]], dim=2)
         attn_out = (
-            self.local_grid_attn(
-                h_norm.reshape(batch_size * n_beats, n_frames, self.d_model),
-                h_win.reshape(batch_size * n_beats, 3 * n_frames, self.d_model),
+            self.local_grid_attn.forward_beat_grid(
+                h_norm,
                 attn_mask=win_attn_mask,
             ).reshape(batch_size, n_beats, n_frames, self.d_model)
             * m_2d
@@ -330,7 +393,7 @@ class Axial2DBlock(nn.Module):
         h_2d = (h_2d + self.drop_path(g2 * (self.sub_ffn(h_ffn_in) * m_2d))) * m_2d
 
         # 3. Phase-aligned 2D bar conv (slot f at beat t <-> t ± 4).
-        h_2d = self.bar_conv(h_2d, beat_mask)
+        h_2d = self.bar_conv(h_2d, beat_mask, m_2d=m_2d, m_bt=m_bt)
 
         # 4. Inter-beat DeltaNet / Conformer across T_beats + phase-gated broadcast.
         h_pool = (
@@ -645,6 +708,14 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         batch_size = int(bpm.shape[0])
         n_beats = int(beat_mask.shape[1])
         n_f = self.subbeat_frames_out
+        h_sub24_1 = h_sub24
+        beat_mask_1 = beat_mask
+        shared_bpm = (
+            not self.training
+            and batch_size > 1
+            and bool(prefix.get("_shared_bpm", False))
+            and int(h_sub24.shape[0]) == 1
+        )
         if int(h_sub24.shape[0]) != batch_size:
             h_sub24 = h_sub24.expand(batch_size, n_beats, n_f, self.d_model)
             beat_inject = beat_inject.expand(batch_size, n_beats, self.d_model)
@@ -659,21 +730,37 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         m_24 = common.expand_beat_mask(beat_mask, n_f).to(h_sub24.dtype)
         m_1 = beat_mask.to(dtype=h_sub24.dtype).unsqueeze(-1)
         m_2d = beat_mask.to(dtype=h_sub24.dtype).view(batch_size, n_beats, 1, 1)
+        m_bt = (
+            beat_mask.to(dtype=h_sub24.dtype)
+            .unsqueeze(1)
+            .expand(batch_size, n_f, n_beats)
+            .reshape(batch_size * n_f, 1, n_beats)
+        )
 
-        h24 = h_sub24.reshape(batch_size, n_beats * n_f, self.d_model)
-        h24 = self.early_bpm_film(h24, bpm_cond, mask=m_24)
-        common.mark_dynamic_dims(h24, (0, 1))
-        common.mark_dynamic_dims(m_24, (0, 1))
-        for blk in self.sub_frontend:
-            h24 = blk(h24, m_24)
+        if shared_bpm:
+            m_24_1 = common.expand_beat_mask(beat_mask_1, n_f).to(h_sub24_1.dtype)
+            h24_1 = h_sub24_1.reshape(1, n_beats * n_f, self.d_model)
+            h24_1 = self.early_bpm_film(h24_1, bpm_cond[:1], mask=m_24_1)
+            common.mark_dynamic_dims(h24_1, (0, 1))
+            common.mark_dynamic_dims(m_24_1, (0, 1))
+            for blk in self.sub_frontend:
+                h24_1 = blk(h24_1, m_24_1)
+            h24_4d = h24_1.reshape(1, n_beats, n_f, self.d_model).expand(
+                batch_size, n_beats, n_f, self.d_model
+            )
+        else:
+            h24 = h_sub24.reshape(batch_size, n_beats * n_f, self.d_model)
+            h24 = self.early_bpm_film(h24, bpm_cond, mask=m_24)
+            common.mark_dynamic_dims(h24, (0, 1))
+            common.mark_dynamic_dims(m_24, (0, 1))
+            for blk in self.sub_frontend:
+                h24 = blk(h24, m_24)
+            h24_4d = h24.reshape(batch_size, n_beats, n_f, self.d_model)
 
         beat_inject_cond = self._apply_draft_conditioning(
             beat_inject, draft_probs, beat_mask, None, audio_nonzero=audio_nonzero
         )
-        h_2d = (
-            h24.reshape(batch_size, n_beats, n_f, self.d_model)
-            + beat_inject_cond.unsqueeze(2)
-        ) * m_2d
+        h_2d = (h24_4d + beat_inject_cond.unsqueeze(2)) * m_2d
 
         beat_attn_mask = common.build_sdpa_mask(beat_mask)
         win_attn_mask = self._build_window_attn_mask(beat_mask)
@@ -688,6 +775,10 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
                 beat_mask=beat_mask,
                 beat_attn_mask=beat_attn_mask,
                 win_attn_mask=win_attn_mask,
+                m_2d=m_2d,
+                m_1=m_1,
+                m_24=m_24,
+                m_bt=m_bt,
             )
 
         h_flat = (h_2d * m_2d).reshape(batch_size, n_beats * n_f, self.d_model)

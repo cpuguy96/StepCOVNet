@@ -86,6 +86,8 @@ def evaluate_e2e_pipeline(
         s1_density_clamp_band=cfg.s1_density_clamp_band,
         s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
         s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
+        s1_quiet_rel_db=cfg.s1_quiet_rel_db,
+        s1_quiet_window_sec=cfg.s1_quiet_window_sec,
     )
 
     t_total_start = time.monotonic()
@@ -240,6 +242,7 @@ def evaluate_e2e_pipeline(
             del preloaded_sb
     finally:
         if offloaded_stage2:
+            ssl_features.release_cached_ssl_models(intentional=True)
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
         if offloaded_stage1:
             stage_helpers.set_onset_model_device(onset_model, target_device)
@@ -367,6 +370,8 @@ def evaluate_e2e_decoding_sweep(
         s1_density_clamp_band=base_cfg.s1_density_clamp_band,
         s1_density_clamp_max_shift=base_cfg.s1_density_clamp_max_shift,
         s1_gap4_nms_prob_cap=base_cfg.s1_gap4_nms_prob_cap,
+        s1_quiet_rel_db=base_cfg.s1_quiet_rel_db,
+        s1_quiet_window_sec=base_cfg.s1_quiet_window_sec,
     )
 
     n_cand = len(decoding_configs)
@@ -548,6 +553,7 @@ def evaluate_e2e_decoding_sweep(
             del preloaded_sb
     finally:
         if offloaded_stage2:
+            ssl_features.release_cached_ssl_models(intentional=True)
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
         if offloaded_stage1:
             stage_helpers.set_onset_model_device(onset_model, target_device)

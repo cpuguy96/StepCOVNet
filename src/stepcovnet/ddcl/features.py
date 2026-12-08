@@ -542,11 +542,12 @@ def fuse_beat_ssl_tensors(
         if sec.ndim == 4:
             sec = sec.mean(axis=2, dtype=np.float32)
     out_dtype = np.dtype(primary.dtype if dtype is None else dtype)
-    if prim.dtype != out_dtype:
-        prim = prim.astype(out_dtype, copy=False)
-    if sec.dtype != out_dtype:
-        sec = sec.astype(out_dtype, copy=False)
-    return np.concatenate([prim, sec], axis=-1)
+    d1 = int(prim.shape[-1])
+    d2 = int(sec.shape[-1])
+    out = np.empty((*prim.shape[:-1], d1 + d2), dtype=out_dtype)
+    out[..., :d1] = prim
+    out[..., d1:] = sec
+    return out
 
 
 def beats_to_dual_ssl_tensor(

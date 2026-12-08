@@ -474,6 +474,56 @@ class OnsetModelsTest(unittest.TestCase):
                 ["a.pt", "b.pt"], hold_weights=[1.0], device="cpu"
             )
 
+    def test_prepare_beat_ssl_for_onset_model_fp16_pre_reduction_parity(self) -> None:
+        grid = beat_grid.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        rng = np.random.default_rng(77)
+        mert_4d = rng.standard_normal((250, 4, 16)).astype(np.float32)
+        muq_2d = rng.standard_normal((250, 12)).astype(np.float32)
+
+        class _DualMember:
+            def __init__(self) -> None:
+                self.n_frames_per_beat = 48
+                self.mert_cache_suffix = ".mert_4d.npy"
+                self.secondary_mert_cache_suffix = ".muq.npy"
+
+        ens = onset_models.OnsetEnsembleModelWrapper(
+            models=(_DualMember(),), weights=(1.0,)
+        )
+        with mock.patch.object(
+            beat_tracking,
+            "_load_or_extract_mert_for_audio",
+            side_effect=lambda _ap, **kw: (
+                mert_4d if kw["mert_cache_suffix"] == ".mert_4d.npy" else muq_2d
+            ),
+        ):
+            p32, _, _ = onset_models.prepare_beat_ssl_for_onset_model(
+                "dummy.ogg",
+                grid,
+                ens,
+                mert_layers=(2, 6, 10, 16),
+                mert_cache_suffix=".mert_4d.npy",
+                device="cpu",
+                use_mert_cache=True,
+                out_dtype=np.float32,
+            )
+            p16, _, _ = onset_models.prepare_beat_ssl_for_onset_model(
+                "dummy.ogg",
+                grid,
+                ens,
+                mert_layers=(2, 6, 10, 16),
+                mert_cache_suffix=".mert_4d.npy",
+                device="cpu",
+                use_mert_cache=True,
+                out_dtype=np.float16,
+            )
+        self.assertEqual(p16.dtype, np.float16)
+        np.testing.assert_array_equal(p16, p32.astype(np.float16))
+
 
 if __name__ == "__main__":
     unittest.main()

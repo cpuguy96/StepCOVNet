@@ -469,6 +469,9 @@ def _predict_member_presets(
     hmm_alpha: float,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
     use_pack_batch_for_module: bool,
+    shared_inputs_cache: (
+        dict[tuple[Any, ...], tuple[dict[str, torch.Tensor], torch.Tensor]] | None
+    ) = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
     """Run Stage-1 onset/hold/subslot prediction for one model across presets & TTA."""
     n_beats = int(member_mert.shape[0])
@@ -542,6 +545,8 @@ def _predict_member_presets(
         "include_hold_probs": want_hold,
         "out_aux": aux_out,
     }
+    if shared_inputs_cache is not None:
+        predict_kw["shared_inputs_cache"] = shared_inputs_cache
     if amp_dtype is not None:
         predict_kw["amp_dtype"] = amp_dtype
     if blend_w > 0.0:
@@ -1659,16 +1664,13 @@ def predict_itgpt_pack_from_audio(
         flat_slots[: min(target_n_steps, flat_slots.size)] = 1.0
         dummy_slots_list.append(dummy_slots)
 
-    s1_amp_dtype = (
-        runtime.resolve_amp_dtype("auto", target_device)
-        if target_device.type == "cuda"
-        else None
-    )
-
     pack_preset_specs = [
         (preset.name, int(preset.meter), streams[p_idx], dummy_slots_list[p_idx])
         for p_idx, preset in enumerate(difficulties)
     ]
+    shared_inputs_cache: dict[
+        tuple[Any, ...], tuple[dict[str, torch.Tensor], torch.Tensor]
+    ] = {}
 
     def _predict_member_pack(
         member_model: Any,
@@ -1696,6 +1698,7 @@ def predict_itgpt_pack_from_audio(
             hmm_alpha=hmm_alpha,
             beat_hmm_params=beat_hmm_params,
             use_pack_batch_for_module=True,
+            shared_inputs_cache=shared_inputs_cache,
         )
 
     hs_per_preset: list[np.ndarray] | None = None

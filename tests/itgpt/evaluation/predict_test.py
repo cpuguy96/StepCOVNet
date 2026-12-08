@@ -520,3 +520,73 @@ def test_lazy_eval_prefetch_and_posix_fadvise_dontneed() -> None:
             t.name.startswith("itgpt-eval-prefetch") and t.is_alive()
             for t in threading.enumerate()
         )
+
+
+def test_shared_inputs_cache_reuses_packed_prefix_tensors_with_exact_parity() -> None:
+    torch.manual_seed(11)
+    rng = np.random.default_rng(19)
+    n_beats = 48
+    beat_audio = rng.standard_normal((n_beats, 24, 16)).astype(np.float16)
+    transient = rng.standard_normal((n_beats, 48, 32)).astype(np.float32)
+    mdl_a = axial2d.Stage1Axial2DNet(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        d_skip=8,
+        n_frames_per_beat=24,
+        feature_dim=16,
+        hold_event_head=True,
+        use_transient_stream=True,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+    ).eval()
+    mdl_b = axial2d.Stage1Axial2DNet(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        d_skip=8,
+        n_frames_per_beat=24,
+        feature_dim=16,
+        hold_event_head=True,
+        use_transient_stream=True,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+    ).eval()
+    charts = [
+        _mert_chart(beat_audio, meter=2, difficulty="beginner", transient=transient),
+        _mert_chart(beat_audio, meter=6, difficulty="medium", transient=transient),
+        _mert_chart(beat_audio, meter=11, difficulty="challenge", transient=transient),
+    ]
+    ref_a, _, _ = predict.predict_charts_slots_and_holds(
+        mdl_a, charts, max_beats=64, batch_size=3, include_hold_probs=True
+    )
+    ref_b, _, _ = predict.predict_charts_slots_and_holds(
+        mdl_b, charts, max_beats=64, batch_size=3, include_hold_probs=True
+    )
+    shared_cache: dict = {}
+    with mock.patch.object(
+        predict.datasets,
+        "pack_charts_tensors",
+        wraps=predict.datasets.pack_charts_tensors,
+    ) as pack_spy:
+        got_a, _, _ = predict.predict_charts_slots_and_holds(
+            mdl_a,
+            charts,
+            max_beats=64,
+            batch_size=3,
+            include_hold_probs=True,
+            shared_inputs_cache=shared_cache,
+        )
+        got_b, _, _ = predict.predict_charts_slots_and_holds(
+            mdl_b,
+            charts,
+            max_beats=64,
+            batch_size=3,
+            include_hold_probs=True,
+            shared_inputs_cache=shared_cache,
+        )
+    assert pack_spy.call_count == 1
+    assert len(shared_cache) == 1
+    for ra, ga, rb, gb in zip(ref_a, got_a, ref_b, got_b, strict=True):
+        np.testing.assert_array_equal(ga, ra)
+        np.testing.assert_array_equal(gb, rb)

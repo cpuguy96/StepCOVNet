@@ -336,3 +336,92 @@ class StageHelpersTest(unittest.TestCase):
             np.testing.assert_allclose(onsets_408[0], np.array([0.4]))
             assert hp_408[0] is not None
             np.testing.assert_allclose(hp_408[0], np.array([0.75], dtype=np.float32))
+
+    def test_resolve_phase1_for_songs_prefetches_rms_env_for_next_song(self) -> None:
+        import pathlib
+
+        ora = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.0, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5], dtype=np.float64),
+            gt_arrow_codes=np.array([1], dtype=np.int64),
+            n_gt_beats=4,
+            target_density=1.0,
+            gt_beats=np.array([1.0], dtype=np.float64),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            a1 = pathlib.Path(tmp) / "s1.ogg"
+            a2 = pathlib.Path(tmp) / "s2.ogg"
+            a1.write_bytes(b"stub1")
+            a2.write_bytes(b"stub2")
+            songs = [
+                types.E2eSongGroup(
+                    song_key="pack/s1",
+                    normalized_id="s1",
+                    audio_path=str(a1),
+                    oracle_grid=ora,
+                    gt_bpm=120.0,
+                    charts=(chart,),
+                ),
+                types.E2eSongGroup(
+                    song_key="pack/s2",
+                    normalized_id="s2",
+                    audio_path=str(a2),
+                    oracle_grid=ora,
+                    gt_bpm=120.0,
+                    charts=(chart,),
+                ),
+            ]
+            seen_prefetched_s2: list[bool] = []
+            sentinel_rms = (
+                np.array([0.5], dtype=np.float64),
+                np.array([0.0], dtype=np.float64),
+                0.5,
+            )
+
+            def _fake_rms(path: str, **_kw: object):
+                return sentinel_rms if str(path) == str(a2) else None
+
+            def _fake_resolve(song_arg, **_kw: object):
+                if song_arg.song_key == "pack/s2":
+                    p_cache = beat_tracking.onset_models.get_active_phase1_audio_cache()
+                    seen_prefetched_s2.append(
+                        p_cache is not None and str(a2) in p_cache["rms_env"]
+                    )
+                return [np.array([0.5], dtype=np.float64)]
+
+            timings = {"beat_track_s": 0.0, "stage1_s": 0.0, "mode_elapsed:e2e": 0.0}
+            with (
+                mock.patch.object(
+                    stage_helpers.onset_envelope,
+                    "load_audio_rms_envelope",
+                    side_effect=_fake_rms,
+                ),
+                mock.patch.object(
+                    stage_helpers, "resolve_grid_for_mode", return_value=ora
+                ),
+                mock.patch.object(
+                    stage_helpers,
+                    "resolve_song_onsets_for_mode",
+                    side_effect=_fake_resolve,
+                ),
+            ):
+                items = stage_helpers.resolve_phase1_for_songs(
+                    songs,
+                    modes=(types.MODE_E2E,),
+                    decoding=types.E2eDecodingConfig(),
+                    onset_model=object(),
+                    cache=stage1_cache.E2eStage1Cache(None),
+                    device=torch.device("cpu"),
+                    timings_targets=(timings,),
+                )
+            self.assertEqual(len(items), 2)
+            self.assertEqual(seen_prefetched_s2, [True])
