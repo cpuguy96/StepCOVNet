@@ -650,7 +650,8 @@ def test_group_phase2_superbatches_bfd_and_l2048_cap() -> None:
         _mk_item("s30_b", 5, 300),  # 30
         _mk_item("s06_b", 1, 400),  # 6
         _mk_item("s12_a", 2, 500),  # 12
-        _mk_item("s_l2048", 5, 1200),  # 30 at L=2048
+        _mk_item("s_l1536", 5, 1200),  # 30 at L=1536
+        _mk_item("s_l2048", 5, 1600),  # 30 at L=2048
         _mk_item("s_l2560", 5, 2200),  # 30 at L=2560
     ]
     sorted_items = sorted(
@@ -674,6 +675,7 @@ def test_group_phase2_superbatches_bfd_and_l2048_cap() -> None:
         (1024, 32, ["s30_a"]),
         (1024, 32, ["s30_b"]),
         (1024, 32, ["s06_a", "s06_b", "s12_a"]),
+        (1536, 32, ["s_l1536"]),
         (2048, 32, ["s_l2048"]),
         (2560, 16, ["s_l2560"]),
     ]
