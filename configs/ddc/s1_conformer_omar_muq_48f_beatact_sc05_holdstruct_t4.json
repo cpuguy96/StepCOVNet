@@ -111,7 +111,7 @@
     "asl_clip": 0.05,
     "subslot_offset_loss_weight": 0.5,
     "rdrop_kl_weight": 0.0,
-    "self_cond_masked_loss_weight": 0.0,
+    "self_cond_masked_loss_weight": 1.0,
     "kd_teacher_probs_path": "data/stage1_kd_teacher_v7/allpad_w9_mert_muq_omar_48f_train_probs.npz",
     "kd_loss_weight": 0.15,
     "kd_temperature": 1.0,
