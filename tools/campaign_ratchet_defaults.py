@@ -19,6 +19,7 @@ DEFAULT_MAX_OOD_AUDIT_AGE_HOURS = 4.0
 DEFAULT_MAX_TRAIN_LOG_AGE_HOURS = 4.0
 DEFAULT_MAX_WATCHER_BURN_SHARE_PCT = 3.5
 DEFAULT_MIN_WATCHER_EQ_PER_HR = 500_000.0
+DEFAULT_PLATEAU_PIVOT_RUNS = 3
 
 __all__ = [
     "DEFAULT_CAMPAIGN_WINDOW_HOURS",
@@ -29,6 +30,7 @@ __all__ = [
     "DEFAULT_MAX_WATCHER_BURN_SHARE_PCT",
     "DEFAULT_MIN_WATCHER_EQ_PER_HR",
     "DEFAULT_PARETO_NOISE_TOL",
+    "DEFAULT_PLATEAU_PIVOT_RUNS",
     "DEFAULT_RATCHET_FACTOR",
     "DEFAULT_SPEC_REL_PATH",
     "DEFAULT_STALE_LIT_CEILING",
@@ -103,6 +105,7 @@ class MetaInvariantsSpec:
         max_train_log_age_hours: Maximum train.log lag behind newest E2E run (0 disables).
         max_watcher_burn_share_pct: Maximum active watcher token-burn percentage.
         min_watcher_eq_per_hr: Minimum absolute watcher burn (eq/hr) before share alarms.
+        plateau_pivot_runs: Consecutive sub-noise runs on primary axes before auto-pivot alarm.
     """
 
     max_commits_ahead: int = DEFAULT_MAX_COMMITS_AHEAD
@@ -111,6 +114,7 @@ class MetaInvariantsSpec:
     max_watcher_burn_share_pct: float = DEFAULT_MAX_WATCHER_BURN_SHARE_PCT
     max_train_log_age_hours: float = DEFAULT_MAX_TRAIN_LOG_AGE_HOURS
     min_watcher_eq_per_hr: float = DEFAULT_MIN_WATCHER_EQ_PER_HR
+    plateau_pivot_runs: int = DEFAULT_PLATEAU_PIVOT_RUNS
 
 
 @dataclasses.dataclass(frozen=True)
@@ -199,6 +203,7 @@ def default_immutable_anchors() -> ImmutableAnchorsSpec:
             "ood_audit_stale",
             "pareto_regression",
             "unowned_stale_axis",
+            "plateau_auto_pivot",
         ),
         min_roofline_floors=(("ood_e2e_score", 0.99), ("e2e_score", 0.99)),
         max_invariants=(
@@ -207,6 +212,7 @@ def default_immutable_anchors() -> ImmutableAnchorsSpec:
             ("max_ood_audit_age_hours", 8.0),
             ("max_watcher_burn_share_pct", 5.0),
             ("min_watcher_eq_per_hr", 1_000_000.0),
+            ("plateau_pivot_runs", 6.0),
         ),
     )
 

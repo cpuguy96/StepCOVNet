@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import tempfile
 import unittest
 from typing import Any
 
+from stepcovnet import e2e_eval
 from tools import campaign_ratchet, campaign_ratchet_self_improve
 
 
@@ -326,3 +328,83 @@ class CampaignRatchetSelfImproveTest(unittest.TestCase):
                 ),
                 [],
             )
+
+    def test_plateau_auto_pivot_fires_escalates_lever_and_enforces_goedel_bound(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            e2e_d = root / "e2e"
+            col_d = root / "colab"
+            col_d.mkdir(parents=True)
+            # 4 runs: initial gain then 3 sub-noise (+0.0002 < 0.001) runs -> 3 flat runs.
+            for idx, score in enumerate((0.9000, 0.9002, 0.9004, 0.9005)):
+                d = e2e_d / f"run_{idx}"
+                d.mkdir(parents=True)
+                p = d / "eval_e2e.json"
+                p.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": e2e_eval.SCHEMA_VERSION,
+                            "run_name": f"run_{idx}",
+                            "started_utc": f"2026-12-08T10:0{idx}:00Z",
+                            "n_songs": 10,
+                            "n_charts": 20,
+                            "modes": {
+                                "e2e": {
+                                    "n_songs": 10,
+                                    "n_charts": 20,
+                                    "e2e_score": score,
+                                    "ev_f1_20ms": 0.85,
+                                    "matched_note_kind_acc": 0.78,
+                                    "matched_k4_arrow_acc": 0.22,
+                                    "matched_hold_f1": 0.32,
+                                    "density_ratio": 1.0,
+                                    "density_cal": 1.0,
+                                    "guardrails_pass": True,
+                                    "sec_per_chart": 1.2,
+                                }
+                            },
+                            "perf_profile": {
+                                "status": "PASS",
+                                "sec_per_chart_decode": 1.2,
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                ts = 1_700_000_000 + idx * 600
+                os.utime(p, (ts, ts))
+
+            rep = campaign_ratchet.build_campaign_ledger(
+                e2e_roots=[e2e_d],
+                colab_roots=[col_d],
+                git_state=None,
+                since_hours=0.0,
+            )
+            p_warns = [
+                w for w in rep["meta_warnings"] if w["code"] == "plateau_auto_pivot"
+            ]
+            self.assertEqual(len(p_warns), 1)
+            self.assertEqual(p_warns[0]["tag"], "[META-WARN: plateau_auto_pivot]")
+            self.assertIn("e2e_score (3 flat runs)", p_warns[0]["message"])
+            e2e_actions = [a for a in rep["next_actions"] if a["axis"] == "e2e_score"]
+            self.assertTrue(e2e_actions)
+            self.assertIn("PARADIGM PIVOT", e2e_actions[0]["recommended_lever"])
+
+            # Goedel anchor rejects disabling (0) or weakening (> 6) plateau_pivot_runs.
+            for bad_val in (0, 8):
+                bad_p = root / f"bad_plateau_{bad_val}.json"
+                bad_p.write_text(
+                    json.dumps(
+                        {
+                            "domain": "stepcovnet",
+                            "meta_invariants": {"plateau_pivot_runs": bad_val},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                warns = campaign_ratchet.verify_harness_integrity(
+                    campaign_ratchet.load_harness_spec(bad_p)
+                )
+                self.assertEqual([w.code for w in warns], ["immutable_anchor_violated"])

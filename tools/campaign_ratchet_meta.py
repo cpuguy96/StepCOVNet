@@ -115,6 +115,8 @@ def verify_harness_integrity(
             violations.append("disabled watcher_burn_high threshold")
         elif req_inv == "pareto_regression" and not spec.pareto_metrics():
             violations.append("disabled pareto_regression (0 pareto metrics)")
+        elif req_inv == "plateau_auto_pivot" and inv.plateau_pivot_runs <= 0:
+            violations.append("disabled plateau_auto_pivot threshold")
 
     for axis_name, min_floor in anchors.min_roofline_floors:
         metric, _ = spec.find_metric(axis_name)
@@ -191,6 +193,21 @@ def compute_next_actions(
         roi_score = round(
             weight * norm_hr * staleness_mult * (0.60 if owner else 1.25), 4
         )
+        base_lever = m_spec.recommended_lever if m_spec is not None else ""
+        if (
+            spec.meta_invariants.plateau_pivot_runs > 0
+            and int(ax.runs_since_improvement)
+            >= spec.meta_invariants.plateau_pivot_runs
+        ):
+            eff_lever = (
+                "PARADIGM PIVOT (Tier-C/Lit): halt repeat KD/tuning; "
+                f"attack root bottleneck via arch/loss/exposure-bias/data ({base_lever})"
+                if base_lever
+                else "PARADIGM PIVOT (Tier-C/Lit): halt repeat KD/tuning; "
+                "attack root bottleneck via arch/loss/exposure-bias/data"
+            )
+        else:
+            eff_lever = base_lever
         actions.append(
             {
                 "axis": ax.axis,
@@ -204,9 +221,7 @@ def compute_next_actions(
                 "runs_since_improvement": ax.runs_since_improvement,
                 "escalation_tag": ax.escalation_tag,
                 "owner": owner,
-                "recommended_lever": m_spec.recommended_lever
-                if m_spec is not None
-                else "",
+                "recommended_lever": eff_lever,
             }
         )
     actions.sort(key=lambda item: (-float(item["roi_score"]), str(item["axis"])))
@@ -545,6 +560,53 @@ def audit_meta_invariants(
             )
         )
 
+    plateau_axes: list[dict[str, Any]] = []
+    anchors = (
+        _merge_immutable_anchors(
+            campaign_ratchet_spec.default_immutable_anchors(), spec.immutable_anchors
+        )
+        if spec.domain == "stepcovnet"
+        else spec.immutable_anchors
+    )
+    primary_axes = set(anchors.required_axes) if anchors is not None else set()
+    if inv.plateau_pivot_runs > 0:
+        for ax in axes:
+            if (
+                (not primary_axes or ax.axis in primary_axes)
+                and not ax.at_target
+                and ax.ceiling_info is None
+                and int(ax.runs_since_improvement) >= inv.plateau_pivot_runs
+            ):
+                plateau_axes.append(
+                    {
+                        "axis": ax.axis,
+                        "runs_since_improvement": int(ax.runs_since_improvement),
+                        "latest": ax.latest,
+                        "best_ever": ax.best_ever,
+                        "escalation_tag": ax.escalation_tag,
+                    }
+                )
+    if plateau_axes:
+        summary_str = ", ".join(
+            f"{p['axis']} ({p['runs_since_improvement']} flat runs)"
+            for p in plateau_axes
+        )
+        warnings.append(
+            MetaWarning(
+                code="plateau_auto_pivot",
+                tag="[META-WARN: plateau_auto_pivot]",
+                message=(
+                    f"Primary quality plateau (>={inv.plateau_pivot_runs} sub-noise runs): "
+                    f"{summary_str} -> HALT incremental KD/Tier-A repeats and execute "
+                    "autonomous Tier-C/literature paradigm pivot on #1 bottleneck"
+                ),
+                details={
+                    "threshold_runs": int(inv.plateau_pivot_runs),
+                    "axes": plateau_axes,
+                },
+            )
+        )
+
     ceiling_broken = detect_broken_ceilings(axes, spec=spec, noise_tol=noise_tol)
     return {
         "meta_warnings": [w.as_dict() for w in warnings],
@@ -554,6 +616,7 @@ def audit_meta_invariants(
             "ood_age_hours": ood_age_hours,
             "train_log_age_hours": train_log_age_hours,
             "unowned_stale_axes": unowned,
+            "plateau_axes": [p["axis"] for p in plateau_axes],
             "watcher_share_pct": watcher_share,
             "watcher_eq_per_hr": watcher_eq_per_hr,
             "pareto_verdict": (pareto_diff or {}).get("verdict"),

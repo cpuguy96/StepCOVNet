@@ -15,7 +15,8 @@
     "max_ood_audit_age_hours": 4.0,
     "max_train_log_age_hours": 4.0,
     "max_watcher_burn_share_pct": 3.5,
-    "min_watcher_eq_per_hr": 500000.0
+    "min_watcher_eq_per_hr": 500000.0,
+    "plateau_pivot_runs": 3
   },
   "immutable_anchors": {
     "required_axes": ["ood_e2e_score", "e2e_score"],
@@ -23,7 +24,8 @@
       "git_push_overdue",
       "ood_audit_stale",
       "pareto_regression",
-      "unowned_stale_axis"
+      "unowned_stale_axis",
+      "plateau_auto_pivot"
     ],
     "min_roofline_floors": {
       "ood_e2e_score": 0.99,
@@ -34,7 +36,8 @@
       "max_hours_since_push": 4.0,
       "max_ood_audit_age_hours": 8.0,
       "max_watcher_burn_share_pct": 5.0,
-      "min_watcher_eq_per_hr": 1000000.0
+      "min_watcher_eq_per_hr": 1000000.0,
+      "plateau_pivot_runs": 6.0
     }
   },
   "metrics": [
@@ -49,7 +52,7 @@
       "ratchet_factor": null,
       "priority_weight": 1.8,
       "cohort_weights": {"allpad": 1.8, "ood": 2.5},
-      "recommended_lever": "Stage-1/2 ensemble calibration & threshold tuning",
+      "recommended_lever": "Stage-1 Tri-SSL/subslot accuracy & Stage-2 exposure-bias / hold-span training",
       "noise_tol": 0.001,
       "pareto": true
     },

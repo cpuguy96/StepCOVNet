@@ -22,6 +22,7 @@ DEFAULT_MAX_WATCHER_BURN_SHARE_PCT = (
 )
 DEFAULT_MIN_WATCHER_EQ_PER_HR = campaign_ratchet_defaults.DEFAULT_MIN_WATCHER_EQ_PER_HR
 DEFAULT_PARETO_NOISE_TOL = campaign_ratchet_defaults.DEFAULT_PARETO_NOISE_TOL
+DEFAULT_PLATEAU_PIVOT_RUNS = campaign_ratchet_defaults.DEFAULT_PLATEAU_PIVOT_RUNS
 DEFAULT_RATCHET_FACTOR = campaign_ratchet_defaults.DEFAULT_RATCHET_FACTOR
 DEFAULT_SPEC_REL_PATH = campaign_ratchet_defaults.DEFAULT_SPEC_REL_PATH
 DEFAULT_STALE_LIT_CEILING = campaign_ratchet_defaults.DEFAULT_STALE_LIT_CEILING
@@ -183,6 +184,7 @@ def load_harness_spec(
         min_watcher_eq_per_hr=float(
             m.get("min_watcher_eq_per_hr", DEFAULT_MIN_WATCHER_EQ_PER_HR)
         ),
+        plateau_pivot_runs=int(m.get("plateau_pivot_runs", DEFAULT_PLATEAU_PIVOT_RUNS)),
     )
     anchors = _parse_immutable_anchors(raw.get("immutable_anchors"), domain)
     raw_metrics = raw.get("metrics")

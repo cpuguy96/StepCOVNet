@@ -78,7 +78,7 @@ Load **only** the guide matching your role — do not load both into worker cont
 
 ## Anti-spam (all profiles)
 
-1. **Plateau:** Primary metric flat for **>=5 runs** -> ban single-knob tweaks; upgrade tier or switch hypothesis class.
+1. **Plateau Auto-Pivot:** Primary quality metric (`e2e_score` or `ood_e2e_score`) gains `< +10 bps` (`noise_tol = 0.001`) for **`>=3` consecutive runs** (or `campaign_ratchet.py` emits `[META-WARN: plateau_auto_pivot]`) -> **immediately and autonomously** (never wait for `>=5` zero-gain runs or ask the user first!) ban incremental single-knob tweaks / repeat KD generations on that axis and pivot to a Tier-C / literature / loss / exposure-bias / data structural upgrade targeting the #1 attribution bottleneck.
 2. **No repeats:** Never rerun an identical config fingerprint except infra retries.
 3. **Pinned policy:** Never swap eval gates/metrics mid-session without user approval.
 4. **One job per GPU:** No duplicate drivers on the same GPU; isolate concurrent code edits in git worktrees.
