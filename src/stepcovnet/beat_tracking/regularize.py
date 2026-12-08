@@ -321,6 +321,201 @@ def fit_octave_aware_global_lattice(
     return best_fit[2], best_fit[3]
 
 
+def _outlier_trimmed_seed_ibis(ibis: np.ndarray) -> tuple[float, list[float]] | None:
+    """Extract robust seed IBIs from the tight ``[15..85%]`` median cluster."""
+    q15, q85 = np.percentile(ibis, [15.0, 85.0])
+    trimmed = ibis[(ibis >= q15) & (ibis <= q85)]
+    if trimmed.size < 4:
+        return None
+    med_trim = float(np.median(trimmed))
+    if med_trim <= 1e-4:
+        return None
+    cluster = trimmed[np.abs(trimmed - med_trim) <= 0.15 * med_trim]
+    if cluster.size < max(4, int(0.40 * ibis.size)):
+        return None
+
+    med_c = float(np.median(cluster))
+    mean_c = float(np.mean(cluster))
+    seeds = [med_c]
+    if abs(mean_c - med_c) / max(med_c, 1e-6) > 0.001:
+        seeds.append(mean_c)
+    near_bpm = float(round(60.0 / max(med_c, 1e-6)))
+    if near_bpm >= 40.0:
+        int_ibi = 60.0 / near_bpm
+        if abs(int_ibi - med_c) / max(med_c, 1e-6) <= 0.005:
+            seeds.append(int_ibi)
+    return med_trim, seeds
+
+
+def _has_zero_rubato_drift(signed_inliers: np.ndarray, cur_ibi: float) -> bool:
+    """Reject drifting/rubato trajectories via quartile and midpoint residual checks."""
+    if signed_inliers.size < 8:
+        return False
+    q_n = max(2, signed_inliers.size // 4)
+    early_med = float(np.median(signed_inliers[:q_n]))
+    late_med = float(np.median(signed_inliers[-q_n:]))
+    mid_slice = signed_inliers[q_n:-q_n]
+    mid_med = (
+        float(np.median(mid_slice))
+        if mid_slice.size > 0
+        else 0.5 * (early_med + late_med)
+    )
+    drift_limit = min(0.035, 0.10 * cur_ibi)
+    return (
+        abs(late_med - early_med) <= drift_limit
+        and abs(mid_med - 0.5 * (early_med + late_med)) <= drift_limit
+    )
+
+
+def _has_multiple_steady_tempos(
+    bt: np.ndarray,
+    sections: list[tuple[int, int]],
+    *,
+    octave_aware: bool,
+) -> bool:
+    """Return True when ``sections`` contain >=2 steady sections at distinct tempos."""
+    steady_ibis: list[float] = []
+    for s, e_idx in sections:
+        sec_bt = bt[s:e_idx]
+        if sec_bt.size < 12:
+            continue
+        sec_ibis = np.diff(sec_bt)
+        if sec_ibis.size < 8:
+            continue
+        med = float(np.median(sec_ibis))
+        if med <= 1e-4:
+            continue
+        iqr_rel = (
+            float(np.percentile(sec_ibis, 75.0)) - float(np.percentile(sec_ibis, 25.0))
+        ) / med
+        if iqr_rel > 0.15:
+            continue
+        rep = lattice.fold_ibi_to_bpm_range(med) if octave_aware else med
+        if not any(
+            (
+                lattice.octave_folded_ibi_dist(rep, prev) <= 0.06
+                if octave_aware
+                else abs(rep - prev) / max(prev, 1e-6) <= 0.06
+            )
+            for prev in steady_ibis
+        ):
+            steady_ibis.append(rep)
+            if len(steady_ibis) >= 2:
+                return True
+    return False
+
+
+def fit_outlier_trimmed_global_lattice(
+    bt: np.ndarray,
+    *,
+    inlier_tol_sec: float = 0.035,
+) -> tuple[float, float] | None:
+    """Fit a constant-BPM lattice from ``[15..85%]`` trimmed IBIs under jitter or gaps.
+
+    Designed as a fallback when a constant-BPM track has a single long silence
+    breakdown gap (``> 3–9 s``) or pervasive ``±20–80 ms`` local jitter that
+    fails the strict ``35 ms @ 85%`` gate, while rejecting genuine rubato or
+    multi-tempo trajectories via quartile/midpoint phase-drift guards.
+
+    Args:
+        bt: Strictly increasing 1D raw beat timestamps in seconds.
+        inlier_tol_sec: Nominal strict residual tolerance in seconds.
+
+    Returns:
+        Tuple ``(ibi, anchor_t)`` if a drift-free constant-BPM lattice passes all
+        coverage and stability guards, else ``None``.
+    """
+    if bt.size < 12:
+        return None
+    ibis = np.diff(bt)
+    seed_info = _outlier_trimmed_seed_ibis(ibis)
+    if seed_info is None:
+        return None
+    med_trim, seeds = seed_info
+
+    best_fit: tuple[float, float, float, float] | None = None
+    for seed_ibi in seeds:
+        for q in (0.20, 0.35, 0.50, 0.65, 0.80):
+            idx_a = int(q * (bt.size - 1))
+            anchor_t = float(bt[idx_a])
+            left_gap = anchor_t - float(bt[idx_a - 1]) if idx_a > 0 else seed_ibi
+            right_gap = (
+                float(bt[idx_a + 1]) - anchor_t if idx_a + 1 < bt.size else seed_ibi
+            )
+            if min(left_gap, right_gap) > 1.5 * seed_ibi:
+                continue
+
+            cur_ibi = float(seed_ibi)
+            ok = True
+            for span_sec in (3.0, 9.0, 24.0, 60.0, 1e9, 1e9):
+                local = bt[np.abs(bt - anchor_t) <= span_sec]
+                if local.size < 4:
+                    local = bt
+                k = np.rint((local - anchor_t) / cur_ibi)
+                resid = local - (anchor_t + k * cur_ibi)
+                tol = (
+                    0.30 * cur_ibi
+                    if span_sec < 1e8
+                    else min(max(0.075, 2.2 * float(inlier_tol_sec)), 0.28 * cur_ibi)
+                )
+                mask = np.abs(resid) <= tol
+                if int(np.sum(mask)) < 4 or np.unique(k[mask]).size < 2:
+                    if span_sec < 1e8:
+                        continue
+                    ok = False
+                    break
+                slope, intercept = np.polyfit(k[mask], local[mask], 1)
+                if not (slope > 1e-4 and np.isfinite(slope) and np.isfinite(intercept)):
+                    ok = False
+                    break
+                cur_ibi = float(slope)
+                anchor_t = float(intercept)
+            if not ok:
+                continue
+
+            # Prevent hallucinating a phantom 2x sub-lattice on noisy single-octave beats.
+            if (
+                cur_ibi < 0.75 * med_trim
+                and float(np.mean(ibis <= 1.35 * cur_ibi)) < 0.10
+            ):
+                continue
+
+            loose_tol = min(max(0.075, 2.2 * float(inlier_tol_sec)), 0.28 * cur_ibi)
+            k_all = np.rint((bt - anchor_t) / cur_ibi)
+            signed_all = bt - (anchor_t + k_all * cur_ibi)
+            abs_all = np.abs(signed_all)
+            inlier_mask = abs_all <= loose_tol
+            loose_frac = float(np.mean(inlier_mask))
+            if loose_frac < 0.80:
+                continue
+            mid = bt.size // 2
+            if (
+                float(np.mean(inlier_mask[:mid])) < 0.70
+                or float(np.mean(inlier_mask[mid:])) < 0.70
+            ):
+                continue
+
+            med_err = float(np.median(abs_all[inlier_mask]))
+            if med_err > min(0.045, 0.14 * cur_ibi):
+                continue
+            if not _has_zero_rubato_drift(signed_all[inlier_mask], cur_ibi):
+                continue
+
+            if (
+                best_fit is None
+                or loose_frac > best_fit[0] + 0.02
+                or (
+                    abs(loose_frac - best_fit[0]) <= 0.02
+                    and med_err < best_fit[1] - 0.0005
+                )
+            ):
+                best_fit = (loose_frac, med_err, cur_ibi, anchor_t)
+
+    if best_fit is None:
+        return None
+    return best_fit[2], best_fit[3]
+
+
 def regularize_beat_grid(
     beat_grid: beat_grid_mod.BeatGrid,
     *,
@@ -423,6 +618,7 @@ def regularize_beat_grid(
         )
     )
     octave_global_used = False
+    trimmed_global_used = False
 
     if not global_accepted:
         db_all = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
@@ -443,8 +639,6 @@ def regularize_beat_grid(
             inlier_mask = resid_all <= float(inlier_tol_sec)
             octave_global_used = True
         else:
-            if not piecewise_sections:
-                return beat_grid
             min_sec = min(24, max(12, int(bt.size) // 16))
             sections = lattice.segment_beats_by_tempo(
                 bt,
@@ -452,189 +646,214 @@ def regularize_beat_grid(
                 min_section_beats=min_sec,
                 octave_folded=octave_aware,
             )
-            if len(sections) <= 1:
-                return beat_grid
-            merged_beats_parts: list[np.ndarray] = []
-            merged_db_parts: list[np.ndarray] = []
-            any_section_regularized = False
-            for s, e_idx in sections:
-                sec_bt = bt[s:e_idx]
-                sec_db = (
-                    db_all[(db_all >= sec_bt[0] - 0.05) & (db_all <= sec_bt[-1] + 0.05)]
-                    if db_all.size > 0
-                    else np.zeros(0, dtype=np.float64)
+            if len(sections) <= 1 or not _has_multiple_steady_tempos(
+                bt, sections, octave_aware=octave_aware
+            ):
+                trimmed_fit = fit_outlier_trimmed_global_lattice(
+                    bt, inlier_tol_sec=inlier_tol_sec
                 )
-                if sec_bt.size >= 8:
-                    sec_grid = beat_grid_mod.BeatGrid(
-                        beat_times=sec_bt,
-                        downbeat_times=sec_db,
-                        bpm=beat_grid_mod.robust_bpm_from_beats(sec_bt),
-                        tracker=beat_grid.tracker,
+                if trimmed_fit is not None:
+                    ibi, anchor_t = trimmed_fit
+                    loose_tol = min(max(0.075, 2.2 * float(inlier_tol_sec)), 0.28 * ibi)
+                    k_all = np.rint((bt - anchor_t) / ibi)
+                    resid_all = np.abs(bt - (anchor_t + k_all * ibi))
+                    inlier_mask = resid_all <= loose_tol
+                    trimmed_global_used = True
+                elif len(sections) <= 1:
+                    return beat_grid
+            if not trimmed_global_used and not piecewise_sections:
+                return beat_grid
+            if not trimmed_global_used:
+                merged_beats_parts: list[np.ndarray] = []
+                merged_db_parts: list[np.ndarray] = []
+                any_section_regularized = False
+                for s, e_idx in sections:
+                    sec_bt = bt[s:e_idx]
+                    sec_db = (
+                        db_all[
+                            (db_all >= sec_bt[0] - 0.05) & (db_all <= sec_bt[-1] + 0.05)
+                        ]
+                        if db_all.size > 0
+                        else np.zeros(0, dtype=np.float64)
                     )
-                    sec_min_inlier = min(0.75, float(min_inlier_fraction))
-                    sec_reg = regularize_beat_grid(
-                        sec_grid,
-                        inlier_tol_sec=inlier_tol_sec,
-                        min_inlier_fraction=sec_min_inlier,
-                        integer_bpm_tol=integer_bpm_tol,
-                        piecewise_sections=False,
-                        octave_aware=False,
-                    )
-                    sec_oct_fit: tuple[float, float] | None = None
-                    if octave_aware and sec_reg is sec_grid:
-                        sec_oct_fit = fit_octave_aware_global_lattice(
-                            sec_bt,
-                            sec_db,
+                    if sec_bt.size >= 8:
+                        sec_grid = beat_grid_mod.BeatGrid(
+                            beat_times=sec_bt,
+                            downbeat_times=sec_db,
+                            bpm=beat_grid_mod.robust_bpm_from_beats(sec_bt),
+                            tracker=beat_grid.tracker,
+                        )
+                        sec_min_inlier = min(0.75, float(min_inlier_fraction))
+                        sec_reg = regularize_beat_grid(
+                            sec_grid,
                             inlier_tol_sec=inlier_tol_sec,
                             min_inlier_fraction=sec_min_inlier,
-                            min_harmonic_fraction=0.65,
+                            integer_bpm_tol=integer_bpm_tol,
+                            piecewise_sections=False,
+                            octave_aware=False,
                         )
-                    if sec_oct_fit is not None:
-                        s_ibi, s_anc = sec_oct_fit
-                        s_bpm = 60.0 / max(s_ibi, 1e-6)
-                        if (
-                            integer_bpm_tol > 0.0
-                            and round(s_bpm) >= 40
-                            and abs(s_bpm - float(round(s_bpm)))
-                            <= max(float(integer_bpm_tol), 0.05)
-                        ):
-                            ibi_i = 60.0 / float(round(s_bpm))
-                            k_i = np.rint((sec_bt - s_anc) / ibi_i)
-                            anc_i = float(np.median(sec_bt - k_i * ibi_i))
+                        sec_oct_fit: tuple[float, float] | None = None
+                        if octave_aware and sec_reg is sec_grid:
+                            sec_oct_fit = fit_octave_aware_global_lattice(
+                                sec_bt,
+                                sec_db,
+                                inlier_tol_sec=inlier_tol_sec,
+                                min_inlier_fraction=sec_min_inlier,
+                                min_harmonic_fraction=0.65,
+                            )
+                        if sec_oct_fit is not None:
+                            s_ibi, s_anc = sec_oct_fit
+                            s_bpm = 60.0 / max(s_ibi, 1e-6)
                             if (
-                                float(
-                                    np.mean(
-                                        np.abs(sec_bt - (anc_i + k_i * ibi_i))
-                                        <= float(inlier_tol_sec)
-                                    )
-                                )
-                                >= 0.70
+                                integer_bpm_tol > 0.0
+                                and round(s_bpm) >= 40
+                                and abs(s_bpm - float(round(s_bpm)))
+                                <= max(float(integer_bpm_tol), 0.05)
                             ):
-                                s_ibi, s_anc = ibi_i, anc_i
-                        k_lo = int(np.ceil((sec_bt[0] - 0.05 - s_anc) / s_ibi))
-                        k_hi = int(np.floor((sec_bt[-1] + 0.05 - s_anc) / s_ibi))
-                        if k_hi - k_lo >= 1:
-                            ks_s = np.arange(k_lo, k_hi + 1, dtype=np.int64)
-                            sb = s_anc + ks_s.astype(np.float64) * s_ibi
-                            any_section_regularized = True
-                            if sec_db.size > 0:
-                                db_ks = np.rint((sec_db - s_anc) / s_ibi).astype(
-                                    np.int64
-                                )
-                                db_rs = np.abs(sec_db - (s_anc + db_ks * s_ibi))
-                                v_db = db_ks[db_rs <= float(inlier_tol_sec)]
-                                if v_db.size > 0:
-                                    bp = int(
-                                        np.argmax(
-                                            np.bincount(np.mod(v_db, 4), minlength=4)
+                                ibi_i = 60.0 / float(round(s_bpm))
+                                k_i = np.rint((sec_bt - s_anc) / ibi_i)
+                                anc_i = float(np.median(sec_bt - k_i * ibi_i))
+                                if (
+                                    float(
+                                        np.mean(
+                                            np.abs(sec_bt - (anc_i + k_i * ibi_i))
+                                            <= float(inlier_tol_sec)
                                         )
                                     )
-                                    sd = sb[np.mod(ks_s, 4) == bp]
-                                else:
-                                    sd = sb[::4]
-                            else:
-                                sd = np.zeros(0, dtype=np.float64)
-                        else:
-                            sb, sd = sec_bt, sec_db
-                    else:
-                        sb = sec_reg.beat_times
-                        sb = sb[(sb >= sec_bt[0] - 0.05) & (sb <= sec_bt[-1] + 0.05)]
-                        if sb.size >= 2:
-                            if sec_reg is not sec_grid:
+                                    >= 0.70
+                                ):
+                                    s_ibi, s_anc = ibi_i, anc_i
+                            k_lo = int(np.ceil((sec_bt[0] - 0.05 - s_anc) / s_ibi))
+                            k_hi = int(np.floor((sec_bt[-1] + 0.05 - s_anc) / s_ibi))
+                            if k_hi - k_lo >= 1:
+                                ks_s = np.arange(k_lo, k_hi + 1, dtype=np.int64)
+                                sb = s_anc + ks_s.astype(np.float64) * s_ibi
                                 any_section_regularized = True
-                            if octave_aware and sec_reg.bpm > 250.0:
-                                sec_ibi = 60.0 / max(float(sec_reg.bpm), 1e-6)
-                                folded_ibi, folded_anchor = (
-                                    choose_musical_octave_and_phase(
-                                        sec_bt,
-                                        sec_db,
-                                        sec_ibi,
-                                        float(sb[0]),
-                                        max_bpm=250.0,
+                                if sec_db.size > 0:
+                                    db_ks = np.rint((sec_db - s_anc) / s_ibi).astype(
+                                        np.int64
                                     )
-                                )
-                                k_lo = int(
-                                    np.ceil(
-                                        (sec_bt[0] - 0.05 - folded_anchor) / folded_ibi
-                                    )
-                                )
-                                k_hi = int(
-                                    np.floor(
-                                        (sec_bt[-1] + 0.05 - folded_anchor) / folded_ibi
-                                    )
-                                )
-                                if k_hi - k_lo >= 1:
-                                    ks_f = np.arange(k_lo, k_hi + 1, dtype=np.int64)
-                                    sb = (
-                                        folded_anchor
-                                        + ks_f.astype(np.float64) * folded_ibi
-                                    )
-                                    any_section_regularized = True
-                                    if sec_db.size > 0:
-                                        db_kf = np.rint(
-                                            (sec_db - folded_anchor) / folded_ibi
-                                        ).astype(np.int64)
-                                        db_rf = np.abs(
-                                            sec_db
-                                            - (folded_anchor + db_kf * folded_ibi)
-                                        )
-                                        v_db = db_kf[db_rf <= float(inlier_tol_sec)]
-                                        if v_db.size > 0:
-                                            bp = int(
-                                                np.argmax(
-                                                    np.bincount(
-                                                        np.mod(v_db, 4), minlength=4
-                                                    )
+                                    db_rs = np.abs(sec_db - (s_anc + db_ks * s_ibi))
+                                    v_db = db_ks[db_rs <= float(inlier_tol_sec)]
+                                    if v_db.size > 0:
+                                        bp = int(
+                                            np.argmax(
+                                                np.bincount(
+                                                    np.mod(v_db, 4), minlength=4
                                                 )
                                             )
-                                            sd = sb[np.mod(ks_f, 4) == bp]
-                                        else:
-                                            sd = sb[::4]
+                                        )
+                                        sd = sb[np.mod(ks_s, 4) == bp]
                                     else:
-                                        sd = np.zeros(0, dtype=np.float64)
+                                        sd = sb[::4]
+                                else:
+                                    sd = np.zeros(0, dtype=np.float64)
+                            else:
+                                sb, sd = sec_bt, sec_db
+                        else:
+                            sb = sec_reg.beat_times
+                            sb = sb[
+                                (sb >= sec_bt[0] - 0.05) & (sb <= sec_bt[-1] + 0.05)
+                            ]
+                            if sb.size >= 2:
+                                if sec_reg is not sec_grid:
+                                    any_section_regularized = True
+                                if octave_aware and sec_reg.bpm > 250.0:
+                                    sec_ibi = 60.0 / max(float(sec_reg.bpm), 1e-6)
+                                    folded_ibi, folded_anchor = (
+                                        choose_musical_octave_and_phase(
+                                            sec_bt,
+                                            sec_db,
+                                            sec_ibi,
+                                            float(sb[0]),
+                                            max_bpm=250.0,
+                                        )
+                                    )
+                                    k_lo = int(
+                                        np.ceil(
+                                            (sec_bt[0] - 0.05 - folded_anchor)
+                                            / folded_ibi
+                                        )
+                                    )
+                                    k_hi = int(
+                                        np.floor(
+                                            (sec_bt[-1] + 0.05 - folded_anchor)
+                                            / folded_ibi
+                                        )
+                                    )
+                                    if k_hi - k_lo >= 1:
+                                        ks_f = np.arange(k_lo, k_hi + 1, dtype=np.int64)
+                                        sb = (
+                                            folded_anchor
+                                            + ks_f.astype(np.float64) * folded_ibi
+                                        )
+                                        any_section_regularized = True
+                                        if sec_db.size > 0:
+                                            db_kf = np.rint(
+                                                (sec_db - folded_anchor) / folded_ibi
+                                            ).astype(np.int64)
+                                            db_rf = np.abs(
+                                                sec_db
+                                                - (folded_anchor + db_kf * folded_ibi)
+                                            )
+                                            v_db = db_kf[db_rf <= float(inlier_tol_sec)]
+                                            if v_db.size > 0:
+                                                bp = int(
+                                                    np.argmax(
+                                                        np.bincount(
+                                                            np.mod(v_db, 4), minlength=4
+                                                        )
+                                                    )
+                                                )
+                                                sd = sb[np.mod(ks_f, 4) == bp]
+                                            else:
+                                                sd = sb[::4]
+                                        else:
+                                            sd = np.zeros(0, dtype=np.float64)
+                                    else:
+                                        sd = sec_reg.downbeat_times
                                 else:
                                     sd = sec_reg.downbeat_times
+                                sd = (
+                                    sd[(sd >= sb[0] - 1e-4) & (sd <= sb[-1] + 1e-4)]
+                                    if sd.size > 0
+                                    else np.zeros(0, dtype=np.float64)
+                                )
                             else:
-                                sd = sec_reg.downbeat_times
-                            sd = (
-                                sd[(sd >= sb[0] - 1e-4) & (sd <= sb[-1] + 1e-4)]
-                                if sd.size > 0
-                                else np.zeros(0, dtype=np.float64)
-                            )
-                        else:
-                            sb, sd = sec_bt, sec_db
-                else:
-                    sb, sd = sec_bt, sec_db
+                                sb, sd = sec_bt, sec_db
+                    else:
+                        sb, sd = sec_bt, sec_db
 
-                if merged_beats_parts and sb.size > 0:
-                    min_t = float(merged_beats_parts[-1][-1]) + 0.05
-                    sb = sb[sb >= min_t]
-                    sd = sd[sd >= min_t]
-                if sb.size > 0:
-                    merged_beats_parts.append(sb)
-                if sd.size > 0:
-                    merged_db_parts.append(sd)
+                    if merged_beats_parts and sb.size > 0:
+                        min_t = float(merged_beats_parts[-1][-1]) + 0.05
+                        sb = sb[sb >= min_t]
+                        sd = sd[sd >= min_t]
+                    if sb.size > 0:
+                        merged_beats_parts.append(sb)
+                    if sd.size > 0:
+                        merged_db_parts.append(sd)
 
-            if not any_section_regularized or not merged_beats_parts:
-                return beat_grid
-            merged_bt = beat_grid_mod.clean_beat_times(
-                np.concatenate(merged_beats_parts)
-            )
-            if merged_bt.size < 2:
-                return beat_grid
-            merged_db = (
-                beat_grid_mod.clean_beat_times(np.concatenate(merged_db_parts))
-                if merged_db_parts
-                else np.zeros(0, dtype=np.float64)
-            )
-            return beat_grid_mod.BeatGrid(
-                beat_times=merged_bt,
-                downbeat_times=merged_db,
-                bpm=beat_grid_mod.robust_bpm_from_beats(merged_bt),
-                tracker=beat_grid.tracker,
-            )
+                if not any_section_regularized or not merged_beats_parts:
+                    return beat_grid
+                merged_bt = beat_grid_mod.clean_beat_times(
+                    np.concatenate(merged_beats_parts)
+                )
+                if merged_bt.size < 2:
+                    return beat_grid
+                merged_db = (
+                    beat_grid_mod.clean_beat_times(np.concatenate(merged_db_parts))
+                    if merged_db_parts
+                    else np.zeros(0, dtype=np.float64)
+                )
+                return beat_grid_mod.BeatGrid(
+                    beat_times=merged_bt,
+                    downbeat_times=merged_db,
+                    bpm=beat_grid_mod.robust_bpm_from_beats(merged_bt),
+                    tracker=beat_grid.tracker,
+                )
     elif (
         octave_aware
+        and not trimmed_global_used
         and inlier_fraction < 0.95
         and float(np.mean(ibis <= 0.60 * ibi)) >= 0.08
     ):
@@ -668,6 +887,11 @@ def regularize_beat_grid(
     # steady studio/electronic tracks while preserving genuinely fractional BPMs.
     cont_bpm = 60.0 / max(ibi, 1e-6)
     nearest_int_bpm = round(cont_bpm)
+    int_tol = (
+        min(max(0.075, 2.2 * float(inlier_tol_sec)), 0.28 * ibi)
+        if trimmed_global_used
+        else float(inlier_tol_sec)
+    )
     if (
         integer_bpm_tol > 0.0
         and nearest_int_bpm >= 40
@@ -687,9 +911,11 @@ def regularize_beat_grid(
             float(np.median(signed_int[-q_n:])) - float(np.median(signed_int[:q_n]))
         )
         base_req = min(float(min_inlier_fraction), float(np.mean(inlier_mask)))
-        req_frac = base_req - 0.02 if octave_global_used else base_req
+        req_frac = (
+            base_req - 0.02 if (octave_global_used or trimmed_global_used) else base_req
+        )
         if (
-            float(np.mean(resid_int_all <= float(inlier_tol_sec))) >= req_frac
+            float(np.mean(resid_int_all <= int_tol)) >= req_frac
             and float(np.median(np.abs(signed_int)))
             <= float(np.median(resid_all[inlier_mask])) + 0.005
             and int_drift <= 0.015
@@ -702,7 +928,7 @@ def regularize_beat_grid(
         ibi,
         anchor_t,
         audio_duration_sec=audio_duration_sec,
-        inlier_tol_sec=inlier_tol_sec,
+        inlier_tol_sec=int_tol,
     )
 
 
@@ -783,6 +1009,7 @@ __all__ = [
     "harmonic_ibi_fraction",
     "choose_musical_octave_and_phase",
     "fit_octave_aware_global_lattice",
+    "fit_outlier_trimmed_global_lattice",
     "regularize_beat_grid",
     "beat_this_available",
     "estimate_beats_beat_this",

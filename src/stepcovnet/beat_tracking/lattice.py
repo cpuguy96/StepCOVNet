@@ -236,6 +236,49 @@ def onset_comb_profile(
     return acc_s, ibi
 
 
+def _quarter_comb_stats(
+    onset_env: np.ndarray,
+    env_times: np.ndarray,
+    ibi: float,
+    n_bins: int,
+    best_bin: int,
+    anchor: float,
+    dur: float,
+    *,
+    skip_silent: bool = False,
+) -> tuple[int, int, float]:
+    """Compute aligned quarter count and minimum quarter contrast across 4 quarters."""
+    mean_env = float(np.mean(onset_env)) if skip_silent else 0.0
+    n_active = 0
+    q_ok = 0
+    q_ratios: list[float] = []
+    for qi in range(4):
+        m_q = (env_times >= qi * dur / 4.0) & (env_times < (qi + 1) * dur / 4.0)
+        if not np.any(m_q):
+            continue
+        if (
+            skip_silent
+            and mean_env > 1e-12
+            and float(np.mean(onset_env[m_q])) < 0.15 * mean_env
+        ):
+            continue
+        n_active += 1
+        bq = np.clip(
+            (np.mod(env_times[m_q], ibi) / ibi * n_bins).astype(np.int64),
+            0,
+            n_bins - 1,
+        )
+        cq = np.maximum(1, np.bincount(bq, minlength=n_bins))
+        aq = np.bincount(bq, weights=onset_env[m_q], minlength=n_bins) / cq
+        aq_s = 0.5 * aq + 0.25 * np.roll(aq, 1) + 0.25 * np.roll(aq, -1)
+        q_ratios.append(float(aq_s[best_bin]) / max(float(np.mean(aq_s)), 1e-6))
+        pk = (int(np.argmax(aq_s)) + 0.5) / n_bins * ibi
+        diff = abs(((pk - anchor + 0.5 * ibi) % ibi) - 0.5 * ibi)
+        if diff <= 0.015:
+            q_ok += 1
+    return n_active, q_ok, min(q_ratios) if q_ratios else 0.0
+
+
 def onset_comb_score(
     onset_env: np.ndarray,
     env_times: np.ndarray,
@@ -266,27 +309,10 @@ def onset_comb_score(
     anchor = (best_bin + 0.5) / n_bins * ibi
     if not check_quarters:
         return ratio, anchor, 0, 0.0
-
-    q_ok = 0
-    q_ratios: list[float] = []
-    for qi in range(4):
-        m_q = (env_times >= qi * dur / 4.0) & (env_times < (qi + 1) * dur / 4.0)
-        if not np.any(m_q):
-            continue
-        bq = np.clip(
-            (np.mod(env_times[m_q], ibi) / ibi * n_bins).astype(np.int64),
-            0,
-            n_bins - 1,
-        )
-        cq = np.maximum(1, np.bincount(bq, minlength=n_bins))
-        aq = np.bincount(bq, weights=onset_env[m_q], minlength=n_bins) / cq
-        aq_s = 0.5 * aq + 0.25 * np.roll(aq, 1) + 0.25 * np.roll(aq, -1)
-        q_ratios.append(float(aq_s[best_bin]) / max(float(np.mean(aq_s)), 1e-6))
-        pk = (int(np.argmax(aq_s)) + 0.5) / n_bins * ibi
-        diff = abs(((pk - anchor + 0.5 * ibi) % ibi) - 0.5 * ibi)
-        if diff <= 0.015:
-            q_ok += 1
-    return ratio, anchor, q_ok, min(q_ratios) if q_ratios else 0.0
+    _, q_ok, min_q = _quarter_comb_stats(
+        onset_env, env_times, ibi, n_bins, best_bin, anchor, dur, skip_silent=False
+    )
+    return ratio, anchor, q_ok, min_q
 
 
 def build_regularized_beat_grid(
@@ -408,12 +434,34 @@ def refine_constant_bpm_from_onset_envelope(
     best_ratio, best_anchor, best_q_ok, best_min_q = onset_comb_score(
         onset_env, env_times, dt, best_f_bpm, dur, check_quarters=True
     )
-    if not (
-        abs(best_f_bpm - cur_bpm) > 0.015
-        and best_q_ok == 4
-        and best_min_q >= 2.0
-        and best_ratio >= max(3.0, cur_ratio * 1.25)
-    ):
+    acc_best, ibi_best = onset_comb_profile(onset_env, env_times, dt, best_f_bpm)
+    n_active_q, active_q_ok, active_min_q = _quarter_comb_stats(
+        onset_env,
+        env_times,
+        ibi_best,
+        acc_best.size,
+        int(np.argmax(acc_best)),
+        best_anchor,
+        dur,
+        skip_silent=True,
+    )
+    ibis = np.diff(bt)
+    is_jittery_single_tempo = False
+    if ibis.size > 0 and float(np.max(ibis) - np.min(ibis)) > 0.005:
+        sections = segment_beats_by_tempo(
+            bt,
+            rel_tol=0.07,
+            min_section_beats=min(24, max(12, int(bt.size) // 16)),
+        )
+        is_jittery_single_tempo = len(sections) <= 1
+
+    quarters_ok = (best_q_ok == 4 and best_min_q >= 2.0) or (
+        n_active_q >= 3 and active_q_ok == n_active_q and active_min_q >= 2.0
+    )
+    tempo_gain_ok = (
+        abs(best_f_bpm - cur_bpm) > 0.015 and best_ratio >= max(3.0, cur_ratio * 1.25)
+    ) or (is_jittery_single_tempo and best_ratio >= max(3.0, cur_ratio))
+    if not (quarters_ok and tempo_gain_ok):
         return beat_grid
 
     return build_regularized_beat_grid(
@@ -471,7 +519,13 @@ def _should_double_halftime_window(
     full_ratio = half_win / max(float(acc_s[b0]), 1e-6)
     if full_ratio >= 0.90:
         return True
-    if cur_bpm <= 95.0 and full_ratio >= 0.35 and y is not None and sr is not None:
+    if (
+        cur_bpm <= 110.0
+        and 2.0 * cur_bpm <= 220.0
+        and full_ratio >= 0.35
+        and y is not None
+        and sr is not None
+    ):
         if not highband_cache:
             highband_cache.append(
                 onset_envelope.compute_highband_onset_envelope(y, int(sr))
@@ -495,9 +549,80 @@ def _should_double_halftime_window(
                 )
                 h_max = float(np.max(acc_hi))
                 h_med = float(np.median(acc_hi))
-                if h_max > 1e-6 and (h_bh / h_max) >= 0.78 and h_bh > 1.5 * h_med:
+                # Above 95 BPM, require dominant >2 kHz off-beat peak so true
+                # 95-110 BPM songs with 8th-note hi-hats do not falsely double.
+                min_hi_ratio = 0.78 if cur_bpm <= 95.0 else 0.97
+                min_med_mult = 1.5 if cur_bpm <= 95.0 else 1.8
+                if (
+                    h_max > 1e-6
+                    and (h_bh / h_max) >= min_hi_ratio
+                    and h_bh > min_med_mult * h_med
+                ):
                     return True
     return False
+
+
+def _should_double_halftime_track(
+    cur_bpm: float,
+    onset_env: np.ndarray,
+    env_times: np.ndarray,
+    highband_cache: list[tuple[np.ndarray, np.ndarray]],
+    y: np.ndarray | None,
+    sr: int | None,
+    *,
+    t_lo: float | None = None,
+    t_hi: float | None = None,
+) -> bool:
+    """Evaluate half-time doubling globally and across active rhythmic windows."""
+    if _should_double_halftime_window(
+        cur_bpm,
+        onset_env,
+        env_times,
+        highband_cache,
+        y,
+        sr,
+        t_lo=t_lo,
+        t_hi=t_hi,
+    ):
+        return True
+
+    span_lo = float(env_times[0]) if t_lo is None else float(t_lo)
+    span_hi = float(env_times[-1]) if t_hi is None else float(t_hi)
+    if span_hi - span_lo < 30.0:
+        return False
+
+    span_mask = (env_times >= span_lo) & (env_times <= span_hi)
+    if not np.any(span_mask):
+        return False
+    mean_env = float(np.mean(onset_env[span_mask]))
+    if mean_env <= 1e-12:
+        return False
+
+    n_active = 0
+    n_passed = 0
+    w_start = span_lo
+    while w_start + 15.0 <= span_hi + 1e-6:
+        w_end = min(span_hi, w_start + 20.0)
+        w_mask = (env_times >= w_start) & (env_times <= w_end)
+        if (
+            np.sum(w_mask) >= 64
+            and float(np.mean(onset_env[w_mask])) >= 0.40 * mean_env
+        ):
+            n_active += 1
+            if _should_double_halftime_window(
+                cur_bpm,
+                onset_env,
+                env_times,
+                highband_cache,
+                y,
+                sr,
+                t_lo=w_start,
+                t_hi=w_end,
+            ):
+                n_passed += 1
+        w_start += 10.0
+
+    return n_active >= 2 and (float(n_passed) / float(n_active)) >= 0.60
 
 
 def _align_section_downbeats(
@@ -551,7 +676,7 @@ def maybe_double_halftime_from_onset_envelope(
         onset_env: 1-D attack-onset envelope array.
         env_times: 1-D timestamp grid corresponding to ``onset_env``.
         y: Optional mono audio waveform used for high-band (``> 2 kHz``) snare/hat
-            backbeat verification on slow ``60–95 BPM`` half-time tracks.
+            backbeat verification on slow ``60–110 BPM`` half-time tracks.
         sr: Optional audio sample rate paired with ``y``.
 
     Returns:
@@ -572,7 +697,7 @@ def maybe_double_halftime_from_onset_envelope(
         cur_bpm = float(beat_grid.bpm)
         if dur < 20.0 or not (60.0 <= cur_bpm <= 110.0):
             return beat_grid
-        if not _should_double_halftime_window(
+        if not _should_double_halftime_track(
             cur_bpm, onset_env, env_times, highband_cache, y, sr
         ):
             return beat_grid
@@ -588,6 +713,23 @@ def maybe_double_halftime_from_onset_envelope(
         bt, rel_tol=0.06, min_section_beats=12, octave_folded=False
     )
     if len(sections) <= 1:
+        med_ibi = float(np.median(ibis))
+        cur_bpm = 60.0 / max(med_ibi, 1e-6)
+        dur = float(env_times[-1])
+        if (
+            dur >= 20.0
+            and 60.0 <= cur_bpm <= 110.0
+            and float(np.mean(np.abs(ibis - med_ibi) <= 0.005)) >= 0.85
+            and _should_double_halftime_track(
+                cur_bpm, onset_env, env_times, highband_cache, y, sr
+            )
+        ):
+            return build_regularized_beat_grid(
+                beat_grid,
+                0.5 * med_ibi,
+                float(bt[0]),
+                audio_duration_sec=dur,
+            )
         return beat_grid
 
     db = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
@@ -622,7 +764,7 @@ def maybe_double_halftime_from_onset_envelope(
             and sec_dur >= 15.0
             and 60.0 <= sec_bpm <= 110.0
         ):
-            sec_doubled = _should_double_halftime_window(
+            sec_doubled = _should_double_halftime_track(
                 sec_bpm,
                 onset_env,
                 env_times,

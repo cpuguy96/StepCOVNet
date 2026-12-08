@@ -259,6 +259,135 @@ class LatticeTest(unittest.TestCase):
         )
         self.assertIs(unchanged, grid_80)
 
+    def test_halftime_98_5_bpm_highband_backbeat_and_breakdown_resilience(
+        self,
+    ) -> None:
+        sr = 22050
+        ibi_98_5 = 60.0 / 98.5
+        ibi_197 = 60.0 / 197.0
+        dur = 52.0
+        n_samp = int(round(dur * sr))
+        bt = 0.1 + np.arange(int((dur - 0.5) / ibi_98_5), dtype=np.float64) * ibi_98_5
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=98.5,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+
+        # Case A: 98.5 BPM kick + crisp >2 kHz off-beat snare/hat backbeat, WITH a
+        # 12s downbeat-only / quiet breakdown section (20s..32s) that dilutes global
+        # half-beat energy. Must still double cleanly to 197.0 BPM.
+        y = np.zeros(n_samp, dtype=np.float32)
+        tk = np.arange(800, dtype=np.float32) / float(sr)
+        th = np.arange(400, dtype=np.float32) / float(sr)
+        for t in bt:
+            if 20.0 <= t <= 32.0:
+                # Breakdown: soft high-hat / tonal pulse ONLY on beat (no backbeat)
+                ih = int(round(t * sr))
+                if ih + 400 < n_samp:
+                    y[ih : ih + 400] += (
+                        0.25 * np.sin(2.0 * np.pi * 3500.0 * th) * np.exp(-th / 0.008)
+                    )
+                continue
+            i0 = int(round(t * sr))
+            if i0 + 800 < n_samp:
+                y[i0 : i0 + 800] += (
+                    0.95 * np.sin(2.0 * np.pi * 80.0 * tk) * np.exp(-tk / 0.02)
+                )
+            ih = int(round((t + ibi_197) * sr))
+            if ih + 400 < n_samp:
+                y[ih : ih + 400] += (
+                    0.50 * np.sin(2.0 * np.pi * 4500.0 * th) * np.exp(-th / 0.006)
+                )
+
+        env, env_times = onset_envelope.compute_attack_onset_envelope(y, sr)
+        doubled = lattice.maybe_double_halftime_from_onset_envelope(
+            grid, env, env_times, y=y, sr=sr
+        )
+        self.assertAlmostEqual(float(doubled.bpm), 197.0, delta=0.5)
+        self.assertLess(float(np.std(np.diff(doubled.beat_times))), 1e-6)
+
+    def test_true_100_bpm_without_halftime_backbeat_does_not_double(self) -> None:
+        sr = 22050
+        ibi_100 = 60.0 / 100.0
+        ibi_200 = 60.0 / 200.0
+        dur = 36.0
+        n_samp = int(round(dur * sr))
+        bt = 0.1 + np.arange(int((dur - 0.5) / ibi_100), dtype=np.float64) * ibi_100
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=100.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+
+        tk = np.arange(800, dtype=np.float32) / float(sr)
+        th = np.arange(400, dtype=np.float32) / float(sr)
+
+        # Case 1: Pure 100 BPM kick+hat on beats only (no half-beat attacks).
+        y_beats_only = np.zeros(n_samp, dtype=np.float32)
+        for t in bt:
+            i0 = int(round(t * sr))
+            if i0 + 800 < n_samp:
+                y_beats_only[i0 : i0 + 800] += (
+                    0.9 * np.sin(2.0 * np.pi * 80.0 * tk) * np.exp(-tk / 0.02)
+                )
+            if i0 + 400 < n_samp:
+                y_beats_only[i0 : i0 + 400] += (
+                    0.4 * np.sin(2.0 * np.pi * 4500.0 * th) * np.exp(-th / 0.006)
+                )
+        env1, t1 = onset_envelope.compute_attack_onset_envelope(y_beats_only, sr)
+        out1 = lattice.maybe_double_halftime_from_onset_envelope(
+            grid, env1, t1, y=y_beats_only, sr=sr
+        )
+        self.assertIs(out1, grid)
+
+        # Case 2: True 100 BPM dance groove with kick+hat on beats and softer
+        # 8th-note hi-hats on off-beats (h_bh/h_max ~ 0.80-0.88, which must NOT
+        # trigger false doubling above 95 BPM).
+        y_hats = y_beats_only.copy()
+        for t in bt[:-1]:
+            ih = int(round((t + ibi_200) * sr))
+            if ih + 400 < n_samp:
+                y_hats[ih : ih + 400] += (
+                    0.08 * np.sin(2.0 * np.pi * 5500.0 * th) * np.exp(-th / 0.005)
+                )
+        env2, t2 = onset_envelope.compute_attack_onset_envelope(y_hats, sr)
+        out2 = lattice.maybe_double_halftime_from_onset_envelope(
+            grid, env2, t2, y=y_hats, sr=sr
+        )
+        self.assertIs(out2, grid)
+
+    def test_refine_constant_bpm_handles_silent_breakdown_quarter_and_jitter(
+        self,
+    ) -> None:
+        rng = np.random.default_rng(7)
+        dur = 40.0
+        dt = 0.005
+        env_times = np.arange(0.0, dur, dt, dtype=np.float64)
+        ibi_150 = 60.0 / 150.0
+        dist = np.abs(((env_times - 0.1 + 0.5 * ibi_150) % ibi_150) - 0.5 * ibi_150)
+        env = 0.05 + 4.0 * np.exp(-((dist / 0.006) ** 2))
+        # Silent 10s breakdown occupying all of quarter 2 (10s..20s).
+        env[(env_times >= 10.0) & (env_times < 20.0)] = 0.0
+
+        # Raw jittery beats near 150.01 BPM (within 0.015 of true BPM) must still
+        # snap onto the clean 150.00 BPM comb despite the silent breakdown quarter.
+        true_bt = np.arange(0.1, dur - 0.2, ibi_150, dtype=np.float64)
+        jittered_bt = np.sort(true_bt + rng.uniform(-0.035, 0.035, size=true_bt.size))
+        jittered_grid = beat_grid.BeatGrid(
+            beat_times=jittered_bt,
+            downbeat_times=true_bt[::4],
+            bpm=150.01,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        refined = lattice.refine_constant_bpm_from_onset_envelope(
+            jittered_grid, env, env_times
+        )
+        self.assertAlmostEqual(float(refined.bpm), 150.0, delta=0.05)
+        self.assertLess(float(np.std(np.diff(refined.beat_times))), 1e-9)
+
 
 if __name__ == "__main__":
     unittest.main()
