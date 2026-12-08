@@ -122,6 +122,18 @@ def _cmd_score(args: argparse.Namespace) -> int:
     if args.strict:
         trig_ev = cand_report["triggers"]["evaluated"]
         beh_ev = cand_report["behavior"]["evaluated"]
+        trig_total = len(merged_suite.get("trigger_cases", []))
+        beh_total = len(merged_suite.get("behavior_cases", []))
+        if trig_ev + beh_ev == 0:
+            print("ERROR: --strict requires at least 1 evaluated case (got 0).")
+            return 1
+        if not args.allow_partial and (trig_ev < trig_total or beh_ev < beh_total):
+            print(
+                f"ERROR: --strict requires full suite coverage "
+                f"(triggers {trig_ev}/{trig_total}, behavior {beh_ev}/{beh_total}); "
+                f"pass --allow-partial only for intentional subsets."
+            )
+            return 1
         if (trig_ev and cand_report["triggers"]["passed"] < trig_ev) or (
             beh_ev and cand_report["behavior"]["passed"] < beh_ev
         ):
@@ -187,7 +199,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_score.add_argument(
         "--strict",
         action="store_true",
-        help="Return exit code 1 unless all evaluated cases pass.",
+        help="Return exit code 1 unless all suite cases are evaluated and pass.",
+    )
+    p_score.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="With --strict, allow evaluating a subset of suite cases (still fails if 0 evaluated).",
     )
     return parser
 

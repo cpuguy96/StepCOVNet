@@ -405,6 +405,73 @@ class ScoreAndHillClimbDiffTest(unittest.TestCase):
                 )
             self.assertEqual(rc_reg, 1)
 
+            empty_p = root / "empty.json"
+            empty_p.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "tag": "empty",
+                        "trigger_predictions": {},
+                        "behavior_predictions": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                contextlib.redirect_stdout(io.StringIO()) as out_empty,
+            ):
+                rc_empty = eval_mod.main(
+                    [
+                        "score",
+                        "--suite",
+                        str(suite_p),
+                        "--predictions",
+                        str(empty_p),
+                        "--strict",
+                    ]
+                )
+            self.assertEqual(rc_empty, 1)
+            self.assertIn("at least 1 evaluated case", out_empty.getvalue())
+
+            partial = copy.deepcopy(good)
+            del partial["trigger_predictions"]["t-neg"]
+            partial_p = root / "partial.json"
+            partial_p.write_text(json.dumps(partial), encoding="utf-8")
+            with (
+                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                contextlib.redirect_stdout(io.StringIO()) as out_part,
+            ):
+                rc_partial = eval_mod.main(
+                    [
+                        "score",
+                        "--suite",
+                        str(suite_p),
+                        "--predictions",
+                        str(partial_p),
+                        "--strict",
+                    ]
+                )
+            self.assertEqual(rc_partial, 1)
+            self.assertIn("full suite coverage", out_part.getvalue())
+
+            with (
+                mock.patch.object(eval_mod, "validate_local_suites", return_value=[]),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                rc_partial_ok = eval_mod.main(
+                    [
+                        "score",
+                        "--suite",
+                        str(suite_p),
+                        "--predictions",
+                        str(partial_p),
+                        "--strict",
+                        "--allow-partial",
+                    ]
+                )
+            self.assertEqual(rc_partial_ok, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
