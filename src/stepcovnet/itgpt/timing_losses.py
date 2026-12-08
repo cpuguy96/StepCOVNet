@@ -197,11 +197,75 @@ def compute_timing_peak_sharpness_loss(
     return (penalty * iso_mask).sum() / denom
 
 
+def compute_timing_local_ce_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Compute local ``±4``-slot 9-way contrastive CE loss on isolated positives.
+
+    Flattens logits, targets, and ``beat_mask`` to ``(B, T * 48)``, pads by
+    ``(4, 4)``, and stacks 9 shifted slices covering ``[-4, +4]`` slots
+    (``±1/12`` beat) without ``unfold`` or dynamic shapes. Masks strictly to
+    isolated positives where ``sum(y_win) == 1`` and ``y_c > 0.5`` and
+    ``beat_mask > 0.5``, masks out-of-bounds/padded window slots to ``-1e9``,
+    and computes 9-way ``log_softmax`` cross-entropy targeting center index
+    ``4``. Returns ``0.0`` safely when no isolated positives exist.
+
+    Args:
+        logits: Raw slot logits ``(B, T, 48)``.
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with ``1`` on valid beats.
+
+    Returns:
+        Scalar float32 local timing contrastive CE loss tensor.
+    """
+    logits_fp32 = loss_weights.as_fp32(logits)
+    targets_fp32 = loss_weights.as_fp32(targets)
+    mask_3d = loss_weights.as_fp32(beat_mask).unsqueeze(-1)
+    batch_size = int(logits_fp32.shape[0])
+    flat_mask = (mask_3d.expand_as(logits_fp32).reshape(batch_size, -1) > 0.5).to(
+        dtype=torch.float32
+    )
+    z_flat = logits_fp32.reshape(batch_size, -1)
+    y_flat = ((targets_fp32.reshape(batch_size, -1) > 0.5) & (flat_mask > 0.5)).to(
+        dtype=torch.float32
+    )
+
+    z_pad = nn_func.pad(z_flat, (4, 4), mode="constant", value=0.0)
+    y_pad = nn_func.pad(y_flat, (4, 4), mode="constant", value=0.0)
+    m_pad = nn_func.pad(flat_mask, (4, 4), mode="constant", value=0.0)
+
+    z_slices: list[torch.Tensor] = []
+    y_slices: list[torch.Tensor] = []
+    m_slices: list[torch.Tensor] = []
+    for k in range(9):
+        end = -(8 - k) if k < 8 else None
+        z_slices.append(z_pad[:, k:end])
+        y_slices.append(y_pad[:, k:end])
+        m_slices.append(m_pad[:, k:end])
+
+    z_win = torch.stack(z_slices, dim=-1)
+    y_win = torch.stack(y_slices, dim=-1)
+    m_win = torch.stack(m_slices, dim=-1) > 0.5
+
+    z_masked = torch.where(m_win, z_win, -1e9)
+    log_probs = nn_func.log_softmax(z_masked, dim=-1)
+    center_ce = -log_probs[..., 4]
+
+    iso_mask = ((y_win.sum(dim=-1) < 1.5) & (y_flat > 0.5) & (flat_mask > 0.5)).to(
+        dtype=torch.float32
+    )
+    denom = torch.clamp(iso_mask.sum(), min=1.0)
+    return (center_ce * iso_mask).sum() / denom
+
+
 __all__ = [
     "blur_1d_sigma1",
     "blur_1d_sigma2",
     "compute_timing_emd_loss",
     "compute_timing_kernel_dice_loss",
+    "compute_timing_local_ce_loss",
     "compute_timing_peak_sharpness_loss",
     "soft_dice_1d",
 ]

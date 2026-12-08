@@ -596,6 +596,24 @@ class ItgptRunConfig(_DataclassConfigMixin):
             ``>= 1.0`` applied to ``cont_hold`` negatives (``hold_end == 0``)
             inside :func:`compute_hold_end_active_loss` (``1.0`` preserves
             unweighted active-hold BCE).
+        timing_local_ce_weight: Weight on masked local ``±4``-slot neighborhood
+            9-way contrastive cross-entropy loss over isolated positives
+            (``0.0`` disables).
+        micro_neighbor_neg_weight: Negative-class BCE multiplier ``>= 1.0``
+            applied to ``±1, ±2`` micro-neighbor slots around positives
+            (``1.0`` disables).
+        include_32nd_in_subdiv_dice: When True, include ``INDICES_32ND`` as a
+            4th zero-target-gated group inside
+            :func:`compute_subdiv_grouped_dice_loss` (``False`` keeps 3 groups).
+        relative_density_loss_weight: Weight on masked chart-level relative
+            expected-density ``SmoothL1(beta=0.05)`` loss (``0.0`` disables).
+        low_density_pos_boost: Multiplicative positive-class BCE boost factor
+            ``>= 0.0`` scaling ``pos_weight`` by
+            ``1 + boost * clamp(2.0 - dens, 0.0, 1.5)`` for sparse/mid-density
+            charts (``0.0`` disables).
+        density_subdiv_chart_sampling: When True, pass opt-in ``chart_weights``
+            upweighting ``0.4 <= dens <= 2.2`` and 24th-rich training charts
+            to :class:`ItgptRandomChartDataset` (``False`` keeps uniform).
     """
 
     epoch: int = 8
@@ -674,6 +692,12 @@ class ItgptRunConfig(_DataclassConfigMixin):
     hold_event_end_loss_mult: float = 1.0
     hold_event_end_active_loss_weight: float = 0.0
     hold_event_end_active_neg_weight: float = 1.0
+    timing_local_ce_weight: float = 0.0
+    micro_neighbor_neg_weight: float = 1.0
+    include_32nd_in_subdiv_dice: bool = False
+    relative_density_loss_weight: float = 0.0
+    low_density_pos_boost: float = 0.0
+    density_subdiv_chart_sampling: bool = False
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -828,6 +852,16 @@ class ItgptRunConfig(_DataclassConfigMixin):
             self.hold_event_end_active_neg_weight,
             1.0,
         )
+        _serde.require_ge("timing_local_ce_weight", self.timing_local_ce_weight, 0.0)
+        _serde.require_ge(
+            "micro_neighbor_neg_weight", self.micro_neighbor_neg_weight, 1.0
+        )
+        _serde.require_ge(
+            "relative_density_loss_weight", self.relative_density_loss_weight, 0.0
+        )
+        _serde.require_ge("low_density_pos_boost", self.low_density_pos_boost, 0.0)
+        self.include_32nd_in_subdiv_dice = bool(self.include_32nd_in_subdiv_dice)
+        self.density_subdiv_chart_sampling = bool(self.density_subdiv_chart_sampling)
 
 
 @dataclasses.dataclass

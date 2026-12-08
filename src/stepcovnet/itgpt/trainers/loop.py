@@ -251,6 +251,10 @@ def train_placement(
         asl_clip=experiment.run.asl_clip,
         hold_end_slot_pos_weight=experiment.run.hold_end_slot_pos_weight,
         inside_hold_fp_neg_weight=experiment.run.inside_hold_fp_neg_weight,
+        micro_neighbor_neg_weight=experiment.run.micro_neighbor_neg_weight,
+        include_32nd_in_subdiv_dice=experiment.run.include_32nd_in_subdiv_dice,
+        relative_density_loss_weight=experiment.run.relative_density_loss_weight,
+        low_density_pos_boost=experiment.run.low_density_pos_boost,
     ).to(target_device)
     build_opt_fn = common.resolve_facade_hook(
         "build_optimizer", model_builder.build_optimizer
@@ -380,6 +384,10 @@ def train_placement(
         train_loader_kwargs["include_hold_context_targets"] = True
     if train_locality_songs > 0:
         train_loader_kwargs["song_locality_songs"] = train_locality_songs
+    if experiment.run.density_subdiv_chart_sampling:
+        train_loader_kwargs["chart_weights"] = (
+            datasets_mod.compute_density_subdiv_chart_weights(train_charts)
+        )
     train_iter: Any = iter(
         datasets_mod.build_dataloader(train_charts, **train_loader_kwargs)
     )
