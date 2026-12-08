@@ -2083,6 +2083,49 @@ class InferenceTest(unittest.TestCase):
         self.assertIn("hold_start_probs", hp_w16)
         self.assertNotIn("hold_end_probs", hp_w16)
 
+        # Standalone out_hold_end_probs on predict_itgpt_onsets_from_audio + silence gate.
+        rms_times = np.linspace(0.0, 2.0, 81, dtype=np.float64)
+        rms = np.where((rms_times >= 0.35) & (rms_times <= 0.65), 0.01, 0.5).astype(
+            np.float64
+        )
+        ref_rms = float(np.percentile(rms, 95))
+        audio_he_only: dict[str, np.ndarray] = {}
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(mert, {24: mert}, {(".mert_l2_6_10_16.npy", 24): mert}),
+            ),
+            mock.patch.object(
+                onset_models,
+                "extract_optional_spectral48",
+                return_value=None,
+            ),
+            mock.patch.object(
+                inference.onset_envelope,
+                "load_audio_rms_envelope",
+                return_value=(rms, rms_times, ref_rms),
+            ),
+        ):
+            filtered_t, _ = inference.predict_itgpt_onsets_from_audio(
+                "dummy.ogg",
+                ens_mixed,
+                beat_grid=grid,
+                device="cpu",
+                threshold=0.5,
+                max_beats=64,
+                filter_silence=True,
+                out_hold_end_probs=audio_he_only,
+                s1_quiet_rel_db=-18.0,
+                s1_quiet_window_sec=0.10,
+            )
+        self.assertEqual(filtered_t.shape, (3,))
+        self.assertIn("hold_end_probs", audio_he_only)
+        self.assertEqual(audio_he_only["hold_end_probs"].shape, (3,))
+        np.testing.assert_allclose(
+            audio_he_only["hold_end_probs"], expected_he, atol=1e-5
+        )
+
         # load_onset_model_auto reads sibling config.json for hold_event_end_active_loss_weight.
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = pathlib.Path(tmp) / "w17_run"

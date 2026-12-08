@@ -1321,6 +1321,41 @@ class SamplingTest(unittest.TestCase):
             2.0 * (0.43 - 0.68),
             places=5,
         )
+        # Slot gating attenuates the centered delta toward 0.0 (never flips sign).
+        gated_pos = sampling.compute_s1_hold_end_bias(
+            np.array([0.80], dtype=np.float32),
+            0,
+            holding=held,
+            alpha=2.0,
+            center=0.68,
+            s1_slot_probs=np.array([0.30], dtype=np.float32),
+            slot_gate=0.40,
+            slot_gate_width=0.20,
+        )
+        self.assertGreater(gated_pos, 0.0)
+        self.assertAlmostEqual(gated_pos, 2.0 * 0.5 * (0.80 - 0.68), places=5)
+        gated_zero = sampling.compute_s1_hold_end_bias(
+            np.array([0.80], dtype=np.float32),
+            0,
+            holding=held,
+            alpha=2.0,
+            center=0.68,
+            s1_slot_probs=np.array([0.10], dtype=np.float32),
+            slot_gate=0.40,
+            slot_gate_width=0.20,
+        )
+        self.assertEqual(gated_zero, 0.0)
+        gated_neg = sampling.compute_s1_hold_end_bias(
+            np.array([0.50], dtype=np.float32),
+            0,
+            holding=held,
+            alpha=2.0,
+            center=0.68,
+            s1_slot_probs=np.array([0.30], dtype=np.float32),
+            slot_gate=0.40,
+            slot_gate_width=0.20,
+        )
+        self.assertAlmostEqual(gated_neg, 2.0 * 0.5 * (0.50 - 0.68), places=5)
 
         # 2) score_step_logits: zero effect when holding==0 or bias==0.0.
         raw = np.linspace(-1.0, 1.0, constants.N_ARROW_CLASSES, dtype=np.float32)

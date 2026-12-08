@@ -1399,18 +1399,18 @@ def compute_s1_hold_end_bias(
     p = float(s1_hold_end_probs[t_idx])
     if not math.isfinite(p):
         return 0.0
-    p_eff = min(max(p, 0.0), 1.0)
+    delta = min(max(p, 0.0), 1.0) - float(center)
     if (
         s1_slot_probs is not None
         and float(slot_gate) > 0.0
         and 0 <= t_idx < int(s1_slot_probs.shape[0])
     ):
-        p_eff *= compute_s1_slot_confidence_gate(
+        delta *= compute_s1_slot_confidence_gate(
             float(s1_slot_probs[t_idx]),
             slot_gate=slot_gate,
             slot_gate_width=slot_gate_width,
         )
-    return alpha_f * (p_eff - float(center))
+    return alpha_f * delta
 
 
 def apply_s1_hold_prior_with_jump_guard(
