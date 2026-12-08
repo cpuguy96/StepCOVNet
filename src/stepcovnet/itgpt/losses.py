@@ -94,11 +94,18 @@ class ItgptPlacementLoss(nn.Module):
         asl_clip: Probability margin shift in ``[0.0, 1.0)`` subtracted from
             negative slot probabilities before ``asl_gamma_neg`` focusing
             (``0.0`` disables).
+        hold_end_slot_pos_weight: Multiplicative ``pos_weight`` applied to
+            ground-truth ``hold_end`` slots in ``hold_slots[..., 1]``
+            (``1.0`` disables).
+        inside_hold_fp_neg_weight: Negative-class BCE multiplier on negative
+            slots strictly inside active holds in ``hold_slots[..., 2]``
+            (``1.0`` disables).
 
     Raises:
         ValueError: If ``label_smoothing`` is outside ``[0, 1)``, weights are
             negative, ``pos_weight`` overrides are not positive, ``asl_*``
-            parameters are out of range, or ``dice_slot_scope`` is invalid.
+            parameters are out of range, hold weights are ``< 1.0``, or
+            ``dice_slot_scope`` is invalid.
     """
 
     def __init__(
@@ -120,6 +127,8 @@ class ItgptPlacementLoss(nn.Module):
         asl_gamma_pos: float = 0.0,
         asl_gamma_neg: float = 0.0,
         asl_clip: float = 0.0,
+        hold_end_slot_pos_weight: float = 1.0,
+        inside_hold_fp_neg_weight: float = 1.0,
     ) -> None:
         super().__init__()
         if not 0.0 <= float(label_smoothing) < 1.0:
@@ -158,6 +167,12 @@ class ItgptPlacementLoss(nn.Module):
                 raise ValueError(f"{name} must be >= 0, got {val}")
         if not 0.0 <= float(asl_clip) < 1.0:
             raise ValueError(f"asl_clip must be in [0, 1), got {asl_clip}")
+        for name, val in (
+            ("hold_end_slot_pos_weight", hold_end_slot_pos_weight),
+            ("inside_hold_fp_neg_weight", inside_hold_fp_neg_weight),
+        ):
+            if float(val) < 1.0:
+                raise ValueError(f"{name} must be >= 1.0, got {val}")
 
         self.label_smoothing = float(label_smoothing)
         self.dice_loss_weight = float(dice_loss_weight)
@@ -175,6 +190,8 @@ class ItgptPlacementLoss(nn.Module):
         self.asl_gamma_pos = float(asl_gamma_pos)
         self.asl_gamma_neg = float(asl_gamma_neg)
         self.asl_clip = float(asl_clip)
+        self.hold_end_slot_pos_weight = float(hold_end_slot_pos_weight)
+        self.inside_hold_fp_neg_weight = float(inside_hold_fp_neg_weight)
         self._use_asl = self.asl_gamma_pos > 0.0 or self.asl_gamma_neg > 0.0
         self._use_pos_weight = (
             self.bce_pos_weight != 1.0
@@ -236,6 +253,7 @@ class ItgptPlacementLoss(nn.Module):
         slot_pos_weights_3d: torch.Tensor | None = None,
         dice_slot_mask_3d: torch.Tensor | None = None,
         soft_ece_centers_2d: torch.Tensor | None = None,
+        hold_slots: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute scalar masked slot-weighted BCE plus Dice and calibration terms.
 
@@ -251,9 +269,15 @@ class ItgptPlacementLoss(nn.Module):
                 class weights buffer.
             dice_slot_mask_3d: Optional pre-shaped ``(1, 1, 48)`` Dice slot mask.
             soft_ece_centers_2d: Optional pre-shaped ``(1, 8)`` Soft-ECE centers.
+            hold_slots: Optional hold/context targets ``(batch, beats, 48, 2|4)``
+                for ``hold_end_slot_pos_weight`` and ``inside_hold_fp_neg_weight``.
 
         Returns:
             Scalar float32 loss tensor.
+
+        Raises:
+            ValueError: If ``inside_hold_fp_neg_weight > 1.0`` and ``hold_slots``
+                has fewer than 3 channels.
         """
         logits_fp32 = as_fp32(logits)
         raw_targets_fp32 = as_fp32(targets)
@@ -275,8 +299,22 @@ class ItgptPlacementLoss(nn.Module):
         pos_weight = (
             as_3d_slot_weights(pos_w_buf, logits_fp32) if self._use_pos_weight else None
         )
+        if self.hold_end_slot_pos_weight > 1.0 and hold_slots is not None:
+            he_mult = 1.0 + (self.hold_end_slot_pos_weight - 1.0) * as_fp32(
+                hold_slots[..., 1]
+            )
+            pos_weight = he_mult if pos_weight is None else pos_weight * he_mult
+        neg_weight: torch.Tensor | None = None
+        if self.inside_hold_fp_neg_weight > 1.0 and hold_slots is not None:
+            if int(hold_slots.shape[-1]) < 3:
+                raise ValueError(
+                    "inside_hold_fp_neg_weight > 1.0 requires hold_slots with >= 3 "
+                    f"channels ([hs, he, active_hold, ...]), got {tuple(hold_slots.shape)}"
+                )
+            active_hold = as_fp32(hold_slots[..., 2])
+            neg_weight = 1.0 + (self.inside_hold_fp_neg_weight - 1.0) * active_hold
         per_slot = bce_with_logits_elem(
-            logits_fp32, targets_fp32, pos_weight=pos_weight
+            logits_fp32, targets_fp32, pos_weight=pos_weight, neg_weight=neg_weight
         )
         if self._use_asl:
             p_det = torch.sigmoid(logits_fp32).detach()
@@ -424,14 +462,17 @@ def compute_hold_event_loss(
     pos_weight: float = 3.0,
     dice_weight: float = 0.0,
     normalize_by_valid_beats: bool = False,
+    jump_neg_weight: float = 1.0,
+    end_loss_mult: float = 1.0,
 ) -> torch.Tensor:
     """Compute masked grid-weighted BCE (+ optional soft Dice) for hold heads.
 
     Args:
         hold_start_logits: Raw logits ``(B, T, 48)`` for hold-start slots (``2``).
         hold_end_logits: Raw logits ``(B, T, 48)`` for hold-end slots (``3``).
-        hold_targets: Binary targets ``(B, T, 48, 2)`` where channel ``0`` is
-            ``hold_start`` and channel ``1`` is ``hold_end``.
+        hold_targets: Binary targets ``(B, T, 48, 2)`` or ``(B, T, 48, 4)``
+            where channel ``0`` is ``hold_start``, ``1`` is ``hold_end``,
+            optional ``2`` is ``active_hold``, and optional ``3`` is ``jump``.
         beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
         grid_weights: Optional per-slot importance weights ``(48,)``. Defaults
             to :func:`grid_importance_weights` on ``hold_start_logits``'s device.
@@ -440,10 +481,26 @@ def compute_hold_event_loss(
             Dice term for sparse hold events (``0.0`` disables).
         normalize_by_valid_beats: If True, average over valid beats
             (``beat_mask.sum()``); otherwise average over all padded beats.
+        jump_neg_weight: Negative-class BCE multiplier on pure-jump slots
+            (``jump == 1`` and ``hold_start == 0``) in ``hold_start`` BCE
+            (``1.0`` disables).
+        end_loss_mult: Relative multiplier weighting the ``hold_end`` loss term
+            relative to ``hold_start`` (``1.0`` preserves exact ``0.5 * (hs + he)``).
 
     Returns:
         Scalar float32 mean loss.
+
+    Raises:
+        ValueError: If ``jump_neg_weight < 1.0``, ``end_loss_mult < 1.0``, or
+            ``jump_neg_weight > 1.0`` without 4-channel ``hold_targets``.
     """
+    jump_neg_w = float(jump_neg_weight)
+    end_mult = float(end_loss_mult)
+    if jump_neg_w < 1.0:
+        raise ValueError(f"jump_neg_weight must be >= 1.0, got {jump_neg_weight}")
+    if end_mult < 1.0:
+        raise ValueError(f"end_loss_mult must be >= 1.0, got {end_loss_mult}")
+
     hs_z = as_fp32(hold_start_logits)
     he_z = as_fp32(hold_end_logits)
     tgt = as_fp32(hold_targets)
@@ -455,10 +512,26 @@ def compute_hold_event_loss(
     )
     pos_w = float(pos_weight) if float(pos_weight) != 1.0 else None
 
+    hs_neg_weight: torch.Tensor | None = None
+    if jump_neg_w > 1.0:
+        if int(tgt.shape[-1]) < 4:
+            raise ValueError(
+                "jump_neg_weight > 1.0 requires 4-channel hold_targets "
+                "[hold_start, hold_end, active_hold, jump], "
+                f"got {tuple(hold_targets.shape)}"
+            )
+        hs_tgt = tgt[..., 0]
+        jump_tgt = tgt[..., 3]
+        hs_neg_weight = 1.0 + (jump_neg_w - 1.0) * jump_tgt * (1.0 - hs_tgt)
+
     def _masked_slot_bce(
-        logits_fp32: torch.Tensor, target_fp32: torch.Tensor
+        logits_fp32: torch.Tensor,
+        target_fp32: torch.Tensor,
+        neg_weight: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        per_slot = bce_with_logits_elem(logits_fp32, target_fp32, pos_weight=pos_w)
+        per_slot = bce_with_logits_elem(
+            logits_fp32, target_fp32, pos_weight=pos_w, neg_weight=neg_weight
+        )
         per_beat = torch.mean(per_slot * weights, dim=-1)
         masked = per_beat * mask_fp32
         if normalize_by_valid_beats:
@@ -466,9 +539,13 @@ def compute_hold_event_loss(
             return masked.sum() / denom
         return masked.mean()
 
-    hs_loss = _masked_slot_bce(hs_z, tgt[..., 0])
+    hs_loss = _masked_slot_bce(hs_z, tgt[..., 0], neg_weight=hs_neg_weight)
     he_loss = _masked_slot_bce(he_z, tgt[..., 1])
-    total = 0.5 * (hs_loss + he_loss)
+    total = (
+        0.5 * (hs_loss + he_loss)
+        if end_mult == 1.0
+        else 0.5 * (hs_loss + end_mult * he_loss)
+    )
     dice_w = float(dice_weight)
     if dice_w > 0.0:
         slot_mask = mask_fp32.unsqueeze(-1)
@@ -487,7 +564,12 @@ def compute_hold_event_loss(
 
         hs_dice = _masked_soft_dice(hs_z, tgt[..., 0])
         he_dice = _masked_soft_dice(he_z, tgt[..., 1])
-        total = total + dice_w * 0.5 * (hs_dice + he_dice)
+        dice_term = (
+            0.5 * (hs_dice + he_dice)
+            if end_mult == 1.0
+            else 0.5 * (hs_dice + end_mult * he_dice)
+        )
+        total = total + dice_w * dice_term
     return total
 
 

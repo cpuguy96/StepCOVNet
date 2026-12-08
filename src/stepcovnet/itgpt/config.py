@@ -516,6 +516,18 @@ class ItgptRunConfig(_DataclassConfigMixin):
             (``0.0`` disables).
         subslot_offset_loss_weight: Weight on masked Smooth-L1 loss for
             ``model.subslot_offset_head`` micro-offsets (``0.0`` disables).
+        hold_end_slot_pos_weight: Multiplicative ``pos_weight`` applied to
+            ground-truth ``hold_end`` slots in :class:`ItgptPlacementLoss`
+            (``1.0`` disables).
+        inside_hold_fp_neg_weight: Negative-class BCE multiplier on negative
+            slots strictly inside active holds in :class:`ItgptPlacementLoss`
+            (``1.0`` disables).
+        hold_event_jump_neg_weight: Negative-class BCE multiplier on pure-jump
+            slots inside :func:`compute_hold_event_loss` ``hold_start`` BCE
+            (``1.0`` disables).
+        hold_event_end_loss_mult: Relative multiplier weighting the
+            ``hold_end`` loss term inside :func:`compute_hold_event_loss`
+            (``1.0`` preserves exact ``0.5 * (hs + he)``).
     """
 
     epoch: int = 8
@@ -580,6 +592,10 @@ class ItgptRunConfig(_DataclassConfigMixin):
     asl_gamma_neg: float = 0.0
     asl_clip: float = 0.0
     subslot_offset_loss_weight: float = 0.0
+    hold_end_slot_pos_weight: float = 1.0
+    inside_hold_fp_neg_weight: float = 1.0
+    hold_event_jump_neg_weight: float = 1.0
+    hold_event_end_loss_mult: float = 1.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -683,6 +699,18 @@ class ItgptRunConfig(_DataclassConfigMixin):
         )
         _serde.require_ge(
             "subslot_offset_loss_weight", self.subslot_offset_loss_weight, 0.0
+        )
+        _serde.require_ge(
+            "hold_end_slot_pos_weight", self.hold_end_slot_pos_weight, 1.0
+        )
+        _serde.require_ge(
+            "inside_hold_fp_neg_weight", self.inside_hold_fp_neg_weight, 1.0
+        )
+        _serde.require_ge(
+            "hold_event_jump_neg_weight", self.hold_event_jump_neg_weight, 1.0
+        )
+        _serde.require_ge(
+            "hold_event_end_loss_mult", self.hold_event_end_loss_mult, 1.0
         )
 
 

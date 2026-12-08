@@ -12,6 +12,58 @@ from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config, constants, dataset_cache, features, slots
 
 
+def _compute_active_hold_slots(
+    *,
+    row_strs: list[str],
+    times_sec: np.ndarray,
+    offset_sec: float,
+    chart_timing: slots.TimingLadder,
+    n_beats: int,
+) -> np.ndarray:
+    """Build a ``(n_beats, 48)`` mask of slots strictly inside open hold spans.
+
+    Pairs ``"2"`` / ``"4"`` hold/roll starts with matching ``"3"`` tails per
+    panel ``0..3`` and marks slots strictly inside ``(hs_idx, he_idx)``.
+
+    Args:
+        row_strs: Quaternary chart rows aligned with ``times_sec``.
+        times_sec: Row timestamps in seconds.
+        offset_sec: Simfile ``#OFFSET``.
+        chart_timing: BPM or canonical timing ladder.
+        n_beats: Target integer beat count.
+
+    Returns:
+        Float32 array of shape ``(max(0, n_beats), 48)``.
+    """
+    n_slots = constants.N_SLOTS
+    beats_count = max(0, int(n_beats))
+    active_flat = np.zeros(beats_count * n_slots, dtype=np.float32)
+    if beats_count == 0 or times_sec.size == 0 or not row_strs:
+        return active_flat.reshape((beats_count, n_slots))
+    beats = slots.times_to_beats_array(times_sec, offset_sec, chart_timing)
+    total_slots = beats_count * n_slots
+    open_start: list[int | None] = [None, None, None, None]
+    for row, beat in zip(row_strs, beats, strict=True):
+        beat_f = float(beat)
+        beat_idx = int(np.floor(beat_f + 1e-9))
+        if beat_idx < 0 or beat_idx >= beats_count:
+            continue
+        flat_idx = beat_idx * n_slots + slots.slot_index(beat_f, n_slots=n_slots)
+        for panel in range(min(4, len(row))):
+            ch = row[panel]
+            if ch in ("2", "4"):
+                open_start[panel] = flat_idx
+            elif ch == "3":
+                hs_idx = open_start[panel]
+                if hs_idx is not None:
+                    start = max(0, hs_idx + 1)
+                    end = min(total_slots, flat_idx)
+                    if end > start:
+                        active_flat[start:end] = 1.0
+                    open_start[panel] = None
+    return active_flat.reshape((beats_count, n_slots))
+
+
 def load_ddcl_chart(
     entry: training_index.TrainingIndexEntry,
     data_root: str,
@@ -174,15 +226,28 @@ def load_ddcl_chart(
     )
     hold_start_slots: np.ndarray | None = None
     hold_end_slots: np.ndarray | None = None
+    active_hold_slots: np.ndarray | None = None
+    jump_slots: np.ndarray | None = None
     arrow_rows = getattr(chart_block, "arrow_rows", ())
     if len(arrow_rows) == times.size and times.size > 0:
+        row_strs = [str(row) for row in arrow_rows]
         hs_mask = np.fromiter(
-            ("2" in str(row) for row in arrow_rows),
+            ("2" in row or "4" in row for row in row_strs),
             dtype=bool,
             count=times.size,
         )
         he_mask = np.fromiter(
-            ("3" in str(row) for row in arrow_rows),
+            ("3" in row for row in row_strs),
+            dtype=bool,
+            count=times.size,
+        )
+        jump_mask = np.fromiter(
+            (
+                sum(1 for c in row if c in ("1", "2", "4")) >= 2
+                and "2" not in row
+                and "4" not in row
+                for row in row_strs
+            ),
             dtype=bool,
             count=times.size,
         )
@@ -196,6 +261,19 @@ def load_ddcl_chart(
             times[he_mask],
             pack.metadata.offset_sec,
             chart_timing,
+            n_beats=n_beats,
+        )
+        jump_slots = slots.event_times_to_slot_matrix(
+            times[jump_mask],
+            pack.metadata.offset_sec,
+            chart_timing,
+            n_beats=n_beats,
+        )
+        active_hold_slots = _compute_active_hold_slots(
+            row_strs=row_strs,
+            times_sec=times,
+            offset_sec=pack.metadata.offset_sec,
+            chart_timing=chart_timing,
             n_beats=n_beats,
         )
     return dataset_cache.DdclChart(
@@ -219,6 +297,8 @@ def load_ddcl_chart(
         transient_features=transient_features,
         hold_start_slots=hold_start_slots,
         hold_end_slots=hold_end_slots,
+        active_hold_slots=active_hold_slots,
+        jump_slots=jump_slots,
         _beat_audio_loader=beat_audio_loader,
     )
 

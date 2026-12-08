@@ -300,6 +300,8 @@ class DdclChart:
     transient_features: np.ndarray | None = None
     hold_start_slots: np.ndarray | None = None
     hold_end_slots: np.ndarray | None = None
+    active_hold_slots: np.ndarray | None = None
+    jump_slots: np.ndarray | None = None
     _beat_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,
