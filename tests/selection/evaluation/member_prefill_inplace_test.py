@@ -390,3 +390,175 @@ def test_p3_ddcl_chunk_parity_shared_gpu_tensors_and_inplace_hit_copy() -> None:
     assert torch.equal(
         dst_ddc["step_mert_emb"][:, :40], ms_d0["unique_ddc_pre_step_mert"]
     )
+
+
+def test_p3_inplace_hit_copy_itgpt_k4_gla_and_k4_deltanet_parity() -> None:
+    """Verify ``copy_ms_into_static_cache`` bit-exact parity for ITGPT, K4_GLA, and K4_DELTANET."""
+    rng = np.random.default_rng(29)
+    song_aud = rng.standard_normal((800, 8)).astype(np.float32)
+    dev = torch.device("cpu")
+    ch_a = _mk_chart(40, 0.2, song_aud)
+    ch_b = _mk_chart(30, 0.4, song_aud)
+
+    specs = [
+        (
+            constants.MODEL_TYPE_ITGPT,
+            {
+                "d_model": 16,
+                "n_heads": 2,
+                "n_audio_layers": 1,
+                "n_pre_cross_layers": 1,
+                "n_cross_layers": 1,
+                "n_post_cross_layers": 1,
+                "use_aligned_audio_fusion": True,
+                "use_causal_song_memory": True,
+                "causal_song_memory_dim": 8,
+            },
+        ),
+        (
+            constants.MODEL_TYPE_K4_GLA,
+            {
+                "d_model": 16,
+                "n_heads": 2,
+                "n_audio_layers": 1,
+                "n_layers": 2,
+                "gla_chunk_size": 8,
+                "k4_gla_cross_every": 1,
+                "use_aligned_audio_fusion": True,
+                "use_causal_song_memory": True,
+                "causal_song_memory_dim": 8,
+            },
+        ),
+        (
+            constants.MODEL_TYPE_K4_DELTANET,
+            {
+                "d_model": 16,
+                "n_heads": 2,
+                "n_audio_layers": 1,
+                "n_layers": 2,
+                "gla_chunk_size": 8,
+                "k4_gla_cross_every": 1,
+                "use_aligned_audio_fusion": True,
+                "use_causal_song_memory": True,
+                "causal_song_memory_dim": 8,
+            },
+        ),
+    ]
+    for seed_i, (model_type, extra_mc) in enumerate(specs):
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type=constants.AUDIO_TYPE_MERT,
+                audio_radius=1,
+                context_len=16,
+            ),
+            model=config.SelectionModelConfig(
+                model_type=model_type,
+                mert_dim=8,
+                use_mert_attack_sustain=True,
+                use_biaudio_encoder=True,
+                biaudio_layers=1,
+                biaudio_dim=16,
+                **extra_mc,
+            ),
+            run=config.SelectionRunConfig(),
+        )
+        torch.manual_seed(60 + seed_i)
+        mdl = models.build_selection_model(exp).eval()
+        # Include a duplicate chart row so unique_inv_idx is exercised too.
+        prep = ensemble_prepare.prepare_ensemble_batch(
+            [(mdl, exp)],
+            [[ch_a], [ch_b], [ch_a]],
+            [1.0],
+            blend_mode="logits",
+            device=dev,
+            seeds=[1, 2, 3],
+            seed=1,
+            precision="fp32",
+            cache_mode="auto",
+            meta_stacker=None,
+            compile_step=False,
+            compile_step_inductor=False,
+        )
+        assert prep is not None
+        ms = member_prefill.prefill_member_gpu_inputs(
+            prep.member_prepared[0],
+            b_cnt=3,
+            max_n=40,
+            bucket_len=64,
+            device=dev,
+            amp_dtype=None,
+            act_dtype=torch.float32,
+            expand_to_batch=True,
+            include_unique=True,
+        )
+        ref_c = member_prefill.init_member_cache_padded(
+            mdl,
+            exp.dataset,
+            exp.model,
+            batch_size=3,
+            bucket_len=64,
+            valid_pad_t=ms["valid_pad_t"],
+            aux_pad_t=ms["aux_pad_t"],
+            pre_audio_ctx=ms["pre_audio_ctx"],
+            pre_biaudio_ctx=ms["pre_biaudio_ctx"],
+            ddc_pre_step_mert=None,
+            ddcl_pre_audio_feats=None,
+            device=dev,
+            amp_dtype=None,
+            act_dtype=torch.float32,
+            static_cache=True,
+        )
+        # Initialize dst_c from zeroed inputs of matching shapes, then copy in-place.
+        dst_c = member_prefill.init_member_cache_padded(
+            mdl,
+            exp.dataset,
+            exp.model,
+            batch_size=3,
+            bucket_len=64,
+            valid_pad_t=torch.zeros_like(ms["valid_pad_t"]),
+            aux_pad_t=torch.zeros_like(ms["aux_pad_t"]),
+            pre_audio_ctx=torch.zeros_like(ms["pre_audio_ctx"]),
+            pre_biaudio_ctx=torch.zeros_like(ms["pre_biaudio_ctx"]),
+            ddc_pre_step_mert=None,
+            ddcl_pre_audio_feats=None,
+            device=dev,
+            amp_dtype=None,
+            act_dtype=torch.float32,
+            static_cache=True,
+        )
+        assert member_prefill_inplace.copy_ms_into_static_cache(
+            dst_c, ms, batch_size=3, bucket_len=64, act_dtype=torch.float32
+        ), model_type
+        for k in (
+            "audio_ctx",
+            "audio_ctx_mem",
+            "b_ctx_mem",
+            "aligned_audio_delta",
+            "biaudio_delta",
+            "mem_mask",
+            "mem_mask_streams",
+            "mem_bias_streams",
+        ):
+            rv = ref_c.get(k)
+            dv = dst_c.get(k)
+            if rv is None:
+                assert dv is None, (model_type, k)
+            else:
+                assert isinstance(dv, torch.Tensor)
+                if k in ("aligned_audio_delta", "biaudio_delta"):
+                    assert torch.equal(dv[:, :40], rv[:, :40]), (model_type, k)
+                else:
+                    assert torch.equal(dv, rv), (model_type, k)
+        for (rk, rv), (dk, dv) in zip(
+            ref_c.get("cross_kv", []), dst_c.get("cross_kv", []), strict=True
+        ):
+            assert torch.equal(dk, rk), model_type
+            assert torch.equal(dv, rv), model_type
+
+        static_runners.reset_static_mutable_state(ref_c, batch_size=3)
+        tok = torch.full((3, 1), constants.START_TOKEN_ID, dtype=torch.long)
+        aux_s = torch.zeros((3, 1, exp.dataset.aux_dim), dtype=torch.float32)
+        out_ref, _ = cast(Any, mdl).forward_step(tok, aux_s, ref_c, step_idx=0)
+        out_dst, _ = cast(Any, mdl).forward_step(tok, aux_s, dst_c, step_idx=0)
+        assert torch.equal(out_dst["logits"], out_ref["logits"]), model_type

@@ -167,16 +167,14 @@ def _copy_seq_cache_in_place(
     u_actx: torch.Tensor | None = ms.get("unique_pre_audio_ctx")
     u_bi: torch.Tensor | None = ms.get("unique_pre_biaudio_ctx")
 
-    if not _copy_opt_unpadded(dst_cache, "audio_ctx", u_actx, inv_idx):
+    if "audio_ctx" in dst_cache and not _copy_opt_unpadded(
+        dst_cache, "audio_ctx", u_actx, inv_idx
+    ):
         return False
-    dst_actx_mem = dst_cache.get("audio_ctx_mem")
-    if dst_actx_mem is not None:
-        dst_actx = dst_cache.get("audio_ctx")
-        if not isinstance(dst_actx, torch.Tensor) or tuple(dst_actx_mem.shape) != tuple(
-            dst_actx.shape
-        ):
-            return False
-        dst_actx_mem.copy_(dst_actx.to(dst_actx_mem.dtype))
+    if "audio_ctx_mem" in dst_cache and not _copy_opt_unpadded(
+        dst_cache, "audio_ctx_mem", u_actx, inv_idx
+    ):
+        return False
 
     if not _copy_opt_unpadded(dst_cache, "b_ctx_mem", u_bi, inv_idx):
         return False
