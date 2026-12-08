@@ -519,8 +519,8 @@ _SINGLE_PRESS_CODES_BY_PANEL: tuple[np.ndarray, ...] = tuple(
 )
 
 
-DEFAULT_STREAK_SOFT_START: int = 7
-DEFAULT_STREAK_HARD_CAP: int = 10
+DEFAULT_STREAK_SOFT_START: int = 5
+DEFAULT_STREAK_HARD_CAP: int = 6
 DEFAULT_STREAK_PENALTY: float = 1.5
 _STREAK_HARD_PENALTY: float = 20.0
 
@@ -545,9 +545,10 @@ def apply_same_panel_streak_guard(
 ) -> np.ndarray:
     """Damp excessive consecutive single-panel steps on the same panel.
 
-    Normal 2–6 note jacks below ``soft_start`` are untouched; streaks
-    ``>= soft_start`` apply an escalating finite logit penalty to single-panel
-    actions on that panel (jumping to ``_STREAK_HARD_PENALTY`` at ``hard_cap``).
+    Streaks below ``soft_start`` (e.g. 2–5 note jacks under default
+    ``soft_start=5``) are untouched; streaks ``>= soft_start`` apply an
+    escalating finite logit penalty to single-panel actions on that panel
+    (jumping to ``_STREAK_HARD_PENALTY`` at ``hard_cap``).
 
     Args:
         logits: 1D float32 logit array of shape ``(256,)``.

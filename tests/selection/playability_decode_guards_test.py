@@ -268,9 +268,10 @@ class PlayabilityDecodeGuardsTest(unittest.TestCase):
                     dtype=torch.float32,
                     device=prev_t.device,
                 )
-                # Always prefers hold start (0002) at step 0, then endless D taps (16=0100) while holding R!
+                # Always prefers hold start (0002) at step 0, then endless D/U taps (16=0100, 4=0010) while holding R!
                 logits[..., 2] = 6.0
                 logits[..., 16] = 4.0
+                logits[..., 4] = 4.0
                 logits[..., 3] = 0.0
                 logits[..., 19] = 0.0  # 0103 (step D + release R)
                 return {"logits": logits, "hidden": None}

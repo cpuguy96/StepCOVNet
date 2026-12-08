@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 import torch
 
+from stepcovnet.e2e_eval import scoring as e2e_scoring
 from stepcovnet.selection import constants, hold_state
 from stepcovnet.selection.evaluation import sampling
 
@@ -137,13 +138,18 @@ class SamplingTest(unittest.TestCase):
         self.assertAlmostEqual(float(out_raw[4]), 6.0 / 1.5, places=5)
 
     def test_same_panel_streak_guard_escalation_hard_cap_and_disable(self) -> None:
+        self.assertEqual(sampling.DEFAULT_STREAK_SOFT_START, 5)
+        self.assertEqual(sampling.DEFAULT_STREAK_HARD_CAP, 6)
+
         left_tap = 64  # panel 0 ("1000")
+        left_hold = 128  # panel 0 hold start ("2000")
+        left_rel = 192  # panel 0 hold release ("3000")
         down_tap = 16  # panel 1 ("0100")
         jump = 80  # jump ("1100")
         logits = np.zeros(constants.N_ARROW_CLASSES, dtype=np.float32)
 
-        # Streak < soft_start (7) leaves 2-6 note jacks completely untouched.
-        out_short = sampling.apply_same_panel_streak_guard(logits, [left_tap] * 6)
+        # Streak < soft_start (5) leaves 2-4 note jacks completely untouched.
+        out_short = sampling.apply_same_panel_streak_guard(logits, [left_tap] * 4)
         self.assertIs(out_short, logits)
 
         # Disabled when penalty <= 0.
@@ -152,35 +158,101 @@ class SamplingTest(unittest.TestCase):
         )
         self.assertIs(out_off, logits)
 
-        # Soft escalating penalty for streak 7..9 strictly on left_tap panel.
-        out_s7 = sampling.apply_same_panel_streak_guard(logits, [left_tap] * 7)
-        self.assertAlmostEqual(float(out_s7[left_tap]), -1.5, places=5)
-        self.assertAlmostEqual(float(out_s7[down_tap]), 0.0, places=5)
-        self.assertAlmostEqual(float(out_s7[jump]), 0.0, places=5)
+        # Soft penalty at streak == 5 strictly on left_tap panel.
+        out_s5 = sampling.apply_same_panel_streak_guard(logits, [left_tap] * 5)
+        self.assertAlmostEqual(float(out_s5[left_tap]), -1.5, places=5)
+        self.assertAlmostEqual(float(out_s5[down_tap]), 0.0, places=5)
+        self.assertAlmostEqual(float(out_s5[jump]), 0.0, places=5)
+        self.assertAlmostEqual(float(out_s5[left_rel]), 0.0, places=5)
 
-        out_s9 = sampling.apply_same_panel_streak_guard(logits, [left_tap] * 9)
-        self.assertAlmostEqual(float(out_s9[left_tap]), -4.5, places=5)
+        # Hard cap at 6 blocks a 7th consecutive identical panel (both greedy and top_p).
+        out_s6 = sampling.apply_same_panel_streak_guard(logits, [left_tap] * 6)
+        self.assertAlmostEqual(float(out_s6[left_tap]), -20.0, places=5)
+        self.assertAlmostEqual(float(out_s6[left_rel]), 0.0, places=5)
 
-        # Hard cap at 10 breaks confident p=0.999 same-panel streak via finalize_step_choice.
         conf_logits = np.full(constants.N_ARROW_CLASSES, -8.0, dtype=np.float32)
         conf_logits[left_tap] = float(math.log(0.999))
         conf_logits[down_tap] = -3.0
         holding = np.zeros(constants.N_PANELS, dtype=bool)
-        picked = sampling.finalize_step_choice(
-            conf_logits,
-            generated=[left_tap] * 10,
+        for greedy_flag in (True, False):
+            picked = sampling.finalize_step_choice(
+                conf_logits,
+                generated=[left_tap] * 6,
+                holding=holding,
+                is_last_step=False,
+                rng=np.random.default_rng(0),
+                greedy=greedy_flag,
+                temperature=1.0,
+                top_p=0.95,
+                kind_preserving_top_p=True,
+                hold_start_bias=0.0,
+                enforce_validity=True,
+                repetition_penalty_base=1.0,
+            )
+            self.assertEqual(picked, down_tap)
+
+        # Fallback: when NO other valid choice exists, 7th left_tap is still allowed.
+        only_left_logits = np.full(constants.N_ARROW_CLASSES, -1e9, dtype=np.float32)
+        only_left_logits[left_tap] = 0.0
+        picked_fallback = sampling.finalize_step_choice(
+            only_left_logits,
+            generated=[left_tap] * 6,
             holding=holding,
             is_last_step=False,
             rng=np.random.default_rng(0),
             greedy=True,
             temperature=1.0,
-            top_p=0.9,
+            top_p=0.95,
             kind_preserving_top_p=True,
             hold_start_bias=0.0,
             enforce_validity=True,
             repetition_penalty_base=1.0,
         )
-        self.assertEqual(picked, down_tap)
+        self.assertEqual(picked_fallback, left_tap)
+
+        # Hold release (3000) after 6 panel-0 presses is NOT penalized and wins cleanly.
+        rel_logits = np.full(constants.N_ARROW_CLASSES, -8.0, dtype=np.float32)
+        rel_logits[left_rel] = 2.5
+        rel_logits[down_tap] = 0.5
+        holding_left = np.array([True, False, False, False], dtype=bool)
+        picked_rel = sampling.finalize_step_choice(
+            rel_logits,
+            generated=[left_hold] + [left_tap] * 5,
+            holding=holding_left,
+            is_last_step=False,
+            rng=np.random.default_rng(0),
+            greedy=True,
+            temperature=1.0,
+            top_p=0.95,
+            kind_preserving_top_p=True,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+        )
+        self.assertEqual(picked_rel, left_rel)
+
+        # Full 12-step rollout with confident left_tap never exceeds streak 6.
+        for greedy_flag in (True, False):
+            seq: list[int] = []
+            rng = np.random.default_rng(42)
+            for t in range(12):
+                seq.append(
+                    sampling.finalize_step_choice(
+                        conf_logits,
+                        generated=seq,
+                        holding=holding,
+                        is_last_step=(t == 11),
+                        rng=rng,
+                        greedy=greedy_flag,
+                        temperature=1.0,
+                        top_p=0.95,
+                        kind_preserving_top_p=True,
+                        hold_start_bias=0.0,
+                        enforce_validity=True,
+                        repetition_penalty_base=1.0,
+                    )
+                )
+            self.assertLessEqual(e2e_scoring.max_same_panel_streak(np.asarray(seq)), 6)
 
     def test_compute_s1_hold_prior_bias(self) -> None:
         self.assertAlmostEqual(sampling.compute_s1_hold_prior_bias(None, 0), 0.0)

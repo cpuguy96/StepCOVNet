@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from stepcovnet import metrics
+from stepcovnet.e2e_eval import scoring as e2e_scoring
 from stepcovnet.generator import pack_decode, selection_audio
 from stepcovnet.selection import (
     config,
@@ -434,6 +435,51 @@ class HoldLookaheadTest(unittest.TestCase):
         self.assertEqual(
             codes_la.tolist(), [toy_mdl.hold_l, toy_mdl.rel_l, toy_mdl.tap_r]
         )
+
+    def test_decode_logits_constrained_hold_mbr_blocks_streak_ge_7_and_preserves_hold_release(
+        self,
+    ) -> None:
+        tap_l = _code("1000")
+        tap_r = _code("0001")
+        hold_d = _code("0200")
+        rel_d = _code("0300")
+
+        # 12 steps strongly preferring tap_l: default streak_penalty blocks >= 7.
+        logits = np.full((12, constants.N_ARROW_CLASSES), -8.0, dtype=np.float32)
+        logits[:, tap_l] = float(math.log(0.999))
+        logits[:, tap_r] = -3.0
+
+        unpenalized = hold_lookahead.decode_logits_constrained_hold_mbr(
+            logits, horizon=2, beam_width=4, streak_penalty=0.0
+        )
+        self.assertEqual(e2e_scoring.max_same_panel_streak(unpenalized), 12)
+
+        for horizon, use_marginal in ((0, True), (2, True), (2, False)):
+            decoded = hold_lookahead.decode_logits_constrained_hold_mbr(
+                logits, horizon=horizon, beam_width=4, use_marginal=use_marginal
+            )
+            self.assertLessEqual(
+                e2e_scoring.max_same_panel_streak(decoded),
+                6,
+                msg=f"horizon={horizon}, use_marginal={use_marginal}",
+            )
+
+        # Valid hold release (0300) after 6 tap_l steps is preserved with 0 violations.
+        hold_logits = np.full((9, constants.N_ARROW_CLASSES), -8.0, dtype=np.float32)
+        hold_logits[0, hold_d] = 4.0
+        hold_logits[1:7, tap_l] = float(math.log(0.999))
+        hold_logits[1:7, tap_r] = -3.0
+        hold_logits[7, rel_d] = 5.0
+        hold_logits[8, tap_r] = 4.0
+
+        hold_codes = hold_lookahead.decode_logits_constrained_hold_mbr(
+            hold_logits, horizon=2, beam_width=4, use_marginal=True
+        )
+        viols, _, _ = metrics.compute_chart_validity_violations(hold_codes)
+        self.assertEqual(viols, 0)
+        self.assertEqual(int(hold_codes[0]), hold_d)
+        self.assertEqual(int(hold_codes[7]), rel_d)
+        self.assertLessEqual(e2e_scoring.max_same_panel_streak(hold_codes), 6)
 
 
 if __name__ == "__main__":
