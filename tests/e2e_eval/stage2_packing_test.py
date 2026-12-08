@@ -8,20 +8,19 @@ from stepcovnet.e2e_eval import stage2_packing
 
 
 def test_should_compile_step_inductor_ensemble_break_even() -> None:
-    """Break-even scales with ``ensemble_size`` while keeping single-model & tiny batches eager."""
-    # Single-model requires >= 4096 steps when total_steps is provided.
+    """Compile overhead scales with ensemble_size so sub-4096 step buckets stay eager."""
     assert not stage2_packing.should_compile_step_inductor(
         1024, 3, ensemble_size=1, total_steps=2453
     )
     assert stage2_packing.should_compile_step_inductor(
         1024, 4, ensemble_size=1, total_steps=4096
     )
-    # 10-model OOD L=1024 (2453 * 4 = 9812 >= 8192) compiles; L=1536 singleton stays eager.
-    assert stage2_packing.should_compile_step_inductor(
+    # 10-model OOD L=1024 (2453 steps) stays eager because compile cost scales with ensemble_size.
+    assert not stage2_packing.should_compile_step_inductor(
         1024, 3, ensemble_size=10, total_steps=2453
     )
-    assert not stage2_packing.should_compile_step_inductor(
-        1024, 3, ensemble_size=10, total_steps=2000
+    assert stage2_packing.should_compile_step_inductor(
+        1024, 7, ensemble_size=10, total_steps=5064
     )
     assert not stage2_packing.should_compile_step_inductor(
         1536, 1, ensemble_size=10, total_steps=1535

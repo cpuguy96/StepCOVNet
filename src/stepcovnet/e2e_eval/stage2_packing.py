@@ -254,15 +254,11 @@ def should_compile_step_inductor(
 ) -> bool:
     """Decide whether to TorchInductor-compile the fused CUDAGraph step runner.
 
-    Compilation pays a one-time ``~25-35s`` overhead per bucket and only breaks
-    even when amortized across enough autoregressive member-steps. For
-    single-model runs, break-even requires ``total_steps >= min_total_steps``
-    (default ``4096``); for multi-model ensembles, ``effective_steps =
-    total_steps * min(max(ensemble_size, 1), 4)`` is compared against
-    ``2 * min_total_steps`` (default ``8192``) alongside ``bucket_count >= 2``
-    (or ``total_steps >= min_total_steps``), or ``>= 2`` long-sequence buckets
-    ``>= long_seq_bucket_len``. When ``total_steps`` is unknown, falls back to
-    ``bucket_count >= min_bucket_count``.
+    Compilation pays a one-time overhead proportional to ``ensemble_size``
+    (``~22-35s`` for a 10-model ensemble) and only breaks even when amortized
+    across ``total_steps >= min_total_steps`` (default ``4096``), or ``>= 2``
+    long-sequence buckets ``>= long_seq_bucket_len``. When ``total_steps`` is
+    unknown, falls back to ``bucket_count >= min_bucket_count``.
 
     Args:
         bucket_len: Static padded sequence length of this bucket.
@@ -270,20 +266,19 @@ def should_compile_step_inductor(
         override: Explicit user override (``None`` uses break-even heuristics).
         min_bucket_count: Minimum super-batches to compile without step counts.
         long_seq_bucket_len: Long-sequence threshold for ``>= 2`` super-batches.
-        ensemble_size: Number of ensemble members scaling step amortization.
+        ensemble_size: Reserved for future per-member compile heuristics.
         total_steps: Estimated total decode step iterations across ``bucket_len``.
-        min_total_steps: Minimum total decode steps required for single-model break-even.
+        min_total_steps: Minimum total decode steps required for break-even.
 
     Returns:
         True when TorchInductor compilation is expected to break even.
     """
+    _ = ensemble_size
     if override is not None:
         return bool(override)
     eff_min_buckets = max(1, int(min_bucket_count))
     eff_long_seq = int(long_seq_bucket_len)
     eff_min_steps = max(0, int(min_total_steps))
-    eff_ens = max(1, int(ensemble_size))
-    ens_scale = min(eff_ens, 4)
 
     if total_steps is not None:
         steps_i = int(total_steps)
@@ -295,10 +290,6 @@ def should_compile_step_inductor(
         ):
             return True
         if eff_min_steps > 0:
-            if eff_ens > 1:
-                return steps_i * ens_scale >= 2 * eff_min_steps and (
-                    int(bucket_count) >= 2 or steps_i >= eff_min_steps
-                )
             return steps_i >= eff_min_steps
         return int(bucket_count) >= eff_min_buckets
 

@@ -258,12 +258,30 @@ def copy_ms_into_static_cache(
     batch_size: int,
     bucket_len: int,
     act_dtype: torch.dtype,
+    device: torch.device | None = None,
+    amp_dtype: torch.dtype | None = None,
 ) -> bool:
     """Update ``dst_cache`` directly from prefilled ``ms`` without temp cache dicts."""
     mc = ms["mc"]
     inv_idx: torch.Tensor | None = ms.get("unique_inv_idx")
+    mdl: nn.Module = ms["model"]
+    if device is None:
+        first_p = next(mdl.parameters(), None)
+        eff_device = first_p.device if first_p is not None else torch.device("cpu")
+    else:
+        eff_device = device
+    eff_amp = (
+        amp_dtype
+        if amp_dtype is not None
+        else (
+            act_dtype
+            if eff_device.type == "cuda"
+            and act_dtype in (torch.float16, torch.bfloat16)
+            else None
+        )
+    )
 
-    with torch.no_grad():
+    with torch.no_grad(), runtime.autocast_context(eff_device, eff_amp):
         if mc.model_type in constants.DDCL_MODEL_TYPES:
             dst_paf = dst_cache.get("precomputed_audio_feats")
             src_paf = ms.get("unique_ddcl_pre_audio_feats")

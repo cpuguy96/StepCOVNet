@@ -173,6 +173,11 @@ def prefill_member_gpu_inputs(
                     px_for_ddcl = sorted(
                         unique_proxies, key=lambda p: p.n_steps, reverse=True
                     )
+                    ddcl_k_steps = int(ds.ddcl_audio_steps)
+                    ddcl_chunk_steps = max(
+                        64,
+                        min(512, 65536 // max(1, u_cnt * max(1, ddcl_k_steps))),
+                    )
                     paf_sorted = freerun_state.precompute_ddcl_chunked_audio(
                         mdl,
                         px_for_ddcl,
@@ -180,10 +185,10 @@ def prefill_member_gpu_inputs(
                         amp_dtype=amp_dtype,
                         has_audio=has_audio,
                         use_future_rhythm=bool(mc.use_ddcl_future_rhythm),
-                        k_steps=int(ds.ddcl_audio_steps),
+                        k_steps=ddcl_k_steps,
                         tail_shape=tail_shape,
                         aud_dtype=aud_dtype,
-                        chunk_steps=512,
+                        chunk_steps=ddcl_chunk_steps,
                         shared_aud_cache=aud_cache,
                     )
                     inv_perm = torch.empty((u_cnt,), device=device, dtype=torch.long)

@@ -139,6 +139,8 @@ def setup_ensemble_runners(
                     batch_size=prep.b_cnt,
                     bucket_len=prep.bucket_len,
                     act_dtype=prep.act_dtype,
+                    device=device,
+                    amp_dtype=prep.amp_dtype,
                 )
                 del ms
                 fused_runner_mod.trim_cuda_prefill_pool_if_high(device)
