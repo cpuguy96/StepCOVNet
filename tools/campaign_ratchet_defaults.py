@@ -304,7 +304,7 @@ def _default_metrics() -> tuple[MetricSpec, ...]:
         MetricSpec(
             "train_gpu_steady_s_ep",
             "Train GPU s/ep",
-            cohorts=("train_gpu",),
+            cohorts=("train_gpu_unknown",),
             direction="min",
             unit="s",
             roofline_floor=gpu_f,
@@ -349,7 +349,7 @@ def _default_metrics() -> tuple[MetricSpec, ...]:
         MetricSpec(
             "train_tpu_steady_s_ep",
             "Train TPU s/ep",
-            cohorts=("train_tpu",),
+            cohorts=("train_tpu_unknown",),
             direction="min",
             unit="s",
             roofline_floor=tpu_f,

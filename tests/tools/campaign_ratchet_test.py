@@ -42,9 +42,6 @@ def _e2e(
         "matched_note_kind_acc": kind,
         "matched_k4_arrow_acc": k4,
         "matched_hold_f1": hold,
-        "arrow_dist_match": 0.99,
-        "note_kind_dist_match": 0.99,
-        "style_match": 0.98,
         "density_ratio": 1.0 + (1.0 - dcal),
         "density_cal": dcal,
         "n_violations": 0 if ok else 2,
@@ -52,6 +49,15 @@ def _e2e(
         "sec_per_chart": dec,
         "guardrails_pass": ok,
         "guardrail_failures": [] if ok else ["violations"],
+        **dict.fromkeys(
+            (
+                "arrow_dist_match",
+                "note_kind_dist_match",
+                "style_match",
+                "pack_monotonicity_rate",
+            ),
+            0.99,
+        ),
     }
     return _jwrite(
         base / name / "eval_e2e.json",
@@ -114,6 +120,24 @@ def _ledger(e2e_d: pathlib.Path, col_d: pathlib.Path, **kw: Any) -> dict[str, An
     return campaign_ratchet.build_campaign_ledger(
         e2e_roots=[e2e_d], colab_roots=[col_d], **kw
     )
+
+
+def _burn(path: pathlib.Path, share: float) -> pathlib.Path:
+    return _jwrite(
+        path,
+        {
+            "totals": {"eq_per_hr": 1_000_000},
+            "by_agent": {"perf-watch-1": {"killed": False, "eq_share_pct": share}},
+        },
+    )
+
+
+def _git(ahead: int = 0, hrs: float = 0.0) -> dict[str, Any]:
+    return {
+        "upstream": "origin/master",
+        "commits_ahead": ahead,
+        "hours_since_push": hrs,
+    }
 
 
 def _tick(
@@ -419,8 +443,10 @@ class CampaignRatchetTest(unittest.TestCase):
                 a["axis"]: a
                 for a in _ledger(e2e_d, col_d, ceilings_json=ceil_p)["axes"]
             }
-            self.assertFalse(axes["ev_f1_20ms"]["stale_alarm"])
-            self.assertTrue(axes["e2e_score"]["stale_alarm"])
+            self.assertEqual(
+                (axes["ev_f1_20ms"]["stale_alarm"], axes["e2e_score"]["stale_alarm"]),
+                (False, True),
+            )
 
     def test_spec_schema_load_fallback_and_custom_domain_override(self) -> None:
         """Load configs/rsi_harness.json, fall back when missing, and override with custom domain spec."""
@@ -452,6 +478,24 @@ class CampaignRatchetTest(unittest.TestCase):
                 (fb.spec_source, len(fb.pareto_metrics())), ("built-in", 7)
             )
 
+            m1 = {
+                "id": "pass_at_1",
+                "label": "Pass@1",
+                "cohorts": ["allpad"],
+                "direction": "max",
+                "roofline_floor": 0.90,
+                "priority_weight": 3.0,
+            }
+            m2 = {
+                "id": "latency_ms",
+                "label": "Latency ms",
+                "cohorts": ["allpad"],
+                "direction": "min",
+                "unit": "ms",
+                "roofline_floor": 10.0,
+                "ratchet_kind": "latency",
+                "ratchet_factor": 0.5,
+            }
             c_spec = _jwrite(
                 root / "custom.json",
                 {
@@ -461,29 +505,7 @@ class CampaignRatchetTest(unittest.TestCase):
                     "stale_tier_bc": 1,
                     "stale_lit_ceiling": 3,
                     "ratchet_speedup_factor": 0.5,
-                    "metrics": [
-                        {
-                            "id": "pass_at_1",
-                            "label": "Pass@1",
-                            "cohorts": ["allpad"],
-                            "direction": "max",
-                            "roofline_floor": 0.90,
-                            "priority_weight": 3.0,
-                            "recommended_lever": "Better sampling",
-                            "pareto": True,
-                        },
-                        {
-                            "id": "latency_ms",
-                            "label": "Latency ms",
-                            "cohorts": ["allpad"],
-                            "direction": "min",
-                            "unit": "ms",
-                            "roofline_floor": 10.0,
-                            "ratchet_kind": "latency",
-                            "ratchet_factor": 0.5,
-                            "pareto": True,
-                        },
-                    ],
+                    "metrics": [m1, m2],
                 },
             )
             e2e_d = root / "e2e"
@@ -516,8 +538,10 @@ class CampaignRatchetTest(unittest.TestCase):
             self.assertEqual(
                 (parsed["spec_version"], parsed["stale_window"]), ("custom_v2", 1)
             )
-            self.assertEqual(set(axes), {"pass_at_1", "latency_ms"})
-            self.assertTrue(axes["pass_at_1"]["stale_alarm"])
+            self.assertEqual(
+                (set(axes), axes["pass_at_1"]["stale_alarm"]),
+                ({"pass_at_1", "latency_ms"}, True),
+            )
             self.assertEqual(
                 (
                     axes["latency_ms"]["ratchet_target"],
@@ -561,6 +585,23 @@ class CampaignRatchetTest(unittest.TestCase):
             }
             self.assertEqual(all_ax["train_gpu_stage2_steady_s_ep"]["n_runs"], 3)
 
+            m_unscoped = campaign_ratchet.campaign_ratchet_spec.MetricSpec(
+                "train_gpu_steady_s_ep",
+                "GPU",
+                ("train_gpu",),
+                "min",
+                source_field="steady_s_ep",
+                pareto=False,
+            )
+            unscoped_spec = campaign_ratchet.HarnessSpec(
+                domain="custom_train", metrics=(m_unscoped,)
+            )
+            u_axes = {
+                a["axis"]: a
+                for a in _ledger(e2e_d, col_d, spec=unscoped_spec, now_utc=now)["axes"]
+            }
+            self.assertEqual(u_axes["train_gpu_steady_s_ep"]["n_runs"], 4)
+
     def test_roi_next_actions_and_ceiling_broken(self) -> None:
         """Rank unowned high-weight OOD ahead of owned axes; detect [CEILING-BROKEN]."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -603,11 +644,7 @@ class CampaignRatchetTest(unittest.TestCase):
                 owners_json=own_p,
                 ceilings_json=ceil_p,
                 now_utc=now,
-                git_state={
-                    "upstream": "origin/master",
-                    "commits_ahead": 0,
-                    "hours_since_push": 0.0,
-                },
+                git_state=_git(),
             )
             ranked = [a["axis"] for a in ledger["next_actions"]]
             self.assertLess(ranked.index("ood_e2e_score"), ranked.index("e2e_score"))
@@ -636,26 +673,9 @@ class CampaignRatchetTest(unittest.TestCase):
             _e2e(e2e_d, "id_2", "2026-12-08T07:00:00Z", 0.88, f1=0.82, dec=1.6)
             _e2e(e2e_d, "id_3", "2026-12-08T07:30:00Z", 0.87, f1=0.81, dec=1.8)
             _e2e(e2e_d, "ood_old", "2026-12-08T02:00:00Z", 0.85)
-            burn_bad = _jwrite(
-                root / "burn_bad.json",
-                {
-                    "totals": {"eq_per_hr": 1_000_000},
-                    "by_agent": {
-                        "perf-watch-1": {"killed": False, "eq_share_pct": 4.8}
-                    },
-                },
-            )
-
+            burn_bad = _burn(root / "burn_bad.json", 4.8)
             bad = _ledger(
-                e2e_d,
-                col_d,
-                burn_json=burn_bad,
-                now_utc=now,
-                git_state={
-                    "upstream": "origin/master",
-                    "commits_ahead": 11,
-                    "hours_since_push": 2.5,
-                },
+                e2e_d, col_d, burn_json=burn_bad, now_utc=now, git_state=_git(11, 2.5)
             )
             self.assertEqual(
                 {w["code"] for w in bad["meta_warnings"]},
@@ -674,26 +694,14 @@ class CampaignRatchetTest(unittest.TestCase):
                 root / "owners.json",
                 {ax["axis"]: "worker-1" for ax in bad["stale_axes"]},
             )
-            burn_ok = _jwrite(
-                root / "burn_ok.json",
-                {
-                    "totals": {"eq_per_hr": 1_000_000},
-                    "by_agent": {
-                        "perf-watch-1": {"killed": False, "eq_share_pct": 1.5}
-                    },
-                },
-            )
+            burn_ok = _burn(root / "burn_ok.json", 1.5)
             clean = _ledger(
                 e2e_d,
                 col_d,
                 burn_json=burn_ok,
                 owners_json=owners,
                 now_utc=now,
-                git_state={
-                    "upstream": "origin/master",
-                    "commits_ahead": 0,
-                    "hours_since_push": 0.0,
-                },
+                git_state=_git(),
             )
             self.assertEqual(clean["meta_warnings"], [])
             self.assertIsNone(
@@ -701,23 +709,19 @@ class CampaignRatchetTest(unittest.TestCase):
             )
 
     def test_goedel_immutable_anchors_and_level2_meta_self_improve(self) -> None:
-        """Catch weakened immutable anchors; trigger & clear Level-2 [META-SELF-IMPROVE] metrics."""
+        """Catch weakened/emptied anchors; verify edge-triggered blind spots & typed JSONL."""
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
+            m_weak = [
+                {"id": "e2e_score", "cohorts": ["allpad"], "roofline_floor": 0.70}
+            ]
             weak_p = _jwrite(
                 root / "weak.json",
                 {
-                    "schema_version": "rsi_harness_v1",
                     "domain": "stepcovnet",
+                    "immutable_anchors": {},
                     "meta_invariants": {"max_commits_ahead": 99},
-                    "metrics": [
-                        {
-                            "id": "e2e_score",
-                            "cohorts": ["allpad"],
-                            "roofline_floor": 0.70,
-                            "pareto": True,
-                        }
-                    ],
+                    "metrics": m_weak,
                 },
             )
             rc_strict, out = _cli(
@@ -726,21 +730,46 @@ class CampaignRatchetTest(unittest.TestCase):
             self.assertEqual(rc_strict, 2)
             self.assertIn("[META-WARN: immutable_anchor_violated]", out)
 
-            ticks_blind = [
-                _tick(),
-                _tick(),
-                _tick(),
-                _tick(meta=["pareto_regression"], ood=0.80, verdict="REGRESSION"),
-            ]
-            self.assertEqual(
+            empty_a = _jwrite(
+                root / "empty_a.json",
                 {
-                    t["code"]
-                    for t in campaign_ratchet.evaluate_meta_harness_health(ticks_blind)[
-                        "triggers"
-                    ]
+                    "domain": "stepcovnet",
+                    "immutable_anchors": {"required_axes": []},
+                    "metrics": [
+                        {
+                            "id": "e2e_score",
+                            "cohorts": ["allpad"],
+                            "roofline_floor": 1.0,
+                        }
+                    ],
                 },
+            )
+            self.assertEqual(
+                _cli(
+                    root / "e2e",
+                    root / "colab",
+                    "--spec",
+                    str(empty_a),
+                    "--strict-meta",
+                )[0],
+                2,
+            )
+
+            ticks_persist = [
+                _tick(),
+                _tick(verdict="REGRESSION", ood=0.84),
+                _tick(verdict="REGRESSION", ood=0.84),
+                {**_tick(ood=0.85), "ceiling_broken": ["ev_f1_20ms"]},
+            ]
+            res_p = campaign_ratchet.evaluate_meta_harness_health(ticks_persist)
+            self.assertEqual(
+                (res_p["blind_spot_count"], res_p["ceiling_break_count"]), (1, 1)
+            )
+            self.assertEqual(
+                {t["code"] for t in res_p["triggers"]},
                 {"roi_miscalibrated", "blind_spot_detected"},
             )
+
             ticks_noisy = [_tick(stale=["gpu_s"]) for _ in range(4)]
             self.assertEqual(
                 {
@@ -750,6 +779,23 @@ class CampaignRatchetTest(unittest.TestCase):
                     ]
                 },
                 {"noisy_alerts", "roi_miscalibrated"},
+            )
+
+            bad_jsonl = root / "bad_types.jsonl"
+            bad_jsonl.write_text(
+                '{"stale_axes": 5, "top3_roi_axes": "oops", "axis_latest": {"e2e_score": null, "b": "str", "flag": true}, "ood_e2e_score": "bad"}\n{"stale_axes": ["a"], "top3_roi_axes": ["e2e_score"], "axis_latest": {"e2e_score": 0.90}}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                _cli(
+                    root / "e2e",
+                    root / "colab",
+                    "--meta-history-jsonl",
+                    str(bad_jsonl),
+                    "--format",
+                    "json",
+                )[0],
+                0,
             )
 
             hist_p = root / "rsi_meta_history.jsonl"
@@ -772,14 +818,10 @@ class CampaignRatchetTest(unittest.TestCase):
                 "json",
             )
             self.assertEqual(rc_rec, 0)
-            parsed = json.loads(rec_out)
-            self.assertEqual(parsed["meta_self_improve"]["triggers"], [])
+            msi = json.loads(rec_out)["meta_self_improve"]
             self.assertEqual(
-                (
-                    parsed["meta_self_improve"]["false_alarm_rate"],
-                    parsed["meta_self_improve"]["roi_top3_hit_rate"],
-                ),
-                (0.0, 1.0),
+                (msi["triggers"], msi["false_alarm_rate"], msi["roi_top3_hit_rate"]),
+                ([], 0.0, 1.0),
             )
             self.assertEqual(len(hist_p.read_text(encoding="utf-8").splitlines()), 5)
 

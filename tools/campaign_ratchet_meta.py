@@ -50,6 +50,32 @@ class MetaWarning:
         return dataclasses.asdict(self)
 
 
+def _merge_immutable_anchors(
+    base: campaign_ratchet_spec.ImmutableAnchorsSpec,
+    extra: campaign_ratchet_spec.ImmutableAnchorsSpec | None,
+) -> campaign_ratchet_spec.ImmutableAnchorsSpec:
+    if extra is None:
+        return base
+    req_axes = tuple(dict.fromkeys((*base.required_axes, *extra.required_axes)))
+    req_meta = tuple(
+        dict.fromkeys((*base.required_meta_invariants, *extra.required_meta_invariants))
+    )
+    floors: dict[str, float] = dict(base.min_roofline_floors)
+    for ax, val in extra.min_roofline_floors:
+        floors[ax] = max(floors[ax], float(val)) if ax in floors else float(val)
+    max_inv: dict[str, float] = dict(base.max_invariants)
+    for field, val in extra.max_invariants:
+        max_inv[field] = (
+            min(max_inv[field], float(val)) if field in max_inv else float(val)
+        )
+    return campaign_ratchet_spec.ImmutableAnchorsSpec(
+        required_axes=req_axes,
+        required_meta_invariants=req_meta,
+        min_roofline_floors=tuple(floors.items()),
+        max_invariants=tuple(max_inv.items()),
+    )
+
+
 def verify_harness_integrity(
     spec: campaign_ratchet_spec.HarnessSpec,
 ) -> list[MetaWarning]:
@@ -61,7 +87,13 @@ def verify_harness_integrity(
     Returns:
         List containing ``immutable_anchor_violated`` warning if any anchor fails.
     """
-    anchors = spec.immutable_anchors
+    anchors = (
+        _merge_immutable_anchors(
+            campaign_ratchet_spec.default_immutable_anchors(), spec.immutable_anchors
+        )
+        if spec.domain == "stepcovnet"
+        else spec.immutable_anchors
+    )
     if anchors is None:
         return []
     violations: list[str] = []

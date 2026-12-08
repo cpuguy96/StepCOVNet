@@ -8,6 +8,29 @@ from typing import Any
 __all__ = ["build_meta_history_entry", "evaluate_meta_harness_health"]
 
 
+def _as_num(val: Any) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    return None
+
+
+def _as_str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [str(x) for x in val if x is not None and not isinstance(x, (dict, list))]
+
+
+def _as_num_map(val: Any) -> dict[str, float]:
+    if not isinstance(val, dict):
+        return {}
+    out: dict[str, float] = {}
+    for key, raw in val.items():
+        num = _as_num(raw)
+        if num is not None:
+            out[str(key)] = num
+    return out
+
+
 def _infer_direction(axis: str, ticks: collections.abc.Sequence[dict[str, Any]]) -> str:
     for tick in reversed(ticks):
         dirs = tick.get("axis_directions")
@@ -21,6 +44,12 @@ def _infer_direction(axis: str, ticks: collections.abc.Sequence[dict[str, Any]])
     return "max"
 
 
+def _is_regression_state(tick: dict[str, Any]) -> bool:
+    return tick.get(
+        "pareto_verdict"
+    ) == "REGRESSION" or "pareto_regression" in _as_str_list(tick.get("meta_warnings"))
+
+
 def _score_alert_episodes(
     ticks: collections.abc.Sequence[dict[str, Any]],
 ) -> tuple[float, float, float | None, int]:
@@ -29,10 +58,10 @@ def _score_alert_episodes(
     persisted_unmoved = 0
 
     for idx, tick in enumerate(ticks):
-        latest_map = tick.get("axis_latest") or {}
+        latest_map = _as_num_map(tick.get("axis_latest"))
         active: set[tuple[str, str]] = {
-            ("stale", str(ax)) for ax in (tick.get("stale_axes") or ())
-        } | {("meta", str(code)) for code in (tick.get("meta_warnings") or ())}
+            ("stale", ax) for ax in _as_str_list(tick.get("stale_axes"))
+        } | {("meta", code) for code in _as_str_list(tick.get("meta_warnings"))}
         for key in list(open_ep):
             if key not in active:
                 start_idx, _, _ = open_ep.pop(key)
@@ -41,18 +70,14 @@ def _score_alert_episodes(
             kind, name = key
             cur_val = latest_map.get(name) if kind == "stale" else None
             if key not in open_ep:
-                open_ep[key] = (
-                    idx,
-                    float(cur_val) if isinstance(cur_val, (int, float)) else None,
-                    False,
-                )
+                open_ep[key] = (idx, cur_val, False)
             else:
                 start_idx, init_val, moved = open_ep[key]
                 if (
                     kind == "stale"
                     and init_val is not None
-                    and isinstance(cur_val, (int, float))
-                    and abs(float(cur_val) - init_val) > 1e-6
+                    and cur_val is not None
+                    and abs(cur_val - init_val) > 1e-6
                 ):
                     moved = True
                 open_ep[key] = (start_idx, init_val, moved)
@@ -88,9 +113,9 @@ def evaluate_meta_harness_health(
     Returns:
         Dictionary with ``status``, meta-metrics (``alert_resolution_rate``,
         ``false_alarm_rate``, ``roi_top3_hit_rate``, ``blind_spot_count``,
-        ``alert_mttr_ticks``), and ``triggers`` list.
+        ``ceiling_break_count``, ``alert_mttr_ticks``), and ``triggers`` list.
     """
-    ticks = list(history)
+    ticks = [t for t in history if isinstance(t, dict)]
     if len(ticks) < 2:
         return {
             "status": "bootstrapping",
@@ -99,6 +124,7 @@ def evaluate_meta_harness_health(
             "false_alarm_rate": None,
             "roi_top3_hit_rate": None,
             "blind_spot_count": 0,
+            "ceiling_break_count": 0,
             "alert_mttr_ticks": None,
             "triggers": [],
         }
@@ -109,22 +135,23 @@ def evaluate_meta_harness_health(
     roi_evals = 0
     roi_hits = 0
     blind_spot_count = 0
+    ceiling_break_count = sum(len(_as_str_list(t.get("ceiling_broken"))) for t in ticks)
     ledger_dirs = {
         str(item["axis"]): str(item["direction"])
         for item in ((current_ledger or {}).get("axes") or ())
-        if item.get("direction") in ("max", "min")
+        if isinstance(item, dict) and item.get("direction") in ("max", "min")
     }
 
     for prev_t, cur_t in zip(ticks, ticks[1:], strict=False):
-        top3 = list(prev_t.get("top3_roi_axes") or ())
-        prev_vals = prev_t.get("axis_latest") or {}
-        cur_vals = cur_t.get("axis_latest") or {}
+        top3 = _as_str_list(prev_t.get("top3_roi_axes"))
+        prev_vals = _as_num_map(prev_t.get("axis_latest"))
+        cur_vals = _as_num_map(cur_t.get("axis_latest"))
         comparable = [ax for ax in top3 if ax in prev_vals and ax in cur_vals]
         if comparable:
             roi_evals += 1
             for ax in comparable:
                 direction = ledger_dirs.get(ax) or _infer_direction(ax, [prev_t, cur_t])
-                delta = float(cur_vals[ax]) - float(prev_vals[ax])
+                delta = cur_vals[ax] - prev_vals[ax]
                 if (direction == "max" and delta > 1e-6) or (
                     direction == "min" and delta < -1e-6
                 ):
@@ -132,21 +159,18 @@ def evaluate_meta_harness_health(
                     break
 
         had_warning = bool(
-            (prev_t.get("stale_axes") or ()) or (prev_t.get("meta_warnings") or ())
+            _as_str_list(prev_t.get("stale_axes"))
+            or _as_str_list(prev_t.get("meta_warnings"))
         )
-        ood_prev, ood_cur = prev_t.get("ood_e2e_score"), cur_t.get("ood_e2e_score")
+        ood_prev = _as_num(prev_t.get("ood_e2e_score"))
+        ood_cur = _as_num(cur_t.get("ood_e2e_score"))
         ood_drop = (
-            isinstance(ood_prev, (int, float))
-            and isinstance(ood_cur, (int, float))
-            and float(ood_cur) < float(ood_prev) - 0.001
+            ood_prev is not None and ood_cur is not None and ood_cur < ood_prev - 0.001
         )
-        regressed = (
-            cur_t.get("pareto_verdict") == "REGRESSION"
-            or "pareto_regression" in (cur_t.get("meta_warnings") or ())
-            or ood_drop
-            or bool(cur_t.get("ceiling_broken"))
+        newly_regressed = ood_drop or (
+            _is_regression_state(cur_t) and not _is_regression_state(prev_t)
         )
-        if regressed and not had_warning:
+        if newly_regressed and not had_warning:
             blind_spot_count += 1
 
     roi_hit_rate = round(roi_hits / roi_evals, 4) if roi_evals > 0 else None
@@ -179,7 +203,7 @@ def evaluate_meta_harness_health(
                 "code": "blind_spot_detected",
                 "tag": "[META-SELF-IMPROVE: blind_spot_detected]",
                 "message": (
-                    f"{blind_spot_count} unwarned regression/ceiling-break event(s); "
+                    f"{blind_spot_count} newly appearing unwarned regression event(s); "
                     "promote new invariant + RED->GREEN test"
                 ),
             }
@@ -191,6 +215,7 @@ def evaluate_meta_harness_health(
         "false_alarm_rate": false_alarm_rate,
         "roi_top3_hit_rate": roi_hit_rate,
         "blind_spot_count": blind_spot_count,
+        "ceiling_break_count": ceiling_break_count,
         "alert_mttr_ticks": mttr,
         "triggers": triggers,
     }

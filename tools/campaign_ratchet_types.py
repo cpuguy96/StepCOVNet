@@ -210,8 +210,8 @@ def infer_stage_bucket(stage: str | None, run_name: str) -> str | None:
     if low_stage.startswith(("s2", "stage2", "sel")):
         return "stage2"
     low_name = run_name.strip().lower()
-    if low_name.startswith(("s1_", "itgpt_", "onset_", "placement_")):
+    if low_name.startswith(("s1_", "stage1_", "itgpt_", "onset_", "placement_")):
         return "stage1"
-    if low_name.startswith(("s2_", "k4_", "ddcl_", "ddc_", "sel_")):
+    if low_name.startswith(("s2_", "stage2_", "k4_", "ddcl_", "ddc_", "sel_", "gla_")):
         return "stage2"
     return None

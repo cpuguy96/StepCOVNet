@@ -79,18 +79,18 @@ def compute_loop_health(
     gpu_axis = _pick_train_axis(
         axes,
         (
-            "train_gpu_steady_s_ep",
             "train_gpu_stage2_steady_s_ep",
             "train_gpu_stage1_steady_s_ep",
+            "train_gpu_steady_s_ep",
         ),
         "train_gpu",
     )
     tpu_axis = _pick_train_axis(
         axes,
         (
-            "train_tpu_steady_s_ep",
             "train_tpu_stage2_steady_s_ep",
             "train_tpu_stage1_steady_s_ep",
+            "train_tpu_steady_s_ep",
         ),
         "train_tpu",
     )

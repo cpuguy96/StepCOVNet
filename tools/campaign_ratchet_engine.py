@@ -273,16 +273,23 @@ def _select_train_subset(
     field_name: str,
 ) -> list[tuple[str, float]]:
     accel = "tpu" if cohort.startswith("train_tpu") else "gpu"
-    stage_req: str | None = (
-        "stage1"
-        if cohort.endswith("_stage1")
-        else ("stage2" if cohort.endswith("_stage2") else None)
-    )
+    stage_req: str | None = None
+    require_stage_match = False
+    if cohort.endswith("_stage1"):
+        stage_req, require_stage_match = "stage1", True
+    elif cohort.endswith("_stage2"):
+        stage_req, require_stage_match = "stage2", True
+    elif cohort.endswith("_unknown"):
+        stage_req, require_stage_match = None, True
     series: list[tuple[str, float]] = []
     for rec in train_runs:
         if rec.accelerator != accel:
             continue
-        if field_name == "steady_s_ep" and rec.stage_bucket != stage_req:
+        if (
+            field_name == "steady_s_ep"
+            and require_stage_match
+            and rec.stage_bucket != stage_req
+        ):
             continue
         raw = getattr(rec, field_name, None)
         if isinstance(raw, (int, float)):
