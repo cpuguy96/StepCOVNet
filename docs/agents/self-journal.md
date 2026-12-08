@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261207-07](journal/2026-12-07/JRN-20261207-07.md) | 2026-12-07 18:46:15 | mistake | Switch burn thresholds to role-tiered policy and add Meta-RSI Loop Audit |
 | [JRN-20261207-06](journal/2026-12-07/JRN-20261207-06.md) | 2026-12-07 18:03:35 | mistake | Enforce proactive Self-Initiated Friction-to-Fix Gate and promote 3 self-discovered fixes |
 | [JRN-20261207-05](journal/2026-12-07/JRN-20261207-05.md) | 2026-12-07 16:34:06 | mistake | Enforce proactive Worst-Song Coverage Gate at every wave boundary |
 | [JRN-20261207-04](journal/2026-12-07/JRN-20261207-04.md) | 2026-12-07 08:35:15 | mistake | Enforce same-turn `[WARN]` board receipts, 2-tick escalation cap, and post-compaction coordinator model audit |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261206-13](journal/2026-12-06/JRN-20261206-13.md) | 2026-12-06 15:12:53 | mistake | Enforce pre-launch sibling audit, early wake-up, CUDA warm-path watchdog, and B=32 sweep batching |
 | [JRN-20261206-12](journal/2026-12-06/JRN-20261206-12.md) | 2026-12-06 12:42:40 | convention | Enforce corpus-wide data-integrity, skip-audit, and ETL roundtrip invariants |
 | [JRN-20261206-11](journal/2026-12-06/JRN-20261206-11.md) | 2026-12-06 12:41:56 | mistake | Ban useless `X as X` import aliases (`PLC0414`) and stdlib facade re-exports |
-| [JRN-20261206-10](journal/2026-12-06/JRN-20261206-10.md) | 2026-12-06 06:05:33 | mistake | Promote public module APIs and public-only `__all__` on splits |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

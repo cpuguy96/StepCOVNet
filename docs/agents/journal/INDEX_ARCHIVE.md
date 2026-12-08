@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **118** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **119** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-10](2026-12-06/JRN-20261206-10.md) | 2026-12-06 06:05:33 | mistake | Promote public module APIs and public-only `__all__` on splits |
 | [JRN-20261206-09](2026-12-06/JRN-20261206-09.md) | 2026-12-06 04:58:03 | mistake | Mirror per-submodule tests in same change and default to flat sibling splits |
 | [JRN-20261206-08](2026-12-06/JRN-20261206-08.md) | 2026-12-06 04:04:50 | mistake | Refactor `src/` module boundaries first so `tests/` follow and mirror them |
 | [JRN-20261206-07](2026-12-06/JRN-20261206-07.md) | 2026-12-06 03:04:55 | convention | Escalate skill/rule eval difficulty and variety on every iteration to prevent regressions |

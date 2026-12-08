@@ -166,6 +166,26 @@ def _eq(fi: int, cr: int, out: int) -> float:
     return float(fi) + 0.1 * float(cr) + 6.0 * float(out)
 
 
+def _role_thresholds(name: str) -> tuple[int, int, str] | None:
+    """Return ``(avg_ctx_limit, cold_miss_limit, action_hint)`` by swarm role."""
+    if name == "coordinator":
+        return None
+    if name.startswith("perf-watch") or name.startswith("monitor"):
+        return (90_000, 80_000, "rotate stateless watcher")
+    if name.startswith("lane-"):
+        return (120_000, 100_000, "rotate lane between runs")
+    if name.startswith("coder") or name.startswith("verifier"):
+        return (220_000, 150_000, "rotate after PR/audit completes")
+    if name.startswith("researcher") or name.startswith("analyst"):
+        return (250_000, 180_000, "rotate synthesis worker on topic switch")
+    return (150_000, 120_000, "rotate worker")
+
+
+def _role_family(name: str) -> str:
+    """Strip trailing ``-<N>`` suffix so rotations of one role group together."""
+    return re.sub(r"-\d+$", "", name)
+
+
 def audit_window(
     brain_root: pathlib.Path,
     coordinator_id: str,
@@ -246,23 +266,31 @@ def audit_window(
 
     tot_eq = max(1.0, _eq(tot[1], tot[2], tot[3]))
     tot_eq_hr = tot_eq * scale_to_hr
+    killed_by_family: collections.Counter[str] = collections.Counter()
     for name, a in by_agent.items():
         share = 100.0 * a["eq_per_hr"] / max(1.0, tot_eq_hr)
         a["eq_share_pct"] = round(share, 1)
+        limits = _role_thresholds(name)
+        a["ctx_limit"] = limits[0] if limits is not None else None
         if a.get("killed"):
+            killed_by_family[_role_family(name)] += 1
             continue
-        if a["avg_ctx"] > 150000 and name != "coordinator":
-            warnings.append(
-                f"[BURN-WARN] {name} avg_ctx={a['avg_ctx'] // 1000}K > 150K (rotate worker)"
-            )
-        if a["max_single_fresh_in"] > 100000:
-            warnings.append(
-                f"[BURN-WARN] {name} cold_miss={a['max_single_fresh_in'] // 1000}K > 100K"
-            )
+        if limits is not None:
+            ctx_limit, cold_limit, hint = limits
+            if a["avg_ctx"] > ctx_limit:
+                warnings.append(
+                    f"[BURN-WARN] {name} avg_ctx={a['avg_ctx'] // 1000}K > "
+                    f"{ctx_limit // 1000}K ({hint})"
+                )
+            if a["max_single_fresh_in"] > cold_limit:
+                warnings.append(
+                    f"[BURN-WARN] {name} cold_miss={a['max_single_fresh_in'] // 1000}K > "
+                    f"{cold_limit // 1000}K"
+                )
         if (
             name.startswith("monitor") or name.startswith("perf-watch")
-        ) and share > 5.0:
-            warnings.append(f"[BURN-WARN] {name} watcher share={share:.1f}% > 5.0%")
+        ) and share > 3.5:
+            warnings.append(f"[BURN-WARN] {name} watcher share={share:.1f}% > 3.5%")
         if name == "coordinator" and a["calls_per_hr"] > 80.0:
             warnings.append(
                 f"[BURN-WARN] coordinator calls={a['calls_per_hr']:.0f}/h > 80/h (use mentions_only=true)"
@@ -270,6 +298,11 @@ def audit_window(
         if a["poll_calls"] > 0:
             warnings.append(
                 f"[BURN-WARN] {name} used {a['poll_calls']} schedule/manage_task polling call(s)"
+            )
+    for fam, count in sorted(killed_by_family.items()):
+        if count >= 3 and fam not in ("verifier",):
+            warnings.append(
+                f"[BURN-WARN] role '{fam}' rotated {count}x in window — audit threshold/brief churn"
             )
 
     hit_pct = 100.0 * tot[2] / max(1, tot[1] + tot[2])
