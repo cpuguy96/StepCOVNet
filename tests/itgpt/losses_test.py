@@ -79,6 +79,102 @@ class ItgptCalibratedLossesTest(unittest.TestCase):
         self.assertTrue(torch.isfinite(logits.grad).all())
         self.assertEqual(float(logits.grad[0, 6:].abs().sum().item()), 0.0)
 
+    def test_soft_ece_range_filtering_focuses_midrange_and_preserves_legacy_parity(
+        self,
+    ) -> None:
+        torch.manual_seed(13)
+        logits_leg = (torch.randn(2, 6, constants.N_SLOTS) * 1.4).requires_grad_(True)
+        logits_new = logits_leg.detach().clone().requires_grad_(True)
+        targets = (torch.rand(2, 6, constants.N_SLOTS) > 0.85).float()
+        mask = torch.ones((2, 6), dtype=torch.float32)
+        mask[:, 4:] = 0.0
+
+        # Default min_prob=0.0, max_prob=1.0 is bit-identical to legacy behavior.
+        ece_leg = losses.compute_soft_ece_loss(torch.sigmoid(logits_leg), targets, mask)
+        ece_new = losses.compute_soft_ece_loss(
+            torch.sigmoid(logits_new), targets, mask, min_prob=0.0, max_prob=1.0
+        )
+        self.assertEqual(float((ece_leg - ece_new).abs().item()), 0.0)
+        ece_leg.backward()
+        ece_new.backward()
+        assert logits_leg.grad is not None and logits_new.grad is not None
+        self.assertEqual(
+            float((logits_leg.grad - logits_new.grad).abs().max().item()), 0.0
+        )
+
+        crit_leg = losses.ItgptPlacementLoss(soft_ece_loss_weight=0.2)
+        crit_def = losses.ItgptPlacementLoss(
+            soft_ece_loss_weight=0.2, soft_ece_min_prob=0.0, soft_ece_max_prob=1.0
+        )
+        self.assertEqual(
+            float(
+                (
+                    crit_leg(logits_leg.detach(), targets, mask)
+                    - crit_def(logits_new.detach(), targets, mask)
+                )
+                .abs()
+                .item()
+            ),
+            0.0,
+        )
+
+        # Mid-range [0.15, 0.85] ignores well-calibrated [0.05, 0.15) & >0.85 mass
+        # and focuses on miscalibrated decision-boundary slots (0.50 with y=0).
+        probs_swamp = torch.full(
+            (1, 4, constants.N_SLOTS), 0.01, dtype=torch.float32, requires_grad=True
+        )
+        y_swamp = torch.zeros((1, 4, constants.N_SLOTS), dtype=torch.float32)
+        m_swamp = torch.ones((1, 4), dtype=torch.float32)
+        with torch.no_grad():
+            # Many well-calibrated low-prob slots (p=0.08, y=0 on most, y=1 on 8%).
+            probs_swamp[0, :3, :40] = 0.08
+            y_swamp[0, 0, :9] = 1.0  # ~9/120 = 0.075 empirical accuracy
+            # High-prob calibrated positive slots (p=0.95, y=1).
+            probs_swamp[0, 3, :10] = 0.95
+            y_swamp[0, 3, :10] = 1.0
+            # Badly overconfident mid-range slots (p=0.50, y=0).
+            probs_swamp[0, 3, 10:14] = 0.50
+            y_swamp[0, 3, 10:14] = 0.0
+
+        ece_full = losses.compute_soft_ece_loss(
+            probs_swamp, y_swamp, m_swamp, min_prob=0.0, max_prob=1.0
+        )
+        ece_mid = losses.compute_soft_ece_loss(
+            probs_swamp, y_swamp, m_swamp, min_prob=0.15, max_prob=0.85
+        )
+        # Focused loss is much stronger instead of being diluted by low/high-prob bins.
+        self.assertGreater(float(ece_mid.item()), float(ece_full.item()) * 3.0)
+
+        # Out-of-range samples (<0.15 or >0.85) get exact 0 gradient under [0.15, 0.85].
+        ece_mid.backward()
+        assert probs_swamp.grad is not None
+        self.assertEqual(float(probs_swamp.grad[0, :3, :40].abs().max().item()), 0.0)
+        self.assertEqual(float(probs_swamp.grad[0, 3, :10].abs().max().item()), 0.0)
+        self.assertGreater(float(probs_swamp.grad[0, 3, 10:14].abs().min().item()), 0.0)
+
+        # Empty in-range sample set returns exact 0.0 with no NaNs.
+        no_mid = torch.full((1, 2, constants.N_SLOTS), 0.08, dtype=torch.float32)
+        ece_empty_mid = losses.compute_soft_ece_loss(
+            no_mid,
+            torch.zeros_like(no_mid),
+            torch.ones((1, 2)),
+            min_prob=0.15,
+            max_prob=0.85,
+        )
+        self.assertEqual(float(ece_empty_mid.item()), 0.0)
+
+        # Explicit bin_centers outside [min_prob, max_prob] are masked out cleanly.
+        custom_bins = torch.tensor([0.05, 0.50, 0.95], dtype=torch.float32)
+        ece_custom = losses.compute_soft_ece_loss(
+            probs_swamp.detach(),
+            y_swamp,
+            m_swamp,
+            bin_centers=custom_bins,
+            min_prob=0.15,
+            max_prob=0.85,
+        )
+        self.assertGreater(float(ece_custom.item()), 0.40)
+
     def test_positive_only_smoothing_keeps_negatives_at_zero(self) -> None:
         zeros = torch.zeros((1, 2, constants.N_SLOTS), dtype=torch.float32)
         mask = torch.ones((1, 2), dtype=torch.float32)

@@ -28,6 +28,7 @@ from stepcovnet.itgpt.losses import (
     ItgptPlacementLoss,
     compute_beat_aux_loss,
     compute_bernoulli_rdrop_kl,
+    compute_hold_end_active_loss,
     compute_hold_event_loss,
     grid_importance_weights,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "build_itgpt_placement_model",
     "compute_beat_aux_loss",
     "compute_bernoulli_rdrop_kl",
+    "compute_hold_end_active_loss",
     "compute_hold_event_loss",
     "grid_importance_weights",
 ]

@@ -68,6 +68,9 @@ class HoldStructureLossTest(unittest.TestCase):
         self.assertEqual(run_cfg.inside_hold_fp_neg_weight, 1.0)
         self.assertEqual(run_cfg.hold_event_jump_neg_weight, 1.0)
         self.assertEqual(run_cfg.hold_event_end_loss_mult, 1.0)
+        self.assertEqual(run_cfg.hold_event_end_active_loss_weight, 0.0)
+        self.assertEqual(run_cfg.soft_ece_min_prob, 0.0)
+        self.assertEqual(run_cfg.soft_ece_max_prob, 1.0)
 
         for field_name in (
             "hold_end_slot_pos_weight",
@@ -77,6 +80,13 @@ class HoldStructureLossTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 config.ItgptRunConfig(**{field_name: 0.9})
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(hold_event_end_active_loss_weight=-0.1)
+        for bad_min, bad_max in ((-0.1, 1.0), (0.0, 1.1), (0.5, 0.5), (0.8, 0.2)):
+            with self.assertRaises(ValueError):
+                config.ItgptRunConfig(
+                    soft_ece_min_prob=bad_min, soft_ece_max_prob=bad_max
+                )
 
         exp_default = config.ItgptExperimentConfig(
             dataset=config.ItgptDatasetConfig(training_index_path="missing.json")
@@ -97,6 +107,7 @@ class HoldStructureLossTest(unittest.TestCase):
             "inside_hold_fp_neg_weight",
             "hold_event_jump_neg_weight",
             "hold_event_end_loss_mult",
+            "hold_event_end_active_loss_weight",
         ):
             exp_ctx = config.ItgptExperimentConfig(
                 dataset=config.ItgptDatasetConfig(training_index_path="missing.json"),
@@ -351,6 +362,113 @@ class HoldStructureLossTest(unittest.TestCase):
                 jump_neg_weight=2.0,
             )
 
+    def test_conditional_hold_end_active_loss_separates_end_from_cont_and_empty_mask_safe(
+        self,
+    ) -> None:
+        # Step types across valid beats 0..3 (beat 4 is padded):
+        # (0, 0): hold_end step (slot=1, he=1, active_hold=0) -> target=1
+        # (1, 12): cont_hold step inside active hold (slot=1, he=0, active_hold=1) -> target=0
+        # (1, 24): empty slot inside active hold (slot=0, he=0, active_hold=1) -> MASKED OUT
+        # (2, 0): normal tap outside hold (slot=1, he=0, active_hold=0) -> MASKED OUT
+        # (4, 0): padded beat with active hold & hold_end -> MASKED OUT
+        slot_targets = torch.zeros((1, 5, constants.N_SLOTS), dtype=torch.float32)
+        slot_targets[0, 0, 0] = 1.0
+        slot_targets[0, 1, 12] = 1.0
+        slot_targets[0, 2, 0] = 1.0
+        slot_targets[0, 4, 0] = 1.0
+
+        hold_targets = torch.zeros((1, 5, constants.N_SLOTS, 4), dtype=torch.float32)
+        hold_targets[0, 0, 0, 1] = 1.0  # hold_end
+        hold_targets[0, 1, :, 2] = 1.0  # active_hold across all slots of beat 1
+        hold_targets[0, 4, 0, 1] = 1.0
+        hold_targets[0, 4, 0, 2] = 1.0
+
+        mask = torch.tensor([[1.0, 1.0, 1.0, 1.0, 0.0]], dtype=torch.float32)
+        he_logits = torch.zeros(
+            (1, 5, constants.N_SLOTS), dtype=torch.float32, requires_grad=True
+        )
+
+        cond_loss = losses.compute_hold_end_active_loss(
+            he_logits, hold_targets, slot_targets, mask
+        )
+        # At logits=0, BCE = log(2) over the 2 active-hold occupied slots.
+        self.assertAlmostEqual(float(cond_loss.item()), float(np.log(2.0)), places=5)
+        cond_loss.backward()
+        assert he_logits.grad is not None
+        # Strong opposite-sign gradients separating hold_end=1 (-0.25) from cont_hold=0 (+0.25).
+        self.assertAlmostEqual(float(he_logits.grad[0, 0, 0].item()), -0.25, places=6)
+        self.assertAlmostEqual(float(he_logits.grad[0, 1, 12].item()), 0.25, places=6)
+        # Empty inside-hold slot, outside-hold tap, and padded beat receive exact 0 grad.
+        self.assertEqual(float(he_logits.grad[0, 1, 24].item()), 0.0)
+        self.assertEqual(float(he_logits.grad[0, 2, 0].item()), 0.0)
+        self.assertEqual(float(he_logits.grad[0, 4, 0].item()), 0.0)
+
+        # Empty active mask -> exact 0.0 with zero gradients and zero NaNs.
+        empty_slots = torch.zeros_like(slot_targets)
+        empty_slots[0, 2, 0] = 1.0  # normal tap outside hold only
+        he_empty = torch.full(
+            (1, 5, constants.N_SLOTS), 2.5, dtype=torch.float32, requires_grad=True
+        )
+        empty_loss = losses.compute_hold_end_active_loss(
+            he_empty, hold_targets, empty_slots, mask
+        )
+        self.assertEqual(float(empty_loss.item()), 0.0)
+        empty_loss.backward()
+        assert he_empty.grad is not None
+        self.assertEqual(float(he_empty.grad.abs().max().item()), 0.0)
+
+        # Integrated compute_hold_event_loss with end_active_loss_weight amplifies cont_hold grad
+        # relative to default (0.0) while default (0.0) preserves bit-exact parity.
+        hs_base = torch.zeros(
+            (1, 5, constants.N_SLOTS), dtype=torch.float32, requires_grad=True
+        )
+        he_base = torch.zeros(
+            (1, 5, constants.N_SLOTS), dtype=torch.float32, requires_grad=True
+        )
+        hs_act = hs_base.detach().clone().requires_grad_(True)
+        he_act = he_base.detach().clone().requires_grad_(True)
+        base_ev = losses.compute_hold_event_loss(
+            hs_base, he_base, hold_targets, mask, end_active_loss_weight=0.0
+        )
+        act_ev = losses.compute_hold_event_loss(
+            hs_act,
+            he_act,
+            hold_targets,
+            mask,
+            slot_targets=slot_targets,
+            end_active_loss_weight=2.0,
+        )
+        self.assertGreater(float(act_ev.item()), float(base_ev.item()))
+        base_ev.backward()
+        act_ev.backward()
+        assert he_base.grad is not None and he_act.grad is not None
+        self.assertGreater(
+            float(he_act.grad[0, 1, 12].item()),
+            float(he_base.grad[0, 1, 12].item()) + 0.4,
+        )
+
+        # Validation guards.
+        with self.assertRaises(ValueError):
+            losses.compute_hold_event_loss(
+                hs_base.detach(),
+                he_base.detach(),
+                hold_targets,
+                mask,
+                end_active_loss_weight=-0.1,
+            )
+        with self.assertRaises(ValueError):
+            losses.compute_hold_event_loss(
+                hs_base.detach(),
+                he_base.detach(),
+                hold_targets,
+                mask,
+                end_active_loss_weight=1.0,
+            )
+        with self.assertRaises(ValueError):
+            losses.compute_hold_end_active_loss(
+                he_base.detach(), hold_targets[..., :2], slot_targets, mask
+            )
+
     def test_silence_negative_aug_zeros_all_4_hold_channels(self) -> None:
         inputs = {"audio": torch.ones((2, 16, 24, 8), dtype=torch.float32)}
         slots = torch.ones((2, 16, constants.N_SLOTS), dtype=torch.float32)
@@ -383,6 +501,9 @@ class HoldStructureLossTest(unittest.TestCase):
             bce_pos_weight=1.1,
             hold_end_slot_pos_weight=2.5,
             inside_hold_fp_neg_weight=2.0,
+            soft_ece_loss_weight=0.2,
+            soft_ece_min_prob=0.15,
+            soft_ece_max_prob=0.85,
             normalize_by_valid_beats=True,
         )
         logits_e = (torch.randn(2, 16, constants.N_SLOTS) * 1.3).requires_grad_(True)
@@ -434,6 +555,8 @@ class HoldStructureLossTest(unittest.TestCase):
                 normalize_by_valid_beats=True,
                 jump_neg_weight=4.0,
                 end_loss_mult=1.5,
+                slot_targets=y,
+                end_active_loss_weight=1.0,
             )
             return main + 0.2 * aux
 
@@ -526,6 +649,10 @@ class HoldStructureLossTest(unittest.TestCase):
                         inside_hold_fp_neg_weight=2.0,
                         hold_event_jump_neg_weight=3.0 if use_hold_head else 1.0,
                         hold_event_end_loss_mult=1.5 if use_hold_head else 1.0,
+                        hold_event_end_active_loss_weight=1.0 if use_hold_head else 0.0,
+                        soft_ece_loss_weight=0.2 if use_hold_head else 0.0,
+                        soft_ece_min_prob=0.15 if use_hold_head else 0.0,
+                        soft_ece_max_prob=0.85 if use_hold_head else 1.0,
                         model_output_dir=str(pathlib.Path(tmpdir) / "models"),
                         callback_root_dir="",
                         model_name=f"hold_ctx_{use_hold_head}",
