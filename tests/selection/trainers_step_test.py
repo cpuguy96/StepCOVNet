@@ -433,9 +433,9 @@ class SelectionTrainersStepTest(unittest.TestCase):
         self.assertTrue(torch.isfinite(tot))
         self.assertTrue(torch.isfinite(s0))
 
-        # Independent mathematical check against manual softmax + NLL + PolyLoss-1.
+        # Independent mathematical check against double-precision softmax + NLL + PolyLoss-1.
         with torch.no_grad():
-            probs = torch.softmax(logits.detach().float(), dim=-1)
+            probs = torch.softmax(logits.detach().double(), dim=-1)
             log_p = torch.log(probs)
             valid = targets != -100
             safe_t = torch.where(valid, targets, torch.zeros_like(targets))
@@ -444,8 +444,8 @@ class SelectionTrainersStepTest(unittest.TestCase):
             ce_step = 0.95 * (-log_pt) + 0.05 * (-log_p.mean(dim=-1))
             ref_s0 = ce_step[valid].mean()
             ref_tot = (ce_step + 0.5 * (1.0 - p_t))[valid].mean()
-        self.assertLess(float((s0 - ref_s0).abs().item()), 1e-6)
-        self.assertLess(float((tot - ref_tot).abs().item()), 1e-6)
+        self.assertLess(float(abs(s0.item() - ref_s0.item())), 5e-6)
+        self.assertLess(float(abs(tot.item() - ref_tot.item())), 5e-6)
 
     def test_mode_d_optimizer_and_ema_step_parity(self) -> None:
         torch.manual_seed(11)

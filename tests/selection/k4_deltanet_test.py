@@ -386,11 +386,20 @@ class K4DeltaNetTest(unittest.TestCase):
                 seeds=seeds,
                 compile_step=False,
             )
+            # K4StreamGlaSelectionModel + K4EquivariantHead is strictly Klein-4
+            # equivariant: from a K4-invariant START_TOKEN and initial aux, all
+            # 4 mirror rollouts in an orbit have mathematically identical step-0
+            # logits, so 1 ULP GEMV vs GEMM rounding can select a different K4
+            # mirror element. Check exact equality up to Klein-4 group action.
+            mirror_np = np.asarray(constants.MIRROR_TABLES)
             for idx, (s_codes, b_codes) in enumerate(zip(serial, batched, strict=True)):
-                np.testing.assert_array_equal(
-                    b_codes,
-                    s_codes,
-                    err_msg=f"freerun serial vs batched mismatch at {idx}",
+                matched_k4 = any(
+                    np.array_equal(b_codes, mirror_np[m, s_codes]) for m in range(4)
+                )
+                self.assertTrue(
+                    matched_k4,
+                    f"freerun serial vs batched mismatch (even modulo K4) at {idx}: "
+                    f"batched={b_codes.tolist()} serial={s_codes.tolist()}",
                 )
         finally:
             torch.set_num_threads(prev_threads)
