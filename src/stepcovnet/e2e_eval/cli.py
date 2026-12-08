@@ -84,6 +84,7 @@ def _resolve_slot_probs_for_cli(
     cache_dir: str | None,
     onset_fingerprint: str,
     device: Any,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> dict[str, dict[str, list[np.ndarray | None]]]:
     """Resolve and cache Stage-1 ``slot_probs`` for CLI runs enabling slot gating."""
     cache = stage1_cache.E2eStage1Cache(
@@ -177,7 +178,9 @@ def _resolve_slot_probs_for_cli(
                     pack_kw: dict[str, Any] = {"out_slot_probs": sp_by_key}
                     if query_times_by_key:
                         pack_kw["query_times_by_difficulty"] = query_times_by_key
-                    stage_helpers.append_s1_pack_kwargs(pack_kw, decoding)
+                    stage_helpers.append_s1_pack_kwargs(
+                        pack_kw, decoding, beat_hmm_params=beat_hmm_params
+                    )
                     beat_tracking.predict_itgpt_pack_from_audio(
                         song.audio_path,
                         onset_model,
@@ -372,6 +375,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.sweep_config:
         sweep_cfgs = _load_sweep_configs(args.sweep_config, decoding)
+        sweep_hmm_alpha = float(sweep_cfgs[0].s1_beat_hmm_alpha)
+        hmm_params = (
+            beat_tracking.resolve_stage1_beat_hmm_params(
+                onset_model,
+                s1_beat_hmm_alpha=sweep_hmm_alpha,
+                checkpoint_paths=onset_paths,
+            )
+            if sweep_hmm_alpha > 0.0
+            else None
+        )
+        onset_model = beat_tracking.attach_stage1_beat_hmm_params(
+            onset_model, hmm_params
+        )
         need_slot_probs = any(
             float(c.selection_s1_slot_prob_gate) > 0.0 for c in sweep_cfgs
         )
@@ -391,6 +407,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         cache_dir=args.cache_dir if args.cache_dir else None,
                         onset_fingerprint=fingerprint,
                         device=device,
+                        beat_hmm_params=hmm_params,
                     )
                 )
                 if need_slot_probs
@@ -428,6 +445,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             _write_sweep_reports(pathlib.Path(args.output), ranked_reports)
         return 0
 
+    hmm_params = (
+        beat_tracking.resolve_stage1_beat_hmm_params(
+            onset_model,
+            s1_beat_hmm_alpha=decoding.s1_beat_hmm_alpha,
+            checkpoint_paths=onset_paths,
+        )
+        if float(decoding.s1_beat_hmm_alpha) > 0.0
+        else None
+    )
+    onset_model = beat_tracking.attach_stage1_beat_hmm_params(onset_model, hmm_params)
     need_slot_probs = float(decoding.selection_s1_slot_prob_gate) > 0.0
     offloaded_s2 = False
     try:
@@ -445,6 +472,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     cache_dir=args.cache_dir if args.cache_dir else None,
                     onset_fingerprint=fingerprint,
                     device=device,
+                    beat_hmm_params=hmm_params,
                 )
             )
             if need_slot_probs

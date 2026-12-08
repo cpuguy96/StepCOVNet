@@ -5,6 +5,7 @@ from __future__ import annotations
 from stepcovnet import beat_this_model  # noqa: F401
 from stepcovnet.beat_tracking import (
     beat_grid,
+    hmm_params,
     inference,
     lattice,
     onset_envelope,
@@ -26,6 +27,13 @@ from stepcovnet.beat_tracking.beat_grid import (
     load_mono_audio_cached,
     resolve_facade_hook,
     robust_bpm_from_beats,
+)
+from stepcovnet.beat_tracking.hmm_params import (
+    attach_stage1_beat_hmm_params,
+    clear_beat_hmm_params_cache,
+    resolve_stage1_beat_hmm_params,
+    resolve_stage1_dataset_config,
+    resolve_stage1_vocab_patterns,
 )
 from stepcovnet.beat_tracking.inference import (
     align_inputs_to_downbeat_phase,
@@ -152,6 +160,7 @@ _predict_itgpt_onsets_for_mert = inference.predict_itgpt_onsets_for_mert
 
 __all__ = [
     "beat_grid",
+    "hmm_params",
     "onset_envelope",
     "lattice",
     "regularize",
@@ -235,6 +244,11 @@ __all__ = [
     "predict_itgpt_onsets_for_mert",
     "predict_itgpt_onsets_from_audio",
     "predict_itgpt_pack_from_audio",
+    "attach_stage1_beat_hmm_params",
+    "clear_beat_hmm_params_cache",
+    "resolve_stage1_beat_hmm_params",
+    "resolve_stage1_dataset_config",
+    "resolve_stage1_vocab_patterns",
     "sample_hold_probs_at_times",
     "validate_s1_beat_card_weight",
     "validate_s1_density_clamp_and_nms",

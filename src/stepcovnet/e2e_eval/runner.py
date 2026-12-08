@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet import generator, runtime, ssl_features
+from stepcovnet import beat_tracking, generator, runtime, ssl_features
 from stepcovnet.e2e_eval import (
     aggregation,
     diagnostics,
@@ -199,6 +199,14 @@ def evaluate_e2e_pipeline(
     )
     offloaded_stage2 = False
     offloaded_stage1 = False
+    hmm_params = (
+        beat_tracking.resolve_stage1_beat_hmm_params(
+            onset_model,
+            s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,
+        )
+        if float(cfg.s1_beat_hmm_alpha) > 0.0
+        else None
+    )
     try:
         if needs_phase1_gpu:
             offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
@@ -217,6 +225,7 @@ def evaluate_e2e_pipeline(
             progress=progress,
             out_hold_probs_by_song=hold_probs_by_song,
             out_hold_end_probs_by_song=hold_end_probs_by_song,
+            beat_hmm_params=hmm_params,
         )
 
         silence_grounding: dict[str, Any] = {
@@ -452,6 +461,14 @@ def evaluate_e2e_decoding_sweep(
     )
     offloaded_stage2 = False
     offloaded_stage1 = False
+    hmm_params = (
+        beat_tracking.resolve_stage1_beat_hmm_params(
+            onset_model,
+            s1_beat_hmm_alpha=phase1_cfg.s1_beat_hmm_alpha,
+        )
+        if float(phase1_cfg.s1_beat_hmm_alpha) > 0.0
+        else None
+    )
     try:
         if needs_phase1_gpu:
             offloaded_stage2 = stage_helpers.set_arrow_model_device(arrow_model, "cpu")
@@ -469,6 +486,7 @@ def evaluate_e2e_decoding_sweep(
             progress=progress,
             out_hold_probs_by_song=hold_probs_by_song,
             out_hold_end_probs_by_song=hold_end_probs_by_song,
+            beat_hmm_params=hmm_params,
         )
         if is_cuda:
             stage_helpers.set_onset_model_device(onset_model, "cpu")

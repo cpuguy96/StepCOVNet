@@ -171,6 +171,11 @@ def mine_transitions_for_split(
         dataset_config,
         lazy_mert_cache_size=max(1, int(dataset_config.lazy_mert_cache_size or 8)),
         cache_features=False,
+        secondary_mert_cache_suffix="",
+        tertiary_mert_cache_suffix="",
+        preserve_primary_layers=False,
+        use_beat_this_activations=False,
+        transient_cache_suffix="",
     )
     train_charts = datasets.load_split_charts(train_ds_cfg, training_index.SPLIT_TRAIN)
     return mine_beat_vocab_transitions(

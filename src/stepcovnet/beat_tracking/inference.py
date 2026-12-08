@@ -11,7 +11,12 @@ import torch
 
 from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
-from stepcovnet.beat_tracking import onset_envelope, onset_models, regularize
+from stepcovnet.beat_tracking import (
+    hmm_params,
+    onset_envelope,
+    onset_models,
+    regularize,
+)
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import beat_hmm
 from stepcovnet.itgpt import constants as itgpt_constants
@@ -508,6 +513,7 @@ def _predict_member_presets(
     want_card_flag: bool = False,
     want_trans_flag: bool = False,
     run_member_hmm: bool = True,
+    run_member_vocab_blend: bool = True,
     out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
     shared_inputs_cache: (
         dict[
@@ -616,7 +622,7 @@ def _predict_member_presets(
         predict_kw["shared_inputs_cache"] = shared_inputs_cache
     if amp_dtype is not None:
         predict_kw["amp_dtype"] = amp_dtype
-    if blend_w > 0.0:
+    if blend_w > 0.0 and run_member_vocab_blend:
         predict_kw["beat_vocab_blend_weight"] = blend_w
     if hmm_alpha > 0.0 and run_member_hmm:
         predict_kw["beat_hmm_alpha"] = hmm_alpha
@@ -783,6 +789,25 @@ def _subslot_offset_pool_member_flags(
         for m, ok in zip(models, eligible, strict=True)
     )
     return trained if any(trained) else eligible
+
+
+def _vocab_blend_member_flags(
+    models: collections.abc.Sequence[Any],
+    weights: collections.abc.Sequence[float],
+) -> tuple[bool, ...]:
+    """Return per-member flags enabling beat-vocab blending only on vocab-capable members."""
+    capable = tuple(
+        float(w) > 0.0
+        and isinstance(
+            getattr(getattr(m, "_orig_mod", m), "beat_vocab_patterns", None),
+            torch.Tensor,
+        )
+        and callable(getattr(getattr(m, "_orig_mod", m), "forward_with_aux", None))
+        for m, w in zip(models, weights, strict=True)
+    )
+    if any(capable):
+        return capable
+    return tuple(True for _ in models)
 
 
 def _resolve_ensemble_hmm_params(
@@ -1186,6 +1211,15 @@ def predict_itgpt_onsets_for_mert(
     quiet_rel_db, quiet_win = validate_s1_quiet_gate(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
+    resolved_hmm_params = (
+        hmm_params.resolve_stage1_beat_hmm_params(
+            itgpt_model,
+            s1_beat_hmm_alpha=hmm_alpha,
+            explicit_params=beat_hmm_params,
+        )
+        if hmm_alpha > 0.0
+        else beat_hmm_params
+    )
     orig_n_beats = int(beat_mert.shape[0])
     min_time_sec: float | None = None
     aligned_by_nf: dict[int, np.ndarray] = (
@@ -1262,6 +1296,7 @@ def predict_itgpt_onsets_for_mert(
         want_card_flag: bool = False,
         want_trans_flag: bool = False,
         run_member_hmm: bool = True,
+        run_member_vocab_blend: bool = True,
         out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
     ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
         probs_list, hs_list, he_list, off_list = _predict_member_presets(
@@ -1280,13 +1315,14 @@ def predict_itgpt_onsets_for_mert(
             s1_bar_phase_tta=s1_bar_phase_tta,
             blend_w=blend_w,
             hmm_alpha=hmm_alpha,
-            beat_hmm_params=beat_hmm_params,
+            beat_hmm_params=resolved_hmm_params,
             use_pack_batch_for_module=False,
             card_w=card_w,
             want_subslot_flag=want_subslot_flag,
             want_card_flag=want_card_flag,
             want_trans_flag=want_trans_flag,
             run_member_hmm=run_member_hmm,
+            run_member_vocab_blend=run_member_vocab_blend,
             out_hmm_aux=out_hmm_aux,
         )
         return (
@@ -1318,18 +1354,20 @@ def predict_itgpt_onsets_for_mert(
         off_pool_flags = _subslot_offset_pool_member_flags(
             itgpt_model.models, ens_weights
         )
+        vocab_pool_flags = _vocab_blend_member_flags(itgpt_model.models, ens_weights)
         ens_hmm_params = (
-            _resolve_ensemble_hmm_params(itgpt_model.models, beat_hmm_params)
+            _resolve_ensemble_hmm_params(itgpt_model.models, resolved_hmm_params)
             if hmm_alpha > 0.0
             else None
         )
         defer_hmm_to_ensemble = bool(hmm_alpha > 0.0 and ens_hmm_params is not None)
-        for member, weight, hold_weight, he_pool_ok, off_pool_ok in zip(
+        for member, weight, hold_weight, he_pool_ok, off_pool_ok, vocab_ok in zip(
             itgpt_model.models,
             ens_weights,
             ens_hold_weights,
             he_pool_flags,
             off_pool_flags,
+            vocab_pool_flags,
             strict=True,
         ):
             w_slot = float(weight)
@@ -1368,6 +1406,7 @@ def predict_itgpt_onsets_for_mert(
                 ),
                 want_trans_flag=(defer_hmm_to_ensemble and w_slot > 0.0),
                 run_member_hmm=(not defer_hmm_to_ensemble),
+                run_member_vocab_blend=vocab_ok,
                 out_hmm_aux=member_hmm_aux,
             )
             if w_slot > 0.0:
@@ -1682,6 +1721,15 @@ def predict_itgpt_onsets_from_audio(
     quiet_rel_db, quiet_win = validate_s1_quiet_gate(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
+    resolved_hmm_params = (
+        hmm_params.resolve_stage1_beat_hmm_params(
+            itgpt_model,
+            s1_beat_hmm_alpha=hmm_alpha,
+            explicit_params=beat_hmm_params,
+        )
+        if hmm_alpha > 0.0
+        else beat_hmm_params
+    )
 
     target_device = runtime.resolve_device(device)
     grid = (
@@ -1750,7 +1798,14 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["s1_beat_vocab_blend_weight"] = blend_w
     if hmm_alpha > 0.0:
         predict_fn_kw["s1_beat_hmm_alpha"] = hmm_alpha
-    if beat_hmm_params is not None:
+        resolved_hmm_params = hmm_params.resolve_stage1_beat_hmm_params(
+            itgpt_model,
+            s1_beat_hmm_alpha=hmm_alpha,
+            explicit_params=beat_hmm_params,
+        )
+        if resolved_hmm_params is not None:
+            predict_fn_kw["beat_hmm_params"] = resolved_hmm_params
+    elif beat_hmm_params is not None:
         predict_fn_kw["beat_hmm_params"] = beat_hmm_params
     if card_w > 0.0:
         predict_fn_kw["s1_beat_card_weight"] = card_w
@@ -1859,6 +1914,15 @@ def predict_itgpt_pack_from_audio(
     )
     quiet_rel_db, quiet_win = validate_s1_quiet_gate(
         s1_quiet_rel_db, s1_quiet_window_sec
+    )
+    resolved_hmm_params = (
+        hmm_params.resolve_stage1_beat_hmm_params(
+            itgpt_model,
+            s1_beat_hmm_alpha=hmm_alpha,
+            explicit_params=beat_hmm_params,
+        )
+        if hmm_alpha > 0.0
+        else beat_hmm_params
     )
 
     target_device = runtime.resolve_device(device)
@@ -1989,6 +2053,7 @@ def predict_itgpt_pack_from_audio(
         want_card_flag: bool = False,
         want_trans_flag: bool = False,
         run_member_hmm: bool = True,
+        run_member_vocab_blend: bool = True,
         out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
     ) -> tuple[
         list[np.ndarray],
@@ -2015,13 +2080,14 @@ def predict_itgpt_pack_from_audio(
             s1_bar_phase_tta=s1_bar_phase_tta,
             blend_w=blend_w,
             hmm_alpha=hmm_alpha,
-            beat_hmm_params=beat_hmm_params,
+            beat_hmm_params=resolved_hmm_params,
             use_pack_batch_for_module=True,
             card_w=card_w,
             want_subslot_flag=want_subslot_flag,
             want_card_flag=want_card_flag,
             want_trans_flag=want_trans_flag,
             run_member_hmm=run_member_hmm,
+            run_member_vocab_blend=run_member_vocab_blend,
             out_hmm_aux=out_hmm_aux,
             shared_inputs_cache=shared_inputs_cache,
         )
@@ -2048,18 +2114,20 @@ def predict_itgpt_pack_from_audio(
         off_pool_flags = _subslot_offset_pool_member_flags(
             itgpt_model.models, ens_weights
         )
+        vocab_pool_flags = _vocab_blend_member_flags(itgpt_model.models, ens_weights)
         ens_hmm_params = (
-            _resolve_ensemble_hmm_params(itgpt_model.models, beat_hmm_params)
+            _resolve_ensemble_hmm_params(itgpt_model.models, resolved_hmm_params)
             if hmm_alpha > 0.0
             else None
         )
         defer_hmm_to_ensemble = bool(hmm_alpha > 0.0 and ens_hmm_params is not None)
-        for member, weight, hold_weight, he_pool_ok, off_pool_ok in zip(
+        for member, weight, hold_weight, he_pool_ok, off_pool_ok, vocab_ok in zip(
             itgpt_model.models,
             ens_weights,
             ens_hold_weights,
             he_pool_flags,
             off_pool_flags,
+            vocab_pool_flags,
             strict=True,
         ):
             w_slot = float(weight)
@@ -2094,6 +2162,7 @@ def predict_itgpt_pack_from_audio(
                     ),
                     want_trans_flag=(defer_hmm_to_ensemble and w_slot > 0.0),
                     run_member_hmm=(not defer_hmm_to_ensemble),
+                    run_member_vocab_blend=vocab_ok,
                     out_hmm_aux=member_hmm_aux,
                 )
             )

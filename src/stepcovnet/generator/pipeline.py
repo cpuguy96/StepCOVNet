@@ -368,6 +368,15 @@ def generate_output_data(
         )
 
     pack_mode = bool(all_difficulties or difficulties is not None)
+    hmm_params = (
+        getattr(
+            bt_mod,
+            "resolve_stage1_beat_hmm_params",
+            beat_tracking.resolve_stage1_beat_hmm_params,
+        )(onset_model, s1_beat_hmm_alpha=s1_hmm_a)
+        if s1_hmm_a > 0.0
+        else None
+    )
     meta = audio_metadata.read_audio_metadata(audio_path)
     resolved_title = (
         song_title.strip() or meta.title or pathlib.Path(audio_path).stem or "Untitled"
@@ -406,6 +415,8 @@ def generate_output_data(
             pack_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
         if s1_hmm_a > 0.0:
             pack_kw["s1_beat_hmm_alpha"] = s1_hmm_a
+            if hmm_params is not None:
+                pack_kw["beat_hmm_params"] = hmm_params
         if s1_card_w > 0.0:
             pack_kw["s1_beat_card_weight"] = s1_card_w
         if s1_clamp_band > 0.0:
@@ -705,6 +716,8 @@ def generate_output_data(
         single_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
     if s1_hmm_a > 0.0:
         single_kw["s1_beat_hmm_alpha"] = s1_hmm_a
+        if hmm_params is not None:
+            single_kw["beat_hmm_params"] = hmm_params
     if s1_card_w > 0.0:
         single_kw["s1_beat_card_weight"] = s1_card_w
     if s1_clamp_band > 0.0:

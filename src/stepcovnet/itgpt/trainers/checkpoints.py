@@ -123,6 +123,11 @@ def load_placement_model(
             getattr(model, "preserve_primary_layers", False),
         )
     )
+    model.checkpoint_path = str(path)  # type: ignore[attr-defined]
+    if isinstance(checkpoint.get("soup_sources"), list):
+        model.soup_sources = tuple(  # type: ignore[attr-defined]
+            str(src) for src in checkpoint["soup_sources"]
+        )
     model.to(target_device)
     model.eval()
     return model

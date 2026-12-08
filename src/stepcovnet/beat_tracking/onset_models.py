@@ -57,11 +57,21 @@ class OnsetEnsembleModelWrapper:
         weights: Normalized positive ensemble weights summing to 1.0.
         hold_weights: Optional normalized weights for ``hold_start_probs``
             aggregation (``None`` reuses ``weights``).
+        beat_hmm_params: Optional pre-mined ``(vocab_patterns, log_uni, log_trans)``
+            tuple cached on the ensemble for HMM decoding.
+        checkpoint_paths: Optional tuple of checkpoint file paths corresponding to
+            ``models``.
     """
 
     models: tuple[Any, ...]
     weights: tuple[float, ...]
     hold_weights: tuple[float, ...] | None = None
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = (
+        dataclasses.field(default=None, compare=False, repr=False)
+    )
+    checkpoint_paths: tuple[str, ...] | None = dataclasses.field(
+        default=None, compare=False, repr=False
+    )
 
 
 def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
@@ -174,10 +184,18 @@ def onset_model_supports_hold_end_probs(itgpt_model: Any) -> bool:
     )
 
 
-def _resolve_checkpoint_hold_end_active_loss_weight(
-    checkpoint_path: str | pathlib.Path, *, key: str = _HOLD_END_LOSS_KEY
-) -> float:
-    """Read ``key`` (default ``hold_event_end_active_loss_weight``) from Stage-1 JSON config."""
+def iter_checkpoint_config_candidates(
+    checkpoint_path: str | pathlib.Path,
+) -> list[pathlib.Path]:
+    """Return deduplicated candidate JSON config paths for ``checkpoint_path``.
+
+    Args:
+        checkpoint_path: Path to a Stage-1 ``.pt`` checkpoint file.
+
+    Returns:
+        Ordered list of candidate JSON config paths (sibling ``config.json``,
+        ``experiment.json``, ``<run_name>.json``, and ``configs/ddc/<run_name>.json``).
+    """
     ckpt_p = pathlib.Path(checkpoint_path)
     parent = ckpt_p.parent
     run_name = parent.name
@@ -194,11 +212,22 @@ def _resolve_checkpoint_hold_end_active_loss_weight(
             / f"{run_name}.json"
         )
         candidates.append(pathlib.Path("configs") / "ddc" / f"{run_name}.json")
+    deduped: list[pathlib.Path] = []
     seen: set[pathlib.Path] = set()
     for cfg_path in candidates:
-        if cfg_path in seen or not cfg_path.is_file():
+        if cfg_path not in seen:
+            seen.add(cfg_path)
+            deduped.append(cfg_path)
+    return deduped
+
+
+def _resolve_checkpoint_hold_end_active_loss_weight(
+    checkpoint_path: str | pathlib.Path, *, key: str = _HOLD_END_LOSS_KEY
+) -> float:
+    """Read ``key`` (default ``hold_event_end_active_loss_weight``) from Stage-1 JSON config."""
+    for cfg_path in iter_checkpoint_config_candidates(checkpoint_path):
+        if not cfg_path.is_file():
             continue
-        seen.add(cfg_path)
         try:
             payload = json.loads(cfg_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
@@ -355,6 +384,9 @@ def load_onset_model_auto(
             f"{checkpoint_path}"
         )
     model = itgpt_trainers.load_placement_model(str(checkpoint_path), device=target)
+    if model is not None:
+        with contextlib.suppress(AttributeError, TypeError):
+            model.checkpoint_path = str(checkpoint_path)
     if model is not None and resolve_member_hold_end_active_loss_weight(model) <= 0.0:
         he_weight = _resolve_checkpoint_hold_end_active_loss_weight(checkpoint_path)
         if he_weight > 0.0:
@@ -426,7 +458,10 @@ def load_onset_models_auto(
     models = tuple(load_onset_model_auto(p, device=target) for p in path_list)
     norm_hold_weights = normalize_onset_hold_weights(models, hold_weights)
     return OnsetEnsembleModelWrapper(
-        models=models, weights=norm_weights, hold_weights=norm_hold_weights
+        models=models,
+        weights=norm_weights,
+        hold_weights=norm_hold_weights,
+        checkpoint_paths=tuple(str(p) for p in path_list),
     )
 
 

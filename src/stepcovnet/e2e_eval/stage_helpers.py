@@ -79,6 +79,7 @@ def append_s1_pack_kwargs(
     decoding: types.E2eDecodingConfig,
     *,
     include_subslot_offset: bool = True,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> None:
     """Populate non-default Stage-1 onset decoding kwargs for ``predict_itgpt_pack_from_audio``."""
     if include_subslot_offset and float(decoding.subslot_offset_scale) > 0.0:
@@ -91,6 +92,8 @@ def append_s1_pack_kwargs(
         )
     if float(decoding.s1_beat_hmm_alpha) > 0.0:
         pack_kw["s1_beat_hmm_alpha"] = float(decoding.s1_beat_hmm_alpha)
+        if beat_hmm_params is not None:
+            pack_kw["beat_hmm_params"] = beat_hmm_params
     if float(decoding.s1_beat_card_weight) > 0.0:
         pack_kw["s1_beat_card_weight"] = float(decoding.s1_beat_card_weight)
     if float(decoding.s1_density_clamp_band) > 0.0:
@@ -116,6 +119,7 @@ def resolve_song_onsets_for_mode(
     device: Any,
     out_hold_probs: list[np.ndarray | None] | None = None,
     out_hold_end_probs: list[np.ndarray | None] | None = None,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> list[np.ndarray]:
     """Resolve Stage-1 onsets (and optional hold probs) for all charts of ``song``."""
     want_holds = (
@@ -210,7 +214,10 @@ def resolve_song_onsets_for_mode(
             if want_hold_ends:
                 oracle_pack_kw["out_hold_end_probs"] = he_by_key
             append_s1_pack_kwargs(
-                oracle_pack_kw, decoding, include_subslot_offset=False
+                oracle_pack_kw,
+                decoding,
+                include_subslot_offset=False,
+                beat_hmm_params=beat_hmm_params,
             )
             beat_tracking.predict_itgpt_pack_from_audio(
                 song.audio_path,
@@ -350,7 +357,7 @@ def resolve_song_onsets_for_mode(
             pack_kw["out_hold_end_probs"] = he_by_key
         if (want_holds or want_hold_ends) and query_times_by_key:
             pack_kw["query_times_by_difficulty"] = query_times_by_key
-        append_s1_pack_kwargs(pack_kw, decoding)
+        append_s1_pack_kwargs(pack_kw, decoding, beat_hmm_params=beat_hmm_params)
         onsets_by_key, _used_grid = beat_tracking.predict_itgpt_pack_from_audio(
             song.audio_path,
             onset_model,
@@ -459,8 +466,15 @@ def resolve_phase1_for_songs(
     out_hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] | None = None,
     out_hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]]
     | None = None,
+    beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> list[types.Phase2Item]:
     """Resolve BeatGrid + Stage-1 onsets for all songs before entering Stage-2."""
+    resolved_hmm_params = beat_hmm_params
+    if resolved_hmm_params is None and float(decoding.s1_beat_hmm_alpha) > 0.0:
+        resolved_hmm_params = beat_tracking.resolve_stage1_beat_hmm_params(
+            onset_model,
+            s1_beat_hmm_alpha=decoding.s1_beat_hmm_alpha,
+        )
     phase1_items: list[types.Phase2Item] = []
     n_total = len(song_groups)
     use_prefetch = n_total > 1 and any(m != types.MODE_ORACLE_ONSETS for m in modes)
@@ -535,6 +549,8 @@ def resolve_phase1_for_songs(
                         onset_kw["out_hold_probs"] = mode_holds
                     if mode_hold_ends is not None:
                         onset_kw["out_hold_end_probs"] = mode_hold_ends
+                    if resolved_hmm_params is not None:
+                        onset_kw["beat_hmm_params"] = resolved_hmm_params
                     onsets_by_mode[mode] = resolve_song_onsets_for_mode(
                         song,
                         mode=mode,
