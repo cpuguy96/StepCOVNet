@@ -1,5 +1,3 @@
-"""Tests for CUDA-Graph-preserved lookahead, top-M surrogate, and s1_hold_end coupling."""
-
 from __future__ import annotations
 
 import unittest

@@ -1,5 +1,3 @@
-"""Tests for Stage-1 beat_card_logits HMM integration, ensemble pooling, and CLI plumbing."""
-
 from __future__ import annotations
 
 import pathlib

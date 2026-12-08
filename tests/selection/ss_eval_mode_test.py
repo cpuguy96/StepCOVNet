@@ -1,5 +1,3 @@
-"""Tests for Stage-2 scheduled-sampling Pass-1 eval-mode context & compile safety."""
-
 from __future__ import annotations
 
 import typing

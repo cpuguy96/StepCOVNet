@@ -1,5 +1,3 @@
-"""Tests for Stage-1 subslot_offset_head metadata gating and legacy fallback."""
-
 from __future__ import annotations
 
 import json
