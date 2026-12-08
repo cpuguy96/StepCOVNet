@@ -63,6 +63,35 @@ class SamplingBatchStateTest(unittest.TestCase):
             tracker.advance_row(0, c, t, float(beats[t]))
             holding = hold_state.update_hold_state(holding, c)
 
+    def test_short_hold_chain_tracker_multipanel_over_16_events(self) -> None:
+        # 170 = 2222 (4 hold starts), 255 = 3333 (4 hold ends) on 0.05-beat steps.
+        n_steps = 20
+        beats = np.arange(n_steps, dtype=np.float64) * 0.05
+        tracker = sampling_batch_state.BatchStepTracker(1)
+        holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+        gen: list[int] = []
+        base_logits = np.zeros((constants.N_ARROW_CLASSES,), dtype=np.float32)
+        for t in range(n_steps):
+            ref = sampling.apply_short_hold_chain_guard(
+                base_logits, gen, beats, t, holding, penalty=3.0
+            )
+            has_act, n_sr = tracker.short_hold_chain_counts(
+                0, t_idx=t, cur_beat=float(beats[t])
+            )
+            actual = base_logits.copy()
+            if has_act:
+                actual[constants.IS_HOLD_END_CLASS & constants.IS_HOLD_START_CLASS] -= (
+                    3.0 * float(1 + n_sr)
+                )
+            if n_sr >= 2:
+                actual[constants.IS_HOLD_START_CLASS] -= 3.0 * float(n_sr - 1)
+            np.testing.assert_array_equal(actual, ref)
+
+            c = 170 if t % 2 == 0 else 255
+            gen.append(c)
+            tracker.advance_row(0, c, t, float(beats[t]))
+            holding = hold_state.update_hold_state(holding, c)
+
     def test_update_rate_controller_fast_matches_method(self) -> None:
         rng = np.random.default_rng(99)
         with sampling.rate_control_bands_scope("cp0_hihold2"):

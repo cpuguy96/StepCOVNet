@@ -128,7 +128,7 @@ def _apply_rate_controllers_batched(
     holding_mat: np.ndarray,
     foot_states: Sequence[hold_state.FootStanceState],
     legal_np: np.ndarray,
-    crossed_full_np: np.ndarray,
+    crossed_full_np: np.ndarray | None,
     hold_bits: np.ndarray,
     enforce_validity: bool,
 ) -> None:
@@ -241,7 +241,9 @@ def _apply_rate_controllers_batched(
                 step_time_sec=float(ch.times_sec[t]),
                 legal_mask=legal_np[b] if enforce_validity else None,
                 precomputed_crossed_mask=(
-                    crossed_full_np[b] if rc.crossover_deadband > 0.0 else None
+                    crossed_full_np[b]
+                    if (crossed_full_np is not None and rc.crossover_deadband > 0.0)
+                    else None
                 ),
                 min_raw_prob=rc.crossover_min_raw_prob,
             )
@@ -333,11 +335,7 @@ def score_step_logits_batched(
             holding_mat=holding_mat,
             foot_states=foot_states,
             legal_np=legal_np,
-            crossed_full_np=(
-                crossed_full_np
-                if crossed_full_np is not None
-                else np.zeros_like(logits_v)
-            ),
+            crossed_full_np=crossed_full_np,
             hold_bits=tracker.hold_bits,
             enforce_validity=enforce_validity,
         )

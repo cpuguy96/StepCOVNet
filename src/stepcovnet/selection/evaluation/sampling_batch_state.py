@@ -178,8 +178,9 @@ class BatchStepTracker:
                     if dur <= _SHORT_HOLD_MAX_BEATS:
                         ev = self.short_end_events[b]
                         ev.append((step_idx, step_beat, s_step))
-                        if len(ev) > _HOLD_CHAIN_LOOKBACK_STEPS:
-                            del ev[: len(ev) - _HOLD_CHAIN_LOOKBACK_STEPS]
+                        max_events = constants.N_PANELS * _HOLD_CHAIN_LOOKBACK_STEPS
+                        if len(ev) > max_events:
+                            del ev[: len(ev) - max_events]
         if start_bits:
             oss = self.open_start_step[b]
             osb = self.open_start_beat[b]
