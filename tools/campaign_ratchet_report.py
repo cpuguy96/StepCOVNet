@@ -164,15 +164,19 @@ def _append_meta_sections(lines: list[str], ledger: dict[str, Any]) -> None:
     else:
         lines.append(
             "- `OK` — all process-drift invariants clean (`git_push_overdue`, "
-            "`ood_audit_stale`, `unowned_stale_axis`, `watcher_burn_high`, `pareto_regression`)."
+            "`ood_audit_stale`, `train_log_stale`, `unowned_stale_axis`, "
+            "`watcher_burn_high`, `pareto_regression`)."
         )
 
     msi = ledger.get("meta_self_improve")
     if isinstance(msi, dict):
         lines.extend(["", "### Meta-Harness Self-Improvement (Level-2+)", ""])
+        hist_ticks = msi.get("history_ticks", 0)
+        event_ticks = msi.get("event_ticks", hist_ticks)
         if msi.get("status") == "bootstrapping":
             lines.append(
-                f"- `bootstrapping` (`{msi.get('history_ticks', 0)}` snapshot(s) in meta history; need >=2)."
+                f"- `bootstrapping` (`{hist_ticks}` snapshot(s), "
+                f"`{event_ticks}` event_ticks in meta history; need >=2 events)."
             )
         else:
             res = msi.get("alert_resolution_rate")
@@ -180,7 +184,8 @@ def _append_meta_sections(lines: list[str], ledger: dict[str, Any]) -> None:
             hit = msi.get("roi_top3_hit_rate")
             mttr = msi.get("alert_mttr_ticks")
             lines.append(
-                f"- **Ticks:** `{msi.get('history_ticks', 0)}` | "
+                f"- **Ticks:** `{hist_ticks}` | "
+                f"**Event Ticks:** `{event_ticks}` | "
                 f"**Resolution:** `{f'{res:.2f}' if res is not None else '-'}` | "
                 f"**False-Alarm:** `{f'{fa:.2f}' if fa is not None else '-'}` | "
                 f"**Top-3 ROI Hit:** `{f'{hit:.2f}' if hit is not None else '-'}` | "

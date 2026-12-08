@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections.abc
 import dataclasses
 import datetime
+import pathlib
 from typing import Any
 
 from tools import (
@@ -319,6 +320,86 @@ def _check_ood_staleness(
     return None, ood_age_hours
 
 
+def _check_train_log_staleness(
+    train_runs: collections.abc.Sequence[campaign_ratchet_io.TrainPerfRecord] | None,
+    e2e_grouped: collections.abc.Mapping[
+        str, collections.abc.Sequence[campaign_ratchet_io.E2eRunRecord]
+    ],
+    colab_roots: collections.abc.Sequence[str | pathlib.Path] | None,
+    now_utc: datetime.datetime,
+    max_age_hours: float,
+) -> tuple[MetaWarning | None, float | None]:
+    if max_age_hours <= 0.0 or train_runs is None:
+        return None, None
+    all_e2e = [*(e2e_grouped.get("allpad") or ()), *(e2e_grouped.get("ood") or ())]
+    if not all_e2e:
+        return None, None
+    roots_list = [str(r) for r in (colab_roots or ())]
+    if not train_runs:
+        return (
+            MetaWarning(
+                code="train_log_stale",
+                tag="[META-WARN: train_log_stale]",
+                message=(
+                    f"0 train.log runs found while {len(all_e2e)} E2E run(s) exist "
+                    f"(max lag {max_age_hours:.1f}h; roots={', '.join(roots_list) or '-'})"
+                ),
+                details={
+                    "e2e_count": len(all_e2e),
+                    "train_count": 0,
+                    "train_age_hours": None,
+                    "colab_roots": roots_list,
+                },
+            ),
+            None,
+        )
+
+    newest_train = max(train_runs, key=lambda r: r.mtime_ns)
+    mtime_ns = newest_train.mtime_ns
+    if mtime_ns <= 0:
+        path = pathlib.Path(newest_train.log_path)
+        if not path.is_file():
+            return None, None
+        mtime_ns = path.stat().st_mtime_ns
+    newest_train_dt = datetime.datetime.fromtimestamp(mtime_ns / 1e9, tz=datetime.UTC)
+    train_age_hours = round(
+        max(0.0, (now_utc - newest_train_dt).total_seconds() / 3600.0), 3
+    )
+
+    e2e_dated = [
+        (dt, r.run_name)
+        for r in all_e2e
+        if (dt := campaign_ratchet_io.parse_iso_utc(r.started_utc)) is not None
+    ]
+    if not e2e_dated:
+        return None, train_age_hours
+    newest_e2e_dt, newest_e2e_name = max(e2e_dated, key=lambda item: item[0])
+    lag_hours = round(
+        max(0.0, (newest_e2e_dt - newest_train_dt).total_seconds() / 3600.0), 3
+    )
+    if lag_hours > max_age_hours:
+        return (
+            MetaWarning(
+                code="train_log_stale",
+                tag="[META-WARN: train_log_stale]",
+                message=(
+                    f"Newest train.log ({newest_train.run_name}) is {lag_hours:.1f}h "
+                    f"older than newest E2E ({newest_e2e_name}) (limit {max_age_hours:.1f}h; "
+                    f"age={train_age_hours:.1f}h; roots={', '.join(roots_list) or '-'})"
+                ),
+                details={
+                    "train_run": newest_train.run_name,
+                    "e2e_run": newest_e2e_name,
+                    "train_lag_hours": lag_hours,
+                    "train_age_hours": train_age_hours,
+                    "colab_roots": roots_list,
+                },
+            ),
+            train_age_hours,
+        )
+    return None, train_age_hours
+
+
 def audit_meta_invariants(
     *,
     spec: campaign_ratchet_spec.HarnessSpec,
@@ -332,6 +413,9 @@ def audit_meta_invariants(
     git_state: dict[str, Any] | None,
     now_utc: datetime.datetime,
     noise_tol: float,
+    train_runs: collections.abc.Sequence[campaign_ratchet_io.TrainPerfRecord]
+    | None = None,
+    colab_roots: collections.abc.Sequence[str | pathlib.Path] | None = None,
 ) -> dict[str, Any]:
     """Run all closed-loop ``[META-WARN]`` and ``[CEILING-BROKEN]`` self-audits.
 
@@ -345,6 +429,8 @@ def audit_meta_invariants(
         git_state: Optional git ahead/push-age state (``None`` if unavailable).
         now_utc: Reference UTC datetime for age checks.
         noise_tol: Default metric noise tolerance.
+        train_runs: Optional scanned training log perf records.
+        colab_roots: Optional scanned training log root paths for warning context.
 
     Returns:
         Dictionary with ``meta_warnings``, ``ceiling_broken``, and ``invariants``.
@@ -380,6 +466,12 @@ def audit_meta_invariants(
     )
     if ood_warn is not None:
         warnings.append(ood_warn)
+
+    train_warn, train_log_age_hours = _check_train_log_staleness(
+        train_runs, e2e_grouped, colab_roots, now_utc, inv.max_train_log_age_hours
+    )
+    if train_warn is not None:
+        warnings.append(train_warn)
 
     unowned = [
         ax.axis
@@ -444,6 +536,7 @@ def audit_meta_invariants(
         "invariants": {
             "git_state": git_state,
             "ood_age_hours": ood_age_hours,
+            "train_log_age_hours": train_log_age_hours,
             "unowned_stale_axes": unowned,
             "watcher_share_pct": watcher_share,
             "pareto_verdict": (pareto_diff or {}).get("verdict"),

@@ -50,6 +50,70 @@ def _is_regression_state(tick: dict[str, Any]) -> bool:
     ) == "REGRESSION" or "pareto_regression" in _as_str_list(tick.get("meta_warnings"))
 
 
+def _extract_disk_counts(tick: dict[str, Any]) -> dict[str, int] | None:
+    raw = tick.get("disk_counts")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    out: dict[str, int] = {}
+    for key, val in raw.items():
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            out[str(key)] = int(val)
+    return out or None
+
+
+def _non_burn_axis_latest(tick: dict[str, Any]) -> dict[str, float]:
+    return {
+        k: v
+        for k, v in _as_num_map(tick.get("axis_latest")).items()
+        if not k.startswith("burn_")
+    }
+
+
+def _maps_close(a: dict[str, float], b: dict[str, float], tol: float = 1e-9) -> bool:
+    if a.keys() != b.keys():
+        return False
+    return all(abs(a[k] - b[k]) <= tol for k in a)
+
+
+def _nums_close(a: float | None, b: float | None, tol: float = 1e-9) -> bool:
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    return abs(a - b) <= tol
+
+
+def _has_eval_progress(prev: dict[str, Any], cur: dict[str, Any]) -> bool:
+    prev_counts = _extract_disk_counts(prev)
+    cur_counts = _extract_disk_counts(cur)
+    if prev_counts is None or cur_counts is None or prev_counts != cur_counts:
+        return True
+    if not _maps_close(_non_burn_axis_latest(prev), _non_burn_axis_latest(cur)):
+        return True
+    return not _nums_close(
+        _as_num(prev.get("ood_e2e_score")), _as_num(cur.get("ood_e2e_score"))
+    )
+
+
+def _is_distinct_event(prev: dict[str, Any], cur: dict[str, Any]) -> bool:
+    if _has_eval_progress(prev, cur):
+        return True
+    for field in ("stale_axes", "meta_warnings", "ceiling_broken"):
+        if set(_as_str_list(prev.get(field))) != set(_as_str_list(cur.get(field))):
+            return True
+    return _is_regression_state(prev) != _is_regression_state(cur)
+
+
+def _collapse_event_ticks(
+    ticks: collections.abc.Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for tick in ticks:
+        if not events or _is_distinct_event(events[-1], tick):
+            events.append(tick)
+    return events
+
+
 def _score_alert_episodes(
     ticks: collections.abc.Sequence[dict[str, Any]],
 ) -> tuple[float, float, float | None, int]:
@@ -104,59 +168,67 @@ def evaluate_meta_harness_health(
     history: collections.abc.Sequence[dict[str, Any]],
     current_ledger: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Score the meta-harness itself over append-only history ticks (Level-2+ RSI).
+    """Score the meta-harness itself over event-deduplicated history ticks (Level-2+ RSI).
 
     Args:
         history: Chronological list of historical meta-harness snapshots.
         current_ledger: Optional current ledger dictionary (used for directions).
 
     Returns:
-        Dictionary with ``status``, meta-metrics (``alert_resolution_rate``,
-        ``false_alarm_rate``, ``roi_top3_hit_rate``, ``blind_spot_count``,
-        ``ceiling_break_count``, ``alert_mttr_ticks``), and ``triggers`` list.
+        Dictionary with ``status``, ``history_ticks``, ``event_ticks``,
+        meta-metrics (``alert_resolution_rate``, ``false_alarm_rate``,
+        ``roi_top3_hit_rate``, ``blind_spot_count``, ``ceiling_break_count``,
+        ``alert_mttr_ticks``), and ``triggers`` list.
     """
     ticks = [t for t in history if isinstance(t, dict)]
-    if len(ticks) < 2:
+    event_ticks = _collapse_event_ticks(ticks)
+    ceiling_break_count = sum(
+        len(_as_str_list(t.get("ceiling_broken"))) for t in event_ticks
+    )
+    if len(event_ticks) < 2:
         return {
             "status": "bootstrapping",
             "history_ticks": len(ticks),
+            "event_ticks": len(event_ticks),
             "alert_resolution_rate": None,
             "false_alarm_rate": None,
             "roi_top3_hit_rate": None,
             "blind_spot_count": 0,
-            "ceiling_break_count": 0,
+            "ceiling_break_count": ceiling_break_count,
             "alert_mttr_ticks": None,
             "triggers": [],
         }
 
     alert_res_rate, false_alarm_rate, mttr, persisted_unmoved = _score_alert_episodes(
-        ticks
+        event_ticks
     )
     roi_evals = 0
     roi_hits = 0
     blind_spot_count = 0
-    ceiling_break_count = sum(len(_as_str_list(t.get("ceiling_broken"))) for t in ticks)
     ledger_dirs = {
         str(item["axis"]): str(item["direction"])
         for item in ((current_ledger or {}).get("axes") or ())
         if isinstance(item, dict) and item.get("direction") in ("max", "min")
     }
 
-    for prev_t, cur_t in zip(ticks, ticks[1:], strict=False):
-        top3 = _as_str_list(prev_t.get("top3_roi_axes"))
-        prev_vals = _as_num_map(prev_t.get("axis_latest"))
-        cur_vals = _as_num_map(cur_t.get("axis_latest"))
-        comparable = [ax for ax in top3 if ax in prev_vals and ax in cur_vals]
-        if comparable:
-            roi_evals += 1
-            for ax in comparable:
-                direction = ledger_dirs.get(ax) or _infer_direction(ax, [prev_t, cur_t])
-                delta = cur_vals[ax] - prev_vals[ax]
-                if (direction == "max" and delta > 1e-6) or (
-                    direction == "min" and delta < -1e-6
-                ):
-                    roi_hits += 1
-                    break
+    for prev_t, cur_t in zip(event_ticks, event_ticks[1:], strict=False):
+        if _has_eval_progress(prev_t, cur_t):
+            top3 = _as_str_list(prev_t.get("top3_roi_axes"))
+            prev_vals = _as_num_map(prev_t.get("axis_latest"))
+            cur_vals = _as_num_map(cur_t.get("axis_latest"))
+            comparable = [ax for ax in top3 if ax in prev_vals and ax in cur_vals]
+            if comparable:
+                roi_evals += 1
+                for ax in comparable:
+                    direction = ledger_dirs.get(ax) or _infer_direction(
+                        ax, [prev_t, cur_t]
+                    )
+                    delta = cur_vals[ax] - prev_vals[ax]
+                    if (direction == "max" and delta > 1e-6) or (
+                        direction == "min" and delta < -1e-6
+                    ):
+                        roi_hits += 1
+                        break
 
         had_warning = bool(
             _as_str_list(prev_t.get("stale_axes"))
@@ -182,7 +254,7 @@ def evaluate_meta_harness_health(
                 "tag": "[META-SELF-IMPROVE: noisy_alerts]",
                 "message": (
                     f"false_alarm_rate={false_alarm_rate:.2f} > 0.35 "
-                    f"({persisted_unmoved} alert(s) flat >=4 ticks); recalibrate buckets/thresholds"
+                    f"({persisted_unmoved} alert(s) flat >=4 event ticks); recalibrate buckets/thresholds"
                 ),
             }
         )
@@ -193,7 +265,7 @@ def evaluate_meta_harness_health(
                 "tag": "[META-SELF-IMPROVE: roi_miscalibrated]",
                 "message": (
                     f"roi_top3_hit_rate={roi_hit_rate:.2f} < 0.25 over "
-                    f"{roi_evals} transitions; recalibrate priority weights/levers"
+                    f"{roi_evals} event transitions; recalibrate priority weights/levers"
                 ),
             }
         )
@@ -211,6 +283,7 @@ def evaluate_meta_harness_health(
     return {
         "status": "active",
         "history_ticks": len(ticks),
+        "event_ticks": len(event_ticks),
         "alert_resolution_rate": alert_res_rate,
         "false_alarm_rate": false_alarm_rate,
         "roi_top3_hit_rate": roi_hit_rate,
@@ -228,7 +301,17 @@ def build_meta_history_entry(ledger: dict[str, Any]) -> dict[str, Any]:
         str(ax["axis"]): ax["direction"] for ax in (ledger.get("axes") or ())
     }
     burn = (ledger.get("loop_health") or {}).get("token_cost") or {}
-    return {
+    raw_counts = ledger.get("counts")
+    disk_counts = (
+        {
+            str(k): int(v)
+            for k, v in raw_counts.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        }
+        if isinstance(raw_counts, dict)
+        else {}
+    )
+    entry: dict[str, Any] = {
         "ts_utc": ledger.get("generated_utc"),
         "spec_version": ledger.get("spec_version"),
         "top3_roi_axes": [
@@ -245,3 +328,6 @@ def build_meta_history_entry(ledger: dict[str, Any]) -> dict[str, Any]:
         "eq_per_hr": burn.get("eq_per_hr"),
         "pareto_verdict": (ledger.get("pareto_diff") or {}).get("verdict"),
     }
+    if disk_counts:
+        entry["disk_counts"] = disk_counts
+    return entry

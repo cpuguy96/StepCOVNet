@@ -14,6 +14,9 @@ DEFAULT_MAX_HOURS_SINCE_PUSH = campaign_ratchet_defaults.DEFAULT_MAX_HOURS_SINCE
 DEFAULT_MAX_OOD_AUDIT_AGE_HOURS = (
     campaign_ratchet_defaults.DEFAULT_MAX_OOD_AUDIT_AGE_HOURS
 )
+DEFAULT_MAX_TRAIN_LOG_AGE_HOURS = (
+    campaign_ratchet_defaults.DEFAULT_MAX_TRAIN_LOG_AGE_HOURS
+)
 DEFAULT_MAX_WATCHER_BURN_SHARE_PCT = (
     campaign_ratchet_defaults.DEFAULT_MAX_WATCHER_BURN_SHARE_PCT
 )
@@ -35,6 +38,7 @@ __all__ = [
     "DEFAULT_MAX_COMMITS_AHEAD",
     "DEFAULT_MAX_HOURS_SINCE_PUSH",
     "DEFAULT_MAX_OOD_AUDIT_AGE_HOURS",
+    "DEFAULT_MAX_TRAIN_LOG_AGE_HOURS",
     "DEFAULT_MAX_WATCHER_BURN_SHARE_PCT",
     "DEFAULT_PARETO_NOISE_TOL",
     "DEFAULT_RATCHET_FACTOR",
@@ -167,6 +171,9 @@ def load_harness_spec(
         ),
         max_ood_audit_age_hours=float(
             m.get("max_ood_audit_age_hours", DEFAULT_MAX_OOD_AUDIT_AGE_HOURS)
+        ),
+        max_train_log_age_hours=float(
+            m.get("max_train_log_age_hours", DEFAULT_MAX_TRAIN_LOG_AGE_HOURS)
         ),
         max_watcher_burn_share_pct=float(
             m.get("max_watcher_burn_share_pct", DEFAULT_MAX_WATCHER_BURN_SHARE_PCT)

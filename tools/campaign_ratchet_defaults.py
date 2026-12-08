@@ -16,6 +16,7 @@ DEFAULT_RATCHET_FACTOR = audit_train_log_perf.RATCHET_SPEEDUP_FACTOR
 DEFAULT_MAX_COMMITS_AHEAD = 10
 DEFAULT_MAX_HOURS_SINCE_PUSH = 2.0
 DEFAULT_MAX_OOD_AUDIT_AGE_HOURS = 4.0
+DEFAULT_MAX_TRAIN_LOG_AGE_HOURS = 4.0
 DEFAULT_MAX_WATCHER_BURN_SHARE_PCT = 3.5
 
 __all__ = [
@@ -23,6 +24,7 @@ __all__ = [
     "DEFAULT_MAX_COMMITS_AHEAD",
     "DEFAULT_MAX_HOURS_SINCE_PUSH",
     "DEFAULT_MAX_OOD_AUDIT_AGE_HOURS",
+    "DEFAULT_MAX_TRAIN_LOG_AGE_HOURS",
     "DEFAULT_MAX_WATCHER_BURN_SHARE_PCT",
     "DEFAULT_PARETO_NOISE_TOL",
     "DEFAULT_RATCHET_FACTOR",
@@ -96,6 +98,7 @@ class MetaInvariantsSpec:
         max_commits_ahead: Maximum unpushed local commits before warning.
         max_hours_since_push: Maximum age (hours) of unpushed work when ahead > 0.
         max_ood_audit_age_hours: Maximum Blind OOD audit age while newer ID runs exist.
+        max_train_log_age_hours: Maximum train.log lag behind newest E2E run (0 disables).
         max_watcher_burn_share_pct: Maximum active watcher token-burn percentage.
     """
 
@@ -103,6 +106,7 @@ class MetaInvariantsSpec:
     max_hours_since_push: float = DEFAULT_MAX_HOURS_SINCE_PUSH
     max_ood_audit_age_hours: float = DEFAULT_MAX_OOD_AUDIT_AGE_HOURS
     max_watcher_burn_share_pct: float = DEFAULT_MAX_WATCHER_BURN_SHARE_PCT
+    max_train_log_age_hours: float = DEFAULT_MAX_TRAIN_LOG_AGE_HOURS
 
 
 @dataclasses.dataclass(frozen=True)
