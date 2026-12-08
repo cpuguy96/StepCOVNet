@@ -14,6 +14,7 @@ from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     ensemble_prepare,
     sampling,
+    sampling_batch,
     static_runners,
 )
 from stepcovnet.selection.evaluation import fused_runner as fused_runner_mod
@@ -39,14 +40,9 @@ def build_step_aux_and_v3_inputs(
     """Assemble step-``t`` auxiliary feature arrays, motif-v3 candidates, and masks."""
     real_b_cnt = prep.real_b_cnt
     rec_feats_b = (
-        [
-            hold_state.panel_recency_features(
-                last_active_mat[b], has_active_mat[b], float(prep.beats_pad[b, t])
-            )
-            if active_mask[b]
-            else None
-            for b in range(real_b_cnt)
-        ]
+        sampling_batch.panel_recency_features_batched(
+            last_active_mat, has_active_mat, prep.beats_pad[:real_b_cnt, t]
+        )
         if prep.need_any_rec
         else None
     )
@@ -79,9 +75,7 @@ def build_step_aux_and_v3_inputs(
             if hold_sl is not None:
                 row[hold_sl[0] : hold_sl[1]] = holding_mat[b]
             if rec_sl is not None and rec_feats_b is not None:
-                rf = rec_feats_b[b]
-                assert rf is not None
-                row[rec_sl[0] : rec_sl[1]] = rf
+                row[rec_sl[0] : rec_sl[1]] = rec_feats_b[b]
             if mot_sl is not None:
                 m_idx = m_idxs[b]
                 if m_idx is not None:
@@ -112,27 +106,24 @@ def build_step_aux_and_v3_inputs(
         ref_charts=prep.ref_charts,
     )
 
-    if need_legal_mask or need_crossed_mask:
+    if need_legal_mask:
+        sampling_batch.fill_valid_action_masks_batched(
+            legal_np[:real_b_cnt],
+            holding_mat[:real_b_cnt],
+            active_mask=active_mask[:real_b_cnt],
+            is_last_arr=is_last_arr[:real_b_cnt],
+        )
+    if need_crossed_mask:
         for b in range(real_b_cnt):
             if not active_mask[b]:
-                if need_legal_mask:
-                    legal_np[b].fill(True)
-                if need_crossed_mask:
-                    crossed_full_np[b].fill(0.0)
+                crossed_full_np[b].fill(0.0)
                 continue
-            if need_legal_mask:
-                hold_state.fill_valid_action_mask(
-                    legal_np[b],
-                    holding_mat[b],
-                    is_last_step=bool(is_last_arr[b]),
-                )
-            if need_crossed_mask:
-                meta_stacker_mod.fill_step_crossed_row(
-                    crossed_full_np[b],
-                    foot_states[b],
-                    float(prep.beats_pad[b, t]),
-                    float(prep.times_pad[b, t]),
-                )
+            meta_stacker_mod.fill_step_crossed_row(
+                crossed_full_np[b],
+                foot_states[b],
+                float(prep.beats_pad[b, t]),
+                float(prep.times_pad[b, t]),
+            )
     return aux_np_by_grp, v3_np_by_grp
 
 
@@ -387,165 +378,42 @@ def sample_step_and_advance_state(
     forced_choices: Mapping[int, int] | None = None,
 ) -> None:
     """Finalize step-``t`` sampled arrow codes and advance per-chart stateful masks."""
-    for b in range(prep.real_b_cnt):
-        if not active_mask[b]:
-            continue
-        ch = prep.ref_charts[b]
-        rc = rate_ctrls[b]
-        if forced_choices is not None and b in forced_choices:
-            code = int(forced_choices[b])
-        else:
-            row_logits = ens_logits_np[b]
-            if rc is not None:
-                row_logits = rc.apply(
-                    row_logits,
-                    holding=holding_mat[b],
-                    delta_beat_next=float(ch.delta_beat_next[t]),
-                    foot_state=foot_states[b],
-                    step_beat=float(ch.beats[t]),
-                    step_time_sec=float(ch.times_sec[t]),
-                    legal_mask=legal_np[b] if enforce_validity else None,
-                    precomputed_crossed_mask=crossed_full_np[b]
-                    if rc.crossover_deadband > 0.0
-                    else None,
-                    s1_hold_prob=(
-                        sampling.get_s1_hold_prob_at_step(ch.s1_hold_start_probs, t)
-                        if rc.s1_hold_rc_gate > 0.0
-                        else None
-                    ),
-                )
-            rd = row_decoding[b] if row_decoding is not None else None
-            row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
-            row_temperature = (
-                float(rd.get("temperature", temperature))
-                if rd is not None
-                else temperature
-            )
-            row_top_p = float(rd.get("top_p", top_p)) if rd is not None else top_p
-            row_kind_top_p = (
-                bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
-                if rd is not None
-                else kind_preserving_top_p
-            )
-            row_s1_alpha = (
-                float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
-                if rd is not None
-                else s1_hold_prior_alpha
-            )
-            row_s1_center = (
-                float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
-                if rd is not None
-                else s1_hold_prior_center
-            )
-            row_s1_jump_guard = (
-                str(rd.get("s1_hold_prior_jump_guard", s1_hold_prior_jump_guard))
-                if rd is not None
-                else s1_hold_prior_jump_guard
-            )
-            row_hold_bias = (
-                float(rd.get("hold_start_bias", hold_start_bias))
-                if rd is not None
-                else hold_start_bias
-            )
-            row_s1_prior_bias = sampling.compute_s1_hold_prior_bias(
-                ch.s1_hold_start_probs,
-                t,
-                alpha=row_s1_alpha,
-                center=row_s1_center,
-            )
-            row_s1_he_alpha = (
-                float(rd.get("s1_hold_end_alpha", s1_hold_end_alpha))
-                if rd is not None
-                else s1_hold_end_alpha
-            )
-            row_s1_he_center = (
-                float(rd.get("s1_hold_end_center", s1_hold_end_center))
-                if rd is not None
-                else s1_hold_end_center
-            )
-            row_s1_he_bias = sampling.compute_s1_hold_end_bias(
-                getattr(ch, "s1_hold_end_probs", None),
-                t,
-                holding=holding_mat[b],
-                alpha=row_s1_he_alpha,
-                center=row_s1_he_center,
-            )
-            row_rep_penalty = (
-                float(rd.get("repetition_penalty_base", repetition_penalty_base))
-                if rd is not None
-                else repetition_penalty_base
-            )
-            row_hold_chain = (
-                float(rd.get("hold_chain_penalty", hold_chain_penalty))
-                if rd is not None
-                else hold_chain_penalty
-            )
-            row_crossover = (
-                float(rd.get("crossover_penalty", crossover_penalty))
-                if rd is not None
-                else crossover_penalty
-            )
-            row_doublestep = (
-                float(rd.get("doublestep_penalty", doublestep_penalty))
-                if rd is not None
-                else doublestep_penalty
-            )
-            row_nk_temp = (
-                float(rd.get("note_kind_temperature", note_kind_temperature))
-                if rd is not None
-                else note_kind_temperature
-            )
-            code = sampling.finalize_step_choice(
-                row_logits,
-                generated=generated_lists[b],
-                holding=holding_mat[b],
-                is_last_step=bool(is_last_arr[b]),
-                rng=rngs[b],
-                greedy=row_greedy,
-                temperature=row_temperature,
-                top_p=row_top_p,
-                kind_preserving_top_p=row_kind_top_p,
-                hold_start_bias=row_hold_bias,
-                enforce_validity=enforce_validity,
-                repetition_penalty_base=row_rep_penalty,
-                beats=ch.beats,
-                t_idx=t,
-                hold_chain_penalty=row_hold_chain,
-                foot_state=foot_states[b],
-                times_sec=ch.times_sec,
-                crossover_penalty=row_crossover,
-                doublestep_penalty=row_doublestep,
-                precomputed_legal_mask=legal_np[b] if enforce_validity else None,
-                precomputed_crossed_mask=crossed_full_np[b]
-                if row_crossover != 0.0
-                else None,
-                note_kind_temperature=row_nk_temp,
-                s1_hold_prior_bias=row_s1_prior_bias,
-                s1_hold_prior_jump_guard=row_s1_jump_guard,
-                s1_hold_end_bias=row_s1_he_bias,
-            )
-        generated_lists[b].append(code)
-        prev_tok_np[b, 0] = code
-        next_du = motif.update_consec_du(consec_du_hists[b][-1], code)
-        consec_du_hists[b].append(next_du)
-        if t < prep.generated_codes_pad.shape[1]:
-            prep.generated_codes_pad[b, t] = code
-            prep.consec_du_pad[b, t + 1] = next_du
-        holding_mat[b] = hold_state.update_hold_state(holding_mat[b], code)
-        last_active_mat[b], has_active_mat[b] = hold_state.update_panel_recency_state(
-            last_active_mat[b],
-            has_active_mat[b],
-            code,
-            float(ch.beats[t]),
-        )
-        foot_states[b] = hold_state.update_foot_stance_state(
-            foot_states[b],
-            code,
-            float(ch.beats[t]),
-            float(ch.times_sec[t]),
-        )
-        if rc is not None:
-            rc.update(code, is_crossover=hold_state.is_crossed_stance(foot_states[b]))
+    sampling_batch.sample_step_and_advance_state_batched(
+        prep,
+        t,
+        ens_logits_np=ens_logits_np,
+        active_mask=active_mask,
+        is_last_arr=is_last_arr,
+        rngs=rngs,
+        rate_ctrls=rate_ctrls,
+        generated_lists=generated_lists,
+        prev_tok_np=prev_tok_np,
+        consec_du_hists=consec_du_hists,
+        holding_mat=holding_mat,
+        last_active_mat=last_active_mat,
+        has_active_mat=has_active_mat,
+        foot_states=foot_states,
+        legal_np=legal_np,
+        crossed_full_np=crossed_full_np,
+        greedy=greedy,
+        temperature=temperature,
+        top_p=top_p,
+        kind_preserving_top_p=kind_preserving_top_p,
+        hold_start_bias=hold_start_bias,
+        enforce_validity=enforce_validity,
+        repetition_penalty_base=repetition_penalty_base,
+        hold_chain_penalty=hold_chain_penalty,
+        crossover_penalty=crossover_penalty,
+        doublestep_penalty=doublestep_penalty,
+        s1_hold_prior_alpha=s1_hold_prior_alpha,
+        s1_hold_prior_center=s1_hold_prior_center,
+        s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
+        s1_hold_end_alpha=s1_hold_end_alpha,
+        s1_hold_end_center=s1_hold_end_center,
+        note_kind_temperature=note_kind_temperature,
+        row_decoding=row_decoding,
+        forced_choices=forced_choices,
+    )
 
 
 def log_collapse_diagnostics_if_needed(
