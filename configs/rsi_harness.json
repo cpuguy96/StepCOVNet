@@ -14,7 +14,8 @@
     "max_hours_since_push": 2.0,
     "max_ood_audit_age_hours": 4.0,
     "max_train_log_age_hours": 4.0,
-    "max_watcher_burn_share_pct": 3.5
+    "max_watcher_burn_share_pct": 3.5,
+    "min_watcher_eq_per_hr": 500000.0
   },
   "immutable_anchors": {
     "required_axes": ["ood_e2e_score", "e2e_score"],
@@ -32,7 +33,8 @@
       "max_commits_ahead": 15,
       "max_hours_since_push": 4.0,
       "max_ood_audit_age_hours": 8.0,
-      "max_watcher_burn_share_pct": 5.0
+      "max_watcher_burn_share_pct": 5.0,
+      "min_watcher_eq_per_hr": 1000000.0
     }
   },
   "metrics": [

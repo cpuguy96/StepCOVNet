@@ -18,6 +18,7 @@ DEFAULT_MAX_HOURS_SINCE_PUSH = 2.0
 DEFAULT_MAX_OOD_AUDIT_AGE_HOURS = 4.0
 DEFAULT_MAX_TRAIN_LOG_AGE_HOURS = 4.0
 DEFAULT_MAX_WATCHER_BURN_SHARE_PCT = 3.5
+DEFAULT_MIN_WATCHER_EQ_PER_HR = 500_000.0
 
 __all__ = [
     "DEFAULT_CAMPAIGN_WINDOW_HOURS",
@@ -26,6 +27,7 @@ __all__ = [
     "DEFAULT_MAX_OOD_AUDIT_AGE_HOURS",
     "DEFAULT_MAX_TRAIN_LOG_AGE_HOURS",
     "DEFAULT_MAX_WATCHER_BURN_SHARE_PCT",
+    "DEFAULT_MIN_WATCHER_EQ_PER_HR",
     "DEFAULT_PARETO_NOISE_TOL",
     "DEFAULT_RATCHET_FACTOR",
     "DEFAULT_SPEC_REL_PATH",
@@ -100,6 +102,7 @@ class MetaInvariantsSpec:
         max_ood_audit_age_hours: Maximum Blind OOD audit age while newer ID runs exist.
         max_train_log_age_hours: Maximum train.log lag behind newest E2E run (0 disables).
         max_watcher_burn_share_pct: Maximum active watcher token-burn percentage.
+        min_watcher_eq_per_hr: Minimum absolute watcher burn (eq/hr) before share alarms.
     """
 
     max_commits_ahead: int = DEFAULT_MAX_COMMITS_AHEAD
@@ -107,6 +110,7 @@ class MetaInvariantsSpec:
     max_ood_audit_age_hours: float = DEFAULT_MAX_OOD_AUDIT_AGE_HOURS
     max_watcher_burn_share_pct: float = DEFAULT_MAX_WATCHER_BURN_SHARE_PCT
     max_train_log_age_hours: float = DEFAULT_MAX_TRAIN_LOG_AGE_HOURS
+    min_watcher_eq_per_hr: float = DEFAULT_MIN_WATCHER_EQ_PER_HR
 
 
 @dataclasses.dataclass(frozen=True)
@@ -202,6 +206,7 @@ def default_immutable_anchors() -> ImmutableAnchorsSpec:
             ("max_hours_since_push", 4.0),
             ("max_ood_audit_age_hours", 8.0),
             ("max_watcher_burn_share_pct", 5.0),
+            ("min_watcher_eq_per_hr", 1_000_000.0),
         ),
     )
 

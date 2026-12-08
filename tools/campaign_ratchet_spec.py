@@ -20,6 +20,7 @@ DEFAULT_MAX_TRAIN_LOG_AGE_HOURS = (
 DEFAULT_MAX_WATCHER_BURN_SHARE_PCT = (
     campaign_ratchet_defaults.DEFAULT_MAX_WATCHER_BURN_SHARE_PCT
 )
+DEFAULT_MIN_WATCHER_EQ_PER_HR = campaign_ratchet_defaults.DEFAULT_MIN_WATCHER_EQ_PER_HR
 DEFAULT_PARETO_NOISE_TOL = campaign_ratchet_defaults.DEFAULT_PARETO_NOISE_TOL
 DEFAULT_RATCHET_FACTOR = campaign_ratchet_defaults.DEFAULT_RATCHET_FACTOR
 DEFAULT_SPEC_REL_PATH = campaign_ratchet_defaults.DEFAULT_SPEC_REL_PATH
@@ -40,6 +41,7 @@ __all__ = [
     "DEFAULT_MAX_OOD_AUDIT_AGE_HOURS",
     "DEFAULT_MAX_TRAIN_LOG_AGE_HOURS",
     "DEFAULT_MAX_WATCHER_BURN_SHARE_PCT",
+    "DEFAULT_MIN_WATCHER_EQ_PER_HR",
     "DEFAULT_PARETO_NOISE_TOL",
     "DEFAULT_RATCHET_FACTOR",
     "DEFAULT_SPEC_REL_PATH",
@@ -177,6 +179,9 @@ def load_harness_spec(
         ),
         max_watcher_burn_share_pct=float(
             m.get("max_watcher_burn_share_pct", DEFAULT_MAX_WATCHER_BURN_SHARE_PCT)
+        ),
+        min_watcher_eq_per_hr=float(
+            m.get("min_watcher_eq_per_hr", DEFAULT_MIN_WATCHER_EQ_PER_HR)
         ),
     )
     anchors = _parse_immutable_anchors(raw.get("immutable_anchors"), domain)
