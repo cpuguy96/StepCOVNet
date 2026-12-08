@@ -9,7 +9,16 @@ import numpy as np
 import torch
 from torch.nn import functional as nn_func
 
-from stepcovnet.selection import constants
+from stepcovnet.selection import constants, hold_losses
+
+selection_hold_legality_loss = hold_losses.selection_hold_legality_loss
+selection_hold_legality_loss_from_panel_lp = (
+    hold_losses.selection_hold_legality_loss_from_panel_lp
+)
+selection_hold_end_active_loss = hold_losses.selection_hold_end_active_loss
+selection_hold_end_active_loss_from_panel_lp = (
+    hold_losses.selection_hold_end_active_loss_from_panel_lp
+)
 
 _NOTE_KIND_DEVICE_CACHE: dict[str, tuple[torch.Tensor, tuple[torch.Tensor, ...]]] = {}
 
@@ -424,33 +433,12 @@ def selection_panel_marginal_ce_from_log_probs(
     Returns:
         Scalar float32 marginal 4-panel cross-entropy tensor.
     """
-    flat_log_probs = log_probs.float().reshape(-1, constants.N_ARROW_CLASSES)
-    flat_targets = targets.to(torch.long).reshape(-1)
-    valid = flat_targets != ignore_index
-    valid_f = valid.float()
-    safe_t = torch.where(valid, flat_targets, torch.zeros_like(flat_targets))
-    log_probs_4d = flat_log_probs.reshape(-1, 4, 4, 4, 4)
-    panel_targets = (
-        torch.div(safe_t, 64, rounding_mode="floor") % 4,
-        torch.div(safe_t, 16, rounding_mode="floor") % 4,
-        torch.div(safe_t, 4, rounding_mode="floor") % 4,
-        safe_t % 4,
+    panel_lp, panel_targets, valid_f = hold_losses.compute_panel_log_probs_and_targets(
+        log_probs, targets, ignore_index=ignore_index
     )
-    other_dims = ((2, 3, 4), (1, 3, 4), (1, 2, 4), (1, 2, 3))
-    denom = valid_f.sum().clamp(min=1.0)
-    panel_losses = [
-        (
-            nn_func.nll_loss(
-                torch.logsumexp(log_probs_4d, dim=dims),
-                p_target,
-                reduction="none",
-            )
-            * valid_f
-        ).sum()
-        / denom
-        for dims, p_target in zip(other_dims, panel_targets, strict=True)
-    ]
-    return torch.stack(panel_losses).mean()
+    return hold_losses.selection_panel_marginal_ce_from_panel_lp(
+        panel_lp, panel_targets, valid_f
+    )
 
 
 def selection_panel_marginal_ce(

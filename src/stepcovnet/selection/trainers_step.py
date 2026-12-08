@@ -11,7 +11,13 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet import runtime
-from stepcovnet.selection import config, constants, losses
+from stepcovnet.selection import (
+    config,
+    constants,
+    hold_losses,
+    losses,
+    scheduled_sampling,
+)
 
 
 def compile_step_tail_fn(
@@ -52,36 +58,87 @@ def compute_loss_tail(
     kd_w: float,
     teacher_probs_t: torch.Tensor | None,
     kd_temperature: float,
+    hold_prior_t: torch.Tensor | None = None,
+    hold_legal_w: float = 0.0,
+    hold_end_active_w: float = 0.0,
+    hold_end_pos_w: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute scalar selection loss and step-0 CE from model logits."""
-    t_loss, s0_loss = losses.compute_selection_loss(
-        logits,
-        targets_t,
-        future_logits=future_logits,
-        future_targets=future_targets_t,
-        horizon_weights=horizon_weights,
-        vq_loss=vq_loss,
-        label_smoothing=label_smoothing,
-        polyloss_eps=polyloss_eps,
-        logit_bias=logit_bias_t,
+    need_hold = hold_prior_t is not None and (
+        hold_legal_w > 0.0 or hold_end_active_w > 0.0
     )
-    if panel_aux_w > 0.0:
-        t_loss = t_loss + panel_aux_w * losses.selection_panel_marginal_ce(
-            logits, targets_t
+    need_log_probs_aux = panel_aux_w > 0.0 or note_kind_aux_w > 0.0 or need_hold
+    ls = float(label_smoothing)
+    eps = float(polyloss_eps)
+    log_probs: torch.Tensor | None = None
+    if need_log_probs_aux:
+        n_classes = int(logits.shape[-1])
+        log_probs = nn_func.log_softmax(logits.float().reshape(-1, n_classes), dim=-1)
+
+    if (
+        log_probs is not None
+        and logit_bias_t is None
+        and not future_logits
+        and 0.0 <= ls < 1.0
+        and eps >= 0.0
+    ):
+        step0_sup, s0_loss = losses.selection_step0_losses_from_log_probs(
+            log_probs,
+            targets_t,
+            label_smoothing=ls,
+            polyloss_eps=eps,
         )
-    if note_kind_aux_w > 0.0:
-        t_loss = t_loss + note_kind_aux_w * losses.selection_note_kind_marginal_ce(
+        w0 = float(horizon_weights[0]) if horizon_weights else 1.0
+        t_loss = step0_sup * w0
+        if vq_loss is not None:
+            t_loss = t_loss + vq_loss.float()
+    else:
+        t_loss, s0_loss = losses.compute_selection_loss(
             logits,
             targets_t,
-            class_weights=note_kind_class_weights,
+            future_logits=future_logits,
+            future_targets=future_targets_t,
+            horizon_weights=horizon_weights,
+            vq_loss=vq_loss,
+            label_smoothing=label_smoothing,
+            polyloss_eps=polyloss_eps,
+            logit_bias=logit_bias_t,
         )
+
+    if log_probs is not None:
+        t_loss = hold_losses.add_panel_aux_and_hold_losses(
+            t_loss,
+            log_probs,
+            targets_t,
+            panel_aux_w=panel_aux_w,
+            hold_prior_t=hold_prior_t,
+            hold_legal_w=hold_legal_w,
+            hold_end_active_w=hold_end_active_w,
+            hold_end_pos_w=hold_end_pos_w,
+        )
+        if note_kind_aux_w > 0.0:
+            t_loss = (
+                t_loss
+                + note_kind_aux_w
+                * losses.selection_note_kind_marginal_ce_from_log_probs(
+                    log_probs,
+                    targets_t,
+                    class_weights=note_kind_class_weights,
+                )
+            )
     if kd_w > 0.0 and teacher_probs_t is not None:
-        t_loss = t_loss + kd_w * losses.selection_kd_kl(
-            logits,
-            teacher_probs_t,
-            targets_t,
-            temperature=kd_temperature,
-        )
+        if log_probs is not None and float(kd_temperature) == 1.0:
+            kd_term = losses.selection_kd_kl_from_log_probs(
+                log_probs, teacher_probs_t, targets_t
+            )
+        else:
+            kd_term = losses.selection_kd_kl(
+                logits,
+                teacher_probs_t,
+                targets_t,
+                temperature=kd_temperature,
+            )
+        t_loss = t_loss + kd_w * kd_term
     return t_loss, s0_loss
 
 
@@ -117,6 +174,10 @@ def compute_fused_rdrop_loss_tail(
     kd_w: float,
     teacher_probs_t: torch.Tensor | None,
     kd_temperature: float,
+    hold_prior_t: torch.Tensor | None = None,
+    hold_legal_w: float = 0.0,
+    hold_end_active_w: float = 0.0,
+    hold_end_pos_w: float = 1.0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute fused R-Drop selection loss + KL penalty sharing one ``log_softmax``."""
     b_sz = int(kl_targets.shape[0])
@@ -136,14 +197,16 @@ def compute_fused_rdrop_loss_tail(
         t_loss = step0_sup * w0
         if vq_loss is not None:
             t_loss = t_loss + vq_loss.float()
-        if panel_aux_w > 0.0:
-            t_loss = (
-                t_loss
-                + panel_aux_w
-                * losses.selection_panel_marginal_ce_from_log_probs(
-                    log_probs, targets_cat
-                )
-            )
+        t_loss = hold_losses.add_panel_aux_and_hold_losses(
+            t_loss,
+            log_probs,
+            targets_cat,
+            panel_aux_w=panel_aux_w,
+            hold_prior_t=hold_prior_t,
+            hold_legal_w=hold_legal_w,
+            hold_end_active_w=hold_end_active_w,
+            hold_end_pos_w=hold_end_pos_w,
+        )
         if note_kind_aux_w > 0.0:
             t_loss = (
                 t_loss
@@ -192,6 +255,10 @@ def compute_fused_rdrop_loss_tail(
         kd_w=kd_w,
         teacher_probs_t=teacher_probs_t,
         kd_temperature=kd_temperature,
+        hold_prior_t=hold_prior_t,
+        hold_legal_w=hold_legal_w,
+        hold_end_active_w=hold_end_active_w,
+        hold_end_pos_w=hold_end_pos_w,
     )
     kl_term = compute_rdrop_tail(
         logits_cat[:b_sz], logits_cat[b_sz:], kl_targets, cls_perm, rdrop_w
@@ -416,6 +483,7 @@ def forward_step_loss(
         compute_loss_tail
     ),
     rdrop_dedup_audio: bool = False,
+    hold_prior_t: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run one forward pass and compute selection loss + step-0 CE.
 
@@ -480,6 +548,10 @@ def forward_step_loss(
         kd_w=float(run_cfg.kd_kl_weight),
         teacher_probs_t=teacher_probs_t,
         kd_temperature=run_cfg.kd_temperature,
+        hold_prior_t=hold_prior_t,
+        hold_legal_w=float(run_cfg.hold_legal_loss_weight),
+        hold_end_active_w=float(run_cfg.hold_end_active_loss_weight),
+        hold_end_pos_w=float(run_cfg.hold_end_pos_weight),
     )
     return logits, t_loss, s0_loss
 
@@ -539,8 +611,76 @@ def compute_batch_losses(
     fused_rdrop_tail_fn: Callable[..., tuple[torch.Tensor, torch.Tensor]] = (
         compute_fused_rdrop_loss_tail
     ),
+    eff_ss_p: float = 0.0,
+    hold_state_slice: tuple[int, int] | None = None,
+    apply_history_dropout: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute scalar ``(total_loss, step0_loss)`` for a training batch with optional R-Drop."""
+    """Compute scalar ``(total_loss, step0_loss)`` for a training batch with optional SS/R-Drop."""
+    hold_seq: torch.Tensor | None = None
+    can_ss = float(eff_ss_p) > 0.0 and not (
+        is_ddcl and (targets_t.ndim == 1 or int(targets_t.shape[1]) <= 1)
+    )
+    if can_ss:
+        with torch.no_grad():
+            logits_p1, _, _, _ = _forward_model_outputs(
+                train_model,
+                is_ddcl=is_ddcl,
+                is_itgpt=is_itgpt,
+                prev_t=prev_t,
+                aux_t=aux_t,
+                step_aux_t=step_aux_t,
+                targets_t=targets_t,
+                ddcl_kwargs=ddcl_kwargs,
+                valid_t=valid_t,
+                aud_t=aud_t,
+                motif_cand_kwargs=motif_cand_kwargs,
+                mc_cfg=mc_cfg,
+                run_cfg=run_cfg,
+                global_step=global_step,
+                total_opt_steps=total_opt_steps,
+                rdrop_dedup_audio=False,
+            )
+        prev_t, aux_t, step_aux_t, hold_seq = (
+            scheduled_sampling.apply_scheduled_sampling_and_hold_refresh(
+                logits_p1,
+                prev_t,
+                aux_t,
+                step_aux_t,
+                targets_t,
+                eff_ss_p=float(eff_ss_p),
+                is_ddcl=is_ddcl,
+                is_itgpt=is_itgpt,
+                hold_state_slice=hold_state_slice,
+            )
+        )
+
+    hold_legal_w = float(run_cfg.hold_legal_loss_weight)
+    hold_end_w = float(run_cfg.hold_end_active_loss_weight)
+    hold_prior_t = (
+        scheduled_sampling.resolve_hold_prior(
+            hold_seq=hold_seq,
+            prev_t=prev_t,
+            aux_t=aux_t,
+            targets_t=targets_t,
+            is_ddcl=is_ddcl,
+            hold_state_slice=hold_state_slice,
+        )
+        if (hold_legal_w > 0.0 or hold_end_w > 0.0)
+        else None
+    )
+
+    if apply_history_dropout and is_itgpt and mc_cfg.history_dropout_max > 0.0:
+        prev_t, step_aux_t, motif_cand_kwargs = (
+            scheduled_sampling.apply_itgpt_history_dropout(
+                prev_t,
+                step_aux_t,
+                motif_cand_kwargs,
+                history_dropout_max=mc_cfg.history_dropout_max,
+                history_dropout_warmup_steps=mc_cfg.history_dropout_warmup_steps,
+                global_step=global_step,
+            )
+        )
+
     if rdrop_w <= 0.0:
         _logits, total_loss, step0_loss = forward_step_loss(
             train_model,
@@ -562,6 +702,7 @@ def compute_batch_losses(
             global_step=global_step,
             total_opt_steps=total_opt_steps,
             loss_tail_fn=loss_tail_fn,
+            hold_prior_t=hold_prior_t,
         )
         return total_loss, step0_loss
 
@@ -585,6 +726,11 @@ def compute_batch_losses(
             if teacher_probs_t is not None
             else None
         )
+        hold_prior_t2 = (
+            hold_prior_t[..., k4_mirror.panel_perms[m_rdrop]]
+            if hold_prior_t is not None
+            else None
+        )
         cand_kw2 = k4_mirror.mirror_motif_cands(motif_cand_kwargs, m_rdrop)
         start_mask = (
             (
@@ -606,6 +752,7 @@ def compute_batch_losses(
         targets_t2 = targets_t
         future_targets_t2 = future_targets_t
         teacher_probs_t2 = teacher_probs_t
+        hold_prior_t2 = hold_prior_t
         cand_kw2 = motif_cand_kwargs
         kl_targets = targets_t
 
@@ -635,6 +782,11 @@ def compute_batch_losses(
         teacher_cat = (
             torch.cat([teacher_probs_t, teacher_probs_t2], dim=0)
             if (teacher_probs_t is not None and teacher_probs_t2 is not None)
+            else None
+        )
+        hold_prior_cat = (
+            torch.cat([hold_prior_t, hold_prior_t2], dim=0)
+            if (hold_prior_t is not None and hold_prior_t2 is not None)
             else None
         )
         ddcl_kw_cat = {k: torch.cat([v, v], dim=0) for k, v in ddcl_kwargs.items()}
@@ -679,6 +831,10 @@ def compute_batch_losses(
             kd_w=float(run_cfg.kd_kl_weight),
             teacher_probs_t=teacher_cat,
             kd_temperature=run_cfg.kd_temperature,
+            hold_prior_t=hold_prior_cat,
+            hold_legal_w=hold_legal_w,
+            hold_end_active_w=hold_end_w,
+            hold_end_pos_w=float(run_cfg.hold_end_pos_weight),
         )
 
     logits1, loss1, ce1 = forward_step_loss(
@@ -701,6 +857,7 @@ def compute_batch_losses(
         global_step=global_step,
         total_opt_steps=total_opt_steps,
         loss_tail_fn=loss_tail_fn,
+        hold_prior_t=hold_prior_t,
     )
     logits2_raw, loss2, ce2 = forward_step_loss(
         train_model,
@@ -722,6 +879,7 @@ def compute_batch_losses(
         global_step=global_step,
         total_opt_steps=total_opt_steps,
         loss_tail_fn=loss_tail_fn,
+        hold_prior_t=hold_prior_t2,
     )
     kl_term = rdrop_tail_fn(logits1, logits2_raw, kl_targets, cls_perm, rdrop_w)
     return 0.5 * (loss1 + loss2) + kl_term, 0.5 * (ce1 + ce2)

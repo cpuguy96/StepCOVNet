@@ -110,6 +110,19 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
             ``"reduce-overhead"``, ``"max-autotune"``,
             ``"max-autotune-no-cudagraphs"``, or ``None``) forwarded to
             ``runtime.compile_for_device`` on non-TPU backends.
+        train_ss_prob: Maximum scheduled-sampling replacement probability in
+            ``[0, 1]`` for Pass-1 predicted history tokens (``0.0`` disables).
+        train_ss_warmup_epochs: Linear warmup epochs over which scheduled
+            sampling ramps from ``0`` to ``train_ss_prob``.
+        stage1_dt_jitter_sec: Optional Gaussian Stage-1 onset timestamp jitter
+            std in seconds (clipped to ``+-3*sigma``, ``0.0`` disables).
+        hold_legal_loss_weight: Non-negative weight on 4-panel hold-state
+            legality loss against causal hold prior (``0.0`` disables).
+        hold_end_active_loss_weight: Non-negative weight on active-hold release
+            binary CE between ``release`` (3) and ``continue`` (0) masked to
+            active holds (``0.0`` disables).
+        hold_end_pos_weight: Positive class multiplier ``> 0`` applied to
+            hold-release targets in the active-hold release CE loss.
     """
 
     epoch: int = 64
@@ -154,6 +167,12 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
     tpu_compile_step_tail: bool = False
     compile_model: bool = False
     compile_mode: str | None = None
+    train_ss_prob: float = 0.0
+    train_ss_warmup_epochs: int = 4
+    stage1_dt_jitter_sec: float = 0.0
+    hold_legal_loss_weight: float = 0.0
+    hold_end_active_loss_weight: float = 0.0
+    hold_end_pos_weight: float = 1.0
 
     def __post_init__(self) -> None:
         self.lr_schedule = str(self.lr_schedule).strip().lower()
@@ -172,6 +191,7 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
                 ("early_stopping_patience", 0),
                 ("early_stopping_min_epochs", 0),
                 ("tpu_sync_every_steps", 1),
+                ("train_ss_warmup_epochs", 0),
             ),
         )
         coerce_and_check_bounds(
@@ -186,10 +206,19 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
                 ("mtp_loss_weight", 0.0),
                 ("polyloss_eps", 0.0),
                 ("logit_adjust_tau", 0.0),
+                ("stage1_dt_jitter_sec", 0.0),
+                ("hold_legal_loss_weight", 0.0),
+                ("hold_end_active_loss_weight", 0.0),
             ),
         )
         coerce_and_check_bounds(
-            self, float, _serde.require_gt, (("kd_temperature", 0.0),)
+            self,
+            float,
+            _serde.require_gt,
+            (
+                ("kd_temperature", 0.0),
+                ("hold_end_pos_weight", 0.0),
+            ),
         )
         coerce_and_check_bounds(
             self,
@@ -199,6 +228,14 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
                 ("label_smoothing", 0.0, 1.0),
                 ("ema_decay", 0.0, 1.0),
             ),
+        )
+        self.train_ss_prob = float(self.train_ss_prob)
+        _serde.require_in_range(
+            "train_ss_prob",
+            self.train_ss_prob,
+            0.0,
+            1.0,
+            inclusive_high=True,
         )
         self.note_kind_class_weights = tuple(
             float(weight) for weight in self.note_kind_class_weights
