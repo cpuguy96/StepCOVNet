@@ -378,8 +378,8 @@ def compile_placement_blocks(model: nn.Module) -> None:
     (ITGPT/ITGPT-v2), ``enc24_blocks`` & ``dec24_block`` (UNet variants),
     ``sub_frontend``, ``subbeat_skip``, :class:`Axial2DBlock` sub-beat axial
     compute (plus ``inter_beat_block`` when Conformer),
-    :class:`AdaLNZeroConformerBlock`, and ``audio_context`` extractors using
-    ``dynamic=None`` while skipping ``AdaLNZeroBiDeltaBlock`` /
+    :class:`AdaLNZeroConformerBlock`, :class:`AdaLNZeroBiGLABlock` (static-rank
+    chunked GLA, zero loops), and ``audio_context`` extractors using ``dynamic=None`` while skipping ``AdaLNZeroBiDeltaBlock`` /
     ``ChunkedGatedDeltaNet`` chunk loops. Preserves ``state_dict()`` keys for
     checkpointing and EMA.
 
@@ -431,7 +431,13 @@ def compile_placement_blocks(model: nn.Module) -> None:
                 inter_beat = getattr(block, "inter_beat_block", None)
                 if isinstance(inter_beat, arch_families.AdaLNZeroConformerBlock):
                     inter_beat.compile(dynamic=None)
-            elif isinstance(block, arch_families.AdaLNZeroConformerBlock):
+            elif isinstance(
+                block,
+                (
+                    arch_families.AdaLNZeroConformerBlock,
+                    arch_families.AdaLNZeroBiGLABlock,
+                ),
+            ):
                 block.compile(dynamic=None)
     if (
         getattr(model, "use_audio_context", False)

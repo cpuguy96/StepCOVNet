@@ -73,6 +73,8 @@ class CompiledStepCallables:
     forward_and_loss_fn: Any
     self_cond_step_fn: Any
     val_criterion_fn: Any
+    prefix_encode_fn: Any = None
+    forward_from_prefix_fn: Any = None
 
 
 def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
@@ -243,8 +245,28 @@ def build_step_callables(
     forward_aux_fn: Any,
     forward_hold_fn: Any,
     buffers: dict[str, Any],
+    compile_cuda_loss: bool = False,
 ) -> CompiledStepCallables:
-    """Build (and optionally TPU-compile) loss, R-Drop, and self-cond step callables."""
+    """Build (and optionally compile) loss, R-Drop, and self-cond step callables.
+
+    Args:
+        raw_model: Underlying placement model (source of the audio-prefix hooks).
+        criterion: Placement loss module.
+        flags: Resolved loss flags.
+        target_device: Training device.
+        eval_model: Model used for evaluation.
+        forward_logits_fn: Logits forward callable.
+        forward_aux_fn: Logits + aux forward callable.
+        forward_hold_fn: Optional hold-probability forward callable.
+        buffers: Criterion buffer snapshot.
+        compile_cuda_loss: Compile ``_loss_from_outputs`` with ``dynamic=None`` on
+            CUDA (12-term aux loss tail; math-identical, removes eager launch gap).
+
+    Returns:
+        Step callables, including audio-prefix reuse hooks on non-TPU models that
+        expose ``encode_audio_prefix`` / ``forward_from_audio_prefix`` and
+        self-conditioning (``draft_proj``).
+    """
     grid_w_3d_buf = buffers["grid_w_3d_buf"]
     pos_w_3d_buf = buffers["pos_w_3d_buf"]
     dice_mask_3d_buf = buffers["dice_mask_3d_buf"]
@@ -562,6 +584,19 @@ def build_step_callables(
     forward_and_loss_fn: Any = None
     self_cond_step_fn: Any = _build_self_cond_step
     val_criterion_fn: Any = criterion
+    prefix_encode_fn: Any = None
+    forward_from_prefix_fn: Any = None
+    if (
+        target_device.type != "tpu"
+        and flags.self_cond_prob > 0.0
+        and getattr(raw_model, "draft_proj", None) is not None
+        and callable(getattr(raw_model, "encode_audio_prefix", None))
+        and callable(getattr(raw_model, "forward_from_audio_prefix", None))
+    ):
+        prefix_encode_fn = raw_model.encode_audio_prefix
+        forward_from_prefix_fn = raw_model.forward_from_audio_prefix
+    if target_device.type == "cuda" and compile_cuda_loss:
+        loss_from_outputs_fn = torch.compile(_loss_from_outputs, dynamic=None)
     if target_device.type == "tpu":
         compile_tpu = common.resolve_facade_hook(
             "compile_tpu_callable",
@@ -587,6 +622,8 @@ def build_step_callables(
         forward_and_loss_fn=forward_and_loss_fn,
         self_cond_step_fn=self_cond_step_fn,
         val_criterion_fn=val_criterion_fn,
+        prefix_encode_fn=prefix_encode_fn,
+        forward_from_prefix_fn=forward_from_prefix_fn,
     )
 
 

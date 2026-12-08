@@ -25,13 +25,38 @@ class TrainEpochCounters:
     gpu_s: float = 0.0
 
 
+def _encode_shared_prefix(
+    callables: loss_step.CompiledStepCallables,
+    step_inputs: dict[str, torch.Tensor],
+) -> dict[str, torch.Tensor | None] | None:
+    """Encode the audio prefix once (with grad) for a self-cond draft + main pass.
+
+    The ``no_grad`` draft pass and the grad-enabled main pass share the same
+    chart-invariant prefix (``sub_frontend``, ``pool24``, ``audio_context``,
+    ``transient_stem``, ``acoustic_novelty``) instead of encoding it twice.
+    Returns ``None`` when the model/device does not expose the prefix hooks.
+    """
+    if callables.prefix_encode_fn is None or callables.forward_from_prefix_fn is None:
+        return None
+    return callables.prefix_encode_fn(step_inputs)
+
+
 def _run_model_forward(
     callables: loss_step.CompiledStepCallables,
     use_aux_forward: bool,
     step_inputs: dict[str, torch.Tensor],
     *,
     step_draft: torch.Tensor | None = None,
+    prefix: dict[str, torch.Tensor | None] | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor] | None]:
+    if prefix is not None:
+        logits, aux = callables.forward_from_prefix_fn(
+            prefix,
+            bpm=step_inputs["bpm"],
+            difficulty=step_inputs["difficulty"],
+            draft_probs=step_draft,
+        )
+        return logits, (aux if use_aux_forward else None)
     if use_aux_forward:
         return (
             callables.forward_aux_fn(step_inputs, draft_probs=step_draft)
@@ -85,10 +110,16 @@ def compute_batch_loss(
             draft_probs_pair: torch.Tensor | None = None
             beat_lw1: torch.Tensor | None = None
             beat_lw2: torch.Tensor | None = None
+            pair_prefix = (
+                _encode_shared_prefix(callables, inputs_pair) if use_self_cond else None
+            )
             if use_self_cond:
                 with torch.no_grad():
                     draft_logits_p, _ = _run_model_forward(
-                        callables, flags.use_aux_forward, inputs_pair
+                        callables,
+                        flags.use_aux_forward,
+                        inputs_pair,
+                        prefix=pair_prefix,
                     )
                 draft_probs_pair, remasked_pair = draft_fn(
                     draft_logits_p,
@@ -114,6 +145,7 @@ def compute_batch_loss(
                 flags.use_aux_forward,
                 inputs_pair,
                 step_draft=draft_probs_pair,
+                prefix=pair_prefix,
             )
             logits1, logits2 = logits_pair.chunk(2, dim=0)
             if is_tpu:
@@ -131,6 +163,12 @@ def compute_batch_loss(
                 aux2_d: dict[str, torch.Tensor] | None = aux2_map
             else:
                 aux1_d = aux2_d = None
+            if not is_tpu:
+                for dyn_t in (logits1, logits2, beat_lw1, beat_lw2):
+                    runtime.mark_dynamic_dims(dyn_t, (0, 1))
+                for aux_map_d in (aux1_d, aux2_d):
+                    for aux_val in (aux_map_d or {}).values():
+                        runtime.mark_dynamic_dims(aux_val, (0, 1))
             loss1 = callables.loss_from_outputs_fn(
                 logits1,
                 aux1_d,
@@ -168,10 +206,13 @@ def compute_batch_loss(
 
         draft_probs_step: torch.Tensor | None = None
         beat_lw_step: torch.Tensor | None = None
+        step_prefix = (
+            _encode_shared_prefix(callables, inputs) if use_self_cond else None
+        )
         if use_self_cond:
             with torch.no_grad():
                 draft_logits_s, _ = _run_model_forward(
-                    callables, flags.use_aux_forward, inputs
+                    callables, flags.use_aux_forward, inputs, prefix=step_prefix
                 )
             draft_probs_step, beat_lw_step = callables.self_cond_step_fn(
                 draft_logits_s, inputs
@@ -207,7 +248,13 @@ def compute_batch_loss(
             flags.use_aux_forward,
             inputs,
             step_draft=draft_probs_step,
+            prefix=step_prefix,
         )
+        if not is_tpu:
+            runtime.mark_dynamic_dims(logits1, (0, 1))
+            for aux_val in (aux1 or {}).values():
+                runtime.mark_dynamic_dims(aux_val, (0, 1))
+            runtime.mark_dynamic_dims(beat_lw_step, (0, 1))
         return callables.loss_from_outputs_fn(
             logits1,
             aux1,
@@ -348,6 +395,9 @@ def run_train_epoch(
                 runtime.mark_dynamic_dims(slots, (0, 1))
                 runtime.mark_dynamic_dims(mask, (0, 1))
                 runtime.mark_dynamic_dims(hold_slots, (0, 1))
+                runtime.mark_dynamic_dims(teacher_probs, (0, 1))
+                runtime.mark_dynamic_dims(teacher_mask, (0, 1))
+                runtime.mark_dynamic_dims(subslot_offsets, (0, 1))
 
             loss = compute_batch_loss(
                 inputs=inputs,

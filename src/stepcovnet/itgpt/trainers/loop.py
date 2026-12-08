@@ -414,6 +414,7 @@ def train_placement(
         forward_aux_fn=forward_aux_fn,
         forward_hold_fn=forward_hold_fn,
         buffers=buffers,
+        compile_cuda_loss=bool(jit_enabled and not is_tpu),
     )
     forward_and_loss_holder: list[Any] = [callables.forward_and_loss_fn]
     save_ckpt_fn = common.resolve_facade_hook(
