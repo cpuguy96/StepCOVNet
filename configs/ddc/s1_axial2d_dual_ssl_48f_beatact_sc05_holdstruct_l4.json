@@ -93,7 +93,7 @@
     "ema_momentum": 0.992,
     "seed": 2029,
     "mixed_precision": true,
-    "jit_compile": false,
+    "jit_compile": true,
     "eval_slot_f1_every": 2,
     "early_stopping_patience": 8,
     "backup_every_epochs": 2,
@@ -104,12 +104,12 @@
     "hold_event_lr_mult": 3.0,
     "dice_loss_weight": 0.06,
     "dice_slot_scope": "fine_subdiv",
-    "bce_pos_weight": 1.14,
-    "subdiv_quarter_pos_weight": 0.75,
-    "subdiv_16th_off_pos_weight": 1.7,
+    "bce_pos_weight": 1.0,
+    "subdiv_quarter_pos_weight": 0.85,
+    "subdiv_16th_off_pos_weight": 1.25,
     "subdiv_24th_pos_weight": 2.15,
     "subdiv_32nd_pos_weight": 2.0,
-    "asl_gamma_neg": 2.0,
+    "asl_gamma_neg": 0.0,
     "asl_clip": 0.05,
     "subslot_offset_loss_weight": 0.5,
     "rdrop_kl_weight": 0.0,
@@ -124,6 +124,8 @@
     "chart_density_loss_weight": 0.2,
     "beat_count_loss_weight": 0.15,
     "soft_ece_loss_weight": 0.2,
+    "soft_ece_min_prob": 0.15,
+    "soft_ece_max_prob": 0.85,
     "positive_only_smoothing": true,
     "label_smoothing": 0.02,
     "silence_negative_prob": 0.02,
@@ -138,6 +140,7 @@
     "hold_end_slot_pos_weight": 2.5,
     "inside_hold_fp_neg_weight": 2.0,
     "hold_event_jump_neg_weight": 4.0,
-    "hold_event_end_loss_mult": 1.5
+    "hold_event_end_loss_mult": 1.5,
+    "hold_event_end_active_loss_weight": 0.5
   }
 }
