@@ -1,0 +1,532 @@
+"""Vectorized batch logit scoring, rate control, and playability penalties."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+
+import numpy as np
+
+from stepcovnet.selection import constants, datasets, hold_state
+from stepcovnet.selection.evaluation import sampling, sampling_batch_state
+
+_SINGLE_TAP_IDX: np.ndarray = np.flatnonzero(constants.IS_SINGLE_TAP_CLASS)
+_SINGLE_TAP_MASK: np.ndarray = constants.IS_SINGLE_TAP_CLASS
+_HOLD_START_MASK: np.ndarray = constants.IS_HOLD_START_CLASS
+_HOLD_START_IDX: np.ndarray = np.flatnonzero(constants.IS_HOLD_START_CLASS)
+_HOLD_END_MASK: np.ndarray = constants.IS_HOLD_END_CLASS
+_HOLD_END_IDX: np.ndarray = np.flatnonzero(constants.IS_HOLD_END_CLASS)
+_JUMP_MASK: np.ndarray = constants.IS_JUMP_CLASS
+_SINGLE_HOLD_START_IDX: np.ndarray = np.flatnonzero(
+    constants.IS_HOLD_START_CLASS
+    & ~constants.IS_JUMP_CLASS
+    & ~constants.IS_HOLD_END_CLASS
+)
+_NON_JUMP_HOLD_START_MASK: np.ndarray = (
+    constants.IS_HOLD_START_CLASS & ~constants.IS_JUMP_CLASS
+)
+_PURE_JUMP_IDX: np.ndarray = np.flatnonzero(
+    constants.IS_JUMP_CLASS & ~constants.IS_HOLD_START_CLASS
+)
+_IS_HOLD_END_AND_START_MASK: np.ndarray = (
+    constants.IS_HOLD_END_CLASS & constants.IS_HOLD_START_CLASS
+)
+_NOT_RELEASE_MASKS: np.ndarray = (constants.ARROW_TO_DIGITS != 3).T.astype(np.float32)
+
+
+def apply_rep_penalty_row_inplace(
+    logits_row: np.ndarray,
+    history: Sequence[int],
+    *,
+    base: float,
+    window: int = 20,
+    min_ngram: int = 4,
+    max_ngram: int = 8,
+) -> None:
+    """Apply ITGPT n-gram repetition penalty in-place via a single 3-suffix scan."""
+    n_hist = len(history)
+    if base <= 1.0 or n_hist < min_ngram:
+        return
+    recent = history[-int(window) :]
+    n_rec = len(recent)
+    if n_rec < 4 or min_ngram != 4:
+        pen = sampling.apply_itgpt_repetition_penalty(
+            logits_row,
+            list(history),
+            base=base,
+            window=window,
+            min_ngram=min_ngram,
+            max_ngram=max_ngram,
+        )
+        np.copyto(logits_row, pen)
+        return
+
+    t3, t2, t1 = recent[-3], recent[-2], recent[-1]
+    cap_len = min(int(max_ngram), n_rec)
+    max_scale: dict[int, float] = {}
+    for j in range(n_rec - 3):
+        if recent[j] == t3 and recent[j + 1] == t2 and recent[j + 2] == t1:
+            offending = recent[j + 3]
+            max_len = 4
+            k = 1
+            while 4 + k <= cap_len and j - k >= 0 and recent[j - k] == recent[-3 - k]:
+                max_len = 4 + k
+                k += 1
+            scale = float(base ** (max_len - 3))
+            if scale > max_scale.get(offending, 1.0):
+                max_scale[offending] = scale
+
+    if not max_scale:
+        return
+    n_cls = int(logits_row.shape[0])
+    for token_id, scale in max_scale.items():
+        if 0 <= token_id < n_cls:
+            val = float(logits_row[token_id])
+            delta = val - val / scale if val > 0.0 else abs(val * scale - val)
+            logits_row[token_id] = val - max(delta, math.log(scale))
+
+
+def _compute_raw_probs_batched(
+    logits: np.ndarray,
+    *,
+    valid_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(probs_f64, row_has_valid)`` over ``logits > -1e8`` (and ``valid_mask``)."""
+    finite = logits > -1e8
+    if valid_mask is not None:
+        finite = finite & valid_mask
+    has_any = np.any(finite, axis=-1)
+    safe_l = np.where(finite, logits.astype(np.float64), -np.inf)
+    row_max = np.where(has_any, np.max(np.where(finite, safe_l, -np.inf), axis=-1), 0.0)
+    probs = np.exp(np.where(finite, safe_l - row_max[:, None], -np.inf))
+    probs[~finite] = 0.0
+    totals = np.sum(probs, axis=-1)
+    ok = has_any & np.isfinite(totals) & (totals > 0.0)
+    probs /= np.where(ok, totals, 1.0)[:, None]
+    return probs, ok
+
+
+def _deadband_delta_scalar(
+    rate: float, lo: float, hi: float, gain: float, min_bias: float, max_bias: float
+) -> float:
+    if lo > 0.0 and rate < lo:
+        d = (lo - rate) * gain
+        return 0.0 if d < 0.0 else (max_bias if d > max_bias else d)
+    if rate > hi:
+        d = (hi - rate) * gain
+        return min_bias if d < min_bias else (0.0 if d > 0.0 else d)
+    return 0.0
+
+
+def _apply_rate_controllers_batched(
+    logits_v: np.ndarray,
+    *,
+    row_indices: np.ndarray,
+    ref_charts: Sequence[datasets.SelectionChart],
+    t: int,
+    rate_ctrls: Sequence[sampling.NoteKindRateController | None],
+    holding_mat: np.ndarray,
+    foot_states: Sequence[hold_state.FootStanceState],
+    legal_np: np.ndarray,
+    crossed_full_np: np.ndarray,
+    hold_bits: np.ndarray,
+    enforce_validity: bool,
+) -> None:
+    """Apply ``NoteKindRateController`` adjustments in-place across ``logits_v``."""
+    b_s = int(row_indices.shape[0])
+    h_deltas = np.zeros((b_s,), dtype=np.float64)
+    j_deltas = np.zeros((b_s,), dtype=np.float64)
+    c_deltas = np.zeros((b_s,), dtype=np.float64)
+    rc_rows: list[tuple[int, int, sampling.NoteKindRateController]] = []
+    need_prob_rows: list[int] = []
+    overheld_rows: list[tuple[int, np.ndarray, sampling.NoteKindRateController]] = []
+
+    for i in range(b_s):
+        b = int(row_indices[i])
+        rc = rate_ctrls[b]
+        if rc is None:
+            continue
+        rc_rows.append((i, b, rc))
+        ch = ref_charts[b]
+        if rc.apply_note_kind:
+            denom = float(rc.steps) + rc.prior_steps
+            h_rate = (float(rc.n_holds) + rc.prior_steps * rc.hold_min * 0.5) / denom
+            j_rate = (float(rc.n_jumps) + rc.prior_steps * rc.jump_min * 0.5) / denom
+            hd = _deadband_delta_scalar(
+                h_rate, rc.hold_min, rc.hold_max, rc.gain, rc.min_bias, rc.max_bias
+            )
+            jd = _deadband_delta_scalar(
+                j_rate, rc.jump_min, rc.jump_max, rc.gain, rc.min_bias, rc.max_bias
+            )
+            if hd > 0.0 and (
+                int(hold_bits[b]) != 0
+                or float(ch.delta_beat_next[t]) < rc.min_hold_gap_beats
+            ):
+                hd = 0.0
+            if hd > 0.0 and rc.s1_hold_rc_gate > 0.0:
+                hp = sampling.get_s1_hold_prob_at_step(ch.s1_hold_start_probs, t)
+                if hp is not None and (
+                    not math.isfinite(hp) or hp < rc.s1_hold_rc_gate
+                ):
+                    hd = 0.0
+            h_deltas[i], j_deltas[i] = hd, jd
+            if hd > 0.0 or jd > 0.0:
+                need_prob_rows.append(i)
+            h_row = holding_mat[b]
+            if int(hold_bits[b]) != 0 and any(
+                h_row[p] > 0.5 and int(rc.taps_while_held[p]) >= rc.max_taps_while_held
+                for p in range(constants.N_PANELS)
+            ):
+                overheld_rows.append((i, h_row, rc))
+
+        if rc.crossover_deadband > 0.0 and rc.crossover_min > 0.0:
+            cd_denom = float(rc.n_single_steps) + rc.prior_steps
+            if cd_denom > 0.0:
+                c_rate = (
+                    float(rc.n_crossovers) + rc.prior_steps * rc.crossover_min * 0.5
+                ) / cd_denom
+                if c_rate < rc.crossover_min:
+                    cd = (rc.crossover_min - c_rate) * rc.gain
+                    c_deltas[i] = min(max(cd, 0.0), rc.crossover_deadband)
+
+    if need_prob_rows:
+        p_idx = np.asarray(need_prob_rows, dtype=np.int64)
+        raw_p, ok_p = _compute_raw_probs_batched(logits_v[p_idx])
+        hs_probs = np.sum(raw_p[:, _HOLD_START_MASK], axis=-1)
+        jmp_probs = np.sum(raw_p[:, _JUMP_MASK], axis=-1)
+        for k, row_i in enumerate(need_prob_rows):
+            if not ok_p[k]:
+                continue
+            rc = rate_ctrls[int(row_indices[row_i])]
+            assert rc is not None
+            if h_deltas[row_i] > 0.0 and float(hs_probs[k]) < rc.min_raw_hold_prob:
+                h_deltas[row_i] = 0.0
+            if j_deltas[row_i] > 0.0 and float(jmp_probs[k]) < rc.min_raw_jump_prob:
+                j_deltas[row_i] = 0.0
+
+    pos_h = np.flatnonzero(h_deltas > 0.0)
+    if pos_h.size > 0:
+        logits_v[pos_h[:, None], _SINGLE_HOLD_START_IDX] += h_deltas[
+            pos_h, None
+        ].astype(np.float32)
+    neg_h = np.flatnonzero(h_deltas < 0.0)
+    if neg_h.size > 0:
+        logits_v[neg_h[:, None], _HOLD_START_IDX] += h_deltas[neg_h, None].astype(
+            np.float32
+        )
+    nz_j = np.flatnonzero(j_deltas != 0.0)
+    if nz_j.size > 0:
+        logits_v[nz_j[:, None], _PURE_JUMP_IDX] += j_deltas[nz_j, None].astype(
+            np.float32
+        )
+    for row_i, h_row, rc in overheld_rows:
+        for p in range(constants.N_PANELS):
+            if h_row[p] > 0.5 and int(rc.taps_while_held[p]) >= rc.max_taps_while_held:
+                pen = (
+                    20.0 if int(rc.taps_while_held[p]) > rc.max_taps_while_held else 4.0
+                )
+                logits_v[row_i] -= np.float32(pen) * _NOT_RELEASE_MASKS[p]
+
+    if bool(np.any(c_deltas > 0.0)):
+        for i, b, rc in rc_rows:
+            cd = float(c_deltas[i])
+            if cd <= 0.0:
+                continue
+            ch = ref_charts[b]
+            logits_v[i] = sampling.apply_crossover_penalty(
+                logits_v[i],
+                foot_states[b],
+                penalty=-cd,
+                step_beat=float(ch.beats[t]),
+                step_time_sec=float(ch.times_sec[t]),
+                legal_mask=legal_np[b] if enforce_validity else None,
+                precomputed_crossed_mask=(
+                    crossed_full_np[b] if rc.crossover_deadband > 0.0 else None
+                ),
+                min_raw_prob=rc.crossover_min_raw_prob,
+            )
+
+
+def _apply_s1_hold_prior_guarded_rows(
+    logits_v: np.ndarray,
+    *,
+    guarded_rows: list[tuple[int, float, str]],
+    eff_legal: np.ndarray,
+    enforce_validity: bool,
+) -> None:
+    """Apply guarded Stage-1 hold-start prior for rows using non-``none`` jump guard."""
+    g_idx = np.asarray([r[0] for r in guarded_rows], dtype=np.int64)
+    v_mask = eff_legal[g_idx] if enforce_validity else None
+    probs, ok = _compute_raw_probs_batched(logits_v[g_idx], valid_mask=v_mask)
+    for k, (row_i, delta_f, guard) in enumerate(guarded_rows):
+        if not ok[k]:
+            continue
+        p = probs[k]
+        if guard == "scale_non_jump":
+            eff_delta = delta_f * min(max(1.0 - float(p[_JUMP_MASK].sum()), 0.0), 1.0)
+            if eff_delta != 0.0:
+                logits_v[row_i, _HOLD_START_MASK] += eff_delta
+        elif guard == "gate_jump":
+            if float(p[_JUMP_MASK].sum()) <= float(p[_HOLD_START_MASK].sum()):
+                logits_v[row_i, _HOLD_START_MASK] += delta_f
+        else:
+            p_non_jump = float(p[~_JUMP_MASK].sum())
+            p_hold = float(p[_NON_JUMP_HOLD_START_MASK].sum())
+            if p_hold > 0.0 and p_non_jump > 0.0:
+                frac = min(max(p_hold / p_non_jump, 0.0), 1.0)
+                jump_shift = (
+                    delta_f + math.log(frac)
+                    if delta_f > 500.0
+                    else math.log1p(math.expm1(delta_f) * frac)
+                )
+                logits_v[row_i, _NON_JUMP_HOLD_START_MASK] += delta_f
+                if jump_shift != 0.0:
+                    logits_v[row_i, _JUMP_MASK] += jump_shift
+
+
+def score_step_logits_batched(
+    raw_logits: np.ndarray,
+    *,
+    row_indices: np.ndarray,
+    ref_charts: Sequence[datasets.SelectionChart],
+    t: int,
+    rate_ctrls: Sequence[sampling.NoteKindRateController | None],
+    generated_lists: Sequence[list[int]],
+    holding_mat: np.ndarray,
+    is_last_arr: np.ndarray,
+    foot_states: Sequence[hold_state.FootStanceState],
+    legal_np: np.ndarray,
+    crossed_full_np: np.ndarray | None,
+    hold_start_bias: np.ndarray,
+    enforce_validity: bool,
+    repetition_penalty_base: np.ndarray,
+    hold_chain_penalty: np.ndarray,
+    crossover_penalty: np.ndarray,
+    doublestep_penalty: np.ndarray,
+    s1_hold_prior_alpha: np.ndarray,
+    s1_hold_prior_center: np.ndarray,
+    s1_hold_prior_jump_guard: Sequence[str],
+    s1_hold_end_alpha: np.ndarray,
+    s1_hold_end_center: np.ndarray,
+    tracker: sampling_batch_state.BatchStepTracker,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+) -> np.ndarray:
+    """Vectorize rate-control and ``score_step_logits`` across active batch rows."""
+    b_s = int(row_indices.shape[0])
+    logits_v = raw_logits[row_indices].copy()
+    if b_s == 0:
+        return logits_v
+
+    rows_list = row_indices.tolist()
+    for b in rows_list:
+        tracker.sync_row_if_needed(
+            b, generated_lists[b], holding_mat[b], ref_charts[b].beats
+        )
+
+    if any(rate_ctrls[b] is not None for b in rows_list):
+        _apply_rate_controllers_batched(
+            logits_v,
+            row_indices=row_indices,
+            ref_charts=ref_charts,
+            t=t,
+            rate_ctrls=rate_ctrls,
+            holding_mat=holding_mat,
+            foot_states=foot_states,
+            legal_np=legal_np,
+            crossed_full_np=(
+                crossed_full_np
+                if crossed_full_np is not None
+                else np.zeros_like(logits_v)
+            ),
+            hold_bits=tracker.hold_bits,
+            enforce_validity=enforce_validity,
+        )
+
+    for i, b in enumerate(rows_list):
+        rep_b = float(repetition_penalty_base[i])
+        if rep_b > 1.0 and len(generated_lists[b]) >= 4:
+            apply_rep_penalty_row_inplace(logits_v[i], generated_lists[b], base=rep_b)
+
+    need_xover_legal = bool(np.any(crossover_penalty < 0.0))
+    if enforce_validity or not need_xover_legal:
+        eff_legal = legal_np[row_indices]
+    else:
+        eff_legal = sampling_batch_state.VALID_ACTION_MASK_LUT[
+            tracker.hold_bits[row_indices], is_last_arr[row_indices].astype(np.int64), 0
+        ]
+
+    s1_he_bias = np.zeros((b_s,), dtype=np.float64)
+    has_prior_alpha = bool(np.any(s1_hold_prior_alpha != 0.0))
+    has_he_alpha = bool(np.any(s1_hold_end_alpha != 0.0))
+    guarded_rows: list[tuple[int, float, str]] = []
+    plain_hold_bias = hold_start_bias.copy()
+
+    for i, b in enumerate(rows_list):
+        ch = ref_charts[b]
+        if has_prior_alpha and s1_hold_prior_alpha[i] != 0.0:
+            pb = sampling.compute_s1_hold_prior_bias(
+                ch.s1_hold_start_probs,
+                t,
+                alpha=float(s1_hold_prior_alpha[i]),
+                center=float(s1_hold_prior_center[i]),
+            )
+            guard = sampling.validate_s1_hold_prior_jump_guard(
+                s1_hold_prior_jump_guard[i]
+            )
+            if guard == "none" or pb < 0.0:
+                plain_hold_bias[i] += pb
+            elif pb != 0.0 and math.isfinite(pb):
+                guarded_rows.append((i, pb, guard))
+        if (
+            has_he_alpha
+            and s1_hold_end_alpha[i] != 0.0
+            and int(tracker.hold_bits[b]) != 0
+        ):
+            hb = sampling.compute_s1_hold_end_bias(
+                getattr(ch, "s1_hold_end_probs", None),
+                t,
+                holding=holding_mat[b],
+                alpha=float(s1_hold_end_alpha[i]),
+                center=float(s1_hold_end_center[i]),
+            )
+            if (
+                hb != 0.0
+                and math.isfinite(hb)
+                and bool(np.any(eff_legal[i, _HOLD_END_MASK]))
+            ):
+                s1_he_bias[i] = hb
+
+    nz_hb = np.flatnonzero(plain_hold_bias != 0.0)
+    if nz_hb.size == b_s:
+        logits_v[:, _HOLD_START_IDX] += plain_hold_bias[:, None].astype(np.float32)
+    elif nz_hb.size > 0:
+        logits_v[nz_hb[:, None], _HOLD_START_IDX] += plain_hold_bias[
+            nz_hb, None
+        ].astype(np.float32)
+    if guarded_rows:
+        _apply_s1_hold_prior_guarded_rows(
+            logits_v,
+            guarded_rows=guarded_rows,
+            eff_legal=eff_legal,
+            enforce_validity=enforce_validity,
+        )
+    nz_he = np.flatnonzero(s1_he_bias != 0.0)
+    if nz_he.size > 0:
+        logits_v[nz_he[:, None], _HOLD_END_IDX] += s1_he_bias[nz_he, None].astype(
+            np.float32
+        )
+
+    for i, b in enumerate(rows_list):
+        hc_pen = float(hold_chain_penalty[i])
+        if hc_pen > 0.0 and t > 0 and generated_lists[b]:
+            beats_b = ref_charts[b].beats
+            if t < int(beats_b.shape[0]):
+                if len(generated_lists[b]) == t:
+                    has_act, n_sr = tracker.short_hold_chain_counts(
+                        b, t_idx=t, cur_beat=float(beats_b[t])
+                    )
+                    if has_act:
+                        logits_v[i, _IS_HOLD_END_AND_START_MASK] -= np.float32(
+                            hc_pen * float(1 + n_sr)
+                        )
+                    if n_sr >= 2:
+                        logits_v[i, _HOLD_START_MASK] -= np.float32(
+                            hc_pen * float(n_sr - 1)
+                        )
+                else:
+                    logits_v[i] = sampling.apply_short_hold_chain_guard(
+                        logits_v[i],
+                        generated_lists[b],
+                        beats_b,
+                        t,
+                        holding_mat[b],
+                        penalty=hc_pen,
+                    )
+        if streak_penalty > 0.0 and int(tracker.streak_len[b]) >= 5:
+            sp_i, sl_i = int(tracker.streak_panel[b]), int(tracker.streak_len[b])
+            step_pen = (
+                sampling._STREAK_HARD_PENALTY
+                if sl_i >= sampling.DEFAULT_STREAK_HARD_CAP
+                else float(streak_penalty)
+                * float(sl_i - sampling.DEFAULT_STREAK_SOFT_START + 1)
+            )
+            logits_v[i, sampling_batch_state.PANEL_SINGLE_STEP_MASKS[sp_i]] -= step_pen
+
+    ds_masks: dict[int, np.ndarray] = {}
+    if bool(np.any(doublestep_penalty > 0.0)) or need_xover_legal:
+        for i, b in enumerate(rows_list):
+            if int(tracker.hold_bits[b]) != 0 and (
+                doublestep_penalty[i] > 0.0 or crossover_penalty[i] < 0.0
+            ):
+                dm = sampling._doublestep_single_press_mask(foot_states[b])
+                if dm is not None:
+                    ds_masks[i] = dm
+
+    if bool(np.any(crossover_penalty != 0.0)):
+        if crossed_full_np is not None:
+            cr_sub = crossed_full_np[row_indices]
+            pos_x = crossover_penalty > 0.0
+            if bool(np.any(pos_x)):
+                p_idx = np.flatnonzero(pos_x)
+                cr_mask = cr_sub[p_idx] > 0.0
+                if bool(np.any(cr_mask)):
+                    logits_v[p_idx] -= (
+                        cr_mask * crossover_penalty[p_idx, None]
+                    ).astype(np.float32)
+
+            neg_x = crossover_penalty < 0.0
+            if bool(np.any(neg_x)):
+                n_idx = np.flatnonzero(neg_x)
+                eff_n = eff_legal[n_idx] & (logits_v[n_idx] > -1e8)
+                pot = np.any(
+                    eff_n[:, _SINGLE_TAP_IDX]
+                    & (cr_sub[n_idx][:, _SINGLE_TAP_IDX] > 0.0),
+                    axis=-1,
+                )
+                if bool(np.any(pot)):
+                    cand_rows = n_idx[pot]
+                    raw_p, ok_p = _compute_raw_probs_batched(
+                        logits_v[cand_rows], valid_mask=eff_n[pot]
+                    )
+                    for k, row_i in enumerate(cand_rows.tolist()):
+                        if not ok_p[k]:
+                            continue
+                        cm = (
+                            _SINGLE_TAP_MASK
+                            & eff_n[pot][k]
+                            & (raw_p[k] >= sampling.DEFAULT_CROSSOVER_MIN_RAW_PROB)
+                            & (cr_sub[row_i] > 0.0)
+                        )
+                        dm = ds_masks.get(row_i)
+                        if dm is not None:
+                            cm &= ~dm
+                        if bool(np.any(cm)):
+                            logits_v[row_i, cm] += float(-crossover_penalty[row_i])
+        else:
+            for i, b in enumerate(rows_list):
+                xp = float(crossover_penalty[i])
+                if xp != 0.0:
+                    ch = ref_charts[b]
+                    logits_v[i] = sampling.apply_crossover_penalty(
+                        logits_v[i],
+                        foot_states[b],
+                        penalty=xp,
+                        step_beat=float(ch.beats[t]),
+                        step_time_sec=float(ch.times_sec[t]),
+                        legal_mask=eff_legal[i] if xp < 0.0 else None,
+                    )
+
+    for row_i, dm in ds_masks.items():
+        dp = float(doublestep_penalty[row_i])
+        if dp > 0.0:
+            logits_v[row_i, dm] -= dp
+
+    if enforce_validity:
+        logits_v = np.where(legal_np[row_indices], logits_v, np.float32(-1e9))
+    return logits_v
+
+
+__all__ = [
+    "apply_rep_penalty_row_inplace",
+    "score_step_logits_batched",
+]
