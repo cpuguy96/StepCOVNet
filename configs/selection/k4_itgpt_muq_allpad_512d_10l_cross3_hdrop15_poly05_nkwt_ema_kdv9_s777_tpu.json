@@ -54,7 +54,7 @@
     "use_foot_stance_input": true,
     "use_sustain_to_next_input": true,
     "use_future_rhythm_lookahead": true,
-    "batch_size": 24,
+    "batch_size": 16,
     "lazy_audio_cache_size": 420,
     "audio_cache_dtype": "float16"
   },
