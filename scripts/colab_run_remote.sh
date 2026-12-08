@@ -411,14 +411,43 @@ PYEOF
 
   ARCHIVE_SPECS="$(python3 - "$DATASETS" "$DRIVE_JSON" <<'PYEOF'
 import json, sys
-wanted = [x.strip() for x in sys.argv[1].split(",") if x.strip()]
+raw_wanted = [x.strip() for x in sys.argv[1].split(",") if x.strip()]
 items = {it["Name"]: it for it in json.loads(sys.argv[2])}
-out = []
-for name in wanted:
+for name in raw_wanted:
     fname = f"{name}.tar"
     if fname not in items:
         raise SystemExit(f"ERROR: archive '{fname}' not found in Drive data_archives/. Available: {sorted(items)}")
-    it = items[fname]
+deduped = list(dict.fromkeys(raw_wanted))
+bases_with_meta = {
+    name
+    for name in deduped
+    if not name.endswith("__meta") and f"{name}__meta.tar" in items
+}
+wanted: list[str] = []
+seen: set[str] = set()
+for name in deduped:
+    if name.endswith("__meta") and name[:-6] in bases_with_meta and name[:-6] not in seen:
+        print(
+            f"[colab-remote] Reordering '{name}' after '{name[:-6]}' so canonical metadata is never overwritten",
+            file=sys.stderr,
+        )
+        continue
+    if name not in seen:
+        seen.add(name)
+        wanted.append(name)
+    if name in bases_with_meta:
+        meta_name = f"{name}__meta"
+        if meta_name not in deduped:
+            print(
+                f"[colab-remote] Auto-appending '{meta_name}' after '{name}' so canonical metadata is never overwritten",
+                file=sys.stderr,
+            )
+        if meta_name not in seen:
+            seen.add(meta_name)
+            wanted.append(meta_name)
+out = []
+for name in wanted:
+    it = items[f"{name}.tar"]
     out.append({
         "name": name,
         "id": it["ID"],
@@ -679,20 +708,52 @@ if specs:
         mtime = str(item.get("mtime", ""))
         return f"{fid}:{size}:{mtime}" if mtime else f"{fid}:{size}"
 
-    pending = []
-    for item in specs:
-        name = str(item["name"])
-        marker = data_dir / f".unpacked_{name}"
-        sig = _archive_sig(item)
-        if marker.is_file() and marker.read_text(encoding="utf-8").strip() == sig:
-            print(f"[remote] Archive '{name}' already unpacked on local SSD.", flush=True)
-        else:
-            if marker.is_file():
-                print(
-                    f"[remote] Archive '{name}' updated on Drive; re-unpacking...",
-                    flush=True,
-                )
-            pending.append(item)
+    def _plan_pending_archives(
+        items: list[dict[str, object]], target_dir: pathlib.Path
+    ) -> list[dict[str, object]]:
+        stale_or_missing: set[str] = set()
+        for it in items:
+            nm = str(it["name"])
+            mrk = target_dir / f".unpacked_{nm}"
+            if not (mrk.is_file() and mrk.read_text(encoding="utf-8").strip() == _archive_sig(it)):
+                stale_or_missing.add(nm)
+        planned: list[dict[str, object]] = []
+        for it in items:
+            nm = str(it["name"])
+            mrk = target_dir / f".unpacked_{nm}"
+            base = nm[:-6] if nm.endswith("__meta") else ""
+            force_meta = bool(base and base in stale_or_missing)
+            if not force_meta and nm not in stale_or_missing:
+                print(f"[remote] Archive '{nm}' already unpacked on local SSD.", flush=True)
+            else:
+                if force_meta and nm not in stale_or_missing:
+                    print(
+                        f"[remote] Base archive '{base}' is (re-)unpacking; forcing re-unpack of '{nm}'...",
+                        flush=True,
+                    )
+                elif mrk.is_file():
+                    print(
+                        f"[remote] Archive '{nm}' updated on Drive; re-unpacking...",
+                        flush=True,
+                    )
+                planned.append(it)
+        planned_names = {str(it["name"]) for it in planned}
+        meta_by_base = {
+            str(it["name"])[:-6]: it
+            for it in planned
+            if str(it["name"]).endswith("__meta") and str(it["name"])[:-6] in planned_names
+        }
+        ordered: list[dict[str, object]] = []
+        for it in planned:
+            nm = str(it["name"])
+            if nm.endswith("__meta") and nm[:-6] in planned_names:
+                continue
+            ordered.append(it)
+            if nm in meta_by_base:
+                ordered.append(meta_by_base[nm])
+        return ordered
+
+    pending = _plan_pending_archives(specs, data_dir)
 
     small_items = [it for it in pending if 0 <= int(it.get("size", -1)) < range_threshold]
     small_futs: dict[str, concurrent.futures.Future[bytes]] = {}

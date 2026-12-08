@@ -492,20 +492,36 @@ def audit_meta_invariants(
         )
 
     watcher_share = (burn or {}).get("watcher_share_pct")
+    raw_watcher_eq = (burn or {}).get("watcher_eq_per_hr")
+    watcher_eq_per_hr = (
+        float(raw_watcher_eq)
+        if not isinstance(raw_watcher_eq, bool)
+        and isinstance(raw_watcher_eq, (int, float))
+        else None
+    )
     if (
         isinstance(watcher_share, (int, float))
         and float(watcher_share) > inv.max_watcher_burn_share_pct
+        and (
+            watcher_eq_per_hr is None or watcher_eq_per_hr >= inv.min_watcher_eq_per_hr
+        )
     ):
+        eq_note = (
+            f" ({watcher_eq_per_hr / 1e6:.2f}M eq/hr >= {inv.min_watcher_eq_per_hr / 1e6:.2f}M floor)"
+            if watcher_eq_per_hr is not None
+            else ""
+        )
         warnings.append(
             MetaWarning(
                 code="watcher_burn_high",
                 tag="[META-WARN: watcher_burn_high]",
                 message=(
                     f"Watcher burn share {float(watcher_share):.1f}% exceeds "
-                    f"{inv.max_watcher_burn_share_pct:.1f}%"
+                    f"{inv.max_watcher_burn_share_pct:.1f}%{eq_note}"
                 ),
                 details={
                     "watcher_share_pct": float(watcher_share),
+                    "watcher_eq_per_hr": watcher_eq_per_hr,
                     "watcher_agents": (burn or {}).get("watcher_agents", {}),
                 },
             )
@@ -539,6 +555,7 @@ def audit_meta_invariants(
             "train_log_age_hours": train_log_age_hours,
             "unowned_stale_axes": unowned,
             "watcher_share_pct": watcher_share,
+            "watcher_eq_per_hr": watcher_eq_per_hr,
             "pareto_verdict": (pareto_diff or {}).get("verdict"),
             "thresholds": dataclasses.asdict(inv),
         },

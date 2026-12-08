@@ -351,6 +351,8 @@ def extract_burn_summary(burn_json_path: str | pathlib.Path) -> dict[str, Any] |
     warnings = raw.get("warnings")
     watcher_agents: dict[str, float] = {}
     watcher_share_pct: float | None = None
+    watcher_eq_parts: list[float] = []
+    watcher_eq_per_hr: float | None = None
     by_agent = raw.get("by_agent")
     if isinstance(by_agent, dict):
         for agent_name, info in by_agent.items():
@@ -358,22 +360,40 @@ def extract_burn_summary(burn_json_path: str | pathlib.Path) -> dict[str, Any] |
                 continue
             low = str(agent_name).strip().lower()
             if low.startswith(("monitor", "perf-watch")) or "watcher" in low:
+                agent_eq = info.get("eq_per_hr")
+                if not isinstance(agent_eq, bool) and isinstance(
+                    agent_eq, (int, float)
+                ):
+                    watcher_eq_parts.append(float(agent_eq))
                 share = info.get("eq_share_pct")
-                if not isinstance(share, (int, float)) and eq_hr and eq_hr > 0:
-                    agent_eq = info.get("eq_per_hr")
-                    if isinstance(agent_eq, (int, float)):
-                        share = 100.0 * float(agent_eq) / float(eq_hr)
+                if (
+                    not isinstance(share, (int, float))
+                    and eq_hr
+                    and eq_hr > 0
+                    and isinstance(agent_eq, (int, float))
+                ):
+                    share = 100.0 * float(agent_eq) / float(eq_hr)
                 if isinstance(share, (int, float)):
                     watcher_agents[str(agent_name)] = round(float(share), 2)
         watcher_share_pct = round(sum(watcher_agents.values()), 2)
+        if watcher_eq_parts:
+            watcher_eq_per_hr = round(sum(watcher_eq_parts), 2)
     elif isinstance(totals.get("watcher_burn_share_pct"), (int, float)):
         watcher_share_pct = round(float(totals["watcher_burn_share_pct"]), 2)
+    raw_tot_weq = totals.get("watcher_eq_per_hr")
+    if (
+        watcher_eq_per_hr is None
+        and not isinstance(raw_tot_weq, bool)
+        and isinstance(raw_tot_weq, (int, float))
+    ):
+        watcher_eq_per_hr = round(float(raw_tot_weq), 2)
     return {
         "eq_per_hr": float(eq_hr) if eq_hr is not None else None,
         "calls_per_hr": float(calls_hr) if calls_hr is not None else None,
         "cache_hit_pct": float(cache_hit) if cache_hit is not None else None,
         "burn_warns": len(warnings) if isinstance(warnings, list) else 0,
         "watcher_share_pct": watcher_share_pct,
+        "watcher_eq_per_hr": watcher_eq_per_hr,
         "watcher_agents": watcher_agents,
     }
 

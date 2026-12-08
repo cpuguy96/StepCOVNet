@@ -822,3 +822,195 @@ class ColabRunRemoteTests(unittest.TestCase):
             self.assertNotEqual(archive_sig({**base, "id": "fid2"}), sig_base)
             self.assertNotEqual(archive_sig({**base, "size": 4096}), sig_base)
             self.assertNotEqual(archive_sig({**base, "mtime": "t2"}), sig_base)
+
+    def test_datasets_auto_appends_meta_archive_and_orders_after_base(self) -> None:
+        """Auto-append <base>__meta after <base> and order __meta after base."""
+        if shutil.which("bash") is None or shutil.which("timeout") is None:
+            self.skipTest("bash/timeout unavailable")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            fake_home = tmp / "home"
+            rclone_dir = fake_home / ".config" / "rclone"
+            rclone_dir.mkdir(parents=True)
+            (rclone_dir / "rclone.conf").write_text(
+                '[gdrive]\ntype = drive\ntoken = {"access_token":"tok123"}\n',
+                encoding="utf-8",
+            )
+            exec_log = tmp / "exec_log.txt"
+            run_name = f"test-meta-{os.getpid()}"
+
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'cmd="${1:-}"\n'
+                "shift || true\n"
+                'case "$cmd" in\n'
+                '  status) echo "not found"; exit 1 ;;\n'
+                "  new|upload|stop) exit 0 ;;\n"
+                "  download) exit 9 ;;\n"
+                "  exec)\n"
+                '    printf "%s\\n" "$*" >> "$TEST_EXEC_LOG"\n'
+                '    if [[ "$*" == *bootstrap_and_start.py* ]]; then exit 0; fi\n'
+                '    echo \'__POLL_HEADER__{"state":"done","rc":0,"offset":0,"tb":0}\'\n'
+                "    exit 0\n"
+                "    ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(
+                bin_dir / "rclone",
+                "#!/usr/bin/env bash\n"
+                'if [[ "${1:-}" == "lsjson" ]]; then\n'
+                '  echo \'[{"Name":"final_data.tar","ID":"id_fd","Size":2048,"ModTime":"2026-12-07T01:00:00Z"},'
+                '{"Name":"final_data__meta.tar","ID":"id_fdm","Size":512,"ModTime":"2026-12-08T01:00:00Z"},'
+                '{"Name":"final_data_pad__muq.tar","ID":"id_muq","Size":4096,"ModTime":"2026-12-07T01:00:00Z"}]\'\n'
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n",
+            )
+
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["TEST_EXEC_LOG"] = str(exec_log)
+
+            try:
+                res = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-meta",
+                        "--run-name",
+                        run_name,
+                        "--config",
+                        _SAMPLE_CONFIG,
+                        "--datasets",
+                        "final_data,final_data_pad__muq",
+                        "--archive-models",
+                        "none",
+                        "--poll-interval",
+                        "0",
+                        "--keep",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 9, msg=res.stderr)
+                self.assertIn(
+                    "[colab-remote] Auto-appending 'final_data__meta' after 'final_data'",
+                    res.stderr,
+                )
+                boot_line = [
+                    ln
+                    for ln in exec_log.read_text(encoding="utf-8").splitlines()
+                    if "bootstrap_and_start.py" in ln
+                ][-1]
+                idx_fd = boot_line.find('"name": "final_data"')
+                idx_meta = boot_line.find('"name": "final_data__meta"')
+                idx_muq = boot_line.find('"name": "final_data_pad__muq"')
+                self.assertNotIn(-1, (idx_fd, idx_meta, idx_muq), msg=boot_line)
+                self.assertLess(idx_fd, idx_meta)
+                self.assertLess(idx_meta, idx_muq)
+
+                res_rev = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-meta",
+                        "--run-name",
+                        run_name,
+                        "--config",
+                        _SAMPLE_CONFIG,
+                        "--datasets",
+                        "final_data__meta,final_data,final_data_pad__muq",
+                        "--archive-models",
+                        "none",
+                        "--poll-interval",
+                        "0",
+                        "--keep",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_rev.returncode, 9, msg=res_rev.stderr)
+                self.assertIn(
+                    "[colab-remote] Reordering 'final_data__meta' after 'final_data'",
+                    res_rev.stderr,
+                )
+                boot_rev = [
+                    ln
+                    for ln in exec_log.read_text(encoding="utf-8").splitlines()
+                    if "bootstrap_and_start.py" in ln
+                ][-1]
+                self.assertEqual(boot_rev.count('"name": "final_data__meta"'), 1)
+                self.assertLess(
+                    boot_rev.find('"name": "final_data"'),
+                    boot_rev.find('"name": "final_data__meta"'),
+                )
+            finally:
+                shutil.rmtree(
+                    _REPO_ROOT / "experiments" / "colab" / run_name, ignore_errors=True
+                )
+
+    def test_remote_unpack_forces_meta_reunpack_when_base_unpacks(self) -> None:
+        """Force re-unpack of <base>__meta after <base> whenever <base> unpacks."""
+        remote_text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        fn_match = re.search(
+            r"(    def _archive_sig\(.*?\n    def _plan_pending_archives\(.*?\n        return .*?\n)",
+            remote_text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(fn_match, msg="_plan_pending_archives helper missing")
+        assert fn_match is not None
+        fn_src = "\n".join(
+            line[4:] if line.startswith("    ") else line
+            for line in fn_match.group(1).splitlines()
+        )
+        ns: dict[str, object] = {"pathlib": pathlib}
+        exec(fn_src, ns)
+        archive_sig = ns["_archive_sig"]
+        plan_pending = ns["_plan_pending_archives"]
+        assert callable(archive_sig) and callable(plan_pending)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = pathlib.Path(tmpdir)
+            fd = {"name": "final_data", "id": "fd2", "size": 2048, "mtime": "t2"}
+            meta = {"name": "final_data__meta", "id": "m1", "size": 512, "mtime": "t1"}
+            muq = {
+                "name": "final_data_pad__muq",
+                "id": "q1",
+                "size": 4096,
+                "mtime": "t1",
+            }
+            # Simulate VM where meta and muq already match markers, but final_data updated.
+            (data_dir / ".unpacked_final_data").write_text(
+                "fd1:2048:t1\n", encoding="utf-8"
+            )
+            (data_dir / ".unpacked_final_data__meta").write_text(
+                str(archive_sig(meta)) + "\n", encoding="utf-8"
+            )
+            (data_dir / ".unpacked_final_data_pad__muq").write_text(
+                str(archive_sig(muq)) + "\n", encoding="utf-8"
+            )
+            pending = plan_pending([meta, fd, muq], data_dir)
+            self.assertEqual(
+                [item["name"] for item in pending],  # type: ignore[index]
+                ["final_data", "final_data__meta"],
+            )

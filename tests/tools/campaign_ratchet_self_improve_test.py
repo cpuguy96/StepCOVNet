@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import pathlib
+import tempfile
 import unittest
 from typing import Any
 
@@ -221,3 +224,105 @@ class CampaignRatchetSelfImproveTest(unittest.TestCase):
         self.assertEqual(res["false_alarm_rate"], 0.0)
         self.assertEqual(res["roi_top3_hit_rate"], 1.0)
         self.assertEqual(res["triggers"], [])
+
+    def test_watcher_burn_high_cruise_mode_floor_and_goedel_anchor(self) -> None:
+        """Suppress cruise-mode watcher share <0.5M eq/h; still alert >=0.5M & guard Goedel bound."""
+        spec = campaign_ratchet.load_harness_spec()
+        self.assertEqual(spec.meta_invariants.min_watcher_eq_per_hr, 500_000.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            e2e_d, col_d = root / "e2e", root / "colab"
+
+            # (a) Quiet cruise mode: total=3.0M, watcher=0.15M (5.0% > 3.5%, but < 0.5M floor).
+            burn_cruise = root / "burn_cruise.json"
+            burn_cruise.write_text(
+                json.dumps(
+                    {
+                        "totals": {"eq_per_hr": 3_000_000},
+                        "by_agent": {
+                            "perf-watch-13": {
+                                "killed": False,
+                                "eq_per_hr": 150_000,
+                                "eq_share_pct": 5.0,
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cruise = campaign_ratchet.build_campaign_ledger(
+                e2e_roots=[e2e_d],
+                colab_roots=[col_d],
+                burn_json=burn_cruise,
+                git_state=None,
+            )
+            self.assertNotIn(
+                "watcher_burn_high",
+                [w["code"] for w in cruise["meta_warnings"]],
+            )
+            self.assertEqual(cruise["meta_audit"]["watcher_eq_per_hr"], 150_000.0)
+
+            # (b) Heavy watcher: total=15M, watcher=0.9M (6.0% > 3.5% and >= 0.5M floor).
+            burn_heavy = root / "burn_heavy.json"
+            burn_heavy.write_text(
+                json.dumps(
+                    {
+                        "totals": {"eq_per_hr": 15_000_000},
+                        "by_agent": {
+                            "perf-watch-13": {
+                                "killed": False,
+                                "eq_per_hr": 900_000,
+                                "eq_share_pct": 6.0,
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            heavy = campaign_ratchet.build_campaign_ledger(
+                e2e_roots=[e2e_d],
+                colab_roots=[col_d],
+                burn_json=burn_heavy,
+                git_state=None,
+            )
+            heavy_warns = [
+                w for w in heavy["meta_warnings"] if w["code"] == "watcher_burn_high"
+            ]
+            self.assertEqual(len(heavy_warns), 1)
+            self.assertEqual(heavy_warns[0]["details"]["watcher_eq_per_hr"], 900_000.0)
+
+            # (c) Goedel immutable anchor rejects min_watcher_eq_per_hr > 1_000_000.
+            bad_spec_p = root / "bad_watcher_spec.json"
+            bad_spec_p.write_text(
+                json.dumps(
+                    {
+                        "domain": "stepcovnet",
+                        "meta_invariants": {"min_watcher_eq_per_hr": 1_200_000.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_spec = campaign_ratchet.load_harness_spec(bad_spec_p)
+            anchor_warns = campaign_ratchet.verify_harness_integrity(bad_spec)
+            self.assertEqual(
+                [w.code for w in anchor_warns], ["immutable_anchor_violated"]
+            )
+            self.assertIn("min_watcher_eq_per_hr", anchor_warns[0].message)
+
+            ok_bound_p = root / "ok_watcher_spec.json"
+            ok_bound_p.write_text(
+                json.dumps(
+                    {
+                        "domain": "stepcovnet",
+                        "meta_invariants": {"min_watcher_eq_per_hr": 1_000_000.0},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                campaign_ratchet.verify_harness_integrity(
+                    campaign_ratchet.load_harness_spec(ok_bound_p)
+                ),
+                [],
+            )
