@@ -13,13 +13,11 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import dataset_cache
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
-    arch_families,
     config,
     datasets,
     evaluation,
@@ -196,16 +194,6 @@ def load_stage1_model(
     Returns:
         Loaded PyTorch model in eval mode on ``device``.
     """
-    payload = pc.load_state_payload(path)
-    model_cfg = dict(payload.get("model_config", {}))
-    arch = str(model_cfg.get("arch", ""))
-    if arch in arch_families.ARCH_REGISTRY:
-        cfg_kwargs = {k: v for k, v in model_cfg.items() if k != "arch"}
-        model = arch_families.build_arch_model(arch, **cfg_kwargs)
-        model.load_state_dict(payload["state_dict"])
-        model.to(device)
-        model.eval()
-        return model
     return trainers.load_placement_model(path, device=device)
 
 

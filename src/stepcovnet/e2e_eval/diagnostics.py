@@ -211,6 +211,21 @@ def check_stage1_silence_fp(
     for m in members:
         nf = int(getattr(m, "n_frames_per_beat", 24))
         dim = int(getattr(m, "feature_dim", primary_dim))
+        sec_dim = int(getattr(m, "secondary_feature_dim", 0))
+        tert_dim = int(getattr(m, "tertiary_feature_dim", 0))
+        n_layers = int(getattr(m, "n_mert_layers", 1))
+        preserve = bool(getattr(m, "preserve_primary_layers", False))
+        if n_layers > 1 and preserve:
+            prim_dim = dim - sec_dim - tert_dim
+            silent_shape: tuple[int, ...] = (
+                n_beats,
+                nf,
+                n_layers * prim_dim + sec_dim + tert_dim,
+            )
+        elif n_layers > 1:
+            silent_shape = (n_beats, nf, n_layers, dim)
+        else:
+            silent_shape = (n_beats, nf, dim)
         resolve_sfx = _resolve_bt_hook(
             "resolve_member_mert_suffix",
             "_resolve_member_mert_suffix",
@@ -218,9 +233,14 @@ def check_stage1_silence_fp(
         )
         sfx = resolve_sfx(m, beat_tracking.DEFAULT_MERT_CACHE_SUFFIX)
         if nf not in by_nf:
-            by_nf[nf] = np.zeros((n_beats, nf, dim), dtype=np.float32)
+            by_nf[nf] = np.zeros(silent_shape, dtype=np.float32)
         if (sfx, nf) not in by_suffix_nf:
-            by_suffix_nf[(sfx, nf)] = np.zeros((n_beats, nf, dim), dtype=np.float32)
+            by_suffix_nf[(sfx, nf)] = np.zeros(silent_shape, dtype=np.float32)
+        cache_key = _bt_models.resolve_member_ssl_cache_key(
+            m, beat_tracking.DEFAULT_MERT_CACHE_SUFFIX
+        )
+        if (cache_key, nf) not in by_suffix_nf:
+            by_suffix_nf[(cache_key, nf)] = np.zeros(silent_shape, dtype=np.float32)
 
     silent_grid = beat_tracking.BeatGrid(
         beat_times=np.arange(n_beats, dtype=np.float64) * 0.5,

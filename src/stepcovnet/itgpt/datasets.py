@@ -412,25 +412,34 @@ def _dual_ssl_ssd_cache_path(
     mert_cache_dtype: str,
     beat_times: np.ndarray,
     preserve_primary_layers: bool = False,
+    tertiary_path: pathlib.Path | None = None,
 ) -> pathlib.Path | None:
-    """Build collision-safe local-SSD ``.npy`` path for fused Dual-SSL beats."""
+    """Build collision-safe local-SSD ``.npy`` path for fused Dual/Tri-SSL beats."""
     try:
         p_stat = primary_path.stat()
         s_stat = secondary_path.stat()
+        t_stat = tertiary_path.stat() if tertiary_path is not None else None
     except OSError:
         return None
     beat_arr = np.ascontiguousarray(beat_times, dtype=np.float64)
     stream_hash = hashlib.sha256(beat_arr.tobytes()).hexdigest()[:16]
     n_beats = max(0, int(beat_arr.size) - 1)
     packed_tag = "|packed" if preserve_primary_layers else ""
+    tert_key = (
+        f"{tertiary_path.resolve(strict=False)}|{t_stat.st_mtime_ns}|{t_stat.st_size}|"
+        if tertiary_path is not None and t_stat is not None
+        else ""
+    )
     raw_key = (
         f"{primary_path.resolve(strict=False)}|{p_stat.st_mtime_ns}|{p_stat.st_size}|"
         f"{secondary_path.resolve(strict=False)}|{s_stat.st_mtime_ns}|{s_stat.st_size}|"
+        f"{tert_key}"
         f"{n_beats}|{mert_cache_dtype}|{int(n_frames)}|{stream_hash}{packed_tag}"
     )
     digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", song_key).strip("_")[:64] or "song"
-    return cache_dir / f"{slug}_dual_{digest}.npy"
+    kind_tag = "tri" if tertiary_path is not None else "dual"
+    return cache_dir / f"{slug}_{kind_tag}_{digest}.npy"
 
 
 def _make_lazy_dual_ssl_loader(
@@ -445,10 +454,16 @@ def _make_lazy_dual_ssl_loader(
     mert_cache_dtype: str,
     beat_cache_dir: pathlib.Path | None,
     preserve_primary_layers: bool = False,
+    tertiary_cache_suffix: str = "",
 ) -> Callable[[int], np.ndarray]:
-    """Build a per-song lazy Dual-SSL loader backed by LRU + optional local SSD."""
+    """Build a per-song lazy Dual/Tri-SSL loader backed by LRU + optional local SSD."""
     primary_path = pathlib.Path(audio_key).with_suffix(primary_cache_suffix)
     secondary_path = pathlib.Path(audio_key).with_suffix(secondary_cache_suffix)
+    tertiary_path = (
+        pathlib.Path(audio_key).with_suffix(tertiary_cache_suffix)
+        if tertiary_cache_suffix
+        else None
+    )
     ssd_path = (
         _dual_ssl_ssd_cache_path(
             beat_cache_dir,
@@ -459,6 +474,7 @@ def _make_lazy_dual_ssl_loader(
             mert_cache_dtype=mert_cache_dtype,
             beat_times=beat_times,
             preserve_primary_layers=preserve_primary_layers,
+            tertiary_path=tertiary_path,
         )
         if beat_cache_dir is not None
         else None
@@ -483,22 +499,38 @@ def _make_lazy_dual_ssl_loader(
                     return cached
             except (OSError, ValueError):
                 pass
-        prim_spec, sec_spec = ddcl_features.load_dual_ssl_features(
-            audio_key,
-            primary_cache_suffix=primary_cache_suffix,
-            secondary_cache_suffix=secondary_cache_suffix,
-            mmap=True,
-        )
-        tensor = ddcl_features.beats_to_dual_ssl_tensor(
-            prim_spec,
-            sec_spec,
-            beat_times,
-            n_frames=n_frames,
-            out_dtype=expected_dtype,
-            preserve_primary_layers=preserve_primary_layers,
-        )
+        if tertiary_cache_suffix:
+            specs = ddcl_features.load_multi_ssl_features(
+                audio_key,
+                (primary_cache_suffix, secondary_cache_suffix, tertiary_cache_suffix),
+                mmap=True,
+            )
+            tensor = ddcl_features.beats_to_multi_ssl_tensor(
+                specs,
+                beat_times,
+                n_frames=n_frames,
+                out_dtype=expected_dtype,
+                preserve_primary_layers=preserve_primary_layers,
+            )
+        else:
+            prim_spec, sec_spec = ddcl_features.load_dual_ssl_features(
+                audio_key,
+                primary_cache_suffix=primary_cache_suffix,
+                secondary_cache_suffix=secondary_cache_suffix,
+                mmap=True,
+            )
+            tensor = ddcl_features.beats_to_dual_ssl_tensor(
+                prim_spec,
+                sec_spec,
+                beat_times,
+                n_frames=n_frames,
+                out_dtype=expected_dtype,
+                preserve_primary_layers=preserve_primary_layers,
+            )
         ddcl_dataset_cache.advise_file_dontneed(primary_path)
         ddcl_dataset_cache.advise_file_dontneed(secondary_path)
+        if tertiary_path is not None:
+            ddcl_dataset_cache.advise_file_dontneed(tertiary_path)
         if ssd_path is not None:
             tmp_path: pathlib.Path | None = None
             try:
@@ -521,7 +553,11 @@ def _make_lazy_dual_ssl_loader(
     _load_prefix._lazy_cache = cache  # type: ignore[attr-defined]
     _load_prefix._lazy_song_key = song_key  # type: ignore[attr-defined]
     _load_prefix._lazy_ssd_path = ssd_path  # type: ignore[attr-defined]
-    _load_prefix._lazy_source_paths = (primary_path, secondary_path)  # type: ignore[attr-defined]
+    _load_prefix._lazy_source_paths = (  # type: ignore[attr-defined]
+        (primary_path, secondary_path, tertiary_path)
+        if tertiary_path is not None
+        else (primary_path, secondary_path)
+    )
     return _load_prefix
 
 
@@ -529,10 +565,20 @@ def resolve_secondary_feature_dim(
     charts: Sequence[ddcl_datasets.DdclChart],
     dataset_config: config.ItgptDatasetConfig,
 ) -> int:
-    """Return secondary SSL feature width attached to Dual-SSL charts, else 0."""
+    """Return secondary SSL feature width attached to Dual/Tri-SSL charts, else 0."""
     if not dataset_config.secondary_mert_cache_suffix or not charts:
         return 0
     return int(getattr(charts[0], "_secondary_feature_dim", 0))
+
+
+def resolve_tertiary_feature_dim(
+    charts: Sequence[ddcl_datasets.DdclChart],
+    dataset_config: config.ItgptDatasetConfig,
+) -> int:
+    """Return tertiary SSL feature width attached to Tri-SSL charts, else 0."""
+    if not dataset_config.tertiary_mert_cache_suffix or not charts:
+        return 0
+    return int(getattr(charts[0], "_tertiary_feature_dim", 0))
 
 
 def _resolve_dual_ssl_dims(
@@ -542,12 +588,20 @@ def _resolve_dual_ssl_dims(
     sec_dim: int,
     sec_layers: int,
     preserve_primary_layers: bool,
+    tert_dim: int = 0,
+    tert_layers: int = 1,
 ) -> tuple[int, int]:
-    """Return effective ``(feature_dim, n_mert_layers)`` for Dual-SSL charts."""
-    keep_layers = prim_layers > 1 and (
-        preserve_primary_layers or sec_layers == prim_layers
-    )
-    return prim_dim + sec_dim, (prim_layers if keep_layers else 1)
+    """Return effective ``(feature_dim, n_mert_layers)`` for Dual/Tri-SSL charts."""
+    if tert_dim > 0:
+        keep_layers = prim_layers > 1 and (
+            preserve_primary_layers
+            or (sec_layers == prim_layers and tert_layers == prim_layers)
+        )
+    else:
+        keep_layers = prim_layers > 1 and (
+            preserve_primary_layers or sec_layers == prim_layers
+        )
+    return prim_dim + sec_dim + tert_dim, (prim_layers if keep_layers else 1)
 
 
 def resolve_ssl_feature_layout(
@@ -620,6 +674,7 @@ def load_split_charts(
     )
     has_transient = bool(dataset_config.transient_cache_suffix)
     has_secondary = bool(dataset_config.secondary_mert_cache_suffix)
+    has_tertiary = bool(dataset_config.tertiary_mert_cache_suffix)
     if not has_transient and not has_secondary:
         return ddcl_datasets.load_split_charts(ddcl_dataset, split)
 
@@ -694,11 +749,29 @@ def load_split_charts(
                     timing_subgroups.setdefault(t_key, []).append(c)
 
                 if use_lazy_dual and dual_lazy_cache is not None:
-                    prim_shape, sec_shape = ddcl_features.validate_dual_ssl_features(
-                        audio_key,
-                        primary_cache_suffix=dataset_config.mert_cache_suffix,
-                        secondary_cache_suffix=dataset_config.secondary_mert_cache_suffix,
-                    )
+                    if has_tertiary:
+                        prim_shape, sec_shape, tert_shape = (
+                            ddcl_features.validate_multi_ssl_features(
+                                audio_key,
+                                (
+                                    dataset_config.mert_cache_suffix,
+                                    dataset_config.secondary_mert_cache_suffix,
+                                    dataset_config.tertiary_mert_cache_suffix,
+                                ),
+                            )
+                        )
+                        tert_dim = int(tert_shape[-1])
+                        tert_layers = int(tert_shape[1]) if len(tert_shape) == 3 else 1
+                    else:
+                        prim_shape, sec_shape = (
+                            ddcl_features.validate_dual_ssl_features(
+                                audio_key,
+                                primary_cache_suffix=dataset_config.mert_cache_suffix,
+                                secondary_cache_suffix=dataset_config.secondary_mert_cache_suffix,
+                            )
+                        )
+                        tert_dim = 0
+                        tert_layers = 1
                     sec_dim = int(sec_shape[-1])
                     eff_feature_dim, eff_layers = _resolve_dual_ssl_dims(
                         prim_dim=int(prim_shape[-1]),
@@ -706,6 +779,8 @@ def load_split_charts(
                         sec_dim=sec_dim,
                         sec_layers=int(sec_shape[1]) if len(sec_shape) == 3 else 1,
                         preserve_primary_layers=dataset_config.preserve_primary_layers,
+                        tert_dim=tert_dim,
+                        tert_layers=tert_layers,
                     )
                     for sub_idx, sub_charts in enumerate(timing_subgroups.values()):
                         max_n_beats = max((c.n_beats for c in sub_charts), default=0)
@@ -730,6 +805,7 @@ def load_split_charts(
                                 mert_cache_dtype=dataset_config.mert_cache_dtype,
                                 beat_cache_dir=beat_cache_dir,
                                 preserve_primary_layers=dataset_config.preserve_primary_layers,
+                                tertiary_cache_suffix=dataset_config.tertiary_mert_cache_suffix,
                             )
                             if sub_beat_times is not None
                             else None
@@ -741,6 +817,7 @@ def load_split_charts(
                                     lambda _fn=dual_loader, _nb=c.n_beats: _fn(_nb)
                                 )
                             c._secondary_feature_dim = sec_dim  # type: ignore[attr-defined]
+                            c._tertiary_feature_dim = tert_dim  # type: ignore[attr-defined]
                             c._primary_n_mert_layers = eff_layers  # type: ignore[attr-defined]
                             c._ssl_feature_dim = eff_feature_dim  # type: ignore[attr-defined]
                 else:
@@ -750,19 +827,47 @@ def load_split_charts(
                     )
                     sec_dim = int(sec_spec.shape[-1])
                     sec_layers = int(sec_spec.shape[1]) if sec_spec.ndim == 3 else 1
+                    tert_spec = (
+                        ddcl_features.load_mert_features(
+                            audio_key,
+                            cache_suffix=dataset_config.tertiary_mert_cache_suffix,
+                        )
+                        if has_tertiary
+                        else None
+                    )
+                    tert_dim = int(tert_spec.shape[-1]) if tert_spec is not None else 0
+                    tert_layers = (
+                        int(tert_spec.shape[1])
+                        if tert_spec is not None and tert_spec.ndim == 3
+                        else 1
+                    )
                     for sub_charts in timing_subgroups.values():
                         max_n_beats = max((c.n_beats for c in sub_charts), default=0)
+                        sub_times = (
+                            ddcl_slots.beat_times_sec(
+                                max_n_beats,
+                                sub_charts[0].offset_sec,
+                                sub_charts[0].effective_timing_segments,
+                            )
+                            if max_n_beats > 0
+                            else None
+                        )
                         sub_sec_beats = (
                             ddcl_features.beats_to_mert_tensor(
                                 sec_spec,
-                                ddcl_slots.beat_times_sec(
-                                    max_n_beats,
-                                    sub_charts[0].offset_sec,
-                                    sub_charts[0].effective_timing_segments,
-                                ),
+                                sub_times,
                                 n_frames=dataset_config.n_frames_per_beat,
                             )
-                            if max_n_beats > 0
+                            if sub_times is not None
+                            else None
+                        )
+                        sub_tert_beats = (
+                            ddcl_features.beats_to_mert_tensor(
+                                tert_spec,
+                                sub_times,
+                                n_frames=dataset_config.n_frames_per_beat,
+                            )
+                            if sub_times is not None and tert_spec is not None
                             else None
                         )
                         shared_fused: np.ndarray | None = None
@@ -772,6 +877,7 @@ def load_split_charts(
                                 shared_fused = ddcl_features.fuse_beat_ssl_tensors(
                                     longest.beat_audio,
                                     sub_sec_beats,
+                                    tertiary=sub_tert_beats,
                                     dtype=target_np_dtype,
                                     preserve_primary_layers=dataset_config.preserve_primary_layers,
                                 )
@@ -788,6 +894,8 @@ def load_split_charts(
                                 sec_dim=sec_dim,
                                 sec_layers=sec_layers,
                                 preserve_primary_layers=dataset_config.preserve_primary_layers,
+                                tert_dim=tert_dim,
+                                tert_layers=tert_layers,
                             )
                             if (
                                 shared_fused is not None
@@ -805,15 +913,26 @@ def load_split_charts(
                                     c_times,
                                     n_frames=dataset_config.n_frames_per_beat,
                                 )
+                                tert_beats = (
+                                    ddcl_features.beats_to_mert_tensor(
+                                        tert_spec,
+                                        c_times,
+                                        n_frames=dataset_config.n_frames_per_beat,
+                                    )
+                                    if tert_spec is not None
+                                    else None
+                                )
                                 fused = ddcl_features.fuse_beat_ssl_tensors(
                                     c.beat_audio,
                                     sec_beats,
+                                    tertiary=tert_beats,
                                     dtype=target_np_dtype,
                                     preserve_primary_layers=dataset_config.preserve_primary_layers,
                                 )
                                 fused.setflags(write=False)
                                 c.beat_audio = fused
                             c._secondary_feature_dim = sec_dim  # type: ignore[attr-defined]
+                            c._tertiary_feature_dim = tert_dim  # type: ignore[attr-defined]
                             c._primary_n_mert_layers = eff_layers  # type: ignore[attr-defined]
                             c._ssl_feature_dim = eff_feature_dim  # type: ignore[attr-defined]
 

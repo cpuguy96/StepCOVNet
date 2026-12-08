@@ -94,6 +94,9 @@ class ItgptBeatMertEncoder(nn.Module):
             ``feature_dim`` belonging to a second SSL backbone (e.g. MuQ fused
             early with MERT; ``0`` disables Dual-SSL fusion for bit-exact
             single-SSL compatibility).
+        tertiary_feature_dim: Optional trailing slice width within
+            ``feature_dim`` belonging to a third SSL backbone (e.g. OMAR-RQ
+            fused early with MERT and MuQ; ``0`` disables Tri-SSL fusion).
         use_frame_ssl_attention: If True and ``n_mert_layers > 1``, compute
             per-frame layer attention over 4D ``(N, F, L, D)`` SSL features via
             ``softmax(layer_logits + layer_gate(layer_norm(mean_L)))`` with a
@@ -111,6 +114,7 @@ class ItgptBeatMertEncoder(nn.Module):
         mert_channel_dropout: float = 0.0,
         mert_time_mask_preserve_downbeat: bool = False,
         secondary_feature_dim: int = 0,
+        tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
     ) -> None:
         super().__init__()
@@ -122,16 +126,28 @@ class ItgptBeatMertEncoder(nn.Module):
         self.mert_channel_dropout = float(mert_channel_dropout)
         self.mert_time_mask_preserve_downbeat = bool(mert_time_mask_preserve_downbeat)
         self.secondary_feature_dim = int(secondary_feature_dim)
+        self.tertiary_feature_dim = int(tertiary_feature_dim)
         if self.secondary_feature_dim < 0:
             raise ValueError(
                 f"secondary_feature_dim must be >= 0, got {self.secondary_feature_dim}"
             )
-        if self.secondary_feature_dim >= self.feature_dim:
+        if self.tertiary_feature_dim < 0:
             raise ValueError(
-                f"secondary_feature_dim ({self.secondary_feature_dim}) must be < "
+                f"tertiary_feature_dim must be >= 0, got {self.tertiary_feature_dim}"
+            )
+        if self.tertiary_feature_dim > 0 and self.secondary_feature_dim <= 0:
+            raise ValueError(
+                "tertiary_feature_dim > 0 requires secondary_feature_dim > 0"
+            )
+        if self.secondary_feature_dim + self.tertiary_feature_dim >= self.feature_dim:
+            raise ValueError(
+                f"secondary_feature_dim + tertiary_feature_dim "
+                f"({self.secondary_feature_dim + self.tertiary_feature_dim}) must be < "
                 f"feature_dim ({self.feature_dim})"
             )
-        self.primary_feature_dim = self.feature_dim - self.secondary_feature_dim
+        self.primary_feature_dim = (
+            self.feature_dim - self.secondary_feature_dim - self.tertiary_feature_dim
+        )
         self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
         if self.n_mert_layers > 1:
             self.layer_logits: nn.Parameter | None = nn.Parameter(
@@ -144,14 +160,26 @@ class ItgptBeatMertEncoder(nn.Module):
         self.sec_norm: transformer.ItgptRmsNorm | None = None
         self.sec_proj0: nn.Linear | None = None
         self.fusion_gate: nn.Linear | None = None
+        self.tert_norm: transformer.ItgptRmsNorm | None = None
+        self.tert_proj0: nn.Linear | None = None
+        self.tri_fusion_gate: nn.Linear | None = None
         if self.secondary_feature_dim > 0:
             self.sec_norm = transformer.ItgptRmsNorm(self.secondary_feature_dim)
             self.sec_proj0 = nn.Linear(self.secondary_feature_dim, self.d_model)
-            self.fusion_gate = nn.Linear(self.feature_dim, self.d_model)
             transformer._init_linear_or_conv(self.sec_proj0)
-            transformer._init_linear_or_conv(self.fusion_gate)
-            if self.fusion_gate.bias is not None:
-                nn.init.zeros_(self.fusion_gate.bias)
+            if self.tertiary_feature_dim > 0:
+                self.tert_norm = transformer.ItgptRmsNorm(self.tertiary_feature_dim)
+                self.tert_proj0 = nn.Linear(self.tertiary_feature_dim, self.d_model)
+                self.tri_fusion_gate = nn.Linear(self.feature_dim, 3 * self.d_model)
+                transformer._init_linear_or_conv(self.tert_proj0)
+                transformer._init_linear_or_conv(self.tri_fusion_gate)
+                if self.tri_fusion_gate.bias is not None:
+                    nn.init.zeros_(self.tri_fusion_gate.bias)
+            else:
+                self.fusion_gate = nn.Linear(self.feature_dim, self.d_model)
+                transformer._init_linear_or_conv(self.fusion_gate)
+                if self.fusion_gate.bias is not None:
+                    nn.init.zeros_(self.fusion_gate.bias)
         self.drop = nn.Dropout(self.dropout_rate)
         self.conv = nn.Conv1d(self.d_model, self.d_model, kernel_size=3, padding=1)
         self.proj1 = nn.Linear(self.d_model, self.d_model)
@@ -242,6 +270,38 @@ class ItgptBeatMertEncoder(nn.Module):
         fused = 2.0 * ((1.0 - gate) * self.proj0(x_prim) + gate * self.sec_proj0(x_sec))
         return self.drop(nn_func.gelu(fused))
 
+    def _fuse_tri_ssl(
+        self, x_prim: torch.Tensor, x_sec: torch.Tensor, x_tert: torch.Tensor
+    ) -> torch.Tensor:
+        """Normalize, optionally mask, and 3-way softmax-fuse Tri-SSL streams."""
+        assert self.sec_norm is not None
+        assert self.sec_proj0 is not None
+        assert self.tert_norm is not None
+        assert self.tert_proj0 is not None
+        assert self.tri_fusion_gate is not None
+        x_prim = self.norm(x_prim)
+        x_sec = self.sec_norm(x_sec)
+        x_tert = self.tert_norm(x_tert)
+        if self.training:
+            time_keep = self._sample_time_mask(x_prim)
+            if time_keep is not None:
+                x_prim = x_prim * time_keep
+                x_sec = x_sec * time_keep
+                x_tert = x_tert * time_keep
+            x_prim = self._apply_channel_dropout(x_prim)
+            x_sec = self._apply_channel_dropout(x_sec)
+            x_tert = self._apply_channel_dropout(x_tert)
+        gate_logits = self.tri_fusion_gate(torch.cat([x_prim, x_sec, x_tert], dim=-1))
+        gates = torch.softmax(
+            gate_logits.view(*x_prim.shape[:-1], 3, self.d_model), dim=-2
+        )
+        fused = 3.0 * (
+            gates[..., 0, :] * self.proj0(x_prim)
+            + gates[..., 1, :] * self.sec_proj0(x_sec)
+            + gates[..., 2, :] * self.tert_proj0(x_tert)
+        )
+        return self.drop(nn_func.gelu(fused))
+
     def _forward_chunk(self, inputs: torch.Tensor) -> torch.Tensor:
         """Encode one slice of beat rows through SSL fusion and beat conv."""
         hidden = inputs
@@ -251,29 +311,54 @@ class ItgptBeatMertEncoder(nn.Module):
             and self.secondary_feature_dim > 0
             and self.sec_norm is not None
             and self.sec_proj0 is not None
-            and self.fusion_gate is not None
             and hidden.ndim == 3
             and hidden.shape[-1]
             == self.n_mert_layers * self.primary_feature_dim
             + self.secondary_feature_dim
+            + self.tertiary_feature_dim
         ):
-            x_prim_flat, x_sec = torch.split(
-                hidden,
-                [
-                    self.n_mert_layers * self.primary_feature_dim,
-                    self.secondary_feature_dim,
-                ],
-                dim=-1,
-            )
-            x_prim = self._reduce_ssl_layers(
-                x_prim_flat.reshape(
-                    hidden.shape[0],
-                    hidden.shape[1],
-                    self.n_mert_layers,
-                    self.primary_feature_dim,
+            if (
+                self.tertiary_feature_dim > 0
+                and self.tert_norm is not None
+                and self.tert_proj0 is not None
+                and self.tri_fusion_gate is not None
+            ):
+                x_prim_flat, x_sec, x_tert = torch.split(
+                    hidden,
+                    [
+                        self.n_mert_layers * self.primary_feature_dim,
+                        self.secondary_feature_dim,
+                        self.tertiary_feature_dim,
+                    ],
+                    dim=-1,
                 )
-            )
-            hidden = self._fuse_dual_ssl(x_prim, x_sec)
+                x_prim = self._reduce_ssl_layers(
+                    x_prim_flat.reshape(
+                        hidden.shape[0],
+                        hidden.shape[1],
+                        self.n_mert_layers,
+                        self.primary_feature_dim,
+                    )
+                )
+                hidden = self._fuse_tri_ssl(x_prim, x_sec, x_tert)
+            else:
+                x_prim_flat, x_sec = torch.split(
+                    hidden,
+                    [
+                        self.n_mert_layers * self.primary_feature_dim,
+                        self.secondary_feature_dim,
+                    ],
+                    dim=-1,
+                )
+                x_prim = self._reduce_ssl_layers(
+                    x_prim_flat.reshape(
+                        hidden.shape[0],
+                        hidden.shape[1],
+                        self.n_mert_layers,
+                        self.primary_feature_dim,
+                    )
+                )
+                hidden = self._fuse_dual_ssl(x_prim, x_sec)
         else:
             if (
                 self.n_mert_layers > 1
@@ -282,6 +367,24 @@ class ItgptBeatMertEncoder(nn.Module):
             ):
                 hidden = self._reduce_ssl_layers(hidden)
             if (
+                self.tertiary_feature_dim > 0
+                and self.sec_norm is not None
+                and self.sec_proj0 is not None
+                and self.tert_norm is not None
+                and self.tert_proj0 is not None
+                and self.tri_fusion_gate is not None
+            ):
+                x_prim, x_sec, x_tert = torch.split(
+                    hidden,
+                    [
+                        self.primary_feature_dim,
+                        self.secondary_feature_dim,
+                        self.tertiary_feature_dim,
+                    ],
+                    dim=-1,
+                )
+                hidden = self._fuse_tri_ssl(x_prim, x_sec, x_tert)
+            elif (
                 self.secondary_feature_dim > 0
                 and self.sec_norm is not None
                 and self.sec_proj0 is not None

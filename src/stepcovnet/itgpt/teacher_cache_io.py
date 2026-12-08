@@ -547,6 +547,7 @@ def run_input_bundles_blend(
         meta_ds = dataclasses.replace(
             experiment.dataset,
             secondary_mert_cache_suffix="",
+            tertiary_mert_cache_suffix="",
             transient_cache_suffix="",
             use_beat_this_activations=False,
             lazy_mert_cache_size=(

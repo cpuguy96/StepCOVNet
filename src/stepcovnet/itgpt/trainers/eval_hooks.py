@@ -168,6 +168,10 @@ def evaluate_and_save_slot_f1(
             f1_extra["secondary_mert_cache_suffix"] = str(
                 experiment.dataset.secondary_mert_cache_suffix
             )
+        if experiment.dataset.tertiary_mert_cache_suffix:
+            f1_extra["tertiary_mert_cache_suffix"] = str(
+                experiment.dataset.tertiary_mert_cache_suffix
+            )
         if experiment.dataset.preserve_primary_layers:
             f1_extra["preserve_primary_layers"] = True
         if hold_metrics:
@@ -309,6 +313,7 @@ def save_epoch_loss_checkpoints(
     best_val_loss: float | None,
     mert_cache_suffix: str,
     secondary_mert_cache_suffix: str = "",
+    tertiary_mert_cache_suffix: str = "",
     preserve_primary_layers: bool = False,
 ) -> float:
     """Save last and improved best-val-loss checkpoints, returning updated best."""
@@ -322,6 +327,8 @@ def save_epoch_loss_checkpoints(
     }
     if secondary_mert_cache_suffix:
         extra["secondary_mert_cache_suffix"] = str(secondary_mert_cache_suffix)
+    if tertiary_mert_cache_suffix:
+        extra["tertiary_mert_cache_suffix"] = str(tertiary_mert_cache_suffix)
     if preserve_primary_layers:
         extra["preserve_primary_layers"] = True
     save_ckpt_fn(raw_model, last_path, extra=extra)

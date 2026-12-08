@@ -132,6 +132,13 @@ def train_placement(
             else 0
         )
 
+    resolve_tert_fn: Any = getattr(datasets_mod, "resolve_tertiary_feature_dim", None)
+    tertiary_feature_dim = (
+        int(resolve_tert_fn(train_charts, experiment.dataset))
+        if resolve_tert_fn is not None
+        else 0
+    )
+
     output_dir = pathlib.Path(experiment.run.model_output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     backup_dir = output_dir / common.BACKUP_DIRNAME
@@ -149,6 +156,8 @@ def train_placement(
     }
     if secondary_feature_dim > 0:
         build_kwargs["secondary_feature_dim"] = secondary_feature_dim
+    if tertiary_feature_dim > 0:
+        build_kwargs["tertiary_feature_dim"] = tertiary_feature_dim
     if experiment.dataset.preserve_primary_layers:
         build_kwargs["preserve_primary_layers"] = True
     raw_model = build_model_fn(experiment, **build_kwargs)
@@ -510,6 +519,9 @@ def train_placement(
                     secondary_mert_cache_suffix=str(
                         experiment.dataset.secondary_mert_cache_suffix
                     ),
+                    tertiary_mert_cache_suffix=str(
+                        experiment.dataset.tertiary_mert_cache_suffix
+                    ),
                     preserve_primary_layers=bool(
                         experiment.dataset.preserve_primary_layers
                     ),
@@ -621,6 +633,10 @@ def train_placement(
     if experiment.dataset.secondary_mert_cache_suffix:
         save_extra["secondary_mert_cache_suffix"] = str(
             experiment.dataset.secondary_mert_cache_suffix
+        )
+    if experiment.dataset.tertiary_mert_cache_suffix:
+        save_extra["tertiary_mert_cache_suffix"] = str(
+            experiment.dataset.tertiary_mert_cache_suffix
         )
     if experiment.dataset.preserve_primary_layers:
         save_extra["preserve_primary_layers"] = True
