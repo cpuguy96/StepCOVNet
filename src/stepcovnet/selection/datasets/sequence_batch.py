@@ -240,31 +240,25 @@ def sample_sequence_batch(
                 cand_valid_batch[b_idx, length:] = False
 
         if use_audio:
-            if jittered_times is not None:
-                song_audio = chart.load_song_audio()
-                assert song_audio is not None
-                if (
-                    pool_step_mert
-                    and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
-                ):
-                    step_aud = audio.gather_ddcl_mert_pooled_windows(
-                        song_audio,
-                        jittered_times,
-                        radius=dataset_config.audio_radius,
-                    )
-                else:
-                    step_aud = audio.gather_step_audio_windows(
-                        song_audio,
-                        jittered_times,
-                        radius=dataset_config.audio_radius,
-                    )
-            elif (
+            if (
                 pool_step_mert
                 and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
             ):
+                # Keep O(1) precomputed pooled MERT/MuQ cache hits when dt jitter
+                # is enabled: +/-10ms is sub-frame on 50-75Hz SSL windows, while
+                # bypassing the cache forces multi-GB raw .npy reloads per step
+                # and thrashes lazy_audio_cache_size on Dual-SSL TPU/L4 runs.
                 step_aud = chart.get_ddcl_mert_pooled(
                     radius=dataset_config.audio_radius
                 )[start:end]
+            elif jittered_times is not None:
+                song_audio = chart.load_song_audio()
+                assert song_audio is not None
+                step_aud = audio.gather_step_audio_windows(
+                    song_audio,
+                    jittered_times,
+                    radius=dataset_config.audio_radius,
+                )
             else:
                 song_audio = chart.load_song_audio()
                 assert song_audio is not None

@@ -16,14 +16,20 @@ TAIL_LINES="${COLAB_PROBE_TAIL_LINES:-10}"
 TMP_PY="$(mktemp /tmp/colab_probe_XXXXXX.py)"
 trap 'rm -f "$TMP_PY"' EXIT
 cat <<PY > "$TMP_PY"
-import glob, os
+import glob, os, time
 logs = sorted(glob.glob('/content/runs/*/train.log'), key=os.path.getmtime, reverse=True)
 if not logs:
     print('no train.log')
 else:
-    print('LOG:', logs[0])
+    st = os.stat(logs[0])
+    age = int(max(0.0, time.time() - st.st_mtime))
     with open(logs[0], errors='replace') as f:
-        print(''.join(f.readlines()[-${TAIL_LINES}:]), end='')
+        lines = f.readlines()
+    eps = [l.strip() for l in lines if l.startswith('[ep ')]
+    done = any('Training exit code:' in l for l in lines[-15:])
+    stale = ' [STALE-LOG-WARN: age=%ds > 900s!]' % age if (age > 900 and not done) else ''
+    print(f'LOG: {logs[0]} (age={age}s, eps={len(eps)}){stale}')
+    print(''.join(lines[-${TAIL_LINES}:]), end='')
 PY
 
 for tier in "${TIERS[@]}"; do

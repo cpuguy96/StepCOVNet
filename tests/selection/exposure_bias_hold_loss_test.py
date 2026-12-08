@@ -698,6 +698,29 @@ class ExposureBiasHoldLossTest(unittest.TestCase):
                 clean_aux_after = aux_features.build_aux_features(chart, ds_cfg)
                 np.testing.assert_array_equal(clean_aux_after, clean_aux_before)
 
+            # Pooled MERT dt-jitter must stay on the O(1) precomputed cache and
+            # never trigger raw song-audio disk reloads (prevents Dual-SSL LRU
+            # thrashing on TPU/L4 runs).
+            chart.get_ddcl_mert_pooled(radius=ds_cfg.audio_radius)
+            with mock.patch.object(
+                chart,
+                "load_song_audio",
+                side_effect=AssertionError("dt jitter bypassed pooled MERT cache"),
+            ):
+                batch_cached = sequence_batch.sample_sequence_batch(
+                    [chart],
+                    ds_cfg,
+                    np.random.default_rng(17),
+                    pool_step_mert=True,
+                    stage1_dt_jitter_sec=sigma,
+                )
+            self.assertIn("step_audio", batch_cached)
+            self.assertFalse(
+                np.allclose(
+                    batch_cached["aux"][:, :, :3], batch_clean_a["aux"][:, :, :3]
+                )
+            )
+
     def test_train_selection_e2e_with_pivot1_knobs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
