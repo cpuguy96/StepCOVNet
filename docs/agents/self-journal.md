@@ -44,9 +44,10 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261207-11](journal/2026-12-07/JRN-20261207-11.md) | 2026-12-07 19:52:00 | mistake | Consolidate empirical ML findings into `EXPERIMENT_LOG.md` and prefer code/consolidation over parallel docs/prose |
 | [JRN-20261207-10](journal/2026-12-07/JRN-20261207-10.md) | 2026-12-07 19:09:40 | fix | Bound `perf-watch` `colab exec` probes with OS `timeout --kill-after=5 25` and `-c` |
 | [JRN-20261207-09](journal/2026-12-07/JRN-20261207-09.md) | 2026-12-07 18:57:30 | mistake | Promote loop-audit and pre-ship invariant check into always-on `continuous-rsi.md` |
-| [JRN-20261207-08](journal/2026-12-07/JRN-20261207-08.md) | 2026-12-07 18:53:20 | mistake | Promote living empirical laws sheet out of gitignored `_tmp/` into tracked `docs/research/EMPIRICAL_LAWS.md` |
+| [JRN-20261207-08](journal/2026-12-07/JRN-20261207-08.md) | 2026-12-07 18:53:20 | mistake | Promote living empirical findings out of gitignored `_tmp/` into tracked `docs/research/EXPERIMENT_LOG.md` |
 | [JRN-20261207-07](journal/2026-12-07/JRN-20261207-07.md) | 2026-12-07 18:46:15 | mistake | Switch burn thresholds to role-tiered policy and add Meta-RSI Loop Audit |
 | [JRN-20261207-06](journal/2026-12-07/JRN-20261207-06.md) | 2026-12-07 18:03:35 | mistake | Enforce proactive Self-Initiated Friction-to-Fix Gate and promote 3 self-discovered fixes |
 | [JRN-20261207-05](journal/2026-12-07/JRN-20261207-05.md) | 2026-12-07 16:34:06 | mistake | Enforce proactive Worst-Song Coverage Gate at every wave boundary |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261206-17](journal/2026-12-06/JRN-20261206-17.md) | 2026-12-06 22:05:27 | mistake | Codify Turn-1 vs. On-Demand swarm startup schedule including immediate perf agents |
 | [JRN-20261206-16](journal/2026-12-06/JRN-20261206-16.md) | 2026-12-06 21:47:24 | convention | Enforce proactive `perf-watch` and `coder-perf` performance agents in swarm setup and tiering |
 | [JRN-20261206-15](journal/2026-12-06/JRN-20261206-15.md) | 2026-12-06 21:41:06 | convention | Pin Orchestrator coordinator to top model and assign role-based Hydrogen worker effort tiers |
-| [JRN-20261206-14](journal/2026-12-06/JRN-20261206-14.md) | 2026-12-06 15:43:50 | mistake | Parallelize directory and multi-file targeted pytest runs via xdist |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

@@ -15,9 +15,8 @@ Lab notebook and paper-oriented notes for StepCOVNet research (onset detection a
 | [ONSET_METRICS_NAMING.md](ONSET_METRICS_NAMING.md)                         | **Naming convention** — PyTorch metric keys + `onset_metric_names.py` canonical tiers |
 | [TRAINING_DATA_SETUP.md](TRAINING_DATA_SETUP.md)                             | **Recreate corpora** — Fraxtil A/B & SMO prep → manifests → MERT / Beat This! caches |
 | [DATASET_PREP_PIPELINE.md](DATASET_PREP_PIPELINE.md)                       | **Raw simfile → prepared corpora** — pure-Python parser, schemas, CLIs, P0–P9 (complete) |
-| [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md)                                     | **Authoritative** run log — § Current phase for routing (`EXP-YYYYMMDD-NN`) |
+| [EXPERIMENT_LOG.md](EXPERIMENT_LOG.md)                                     | **Authoritative** run log — § Current phase + § Verified findings & falsified hypotheses (`EXP-YYYYMMDD-NN`) |
 | [DISCUSSION_NOTES.md](DISCUSSION_NOTES.md)                                 | Conversation insights — newest first (`NOTE-YYYYMMDD-NN`)     |
-| [EMPIRICAL_LAWS.md](EMPIRICAL_LAWS.md)                                     | **Living laws & dead-ends** — verified hyperparam laws, falsified bets, and hardware quirks for all workers/sessions |
 | [PAPER_OUTLINE.md](PAPER_OUTLINE.md)                                       | Paper draft skeleton — promote findings from log when drafting |
 | [PAPER_LEDGER.md](PAPER_LEDGER.md) · [paper.bib](paper.bib)                 | **Citations and paper tracking** — cite keys, claims, datasets, metrics |
 
