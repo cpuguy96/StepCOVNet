@@ -91,6 +91,8 @@ def append_s1_pack_kwargs(
         )
     if float(decoding.s1_beat_hmm_alpha) > 0.0:
         pack_kw["s1_beat_hmm_alpha"] = float(decoding.s1_beat_hmm_alpha)
+    if float(decoding.s1_beat_card_weight) > 0.0:
+        pack_kw["s1_beat_card_weight"] = float(decoding.s1_beat_card_weight)
     if float(decoding.s1_density_clamp_band) > 0.0:
         pack_kw["s1_density_clamp_band"] = float(decoding.s1_density_clamp_band)
         pack_kw["s1_density_clamp_max_shift"] = float(

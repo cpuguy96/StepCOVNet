@@ -19,6 +19,7 @@ def extend_onset_fingerprint(
     s1_bar_phase_tta: bool = False,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
+    s1_beat_card_weight: float = 0.0,
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
@@ -29,6 +30,7 @@ def extend_onset_fingerprint(
     bar_phase = bool(s1_bar_phase_tta)
     blend_w = float(s1_beat_vocab_blend_weight)
     hmm_alpha = float(s1_beat_hmm_alpha)
+    card_w = float(s1_beat_card_weight)
     clamp_band = float(s1_density_clamp_band)
     clamp_max_shift = float(s1_density_clamp_max_shift)
     gap4_cap = float(s1_gap4_nms_prob_cap)
@@ -38,6 +40,7 @@ def extend_onset_fingerprint(
         not bar_phase
         and blend_w == 0.0
         and hmm_alpha == 0.0
+        and card_w == 0.0
         and clamp_band == 0.0
         and gap4_cap == 0.0
         and quiet_rel_db is None
@@ -49,6 +52,8 @@ def extend_onset_fingerprint(
         f"{blend_w:.8g}",
         f"{hmm_alpha:.8g}",
     ]
+    if card_w != 0.0:
+        parts.append(f"card_w={card_w:.8g}")
     if clamp_band != 0.0:
         parts.append(f"clamp_band={clamp_band:.8g}")
         parts.append(f"clamp_max={clamp_max_shift:.8g}")
@@ -94,6 +99,7 @@ class E2eStage1Cache:
         s1_bar_phase_tta: bool = False,
         s1_beat_vocab_blend_weight: float = 0.0,
         s1_beat_hmm_alpha: float = 0.0,
+        s1_beat_card_weight: float = 0.0,
         s1_density_clamp_band: float = 0.0,
         s1_density_clamp_max_shift: float = 0.8,
         s1_gap4_nms_prob_cap: float = 0.0,
@@ -106,6 +112,7 @@ class E2eStage1Cache:
             s1_bar_phase_tta=s1_bar_phase_tta,
             s1_beat_vocab_blend_weight=s1_beat_vocab_blend_weight,
             s1_beat_hmm_alpha=s1_beat_hmm_alpha,
+            s1_beat_card_weight=s1_beat_card_weight,
             s1_density_clamp_band=s1_density_clamp_band,
             s1_density_clamp_max_shift=s1_density_clamp_max_shift,
             s1_gap4_nms_prob_cap=s1_gap4_nms_prob_cap,

@@ -212,6 +212,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--s1_beat_card_weight",
+        type=float,
+        default=0.0,
+        help=(
+            "Stage-1 HMM cardinality log-emission weight >= 0.0 on "
+            "log_softmax(beat_card_logits) (default: 0.0, disabled)."
+        ),
+    )
+    parser.add_argument(
         "--s1_density_clamp_band",
         type=float,
         default=0.0,
@@ -565,6 +574,7 @@ def compute_onset_fingerprint(
     s1_bar_phase_tta: bool = False,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
+    s1_beat_card_weight: float = 0.0,
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
@@ -601,6 +611,9 @@ def compute_onset_fingerprint(
     hmm_alpha = float(s1_beat_hmm_alpha)
     if hmm_alpha != 0.0:
         payload["s1_beat_hmm_alpha"] = hmm_alpha
+    card_w = float(s1_beat_card_weight)
+    if card_w != 0.0:
+        payload["s1_beat_card_weight"] = card_w
     clamp_band = float(s1_density_clamp_band)
     if clamp_band != 0.0:
         payload["s1_density_clamp_band"] = clamp_band
@@ -631,6 +644,7 @@ def _validate_decoding_knobs(
     subslot_offset_scale: float = 0.0,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
+    s1_beat_card_weight: float = 0.0,
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
@@ -657,6 +671,7 @@ def _validate_decoding_knobs(
             "s1_beat_hmm_alpha must be finite and in [0.0, 1.0], "
             f"got {s1_beat_hmm_alpha!r}"
         )
+    beat_tracking.validate_s1_beat_card_weight(s1_beat_card_weight)
     beat_tracking.validate_s1_density_clamp_and_nms(
         s1_density_clamp_band,
         s1_density_clamp_max_shift,
@@ -753,6 +768,7 @@ def validate_cli_args(
                 getattr(args, "s1_beat_vocab_blend_weight", 0.0)
             ),
             s1_beat_hmm_alpha=float(getattr(args, "s1_beat_hmm_alpha", 0.0)),
+            s1_beat_card_weight=float(getattr(args, "s1_beat_card_weight", 0.0)),
             s1_density_clamp_band=float(getattr(args, "s1_density_clamp_band", 0.0)),
             s1_density_clamp_max_shift=float(
                 getattr(args, "s1_density_clamp_max_shift", 0.8)
@@ -887,6 +903,7 @@ def load_sweep_configs(
             subslot_offset_scale=cfg.subslot_offset_scale,
             s1_beat_vocab_blend_weight=cfg.s1_beat_vocab_blend_weight,
             s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,
+            s1_beat_card_weight=cfg.s1_beat_card_weight,
             s1_density_clamp_band=cfg.s1_density_clamp_band,
             s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
             s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,

@@ -201,6 +201,48 @@ def resolve_gamma_bounds(
     return g_min, g_max
 
 
+def validate_beat_card_weight(beat_card_weight: float) -> float:
+    """Validate and return a finite non-negative ``beat_card_weight``.
+
+    Args:
+        beat_card_weight: Non-negative weight on ``log_softmax(beat_card_logits)``
+            added to HMM pattern log-emissions (``0.0`` disables).
+
+    Returns:
+        Validated float weight.
+
+    Raises:
+        ValueError: If ``beat_card_weight`` is negative or non-finite.
+    """
+    card_w = float(beat_card_weight)
+    if not np.isfinite(card_w) or card_w < 0.0:
+        raise ValueError(
+            f"beat_card_weight must be finite and >= 0, got {beat_card_weight}"
+        )
+    return card_w
+
+
+def _prepare_beat_card_log_probs(
+    beat_card_logits: np.ndarray | torch.Tensor | None,
+    *,
+    seq_len: int,
+    card_w: float,
+) -> np.ndarray | None:
+    """Validate and compute ``log_softmax(beat_card_logits)`` ``(L, C)`` when active."""
+    if beat_card_logits is None or card_w <= 0.0:
+        return None
+    card_f64 = np.asarray(_to_numpy(beat_card_logits), dtype=np.float64)
+    if card_f64.ndim != 2 or card_f64.shape[0] != seq_len or card_f64.shape[1] < 1:
+        raise ValueError(
+            f"Expected 2D beat_card_logits ({seq_len}, C>=1), got {card_f64.shape}"
+        )
+    if not np.isfinite(card_f64).all():
+        raise ValueError("beat_card_logits must be finite")
+    if seq_len == 0:
+        return card_f64
+    return card_f64 - _logsumexp_np(card_f64, axis=1, keepdims=True)
+
+
 def soft_forward_backward_hmm_probs(
     slot_logits: np.ndarray,
     vocab_patterns: np.ndarray,
@@ -211,6 +253,8 @@ def soft_forward_backward_hmm_probs(
     same_pattern_probs: np.ndarray | torch.Tensor | None = None,
     gamma_min: float | None = None,
     gamma_max: float | None = None,
+    beat_card_logits: np.ndarray | torch.Tensor | None = None,
+    beat_card_weight: float = 0.0,
 ) -> np.ndarray:
     """Compute exact log-space Forward-Backward HMM slot marginals for one sequence.
 
@@ -226,6 +270,10 @@ def soft_forward_backward_hmm_probs(
             ``gamma_t = gamma_min + (gamma_max - gamma_min) * same_pattern_probs[t]``.
         gamma_min: Optional lower transition exponent bound (``p_same = 0``).
         gamma_max: Optional upper transition exponent bound (``p_same = 1``).
+        beat_card_logits: Optional per-beat cardinality logits ``(L, C)`` over
+            note counts ``0..C-1`` (clamped to ``C - 1``).
+        beat_card_weight: Non-negative log-emission weight for
+            ``log_softmax(beat_card_logits)`` (default ``0.0``, disabled).
 
     Returns:
         Float64 marginal slot probabilities ``(L, 48)`` clipped to ``[1e-6, 1 - 1e-6]``.
@@ -239,6 +287,7 @@ def soft_forward_backward_hmm_probs(
     if g_val < 0.0:
         raise ValueError(f"gamma must be >= 0, got {gamma}")
     bounds = resolve_gamma_bounds(gamma_min, gamma_max)
+    card_w = validate_beat_card_weight(beat_card_weight)
 
     p_same_f64: np.ndarray | None = None
     seq_len = int(logits_f64.shape[0])
@@ -256,6 +305,9 @@ def soft_forward_backward_hmm_probs(
         if not np.isfinite(p_same_f64).all():
             raise ValueError("same_pattern_probs must be finite")
         p_same_f64 = np.clip(p_same_f64, 0.0, 1.0)
+    log_card = _prepare_beat_card_log_probs(
+        beat_card_logits, seq_len=seq_len, card_w=card_w
+    )
 
     if seq_len == 0:
         return np.empty((0, constants.N_SLOTS), dtype=np.float64)
@@ -267,6 +319,13 @@ def soft_forward_backward_hmm_probs(
 
     g_uni = g_val * log_uni_f64
     emit = logits_f64 @ vocab_f64.T
+    if log_card is not None:
+        pat_cards = np.clip(
+            np.sum(vocab_f64 >= 0.5, axis=1).astype(np.int64),
+            0,
+            int(log_card.shape[1]) - 1,
+        )
+        emit = emit + card_w * log_card[:, pat_cards]
     emit = emit - emit.max(axis=1, keepdims=True)
 
     gamma_t: np.ndarray | None = None
@@ -324,6 +383,8 @@ def soft_forward_backward_hmm_blend(
     same_pattern_probs: np.ndarray | torch.Tensor | None = None,
     gamma_min: float | None = None,
     gamma_max: float | None = None,
+    beat_card_logits: np.ndarray | torch.Tensor | None = None,
+    beat_card_weight: float = 0.0,
 ) -> np.ndarray: ...
 
 
@@ -340,6 +401,8 @@ def soft_forward_backward_hmm_blend(
     same_pattern_probs: np.ndarray | torch.Tensor | None = None,
     gamma_min: float | None = None,
     gamma_max: float | None = None,
+    beat_card_logits: np.ndarray | torch.Tensor | None = None,
+    beat_card_weight: float = 0.0,
 ) -> torch.Tensor: ...
 
 
@@ -355,6 +418,8 @@ def soft_forward_backward_hmm_blend(
     same_pattern_probs: np.ndarray | torch.Tensor | None = None,
     gamma_min: float | None = None,
     gamma_max: float | None = None,
+    beat_card_logits: np.ndarray | torch.Tensor | None = None,
+    beat_card_weight: float = 0.0,
 ) -> np.ndarray | torch.Tensor:
     """Blend raw slot logits with Soft Forward-Backward HMM beat marginals.
 
@@ -374,13 +439,18 @@ def soft_forward_backward_hmm_blend(
             ``(B, L)`` in ``[0, 1]`` (gated to ``0`` wherever ``~audio_nonzero``).
         gamma_min: Optional lower dynamic transition exponent bound.
         gamma_max: Optional upper dynamic transition exponent bound.
+        beat_card_logits: Optional per-beat cardinality logits ``(L, C)`` or
+            ``(B, L, C)``.
+        beat_card_weight: Non-negative log-emission weight for
+            ``log_softmax(beat_card_logits)`` (default ``0.0``, disabled).
 
     Returns:
         Blended logits matching input container type, shape, dtype, and device.
 
     Raises:
         ValueError: If ``alpha`` is outside ``[0, 1]``, ``gamma < 0``,
-            ``gamma_min``/``gamma_max`` are invalid, or shapes mismatch.
+            ``beat_card_weight < 0``, ``gamma_min``/``gamma_max`` are invalid,
+            or shapes mismatch.
     """
     alpha_f = float(alpha)
     gamma_f = float(gamma)
@@ -389,6 +459,7 @@ def soft_forward_backward_hmm_blend(
     if gamma_f < 0.0:
         raise ValueError(f"gamma must be >= 0, got {gamma}")
     resolve_gamma_bounds(gamma_min, gamma_max)
+    card_w = validate_beat_card_weight(beat_card_weight)
 
     is_tensor = isinstance(slot_logits, torch.Tensor)
     if alpha_f == 0.0:
@@ -424,11 +495,24 @@ def soft_forward_backward_hmm_blend(
         if nz_np is not None:
             p_same_np = np.where(nz_np, p_same_np, 0.0)
 
+    card_np: np.ndarray | None = None
+    if beat_card_logits is not None and card_w > 0.0:
+        card_np = np.asarray(_to_numpy(beat_card_logits), dtype=np.float64)
+        if card_np.ndim != logits_np.ndim or card_np.shape[:-1] != logits_np.shape[:-1]:
+            raise ValueError(
+                f"Expected beat_card_logits shape {(*logits_np.shape[:-1], 'C')}, "
+                f"got {card_np.shape}"
+            )
+
     vocab_np = _to_numpy(vocab_patterns)
     uni_np = _to_numpy(log_uni)
     trans_np = _to_numpy(log_trans)
 
-    def _blend_one(logits_2d: np.ndarray, p_same_1d: np.ndarray | None) -> np.ndarray:
+    def _blend_one(
+        logits_2d: np.ndarray,
+        p_same_1d: np.ndarray | None,
+        card_2d: np.ndarray | None,
+    ) -> np.ndarray:
         p_hmm = soft_forward_backward_hmm_probs(
             logits_2d,
             vocab_np,
@@ -438,19 +522,22 @@ def soft_forward_backward_hmm_blend(
             same_pattern_probs=p_same_1d,
             gamma_min=gamma_min,
             gamma_max=gamma_max,
+            beat_card_logits=card_2d,
+            beat_card_weight=card_w,
         )
         return (1.0 - alpha_f) * logits_2d.astype(
             np.float64
         ) + alpha_f * _safe_logit_np(p_hmm)
 
     if logits_np.ndim == 2:
-        blended = _blend_one(logits_np, p_same_np)
+        blended = _blend_one(logits_np, p_same_np, card_np)
     else:
         batch_size = int(logits_np.shape[0])
         blended = np.empty_like(logits_np, dtype=np.float64)
         for b_idx in range(batch_size):
             p_same_b = p_same_np[b_idx] if p_same_np is not None else None
-            blended[b_idx] = _blend_one(logits_np[b_idx], p_same_b)
+            card_b = card_np[b_idx] if card_np is not None else None
+            blended[b_idx] = _blend_one(logits_np[b_idx], p_same_b, card_b)
 
     if nz_np is not None:
         blended = np.where(nz_np[..., None], blended, logits_np)
@@ -462,6 +549,48 @@ def soft_forward_backward_hmm_blend(
             device=slot_logits.device, dtype=slot_logits.dtype
         )
     return out_np
+
+
+def blend_prob_array(
+    probs: np.ndarray,
+    vocab_patterns: np.ndarray,
+    log_uni: np.ndarray,
+    log_trans: np.ndarray,
+    *,
+    gamma: float = 0.15,
+    alpha: float = 0.35,
+    audio_nonzero: np.ndarray | None = None,
+    same_pattern_probs: np.ndarray | None = None,
+    gamma_min: float | None = None,
+    gamma_max: float | None = None,
+    beat_card_logits: np.ndarray | None = None,
+    beat_card_weight: float = 0.0,
+) -> np.ndarray:
+    """Apply Soft Forward-Backward HMM blend to one ``(L, 48)`` probability array."""
+    pred_arr = np.asarray(probs, dtype=np.float32)
+    validate_beat_card_weight(beat_card_weight)
+    alpha_f = float(alpha)
+    if alpha_f == 0.0 or pred_arr.shape[0] == 0:
+        return pred_arr
+    raw_logits = _safe_logit_np(pred_arr)
+    blended_logits = soft_forward_backward_hmm_blend(
+        raw_logits,
+        vocab_patterns,
+        log_uni,
+        log_trans,
+        gamma=gamma,
+        alpha=alpha_f,
+        audio_nonzero=audio_nonzero,
+        same_pattern_probs=same_pattern_probs,
+        gamma_min=gamma_min,
+        gamma_max=gamma_max,
+        beat_card_logits=beat_card_logits,
+        beat_card_weight=beat_card_weight,
+    )
+    out = _sigmoid_np(blended_logits).astype(np.float32)
+    if audio_nonzero is not None:
+        return np.where(np.asarray(audio_nonzero, dtype=bool)[:, None], out, pred_arr)
+    return out
 
 
 def apply_soft_hmm_prob_blend_flat(
@@ -477,6 +606,8 @@ def apply_soft_hmm_prob_blend_flat(
     same_pattern_probs: np.ndarray | None = None,
     gamma_min: float | None = None,
     gamma_max: float | None = None,
+    beat_card_logits: np.ndarray | None = None,
+    beat_card_weight: float = 0.0,
 ) -> np.ndarray:
     """Apply Soft Forward-Backward HMM blend on packed flat ``(N_total, 48)`` probs.
 
@@ -484,6 +615,7 @@ def apply_soft_hmm_prob_blend_flat(
     contiguously and indexed by ``chart_offsets`` of shape ``(n_charts + 1,)``.
     """
     resolve_gamma_bounds(gamma_min, gamma_max)
+    card_w = validate_beat_card_weight(beat_card_weight)
     probs_arr = np.asarray(probs)
     alpha_f = float(alpha)
     if alpha_f == 0.0:
@@ -505,30 +637,32 @@ def apply_soft_hmm_prob_blend_flat(
                 f"Expected flat same_pattern_probs shape ({probs_arr.shape[0]},), "
                 f"got {p_same_flat.shape}"
             )
+    card_flat: np.ndarray | None = None
+    if beat_card_logits is not None and card_w > 0.0:
+        card_flat = np.asarray(beat_card_logits, dtype=np.float64)
+        if card_flat.ndim != 2 or card_flat.shape[0] != int(probs_arr.shape[0]):
+            raise ValueError(
+                f"Expected flat beat_card_logits shape ({probs_arr.shape[0]}, C), "
+                f"got {card_flat.shape}"
+            )
     for idx in range(int(offsets.size) - 1):
         start, end = int(offsets[idx]), int(offsets[idx + 1])
-        chart_probs = probs_arr[start:end]
-        raw_logits = _safe_logit_np(chart_probs)
-        chart_nz = nz_flat[start:end] if nz_flat is not None else None
-        chart_p_same = p_same_flat[start:end] if p_same_flat is not None else None
-        blended_logits = soft_forward_backward_hmm_blend(
-            raw_logits,
+        out[start:end] = blend_prob_array(
+            probs_arr[start:end],
             vocab_patterns,
             log_uni,
             log_trans,
             gamma=gamma,
             alpha=alpha_f,
-            audio_nonzero=chart_nz,
-            same_pattern_probs=chart_p_same,
+            audio_nonzero=(nz_flat[start:end] if nz_flat is not None else None),
+            same_pattern_probs=(
+                p_same_flat[start:end] if p_same_flat is not None else None
+            ),
             gamma_min=gamma_min,
             gamma_max=gamma_max,
+            beat_card_logits=(card_flat[start:end] if card_flat is not None else None),
+            beat_card_weight=card_w,
         )
-        chart_out = _sigmoid_np(blended_logits).astype(np.float32)
-        if chart_nz is not None:
-            chart_out = np.where(
-                chart_nz[:, None], chart_out, np.asarray(chart_probs, dtype=np.float32)
-            )
-        out[start:end] = chart_out
     return out
 
 
@@ -544,6 +678,8 @@ def blend_chart_prob_predictions(
     same_pattern_probs: Sequence[np.ndarray] | None = None,
     gamma_min: float | None = None,
     gamma_max: float | None = None,
+    beat_card_logits: Sequence[np.ndarray] | None = None,
+    beat_card_weight: float = 0.0,
 ) -> list[np.ndarray]:
     """Apply Soft Forward-Backward HMM blend to per-chart probability arrays.
 
@@ -551,6 +687,7 @@ def blend_chart_prob_predictions(
     beats preserve raw predictions unchanged (maintaining ``zeros_n_pred == 0``).
     """
     resolve_gamma_bounds(gamma_min, gamma_max)
+    card_w = validate_beat_card_weight(beat_card_weight)
     if len(charts) != len(predictions):
         raise ValueError(
             f"charts length ({len(charts)}) != predictions length ({len(predictions)})"
@@ -558,6 +695,11 @@ def blend_chart_prob_predictions(
     if same_pattern_probs is not None and len(same_pattern_probs) != len(charts):
         raise ValueError(
             f"same_pattern_probs length ({len(same_pattern_probs)}) != "
+            f"charts length ({len(charts)})"
+        )
+    if beat_card_logits is not None and len(beat_card_logits) != len(charts):
+        raise ValueError(
+            f"beat_card_logits length ({len(beat_card_logits)}) != "
             f"charts length ({len(charts)})"
         )
     alpha_f = float(alpha)
@@ -579,20 +721,25 @@ def blend_chart_prob_predictions(
             if same_pattern_probs is not None
             else None
         )
-        raw_logits = _safe_logit_np(pred_arr)
-        blended_logits = soft_forward_backward_hmm_blend(
-            raw_logits,
-            vocab_patterns,
-            log_uni,
-            log_trans,
-            gamma=gamma,
-            alpha=alpha_f,
-            audio_nonzero=audio_nz,
-            same_pattern_probs=chart_p_same,
-            gamma_min=gamma_min,
-            gamma_max=gamma_max,
+        chart_card = (
+            np.asarray(beat_card_logits[idx][:n_beats], dtype=np.float64)
+            if beat_card_logits is not None and card_w > 0.0
+            else None
         )
-        chart_probs = _sigmoid_np(blended_logits).astype(np.float32)
-        chart_probs = np.where(audio_nz[:, None], chart_probs, pred_arr)
-        blended_list.append(chart_probs)
+        blended_list.append(
+            blend_prob_array(
+                pred_arr,
+                vocab_patterns,
+                log_uni,
+                log_trans,
+                gamma=gamma,
+                alpha=alpha_f,
+                audio_nonzero=audio_nz,
+                same_pattern_probs=chart_p_same,
+                gamma_min=gamma_min,
+                gamma_max=gamma_max,
+                beat_card_logits=chart_card,
+                beat_card_weight=card_w,
+            )
+        )
     return blended_list

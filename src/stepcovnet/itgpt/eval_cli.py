@@ -156,6 +156,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--beat_card_weight",
+        type=float,
+        default=0.0,
+        help=(
+            "Non-negative log-emission weight on log_softmax(beat_card_logits) "
+            "during HMM decoding (default: 0.0, disabled)."
+        ),
+    )
+    parser.add_argument(
         "--self_cond_passes",
         type=int,
         default=1,
@@ -250,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     hmm_gamma_max = (
         float(args.beat_hmm_gamma_max) if args.beat_hmm_gamma_max is not None else None
     )
+    card_weight = float(args.beat_card_weight)
     self_cond_passes = int(args.self_cond_passes)
     self_cond_mask_ratio = float(args.self_cond_mask_ratio)
     self_cond_blend = float(args.self_cond_blend)
@@ -276,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
         beat_hmm_params=hmm_params,
         beat_hmm_gamma_min=hmm_gamma_min,
         beat_hmm_gamma_max=hmm_gamma_max,
+        beat_card_weight=card_weight,
         self_cond_passes=self_cond_passes,
         self_cond_mask_ratio=self_cond_mask_ratio,
         self_cond_blend=self_cond_blend,
@@ -310,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
             beat_hmm_params=hmm_params,
             beat_hmm_gamma_min=hmm_gamma_min,
             beat_hmm_gamma_max=hmm_gamma_max,
+            beat_card_weight=card_weight,
             self_cond_passes=self_cond_passes,
             self_cond_mask_ratio=self_cond_mask_ratio,
             self_cond_blend=self_cond_blend,

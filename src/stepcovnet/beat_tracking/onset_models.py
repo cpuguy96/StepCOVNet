@@ -85,6 +85,7 @@ def onset_model_supports_hold_probs(itgpt_model: Any) -> bool:
 
 _HOLD_END_LOSS_KEY = "hold_event_end_active_loss_weight"
 _HOLD_END_NEG_KEY = "hold_event_end_active_neg_weight"
+_SUBSLOT_OFFSET_LOSS_KEY = "subslot_offset_loss_weight"
 
 
 def _extract_hold_end_active_loss_weight(
@@ -140,6 +141,17 @@ def resolve_member_hold_end_active_loss_weight(model: Any) -> float:
     base = getattr(model, "_orig_mod", model)
     if base is not model:
         return _extract_hold_end_active_loss_weight(base)
+    return 0.0
+
+
+def resolve_member_subslot_offset_loss_weight(model: Any) -> float:
+    """Return configured ``subslot_offset_loss_weight`` for a Stage-1 model."""
+    val = _extract_hold_end_active_loss_weight(model, key=_SUBSLOT_OFFSET_LOSS_KEY)
+    if val > 0.0:
+        return val
+    base = getattr(model, "_orig_mod", model)
+    if base is not model:
+        return _extract_hold_end_active_loss_weight(base, key=_SUBSLOT_OFFSET_LOSS_KEY)
     return 0.0
 
 
@@ -206,6 +218,18 @@ def onset_model_supports_subslot_offset(itgpt_model: Any) -> bool:
     base = getattr(itgpt_model, "_orig_mod", itgpt_model)
     return bool(getattr(base, "subslot_offset_head", False)) or (
         getattr(base, "offset_head", None) is not None
+    )
+
+
+def onset_model_supports_beat_card(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or any ensemble member) exposes ``card_head``."""
+    if isinstance(itgpt_model, OnsetEnsembleModelWrapper):
+        return any(onset_model_supports_beat_card(m) for m in itgpt_model.models)
+    if not isinstance(itgpt_model, torch.nn.Module):
+        return False
+    base = getattr(itgpt_model, "_orig_mod", itgpt_model)
+    return bool(getattr(base, "beat_cardinality_head", False)) or (
+        getattr(base, "card_head", None) is not None
     )
 
 
@@ -345,6 +369,13 @@ def load_onset_model_auto(
         if he_neg > 0.0:
             with contextlib.suppress(AttributeError, TypeError):
                 model.hold_event_end_active_neg_weight = he_neg
+    if model is not None and resolve_member_subslot_offset_loss_weight(model) <= 0.0:
+        off_weight = _resolve_checkpoint_hold_end_active_loss_weight(
+            checkpoint_path, key=_SUBSLOT_OFFSET_LOSS_KEY
+        )
+        if off_weight > 0.0:
+            with contextlib.suppress(AttributeError, TypeError):
+                model.subslot_offset_loss_weight = off_weight
     return model
 
 
@@ -1105,10 +1136,12 @@ def prepare_beat_mert_for_onset_model(
 __all__ = [
     "is_itgpt_checkpoint",
     "OnsetEnsembleModelWrapper",
+    "onset_model_supports_beat_card",
     "onset_model_supports_hold_probs",
     "onset_model_supports_hold_end_probs",
     "onset_model_supports_subslot_offset",
     "resolve_member_hold_end_active_loss_weight",
+    "resolve_member_subslot_offset_loss_weight",
     "validate_subslot_offset_scale",
     "normalize_onset_weights",
     "normalize_onset_hold_weights",

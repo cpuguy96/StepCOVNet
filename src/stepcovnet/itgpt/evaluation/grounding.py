@@ -35,6 +35,7 @@ def evaluate_audio_grounding(
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     beat_hmm_gamma_min: float | None = None,
     beat_hmm_gamma_max: float | None = None,
+    beat_card_weight: float = 0.0,
     self_cond_passes: int = 1,
     self_cond_mask_ratio: float = 0.0,
     self_cond_blend: float = 1.0,
@@ -63,6 +64,9 @@ def evaluate_audio_grounding(
             from the training split (required when ``beat_hmm_alpha > 0.0``).
         beat_hmm_gamma_min: Optional lower dynamic HMM transition exponent bound.
         beat_hmm_gamma_max: Optional upper dynamic HMM transition exponent bound.
+        beat_card_weight: Non-negative log-emission weight on
+            ``log_softmax(beat_card_logits)`` inside HMM decoding (``0.0``
+            disables).
         self_cond_passes: Number of eval refinement passes (``1`` = baseline).
         self_cond_mask_ratio: Fraction in ``[0, 1)`` of highest-entropy beats
             masked between iterative refinement passes.
@@ -111,6 +115,7 @@ def evaluate_audio_grounding(
                     beat_hmm_params=beat_hmm_params,
                     beat_hmm_gamma_min=beat_hmm_gamma_min,
                     beat_hmm_gamma_max=beat_hmm_gamma_max,
+                    beat_card_weight=beat_card_weight,
                     self_cond_passes=sc_passes,
                     self_cond_mask_ratio=sc_mask_ratio,
                     self_cond_blend=sc_blend,

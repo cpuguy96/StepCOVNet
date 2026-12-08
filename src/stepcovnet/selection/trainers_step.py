@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import contextlib
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import numpy as np
@@ -583,6 +584,32 @@ def resolve_train_valid_mask(
     return vm.to(target_device, non_blocking=True)
 
 
+@contextlib.contextmanager
+def eval_mode_context(model: nn.Module) -> Iterator[None]:
+    """Temporarily switch ``model`` to ``.eval()`` and restore prior training mode.
+
+    Used around Pass-1 scheduled-sampling forward passes so dropout layers and
+    ``self.training``-gated attention/FFN paths emit clean, deterministic
+    logits while unconditionally restoring ``model.train(...)`` on exit.
+    Under ``torch.compile``, Dynamo caches the eval and train frames after
+    warmup with zero graph breaks or per-step recompiles.
+
+    Args:
+        model: Active (optionally compiled) PyTorch module.
+
+    Yields:
+        None while ``model`` is in evaluation mode.
+    """
+    was_training = bool(model.training)
+    if was_training:
+        model.eval()
+    try:
+        yield
+    finally:
+        if was_training:
+            model.train(True)
+
+
 def compute_batch_losses(
     train_model: nn.Module,
     *,
@@ -621,7 +648,7 @@ def compute_batch_losses(
         is_ddcl and (targets_t.ndim == 1 or int(targets_t.shape[1]) <= 1)
     )
     if can_ss:
-        with torch.no_grad():
+        with eval_mode_context(train_model), torch.no_grad():
             logits_p1, _, _, _ = _forward_model_outputs(
                 train_model,
                 is_ddcl=is_ddcl,
@@ -892,6 +919,7 @@ __all__ = [
     "compute_fused_rdrop_loss_tail",
     "compute_loss_tail",
     "compute_rdrop_tail",
+    "eval_mode_context",
     "forward_step_loss",
     "resolve_train_valid_mask",
 ]

@@ -191,6 +191,7 @@ def generate_output_data(
     s1_bar_phase_tta: bool = False,
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
+    s1_beat_card_weight: float = 0.0,
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
@@ -314,6 +315,7 @@ def generate_output_data(
             "s1_beat_hmm_alpha must be finite and in [0.0, 1.0], "
             f"got {s1_beat_hmm_alpha!r}"
         )
+    s1_card_w = beat_tracking.validate_s1_beat_card_weight(s1_beat_card_weight)
     s1_clamp_band, s1_clamp_max_shift, s1_gap4_cap = (
         beat_tracking.validate_s1_density_clamp_and_nms(
             s1_density_clamp_band,
@@ -404,6 +406,8 @@ def generate_output_data(
             pack_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
         if s1_hmm_a > 0.0:
             pack_kw["s1_beat_hmm_alpha"] = s1_hmm_a
+        if s1_card_w > 0.0:
+            pack_kw["s1_beat_card_weight"] = s1_card_w
         if s1_clamp_band > 0.0:
             pack_kw["s1_density_clamp_band"] = s1_clamp_band
             pack_kw["s1_density_clamp_max_shift"] = s1_clamp_max_shift
@@ -701,6 +705,8 @@ def generate_output_data(
         single_kw["s1_beat_vocab_blend_weight"] = s1_blend_w
     if s1_hmm_a > 0.0:
         single_kw["s1_beat_hmm_alpha"] = s1_hmm_a
+    if s1_card_w > 0.0:
+        single_kw["s1_beat_card_weight"] = s1_card_w
     if s1_clamp_band > 0.0:
         single_kw["s1_density_clamp_band"] = s1_clamp_band
         single_kw["s1_density_clamp_max_shift"] = s1_clamp_max_shift

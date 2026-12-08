@@ -101,6 +101,9 @@ class E2eDecodingConfig:
             log-odds blend weight (``0.0`` disables).
         s1_beat_hmm_alpha: Optional Stage-1 Soft Forward-Backward HMM marginal
             blend weight in ``[0, 1]`` (``0.0`` disables).
+        s1_beat_card_weight: Optional Stage-1 HMM cardinality log-emission
+            weight ``>= 0.0`` on ``log_softmax(beat_card_logits)``
+            (``0.0`` disables).
         s1_density_clamp_band: Optional Stage-1 per-chart density-band clamp
             half-width ``>= 0.0`` (``0.0`` disables).
         s1_density_clamp_max_shift: Maximum absolute Stage-1 additive logit shift
@@ -187,6 +190,7 @@ class E2eDecodingConfig:
     s1_bar_phase_tta: bool = False
     s1_beat_vocab_blend_weight: float = 0.0
     s1_beat_hmm_alpha: float = 0.0
+    s1_beat_card_weight: float = 0.0
     s1_density_clamp_band: float = 0.0
     s1_density_clamp_max_shift: float = 0.8
     s1_gap4_nms_prob_cap: float = 0.0

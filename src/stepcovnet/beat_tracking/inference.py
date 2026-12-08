@@ -13,6 +13,7 @@ from stepcovnet import runtime
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.beat_tracking import onset_envelope, onset_models, regularize
 from stepcovnet.ddcl import datasets as ddcl_datasets
+from stepcovnet.itgpt import beat_hmm
 from stepcovnet.itgpt import constants as itgpt_constants
 from stepcovnet.itgpt import evaluation as itgpt_eval
 
@@ -236,6 +237,28 @@ def _validate_s1_blend_and_hmm(
     return blend_w, hmm_alpha
 
 
+def validate_s1_beat_card_weight(s1_beat_card_weight: float) -> float:
+    """Validate and return a finite non-negative ``s1_beat_card_weight``.
+
+    Args:
+        s1_beat_card_weight: Non-negative log-emission weight on
+            ``log_softmax(beat_card_logits)`` inside Stage-1 HMM decoding.
+
+    Returns:
+        Validated float weight.
+
+    Raises:
+        ValueError: If ``s1_beat_card_weight`` is negative or non-finite.
+    """
+    card_w = float(s1_beat_card_weight)
+    if not np.isfinite(card_w) or card_w < 0.0:
+        raise ValueError(
+            "s1_beat_card_weight must be finite and >= 0.0, "
+            f"got {s1_beat_card_weight!r}"
+        )
+    return card_w
+
+
 def validate_s1_density_clamp_and_nms(
     s1_density_clamp_band: float,
     s1_density_clamp_max_shift: float,
@@ -400,6 +423,7 @@ def _reduce_tta_outputs(
     deltas: tuple[int, ...],
     slot_shift: int,
     target_len: int,
+    shift_slots: bool = True,
 ) -> list[np.ndarray] | None:
     """Unshift intra-beat TTA, slice ``[k : k + target_len]``, and average bar phases."""
     n_phases = len(phases)
@@ -409,16 +433,24 @@ def _reduce_tta_outputs(
     if n_phases == 1 and phases[0] == 0 and n_deltas == 1:
         return arr_batch
 
+    def _blend_shift(m: np.ndarray, z: np.ndarray, p: np.ndarray) -> np.ndarray:
+        if shift_slots:
+            return _blend_shift_tta_probs(m, z, p, slot_shift=slot_shift)
+        return (
+            0.25 * np.asarray(m, dtype=np.float64)
+            + 0.50 * np.asarray(z, dtype=np.float64)
+            + 0.25 * np.asarray(p, dtype=np.float64)
+        ).astype(np.float32)
+
     reduced: list[np.ndarray] = []
     stride_phase = n_deltas * n_presets
     for p_idx in range(n_presets):
         if n_phases == 1 and phases[0] == 0 and n_deltas == 3:
             reduced.append(
-                _blend_shift_tta_probs(
+                _blend_shift(
                     arr_batch[p_idx],
                     arr_batch[n_presets + p_idx],
                     arr_batch[2 * n_presets + p_idx],
-                    slot_shift=slot_shift,
                 )
             )
             continue
@@ -427,26 +459,28 @@ def _reduce_tta_outputs(
         for ph_idx, k in enumerate(phases):
             base_idx = ph_idx * stride_phase + p_idx
             if n_deltas == 3:
-                arr_k = _blend_shift_tta_probs(
+                arr_k = _blend_shift(
                     arr_batch[base_idx],
                     arr_batch[base_idx + n_presets],
                     arr_batch[base_idx + 2 * n_presets],
-                    slot_shift=slot_shift,
                 )
             else:
                 arr_k = np.asarray(arr_batch[base_idx], dtype=np.float64)
             sliced = arr_k[k : k + target_len]
             n_valid = min(target_len, int(sliced.shape[0]))
             if acc is None:
-                n_slots = (
-                    int(arr_k.shape[1]) if arr_k.ndim >= 2 else itgpt_constants.N_SLOTS
+                acc_shape = (
+                    (target_len,) if arr_k.ndim == 1 else (target_len, *arr_k.shape[1:])
                 )
-                acc = np.zeros((target_len, n_slots), dtype=np.float64)
+                acc = np.zeros(acc_shape, dtype=np.float64)
             if n_valid > 0:
                 acc[:n_valid] += np.asarray(sliced[:n_valid], dtype=np.float64)
                 counts[:n_valid] += 1.0
         assert acc is not None
-        reduced.append((acc / np.maximum(counts[:, None], 1.0)).astype(np.float32))
+        denom = (
+            counts if acc.ndim == 1 else counts.reshape((-1,) + (1,) * (acc.ndim - 1))
+        )
+        reduced.append((acc / np.maximum(denom, 1.0)).astype(np.float32))
     return reduced
 
 
@@ -469,6 +503,12 @@ def _predict_member_presets(
     hmm_alpha: float,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
     use_pack_batch_for_module: bool,
+    card_w: float = 0.0,
+    want_subslot_flag: bool = True,
+    want_card_flag: bool = False,
+    want_trans_flag: bool = False,
+    run_member_hmm: bool = True,
+    out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
     shared_inputs_cache: (
         dict[
             tuple[Any, ...],
@@ -497,11 +537,26 @@ def _predict_member_presets(
         and onset_models.onset_model_supports_hold_probs(member_model)
     )
     want_subslot = (
-        scale > 0.0
+        want_subslot_flag
+        and scale > 0.0
         and isinstance(member_model, torch.nn.Module)
         and onset_models.onset_model_supports_subslot_offset(member_model)
     )
-    aux_out: dict[str, list[np.ndarray]] | None = {} if want_subslot else None
+    want_card = (
+        want_card_flag
+        and card_w > 0.0
+        and isinstance(member_model, torch.nn.Module)
+        and onset_models.onset_model_supports_beat_card(member_model)
+    )
+    unwrapped_member = getattr(member_model, "_orig_mod", member_model)
+    want_trans = (
+        want_trans_flag
+        and isinstance(member_model, torch.nn.Module)
+        and bool(getattr(unwrapped_member, "beat_transition_head", False))
+    )
+    aux_out: dict[str, list[np.ndarray]] | None = (
+        {} if (want_subslot or want_card or want_trans) else None
+    )
     phases: tuple[int, ...] = (0, 1, 2, 3) if s1_bar_phase_tta else (0,)
     deltas: tuple[int, ...] = (-1, 0, 1) if s1_shift_tta else (0,)
     slot_shift, tr_shift = (
@@ -528,6 +583,8 @@ def _predict_member_presets(
         or s1_bar_phase_tta
         or want_hold
         or want_subslot
+        or want_card
+        or want_trans
         or blend_w > 0.0
         or hmm_alpha > 0.0
         or (use_pack_batch_for_module and isinstance(member_model, torch.nn.Module))
@@ -561,23 +618,53 @@ def _predict_member_presets(
         predict_kw["amp_dtype"] = amp_dtype
     if blend_w > 0.0:
         predict_kw["beat_vocab_blend_weight"] = blend_w
-    if hmm_alpha > 0.0:
+    if hmm_alpha > 0.0 and run_member_hmm:
         predict_kw["beat_hmm_alpha"] = hmm_alpha
-        unwrapped = getattr(member_model, "_orig_mod", member_model)
         resolved_hmm_params = (
             beat_hmm_params
             if beat_hmm_params is not None
-            else getattr(unwrapped, "beat_hmm_params", None)
+            else getattr(unwrapped_member, "beat_hmm_params", None)
         )
         if resolved_hmm_params is not None:
             predict_kw["beat_hmm_params"] = resolved_hmm_params
+        if card_w > 0.0:
+            predict_kw["beat_card_weight"] = card_w
 
     probs_batch, hs_batch, he_batch = itgpt_eval.predict_charts_slots_and_holds(
         member_model,
         charts,
         **predict_kw,
     )
-    off_batch = aux_out.get("subslot_offset") if aux_out is not None else None
+    if out_hmm_aux is not None and aux_out is not None:
+        if want_card and "beat_card_logits" in aux_out:
+            reduced_card = _reduce_tta_outputs(
+                aux_out["beat_card_logits"],
+                n_presets=n_presets,
+                phases=phases,
+                deltas=deltas,
+                slot_shift=slot_shift,
+                target_len=target_len,
+                shift_slots=False,
+            )
+            if reduced_card is not None:
+                out_hmm_aux["beat_card_logits"] = reduced_card
+        if want_trans and "beat_transition_probs" in aux_out:
+            reduced_trans = _reduce_tta_outputs(
+                aux_out["beat_transition_probs"],
+                n_presets=n_presets,
+                phases=phases,
+                deltas=deltas,
+                slot_shift=slot_shift,
+                target_len=target_len,
+                shift_slots=False,
+            )
+            if reduced_trans is not None:
+                out_hmm_aux["beat_transition_probs"] = reduced_trans
+    off_batch = (
+        aux_out.get("subslot_offset")
+        if (aux_out is not None and want_subslot)
+        else None
+    )
     return (
         _reduce_tta_outputs(
             probs_batch,
@@ -674,6 +761,43 @@ def _hold_end_pool_member_flags(
         for m, ok in zip(models, eligible, strict=True)
     )
     return balanced if any(balanced) else eligible
+
+
+def _subslot_offset_pool_member_flags(
+    models: collections.abc.Sequence[Any],
+    weights: collections.abc.Sequence[float],
+) -> tuple[bool, ...]:
+    """Return per-member flags selecting which members pool ``subslot_offset``.
+
+    Eligible members have ``weight > 0`` and expose ``offset_head``. When any
+    eligible member was trained with ``subslot_offset_loss_weight > 0.0``, only
+    those trained members pool; otherwise all eligible members pool for
+    backward compatibility with legacy synthetic tests lacking metadata.
+    """
+    eligible = tuple(
+        float(w) > 0.0 and onset_models.onset_model_supports_subslot_offset(m)
+        for m, w in zip(models, weights, strict=True)
+    )
+    trained = tuple(
+        ok and onset_models.resolve_member_subslot_offset_loss_weight(m) > 0.0
+        for m, ok in zip(models, eligible, strict=True)
+    )
+    return trained if any(trained) else eligible
+
+
+def _resolve_ensemble_hmm_params(
+    models: collections.abc.Sequence[Any],
+    explicit_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Return ``explicit_params`` or the first member ``beat_hmm_params``."""
+    if explicit_params is not None:
+        return explicit_params
+    for member in models:
+        unwrapped = getattr(member, "_orig_mod", member)
+        params = getattr(unwrapped, "beat_hmm_params", None)
+        if params is not None:
+            return params
+    return None
 
 
 def _prepare_member_inputs(
@@ -973,6 +1097,7 @@ def predict_itgpt_onsets_for_mert(
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    s1_beat_card_weight: float = 0.0,
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
@@ -1028,6 +1153,9 @@ def predict_itgpt_onsets_for_mert(
         beat_hmm_params: Optional ``(vocab_patterns, log_uni, log_trans)``
             tuple required by ``predict_charts_slots_and_holds`` when
             ``s1_beat_hmm_alpha > 0``.
+        s1_beat_card_weight: Non-negative log-emission weight on
+            ``log_softmax(beat_card_logits)`` inside Stage-1 HMM decoding
+            (``0.0`` disables and preserves exact baseline).
         s1_density_clamp_band: Optional relative density-band half-width
             ``>= 0.0`` for bounded Stage-1 logit-shift clamping (``0.0`` disables).
         s1_density_clamp_max_shift: Maximum absolute additive logit shift
@@ -1049,6 +1177,7 @@ def predict_itgpt_onsets_for_mert(
     blend_w, hmm_alpha = _validate_s1_blend_and_hmm(
         s1_beat_vocab_blend_weight, s1_beat_hmm_alpha
     )
+    card_w = validate_s1_beat_card_weight(s1_beat_card_weight)
     clamp_band, clamp_max_shift, gap4_nms_cap = validate_s1_density_clamp_and_nms(
         s1_density_clamp_band,
         s1_density_clamp_max_shift,
@@ -1129,6 +1258,11 @@ def predict_itgpt_onsets_for_mert(
         member_beat_act: np.ndarray | None = None,
         *,
         want_hold_flag: bool = True,
+        want_subslot_flag: bool = True,
+        want_card_flag: bool = False,
+        want_trans_flag: bool = False,
+        run_member_hmm: bool = True,
+        out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
     ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
         probs_list, hs_list, he_list, off_list = _predict_member_presets(
             member_model,
@@ -1148,6 +1282,12 @@ def predict_itgpt_onsets_for_mert(
             hmm_alpha=hmm_alpha,
             beat_hmm_params=beat_hmm_params,
             use_pack_batch_for_module=False,
+            card_w=card_w,
+            want_subslot_flag=want_subslot_flag,
+            want_card_flag=want_card_flag,
+            want_trans_flag=want_trans_flag,
+            run_member_hmm=run_member_hmm,
+            out_hmm_aux=out_hmm_aux,
         )
         return (
             probs_list[0],
@@ -1168,14 +1308,28 @@ def predict_itgpt_onsets_for_mert(
         he_weight_sum = 0.0
         offset_acc: np.ndarray | None = None
         offset_weight_sum = 0.0
+        card_acc: np.ndarray | None = None
+        card_weight_sum = 0.0
+        trans_acc: np.ndarray | None = None
+        trans_weight_sum = 0.0
         he_pool_flags = _hold_end_pool_member_flags(
             itgpt_model.models, ens_hold_weights
         )
-        for member, weight, hold_weight, he_pool_ok in zip(
+        off_pool_flags = _subslot_offset_pool_member_flags(
+            itgpt_model.models, ens_weights
+        )
+        ens_hmm_params = (
+            _resolve_ensemble_hmm_params(itgpt_model.models, beat_hmm_params)
+            if hmm_alpha > 0.0
+            else None
+        )
+        defer_hmm_to_ensemble = bool(hmm_alpha > 0.0 and ens_hmm_params is not None)
+        for member, weight, hold_weight, he_pool_ok, off_pool_ok in zip(
             itgpt_model.models,
             ens_weights,
             ens_hold_weights,
             he_pool_flags,
+            off_pool_flags,
             strict=True,
         ):
             w_slot = float(weight)
@@ -1199,12 +1353,22 @@ def predict_itgpt_onsets_for_mert(
                 aligned_act_by_nf=aligned_act_by_nf,
                 fallback_beat_act=beat_act,
             )
+            member_hmm_aux: dict[str, list[np.ndarray]] | None = (
+                {} if defer_hmm_to_ensemble and w_slot > 0.0 else None
+            )
             raw_probs, raw_hs, raw_he, raw_off = _predict_single_member(
                 member,
                 member_mert,
                 member_transient,
                 member_beat_act,
                 want_hold_flag=need_hold,
+                want_subslot_flag=off_pool_ok,
+                want_card_flag=(
+                    defer_hmm_to_ensemble and card_w > 0.0 and w_slot > 0.0
+                ),
+                want_trans_flag=(defer_hmm_to_ensemble and w_slot > 0.0),
+                run_member_hmm=(not defer_hmm_to_ensemble),
+                out_hmm_aux=member_hmm_aux,
             )
             if w_slot > 0.0:
                 member_probs = np.asarray(raw_probs, dtype=np.float64)
@@ -1212,6 +1376,23 @@ def predict_itgpt_onsets_for_mert(
                     probs_acc = w_slot * member_probs
                 else:
                     probs_acc += w_slot * member_probs
+                if member_hmm_aux is not None:
+                    card_list = member_hmm_aux.get("beat_card_logits")
+                    if card_list:
+                        member_card = np.asarray(card_list[0], dtype=np.float64)
+                        if card_acc is None:
+                            card_acc = w_slot * member_card
+                        else:
+                            card_acc += w_slot * member_card
+                        card_weight_sum += w_slot
+                    trans_list = member_hmm_aux.get("beat_transition_probs")
+                    if trans_list:
+                        member_trans = np.asarray(trans_list[0], dtype=np.float64)
+                        if trans_acc is None:
+                            trans_acc = w_slot * member_trans
+                        else:
+                            trans_acc += w_slot * member_trans
+                        trans_weight_sum += w_slot
             if raw_hs is not None and need_hs:
                 member_hs = np.asarray(raw_hs, dtype=np.float64)
                 if hs_acc is None:
@@ -1226,7 +1407,7 @@ def predict_itgpt_onsets_for_mert(
                 else:
                     he_acc += w_hold * member_he
                 he_weight_sum += w_hold
-            if raw_off is not None and w_slot > 0.0:
+            if raw_off is not None and w_slot > 0.0 and off_pool_ok:
                 member_off = np.asarray(raw_off, dtype=np.float64)
                 if offset_acc is None:
                     offset_acc = w_slot * member_off
@@ -1238,6 +1419,31 @@ def predict_itgpt_onsets_for_mert(
                 "OnsetEnsembleModelWrapper must have at least one positive weight"
             )
         probs = probs_acc.astype(np.float32)
+        if defer_hmm_to_ensemble and ens_hmm_params is not None:
+            ens_card = (
+                (card_acc / card_weight_sum)
+                if card_acc is not None and card_weight_sum > 0.0
+                else None
+            )
+            ens_trans = (
+                (trans_acc / trans_weight_sum)
+                if trans_acc is not None and trans_weight_sum > 0.0
+                else None
+            )
+            audio_nz = (
+                np.max(np.abs(beat_mert), axis=tuple(range(1, beat_mert.ndim))) > 0.0
+                if n_beats > 0
+                else np.empty((0,), dtype=bool)
+            )
+            probs = beat_hmm.blend_prob_array(
+                probs,
+                *ens_hmm_params,
+                alpha=hmm_alpha,
+                audio_nonzero=audio_nz,
+                same_pattern_probs=ens_trans,
+                beat_card_logits=ens_card,
+                beat_card_weight=card_w,
+            )
         if hs_acc is not None and hs_weight_sum > 0.0:
             hs_grid = (hs_acc / hs_weight_sum).astype(np.float32)
         if he_acc is not None and he_weight_sum > 0.0:
@@ -1425,6 +1631,7 @@ def predict_itgpt_onsets_from_audio(
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    s1_beat_card_weight: float = 0.0,
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
@@ -1466,6 +1673,7 @@ def predict_itgpt_onsets_from_audio(
     blend_w, hmm_alpha = _validate_s1_blend_and_hmm(
         s1_beat_vocab_blend_weight, s1_beat_hmm_alpha
     )
+    card_w = validate_s1_beat_card_weight(s1_beat_card_weight)
     clamp_band, clamp_max_shift, gap4_nms_cap = validate_s1_density_clamp_and_nms(
         s1_density_clamp_band,
         s1_density_clamp_max_shift,
@@ -1544,6 +1752,8 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["s1_beat_hmm_alpha"] = hmm_alpha
     if beat_hmm_params is not None:
         predict_fn_kw["beat_hmm_params"] = beat_hmm_params
+    if card_w > 0.0:
+        predict_fn_kw["s1_beat_card_weight"] = card_w
     if clamp_band > 0.0:
         predict_fn_kw["s1_density_clamp_band"] = clamp_band
         predict_fn_kw["s1_density_clamp_max_shift"] = clamp_max_shift
@@ -1602,6 +1812,7 @@ def predict_itgpt_pack_from_audio(
     s1_beat_vocab_blend_weight: float = 0.0,
     s1_beat_hmm_alpha: float = 0.0,
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    s1_beat_card_weight: float = 0.0,
     s1_density_clamp_band: float = 0.0,
     s1_density_clamp_max_shift: float = 0.8,
     s1_gap4_nms_prob_cap: float = 0.0,
@@ -1640,6 +1851,7 @@ def predict_itgpt_pack_from_audio(
     blend_w, hmm_alpha = _validate_s1_blend_and_hmm(
         s1_beat_vocab_blend_weight, s1_beat_hmm_alpha
     )
+    card_w = validate_s1_beat_card_weight(s1_beat_card_weight)
     clamp_band, clamp_max_shift, gap4_nms_cap = validate_s1_density_clamp_and_nms(
         s1_density_clamp_band,
         s1_density_clamp_max_shift,
@@ -1773,6 +1985,11 @@ def predict_itgpt_pack_from_audio(
         member_beat_act: np.ndarray | None = None,
         *,
         want_hold_flag: bool = True,
+        want_subslot_flag: bool = True,
+        want_card_flag: bool = False,
+        want_trans_flag: bool = False,
+        run_member_hmm: bool = True,
+        out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
     ) -> tuple[
         list[np.ndarray],
         list[np.ndarray] | None,
@@ -1800,6 +2017,12 @@ def predict_itgpt_pack_from_audio(
             hmm_alpha=hmm_alpha,
             beat_hmm_params=beat_hmm_params,
             use_pack_batch_for_module=True,
+            card_w=card_w,
+            want_subslot_flag=want_subslot_flag,
+            want_card_flag=want_card_flag,
+            want_trans_flag=want_trans_flag,
+            run_member_hmm=run_member_hmm,
+            out_hmm_aux=out_hmm_aux,
             shared_inputs_cache=shared_inputs_cache,
         )
 
@@ -1815,14 +2038,28 @@ def predict_itgpt_pack_from_audio(
         he_weight_sum = 0.0
         off_acc_list: list[np.ndarray] | None = None
         off_weight_sum = 0.0
+        card_acc_list: list[np.ndarray] | None = None
+        card_weight_sum = 0.0
+        trans_acc_list: list[np.ndarray] | None = None
+        trans_weight_sum = 0.0
         he_pool_flags = _hold_end_pool_member_flags(
             itgpt_model.models, ens_hold_weights
         )
-        for member, weight, hold_weight, he_pool_ok in zip(
+        off_pool_flags = _subslot_offset_pool_member_flags(
+            itgpt_model.models, ens_weights
+        )
+        ens_hmm_params = (
+            _resolve_ensemble_hmm_params(itgpt_model.models, beat_hmm_params)
+            if hmm_alpha > 0.0
+            else None
+        )
+        defer_hmm_to_ensemble = bool(hmm_alpha > 0.0 and ens_hmm_params is not None)
+        for member, weight, hold_weight, he_pool_ok, off_pool_ok in zip(
             itgpt_model.models,
             ens_weights,
             ens_hold_weights,
             he_pool_flags,
+            off_pool_flags,
             strict=True,
         ):
             w_slot = float(weight)
@@ -1841,6 +2078,9 @@ def predict_itgpt_pack_from_audio(
                 beat_transient=adj_transient,
                 aligned_act_by_nf=aligned_act_by_nf,
             )
+            member_hmm_aux: dict[str, list[np.ndarray]] | None = (
+                {} if defer_hmm_to_ensemble and w_slot > 0.0 else None
+            )
             member_probs_list, member_hs_list, member_he_list, member_off_list = (
                 _predict_member_pack(
                     member,
@@ -1848,6 +2088,13 @@ def predict_itgpt_pack_from_audio(
                     member_transient,
                     member_beat_act,
                     want_hold_flag=need_hold,
+                    want_subslot_flag=off_pool_ok,
+                    want_card_flag=(
+                        defer_hmm_to_ensemble and card_w > 0.0 and w_slot > 0.0
+                    ),
+                    want_trans_flag=(defer_hmm_to_ensemble and w_slot > 0.0),
+                    run_member_hmm=(not defer_hmm_to_ensemble),
+                    out_hmm_aux=member_hmm_aux,
                 )
             )
             if w_slot > 0.0:
@@ -1861,6 +2108,33 @@ def predict_itgpt_pack_from_audio(
                         probs_acc_list[p_idx] += w_slot * np.asarray(
                             mp, dtype=np.float64
                         )
+                if member_hmm_aux is not None:
+                    card_list = member_hmm_aux.get("beat_card_logits")
+                    if card_list:
+                        if card_acc_list is None:
+                            card_acc_list = [
+                                w_slot * np.asarray(mc, dtype=np.float64)
+                                for mc in card_list
+                            ]
+                        else:
+                            for p_idx, mc in enumerate(card_list):
+                                card_acc_list[p_idx] += w_slot * np.asarray(
+                                    mc, dtype=np.float64
+                                )
+                        card_weight_sum += w_slot
+                    trans_list = member_hmm_aux.get("beat_transition_probs")
+                    if trans_list:
+                        if trans_acc_list is None:
+                            trans_acc_list = [
+                                w_slot * np.asarray(mt, dtype=np.float64)
+                                for mt in trans_list
+                            ]
+                        else:
+                            for p_idx, mt in enumerate(trans_list):
+                                trans_acc_list[p_idx] += w_slot * np.asarray(
+                                    mt, dtype=np.float64
+                                )
+                        trans_weight_sum += w_slot
             if member_hs_list is not None and need_hs:
                 if hs_acc_list is None:
                     hs_acc_list = [
@@ -1881,7 +2155,7 @@ def predict_itgpt_pack_from_audio(
                     for p_idx, mhe in enumerate(member_he_list):
                         he_acc_list[p_idx] += w_hold * np.asarray(mhe, dtype=np.float64)
                 he_weight_sum += w_hold
-            if member_off_list is not None and w_slot > 0.0:
+            if member_off_list is not None and w_slot > 0.0 and off_pool_ok:
                 if off_acc_list is None:
                     off_acc_list = [
                         w_slot * np.asarray(mo, dtype=np.float64)
@@ -1898,6 +2172,33 @@ def predict_itgpt_pack_from_audio(
         if shared_inputs_cache is not None:
             shared_inputs_cache.clear()
         probs_per_preset = [acc.astype(np.float32) for acc in probs_acc_list]
+        if defer_hmm_to_ensemble and ens_hmm_params is not None:
+            audio_nz = (
+                np.max(np.abs(adj_beat_mert), axis=tuple(range(1, adj_beat_mert.ndim)))
+                > 0.0
+                if n_beats > 0
+                else np.empty((0,), dtype=bool)
+            )
+            probs_per_preset = [
+                beat_hmm.blend_prob_array(
+                    p_arr,
+                    *ens_hmm_params,
+                    alpha=hmm_alpha,
+                    audio_nonzero=audio_nz,
+                    same_pattern_probs=(
+                        (trans_acc_list[p_idx] / trans_weight_sum)
+                        if trans_acc_list is not None and trans_weight_sum > 0.0
+                        else None
+                    ),
+                    beat_card_logits=(
+                        (card_acc_list[p_idx] / card_weight_sum)
+                        if card_acc_list is not None and card_weight_sum > 0.0
+                        else None
+                    ),
+                    beat_card_weight=card_w,
+                )
+                for p_idx, p_arr in enumerate(probs_per_preset)
+            ]
         if hs_acc_list is not None and hs_weight_sum > 0.0:
             hs_per_preset = [
                 (acc / hs_weight_sum).astype(np.float32) for acc in hs_acc_list
@@ -1989,6 +2290,7 @@ __all__ = [
     "predict_itgpt_onsets_from_audio",
     "predict_itgpt_pack_from_audio",
     "sample_hold_probs_at_times",
+    "validate_s1_beat_card_weight",
     "validate_s1_density_clamp_and_nms",
     "validate_s1_quiet_gate",
 ]
