@@ -180,6 +180,8 @@ class E2eDecodingConfig:
         selection_mbr_mode: Trajectory aggregation rule (``"mbr"`` or ``"map"``).
         selection_hold_lookahead_margin: Finite non-negative log-prob gap gate
             (``0.0`` triggers whenever hold states diverge in top-``K``).
+        selection_hold_lookahead_top_m: Optional surrogate member cap ``M >= 0``
+            for ``H``-step lookahead rollouts (``0`` = all members).
         seed: Random seed for Stage-2 selection decoding.
     """
 
@@ -230,6 +232,7 @@ class E2eDecodingConfig:
     selection_mbr_beam: int = 4
     selection_mbr_mode: str = "mbr"
     selection_hold_lookahead_margin: float = 0.0
+    selection_hold_lookahead_top_m: int = 0
     seed: int = 42
 
 

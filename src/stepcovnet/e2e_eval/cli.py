@@ -340,6 +340,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_mbr_beam=int(args.selection_mbr_beam),
         selection_mbr_mode=str(args.selection_mbr_mode),
         selection_hold_lookahead_margin=float(args.selection_hold_lookahead_margin),
+        selection_hold_lookahead_top_m=int(
+            getattr(args, "selection_hold_lookahead_top_m", 0)
+        ),
         seed=int(args.seed),
     )
     fingerprint = _compute_onset_fingerprint(

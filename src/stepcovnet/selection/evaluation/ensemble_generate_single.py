@@ -1,0 +1,565 @@
+"""Single-chart ensemble autoregressive generation and rate-controller setup."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import numpy as np
+import torch
+from torch import nn
+
+from stepcovnet.selection import config, constants, datasets, hold_state
+from stepcovnet.selection import meta_stacker as meta_stacker_mod
+from stepcovnet.selection import weight_int8 as weight_int8_mod
+from stepcovnet.selection.evaluation import (
+    ensemble_member,
+    ensemble_prepare,
+    sampling,
+)
+from stepcovnet.selection.evaluation import (
+    hold_lookahead as hold_lookahead_mod,
+)
+
+__all__ = [
+    "generate_chart_ensemble_autoregressive",
+    "run_serial_fallback",
+]
+
+
+@torch.inference_mode()
+def generate_chart_ensemble_autoregressive(
+    loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
+    chart_variants: Sequence[datasets.SelectionChart],
+    weights: Sequence[float],
+    *,
+    blend_mode: str = "probs",
+    device: torch.device,
+    greedy: bool = False,
+    temperature: float = 1.0,
+    top_p: float = 0.9,
+    kind_preserving_top_p: bool = True,
+    hold_start_bias: float = 0.0,
+    enforce_validity: bool = True,
+    repetition_penalty_base: float = 1.07,
+    hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
+    crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
+    doublestep_penalty: float = 0.0,
+    s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
+    s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
+    seed: int = 42,
+    precision: str | None = None,
+    freerun_cache_mode: str = "auto",
+    note_kind_rate_control: bool = False,
+    note_kind_temperature: float = 1.0,
+    meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None = None,
+    compile_step: bool = False,
+    weight_int8: bool = False,
+    hold_lookahead: int = 0,
+    mbr_beam: int = 4,
+    mbr_use_marginal: bool = True,
+    hold_lookahead_margin: float = 0.0,
+    diverse_hold_states: bool = False,
+    hold_lookahead_top_m: int = 0,
+    _batched_fn: Callable[..., list[np.ndarray]] | None = None,
+) -> np.ndarray:
+    """Autoregressively decode one chart with a weighted multi-model ensemble.
+
+    Args:
+        loaded_models: Sequence of ``(model, experiment_config)`` pairs.
+        chart_variants: Aligned :class:`SelectionChart` instances per model.
+        weights: Normalized model weights summing to 1.0.
+        blend_mode: ``"probs"`` or ``"logits"``.
+        device: Compute device.
+        greedy: Argmax when True; nucleus sampling otherwise.
+        temperature: Sampling temperature when ``greedy=False``.
+        top_p: Nucleus threshold when ``greedy=False``.
+        kind_preserving_top_p: Preserve unclipped note-kind marginals before
+            applying ``top_p`` within each kind during stochastic sampling.
+        hold_start_bias: Additive logit bias applied to hold-start classes.
+        enforce_validity: Enforce 4-panel StepMania hold-state validity mask.
+        repetition_penalty_base: N-gram repetition penalty base.
+        hold_chain_penalty: Logit penalty curbing ``<= 0.5``-beat alternating
+            hold-chain loops (``<= 0`` disables).
+        crossover_penalty: Signed additive logit penalty on
+            crossover-completing single steps (``0.0`` disables; ``> 0``
+            penalizes crossovers; ``< 0`` boosts eligible crossed taps).
+        crossover_deadband: Optional max upward logit bonus applied when
+            running crossover rate falls below per-difficulty GT floor
+            (``0.0`` disables).
+        doublestep_penalty: Optional additive logit penalty on
+            hold-coincident doublestep single steps (``<= 0`` disables).
+        s1_hold_prior_alpha: Additive prior scaling for Stage-1 hold-start probs.
+        s1_hold_prior_center: Centering threshold for Stage-1 hold-start prior.
+        s1_hold_prior_jump_guard: Jump-protection mode for positive Stage-1
+            hold-start prior (``"none"``, ``"scale_non_jump"``, ``"gate_jump"``,
+            or ``"preserve_jump_odds"``).
+        s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
+            ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_probs)``.
+        s1_hold_rc_gate: Minimum per-step Stage-1 hold probability required for
+            positive rate-control hold boosts (``0.0`` disables gating).
+        seed: Sampling RNG seed.
+        precision: Optional inference precision (``"fp32"``, ``"bf16"``,
+            ``"fp16"``, ``"auto"``).
+        freerun_cache_mode: Incremental caching mode (``"auto"``, ``"exact"``,
+            or ``"off"``).
+        note_kind_rate_control: When True and ``greedy=False``, apply bounded
+            difficulty-conditioned proportional control over hold-start and
+            jump rates to avoid zero-hold/zero-jump lock-in.
+        note_kind_temperature: Independent softmax temperature ``T_nk`` for
+            note-kind marginals (``1.0`` preserves exact unsharpened marginals).
+        meta_stacker: Optional trained :class:`CausalEnsembleMetaStacker` that
+            replaces ``blend_selection_logits`` with causal Top-K residual
+            refinement per step.
+        hold_lookahead_top_m: Optional surrogate member cap ``M >= 0`` for
+            lookahead rollouts (``0`` = all members).
+
+    Returns:
+        Generated int64 arrow codes of shape ``(N,)``.
+
+    Raises:
+        ValueError: If ``meta_stacker`` expects a different number of models.
+    """
+    h_la, k_la, margin_la, _ = sampling.validate_hold_lookahead_options(
+        hold_lookahead,
+        mbr_beam,
+        hold_lookahead_margin=hold_lookahead_margin,
+        mbr_mode="mbr" if mbr_use_marginal else "map",
+    )
+    top_m_la = hold_lookahead_mod.validate_hold_lookahead_top_m(hold_lookahead_top_m)
+    lookahead_active = h_la > 0 and k_la > 1
+    cache_mode = sampling.validate_freerun_cache_mode(freerun_cache_mode)
+    if meta_stacker is not None and meta_stacker.n_models != len(loaded_models):
+        raise ValueError(
+            f"meta_stacker expects {meta_stacker.n_models} models, "
+            f"got {len(loaded_models)}"
+        )
+    cd_val = sampling.validate_crossover_deadband(crossover_deadband)
+    jump_guard = sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
+    he_alpha_val, he_center_val = sampling.validate_s1_hold_end_params(
+        s1_hold_end_alpha, s1_hold_end_center
+    )
+    s1_rc_val = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
+    s1_rc_gate_val = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
+    if compile_step and cache_mode == "auto":
+        if _batched_fn is None:
+            from stepcovnet.selection.evaluation import (  # noqa: PLC0415
+                ensemble_generate as eg_mod,
+            )
+
+            _batched_fn = eg_mod.generate_charts_ensemble_autoregressive_batched
+        return _batched_fn(
+            loaded_models,
+            [chart_variants],
+            weights,
+            blend_mode=blend_mode,
+            device=device,
+            greedy=greedy,
+            temperature=temperature,
+            top_p=top_p,
+            kind_preserving_top_p=kind_preserving_top_p,
+            hold_start_bias=hold_start_bias,
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=repetition_penalty_base,
+            hold_chain_penalty=hold_chain_penalty,
+            crossover_penalty=crossover_penalty,
+            crossover_deadband=cd_val,
+            doublestep_penalty=doublestep_penalty,
+            s1_hold_prior_alpha=s1_hold_prior_alpha,
+            s1_hold_prior_center=s1_hold_prior_center,
+            s1_hold_prior_jump_guard=jump_guard,
+            s1_hold_end_alpha=he_alpha_val,
+            s1_hold_end_center=he_center_val,
+            s1_hold_rate_control=s1_rc_val,
+            s1_hold_rc_gate=s1_rc_gate_val,
+            seeds=[seed],
+            precision=precision,
+            freerun_cache_mode=cache_mode,
+            note_kind_rate_control=note_kind_rate_control,
+            note_kind_temperature=note_kind_temperature,
+            meta_stacker=meta_stacker,
+            compile_step=True,
+            weight_int8=weight_int8,
+            hold_lookahead=h_la,
+            mbr_beam=k_la,
+            mbr_use_marginal=mbr_use_marginal,
+            hold_lookahead_margin=margin_la,
+            diverse_hold_states=diverse_hold_states,
+            hold_lookahead_top_m=top_m_la,
+        )[0]
+    ref_chart = chart_variants[0]
+    n = ref_chart.n_steps
+    if n == 0:
+        return np.zeros(0, dtype=np.int64)
+
+    with weight_int8_mod.selection_weight_int8_scope(
+        [m for m, _ in loaded_models], enabled=bool(weight_int8)
+    ):
+        states = [
+            ensemble_member.init_ensemble_member_state(
+                mdl,
+                exp,
+                ch,
+                device=device,
+                precision=precision,
+                freerun_cache_mode=cache_mode,
+            )
+            for (mdl, exp), ch in zip(loaded_models, chart_variants, strict=True)
+        ]
+        rng = np.random.default_rng(int(seed))
+        use_nk_rc = bool(note_kind_rate_control and not greedy)
+        rate_ctrl = (
+            sampling.NoteKindRateController.for_difficulty(
+                ref_chart.difficulty,
+                crossover_deadband=cd_val,
+                apply_note_kind=use_nk_rc,
+                s1_hold_start_probs=ref_chart.s1_hold_start_probs,
+                s1_hold_rate_control=s1_rc_val,
+                s1_hold_rc_gate=s1_rc_gate_val,
+            )
+            if (use_nk_rc or cd_val > 0.0)
+            else None
+        )
+        generated: list[int] = []
+        holding = np.zeros((constants.N_PANELS,), dtype=np.float32)
+        last_active_beat = np.zeros((constants.N_PANELS,), dtype=np.float64)
+        has_active = np.zeros((constants.N_PANELS,), dtype=bool)
+        foot_state = hold_state.FootStanceState()
+        meta_hidden: torch.Tensor | None = None
+
+        for t in range(n):
+            step_logits = [
+                ensemble_member.step_ensemble_member_logits(
+                    st,
+                    t,
+                    generated=generated,
+                    holding=holding,
+                    last_active_beat=last_active_beat,
+                    has_active=has_active,
+                    device=device,
+                    foot_state=foot_state,
+                )
+                for st in states
+            ]
+            if meta_stacker is not None:
+                progress = float(t) / float(max(1, n - 1)) if n > 1 else 0.0
+                ens_logits, meta_hidden = meta_stacker.refine_step_logits(
+                    step_logits,
+                    weights=weights,
+                    holding=holding,
+                    is_last_step=(t == n - 1),
+                    progress=progress,
+                    delta_beat_prev=float(ref_chart.delta_beat_prev[t]),
+                    delta_beat_next=float(ref_chart.delta_beat_next[t]),
+                    difficulty=ref_chart.difficulty,
+                    foot_state=foot_state,
+                    step_beat=float(ref_chart.beats[t]),
+                    step_time_sec=float(ref_chart.times_sec[t]),
+                    hidden=meta_hidden,
+                    device=device,
+                )
+            else:
+                ens_logits = sampling.blend_selection_logits(
+                    step_logits, weights, mode=blend_mode
+                )
+            forced_code = (
+                hold_lookahead_mod.resolve_single_lookahead_choice(
+                    states,
+                    t,
+                    ens_logits=ens_logits,
+                    ref_chart=ref_chart,
+                    generated=generated,
+                    holding=holding,
+                    last_active_beat=last_active_beat,
+                    has_active=has_active,
+                    foot_state=foot_state,
+                    rate_ctrl=rate_ctrl,
+                    meta_hidden_next=meta_hidden,
+                    weights=weights,
+                    blend_mode=blend_mode,
+                    meta_stacker=meta_stacker,
+                    device=device,
+                    hold_lookahead=h_la,
+                    mbr_beam=k_la,
+                    mbr_use_marginal=mbr_use_marginal,
+                    hold_lookahead_margin=margin_la,
+                    diverse_hold_states=diverse_hold_states,
+                    hold_start_bias=hold_start_bias,
+                    enforce_validity=enforce_validity,
+                    repetition_penalty_base=repetition_penalty_base,
+                    hold_chain_penalty=hold_chain_penalty,
+                    crossover_penalty=crossover_penalty,
+                    doublestep_penalty=doublestep_penalty,
+                    s1_hold_prior_alpha=s1_hold_prior_alpha,
+                    s1_hold_prior_center=s1_hold_prior_center,
+                    note_kind_temperature=note_kind_temperature,
+                    s1_hold_prior_jump_guard=jump_guard,
+                    s1_hold_end_alpha=he_alpha_val,
+                    s1_hold_end_center=he_center_val,
+                    hold_lookahead_top_m=top_m_la,
+                )
+                if lookahead_active
+                else None
+            )
+            if forced_code is not None:
+                code = int(forced_code)
+            else:
+                if rate_ctrl is not None:
+                    rc_legal = (
+                        hold_state.valid_action_mask(holding, is_last_step=(t == n - 1))
+                        if (enforce_validity and rate_ctrl.crossover_deadband > 0.0)
+                        else None
+                    )
+                    ens_logits = rate_ctrl.apply(
+                        ens_logits,
+                        holding=holding,
+                        delta_beat_next=float(ref_chart.delta_beat_next[t]),
+                        foot_state=foot_state,
+                        step_beat=float(ref_chart.beats[t]),
+                        step_time_sec=float(ref_chart.times_sec[t]),
+                        legal_mask=rc_legal,
+                        s1_hold_prob=(
+                            sampling.get_s1_hold_prob_at_step(
+                                ref_chart.s1_hold_start_probs, t
+                            )
+                            if rate_ctrl.s1_hold_rc_gate > 0.0
+                            else None
+                        ),
+                    )
+                code = sampling.finalize_step_choice(
+                    ens_logits,
+                    generated=generated,
+                    holding=holding,
+                    is_last_step=(t == n - 1),
+                    rng=rng,
+                    greedy=greedy,
+                    temperature=temperature,
+                    top_p=top_p,
+                    kind_preserving_top_p=kind_preserving_top_p,
+                    hold_start_bias=hold_start_bias,
+                    enforce_validity=enforce_validity,
+                    repetition_penalty_base=repetition_penalty_base,
+                    beats=ref_chart.beats,
+                    t_idx=t,
+                    hold_chain_penalty=hold_chain_penalty,
+                    foot_state=foot_state,
+                    times_sec=ref_chart.times_sec,
+                    crossover_penalty=crossover_penalty,
+                    doublestep_penalty=doublestep_penalty,
+                    note_kind_temperature=note_kind_temperature,
+                    s1_hold_prior_bias=sampling.compute_s1_hold_prior_bias(
+                        ref_chart.s1_hold_start_probs,
+                        t,
+                        alpha=s1_hold_prior_alpha,
+                        center=s1_hold_prior_center,
+                    ),
+                    s1_hold_prior_jump_guard=jump_guard,
+                    s1_hold_end_bias=sampling.compute_s1_hold_end_bias(
+                        getattr(ref_chart, "s1_hold_end_probs", None),
+                        t,
+                        holding=holding,
+                        alpha=he_alpha_val,
+                        center=he_center_val,
+                    ),
+                )
+            generated.append(code)
+            holding = hold_state.update_hold_state(holding, code)
+            last_active_beat, has_active = hold_state.update_panel_recency_state(
+                last_active_beat, has_active, code, float(ref_chart.beats[t])
+            )
+            foot_state = hold_state.update_foot_stance_state(
+                foot_state,
+                code,
+                float(ref_chart.beats[t]),
+                float(ref_chart.times_sec[t]),
+            )
+            if rate_ctrl is not None:
+                rate_ctrl.update(
+                    code, is_crossover=hold_state.is_crossed_stance(foot_state)
+                )
+        return np.asarray(generated, dtype=np.int64)
+
+
+__all__ = [
+    "generate_chart_ensemble_autoregressive",
+    "run_serial_fallback",
+]
+
+
+def run_serial_fallback(
+    prep: ensemble_prepare.EnsembleBatchPrep,
+    *,
+    loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
+    weights: Sequence[float],
+    blend_mode: str,
+    device: torch.device,
+    greedy: bool,
+    temperature: float,
+    top_p: float,
+    kind_preserving_top_p: bool,
+    hold_start_bias: float,
+    enforce_validity: bool,
+    repetition_penalty_base: float,
+    hold_chain_penalty: float,
+    crossover_penalty: float,
+    cd_default: float,
+    doublestep_penalty: float,
+    s1_hold_prior_alpha: float,
+    s1_hold_prior_center: float,
+    jump_guard_default: str,
+    he_alpha_default: float,
+    he_center_default: float,
+    s1_rc_default: float,
+    s1_rc_gate_default: float,
+    precision: str | None,
+    cache_mode: str,
+    note_kind_rate_control: bool,
+    note_kind_temperature: float,
+    meta_stacker: meta_stacker_mod.CausalEnsembleMetaStacker | None,
+    weight_int8: bool,
+    h_la: int,
+    k_la: int,
+    mbr_use_marginal: bool,
+    margin_la: float,
+    diverse_hold_states: bool,
+    top_m_la: int,
+    per_chart_decoding: Sequence[dict[str, Any] | None] | None,
+) -> list[np.ndarray]:
+    """Run serial single-chart fallback when ``not prep.all_use_fast_step``."""
+    for orig_i in prep.real_nonempty:
+        rd = per_chart_decoding[orig_i] if per_chart_decoding is not None else None
+        prep.results[orig_i] = generate_chart_ensemble_autoregressive(
+            loaded_models,
+            prep.chart_variants_per_chart[orig_i],
+            weights,
+            blend_mode=blend_mode,
+            device=device,
+            greedy=bool(rd.get("greedy", greedy)) if rd is not None else greedy,
+            temperature=(
+                float(rd.get("temperature", temperature))
+                if rd is not None
+                else temperature
+            ),
+            top_p=float(rd.get("top_p", top_p)) if rd is not None else top_p,
+            kind_preserving_top_p=(
+                bool(rd.get("kind_preserving_top_p", kind_preserving_top_p))
+                if rd is not None
+                else kind_preserving_top_p
+            ),
+            hold_start_bias=(
+                float(rd.get("hold_start_bias", hold_start_bias))
+                if rd is not None
+                else hold_start_bias
+            ),
+            enforce_validity=enforce_validity,
+            repetition_penalty_base=(
+                float(rd.get("repetition_penalty_base", repetition_penalty_base))
+                if rd is not None
+                else repetition_penalty_base
+            ),
+            hold_chain_penalty=(
+                float(rd.get("hold_chain_penalty", hold_chain_penalty))
+                if rd is not None
+                else hold_chain_penalty
+            ),
+            crossover_penalty=(
+                float(rd.get("crossover_penalty", crossover_penalty))
+                if rd is not None
+                else crossover_penalty
+            ),
+            crossover_deadband=(
+                float(rd.get("crossover_deadband", cd_default))
+                if rd is not None
+                else cd_default
+            ),
+            doublestep_penalty=(
+                float(rd.get("doublestep_penalty", doublestep_penalty))
+                if rd is not None
+                else doublestep_penalty
+            ),
+            s1_hold_prior_alpha=(
+                float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha))
+                if rd is not None
+                else s1_hold_prior_alpha
+            ),
+            s1_hold_prior_center=(
+                float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
+                if rd is not None
+                else s1_hold_prior_center
+            ),
+            s1_hold_prior_jump_guard=(
+                str(rd.get("s1_hold_prior_jump_guard", jump_guard_default))
+                if rd is not None
+                else jump_guard_default
+            ),
+            s1_hold_end_alpha=(
+                float(rd.get("s1_hold_end_alpha", he_alpha_default))
+                if rd is not None
+                else he_alpha_default
+            ),
+            s1_hold_end_center=(
+                float(rd.get("s1_hold_end_center", he_center_default))
+                if rd is not None
+                else he_center_default
+            ),
+            s1_hold_rate_control=(
+                float(rd.get("s1_hold_rate_control", s1_rc_default))
+                if rd is not None
+                else s1_rc_default
+            ),
+            s1_hold_rc_gate=(
+                float(rd.get("s1_hold_rc_gate", s1_rc_gate_default))
+                if rd is not None
+                else s1_rc_gate_default
+            ),
+            seed=prep.resolved_seeds[orig_i],
+            precision=precision,
+            freerun_cache_mode=cache_mode,
+            note_kind_rate_control=(
+                bool(rd.get("note_kind_rate_control", note_kind_rate_control))
+                if rd is not None
+                else note_kind_rate_control
+            ),
+            note_kind_temperature=(
+                float(rd.get("note_kind_temperature", note_kind_temperature))
+                if rd is not None
+                else note_kind_temperature
+            ),
+            meta_stacker=meta_stacker,
+            compile_step=False,
+            weight_int8=weight_int8,
+            hold_lookahead=(
+                int(rd.get("hold_lookahead", h_la)) if rd is not None else h_la
+            ),
+            mbr_beam=(int(rd.get("mbr_beam", k_la)) if rd is not None else k_la),
+            mbr_use_marginal=(
+                bool(rd.get("mbr_use_marginal", mbr_use_marginal))
+                if rd is not None
+                else mbr_use_marginal
+            ),
+            hold_lookahead_margin=(
+                float(rd.get("hold_lookahead_margin", margin_la))
+                if rd is not None
+                else margin_la
+            ),
+            diverse_hold_states=(
+                bool(rd.get("diverse_hold_states", diverse_hold_states))
+                if rd is not None
+                else diverse_hold_states
+            ),
+            hold_lookahead_top_m=(
+                int(rd.get("hold_lookahead_top_m", top_m_la))
+                if rd is not None
+                else top_m_la
+            ),
+        )
+    return [
+        r if r is not None else np.zeros(0, dtype=np.int64)
+        for r in prep.results[: prep.real_n_total]
+    ]

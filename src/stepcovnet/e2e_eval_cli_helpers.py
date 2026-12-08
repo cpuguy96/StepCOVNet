@@ -1,0 +1,389 @@
+"""Validation, fingerprinting, sweep loading, and summary printing for E2E eval CLI."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import pathlib
+from typing import Any
+
+from stepcovnet import beat_tracking, e2e_eval
+from stepcovnet.selection import evaluation as selection_eval
+from stepcovnet.selection.evaluation import sampling
+
+
+def compute_onset_fingerprint(
+    *,
+    onset_paths: list[str],
+    onset_weights: list[float] | None,
+    onset_hold_weights: list[float] | None = None,
+    threshold: float,
+    beat_tracker: str,
+    snap_beats: bool,
+    subslot_offset_scale: float = 0.0,
+    s1_bar_phase_tta: bool = False,
+    s1_beat_vocab_blend_weight: float = 0.0,
+    s1_beat_hmm_alpha: float = 0.0,
+    s1_beat_card_weight: float = 0.0,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
+    s1_quiet_rel_db: float | None = None,
+    s1_quiet_window_sec: float = 0.25,
+) -> str:
+    """Build a stable cache fingerprint for Stage-1 onset model + grid config."""
+    resolved = []
+    for p in onset_paths:
+        path = pathlib.Path(p)
+        stat_tag = (
+            f"{path.stat().st_mtime_ns}:{path.stat().st_size}"
+            if path.is_file()
+            else "missing"
+        )
+        resolved.append(f"{path.as_posix()}@{stat_tag}")
+    payload: dict[str, Any] = {
+        "onset_paths": resolved,
+        "onset_weights": [float(w) for w in onset_weights] if onset_weights else [],
+        "threshold": float(threshold),
+        "beat_tracker": str(beat_tracker),
+        "snap_beats": bool(snap_beats),
+    }
+    if onset_hold_weights:
+        payload["onset_hold_weights"] = [float(w) for w in onset_hold_weights]
+    scale = float(subslot_offset_scale)
+    if scale != 0.0:
+        payload["subslot_offset_scale"] = scale
+    if bool(s1_bar_phase_tta):
+        payload["s1_bar_phase_tta"] = True
+    blend_w = float(s1_beat_vocab_blend_weight)
+    if blend_w != 0.0:
+        payload["s1_beat_vocab_blend_weight"] = blend_w
+    hmm_alpha = float(s1_beat_hmm_alpha)
+    if hmm_alpha != 0.0:
+        payload["s1_beat_hmm_alpha"] = hmm_alpha
+    card_w = float(s1_beat_card_weight)
+    if card_w != 0.0:
+        payload["s1_beat_card_weight"] = card_w
+    clamp_band = float(s1_density_clamp_band)
+    if clamp_band != 0.0:
+        payload["s1_density_clamp_band"] = clamp_band
+        payload["s1_density_clamp_max_shift"] = float(s1_density_clamp_max_shift)
+    gap4_cap = float(s1_gap4_nms_prob_cap)
+    if gap4_cap != 0.0:
+        payload["s1_gap4_nms_prob_cap"] = gap4_cap
+    if s1_quiet_rel_db is not None:
+        payload["s1_quiet_rel_db"] = float(s1_quiet_rel_db)
+        payload["s1_quiet_window_sec"] = float(s1_quiet_window_sec)
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+
+
+def validate_decoding_knobs(
+    *,
+    alpha: float,
+    center: float,
+    nk_temp: float,
+    slot_gate: float,
+    slot_gate_width: float,
+    rate_control_bands: str,
+    s1_hold_rate_control: float = 0.0,
+    s1_hold_rc_gate: float = 0.0,
+    crossover_penalty: float = 0.0,
+    crossover_deadband: float = 0.0,
+    subslot_offset_scale: float = 0.0,
+    s1_beat_vocab_blend_weight: float = 0.0,
+    s1_beat_hmm_alpha: float = 0.0,
+    s1_beat_card_weight: float = 0.0,
+    s1_density_clamp_band: float = 0.0,
+    s1_density_clamp_max_shift: float = 0.8,
+    s1_gap4_nms_prob_cap: float = 0.0,
+    s1_quiet_rel_db: float | None = None,
+    s1_quiet_window_sec: float = 0.25,
+    hold_lookahead: int = 0,
+    mbr_beam: int = 4,
+    mbr_mode: str = "mbr",
+    hold_lookahead_margin: float = 0.0,
+    hold_lookahead_top_m: int = 0,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
+    s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+) -> None:
+    """Validate Stage-1 and Stage-2 decoding knobs for CLI and sweep configs."""
+    beat_tracking.validate_subslot_offset_scale(subslot_offset_scale)
+    blend_w_f = float(s1_beat_vocab_blend_weight)
+    if not math.isfinite(blend_w_f) or blend_w_f < 0.0:
+        raise ValueError(
+            "s1_beat_vocab_blend_weight must be finite and >= 0.0, "
+            f"got {s1_beat_vocab_blend_weight!r}"
+        )
+    hmm_alpha_f = float(s1_beat_hmm_alpha)
+    if not math.isfinite(hmm_alpha_f) or not (0.0 <= hmm_alpha_f <= 1.0):
+        raise ValueError(
+            "s1_beat_hmm_alpha must be finite and in [0.0, 1.0], "
+            f"got {s1_beat_hmm_alpha!r}"
+        )
+    beat_tracking.validate_s1_beat_card_weight(s1_beat_card_weight)
+    beat_tracking.validate_s1_density_clamp_and_nms(
+        s1_density_clamp_band,
+        s1_density_clamp_max_shift,
+        s1_gap4_nms_prob_cap,
+    )
+    beat_tracking.validate_s1_quiet_gate(s1_quiet_rel_db, s1_quiet_window_sec)
+    alpha_f = float(alpha)
+    if not math.isfinite(alpha_f) or alpha_f < 0.0:
+        raise ValueError(
+            f"selection_s1_hold_prior_alpha must be finite and >= 0.0, got {alpha!r}"
+        )
+    center_f = float(center)
+    if not math.isfinite(center_f) or not (0.0 <= center_f <= 1.0):
+        raise ValueError(
+            f"selection_s1_hold_prior_center must be in [0.0, 1.0], got {center!r}"
+        )
+    sampling.validate_note_kind_temperature(nk_temp)
+    gate_f = float(slot_gate)
+    if not math.isfinite(gate_f) or not (0.0 <= gate_f <= 1.0):
+        raise ValueError(
+            f"selection_s1_slot_prob_gate must be in [0.0, 1.0], got {slot_gate!r}"
+        )
+    width_f = float(slot_gate_width)
+    if not math.isfinite(width_f) or width_f <= 0.0:
+        raise ValueError(
+            f"selection_s1_slot_prob_gate_width must be finite and > 0.0, got {slot_gate_width!r}"
+        )
+    sampling.validate_rate_control_bands(rate_control_bands)
+    sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
+    sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
+    if not math.isfinite(float(crossover_penalty)):
+        raise ValueError(
+            f"selection_crossover_penalty must be finite, got {crossover_penalty!r}"
+        )
+    sampling.validate_crossover_deadband(crossover_deadband)
+    sampling.validate_hold_lookahead_options(
+        hold_lookahead,
+        mbr_beam,
+        hold_lookahead_margin=hold_lookahead_margin,
+        mbr_mode=mbr_mode,
+    )
+    selection_eval.validate_hold_lookahead_top_m(hold_lookahead_top_m)
+    sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
+    sampling.validate_s1_hold_end_params(s1_hold_end_alpha, s1_hold_end_center)
+
+
+def validate_cli_args(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Validate mutually exclusive CLI model arguments."""
+    if args.onset_model_paths and args.onset_model_path:
+        parser.error("Pass either --onset_model_path or --onset_model_paths, not both.")
+    if args.onset_weights and not args.onset_model_paths:
+        parser.error("--onset_weights requires --onset_model_paths.")
+    if args.onset_hold_weights is not None:
+        if not args.onset_model_paths:
+            parser.error("--onset_hold_weights requires --onset_model_paths.")
+        try:
+            beat_tracking.normalize_onset_weights(
+                len(args.onset_model_paths),
+                args.onset_hold_weights,
+                label="onset_hold_weights",
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+    if args.arrow_model_paths and args.arrow_model_path:
+        parser.error("Pass either --arrow_model_path or --arrow_model_paths, not both.")
+    if args.arrow_meta_stacker_path and not args.arrow_model_paths:
+        parser.error("--arrow_meta_stacker_path requires --arrow_model_paths.")
+    raw_q_db = getattr(args, "s1_quiet_rel_db", None)
+    try:
+        validate_decoding_knobs(
+            alpha=float(getattr(args, "selection_s1_hold_prior_alpha", 0.0)),
+            center=float(getattr(args, "selection_s1_hold_prior_center", 0.25)),
+            nk_temp=float(getattr(args, "selection_note_kind_temperature", 1.0)),
+            slot_gate=float(getattr(args, "selection_s1_slot_prob_gate", 0.0)),
+            slot_gate_width=float(
+                getattr(
+                    args,
+                    "selection_s1_slot_prob_gate_width",
+                    sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
+                )
+            ),
+            rate_control_bands=str(getattr(args, "selection_rate_control_bands", "v4")),
+            s1_hold_rate_control=float(
+                getattr(args, "selection_s1_hold_rate_control", 0.0)
+            ),
+            s1_hold_rc_gate=float(getattr(args, "selection_s1_hold_rc_gate", 0.0)),
+            crossover_penalty=float(getattr(args, "selection_crossover_penalty", 0.0)),
+            crossover_deadband=float(
+                getattr(args, "selection_crossover_deadband", 0.0)
+            ),
+            subslot_offset_scale=float(getattr(args, "subslot_offset_scale", 0.0)),
+            s1_beat_vocab_blend_weight=float(
+                getattr(args, "s1_beat_vocab_blend_weight", 0.0)
+            ),
+            s1_beat_hmm_alpha=float(getattr(args, "s1_beat_hmm_alpha", 0.0)),
+            s1_beat_card_weight=float(getattr(args, "s1_beat_card_weight", 0.0)),
+            s1_density_clamp_band=float(getattr(args, "s1_density_clamp_band", 0.0)),
+            s1_density_clamp_max_shift=float(
+                getattr(args, "s1_density_clamp_max_shift", 0.8)
+            ),
+            s1_gap4_nms_prob_cap=float(getattr(args, "s1_gap4_nms_prob_cap", 0.0)),
+            s1_quiet_rel_db=(None if raw_q_db is None else float(raw_q_db)),
+            s1_quiet_window_sec=float(getattr(args, "s1_quiet_window_sec", 0.25)),
+            hold_lookahead=int(getattr(args, "selection_hold_lookahead", 0)),
+            mbr_beam=int(getattr(args, "selection_mbr_beam", 4)),
+            mbr_mode=str(getattr(args, "selection_mbr_mode", "mbr")),
+            hold_lookahead_margin=float(
+                getattr(args, "selection_hold_lookahead_margin", 0.0)
+            ),
+            hold_lookahead_top_m=int(
+                getattr(args, "selection_hold_lookahead_top_m", 0)
+            ),
+            s1_hold_prior_jump_guard=str(
+                getattr(
+                    args,
+                    "selection_s1_hold_prior_jump_guard",
+                    sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+                )
+            ),
+            s1_hold_end_alpha=float(
+                getattr(args, "s1_hold_end_alpha", sampling.DEFAULT_S1_HOLD_END_ALPHA)
+            ),
+            s1_hold_end_center=float(
+                getattr(args, "s1_hold_end_center", sampling.DEFAULT_S1_HOLD_END_CENTER)
+            ),
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
+def print_summary(report: dict[str, Any]) -> None:
+    """Print a concise summary of E2E scores, guardrails, and stage attribution."""
+    print(
+        f"E2E Eval ({report.get('run_name') or 'unnamed'}): "
+        f"{report['n_songs']} songs / {report['n_charts']} charts"
+    )
+    for mode, summary in report["modes"].items():
+        guard = (
+            "PASS"
+            if summary["guardrails_pass"]
+            else f"FAIL({','.join(summary['guardrail_failures'])})"
+        )
+        print(
+            f"  [{mode}] e2e_score={summary['e2e_score']:.4f} "
+            f"evF1@20={summary['ev_f1_20ms']:.4f} "
+            f"evF1@50={summary['ev_f1_50ms']:.4f} "
+            f"KindAcc={summary['matched_note_kind_acc']:.4f} "
+            f"K4Acc={summary['matched_k4_arrow_acc']:.4f} "
+            f"ArrowJSD={summary['arrow_dist_match']:.4f} "
+            f"Style={summary['style_match']:.4f} "
+            f"Dens={summary['density_ratio']:.3f} "
+            f"Viol={summary['n_violations']} "
+            f"SMCol={summary.get('sm_tick_collisions', 0)} "
+            f"Mono={summary['pack_monotonicity_rate']:.3f} "
+            f"{summary['sec_per_song']:.2f}s/song [{guard}]"
+        )
+    attr = report.get("attribution", {})
+    print(
+        f"  Attribution ({attr.get('attribution_scope', 'unknown')}): "
+        f"primary_bottleneck={attr.get('primary_bottleneck')} -> "
+        f"{attr.get('recommended_action')}"
+    )
+    perf = report.get("perf_profile", {})
+    if perf:
+        chart_info = (
+            f", s/chart={perf.get('sec_per_chart_decode', 0.0):.2f}s"
+            if int(perf.get("n_chart_decodes", 0)) > 0
+            else ""
+        )
+        print(
+            f"  Perf ({perf.get('status', 'PASS')}): "
+            f"total={perf.get('total_eval_s', 0.0):.2f}s "
+            f"(audio={perf.get('audio_load_s', 0.0):.2f}s, "
+            f"beat={perf.get('beat_track_s', 0.0):.2f}s, "
+            f"s1={perf.get('stage1_s', 0.0):.2f}s, "
+            f"s2={perf.get('stage2_s', 0.0):.2f}s, "
+            f"score={perf.get('scoring_s', 0.0):.2f}s, "
+            f"cache_hit={perf.get('cache_hit_pct', 0.0):.1f}%{chart_info})"
+        )
+        for warn in perf.get("warnings", []):
+            print(f"  {warn}")
+        for note in perf.get("notes", []):
+            print(f"  {note}")
+    sil = report.get("silence_grounding", {})
+    if sil.get("checked"):
+        print(
+            f"  Silence grounding: n_pred={sil.get('silence_n_pred', 0)} "
+            f"({'PASS' if sil.get('passed') else 'FAIL'})"
+        )
+    e2e_mode = report["modes"].get("e2e")
+    if e2e_mode and e2e_mode.get("worst_songs"):
+        worst_fmt = ", ".join(
+            f"{w['song_key']} (evF1={w['ev_f1_20ms']:.3f}, Kind={w['matched_note_kind_acc']:.3f})"
+            for w in e2e_mode["worst_songs"]
+        )
+        print(f"  Worst songs (e2e): {worst_fmt}")
+
+
+def load_sweep_configs(
+    sweep_path: str, base_cfg: e2e_eval.E2eDecodingConfig
+) -> list[e2e_eval.E2eDecodingConfig]:
+    """Load candidate decoding override dicts from ``sweep_path``."""
+    raw = json.loads(pathlib.Path(sweep_path).read_text(encoding="utf-8"))
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(
+            "--sweep_config must point to a non-empty JSON list of objects"
+        )
+    valid_fields = {f.name for f in base_cfg.__dataclass_fields__.values()}
+    configs: list[e2e_eval.E2eDecodingConfig] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("Each entry in --sweep_config must be a JSON object")
+        overrides = {k: v for k, v in item.items() if k in valid_fields}
+        unknown = set(item.keys()) - valid_fields
+        if unknown:
+            raise ValueError(
+                f"Unknown decoding config field(s) in sweep: {sorted(unknown)}"
+            )
+        cfg = e2e_eval.E2eDecodingConfig(**{**base_cfg.__dict__, **overrides})
+        validate_decoding_knobs(
+            alpha=cfg.selection_s1_hold_prior_alpha,
+            center=cfg.selection_s1_hold_prior_center,
+            nk_temp=cfg.selection_note_kind_temperature,
+            slot_gate=cfg.selection_s1_slot_prob_gate,
+            slot_gate_width=cfg.selection_s1_slot_prob_gate_width,
+            rate_control_bands=cfg.selection_rate_control_bands,
+            s1_hold_rate_control=cfg.selection_s1_hold_rate_control,
+            s1_hold_rc_gate=cfg.selection_s1_hold_rc_gate,
+            crossover_penalty=cfg.selection_crossover_penalty,
+            crossover_deadband=cfg.selection_crossover_deadband,
+            subslot_offset_scale=cfg.subslot_offset_scale,
+            s1_beat_vocab_blend_weight=cfg.s1_beat_vocab_blend_weight,
+            s1_beat_hmm_alpha=cfg.s1_beat_hmm_alpha,
+            s1_beat_card_weight=cfg.s1_beat_card_weight,
+            s1_density_clamp_band=cfg.s1_density_clamp_band,
+            s1_density_clamp_max_shift=cfg.s1_density_clamp_max_shift,
+            s1_gap4_nms_prob_cap=cfg.s1_gap4_nms_prob_cap,
+            s1_quiet_rel_db=cfg.s1_quiet_rel_db,
+            s1_quiet_window_sec=cfg.s1_quiet_window_sec,
+            hold_lookahead=cfg.selection_hold_lookahead,
+            mbr_beam=cfg.selection_mbr_beam,
+            mbr_mode=cfg.selection_mbr_mode,
+            hold_lookahead_margin=cfg.selection_hold_lookahead_margin,
+            hold_lookahead_top_m=cfg.selection_hold_lookahead_top_m,
+            s1_hold_prior_jump_guard=cfg.selection_s1_hold_prior_jump_guard,
+            s1_hold_end_alpha=cfg.s1_hold_end_alpha,
+            s1_hold_end_center=cfg.s1_hold_end_center,
+        )
+        configs.append(cfg)
+    return configs
+
+
+__all__ = [
+    "compute_onset_fingerprint",
+    "load_sweep_configs",
+    "print_summary",
+    "validate_cli_args",
+    "validate_decoding_knobs",
+]

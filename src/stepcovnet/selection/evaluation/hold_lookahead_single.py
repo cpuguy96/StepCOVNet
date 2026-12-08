@@ -89,6 +89,7 @@ def resolve_single_lookahead_choice(
     s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
+    hold_lookahead_top_m: int = 0,
 ) -> int | None:
     """Evaluate single-chart ``H``-step ``K``-beam lookahead at step ``t``.
 
@@ -138,6 +139,11 @@ def resolve_single_lookahead_choice(
     ):
         return None
 
+    sur_indices, sur_weights = hold_lookahead_state.select_lookahead_surrogate_members(
+        weights, hold_lookahead_top_m
+    )
+    is_surrogate = len(sur_indices) < len(states)
+    active_states = [states[mi] for mi in sur_indices]
     end_t = min(n - 1, t + h_val)
     # Snapshot mutable numpy history slices so probing never mutates main states.
     saved_hist = [
@@ -153,7 +159,7 @@ def resolve_single_lookahead_choice(
             if st.cand_valid_hist is not None
             else None,
         )
-        for st in states
+        for st in active_states
     ]
 
     try:
@@ -189,8 +195,8 @@ def resolve_single_lookahead_choice(
                 (
                     float(lp_0[a_i]),
                     a_i,
-                    [_clone_member_state(st) for st in states],
-                    meta_hidden_next,
+                    [_clone_member_state(st) for st in active_states],
+                    None if is_surrogate else meta_hidden_next,
                     generated + [a_i],
                     nh,
                     nlb,
@@ -219,7 +225,7 @@ def resolve_single_lookahead_choice(
                     )
                     for st in b_states
                 ]
-                if meta_stacker is not None:
+                if meta_stacker is not None and not is_surrogate:
                     ens_l, nxt_mh = meta_stacker.refine_step_logits(
                         step_l,
                         weights=weights,
@@ -237,7 +243,7 @@ def resolve_single_lookahead_choice(
                     )
                 else:
                     ens_l = sampling.blend_selection_logits(
-                        step_l, weights, mode=blend_mode
+                        step_l, sur_weights, mode=blend_mode
                     )
                     nxt_mh = None
                 lp_tau, leg_tau = hold_lookahead_state.score_chart_step_logprobs(
@@ -318,7 +324,7 @@ def resolve_single_lookahead_choice(
             scs, fas, cand_0, use_marginal=mbr_use_marginal
         )
     finally:
-        for st, (ah, cf, ct, cv) in zip(states, saved_hist, strict=True):
+        for st, (ah, cf, ct, cv) in zip(active_states, saved_hist, strict=True):
             st.aux_hist[t + 1 : end_t + 1] = ah
             if cf is not None and st.cand_feats_hist is not None:
                 st.cand_feats_hist[t + 1 : end_t + 1] = cf
