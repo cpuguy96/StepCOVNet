@@ -20,6 +20,8 @@ from stepcovnet.selection.evaluation.hold_lookahead_single import (
 )
 from stepcovnet.selection.evaluation.hold_lookahead_state import (
     gather_freerun_cache,
+    select_lookahead_surrogate_members,
+    validate_hold_lookahead_top_m,
 )
 
 __all__ = [
@@ -33,5 +35,7 @@ __all__ = [
     "resolve_batched_lookahead_choices",
     "resolve_single_lookahead_choice",
     "select_lookahead_candidates",
+    "select_lookahead_surrogate_members",
     "should_trigger_lookahead",
+    "validate_hold_lookahead_top_m",
 ]

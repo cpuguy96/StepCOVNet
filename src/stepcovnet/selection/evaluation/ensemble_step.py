@@ -20,6 +20,57 @@ from stepcovnet.selection.evaluation import (
 from stepcovnet.selection.evaluation import fused_runner as fused_runner_mod
 
 
+def init_batched_rate_controllers(
+    prep: ensemble_prepare.EnsembleBatchPrep,
+    *,
+    row_decoding: Sequence[dict[str, Any] | None] | None,
+    note_kind_rate_control: bool,
+    greedy: bool,
+    cd_default: float,
+    s1_rc_default: float,
+    s1_rc_gate_default: float,
+) -> list[sampling.NoteKindRateController | None]:
+    """Build per-chart :class:`NoteKindRateController` instances for batched decoding."""
+    rate_ctrls: list[sampling.NoteKindRateController | None] = []
+    for b, ch in enumerate(prep.ref_charts[: prep.real_b_cnt]):
+        rd = row_decoding[b] if row_decoding is not None else None
+        row_rc = (
+            bool(rd.get("note_kind_rate_control", note_kind_rate_control))
+            if rd is not None
+            else note_kind_rate_control
+        )
+        row_greedy = bool(rd.get("greedy", greedy)) if rd is not None else greedy
+        row_cd = sampling.validate_crossover_deadband(
+            float(rd.get("crossover_deadband", cd_default))
+            if rd is not None
+            else cd_default
+        )
+        row_s1_rc = sampling.validate_s1_hold_rate_control(
+            float(rd.get("s1_hold_rate_control", s1_rc_default))
+            if rd is not None
+            else s1_rc_default
+        )
+        row_s1_rc_gate = sampling.validate_s1_hold_rc_gate(
+            float(rd.get("s1_hold_rc_gate", s1_rc_gate_default))
+            if rd is not None
+            else s1_rc_gate_default
+        )
+        use_nk_rc = bool(row_rc and not row_greedy)
+        rate_ctrls.append(
+            sampling.NoteKindRateController.for_difficulty(
+                ch.difficulty,
+                crossover_deadband=row_cd,
+                apply_note_kind=use_nk_rc,
+                s1_hold_start_probs=ch.s1_hold_start_probs,
+                s1_hold_rate_control=row_s1_rc,
+                s1_hold_rc_gate=row_s1_rc_gate,
+            )
+            if (use_nk_rc or row_cd > 0.0)
+            else None
+        )
+    return rate_ctrls
+
+
 def build_step_aux_and_v3_inputs(
     prep: ensemble_prepare.EnsembleBatchPrep,
     t: int,
@@ -446,6 +497,7 @@ def log_collapse_diagnostics_if_needed(
 
 __all__ = [
     "build_step_aux_and_v3_inputs",
+    "init_batched_rate_controllers",
     "log_collapse_diagnostics_if_needed",
     "report_nonfinite_step_diagnostics",
     "run_ensemble_step_logits",

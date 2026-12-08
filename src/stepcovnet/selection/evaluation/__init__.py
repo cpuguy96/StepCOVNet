@@ -134,7 +134,9 @@ from stepcovnet.selection.evaluation.hold_lookahead import (
     resolve_batched_lookahead_choices,
     resolve_single_lookahead_choice,
     select_lookahead_candidates,
+    select_lookahead_surrogate_members,
     should_trigger_lookahead,
+    validate_hold_lookahead_top_m,
 )
 from stepcovnet.selection.evaluation.itgpt_eval import (
     compute_itgpt_sliding_windows,
@@ -468,7 +470,9 @@ __all__ = [
     "resolve_batched_lookahead_choices",
     "resolve_single_lookahead_choice",
     "select_lookahead_candidates",
+    "select_lookahead_surrogate_members",
     "should_trigger_lookahead",
+    "validate_hold_lookahead_top_m",
     "VALID_MBR_MODES",
     "score_step_logits",
     "validate_hold_lookahead_options",

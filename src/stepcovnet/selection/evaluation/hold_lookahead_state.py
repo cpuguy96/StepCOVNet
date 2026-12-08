@@ -76,6 +76,121 @@ def _gather_tensor_or_nested(
     return val
 
 
+def _extract_dynamic_kv_from_static(
+    entry: Any,
+    idx_stream: torch.Tensor,
+    *,
+    max_cache_len: int | None = None,
+    shared_step_of_slot: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Convert one circular static KV ring buffer into a chronological dynamic ``(k, v)``."""
+    if entry is None:
+        return None
+    if not isinstance(entry, dict) or "step_of_slot" not in entry:
+        return _gather_tensor_or_nested(entry, idx_stream, batch_dim=0)
+    step_of_slot = entry["step_of_slot"]
+    valid_idx = torch.nonzero(step_of_slot >= 0, as_tuple=False).squeeze(-1)
+    if int(valid_idx.numel()) == 0 and shared_step_of_slot is not None:
+        step_of_slot = shared_step_of_slot
+        valid_idx = torch.nonzero(step_of_slot >= 0, as_tuple=False).squeeze(-1)
+    if int(valid_idx.numel()) == 0:
+        return None
+    order = torch.argsort(step_of_slot.index_select(0, valid_idx))
+    ordered_slots = valid_idx.index_select(0, order)
+    if (
+        max_cache_len is not None
+        and int(max_cache_len) > 0
+        and int(ordered_slots.numel()) > int(max_cache_len)
+    ):
+        ordered_slots = ordered_slots[-int(max_cache_len) :]
+    k_key = "k_buf" if "k_buf" in entry else "k"
+    v_key = "v_buf" if "v_buf" in entry else "v"
+    k_out = (
+        entry[k_key]
+        .index_select(0, idx_stream)
+        .index_select(2, ordered_slots)
+        .contiguous()
+    )
+    v_out = (
+        entry[v_key]
+        .index_select(0, idx_stream)
+        .index_select(2, ordered_slots)
+        .contiguous()
+    )
+    return (k_out, v_out)
+
+
+def _extract_dynamic_layer_state(
+    entry: Any,
+    idx_stream: torch.Tensor,
+    *,
+    max_cache_len: int | None = None,
+    shared_step_of_slot: torch.Tensor | None = None,
+) -> Any:
+    """Convert one static layer state (recurrent dict or KV ring buffer) to dynamic."""
+    if isinstance(entry, dict):
+        if "state" in entry and isinstance(entry["state"], torch.Tensor):
+            return entry["state"].index_select(0, idx_stream).contiguous()
+        if "step_of_slot" in entry:
+            return _extract_dynamic_kv_from_static(
+                entry,
+                idx_stream,
+                max_cache_len=max_cache_len,
+                shared_step_of_slot=shared_step_of_slot,
+            )
+    return _gather_tensor_or_nested(entry, idx_stream, batch_dim=0)
+
+
+def _find_shared_step_of_slot(cache: dict[str, Any]) -> torch.Tensor | None:
+    """Find an active ``step_of_slot`` vector when layers share one circular pointer."""
+    for key in _STREAM_CACHE_KEYS:
+        val = cache.get(key)
+        if not isinstance(val, list):
+            continue
+        for entry in val:
+            if isinstance(entry, dict) and "step_of_slot" in entry:
+                sos = entry["step_of_slot"]
+                if (
+                    isinstance(sos, torch.Tensor)
+                    and int(torch.count_nonzero(sos >= 0)) > 0
+                ):
+                    return sos
+    return None
+
+
+def _extract_dynamic_mem_state(
+    mem_s: Any,
+    idx_b: torch.Tensor,
+    *,
+    step_idx: int | None,
+) -> Any:
+    """Convert a static ``CausalSongMemoryHead`` buffer dict into a dynamic 5-tuple."""
+    if mem_s is None:
+        return None
+    if not isinstance(mem_s, dict) or not mem_s.get("static", False):
+        return _gather_tensor_or_nested(mem_s, idx_b, batch_dim=0)
+    if step_idx is None:
+        raise ValueError(
+            "step_idx is required when gathering static causal memory cache"
+        )
+    prev_h = mem_s["prev_h"].index_select(0, idx_b).contiguous()
+    prev_aud = mem_s["prev_aud"].index_select(0, idx_b).contiguous()
+    k_buf = mem_s["k_buf"].index_select(0, idx_b)
+    v_buf = mem_s["v_buf"].index_select(0, idx_b)
+    arrow_buf = mem_s["arrow_buf"].index_select(0, idx_b)
+    n_past = max(0, int(step_idx))
+    if mem_s.get("has_null_slot0", False):
+        n_past = min(n_past, int(arrow_buf.shape[1]), max(0, int(k_buf.shape[2]) - 1))
+        k_past = k_buf[:, :, 1 : 1 + n_past, :].contiguous()
+        v_past = v_buf[:, :, 1 : 1 + n_past, :].contiguous()
+    else:
+        n_past = min(n_past, int(arrow_buf.shape[1]), int(k_buf.shape[2]))
+        k_past = k_buf[:, :, :n_past, :].contiguous()
+        v_past = v_buf[:, :, :n_past, :].contiguous()
+    arrow_past = arrow_buf[:, :n_past].contiguous()
+    return (prev_h, prev_aud, k_past, v_past, arrow_past)
+
+
 def gather_freerun_cache(
     model: nn.Module,
     experiment: config.SelectionExperimentConfig,
@@ -83,31 +198,30 @@ def gather_freerun_cache(
     row_indices: Sequence[int] | np.ndarray,
     *,
     device: torch.device,
+    step_idx: int | None = None,
 ) -> dict[str, Any]:
-    """Gather batch rows ``row_indices`` from a dynamic ``freerun_cache``.
+    """Gather batch rows ``row_indices`` from a dynamic or static ``freerun_cache``.
 
-    Supports all 7 Stage-2 model families (``DDC``, ``DDCL``, ``ITGPT``, ``GLA``,
-    ``K4_GLA``, ``K4_ITGPT``, ``K4_DDCL``), keeping 4-stream Klein-4 caches and
-    shared cross-attention KVs aligned.
+    Supports all Stage-2 model families (``DDC``, ``DDCL``, ``ITGPT``, ``GLA``,
+    ``K4_GLA``, ``K4_DELTANET``, ``K4_ITGPT``, ``K4_DDCL``). When ``cache`` is
+    a static CUDA Graph buffer cache (``static_cache=True``), extracts isolated
+    dynamic caches (``static_cache=False``) without mutating the static buffers.
 
     Args:
         model: Selection model owning ``cache``.
         experiment: Matching experiment configuration.
-        cache: Dynamic ``freerun_cache`` dictionary (``static_cache=False``).
+        cache: Source ``freerun_cache`` dictionary (dynamic or static).
         row_indices: Batch indices in ``0 .. B_src - 1`` to gather/replicate.
         device: Target compute device.
+        step_idx: Current main-loop step index ``t >= 0`` (required when
+            converting static causal-memory caches).
 
     Returns:
-        New dynamic ``freerun_cache`` dictionary for the gathered beams.
-
-    Raises:
-        ValueError: If ``cache`` is a static in-place buffer cache.
+        New dynamic ``freerun_cache`` dictionary (``static_cache=False``) for
+        the gathered beams.
     """
-    if bool(cache.get("static_cache", False)):
-        raise ValueError(
-            "gather_freerun_cache requires dynamic freerun_cache (static_cache=False)"
-        )
     _ = model
+    is_static = bool(cache.get("static_cache", False))
     idx_np = np.asarray(row_indices, dtype=np.int64).reshape(-1)
     idx_b = torch.from_numpy(idx_np).to(device=device, dtype=torch.long)
     is_k4 = experiment.model.model_type in constants.EXACT_K4_MODEL_TYPES
@@ -119,14 +233,35 @@ def gather_freerun_cache(
     else:
         idx_stream = idx_b
     cross_shared = bool(cache.get("cross_kv_shared", False))
+    max_cache_len = cache.get("max_cache_len")
+    shared_step_of_slot = _find_shared_step_of_slot(cache) if is_static else None
     out: dict[str, Any] = {}
     for key, val in cache.items():
-        if key in _NON_BATCH_CACHE_KEYS:
+        if key == "static_cache":
+            out[key] = False
+        elif key in _NON_BATCH_CACHE_KEYS:
             out[key] = val
         elif key == "lstm_hidden":
             out[key] = _gather_tensor_or_nested(val, idx_stream, batch_dim=1)
         elif key in _STREAM_CACHE_KEYS:
-            out[key] = _gather_tensor_or_nested(val, idx_stream, batch_dim=0)
+            if is_static and isinstance(val, list):
+                out[key] = [
+                    _extract_dynamic_layer_state(
+                        entry,
+                        idx_stream,
+                        max_cache_len=max_cache_len,
+                        shared_step_of_slot=shared_step_of_slot,
+                    )
+                    for entry in val
+                ]
+            else:
+                out[key] = _gather_tensor_or_nested(val, idx_stream, batch_dim=0)
+        elif key in ("mem_state", "memory_state"):
+            out[key] = (
+                _extract_dynamic_mem_state(val, idx_b, step_idx=step_idx)
+                if is_static
+                else _gather_tensor_or_nested(val, idx_b, batch_dim=0)
+            )
         elif key in _CROSS_SHARED_CACHE_KEYS:
             out[key] = _gather_tensor_or_nested(
                 val, idx_b if cross_shared else idx_stream, batch_dim=0
@@ -289,6 +424,41 @@ def clone_rate_ctrl(
     return copy.deepcopy(rc)
 
 
+def validate_hold_lookahead_top_m(hold_lookahead_top_m: int) -> int:
+    """Validate surrogate member count ``M >= 0`` for lookahead rollouts."""
+    if isinstance(hold_lookahead_top_m, bool) or int(hold_lookahead_top_m) < 0:
+        raise ValueError(
+            f"hold_lookahead_top_m must be an integer >= 0, got {hold_lookahead_top_m!r}"
+        )
+    return int(hold_lookahead_top_m)
+
+
+def select_lookahead_surrogate_members(
+    weights: Sequence[float],
+    top_m: int,
+) -> tuple[tuple[int, ...], tuple[float, ...]]:
+    """Select top-``M`` highest-weight ensemble members and renormalize weights.
+
+    When ``top_m == 0`` or ``top_m >= len(weights)``, returns all member
+    indices and original weights unchanged for exact backward parity.
+    """
+    m_val = validate_hold_lookahead_top_m(top_m)
+    m_cnt = len(weights)
+    if m_cnt == 0:
+        raise ValueError("weights must be non-empty")
+    if m_val == 0 or m_val >= m_cnt:
+        return tuple(range(m_cnt)), tuple(float(w) for w in weights)
+    ranked = sorted(range(m_cnt), key=lambda i: (-float(weights[i]), i))
+    chosen = tuple(sorted(ranked[:m_val]))
+    w_sub = [max(0.0, float(weights[i])) for i in chosen]
+    total = sum(w_sub)
+    if total > 0.0:
+        w_norm = tuple(w / total for w in w_sub)
+    else:
+        w_norm = tuple(1.0 / float(m_val) for _ in chosen)
+    return chosen, w_norm
+
+
 def gather_beam_caches_and_meta(
     member_prepared: Sequence[dict[str, Any]],
     caches: Sequence[dict[str, Any]],
@@ -296,8 +466,23 @@ def gather_beam_caches_and_meta(
     row_indices: Sequence[int] | np.ndarray,
     *,
     device: torch.device,
+    step_idx: int | None = None,
+    member_indices: Sequence[int] | None = None,
 ) -> tuple[list[dict[str, Any]], torch.Tensor | None]:
     """Gather ensemble member caches and meta hidden state for ``row_indices``."""
+    if member_indices is None:
+        pairs = zip(member_prepared, caches, strict=True)
+    else:
+        if len(caches) == len(member_indices):
+            pairs = zip(
+                (member_prepared[mi] for mi in member_indices), caches, strict=True
+            )
+        else:
+            pairs = zip(
+                (member_prepared[mi] for mi in member_indices),
+                (caches[mi] for mi in member_indices),
+                strict=True,
+            )
     next_caches = [
         gather_freerun_cache(
             mp["model"],
@@ -305,8 +490,9 @@ def gather_beam_caches_and_meta(
             c,
             row_indices,
             device=device,
+            step_idx=step_idx,
         )
-        for mp, c in zip(member_prepared, caches, strict=True)
+        for mp, c in pairs
     ]
     if meta_hidden is None:
         return next_caches, None
