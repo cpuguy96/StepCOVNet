@@ -326,6 +326,72 @@ class AuditTrainLogPerfTest(unittest.TestCase):
             self.assertEqual(rep["status"], "WARN")
             self.assertIn("perf_regression(+60%_vs_legacy_fast)", rep["reasons"])
 
+    def test_ratchet_headroom_fields_and_summary_on_pass_runs(self) -> None:
+        """PASS runs expose ratchet_target_s and util_gap_pct headroom for GPU and TPU."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            r1 = root / "gpu_96s" / "train.log"
+            r2 = root / "gpu_48s" / "train.log"
+            tpu = root / "tpu_90s" / "train.log"
+            for p in (r1, r2, tpu):
+                p.parent.mkdir(parents=True, exist_ok=True)
+
+            r1.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=selection device=cuda gpu_name=NVIDIA_L4 amp=bf16 compile=true batch_size=16 steps_per_epoch=100 params=2000",
+                        "[ep 001/003] loss=1.5 val_loss=1.3 (110.0s data=0.1s gpu=100.0s val=9.9s)",
+                        "[ep 002/003] loss=1.2 val_loss=1.1 (98.0s data=0.1s gpu=96.0s val=1.9s)",
+                        "[perf-steady] ep=2 gpu_s=96.00 steps=100 ms_per_step=960.0 samples_per_s=16.7 gpu_util_pct=84 gpu_mem_pct=40",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            r2.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=selection device=cuda gpu_name=NVIDIA_L4 amp=bf16 compile=true batch_size=16 steps_per_epoch=100 params=2000",
+                        "[ep 001/003] loss=1.5 val_loss=1.3 (60.0s data=0.1s gpu=55.0s val=4.9s)",
+                        "[ep 002/003] loss=1.2 val_loss=1.1 (50.0s data=0.1s gpu=48.0s val=1.9s)",
+                        "[perf-steady] ep=2 gpu_s=48.00 steps=100 ms_per_step=480.0 samples_per_s=33.3 gpu_util_pct=86 gpu_mem_pct=44",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            tpu.write_text(
+                "\n".join(
+                    [
+                        "[perf-meta] stage=selection device=tpu gpu_name=tpu amp=bf16 compile=true batch_size=16 steps_per_epoch=100 params=2000",
+                        "[ep 001/003] loss=1.5 val_loss=1.3 (130.0s data=0.1s gpu=120.0s val=9.9s)",
+                        "[ep 002/003] loss=1.2 val_loss=1.1 (92.0s data=0.1s gpu=90.0s val=1.9s)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            rep_gpu = audit_train_log_perf.audit_train_log_perf(r2)
+            self.assertEqual(rep_gpu["status"], "PASS")
+            self.assertEqual(rep_gpu["roofline_floor_s"], 25.0)
+            self.assertAlmostEqual(float(rep_gpu["ratchet_target_s"]), 40.8, places=1)
+            self.assertAlmostEqual(float(rep_gpu["ratchet_headroom_s"]), 23.0, places=1)
+            self.assertAlmostEqual(float(rep_gpu["util_target_pct"]), 89.0, places=1)
+            self.assertAlmostEqual(float(rep_gpu["util_gap_pct"]), 9.0, places=1)
+            gpu_line = audit_train_log_perf.format_perf_audit_line(rep_gpu)
+            self.assertIn("ratchet<=40.8s(floor=25s,+23.0s)", gpu_line)
+            self.assertIn("util_gap=9.0%<95%", gpu_line)
+
+            rep_tpu = audit_train_log_perf.audit_train_log_perf(tpu)
+            self.assertEqual(rep_tpu["status"], "PASS")
+            self.assertEqual(rep_tpu["roofline_floor_s"], 45.0)
+            self.assertAlmostEqual(float(rep_tpu["ratchet_target_s"]), 76.5, places=1)
+            self.assertAlmostEqual(float(rep_tpu["ratchet_headroom_s"]), 45.0, places=1)
+            self.assertIsNone(rep_tpu["util_gap_pct"])
+            tpu_line = audit_train_log_perf.format_perf_audit_line(rep_tpu)
+            self.assertIn("ratchet<=76.5s(floor=45s,+45.0s)", tpu_line)
+
 
 if __name__ == "__main__":
     unittest.main()
