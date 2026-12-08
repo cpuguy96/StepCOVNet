@@ -554,6 +554,10 @@ class ItgptRunConfig(_DataclassConfigMixin):
             BCE strictly masked to occupied active-hold steps
             (``((active_hold | hold_end) & slot_targets)``) inside
             :func:`compute_hold_event_loss` (``0.0`` disables).
+        hold_event_end_active_neg_weight: Negative-class BCE multiplier
+            ``>= 1.0`` applied to ``cont_hold`` negatives (``hold_end == 0``)
+            inside :func:`compute_hold_end_active_loss` (``1.0`` preserves
+            unweighted active-hold BCE).
     """
 
     epoch: int = 8
@@ -631,6 +635,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
     hold_event_jump_neg_weight: float = 1.0
     hold_event_end_loss_mult: float = 1.0
     hold_event_end_active_loss_weight: float = 0.0
+    hold_event_end_active_neg_weight: float = 1.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -779,6 +784,11 @@ class ItgptRunConfig(_DataclassConfigMixin):
             "hold_event_end_active_loss_weight",
             self.hold_event_end_active_loss_weight,
             0.0,
+        )
+        _serde.require_ge(
+            "hold_event_end_active_neg_weight",
+            self.hold_event_end_active_neg_weight,
+            1.0,
         )
 
 

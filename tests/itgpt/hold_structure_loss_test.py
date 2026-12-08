@@ -11,7 +11,7 @@ import torch
 
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.ddcl import datasets as ddcl_datasets
-from stepcovnet.itgpt import config, constants, datasets, losses, trainers
+from stepcovnet.itgpt import config, constants, datasets, losses, models, trainers
 from stepcovnet.itgpt.trainers import augmentation, loss_step
 from tests.itgpt._trainers_test_helpers import _mock_report
 
@@ -69,6 +69,7 @@ class HoldStructureLossTest(unittest.TestCase):
         self.assertEqual(run_cfg.hold_event_jump_neg_weight, 1.0)
         self.assertEqual(run_cfg.hold_event_end_loss_mult, 1.0)
         self.assertEqual(run_cfg.hold_event_end_active_loss_weight, 0.0)
+        self.assertEqual(run_cfg.hold_event_end_active_neg_weight, 1.0)
         self.assertEqual(run_cfg.soft_ece_min_prob, 0.0)
         self.assertEqual(run_cfg.soft_ece_max_prob, 1.0)
 
@@ -77,6 +78,7 @@ class HoldStructureLossTest(unittest.TestCase):
             "inside_hold_fp_neg_weight",
             "hold_event_jump_neg_weight",
             "hold_event_end_loss_mult",
+            "hold_event_end_active_neg_weight",
         ):
             with self.assertRaises(ValueError):
                 config.ItgptRunConfig(**{field_name: 0.9})
@@ -468,6 +470,111 @@ class HoldStructureLossTest(unittest.TestCase):
             losses.compute_hold_end_active_loss(
                 he_base.detach(), hold_targets[..., :2], slot_targets, mask
             )
+        with self.assertRaises(ValueError):
+            losses.compute_hold_end_active_loss(
+                he_base.detach(), hold_targets, slot_targets, mask, neg_weight=0.5
+            )
+        with self.assertRaises(ValueError):
+            losses.compute_hold_event_loss(
+                hs_base.detach(),
+                he_base.detach(),
+                hold_targets,
+                mask,
+                slot_targets=slot_targets,
+                end_active_loss_weight=1.0,
+                end_active_neg_weight=0.5,
+            )
+
+        # neg_weight=1.0 is bit-identical to default, while neg_weight=4.0 scales cont_hold
+        # (he_tgt == 0) loss & grad by 4x without scaling hold_end == 1 grad.
+        he_nw1 = torch.zeros(
+            (1, 5, constants.N_SLOTS), dtype=torch.float32, requires_grad=True
+        )
+        he_nw4 = torch.zeros(
+            (1, 5, constants.N_SLOTS), dtype=torch.float32, requires_grad=True
+        )
+        loss_nw1 = losses.compute_hold_end_active_loss(
+            he_nw1, hold_targets, slot_targets, mask, neg_weight=1.0
+        )
+        loss_nw4 = losses.compute_hold_end_active_loss(
+            he_nw4, hold_targets, slot_targets, mask, neg_weight=4.0
+        )
+        self.assertEqual(float(loss_nw1.item()), float(cond_loss.item()))
+        self.assertAlmostEqual(
+            float(loss_nw4.item()), 2.5 * float(np.log(2.0)), places=5
+        )
+        loss_nw4.backward()
+        assert he_nw4.grad is not None
+        self.assertAlmostEqual(float(he_nw4.grad[0, 0, 0].item()), -0.25, places=6)
+        self.assertAlmostEqual(float(he_nw4.grad[0, 1, 12].item()), 1.0, places=6)
+
+        # Integrated compute_hold_event_loss and loss_step callables observe neg_weight.
+        ev_nw1 = losses.compute_hold_event_loss(
+            hs_base.detach(),
+            he_base.detach(),
+            hold_targets,
+            mask,
+            slot_targets=slot_targets,
+            end_active_loss_weight=0.5,
+            end_active_neg_weight=1.0,
+        )
+        ev_nw4 = losses.compute_hold_event_loss(
+            hs_base.detach(),
+            he_base.detach(),
+            hold_targets,
+            mask,
+            slot_targets=slot_targets,
+            end_active_loss_weight=0.5,
+            end_active_neg_weight=4.0,
+        )
+        self.assertGreater(float(ev_nw4.item()), float(ev_nw1.item()))
+
+        model_dummy = models.build_itgpt_placement_model(
+            d_model=16,
+            n_heads=2,
+            n_enc_layers=1,
+            dropout_rate=0.0,
+            max_beats=constants.CHUNK_ALIGN,
+            audio_feature_type="mert",
+            n_frames_per_beat=24,
+            feature_dim=16,
+            hold_event_head=True,
+        )
+        criterion = models.ItgptPlacementLoss()
+        buffers = loss_step.build_criterion_buffers(criterion, model_dummy)
+        aux_in = {
+            "hold_start_logits": torch.zeros((1, 5, constants.N_SLOTS)),
+            "hold_end_logits": torch.zeros((1, 5, constants.N_SLOTS)),
+        }
+        logits_in = torch.zeros((1, 5, constants.N_SLOTS))
+        steps_losses: list[float] = []
+        for neg_w in (1.0, 4.0):
+            exp = config.ItgptExperimentConfig(
+                dataset=config.ItgptDatasetConfig(training_index_path="missing.json"),
+                model=config.ItgptModelConfig(hold_event_head=True),
+                run=config.ItgptRunConfig(
+                    hold_event_loss_weight=0.5,
+                    hold_event_end_active_loss_weight=0.5,
+                    hold_event_end_active_neg_weight=neg_w,
+                ),
+            )
+            flags = loss_step.compute_loss_flags(exp)
+            callables = loss_step.build_step_callables(
+                model_dummy,
+                criterion,
+                flags,
+                target_device=torch.device("cpu"),
+                eval_model=model_dummy,
+                forward_logits_fn=model_dummy.forward_logits,
+                forward_aux_fn=model_dummy.forward_with_aux,
+                forward_hold_fn=None,
+                buffers=buffers,
+            )
+            step_l = callables.loss_from_outputs_fn(
+                logits_in, aux_in, slot_targets, mask, hold_targets
+            )
+            steps_losses.append(float(step_l.item()))
+        self.assertGreater(steps_losses[1], steps_losses[0])
 
     def test_silence_negative_aug_zeros_all_4_hold_channels(self) -> None:
         inputs = {"audio": torch.ones((2, 16, 24, 8), dtype=torch.float32)}
