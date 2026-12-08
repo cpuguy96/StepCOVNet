@@ -167,10 +167,11 @@ class StageHelpersTest(unittest.TestCase):
         np.testing.assert_allclose(out_hp[0], np.array([0.3], dtype=np.float32))
 
     def test_should_compile_step_inductor_long_seq_and_overrides(self) -> None:
-        # Short bucket (< 2048) stays pure CUDAGraph unless repeated >= min_bucket_count.
+        # Short bucket (< 2048) stays pure CUDAGraph unless repeated >= min_bucket_count (4).
         self.assertFalse(stage_helpers.should_compile_step_inductor(1024, 1))
         self.assertFalse(stage_helpers.should_compile_step_inductor(1024, 2))
-        self.assertTrue(stage_helpers.should_compile_step_inductor(1024, 3))
+        self.assertFalse(stage_helpers.should_compile_step_inductor(1024, 3))
+        self.assertTrue(stage_helpers.should_compile_step_inductor(1024, 4))
         # Singleton long-sequence bucket (bucket_count=1) must not pay unamortized Inductor compile.
         self.assertFalse(stage_helpers.should_compile_step_inductor(2048, 1))
         self.assertFalse(stage_helpers.should_compile_step_inductor(2560, 1))
@@ -178,20 +179,39 @@ class StageHelpersTest(unittest.TestCase):
             stage_helpers.should_compile_step_inductor(2048, 1, ensemble_size=10)
         )
         self.assertFalse(
-            stage_helpers.should_compile_step_inductor(1024, 1, ensemble_size=8)
+            stage_helpers.should_compile_step_inductor(1024, 3, ensemble_size=10)
         )
-        # Multi-batch long-sequence buckets (>= 2 super-batches) enable Inductor.
+        # Multi-batch long-sequence buckets (>= 2048, >= 2 super-batches) enable Inductor.
         self.assertTrue(stage_helpers.should_compile_step_inductor(2048, 2))
         self.assertTrue(stage_helpers.should_compile_step_inductor(2560, 2))
         self.assertTrue(
             stage_helpers.should_compile_step_inductor(2048, 2, ensemble_size=10)
         )
-        # Large ensembles (>= 6 models) auto-compile at bucket_len >= 1024 when >= 2 super-batches.
-        self.assertTrue(
-            stage_helpers.should_compile_step_inductor(1024, 2, ensemble_size=8)
+        # Break-even total_steps gating rejects small OOD runs and tiny-step batches.
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(
+                1024, 3, ensemble_size=10, total_steps=2500
+            )
+        )
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(
+                1024, 4, ensemble_size=10, total_steps=400
+            )
         )
         self.assertTrue(
-            stage_helpers.should_compile_step_inductor(1024, 3, ensemble_size=10)
+            stage_helpers.should_compile_step_inductor(
+                1024, 5, ensemble_size=10, total_steps=4800
+            )
+        )
+        self.assertTrue(
+            stage_helpers.should_compile_step_inductor(
+                2048, 2, ensemble_size=10, total_steps=3200
+            )
+        )
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(
+                1536, 1, ensemble_size=10, total_steps=1535
+            )
         )
         # Configurable threshold and explicit overrides.
         self.assertFalse(
@@ -199,11 +219,11 @@ class StageHelpersTest(unittest.TestCase):
         )
         self.assertFalse(
             stage_helpers.should_compile_step_inductor(
-                1024, 2, long_seq_bucket_len=0, ensemble_size=8
+                1024, 3, long_seq_bucket_len=0, ensemble_size=8
             )
         )
         self.assertTrue(
-            stage_helpers.should_compile_step_inductor(2048, 3, long_seq_bucket_len=0)
+            stage_helpers.should_compile_step_inductor(2048, 4, long_seq_bucket_len=0)
         )
         self.assertFalse(
             stage_helpers.should_compile_step_inductor(2048, 5, override=False)
@@ -225,6 +245,45 @@ class StageHelpersTest(unittest.TestCase):
             ),
             8,
         )
+
+    def test_song_stage2_sort_key_intermediate_512_buckets(self) -> None:
+        ora = beat_tracking.BeatGrid(
+            beat_times=np.arange(0.0, 2.0, 0.5, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/s",
+            normalized_id="s",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5], dtype=np.float64),
+            gt_arrow_codes=np.array([1], dtype=np.int64),
+            n_gt_beats=4,
+            target_density=1.0,
+            gt_beats=np.array([1.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/s",
+            normalized_id="s",
+            audio_path="s.ogg",
+            oracle_grid=ora,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        for n_onsets, exp_bucket in (
+            (1024, 1024),
+            (1025, 1536),
+            (1535, 1536),
+            (1536, 1536),
+            (1537, 2048),
+            (2049, 2560),
+        ):
+            b_len, _, _ = stage_helpers.song_stage2_sort_key(
+                song, {"e2e": [np.zeros((n_onsets,), dtype=np.float64)]}
+            )
+            self.assertEqual(b_len, exp_bucket)
 
     def test_set_arrow_model_device_and_release_beat_this_cache(self) -> None:
         class _MiniArrow(torch.nn.Module):

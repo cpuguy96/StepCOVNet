@@ -185,32 +185,33 @@ class RunnerTest(unittest.TestCase):
             bpm=120.0,
             tracker="oracle",
         )
-        n_long = 1100
-        long_times = np.linspace(0.1, 110.0, n_long, dtype=np.float64)
 
-        def _make_long_song(idx: int) -> types.E2eSongGroup:
+        def _make_song(idx: int, n_steps: int) -> types.E2eSongGroup:
+            times = np.linspace(0.1, 110.0, n_steps, dtype=np.float64)
             chart = types.E2eChartGroundTruth(
-                song_key=f"pack/long_s{idx}",
-                normalized_id=f"long_s{idx}",
+                song_key=f"pack/long_s{idx}_{n_steps}",
+                normalized_id=f"long_s{idx}_{n_steps}",
                 difficulty="challenge",
                 meter=12,
-                gt_times_sec=long_times,
-                gt_arrow_codes=np.ones((n_long,), dtype=np.int64),
+                gt_times_sec=times,
+                gt_arrow_codes=np.ones((n_steps,), dtype=np.int64),
                 n_gt_beats=220,
                 target_density=5.0,
-                gt_beats=long_times * 2.0,
+                gt_beats=times * 2.0,
             )
             return types.E2eSongGroup(
-                song_key=f"pack/long_s{idx}",
-                normalized_id=f"long_s{idx}",
+                song_key=f"pack/long_s{idx}_{n_steps}",
+                normalized_id=f"long_s{idx}_{n_steps}",
                 audio_path=f"long_{idx}.ogg",
                 oracle_grid=grid,
                 gt_bpm=120.0,
                 charts=(chart,),
             )
 
-        song_a = _make_long_song(1)
-        song_b = _make_long_song(2)
+        song_1536_a = _make_song(1, 1100)
+        song_1536_b = _make_song(2, 1100)
+        song_2048_a = _make_song(1, 1600)
+        song_2048_b = _make_song(2, 1600)
         ens_10 = type("_Ens10", (), {"members": list(range(10))})()
         preloaded = generator.PreloadedSelectionAudio(
             sel_pair=None,
@@ -218,30 +219,50 @@ class RunnerTest(unittest.TestCase):
             song_audio=None,
             song_audio_map=None,
         )
-        decoded = [(long_times, np.ones((n_long,), dtype=np.int64))]
+
+        def _fake_decode(chart_specs, **_kwargs):
+            return [
+                (
+                    np.asarray(spec[0], dtype=np.float64),
+                    np.ones((len(spec[0]),), dtype=np.int64),
+                )
+                for spec in chart_specs
+            ]
+
+        seen_gates: list[tuple[int, int, int | None]] = []
+        orig_gate = stage_helpers.should_compile_step_inductor
+
+        def _spy_gate(b_len: int, b_cnt: int, **kwargs: object) -> bool:
+            seen_gates.append((b_len, b_cnt, kwargs.get("total_steps")))  # type: ignore[arg-type]
+            return orig_gate(b_len, b_cnt, **kwargs)  # type: ignore[arg-type]
+
         with (
             mock.patch.object(
                 generator, "preload_selection_audio_for_song", return_value=preloaded
             ),
             mock.patch.object(
-                generator, "decode_pack_arrows_for_onsets", return_value=decoded
+                generator, "decode_pack_arrows_for_onsets", side_effect=_fake_decode
             ) as decode_mock,
+            mock.patch.object(
+                stage_helpers, "should_compile_step_inductor", side_effect=_spy_gate
+            ),
         ):
-            # Singleton L=2048 super-batch (bucket_count=1) stays pure CUDAGraph even with 10-model ensemble.
+            # Singleton L=1536 super-batch stays pure CUDAGraph even with 10-model ensemble.
             _ = runner.evaluate_e2e_pipeline(
-                [song_a],
+                [song_1536_a],
                 onset_model=object(),
                 arrow_model=ens_10,
                 modes=(types.MODE_ORACLE_ONSETS,),
-                run_name="long_singleton",
+                run_name="long_singleton_1536",
             )
+            self.assertEqual(seen_gates[-1], (1536, 1, 1100))
             self.assertFalse(
                 bool(decode_mock.call_args.kwargs["compile_step_inductor"])
             )
 
-            # Explicit override=True still enables Inductor on singleton L=2048.
+            # Explicit override=True still enables Inductor on singleton L=1536.
             _ = runner.evaluate_e2e_pipeline(
-                [song_a],
+                [song_1536_a],
                 onset_model=object(),
                 arrow_model=ens_10,
                 decoding=types.E2eDecodingConfig(compile_step_inductor=True),
@@ -250,17 +271,68 @@ class RunnerTest(unittest.TestCase):
             )
             self.assertTrue(bool(decode_mock.call_args.kwargs["compile_step_inductor"]))
 
-            # Multi-superbatch L=2048 (bucket_count=2) auto-enables Inductor.
+            # 2 x 1100 steps (2200 < 4096) in L=1536 stays pure CUDAGraph.
             decode_mock.reset_mock()
             _ = runner.evaluate_e2e_pipeline(
-                [song_a, song_b],
+                [song_1536_a, song_1536_b],
                 onset_model=object(),
                 arrow_model=ens_10,
                 modes=(types.MODE_ORACLE_ONSETS,),
                 stage2_batch_size=1,
-                run_name="long_multi_batch",
+                run_name="mid_multi_batch_1536",
             )
             self.assertEqual(decode_mock.call_count, 2)
+            self.assertFalse(
+                any(
+                    bool(call.kwargs["compile_step_inductor"])
+                    for call in decode_mock.call_args_list
+                )
+            )
+
+            # Multi-superbatch L=2048 (2 x 1600 = 3200 >= 3072) auto-enables Inductor.
+            decode_mock.reset_mock()
+            _ = runner.evaluate_e2e_pipeline(
+                [song_2048_a, song_2048_b],
+                onset_model=object(),
+                arrow_model=ens_10,
+                modes=(types.MODE_ORACLE_ONSETS,),
+                stage2_batch_size=1,
+                run_name="long_multi_batch_2048",
+            )
+            self.assertEqual(decode_mock.call_count, 2)
+            self.assertTrue(
+                all(
+                    bool(call.kwargs["compile_step_inductor"])
+                    for call in decode_mock.call_args_list
+                )
+            )
+
+            # 3 x 800 steps in L=1024 (2400 < 4096) skips Inductor; 5 x 900 (4500 >= 4096) enables it.
+            decode_mock.reset_mock()
+            _ = runner.evaluate_e2e_pipeline(
+                [_make_song(i, 800) for i in range(3)],
+                onset_model=object(),
+                arrow_model=ens_10,
+                modes=(types.MODE_ORACLE_ONSETS,),
+                stage2_batch_size=1,
+                run_name="ood_like_3x800",
+            )
+            self.assertFalse(
+                any(
+                    bool(call.kwargs["compile_step_inductor"])
+                    for call in decode_mock.call_args_list
+                )
+            )
+
+            decode_mock.reset_mock()
+            _ = runner.evaluate_e2e_pipeline(
+                [_make_song(i, 900) for i in range(5)],
+                onset_model=object(),
+                arrow_model=ens_10,
+                modes=(types.MODE_ORACLE_ONSETS,),
+                stage2_batch_size=1,
+                run_name="id_like_5x900",
+            )
             self.assertTrue(
                 all(
                     bool(call.kwargs["compile_step_inductor"])

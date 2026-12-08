@@ -440,6 +440,71 @@ class FreerunCacheFusedRunnerTest(unittest.TestCase):
         arr_view[2, 3] = 7.5
         self.assertAlmostEqual(float(t_host[2, 3].item()), 7.5)
 
+    def test_fused_runner_multistream_matches_single_stream_on_cuda(self) -> None:
+        """Multi-stream CUDAGraph execution preserves exact bitwise parity with 1-stream."""
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA not available")
+        cuda = torch.device("cuda")
+        fams = (
+            constants.MODEL_TYPE_ITGPT,
+            constants.MODEL_TYPE_K4_DDCL,
+            constants.MODEL_TYPE_ITGPT,
+            constants.MODEL_TYPE_K4_DDCL,
+        )
+        members = [
+            (m.to(cuda).eval(), exp)
+            for i, mt in enumerate(fams)
+            for m, exp in [_build_model_and_exp(mt, context_len=12, seed=940 + i)]
+        ]
+        torch.manual_seed(779)
+        ms = (
+            meta_stacker.CausalEnsembleMetaStacker(
+                n_models=len(members),
+                top_k=16,
+                seq_dim=16,
+                model_families=fams,
+                weights=(0.25, 0.25, 0.25, 0.25),
+            )
+            .to(cuda)
+            .eval()
+        )
+        ch = _make_synthetic_chart(12, seed=5300, song_key="fused/ms_a")
+        try:
+            evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+            orig_cls = evaluation.FusedEnsembleStepRunner
+            with mock.patch.object(
+                evaluation.fused_runner,
+                "FusedEnsembleStepRunner",
+                side_effect=lambda *a, **kw: orig_cls(*a, num_streams=1, **kw),
+            ):
+                codes_1s = evaluation.generate_charts_ensemble_autoregressive_batched(
+                    members,
+                    [[ch, ch, ch, ch]],
+                    [0.25, 0.25, 0.25, 0.25],
+                    device=cuda,
+                    greedy=True,
+                    meta_stacker=ms,
+                    precision="fp32",
+                    compile_step=True,
+                )
+            evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+            codes_4s = evaluation.generate_charts_ensemble_autoregressive_batched(
+                members,
+                [[ch, ch, ch, ch]],
+                [0.25, 0.25, 0.25, 0.25],
+                device=cuda,
+                greedy=True,
+                meta_stacker=ms,
+                precision="fp32",
+                compile_step=True,
+            )
+            runners = list(evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.values())
+            self.assertEqual(len(runners), 1)
+            self.assertEqual(runners[0]._num_streams, 4)
+            np.testing.assert_array_equal(codes_4s[0], codes_1s[0])
+        finally:
+            evaluation._FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

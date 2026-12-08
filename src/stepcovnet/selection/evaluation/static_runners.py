@@ -473,32 +473,93 @@ def evict_stale_static_runners(
     return evicted
 
 
+def _has_vram_headroom(
+    device: torch.device,
+    *,
+    min_free_gb: float = 3.5,
+    max_reserved_frac: float = 0.65,
+) -> bool:
+    """Return True when CUDA has free VRAM headroom (or on CPU)."""
+    snap = cuda_vram_snapshot(device)
+    if snap is None:
+        return True
+    _alloc_gb, reserved_gb, free_gb, total_gb = snap
+    over_reserved = total_gb > 0.0 and (reserved_gb / total_gb) > max_reserved_frac
+    return free_gb >= min_free_gb and not over_reserved
+
+
+def _key_bucket_len(key: tuple[Any, ...]) -> int | None:
+    """Extract padded sequence ``bucket_len`` from a fused runner cache key."""
+    if len(key) >= 2 and isinstance(key[1], int):
+        return int(key[1])
+    return None
+
+
 def evict_stale_fused_runners(
     active_key: tuple[Any, ...] | None,
     loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
     *,
     device: torch.device,
+    max_cached: int = 2,
+    min_free_gb: float = 3.5,
+    max_reserved_frac: float = 0.65,
 ) -> int:
-    """Keep LRU-1 fused ensemble graph runner and clear any per-member runners."""
+    """Keep up to ``max_cached`` LRU fused runners when VRAM allows and evict smaller buckets."""
+    has_lru_headroom = _has_vram_headroom(
+        device, min_free_gb=min_free_gb, max_reserved_frac=max_reserved_frac
+    )
+    active_bucket_len = _key_bucket_len(active_key) if active_key is not None else None
+    other_keys = [
+        k
+        for k in list(FUSED_ENSEMBLE_RUNNER_CACHE.keys())
+        if active_key is None or k != active_key
+    ]
+    evict_keys: list[tuple[Any, ...]] = []
+    if active_key is None:
+        evict_keys = other_keys
+    else:
+        kept_candidates: list[tuple[Any, ...]] = []
+        for k in other_keys:
+            k_len = _key_bucket_len(k)
+            # Superbatches run ascending by bucket_len; smaller buckets have no intra-run reuse.
+            if (
+                active_bucket_len is not None
+                and k_len is not None
+                and k_len < active_bucket_len
+            ):
+                evict_keys.append(k)
+            else:
+                kept_candidates.append(k)
+        keep_other = max(0, int(max_cached) - 1) if has_lru_headroom else 0
+        overflow = max(0, len(kept_candidates) - keep_other)
+        if overflow > 0:
+            evict_keys.extend(kept_candidates[:overflow])
+
     evicted = 0
     evicted_compiled = False
-    for k in list(FUSED_ENSEMBLE_RUNNER_CACHE.keys()):
-        if active_key is None or k != active_key:
-            runner = FUSED_ENSEMBLE_RUNNER_CACHE.pop(k, None)
-            if runner is not None and bool(getattr(runner, "use_compile", False)):
-                evicted_compiled = True
-            evicted += 1
+    for k in evict_keys:
+        popped = FUSED_ENSEMBLE_RUNNER_CACHE.pop(k, None)
+        if popped is not None and bool(getattr(popped, "use_compile", False)):
+            evicted_compiled = True
+        del popped
+        evicted += 1
     evicted += evict_stale_static_runners(
         loaded_models, b_cnt=-1, bucket_len=-1, device=device
     )
     if evicted > 0:
         STATIC_STEP_RUNNER_STATS["evictions"] += evicted
-        if evicted_compiled:
-            with contextlib.suppress(Exception):
-                torch.compiler.reset()
         gc.collect()
         if device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
+        critically_low = not _has_vram_headroom(
+            device, min_free_gb=1.0, max_reserved_frac=0.85
+        )
+        if evicted_compiled and critically_low:
+            with contextlib.suppress(Exception):
+                torch.compiler.reset()
+            gc.collect()
+            if device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
     return evicted
 
 

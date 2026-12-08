@@ -17,12 +17,92 @@ from stepcovnet.e2e_eval import (
     aggregation,
     diagnostics,
     stage1_cache,
+    stage2_packing,
     stage_helpers,
     superbatch,
     types,
 )
 from stepcovnet.e2e_eval import watchdog as watchdog_mod
 from stepcovnet.selection import evaluation as selection_eval
+
+
+def _run_phase2_superbatches(
+    superbatches: collections.abc.Sequence[tuple[int, int, list[types.Phase2Item]]],
+    *,
+    modes: collections.abc.Sequence[str],
+    per_chart_repeats: int,
+    arrow_model: Any,
+    base_cfg: types.E2eDecodingConfig,
+    timings_targets: collections.abc.Sequence[dict[str, float]],
+    target_device: Any,
+    watchdog: watchdog_mod.LivePerfWatchdog,
+    progress: bool,
+    max_sec_per_song: float,
+    eval_fn: collections.abc.Callable[
+        [list[types.Phase2Item], int, list[generator.PreloadedSelectionAudio], bool],
+        tuple[float, int, int, int, float],
+    ],
+) -> None:
+    """Execute Phase-2 super-batches with audio preloading and break-even Inductor gating."""
+    n_batches = len(superbatches)
+    bucket_counts, bucket_total_steps = stage2_packing.compute_bucket_step_totals(
+        superbatches,
+        modes=modes,
+        per_chart_repeats=per_chart_repeats,
+    )
+    ens_size = stage_helpers.resolve_arrow_ensemble_size(arrow_model)
+    for sb_idx, (bucket_len, batch_cap, sb_items) in enumerate(superbatches, start=1):
+        t_audio = time.monotonic()
+        preloaded_sb = [
+            generator.preload_selection_audio_for_song(
+                s.audio_path,
+                arrow_model,
+                use_mert_cache=base_cfg.use_mert_cache,
+            )
+            for s, _g, _o in sb_items
+        ]
+        dt_audio = time.monotonic() - t_audio
+        for tm in timings_targets:
+            tm["audio_load_s"] += dt_audio
+        stats_before = selection_eval.get_static_step_runner_stats()
+        use_inductor = stage_helpers.should_compile_step_inductor(
+            bucket_len,
+            bucket_counts[bucket_len],
+            override=base_cfg.compile_step_inductor,
+            min_bucket_count=base_cfg.inductor_min_bucket_count,
+            long_seq_bucket_len=base_cfg.inductor_long_seq_bucket_len,
+            ensemble_size=ens_size,
+            total_steps=bucket_total_steps[bucket_len],
+            min_total_steps=base_cfg.inductor_min_total_steps,
+        )
+        dt_s2, n_flat, max_steps, max_streak, max_fast_jack = eval_fn(
+            sb_items, batch_cap, preloaded_sb, use_inductor
+        )
+        stats_after = selection_eval.get_static_step_runner_stats()
+        sb_label = (
+            sb_items[0][0].song_key
+            if len(sb_items) == 1
+            else f"{sb_items[0][0].song_key}+{len(sb_items) - 1}"
+        )
+        watchdog.record_phase2(
+            sb_idx,
+            n_batches,
+            sb_label,
+            s2_s=dt_s2,
+            audio_s=dt_audio,
+            max_steps=max_steps,
+            n_charts_flat=n_flat,
+            bucket_len=bucket_len,
+            graph_captures_delta=stats_after["captures"] - stats_before["captures"],
+            nonfinite_delta=stats_after["nonfinite_events"]
+            - stats_before["nonfinite_events"],
+            max_streak=max_streak,
+            max_fast_jack=max_fast_jack,
+            device=target_device,
+            progress=progress,
+            max_sec_per_song=float(max_sec_per_song),
+        )
+        del preloaded_sb
 
 
 def evaluate_e2e_pipeline(
@@ -174,26 +254,18 @@ def evaluate_e2e_pipeline(
             stage2_batch_size=stage2_batch_size,
             device=target_device,
         )
-        n_batches = len(superbatches)
-        bucket_counts = collections.Counter(
-            b_len for b_len, _cap, _items in superbatches
-        )
-        for sb_idx, (bucket_len, batch_cap, sb_items) in enumerate(
-            superbatches, start=1
-        ):
-            t_audio = time.monotonic()
-            preloaded_sb = [
-                generator.preload_selection_audio_for_song(
-                    s.audio_path,
-                    arrow_model,
-                    use_mert_cache=cfg.use_mert_cache,
-                )
-                for s, _g, _o in sb_items
-            ]
-            dt_audio = time.monotonic() - t_audio
-            timings["audio_load_s"] += dt_audio
-            stats_before = selection_eval.get_static_step_runner_stats()
-            dt_s2, n_flat, max_steps, max_streak, max_fast_jack = (
+        _run_phase2_superbatches(
+            superbatches,
+            modes=modes,
+            per_chart_repeats=len(seed_list),
+            arrow_model=arrow_model,
+            base_cfg=cfg,
+            timings_targets=(timings,),
+            target_device=target_device,
+            watchdog=watchdog,
+            progress=progress,
+            max_sec_per_song=max_sec_per_song,
+            eval_fn=lambda sb_items, batch_cap, preloaded_sb, use_inductor: (
                 superbatch.evaluate_superbatch_with_decoding(
                     sb_items,
                     modes=modes,
@@ -205,45 +277,12 @@ def evaluate_e2e_pipeline(
                     timings=timings,
                     records_by_mode=records_by_mode,
                     counts_by_mode=counts_by_mode,
-                    compile_step_inductor=stage_helpers.should_compile_step_inductor(
-                        bucket_len,
-                        bucket_counts[bucket_len],
-                        override=cfg.compile_step_inductor,
-                        min_bucket_count=cfg.inductor_min_bucket_count,
-                        long_seq_bucket_len=cfg.inductor_long_seq_bucket_len,
-                        ensemble_size=stage_helpers.resolve_arrow_ensemble_size(
-                            arrow_model
-                        ),
-                    ),
+                    compile_step_inductor=use_inductor,
                     hold_probs_by_song=hold_probs_by_song,
                     hold_end_probs_by_song=hold_end_probs_by_song,
                 )
-            )
-            stats_after = selection_eval.get_static_step_runner_stats()
-            sb_label = (
-                sb_items[0][0].song_key
-                if len(sb_items) == 1
-                else f"{sb_items[0][0].song_key}+{len(sb_items) - 1}"
-            )
-            watchdog.record_phase2(
-                sb_idx,
-                n_batches,
-                sb_label,
-                s2_s=dt_s2,
-                audio_s=dt_audio,
-                max_steps=max_steps,
-                n_charts_flat=n_flat,
-                bucket_len=bucket_len,
-                graph_captures_delta=stats_after["captures"] - stats_before["captures"],
-                nonfinite_delta=stats_after["nonfinite_events"]
-                - stats_before["nonfinite_events"],
-                max_streak=max_streak,
-                max_fast_jack=max_fast_jack,
-                device=target_device,
-                progress=progress,
-                max_sec_per_song=float(max_sec_per_song),
-            )
-            del preloaded_sb
+            ),
+        )
     finally:
         if offloaded_stage2:
             ssl_features.release_cached_ssl_models(intentional=True)
@@ -273,48 +312,29 @@ def evaluate_e2e_pipeline(
             summary["guardrails_pass"] = False
         mode_summaries[mode] = summary
 
-    attribution = diagnostics.compute_stage_attribution(mode_summaries)
     timings["scoring_s"] += time.monotonic() - t_agg
     total_eval_s = time.monotonic() - t_total_start
-
     n_total_charts = sum(len(s.charts) for s in song_groups)
     watchdog_summary = watchdog.summary()
-    perf_profile = diagnostics.build_perf_profile(
+    started_utc = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return diagnostics.build_e2e_report(
+        run_name=run_name,
+        started_utc=started_utc,
+        song_groups=song_groups,
+        n_total_charts=n_total_charts,
+        modes=modes,
+        seed_list=seed_list,
+        mode_summaries=mode_summaries,
+        silence_grounding=silence_grounding,
         total_eval_s=total_eval_s,
-        audio_load_s=timings["audio_load_s"],
-        beat_track_s=timings["beat_track_s"],
-        stage1_s=timings["stage1_s"],
-        stage2_s=timings["stage2_s"],
-        scoring_s=timings["scoring_s"],
+        timings=timings,
         cache_hits=cache.cache_hits,
         cache_misses=cache.cache_misses,
-        n_songs=len(song_groups),
-        n_charts=n_total_charts,
-        n_stage1_passes=max(1, sum(1 for m in modes if m != types.MODE_ORACLE_ONSETS)),
-        n_stage2_passes=max(1, len(modes) * len(seed_list)),
-        live_watchdog=watchdog_summary,
+        watchdog_summary=watchdog_summary,
+        decoding_dict=dataclasses.asdict(cfg),
+        cache_dir=cache_dir,
+        metadata=dict(metadata) if metadata is not None else {},
     )
-    perf_profile["live_watchdog"] = watchdog_summary
-    started_utc = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {
-        "schema_version": types.SCHEMA_VERSION,
-        "run_name": run_name,
-        "started_utc": started_utc,
-        "n_songs": len(song_groups),
-        "n_charts": n_total_charts,
-        "modes": mode_summaries,
-        "attribution": attribution,
-        "silence_grounding": silence_grounding,
-        "perf_profile": perf_profile,
-        "decoding": dataclasses.asdict(cfg),
-        "cache_stats": {
-            "enabled": cache_dir is not None,
-            "cache_dir": str(cache_dir) if cache_dir is not None else "",
-            "hits": int(cache.cache_hits),
-            "misses": int(cache.cache_misses),
-        },
-        "metadata": dict(metadata) if metadata is not None else {},
-    }
 
 
 def evaluate_e2e_decoding_sweep(
@@ -402,46 +422,24 @@ def evaluate_e2e_decoding_sweep(
     hold_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     hold_end_probs_by_song: dict[str, dict[str, list[np.ndarray | None]]] = {}
     phase1_cfg = base_cfg
-    if float(phase1_cfg.selection_s1_hold_prior_alpha) == 0.0:
-        nonzero_alphas = [
-            float(c.selection_s1_hold_prior_alpha)
-            for c in decoding_configs
-            if float(c.selection_s1_hold_prior_alpha) != 0.0
-        ]
-        if nonzero_alphas:
-            phase1_cfg = dataclasses.replace(
-                phase1_cfg, selection_s1_hold_prior_alpha=nonzero_alphas[0]
-            )
-    if float(phase1_cfg.s1_hold_end_alpha) == 0.0:
-        nonzero_he_alphas = [
-            float(c.s1_hold_end_alpha)
-            for c in decoding_configs
-            if float(c.s1_hold_end_alpha) != 0.0
-        ]
-        if nonzero_he_alphas:
-            phase1_cfg = dataclasses.replace(
-                phase1_cfg, s1_hold_end_alpha=nonzero_he_alphas[0]
-            )
-    if float(phase1_cfg.selection_s1_hold_rate_control) == 0.0:
-        nonzero_rc = [
-            float(c.selection_s1_hold_rate_control)
-            for c in decoding_configs
-            if float(c.selection_s1_hold_rate_control) > 0.0
-        ]
-        if nonzero_rc:
-            phase1_cfg = dataclasses.replace(
-                phase1_cfg, selection_s1_hold_rate_control=nonzero_rc[0]
-            )
-    if float(phase1_cfg.selection_s1_hold_rc_gate) == 0.0:
-        nonzero_gates = [
-            float(c.selection_s1_hold_rc_gate)
-            for c in decoding_configs
-            if float(c.selection_s1_hold_rc_gate) > 0.0
-        ]
-        if nonzero_gates:
-            phase1_cfg = dataclasses.replace(
-                phase1_cfg, selection_s1_hold_rc_gate=nonzero_gates[0]
-            )
+    for attr_name, positive_only in (
+        ("selection_s1_hold_prior_alpha", False),
+        ("s1_hold_end_alpha", False),
+        ("selection_s1_hold_rate_control", True),
+        ("selection_s1_hold_rc_gate", True),
+    ):
+        if float(getattr(phase1_cfg, attr_name)) == 0.0:
+            vals = [
+                float(getattr(c, attr_name))
+                for c in decoding_configs
+                if (
+                    float(getattr(c, attr_name)) > 0.0
+                    if positive_only
+                    else float(getattr(c, attr_name)) != 0.0
+                )
+            ]
+            if vals:
+                phase1_cfg = dataclasses.replace(phase1_cfg, **{attr_name: vals[0]})
     is_cuda = getattr(target_device, "type", None) == "cuda"
     needs_phase1_gpu = is_cuda and (
         any(m != types.MODE_ORACLE_ONSETS for m in modes)
@@ -497,28 +495,18 @@ def evaluate_e2e_decoding_sweep(
             device=target_device,
             n_variants=n_cand,
         )
-        n_batches = len(superbatches)
-        bucket_counts = collections.Counter(
-            b_len for b_len, _cap, _items in superbatches
-        )
-        for sb_idx, (bucket_len, batch_cap, sb_items) in enumerate(
-            superbatches, start=1
-        ):
-            t_audio = time.monotonic()
-            preloaded_sb = [
-                generator.preload_selection_audio_for_song(
-                    s.audio_path,
-                    arrow_model,
-                    use_mert_cache=base_cfg.use_mert_cache,
-                )
-                for s, _g, _o in sb_items
-            ]
-            dt_audio = time.monotonic() - t_audio
-            for tm in timings_list:
-                tm["audio_load_s"] += dt_audio
-
-            stats_before = selection_eval.get_static_step_runner_stats()
-            dt_s2, n_flat, max_steps, max_streak, max_jack = (
+        _run_phase2_superbatches(
+            superbatches,
+            modes=modes,
+            per_chart_repeats=sum(len(sc) for sc in seeds_per_cand),
+            arrow_model=arrow_model,
+            base_cfg=base_cfg,
+            timings_targets=timings_list,
+            target_device=target_device,
+            watchdog=watchdog,
+            progress=progress,
+            max_sec_per_song=max_sec_per_song,
+            eval_fn=lambda sb_items, batch_cap, preloaded_sb, use_inductor: (
                 superbatch.evaluate_sweep_superbatch(
                     sb_items,
                     modes=modes,
@@ -530,45 +518,12 @@ def evaluate_e2e_decoding_sweep(
                     timings_list=timings_list,
                     records_list=records_list,
                     counts_list=counts_list,
-                    compile_step_inductor=stage_helpers.should_compile_step_inductor(
-                        bucket_len,
-                        bucket_counts[bucket_len],
-                        override=base_cfg.compile_step_inductor,
-                        min_bucket_count=base_cfg.inductor_min_bucket_count,
-                        long_seq_bucket_len=base_cfg.inductor_long_seq_bucket_len,
-                        ensemble_size=stage_helpers.resolve_arrow_ensemble_size(
-                            arrow_model
-                        ),
-                    ),
+                    compile_step_inductor=use_inductor,
                     hold_probs_by_song=hold_probs_by_song,
                     hold_end_probs_by_song=hold_end_probs_by_song,
                 )
-            )
-            stats_after = selection_eval.get_static_step_runner_stats()
-            sb_label = (
-                sb_items[0][0].song_key
-                if len(sb_items) == 1
-                else f"{sb_items[0][0].song_key}+{len(sb_items) - 1}"
-            )
-            watchdog.record_phase2(
-                sb_idx,
-                n_batches,
-                sb_label,
-                s2_s=dt_s2,
-                audio_s=dt_audio,
-                max_steps=max_steps,
-                n_charts_flat=n_flat,
-                bucket_len=bucket_len,
-                graph_captures_delta=stats_after["captures"] - stats_before["captures"],
-                nonfinite_delta=stats_after["nonfinite_events"]
-                - stats_before["nonfinite_events"],
-                max_streak=max_streak,
-                max_fast_jack=max_jack,
-                device=target_device,
-                progress=progress,
-                max_sec_per_song=float(max_sec_per_song),
-            )
-            del preloaded_sb
+            ),
+        )
     finally:
         if offloaded_stage2:
             ssl_features.release_cached_ssl_models(intentional=True)
@@ -601,48 +556,28 @@ def evaluate_e2e_decoding_sweep(
             + timings_list[c_idx]["scoring_s"]
         )
         reports.append(
-            {
-                "schema_version": types.SCHEMA_VERSION,
-                "run_name": f"{run_name_prefix}_{c_idx}",
-                "started_utc": started_utc,
-                "n_songs": len(song_groups),
-                "n_charts": n_total_charts,
-                "modes": mode_summaries,
-                "attribution": diagnostics.compute_stage_attribution(mode_summaries),
-                "silence_grounding": {
+            diagnostics.build_e2e_report(
+                run_name=f"{run_name_prefix}_{c_idx}",
+                started_utc=started_utc,
+                song_groups=song_groups,
+                n_total_charts=n_total_charts,
+                modes=modes,
+                seed_list=cand_seeds,
+                mode_summaries=mode_summaries,
+                silence_grounding={
                     "checked": False,
                     "silence_n_pred": 0,
                     "passed": True,
                 },
-                "perf_profile": {
-                    **diagnostics.build_perf_profile(
-                        total_eval_s=cand_total,
-                        audio_load_s=timings_list[c_idx]["audio_load_s"],
-                        beat_track_s=timings_list[c_idx]["beat_track_s"],
-                        stage1_s=timings_list[c_idx]["stage1_s"],
-                        stage2_s=timings_list[c_idx]["stage2_s"],
-                        scoring_s=timings_list[c_idx]["scoring_s"],
-                        cache_hits=cache.cache_hits,
-                        cache_misses=cache.cache_misses,
-                        n_songs=len(song_groups),
-                        n_charts=n_total_charts,
-                        n_stage1_passes=max(
-                            1, sum(1 for m in modes if m != types.MODE_ORACLE_ONSETS)
-                        ),
-                        n_stage2_passes=max(1, len(modes) * len(cand_seeds)),
-                        live_watchdog=watchdog_summary,
-                    ),
-                    "live_watchdog": watchdog_summary,
-                },
-                "decoding": dataclasses.asdict(cand_cfg),
-                "cache_stats": {
-                    "enabled": cache_dir is not None,
-                    "cache_dir": str(cache_dir) if cache_dir is not None else "",
-                    "hits": int(cache.cache_hits),
-                    "misses": int(cache.cache_misses),
-                },
-                "metadata": {"sweep_index": c_idx, "sweep_wall_s": float(total_wall)},
-            }
+                total_eval_s=cand_total,
+                timings=timings_list[c_idx],
+                cache_hits=cache.cache_hits,
+                cache_misses=cache.cache_misses,
+                watchdog_summary=watchdog_summary,
+                decoding_dict=dataclasses.asdict(cand_cfg),
+                cache_dir=cache_dir,
+                metadata={"sweep_index": c_idx, "sweep_wall_s": float(total_wall)},
+            )
         )
     return reports
 

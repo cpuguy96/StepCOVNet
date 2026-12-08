@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from stepcovnet import runtime
-from stepcovnet.selection import hold_state, motif
+from stepcovnet.selection import hold_state, motif, motif_v3_batch
 from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     ensemble_prepare,
@@ -98,35 +98,19 @@ def build_step_aux_and_v3_inputs(
                 row[foot_sl[0] : foot_sl[1]] = ff
         aux_np_by_grp.append(aux_step_np)
 
-    v3_np_by_grp: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
-    for grp in prep.v3_groups:
-        cf_np = grp["cf_np"]
-        ct_np = grp["ct_np"]
-        cv_np = grp["cv_np"]
-        m_idxs = grp["motif_idxs"]
-        mot_sim = grp["motif_min_sim"]
-        use_pc = grp["use_prev_cont"]
-        use_rc = grp["use_rhythm_context"]
-        cv_np[:real_b_cnt].fill(False)
-        for b in range(real_b_cnt):
-            if not active_mask[b]:
-                continue
-            m_idx = m_idxs[b]
-            if m_idx is not None:
-                motif.motif_v3_candidates_for_step(
-                    t,
-                    generated_lists[b],
-                    m_idx,
-                    min_sim=mot_sim,
-                    include_prev_cont=use_pc,
-                    include_rhythm_context=use_rc,
-                    beats=prep.ref_charts[b].beats,
-                    consec_du=consec_du_hists[b],
-                    out_feats=cf_np[b, 0],
-                    out_targets=ct_np[b, 0],
-                    out_valid=cv_np[b, 0],
-                )
-        v3_np_by_grp.append((cf_np, ct_np, cv_np))
+    v3_np_by_grp = motif_v3_batch.build_v3_group_step_inputs(
+        prep.v3_groups,
+        t,
+        real_b_cnt=real_b_cnt,
+        max_n=prep.max_n,
+        active_mask=active_mask,
+        generated_lists=generated_lists,
+        consec_du_hists=consec_du_hists,
+        generated_codes_pad=prep.generated_codes_pad,
+        consec_du_pad=prep.consec_du_pad,
+        bar_phase_pad=prep.bar_phase_pad,
+        ref_charts=prep.ref_charts,
+    )
 
     if need_legal_mask or need_crossed_mask:
         for b in range(real_b_cnt):
@@ -542,7 +526,11 @@ def sample_step_and_advance_state(
             )
         generated_lists[b].append(code)
         prev_tok_np[b, 0] = code
-        consec_du_hists[b].append(motif.update_consec_du(consec_du_hists[b][-1], code))
+        next_du = motif.update_consec_du(consec_du_hists[b][-1], code)
+        consec_du_hists[b].append(next_du)
+        if t < prep.generated_codes_pad.shape[1]:
+            prep.generated_codes_pad[b, t] = code
+            prep.consec_du_pad[b, t + 1] = next_du
         holding_mat[b] = hold_state.update_hold_state(holding_mat[b], code)
         last_active_mat[b], has_active_mat[b] = hold_state.update_panel_recency_state(
             last_active_mat[b],

@@ -162,10 +162,13 @@ class E2eDecodingConfig:
         compile_step_inductor: Override TorchInductor compilation inside fused
             CUDAGraph step runners (``None`` = auto policy).
         inductor_min_bucket_count: Minimum super-batches in a bucket to trigger
-            auto TorchInductor compilation (default ``3``).
+            auto TorchInductor compilation when step totals are absent (default ``4``).
         inductor_long_seq_bucket_len: Minimum ``bucket_len`` that auto-enables
             TorchInductor when amortized across ``>= 2`` super-batches (default
             ``2048``; ``<= 0`` disables long-sequence auto-compile).
+        inductor_min_total_steps: Minimum total autoregressive decode steps in a
+            bucket required for TorchInductor break-even (default ``4096``;
+            ``<= 0`` falls back to ``inductor_min_bucket_count``).
         selection_weight_int8: Enable eval-only weight-only INT8 packing via
             ``torch._weight_int8pack_mm`` for Stage-2 linear/FFN layers.
         selection_hold_lookahead: Constrained hold-state lookahead horizon ``H``
@@ -215,8 +218,9 @@ class E2eDecodingConfig:
     selection_precision: str | None = "auto"
     compile_selection_step: bool | None = None
     compile_step_inductor: bool | None = None
-    inductor_min_bucket_count: int = 3
+    inductor_min_bucket_count: int = 4
     inductor_long_seq_bucket_len: int = 2048
+    inductor_min_total_steps: int = 4096
     selection_weight_int8: bool = False
     selection_hold_lookahead: int = 0
     selection_mbr_beam: int = 4

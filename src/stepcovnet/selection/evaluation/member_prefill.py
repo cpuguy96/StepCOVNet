@@ -259,7 +259,106 @@ def trim_cuda_prefill_pool_if_high(
         torch.cuda.empty_cache()
 
 
+def init_member_cache_padded(
+    model: nn.Module,
+    ds: config.SelectionDatasetConfig,
+    mc: config.SelectionModelConfig,
+    *,
+    batch_size: int,
+    bucket_len: int,
+    valid_pad_t: torch.Tensor,
+    aux_pad_t: torch.Tensor,
+    pre_audio_ctx: torch.Tensor | None,
+    pre_biaudio_ctx: torch.Tensor | None,
+    ddc_pre_step_mert: torch.Tensor | None,
+    ddcl_pre_audio_feats: dict[str, torch.Tensor] | None,
+    device: torch.device,
+    amp_dtype: torch.dtype | None,
+    act_dtype: torch.dtype,
+    static_cache: bool,
+) -> dict[str, Any]:
+    """Initialize member free-run cache padded to ``bucket_len``."""
+    cache_model: Any = model
+    with runtime.autocast_context(device, amp_dtype):
+        if mc.model_type in constants.DDCL_MODEL_TYPES:
+            paf_pad = (
+                {
+                    pk: cast(
+                        torch.Tensor, static_runners.pad_time_tensor(pv, bucket_len)
+                    ).to(act_dtype)
+                    for pk, pv in ddcl_pre_audio_feats.items()
+                }
+                if ddcl_pre_audio_feats is not None
+                else None
+            )
+            bi_pad = static_runners.pad_time_tensor(pre_biaudio_ctx, bucket_len)
+            if bi_pad is not None:
+                bi_pad = bi_pad.to(act_dtype)
+            kw_ddcl: dict[str, Any] = {
+                "precomputed_audio_feats": paf_pad,
+                "biaudio_ctx": bi_pad,
+                "max_cache_len": int(ds.context_len),
+                "device": device,
+                "dtype": act_dtype,
+            }
+            if static_cache:
+                kw_ddcl["static_cache"] = True
+                kw_ddcl["max_steps"] = bucket_len
+            return cache_model.init_freerun_cache(batch_size, **kw_ddcl)
+
+        if mc.model_type == constants.MODEL_TYPE_DDC:
+            sme_pad = static_runners.pad_time_tensor(ddc_pre_step_mert, bucket_len)
+            if sme_pad is not None:
+                sme_pad = sme_pad.to(act_dtype)
+            bi_pad = static_runners.pad_time_tensor(pre_biaudio_ctx, bucket_len)
+            if bi_pad is not None:
+                bi_pad = bi_pad.to(act_dtype)
+            kw_ddc: dict[str, Any] = {
+                "step_mert_emb": sme_pad,
+                "biaudio_ctx": bi_pad,
+                "device": device,
+                "dtype": act_dtype,
+            }
+            if static_cache:
+                kw_ddc["static_cache"] = True
+                kw_ddc["max_steps"] = bucket_len
+            return cache_model.init_freerun_cache(batch_size, **kw_ddc)
+
+        actx_pad = static_runners.pad_time_tensor(pre_audio_ctx, bucket_len)
+        bi_pad = static_runners.pad_time_tensor(pre_biaudio_ctx, bucket_len)
+        if isinstance(model, models.ItgptSelectionModel):
+            kw_it: dict[str, Any] = {
+                "audio_ctx": actx_pad,
+                "audio_valid_mask": valid_pad_t,
+                "biaudio_ctx": bi_pad,
+                "max_cache_len": int(ds.context_len),
+                "device": device,
+                "dtype": act_dtype,
+            }
+            if static_cache:
+                kw_it["static_cache"] = True
+                kw_it["max_steps"] = bucket_len
+            return model.init_freerun_cache(batch_size, **kw_it)
+
+        aux_padded = cast(
+            torch.Tensor, static_runners.pad_time_tensor(aux_pad_t, bucket_len)
+        )
+        kw_k4: dict[str, Any] = {
+            "audio_ctx": actx_pad,
+            "biaudio_ctx": bi_pad,
+            "valid_mask": valid_pad_t,
+            "audio_valid_mask": valid_pad_t,
+            "max_cache_len": int(ds.context_len),
+            "dtype": act_dtype,
+        }
+        if static_cache:
+            kw_k4["static_cache"] = True
+            kw_k4["max_steps"] = bucket_len
+        return cache_model.init_freerun_cache(aux_padded, **kw_k4)
+
+
 __all__ = [
+    "init_member_cache_padded",
     "prefill_member_gpu_inputs",
     "trim_cuda_prefill_pool_if_high",
 ]

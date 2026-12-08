@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import unittest
+import weakref
 from typing import cast
+from unittest import mock
 
 import torch
 
@@ -77,6 +79,112 @@ class StaticRunnersTest(unittest.TestCase):
         host_t, host_arr = static_runners.alloc_pinned_host_pair((2, 4), torch.float32)
         self.assertEqual(tuple(host_t.shape), (2, 4))
         self.assertEqual(host_arr.shape, (2, 4))
+
+    def test_evict_stale_fused_runners_lru2_and_vram_headroom(self) -> None:
+        exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(training_index_path="idx.json"),
+            model=config.SelectionModelConfig(model_type=constants.MODEL_TYPE_ITGPT),
+            run=config.SelectionRunConfig(),
+        )
+        mdl = torch.nn.Linear(2, 2)
+
+        class _CompiledRunner:
+            use_compile = True
+
+        r1 = _CompiledRunner()
+        r2 = _CompiledRunner()
+        r1_ref = weakref.ref(r1)
+        k1 = (32, 1024, (id(mdl),))
+        k2 = (16, 1024, (id(mdl),))
+        k_same_bucket = (8, 1024, (id(mdl),))
+        k_asc_bucket = (32, 1536, (id(mdl),))
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.clear()
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k1] = r1
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k2] = r2
+        del r1, r2
+        try:
+            ref_dead_before_gc: list[bool] = []
+
+            def _spy_gc() -> int:
+                ref_dead_before_gc.append(r1_ref() is None)
+                return 0
+
+            # With ample VRAM headroom (free >= 3.5 GB, reserved <= 65%) and non-smaller
+            # bucket_len, keeps LRU-2, drops popped ref BEFORE gc.collect(), and skips reset.
+            with (
+                mock.patch.object(
+                    static_runners,
+                    "cuda_vram_snapshot",
+                    return_value=(1.5, 2.0, 4.5, 8.0),
+                ),
+                mock.patch("gc.collect", side_effect=_spy_gc),
+                mock.patch("torch.compiler.reset") as mock_reset,
+                mock.patch("torch.cuda.empty_cache"),
+            ):
+                evicted = static_runners.evict_stale_fused_runners(
+                    k_same_bucket, [(mdl, exp)], device=torch.device("cuda")
+                )
+            self.assertEqual(evicted, 1)
+            self.assertEqual(ref_dead_before_gc, [True])
+            self.assertNotIn(k1, static_runners.FUSED_ENSEMBLE_RUNNER_CACHE)
+            self.assertIn(k2, static_runners.FUSED_ENSEMBLE_RUNNER_CACHE)
+            mock_reset.assert_not_called()
+
+            # Ascending bucket_len (1024 -> 1536) always evicts smaller 1024 runner
+            # even with high VRAM headroom, while still skipping torch.compiler.reset().
+            with (
+                mock.patch.object(
+                    static_runners,
+                    "cuda_vram_snapshot",
+                    return_value=(1.5, 2.0, 4.5, 8.0),
+                ),
+                mock.patch("torch.compiler.reset") as mock_reset,
+                mock.patch("torch.cuda.empty_cache"),
+            ):
+                evicted_asc = static_runners.evict_stale_fused_runners(
+                    k_asc_bucket, [(mdl, exp)], device=torch.device("cuda")
+                )
+            self.assertEqual(evicted_asc, 1)
+            self.assertEqual(len(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE), 0)
+            mock_reset.assert_not_called()
+
+            # Under 8 GB RTX 2080 tight VRAM (< 3.5 GB free), evicts even same-bucket LRU.
+            # Only calls torch.compiler.reset() when critically low (< 1.0 GB or > 85%).
+            static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k2] = _CompiledRunner()
+            with (
+                mock.patch.object(
+                    static_runners,
+                    "cuda_vram_snapshot",
+                    return_value=(4.5, 5.2, 1.8, 8.0),
+                ),
+                mock.patch("torch.compiler.reset") as mock_reset,
+                mock.patch("torch.cuda.empty_cache"),
+            ):
+                evicted_mid = static_runners.evict_stale_fused_runners(
+                    k_same_bucket, [(mdl, exp)], device=torch.device("cuda")
+                )
+            self.assertEqual(evicted_mid, 1)
+            self.assertEqual(len(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE), 0)
+            mock_reset.assert_not_called()
+
+            static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[k2] = _CompiledRunner()
+            with (
+                mock.patch.object(
+                    static_runners,
+                    "cuda_vram_snapshot",
+                    return_value=(6.5, 7.2, 0.5, 8.0),
+                ),
+                mock.patch("torch.compiler.reset") as mock_reset,
+                mock.patch("torch.cuda.empty_cache"),
+            ):
+                evicted_low = static_runners.evict_stale_fused_runners(
+                    k_same_bucket, [(mdl, exp)], device=torch.device("cuda")
+                )
+            self.assertEqual(evicted_low, 1)
+            self.assertEqual(len(static_runners.FUSED_ENSEMBLE_RUNNER_CACHE), 0)
+            mock_reset.assert_called_once()
+        finally:
+            static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.clear()
 
 
 if __name__ == "__main__":
