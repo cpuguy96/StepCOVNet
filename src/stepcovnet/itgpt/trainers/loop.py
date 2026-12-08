@@ -234,6 +234,8 @@ def train_placement(
         asl_gamma_pos=experiment.run.asl_gamma_pos,
         asl_gamma_neg=experiment.run.asl_gamma_neg,
         asl_clip=experiment.run.asl_clip,
+        hold_end_slot_pos_weight=experiment.run.hold_end_slot_pos_weight,
+        inside_hold_fp_neg_weight=experiment.run.inside_hold_fp_neg_weight,
     ).to(target_device)
     build_opt_fn = common.resolve_facade_hook(
         "build_optimizer", model_builder.build_optimizer
@@ -354,11 +356,13 @@ def train_placement(
         "pin_memory": pin_memory,
         "num_workers": train_workers,
         "difficulty_source": experiment.dataset.difficulty_source,
-        "include_hold_targets": flags.use_hold_event,
+        "include_hold_targets": flags.needs_hold_targets,
         "include_subslot_offsets": flags.use_subslot_offset,
         "pad_buckets": tpu_pad_buckets,
         "teacher_probs_per_chart": teacher_probs_per_chart,
     }
+    if flags.include_hold_context_targets:
+        train_loader_kwargs["include_hold_context_targets"] = True
     if train_locality_songs > 0:
         train_loader_kwargs["song_locality_songs"] = train_locality_songs
     train_iter: Any = iter(

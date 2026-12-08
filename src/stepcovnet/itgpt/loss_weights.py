@@ -31,6 +31,7 @@ def bce_with_logits_elem(
     targets_fp32: torch.Tensor,
     *,
     pos_weight: torch.Tensor | float | None = None,
+    neg_weight: torch.Tensor | float | None = None,
 ) -> torch.Tensor:
     """Compute elementwise BCE-with-logits using elementary ``logsigmoid`` ops.
 
@@ -42,6 +43,8 @@ def bce_with_logits_elem(
     if pos_weight is not None:
         pos_term = pos_term * pos_weight
     neg_term = (1.0 - targets_fp32) * nn_func.logsigmoid(-logits_fp32)
+    if neg_weight is not None:
+        neg_term = neg_term * neg_weight
     return -(pos_term + neg_term)
 
 

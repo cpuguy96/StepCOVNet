@@ -48,6 +48,12 @@ class LossFlags:
     self_cond_dropout: float
     self_cond_mask_top_ratio: float
     self_cond_masked_loss_weight: float
+    hold_end_slot_pos_weight: float = 1.0
+    inside_hold_fp_neg_weight: float = 1.0
+    hold_event_jump_neg_weight: float = 1.0
+    hold_event_end_loss_mult: float = 1.0
+    needs_hold_targets: bool = False
+    include_hold_context_targets: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,6 +129,18 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
     use_subslot_offset = bool(
         m_cfg.subslot_offset_head and subslot_offset_loss_weight > 0.0
     )
+    hold_end_slot_pos_weight = float(r_cfg.hold_end_slot_pos_weight)
+    inside_hold_fp_neg_weight = float(r_cfg.inside_hold_fp_neg_weight)
+    hold_event_jump_neg_weight = float(r_cfg.hold_event_jump_neg_weight)
+    hold_event_end_loss_mult = float(r_cfg.hold_event_end_loss_mult)
+    include_hold_context_targets = bool(
+        inside_hold_fp_neg_weight > 1.0
+        or hold_event_jump_neg_weight > 1.0
+        or hold_event_end_loss_mult > 1.0
+    )
+    needs_hold_targets = bool(
+        use_hold_event or hold_end_slot_pos_weight > 1.0 or include_hold_context_targets
+    )
     use_aux_forward = (
         use_beat_aux
         or use_hold_event
@@ -164,6 +182,12 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         self_cond_dropout=float(m_cfg.self_cond_dropout),
         self_cond_mask_top_ratio=float(m_cfg.self_cond_mask_top_ratio),
         self_cond_masked_loss_weight=float(r_cfg.self_cond_masked_loss_weight),
+        hold_end_slot_pos_weight=hold_end_slot_pos_weight,
+        inside_hold_fp_neg_weight=inside_hold_fp_neg_weight,
+        hold_event_jump_neg_weight=hold_event_jump_neg_weight,
+        hold_event_end_loss_mult=hold_event_end_loss_mult,
+        needs_hold_targets=needs_hold_targets,
+        include_hold_context_targets=include_hold_context_targets,
     )
 
 
@@ -261,6 +285,11 @@ def build_step_callables(
         }
         if eff_beat_weights is not None:
             crit_kwargs["beat_loss_weights"] = eff_beat_weights
+        if batch_hold_slots is not None and (
+            flags.hold_end_slot_pos_weight > 1.0
+            or flags.inside_hold_fp_neg_weight > 1.0
+        ):
+            crit_kwargs["hold_slots"] = batch_hold_slots
         step_loss = criterion(logits_x, batch_slots, batch_mask, **crit_kwargs)
         if (
             flags.use_beat_aux
@@ -297,6 +326,8 @@ def build_step_callables(
                     pos_weight=flags.hold_event_pos_weight,
                     dice_weight=flags.hold_event_dice_weight,
                     normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+                    jump_neg_weight=flags.hold_event_jump_neg_weight,
+                    end_loss_mult=flags.hold_event_end_loss_mult,
                 )
             )
         if (
