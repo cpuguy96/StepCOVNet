@@ -182,6 +182,9 @@ class E2eDecodingConfig:
             (``0.0`` triggers whenever hold states diverge in top-``K``).
         selection_hold_lookahead_top_m: Optional surrogate member cap ``M >= 0``
             for ``H``-step lookahead rollouts (``0`` = all members).
+        selection_hold_lookahead_diverse_hold_states: Prefer one top candidate
+            per distinct next hold state at the root lookahead step (``False``
+            preserves baseline top-``K``).
         seed: Random seed for Stage-2 selection decoding.
     """
 
@@ -233,6 +236,7 @@ class E2eDecodingConfig:
     selection_mbr_mode: str = "mbr"
     selection_hold_lookahead_margin: float = 0.0
     selection_hold_lookahead_top_m: int = 0
+    selection_hold_lookahead_diverse_hold_states: bool = False
     seed: int = 42
 
 

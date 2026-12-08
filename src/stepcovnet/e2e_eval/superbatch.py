@@ -305,6 +305,9 @@ def evaluate_superbatch_with_decoding(
         selection_mbr_mode=cfg.selection_mbr_mode,
         selection_hold_lookahead_margin=cfg.selection_hold_lookahead_margin,
         selection_hold_lookahead_top_m=cfg.selection_hold_lookahead_top_m,
+        selection_hold_lookahead_diverse_hold_states=(
+            cfg.selection_hold_lookahead_diverse_hold_states
+        ),
         seeds=flat_seeds,
         max_batch_size=max_batch_size,
         **hold_kw,
@@ -477,6 +480,9 @@ def evaluate_song_with_decoding(
         selection_mbr_mode=cfg.selection_mbr_mode,
         selection_hold_lookahead_margin=cfg.selection_hold_lookahead_margin,
         selection_hold_lookahead_top_m=cfg.selection_hold_lookahead_top_m,
+        selection_hold_lookahead_diverse_hold_states=(
+            cfg.selection_hold_lookahead_diverse_hold_states
+        ),
         seeds=flat_seeds,
         max_batch_size=max_batch_size,
         **hold_kw,

@@ -494,6 +494,15 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--selection_hold_lookahead_diverse_hold_states",
+    action="store_true",
+    default=False,
+    help=(
+        "Prefer one top candidate per distinct next hold state at the root "
+        "step of hold-state lookahead (default False)."
+    ),
+)
+PARSER.add_argument(
     "--seed",
     type=int,
     default=42,
@@ -675,6 +684,9 @@ def main(argv: list[str] | None = None) -> int:
         selection_mbr_beam=args.selection_mbr_beam,
         selection_mbr_mode=args.selection_mbr_mode,
         selection_hold_lookahead_margin=args.selection_hold_lookahead_margin,
+        selection_hold_lookahead_diverse_hold_states=(
+            args.selection_hold_lookahead_diverse_hold_states
+        ),
         seed=args.seed,
     )
 

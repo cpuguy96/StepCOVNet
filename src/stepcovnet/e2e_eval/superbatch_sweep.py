@@ -42,6 +42,7 @@ def cand_decoding_overrides(cfg: types.E2eDecodingConfig) -> dict[str, Any]:
         "mbr_use_marginal": str(cfg.selection_mbr_mode).strip().lower() == "mbr",
         "hold_lookahead_margin": float(cfg.selection_hold_lookahead_margin),
         "hold_lookahead_top_m": int(cfg.selection_hold_lookahead_top_m),
+        "diverse_hold_states": bool(cfg.selection_hold_lookahead_diverse_hold_states),
     }
 
 
@@ -227,6 +228,9 @@ def evaluate_sweep_superbatch_impl(
         selection_mbr_mode=base_cfg.selection_mbr_mode,
         selection_hold_lookahead_margin=base_cfg.selection_hold_lookahead_margin,
         selection_hold_lookahead_top_m=base_cfg.selection_hold_lookahead_top_m,
+        selection_hold_lookahead_diverse_hold_states=(
+            base_cfg.selection_hold_lookahead_diverse_hold_states
+        ),
         seeds=flat_seeds,
         max_batch_size=max_batch_size,
         per_chart_decoding=flat_decoding,

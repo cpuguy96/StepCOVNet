@@ -80,6 +80,7 @@ def predict_notes_for_onsets(
     selection_mbr_beam: int = 4,
     selection_mbr_mode: str = "mbr",
     selection_hold_lookahead_margin: float = 0.0,
+    selection_hold_lookahead_diverse_hold_states: bool = False,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Dispatch arrow decoding for one difficulty across Stage-2 ensemble or solo."""
@@ -126,6 +127,7 @@ def predict_notes_for_onsets(
             mbr_beam=selection_mbr_beam,
             mbr_mode=selection_mbr_mode,
             hold_lookahead_margin=selection_hold_lookahead_margin,
+            diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
             seed=seed,
         )
     assert sel_pair is not None
@@ -171,6 +173,7 @@ def predict_notes_for_onsets(
         mbr_beam=selection_mbr_beam,
         mbr_mode=selection_mbr_mode,
         hold_lookahead_margin=selection_hold_lookahead_margin,
+        diverse_hold_states=selection_hold_lookahead_diverse_hold_states,
         seed=seed,
     )
 
@@ -229,6 +232,7 @@ def generate_output_data(
     selection_mbr_beam: int = 4,
     selection_mbr_mode: str = "mbr",
     selection_hold_lookahead_margin: float = 0.0,
+    selection_hold_lookahead_diverse_hold_states: bool = False,
     seed: int = 42,
 ) -> sm_format.OutputData:
     """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
@@ -534,6 +538,9 @@ def generate_output_data(
                         mbr_beam=k_la,
                         mbr_use_marginal=(mode_la == "mbr"),
                         hold_lookahead_margin=margin_la,
+                        diverse_hold_states=bool(
+                            selection_hold_lookahead_diverse_hold_states
+                        ),
                         seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
                         **ens_kw,
                     )
@@ -604,6 +611,9 @@ def generate_output_data(
                             mbr_beam=k_la,
                             mbr_use_marginal=(mode_la == "mbr"),
                             hold_lookahead_margin=margin_la,
+                            diverse_hold_states=bool(
+                                selection_hold_lookahead_diverse_hold_states
+                            ),
                             seeds=[int(seed) + p_idx for p_idx in range(len(presets))],
                             **solo_ens_kw,
                         )
@@ -790,6 +800,9 @@ def generate_output_data(
         selection_mbr_beam=k_la,
         selection_mbr_mode=mode_la,
         selection_hold_lookahead_margin=margin_la,
+        selection_hold_lookahead_diverse_hold_states=bool(
+            selection_hold_lookahead_diverse_hold_states
+        ),
         seed=int(seed),
     )
 

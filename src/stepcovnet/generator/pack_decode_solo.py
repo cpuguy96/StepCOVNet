@@ -88,6 +88,7 @@ def decode_arrows_for_onsets(
     selection_mbr_mode: str = "mbr",
     selection_hold_lookahead_margin: float = 0.0,
     selection_hold_lookahead_top_m: int = 0,
+    selection_hold_lookahead_diverse_hold_states: bool = False,
     seed: int = 42,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Decode arrow codes for placed onset timestamps using Stage-2 selection."""
@@ -175,6 +176,7 @@ def decode_arrows_for_onsets(
             mbr_mode=selection_mbr_mode,
             hold_lookahead_margin=selection_hold_lookahead_margin,
             hold_lookahead_top_m=selection_hold_lookahead_top_m,
+            diverse_hold_states=bool(selection_hold_lookahead_diverse_hold_states),
             seed=seed,
         )
     assert loaded.sel_pair is not None
@@ -221,6 +223,7 @@ def decode_arrows_for_onsets(
         mbr_beam=selection_mbr_beam,
         mbr_mode=selection_mbr_mode,
         hold_lookahead_margin=selection_hold_lookahead_margin,
+        diverse_hold_states=bool(selection_hold_lookahead_diverse_hold_states),
         seed=seed,
     )
 
@@ -269,6 +272,7 @@ def decode_pack_solo_chunks(
     k_la: int,
     mode_la: str,
     margin_la: float,
+    diverse_hold_states_la: bool = False,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Decode solo Stage-2 model packs in length/override groups."""
     assert loaded.sel_pair is not None
@@ -315,6 +319,9 @@ def decode_pack_solo_chunks(
                 ovr_k = int(ovr.get("mbr_beam", k_la))
                 ovr_mbr = bool(ovr.get("mbr_use_marginal", mode_la == "mbr"))
                 ovr_margin = float(ovr.get("hold_lookahead_margin", margin_la))
+                ovr_diverse = bool(
+                    ovr.get("diverse_hold_states", diverse_hold_states_la)
+                )
                 if ovr_h > 0 and ovr_k > 1:
                     codes_list = (
                         selection_eval.generate_charts_ensemble_autoregressive_batched(
@@ -410,6 +417,7 @@ def decode_pack_solo_chunks(
                             mbr_beam=ovr_k,
                             mbr_use_marginal=ovr_mbr,
                             hold_lookahead_margin=ovr_margin,
+                            diverse_hold_states=ovr_diverse,
                             seeds=[
                                 seed_per_idx[orig_idx] for orig_idx in chunk_indices
                             ],

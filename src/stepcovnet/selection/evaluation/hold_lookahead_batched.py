@@ -423,6 +423,11 @@ def resolve_batched_lookahead_choices(
             if rd is not None
             else default_top_m
         )
+        diverse_b = (
+            bool(rd.get("diverse_hold_states", diverse_hold_states))
+            if rd is not None
+            else diverse_hold_states
+        )
         h_b, k_b, gate_b, _ = sampling.validate_hold_lookahead_options(
             h_b,
             k_b,
@@ -476,7 +481,7 @@ def resolve_batched_lookahead_choices(
             leg_0,
             hb_0,
             beam_width=k_b,
-            diverse_hold_states=diverse_hold_states,
+            diverse_hold_states=diverse_b,
         )
         if hold_lookahead_core.should_trigger_lookahead(
             lp_0,

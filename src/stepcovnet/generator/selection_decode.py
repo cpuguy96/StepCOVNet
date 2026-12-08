@@ -69,6 +69,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     mbr_mode: str = "mbr",
     hold_lookahead_margin: float = 0.0,
     hold_lookahead_top_m: int = 0,
+    diverse_hold_states: bool = False,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 ensemble decoding and return ``(times_sec, codes)``."""
@@ -166,6 +167,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             mbr_use_marginal=(mode_la == "mbr"),
             hold_lookahead_margin=margin_la,
             hold_lookahead_top_m=top_m_la,
+            diverse_hold_states=bool(diverse_hold_states),
             seed=seed,
         )
     return selection_audio.filter_nonzero_arrow_codes(charts[0].times_sec, codes)
@@ -214,6 +216,7 @@ def predict_selection_ensemble_arrows_for_onsets(
     mbr_mode: str = "mbr",
     hold_lookahead_margin: float = 0.0,
     hold_lookahead_top_m: int = 0,
+    diverse_hold_states: bool = False,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 ensemble autoregressive decoding and format note rows."""
@@ -259,6 +262,7 @@ def predict_selection_ensemble_arrows_for_onsets(
         mbr_mode=mbr_mode,
         hold_lookahead_margin=hold_lookahead_margin,
         hold_lookahead_top_m=hold_lookahead_top_m,
+        diverse_hold_states=diverse_hold_states,
         seed=seed,
     )
     return selection_audio.codes_to_note_rows(times_sec, codes)

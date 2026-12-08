@@ -488,6 +488,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_hold_lookahead_diverse_hold_states",
+        action="store_true",
+        default=False,
+        help=(
+            "Prefer one top candidate per distinct next hold state at the root "
+            "step of hold-state lookahead (default False)."
+        ),
+    )
+    parser.add_argument(
         "--selection_precision",
         choices=("auto", "fp16", "bf16", "fp32"),
         default="auto",
