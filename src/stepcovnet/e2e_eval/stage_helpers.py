@@ -146,6 +146,7 @@ def resolve_song_onsets_for_mode(
                 meter=chart.meter,
                 target_density=eff_td,
                 beat_mode=mode,
+                beat_times=grid.beat_times,
             )
             if cached_hp is not None and int(cached_hp.size) == int(
                 chart.gt_times_sec.size
@@ -199,6 +200,7 @@ def resolve_song_onsets_for_mode(
                         meter=chart.meter,
                         target_density=eff_densities[chart_idx],
                         beat_mode=mode,
+                        beat_times=grid.beat_times,
                     )
                 resolved_holds[chart_idx] = hp_arr
         assert out_hold_probs is not None
@@ -225,6 +227,7 @@ def resolve_song_onsets_for_mode(
             meter=chart.meter,
             target_density=eff_td,
             beat_mode=mode,
+            beat_times=grid.beat_times,
         )
         cached_hp: np.ndarray | None = None
         hp_ok = not want_holds
@@ -235,6 +238,7 @@ def resolve_song_onsets_for_mode(
                 meter=chart.meter,
                 target_density=eff_td,
                 beat_mode=mode,
+                beat_times=grid.beat_times,
             )
             hp_ok = cached_hp is not None and int(cached_hp.size) == int(cached.size)
         if cached is not None and hp_ok:
@@ -289,6 +293,7 @@ def resolve_song_onsets_for_mode(
                     meter=chart.meter,
                     target_density=eff_densities[chart_idx],
                     beat_mode=mode,
+                    beat_times=grid.beat_times,
                 )
                 resolved[chart_idx] = onset_arr
             if want_holds:
@@ -302,6 +307,7 @@ def resolve_song_onsets_for_mode(
                         meter=chart.meter,
                         target_density=eff_densities[chart_idx],
                         beat_mode=mode,
+                        beat_times=grid.beat_times,
                     )
                 resolved_holds[chart_idx] = hp_arr
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import collections.abc
+import hashlib
 import json
 import pathlib
 
@@ -48,6 +50,22 @@ def extend_onset_fingerprint(
     if gap4_cap != 0.0:
         parts.append(f"gap4_cap={gap4_cap:.8g}")
     return types.hash_cache_key(parts)
+
+
+def _resolve_beat_grid_digest(
+    *,
+    beat_grid_digest: str = "",
+    beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
+) -> str:
+    """Return a short deterministic digest for ``beat_times`` (or pass-through digest)."""
+    if beat_grid_digest:
+        return str(beat_grid_digest)
+    if beat_times is None:
+        return ""
+    arr = np.ascontiguousarray(
+        np.asarray(beat_times, dtype=np.float64).reshape(-1), dtype=np.float64
+    )
+    return hashlib.sha256(arr.tobytes()).hexdigest()[:24]
 
 
 class E2eStage1Cache:
@@ -109,19 +127,26 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> pathlib.Path | None:
         if self.cache_dir is None:
             return None
-        digest = types.hash_cache_key(
-            [
-                song_key,
-                difficulty,
-                str(int(meter)),
-                f"{float(target_density):.6f}",
-                beat_mode,
-                self.onset_fingerprint,
-            ]
+        parts = [
+            song_key,
+            difficulty,
+            str(int(meter)),
+            f"{float(target_density):.6f}",
+            beat_mode,
+            self.onset_fingerprint,
+        ]
+        resolved_grid_digest = _resolve_beat_grid_digest(
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
+        if resolved_grid_digest:
+            parts.append(resolved_grid_digest)
+        digest = types.hash_cache_key(parts)
         return self.cache_dir / subdir / f"{digest}.npy"
 
     def _onsets_path(
@@ -132,6 +157,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> pathlib.Path | None:
         return self._chart_cache_path(
             "onsets",
@@ -140,6 +167,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
 
     def _hold_probs_path(
@@ -150,6 +179,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> pathlib.Path | None:
         return self._chart_cache_path(
             "hold_probs",
@@ -158,6 +189,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
 
     def load_grid(
@@ -247,6 +280,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> np.ndarray | None:
         """Load cached Stage-1 onset timestamps if present on disk.
 
@@ -256,6 +291,8 @@ class E2eStage1Cache:
             meter: Chart numeric meter.
             target_density: Target steps per beat.
             beat_mode: Evaluation mode name.
+            beat_grid_digest: Optional precomputed beat-grid digest.
+            beat_times: Optional beat timestamps hashed when ``beat_grid_digest`` is empty.
 
         Returns:
             1D float64 onset array, or ``None`` on cache miss.
@@ -266,6 +303,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
         if path is None or not path.is_file():
             self.cache_misses += 1
@@ -287,6 +326,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> None:
         """Persist Stage-1 onset timestamps to the disk cache.
 
@@ -297,6 +338,8 @@ class E2eStage1Cache:
             meter: Chart numeric meter.
             target_density: Target steps per beat.
             beat_mode: Evaluation mode name.
+            beat_grid_digest: Optional precomputed beat-grid digest.
+            beat_times: Optional beat timestamps hashed when ``beat_grid_digest`` is empty.
         """
         path = self._onsets_path(
             song_key=song_key,
@@ -304,6 +347,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
         if path is None:
             return
@@ -319,6 +364,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> np.ndarray | None:
         path = self._chart_cache_path(
             subdir,
@@ -327,6 +374,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
         if path is None or not path.is_file():
             self.cache_misses += 1
@@ -349,6 +398,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> None:
         path = self._chart_cache_path(
             subdir,
@@ -357,6 +408,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
         if path is None:
             return
@@ -371,6 +424,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> np.ndarray | None:
         """Load cached Stage-1 ``hold_start`` probabilities if present on disk."""
         return self._load_chart_float32(
@@ -380,6 +435,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
 
     def save_hold_probs(
@@ -391,6 +448,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> None:
         """Persist Stage-1 ``hold_start`` probabilities to the disk cache."""
         self._save_chart_float32(
@@ -401,6 +460,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
 
     def load_slot_probs(
@@ -411,6 +472,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> np.ndarray | None:
         """Load cached Stage-1 ``slot_prob`` probabilities if present on disk."""
         return self._load_chart_float32(
@@ -420,6 +483,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
 
     def save_slot_probs(
@@ -431,6 +496,8 @@ class E2eStage1Cache:
         meter: int,
         target_density: float,
         beat_mode: str,
+        beat_grid_digest: str = "",
+        beat_times: np.ndarray | collections.abc.Sequence[float] | None = None,
     ) -> None:
         """Persist Stage-1 ``slot_prob`` probabilities to the disk cache."""
         self._save_chart_float32(
@@ -441,6 +508,8 @@ class E2eStage1Cache:
             meter=meter,
             target_density=target_density,
             beat_mode=beat_mode,
+            beat_grid_digest=beat_grid_digest,
+            beat_times=beat_times,
         )
 
 
