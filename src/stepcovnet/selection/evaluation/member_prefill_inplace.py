@@ -171,8 +171,9 @@ def _copy_seq_cache_in_place(
         dst_cache, "audio_ctx", u_actx, inv_idx
     ):
         return False
-    if "audio_ctx_mem" in dst_cache and not _copy_opt_unpadded(
-        dst_cache, "audio_ctx_mem", u_actx, inv_idx
+    dst_actx_mem = dst_cache.get("audio_ctx_mem")
+    if dst_actx_mem is not None and (
+        u_actx is None or not _copy_unpadded_into_static(dst_actx_mem, u_actx, inv_idx)
     ):
         return False
 
