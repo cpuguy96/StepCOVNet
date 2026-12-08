@@ -170,6 +170,47 @@ class RegularizeTest(unittest.TestCase):
         reg_rub = regularize.regularize_beat_grid(grid_rub)
         self.assertGreater(float(np.std(np.diff(reg_rub.beat_times))), 0.015)
 
+    def test_regularize_dominant_steady_half_with_drifted_second_half(self) -> None:
+        rng = np.random.default_rng(31)
+        ibi_100 = 60.0 / 100.0
+        true_100 = 0.2 + np.arange(212, dtype=np.float64) * ibi_100
+
+        # 1. Dominant steady first ~69% (147 beats >= 0.90 inliers) + drifted final
+        #    ~31% (beats 147..212 drifting ~100ms -> loose_frac ~ 0.69 < 0.80,
+        #    inlier_mask[mid:] < 0.70): must regularize globally to 100.0 BPM.
+        bt_drift = true_100.copy()
+        bt_drift[:147] += rng.uniform(-0.006, 0.006, size=147)
+        bt_drift[147:] += 0.11 + rng.uniform(-0.025, 0.025, size=bt_drift.size - 147)
+        grid_drift = beat_grid.BeatGrid(
+            beat_times=np.sort(bt_drift),
+            downbeat_times=true_100[::4],
+            bpm=100.2,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        fit = regularize.fit_outlier_trimmed_global_lattice(grid_drift.beat_times)
+        self.assertIsNotNone(fit)
+        reg_drift = regularize.regularize_beat_grid(
+            grid_drift, audio_duration_sec=float(true_100[-1]) + 0.5
+        )
+        self.assertAlmostEqual(reg_drift.bpm, 100.0, delta=0.1)
+        self.assertLess(float(np.std(np.diff(reg_drift.beat_times))), 1e-9)
+
+        # 2. Half-and-half split (50% clean steady + 50% drifted -> loose_frac < 0.65):
+        #    must piecewise-regularize the clean half instead of returning raw grid.
+        bt_half = 0.2 + np.arange(160, dtype=np.float64) * ibi_100
+        bt_half[:80] += rng.uniform(-0.005, 0.005, size=80)
+        bt_half[80:] += 0.14 + rng.uniform(-0.030, 0.030, size=80)
+        grid_half = beat_grid.BeatGrid(
+            beat_times=np.sort(bt_half),
+            downbeat_times=bt_half[:80:4],
+            bpm=100.2,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        reg_half = regularize.regularize_beat_grid(grid_half)
+        self.assertIsNot(reg_half, grid_half)
+        first_ibis = np.diff(reg_half.beat_times[:75])
+        self.assertLess(float(np.std(first_ibis)), 1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()
