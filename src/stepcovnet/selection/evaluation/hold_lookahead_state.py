@@ -147,7 +147,8 @@ def beam_row_decoding_params(
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
-) -> tuple[float, float, float, float, float, float, float, float]:
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+) -> tuple[float, float, float, float, float, float, float, float, str]:
     """Resolve per-chart decoding parameters from optional ``rd`` override."""
     if rd is None:
         return (
@@ -159,6 +160,7 @@ def beam_row_decoding_params(
             s1_hold_prior_alpha,
             s1_hold_prior_center,
             note_kind_temperature,
+            s1_hold_prior_jump_guard,
         )
     return (
         float(rd.get("hold_start_bias", hold_start_bias)),
@@ -169,6 +171,7 @@ def beam_row_decoding_params(
         float(rd.get("s1_hold_prior_alpha", s1_hold_prior_alpha)),
         float(rd.get("s1_hold_prior_center", s1_hold_prior_center)),
         float(rd.get("note_kind_temperature", note_kind_temperature)),
+        str(rd.get("s1_hold_prior_jump_guard", s1_hold_prior_jump_guard)),
     )
 
 
@@ -191,6 +194,7 @@ def score_chart_step_logprobs(
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     precomputed_legal_mask: np.ndarray | None = None,
     precomputed_crossed_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -224,7 +228,7 @@ def score_chart_step_logprobs(
                 else None
             ),
         )
-    eff_bias = float(hold_start_bias) + sampling.compute_s1_hold_prior_bias(
+    s1_bias = sampling.compute_s1_hold_prior_bias(
         chart.s1_hold_start_probs,
         t_idx,
         alpha=s1_hold_prior_alpha,
@@ -235,7 +239,9 @@ def score_chart_step_logprobs(
         generated=generated,
         holding=holding,
         is_last_step=is_last,
-        hold_start_bias=eff_bias,
+        hold_start_bias=float(hold_start_bias),
+        s1_hold_prior_bias=s1_bias,
+        s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
         enforce_validity=enforce_validity,
         repetition_penalty_base=repetition_penalty_base,
         beats=chart.beats,

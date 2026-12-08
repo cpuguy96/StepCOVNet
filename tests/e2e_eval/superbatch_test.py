@@ -70,6 +70,7 @@ class SuperbatchTest(unittest.TestCase):
                 cfg=types.E2eDecodingConfig(
                     selection_rate_control_bands="cp0",
                     selection_s1_hold_prior_per_diff=True,
+                    selection_s1_hold_prior_jump_guard="preserve_jump_odds",
                     selection_s1_slot_prob_gate=0.78,
                 ),
                 seed_list=(42,),
@@ -87,6 +88,9 @@ class SuperbatchTest(unittest.TestCase):
         call_kw = mock_decode.call_args.kwargs
         self.assertEqual(call_kw["selection_rate_control_bands"], "cp0")
         self.assertTrue(call_kw["selection_s1_hold_prior_per_diff"])
+        self.assertEqual(
+            call_kw["selection_s1_hold_prior_jump_guard"], "preserve_jump_odds"
+        )
         self.assertAlmostEqual(float(call_kw["selection_s1_slot_prob_gate"]), 0.78)
         self.assertIn("s1_slot_probs", call_kw)
         np.testing.assert_allclose(

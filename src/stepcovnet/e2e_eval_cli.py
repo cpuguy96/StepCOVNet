@@ -347,6 +347,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Use difficulty-calibrated Stage-1 hold_event prior alpha/center.",
     )
     parser.add_argument(
+        "--selection_s1_hold_prior_jump_guard",
+        type=str,
+        choices=list(sampling.VALID_S1_HOLD_PRIOR_JUMP_GUARDS),
+        default=sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+        help=(
+            "Jump protection mode for positive Stage-1 hold_event prior "
+            f"(default {sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD})."
+        ),
+    )
+    parser.add_argument(
         "--selection_s1_slot_prob_gate",
         type=float,
         default=0.0,
@@ -588,6 +598,7 @@ def _validate_decoding_knobs(
     mbr_beam: int = 4,
     mbr_mode: str = "mbr",
     hold_lookahead_margin: float = 0.0,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
 ) -> None:
     beat_tracking.validate_subslot_offset_scale(subslot_offset_scale)
     blend_w_f = float(s1_beat_vocab_blend_weight)
@@ -642,6 +653,7 @@ def _validate_decoding_knobs(
         hold_lookahead_margin=hold_lookahead_margin,
         mbr_mode=mbr_mode,
     )
+    sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
 
 
 def validate_cli_args(
@@ -704,6 +716,13 @@ def validate_cli_args(
             mbr_mode=str(getattr(args, "selection_mbr_mode", "mbr")),
             hold_lookahead_margin=float(
                 getattr(args, "selection_hold_lookahead_margin", 0.0)
+            ),
+            s1_hold_prior_jump_guard=str(
+                getattr(
+                    args,
+                    "selection_s1_hold_prior_jump_guard",
+                    sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+                )
             ),
         )
     except ValueError as exc:
@@ -820,6 +839,7 @@ def load_sweep_configs(
             mbr_beam=cfg.selection_mbr_beam,
             mbr_mode=cfg.selection_mbr_mode,
             hold_lookahead_margin=cfg.selection_hold_lookahead_margin,
+            s1_hold_prior_jump_guard=cfg.selection_s1_hold_prior_jump_guard,
         )
         configs.append(cfg)
     return configs

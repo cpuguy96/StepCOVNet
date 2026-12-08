@@ -35,6 +35,7 @@ def decode_freerun_ddc_batch(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     note_kind_temperature: float = 1.0,
     freerun_cache_mode: str = "auto",
 ) -> None:
@@ -144,6 +145,7 @@ def decode_freerun_ddc_batch(
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
+            s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
             note_kind_temperature=note_kind_temperature,
             prev_tokens=prev_tokens,
         )
@@ -170,6 +172,7 @@ def decode_freerun_ddcl_batch(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     note_kind_temperature: float = 1.0,
     freerun_cache_mode: str = "auto",
 ) -> None:
@@ -286,6 +289,7 @@ def decode_freerun_ddcl_batch(
                 doublestep_penalty=doublestep_penalty,
                 s1_hold_prior_alpha=s1_hold_prior_alpha,
                 s1_hold_prior_center=s1_hold_prior_center,
+                s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
                 note_kind_temperature=note_kind_temperature,
                 prev_hist=prev_hist,
             )
@@ -388,6 +392,7 @@ def decode_freerun_ddcl_batch(
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
+            s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
             note_kind_temperature=note_kind_temperature,
             prev_hist=prev_hist,
         )
@@ -415,6 +420,7 @@ def decode_freerun_itgpt_batch(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     note_kind_temperature: float = 1.0,
     freerun_cache_mode: str = "auto",
 ) -> None:
@@ -513,6 +519,7 @@ def decode_freerun_itgpt_batch(
                 doublestep_penalty=doublestep_penalty,
                 s1_hold_prior_alpha=s1_hold_prior_alpha,
                 s1_hold_prior_center=s1_hold_prior_center,
+                s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
                 note_kind_temperature=note_kind_temperature,
                 prev_hist=prev_hist,
             )
@@ -645,6 +652,7 @@ def decode_freerun_itgpt_batch(
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
+            s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
             note_kind_temperature=note_kind_temperature,
             prev_hist=prev_hist,
         )

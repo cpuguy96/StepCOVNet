@@ -250,6 +250,7 @@ def resolve_batched_lookahead_choices(
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
 ) -> dict[int, int]:
     """Evaluate triggered charts' ``H``-step ``K``-beam lookahead in batches.
@@ -287,7 +288,7 @@ def resolve_batched_lookahead_choices(
             hold_lookahead_margin=gate_b,
             mbr_mode="mbr" if mbr_b else "map",
         )
-        r_hb, r_rep, r_hc, r_cr, r_ds, r_a, r_c, r_nk = (
+        r_hb, r_rep, r_hc, r_cr, r_ds, r_a, r_c, r_nk, r_jg = (
             hold_lookahead_state.beam_row_decoding_params(
                 rd,
                 hold_start_bias=hold_start_bias,
@@ -298,6 +299,7 @@ def resolve_batched_lookahead_choices(
                 s1_hold_prior_alpha=s1_hold_prior_alpha,
                 s1_hold_prior_center=s1_hold_prior_center,
                 note_kind_temperature=note_kind_temperature,
+                s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
             )
         )
         ch = prep.ref_charts[b]
@@ -319,6 +321,7 @@ def resolve_batched_lookahead_choices(
             s1_hold_prior_alpha=r_a,
             s1_hold_prior_center=r_c,
             note_kind_temperature=r_nk,
+            s1_hold_prior_jump_guard=r_jg,
             precomputed_legal_mask=legal_np[b] if enforce_validity else None,
             precomputed_crossed_mask=crossed_full_np[b],
         )
@@ -459,7 +462,7 @@ def resolve_batched_lookahead_choices(
         per_chart_cands: dict[int, list[tuple[float, int, int, int]]] = {}
         for bi, orig_b in enumerate(beam_orig_b):
             rd = row_decoding[orig_b] if row_decoding is not None else None
-            r_hb, r_rep, r_hc, r_cr, r_ds, r_a, r_c, r_nk = (
+            r_hb, r_rep, r_hc, r_cr, r_ds, r_a, r_c, r_nk, r_jg = (
                 hold_lookahead_state.beam_row_decoding_params(
                     rd,
                     hold_start_bias=hold_start_bias,
@@ -470,6 +473,7 @@ def resolve_batched_lookahead_choices(
                     s1_hold_prior_alpha=s1_hold_prior_alpha,
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=note_kind_temperature,
+                    s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
                 )
             )
             ch = prep.ref_charts[orig_b]
@@ -491,6 +495,7 @@ def resolve_batched_lookahead_choices(
                 s1_hold_prior_alpha=r_a,
                 s1_hold_prior_center=r_c,
                 note_kind_temperature=r_nk,
+                s1_hold_prior_jump_guard=r_jg,
                 precomputed_legal_mask=legal_tau[bi] if enforce_validity else None,
                 precomputed_crossed_mask=crossed_tau[bi],
             )

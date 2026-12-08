@@ -266,6 +266,7 @@ def commit_freerun_step_choices(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     note_kind_temperature: float = 1.0,
     prev_hist: np.ndarray | None = None,
     prev_tokens: np.ndarray | None = None,
@@ -310,13 +311,7 @@ def commit_freerun_step_choices(
             temperature=temperature,
             top_p=top_p,
             kind_preserving_top_p=kind_preserving_top_p,
-            hold_start_bias=hold_start_bias
-            + sampling.compute_s1_hold_prior_bias(
-                st.chart.s1_hold_start_probs,
-                t_idx,
-                alpha=s1_hold_prior_alpha,
-                center=s1_hold_prior_center,
-            ),
+            hold_start_bias=hold_start_bias,
             enforce_validity=enforce_validity,
             repetition_penalty_base=repetition_penalty_base,
             beats=st.chart.beats,
@@ -327,6 +322,13 @@ def commit_freerun_step_choices(
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
             note_kind_temperature=note_kind_temperature,
+            s1_hold_prior_bias=sampling.compute_s1_hold_prior_bias(
+                st.chart.s1_hold_start_probs,
+                t_idx,
+                alpha=s1_hold_prior_alpha,
+                center=s1_hold_prior_center,
+            ),
+            s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
         )
         advance_freerun_state(st, code, t_idx)
         if prev_hist is not None:

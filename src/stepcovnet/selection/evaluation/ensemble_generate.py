@@ -46,6 +46,7 @@ def generate_charts_ensemble_autoregressive_batched(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seeds: Sequence[int] | None = None,
@@ -98,6 +99,9 @@ def generate_charts_ensemble_autoregressive_batched(
             hold-coincident doublestep single steps (``<= 0`` disables).
         s1_hold_prior_alpha: Additive prior scaling for Stage-1 hold-start probs.
         s1_hold_prior_center: Centering threshold for Stage-1 hold-start prior.
+        s1_hold_prior_jump_guard: Jump-protection mode for positive Stage-1
+            hold-start prior (``"none"``, ``"scale_non_jump"``, ``"gate_jump"``,
+            or ``"preserve_jump_odds"``).
         s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
             ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_probs)``.
         s1_hold_rc_gate: Minimum per-step Stage-1 hold probability required for
@@ -146,6 +150,9 @@ def generate_charts_ensemble_autoregressive_batched(
         mbr_mode="mbr" if mbr_use_marginal else "map",
     )
     cd_default = sampling.validate_crossover_deadband(crossover_deadband)
+    jump_guard_default = sampling.validate_s1_hold_prior_jump_guard(
+        s1_hold_prior_jump_guard
+    )
     s1_rc_default = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate_default = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     any_lookahead_active = (h_la > 0 and k_la > 1) or (
@@ -251,6 +258,11 @@ def generate_charts_ensemble_autoregressive_batched(
                         float(rd.get("s1_hold_prior_center", s1_hold_prior_center))
                         if rd is not None
                         else s1_hold_prior_center
+                    ),
+                    s1_hold_prior_jump_guard=(
+                        str(rd.get("s1_hold_prior_jump_guard", jump_guard_default))
+                        if rd is not None
+                        else jump_guard_default
                     ),
                     s1_hold_rate_control=(
                         float(rd.get("s1_hold_rate_control", s1_rc_default))
@@ -526,6 +538,7 @@ def generate_charts_ensemble_autoregressive_batched(
                     s1_hold_prior_alpha=s1_hold_prior_alpha,
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=note_kind_temperature,
+                    s1_hold_prior_jump_guard=jump_guard_default,
                     row_decoding=row_decoding,
                 )
                 if any_lookahead_active
@@ -560,6 +573,7 @@ def generate_charts_ensemble_autoregressive_batched(
                 doublestep_penalty=doublestep_penalty,
                 s1_hold_prior_alpha=s1_hold_prior_alpha,
                 s1_hold_prior_center=s1_hold_prior_center,
+                s1_hold_prior_jump_guard=jump_guard_default,
                 note_kind_temperature=note_kind_temperature,
                 row_decoding=row_decoding,
                 forced_choices=forced_choices,
@@ -603,6 +617,7 @@ def generate_chart_ensemble_autoregressive(
     doublestep_penalty: float = 0.0,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
     seed: int = 42,
@@ -647,6 +662,9 @@ def generate_chart_ensemble_autoregressive(
             hold-coincident doublestep single steps (``<= 0`` disables).
         s1_hold_prior_alpha: Additive prior scaling for Stage-1 hold-start probs.
         s1_hold_prior_center: Centering threshold for Stage-1 hold-start prior.
+        s1_hold_prior_jump_guard: Jump-protection mode for positive Stage-1
+            hold-start prior (``"none"``, ``"scale_non_jump"``, ``"gate_jump"``,
+            or ``"preserve_jump_odds"``).
         s1_hold_rate_control: Blend weight in ``[0.0, 1.0]`` adapting
             ``NoteKindRateController`` hold bands to chart ``mean(s1_hold_probs)``.
         s1_hold_rc_gate: Minimum per-step Stage-1 hold probability required for
@@ -685,6 +703,7 @@ def generate_chart_ensemble_autoregressive(
             f"got {len(loaded_models)}"
         )
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
+    jump_guard = sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
     s1_rc_val = sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     s1_rc_gate_val = sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     if compile_step and cache_mode == "auto":
@@ -707,6 +726,7 @@ def generate_chart_ensemble_autoregressive(
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
+            s1_hold_prior_jump_guard=jump_guard,
             s1_hold_rate_control=s1_rc_val,
             s1_hold_rc_gate=s1_rc_gate_val,
             seeds=[seed],
@@ -829,6 +849,7 @@ def generate_chart_ensemble_autoregressive(
                     s1_hold_prior_alpha=s1_hold_prior_alpha,
                     s1_hold_prior_center=s1_hold_prior_center,
                     note_kind_temperature=note_kind_temperature,
+                    s1_hold_prior_jump_guard=jump_guard,
                 )
                 if lookahead_active
                 else None
@@ -868,13 +889,7 @@ def generate_chart_ensemble_autoregressive(
                     temperature=temperature,
                     top_p=top_p,
                     kind_preserving_top_p=kind_preserving_top_p,
-                    hold_start_bias=hold_start_bias
-                    + sampling.compute_s1_hold_prior_bias(
-                        ref_chart.s1_hold_start_probs,
-                        t,
-                        alpha=s1_hold_prior_alpha,
-                        center=s1_hold_prior_center,
-                    ),
+                    hold_start_bias=hold_start_bias,
                     enforce_validity=enforce_validity,
                     repetition_penalty_base=repetition_penalty_base,
                     beats=ref_chart.beats,
@@ -885,6 +900,13 @@ def generate_chart_ensemble_autoregressive(
                     crossover_penalty=crossover_penalty,
                     doublestep_penalty=doublestep_penalty,
                     note_kind_temperature=note_kind_temperature,
+                    s1_hold_prior_bias=sampling.compute_s1_hold_prior_bias(
+                        ref_chart.s1_hold_start_probs,
+                        t,
+                        alpha=s1_hold_prior_alpha,
+                        center=s1_hold_prior_center,
+                    ),
+                    s1_hold_prior_jump_guard=jump_guard,
                 )
             generated.append(code)
             holding = hold_state.update_hold_state(holding, code)
