@@ -29,7 +29,7 @@ def require_torch():
 
 
 def load_omar_rq_model(model_name: str, device: str):
-    """Load an OMAR-RQ model from Hugging Face via ``omar_rq``.
+    """Load and cache an OMAR-RQ model from Hugging Face via ``omar_rq``.
 
     Args:
         model_name: Hugging Face repository ID for an OMAR-RQ model.
@@ -41,19 +41,28 @@ def load_omar_rq_model(model_name: str, device: str):
     Raises:
         ImportError: If ``omar-rq`` is not installed.
     """
-    try:
-        import omar_rq  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
-    except ImportError as exc:
-        raise ImportError(
-            "OMAR-RQ extraction requires the optional 'omar-rq' package."
-        ) from exc
-    model = omar_rq.get_model(model_id=model_name, device=device)
-    model.eval()
-    return model
+
+    def _load(target_dev: str):
+        try:
+            import omar_rq  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+        except ImportError as exc:
+            raise ImportError(
+                "OMAR-RQ extraction requires the optional 'omar-rq' package."
+            ) from exc
+        model = omar_rq.get_model(model_id=model_name, device=target_dev)
+        model.eval()
+        return model
+
+    return ssl_cache.get_or_load_ssl_model(
+        ssl_cache.SSL_BACKBONE_OMAR_RQ,
+        model_name,
+        device,
+        _load,
+    )
 
 
 def load_muq_model(model_name: str, device: str):
-    """Load a MuQ model from Hugging Face via ``muq``.
+    """Load and cache a MuQ model from Hugging Face via ``muq``.
 
     Args:
         model_name: Hugging Face repository ID for a MuQ model.
@@ -65,16 +74,25 @@ def load_muq_model(model_name: str, device: str):
     Raises:
         ImportError: If ``muq`` is not installed.
     """
-    try:
-        import muq  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
-    except ImportError as exc:
-        raise ImportError(
-            "MuQ extraction requires the optional 'muq' package."
-        ) from exc
-    model = muq.MuQ.from_pretrained(model_name)
-    model.eval()
-    model.to(device)
-    return model
+
+    def _load(target_dev: str):
+        try:
+            import muq  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+        except ImportError as exc:
+            raise ImportError(
+                "MuQ extraction requires the optional 'muq' package."
+            ) from exc
+        model = muq.MuQ.from_pretrained(model_name)
+        model.eval()
+        model.to(target_dev)
+        return model
+
+    return ssl_cache.get_or_load_ssl_model(
+        ssl_cache.SSL_BACKBONE_MUQ,
+        model_name,
+        device,
+        _load,
+    )
 
 
 def load_normalized_mono_audio(audio_path: str, sample_rate: int) -> np.ndarray:
@@ -234,7 +252,11 @@ def extract_omar_rq_features_from_audio(
         Float32 array on the HOP_COEFF grid with shape ``(time_steps, dim)``.
     """
     loaded_model = (
-        model if model is not None else load_omar_rq_model(model_name, device)
+        model
+        if model is not None
+        else ssl_cache.resolve_facade_hook(
+            "load_omar_rq_model", load_omar_rq_model, "_load_omar_rq_model"
+        )(model_name, device)
     )
     model_sr = int(getattr(loaded_model, "sr", ssl_cache.OMAR_RQ_SAMPLE_RATE))
     return extract_chunked_ssl_from_audio(
@@ -270,7 +292,13 @@ def extract_muq_features_from_audio(
     Returns:
         Float32 array on the HOP_COEFF grid with shape ``(time_steps, dim)``.
     """
-    loaded_model = model if model is not None else load_muq_model(model_name, device)
+    loaded_model = (
+        model
+        if model is not None
+        else ssl_cache.resolve_facade_hook(
+            "load_muq_model", load_muq_model, "_load_muq_model"
+        )(model_name, device)
+    )
     return extract_chunked_ssl_from_audio(
         audio_path,
         sample_rate=ssl_cache.MUQ_SAMPLE_RATE,

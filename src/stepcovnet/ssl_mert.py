@@ -33,7 +33,7 @@ def require_ssl_deps():
 
 
 def load_mert_model(model_name: str, device: str):
-    """Load a MERT model and processor from Hugging Face.
+    """Load and cache a MERT model and processor from Hugging Face.
 
     Args:
         model_name: Hugging Face model id.
@@ -42,20 +42,29 @@ def load_mert_model(model_name: str, device: str):
     Returns:
         Tuple ``(model, processor)`` ready for inference.
     """
-    torch, transformers = ssl_cache.resolve_facade_hook(
-        "require_ssl_deps", require_ssl_deps, "_require_ssl_deps"
-    )()
-    processor = transformers.Wav2Vec2FeatureExtractor.from_pretrained(
+
+    def _load(target_dev: str):
+        _torch, transformers = ssl_cache.resolve_facade_hook(
+            "require_ssl_deps", require_ssl_deps, "_require_ssl_deps"
+        )()
+        processor = transformers.Wav2Vec2FeatureExtractor.from_pretrained(
+            model_name,
+            trust_remote_code=True,
+        )
+        model = transformers.AutoModel.from_pretrained(
+            model_name,
+            trust_remote_code=True,
+        )
+        model.eval()
+        model.to(target_dev)
+        return model, processor
+
+    return ssl_cache.get_or_load_ssl_model(
+        ssl_cache.SSL_BACKBONE_MERT,
         model_name,
-        trust_remote_code=True,
+        device,
+        _load,
     )
-    model = transformers.AutoModel.from_pretrained(
-        model_name,
-        trust_remote_code=True,
-    )
-    model.eval()
-    model.to(device)
-    return model, processor
 
 
 def stack_mert_layers(layer_arrays: list[np.ndarray]) -> np.ndarray:

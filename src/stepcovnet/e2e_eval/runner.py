@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from stepcovnet import generator, runtime
+from stepcovnet import generator, runtime, ssl_features
 from stepcovnet.e2e_eval import (
     aggregation,
     diagnostics,
@@ -152,6 +152,7 @@ def evaluate_e2e_pipeline(
             stage_helpers.set_onset_model_device(onset_model, "cpu")
             offloaded_stage1 = True
             stage_helpers.release_beat_this_cuda_cache()
+        ssl_features.release_cached_ssl_models(intentional=True)
         watchdog_mod.release_cuda_stage_cache(target_device)
         if is_cuda:
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
@@ -451,6 +452,7 @@ def evaluate_e2e_decoding_sweep(
             stage_helpers.set_onset_model_device(onset_model, "cpu")
             offloaded_stage1 = True
             stage_helpers.release_beat_this_cuda_cache()
+        ssl_features.release_cached_ssl_models(intentional=True)
         watchdog_mod.release_cuda_stage_cache(target_device)
         if is_cuda:
             stage_helpers.set_arrow_model_device(arrow_model, target_device)
