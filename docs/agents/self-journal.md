@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261208-06](journal/2026-12-08/JRN-20261208-06.md) | 2026-12-08 15:53:00 | mistake | Zero-ignore per-warning `[META-WARN]` triage, `_tmp/axis_owners.json`, and watcher burn caps |
 | [JRN-20261208-05](journal/2026-12-08/JRN-20261208-05.md) | 2026-12-08 10:40:30 | mistake | Mechanical `[META-WARN: plateau_auto_pivot]` alarm, full `perf-watch` ratchet telemetry, and autonomous `>=3`-run paradigm pivot |
 | [JRN-20261208-04](journal/2026-12-08/JRN-20261208-04.md) | 2026-12-08 03:24:00 | mistake | Reconcile telemetry outputs against newest live runs and enforce `train_log_stale` invariant |
 | [JRN-20261208-03](journal/2026-12-08/JRN-20261208-03.md) | 2026-12-08 02:44:30 | convention | Enforce Hydrogen-only swarm workers (never Neon or Claude/Sonnet) |
