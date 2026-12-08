@@ -339,6 +339,18 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptModelConfig(gru_hidden=1)
         with self.assertRaises(ValueError):
             config.ItgptModelConfig(chunk_phase_aug_max_shift=-1)
+        for bad_jitter in (-1, 5, True, False, 1.5):
+            with self.assertRaises(ValueError):
+                config.ItgptModelConfig(
+                    beat_grid_jitter_max_frames=bad_jitter  # type: ignore[arg-type]
+                )
+        for good_jitter in (0, 1, 2, 3, 4):
+            self.assertEqual(
+                config.ItgptModelConfig(
+                    beat_grid_jitter_max_frames=good_jitter
+                ).beat_grid_jitter_max_frames,
+                good_jitter,
+            )
         with self.assertRaises(ValueError):
             config.ItgptModelConfig(subbeat_skip_dim=3)
         with self.assertRaises(ValueError):
@@ -376,6 +388,7 @@ class ItgptConfigTest(unittest.TestCase):
             model=config.ItgptModelConfig(
                 model_arch="unet_bigla",
                 chunk_phase_aug_max_shift=15,
+                beat_grid_jitter_max_frames=2,
                 subbeat_skip_dim=96,
                 subbeat_skip_multiscale=True,
                 subbeat_skip_film=True,
@@ -403,6 +416,7 @@ class ItgptConfigTest(unittest.TestCase):
             loaded = config.ItgptExperimentConfig.from_json(cfg_path)
             self.assertEqual(loaded.model.model_arch, "unet_bigla")
             self.assertEqual(loaded.model.chunk_phase_aug_max_shift, 15)
+            self.assertEqual(loaded.model.beat_grid_jitter_max_frames, 2)
             self.assertEqual(loaded.model.subbeat_skip_dim, 96)
             self.assertTrue(loaded.model.subbeat_skip_multiscale)
             self.assertTrue(loaded.model.subbeat_skip_film)
@@ -425,6 +439,7 @@ class ItgptConfigTest(unittest.TestCase):
             raw["model"]["model_arch"] = "itgpt_v2"
             for key in (
                 "chunk_phase_aug_max_shift",
+                "beat_grid_jitter_max_frames",
                 "subbeat_skip_dim",
                 "subbeat_skip_multiscale",
                 "subbeat_skip_film",
@@ -451,6 +466,7 @@ class ItgptConfigTest(unittest.TestCase):
             wave1_path.write_text(json.dumps(raw), encoding="utf-8")
             wave1_loaded = config.ItgptExperimentConfig.from_json(wave1_path)
             self.assertEqual(wave1_loaded.model.chunk_phase_aug_max_shift, 0)
+            self.assertEqual(wave1_loaded.model.beat_grid_jitter_max_frames, 0)
             self.assertEqual(wave1_loaded.model.subbeat_skip_dim, 64)
             self.assertFalse(wave1_loaded.model.subbeat_skip_multiscale)
             self.assertFalse(wave1_loaded.model.subbeat_skip_film)

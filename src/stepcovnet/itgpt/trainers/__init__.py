@@ -14,6 +14,7 @@ from stepcovnet.itgpt import (  # noqa: F401
     models,
 )
 from stepcovnet.itgpt.trainers.augmentation import (
+    apply_beat_grid_jitter_aug,
     apply_silence_negative_aug,
     apply_silence_negative_aug_impl,
     apply_silence_negative_aug_with_holds,
@@ -112,6 +113,7 @@ __all__ = [
     "ThreadedPrefetchIter",
     "TrainEpochCounters",
     "align_teacher_probs_to_charts",
+    "apply_beat_grid_jitter_aug",
     "apply_silence_negative_aug",
     "apply_silence_negative_aug_impl",
     "apply_silence_negative_aug_with_holds",

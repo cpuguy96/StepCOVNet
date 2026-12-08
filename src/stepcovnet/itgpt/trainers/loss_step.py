@@ -58,6 +58,7 @@ class LossFlags:
     include_hold_context_targets: bool = False
     kd_mask_rare_fn_slots: bool = False
     kd_mask_rare_fn_threshold: float = constants.KD_MASK_RARE_FN_THRESHOLD_DEFAULT
+    beat_grid_jitter_max_frames: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -75,6 +76,7 @@ class CompiledStepCallables:
     val_criterion_fn: Any
     prefix_encode_fn: Any = None
     forward_from_prefix_fn: Any = None
+    beat_grid_jitter_fn: Any = None
 
 
 def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
@@ -201,6 +203,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         include_hold_context_targets=include_hold_context_targets,
         kd_mask_rare_fn_slots=bool(r_cfg.kd_mask_rare_fn_slots),
         kd_mask_rare_fn_threshold=float(r_cfg.kd_mask_rare_fn_threshold),
+        beat_grid_jitter_max_frames=int(m_cfg.beat_grid_jitter_max_frames),
     )
 
 
@@ -586,6 +589,28 @@ def build_step_callables(
     val_criterion_fn: Any = criterion
     prefix_encode_fn: Any = None
     forward_from_prefix_fn: Any = None
+    beat_grid_jitter_fn: Any = None
+    if flags.beat_grid_jitter_max_frames > 0:
+        max_jitter = int(flags.beat_grid_jitter_max_frames)
+        jitter_hook = common.resolve_facade_hook(
+            "apply_beat_grid_jitter_aug",
+            augmentation.apply_beat_grid_jitter_aug,
+        )
+
+        def _jitter_step(
+            step_inputs: dict[str, torch.Tensor],
+            step_subslot_offsets: torch.Tensor | None,
+            step_slots: torch.Tensor | None,
+        ) -> tuple[dict[str, torch.Tensor], torch.Tensor | None]:
+            return jitter_hook(
+                step_inputs,
+                step_subslot_offsets,
+                max_frames=max_jitter,
+                training=True,
+                slots=step_slots,
+            )
+
+        beat_grid_jitter_fn = _jitter_step
     if (
         target_device.type != "tpu"
         and flags.self_cond_prob > 0.0
@@ -597,6 +622,8 @@ def build_step_callables(
         forward_from_prefix_fn = raw_model.forward_from_audio_prefix
     if target_device.type == "cuda" and compile_cuda_loss:
         loss_from_outputs_fn = torch.compile(_loss_from_outputs, dynamic=None)
+        if beat_grid_jitter_fn is not None:
+            beat_grid_jitter_fn = torch.compile(beat_grid_jitter_fn, dynamic=None)
     if target_device.type == "tpu":
         compile_tpu = common.resolve_facade_hook(
             "compile_tpu_callable",
@@ -611,6 +638,8 @@ def build_step_callables(
             forward_and_loss_fn = compile_tpu(_forward_and_loss, target_device)
         if flags.self_cond_prob > 0.0:
             self_cond_step_fn = compile_tpu(_build_self_cond_step, target_device)
+        if beat_grid_jitter_fn is not None:
+            beat_grid_jitter_fn = compile_tpu(beat_grid_jitter_fn, target_device)
 
     return CompiledStepCallables(
         eval_model=eval_model,
@@ -624,6 +653,7 @@ def build_step_callables(
         val_criterion_fn=val_criterion_fn,
         prefix_encode_fn=prefix_encode_fn,
         forward_from_prefix_fn=forward_from_prefix_fn,
+        beat_grid_jitter_fn=beat_grid_jitter_fn,
     )
 
 

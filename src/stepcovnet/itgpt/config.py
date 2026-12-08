@@ -229,6 +229,12 @@ class ItgptModelConfig(_DataclassConfigMixin):
             (``d_beat = 2 * gru_hidden``).
         chunk_phase_aug_max_shift: Max left-shift in beats applied randomly to
             hier-encoder inputs during training on ``itgpt_v2`` (0 disables).
+        beat_grid_jitter_max_frames: Max sub-beat frame shift ``df`` sampled
+            uniformly from ``[-max_frames, +max_frames]`` per sample during
+            training along the flattened ``(B, T * F, ...)`` time axis of
+            ``audio``, ``transient``, and ``beat_act`` while shifting
+            ``subslot_offsets`` by ``+df * (48 / F)`` clamped to ``[-0.5, +0.5]``
+            and keeping canonical ``slots`` anchored (``0`` disables; max ``4``).
         subbeat_skip_dim: Channel width ``d_skip`` of ``_SubBeatSkipHead`` on
             ``itgpt_v2``, ``conformer``, ``bigla_conformer``,
             ``deltanet_conformer``, ``stage1_axial_2d``, and
@@ -295,6 +301,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     n_bigru_layers: int = 3
     gru_hidden: int = 160
     chunk_phase_aug_max_shift: int = 0
+    beat_grid_jitter_max_frames: int = 0
     subbeat_skip_dim: int = 64
     subbeat_skip_multiscale: bool = False
     subbeat_skip_film: bool = False
@@ -334,6 +341,20 @@ class ItgptModelConfig(_DataclassConfigMixin):
         _serde.require_ge("gru_hidden", self.gru_hidden, 2)
         _serde.require_ge(
             "chunk_phase_aug_max_shift", self.chunk_phase_aug_max_shift, 0
+        )
+        if isinstance(self.beat_grid_jitter_max_frames, bool) or not isinstance(
+            self.beat_grid_jitter_max_frames, int
+        ):
+            raise ValueError(
+                "beat_grid_jitter_max_frames must be an int in [0, 4], "
+                f"got {self.beat_grid_jitter_max_frames!r}"
+            )
+        _serde.require_in_range(
+            "beat_grid_jitter_max_frames",
+            self.beat_grid_jitter_max_frames,
+            0,
+            4,
+            inclusive_high=True,
         )
         _serde.require_ge("subbeat_skip_dim", self.subbeat_skip_dim, 4)
         _serde.require_in_range(

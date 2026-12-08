@@ -88,8 +88,31 @@ def compute_batch_loss(
     self_cond_rng: random.Random,
     forward_and_loss_holder: list[Any],
     subslot_offsets: torch.Tensor | None = None,
+    training: bool = True,
 ) -> torch.Tensor:
     """Compute scalar step loss (supporting R-Drop, self-conditioning, and fused TPU)."""
+    if training and flags.beat_grid_jitter_max_frames > 0:
+        if callables.beat_grid_jitter_fn is not None:
+            inputs, subslot_offsets = callables.beat_grid_jitter_fn(
+                inputs, subslot_offsets, slots
+            )
+        else:
+            jitter_fn = common.resolve_facade_hook(
+                "apply_beat_grid_jitter_aug",
+                augmentation.apply_beat_grid_jitter_aug,
+            )
+            inputs, subslot_offsets = jitter_fn(
+                inputs,
+                subslot_offsets,
+                max_frames=flags.beat_grid_jitter_max_frames,
+                training=True,
+                slots=slots,
+            )
+        if not is_tpu:
+            for key in ("audio", "transient", "beat_act"):
+                if key in inputs:
+                    runtime.mark_dynamic_dims(inputs[key], (0, 1))
+            runtime.mark_dynamic_dims(subslot_offsets, (0, 1))
     loss_kw = dict(loss_step.tpu_loss_kwargs(target_device, buffers))
     if subslot_offsets is not None:
         loss_kw["batch_subslot_offsets"] = subslot_offsets
@@ -415,6 +438,7 @@ def run_train_epoch(
                 self_cond_rng=self_cond_rng,
                 forward_and_loss_holder=forward_and_loss_holder,
                 subslot_offsets=subslot_offsets,
+                training=raw_model.training,
             )
 
             train_loss_accum = train_loss_accum + loss.detach().float()
