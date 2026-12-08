@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
+import collections.abc
 from typing import Any
 
 from tools import campaign_ratchet_io
 
 __all__ = ["compute_loop_health", "format_markdown_report"]
+
+
+def _pick_train_axis(
+    axes: collections.abc.Sequence[campaign_ratchet_io.RatchetAxisSummary],
+    candidates: tuple[str, ...],
+    prefix: str,
+) -> campaign_ratchet_io.RatchetAxisSummary | None:
+    by_name = {ax.axis: ax for ax in axes}
+    for name in candidates:
+        if name in by_name:
+            return by_name[name]
+    for ax in axes:
+        if ax.axis.startswith(prefix) and ax.axis.endswith("_steady_s_ep"):
+            return ax
+    return None
 
 
 def compute_loop_health(
@@ -17,6 +33,7 @@ def compute_loop_health(
     burn: dict[str, Any] | None,
     pareto_diff: dict[str, Any] | None,
     noise_tol: float,
+    primary_e2e_metric: str = "e2e_score",
 ) -> dict[str, Any]:
     """Compute the 5 universal loop-health levers from live disk truth.
 
@@ -27,6 +44,7 @@ def compute_loop_health(
         burn: Optional normalized swarm burn metrics.
         pareto_diff: Optional latest Pareto diff summary.
         noise_tol: Noise tolerance for counting E2E score improvements.
+        primary_e2e_metric: Primary score field used for hit-rate transitions.
 
     Returns:
         Dictionary covering ``velocity``, ``hit_rate``, ``hw_utilization``,
@@ -48,14 +66,34 @@ def compute_loop_health(
     hits = 0
     for cohort_runs in (allpad_runs, ood_runs):
         for prev_r, cur_r in zip(cohort_runs, cohort_runs[1:], strict=False):
+            p_val = prev_r.get_metric(primary_e2e_metric)
+            c_val = cur_r.get_metric(primary_e2e_metric)
+            if p_val is None or c_val is None:
+                continue
             transitions += 1
-            if cur_r.e2e_score > prev_r.e2e_score + float(noise_tol):
+            if c_val > p_val + float(noise_tol):
                 hits += 1
     hit_rate_pct = round(100.0 * hits / transitions, 1) if transitions > 0 else None
 
     perf_pass = sum(1 for r in train_runs if r.status == "PASS")
-    gpu_axis = next((a for a in axes if a.axis == "train_gpu_steady_s_ep"), None)
-    tpu_axis = next((a for a in axes if a.axis == "train_tpu_steady_s_ep"), None)
+    gpu_axis = _pick_train_axis(
+        axes,
+        (
+            "train_gpu_steady_s_ep",
+            "train_gpu_stage2_steady_s_ep",
+            "train_gpu_stage1_steady_s_ep",
+        ),
+        "train_gpu",
+    )
+    tpu_axis = _pick_train_axis(
+        axes,
+        (
+            "train_tpu_steady_s_ep",
+            "train_tpu_stage2_steady_s_ep",
+            "train_tpu_stage1_steady_s_ep",
+        ),
+        "train_tpu",
+    )
     util_axis = next((a for a in axes if a.axis == "gpu_util_pct"), None)
 
     e2e_pass = sum(1 for r in (*allpad_runs, *ood_runs) if r.guardrails_pass)
@@ -79,6 +117,8 @@ def compute_loop_health(
             "gpu_target_s": gpu_axis.ratchet_target if gpu_axis else None,
             "tpu_latest_s": tpu_axis.latest if tpu_axis else None,
             "tpu_target_s": tpu_axis.ratchet_target if tpu_axis else None,
+            "train_gpu_steady_s_ep": gpu_axis.latest if gpu_axis else None,
+            "train_tpu_steady_s_ep": tpu_axis.latest if tpu_axis else None,
             "gpu_util_latest_pct": util_axis.latest if util_axis else None,
             "gpu_util_target_pct": util_axis.ratchet_target if util_axis else None,
         },
@@ -108,8 +148,57 @@ def _fmt_val(val: float | None, unit: str) -> str:
     return f"{val:.4f}"
 
 
+def _append_meta_sections(lines: list[str], ledger: dict[str, Any]) -> None:
+    meta_warnings = ledger.get("meta_warnings") or []
+    ceiling_broken = ledger.get("ceiling_broken") or []
+    lines.extend(["", "### Meta-Harness Self-Audit", ""])
+    if meta_warnings or ceiling_broken:
+        for warn in meta_warnings:
+            lines.append(f"- `{warn['tag']}` {warn['message']}")
+        for brk in ceiling_broken:
+            unit = str(brk.get("unit") or "")
+            lines.append(
+                f"- `{brk['tag']}` `{brk['axis']}` hit `{_fmt_val(brk['best_ever'], unit)}` "
+                f"in `{brk['best_run']}` (breaks logged wall: {brk.get('wall') or '-'})"
+            )
+    else:
+        lines.append(
+            "- `OK` — all process-drift invariants clean (`git_push_overdue`, "
+            "`ood_audit_stale`, `unowned_stale_axis`, `watcher_burn_high`, `pareto_regression`)."
+        )
+
+    msi = ledger.get("meta_self_improve")
+    if isinstance(msi, dict):
+        lines.extend(["", "### Meta-Harness Self-Improvement (Level-2+)", ""])
+        if msi.get("status") == "bootstrapping":
+            lines.append(
+                f"- `bootstrapping` (`{msi.get('history_ticks', 0)}` snapshot(s) in meta history; need >=2)."
+            )
+        else:
+            res = msi.get("alert_resolution_rate")
+            fa = msi.get("false_alarm_rate")
+            hit = msi.get("roi_top3_hit_rate")
+            mttr = msi.get("alert_mttr_ticks")
+            lines.append(
+                f"- **Ticks:** `{msi.get('history_ticks', 0)}` | "
+                f"**Resolution:** `{f'{res:.2f}' if res is not None else '-'}` | "
+                f"**False-Alarm:** `{f'{fa:.2f}' if fa is not None else '-'}` | "
+                f"**Top-3 ROI Hit:** `{f'{hit:.2f}' if hit is not None else '-'}` | "
+                f"**Blind Spots:** `{msi.get('blind_spot_count', 0)}` | "
+                f"**MTTR:** `{f'{mttr:.1f}t' if mttr is not None else '-'}`"
+            )
+            triggers = msi.get("triggers") or []
+            if triggers:
+                for trig in triggers:
+                    lines.append(f"- `{trig['tag']}` {trig['message']}")
+            else:
+                lines.append(
+                    "- `OK` — meta-harness calibrated (0 self-improve triggers)."
+                )
+
+
 def format_markdown_report(ledger: dict[str, Any]) -> str:
-    """Render a compact Markdown scoreboard, stale-axis summary, and 5-lever health.
+    """Render ROI next-actions, self-audits, scoreboard, Pareto diff, and 5-lever health.
 
     Args:
         ledger: Output dictionary from ``build_campaign_ledger``.
@@ -121,6 +210,7 @@ def format_markdown_report(ledger: dict[str, Any]) -> str:
     stale_axes = ledger.get("stale_axes", [])
     ceiling_axes = ledger.get("ceiling_axes", [])
     axes = ledger.get("axes", [])
+    next_actions = ledger.get("next_actions") or []
     lines = [
         "# Multi-Objective Ratchet & Stale-Axis Ledger",
         "",
@@ -132,11 +222,37 @@ def format_markdown_report(ledger: dict[str, Any]) -> str:
             f"(window>={ledger.get('stale_window', 2)})"
         ),
         "",
-        "## Scoreboard (1 Metric Per Row)",
+        "## Top-3 Optimal Next Actions (ROI-Ranked)",
         "",
-        "| Metric | Baseline | Best-Ever (HWM) | Latest | Ratchet Target | Stale | Status |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| Rank | Axis | ROI | Gap | Stale | Owner | Recommended Lever |",
+        "| ---: | --- | ---: | ---: | ---: | --- | --- |",
     ]
+    if next_actions:
+        for rank, act in enumerate(next_actions[:3], start=1):
+            unit = str(act.get("unit") or "")
+            owner = act.get("owner") or "unowned"
+            lever = act.get("recommended_lever") or "-"
+            lines.append(
+                f"| {rank} | `{act['axis']}` | `{act['roi_score']:.2f}` | "
+                f"`{_fmt_val(act['gap'], unit)}` | `{act['runs_since_improvement']}` | "
+                f"`{owner}` | {lever} |"
+            )
+    else:
+        lines.append(
+            "| - | `-` | `-` | `-` | `-` | `-` | `All tracked axes at target or ceiling` |"
+        )
+
+    _append_meta_sections(lines, ledger)
+
+    lines.extend(
+        [
+            "",
+            "## Scoreboard (1 Metric Per Row)",
+            "",
+            "| Metric | Baseline | Best-Ever (HWM) | Latest | Ratchet Target | Stale | Status |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        ]
+    )
     for ax in axes:
         unit = str(ax.get("unit") or "")
         if ax.get("ceiling_info"):
