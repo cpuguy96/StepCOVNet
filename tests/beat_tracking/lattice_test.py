@@ -388,6 +388,128 @@ class LatticeTest(unittest.TestCase):
         self.assertAlmostEqual(float(refined.bpm), 150.0, delta=0.05)
         self.assertLess(float(np.std(np.diff(refined.beat_times))), 1e-9)
 
+    def test_halftime_100_bpm_subpeak_highband_doubles_vs_4_4_non_halftime(
+        self,
+    ) -> None:
+        sr = 22050
+        ibi_100 = 60.0 / 100.0
+        ibi_200 = 60.0 / 200.0
+        dur = 36.0
+        n_samp = int(round(dur * sr))
+        bt = 0.1 + np.arange(int((dur - 0.5) / ibi_100), dtype=np.float64) * ibi_100
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=100.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        tk = np.arange(800, dtype=np.float32) / float(sr)
+        th = np.arange(400, dtype=np.float32) / float(sr)
+
+        # 1. True 100 BPM halftime (200 BPM groove): every beat has kick + bright
+        #    >2 kHz transient slightly louder than the half-beat snare (so
+        #    h_bh/h_max ~ 0.80 < 0.97, h_bh/h_med >= 1.8, 2-beat symmetric).
+        y_half = np.zeros(n_samp, dtype=np.float32)
+        for t in bt:
+            i0 = int(round(t * sr))
+            if i0 + 800 < n_samp:
+                y_half[i0 : i0 + 800] += (
+                    0.9 * np.sin(2.0 * np.pi * 80.0 * tk) * np.exp(-tk / 0.02)
+                )
+            if i0 + 400 < n_samp:
+                y_half[i0 : i0 + 400] += (
+                    0.50 * np.sin(2.0 * np.pi * 4500.0 * th) * np.exp(-th / 0.006)
+                )
+        for t in bt[:-1]:
+            ih = int(round((t + ibi_200) * sr))
+            if ih + 400 < n_samp:
+                y_half[ih : ih + 400] += (
+                    0.32 * np.sin(2.0 * np.pi * 4500.0 * th) * np.exp(-th / 0.006)
+                )
+        env_h, t_h = onset_envelope.compute_attack_onset_envelope(y_half, sr)
+        ehi_h, thi_h = onset_envelope.compute_highband_onset_envelope(y_half, sr)
+        acc_s, _ = lattice.onset_comb_profile(env_h, t_h, float(t_h[1] - t_h[0]), 100.0)
+        b0 = int(np.argmax(acc_s))
+        acc_hi, _ = lattice.onset_comb_profile(
+            ehi_h, thi_h, float(thi_h[1] - thi_h[0]), 100.0
+        )
+        bh_hi = (int(round(b0 * acc_hi.size / acc_s.size)) + acc_hi.size // 2) % (
+            acc_hi.size
+        )
+        h_bh = max(float(acc_hi[(bh_hi + d) % acc_hi.size]) for d in (-2, -1, 0, 1, 2))
+        h_ratio = h_bh / float(np.max(acc_hi))
+        self.assertGreaterEqual(h_ratio, 0.78)
+        self.assertLess(h_ratio, 0.95)
+        self.assertGreaterEqual(h_bh / max(float(np.median(acc_hi)), 1e-12), 1.8)
+        doubled = lattice.maybe_double_halftime_from_onset_envelope(
+            grid, env_h, t_h, y=y_half, sr=sr
+        )
+        self.assertAlmostEqual(float(doubled.bpm), 200.0, delta=0.5)
+
+        # 2. Genuine 100 BPM 4/4 groove: kick on beats 1/3, bright snare on beats
+        #    2/4, and 8th-note hi-hats on half-beats (h_bh/h_max ~ 0.80, yet
+        #    broken 2-beat high-band symmetry -> must NOT falsely double).
+        y_true = np.zeros(n_samp, dtype=np.float32)
+        for idx, t in enumerate(bt):
+            i0 = int(round(t * sr))
+            if i0 + 800 < n_samp:
+                y_true[i0 : i0 + 800] += (
+                    0.9 * np.sin(2.0 * np.pi * 80.0 * tk) * np.exp(-tk / 0.02)
+                )
+            amp_hi = 0.25 if idx % 2 == 0 else 0.75
+            if i0 + 400 < n_samp:
+                y_true[i0 : i0 + 400] += (
+                    amp_hi * np.sin(2.0 * np.pi * 4500.0 * th) * np.exp(-th / 0.006)
+                )
+        for t in bt[:-1]:
+            ih = int(round((t + ibi_200) * sr))
+            if ih + 400 < n_samp:
+                y_true[ih : ih + 400] += (
+                    0.35 * np.sin(2.0 * np.pi * 5500.0 * th) * np.exp(-th / 0.005)
+                )
+        env_t, t_t = onset_envelope.compute_attack_onset_envelope(y_true, sr)
+        unchanged = lattice.maybe_double_halftime_from_onset_envelope(
+            grid, env_t, t_t, y=y_true, sr=sr
+        )
+        self.assertIs(unchanged, grid)
+
+    def test_multisection_halftime_doubles_with_single_outlier_ibi_via_mad(
+        self,
+    ) -> None:
+        sec1_bt = 0.1 + np.arange(70, dtype=np.float64) * (60.0 / 160.0)
+        sec2_start = float(sec1_bt[-1]) + (60.0 / 160.0)
+        ibi_80 = 60.0 / 80.0
+        ibi_160 = 60.0 / 160.0
+        sec2_bt = sec2_start + np.arange(30, dtype=np.float64) * ibi_80
+        # Perturb 1 interior beat by +12ms so max(sec_ibis)-min(sec_ibis) = 0.024 > 0.005,
+        # while MAD remains 0.0 and >= 85% of intervals remain steady.
+        sec2_bt[10] += 0.012
+        self.assertGreater(
+            float(np.max(np.diff(sec2_bt)) - np.min(np.diff(sec2_bt))), 0.005
+        )
+        bt = np.concatenate([sec1_bt, sec2_bt])
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.concatenate([sec1_bt[::4], sec2_bt[::4]]),
+            bpm=beat_grid.robust_bpm_from_beats(bt),
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+
+        dur = float(sec2_bt[-1]) + 1.0
+        env_times = np.arange(0.0, dur, 0.002, dtype=np.float64)
+        env = np.zeros_like(env_times)
+        for t in sec1_bt:
+            env += np.exp(-0.5 * ((env_times - t) / 0.005) ** 2)
+        for t in sec2_bt:
+            env += np.exp(-0.5 * ((env_times - t) / 0.005) ** 2)
+        for t in sec2_bt[:-1] + ibi_160:
+            env += 0.96 * np.exp(-0.5 * ((env_times - t) / 0.005) ** 2)
+
+        out = lattice.maybe_double_halftime_from_onset_envelope(grid, env, env_times)
+        boundary = 0.5 * (float(sec1_bt[-1]) + float(sec2_bt[0]))
+        out_sec2 = out.beat_times[out.beat_times >= boundary]
+        self.assertEqual(out_sec2.size, 2 * sec2_bt.size - 1)
+
 
 if __name__ == "__main__":
     unittest.main()

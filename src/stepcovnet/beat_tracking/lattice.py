@@ -472,6 +472,50 @@ def refine_constant_bpm_from_onset_envelope(
     )
 
 
+def _two_beat_highband_symmetry(
+    env_hi: np.ndarray,
+    t_hi_sec: np.ndarray,
+    dt_hi: float,
+    cur_bpm: float,
+    b0: int,
+    n_bins: int,
+) -> float:
+    """Measure 2-beat period-1 symmetry of ``> 2 kHz`` energy for 95–110 BPM tracks.
+
+    In a genuine ``95–110 BPM`` 4/4 groove, alternating kick (beats 1/3) and
+    snare (beats 2/4) or uneven 8th-note hi-hat accents break 2-beat symmetry,
+    whereas a ``190–220 BPM`` halftime track tracked at ``0.5×`` places kicks on
+    both main beats and snares on both half-beats.
+
+    Args:
+        env_hi: High-band (``> 2 kHz``) onset envelope slice.
+        t_hi_sec: Timestamp grid corresponding to ``env_hi``.
+        dt_hi: Frame spacing of ``t_hi_sec`` in seconds.
+        cur_bpm: Candidate steady-section tempo in BPM.
+        b0: Argmax bin index in the 1-beat full-band comb profile.
+        n_bins: Bin count of the 1-beat full-band comb profile.
+
+    Returns:
+        Minimum of main-beat and half-beat 2-beat symmetry ratios in ``[0, 1]``.
+    """
+    acc2, _ = onset_comb_profile(env_hi, t_hi_sec, dt_hi, 0.5 * cur_bpm)
+    n2 = acc2.size
+    if n2 < 16:
+        return 0.0
+    k0 = int(round((b0 + 0.5) / max(n_bins, 1) * (0.5 * n2))) % n2
+
+    def _peak(center: int) -> float:
+        return max(float(acc2[(center + d) % n2]) for d in (-2, -1, 0, 1, 2))
+
+    v0 = _peak(k0)
+    v1 = _peak(k0 + n2 // 2)
+    h0 = _peak(k0 + n2 // 4)
+    h1 = _peak(k0 + (3 * n2) // 4)
+    sym_main = min(v0, v1) / max(v0, v1, 1e-9)
+    sym_half = min(h0, h1) / max(h0, h1, 1e-9)
+    return min(sym_main, sym_half)
+
+
 def _should_double_halftime_window(
     cur_bpm: float,
     onset_env: np.ndarray,
@@ -549,16 +593,25 @@ def _should_double_halftime_window(
                 )
                 h_max = float(np.max(acc_hi))
                 h_med = float(np.median(acc_hi))
-                # Above 95 BPM, require dominant >2 kHz off-beat peak so true
-                # 95-110 BPM songs with 8th-note hi-hats do not falsely double.
-                min_hi_ratio = 0.78 if cur_bpm <= 95.0 else 0.97
+                # Eliminate the 95 BPM 0.97 step cliff: allow h_bh/h_max >= 0.78
+                # up to 110 BPM when >2 kHz off-beat prominence (>= 1.8x median)
+                # is backed by 2-beat bar symmetry (>= 0.80), blocking genuine
+                # 95-110 BPM 4/4 kick/snare + 8th-hat tracks.
                 min_med_mult = 1.5 if cur_bpm <= 95.0 else 1.8
                 if (
                     h_max > 1e-6
-                    and (h_bh / h_max) >= min_hi_ratio
+                    and (h_bh / h_max) >= 0.78
                     and h_bh > min_med_mult * h_med
                 ):
-                    return True
+                    if cur_bpm <= 95.0:
+                        return True
+                    if (
+                        _two_beat_highband_symmetry(
+                            env_hi, t_hi_sec, dt_hi, cur_bpm, b0, n_bins
+                        )
+                        >= 0.80
+                    ):
+                        return True
     return False
 
 
@@ -756,11 +809,23 @@ def maybe_double_halftime_from_onset_envelope(
         sec_bpm = (
             beat_grid_mod.robust_bpm_from_beats(sec_bt) if sec_bt.size >= 2 else 0.0
         )
+        med_sec_ibi = float(np.median(sec_ibis)) if sec_ibis.size > 0 else 0.0
+        mad_sec_ibi = (
+            float(np.median(np.abs(sec_ibis - med_sec_ibi)))
+            if sec_ibis.size > 0
+            else 0.0
+        )
+        sec_inlier_frac = (
+            float(np.mean(np.abs(sec_ibis - med_sec_ibi) <= 0.005))
+            if sec_ibis.size > 0
+            else 0.0
+        )
         sec_doubled = False
         if (
             sec_bt.size >= 16
             and sec_ibis.size >= 15
-            and float(np.max(sec_ibis) - np.min(sec_ibis)) <= 0.005
+            and mad_sec_ibi <= 0.003
+            and sec_inlier_frac >= 0.85
             and sec_dur >= 15.0
             and 60.0 <= sec_bpm <= 110.0
         ):

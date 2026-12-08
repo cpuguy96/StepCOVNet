@@ -367,6 +367,27 @@ def _has_zero_rubato_drift(signed_inliers: np.ndarray, cur_ibi: float) -> bool:
     )
 
 
+def _fold_ibi_near_reference(ibi: float, ref_ibi: float) -> float:
+    """Fold ``ibi`` by a power of 2 to the octave closest to ``ref_ibi``.
+
+    Args:
+        ibi: Raw inter-beat interval in seconds.
+        ref_ibi: Reference inter-beat interval in seconds.
+
+    Returns:
+        Octave-folded inter-beat interval closest to ``ref_ibi``.
+    """
+    best = float(ibi)
+    best_dist = abs(best - ref_ibi)
+    for mult in (0.25, 0.5, 1.0, 2.0, 4.0):
+        cand = float(ibi) * mult
+        dist = abs(cand - ref_ibi)
+        if dist < best_dist:
+            best_dist = dist
+            best = cand
+    return best
+
+
 def _has_multiple_steady_tempos(
     bt: np.ndarray,
     sections: list[tuple[int, int]],
@@ -382,11 +403,22 @@ def _has_multiple_steady_tempos(
         sec_ibis = np.diff(sec_bt)
         if sec_ibis.size < 8:
             continue
-        med = float(np.median(sec_ibis))
-        if med <= 1e-4:
+        med_raw = float(np.median(sec_ibis))
+        if med_raw <= 1e-4:
             continue
+        if octave_aware:
+            ref = lattice.fold_ibi_to_bpm_range(med_raw)
+            eval_ibis = np.asarray(
+                [_fold_ibi_near_reference(float(x), ref) for x in sec_ibis],
+                dtype=np.float64,
+            )
+            med = float(np.median(eval_ibis))
+        else:
+            eval_ibis = sec_ibis
+            med = med_raw
         iqr_rel = (
-            float(np.percentile(sec_ibis, 75.0)) - float(np.percentile(sec_ibis, 25.0))
+            float(np.percentile(eval_ibis, 75.0))
+            - float(np.percentile(eval_ibis, 25.0))
         ) / med
         if iqr_rel > 0.15:
             continue
@@ -486,13 +518,14 @@ def fit_outlier_trimmed_global_lattice(
             abs_all = np.abs(signed_all)
             inlier_mask = abs_all <= loose_tol
             loose_frac = float(np.mean(inlier_mask))
-            if loose_frac < 0.80:
-                continue
             mid = bt.size // 2
-            if (
-                float(np.mean(inlier_mask[:mid])) < 0.70
-                or float(np.mean(inlier_mask[mid:])) < 0.70
-            ):
+            left_frac = float(np.mean(inlier_mask[:mid]))
+            right_frac = float(np.mean(inlier_mask[mid:]))
+            both_halves_ok = (
+                loose_frac >= 0.80 and left_frac >= 0.70 and right_frac >= 0.70
+            )
+            dominant_half_ok = loose_frac >= 0.65 and max(left_frac, right_frac) >= 0.90
+            if not (both_halves_ok or dominant_half_ok):
                 continue
 
             med_err = float(np.median(abs_all[inlier_mask]))
@@ -660,7 +693,31 @@ def regularize_beat_grid(
                     inlier_mask = resid_all <= loose_tol
                     trimmed_global_used = True
                 elif len(sections) <= 1:
-                    return beat_grid
+                    if not piecewise_sections or bt.size < 24:
+                        return beat_grid
+                    mid = bt.size // 2
+                    half_has_clean = False
+                    for s_h, e_h in ((0, mid), (mid, bt.size)):
+                        half_grid = beat_grid_mod.BeatGrid(
+                            beat_times=bt[s_h:e_h],
+                            downbeat_times=np.zeros(0, dtype=np.float64),
+                            bpm=beat_grid_mod.robust_bpm_from_beats(bt[s_h:e_h]),
+                            tracker=beat_grid.tracker,
+                        )
+                        half_reg = regularize_beat_grid(
+                            half_grid,
+                            inlier_tol_sec=inlier_tol_sec,
+                            min_inlier_fraction=0.90,
+                            integer_bpm_tol=integer_bpm_tol,
+                            piecewise_sections=False,
+                            octave_aware=False,
+                        )
+                        if half_reg is not half_grid:
+                            half_has_clean = True
+                            break
+                    if not half_has_clean:
+                        return beat_grid
+                    sections = [(0, mid), (mid, bt.size)]
             if not trimmed_global_used and not piecewise_sections:
                 return beat_grid
             if not trimmed_global_used:
