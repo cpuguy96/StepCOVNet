@@ -11,6 +11,7 @@ from torch import nn
 from torch.nn import functional as nn_func
 
 from stepcovnet import _placement_common as pc
+from stepcovnet import runtime
 
 _init_linear_or_conv = pc.init_xavier_uniform
 
@@ -39,6 +40,17 @@ class ItgptRmsNorm(nn.Module):
             Normalized tensor with the same shape and dtype as ``inputs``.
         """
         in_dtype = inputs.dtype
+        if (
+            not torch.compiler.is_compiling()
+            and hasattr(nn_func, "rms_norm")
+            and not runtime.is_tpu_device(inputs.device)
+        ):
+            return nn_func.rms_norm(
+                inputs.float(),
+                (self.d_model,),
+                self.scale.float(),
+                self.epsilon,
+            ).to(in_dtype)
         x_fp32 = inputs.float()
         rms = torch.sqrt(
             torch.mean(x_fp32 * x_fp32, dim=-1, keepdim=True) + self.epsilon

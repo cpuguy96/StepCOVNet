@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import cast
 
 import torch
@@ -331,6 +332,46 @@ class Axial2DBlock(nn.Module):
         common.init_linear_or_conv(self.sub_bcast_gate)
         nn.init.normal_(self.phase_bcast_emb, mean=0.0, std=0.02)
         self.drop_path = common.DropPath(drop_path)
+        self._compiled_subbeat_axial: Callable[..., torch.Tensor] | None = None
+
+    def _forward_subbeat_axial(
+        self,
+        h_2d: torch.Tensor,
+        joint_cond: torch.Tensor,
+        *,
+        beat_mask: torch.Tensor,
+        win_attn_mask: torch.Tensor,
+        m_2d: torch.Tensor,
+        m_24: torch.Tensor,
+        m_bt: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """Apply continuous sub-beat conv, local-grid ±1 beat attention, FFN, and bar conv."""
+        batch_size, n_beats, n_frames, _ = h_2d.shape
+        # 1. Continuous T*24 sub-beat conv across beat boundaries.
+        h_2d = self.sub_conv(
+            h_2d.reshape(batch_size, n_beats * n_frames, self.d_model), m_24
+        ).reshape(batch_size, n_beats, n_frames, self.d_model)
+
+        # 2. Local-Grid ±1 beat window attention (24 -> 72) + FFN with AdaLN-Zero.
+        s1, b1, g1, s2, b2, g2 = (
+            self.ada_sub(joint_cond.to(h_2d.dtype))
+            .view(batch_size, 1, 1, 6 * self.d_model)
+            .chunk(6, dim=-1)
+        )
+        h_norm = (self.norm_sub_attn(h_2d) * (1.0 + s1) + b1) * m_2d
+        attn_out = (
+            self.local_grid_attn.forward_beat_grid(
+                h_norm,
+                attn_mask=win_attn_mask,
+            ).reshape(batch_size, n_beats, n_frames, self.d_model)
+            * m_2d
+        )
+        h_2d = (h_2d + self.drop_path(g1 * attn_out)) * m_2d
+        h_ffn_in = (self.norm_sub_ffn(h_2d) * (1.0 + s2) + b2) * m_2d
+        h_2d = (h_2d + self.drop_path(g2 * (self.sub_ffn(h_ffn_in) * m_2d))) * m_2d
+
+        # 3. Phase-aligned 2D bar conv (slot f at beat t <-> t ± 4).
+        return self.bar_conv(h_2d, beat_mask, m_2d=m_2d, m_bt=m_bt)
 
     def forward(
         self,
@@ -369,31 +410,17 @@ class Axial2DBlock(nn.Module):
         if m_24 is None:
             m_24 = common.expand_beat_mask(beat_mask, n_frames).to(h_2d.dtype)
 
-        # 1. Continuous T*24 sub-beat conv across beat boundaries.
-        h_2d = self.sub_conv(
-            h_2d.reshape(batch_size, n_beats * n_frames, self.d_model), m_24
-        ).reshape(batch_size, n_beats, n_frames, self.d_model)
-
-        # 2. Local-Grid ±1 beat window attention (24 -> 72) + FFN with AdaLN-Zero.
-        s1, b1, g1, s2, b2, g2 = (
-            self.ada_sub(joint_cond.to(h_2d.dtype))
-            .view(batch_size, 1, 1, 6 * self.d_model)
-            .chunk(6, dim=-1)
+        # 1-3. Sub-beat axial stages (compile target, excluding inter-beat DeltaNet).
+        subbeat_fn = self._compiled_subbeat_axial or self._forward_subbeat_axial
+        h_2d = subbeat_fn(
+            h_2d,
+            joint_cond,
+            beat_mask=beat_mask,
+            win_attn_mask=win_attn_mask,
+            m_2d=m_2d,
+            m_24=m_24,
+            m_bt=m_bt,
         )
-        h_norm = (self.norm_sub_attn(h_2d) * (1.0 + s1) + b1) * m_2d
-        attn_out = (
-            self.local_grid_attn.forward_beat_grid(
-                h_norm,
-                attn_mask=win_attn_mask,
-            ).reshape(batch_size, n_beats, n_frames, self.d_model)
-            * m_2d
-        )
-        h_2d = (h_2d + self.drop_path(g1 * attn_out)) * m_2d
-        h_ffn_in = (self.norm_sub_ffn(h_2d) * (1.0 + s2) + b2) * m_2d
-        h_2d = (h_2d + self.drop_path(g2 * (self.sub_ffn(h_ffn_in) * m_2d))) * m_2d
-
-        # 3. Phase-aligned 2D bar conv (slot f at beat t <-> t ± 4).
-        h_2d = self.bar_conv(h_2d, beat_mask, m_2d=m_2d, m_bt=m_bt)
 
         # 4. Inter-beat DeltaNet / Conformer across T_beats + phase-gated broadcast.
         h_pool = (
@@ -765,9 +792,12 @@ class Stage1Axial2DNet(base_model.BaseStage1PlacementModel):
         beat_attn_mask = common.build_sdpa_mask(beat_mask)
         win_attn_mask = self._build_window_attn_mask(beat_mask)
         common.mark_dynamic_dims(h_2d, (0, 1))
+        common.mark_dynamic_dims(joint_cond, 0)
         common.mark_dynamic_dims(beat_mask, (0, 1))
         common.mark_dynamic_dims(beat_attn_mask, (0, 2, 3))
         common.mark_dynamic_dims(win_attn_mask, 0)
+        common.mark_dynamic_dims(m_2d, (0, 1))
+        common.mark_dynamic_dims(m_bt, (0, 2))
         for blk in self.blocks:
             h_2d = blk(
                 h_2d,

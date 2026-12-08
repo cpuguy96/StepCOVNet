@@ -117,6 +117,9 @@ def configure_inductor_for_host() -> int | None:
             "TORCHINDUCTOR_LAYOUT_OPTIMIZATION", ""
         ).strip() != "1" and hasattr(inductor_config, "layout_optimization"):
             inductor_config.layout_optimization = False
+        triton_cfg = getattr(inductor_config, "triton", None)
+        if triton_cfg is not None and hasattr(triton_cfg, "mix_order_reduction"):
+            cast(Any, triton_cfg).mix_order_reduction = False
     except Exception:  # noqa: BLE001
         inductor_config = None
 

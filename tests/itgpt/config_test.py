@@ -64,6 +64,7 @@ class ItgptConfigTest(unittest.TestCase):
                 soft_ece_min_prob=0.15,
                 soft_ece_max_prob=0.85,
                 hold_event_end_active_loss_weight=0.5,
+                hold_event_end_active_neg_weight=4.0,
                 positive_only_smoothing=True,
                 subdiv_quarter_pos_weight=0.95,
                 subdiv_16th_off_pos_weight=1.20,
@@ -170,6 +171,10 @@ class ItgptConfigTest(unittest.TestCase):
         self.assertAlmostEqual(loaded.run.hold_event_end_active_loss_weight, 0.5)
         self.assertAlmostEqual(
             config.ItgptRunConfig().hold_event_end_active_loss_weight, 0.0
+        )
+        self.assertAlmostEqual(loaded.run.hold_event_end_active_neg_weight, 4.0)
+        self.assertAlmostEqual(
+            config.ItgptRunConfig().hold_event_end_active_neg_weight, 1.0
         )
         self.assertTrue(loaded.run.positive_only_smoothing)
         self.assertFalse(config.ItgptRunConfig().positive_only_smoothing)
@@ -290,6 +295,8 @@ class ItgptConfigTest(unittest.TestCase):
             config.ItgptRunConfig(soft_ece_min_prob=0.8, soft_ece_max_prob=0.2)
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(hold_event_end_active_loss_weight=-0.1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(hold_event_end_active_neg_weight=0.5)
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(subdiv_quarter_pos_weight=0.0)
         with self.assertRaises(ValueError):

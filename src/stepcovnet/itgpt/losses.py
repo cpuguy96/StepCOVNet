@@ -542,6 +542,8 @@ def compute_hold_end_active_loss(
     hold_targets: torch.Tensor,
     slot_targets: torch.Tensor,
     beat_mask: torch.Tensor,
+    *,
+    neg_weight: float = 1.0,
 ) -> torch.Tensor:
     """Compute conditional BCE of ``hold_end_logits`` on occupied active-hold steps.
 
@@ -556,13 +558,20 @@ def compute_hold_end_active_loss(
             ``hold_end`` and channel ``2`` as ``active_hold``.
         slot_targets: Binary slot occupancy targets ``(B, T, 48)``.
         beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+        neg_weight: Negative-class BCE multiplier ``>= 1.0`` applied to
+            ``cont_hold`` negatives (``hold_end == 0``; ``1.0`` preserves
+            unweighted BCE).
 
     Returns:
         Scalar float32 conditional BCE loss (``0.0`` when active mask is empty).
 
     Raises:
-        ValueError: If ``hold_targets`` has fewer than 3 channels.
+        ValueError: If ``neg_weight < 1.0`` or ``hold_targets`` has fewer than
+            3 channels.
     """
+    neg_w = float(neg_weight)
+    if neg_w < 1.0:
+        raise ValueError(f"neg_weight must be >= 1.0, got {neg_weight}")
     he_z = as_fp32(hold_end_logits)
     tgt = as_fp32(hold_targets)
     if int(tgt.shape[-1]) < 3:
@@ -578,7 +587,8 @@ def compute_hold_end_active_loss(
     cond_mask = (
         ((active_hold > 0.5) | (he_tgt > 0.5)) & (slots_fp32 > 0.5) & (mask_3d > 0.5)
     ).to(dtype=torch.float32)
-    per_slot = bce_with_logits_elem(he_z, he_tgt) * cond_mask
+    neg_w_arg = neg_w if neg_w != 1.0 else None
+    per_slot = bce_with_logits_elem(he_z, he_tgt, neg_weight=neg_w_arg) * cond_mask
     denom = torch.clamp(cond_mask.sum(), min=1.0)
     return per_slot.sum() / denom
 
@@ -597,6 +607,7 @@ def compute_hold_event_loss(
     end_loss_mult: float = 1.0,
     slot_targets: torch.Tensor | None = None,
     end_active_loss_weight: float = 0.0,
+    end_active_neg_weight: float = 1.0,
 ) -> torch.Tensor:
     """Compute masked grid-weighted BCE (+ optional soft Dice) for hold heads.
 
@@ -624,19 +635,24 @@ def compute_hold_event_loss(
         end_active_loss_weight: Non-negative weight on conditional ``hold_end``
             BCE strictly masked to occupied active-hold steps
             (``0.0`` disables).
+        end_active_neg_weight: Negative-class BCE multiplier ``>= 1.0`` passed
+            to :func:`compute_hold_end_active_loss` for ``cont_hold``
+            negatives (``1.0`` preserves unweighted active-hold BCE).
 
     Returns:
         Scalar float32 mean loss.
 
     Raises:
         ValueError: If ``jump_neg_weight < 1.0``, ``end_loss_mult < 1.0``,
-            ``end_active_loss_weight < 0.0``, ``jump_neg_weight > 1.0`` without
-            4-channel ``hold_targets``, or ``end_active_loss_weight > 0.0``
-            without ``slot_targets`` and 3+ channel ``hold_targets``.
+            ``end_active_loss_weight < 0.0``, ``end_active_neg_weight < 1.0``,
+            ``jump_neg_weight > 1.0`` without 4-channel ``hold_targets``, or
+            ``end_active_loss_weight > 0.0`` without ``slot_targets`` and 3+
+            channel ``hold_targets``.
     """
     jump_neg_w = float(jump_neg_weight)
     end_mult = float(end_loss_mult)
     end_active_w = float(end_active_loss_weight)
+    end_active_neg_w = float(end_active_neg_weight)
     if jump_neg_w < 1.0:
         raise ValueError(f"jump_neg_weight must be >= 1.0, got {jump_neg_weight}")
     if end_mult < 1.0:
@@ -644,6 +660,10 @@ def compute_hold_event_loss(
     if end_active_w < 0.0:
         raise ValueError(
             f"end_active_loss_weight must be >= 0.0, got {end_active_loss_weight}"
+        )
+    if end_active_neg_w < 1.0:
+        raise ValueError(
+            f"end_active_neg_weight must be >= 1.0, got {end_active_neg_weight}"
         )
 
     hs_z = as_fp32(hold_start_logits)
@@ -719,7 +739,11 @@ def compute_hold_event_loss(
         if slot_targets is None:
             raise ValueError("end_active_loss_weight > 0.0 requires slot_targets")
         total = total + end_active_w * compute_hold_end_active_loss(
-            he_z, tgt, slot_targets, mask_fp32
+            he_z,
+            tgt,
+            slot_targets,
+            mask_fp32,
+            neg_weight=end_active_neg_w,
         )
     return total
 

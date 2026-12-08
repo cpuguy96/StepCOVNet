@@ -429,13 +429,13 @@ class ItgptTrainersTest(unittest.TestCase):
             feature_dim=16,
         )
         keys_before = list(model.state_dict().keys())
-        compiled_targets: list[tuple[torch.nn.Module, bool]] = []
+        compiled_targets: list[tuple[torch.nn.Module, object]] = []
 
         def _spy_compile(
             self_mod: torch.nn.Module, *args: object, **kwargs: object
         ) -> None:
             del args
-            compiled_targets.append((self_mod, bool(kwargs.get("dynamic"))))
+            compiled_targets.append((self_mod, kwargs.get("dynamic")))
 
         with mock.patch.object(
             torch.nn.Module,
@@ -456,7 +456,7 @@ class ItgptTrainersTest(unittest.TestCase):
             model.level6[1],
         ]
         self.assertEqual([mod for mod, _ in compiled_targets], expected)
-        self.assertTrue(all(dyn for _, dyn in compiled_targets))
+        self.assertTrue(all(dyn is None for _, dyn in compiled_targets))
         self.assertEqual(list(model.state_dict().keys()), keys_before)
 
     def test_train_placement_with_beat_aux_head_and_loss_weight(self) -> None:

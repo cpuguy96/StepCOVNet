@@ -53,6 +53,7 @@ class LossFlags:
     hold_event_jump_neg_weight: float = 1.0
     hold_event_end_loss_mult: float = 1.0
     hold_event_end_active_loss_weight: float = 0.0
+    hold_event_end_active_neg_weight: float = 1.0
     needs_hold_targets: bool = False
     include_hold_context_targets: bool = False
     kd_mask_rare_fn_slots: bool = False
@@ -137,6 +138,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
     hold_event_jump_neg_weight = float(r_cfg.hold_event_jump_neg_weight)
     hold_event_end_loss_mult = float(r_cfg.hold_event_end_loss_mult)
     hold_event_end_active_loss_weight = float(r_cfg.hold_event_end_active_loss_weight)
+    hold_event_end_active_neg_weight = float(r_cfg.hold_event_end_active_neg_weight)
     include_hold_context_targets = bool(
         inside_hold_fp_neg_weight > 1.0
         or hold_event_jump_neg_weight > 1.0
@@ -192,6 +194,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         hold_event_jump_neg_weight=hold_event_jump_neg_weight,
         hold_event_end_loss_mult=hold_event_end_loss_mult,
         hold_event_end_active_loss_weight=hold_event_end_active_loss_weight,
+        hold_event_end_active_neg_weight=hold_event_end_active_neg_weight,
         needs_hold_targets=needs_hold_targets,
         include_hold_context_targets=include_hold_context_targets,
         kd_mask_rare_fn_slots=bool(r_cfg.kd_mask_rare_fn_slots),
@@ -338,6 +341,7 @@ def build_step_callables(
                     end_loss_mult=flags.hold_event_end_loss_mult,
                     slot_targets=batch_slots,
                     end_active_loss_weight=flags.hold_event_end_active_loss_weight,
+                    end_active_neg_weight=flags.hold_event_end_active_neg_weight,
                 )
             )
         if (

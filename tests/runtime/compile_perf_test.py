@@ -66,6 +66,7 @@ def test_configure_inductor_for_host_sets_cache_and_disables_layout_opt(
         fx_graph_cache=False,
         autograd_cache=False,
         layout_optimization=True,
+        triton=SimpleNamespace(mix_order_reduction=True),
     )
     import torch._inductor as torch_inductor  # noqa: PLC0415
 
@@ -81,6 +82,7 @@ def test_configure_inductor_for_host_sets_cache_and_disables_layout_opt(
     assert fake_cfg.fx_graph_cache is True
     assert fake_cfg.autograd_cache is True
     assert fake_cfg.layout_optimization is False
+    assert fake_cfg.triton.mix_order_reduction is False
 
 
 def test_eager_compile_scope_bypasses_and_restores_compiled_execution() -> None:

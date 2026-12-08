@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import torch
+from torch.nn import functional as nn_func
 
 from stepcovnet.itgpt.arch_families import common
 
@@ -46,6 +48,43 @@ class CommonTest(unittest.TestCase):
         self.assertEqual(
             tuple(head(torch.randn(1, 2, 8), torch.ones(1, 2)).shape), (1, 2, 8)
         )
+
+    def test_depthwise_conv1d_fp16_autocast_guard_with_fp32_input(self) -> None:
+        dw = torch.nn.Conv1d(8, 8, kernel_size=3, padding=1, groups=8, bias=True)
+        x = torch.randn(1, 8, 12, dtype=torch.float32)
+        ref = dw(x)
+
+        with (
+            mock.patch.object(
+                torch.Tensor,
+                "is_cuda",
+                new_callable=mock.PropertyMock,
+                return_value=True,
+            ),
+            mock.patch.object(
+                torch, "is_autocast_enabled", autospec=True, return_value=True
+            ) as spy_enabled,
+            mock.patch.object(
+                torch, "get_autocast_dtype", autospec=True, return_value=torch.float16
+            ) as spy_dtype,
+            mock.patch.object(nn_func, "conv1d", wraps=nn_func.conv1d) as spy_conv1d,
+        ):
+            out = common.depthwise_conv1d(dw, x)
+
+        spy_enabled.assert_any_call("cuda")
+        spy_dtype.assert_any_call("cuda")
+        spy_conv1d.assert_called_once()
+        self.assertEqual(out.dtype, torch.float32)
+        self.assertLess(float((out - ref).abs().max().item()), 1e-6)
+
+        if torch.cuda.is_available():
+            dw_cuda = dw.cuda()
+            x_cuda = x.cuda()
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                out_cuda = common.depthwise_conv1d(dw_cuda, x_cuda)
+            self.assertEqual(out_cuda.dtype, torch.float32)
+            self.assertTrue(torch.isfinite(out_cuda).all())
+            self.assertLess(float((out_cuda.cpu() - ref).abs().max().item()), 1e-5)
 
 
 if __name__ == "__main__":
