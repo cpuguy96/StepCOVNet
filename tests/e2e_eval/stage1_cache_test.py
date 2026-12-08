@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 
 from stepcovnet import beat_tracking
-from stepcovnet.e2e_eval import stage1_cache
+from stepcovnet.e2e_eval import stage1_cache, types
 
 
 class Stage1CacheTest(unittest.TestCase):
@@ -199,5 +199,188 @@ class Stage1CacheTest(unittest.TestCase):
                     meter=9,
                     target_density=1.5,
                     beat_mode="e2e",
+                )
+            )
+
+    def test_beat_times_invalidates_stale_chart_caches_and_preserves_legacy(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = stage1_cache.E2eStage1Cache(
+                pathlib.Path(tmp), onset_fingerprint="fp1"
+            )
+            legacy_digest = types.hash_cache_key(
+                ["p/s", "challenge", "9", f"{1.5:.6f}", "e2e", "fp1"]
+            )
+            self.assertEqual(
+                cache._chart_cache_path(
+                    "onsets",
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                ),
+                pathlib.Path(tmp) / "onsets" / f"{legacy_digest}.npy",
+            )
+            self.assertEqual(
+                cache._chart_cache_path(
+                    "onsets",
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                    beat_grid_digest="",
+                    beat_times=None,
+                ),
+                pathlib.Path(tmp) / "onsets" / f"{legacy_digest}.npy",
+            )
+
+            beats_353 = np.linspace(0.0, 176.0, 353, dtype=np.float64)
+            beats_353_copy = np.array(beats_353, dtype=np.float64, copy=True)
+            beats_408 = np.linspace(0.0, 176.0, 408, dtype=np.float64)
+            beats_353_shifted = beats_353 + 0.02
+
+            onsets_353 = np.array([0.25, 0.75], dtype=np.float64)
+            hp_353 = np.array([0.15, 0.85], dtype=np.float32)
+            sp_353 = np.array([0.92, 0.64], dtype=np.float32)
+
+            cache.save_onsets(
+                onsets_353,
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_353,
+            )
+            cache.save_hold_probs(
+                hp_353,
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_353,
+            )
+            cache.save_slot_probs(
+                sp_353,
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_353,
+            )
+
+            hits_before = cache.cache_hits
+            got_onsets = cache.load_onsets(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_353_copy,
+            )
+            got_hp = cache.load_hold_probs(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_353_copy,
+            )
+            got_sp = cache.load_slot_probs(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_353_copy,
+            )
+            assert got_onsets is not None
+            assert got_hp is not None
+            assert got_sp is not None
+            np.testing.assert_allclose(got_onsets, onsets_353)
+            np.testing.assert_allclose(got_hp, hp_353, atol=1e-6)
+            np.testing.assert_allclose(got_sp, sp_353, atol=1e-6)
+            self.assertEqual(cache.cache_hits, hits_before + 3)
+
+            # Changing beat_times (353 -> 408 beats, or shifted timestamps) must MISS.
+            for stale_beats in (beats_408, beats_353_shifted):
+                misses_before = cache.cache_misses
+                self.assertIsNone(
+                    cache.load_onsets(
+                        song_key="p/s",
+                        difficulty="challenge",
+                        meter=9,
+                        target_density=1.5,
+                        beat_mode="e2e",
+                        beat_times=stale_beats,
+                    )
+                )
+                self.assertIsNone(
+                    cache.load_hold_probs(
+                        song_key="p/s",
+                        difficulty="challenge",
+                        meter=9,
+                        target_density=1.5,
+                        beat_mode="e2e",
+                        beat_times=stale_beats,
+                    )
+                )
+                self.assertIsNone(
+                    cache.load_slot_probs(
+                        song_key="p/s",
+                        difficulty="challenge",
+                        meter=9,
+                        target_density=1.5,
+                        beat_mode="e2e",
+                        beat_times=stale_beats,
+                    )
+                )
+                self.assertEqual(cache.cache_misses, misses_before + 3)
+
+            # Saving 408-beat predictions keeps both 353 and 408 entries isolated.
+            onsets_408 = np.array([0.20, 0.60, 1.00], dtype=np.float64)
+            cache.save_onsets(
+                onsets_408,
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_408,
+            )
+            got_408 = cache.load_onsets(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_408,
+            )
+            got_353_after = cache.load_onsets(
+                song_key="p/s",
+                difficulty="challenge",
+                meter=9,
+                target_density=1.5,
+                beat_mode="e2e",
+                beat_times=beats_353,
+            )
+            assert got_408 is not None and got_353_after is not None
+            np.testing.assert_allclose(got_408, onsets_408)
+            np.testing.assert_allclose(got_353_after, onsets_353)
+
+            # Explicit beat_grid_digest also isolates entries.
+            self.assertIsNone(
+                cache.load_onsets(
+                    song_key="p/s",
+                    difficulty="challenge",
+                    meter=9,
+                    target_density=1.5,
+                    beat_mode="e2e",
+                    beat_grid_digest="custom_digest_v2",
                 )
             )

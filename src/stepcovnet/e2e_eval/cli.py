@@ -139,6 +139,7 @@ def _resolve_slot_probs_for_cli(
                             meter=chart.meter,
                             target_density=eff_td,
                             beat_mode=mode,
+                            beat_times=grid.beat_times,
                         )
                     )
                     cached_sp = cache.load_slot_probs(
@@ -147,6 +148,7 @@ def _resolve_slot_probs_for_cli(
                         meter=chart.meter,
                         target_density=eff_td,
                         beat_mode=mode,
+                        beat_times=grid.beat_times,
                     )
                     if cached_sp is not None and (
                         expected_times is None
@@ -199,6 +201,7 @@ def _resolve_slot_probs_for_cli(
                                 meter=chart.meter,
                                 target_density=eff_densities[chart_idx],
                                 beat_mode=mode,
+                                beat_times=grid.beat_times,
                             )
                         resolved[chart_idx] = sp_arr
                 song_slots[mode] = resolved

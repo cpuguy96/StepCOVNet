@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
 from unittest import mock
 
@@ -203,3 +204,126 @@ class StageHelpersTest(unittest.TestCase):
         self.assertFalse(stage_helpers.set_arrow_model_device(object(), "cpu"))
         beat_this_model.load_cached_bundle.cache_clear()
         stage_helpers.release_beat_this_cuda_cache()
+
+    def test_resolve_song_onsets_cache_misses_when_beat_grid_changes(self) -> None:
+        ora = beat_tracking.BeatGrid(
+            beat_times=np.linspace(0.0, 176.0, 353, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        grid_353 = beat_tracking.BeatGrid(
+            beat_times=np.linspace(0.0, 176.0, 353, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="beat_this",
+        )
+        grid_408 = beat_tracking.BeatGrid(
+            beat_times=np.linspace(0.0, 176.0, 408, dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=138.7,
+            tracker="beat_this",
+        )
+        chart = types.E2eChartGroundTruth(
+            song_key="pack/right_osiris",
+            normalized_id="right_osiris",
+            difficulty="challenge",
+            meter=10,
+            gt_times_sec=np.array([0.5], dtype=np.float64),
+            gt_arrow_codes=np.array([1], dtype=np.int64),
+            n_gt_beats=353,
+            target_density=1.0,
+            gt_beats=np.array([1.0], dtype=np.float64),
+        )
+        song = types.E2eSongGroup(
+            song_key="pack/right_osiris",
+            normalized_id="right_osiris",
+            audio_path="right_osiris.ogg",
+            oracle_grid=ora,
+            gt_bpm=120.0,
+            charts=(chart,),
+        )
+        calls: list[int] = []
+
+        def _fake_pack(*_args: object, **kwargs: object) -> tuple[dict, object]:
+            used_grid = kwargs["beat_grid"]
+            assert isinstance(used_grid, beat_tracking.BeatGrid)
+            n_beats = int(used_grid.beat_times.size)
+            calls.append(n_beats)
+            out_hp = kwargs.get("out_hold_probs")
+            if isinstance(out_hp, dict):
+                out_hp["challenge:10:0"] = np.array(
+                    [0.25 if n_beats == 353 else 0.75], dtype=np.float32
+                )
+            return (
+                {
+                    "challenge:10:0": np.array(
+                        [0.5 if n_beats == 353 else 0.4], dtype=np.float64
+                    )
+                },
+                used_grid,
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(
+                beat_tracking,
+                "onset_model_supports_hold_probs",
+                return_value=True,
+                autospec=True,
+            ),
+            mock.patch.object(
+                beat_tracking,
+                "predict_itgpt_pack_from_audio",
+                side_effect=_fake_pack,
+                autospec=True,
+            ),
+        ):
+            cache = stage1_cache.E2eStage1Cache(tmp, onset_fingerprint="fp1")
+            decoding = types.E2eDecodingConfig(selection_s1_hold_prior_alpha=1.0)
+
+            hp_first: list[np.ndarray | None] = []
+            onsets_first = stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=grid_353,
+                onset_model=object(),
+                decoding=decoding,
+                cache=cache,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_first,
+            )
+            self.assertEqual(calls, [353])
+            np.testing.assert_allclose(onsets_first[0], np.array([0.5]))
+
+            # Repeat with identical 353-beat grid -> cache hit (no new Stage-1 call).
+            hp_repeat: list[np.ndarray | None] = []
+            onsets_repeat = stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=grid_353,
+                onset_model=object(),
+                decoding=decoding,
+                cache=cache,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_repeat,
+            )
+            self.assertEqual(calls, [353])
+            np.testing.assert_allclose(onsets_repeat[0], np.array([0.5]))
+
+            # Switch to 408-beat grid -> cache miss (recomputes instead of stale 353).
+            hp_408: list[np.ndarray | None] = []
+            onsets_408 = stage_helpers.resolve_song_onsets_for_mode(
+                song,
+                mode=types.MODE_E2E,
+                grid=grid_408,
+                onset_model=object(),
+                decoding=decoding,
+                cache=cache,
+                device=torch.device("cpu"),
+                out_hold_probs=hp_408,
+            )
+            self.assertEqual(calls, [353, 408])
+            np.testing.assert_allclose(onsets_408[0], np.array([0.4]))
+            assert hp_408[0] is not None
+            np.testing.assert_allclose(hp_408[0], np.array([0.75], dtype=np.float32))
