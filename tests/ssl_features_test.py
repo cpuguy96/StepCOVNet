@@ -510,6 +510,22 @@ class OmarRqAndMuQBackbonesTest(unittest.TestCase):
             self.assertEqual(mock_mert.call_count, 1)
 
 
+@contextlib.contextmanager
+def _patch_sys_modules(overrides: dict[str, object]):
+    """Patch only the given ``sys.modules`` keys without evicting lazy C++ imports."""
+    sentinel = object()
+    previous = {k: sys.modules.get(k, sentinel) for k in overrides}
+    try:
+        sys.modules.update(overrides)  # type: ignore[arg-type]
+        yield
+    finally:
+        for k, prev in previous.items():
+            if prev is sentinel:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = prev  # type: ignore[assignment]
+
+
 class SslModelCacheBehaviorTest(unittest.TestCase):
     def setUp(self) -> None:
         ssl_features.clear_ssl_model_cache(intentional=True)
@@ -562,7 +578,7 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmpdir,
-            mock.patch.dict(sys.modules, {"muq": fake_muq, "omar_rq": fake_omar}),
+            _patch_sys_modules({"muq": fake_muq, "omar_rq": fake_omar}),
             mock.patch.object(
                 ssl_features,
                 "_require_ssl_deps",
@@ -640,7 +656,7 @@ class SslModelCacheBehaviorTest(unittest.TestCase):
             MuQ=types.SimpleNamespace(from_pretrained=mock.Mock(side_effect=_make_muq))
         )
         with (
-            mock.patch.dict(sys.modules, {"muq": fake_muq}),
+            _patch_sys_modules({"muq": fake_muq}),
             mock.patch.object(torch.cuda, "is_available", return_value=True),
             mock.patch.object(torch.cuda, "empty_cache") as mock_empty_cache,
         ):
