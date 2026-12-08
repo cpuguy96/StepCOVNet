@@ -234,6 +234,7 @@ scripts/*
 !scripts/train_itgpt_placement.py
 !scripts/eval_selection.py
 !scripts/eval_selection_ensemble.py
+!scripts/harvest_selection_run.py
 !scripts/cache_selection_teacher_logits.py
 !scripts/cache_stage1_teacher_probs.py
 !scripts/soup_itgpt_checkpoints.py
