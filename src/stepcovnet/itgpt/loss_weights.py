@@ -246,7 +246,7 @@ def subdivision_confusion_neg_weights(
 
     if micro_w > 1.0:
         y_pos_f = y_pos.to(dtype=torch.float32)
-        if y_pos_f.ndim >= 3:
+        if y_pos_f.ndim >= 2:
             lead_shape = y_pos_f.shape[:-2]
             n_beats = int(y_pos_f.shape[-2])
             y_stream = y_pos_f.reshape(*lead_shape, n_beats * constants.N_SLOTS)

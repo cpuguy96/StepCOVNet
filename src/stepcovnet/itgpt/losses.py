@@ -438,7 +438,7 @@ class ItgptPlacementLoss(nn.Module):
             or self.micro_neighbor_neg_weight > 1.0
         ):
             conf_neg_w = subdivision_confusion_neg_weights(
-                raw_targets_fp32,
+                raw_targets_fp32 * mask_fp32.unsqueeze(-1),
                 neg_weight=self.subdiv_confusion_neg_weight,
                 micro_neighbor_neg_weight=self.micro_neighbor_neg_weight,
             )

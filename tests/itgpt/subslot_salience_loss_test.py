@@ -210,6 +210,40 @@ def test_micro_neighbor_neg_weights_and_32nd_subdiv_dice() -> None:
             targets, micro_neighbor_neg_weight=0.9
         )
 
+    # Unbatched 2D (T, 48) input flattens uniformly across beats while 1D (48,) stays 1D.
+    w_2d = loss_weights.subdivision_confusion_neg_weights(
+        targets[0], neg_weight=1.0, micro_neighbor_neg_weight=2.25
+    )
+    assert torch.equal(w_2d, w_micro[0])
+    t_1d = torch.zeros((constants.N_SLOTS,), dtype=torch.float32)
+    t_1d[0] = 1.0
+    w_1d = loss_weights.subdivision_confusion_neg_weights(
+        t_1d, neg_weight=1.0, micro_neighbor_neg_weight=2.25
+    )
+    assert float(w_1d[1].item()) == pytest.approx(2.25)
+    assert float(w_1d[47].item()) == pytest.approx(1.0)
+
+    # Beat-mask leak regression: padded-beat targets must not leak across beat boundary
+    # into valid beat T-1 slots (46, 47) under micro_neighbor_neg_weight > 1.0.
+    torch.manual_seed(23)
+    leak_logits = torch.randn((1, 3, constants.N_SLOTS), dtype=torch.float32)
+    leak_mask = torch.tensor([[1.0, 1.0, 0.0]], dtype=torch.float32)
+    leak_t_dirty = torch.zeros((1, 3, constants.N_SLOTS), dtype=torch.float32)
+    leak_t_dirty[0, 0, 12] = 1.0
+    leak_t_dirty[0, 2, 0] = 1.0  # padded beat positive at slot 0
+    leak_t_clean = leak_t_dirty.clone()
+    leak_t_clean[0, 2, 0] = 0.0
+    crit_micro = losses.ItgptPlacementLoss(
+        micro_neighbor_neg_weight=2.0, normalize_by_valid_beats=True
+    )
+    loss_dirty = crit_micro(leak_logits, leak_t_dirty, leak_mask)
+    loss_clean = crit_micro(leak_logits, leak_t_clean, leak_mask)
+    loss_unpadded = crit_micro(
+        leak_logits[:, :2], leak_t_clean[:, :2], leak_mask[:, :2]
+    )
+    assert torch.equal(loss_dirty, loss_clean)
+    assert torch.equal(loss_dirty, loss_unpadded)
+
     # 32nd-note group inside compute_subdiv_grouped_dice_loss & ItgptPlacementLoss.
     probs = torch.full((1, 2, constants.N_SLOTS), 0.25, dtype=torch.float32)
     t32 = torch.zeros_like(probs)
