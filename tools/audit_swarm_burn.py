@@ -16,11 +16,15 @@ import argparse
 import collections
 import datetime
 import json
+import os
 import pathlib
 import re
 from typing import Any
 
-DEFAULT_BRAIN_ROOT = pathlib.Path("/home/cpuguy/.gemini/antigravity/brain")
+DEFAULT_BRAIN_ROOT = pathlib.Path(
+    os.environ.get("ANTIGRAVITY_BRAIN_ROOT")
+    or (pathlib.Path.home() / ".gemini" / "antigravity" / "brain")
+)
 
 
 def _parse_iso(ts: str | None) -> datetime.datetime | None:
