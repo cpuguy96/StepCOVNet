@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261207-12](journal/2026-12-07/JRN-20261207-12.md) | 2026-12-07 21:36:00 | mistake | Enforce read-only blind OOD holdout audit and ban scalar val decode micro-tuning in `e2e-generation.md` |
 | [JRN-20261207-11](journal/2026-12-07/JRN-20261207-11.md) | 2026-12-07 19:52:00 | mistake | Consolidate empirical ML findings into `EXPERIMENT_LOG.md` and prefer code/consolidation over parallel docs/prose |
 | [JRN-20261207-10](journal/2026-12-07/JRN-20261207-10.md) | 2026-12-07 19:09:40 | fix | Bound `perf-watch` `colab exec` probes with OS `timeout --kill-after=5 25` and `-c` |
 | [JRN-20261207-09](journal/2026-12-07/JRN-20261207-09.md) | 2026-12-07 18:57:30 | mistake | Promote loop-audit and pre-ship invariant check into always-on `continuous-rsi.md` |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261206-18](journal/2026-12-06/JRN-20261206-18.md) | 2026-12-06 22:15:38 | mistake | Mandate pre-GREEN cold-start contradiction and adjacent-role audit in `agent-maintenance` |
 | [JRN-20261206-17](journal/2026-12-06/JRN-20261206-17.md) | 2026-12-06 22:05:27 | mistake | Codify Turn-1 vs. On-Demand swarm startup schedule including immediate perf agents |
 | [JRN-20261206-16](journal/2026-12-06/JRN-20261206-16.md) | 2026-12-06 21:47:24 | convention | Enforce proactive `perf-watch` and `coder-perf` performance agents in swarm setup and tiering |
-| [JRN-20261206-15](journal/2026-12-06/JRN-20261206-15.md) | 2026-12-06 21:41:06 | convention | Pin Orchestrator coordinator to top model and assign role-based Hydrogen worker effort tiers |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

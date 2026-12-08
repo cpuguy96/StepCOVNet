@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **123** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **124** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-15](2026-12-06/JRN-20261206-15.md) | 2026-12-06 21:41:06 | convention | Pin Orchestrator coordinator to top model and assign role-based Hydrogen worker effort tiers |
 | [JRN-20261206-14](2026-12-06/JRN-20261206-14.md) | 2026-12-06 15:43:50 | mistake | Parallelize directory and multi-file targeted pytest runs via xdist |
 | [JRN-20261206-13](2026-12-06/JRN-20261206-13.md) | 2026-12-06 15:12:53 | mistake | Enforce pre-launch sibling audit, early wake-up, CUDA warm-path watchdog, and B=32 sweep batching |
 | [JRN-20261206-12](2026-12-06/JRN-20261206-12.md) | 2026-12-06 12:42:40 | convention | Enforce corpus-wide data-integrity, skip-audit, and ETL roundtrip invariants |
