@@ -590,3 +590,57 @@ def test_shared_inputs_cache_reuses_packed_prefix_tensors_with_exact_parity() ->
     for ra, ga, rb, gb in zip(ref_a, got_a, ref_b, got_b, strict=True):
         np.testing.assert_array_equal(ga, ra)
         np.testing.assert_array_equal(gb, rb)
+
+
+def test_shared_inputs_cache_prevents_id_aba_collision_across_ephemeral_arrays() -> (
+    None
+):
+    import gc
+
+    torch.manual_seed(23)
+    rng = np.random.default_rng(29)
+    n_beats = 48
+    mdl = axial2d.Stage1Axial2DNet(
+        d_model=16,
+        n_heads=4,
+        n_layers=1,
+        d_skip=8,
+        n_frames_per_beat=24,
+        feature_dim=16,
+        hold_event_head=True,
+        dropout_rate=0.0,
+        drop_path_rate=0.0,
+    ).eval()
+
+    audio_1 = rng.standard_normal((n_beats, 24, 16)).astype(np.float16)
+    charts_1 = [
+        _mert_chart(audio_1, meter=2, difficulty="beginner"),
+        _mert_chart(audio_1, meter=11, difficulty="challenge"),
+    ]
+    shared_cache: dict = {}
+    out_1, _, _ = predict.predict_charts_slots_and_holds(
+        mdl, charts_1, max_beats=64, batch_size=2, shared_inputs_cache=shared_cache
+    )
+    # Drop caller refs to ephemeral member-1 arrays and force GC.
+    del audio_1, charts_1
+    gc.collect()
+
+    # Allocate a brand-new array with identical shape/dtype and run again;
+    # strong refs in shared_cache must prevent id() reuse / stale cache hits.
+    audio_2 = rng.standard_normal((n_beats, 24, 16)).astype(np.float16) + np.float16(
+        2.5
+    )
+    charts_2 = [
+        _mert_chart(audio_2, meter=2, difficulty="beginner"),
+        _mert_chart(audio_2, meter=11, difficulty="challenge"),
+    ]
+    ref_2, _, _ = predict.predict_charts_slots_and_holds(
+        mdl, charts_2, max_beats=64, batch_size=2
+    )
+    got_2, _, _ = predict.predict_charts_slots_and_holds(
+        mdl, charts_2, max_beats=64, batch_size=2, shared_inputs_cache=shared_cache
+    )
+    assert len(shared_cache) == 2
+    for r2, g2, g1 in zip(ref_2, got_2, out_1, strict=True):
+        np.testing.assert_array_equal(g2, r2)
+        assert not np.allclose(g2, g1, atol=1e-4)

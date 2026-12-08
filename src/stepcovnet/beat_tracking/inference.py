@@ -470,7 +470,11 @@ def _predict_member_presets(
     beat_hmm_params: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
     use_pack_batch_for_module: bool,
     shared_inputs_cache: (
-        dict[tuple[Any, ...], tuple[dict[str, torch.Tensor], torch.Tensor]] | None
+        dict[
+            tuple[Any, ...],
+            tuple[dict[str, torch.Tensor], torch.Tensor, tuple[Any, ...]],
+        ]
+        | None
     ) = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:
     """Run Stage-1 onset/hold/subslot prediction for one model across presets & TTA."""
@@ -1668,9 +1672,13 @@ def predict_itgpt_pack_from_audio(
         (preset.name, int(preset.meter), streams[p_idx], dummy_slots_list[p_idx])
         for p_idx, preset in enumerate(difficulties)
     ]
-    shared_inputs_cache: dict[
-        tuple[Any, ...], tuple[dict[str, torch.Tensor], torch.Tensor]
-    ] = {}
+    shared_inputs_cache: (
+        dict[
+            tuple[Any, ...],
+            tuple[dict[str, torch.Tensor], torch.Tensor, tuple[Any, ...]],
+        ]
+        | None
+    ) = {} if (not s1_shift_tta and not s1_bar_phase_tta) else None
 
     def _predict_member_pack(
         member_model: Any,
@@ -1769,6 +1777,8 @@ def predict_itgpt_pack_from_audio(
             raise ValueError(
                 "OnsetEnsembleModelWrapper must have at least one positive weight"
             )
+        if shared_inputs_cache is not None:
+            shared_inputs_cache.clear()
         probs_per_preset = [acc.astype(np.float32) for acc in probs_acc_list]
         if hs_acc_list is not None and hs_weight_sum > 0.0:
             hs_per_preset = [

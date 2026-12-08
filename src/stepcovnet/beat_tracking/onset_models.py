@@ -875,8 +875,17 @@ def prepare_beat_ssl_for_onset_model(
     for sfx, sec_sfx, nf in pair_order:
         preserve = pair_preserve[(sfx, sec_sfx, nf)]
         if sec_sfx:
-            prim_raw = _prep_raw_ssl(sfx, reduce_layers=not preserve)
-            sec_raw = _prep_raw_ssl(sec_sfx, reduce_layers=True)
+            raw_prim = _load_raw_ssl(sfx)
+            raw_sec = _load_raw_ssl(sec_sfx)
+            same_3d_layers = (
+                raw_prim.ndim == 3
+                and raw_sec.ndim == 3
+                and raw_prim.shape[1] == raw_sec.shape[1]
+            )
+            prim_raw = _prep_raw_ssl(
+                sfx, reduce_layers=(not preserve and not same_3d_layers)
+            )
+            sec_raw = _prep_raw_ssl(sec_sfx, reduce_layers=(not same_3d_layers))
             prim_beats = ddcl_features.beats_to_mert_tensor(
                 prim_raw, grid.beat_times_with_end, n_frames=nf
             )

@@ -477,7 +477,10 @@ def _score_shared_prefix_charts(
     sc_blend: float,
     suffix_chunk_bs: int,
     shared_inputs_cache: (
-        dict[tuple[typing.Any, ...], tuple[dict[str, torch.Tensor], torch.Tensor]]
+        dict[
+            tuple[typing.Any, ...],
+            tuple[dict[str, torch.Tensor], torch.Tensor, tuple[typing.Any, ...]],
+        ]
         | None
     ) = None,
 ) -> typing.Iterator[
@@ -504,6 +507,7 @@ def _score_shared_prefix_charts(
             int(padded_len),
             id(c0.beat_audio),
             c0.beat_audio.shape,
+            str(c0.beat_audio.dtype),
             id(tr) if tr is not None else None,
             id(ba) if ba is not None else None,
             str(target_device),
@@ -515,7 +519,7 @@ def _score_shared_prefix_charts(
         else None
     )
     if cached_entry is not None:
-        tensor_inputs_1, mask_1 = cached_entry
+        tensor_inputs_1, mask_1, _pinned_refs = cached_entry
     else:
         inputs_1, _, mask_1 = datasets.pack_charts_tensors(
             [c0],
@@ -526,7 +530,15 @@ def _score_shared_prefix_charts(
         tensor_inputs_1 = prepare_eval_tensor_inputs(inputs_1, target_device, amp_dtype)
         del inputs_1
         if shared_inputs_cache is not None and cache_key is not None:
-            shared_inputs_cache[cache_key] = (tensor_inputs_1, mask_1)
+            tr = getattr(c0, "transient_features", None)
+            ba = c0.beat_activations
+            # Keep strong references to source NumPy buffers while cached so
+            # ephemeral TTA arrays cannot be freed and suffer an id() ABA collision.
+            shared_inputs_cache[cache_key] = (
+                tensor_inputs_1,
+                mask_1,
+                (c0.beat_audio, tr, ba),
+            )
     with runtime.autocast_context(target_device, amp_dtype):
         prefix = typing.cast(typing.Any, model).encode_audio_prefix(tensor_inputs_1)
     if cached_entry is None and shared_inputs_cache is None:
@@ -792,7 +804,10 @@ def predict_charts_slots_and_holds(
     self_cond_blend: float = 1.0,
     out_aux: dict[str, list[np.ndarray]] | None = None,
     shared_inputs_cache: (
-        dict[tuple[typing.Any, ...], tuple[dict[str, torch.Tensor], torch.Tensor]]
+        dict[
+            tuple[typing.Any, ...],
+            tuple[dict[str, torch.Tensor], torch.Tensor, tuple[typing.Any, ...]],
+        ]
         | None
     ) = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray] | None, list[np.ndarray] | None]:

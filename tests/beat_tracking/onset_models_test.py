@@ -524,6 +524,63 @@ class OnsetModelsTest(unittest.TestCase):
         self.assertEqual(p16.dtype, np.float16)
         np.testing.assert_array_equal(p16, p32.astype(np.float16))
 
+    def test_prepare_beat_ssl_for_onset_model_3d_plus_3d_same_layers_parity(
+        self,
+    ) -> None:
+        grid = beat_grid.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+            downbeat_times=np.array([0.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        rng = np.random.default_rng(88)
+        prim_4d = rng.standard_normal((250, 4, 8)).astype(np.float32)
+        sec_4d = rng.standard_normal((250, 4, 6)).astype(np.float32)
+
+        class _Member:
+            def __init__(self, preserve: bool) -> None:
+                self.n_frames_per_beat = 24
+                self.mert_cache_suffix = ".prim_4d.npy"
+                self.secondary_mert_cache_suffix = ".sec_4d.npy"
+                self.preserve_primary_layers = preserve
+
+        for preserve in (False, True):
+            ens = onset_models.OnsetEnsembleModelWrapper(
+                models=(_Member(preserve),), weights=(1.0,)
+            )
+            with mock.patch.object(
+                beat_tracking,
+                "_load_or_extract_mert_for_audio",
+                side_effect=lambda _ap, **kw: (
+                    prim_4d if kw["mert_cache_suffix"] == ".prim_4d.npy" else sec_4d
+                ),
+            ):
+                fused, _, _ = onset_models.prepare_beat_ssl_for_onset_model(
+                    "dummy.ogg",
+                    grid,
+                    ens,
+                    mert_layers=(2, 6, 10, 16),
+                    mert_cache_suffix=".prim_4d.npy",
+                    device="cpu",
+                    use_mert_cache=True,
+                    out_dtype=np.float16,
+                )
+            ref_prim = ddcl_features.beats_to_mert_tensor(
+                prim_4d, grid.beat_times_with_end, n_frames=24
+            )
+            ref_sec = ddcl_features.beats_to_mert_tensor(
+                sec_4d, grid.beat_times_with_end, n_frames=24
+            )
+            ref_fused = ddcl_features.fuse_beat_ssl_tensors(
+                ref_prim,
+                ref_sec,
+                dtype=np.float16,
+                preserve_primary_layers=preserve,
+            )
+            self.assertEqual(fused.shape, ref_fused.shape)
+            self.assertEqual(fused.ndim, 4)
+            np.testing.assert_array_equal(fused, ref_fused)
+
 
 if __name__ == "__main__":
     unittest.main()
