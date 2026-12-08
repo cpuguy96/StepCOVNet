@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections.abc
+import pathlib
 from typing import Any
 
 import numpy as np
@@ -461,8 +462,66 @@ def build_perf_profile(
     }
 
 
+def build_e2e_report(
+    *,
+    run_name: str,
+    started_utc: str,
+    song_groups: collections.abc.Sequence[types.E2eSongGroup],
+    n_total_charts: int,
+    modes: collections.abc.Sequence[str],
+    seed_list: tuple[int, ...],
+    mode_summaries: dict[str, dict[str, Any]],
+    silence_grounding: dict[str, Any],
+    total_eval_s: float,
+    timings: dict[str, float],
+    cache_hits: int,
+    cache_misses: int,
+    watchdog_summary: dict[str, Any],
+    decoding_dict: dict[str, Any],
+    cache_dir: str | pathlib.Path | None,
+    metadata: dict[str, Any],
+) -> dict[str, Any]:
+    """Assemble a schema-versioned ``e2e_eval_v1`` report dictionary."""
+    perf_profile = build_perf_profile(
+        total_eval_s=total_eval_s,
+        audio_load_s=timings["audio_load_s"],
+        beat_track_s=timings["beat_track_s"],
+        stage1_s=timings["stage1_s"],
+        stage2_s=timings["stage2_s"],
+        scoring_s=timings["scoring_s"],
+        cache_hits=cache_hits,
+        cache_misses=cache_misses,
+        n_songs=len(song_groups),
+        n_charts=n_total_charts,
+        n_stage1_passes=max(1, sum(1 for m in modes if m != types.MODE_ORACLE_ONSETS)),
+        n_stage2_passes=max(1, len(modes) * len(seed_list)),
+        live_watchdog=watchdog_summary,
+    )
+    perf_profile["live_watchdog"] = watchdog_summary
+    return {
+        "schema_version": types.SCHEMA_VERSION,
+        "run_name": run_name,
+        "started_utc": started_utc,
+        "n_songs": len(song_groups),
+        "n_charts": n_total_charts,
+        "modes": mode_summaries,
+        "attribution": compute_stage_attribution(mode_summaries),
+        "silence_grounding": silence_grounding,
+        "perf_profile": perf_profile,
+        "decoding": decoding_dict,
+        "cache_stats": {
+            "enabled": cache_dir is not None,
+            "cache_dir": str(cache_dir) if cache_dir is not None else "",
+            "hits": int(cache_hits),
+            "misses": int(cache_misses),
+        },
+        "metadata": metadata,
+    }
+
+
 __all__ = [
     "BOTTLENECK_ACTIONS",
+    "build_e2e_report",
     "build_perf_profile",
     "check_stage1_silence_fp",
     "compute_sm_quantization_stats",

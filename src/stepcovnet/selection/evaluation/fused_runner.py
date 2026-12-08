@@ -12,7 +12,7 @@ import torch
 from torch import nn
 
 from stepcovnet import runtime
-from stepcovnet.selection import config, constants, models
+from stepcovnet.selection import config, constants
 from stepcovnet.selection import meta_stacker as meta_stacker_mod
 from stepcovnet.selection.evaluation import (
     eval_common,
@@ -22,6 +22,7 @@ from stepcovnet.selection.evaluation import (
 
 prefill_member_gpu_inputs = member_prefill.prefill_member_gpu_inputs
 trim_cuda_prefill_pool_if_high = member_prefill.trim_cuda_prefill_pool_if_high
+init_member_cache_padded = member_prefill.init_member_cache_padded
 
 
 class FusedEnsembleStepRunner:
@@ -47,6 +48,7 @@ class FusedEnsembleStepRunner:
         act_dtype: torch.dtype,
         use_compile: bool = False,
         compile_member_mask: Sequence[bool] | None = None,
+        num_streams: int | None = None,
     ) -> None:
         self.models_list = list(models_list)
         self.member_caches = list(member_caches)
@@ -308,28 +310,58 @@ class FusedEnsembleStepRunner:
             self._tail_fn = tail_fn
             self._fuse_tail_in_graph = True
 
+            if device.type != "cuda" or m_cnt < 2:
+                n_streams = 1
+            elif num_streams is not None:
+                n_streams = max(1, min(int(num_streams), m_cnt))
+            else:
+                snap = eval_common.resolve_facade_hook(
+                    "_cuda_vram_snapshot", static_runners.cuda_vram_snapshot
+                )(device)
+                max_auto = 2 if (snap is not None and snap[2] < 1.5) else 4
+                n_streams = min(max_auto, m_cnt)
+
             side = torch.cuda.Stream(device=device)
+            extra_streams = [
+                torch.cuda.Stream(device=device) for _ in range(max(0, n_streams - 1))
+            ]
+            streams = [side, *extra_streams]
+            fork_ev = torch.cuda.Event(enable_timing=False) if extra_streams else None
+            join_evs = [torch.cuda.Event(enable_timing=False) for _ in extra_streams]
+            stream_members: list[list[int]] = [[] for _ in streams]
+            for mi_g in range(m_cnt):
+                stream_members[mi_g % len(streams)].append(mi_g)
+            self._num_streams = len(streams)
+
+            def _run_members_and_tail() -> None:
+                if fork_ev is not None:
+                    fork_ev.record(side)
+                    for ws in extra_streams:
+                        ws.wait_event(fork_ev)
+                for s_idx, s_obj in enumerate(streams):
+                    with torch.cuda.stream(s_obj):
+                        for mi_g in stream_members[s_idx]:
+                            step_l = compiled_member_fns[mi_g]()
+                            self.logits_stack[:, mi_g, :].copy_(
+                                step_l
+                                if step_l.dtype == torch.float32
+                                else step_l.float()
+                            )
+                for j_idx, ws in enumerate(extra_streams):
+                    join_evs[j_idx].record(ws)
+                    side.wait_event(join_evs[j_idx])
+                if self._fuse_tail_in_graph:
+                    self.ens_logits_out.copy_(tail_fn())
+
             side.wait_stream(torch.cuda.current_stream(device))
             with torch.cuda.stream(side):
                 for _ in range(4):
                     self.step_idx_t.fill_(0)
-                    for mi_g, cfn in enumerate(compiled_member_fns):
-                        step_l = cfn()
-                        self.logits_stack[:, mi_g, :].copy_(
-                            step_l if step_l.dtype == torch.float32 else step_l.float()
-                        )
-                    if self._fuse_tail_in_graph:
-                        self.ens_logits_out.copy_(tail_fn())
+                    _run_members_and_tail()
             torch.cuda.current_stream(device).wait_stream(side)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=side):
-                for mi_g, cfn in enumerate(compiled_member_fns):
-                    step_l = cfn()
-                    self.logits_stack[:, mi_g, :].copy_(
-                        step_l if step_l.dtype == torch.float32 else step_l.float()
-                    )
-                if self._fuse_tail_in_graph:
-                    self.ens_logits_out.copy_(tail_fn())
+                _run_members_and_tail()
             side.synchronize()
             torch.cuda.current_stream(device).wait_stream(side)
             torch.cuda.current_stream(device).synchronize()
@@ -464,104 +496,6 @@ def guard_cuda_vram_headroom(
             flush=True,
         )
     return True
-
-
-def init_member_cache_padded(
-    model: nn.Module,
-    ds: config.SelectionDatasetConfig,
-    mc: config.SelectionModelConfig,
-    *,
-    batch_size: int,
-    bucket_len: int,
-    valid_pad_t: torch.Tensor,
-    aux_pad_t: torch.Tensor,
-    pre_audio_ctx: torch.Tensor | None,
-    pre_biaudio_ctx: torch.Tensor | None,
-    ddc_pre_step_mert: torch.Tensor | None,
-    ddcl_pre_audio_feats: dict[str, torch.Tensor] | None,
-    device: torch.device,
-    amp_dtype: torch.dtype | None,
-    act_dtype: torch.dtype,
-    static_cache: bool,
-) -> dict[str, Any]:
-    """Initialize member free-run cache padded to ``bucket_len``."""
-    cache_model: Any = model
-    with runtime.autocast_context(device, amp_dtype):
-        if mc.model_type in constants.DDCL_MODEL_TYPES:
-            paf_pad = (
-                {
-                    pk: cast(
-                        torch.Tensor, static_runners.pad_time_tensor(pv, bucket_len)
-                    ).to(act_dtype)
-                    for pk, pv in ddcl_pre_audio_feats.items()
-                }
-                if ddcl_pre_audio_feats is not None
-                else None
-            )
-            bi_pad = static_runners.pad_time_tensor(pre_biaudio_ctx, bucket_len)
-            if bi_pad is not None:
-                bi_pad = bi_pad.to(act_dtype)
-            kw_ddcl: dict[str, Any] = {
-                "precomputed_audio_feats": paf_pad,
-                "biaudio_ctx": bi_pad,
-                "max_cache_len": int(ds.context_len),
-                "device": device,
-                "dtype": act_dtype,
-            }
-            if static_cache:
-                kw_ddcl["static_cache"] = True
-                kw_ddcl["max_steps"] = bucket_len
-            return cache_model.init_freerun_cache(batch_size, **kw_ddcl)
-
-        if mc.model_type == constants.MODEL_TYPE_DDC:
-            sme_pad = static_runners.pad_time_tensor(ddc_pre_step_mert, bucket_len)
-            if sme_pad is not None:
-                sme_pad = sme_pad.to(act_dtype)
-            bi_pad = static_runners.pad_time_tensor(pre_biaudio_ctx, bucket_len)
-            if bi_pad is not None:
-                bi_pad = bi_pad.to(act_dtype)
-            kw_ddc: dict[str, Any] = {
-                "step_mert_emb": sme_pad,
-                "biaudio_ctx": bi_pad,
-                "device": device,
-                "dtype": act_dtype,
-            }
-            if static_cache:
-                kw_ddc["static_cache"] = True
-                kw_ddc["max_steps"] = bucket_len
-            return cache_model.init_freerun_cache(batch_size, **kw_ddc)
-
-        actx_pad = static_runners.pad_time_tensor(pre_audio_ctx, bucket_len)
-        bi_pad = static_runners.pad_time_tensor(pre_biaudio_ctx, bucket_len)
-        if isinstance(model, models.ItgptSelectionModel):
-            kw_it: dict[str, Any] = {
-                "audio_ctx": actx_pad,
-                "audio_valid_mask": valid_pad_t,
-                "biaudio_ctx": bi_pad,
-                "max_cache_len": int(ds.context_len),
-                "device": device,
-                "dtype": act_dtype,
-            }
-            if static_cache:
-                kw_it["static_cache"] = True
-                kw_it["max_steps"] = bucket_len
-            return model.init_freerun_cache(batch_size, **kw_it)
-
-        aux_padded = cast(
-            torch.Tensor, static_runners.pad_time_tensor(aux_pad_t, bucket_len)
-        )
-        kw_k4: dict[str, Any] = {
-            "audio_ctx": actx_pad,
-            "biaudio_ctx": bi_pad,
-            "valid_mask": valid_pad_t,
-            "audio_valid_mask": valid_pad_t,
-            "max_cache_len": int(ds.context_len),
-            "dtype": act_dtype,
-        }
-        if static_cache:
-            kw_k4["static_cache"] = True
-            kw_k4["max_steps"] = bucket_len
-        return cache_model.init_freerun_cache(aux_padded, **kw_k4)
 
 
 def max_identical_run(codes: np.ndarray) -> int:

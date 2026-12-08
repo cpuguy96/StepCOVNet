@@ -61,6 +61,9 @@ class EnsembleBatchPrep:
     n_steps_denom: np.ndarray
     n_steps_gt1: np.ndarray
     cpu_tail_np: np.ndarray
+    bar_phase_pad: np.ndarray
+    generated_codes_pad: np.ndarray
+    consec_du_pad: np.ndarray
     weight_int8: bool = False
 
 
@@ -78,7 +81,7 @@ def resolve_warm_bucket_dims(
     batch_bucket = (
         16 if b_raw <= 16 else (32 if b_raw <= 32 else ((b_raw + 15) // 16) * 16)
     )
-    bucket_len = 1024 if max_n <= 1024 else max(2048, ((max_n + 511) // 512) * 512)
+    bucket_len = 1024 if max_n <= 1024 else ((max_n + 511) // 512) * 512
     if not (compile_step and device.type == "cuda"):
         return batch_bucket, bucket_len
 
@@ -321,6 +324,9 @@ def prepare_ensemble_batch(
     ) = build_step_metadata_arrays(
         ref_charts, real_b_cnt=real_b_cnt, b_cnt=b_cnt, max_n=max_n
     )
+    bar_phase_pad = np.mod(beats_pad[:real_b_cnt], 4.0)
+    generated_codes_pad = np.full((real_b_cnt, max_n), -1, dtype=np.int64)
+    consec_du_pad = np.zeros((real_b_cnt, max_n + 1), dtype=np.int64)
     return EnsembleBatchPrep(
         chart_variants_per_chart=chart_variants_per_chart,
         resolved_seeds=resolved_seeds,
@@ -359,6 +365,9 @@ def prepare_ensemble_batch(
         n_steps_denom=n_steps_denom,
         n_steps_gt1=n_steps_gt1,
         cpu_tail_np=cpu_tail_np,
+        bar_phase_pad=bar_phase_pad,
+        generated_codes_pad=generated_codes_pad,
+        consec_du_pad=consec_du_pad,
         weight_int8=bool(weight_int8),
     )
 

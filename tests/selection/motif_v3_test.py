@@ -4,7 +4,13 @@ import unittest
 
 import numpy as np
 
-from stepcovnet.selection import hold_state, motif, motif_index, motif_v3
+from stepcovnet.selection import (
+    hold_state,
+    motif,
+    motif_index,
+    motif_v3,
+    motif_v3_batch,
+)
 
 
 class SelectionMotifV3Test(unittest.TestCase):
@@ -95,6 +101,103 @@ class SelectionMotifV3Test(unittest.TestCase):
         self.assertEqual(empty_cf.shape[0], 0)
         self.assertEqual(empty_ct.shape[0], 0)
         self.assertEqual(empty_cv.shape[0], 0)
+
+    def test_batched_step_motif_v3_bit_exact_parity(self) -> None:
+        rng = np.random.default_rng(2026)
+        b_cnt, max_n, k_cap = 6, 24, 8
+        lengths = [24, 18, 12, 24, 9, 15]
+        codes_mat = rng.integers(0, 256, size=(b_cnt, max_n), dtype=np.int64)
+        beats_mat = np.broadcast_to(
+            np.arange(max_n, dtype=np.float64)[np.newaxis, :] * 0.25, (b_cnt, max_n)
+        ).copy()
+        bar_phase_pad = np.mod(beats_mat, 4.0)
+        cdu_mat = np.zeros((b_cnt, max_n + 1), dtype=np.int64)
+        idxs: list[motif_index.CausalMotifIndex | None] = []
+        for b in range(b_cnt):
+            cur = 0
+            for t in range(max_n):
+                cdu_mat[b, t] = cur
+                cur = motif_v3.update_consec_du(cur, int(codes_mat[b, t]))
+            cdu_mat[b, max_n] = cur
+            if b == 4:
+                idxs.append(None)
+                continue
+            ns = lengths[b]
+            c_idx = np.full((ns, k_cap), -1, dtype=np.int64)
+            for t in range(1, ns):
+                c_idx[t] = rng.integers(-1, t, size=k_cap)
+            c_sim = rng.uniform(0.3, 1.0, size=(ns, k_cap)).astype(np.float32)
+            c_lag = rng.uniform(0.0, 48.0, size=(ns, k_cap)).astype(np.float32)
+            idxs.append(
+                motif_index.CausalMotifIndex(
+                    match_idx=c_idx[:, 0],
+                    match_sim=c_sim[:, 0],
+                    match_beat_lag=c_lag[:, 0],
+                    cand_idx=c_idx,
+                    cand_sim=c_sim,
+                    cand_beat_lag=c_lag,
+                )
+            )
+
+        for prev_cont in (False, True):
+            for rhythm_ctx in (False, True):
+                tables = motif_v3_batch.build_v3_group_batch_tables(
+                    idxs,
+                    real_b_cnt=b_cnt,
+                    max_n=max_n,
+                    min_sim=0.45,
+                    include_prev_cont=prev_cont,
+                )
+                assert tables is not None
+                cand_dim = (
+                    motif_v3.MOTIF_V3_CAND_PLUS_DIM
+                    if rhythm_ctx
+                    else motif_v3.MOTIF_V3_CAND_DIM
+                )
+                cf_bat = np.zeros((b_cnt, tables.total_k, cand_dim), dtype=np.float32)
+                ct_bat = np.zeros((b_cnt, tables.total_k, 4), dtype=np.int64)
+                cv_bat = np.zeros((b_cnt, tables.total_k), dtype=bool)
+                cf_ref = np.zeros_like(cf_bat)
+                ct_ref = np.zeros_like(ct_bat)
+                cv_ref = np.zeros_like(cv_bat)
+                for t in range(max_n):
+                    active = np.array(
+                        [t < lengths[b] for b in range(b_cnt)], dtype=bool
+                    )
+                    motif_v3_batch.fill_v3_candidates_step_batch(
+                        tables,
+                        t,
+                        active_mask=active,
+                        codes_mat=codes_mat,
+                        bar_phase_pad=bar_phase_pad,
+                        consec_du_mat=cdu_mat,
+                        include_prev_cont=prev_cont,
+                        include_rhythm_context=rhythm_ctx,
+                        out_feats=cf_bat,
+                        out_targets=ct_bat,
+                        out_valid=cv_bat,
+                    )
+                    cf_ref.fill(0.0)
+                    ct_ref.fill(0)
+                    cv_ref.fill(False)
+                    for b in range(b_cnt):
+                        if active[b] and idxs[b] is not None:
+                            motif_v3.motif_v3_candidates_for_step(
+                                t,
+                                codes_mat[b, :t],
+                                idxs[b],
+                                min_sim=0.45,
+                                include_prev_cont=prev_cont,
+                                include_rhythm_context=rhythm_ctx,
+                                beats=beats_mat[b],
+                                consec_du=cdu_mat[b, : t + 1],
+                                out_feats=cf_ref[b],
+                                out_targets=ct_ref[b],
+                                out_valid=cv_ref[b],
+                            )
+                    np.testing.assert_array_equal(cv_bat, cv_ref)
+                    np.testing.assert_array_equal(ct_bat, ct_ref)
+                    np.testing.assert_array_equal(cf_bat, cf_ref)
 
 
 if __name__ == "__main__":

@@ -156,3 +156,40 @@ def test_resolve_warm_bucket_dims_reuses_b32_for_tail_without_inductor() -> None
         assert (w_b, w_len) == (32, 1024)
     finally:
         static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(fake_key, None)
+
+
+def test_resolve_warm_bucket_dims_uses_512_step_intermediate_buckets() -> None:
+    """Sequences in 1025..1536 map to 1536 rather than jumping to 2048."""
+    exp = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=6,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_DDC,
+            lstm_units=8,
+            lstm_layers=1,
+        ),
+        run=config.SelectionRunConfig(),
+    )
+    m1 = models.build_selection_model(exp).eval()
+    loaded = [(m1, exp)]
+    dev = torch.device("cpu")
+    for max_n, expected_len in (
+        (1024, 1024),
+        (1025, 1536),
+        (1535, 1536),
+        (1536, 1536),
+        (1537, 2048),
+        (2049, 2560),
+    ):
+        _, w_len = ensemble_prepare.resolve_warm_bucket_dims(
+            loaded,
+            b_raw=10,
+            max_n=max_n,
+            compile_step=True,
+            compile_step_inductor=False,
+            device=dev,
+        )
+        assert w_len == expected_len

@@ -473,27 +473,56 @@ def evict_stale_static_runners(
     return evicted
 
 
+def _has_vram_headroom(
+    device: torch.device,
+    *,
+    min_free_gb: float = 1.5,
+    max_reserved_frac: float = 0.85,
+) -> bool:
+    """Return True when CUDA has free VRAM headroom (or on CPU)."""
+    snap = cuda_vram_snapshot(device)
+    if snap is None:
+        return True
+    _alloc_gb, reserved_gb, free_gb, total_gb = snap
+    over_reserved = total_gb > 0.0 and (reserved_gb / total_gb) > max_reserved_frac
+    return free_gb >= min_free_gb and not over_reserved
+
+
 def evict_stale_fused_runners(
     active_key: tuple[Any, ...] | None,
     loaded_models: Sequence[tuple[nn.Module, config.SelectionExperimentConfig]],
     *,
     device: torch.device,
+    max_cached: int = 2,
+    min_free_gb: float = 1.5,
+    max_reserved_frac: float = 0.85,
 ) -> int:
-    """Keep LRU-1 fused ensemble graph runner and clear any per-member runners."""
+    """Keep up to ``max_cached`` LRU fused graph runners when VRAM allows."""
+    has_headroom = _has_vram_headroom(
+        device, min_free_gb=min_free_gb, max_reserved_frac=max_reserved_frac
+    )
+    keep_other = (
+        0 if (active_key is None or not has_headroom) else max(0, int(max_cached) - 1)
+    )
+    other_keys = [
+        k
+        for k in list(FUSED_ENSEMBLE_RUNNER_CACHE.keys())
+        if active_key is None or k != active_key
+    ]
+    evict_count = max(0, len(other_keys) - keep_other)
     evicted = 0
     evicted_compiled = False
-    for k in list(FUSED_ENSEMBLE_RUNNER_CACHE.keys()):
-        if active_key is None or k != active_key:
-            runner = FUSED_ENSEMBLE_RUNNER_CACHE.pop(k, None)
-            if runner is not None and bool(getattr(runner, "use_compile", False)):
-                evicted_compiled = True
-            evicted += 1
+    for k in other_keys[:evict_count]:
+        runner = FUSED_ENSEMBLE_RUNNER_CACHE.pop(k, None)
+        if runner is not None and bool(getattr(runner, "use_compile", False)):
+            evicted_compiled = True
+        evicted += 1
     evicted += evict_stale_static_runners(
         loaded_models, b_cnt=-1, bucket_len=-1, device=device
     )
     if evicted > 0:
         STATIC_STEP_RUNNER_STATS["evictions"] += evicted
-        if evicted_compiled:
+        if evicted_compiled and not has_headroom:
             with contextlib.suppress(Exception):
                 torch.compiler.reset()
         gc.collect()

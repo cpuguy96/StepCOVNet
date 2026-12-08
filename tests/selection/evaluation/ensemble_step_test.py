@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from unittest import mock
+
 import numpy as np
 import torch
 
 from stepcovnet.selection import config, constants, datasets, hold_state, models
 from stepcovnet.selection.evaluation import (
+    ensemble_generate,
     ensemble_prepare,
     ensemble_runners,
     ensemble_step,
@@ -216,3 +219,90 @@ def test_step_aux_run_and_advance_state() -> None:
         ],
     )
     assert len(gen_ovr[0]) == 1
+
+
+def test_batched_ensemble_generate_motif_v3_matches_single_chart_parity() -> None:
+    """Batched ``motif_v3_batch`` path matches single-chart scalar path bit-for-bit."""
+    exp = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=8,
+            use_motif_input=True,
+            motif_version=3,
+            motif_top_k=4,
+            motif_min_lag_beats=0.5,
+            motif_min_sim=0.0,
+            use_motif_v3_prev_cont=True,
+            use_motif_v3_rhythm_context=True,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_K4_ITGPT,
+            d_model=16,
+            n_heads=2,
+            n_audio_layers=0,
+            n_pre_cross_layers=1,
+            n_cross_layers=0,
+            n_post_cross_layers=1,
+            use_motif_v3_attention=True,
+            use_motif_v3_pointer_copy=True,
+        ),
+        run=config.SelectionRunConfig(),
+    )
+    torch.manual_seed(101)
+    m1 = models.build_selection_model(exp).eval()
+    m2 = models.build_selection_model(exp).eval()
+    dev = torch.device("cpu")
+    ch_a = _toy_chart(14)
+    ch_b = _toy_chart(10)
+    # Give charts valid mock audio_path? No, audio_type=NONE uses fallback motif index,
+    # so attach explicit precomputed motif indices to exercise real candidate rows.
+    rng = np.random.default_rng(42)
+    for ch in (ch_a, ch_b):
+        ns = ch.n_steps
+        c_idx = np.full((ns, 4), -1, dtype=np.int64)
+        for t in range(1, ns):
+            c_idx[t] = rng.integers(0, t, size=4)
+        c_sim = rng.uniform(0.5, 1.0, size=(ns, 4)).astype(np.float32)
+        c_lag = rng.uniform(0.5, 8.0, size=(ns, 4)).astype(np.float32)
+        from stepcovnet.selection import motif_index
+
+        m_obj = motif_index.CausalMotifIndex(
+            match_idx=c_idx[:, 0],
+            match_sim=c_sim[:, 0],
+            match_beat_lag=c_lag[:, 0],
+            cand_idx=c_idx,
+            cand_sim=c_sim,
+            cand_beat_lag=c_lag,
+        )
+        ch.get_motif_index = mock.MagicMock(return_value=m_obj)  # type: ignore[method-assign]
+
+    batched = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+        [(m1, exp), (m2, exp)],
+        [[ch_a, ch_a], [ch_b, ch_b]],
+        [0.5, 0.5],
+        device=dev,
+        greedy=True,
+        seeds=[7, 11],
+        precision="fp32",
+    )
+    single_a = ensemble_generate.generate_chart_ensemble_autoregressive(
+        [(m1, exp), (m2, exp)],
+        [ch_a, ch_a],
+        [0.5, 0.5],
+        device=dev,
+        greedy=True,
+        seed=7,
+        precision="fp32",
+    )
+    single_b = ensemble_generate.generate_chart_ensemble_autoregressive(
+        [(m1, exp), (m2, exp)],
+        [ch_b, ch_b],
+        [0.5, 0.5],
+        device=dev,
+        greedy=True,
+        seed=11,
+        precision="fp32",
+    )
+    np.testing.assert_array_equal(batched[0], single_a)
+    np.testing.assert_array_equal(batched[1], single_b)
