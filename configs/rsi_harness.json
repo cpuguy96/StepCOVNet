@@ -13,6 +13,7 @@
     "max_commits_ahead": 10,
     "max_hours_since_push": 2.0,
     "max_ood_audit_age_hours": 4.0,
+    "max_train_log_age_hours": 4.0,
     "max_watcher_burn_share_pct": 3.5
   },
   "immutable_anchors": {

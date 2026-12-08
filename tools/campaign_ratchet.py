@@ -191,6 +191,8 @@ def build_campaign_ledger(
         git_state=git_dict,
         now_utc=ref_now,
         noise_tol=eff_tol,
+        train_runs=train_runs,
+        colab_roots=colab_roots,
     )
     allpad_metrics = resolved_spec.metrics_for_cohort("allpad")
     primary_metric = (
