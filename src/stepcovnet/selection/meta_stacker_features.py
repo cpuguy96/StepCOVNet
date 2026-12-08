@@ -206,20 +206,33 @@ def resolve_family_groups(
     return list(by_fam.values())
 
 
+def _backbone_sort_key(backbone: str) -> tuple[int, str]:
+    """Order canonical single backbones (mert=0, muq=1) ahead of dual_ssl/others."""
+    if backbone == "mert":
+        return (0, backbone)
+    if backbone == "muq":
+        return (1, backbone)
+    return (2, backbone)
+
+
 def resolve_backbone_groups(
     n_models: int,
     model_backbones: collections.abc.Sequence[str] | None,
 ) -> list[list[int]]:
-    """Group model indices by sorted backbone tag when 2+ distinct backbones exist.
+    """Group model indices by backbone tag when 2+ distinct backbones exist.
+
+    Prioritizes ``("mert", "muq")`` at indices ``0`` and ``1`` when present
+    so cross-backbone contrast features (``[0] - [1]``) preserve pure
+    MERT-vs-MuQ disagreement even when ``"dual_ssl"`` or other tags are added.
 
     Args:
         n_models: Expected number of ensemble models.
         model_backbones: Optional sequence of backbone labels (e.g. ``"mert"``,
-            ``"muq"``) aligned with ensemble members.
+            ``"muq"``, ``"dual_ssl"``) aligned with ensemble members.
 
     Returns:
-        Sorted-by-backbone list of model index lists when at least 2 distinct
-        backbones are present; otherwise an empty list.
+        Ordered list of model index lists when at least 2 distinct backbones
+        are present; otherwise an empty list.
 
     Raises:
         ValueError: If ``model_backbones`` is non-empty and its length differs
@@ -237,7 +250,7 @@ def resolve_backbone_groups(
         by_bb.setdefault(key, []).append(idx)
     if len(by_bb) < 2:
         return []
-    return [by_bb[key] for key in sorted(by_bb.keys())]
+    return [by_bb[key] for key in sorted(by_bb.keys(), key=_backbone_sort_key)]
 
 
 def compute_backbone_weights(
@@ -276,16 +289,20 @@ def infer_model_backbone(
     checkpoint_path: str | pathlib.Path,
     experiment_config: Any = None,
 ) -> str:
-    """Infer canonical audio backbone tag (``"mert"``, ``"muq"``, etc.) from metadata.
+    """Infer canonical audio backbone tag (``"mert"``, ``"muq"``, ``"dual_ssl"``, etc.) from metadata.
 
     Args:
         checkpoint_path: Path to the Stage-2 model checkpoint.
         experiment_config: Optional loaded ``SelectionExperimentConfig`` object.
 
     Returns:
-        Lowercase backbone string such as ``"muq"``, ``"mert"``, or ``"unknown"``.
+        Lowercase backbone string such as ``"dual_ssl"``, ``"muq"``, ``"mert"``,
+        or ``"unknown"``.
     """
     ds = getattr(experiment_config, "dataset", None)
+    sec_suffix = str(getattr(ds, "secondary_mert_file_suffix", "") or "").strip()
+    if sec_suffix:
+        return "dual_ssl"
     suffix = str(getattr(ds, "mert_file_suffix", "") or "").lower()
     if "muq" in suffix:
         return "muq"

@@ -67,16 +67,37 @@ def load_selection_song_audio(
             or beat_tracking.DEFAULT_MERT_CACHE_SUFFIX
         )
         mert_loader = _resolve_bt_mert_loader(bt_mod)
-        mert_arr = mert_loader(
-            audio_path,
-            mert_cache_suffix=suffix,
-            device="cuda" if device.type == "cuda" else "cpu",
-            use_mert_cache=use_mert_cache,
+        device_str = "cuda" if device.type == "cuda" else "cpu"
+
+        def _load_one(cache_suffix: str) -> np.ndarray:
+            arr = np.asarray(
+                mert_loader(
+                    audio_path,
+                    mert_cache_suffix=cache_suffix,
+                    device=device_str,
+                    use_mert_cache=use_mert_cache,
+                ),
+                dtype=np.float32,
+            )
+            if arr.ndim == 3:
+                arr = arr.mean(axis=1)
+            return arr
+
+        primary = _load_one(suffix)
+        sec_suffix = str(
+            getattr(selection_exp.dataset, "secondary_mert_file_suffix", "") or ""
+        ).strip()
+        if not sec_suffix:
+            return primary
+        secondary = _load_one(sec_suffix)
+        return selection_datasets.concat_dual_ssl_arrays(
+            primary,
+            secondary,
+            audio_path=audio_path,
+            primary_suffix=suffix,
+            secondary_suffix=sec_suffix,
+            dtype=np.float32,
         )
-        arr = np.asarray(mert_arr, dtype=np.float32)
-        if arr.ndim == 3:
-            arr = arr.mean(axis=1)
-        return arr
     raise ValueError(f"Unsupported selection audio_feature_type: {audio_type!r}")
 
 
@@ -166,7 +187,11 @@ def selection_audio_cache_key(
         selection_exp.dataset.mert_file_suffix
         or beat_tracking.DEFAULT_MERT_CACHE_SUFFIX
     )
-    return (selection_exp.dataset.audio_feature_type, suffix)
+    sec_suffix = str(
+        getattr(selection_exp.dataset, "secondary_mert_file_suffix", "") or ""
+    ).strip()
+    cache_suffix = f"{suffix}+{sec_suffix}" if sec_suffix else suffix
+    return (selection_exp.dataset.audio_feature_type, cache_suffix)
 
 
 def load_selection_song_audio_map(

@@ -31,3 +31,25 @@ class ConfigDatasetModuleTest(unittest.TestCase):
             ),
             "a",
         )
+
+    def test_secondary_mert_file_suffix_validation_and_defaults(self) -> None:
+        legacy = config_dataset.SelectionDatasetConfig.from_dict(
+            {"training_index_path": "training_index.json"}
+        )
+        self.assertEqual(legacy.secondary_mert_file_suffix, "")
+
+        dual = config_dataset.SelectionDatasetConfig(
+            training_index_path="training_index.json",
+            audio_feature_type="mert",
+            mert_file_suffix=".mert_l2_6_10_16.npy",
+            secondary_mert_file_suffix=" .muq.npy ",
+        )
+        self.assertEqual(dual.secondary_mert_file_suffix, ".muq.npy")
+
+        for bad_type in ("none", "mel"):
+            with self.assertRaises(ValueError):
+                config_dataset.SelectionDatasetConfig(
+                    training_index_path="training_index.json",
+                    audio_feature_type=bad_type,
+                    secondary_mert_file_suffix=".muq.npy",
+                )

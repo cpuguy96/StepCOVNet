@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
+import torch
 from torch import nn
 
 from stepcovnet import beat_tracking
@@ -56,3 +58,95 @@ class SelectionAudioTest(unittest.TestCase):
         self.assertEqual(codes.tolist(), [1, 4])
         rows = selection_audio.codes_to_note_rows(times, codes)
         self.assertEqual(rows, [("1.0", "0001"), ("1.5", "0010")])
+
+    def test_dual_ssl_load_and_cache_key_differentiation(self) -> None:
+        base_ds = selection_config.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type="mert",
+            mert_file_suffix=".mert_l2_6_10_16.npy",
+        )
+        single_exp = selection_config.SelectionExperimentConfig(
+            dataset=base_ds,
+            model=selection_config.SelectionModelConfig(mert_dim=8),
+            run=selection_config.SelectionRunConfig(),
+        )
+        dual_exp = selection_config.SelectionExperimentConfig(
+            dataset=selection_config.SelectionDatasetConfig(
+                training_index_path="dummy.json",
+                audio_feature_type="mert",
+                mert_file_suffix=".mert_l2_6_10_16.npy",
+                secondary_mert_file_suffix=".muq.npy",
+            ),
+            model=selection_config.SelectionModelConfig(mert_dim=14),
+            run=selection_config.SelectionRunConfig(),
+        )
+        self.assertEqual(
+            selection_audio.selection_audio_cache_key(single_exp),
+            ("mert", ".mert_l2_6_10_16.npy"),
+        )
+        self.assertEqual(
+            selection_audio.selection_audio_cache_key(dual_exp),
+            ("mert", ".mert_l2_6_10_16.npy+.muq.npy"),
+        )
+
+        p_arr = np.arange(52 * 8, dtype=np.float32).reshape(52, 8)
+        s_arr = np.arange(49 * 6, dtype=np.float32).reshape(49, 6) + 500.0
+        calls: list[tuple[str, str, bool]] = []
+
+        def fake_loader(
+            audio_path: str,
+            *,
+            mert_cache_suffix: str,
+            device: str,
+            use_mert_cache: bool,
+        ) -> np.ndarray:
+            calls.append((mert_cache_suffix, device, use_mert_cache))
+            return p_arr if mert_cache_suffix == ".mert_l2_6_10_16.npy" else s_arr
+
+        with mock.patch.object(
+            beat_tracking, "load_or_extract_mert_for_audio", side_effect=fake_loader
+        ):
+            audio_map = selection_audio.load_selection_song_audio_map(
+                "song.ogg",
+                [single_exp, dual_exp],
+                device=torch.device("cpu"),
+                use_mert_cache=True,
+            )
+
+        self.assertEqual(len(audio_map), 2)
+        single_out = audio_map[("mert", ".mert_l2_6_10_16.npy")]
+        dual_out = audio_map[("mert", ".mert_l2_6_10_16.npy+.muq.npy")]
+        assert single_out is not None and dual_out is not None
+        np.testing.assert_array_equal(single_out, p_arr)
+        self.assertEqual(dual_out.shape, (49, 14))
+        self.assertEqual(dual_out.dtype, np.float32)
+        np.testing.assert_array_equal(
+            dual_out, np.concatenate([p_arr[:49], s_arr[:49]], axis=-1)
+        )
+        self.assertEqual(
+            calls,
+            [
+                (".mert_l2_6_10_16.npy", "cpu", True),
+                (".mert_l2_6_10_16.npy", "cpu", True),
+                (".muq.npy", "cpu", True),
+            ],
+        )
+
+        with (
+            mock.patch.object(
+                beat_tracking,
+                "load_or_extract_mert_for_audio",
+                side_effect=lambda *_a, mert_cache_suffix, **_kw: (
+                    np.zeros((20, 8), dtype=np.float32)
+                    if mert_cache_suffix == ".mert_l2_6_10_16.npy"
+                    else np.zeros((25, 6), dtype=np.float32)
+                ),
+            ),
+            self.assertRaises(ValueError),
+        ):
+            selection_audio.load_selection_song_audio(
+                "song.ogg",
+                dual_exp,
+                device=torch.device("cpu"),
+                use_mert_cache=False,
+            )

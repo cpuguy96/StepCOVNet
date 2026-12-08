@@ -3,8 +3,10 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
+import torch
 
 from stepcovnet.selection import (
+    config,
     constants,
     datasets,
     hold_state,
@@ -71,6 +73,24 @@ class MetaStackerFeaturesTest(unittest.TestCase):
             3, ["muq", "mert", "muq"]
         )
         self.assertEqual(bb_grps, [[1], [0, 2]])
+        self.assertEqual(
+            meta_stacker_features.resolve_backbone_groups(
+                3, ["dual_ssl", "muq", "mert"]
+            ),
+            [[2], [1], [0]],
+        )
+        self.assertEqual(
+            meta_stacker_features.resolve_backbone_groups(2, ["dual_ssl", "mert"]),
+            [[1], [0]],
+        )
+        self.assertEqual(
+            meta_stacker_features.resolve_backbone_groups(2, ["dual_ssl", "muq"]),
+            [[1], [0]],
+        )
+        self.assertEqual(
+            meta_stacker_features.resolve_backbone_groups(2, ["dual_ssl", "dual_ssl"]),
+            [],
+        )
         with self.assertRaises(ValueError):
             meta_stacker_features.resolve_backbone_groups(2, ["mert"])
 
@@ -88,6 +108,37 @@ class MetaStackerFeaturesTest(unittest.TestCase):
         self.assertEqual(
             meta_stacker_features.infer_model_backbone("experiments/foo_mert/best.pt"),
             "mert",
+        )
+        single_mert_exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type="mert",
+                mert_file_suffix=".mert_l2_6_10_16.npy",
+            ),
+            model=config.SelectionModelConfig(),
+            run=config.SelectionRunConfig(),
+        )
+        dual_ssl_exp = config.SelectionExperimentConfig(
+            dataset=config.SelectionDatasetConfig(
+                training_index_path="idx.json",
+                audio_feature_type="mert",
+                mert_file_suffix=".mert_l2_6_10_16.npy",
+                secondary_mert_file_suffix=".muq.npy",
+            ),
+            model=config.SelectionModelConfig(),
+            run=config.SelectionRunConfig(),
+        )
+        self.assertEqual(
+            meta_stacker_features.infer_model_backbone(
+                "experiments/foo_mert/best.pt", single_mert_exp
+            ),
+            "mert",
+        )
+        self.assertEqual(
+            meta_stacker_features.infer_model_backbone(
+                "experiments/foo_mert/best.pt", dual_ssl_exp
+            ),
+            "dual_ssl",
         )
 
     def test_crossed_row_and_step_vs_chart_features_small(self) -> None:
@@ -210,6 +261,129 @@ class MetaStackerFeaturesTest(unittest.TestCase):
         np.testing.assert_array_equal(step_feats_kc.top_idx, t_idx_kc[0])
         np.testing.assert_allclose(step_feats_kc.cand_xf, c_xf_kc[0], atol=1e-6)
         np.testing.assert_allclose(step_feats_kc.step_xf, s_xf_kc[0], atol=1e-6)
+
+        # 3-backbone mixed ensemble: ["dual_ssl", "muq", "mert"] must compare mert - muq.
+        scores_3 = [
+            rng.normal(size=(n_steps, constants.N_ARROW_CLASSES)).astype(np.float32),
+            rng.normal(size=(n_steps, constants.N_ARROW_CLASSES)).astype(np.float32),
+            rng.normal(size=(n_steps, constants.N_ARROW_CLASSES)).astype(np.float32),
+        ]
+        # Give dual_ssl (index 0) a distinct spike on jump code 65 so any accidental
+        # inclusion in [0] - [1] would corrupt the mert - muq difference.
+        scores_3[0][:, 65] += 8.0
+        scores_3[1][:, 16] += 3.0
+        scores_3[2][:, 64] += 4.0
+        t_idx_3, _, c_xf_3, s_xf_3, _, _ = (
+            meta_stacker_features.build_chart_cand_features(
+                scores_3,
+                chart,
+                model_backbones=["dual_ssl", "muq", "mert"],
+                use_kind_calibration_features=True,
+                top_k=8,
+                scores_are_logits=True,
+            )
+        )
+        step_3 = meta_stacker_features.build_step_cand_features(
+            [s[0] for s in scores_3],
+            model_backbones=["dual_ssl", "muq", "mert"],
+            use_kind_calibration_features=True,
+            holding=np.zeros((constants.N_PANELS,), dtype=np.float32),
+            is_last_step=False,
+            progress=0.0,
+            delta_beat_prev=0.5,
+            delta_beat_next=0.5,
+            difficulty="challenge",
+            foot_state=None,
+            step_beat=0.0,
+            step_time_sec=0.0,
+            top_k=8,
+            scores_are_logits=True,
+        )
+        np.testing.assert_array_equal(step_3.top_idx, t_idx_3[0])
+        np.testing.assert_allclose(step_3.cand_xf, c_xf_3[0], atol=1e-6)
+        np.testing.assert_allclose(step_3.step_xf, s_xf_3[0], atol=1e-6)
+
+        # Verify analytic mert - muq (idx 2 minus idx 1) on cand_xf[-3:] & step_xf[30:36].
+        p_3, _ = meta_stacker_features._normalize_model_distributions(
+            [s[0] for s in scores_3], is_logits=True
+        )
+        p_mert = p_3[2, step_3.top_idx]
+        p_muq = p_3[1, step_3.top_idx]
+        np.testing.assert_allclose(step_3.cand_xf[:, -3], p_mert - p_muq, atol=1e-6)
+        np.testing.assert_allclose(
+            step_3.cand_xf[:, -2],
+            np.log(np.clip(p_mert, 1e-9, 1.0)) - np.log(np.clip(p_muq, 1e-9, 1.0)),
+            atol=1e-6,
+        )
+        nk_oh = meta_stacker_features._NOTE_KIND_ONEHOT
+        nk_mert_minus_muq = (p_3[2] - p_3[1]) @ nk_oh
+        np.testing.assert_allclose(step_3.step_xf[30:35], nk_mert_minus_muq, atol=1e-6)
+        np.testing.assert_allclose(
+            step_3.step_xf[35],
+            0.5 * np.sum(np.abs(nk_mert_minus_muq)),
+            atol=1e-6,
+        )
+
+        # Verify GPU path in CausalEnsembleMetaStacker matches CPU mert - muq contrast.
+        mdl_3 = meta_stacker.CausalEnsembleMetaStacker(
+            n_models=3,
+            seq_dim=16,
+            dropout=0.0,
+            model_backbones=("dual_ssl", "muq", "mert"),
+            use_kind_calibration_features=True,
+        ).eval()
+        w_t, nk_oh_t, _, _ = mdl_3._ensure_gpu_meta_buffers(
+            torch.device("cpu"), [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]
+        )
+        probs_t = torch.from_numpy(p_3.astype(np.float32)).unsqueeze(0)
+        base_p_t = torch.einsum("m,bmc->bc", w_t, probs_t)
+        base_p_t = base_p_t / base_p_t.sum(dim=-1, keepdim=True)
+        top_idx_t = torch.from_numpy(step_3.top_idx).unsqueeze(0)
+        base_lp_k_t = torch.log(torch.gather(base_p_t, -1, top_idx_t))
+        p_mk_t = torch.gather(probs_t, -1, top_idx_t.unsqueeze(1).expand(1, 3, 8))
+        gpu_cand_extra, gpu_step_extra = mdl_3._compute_kind_cal_gpu_extras(
+            probs=probs_t,
+            base_p=base_p_t,
+            base_lp_k=base_lp_k_t,
+            p_mk=p_mk_t,
+            top_idx=top_idx_t,
+            nk_onehot=nk_oh_t,
+        )
+        np.testing.assert_allclose(
+            gpu_cand_extra[0].numpy(), step_3.cand_xf[:, -6:], atol=1e-6
+        )
+        np.testing.assert_allclose(
+            gpu_step_extra[0, -6:].numpy(), step_3.step_xf[30:36], atol=1e-6
+        )
+
+        # Verify 2-backbone pairing ["dual_ssl", "mert"] works cleanly.
+        _, _, c_xf_2d, s_xf_2d, _, _ = meta_stacker_features.build_chart_cand_features(
+            [scores_3[2], scores_3[0]],
+            chart,
+            model_backbones=["mert", "dual_ssl"],
+            use_kind_calibration_features=True,
+            top_k=8,
+            scores_are_logits=True,
+        )
+        self.assertEqual(
+            c_xf_2d.shape,
+            (
+                n_steps,
+                8,
+                meta_stacker_features.cand_feature_dim(
+                    2, use_kind_calibration_features=True
+                ),
+            ),
+        )
+        self.assertEqual(
+            s_xf_2d.shape,
+            (
+                n_steps,
+                meta_stacker_features.step_feature_dim(
+                    2, use_kind_calibration_features=True
+                ),
+            ),
+        )
 
     def test_fill_step_crossed_row_exact_parity(self) -> None:
         rng = np.random.default_rng(17)

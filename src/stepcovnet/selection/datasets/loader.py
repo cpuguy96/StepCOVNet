@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import pathlib
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -160,6 +161,45 @@ def _compute_chart_beats(
     )
 
 
+def _load_mert_array(
+    audio_path: pathlib.Path,
+    *,
+    features_dir: str,
+    data_root: pathlib.Path,
+    suffix: str,
+    cache_dtype: Any,
+) -> np.ndarray:
+    """Load one 2D SSL array from disk (with mirror lookup and POSIX mmap)."""
+    npy_path = ssl_features.mert_npy_path(
+        str(audio_path),
+        features_dir=features_dir,
+        data_root=str(data_root),
+        suffix=suffix,
+    )
+    mirror_root = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR", "").strip()
+    if mirror_root:
+        try:
+            rel = (
+                pathlib.Path(npy_path)
+                .resolve()
+                .relative_to(pathlib.Path(data_root).resolve())
+            )
+            cand = pathlib.Path(mirror_root) / pathlib.Path(data_root).name / rel
+            if cand.is_file():
+                npy_path = str(cand)
+        except ValueError:
+            pass
+    if os.name == "posix":
+        mmap_arr = np.load(npy_path, mmap_mode="r")
+        if mmap_arr.ndim == 2 and mmap_arr.dtype == cache_dtype:
+            return mmap_arr
+        del mmap_arr
+    arr = np.asarray(np.load(npy_path), dtype=np.float32)
+    if arr.ndim == 3:
+        arr = arr.mean(axis=1)
+    return arr.astype(cache_dtype, copy=False)
+
+
 def _make_song_audio_loader(
     audio_path: pathlib.Path,
     song_key: str,
@@ -188,36 +228,31 @@ def _make_song_audio_loader(
             arr = ddc_features.load_or_compute_ddc_logmel(audio_path, cache=True)
             return arr.astype(cache_dtype, copy=False)
         if dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT:
-            npy_path = ssl_features.mert_npy_path(
-                str(audio_path),
+            primary = _load_mert_array(
+                audio_path,
                 features_dir=dataset_config.mert_features_dir,
-                data_root=str(data_root),
+                data_root=data_root,
                 suffix=dataset_config.mert_file_suffix,
+                cache_dtype=cache_dtype,
             )
-            mirror_root = os.environ.get("STEPCOVNET_MERT_MIRROR_DIR", "").strip()
-            if mirror_root:
-                try:
-                    rel = (
-                        pathlib.Path(npy_path)
-                        .resolve()
-                        .relative_to(pathlib.Path(data_root).resolve())
-                    )
-                    cand = (
-                        pathlib.Path(mirror_root) / pathlib.Path(data_root).name / rel
-                    )
-                    if cand.is_file():
-                        npy_path = str(cand)
-                except ValueError:
-                    pass
-            if os.name == "posix":
-                mmap_arr = np.load(npy_path, mmap_mode="r")
-                if mmap_arr.ndim == 2 and mmap_arr.dtype == cache_dtype:
-                    return mmap_arr
-                del mmap_arr
-            arr = np.asarray(np.load(npy_path), dtype=np.float32)
-            if arr.ndim == 3:
-                arr = arr.mean(axis=1)
-            return arr.astype(cache_dtype, copy=False)
+            sec_suffix = dataset_config.secondary_mert_file_suffix
+            if not sec_suffix:
+                return primary
+            secondary = _load_mert_array(
+                audio_path,
+                features_dir=dataset_config.mert_features_dir,
+                data_root=data_root,
+                suffix=sec_suffix,
+                cache_dtype=cache_dtype,
+            )
+            return audio.concat_dual_ssl_arrays(
+                primary,
+                secondary,
+                audio_path=str(audio_path),
+                primary_suffix=dataset_config.mert_file_suffix,
+                secondary_suffix=sec_suffix,
+                dtype=cache_dtype,
+            )
         raise ValueError(
             f"Unsupported audio_feature_type: {dataset_config.audio_feature_type!r}"
         )
