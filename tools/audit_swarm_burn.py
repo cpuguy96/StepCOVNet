@@ -25,6 +25,29 @@ DEFAULT_BRAIN_ROOT = pathlib.Path(
     os.environ.get("ANTIGRAVITY_BRAIN_ROOT")
     or (pathlib.Path.home() / ".gemini" / "antigravity" / "brain")
 )
+DEFAULT_MAX_WATCHER_SHARE_PCT = 3.5
+DEFAULT_MIN_WATCHER_EQ_PER_HR = 500_000.0
+_HARNESS_CONFIG_PATH = (
+    pathlib.Path(__file__).resolve().parent.parent / "configs" / "rsi_harness.json"
+)
+
+
+def _watcher_burn_thresholds(
+    harness_path: pathlib.Path = _HARNESS_CONFIG_PATH,
+) -> tuple[float, float]:
+    """Read watcher share cap and cruise-mode eq/hr floor from rsi_harness.json."""
+    share_cap = DEFAULT_MAX_WATCHER_SHARE_PCT
+    eq_floor = DEFAULT_MIN_WATCHER_EQ_PER_HR
+    try:
+        data = json.loads(harness_path.read_text(encoding="utf-8"))
+        inv = data.get("meta_invariants") or {}
+        if "max_watcher_burn_share_pct" in inv:
+            share_cap = float(inv["max_watcher_burn_share_pct"])
+        if "min_watcher_eq_per_hr" in inv:
+            eq_floor = float(inv["min_watcher_eq_per_hr"])
+    except (OSError, ValueError, TypeError):
+        pass
+    return share_cap, eq_floor
 
 
 def _parse_iso(ts: str | None) -> datetime.datetime | None:
@@ -195,8 +218,20 @@ def audit_window(
     coordinator_id: str,
     since_dt: datetime.datetime,
     until_dt: datetime.datetime,
+    *,
+    max_watcher_share_pct: float | None = None,
+    min_watcher_eq_per_hr: float | None = None,
 ) -> dict[str, Any]:
     """Aggregate token burn telemetry and `[BURN-WARN]` checks across a time window."""
+    default_share, default_eq_floor = _watcher_burn_thresholds()
+    watcher_share_cap = (
+        default_share if max_watcher_share_pct is None else float(max_watcher_share_pct)
+    )
+    watcher_eq_floor = (
+        default_eq_floor
+        if min_watcher_eq_per_hr is None
+        else float(min_watcher_eq_per_hr)
+    )
     elapsed_sec = max(1.0, (until_dt - since_dt).total_seconds())
     scale_to_hr = 3600.0 / elapsed_sec
     cid_map, killed_cids = _discover_swarm_cids(brain_root, coordinator_id, since_dt)
@@ -292,9 +327,16 @@ def audit_window(
                     f"{cold_limit // 1000}K"
                 )
         if (
-            name.startswith("monitor") or name.startswith("perf-watch")
-        ) and share > 3.5:
-            warnings.append(f"[BURN-WARN] {name} watcher share={share:.1f}% > 3.5%")
+            (name.startswith("monitor") or name.startswith("perf-watch"))
+            and share > watcher_share_cap
+            and a["eq_per_hr"] >= watcher_eq_floor
+        ):
+            warnings.append(
+                f"[BURN-WARN] {name} watcher share={share:.1f}% > "
+                f"{watcher_share_cap:.1f}% "
+                f"(eq={a['eq_per_hr'] / 1e3:.0f}K/h >= "
+                f"{watcher_eq_floor / 1e3:.0f}K/h)"
+            )
         if name == "coordinator" and a["calls_per_hr"] > 80.0:
             warnings.append(
                 f"[BURN-WARN] coordinator calls={a['calls_per_hr']:.0f}/h > 80/h (use mentions_only=true)"

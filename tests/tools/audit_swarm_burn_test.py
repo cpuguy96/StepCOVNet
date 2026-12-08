@@ -209,6 +209,85 @@ class AuditSwarmBurnTest(unittest.TestCase):
             self.assertNotIn("researcher-12 avg_ctx", warn_text)
             self.assertIn("role 'researcher' rotated 3x in window", warn_text)
 
+    def test_watcher_share_cruise_mode_floor_suppresses_low_eq_false_positives(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            brain = pathlib.Path(tmpdir)
+            coord_cid = "00000000-0000-0000-0000-000000000001"
+            quiet_mon = "11111111-1111-1111-1111-111111111111"
+            loud_pw = "22222222-2222-2222-2222-222222222222"
+            ts = "2026-12-07T23:50:00Z"
+
+            coord_log = brain / coord_cid / ".system_generated/logs/transcript.jsonl"
+            coord_log.parent.mkdir(parents=True, exist_ok=True)
+            entries: list[dict[str, object]] = [
+                {
+                    "created_at": ts,
+                    "input_tokens": 500_000,
+                    "cache_read_tokens": 5_000_000,
+                    "output_tokens": 5_000,
+                    "model": "gemini-4-neon-high",
+                }
+            ]
+            for name, cid in (("monitor-9", quiet_mon), ("perf-watch-13", loud_pw)):
+                entries.append(
+                    {
+                        "tool_calls": [
+                            {
+                                "name": "swarm",
+                                "arguments": {"action": "add", "name": name},
+                            }
+                        ]
+                    }
+                )
+                entries.append(
+                    {
+                        "content": json.dumps(
+                            {"status": "added", "name": name, "conversation_id": cid}
+                        )
+                    }
+                )
+            coord_log.write_text(
+                "\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8"
+            )
+
+            # monitor-9: eq = 100K + 0.1*200K + 5*2K = 130K/h (< 500K floor) but >3.5% share
+            for cid, fi, cr, out in (
+                (quiet_mon, 100_000, 200_000, 2_000),
+                # perf-watch-13: eq = 400K + 0.1*1M + 5*20K = 600K/h (>= 500K floor) and >3.5% share
+                (loud_pw, 400_000, 1_000_000, 20_000),
+            ):
+                wlog = brain / cid / ".system_generated/logs/transcript.jsonl"
+                wlog.parent.mkdir(parents=True, exist_ok=True)
+                wlog.write_text(
+                    json.dumps(
+                        {
+                            "created_at": ts,
+                            "input_tokens": fi,
+                            "cache_read_tokens": cr,
+                            "output_tokens": out,
+                            "model": "gemini-4-hydrogen-low",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            since_dt = datetime.datetime(2026, 12, 7, 23, 0, 0, tzinfo=datetime.UTC)
+            until_dt = datetime.datetime(2026, 12, 8, 0, 0, 0, tzinfo=datetime.UTC)
+            rep = audit_swarm_burn.audit_window(
+                brain,
+                coord_cid,
+                since_dt,
+                until_dt,
+                max_watcher_share_pct=3.5,
+                min_watcher_eq_per_hr=500_000.0,
+            )
+            warn_text = "\n".join(rep["warnings"])
+            self.assertNotIn("monitor-9 watcher share", warn_text)
+            self.assertIn("perf-watch-13 watcher share=", warn_text)
+
 
 if __name__ == "__main__":
     unittest.main()
