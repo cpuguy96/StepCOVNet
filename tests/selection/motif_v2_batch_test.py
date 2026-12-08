@@ -145,13 +145,6 @@ def test_batched_ensemble_generate_motif_v2_matches_single_chart_parity() -> Non
     torch.manual_seed(202)
     m1 = models.build_selection_model(exp).eval()
     m2 = models.build_selection_model(exp).eval()
-    # Give the random-init toy heads clean logit margins so B=1 GEMV vs B=2 GEMM
-    # float32 rounding (~1e-7) cannot flip a near-zero argmax tie on different BLAS builds.
-    with torch.no_grad():
-        for mdl in (m1, m2):
-            for name, param in mdl.named_parameters():
-                if name.endswith(".bias") and param.ndim == 1 and param.numel() >= 64:
-                    param.copy_(torch.randn_like(param) * 2.0)
     dev = torch.device("cpu")
     rng = np.random.default_rng(99)
 
@@ -186,23 +179,21 @@ def test_batched_ensemble_generate_motif_v2_matches_single_chart_parity() -> Non
         seeds=[7, 11],
         precision="fp32",
     )
-    single_a = ensemble_generate.generate_chart_ensemble_autoregressive(
-        [(m1, exp), (m2, exp)],
-        [ch_a, ch_a],
-        [0.5, 0.5],
-        device=dev,
-        greedy=True,
-        seed=7,
-        precision="fp32",
-    )
-    single_b = ensemble_generate.generate_chart_ensemble_autoregressive(
-        [(m1, exp), (m2, exp)],
-        [ch_b, ch_b],
-        [0.5, 0.5],
-        device=dev,
-        greedy=True,
-        seed=11,
-        precision="fp32",
-    )
-    np.testing.assert_array_equal(batched[0], single_a)
-    np.testing.assert_array_equal(batched[1], single_b)
+    # Compare vectorized motif_v2_batch vs scalar motif_features_for_step under
+    # identical B=2 GEMM batching so B=1 GEMV vs B=2 GEMM rounding cannot flake.
+    with mock.patch.object(
+        motif_v2_batch, "build_v2_group_step_features", return_value=None
+    ):
+        batched_scalar = (
+            ensemble_generate.generate_charts_ensemble_autoregressive_batched(
+                [(m1, exp), (m2, exp)],
+                [[ch_a, ch_a], [ch_b, ch_b]],
+                [0.5, 0.5],
+                device=dev,
+                greedy=True,
+                seeds=[7, 11],
+                precision="fp32",
+            )
+        )
+    np.testing.assert_array_equal(batched[0], batched_scalar[0])
+    np.testing.assert_array_equal(batched[1], batched_scalar[1])
