@@ -38,6 +38,7 @@ def iter_prefetched_batches(
     prefetch_size: int = 4,
     tpu_bf16_audio: bool = False,
     tpu_bf16_cand: bool = False,
+    stage1_dt_jitter_sec: float = 0.0,
 ) -> Iterator[dict[str, torch.Tensor]]:
     """Prefetch deterministic CPU batches on a background thread.
 
@@ -66,6 +67,8 @@ def iter_prefetched_batches(
             copy/cast stalls).
         tpu_bf16_cand: Pre-cast host ``motif_cand_feats`` tensors to
             ``torch.bfloat16`` inside the background worker thread before queuing.
+        stage1_dt_jitter_sec: Optional Stage-1 onset timestamp jitter std in
+            seconds forwarded to ``sample_sequence_batch``.
 
     Yields:
         dict[str, torch.Tensor]: Batch dictionaries mapping tensor names to host tensors.
@@ -106,6 +109,7 @@ def iter_prefetched_batches(
                         teacher_bundle=teacher_bundle,
                         include_motif_v3=include_motif_v3,
                         motif_v3_top_k=motif_v3_top_k,
+                        stage1_dt_jitter_sec=stage1_dt_jitter_sec,
                     )
                 )
                 tensors: dict[str, torch.Tensor] = {}

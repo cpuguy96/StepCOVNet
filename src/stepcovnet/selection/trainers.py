@@ -18,6 +18,7 @@ from stepcovnet.selection import (
     datasets,
     losses,
     models,
+    scheduled_sampling,
 )
 from stepcovnet.selection.trainers_eval import (
     EpochEvalState,
@@ -254,11 +255,22 @@ def train_selection(
     compile_loss_tail = bool(
         compile_tail and not (is_itgpt and int(mc_cfg.prophetnet_horizons) > 1)
     )
-    if float(run_cfg.note_kind_aux_loss_weight) > 0.0:
+    if (
+        float(run_cfg.note_kind_aux_loss_weight) > 0.0
+        or float(run_cfg.train_ss_prob) > 0.0
+        or float(run_cfg.hold_legal_loss_weight) > 0.0
+        or float(run_cfg.hold_end_active_loss_weight) > 0.0
+    ):
         first_param = next(model.parameters(), None)
-        losses._get_note_kind_tables(
-            first_param.device if first_param is not None else target_device
-        )
+        cache_dev = first_param.device if first_param is not None else target_device
+        if float(run_cfg.note_kind_aux_loss_weight) > 0.0:
+            losses._get_note_kind_tables(cache_dev)
+        if (
+            float(run_cfg.train_ss_prob) > 0.0
+            or float(run_cfg.hold_legal_loss_weight) > 0.0
+            or float(run_cfg.hold_end_active_loss_weight) > 0.0
+        ):
+            scheduled_sampling.get_arrow_digits_table(cache_dev)
     rdrop_w = float(run_cfg.rdrop_kl_weight)
     loss_tail_fn = _compile_step_tail_fn(
         _compute_loss_tail_impl, target_device, enable=compile_loss_tail
@@ -313,6 +325,11 @@ def train_selection(
                     pg["lr"] = lr_now
 
             train_model.train()
+            eff_ss_p = scheduled_sampling.scheduled_sampling_prob(
+                epoch,
+                run_cfg.train_ss_prob,
+                run_cfg.train_ss_warmup_epochs,
+            )
             tr_total_acc = torch.zeros((), dtype=torch.float32, device=target_device)
             tr_ce_acc = torch.zeros((), dtype=torch.float32, device=target_device)
 
@@ -334,6 +351,7 @@ def train_selection(
                 prefetch_size=6 if is_tpu else 4,
                 tpu_bf16_audio=bool(is_tpu and amp_dtype == torch.bfloat16),
                 tpu_bf16_cand=bool(is_tpu and amp_dtype == torch.bfloat16),
+                stage1_dt_jitter_sec=float(run_cfg.stage1_dt_jitter_sec),
             )
             data_s = 0.0
             gpu_s = 0.0
@@ -388,31 +406,6 @@ def train_selection(
                                 )
 
                     step_aux_t = aux_t
-                    if is_itgpt and mc_cfg.history_dropout_max > 0.0:
-                        warm = max(1, int(mc_cfg.history_dropout_warmup_steps))
-                        drop_p = float(mc_cfg.history_dropout_max) * min(
-                            1.0, float(global_step) / float(warm)
-                        )
-                        if drop_p > 0.0 and int(prev_t.shape[1]) > 1:
-                            drop_mask = (
-                                torch.rand(prev_t.shape, device=target_device) < drop_p
-                            )
-                            drop_mask[:, 0] = False
-                            drop_mask = drop_mask & (prev_t != constants.START_TOKEN_ID)
-                            prev_t = prev_t.masked_fill(
-                                drop_mask, constants.START_TOKEN_ID
-                            )
-                            step_aux_t = aux_t.masked_fill(drop_mask.unsqueeze(-1), 0.0)
-                            if "motif_cand_feats" in motif_cand_kwargs:
-                                motif_cand_kwargs["motif_cand_feats"] = (
-                                    motif_cand_kwargs["motif_cand_feats"].masked_fill(
-                                        drop_mask[:, :, None, None], 0.0
-                                    )
-                                )
-                                motif_cand_kwargs["motif_cand_valid"] = (
-                                    motif_cand_kwargs["motif_cand_valid"]
-                                    & (~drop_mask.unsqueeze(-1))
-                                )
 
                     ddcl_kwargs: dict[str, Any] = {}
                     if is_ddcl:
@@ -503,6 +496,9 @@ def train_selection(
                             k4_mirror=k4_mirror,
                             rdrop_rng=rdrop_rng,
                             fused_rdrop_tail_fn=fused_rdrop_tail_fn,
+                            eff_ss_p=eff_ss_p,
+                            hold_state_slice=ds_cfg.hold_state_slice,
+                            apply_history_dropout=True,
                         )
 
                     if use_scaler:

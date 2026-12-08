@@ -11,6 +11,64 @@ from stepcovnet.selection.datasets import audio, aux_features, teacher_kd
 from stepcovnet.selection.datasets import chart as chart_mod
 
 
+def _jitter_sliced_times_and_rhythm(
+    chart: chart_mod.SelectionChart,
+    start: int,
+    end: int,
+    sigma: float,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Perturb sliced ``times_sec`` and recompute slice rhythm scalars on CPU.
+
+    Args:
+        chart: Source chart (left completely unmutated).
+        start: Inclusive slice start step index.
+        end: Exclusive slice end step index.
+        sigma: Gaussian jitter standard deviation in seconds (``> 0``).
+        rng: NumPy random generator.
+
+    Returns:
+        Tuple ``(jittered_times, delta_prev, delta_next, beat_phase)`` for
+        ``[start:end]``.
+    """
+    length = end - start
+    n_total = chart.n_steps
+    dt_noise = np.clip(
+        rng.normal(0.0, sigma, size=(length,)),
+        -3.0 * sigma,
+        3.0 * sigma,
+    )
+    jittered_times = chart.times_sec[start:end] + dt_noise
+    d_beats = dt_noise * (max(1.0, float(chart.bpm)) / 60.0)
+    jittered_beats = chart.beats[start:end] + d_beats
+    delta_prev = np.zeros((length,), dtype=np.float32)
+    delta_next = np.zeros((length,), dtype=np.float32)
+    if length > 1:
+        diffs = np.clip(np.diff(jittered_beats), 0.0, constants.MAX_DELTA_BEATS).astype(
+            np.float32
+        )
+        delta_prev[1:] = diffs
+        delta_next[:-1] = diffs
+    if start > 0:
+        delta_prev[0] = float(
+            np.clip(
+                float(chart.delta_beat_prev[start]) + float(d_beats[0]),
+                0.0,
+                constants.MAX_DELTA_BEATS,
+            )
+        )
+    if end < n_total:
+        delta_next[-1] = float(
+            np.clip(
+                float(chart.delta_beat_next[end - 1]) - float(d_beats[-1]),
+                0.0,
+                constants.MAX_DELTA_BEATS,
+            )
+        )
+    beat_phase = np.mod(jittered_beats, 1.0).astype(np.float32)
+    return jittered_times, delta_prev, delta_next, beat_phase
+
+
 def sample_sequence_batch(
     charts: Sequence[chart_mod.SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
@@ -23,6 +81,7 @@ def sample_sequence_batch(
     teacher_bundle: teacher_kd.TeacherKdBundle | None = None,
     include_motif_v3: bool | None = None,
     motif_v3_top_k: int | None = None,
+    stage1_dt_jitter_sec: float = 0.0,
 ) -> dict[str, np.ndarray]:
     """Sample a causal sequence mini-batch for DDC LSTM or ITGPT Transformer.
 
@@ -47,6 +106,8 @@ def sample_sequence_batch(
         include_motif_v3: Include Motif v3 all-candidate tensors when True
             (defaults to ``use_motif_input and motif_version >= 3`` when ``None``).
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
+        stage1_dt_jitter_sec: Optional Stage-1 onset timestamp jitter std in
+            seconds (clipped to ``+-3*sigma`` on CPU; ``0.0`` disables).
 
     Returns:
         Dictionary with ``prev_tokens`` ``(B, L)``, ``aux`` ``(B, L, A)``,
@@ -98,6 +159,7 @@ def sample_sequence_batch(
     use_audio = bool(include_step_audio) and (
         dataset_config.audio_feature_type != constants.AUDIO_TYPE_NONE
     )
+    jitter_sigma = max(0.0, float(stage1_dt_jitter_sec))
     step_audio_buf: np.ndarray | None = None
 
     for b_idx, c_idx in enumerate(indices):
@@ -131,6 +193,16 @@ def sample_sequence_batch(
 
         aux[b_idx, :length] = chart_aux[start:end]
         valid_mask[b_idx, :length] = True
+
+        jittered_times: np.ndarray | None = None
+        if jitter_sigma > 0.0:
+            jittered_times, j_dprev, j_dnext, j_bphase = (
+                _jitter_sliced_times_and_rhythm(chart, start, end, jitter_sigma, rng)
+            )
+            aux[b_idx, :length, 0] = j_dprev
+            aux[b_idx, :length, 1] = j_dnext
+            if dataset_config.use_beat_phase:
+                aux[b_idx, :length, 2] = j_bphase
 
         if length < ctx:
             prev_tokens[b_idx, length:] = constants.BLANK_TOKEN_ID
@@ -168,7 +240,25 @@ def sample_sequence_batch(
                 cand_valid_batch[b_idx, length:] = False
 
         if use_audio:
-            if (
+            if jittered_times is not None:
+                song_audio = chart.load_song_audio()
+                assert song_audio is not None
+                if (
+                    pool_step_mert
+                    and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
+                ):
+                    step_aud = audio.gather_ddcl_mert_pooled_windows(
+                        song_audio,
+                        jittered_times,
+                        radius=dataset_config.audio_radius,
+                    )
+                else:
+                    step_aud = audio.gather_step_audio_windows(
+                        song_audio,
+                        jittered_times,
+                        radius=dataset_config.audio_radius,
+                    )
+            elif (
                 pool_step_mert
                 and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
             ):
