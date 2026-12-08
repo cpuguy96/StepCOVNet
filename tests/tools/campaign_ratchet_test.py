@@ -825,6 +825,38 @@ class CampaignRatchetTest(unittest.TestCase):
             )
             self.assertEqual(len(hist_p.read_text(encoding="utf-8").splitlines()), 5)
 
+    def test_default_colab_roots_cover_model_dirs_and_dedupe_by_run_name(self) -> None:
+        self.assertEqual(
+            campaign_ratchet.DEFAULT_COLAB_ROOTS,
+            (
+                "experiments/colab",
+                "models/onset",
+                "models/selection",
+                "models_wsl/ddc",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p_old = _tlog(
+                root / "colab",
+                "s1_bigla_run",
+                (88.0, 90.0),
+                stage="itgpt_placement",
+                mtime=1_700_000_000,
+            )
+            p_new = _tlog(
+                root / "onset",
+                "s1_bigla_run",
+                (34.0, 34.2),
+                stage="itgpt_placement",
+                mtime=1_700_000_900,
+            )
+            recs = campaign_ratchet.scan_train_logs([root / "colab", root / "onset"])
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0].log_path, str(p_new))
+            self.assertNotEqual(recs[0].log_path, str(p_old))
+            self.assertAlmostEqual(recs[0].steady_s_ep, 34.1, places=1)
+
 
 if __name__ == "__main__":
     unittest.main()

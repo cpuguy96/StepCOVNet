@@ -11,7 +11,12 @@ E2E_DECODE_FLOOR_S = 0.5
 DEFAULT_STALE_WINDOW = 2
 DEFAULT_NOISE_TOL = 0.001
 DEFAULT_E2E_ROOTS: tuple[str, ...] = ("experiments/e2e",)
-DEFAULT_COLAB_ROOTS: tuple[str, ...] = ("experiments/colab",)
+DEFAULT_COLAB_ROOTS: tuple[str, ...] = (
+    "experiments/colab",
+    "models/onset",
+    "models/selection",
+    "models_wsl/ddc",
+)
 REPO = pathlib.Path(__file__).resolve().parents[1]
 GENERIC_METRICS_SCHEMA = "rsi_metrics_v1"
 

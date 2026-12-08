@@ -320,8 +320,14 @@ def scan_train_logs(
                     mtime_ns=mtime_ns,
                 )
             )
-    records.sort(key=lambda r: r.sort_key)
-    return records
+    by_run: dict[str, TrainPerfRecord] = {}
+    for rec in records:
+        prev = by_run.get(rec.run_name)
+        if prev is None or rec.sort_key > prev.sort_key:
+            by_run[rec.run_name] = rec
+    deduped = list(by_run.values())
+    deduped.sort(key=lambda r: r.sort_key)
+    return deduped
 
 
 def extract_burn_summary(burn_json_path: str | pathlib.Path) -> dict[str, Any] | None:
