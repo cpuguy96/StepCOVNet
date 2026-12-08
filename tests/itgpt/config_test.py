@@ -68,9 +68,15 @@ class ItgptConfigTest(unittest.TestCase):
                 subdiv_quarter_pos_weight=0.95,
                 subdiv_16th_off_pos_weight=1.20,
                 subdiv_24th_pos_weight=1.40,
+                subdiv_swung16_pos_weight=5.0,
+                grid_weight_24th=1.5,
+                grid_weight_swung16=1.0,
+                subdiv_confusion_neg_weight=2.5,
                 kd_teacher_probs_path="teacher_probs.npz",
                 kd_loss_weight=0.35,
                 kd_temperature=1.5,
+                kd_mask_rare_fn_slots=True,
+                kd_mask_rare_fn_threshold=0.40,
                 tpu_sync_every_steps=4,
             ),
         )
@@ -173,11 +179,23 @@ class ItgptConfigTest(unittest.TestCase):
         self.assertAlmostEqual(config.ItgptRunConfig().subdiv_16th_off_pos_weight, 1.0)
         self.assertAlmostEqual(loaded.run.subdiv_24th_pos_weight, 1.40)
         self.assertAlmostEqual(config.ItgptRunConfig().subdiv_24th_pos_weight, 1.0)
+        self.assertAlmostEqual(loaded.run.subdiv_swung16_pos_weight, 5.0)
+        self.assertAlmostEqual(config.ItgptRunConfig().subdiv_swung16_pos_weight, 1.0)
+        self.assertAlmostEqual(loaded.run.grid_weight_24th, 1.5)
+        self.assertIsNone(config.ItgptRunConfig().grid_weight_24th)
+        self.assertAlmostEqual(loaded.run.grid_weight_swung16, 1.0)
+        self.assertIsNone(config.ItgptRunConfig().grid_weight_swung16)
+        self.assertAlmostEqual(loaded.run.subdiv_confusion_neg_weight, 2.5)
+        self.assertAlmostEqual(config.ItgptRunConfig().subdiv_confusion_neg_weight, 1.0)
         self.assertEqual(loaded.run.kd_teacher_probs_path, "teacher_probs.npz")
         self.assertEqual(config.ItgptRunConfig().kd_teacher_probs_path, "")
         self.assertAlmostEqual(loaded.run.kd_loss_weight, 0.35)
         self.assertAlmostEqual(config.ItgptRunConfig().kd_loss_weight, 0.0)
         self.assertAlmostEqual(loaded.run.kd_temperature, 1.5)
+        self.assertTrue(loaded.run.kd_mask_rare_fn_slots)
+        self.assertFalse(config.ItgptRunConfig().kd_mask_rare_fn_slots)
+        self.assertAlmostEqual(loaded.run.kd_mask_rare_fn_threshold, 0.40)
+        self.assertAlmostEqual(config.ItgptRunConfig().kd_mask_rare_fn_threshold, 0.35)
         self.assertEqual(loaded.run.tpu_sync_every_steps, 4)
         self.assertEqual(config.ItgptRunConfig().tpu_sync_every_steps, 1)
         self.assertFalse(loaded.run.mixed_precision)
@@ -279,9 +297,21 @@ class ItgptConfigTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(subdiv_24th_pos_weight=0.0)
         with self.assertRaises(ValueError):
+            config.ItgptRunConfig(subdiv_swung16_pos_weight=0.0)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(grid_weight_24th=0.0)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(grid_weight_swung16=-0.5)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(subdiv_confusion_neg_weight=0.5)
+        with self.assertRaises(ValueError):
             config.ItgptRunConfig(kd_loss_weight=-0.1)
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(kd_temperature=0.0)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(kd_mask_rare_fn_threshold=-0.1)
+        with self.assertRaises(ValueError):
+            config.ItgptRunConfig(kd_mask_rare_fn_threshold=1.1)
         with self.assertRaises(ValueError):
             config.ItgptRunConfig(tpu_sync_every_steps=0)
         with self.assertRaises(ValueError):
@@ -442,6 +472,14 @@ class ItgptConfigTest(unittest.TestCase):
                     {"model_arch": arch, "gla_chunk_size": 16}
                 )
                 self.assertEqual(explicit.gla_chunk_size, 16)
+
+    def test_wave18_subdiv_grouped_scope_round_trip(self) -> None:
+        exp = config.ItgptExperimentConfig(
+            dataset=config.ItgptDatasetConfig(training_index_path="x.json"),
+            run=config.ItgptRunConfig(dice_slot_scope="subdiv_grouped"),
+        )
+        round_trip = config.ItgptExperimentConfig.from_dict(exp.as_dict())
+        self.assertEqual(round_trip.run.dice_slot_scope, "subdiv_grouped")
 
 
 if __name__ == "__main__":

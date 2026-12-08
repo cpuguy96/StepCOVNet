@@ -17,10 +17,12 @@ compute_beat_count_loss = loss_weights.compute_beat_count_loss
 compute_chart_density_loss = loss_weights.compute_chart_density_loss
 compute_kd_bernoulli_loss = loss_weights.compute_kd_bernoulli_loss
 compute_soft_ece_loss = loss_weights.compute_soft_ece_loss
+compute_subdiv_grouped_dice_loss = loss_weights.compute_subdiv_grouped_dice_loss
 compute_subslot_offset_loss = loss_weights.compute_subslot_offset_loss
 grid_importance_weights = loss_weights.grid_importance_weights
 match_fp32_device = loss_weights.match_fp32_device
 smooth_l1 = loss_weights.smooth_l1
+subdivision_confusion_neg_weights = loss_weights.subdivision_confusion_neg_weights
 subdivision_pos_weights = loss_weights.subdivision_pos_weights
 
 apply_beat_vocab_decode_blend = beat_vocab_losses.apply_beat_vocab_decode_blend
@@ -66,8 +68,9 @@ class ItgptPlacementLoss(nn.Module):
         dice_slot_scope: Slot subset over which soft-Dice is computed
             (``"all"`` uses all 48 slots; ``"fine_subdiv"`` restricts Dice to
             16th off-beats and 24th triplets with Laplace smoothing and
-            zero-target gating so sparse charts without fine subdivisions
-            receive zero Dice gradient).
+            zero-target gating; ``"subdiv_grouped"`` computes 3 independent
+            zero-target-gated Soft-Dice terms for ``16th_off``, ``24th``, and
+            ``swung16`` averaged equally over active groups).
         normalize_by_valid_beats: If True, divide masked beat losses by the
             number of real beats (``mask.sum()``). If False, divide by the
             total padded beat count (mean over batch and beat axes).
@@ -91,6 +94,16 @@ class ItgptPlacementLoss(nn.Module):
             24th triplet slots ``[8, 16, 32, 40]`` (``1.0`` disables).
         subdiv_32nd_pos_weight: Multiplicative ``pos_weight`` override for
             32nd-note slots ``[6, 18, 30, 42]`` (``1.0`` disables).
+        subdiv_swung16_pos_weight: Multiplicative ``pos_weight`` override for
+            swung-16th slots ``[15, 39]`` (``1.0`` disables).
+        grid_weight_24th: Optional grid importance weight override for 24th
+            triplet slots ``[8, 16, 32, 40]`` (``None`` preserves
+            ``GRID_WEIGHT_24TH``).
+        grid_weight_swung16: Optional grid importance weight override for
+            swung-16th slots ``[15, 39]`` (``None`` preserves
+            ``GRID_WEIGHT_MICRO``).
+        subdiv_confusion_neg_weight: Negative-class BCE multiplier ``>= 1.0``
+            on half-beat confusable-neighbor slots (``1.0`` disables).
         asl_gamma_pos: Positive focusing exponent for Asymmetric Focal Loss
             (``0.0`` disables).
         asl_gamma_neg: Negative focusing exponent for Asymmetric Focal Loss
@@ -107,9 +120,9 @@ class ItgptPlacementLoss(nn.Module):
 
     Raises:
         ValueError: If ``label_smoothing`` is outside ``[0, 1)``, weights are
-            negative, ``pos_weight`` overrides are not positive, ``asl_*``
-            parameters are out of range, hold weights are ``< 1.0``, or
-            ``dice_slot_scope`` is invalid.
+            negative, ``pos_weight`` or ``grid_weight_*`` overrides are not
+            positive, ``asl_*`` parameters are out of range, hold/confusion
+            weights are ``< 1.0``, or ``dice_slot_scope`` is invalid.
     """
 
     def __init__(
@@ -130,6 +143,10 @@ class ItgptPlacementLoss(nn.Module):
         subdiv_16th_off_pos_weight: float = 1.0,
         subdiv_24th_pos_weight: float = 1.0,
         subdiv_32nd_pos_weight: float = 1.0,
+        subdiv_swung16_pos_weight: float = 1.0,
+        grid_weight_24th: float | None = None,
+        grid_weight_swung16: float | None = None,
+        subdiv_confusion_neg_weight: float = 1.0,
         asl_gamma_pos: float = 0.0,
         asl_gamma_neg: float = 0.0,
         asl_clip: float = 0.0,
@@ -172,9 +189,18 @@ class ItgptPlacementLoss(nn.Module):
             ("subdiv_16th_off_pos_weight", subdiv_16th_off_pos_weight),
             ("subdiv_24th_pos_weight", subdiv_24th_pos_weight),
             ("subdiv_32nd_pos_weight", subdiv_32nd_pos_weight),
+            ("subdiv_swung16_pos_weight", subdiv_swung16_pos_weight),
         ):
             if float(val) <= 0.0:
                 raise ValueError(f"{name} must be positive, got {val}")
+        if grid_weight_24th is not None and float(grid_weight_24th) <= 0.0:
+            raise ValueError(
+                f"grid_weight_24th must be positive, got {grid_weight_24th}"
+            )
+        if grid_weight_swung16 is not None and float(grid_weight_swung16) <= 0.0:
+            raise ValueError(
+                f"grid_weight_swung16 must be positive, got {grid_weight_swung16}"
+            )
         for name, val in (
             ("asl_gamma_pos", asl_gamma_pos),
             ("asl_gamma_neg", asl_gamma_neg),
@@ -186,6 +212,7 @@ class ItgptPlacementLoss(nn.Module):
         for name, val in (
             ("hold_end_slot_pos_weight", hold_end_slot_pos_weight),
             ("inside_hold_fp_neg_weight", inside_hold_fp_neg_weight),
+            ("subdiv_confusion_neg_weight", subdiv_confusion_neg_weight),
         ):
             if float(val) < 1.0:
                 raise ValueError(f"{name} must be >= 1.0, got {val}")
@@ -205,6 +232,14 @@ class ItgptPlacementLoss(nn.Module):
         self.subdiv_16th_off_pos_weight = float(subdiv_16th_off_pos_weight)
         self.subdiv_24th_pos_weight = float(subdiv_24th_pos_weight)
         self.subdiv_32nd_pos_weight = float(subdiv_32nd_pos_weight)
+        self.subdiv_swung16_pos_weight = float(subdiv_swung16_pos_weight)
+        self.grid_weight_24th = (
+            None if grid_weight_24th is None else float(grid_weight_24th)
+        )
+        self.grid_weight_swung16 = (
+            None if grid_weight_swung16 is None else float(grid_weight_swung16)
+        )
+        self.subdiv_confusion_neg_weight = float(subdiv_confusion_neg_weight)
         self.asl_gamma_pos = float(asl_gamma_pos)
         self.asl_gamma_neg = float(asl_gamma_neg)
         self.asl_clip = float(asl_clip)
@@ -217,15 +252,20 @@ class ItgptPlacementLoss(nn.Module):
             or self.subdiv_16th_off_pos_weight != 1.0
             or self.subdiv_24th_pos_weight != 1.0
             or self.subdiv_32nd_pos_weight != 1.0
+            or self.subdiv_swung16_pos_weight != 1.0
         )
 
-        grid_w = grid_importance_weights()
+        grid_w = grid_importance_weights(
+            grid_weight_24th=self.grid_weight_24th,
+            grid_weight_swung16=self.grid_weight_swung16,
+        )
         slot_pos_w = subdivision_pos_weights(
             self.bce_pos_weight,
             quarter_pos_weight=self.subdiv_quarter_pos_weight,
             off16_pos_weight=self.subdiv_16th_off_pos_weight,
             triplet24_pos_weight=self.subdiv_24th_pos_weight,
             subdiv_32nd_pos_weight=self.subdiv_32nd_pos_weight,
+            swung16_pos_weight=self.subdiv_swung16_pos_weight,
         )
         ece_low, ece_high = (
             (self.soft_ece_min_prob, self.soft_ece_max_prob)
@@ -236,6 +276,14 @@ class ItgptPlacementLoss(nn.Module):
         if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
             dice_mask = torch.zeros(constants.N_SLOTS, dtype=torch.float32)
             for slot_idx in constants.INDICES_FINE_SUBDIV:
+                dice_mask[slot_idx] = 1.0
+        elif self.dice_slot_scope == constants.DICE_SLOT_SCOPE_SUBDIV_GROUPED:
+            dice_mask = torch.zeros(constants.N_SLOTS, dtype=torch.float32)
+            for slot_idx in (
+                *constants.INDICES_16TH_OFF,
+                *constants.INDICES_24TH,
+                *constants.INDICES_SWUNG16,
+            ):
                 dice_mask[slot_idx] = 1.0
         else:
             dice_mask = torch.ones(constants.N_SLOTS, dtype=torch.float32)
@@ -336,6 +384,11 @@ class ItgptPlacementLoss(nn.Module):
                 )
             active_hold = as_fp32(hold_slots[..., 2])
             neg_weight = 1.0 + (self.inside_hold_fp_neg_weight - 1.0) * active_hold
+        if self.subdiv_confusion_neg_weight > 1.0:
+            conf_neg_w = subdivision_confusion_neg_weights(
+                raw_targets_fp32, neg_weight=self.subdiv_confusion_neg_weight
+            )
+            neg_weight = conf_neg_w if neg_weight is None else neg_weight * conf_neg_w
         per_slot = bce_with_logits_elem(
             logits_fp32, targets_fp32, pos_weight=pos_weight, neg_weight=neg_weight
         )
@@ -391,7 +444,11 @@ class ItgptPlacementLoss(nn.Module):
             )
             masked_probs = probs * slot_mask
             masked_targets = raw_targets_fp32 * slot_mask
-            if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
+            if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_SUBDIV_GROUPED:
+                dice_loss = compute_subdiv_grouped_dice_loss(
+                    masked_probs, masked_targets, mask_fp32
+                )
+            elif self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
                 target_sum = torch.sum(masked_targets)
                 smooth = 1.0
                 intersection = torch.sum(masked_probs * masked_targets)
@@ -688,6 +745,7 @@ __all__ = [
     "compute_hold_event_loss",
     "compute_kd_bernoulli_loss",
     "compute_soft_ece_loss",
+    "compute_subdiv_grouped_dice_loss",
     "compute_subslot_offset_loss",
     "compute_timing_emd_loss",
     "compute_timing_kernel_dice_loss",
@@ -697,5 +755,6 @@ __all__ = [
     "mine_beat_vocab_patterns",
     "smooth_l1",
     "soft_dice_1d",
+    "subdivision_confusion_neg_weights",
     "subdivision_pos_weights",
 ]

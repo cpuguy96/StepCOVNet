@@ -9,7 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet.itgpt import config, losses, models
+from stepcovnet.itgpt import config, constants, losses, models
 from stepcovnet.itgpt.trainers import augmentation, common
 
 
@@ -55,6 +55,8 @@ class LossFlags:
     hold_event_end_active_loss_weight: float = 0.0
     needs_hold_targets: bool = False
     include_hold_context_targets: bool = False
+    kd_mask_rare_fn_slots: bool = False
+    kd_mask_rare_fn_threshold: float = constants.KD_MASK_RARE_FN_THRESHOLD_DEFAULT
 
 
 @dataclasses.dataclass(frozen=True)
@@ -192,6 +194,8 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         hold_event_end_active_loss_weight=hold_event_end_active_loss_weight,
         needs_hold_targets=needs_hold_targets,
         include_hold_context_targets=include_hold_context_targets,
+        kd_mask_rare_fn_slots=bool(r_cfg.kd_mask_rare_fn_slots),
+        kd_mask_rare_fn_threshold=float(r_cfg.kd_mask_rare_fn_threshold),
     )
 
 
@@ -396,6 +400,9 @@ def build_step_callables(
                 temperature=flags.kd_temperature,
                 grid_weights=eff_grid_w,
                 normalize_by_valid_beats=criterion.normalize_by_valid_beats,
+                targets=batch_slots if flags.kd_mask_rare_fn_slots else None,
+                mask_rare_fn_slots=flags.kd_mask_rare_fn_slots,
+                rare_fn_threshold=flags.kd_mask_rare_fn_threshold,
             )
         if (
             flags.use_global_song_style_loss

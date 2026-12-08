@@ -52,23 +52,55 @@ def grid_importance_weights(
     n_slots: int = constants.N_SLOTS,
     *,
     device: torch.device | None = None,
+    grid_weight_24th: float | None = None,
+    grid_weight_swung16: float | None = None,
 ) -> torch.Tensor:
     """Return the ITGPT 48-slot BCE weights.
 
     Args:
         n_slots: Slot count (paper: 48).
         device: Optional tensor device.
+        grid_weight_24th: Optional override for 24th-triplet slots
+            ``(8, 16, 32, 40)`` (defaults to ``GRID_WEIGHT_24TH`` when ``None``).
+        grid_weight_swung16: Optional override for swung-16th slots
+            ``(15, 39)`` (defaults to ``GRID_WEIGHT_MICRO`` when ``None``).
 
     Returns:
         Float32 tensor of shape ``(n_slots,)``.
+
+    Raises:
+        ValueError: If ``grid_weight_24th`` or ``grid_weight_swung16`` is not
+            positive.
     """
+    w_24th = (
+        constants.GRID_WEIGHT_24TH
+        if grid_weight_24th is None
+        else float(grid_weight_24th)
+    )
+    w_swung16 = (
+        constants.GRID_WEIGHT_MICRO
+        if grid_weight_swung16 is None
+        else float(grid_weight_swung16)
+    )
+    if w_24th <= 0.0:
+        raise ValueError(f"grid_weight_24th must be positive, got {grid_weight_24th}")
+    if w_swung16 <= 0.0:
+        raise ValueError(
+            f"grid_weight_swung16 must be positive, got {grid_weight_swung16}"
+        )
     weights = [constants.GRID_WEIGHT_MICRO] * n_slots
     for index in constants.INDICES_16TH:
-        weights[index] = constants.GRID_WEIGHT_16TH
+        if index < n_slots:
+            weights[index] = constants.GRID_WEIGHT_16TH
     for index in constants.INDICES_24TH:
-        weights[index] = constants.GRID_WEIGHT_24TH
+        if index < n_slots:
+            weights[index] = w_24th
     for index in constants.INDICES_32ND:
-        weights[index] = 1.0
+        if index < n_slots:
+            weights[index] = 1.0
+    for index in constants.INDICES_SWUNG16:
+        if index < n_slots:
+            weights[index] = w_swung16
     return torch.tensor(weights, dtype=torch.float32, device=device)
 
 
@@ -79,6 +111,7 @@ def subdivision_pos_weights(
     off16_pos_weight: float = 1.0,
     triplet24_pos_weight: float = 1.0,
     subdiv_32nd_pos_weight: float = 1.0,
+    swung16_pos_weight: float = 1.0,
     n_slots: int = constants.N_SLOTS,
     device: torch.device | None = None,
 ) -> torch.Tensor:
@@ -93,6 +126,8 @@ def subdivision_pos_weights(
             ``[8, 16, 32, 40]``.
         subdiv_32nd_pos_weight: Multiplicative override for 32nd-note slots
             ``[6, 18, 30, 42]``.
+        swung16_pos_weight: Multiplicative override for swung-16th slots
+            ``[15, 39]``.
         n_slots: Slot count (default 48).
         device: Optional target device.
 
@@ -105,7 +140,7 @@ def subdivision_pos_weights(
     if n_slots > 0 and float(quarter_pos_weight) != 1.0:
         weights[0] = weights[0] * float(quarter_pos_weight)
     if float(off16_pos_weight) != 1.0:
-        for idx in (12, 36):
+        for idx in constants.INDICES_16TH_OFF:
             if idx < n_slots:
                 weights[idx] = weights[idx] * float(off16_pos_weight)
     if float(triplet24_pos_weight) != 1.0:
@@ -116,7 +151,126 @@ def subdivision_pos_weights(
         for idx in constants.INDICES_32ND:
             if idx < n_slots:
                 weights[idx] = weights[idx] * float(subdiv_32nd_pos_weight)
+    if float(swung16_pos_weight) != 1.0:
+        for idx in constants.INDICES_SWUNG16:
+            if idx < n_slots:
+                weights[idx] = weights[idx] * float(swung16_pos_weight)
     return weights
+
+
+def subdivision_confusion_neg_weights(
+    raw_targets: torch.Tensor,
+    *,
+    neg_weight: float = 1.0,
+) -> torch.Tensor:
+    """Build XLA-static half-beat confusable-neighbor hard-negative BCE weights.
+
+    Within each half-beat ``[0..24)`` and ``[24..48)``, upweights negative BCE
+    on mutually-confusable neighbors:
+
+    - ``GT=16th_off`` and ``y_24=0`` -> boosts ``24th`` and ``swung16`` slots.
+    - ``GT=24th`` and ``y_16=0`` -> boosts ``16th_off`` and ``swung16`` slots.
+    - ``GT=swung16`` and ``y_16=y_24=0`` -> boosts ``16th_off`` and upper
+      ``24th`` (``16`` / ``40``) slots.
+
+    Positive target slots always keep weight ``1.0`` even under label smoothing.
+
+    Args:
+        raw_targets: Binary ground-truth slot targets ``(..., 48)``.
+        neg_weight: Hard-negative multiplier ``>= 1.0`` (``1.0`` returns ones).
+
+    Returns:
+        Float32 weight tensor matching ``raw_targets.shape``.
+
+    Raises:
+        ValueError: If ``neg_weight < 1.0`` or ``raw_targets.shape[-1] != 48``.
+    """
+    neg_w = float(neg_weight)
+    if neg_w < 1.0:
+        raise ValueError(f"neg_weight must be >= 1.0, got {neg_weight}")
+    if int(raw_targets.shape[-1]) != constants.N_SLOTS:
+        raise ValueError(
+            "subdivision_confusion_neg_weights requires 48 slots, "
+            f"got {tuple(raw_targets.shape)}"
+        )
+    raw_fp32 = as_fp32(raw_targets)
+    if neg_w == 1.0:
+        return torch.ones_like(raw_fp32)
+    y_pos = raw_fp32 > 0.5
+    hb_pos = y_pos.reshape(*raw_fp32.shape[:-1], 2, 24)
+    y_16 = hb_pos[..., 12]
+    y_24 = hb_pos[..., 8] | hb_pos[..., 16]
+    y_sw = hb_pos[..., 15]
+    trig_16 = y_16 & (~y_24)
+    trig_24 = y_24 & (~y_16)
+    trig_sw = y_sw & (~y_16) & (~y_24)
+
+    m8 = trig_16.float().unsqueeze(-1)
+    m12 = (trig_24 | trig_sw).float().unsqueeze(-1)
+    m15 = (trig_16 | trig_24).float().unsqueeze(-1)
+    m16 = (trig_16 | trig_sw).float().unsqueeze(-1)
+    zeros_8 = torch.zeros_like(raw_fp32.reshape(*raw_fp32.shape[:-1], 2, 24)[..., :8])
+    conf_mask = torch.cat(
+        (
+            zeros_8,
+            m8,
+            zeros_8[..., :3],
+            m12,
+            zeros_8[..., :2],
+            m15,
+            m16,
+            zeros_8[..., :7],
+        ),
+        dim=-1,
+    ).reshape_as(raw_fp32)
+    conf_neg_mask = conf_mask * (1.0 - y_pos.to(dtype=torch.float32))
+    return 1.0 + (neg_w - 1.0) * conf_neg_mask
+
+
+def compute_subdiv_grouped_dice_loss(
+    probs: torch.Tensor,
+    raw_targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    smooth: float = 1.0,
+) -> torch.Tensor:
+    """Compute 3-group zero-target-gated Soft-Dice over fine subdivision groups.
+
+    Evaluates independent Laplace-smoothed Soft-Dice losses for ``16th_off``
+    ``(12, 36)``, ``24th`` ``(8, 16, 32, 40)``, and ``swung16`` ``(15, 39)``,
+    gating out groups with zero positive targets on valid beats and averaging
+    over active groups (returning ``0.0`` safely when none are active).
+
+    Args:
+        probs: Predicted slot probabilities ``(B, T, 48)``.
+        raw_targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+        smooth: Laplace smoothing constant (default ``1.0``).
+
+    Returns:
+        Scalar float32 grouped Soft-Dice loss tensor.
+    """
+    smooth_f = float(smooth)
+    mask_3d = as_fp32(beat_mask).unsqueeze(-1)
+    p_m = as_fp32(probs) * mask_3d
+    y_m = as_fp32(raw_targets) * mask_3d
+    loss_sum = torch.zeros((), dtype=torch.float32, device=p_m.device)
+    active_count = torch.zeros((), dtype=torch.float32, device=p_m.device)
+    for indices in (
+        constants.INDICES_16TH_OFF,
+        constants.INDICES_24TH,
+        constants.INDICES_SWUNG16,
+    ):
+        g_p = torch.stack([p_m[..., idx] for idx in indices], dim=-1)
+        g_y = torch.stack([y_m[..., idx] for idx in indices], dim=-1)
+        target_sum = torch.sum(g_y)
+        active = (target_sum > 0.0).to(dtype=g_p.dtype)
+        inter = torch.sum(g_p * g_y)
+        denom = torch.sum(g_p) + target_sum + smooth_f
+        raw_dice = 1.0 - (2.0 * inter + smooth_f) / denom
+        loss_sum = loss_sum + raw_dice * active
+        active_count = active_count + active
+    return loss_sum / torch.clamp(active_count, min=1.0)
 
 
 def smooth_l1(
@@ -289,6 +443,9 @@ def compute_kd_bernoulli_loss(
     temperature: float = 1.5,
     grid_weights: torch.Tensor | None = None,
     normalize_by_valid_beats: bool = False,
+    targets: torch.Tensor | None = None,
+    mask_rare_fn_slots: bool = False,
+    rare_fn_threshold: float = constants.KD_MASK_RARE_FN_THRESHOLD_DEFAULT,
 ) -> torch.Tensor:
     """Compute masked temperature-scaled Bernoulli KD KL divergence.
 
@@ -304,24 +461,56 @@ def compute_kd_bernoulli_loss(
         grid_weights: Optional per-slot importance weights ``(48,)``.
         normalize_by_valid_beats: Average over ``beat_mask.sum()`` when True,
             else over all padded beats.
+        targets: Optional binary slot targets ``(B, T, 48)`` required when
+            ``mask_rare_fn_slots`` is True.
+        mask_rare_fn_slots: When True, zero KD KL on rare subdivision slots
+            ``(8, 15, 16, 32, 39, 40)`` where ``(targets > 0.5)`` and
+            ``teacher_probs < rare_fn_threshold`` so teacher false negatives
+            never suppress rare ground-truth positives.
+        rare_fn_threshold: Teacher probability threshold in ``[0, 1]`` below
+            which a rare positive slot's KD KL is masked (default ``0.35``).
 
     Returns:
         Scalar float32 KD KL loss tensor.
 
     Raises:
-        ValueError: If ``temperature`` is not positive.
+        ValueError: If ``temperature`` is not positive, ``rare_fn_threshold``
+            is outside ``[0, 1]``, or ``mask_rare_fn_slots`` is True without
+            ``targets``.
     """
     tau = float(temperature)
     if tau <= 0.0:
         raise ValueError(f"temperature must be positive, got {temperature}")
+    thresh = float(rare_fn_threshold)
+    if not 0.0 <= thresh <= 1.0:
+        raise ValueError(
+            f"rare_fn_threshold must be in [0, 1], got {rare_fn_threshold}"
+        )
+    if mask_rare_fn_slots and targets is None:
+        raise ValueError("targets must be provided when mask_rare_fn_slots is True")
     z_s = as_fp32(logits) / tau
-    p_t = torch.clamp(as_fp32(teacher_probs), 1e-5, 1.0 - 1e-5)
+    p_t_raw = as_fp32(teacher_probs)
+    p_t = torch.clamp(p_t_raw, 1e-5, 1.0 - 1e-5)
     q = torch.sigmoid(torch.logit(p_t) / tau)
     log_q = torch.log(torch.clamp(q, 1e-7, 1.0))
     log_1mq = torch.log(torch.clamp(1.0 - q, 1e-7, 1.0))
     kl = q * (log_q - nn_func.logsigmoid(z_s)) + (1.0 - q) * (
         log_1mq - nn_func.logsigmoid(-z_s)
     )
+    if mask_rare_fn_slots:
+        assert targets is not None
+        n_slots = int(z_s.shape[-1])
+        slot_idx = torch.arange(n_slots, device=z_s.device)
+        is_rare_slot = torch.zeros((n_slots,), dtype=torch.bool, device=z_s.device)
+        for idx in constants.INDICES_RARE_SUBDIV:
+            if idx < n_slots:
+                is_rare_slot = is_rare_slot | (slot_idx == idx)
+        is_rare_fn = (
+            is_rare_slot.view(1, 1, n_slots)
+            & (as_fp32(targets) > 0.5)
+            & (p_t_raw < thresh)
+        )
+        kl = kl * (~is_rare_fn).to(dtype=kl.dtype)
     if grid_weights is not None:
         per_beat = torch.mean(kl * as_3d_slot_weights(grid_weights, z_s), dim=-1)
     else:
@@ -400,9 +589,11 @@ __all__ = [
     "compute_chart_density_loss",
     "compute_kd_bernoulli_loss",
     "compute_soft_ece_loss",
+    "compute_subdiv_grouped_dice_loss",
     "compute_subslot_offset_loss",
     "grid_importance_weights",
     "match_fp32_device",
     "smooth_l1",
+    "subdivision_confusion_neg_weights",
     "subdivision_pos_weights",
 ]
