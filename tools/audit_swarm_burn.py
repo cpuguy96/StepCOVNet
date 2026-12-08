@@ -62,9 +62,10 @@ def _discover_swarm_cids(
     brain_root: pathlib.Path,
     coordinator_id: str,
     since_dt: datetime.datetime,
-) -> dict[str, str]:
-    """Map conversationId -> roster name for coordinator and swarm workers."""
+) -> tuple[dict[str, str], set[str]]:
+    """Map conversationId -> roster name and identify already-killed worker CIDs."""
     cid_map: dict[str, str] = {coordinator_id: "coordinator"}
+    killed_names: set[str] = set()
 
     for log_name in ("transcript.jsonl", "transcript_full.jsonl"):
         p = brain_root / coordinator_id / ".system_generated/logs" / log_name
@@ -90,10 +91,28 @@ def _discover_swarm_cids(
                         args = {}
                     if args.get("action") == "add" and args.get("name"):
                         pending_add_names.append(str(args["name"]))
+                        killed_names.discard(str(args["name"]))
+                    elif args.get("action") == "kill" and args.get("name"):
+                        killed_names.add(str(args["name"]))
             content = str(obj.get("content") or "")
+            if '"status"' in content and '"killed"' in content:
+                for km in re.finditer(
+                    r'"status"\s*:\s*"killed"[^}]*?"name"\s*:\s*"([^"]+)"'
+                    r'|"name"\s*:\s*"([^"]+)"[^}]*?"status"\s*:\s*"killed"',
+                    content,
+                ):
+                    kname = km.group(1) or km.group(2)
+                    if kname:
+                        killed_names.add(kname)
             if '"name"' in content and "conversationId" in content:
                 for mm in re.finditer(
                     r'"name"\s*:\s*"([^"]+)"[^}]*?"conversationId"\s*:\s*"([0-9a-f-]{36})"',
+                    content,
+                ):
+                    cid_map[mm.group(2)] = mm.group(1)
+            if '"name"' in content and '"conversation_id"' in content:
+                for mm in re.finditer(
+                    r'"name"\s*:\s*"([^"]+)"[^}]*?"conversation_id"\s*:\s*"([0-9a-f-]{36})"',
                     content,
                 ):
                     cid_map[mm.group(2)] = mm.group(1)
@@ -135,7 +154,12 @@ def _discover_swarm_cids(
             )
             cid_map[d.name] = label
 
-    return cid_map
+    killed_cids = {
+        cid
+        for cid, name in cid_map.items()
+        if cid != coordinator_id and name in killed_names
+    }
+    return cid_map, killed_cids
 
 
 def _eq(fi: int, cr: int, out: int) -> float:
@@ -151,7 +175,7 @@ def audit_window(
     """Aggregate token burn telemetry and `[BURN-WARN]` checks across a time window."""
     elapsed_sec = max(1.0, (until_dt - since_dt).total_seconds())
     scale_to_hr = 3600.0 / elapsed_sec
-    cid_map = _discover_swarm_cids(brain_root, coordinator_id, since_dt)
+    cid_map, killed_cids = _discover_swarm_cids(brain_root, coordinator_id, since_dt)
 
     by_agent: dict[str, dict[str, Any]] = {}
     by_model: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0, 0, 0])
@@ -206,6 +230,7 @@ def audit_window(
             avg_ctx = round((fi + cr) / c)
             by_agent[name] = {
                 "cid": cid,
+                "killed": cid in killed_cids,
                 "calls": c,
                 "calls_per_hr": round(c * scale_to_hr, 1),
                 "fresh_in_per_hr": round(fi * scale_to_hr),
@@ -224,6 +249,8 @@ def audit_window(
     for name, a in by_agent.items():
         share = 100.0 * a["eq_per_hr"] / max(1.0, tot_eq_hr)
         a["eq_share_pct"] = round(share, 1)
+        if a.get("killed"):
+            continue
         if a["avg_ctx"] > 150000 and name != "coordinator":
             warnings.append(
                 f"[BURN-WARN] {name} avg_ctx={a['avg_ctx'] // 1000}K > 150K (rotate worker)"

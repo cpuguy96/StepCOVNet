@@ -16,6 +16,7 @@ from torch import nn
 from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.dataset_prep import training_index
+from stepcovnet.ddcl import dataset_cache
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import (
     arch_families,
@@ -208,6 +209,27 @@ def load_stage1_model(
     return trainers.load_placement_model(path, device=device)
 
 
+_CONSTRAINED_RAM_TEACHER_LAZY_SONGS = 24
+
+
+def _apply_constrained_ram_lazy_guard(dataset_cfg: config.ItgptDatasetConfig) -> None:
+    """Force lazy MERT LRU loading on <=20 GiB hosts when a config requests eager RAM."""
+    if (
+        dataset_cfg.audio_feature_type != "mert"
+        or int(dataset_cfg.lazy_mert_cache_size or 0) > 0
+    ):
+        return
+    mem_gib = dataset_cache.read_system_ram_gib()
+    if mem_gib is not None and mem_gib <= dataset_cache.CONSTRAINED_RAM_GIB:
+        dataset_cfg.lazy_mert_cache_size = _CONSTRAINED_RAM_TEACHER_LAZY_SONGS
+        print(
+            f"[teacher_cache] Auto-enabling lazy_mert_cache_size="
+            f"{_CONSTRAINED_RAM_TEACHER_LAZY_SONGS} on constrained {mem_gib:.1f} GiB host "
+            "to prevent eager MERT RAM OOM.",
+            flush=True,
+        )
+
+
 def _score_checkpoints_on_charts(
     checkpoints: Sequence[str | pathlib.Path],
     charts: Sequence[ddcl_datasets.DdclChart],
@@ -272,6 +294,7 @@ def _run_multi_group_mode(
             label=f"group[{g_idx}] checkpoints",
         )
         experiment = config.ItgptExperimentConfig.from_json(group.config_path)
+        _apply_constrained_ram_lazy_guard(experiment.dataset)
         group_charts = datasets.load_split_charts(experiment.dataset, split)
         if not group_charts:
             raise ValueError(
@@ -450,6 +473,7 @@ def run_cache_teacher_probs(
         assert checkpoints is not None
         norm_weights = resolve_blend_weights(len(checkpoints), weights)
         experiment = config.ItgptExperimentConfig.from_json(config_path)
+        _apply_constrained_ram_lazy_guard(experiment.dataset)
         target_device = runtime.resolve_device(device)
         amp_dtype = runtime.resolve_amp_dtype(precision, target_device)
         charts = datasets.load_split_charts(experiment.dataset, split)

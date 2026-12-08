@@ -504,3 +504,42 @@ class HeterogeneousTeacherCacheTest(unittest.TestCase):
                     [_make_chart("s", "Easy", 5, 2)],
                     active_threshold=0.5,
                 )
+
+    def test_constrained_ram_lazy_guard_enables_lazy_cache_only_when_needed(
+        self,
+    ) -> None:
+        cfg = config.ItgptDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type="mert",
+            n_frames_per_beat=48,
+            lazy_mert_cache_size=0,
+        )
+        with mock.patch.object(
+            teacher_cache.dataset_cache, "read_system_ram_gib", return_value=16.0
+        ):
+            teacher_cache._apply_constrained_ram_lazy_guard(cfg)
+        self.assertEqual(cfg.lazy_mert_cache_size, 24)
+
+        cfg_large = config.ItgptDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type="mert",
+            n_frames_per_beat=48,
+            lazy_mert_cache_size=0,
+        )
+        with mock.patch.object(
+            teacher_cache.dataset_cache, "read_system_ram_gib", return_value=64.0
+        ):
+            teacher_cache._apply_constrained_ram_lazy_guard(cfg_large)
+        self.assertEqual(cfg_large.lazy_mert_cache_size, 0)
+
+        cfg_explicit = config.ItgptDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type="mert",
+            n_frames_per_beat=48,
+            lazy_mert_cache_size=12,
+        )
+        with mock.patch.object(
+            teacher_cache.dataset_cache, "read_system_ram_gib", return_value=16.0
+        ):
+            teacher_cache._apply_constrained_ram_lazy_guard(cfg_explicit)
+        self.assertEqual(cfg_explicit.lazy_mert_cache_size, 12)

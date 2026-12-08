@@ -35,6 +35,7 @@ bash scripts/colab_sync.sh push-data-glob \
 ```
 
 - **Stage-2 All-PAD fast stream (`15.29 GiB` vs `59 GB`):** Pass `--datasets final_data__meta,final_data_pad__mert_l2_6_10_16,literature_fraxtil_orig__meta,literature_fraxtil_orig__mert_l2_6_10_16` (`316` pure-PAD files, ~3x faster boot).
+- **Feature-homogeneous split sharded KD minting (`21.5 GB` vs `43 GB` per VM):** When minting mixed MERT+MuQ Stage-2 KD teachers via `scripts/colab_mint_teacher_sharded.sh`, split into two feature-homogeneous manifests (MERT-only on `--lanes T4 --top-k 256 --session-prefix kdmert`, MuQ-only on `--lanes L4 --top-k 256 --session-prefix kdmuq`) so each VM streams only its own feature family, then merge locally in ~3s with `scripts/cache_selection_teacher_logits.py --merge_shards ... --shard_weights <w_mert> <w_muq> --top_k 64 --dataset_config <cfg>` before `bash scripts/colab_sync.sh push-data <teacher_dir>`.
 
 ## Parallel multi-accelerator chains & git worktrees
 
