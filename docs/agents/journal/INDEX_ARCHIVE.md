@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **121** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **122** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261206-13](2026-12-06/JRN-20261206-13.md) | 2026-12-06 15:12:53 | mistake | Enforce pre-launch sibling audit, early wake-up, CUDA warm-path watchdog, and B=32 sweep batching |
 | [JRN-20261206-12](2026-12-06/JRN-20261206-12.md) | 2026-12-06 12:42:40 | convention | Enforce corpus-wide data-integrity, skip-audit, and ETL roundtrip invariants |
 | [JRN-20261206-11](2026-12-06/JRN-20261206-11.md) | 2026-12-06 12:41:56 | mistake | Ban useless `X as X` import aliases (`PLC0414`) and stdlib facade re-exports |
 | [JRN-20261206-10](2026-12-06/JRN-20261206-10.md) | 2026-12-06 06:05:33 | mistake | Promote public module APIs and public-only `__all__` on splits |
