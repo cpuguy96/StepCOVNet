@@ -258,6 +258,7 @@ scripts/*
 !scripts/wsl_*.sh
 !scripts/colab_sync.sh
 !scripts/colab_run_remote.sh
+!scripts/colab_probe.sh
 !scripts/colab_worktree.sh
 !scripts/colab_cloud_bootstrap.sh
 !scripts/colab_mint_teacher_sharded.sh
