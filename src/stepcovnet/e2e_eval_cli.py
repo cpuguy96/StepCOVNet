@@ -494,8 +494,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=2048,
         help=(
-            "Minimum Stage-2 bucket length to auto-compile with TorchInductor even "
-            "on a single super-batch (default 2048; <=0 disables)."
+            "Minimum Stage-2 bucket length to auto-compile with TorchInductor "
+            "across >=2 super-batches (default 2048; <=0 disables)."
         ),
     )
     parser.add_argument(

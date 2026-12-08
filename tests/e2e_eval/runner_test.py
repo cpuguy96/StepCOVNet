@@ -176,7 +176,9 @@ class RunnerTest(unittest.TestCase):
             reports[0]["modes"][types.MODE_ORACLE_ONSETS]["hold_start_rate"],
         )
 
-    def test_evaluate_e2e_pipeline_long_seq_bucket_enables_inductor(self) -> None:
+    def test_evaluate_e2e_pipeline_long_seq_bucket_gates_inductor_on_bucket_count(
+        self,
+    ) -> None:
         grid = beat_tracking.BeatGrid(
             beat_times=np.arange(0.0, 2.5, 0.5, dtype=np.float64),
             downbeat_times=np.array([0.0], dtype=np.float64),
@@ -185,25 +187,31 @@ class RunnerTest(unittest.TestCase):
         )
         n_long = 1100
         long_times = np.linspace(0.1, 110.0, n_long, dtype=np.float64)
-        chart = types.E2eChartGroundTruth(
-            song_key="pack/long_s",
-            normalized_id="long_s",
-            difficulty="challenge",
-            meter=12,
-            gt_times_sec=long_times,
-            gt_arrow_codes=np.ones((n_long,), dtype=np.int64),
-            n_gt_beats=220,
-            target_density=5.0,
-            gt_beats=long_times * 2.0,
-        )
-        song = types.E2eSongGroup(
-            song_key="pack/long_s",
-            normalized_id="long_s",
-            audio_path="long.ogg",
-            oracle_grid=grid,
-            gt_bpm=120.0,
-            charts=(chart,),
-        )
+
+        def _make_long_song(idx: int) -> types.E2eSongGroup:
+            chart = types.E2eChartGroundTruth(
+                song_key=f"pack/long_s{idx}",
+                normalized_id=f"long_s{idx}",
+                difficulty="challenge",
+                meter=12,
+                gt_times_sec=long_times,
+                gt_arrow_codes=np.ones((n_long,), dtype=np.int64),
+                n_gt_beats=220,
+                target_density=5.0,
+                gt_beats=long_times * 2.0,
+            )
+            return types.E2eSongGroup(
+                song_key=f"pack/long_s{idx}",
+                normalized_id=f"long_s{idx}",
+                audio_path=f"long_{idx}.ogg",
+                oracle_grid=grid,
+                gt_bpm=120.0,
+                charts=(chart,),
+            )
+
+        song_a = _make_long_song(1)
+        song_b = _make_long_song(2)
+        ens_10 = type("_Ens10", (), {"members": list(range(10))})()
         preloaded = generator.PreloadedSelectionAudio(
             sel_pair=None,
             sel_ens=None,
@@ -219,14 +227,46 @@ class RunnerTest(unittest.TestCase):
                 generator, "decode_pack_arrows_for_onsets", return_value=decoded
             ) as decode_mock,
         ):
+            # Singleton L=2048 super-batch (bucket_count=1) stays pure CUDAGraph even with 10-model ensemble.
             _ = runner.evaluate_e2e_pipeline(
-                [song],
+                [song_a],
                 onset_model=object(),
-                arrow_model=object(),
+                arrow_model=ens_10,
                 modes=(types.MODE_ORACLE_ONSETS,),
-                run_name="long_unit",
+                run_name="long_singleton",
             )
-        self.assertTrue(bool(decode_mock.call_args.kwargs["compile_step_inductor"]))
+            self.assertFalse(
+                bool(decode_mock.call_args.kwargs["compile_step_inductor"])
+            )
+
+            # Explicit override=True still enables Inductor on singleton L=2048.
+            _ = runner.evaluate_e2e_pipeline(
+                [song_a],
+                onset_model=object(),
+                arrow_model=ens_10,
+                decoding=types.E2eDecodingConfig(compile_step_inductor=True),
+                modes=(types.MODE_ORACLE_ONSETS,),
+                run_name="long_singleton_override",
+            )
+            self.assertTrue(bool(decode_mock.call_args.kwargs["compile_step_inductor"]))
+
+            # Multi-superbatch L=2048 (bucket_count=2) auto-enables Inductor.
+            decode_mock.reset_mock()
+            _ = runner.evaluate_e2e_pipeline(
+                [song_a, song_b],
+                onset_model=object(),
+                arrow_model=ens_10,
+                modes=(types.MODE_ORACLE_ONSETS,),
+                stage2_batch_size=1,
+                run_name="long_multi_batch",
+            )
+            self.assertEqual(decode_mock.call_count, 2)
+            self.assertTrue(
+                all(
+                    bool(call.kwargs["compile_step_inductor"])
+                    for call in decode_mock.call_args_list
+                )
+            )
 
     def test_runner_forwards_s1_quiet_args_to_stage1_cache(self) -> None:
         grid = beat_tracking.BeatGrid(

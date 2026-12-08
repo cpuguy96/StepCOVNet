@@ -164,8 +164,8 @@ class E2eDecodingConfig:
         inductor_min_bucket_count: Minimum super-batches in a bucket to trigger
             auto TorchInductor compilation (default ``3``).
         inductor_long_seq_bucket_len: Minimum ``bucket_len`` that auto-enables
-            TorchInductor even on a single super-batch (default ``2048``; ``<= 0``
-            disables long-sequence auto-compile).
+            TorchInductor when amortized across ``>= 2`` super-batches (default
+            ``2048``; ``<= 0`` disables long-sequence auto-compile).
         selection_weight_int8: Enable eval-only weight-only INT8 packing via
             ``torch._weight_int8pack_mm`` for Stage-2 linear/FFN layers.
         selection_hold_lookahead: Constrained hold-state lookahead horizon ``H``

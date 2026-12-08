@@ -167,31 +167,57 @@ class StageHelpersTest(unittest.TestCase):
         np.testing.assert_allclose(out_hp[0], np.array([0.3], dtype=np.float32))
 
     def test_should_compile_step_inductor_long_seq_and_overrides(self) -> None:
-        # Short bucket (< 2048) stays eager unless repeated >= min_bucket_count.
+        # Short bucket (< 2048) stays pure CUDAGraph unless repeated >= min_bucket_count.
         self.assertFalse(stage_helpers.should_compile_step_inductor(1024, 1))
         self.assertFalse(stage_helpers.should_compile_step_inductor(1024, 2))
         self.assertTrue(stage_helpers.should_compile_step_inductor(1024, 3))
-        # Long-sequence bucket (>= 2048) auto-compiles even on single super-batch.
-        self.assertTrue(stage_helpers.should_compile_step_inductor(2048, 1))
-        self.assertTrue(stage_helpers.should_compile_step_inductor(2560, 1))
+        # Singleton long-sequence bucket (bucket_count=1) must not pay unamortized Inductor compile.
+        self.assertFalse(stage_helpers.should_compile_step_inductor(2048, 1))
+        self.assertFalse(stage_helpers.should_compile_step_inductor(2560, 1))
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(2048, 1, ensemble_size=10)
+        )
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(1024, 1, ensemble_size=8)
+        )
+        # Multi-batch long-sequence buckets (>= 2 super-batches) enable Inductor.
+        self.assertTrue(stage_helpers.should_compile_step_inductor(2048, 2))
+        self.assertTrue(stage_helpers.should_compile_step_inductor(2560, 2))
+        self.assertTrue(
+            stage_helpers.should_compile_step_inductor(2048, 2, ensemble_size=10)
+        )
+        # Large ensembles (>= 6 models) auto-compile at bucket_len >= 1024 when >= 2 super-batches.
+        self.assertTrue(
+            stage_helpers.should_compile_step_inductor(1024, 2, ensemble_size=8)
+        )
+        self.assertTrue(
+            stage_helpers.should_compile_step_inductor(1024, 3, ensemble_size=10)
+        )
         # Configurable threshold and explicit overrides.
         self.assertFalse(
-            stage_helpers.should_compile_step_inductor(2048, 1, long_seq_bucket_len=0)
+            stage_helpers.should_compile_step_inductor(2048, 2, long_seq_bucket_len=0)
+        )
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(
+                1024, 2, long_seq_bucket_len=0, ensemble_size=8
+            )
+        )
+        self.assertTrue(
+            stage_helpers.should_compile_step_inductor(2048, 3, long_seq_bucket_len=0)
         )
         self.assertFalse(
             stage_helpers.should_compile_step_inductor(2048, 5, override=False)
         )
+        self.assertFalse(
+            stage_helpers.should_compile_step_inductor(
+                1024, 5, override=False, ensemble_size=10
+            )
+        )
         self.assertTrue(
             stage_helpers.should_compile_step_inductor(1024, 1, override=True)
         )
-        # Large ensembles (>= 6 models) auto-compile at bucket_len >= 1024.
         self.assertTrue(
-            stage_helpers.should_compile_step_inductor(1024, 1, ensemble_size=8)
-        )
-        self.assertFalse(
-            stage_helpers.should_compile_step_inductor(
-                1024, 1, long_seq_bucket_len=0, ensemble_size=8
-            )
+            stage_helpers.should_compile_step_inductor(2048, 1, override=True)
         )
         self.assertEqual(
             stage_helpers.resolve_arrow_ensemble_size(

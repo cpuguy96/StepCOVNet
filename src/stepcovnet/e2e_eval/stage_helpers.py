@@ -616,18 +616,20 @@ def should_compile_step_inductor(
     """Decide whether to TorchInductor-compile the fused CUDAGraph step runner.
 
     Long-sequence buckets (``bucket_len >= long_seq_bucket_len``, default 2048;
-    or ``>= 1024`` when ``ensemble_size >= 6``) execute enough sequential decode
-    steps in a single super-batch to amortize compilation immediately; shorter
-    buckets require ``>= min_bucket_count``.
+    or ``>= 1024`` when ``ensemble_size >= 6``) auto-enable compilation when
+    amortized across ``>= 2`` super-batches (never a singleton ``bucket_count < 2``);
+    shorter buckets require ``>= min_bucket_count``.
     """
     if override is not None:
         return bool(override)
+    if int(bucket_count) >= max(1, int(min_bucket_count)):
+        return True
     eff_long_seq = int(long_seq_bucket_len)
     if eff_long_seq > 1024 and int(ensemble_size) >= 6:
         eff_long_seq = 1024
-    if eff_long_seq > 0 and int(bucket_len) >= eff_long_seq:
-        return True
-    return int(bucket_count) >= max(1, int(min_bucket_count))
+    return (
+        eff_long_seq > 0 and int(bucket_len) >= eff_long_seq and int(bucket_count) >= 2
+    )
 
 
 def resolve_phase1_for_songs(
