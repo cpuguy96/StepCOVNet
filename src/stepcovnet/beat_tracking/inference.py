@@ -653,6 +653,29 @@ def _resolve_ensemble_member_weights(
     return itgpt_model.weights, tuple(float(w) for w in hold_weights)
 
 
+def _hold_end_pool_member_flags(
+    models: collections.abc.Sequence[Any],
+    hold_weights: collections.abc.Sequence[float],
+) -> tuple[bool, ...]:
+    """Return per-member flags selecting which members pool ``hold_end_probs``.
+
+    Eligible members have ``hold_weight > 0`` and
+    ``hold_event_end_active_loss_weight > 0``. When any eligible member also has
+    ``hold_event_end_active_neg_weight > 1.0`` (balanced negatives), only those
+    members pool; otherwise all eligible members pool (backward compatible).
+    """
+    eligible = tuple(
+        float(hw) > 0.0
+        and onset_models.resolve_member_hold_end_active_loss_weight(m) > 0.0
+        for m, hw in zip(models, hold_weights, strict=True)
+    )
+    balanced = tuple(
+        ok and onset_models.resolve_member_hold_end_active_neg_weight(m) > 1.0
+        for m, ok in zip(models, eligible, strict=True)
+    )
+    return balanced if any(balanced) else eligible
+
+
 def _prepare_member_inputs(
     member: Any,
     *,
@@ -1145,8 +1168,15 @@ def predict_itgpt_onsets_for_mert(
         he_weight_sum = 0.0
         offset_acc: np.ndarray | None = None
         offset_weight_sum = 0.0
-        for member, weight, hold_weight in zip(
-            itgpt_model.models, ens_weights, ens_hold_weights, strict=True
+        he_pool_flags = _hold_end_pool_member_flags(
+            itgpt_model.models, ens_hold_weights
+        )
+        for member, weight, hold_weight, he_pool_ok in zip(
+            itgpt_model.models,
+            ens_weights,
+            ens_hold_weights,
+            he_pool_flags,
+            strict=True,
         ):
             w_slot = float(weight)
             w_hold = float(hold_weight)
@@ -1154,8 +1184,7 @@ def predict_itgpt_onsets_for_mert(
             need_he = (
                 (out_hold_probs is not None or out_hold_end_probs is not None)
                 and w_hold > 0.0
-                and onset_models.resolve_member_hold_end_active_loss_weight(member)
-                > 0.0
+                and he_pool_ok
             )
             need_hold = need_hs or need_he
             if w_slot <= 0.0 and not need_hold:
@@ -1786,18 +1815,20 @@ def predict_itgpt_pack_from_audio(
         he_weight_sum = 0.0
         off_acc_list: list[np.ndarray] | None = None
         off_weight_sum = 0.0
-        for member, weight, hold_weight in zip(
-            itgpt_model.models, ens_weights, ens_hold_weights, strict=True
+        he_pool_flags = _hold_end_pool_member_flags(
+            itgpt_model.models, ens_hold_weights
+        )
+        for member, weight, hold_weight, he_pool_ok in zip(
+            itgpt_model.models,
+            ens_weights,
+            ens_hold_weights,
+            he_pool_flags,
+            strict=True,
         ):
             w_slot = float(weight)
             w_hold = float(hold_weight)
             need_hs = out_hold_probs is not None and w_hold > 0.0
-            need_he = (
-                out_hold_end_probs is not None
-                and w_hold > 0.0
-                and onset_models.resolve_member_hold_end_active_loss_weight(member)
-                > 0.0
-            )
+            need_he = out_hold_end_probs is not None and w_hold > 0.0 and he_pool_ok
             need_hold = need_hs or need_he
             if w_slot <= 0.0 and not need_hold:
                 continue

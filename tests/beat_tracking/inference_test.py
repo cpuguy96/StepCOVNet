@@ -2156,6 +2156,176 @@ class InferenceTest(unittest.TestCase):
                 0.5,
             )
 
+    def test_hold_end_pool_prefers_balanced_neg_weight_members(self) -> None:
+        bt = np.arange(0.0, 2.5, 0.5, dtype=np.float64)
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker=beat_grid.TRACKER_LIBROSA,
+        )
+        mert = np.zeros((4, 24, 16), dtype=np.float32)
+
+        class _HeWrap(nn.Module):
+            def __init__(self, *, he_val: float, loss_w: float, neg_w: float) -> None:
+                super().__init__()
+                self.hold_event_head = nn.Linear(4, 4)
+                self.n_frames_per_beat = 24
+                self.max_beats = 64
+                self.audio_feature_type = "mert"
+                self.he_val = float(he_val)
+                self.run_config = {
+                    "hold_event_end_active_loss_weight": float(loss_w),
+                    "hold_event_end_active_neg_weight": float(neg_w),
+                }
+
+            def forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
+                ref_t = inputs.get("audio")
+                if ref_t is None:
+                    ref_t = inputs["beat_audio"]
+                b, n_b = ref_t.shape[:2]
+                out = torch.zeros((b, n_b, 48), dtype=torch.float32)
+                out[:, :, 0] = 0.9
+                return out
+
+            def forward_with_hold_probs(
+                self, inputs: dict[str, torch.Tensor]
+            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+                probs = self.forward(inputs)
+                return (
+                    probs,
+                    torch.full_like(probs, 0.5),
+                    torch.full_like(probs, self.he_val),
+                )
+
+        m_old = _HeWrap(he_val=0.90, loss_w=0.5, neg_w=1.0)
+        m_bal_a = _HeWrap(he_val=0.40, loss_w=0.5, neg_w=4.0)
+        m_bal_b = _HeWrap(he_val=0.60, loss_w=0.5, neg_w=4.0)
+        self.assertEqual(
+            onset_models.resolve_member_hold_end_active_neg_weight(m_old), 1.0
+        )
+        self.assertEqual(
+            onset_models.resolve_member_hold_end_active_neg_weight(m_bal_a), 4.0
+        )
+        self.assertEqual(
+            onset_models.resolve_member_hold_end_active_neg_weight(object()), 1.0
+        )
+
+        def _pool_single(ens: onset_models.OnsetEnsembleModelWrapper) -> np.ndarray:
+            out_hp: dict[str, np.ndarray] = {}
+            inference.predict_itgpt_onsets_for_mert(
+                "he_pool_song",
+                mert,
+                grid,
+                ens,
+                difficulty="Challenge",
+                target_density=1.0,
+                meter=10,
+                threshold=0.5,
+                max_beats=64,
+                device=torch.device("cpu"),
+                align_downbeat=False,
+                out_hold_probs=out_hp,
+            )
+            return out_hp["hold_end_probs"]
+
+        # Balanced members exist -> pool only them (renormalised 0.2/0.3 weights).
+        ens_mixed = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_old, m_bal_a, m_bal_b), weights=(0.5, 0.2, 0.3)
+        )
+        expected_bal = (0.2 * 0.40 + 0.3 * 0.60) / 0.5
+        np.testing.assert_allclose(_pool_single(ens_mixed), expected_bal, atol=1e-5)
+
+        # Pack path pools identically.
+        presets = (
+            onset_models.DifficultyPreset(
+                name="challenge",
+                meter=10,
+                target_density=1.0,
+                allowed_slots=onset_models.SLOTS_16TH_24TH,
+            ),
+        )
+        pack_he: dict[str, np.ndarray] = {}
+        with (
+            mock.patch.object(
+                onset_models,
+                "prepare_beat_ssl_for_onset_model",
+                return_value=(mert, {24: mert}, {(".mert_l2_6_10_16.npy", 24): mert}),
+            ),
+            mock.patch.object(
+                onset_models, "extract_optional_spectral48", return_value=None
+            ),
+        ):
+            inference.predict_itgpt_pack_from_audio(
+                "dummy.ogg",
+                ens_mixed,
+                difficulties=presets,
+                beat_grid=grid,
+                device="cpu",
+                filter_silence=False,
+                out_hold_end_probs=pack_he,
+            )
+        np.testing.assert_allclose(pack_he["challenge"], expected_bal, atol=1e-5)
+
+        # No balanced members -> backward compatible mean over all calibrated members.
+        m_old_b = _HeWrap(he_val=0.70, loss_w=0.5, neg_w=1.0)
+        ens_old = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_old, m_old_b), weights=(0.25, 0.75)
+        )
+        np.testing.assert_allclose(
+            _pool_single(ens_old), 0.25 * 0.90 + 0.75 * 0.70, atol=1e-5
+        )
+
+        # A balanced member with zero hold weight must not trigger the filter.
+        ens_zero_hw = onset_models.OnsetEnsembleModelWrapper(
+            models=(m_old, m_bal_a),
+            weights=(0.5, 0.5),
+            hold_weights=(1.0, 0.0),
+        )
+        np.testing.assert_allclose(_pool_single(ens_zero_hw), 0.90, atol=1e-5)
+
+    def test_load_onset_model_auto_attaches_hold_end_neg_weight_from_config(
+        self,
+    ) -> None:
+        import json
+        import pathlib
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = pathlib.Path(tmp) / "w18_run"
+            run_dir.mkdir()
+            ckpt = run_dir / "best_slot_f1.pt"
+            ckpt.write_bytes(b"stub")
+            (run_dir / "config.json").write_text(
+                json.dumps(
+                    {
+                        "run": {
+                            "hold_event_end_active_loss_weight": 0.5,
+                            "hold_event_end_active_neg_weight": 4.0,
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            stub_mod = nn.Linear(2, 2)
+            with (
+                mock.patch.object(
+                    beat_tracking, "is_itgpt_checkpoint", return_value=True
+                ),
+                mock.patch.object(
+                    onset_models.itgpt_trainers,
+                    "load_placement_model",
+                    return_value=stub_mod,
+                ),
+            ):
+                loaded = onset_models.load_onset_model_auto(ckpt, device="cpu")
+            self.assertEqual(
+                onset_models.resolve_member_hold_end_active_neg_weight(loaded), 4.0
+            )
+            self.assertAlmostEqual(
+                onset_models.resolve_member_hold_end_active_loss_weight(loaded), 0.5
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
