@@ -92,7 +92,7 @@
     "ema_momentum": 0.992,
     "seed": 2034,
     "mixed_precision": true,
-    "jit_compile": false,
+    "jit_compile": true,
     "eval_slot_f1_every": 2,
     "early_stopping_patience": 8,
     "backup_every_epochs": 2,
@@ -145,6 +145,7 @@
     "inside_hold_fp_neg_weight": 2.0,
     "hold_event_jump_neg_weight": 4.0,
     "hold_event_end_loss_mult": 1.5,
-    "hold_event_end_active_loss_weight": 0.5
+    "hold_event_end_active_loss_weight": 0.5,
+    "hold_event_end_active_neg_weight": 4.0
   }
 }
