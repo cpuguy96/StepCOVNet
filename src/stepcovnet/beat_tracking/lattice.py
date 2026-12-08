@@ -424,6 +424,114 @@ def refine_constant_bpm_from_onset_envelope(
     )
 
 
+def _should_double_halftime_window(
+    cur_bpm: float,
+    onset_env: np.ndarray,
+    env_times: np.ndarray,
+    highband_cache: list[tuple[np.ndarray, np.ndarray]],
+    y: np.ndarray | None,
+    sr: int | None,
+    *,
+    t_lo: float | None = None,
+    t_hi: float | None = None,
+) -> bool:
+    """Return True when half-beat acoustic energy justifies doubling ``cur_bpm``.
+
+    Args:
+        cur_bpm: Candidate steady-section tempo in BPM.
+        onset_env: 1-D attack-onset envelope array.
+        env_times: 1-D timestamp grid corresponding to ``onset_env``.
+        highband_cache: Single-element cache storing lazy ``(env_hi, t_hi)``.
+        y: Optional mono audio waveform for ``> 2 kHz`` backbeat verification.
+        sr: Optional audio sample rate paired with ``y``.
+        t_lo: Optional window start timestamp in seconds for section slicing.
+        t_hi: Optional window end timestamp in seconds for section slicing.
+
+    Returns:
+        ``True`` if full-band or high-band half-beat comb energy meets thresholds.
+    """
+    if t_lo is not None and t_hi is not None:
+        mask = (env_times >= t_lo) & (env_times <= t_hi)
+        sec_env = onset_env[mask]
+        sec_times = env_times[mask]
+    else:
+        sec_env = onset_env
+        sec_times = env_times
+    if sec_times.size < 64:
+        return False
+    dt = float(sec_times[1] - sec_times[0])
+    if dt <= 0.0:
+        return False
+
+    acc_s, _ = onset_comb_profile(sec_env, sec_times, dt, cur_bpm)
+    n_bins = acc_s.size
+    b0 = int(np.argmax(acc_s))
+    b_half = (b0 + n_bins // 2) % n_bins
+    half_win = max(float(acc_s[(b_half + d) % n_bins]) for d in (-2, -1, 0, 1, 2))
+    full_ratio = half_win / max(float(acc_s[b0]), 1e-6)
+    if full_ratio >= 0.90:
+        return True
+    if cur_bpm <= 95.0 and full_ratio >= 0.35 and y is not None and sr is not None:
+        if not highband_cache:
+            highband_cache.append(
+                onset_envelope.compute_highband_onset_envelope(y, int(sr))
+            )
+        env_hi_full, t_hi_full = highband_cache[0]
+        if t_lo is not None and t_hi is not None:
+            hi_mask = (t_hi_full >= t_lo) & (t_hi_full <= t_hi)
+            env_hi = env_hi_full[hi_mask]
+            t_hi_sec = t_hi_full[hi_mask]
+        else:
+            env_hi = env_hi_full
+            t_hi_sec = t_hi_full
+        if t_hi_sec.size >= 64:
+            dt_hi = float(t_hi_sec[1] - t_hi_sec[0])
+            if dt_hi > 0.0:
+                acc_hi, _ = onset_comb_profile(env_hi, t_hi_sec, dt_hi, cur_bpm)
+                nb_hi = acc_hi.size
+                bh_hi = (int(round(b0 * nb_hi / n_bins)) + nb_hi // 2) % nb_hi
+                h_bh = max(
+                    float(acc_hi[(bh_hi + d) % nb_hi]) for d in (-2, -1, 0, 1, 2)
+                )
+                h_max = float(np.max(acc_hi))
+                h_med = float(np.median(acc_hi))
+                if h_max > 1e-6 and (h_bh / h_max) >= 0.78 and h_bh > 1.5 * h_med:
+                    return True
+    return False
+
+
+def _align_section_downbeats(
+    doubled_bt: np.ndarray,
+    sec_db: np.ndarray,
+    *,
+    inlier_tol_sec: float = 0.035,
+) -> np.ndarray:
+    """Align section downbeats to the dominant mod-4 bar phase on ``doubled_bt``.
+
+    Args:
+        doubled_bt: Strictly increasing doubled beat timestamps for one section.
+        sec_db: Existing downbeat timestamps belonging to the section.
+        inlier_tol_sec: Maximum residual in seconds to match ``sec_db`` onto
+            ``doubled_bt``.
+
+    Returns:
+        1-D array of bar-aligned downbeat timestamps from ``doubled_bt``.
+    """
+    idx_hi = np.searchsorted(doubled_bt, sec_db, side="left")
+    idx_lo = np.clip(idx_hi - 1, 0, doubled_bt.size - 1)
+    idx_hi = np.clip(idx_hi, 0, doubled_bt.size - 1)
+    err_lo = np.abs(sec_db - doubled_bt[idx_lo])
+    err_hi = np.abs(sec_db - doubled_bt[idx_hi])
+    nearest = np.where(err_hi < err_lo, idx_hi, idx_lo)
+    min_err = np.minimum(err_lo, err_hi)
+    valid = nearest[min_err <= float(inlier_tol_sec)]
+    if valid.size == 0:
+        return doubled_bt[::4]
+    counts = np.bincount(np.mod(valid, 4), minlength=4)
+    bar_phase = int(np.argmax(counts))
+    return doubled_bt[bar_phase::4]
+
+
 def maybe_double_halftime_from_onset_envelope(
     beat_grid: beat_grid_mod.BeatGrid,
     onset_env: np.ndarray,
@@ -432,7 +540,11 @@ def maybe_double_halftime_from_onset_envelope(
     y: np.ndarray | None = None,
     sr: int | None = None,
 ) -> beat_grid_mod.BeatGrid:
-    """Double a steady half-time grid when half-beats carry strong percussive energy.
+    """Double steady half-time grids or sections with strong half-beat energy.
+
+    Constant-tempo tracks run globally; variable-tempo tracks segment into
+    steady tempo sections and insert half-beat midpoints inside any steady
+    ``60–110 BPM`` section whose onset envelope meets the doubling criterion.
 
     Args:
         beat_grid: Input :class:`BeatGrid`.
@@ -444,59 +556,112 @@ def maybe_double_halftime_from_onset_envelope(
 
     Returns:
         Doubled :class:`BeatGrid` if steady half-time acoustic double-pulse is
-        detected, otherwise ``beat_grid`` unchanged.
+        detected globally or within any steady section, otherwise ``beat_grid``
+        unchanged.
     """
     bt = np.asarray(beat_grid.beat_times, dtype=np.float64).reshape(-1)
     if bt.size < 16 or env_times.size < 64:
         return beat_grid
     ibis = np.diff(bt)
-    if ibis.size < 15 or float(np.max(ibis) - np.min(ibis)) > 0.005:
-        return beat_grid
-    dur = float(env_times[-1])
-    cur_bpm = float(beat_grid.bpm)
-    if dur < 20.0 or not (60.0 <= cur_bpm <= 110.0):
-        return beat_grid
-    dt = float(env_times[1] - env_times[0])
-    if dt <= 0.0:
+    if ibis.size < 15:
         return beat_grid
 
-    acc_s, _ = onset_comb_profile(onset_env, env_times, dt, cur_bpm)
-    n_bins = acc_s.size
-    b0 = int(np.argmax(acc_s))
-    b_half = (b0 + n_bins // 2) % n_bins
-    half_win = max(float(acc_s[(b_half + d) % n_bins]) for d in (-2, -1, 0, 1, 2))
-    full_ratio = half_win / max(float(acc_s[b0]), 1e-6)
-    should_double = full_ratio >= 0.90
-    if (
-        not should_double
-        and cur_bpm <= 95.0
-        and full_ratio >= 0.35
-        and y is not None
-        and sr is not None
-    ):
-        env_hi, t_hi = onset_envelope.compute_highband_onset_envelope(y, int(sr))
-        if t_hi.size >= 64:
-            dt_hi = float(t_hi[1] - t_hi[0])
-            if dt_hi > 0.0:
-                acc_hi, _ = onset_comb_profile(env_hi, t_hi, dt_hi, cur_bpm)
-                nb_hi = acc_hi.size
-                bh_hi = (int(round(b0 * nb_hi / n_bins)) + nb_hi // 2) % nb_hi
-                h_bh = max(
-                    float(acc_hi[(bh_hi + d) % nb_hi]) for d in (-2, -1, 0, 1, 2)
-                )
-                h_max = float(np.max(acc_hi))
-                h_med = float(np.median(acc_hi))
-                if h_max > 1e-6 and (h_bh / h_max) >= 0.78 and h_bh > 1.5 * h_med:
-                    should_double = True
-    if not should_double:
+    highband_cache: list[tuple[np.ndarray, np.ndarray]] = []
+    if float(np.max(ibis) - np.min(ibis)) <= 0.005:
+        dur = float(env_times[-1])
+        cur_bpm = float(beat_grid.bpm)
+        if dur < 20.0 or not (60.0 <= cur_bpm <= 110.0):
+            return beat_grid
+        if not _should_double_halftime_window(
+            cur_bpm, onset_env, env_times, highband_cache, y, sr
+        ):
+            return beat_grid
+        ibi_2x = 60.0 / (2.0 * cur_bpm)
+        return build_regularized_beat_grid(
+            beat_grid,
+            ibi_2x,
+            float(bt[0]),
+            audio_duration_sec=dur,
+        )
+
+    sections = segment_beats_by_tempo(
+        bt, rel_tol=0.06, min_section_beats=12, octave_folded=False
+    )
+    if len(sections) <= 1:
         return beat_grid
 
-    ibi_2x = 60.0 / (2.0 * cur_bpm)
-    return build_regularized_beat_grid(
-        beat_grid,
-        ibi_2x,
-        float(bt[0]),
-        audio_duration_sec=dur,
+    db = np.asarray(beat_grid.downbeat_times, dtype=np.float64).reshape(-1)
+    new_bt_parts: list[np.ndarray] = []
+    new_db_parts: list[np.ndarray] = []
+    any_doubled = False
+    for idx, (s, e_idx) in enumerate(sections):
+        sec_bt = bt[s:e_idx]
+        if db.size > 0:
+            db_lo = (
+                float("-inf") if idx == 0 else 0.5 * (float(bt[s - 1]) + float(bt[s]))
+            )
+            db_hi = (
+                float("inf")
+                if e_idx >= bt.size
+                else 0.5 * (float(bt[e_idx - 1]) + float(bt[e_idx]))
+            )
+            sec_db = db[(db >= db_lo) & (db < db_hi)]
+        else:
+            sec_db = np.zeros(0, dtype=np.float64)
+
+        sec_ibis = np.diff(sec_bt)
+        sec_dur = float(sec_bt[-1] - sec_bt[0]) if sec_bt.size >= 2 else 0.0
+        sec_bpm = (
+            beat_grid_mod.robust_bpm_from_beats(sec_bt) if sec_bt.size >= 2 else 0.0
+        )
+        sec_doubled = False
+        if (
+            sec_bt.size >= 16
+            and sec_ibis.size >= 15
+            and float(np.max(sec_ibis) - np.min(sec_ibis)) <= 0.005
+            and sec_dur >= 15.0
+            and 60.0 <= sec_bpm <= 110.0
+        ):
+            sec_doubled = _should_double_halftime_window(
+                sec_bpm,
+                onset_env,
+                env_times,
+                highband_cache,
+                y,
+                sr,
+                t_lo=float(sec_bt[0]) - 0.02,
+                t_hi=float(sec_bt[-1]) + 0.02,
+            )
+
+        if sec_doubled:
+            any_doubled = True
+            doubled_bt = np.empty(2 * sec_bt.size - 1, dtype=np.float64)
+            doubled_bt[0::2] = sec_bt
+            doubled_bt[1::2] = 0.5 * (sec_bt[:-1] + sec_bt[1:])
+            new_bt_parts.append(doubled_bt)
+            if sec_db.size > 0:
+                new_db_parts.append(_align_section_downbeats(doubled_bt, sec_db))
+        else:
+            new_bt_parts.append(sec_bt)
+            if sec_db.size > 0:
+                new_db_parts.append(sec_db)
+
+    if not any_doubled:
+        return beat_grid
+
+    merged_bt = beat_grid_mod.clean_beat_times(np.concatenate(new_bt_parts))
+    if merged_bt.size < 2:
+        return beat_grid
+    merged_db = (
+        beat_grid_mod.clean_beat_times(np.concatenate(new_db_parts))
+        if new_db_parts
+        else np.zeros(0, dtype=np.float64)
+    )
+    return beat_grid_mod.BeatGrid(
+        beat_times=merged_bt,
+        downbeat_times=merged_db,
+        bpm=beat_grid_mod.robust_bpm_from_beats(merged_bt),
+        tracker=beat_grid.tracker,
     )
 
 
