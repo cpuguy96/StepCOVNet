@@ -111,6 +111,8 @@ class ItgptPlacementModel(nn.Module):
             a cross-beat depthwise temporal conv inside ``ItgptHoldEventHead``.
         secondary_feature_dim: Optional trailing slice width within
             ``feature_dim`` belonging to a second SSL backbone (``0`` disables).
+        tertiary_feature_dim: Optional trailing slice width within
+            ``feature_dim`` belonging to a third SSL backbone (``0`` disables).
         use_frame_ssl_attention: If True, compute per-frame softmax layer
             attention over 4D primary SSL features via zero-init ``layer_gate``.
         subslot_offset_head: If True, add a zero-initialized ``offset_head``
@@ -146,6 +148,7 @@ class ItgptPlacementModel(nn.Module):
         hold_event_head: bool = False,
         hold_event_temporal_conv: bool = False,
         secondary_feature_dim: int = 0,
+        tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
@@ -174,13 +177,23 @@ class ItgptPlacementModel(nn.Module):
             raise ValueError(
                 f"secondary_feature_dim must be >= 0, got {secondary_feature_dim}"
             )
-        if int(secondary_feature_dim) > 0 and (
+        if int(tertiary_feature_dim) < 0:
+            raise ValueError(
+                f"tertiary_feature_dim must be >= 0, got {tertiary_feature_dim}"
+            )
+        if int(tertiary_feature_dim) > 0 and int(secondary_feature_dim) <= 0:
+            raise ValueError(
+                "tertiary_feature_dim > 0 requires secondary_feature_dim > 0"
+            )
+        if int(secondary_feature_dim) + int(tertiary_feature_dim) > 0 and (
             audio_feature_type != ddcl_constants.AUDIO_FEATURE_MERT
-            or int(secondary_feature_dim) >= int(feature_dim)
+            or int(secondary_feature_dim) + int(tertiary_feature_dim)
+            >= int(feature_dim)
         ):
             raise ValueError(
-                "secondary_feature_dim > 0 requires audio_feature_type == 'mert' "
-                f"and secondary_feature_dim < feature_dim, got {secondary_feature_dim}, {feature_dim}"
+                "secondary_feature_dim / tertiary_feature_dim > 0 requires "
+                "audio_feature_type == 'mert' and sum < feature_dim, got "
+                f"{secondary_feature_dim}, {tertiary_feature_dim}, {feature_dim}"
             )
         if n_mert_layers < 1:
             raise ValueError(f"n_mert_layers must be positive, got {n_mert_layers}")
@@ -225,6 +238,7 @@ class ItgptPlacementModel(nn.Module):
         self.hold_event_head = bool(hold_event_head)
         self.hold_event_temporal_conv = bool(hold_event_temporal_conv)
         self.secondary_feature_dim = int(secondary_feature_dim)
+        self.tertiary_feature_dim = int(tertiary_feature_dim)
         self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
         self.subslot_offset_head = bool(subslot_offset_head)
         self.preserve_primary_layers = bool(preserve_primary_layers)
@@ -241,6 +255,7 @@ class ItgptPlacementModel(nn.Module):
                 mert_channel_dropout=self.mert_channel_dropout,
                 mert_time_mask_preserve_downbeat=self.mert_time_mask_preserve_downbeat,
                 secondary_feature_dim=self.secondary_feature_dim,
+                tertiary_feature_dim=self.tertiary_feature_dim,
                 use_frame_ssl_attention=self.use_frame_ssl_attention,
             )
         else:
@@ -367,6 +382,7 @@ class ItgptPlacementModel(nn.Module):
                 and int(audio.shape[-1])
                 == self.n_mert_layers * self.beat_mert.primary_feature_dim
                 + self.secondary_feature_dim
+                + self.tertiary_feature_dim
             ):
                 mert_in = audio.reshape(n_beat_rows, self.n_frames_per_beat, -1)
             else:
@@ -584,6 +600,8 @@ class ItgptPlacementModel(nn.Module):
         }
         if self.secondary_feature_dim > 0:
             cfg["secondary_feature_dim"] = self.secondary_feature_dim
+        if self.tertiary_feature_dim > 0:
+            cfg["tertiary_feature_dim"] = self.tertiary_feature_dim
         if self.use_frame_ssl_attention:
             cfg["use_frame_ssl_attention"] = self.use_frame_ssl_attention
         if self.subslot_offset_head:
@@ -616,6 +634,7 @@ def build_itgpt_placement_model(
     hold_event_head: bool = False,
     hold_event_temporal_conv: bool = False,
     secondary_feature_dim: int = 0,
+    tertiary_feature_dim: int = 0,
     use_frame_ssl_attention: bool = False,
     subslot_offset_head: bool = False,
     preserve_primary_layers: bool = False,
@@ -660,6 +679,8 @@ def build_itgpt_placement_model(
             a cross-beat depthwise temporal conv inside ``ItgptHoldEventHead``.
         secondary_feature_dim: Optional trailing slice width within
             ``feature_dim`` belonging to a second SSL backbone (``0`` disables).
+        tertiary_feature_dim: Optional trailing slice width within
+            ``feature_dim`` belonging to a third SSL backbone (``0`` disables).
         use_frame_ssl_attention: If True, compute per-frame softmax layer
             attention over 4D primary SSL features via zero-init ``layer_gate``.
         subslot_offset_head: If True, add a zero-initialized ``offset_head``
@@ -692,6 +713,7 @@ def build_itgpt_placement_model(
         hold_event_head=hold_event_head,
         hold_event_temporal_conv=hold_event_temporal_conv,
         secondary_feature_dim=secondary_feature_dim,
+        tertiary_feature_dim=tertiary_feature_dim,
         use_frame_ssl_attention=use_frame_ssl_attention,
         subslot_offset_head=subslot_offset_head,
         preserve_primary_layers=preserve_primary_layers,

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -424,6 +425,64 @@ def beats_to_mert_tensor(
     return out
 
 
+def validate_multi_ssl_features(
+    audio_path: str | pathlib.Path,
+    suffixes: Sequence[str],
+) -> tuple[tuple[int, ...], ...]:
+    """Validate 2+ cached SSL ``.npy`` files beside ``audio_path`` via headers.
+
+    Args:
+        audio_path: Path to the song audio file.
+        suffixes: Non-empty sibling SSL cache suffixes to validate.
+
+    Returns:
+        Tuple of validated array shapes aligned with ``suffixes``.
+
+    Raises:
+        ValueError: If ``suffixes`` is empty, contains blank entries, or any
+            shape is invalid.
+        FileNotFoundError: If any sibling cache file is missing.
+    """
+    if not suffixes:
+        raise ValueError("suffixes must be non-empty")
+    for sfx in suffixes:
+        if not str(sfx).strip():
+            raise ValueError("all SSL cache suffixes must be non-empty")
+    return tuple(
+        validate_mert_features(audio_path, cache_suffix=sfx) for sfx in suffixes
+    )
+
+
+def load_multi_ssl_features(
+    audio_path: str | pathlib.Path,
+    suffixes: Sequence[str],
+    *,
+    mmap: bool = False,
+) -> tuple[np.ndarray, ...]:
+    """Load 2+ 100 Hz SSL arrays beside ``audio_path``.
+
+    Args:
+        audio_path: Path to the song audio file.
+        suffixes: Non-empty sibling SSL cache suffixes to load.
+        mmap: Forwarded to :func:`load_mert_features`.
+
+    Returns:
+        Tuple of loaded SSL arrays aligned with ``suffixes``.
+
+    Raises:
+        ValueError: If ``suffixes`` is empty or contains blank entries.
+        FileNotFoundError: If any sibling cache file is missing.
+    """
+    if not suffixes:
+        raise ValueError("suffixes must be non-empty")
+    for sfx in suffixes:
+        if not str(sfx).strip():
+            raise ValueError("all SSL cache suffixes must be non-empty")
+    return tuple(
+        load_mert_features(audio_path, cache_suffix=sfx, mmap=mmap) for sfx in suffixes
+    )
+
+
 def validate_dual_ssl_features(
     audio_path: str | pathlib.Path,
     *,
@@ -482,31 +541,32 @@ def fuse_beat_ssl_tensors(
     primary: np.ndarray,
     secondary: np.ndarray,
     *,
+    tertiary: np.ndarray | None = None,
     dtype: np.dtype | type | None = None,
     preserve_primary_layers: bool = False,
 ) -> np.ndarray:
-    """Early-fuse beat-aligned primary and secondary SSL tensors along feature dim.
+    """Early-fuse beat-aligned primary, secondary, and optional tertiary SSL tensors.
 
     When ``preserve_primary_layers=False`` (default) and one tensor carries a
-    stacked-layer axis ``(n_beats, n_frames, L, D)`` while the other is 3D
+    stacked-layer axis ``(n_beats, n_frames, L, D)`` while another is 3D
     ``(n_beats, n_frames, D)`` (or has a different layer count), reduces the
-    layer axis by mean before concatenation so both streams remain aligned at
-    ``(n_beats, n_frames, D_prim + D_sec)``.
+    layer axis by mean before concatenation so all streams remain aligned at
+    ``(n_beats, n_frames, D_prim + D_sec[ + D_tert])``.
 
     When ``preserve_primary_layers=True`` and ``primary`` is 4D
-    ``(n_beats, n_frames, L, D1)`` while ``secondary`` is 3D
-    ``(n_beats, n_frames, D2)`` (or reduced from mismatched 4D), flattens
-    ``primary`` to ``(n_beats, n_frames, L * D1)`` and concatenates along the
-    feature axis to yield ``(n_beats, n_frames, L * D1 + D2)`` without
-    broadcasting ``secondary`` ``L`` times.
+    ``(n_beats, n_frames, L, D1)`` while any extra stream is 3D (or mismatched
+    4D), flattens ``primary`` to ``(n_beats, n_frames, L * D1)`` and
+    concatenates along the feature axis without broadcasting 3D streams.
 
     Args:
         primary: Beat-aligned primary SSL tensor ``(n_beats, n_frames[, L], D1)``.
         secondary: Beat-aligned secondary SSL tensor ``(n_beats, n_frames[, L], D2)``.
+        tertiary: Optional beat-aligned tertiary SSL tensor
+            ``(n_beats, n_frames[, L], D3)``.
         dtype: Optional output NumPy dtype (defaults to ``primary.dtype``).
-        preserve_primary_layers: If True and ``primary`` is 4D while
-            ``secondary`` is 3D (or mismatched 4D), pack ``primary`` layers
-            into ``L * D1`` channels rather than mean-pooling them.
+        preserve_primary_layers: If True and ``primary`` is 4D while an extra
+            stream is 3D (or mismatched 4D), pack ``primary`` layers into
+            ``L * D1`` channels rather than mean-pooling them.
 
     Returns:
         Concatenated array along the feature axis.
@@ -514,40 +574,82 @@ def fuse_beat_ssl_tensors(
     Raises:
         ValueError: If ranks are not 3/4 or ``(n_beats, n_frames)`` differ.
     """
-    if primary.ndim not in (3, 4):
-        raise ValueError(f"primary must have rank 3 or 4, got shape {primary.shape}")
-    if secondary.ndim not in (3, 4):
-        raise ValueError(
-            f"secondary must have rank 3 or 4, got shape {secondary.shape}"
-        )
-    if primary.shape[:2] != secondary.shape[:2]:
-        raise ValueError(
-            f"Mismatched beat/frame shapes for Dual-SSL fusion: "
-            f"{primary.shape[:2]} != {secondary.shape[:2]}"
-        )
-    prim = primary
-    sec = secondary
-    if preserve_primary_layers and prim.ndim == 4:
-        if sec.ndim == 4 and prim.shape[2] != sec.shape[2]:
-            sec = sec.mean(axis=2, dtype=np.float32)
-        if sec.ndim == 3:
+    streams: list[np.ndarray] = [primary, secondary]
+    if tertiary is not None:
+        streams.append(tertiary)
+    labels = ("primary", "secondary", "tertiary")
+    for label, arr in zip(labels, streams, strict=False):
+        if arr.ndim not in (3, 4):
+            raise ValueError(f"{label} must have rank 3 or 4, got shape {arr.shape}")
+        if arr.shape[:2] != primary.shape[:2]:
+            raise ValueError(
+                f"Mismatched beat/frame shapes for SSL fusion ({label}): "
+                f"{primary.shape[:2]} != {arr.shape[:2]}"
+            )
+    prim = streams[0]
+    rest = streams[1:]
+    all_same_4d = prim.ndim == 4 and all(
+        arr.ndim == 4 and arr.shape[2] == prim.shape[2] for arr in rest
+    )
+    if not all_same_4d:
+        if preserve_primary_layers and prim.ndim == 4:
             prim = prim.reshape(
                 int(prim.shape[0]),
                 int(prim.shape[1]),
                 int(prim.shape[2]) * int(prim.shape[3]),
             )
-    elif prim.ndim != sec.ndim or (prim.ndim == 4 and prim.shape[2] != sec.shape[2]):
-        if prim.ndim == 4:
+        elif prim.ndim == 4:
             prim = prim.mean(axis=2, dtype=np.float32)
-        if sec.ndim == 4:
-            sec = sec.mean(axis=2, dtype=np.float32)
+        rest = [
+            arr.mean(axis=2, dtype=np.float32) if arr.ndim == 4 else arr for arr in rest
+        ]
+    aligned = [prim, *rest]
     out_dtype = np.dtype(primary.dtype if dtype is None else dtype)
-    d1 = int(prim.shape[-1])
-    d2 = int(sec.shape[-1])
-    out = np.empty((*prim.shape[:-1], d1 + d2), dtype=out_dtype)
-    out[..., :d1] = prim
-    out[..., d1:] = sec
+    total_dim = sum(int(arr.shape[-1]) for arr in aligned)
+    out = np.empty((*prim.shape[:-1], total_dim), dtype=out_dtype)
+    offset = 0
+    for arr in aligned:
+        width = int(arr.shape[-1])
+        out[..., offset : offset + width] = arr
+        offset += width
     return out
+
+
+def beats_to_multi_ssl_tensor(
+    streams: Sequence[np.ndarray],
+    beat_times: np.ndarray,
+    *,
+    n_frames: int = constants.MERT_FRAMES_PER_BEAT,
+    out_dtype: np.dtype | type | None = None,
+    preserve_primary_layers: bool = False,
+) -> np.ndarray:
+    """Beat-align and early-fuse 2 or 3 100 Hz SSL arrays.
+
+    Args:
+        streams: Sequence of 2 or 3 100 Hz SSL arrays ``(T_i[, L], D_i)``.
+        beat_times: Beat start times plus exclusive end ``(n_beats + 1,)``.
+        n_frames: Sub-beat frames per beat (e.g. ``24`` or ``48``).
+        out_dtype: Optional output dtype (defaults to primary beat tensor dtype).
+        preserve_primary_layers: Forwarded to :func:`fuse_beat_ssl_tensors`.
+
+    Returns:
+        Fused beat-aligned tensor along the feature axis.
+
+    Raises:
+        ValueError: If ``len(streams)`` is not 2 or 3.
+    """
+    if len(streams) not in (2, 3):
+        raise ValueError(f"Expected 2 or 3 SSL streams, got {len(streams)}")
+    beat_tensors = [
+        beats_to_mert_tensor(arr, beat_times, n_frames=n_frames) for arr in streams
+    ]
+    return fuse_beat_ssl_tensors(
+        beat_tensors[0],
+        beat_tensors[1],
+        tertiary=(beat_tensors[2] if len(beat_tensors) == 3 else None),
+        dtype=out_dtype,
+        preserve_primary_layers=preserve_primary_layers,
+    )
 
 
 def beats_to_dual_ssl_tensor(
@@ -573,12 +675,11 @@ def beats_to_dual_ssl_tensor(
         Fused beat-aligned tensor ``(n_beats, n_frames[, L], D1 + D2)`` or
         packed ``(n_beats, n_frames, L * D1 + D2)``.
     """
-    prim_beats = beats_to_mert_tensor(primary, beat_times, n_frames=n_frames)
-    sec_beats = beats_to_mert_tensor(secondary, beat_times, n_frames=n_frames)
-    return fuse_beat_ssl_tensors(
-        prim_beats,
-        sec_beats,
-        dtype=out_dtype,
+    return beats_to_multi_ssl_tensor(
+        (primary, secondary),
+        beat_times,
+        n_frames=n_frames,
+        out_dtype=out_dtype,
         preserve_primary_layers=preserve_primary_layers,
     )
 

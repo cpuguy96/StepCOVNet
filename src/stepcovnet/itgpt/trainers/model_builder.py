@@ -116,6 +116,7 @@ def build_model(
     feature_dim: int = ddcl_constants.MERT_FEATURE_DIM,
     n_mert_layers: int = 1,
     secondary_feature_dim: int = 0,
+    tertiary_feature_dim: int = 0,
     preserve_primary_layers: bool | None = None,
 ) -> Any:
     """Construct a Stage-1 placement model from an experiment config.
@@ -130,6 +131,8 @@ def build_model(
         n_mert_layers: Stacked MERT layer count (``1`` disables layer mixing).
         secondary_feature_dim: Optional trailing slice width within
             ``feature_dim`` belonging to a second SSL backbone (``0`` disables).
+        tertiary_feature_dim: Optional trailing slice width within
+            ``feature_dim`` belonging to a third SSL backbone (``0`` disables).
         preserve_primary_layers: Optional override for
             ``experiment.dataset.preserve_primary_layers``.
 
@@ -164,6 +167,8 @@ def build_model(
     }
     if int(secondary_feature_dim) > 0:
         common_kwargs["secondary_feature_dim"] = int(secondary_feature_dim)
+    if int(tertiary_feature_dim) > 0:
+        common_kwargs["tertiary_feature_dim"] = int(tertiary_feature_dim)
     resolved_preserve = (
         bool(d_cfg.preserve_primary_layers)
         if preserve_primary_layers is None

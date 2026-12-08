@@ -878,11 +878,33 @@ def resolve_member_secondary_mert_suffix(model: Any) -> str:
     return raw.strip() if isinstance(raw, str) else ""
 
 
+def resolve_member_tertiary_mert_suffix(model: Any) -> str:
+    """Return the tertiary SSL cache suffix requested by ``model``, else ``""``.
+
+    Args:
+        model: Loaded onset placement model object.
+
+    Returns:
+        Resolved tertiary cache filename suffix (empty for single/Dual-SSL).
+    """
+    raw = getattr(model, "tertiary_mert_cache_suffix", "")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _format_ssl_cache_key(sfx: str, sec_sfx: str, tert_sfx: str) -> str:
+    if sec_sfx and tert_sfx:
+        return f"{sfx}+{sec_sfx}+{tert_sfx}"
+    if tert_sfx:
+        return f"{sfx}++{tert_sfx}"
+    return f"{sfx}+{sec_sfx}" if sec_sfx else sfx
+
+
 def resolve_member_ssl_cache_key(model: Any, default_suffix: str) -> str:
-    """Return composite cache key ``sfx`` or ``f"{sfx}+{sec_sfx}"`` for ``model``."""
+    """Return composite SSL cache key for ``model``."""
     sfx = resolve_member_mert_suffix(model, default_suffix)
     sec_sfx = resolve_member_secondary_mert_suffix(model)
-    return f"{sfx}+{sec_sfx}" if sec_sfx else sfx
+    tert_sfx = resolve_member_tertiary_mert_suffix(model)
+    return _format_ssl_cache_key(sfx, sec_sfx, tert_sfx)
 
 
 def _resolve_member_preserve_primary_layers(model: Any) -> bool:
@@ -909,10 +931,12 @@ def prepare_beat_ssl_for_onset_model(
 ) -> tuple[np.ndarray, dict[int, np.ndarray], dict[tuple[str, int], np.ndarray]]:
     """Load/extract each unique SSL backbone suffix once and beat-sync per ``n_frames``.
 
-    Supports both single-SSL and Dual-SSL (primary + secondary SSL early
-    fusion via ``secondary_mert_cache_suffix``) across ``24f`` and ``48f``.
-    Dual-SSL entries are keyed in ``by_suffix_and_n_frames`` using the
-    composite key ``(f"{sfx}+{sec_sfx}", n_frames)``.
+    Supports single-SSL, Dual-SSL, and Tri-SSL (primary + secondary + optional
+    tertiary SSL early fusion via ``secondary_mert_cache_suffix`` and
+    ``tertiary_mert_cache_suffix``) across ``24f`` and ``48f``.
+    Multi-SSL entries are keyed in ``by_suffix_and_n_frames`` using the
+    composite key ``(f"{sfx}+{sec_sfx}", n_frames)`` or
+    ``(f"{sfx}+{sec_sfx}+{tert_sfx}", n_frames)``.
 
     Args:
         audio_path: Path to the source audio file.
@@ -931,15 +955,16 @@ def prepare_beat_ssl_for_onset_model(
         if isinstance(itgpt_model, OnsetEnsembleModelWrapper) and itgpt_model.models
         else [itgpt_model]
     )
-    pair_order: list[tuple[str, str, int]] = []
-    seen_pairs: set[tuple[str, str, int]] = set()
-    pair_preserve: dict[tuple[str, str, int], bool] = {}
+    pair_order: list[tuple[str, str, str, int]] = []
+    seen_pairs: set[tuple[str, str, str, int]] = set()
+    pair_preserve: dict[tuple[str, str, str, int], bool] = {}
     for m in members:
         sfx = resolve_member_mert_suffix(m, mert_cache_suffix)
         sec_sfx = resolve_member_secondary_mert_suffix(m)
+        tert_sfx = resolve_member_tertiary_mert_suffix(m)
         nf = int(getattr(m, "n_frames_per_beat", 24))
         preserve = _resolve_member_preserve_primary_layers(m)
-        pair = (sfx, sec_sfx, nf)
+        pair = (sfx, sec_sfx, tert_sfx, nf)
         if pair not in seen_pairs:
             seen_pairs.add(pair)
             pair_order.append(pair)
@@ -950,7 +975,7 @@ def prepare_beat_ssl_for_onset_model(
     raw_by_suffix: dict[str, np.ndarray] = {}
     raw_reduced_by_key: dict[tuple[str, bool, bool], np.ndarray] = {}
     by_suffix_nf: dict[tuple[str, int], np.ndarray] = {}
-    primary_sfx, primary_sec_sfx, primary_nf = pair_order[0]
+    primary_sfx, primary_sec_sfx, primary_tert_sfx, primary_nf = pair_order[0]
     by_nf_primary: dict[int, np.ndarray] = {}
     load_fn = beat_grid_mod.resolve_facade_hook(
         "_load_or_extract_mert_for_audio", load_or_extract_mert_for_audio
@@ -1002,33 +1027,39 @@ def prepare_beat_ssl_for_onset_model(
         raw_reduced_by_key[cache_k] = prepped
         return prepped
 
-    for sfx, sec_sfx, nf in pair_order:
-        preserve = pair_preserve[(sfx, sec_sfx, nf)]
-        if sec_sfx:
+    for sfx, sec_sfx, tert_sfx, nf in pair_order:
+        preserve = pair_preserve[(sfx, sec_sfx, tert_sfx, nf)]
+        extra_suffixes = [s for s in (sec_sfx, tert_sfx) if s]
+        if extra_suffixes:
             raw_prim = _load_raw_ssl(sfx)
-            raw_sec = _load_raw_ssl(sec_sfx)
-            same_3d_layers = (
-                raw_prim.ndim == 3
-                and raw_sec.ndim == 3
-                and raw_prim.shape[1] == raw_sec.shape[1]
+            raw_extras = [_load_raw_ssl(s) for s in extra_suffixes]
+            all_same_3d_layers = raw_prim.ndim == 3 and all(
+                r.ndim == 3 and r.shape[1] == raw_prim.shape[1] for r in raw_extras
             )
             prim_raw = _prep_raw_ssl(
-                sfx, reduce_layers=(not preserve and not same_3d_layers)
+                sfx, reduce_layers=(not preserve and not all_same_3d_layers)
             )
-            sec_raw = _prep_raw_ssl(sec_sfx, reduce_layers=(not same_3d_layers))
+            extra_raws = [
+                _prep_raw_ssl(s, reduce_layers=(not all_same_3d_layers))
+                for s in extra_suffixes
+            ]
             prim_beats = ddcl_features.beats_to_mert_tensor(
                 prim_raw, grid.beat_times_with_end, n_frames=nf
             )
-            sec_beats = ddcl_features.beats_to_mert_tensor(
-                sec_raw, grid.beat_times_with_end, n_frames=nf
-            )
+            extra_beats = [
+                ddcl_features.beats_to_mert_tensor(
+                    r, grid.beat_times_with_end, n_frames=nf
+                )
+                for r in extra_raws
+            ]
             beat_arr = ddcl_features.fuse_beat_ssl_tensors(
                 prim_beats,
-                sec_beats,
+                extra_beats[0],
+                tertiary=(extra_beats[1] if len(extra_beats) > 1 else None),
                 dtype=eff_out_dtype,
                 preserve_primary_layers=preserve,
             )
-            cache_key = f"{sfx}+{sec_sfx}"
+            cache_key = _format_ssl_cache_key(sfx, sec_sfx, tert_sfx)
         else:
             prim_beats = ddcl_features.beats_to_mert_tensor(
                 _prep_raw_ssl(sfx, reduce_layers=False),
@@ -1038,10 +1069,14 @@ def prepare_beat_ssl_for_onset_model(
             beat_arr = prim_beats.astype(eff_out_dtype, copy=False)
             cache_key = sfx
         by_suffix_nf[(cache_key, nf)] = beat_arr
-        if sfx == primary_sfx and sec_sfx == primary_sec_sfx:
+        if (
+            sfx == primary_sfx
+            and sec_sfx == primary_sec_sfx
+            and tert_sfx == primary_tert_sfx
+        ):
             by_nf_primary[nf] = beat_arr
-    primary_cache_key = (
-        f"{primary_sfx}+{primary_sec_sfx}" if primary_sec_sfx else primary_sfx
+    primary_cache_key = _format_ssl_cache_key(
+        primary_sfx, primary_sec_sfx, primary_tert_sfx
     )
     return by_suffix_nf[(primary_cache_key, primary_nf)], by_nf_primary, by_suffix_nf
 
@@ -1094,6 +1129,7 @@ __all__ = [
     "extract_optional_beat_this_act",
     "resolve_member_mert_suffix",
     "resolve_member_secondary_mert_suffix",
+    "resolve_member_tertiary_mert_suffix",
     "resolve_member_ssl_cache_key",
     "get_active_phase1_audio_cache",
     "prepare_beat_ssl_for_onset_model",

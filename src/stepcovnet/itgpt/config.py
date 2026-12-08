@@ -42,6 +42,10 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
         secondary_mert_cache_suffix: Optional sibling filename suffix for a
             second SSL backbone (e.g. ``.muq.npy``) fused early with
             ``mert_cache_suffix`` (empty string disables).
+        tertiary_mert_cache_suffix: Optional sibling filename suffix for a
+            third SSL backbone (e.g. ``.omar_rq.npy``) fused early with
+            ``mert_cache_suffix`` and ``secondary_mert_cache_suffix`` (empty
+            string disables).
         preserve_primary_layers: When True and ``primary`` is 4D stacked-layer
             SSL while ``secondary`` is 3D, pack primary layers into
             ``L * D1 + D2`` channels instead of mean-pooling them during Dual-SSL
@@ -82,6 +86,7 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
     n_frames_per_beat: int = constants.N_FRAMES_PER_BEAT
     mert_cache_suffix: str = ddcl_constants.MERT_CACHE_SUFFIX
     secondary_mert_cache_suffix: str = ""
+    tertiary_mert_cache_suffix: str = ""
     preserve_primary_layers: bool = False
     difficulty_source: str = constants.DIFFICULTY_SOURCE_METER
     lazy_mert_cache_size: int = 0
@@ -126,6 +131,18 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
             if self.audio_feature_type != ddcl_constants.AUDIO_FEATURE_MERT:
                 raise ValueError(
                     "secondary_mert_cache_suffix requires audio_feature_type == 'mert'"
+                )
+        if self.tertiary_mert_cache_suffix:
+            _serde.require_npy_suffix(
+                "tertiary_mert_cache_suffix", self.tertiary_mert_cache_suffix
+            )
+            if self.audio_feature_type != ddcl_constants.AUDIO_FEATURE_MERT:
+                raise ValueError(
+                    "tertiary_mert_cache_suffix requires audio_feature_type == 'mert'"
+                )
+            if not self.secondary_mert_cache_suffix:
+                raise ValueError(
+                    "tertiary_mert_cache_suffix requires secondary_mert_cache_suffix"
                 )
         _serde.require_choice(
             "mert_cache_dtype", self.mert_cache_dtype, ddcl_constants.MERT_CACHE_DTYPES

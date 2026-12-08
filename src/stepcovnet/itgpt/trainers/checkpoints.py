@@ -43,6 +43,9 @@ OPTIONAL_WARMSTART_PREFIXES = (
     "beat_mert.sec_norm.",
     "beat_mert.sec_proj0.",
     "beat_mert.fusion_gate.",
+    "beat_mert.tert_norm.",
+    "beat_mert.tert_proj0.",
+    "beat_mert.tri_fusion_gate.",
     "beat_mert.layer_gate.",
     "layer_gate.",
     "offset_head.",
@@ -110,6 +113,9 @@ def load_placement_model(
     )
     model.secondary_mert_cache_suffix = str(  # type: ignore[attr-defined]
         checkpoint.get("secondary_mert_cache_suffix") or ""
+    )
+    model.tertiary_mert_cache_suffix = str(  # type: ignore[attr-defined]
+        checkpoint.get("tertiary_mert_cache_suffix") or ""
     )
     model.preserve_primary_layers = bool(  # type: ignore[attr-defined]
         checkpoint.get(

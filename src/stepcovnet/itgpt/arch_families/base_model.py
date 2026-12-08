@@ -291,6 +291,7 @@ class BaseStage1PlacementModel(nn.Module):
         beat_cardinality_head: bool = False,
         beat_transition_head: bool = False,
         secondary_feature_dim: int = 0,
+        tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
         preserve_primary_layers: bool = False,
@@ -319,13 +320,23 @@ class BaseStage1PlacementModel(nn.Module):
             raise ValueError(
                 f"secondary_feature_dim must be >= 0, got {secondary_feature_dim}"
             )
-        if int(secondary_feature_dim) > 0 and (
+        if int(tertiary_feature_dim) < 0:
+            raise ValueError(
+                f"tertiary_feature_dim must be >= 0, got {tertiary_feature_dim}"
+            )
+        if int(tertiary_feature_dim) > 0 and int(secondary_feature_dim) <= 0:
+            raise ValueError(
+                "tertiary_feature_dim > 0 requires secondary_feature_dim > 0"
+            )
+        if int(secondary_feature_dim) + int(tertiary_feature_dim) > 0 and (
             audio_feature_type != ddcl_constants.AUDIO_FEATURE_MERT
-            or int(secondary_feature_dim) >= int(feature_dim)
+            or int(secondary_feature_dim) + int(tertiary_feature_dim)
+            >= int(feature_dim)
         ):
             raise ValueError(
-                "secondary_feature_dim > 0 requires audio_feature_type == 'mert' "
-                f"and secondary_feature_dim < feature_dim, got {secondary_feature_dim}, {feature_dim}"
+                "secondary_feature_dim / tertiary_feature_dim > 0 requires "
+                "audio_feature_type == 'mert' and sum < feature_dim, got "
+                f"{secondary_feature_dim}, {tertiary_feature_dim}, {feature_dim}"
             )
         if n_mert_layers < 1:
             raise ValueError(f"n_mert_layers must be positive, got {n_mert_layers}")
@@ -372,6 +383,7 @@ class BaseStage1PlacementModel(nn.Module):
         self.use_acoustic_novelty = bool(use_acoustic_novelty)
         self.cond_dim = int(cond_dim)
         self.secondary_feature_dim = int(secondary_feature_dim)
+        self.tertiary_feature_dim = int(tertiary_feature_dim)
         self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
         self.subslot_offset_head = bool(subslot_offset_head)
         self.preserve_primary_layers = bool(preserve_primary_layers)
@@ -393,6 +405,7 @@ class BaseStage1PlacementModel(nn.Module):
                 mert_channel_dropout=self.mert_channel_dropout,
                 mert_time_mask_preserve_downbeat=self.mert_time_mask_preserve_downbeat,
                 secondary_feature_dim=self.secondary_feature_dim,
+                tertiary_feature_dim=self.tertiary_feature_dim,
                 use_frame_ssl_attention=self.use_frame_ssl_attention,
             )
         else:
@@ -600,6 +613,7 @@ class BaseStage1PlacementModel(nn.Module):
                 and int(audio.shape[-1])
                 == self.n_mert_layers * self.beat_mert.primary_feature_dim
                 + self.secondary_feature_dim
+                + self.tertiary_feature_dim
             ):
                 mert_in = audio.reshape(n_beat_rows, self.n_frames_per_beat, -1)
             else:
@@ -756,6 +770,8 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["use_global_song_style"] = self.use_global_song_style
         if self.secondary_feature_dim > 0:
             cfg["secondary_feature_dim"] = self.secondary_feature_dim
+        if self.tertiary_feature_dim > 0:
+            cfg["tertiary_feature_dim"] = self.tertiary_feature_dim
         if self.use_frame_ssl_attention:
             cfg["use_frame_ssl_attention"] = self.use_frame_ssl_attention
         if self.subslot_offset_head:
