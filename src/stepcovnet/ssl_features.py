@@ -40,11 +40,16 @@ MIN_MUQ_CHUNK_SAMPLES = ssl_cache.MIN_MUQ_CHUNK_SAMPLES
 
 # Public helpers from ssl_cache.
 BoundedArrayLruCache = ssl_cache.BoundedArrayLruCache
+BoundedSslModelCache = ssl_cache.BoundedSslModelCache
 audio_file_sha256 = ssl_cache.audio_file_sha256
+clear_ssl_model_cache = ssl_cache.clear_ssl_model_cache
+get_or_load_ssl_model = ssl_cache.get_or_load_ssl_model
+get_ssl_model_cache_stats = ssl_cache.get_ssl_model_cache_stats
 infer_ssl_backbone_from_suffix = ssl_cache.infer_ssl_backbone_from_suffix
 load_mert_features = ssl_cache.load_mert_features
 mert_hash_cache_path = ssl_cache.mert_hash_cache_path
 mert_npy_path = ssl_cache.mert_npy_path
+release_cached_ssl_models = ssl_cache.release_cached_ssl_models
 resample_features_to_frame_count = ssl_cache.resample_features_to_frame_count
 resample_features_to_hop_grid = ssl_cache.resample_features_to_hop_grid
 resample_stacked_features_to_frame_count = (
@@ -139,6 +144,7 @@ def load_or_extract_ssl_features_cached(
 
 __all__ = [
     "BoundedArrayLruCache",
+    "BoundedSslModelCache",
     "DEFAULT_MERT_LAYER",
     "DEFAULT_MERT_MODEL",
     "DEFAULT_MUQ_LAYERS",
@@ -160,6 +166,7 @@ __all__ = [
     "SSL_BACKBONE_OMAR_RQ",
     "SUPPORTED_SSL_BACKBONES",
     "audio_file_sha256",
+    "clear_ssl_model_cache",
     "combine_mert_layers",
     "extract_and_save_mert_features",
     "extract_and_save_muq_features",
@@ -168,6 +175,8 @@ __all__ = [
     "extract_mert_features_from_audio",
     "extract_muq_features_from_audio",
     "extract_omar_rq_features_from_audio",
+    "get_or_load_ssl_model",
+    "get_ssl_model_cache_stats",
     "infer_ssl_backbone_from_suffix",
     "load_mert_features",
     "load_mert_model",
@@ -184,6 +193,7 @@ __all__ = [
     "mert_npy_path",
     "muq_chunk_features",
     "omar_rq_chunk_features",
+    "release_cached_ssl_models",
     "require_ssl_deps",
     "require_torch",
     "resample_features_to_frame_count",

@@ -1,7 +1,12 @@
+import contextlib
+import io
 import os
 import pathlib
+import sys
 import tempfile
+import types
 import unittest
+import weakref
 from unittest import mock
 
 import librosa
@@ -503,3 +508,165 @@ class OmarRqAndMuQBackbonesTest(unittest.TestCase):
             self.assertEqual(mock_omar.call_count, 1)
             self.assertEqual(mock_muq.call_count, 1)
             self.assertEqual(mock_mert.call_count, 1)
+
+
+class SslModelCacheBehaviorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        ssl_features.clear_ssl_model_cache(intentional=True)
+
+    def tearDown(self) -> None:
+        ssl_features.clear_ssl_model_cache(intentional=True)
+
+    def test_second_cold_song_reuses_mert_muq_and_omar_without_reloading(self) -> None:
+        import torch  # noqa: PLC0415
+
+        class _DummyModule(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.sr = 24000
+                self.w = torch.nn.Parameter(torch.ones(2, 2))
+
+            def extract_embeddings(self, x, layers):
+                return torch.ones(
+                    (len(layers), int(x.shape[0]), 25, 16), dtype=torch.float32
+                )
+
+            def forward(self, x, output_hidden_states=True):
+                states = tuple(
+                    torch.full(
+                        (int(x.shape[0]), 25, 16), float(idx + 1), dtype=torch.float32
+                    )
+                    for idx in range(13)
+                )
+                return mock.Mock(hidden_states=states)
+
+        fake_wave = np.random.randn(24000).astype(np.float32)
+        fake_hidden = np.ones((10, constants.MERT_HIDDEN_SIZE), dtype=np.float32)
+        mert_from_pretrained = mock.Mock(side_effect=lambda *a, **kw: _DummyModule())
+        proc_from_pretrained = mock.Mock(
+            side_effect=lambda *a, **kw: mock.Mock(spec=[])
+        )
+        muq_from_pretrained = mock.Mock(side_effect=lambda *a, **kw: _DummyModule())
+        omar_get_model = mock.Mock(side_effect=lambda *a, **kw: _DummyModule())
+
+        fake_transformers = types.SimpleNamespace(
+            Wav2Vec2FeatureExtractor=types.SimpleNamespace(
+                from_pretrained=proc_from_pretrained
+            ),
+            AutoModel=types.SimpleNamespace(from_pretrained=mert_from_pretrained),
+        )
+        fake_muq = types.SimpleNamespace(
+            MuQ=types.SimpleNamespace(from_pretrained=muq_from_pretrained)
+        )
+        fake_omar = types.SimpleNamespace(get_model=omar_get_model)
+
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            mock.patch.dict(sys.modules, {"muq": fake_muq, "omar_rq": fake_omar}),
+            mock.patch.object(
+                ssl_features,
+                "_require_ssl_deps",
+                return_value=(torch, fake_transformers),
+            ),
+            mock.patch.object(
+                librosa, "load", return_value=(fake_wave, 24000), autospec=True
+            ),
+            mock.patch.object(
+                mel_onset, "onset_frame_count", return_value=100, autospec=True
+            ),
+            mock.patch.object(
+                ssl_features,
+                "_mert_hidden_states_for_chunk",
+                return_value=fake_hidden,
+            ),
+        ):
+            tmp = pathlib.Path(tmpdir)
+            cache_dir = tmp / "ssl_cache"
+            song1 = tmp / "song1.ogg"
+            song2 = tmp / "song2.ogg"
+            song1.write_bytes(b"cold-song-1")
+            song2.write_bytes(b"cold-song-2")
+
+            # Two distinct uncached songs -> each backbone loads from disk ONCE.
+            ssl_features.load_or_extract_mert_features_cached(
+                str(song1), cache_dir=cache_dir, model_name="mert-x", device="cpu"
+            )
+            ssl_features.load_or_extract_mert_features_cached(
+                str(song2), cache_dir=cache_dir, model_name="mert-x", device="cpu"
+            )
+            ssl_features.load_or_extract_muq_features_cached(
+                str(song1), cache_dir=cache_dir, model_name="muq-x", device="cpu"
+            )
+            ssl_features.load_or_extract_muq_features_cached(
+                str(song2), cache_dir=cache_dir, model_name="muq-x", device="cpu"
+            )
+            ssl_features.load_or_extract_omar_rq_features_cached(
+                str(song1), cache_dir=cache_dir, model_name="omar-x", device="cpu"
+            )
+            ssl_features.load_or_extract_omar_rq_features_cached(
+                str(song2), cache_dir=cache_dir, model_name="omar-x", device="cpu"
+            )
+
+        self.assertEqual(mert_from_pretrained.call_count, 1)
+        self.assertEqual(proc_from_pretrained.call_count, 1)
+        self.assertEqual(muq_from_pretrained.call_count, 1)
+        self.assertEqual(omar_get_model.call_count, 1)
+        self.assertEqual(ssl_features.get_ssl_model_cache_stats()["cached_models"], 3)
+
+    def test_release_cached_ssl_models_frees_gpu_memory_and_warns_on_unintentional_reload(
+        self,
+    ) -> None:
+        import torch  # noqa: PLC0415
+
+        class _FakeCudaModule:
+            def __init__(self) -> None:
+                self.moves: list[str] = []
+
+            def eval(self) -> "_FakeCudaModule":
+                return self
+
+            def to(self, dev: str) -> "_FakeCudaModule":
+                self.moves.append(dev)
+                return self
+
+        created_refs: list[weakref.ref] = []
+
+        def _make_muq(*_a, **_kw) -> _FakeCudaModule:
+            m = _FakeCudaModule()
+            created_refs.append(weakref.ref(m))
+            return m
+
+        fake_muq = types.SimpleNamespace(
+            MuQ=types.SimpleNamespace(from_pretrained=mock.Mock(side_effect=_make_muq))
+        )
+        with (
+            mock.patch.dict(sys.modules, {"muq": fake_muq}),
+            mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(torch.cuda, "empty_cache") as mock_empty_cache,
+        ):
+            ssl_features.load_muq_model("muq-vram-test", "cuda")
+            self.assertEqual(
+                ssl_features.get_ssl_model_cache_stats()["cached_models"], 1
+            )
+            cleared = ssl_features.release_cached_ssl_models(intentional=True)
+            self.assertEqual(cleared, 1)
+            self.assertEqual(
+                ssl_features.get_ssl_model_cache_stats()["cached_models"], 0
+            )
+            self.assertIsNone(created_refs[0]())
+            self.assertGreaterEqual(mock_empty_cache.call_count, 1)
+
+            # Intentional release reset the counter -> next load emits no warning.
+            buf_ok = io.StringIO()
+            with contextlib.redirect_stdout(buf_ok):
+                ssl_features.load_muq_model("muq-vram-test", "cuda")
+            self.assertEqual(buf_ok.getvalue(), "")
+
+            # Unintentional clear -> reload emits [PERF WARNING].
+            ssl_features.clear_ssl_model_cache(intentional=False)
+            buf_warn = io.StringIO()
+            with contextlib.redirect_stdout(buf_warn):
+                ssl_features.load_muq_model("muq-vram-test", "cuda")
+            self.assertIn("[PERF WARNING]", buf_warn.getvalue())
+            self.assertIn("muq-vram-test", buf_warn.getvalue())
+            self.assertIn("2x", buf_warn.getvalue())

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import dataclasses
+import gc
 import hashlib
 import os
 import pathlib
@@ -387,8 +389,174 @@ def infer_ssl_backbone_from_suffix(cache_suffix: str) -> str:
     return SSL_BACKBONE_MERT
 
 
+@dataclasses.dataclass
+class _CachedSslModelEntry:
+    bundle: typing.Any
+    device: str
+
+
+def _normalize_device_str(device: typing.Any) -> str:
+    if device is None:
+        return "cpu"
+    text = str(device).strip()
+    return text if text else "cpu"
+
+
+def _is_cuda_device_str(device_str: str) -> bool:
+    return device_str.lower().startswith("cuda")
+
+
+def _move_model_bundle_to_device(bundle: typing.Any, target_device: str) -> None:
+    model_obj = bundle[0] if isinstance(bundle, tuple) and bundle else bundle
+    to_fn = getattr(model_obj, "to", None)
+    if callable(to_fn):
+        to_fn(target_device)
+
+
+def _flush_ssl_cuda_cache(*, force_gc: bool = False) -> None:
+    if force_gc:
+        gc.collect()
+    try:
+        import torch  # noqa: PLC0415
+
+        if torch.cuda.is_available():
+            if not force_gc:
+                gc.collect()
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
+class BoundedSslModelCache:
+    """Thread-safe bounded in-process SSL backbone cache with CUDA offload."""
+
+    def __init__(self, max_models: int = 4) -> None:
+        if max_models < 1:
+            raise ValueError(f"max_models must be >= 1, got {max_models}")
+        self._max_models = int(max_models)
+        self._lock = threading.RLock()
+        self._entries: collections.OrderedDict[
+            tuple[str, str], _CachedSslModelEntry
+        ] = collections.OrderedDict()
+        self._cold_load_counts: dict[tuple[str, str], int] = {}
+
+    @property
+    def cached_model_count(self) -> int:
+        """Return the number of SSL model bundles currently cached in memory."""
+        with self._lock:
+            return len(self._entries)
+
+    def cold_load_count(self, backbone: str, model_name: str) -> int:
+        """Return how many times ``(backbone, model_name)`` was cold-loaded."""
+        with self._lock:
+            return int(self._cold_load_counts.get((str(backbone), str(model_name)), 0))
+
+    def _offload_other_cuda_entries(
+        self, *, exclude_key: tuple[str, str] | None
+    ) -> bool:
+        offloaded = False
+        for key, entry in self._entries.items():
+            if key == exclude_key:
+                continue
+            if _is_cuda_device_str(entry.device):
+                _move_model_bundle_to_device(entry.bundle, "cpu")
+                entry.device = "cpu"
+                offloaded = True
+        if offloaded:
+            _flush_ssl_cuda_cache(force_gc=False)
+        return offloaded
+
+    def get_or_load(
+        self,
+        backbone: str,
+        model_name: str,
+        device: typing.Any,
+        loader: Callable[[str], typing.Any],
+    ) -> typing.Any:
+        """Return cached SSL model bundle on ``device``, or load and cache it."""
+        key = (str(backbone), str(model_name))
+        target_dev = _normalize_device_str(device)
+        target_is_cuda = _is_cuda_device_str(target_dev)
+        with self._lock:
+            cached = self._entries.get(key)
+            if cached is not None:
+                self._entries.move_to_end(key)
+                if target_is_cuda:
+                    self._offload_other_cuda_entries(exclude_key=key)
+                if cached.device != target_dev:
+                    _move_model_bundle_to_device(cached.bundle, target_dev)
+                    cached.device = target_dev
+                return cached.bundle
+
+            if target_is_cuda:
+                self._offload_other_cuda_entries(exclude_key=None)
+
+            bundle = loader(target_dev)
+            count = self._cold_load_counts.get(key, 0) + 1
+            self._cold_load_counts[key] = count
+            if count > 1:
+                print(
+                    f"[PERF WARNING] SSL model ({key[0]}, {key[1]!r}) cold-loaded "
+                    f"from disk {count}x in the same process (cache miss or "
+                    "unintentional reload thrashing).",
+                    flush=True,
+                )
+            self._entries[key] = _CachedSslModelEntry(bundle=bundle, device=target_dev)
+            while len(self._entries) > self._max_models:
+                _ev_key, ev_entry = self._entries.popitem(last=False)
+                if _is_cuda_device_str(ev_entry.device):
+                    _move_model_bundle_to_device(ev_entry.bundle, "cpu")
+                    _flush_ssl_cuda_cache(force_gc=True)
+            return bundle
+
+    def clear(self, *, intentional: bool = False) -> int:
+        """Clear all cached SSL models; reset cold-load counters when ``intentional``."""
+        with self._lock:
+            cleared = len(self._entries)
+            had_cuda = any(
+                _is_cuda_device_str(entry.device) for entry in self._entries.values()
+            )
+            self._entries.clear()
+            if intentional:
+                self._cold_load_counts.clear()
+        if cleared > 0 or had_cuda:
+            _flush_ssl_cuda_cache(force_gc=(cleared > 0))
+        return cleared
+
+
+_SSL_MODEL_CACHE = BoundedSslModelCache(max_models=4)
+
+
+def get_or_load_ssl_model(
+    backbone: str,
+    model_name: str,
+    device: typing.Any,
+    loader: Callable[[str], typing.Any],
+) -> typing.Any:
+    """Return a cached SSL backbone bundle or load it via ``loader``."""
+    return _SSL_MODEL_CACHE.get_or_load(backbone, model_name, device, loader)
+
+
+def clear_ssl_model_cache(*, intentional: bool = False) -> int:
+    """Clear in-process cached SSL models (reset thrashing guard if ``intentional``)."""
+    return _SSL_MODEL_CACHE.clear(intentional=intentional)
+
+
+def release_cached_ssl_models(*, intentional: bool = True) -> int:
+    """Evict all cached SSL models and reclaim GPU/host memory between stages."""
+    cleared = _SSL_MODEL_CACHE.clear(intentional=intentional)
+    _flush_ssl_cuda_cache(force_gc=False)
+    return cleared
+
+
+def get_ssl_model_cache_stats() -> dict[str, int]:
+    """Return cached SSL model count for diagnostics and tests."""
+    return {"cached_models": _SSL_MODEL_CACHE.cached_model_count}
+
+
 __all__ = [
     "BoundedArrayLruCache",
+    "BoundedSslModelCache",
     "DEFAULT_MERT_LAYER",
     "DEFAULT_MERT_MODEL",
     "DEFAULT_MUQ_LAYERS",
@@ -410,10 +578,14 @@ __all__ = [
     "SSL_BACKBONE_OMAR_RQ",
     "SUPPORTED_SSL_BACKBONES",
     "audio_file_sha256",
+    "clear_ssl_model_cache",
+    "get_or_load_ssl_model",
+    "get_ssl_model_cache_stats",
     "infer_ssl_backbone_from_suffix",
     "load_mert_features",
     "mert_hash_cache_path",
     "mert_npy_path",
+    "release_cached_ssl_models",
     "resample_features_to_frame_count",
     "resample_features_to_hop_grid",
     "resample_stacked_features_to_frame_count",

@@ -5,7 +5,7 @@ from unittest import mock
 
 import numpy as np
 
-from stepcovnet import beat_tracking, generator
+from stepcovnet import beat_tracking, generator, ssl_features
 from stepcovnet.e2e_eval import runner, types
 
 
@@ -57,6 +57,9 @@ class RunnerTest(unittest.TestCase):
             mock.patch.object(
                 generator, "decode_pack_arrows_for_onsets", return_value=decoded
             ),
+            mock.patch.object(
+                ssl_features, "release_cached_ssl_models", return_value=0
+            ) as mock_release_ssl,
         ):
             report = runner.evaluate_e2e_pipeline(
                 [song],
@@ -65,6 +68,7 @@ class RunnerTest(unittest.TestCase):
                 modes=(types.MODE_ORACLE_ONSETS,),
                 run_name="unit",
             )
+        mock_release_ssl.assert_called_once_with(intentional=True)
         self.assertEqual(report["schema_version"], types.SCHEMA_VERSION)
         self.assertEqual(report["n_songs"], 1)
         self.assertIn(types.MODE_ORACLE_ONSETS, report["modes"])
@@ -149,6 +153,9 @@ class RunnerTest(unittest.TestCase):
             mock.patch.object(
                 generator, "decode_pack_arrows_for_onsets", side_effect=_fake_decode
             ) as decode_mock,
+            mock.patch.object(
+                ssl_features, "release_cached_ssl_models", return_value=0
+            ) as mock_release_ssl,
         ):
             reports = runner.evaluate_e2e_decoding_sweep(
                 [song],
@@ -158,6 +165,7 @@ class RunnerTest(unittest.TestCase):
                 modes=(types.MODE_ORACLE_ONSETS,),
                 run_name_prefix="sweep_unit",
             )
+        mock_release_ssl.assert_called_once_with(intentional=True)
         self.assertEqual(len(reports), 2)
         self.assertEqual(decode_mock.call_count, 1)
         self.assertEqual(reports[0]["decoding"]["selection_hold_bias"], 0.0)

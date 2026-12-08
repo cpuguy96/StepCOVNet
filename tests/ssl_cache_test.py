@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import pathlib
 import tempfile
 import unittest
+import weakref
 
 import numpy as np
 
@@ -70,3 +73,76 @@ class SslCacheModuleTest(unittest.TestCase):
         self.assertEqual(loads, 3)
         cache.get_or_load("b", lambda: _load(2.5))
         self.assertEqual(loads, 4)
+
+    def test_bounded_ssl_model_cache_lru_cuda_offload_and_warning(self) -> None:
+        with self.assertRaises(ValueError):
+            ssl_cache.BoundedSslModelCache(0)
+
+        cache = ssl_cache.BoundedSslModelCache(max_models=2)
+        loads: list[tuple[str, str, str]] = []
+
+        class _FakeModule:
+            def __init__(self, tag: str) -> None:
+                self.tag = tag
+                self.moves: list[str] = []
+
+            def to(self, dev: str) -> _FakeModule:
+                self.moves.append(dev)
+                return self
+
+        created: dict[str, _FakeModule] = {}
+
+        def _make_loader(bb: str, name: str):
+            def _load(dev: str) -> _FakeModule:
+                loads.append((bb, name, dev))
+                mod = _FakeModule(f"{bb}:{name}")
+                created[name] = mod
+                return mod
+
+            return _load
+
+        m1 = cache.get_or_load("mert", "m1", "cuda", _make_loader("mert", "m1"))
+        self.assertIs(
+            cache.get_or_load("mert", "m1", "cuda", _make_loader("mert", "m1")), m1
+        )
+        self.assertEqual(len(loads), 1)
+        self.assertEqual(cache.cold_load_count("mert", "m1"), 1)
+
+        # Switching to another CUDA backbone offloads m1 to CPU before loading m2.
+        m2 = cache.get_or_load("muq", "m2", "cuda", _make_loader("muq", "m2"))
+        self.assertIn("cpu", m1.moves)
+        self.assertEqual(cache.cached_model_count, 2)
+
+        # Switching back to m1 offloads m2 to CPU and moves m1 back to CUDA (no cold load).
+        m1_again = cache.get_or_load("mert", "m1", "cuda", _make_loader("mert", "m1"))
+        self.assertIs(m1_again, m1)
+        self.assertIn("cpu", m2.moves)
+        self.assertEqual(m1.moves[-1], "cuda")
+        self.assertEqual(len(loads), 2)
+
+        # Exceeding max_models=2 evicts LRU (m2); reloading m2 emits [PERF WARNING].
+        cache.get_or_load("omar_rq", "m3", "cpu", _make_loader("omar_rq", "m3"))
+        self.assertEqual(cache.cached_model_count, 2)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cache.get_or_load("muq", "m2", "cpu", _make_loader("muq", "m2"))
+        self.assertIn("[PERF WARNING]", buf.getvalue())
+        self.assertIn("muq", buf.getvalue())
+        self.assertIn("2x", buf.getvalue())
+
+        # Unintentional clear keeps warning active; intentional=True resets counters.
+        ref_m3 = weakref.ref(created["m3"])
+        created.clear()
+        cache.clear(intentional=False)
+        self.assertEqual(cache.cached_model_count, 0)
+        self.assertIsNone(ref_m3())
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            cache.get_or_load("omar_rq", "m3", "cpu", _make_loader("omar_rq", "m3"))
+        self.assertIn("[PERF WARNING]", buf2.getvalue())
+
+        cache.clear(intentional=True)
+        buf3 = io.StringIO()
+        with contextlib.redirect_stdout(buf3):
+            cache.get_or_load("omar_rq", "m3", "cpu", _make_loader("omar_rq", "m3"))
+        self.assertEqual(buf3.getvalue(), "")
