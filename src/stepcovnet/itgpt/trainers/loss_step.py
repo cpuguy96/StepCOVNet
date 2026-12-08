@@ -59,6 +59,8 @@ class LossFlags:
     kd_mask_rare_fn_slots: bool = False
     kd_mask_rare_fn_threshold: float = constants.KD_MASK_RARE_FN_THRESHOLD_DEFAULT
     beat_grid_jitter_max_frames: int = 0
+    timing_local_ce_weight: float = 0.0
+    use_low_density_pos_boost: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -204,6 +206,12 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         kd_mask_rare_fn_slots=bool(r_cfg.kd_mask_rare_fn_slots),
         kd_mask_rare_fn_threshold=float(r_cfg.kd_mask_rare_fn_threshold),
         beat_grid_jitter_max_frames=int(m_cfg.beat_grid_jitter_max_frames),
+        timing_local_ce_weight=float(r_cfg.timing_local_ce_weight),
+        use_low_density_pos_boost=bool(
+            float(r_cfg.low_density_pos_boost) > 0.0
+            and experiment.dataset.difficulty_source
+            == constants.DIFFICULTY_SOURCE_DENSITY
+        ),
     )
 
 
@@ -292,6 +300,7 @@ def build_step_callables(
         ece_centers_2d: torch.Tensor | None = None,
         vocab_patterns: torch.Tensor | None = None,
         batch_subslot_offsets: torch.Tensor | None = None,
+        batch_chart_density: torch.Tensor | None = None,
     ) -> torch.Tensor:
         eff_grid_w = grid_w_3d if grid_w_3d is not None else grid_w_3d_buf
         eff_pos_w = pos_w_3d if pos_w_3d is not None else pos_w_3d_buf
@@ -326,6 +335,8 @@ def build_step_callables(
             or flags.inside_hold_fp_neg_weight > 1.0
         ):
             crit_kwargs["hold_slots"] = batch_hold_slots
+        if flags.use_low_density_pos_boost and batch_chart_density is not None:
+            crit_kwargs["chart_density"] = batch_chart_density
         step_loss = criterion(logits_x, batch_slots, batch_mask, **crit_kwargs)
         if (
             flags.use_beat_aux
@@ -474,6 +485,12 @@ def build_step_callables(
                     logits_x, batch_slots, batch_mask
                 )
             )
+        if flags.timing_local_ce_weight > 0.0:
+            step_loss = (
+                step_loss
+                + flags.timing_local_ce_weight
+                * losses.compute_timing_local_ce_loss(logits_x, batch_slots, batch_mask)
+            )
         if (
             flags.use_subslot_offset
             and aux_x is not None
@@ -527,6 +544,7 @@ def build_step_callables(
         ece_centers_2d: torch.Tensor | None = None,
         vocab_patterns: torch.Tensor | None = None,
         batch_subslot_offsets: torch.Tensor | None = None,
+        batch_chart_density: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if flags.use_aux_forward:
             step_logits, step_aux = (
@@ -556,6 +574,7 @@ def build_step_callables(
             ece_centers_2d=ece_centers_2d,
             vocab_patterns=vocab_patterns,
             batch_subslot_offsets=batch_subslot_offsets,
+            batch_chart_density=batch_chart_density,
         )
 
     def _build_self_cond_step(

@@ -162,69 +162,109 @@ def subdivision_confusion_neg_weights(
     raw_targets: torch.Tensor,
     *,
     neg_weight: float = 1.0,
+    micro_neighbor_neg_weight: float = 1.0,
 ) -> torch.Tensor:
-    """Build XLA-static half-beat confusable-neighbor hard-negative BCE weights.
+    """Build XLA-static confusable-neighbor and micro-neighbor hard-negative BCE weights.
 
     Within each half-beat ``[0..24)`` and ``[24..48)``, upweights negative BCE
-    on mutually-confusable neighbors:
+    on mutually-confusable neighbors when ``neg_weight > 1.0``:
 
     - ``GT=16th_off`` and ``y_24=0`` -> boosts ``24th`` and ``swung16`` slots.
     - ``GT=24th`` and ``y_16=0`` -> boosts ``16th_off`` and ``swung16`` slots.
     - ``GT=swung16`` and ``y_16=y_24=0`` -> boosts ``16th_off`` and upper
       ``24th`` (``16`` / ``40``) slots.
 
-    Positive target slots always keep weight ``1.0`` even under label smoothing.
+    When ``micro_neighbor_neg_weight > 1.0``, additionally upweights negative
+    slots within ``±1, ±2`` slots of any positive target along the continuous
+    slot stream (taking ``maximum`` over both weights so overlapping rules never
+    double-penalize). Positive target slots always keep weight ``1.0`` even
+    under label smoothing.
 
     Args:
         raw_targets: Binary ground-truth slot targets ``(..., 48)``.
-        neg_weight: Hard-negative multiplier ``>= 1.0`` (``1.0`` returns ones).
+        neg_weight: Confusable-neighbor multiplier ``>= 1.0`` (``1.0`` disables).
+        micro_neighbor_neg_weight: ``±1, ±2`` micro-neighbor multiplier
+            ``>= 1.0`` (``1.0`` disables).
 
     Returns:
         Float32 weight tensor matching ``raw_targets.shape``.
 
     Raises:
-        ValueError: If ``neg_weight < 1.0`` or ``raw_targets.shape[-1] != 48``.
+        ValueError: If ``neg_weight < 1.0``, ``micro_neighbor_neg_weight < 1.0``,
+            or ``raw_targets.shape[-1] != 48``.
     """
     neg_w = float(neg_weight)
+    micro_w = float(micro_neighbor_neg_weight)
     if neg_w < 1.0:
         raise ValueError(f"neg_weight must be >= 1.0, got {neg_weight}")
+    if micro_w < 1.0:
+        raise ValueError(
+            f"micro_neighbor_neg_weight must be >= 1.0, got {micro_neighbor_neg_weight}"
+        )
     if int(raw_targets.shape[-1]) != constants.N_SLOTS:
         raise ValueError(
             "subdivision_confusion_neg_weights requires 48 slots, "
             f"got {tuple(raw_targets.shape)}"
         )
     raw_fp32 = as_fp32(raw_targets)
-    if neg_w == 1.0:
+    if neg_w == 1.0 and micro_w == 1.0:
         return torch.ones_like(raw_fp32)
     y_pos = raw_fp32 > 0.5
-    hb_pos = y_pos.reshape(*raw_fp32.shape[:-1], 2, 24)
-    y_16 = hb_pos[..., 12]
-    y_24 = hb_pos[..., 8] | hb_pos[..., 16]
-    y_sw = hb_pos[..., 15]
-    trig_16 = y_16 & (~y_24)
-    trig_24 = y_24 & (~y_16)
-    trig_sw = y_sw & (~y_16) & (~y_24)
+    if neg_w > 1.0:
+        hb_pos = y_pos.reshape(*raw_fp32.shape[:-1], 2, 24)
+        y_16 = hb_pos[..., 12]
+        y_24 = hb_pos[..., 8] | hb_pos[..., 16]
+        y_sw = hb_pos[..., 15]
+        trig_16 = y_16 & (~y_24)
+        trig_24 = y_24 & (~y_16)
+        trig_sw = y_sw & (~y_16) & (~y_24)
 
-    m8 = trig_16.float().unsqueeze(-1)
-    m12 = (trig_24 | trig_sw).float().unsqueeze(-1)
-    m15 = (trig_16 | trig_24).float().unsqueeze(-1)
-    m16 = (trig_16 | trig_sw).float().unsqueeze(-1)
-    zeros_8 = torch.zeros_like(raw_fp32.reshape(*raw_fp32.shape[:-1], 2, 24)[..., :8])
-    conf_mask = torch.cat(
-        (
-            zeros_8,
-            m8,
-            zeros_8[..., :3],
-            m12,
-            zeros_8[..., :2],
-            m15,
-            m16,
-            zeros_8[..., :7],
-        ),
-        dim=-1,
-    ).reshape_as(raw_fp32)
-    conf_neg_mask = conf_mask * (1.0 - y_pos.to(dtype=torch.float32))
-    return 1.0 + (neg_w - 1.0) * conf_neg_mask
+        m8 = trig_16.float().unsqueeze(-1)
+        m12 = (trig_24 | trig_sw).float().unsqueeze(-1)
+        m15 = (trig_16 | trig_24).float().unsqueeze(-1)
+        m16 = (trig_16 | trig_sw).float().unsqueeze(-1)
+        zeros_8 = torch.zeros_like(
+            raw_fp32.reshape(*raw_fp32.shape[:-1], 2, 24)[..., :8]
+        )
+        conf_mask = torch.cat(
+            (
+                zeros_8,
+                m8,
+                zeros_8[..., :3],
+                m12,
+                zeros_8[..., :2],
+                m15,
+                m16,
+                zeros_8[..., :7],
+            ),
+            dim=-1,
+        ).reshape_as(raw_fp32)
+        conf_neg_mask = conf_mask * (1.0 - y_pos.to(dtype=torch.float32))
+        out_w = 1.0 + (neg_w - 1.0) * conf_neg_mask
+    else:
+        out_w = torch.ones_like(raw_fp32)
+
+    if micro_w > 1.0:
+        y_pos_f = y_pos.to(dtype=torch.float32)
+        if y_pos_f.ndim >= 2:
+            lead_shape = y_pos_f.shape[:-2]
+            n_beats = int(y_pos_f.shape[-2])
+            y_stream = y_pos_f.reshape(*lead_shape, n_beats * constants.N_SLOTS)
+        else:
+            y_stream = y_pos_f
+        y_pad = nn_func.pad(y_stream, (2, 2), mode="constant", value=0.0)
+        neighbor_sum = (
+            y_pad[..., :-4] + y_pad[..., 1:-3] + y_pad[..., 3:-1] + y_pad[..., 4:]
+        )
+        micro_neg_mask = (
+            ((neighbor_sum > 0.5) & (~y_pos).reshape_as(neighbor_sum))
+            .to(dtype=torch.float32)
+            .reshape_as(raw_fp32)
+        )
+        w_micro = 1.0 + (micro_w - 1.0) * micro_neg_mask
+        out_w = torch.maximum(out_w, w_micro)
+
+    return out_w
 
 
 def compute_subdiv_grouped_dice_loss(
@@ -233,19 +273,22 @@ def compute_subdiv_grouped_dice_loss(
     beat_mask: torch.Tensor,
     *,
     smooth: float = 1.0,
+    include_32nd: bool = False,
 ) -> torch.Tensor:
-    """Compute 3-group zero-target-gated Soft-Dice over fine subdivision groups.
+    """Compute zero-target-gated Soft-Dice over fine subdivision groups.
 
     Evaluates independent Laplace-smoothed Soft-Dice losses for ``16th_off``
-    ``(12, 36)``, ``24th`` ``(8, 16, 32, 40)``, and ``swung16`` ``(15, 39)``,
-    gating out groups with zero positive targets on valid beats and averaging
-    over active groups (returning ``0.0`` safely when none are active).
+    ``(12, 36)``, ``24th`` ``(8, 16, 32, 40)``, ``swung16`` ``(15, 39)``, and
+    optionally ``32nd`` ``(6, 18, 30, 42)`` when ``include_32nd=True``, gating
+    out groups with zero positive targets on valid beats and averaging over
+    active groups (returning ``0.0`` safely when none are active).
 
     Args:
         probs: Predicted slot probabilities ``(B, T, 48)``.
         raw_targets: Binary slot targets ``(B, T, 48)``.
         beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
         smooth: Laplace smoothing constant (default ``1.0``).
+        include_32nd: When True, include ``INDICES_32ND`` as a 4th group.
 
     Returns:
         Scalar float32 grouped Soft-Dice loss tensor.
@@ -256,11 +299,21 @@ def compute_subdiv_grouped_dice_loss(
     y_m = as_fp32(raw_targets) * mask_3d
     loss_sum = torch.zeros((), dtype=torch.float32, device=p_m.device)
     active_count = torch.zeros((), dtype=torch.float32, device=p_m.device)
-    for indices in (
-        constants.INDICES_16TH_OFF,
-        constants.INDICES_24TH,
-        constants.INDICES_SWUNG16,
-    ):
+    groups: tuple[tuple[int, ...], ...] = (
+        (
+            constants.INDICES_16TH_OFF,
+            constants.INDICES_24TH,
+            constants.INDICES_32ND,
+            constants.INDICES_SWUNG16,
+        )
+        if include_32nd
+        else (
+            constants.INDICES_16TH_OFF,
+            constants.INDICES_24TH,
+            constants.INDICES_SWUNG16,
+        )
+    )
+    for indices in groups:
         g_p = torch.stack([p_m[..., idx] for idx in indices], dim=-1)
         g_y = torch.stack([y_m[..., idx] for idx in indices], dim=-1)
         target_sum = torch.sum(g_y)
@@ -318,6 +371,46 @@ def compute_chart_density_loss(
     pred_density = (as_fp32(probs) * m3).sum(dim=(1, 2)) / valid_beats
     true_density = (as_fp32(targets) * m3).sum(dim=(1, 2)) / valid_beats
     return smooth_l1(pred_density, true_density, beta=float(beta)).mean()
+
+
+def compute_relative_density_loss(
+    probs: torch.Tensor,
+    targets: torch.Tensor,
+    beat_mask: torch.Tensor,
+    *,
+    beta: float = 0.05,
+    min_density: float = 0.5,
+) -> torch.Tensor:
+    """Compute masked chart-level relative expected density ``SmoothL1`` loss.
+
+    Compares ``(pred_d - true_d) / clamp(true_d, min=min_density)`` against
+    ``0`` per chart so sparse low/mid-density charts receive scale-invariant
+    density calibration gradients.
+
+    Args:
+        probs: Predicted slot probabilities ``(B, T, 48)``.
+        targets: Binary slot targets ``(B, T, 48)``.
+        beat_mask: Real-beat mask ``(B, T)`` with 1 on real beats.
+        beta: SmoothL1 transition threshold (default ``0.05``).
+        min_density: Lower clamp bound on ``true_d`` denominator (default
+            ``0.5``).
+
+    Returns:
+        Scalar float32 relative density loss.
+
+    Raises:
+        ValueError: If ``min_density <= 0.0``.
+    """
+    min_d = float(min_density)
+    if min_d <= 0.0:
+        raise ValueError(f"min_density must be > 0, got {min_density}")
+    mask_fp32 = as_fp32(beat_mask)
+    m3 = mask_fp32.unsqueeze(-1)
+    valid_beats = torch.clamp(mask_fp32.sum(dim=1), min=1.0)
+    pred_density = (as_fp32(probs) * m3).sum(dim=(1, 2)) / valid_beats
+    true_density = (as_fp32(targets) * m3).sum(dim=(1, 2)) / valid_beats
+    rel_err = (pred_density - true_density) / torch.clamp(true_density, min=min_d)
+    return smooth_l1(rel_err, torch.zeros_like(rel_err), beta=float(beta)).mean()
 
 
 def compute_beat_count_loss(
@@ -588,6 +681,7 @@ __all__ = [
     "compute_beat_count_loss",
     "compute_chart_density_loss",
     "compute_kd_bernoulli_loss",
+    "compute_relative_density_loss",
     "compute_soft_ece_loss",
     "compute_subdiv_grouped_dice_loss",
     "compute_subslot_offset_loss",

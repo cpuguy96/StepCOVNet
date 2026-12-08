@@ -116,6 +116,8 @@ def compute_batch_loss(
     loss_kw = dict(loss_step.tpu_loss_kwargs(target_device, buffers))
     if subslot_offsets is not None:
         loss_kw["batch_subslot_offsets"] = subslot_offsets
+    if flags.use_low_density_pos_boost and "difficulty" in inputs:
+        loss_kw["batch_chart_density"] = inputs["difficulty"]
     draft_fn = common.resolve_facade_hook(
         "build_self_cond_draft_probs",
         augmentation.build_self_cond_draft_probs,

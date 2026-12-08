@@ -1121,6 +1121,60 @@ def _is_song_warm(
     return song_key in warmed_keys
 
 
+def compute_density_subdiv_chart_weights(
+    charts: Sequence[ddcl_datasets.DdclChart],
+    *,
+    min_density: float = 0.4,
+    max_density: float = 2.2,
+    density_mult: float = 2.0,
+    min_24th_frac: float = 0.05,
+    subdiv_24th_mult: float = 2.0,
+) -> np.ndarray:
+    """Compute per-chart sampling weights emphasizing low/mid-density and 24th-rich charts.
+
+    Upweights charts whose mean step density falls in ``[min_density, max_density]``
+    and/or whose 24th-triplet slot share ``sum(slots[:, INDICES_24TH]) / total_steps``
+    meets ``min_24th_frac`` while keeping all weights strictly positive and bounded.
+
+    Args:
+        charts: Non-empty sequence of loaded DDCL charts.
+        min_density: Inclusive lower steps-per-beat bound (default ``0.4``).
+        max_density: Inclusive upper steps-per-beat bound (default ``2.2``).
+        density_mult: Multiplicative weight when density is in range (default ``2.0``).
+        min_24th_frac: Minimum fraction of steps on 24th-triplet slots
+            ``(8, 16, 32, 40)`` to qualify as 24th-rich (default ``0.05``).
+        subdiv_24th_mult: Multiplicative weight for 24th-rich charts (default ``2.0``).
+
+    Returns:
+        Float64 array of positive sampling weights with shape ``(len(charts),)``.
+
+    Raises:
+        ValueError: If ``charts`` is empty or multipliers are not positive.
+    """
+    if not charts:
+        raise ValueError("charts must be non-empty")
+    if float(density_mult) <= 0.0 or float(subdiv_24th_mult) <= 0.0:
+        raise ValueError(
+            f"Multipliers must be positive, got density_mult={density_mult}, "
+            f"subdiv_24th_mult={subdiv_24th_mult}"
+        )
+    weights = np.ones((len(charts),), dtype=np.float64)
+    for idx, chart in enumerate(charts):
+        n_beats = max(1, int(chart.n_beats))
+        slots = chart.slots[:n_beats]
+        total_steps = float(np.sum(slots))
+        dens = total_steps / float(n_beats)
+        count_24th = float(np.sum(slots[:, constants.INDICES_24TH]))
+        frac_24th = count_24th / max(1.0, total_steps)
+        w = 1.0
+        if float(min_density) <= dens <= float(max_density):
+            w *= float(density_mult)
+        if total_steps > 0.0 and frac_24th >= float(min_24th_frac):
+            w *= float(subdiv_24th_mult)
+        weights[idx] = w
+    return weights
+
+
 class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
     """Infinite PyTorch iterable dataset sampling padded chart batches per step.
 
@@ -1148,11 +1202,14 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         song_locality_songs: Optional working-set song block size (``> 0``) to
             keep shuffled songs resident in a bounded lazy-MERT cache window
             before advancing to the next block (``0`` disables).
+        chart_weights: Optional non-negative per-chart sampling weights aligned
+            with ``charts`` (``None`` uses uniform sampling).
 
     Raises:
         ValueError: If ``charts`` is empty, ``batch_size < 1``,
             ``song_locality_songs < 0``, ``teacher_probs_per_chart`` length
-            mismatches ``charts``, or ``difficulty_source`` is invalid.
+            mismatches ``charts``, ``chart_weights`` is invalid, or
+            ``difficulty_source`` is invalid.
     """
 
     def __init__(
@@ -1169,6 +1226,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         pad_buckets: Sequence[int] | None = None,
         teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
         song_locality_songs: int = 0,
+        chart_weights: Sequence[float] | np.ndarray | None = None,
     ) -> None:
         super().__init__()
         if not charts:
@@ -1206,11 +1264,31 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             else None
         )
         self.song_locality_songs = int(song_locality_songs)
+        self._chart_weights: np.ndarray | None = None
+        self._chart_cdf: np.ndarray | None = None
+        if chart_weights is not None:
+            weights_arr = np.asarray(chart_weights, dtype=np.float64)
+            if weights_arr.ndim != 1 or len(weights_arr) != len(self.charts):
+                raise ValueError(
+                    f"chart_weights must be 1D with length {len(self.charts)}, "
+                    f"got shape {weights_arr.shape}"
+                )
+            if not np.all(np.isfinite(weights_arr)) or np.any(weights_arr < 0.0):
+                raise ValueError("chart_weights must be finite and non-negative")
+            total_w = float(weights_arr.sum())
+            if total_w <= 0.0:
+                raise ValueError("chart_weights must have positive sum")
+            self._chart_weights = weights_arr
+            probs_arr = weights_arr / total_w
+            cdf = np.cumsum(probs_arr)
+            cdf[-1] = 1.0
+            self._chart_cdf = cdf
         self._padded_lengths = [
             pad_length(chart.n_beats, self.max_beats, pad_buckets=self.pad_buckets)
             for chart in self.charts
         ]
         self._buckets: list[list[int]] = []
+        self._bucket_cdfs: list[np.ndarray | None] = []
         self._chart_to_bucket: list[int] = []
         if self.batch_size > 1:
             grouped: dict[int, list[int]] = {}
@@ -1225,14 +1303,44 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             for bucket_id, key in enumerate(sorted(grouped)):
                 indices = grouped[key]
                 self._buckets.append(indices)
+                if self._chart_weights is not None:
+                    b_w = self._chart_weights[indices]
+                    b_sum = float(b_w.sum())
+                    if b_sum > 0.0:
+                        b_cdf = np.cumsum(b_w / b_sum)
+                        b_cdf[-1] = 1.0
+                        self._bucket_cdfs.append(b_cdf)
+                    else:
+                        self._bucket_cdfs.append(None)
+                else:
+                    self._bucket_cdfs.append(None)
                 for idx in indices:
                     self._chart_to_bucket[idx] = bucket_id
         self._song_groups: list[list[int]] = []
+        self._song_probs: np.ndarray | None = None
+        self._song_mean_w_by_chart: np.ndarray | None = None
         if self.song_locality_songs > 0:
             song_grouped: dict[str, list[int]] = {}
             for idx, chart in enumerate(self.charts):
                 song_grouped.setdefault(chart.song_key, []).append(idx)
             self._song_groups = list(song_grouped.values())
+            if self._chart_weights is not None and self._song_groups:
+                song_means = np.array(
+                    [
+                        float(np.mean(self._chart_weights[grp]))
+                        for grp in self._song_groups
+                    ],
+                    dtype=np.float64,
+                )
+                mean_sum = float(song_means.sum())
+                if mean_sum > 0.0:
+                    self._song_probs = song_means / mean_sum
+                    mean_by_chart = np.ones((len(self.charts),), dtype=np.float64)
+                    for grp, s_mean in zip(self._song_groups, song_means, strict=True):
+                        if s_mean > 0.0:
+                            for idx in grp:
+                                mean_by_chart[idx] = s_mean
+                    self._song_mean_w_by_chart = mean_by_chart
 
     def _pack_indices(
         self,
@@ -1264,6 +1372,26 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         rng: np.random.Generator,
     ) -> list[list[int]]:
         """Build length-bucketed batches inside one song working-set block."""
+        if self._chart_weights is not None and block_indices:
+            if self._song_mean_w_by_chart is not None:
+                rel_w = np.array(
+                    [
+                        self._chart_weights[idx] / self._song_mean_w_by_chart[idx]
+                        for idx in block_indices
+                    ],
+                    dtype=np.float64,
+                )
+            else:
+                rel_w = self._chart_weights[block_indices]
+            rel_sum = float(rel_w.sum())
+            if rel_sum > 0.0:
+                drawn = rng.choice(
+                    block_indices,
+                    size=len(block_indices),
+                    replace=True,
+                    p=rel_w / rel_sum,
+                )
+                block_indices = [int(x) for x in drawn]
         if self.batch_size == 1:
             order = rng.permutation(len(block_indices))
             return [[block_indices[int(pos)]] for pos in order]
@@ -1309,7 +1437,12 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         block_size = min(self.song_locality_songs, n_songs)
         n_blocks = max(1, (n_songs + block_size - 1) // block_size)
         while True:
-            song_perm = rng.permutation(n_songs)
+            if self._song_probs is not None:
+                song_perm = rng.choice(
+                    n_songs, size=n_songs, replace=True, p=self._song_probs
+                )
+            else:
+                song_perm = rng.permutation(n_songs)
             for block_song_ids in np.array_split(song_perm, n_blocks):
                 block_indices = [
                     idx for sid in block_song_ids for idx in self._song_groups[int(sid)]
@@ -1547,12 +1680,39 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         n_charts = len(self.charts)
         if self.batch_size == 1:
             while True:
-                chart_idx = int(rng.integers(0, n_charts))
+                if self._chart_cdf is not None:
+                    chart_idx = min(
+                        int(
+                            np.searchsorted(self._chart_cdf, rng.random(), side="right")
+                        ),
+                        n_charts - 1,
+                    )
+                else:
+                    chart_idx = int(rng.integers(0, n_charts))
                 yield self._pack_indices([chart_idx])
         while True:
-            anchor = int(rng.integers(0, n_charts))
-            bucket = self._buckets[self._chart_to_bucket[anchor]]
-            other_offsets = rng.integers(0, len(bucket), size=self.batch_size - 1)
+            if self._chart_cdf is not None:
+                anchor = min(
+                    int(np.searchsorted(self._chart_cdf, rng.random(), side="right")),
+                    n_charts - 1,
+                )
+                bucket_id = self._chart_to_bucket[anchor]
+                bucket = self._buckets[bucket_id]
+                b_cdf = self._bucket_cdfs[bucket_id]
+                if b_cdf is not None:
+                    u = rng.random(size=self.batch_size - 1)
+                    other_offsets = np.minimum(
+                        np.searchsorted(b_cdf, u, side="right"),
+                        len(bucket) - 1,
+                    )
+                else:
+                    other_offsets = rng.integers(
+                        0, len(bucket), size=self.batch_size - 1
+                    )
+            else:
+                anchor = int(rng.integers(0, n_charts))
+                bucket = self._buckets[self._chart_to_bucket[anchor]]
+                other_offsets = rng.integers(0, len(bucket), size=self.batch_size - 1)
             indices = [anchor, *(bucket[int(offset)] for offset in other_offsets)]
             batch_padded = max(self._padded_lengths[i] for i in indices)
             yield self._pack_indices(indices, padded_beats=batch_padded)
@@ -1573,6 +1733,7 @@ def build_dataloader(
     pad_buckets: Sequence[int] | None = None,
     teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
     song_locality_songs: int = 0,
+    chart_weights: Sequence[float] | np.ndarray | None = None,
 ) -> data.DataLoader:
     """Build a PyTorch :class:`data.DataLoader` yielding pre-batched chart tuples.
 
@@ -1596,6 +1757,8 @@ def build_dataloader(
             aligned with ``charts`` for Stage-1 KD.
         song_locality_songs: Optional working-set song block size (``> 0``) to
             bound lazy-MERT cache eviction across epochs.
+        chart_weights: Optional non-negative per-chart sampling weights aligned
+            with ``charts`` (``None`` uses uniform sampling).
 
     Returns:
         Configured :class:`data.DataLoader` (``batch_size=None`` because charts are
@@ -1620,6 +1783,7 @@ def build_dataloader(
         pad_buckets=pad_buckets,
         teacher_probs_per_chart=teacher_probs_per_chart,
         song_locality_songs=song_locality_songs,
+        chart_weights=chart_weights,
     )
     if workers > 0:
         return data.DataLoader(

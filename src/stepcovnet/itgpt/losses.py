@@ -16,6 +16,7 @@ compute_beat_aux_loss = loss_weights.compute_beat_aux_loss
 compute_beat_count_loss = loss_weights.compute_beat_count_loss
 compute_chart_density_loss = loss_weights.compute_chart_density_loss
 compute_kd_bernoulli_loss = loss_weights.compute_kd_bernoulli_loss
+compute_relative_density_loss = loss_weights.compute_relative_density_loss
 compute_soft_ece_loss = loss_weights.compute_soft_ece_loss
 compute_subdiv_grouped_dice_loss = loss_weights.compute_subdiv_grouped_dice_loss
 compute_subslot_offset_loss = loss_weights.compute_subslot_offset_loss
@@ -37,6 +38,7 @@ blur_1d_sigma1 = timing_losses.blur_1d_sigma1
 blur_1d_sigma2 = timing_losses.blur_1d_sigma2
 compute_timing_emd_loss = timing_losses.compute_timing_emd_loss
 compute_timing_kernel_dice_loss = timing_losses.compute_timing_kernel_dice_loss
+compute_timing_local_ce_loss = timing_losses.compute_timing_local_ce_loss
 compute_timing_peak_sharpness_loss = timing_losses.compute_timing_peak_sharpness_loss
 soft_dice_1d = timing_losses.soft_dice_1d
 
@@ -117,6 +119,15 @@ class ItgptPlacementLoss(nn.Module):
         inside_hold_fp_neg_weight: Negative-class BCE multiplier on negative
             slots strictly inside active holds in ``hold_slots[..., 2]``
             (``1.0`` disables).
+        micro_neighbor_neg_weight: Negative-class BCE multiplier ``>= 1.0``
+            on ``±1, ±2`` slots around positives (``1.0`` disables).
+        include_32nd_in_subdiv_dice: When True, include ``INDICES_32ND`` inside
+            ``subdiv_grouped`` Dice (``False`` disables).
+        relative_density_loss_weight: Weight on masked chart-level relative
+            expected-density ``SmoothL1(beta=0.05)`` loss (``0.0`` disables).
+        low_density_pos_boost: Multiplicative positive-class BCE boost factor
+            ``>= 0.0`` scaling ``pos_weight`` by
+            ``1 + boost * clamp(2.0 - dens, 0.0, 1.5)`` (``0.0`` disables).
 
     Raises:
         ValueError: If ``label_smoothing`` is outside ``[0, 1)``, weights are
@@ -152,6 +163,10 @@ class ItgptPlacementLoss(nn.Module):
         asl_clip: float = 0.0,
         hold_end_slot_pos_weight: float = 1.0,
         inside_hold_fp_neg_weight: float = 1.0,
+        micro_neighbor_neg_weight: float = 1.0,
+        include_32nd_in_subdiv_dice: bool = False,
+        relative_density_loss_weight: float = 0.0,
+        low_density_pos_boost: float = 0.0,
     ) -> None:
         super().__init__()
         if not 0.0 <= float(label_smoothing) < 1.0:
@@ -171,6 +186,8 @@ class ItgptPlacementLoss(nn.Module):
             ("chart_density_loss_weight", chart_density_loss_weight),
             ("beat_count_loss_weight", beat_count_loss_weight),
             ("soft_ece_loss_weight", soft_ece_loss_weight),
+            ("relative_density_loss_weight", relative_density_loss_weight),
+            ("low_density_pos_boost", low_density_pos_boost),
         ):
             if float(val) < 0.0:
                 raise ValueError(f"{name} must be >= 0, got {val}")
@@ -213,6 +230,7 @@ class ItgptPlacementLoss(nn.Module):
             ("hold_end_slot_pos_weight", hold_end_slot_pos_weight),
             ("inside_hold_fp_neg_weight", inside_hold_fp_neg_weight),
             ("subdiv_confusion_neg_weight", subdiv_confusion_neg_weight),
+            ("micro_neighbor_neg_weight", micro_neighbor_neg_weight),
         ):
             if float(val) < 1.0:
                 raise ValueError(f"{name} must be >= 1.0, got {val}")
@@ -245,6 +263,10 @@ class ItgptPlacementLoss(nn.Module):
         self.asl_clip = float(asl_clip)
         self.hold_end_slot_pos_weight = float(hold_end_slot_pos_weight)
         self.inside_hold_fp_neg_weight = float(inside_hold_fp_neg_weight)
+        self.micro_neighbor_neg_weight = float(micro_neighbor_neg_weight)
+        self.include_32nd_in_subdiv_dice = bool(include_32nd_in_subdiv_dice)
+        self.relative_density_loss_weight = float(relative_density_loss_weight)
+        self.low_density_pos_boost = float(low_density_pos_boost)
         self._use_asl = self.asl_gamma_pos > 0.0 or self.asl_gamma_neg > 0.0
         self._use_pos_weight = (
             self.bce_pos_weight != 1.0
@@ -279,11 +301,21 @@ class ItgptPlacementLoss(nn.Module):
                 dice_mask[slot_idx] = 1.0
         elif self.dice_slot_scope == constants.DICE_SLOT_SCOPE_SUBDIV_GROUPED:
             dice_mask = torch.zeros(constants.N_SLOTS, dtype=torch.float32)
-            for slot_idx in (
-                *constants.INDICES_16TH_OFF,
-                *constants.INDICES_24TH,
-                *constants.INDICES_SWUNG16,
-            ):
+            grouped_indices = (
+                (
+                    *constants.INDICES_16TH_OFF,
+                    *constants.INDICES_24TH,
+                    *constants.INDICES_32ND,
+                    *constants.INDICES_SWUNG16,
+                )
+                if self.include_32nd_in_subdiv_dice
+                else (
+                    *constants.INDICES_16TH_OFF,
+                    *constants.INDICES_24TH,
+                    *constants.INDICES_SWUNG16,
+                )
+            )
+            for slot_idx in grouped_indices:
                 dice_mask[slot_idx] = 1.0
         else:
             dice_mask = torch.ones(constants.N_SLOTS, dtype=torch.float32)
@@ -325,6 +357,7 @@ class ItgptPlacementLoss(nn.Module):
         dice_slot_mask_3d: torch.Tensor | None = None,
         soft_ece_centers_2d: torch.Tensor | None = None,
         hold_slots: torch.Tensor | None = None,
+        chart_density: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Compute scalar masked slot-weighted BCE plus Dice and calibration terms.
 
@@ -342,6 +375,9 @@ class ItgptPlacementLoss(nn.Module):
             soft_ece_centers_2d: Optional pre-shaped ``(1, 8)`` Soft-ECE centers.
             hold_slots: Optional hold/context targets ``(batch, beats, 48, 2|4)``
                 for ``hold_end_slot_pos_weight`` and ``inside_hold_fp_neg_weight``.
+            chart_density: Optional per-chart density tensor ``(batch, 1)`` or
+                ``(batch,)`` (e.g. ``inputs["difficulty"]`` when
+                ``difficulty_source == "density"``) for ``low_density_pos_boost``.
 
         Returns:
             Scalar float32 loss tensor.
@@ -375,6 +411,19 @@ class ItgptPlacementLoss(nn.Module):
                 hold_slots[..., 1]
             )
             pos_weight = he_mult if pos_weight is None else pos_weight * he_mult
+        if self.low_density_pos_boost > 0.0:
+            if chart_density is not None:
+                dens_3d = as_fp32(chart_density).reshape(-1, 1, 1)
+            else:
+                valid_beats = torch.clamp(mask_fp32.sum(dim=1), min=1.0)
+                dens_3d = (
+                    (raw_targets_fp32 * mask_fp32.unsqueeze(-1)).sum(dim=(1, 2))
+                    / valid_beats
+                ).reshape(-1, 1, 1)
+            dens_mult = 1.0 + self.low_density_pos_boost * torch.clamp(
+                2.0 - dens_3d, min=0.0, max=1.5
+            )
+            pos_weight = dens_mult if pos_weight is None else pos_weight * dens_mult
         neg_weight: torch.Tensor | None = None
         if self.inside_hold_fp_neg_weight > 1.0 and hold_slots is not None:
             if int(hold_slots.shape[-1]) < 3:
@@ -384,9 +433,14 @@ class ItgptPlacementLoss(nn.Module):
                 )
             active_hold = as_fp32(hold_slots[..., 2])
             neg_weight = 1.0 + (self.inside_hold_fp_neg_weight - 1.0) * active_hold
-        if self.subdiv_confusion_neg_weight > 1.0:
+        if (
+            self.subdiv_confusion_neg_weight > 1.0
+            or self.micro_neighbor_neg_weight > 1.0
+        ):
             conf_neg_w = subdivision_confusion_neg_weights(
-                raw_targets_fp32, neg_weight=self.subdiv_confusion_neg_weight
+                raw_targets_fp32 * mask_fp32.unsqueeze(-1),
+                neg_weight=self.subdiv_confusion_neg_weight,
+                micro_neighbor_neg_weight=self.micro_neighbor_neg_weight,
             )
             neg_weight = conf_neg_w if neg_weight is None else neg_weight * conf_neg_w
         per_slot = bce_with_logits_elem(
@@ -426,6 +480,7 @@ class ItgptPlacementLoss(nn.Module):
         needs_probs = (
             self.dice_loss_weight > 0.0
             or self.chart_density_loss_weight > 0.0
+            or self.relative_density_loss_weight > 0.0
             or self.beat_count_loss_weight > 0.0
             or self.soft_ece_loss_weight > 0.0
         )
@@ -446,7 +501,10 @@ class ItgptPlacementLoss(nn.Module):
             masked_targets = raw_targets_fp32 * slot_mask
             if self.dice_slot_scope == constants.DICE_SLOT_SCOPE_SUBDIV_GROUPED:
                 dice_loss = compute_subdiv_grouped_dice_loss(
-                    masked_probs, masked_targets, mask_fp32
+                    masked_probs,
+                    masked_targets,
+                    mask_fp32,
+                    include_32nd=self.include_32nd_in_subdiv_dice,
                 )
             elif self.dice_slot_scope == constants.DICE_SLOT_SCOPE_FINE_SUBDIV:
                 target_sum = torch.sum(masked_targets)
@@ -465,6 +523,10 @@ class ItgptPlacementLoss(nn.Module):
         if self.chart_density_loss_weight > 0.0:
             total_loss = total_loss + self.chart_density_loss_weight * (
                 compute_chart_density_loss(probs, raw_targets_fp32, mask_fp32)
+            )
+        if self.relative_density_loss_weight > 0.0:
+            total_loss = total_loss + self.relative_density_loss_weight * (
+                compute_relative_density_loss(probs, raw_targets_fp32, mask_fp32)
             )
         if self.beat_count_loss_weight > 0.0:
             total_loss = total_loss + self.beat_count_loss_weight * (
@@ -768,11 +830,13 @@ __all__ = [
     "compute_hold_end_active_loss",
     "compute_hold_event_loss",
     "compute_kd_bernoulli_loss",
+    "compute_relative_density_loss",
     "compute_soft_ece_loss",
     "compute_subdiv_grouped_dice_loss",
     "compute_subslot_offset_loss",
     "compute_timing_emd_loss",
     "compute_timing_kernel_dice_loss",
+    "compute_timing_local_ce_loss",
     "compute_timing_peak_sharpness_loss",
     "grid_importance_weights",
     "match_fp32_device",
