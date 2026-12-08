@@ -1,5 +1,3 @@
-"""Unit tests for ``tools.audit_swarm_burn``."""
-
 from __future__ import annotations
 
 import datetime
