@@ -250,6 +250,7 @@ scripts/*
 !scripts/audit_file_sizes.py
 !scripts/audit_swarm_burn.py
 !scripts/audit_train_log_perf.py
+!scripts/campaign_ratchet.py
 !scripts/compare_autoresearch_run.py
 !scripts/eval_agent_setup.py
 !scripts/run_agent_eval.py
