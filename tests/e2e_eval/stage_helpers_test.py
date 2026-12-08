@@ -187,13 +187,13 @@ class StageHelpersTest(unittest.TestCase):
         self.assertTrue(
             stage_helpers.should_compile_step_inductor(2048, 2, ensemble_size=10)
         )
-        # Break-even total_steps scales with ensemble_size (1x vs 10x capped at 4x).
+        # Compile cost scales with ensemble_size so sub-4096 step buckets stay eager.
         self.assertFalse(
             stage_helpers.should_compile_step_inductor(
                 1024, 3, ensemble_size=1, total_steps=2453
             )
         )
-        self.assertTrue(
+        self.assertFalse(
             stage_helpers.should_compile_step_inductor(
                 1024, 3, ensemble_size=10, total_steps=2453
             )

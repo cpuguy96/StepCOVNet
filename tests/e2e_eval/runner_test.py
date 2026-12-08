@@ -325,7 +325,7 @@ class RunnerTest(unittest.TestCase):
                 )
             )
 
-            # 3 x 800 steps in L=1024 (2400): single-model stays eager; 10-model compiles!
+            # 3 x 800 steps in L=1024 (2400 < 4096): both single-model and 10-model stay eager.
             decode_mock.reset_mock()
             _ = runner.evaluate_e2e_pipeline(
                 [_make_song(i, 800) for i in range(3)],
@@ -351,8 +351,8 @@ class RunnerTest(unittest.TestCase):
                 stage2_batch_size=1,
                 run_name="ood_like_3x800",
             )
-            self.assertTrue(
-                all(
+            self.assertFalse(
+                any(
                     bool(call.kwargs["compile_step_inductor"])
                     for call in decode_mock.call_args_list
                 )
