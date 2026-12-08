@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import os
+import time
 from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 
-from stepcovnet.selection import config, constants, hold_state, motif
+try:
+    import threadpoolctl
+except ImportError:  # pragma: no cover - optional dependency guard
+    threadpoolctl = None  # type: ignore[assignment]
+
+from stepcovnet.selection import config, constants, hold_state, motif, motif_audio
+from stepcovnet.selection.datasets import audio, aux_disk_cache
 from stepcovnet.selection.datasets import chart as chart_mod
 
 
@@ -187,6 +195,53 @@ def build_aux_features(
     return out
 
 
+def _compute_group_frame_norms(
+    song_audio: np.ndarray | None,
+    group_charts: Sequence[chart_mod.SelectionChart],
+) -> np.ndarray | None:
+    """Compute per-song float32 frame L2 norms once across ``group_charts``.
+
+    Args:
+        song_audio: Shared 100 Hz song audio array ``(F, ...)``, or ``None``.
+        group_charts: Uncached accent charts belonging to the same song.
+
+    Returns:
+        Float32 array of shape ``(F,)`` (populated at all needed ``2s`` baseline
+        indices), or ``None`` if ``song_audio`` is empty or unavailable.
+    """
+    if song_audio is None or song_audio.shape[0] == 0:
+        return None
+    n_frames = int(song_audio.shape[0])
+    approx_samples = sum(c.n_steps for c in group_charts) * 38
+    if approx_samples >= int(0.6 * n_frames):
+        return motif_audio.compute_song_frame_norms(song_audio)
+    pre2s_off = np.arange(-200, -10, 5, dtype=np.int64)
+    idx_parts: list[np.ndarray] = []
+    for chart in group_charts:
+        if chart.n_steps > 0:
+            c_idx = np.clip(
+                np.rint(
+                    np.asarray(chart.times_sec, dtype=np.float64).reshape(-1)
+                    / float(constants.MEL_HOP_SEC)
+                ).astype(np.int64),
+                0,
+                n_frames - 1,
+            )
+            idx_parts.append(
+                np.clip(
+                    c_idx[:, np.newaxis] + pre2s_off[np.newaxis, :],
+                    0,
+                    n_frames - 1,
+                ).reshape(-1)
+            )
+    if not idx_parts:
+        return None
+    return motif_audio.compute_song_frame_norms(
+        song_audio,
+        indices=np.concatenate(idx_parts),
+    )
+
+
 def precompute_selection_aux(
     charts: Sequence[chart_mod.SelectionChart],
     dataset_config: config.SelectionDatasetConfig,
@@ -222,6 +277,7 @@ def precompute_selection_aux(
         motif_v3_top_k: Optional override for Motif v3 candidate pool size ``K``.
         include_ddcl_mert_pooled: Pre-warm ``(N, 2, D)`` pre-pooled chart MERT
             arrays when True and ``audio_feature_type == "mert"``.
+        num_workers: Song-group worker threads (``0`` auto-selects up to 8).
     """
     if not charts:
         return
@@ -239,52 +295,226 @@ def precompute_selection_aux(
         else int(dataset_config.motif_top_k or constants.DEFAULT_MOTIF_V3_TOP_K)
     )
     motif_k = eff_v3_k if use_v3 else dataset_config.active_motif_top_k
-
-    groups_by_song: dict[str, list[chart_mod.SelectionChart]] = {}
-    for chart in charts:
-        groups_by_song.setdefault(chart.song_key, []).append(chart)
-    song_groups = list(groups_by_song.values())
-
-    def _warm_song_group(group: list[chart_mod.SelectionChart]) -> None:
-        for chart in group:
-            for mode in modes:
-                chart.get_mirrored_arrow_codes(mode)
-            if dataset_config.use_mert_accent_input:
-                chart.get_mert_accent_features(radius=dataset_config.audio_radius)
-            if dataset_config.use_sustain_to_next_input:
-                chart.get_sustain_to_next_features(radius=dataset_config.audio_radius)
-            if dataset_config.use_motif_input:
-                chart.get_motif_index(
-                    min_lag_beats=dataset_config.motif_min_lag_beats,
-                    min_sim=dataset_config.motif_min_sim,
-                    top_k=motif_k,
-                    fallback_min_lag_beats=(
-                        dataset_config.active_motif_fallback_min_lag_beats
-                    ),
-                )
-            if (
-                include_ddcl_mert_pooled
-                and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
-            ):
-                chart.get_ddcl_mert_pooled(radius=dataset_config.audio_radius)
-
-    if int(num_workers) > 0:
-        eff_workers = int(num_workers)
-    else:
-        eff_workers = min(
-            8,
-            max(1, os.cpu_count() or 1),
-            max(1, int(dataset_config.lazy_audio_cache_size) // 4),
-        )
-    eff_workers = min(eff_workers, len(song_groups))
-    if eff_workers > 1:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=eff_workers) as pool:
-            list(pool.map(_warm_song_group, song_groups))
-    else:
-        for grp in song_groups:
-            _warm_song_group(grp)
+    r_cfg = int(dataset_config.audio_radius)
+    need_accent = bool(dataset_config.use_mert_accent_input)
+    need_s2n = bool(dataset_config.use_sustain_to_next_input)
+    need_motif = bool(dataset_config.use_motif_input)
+    need_pooled = bool(
+        include_ddcl_mert_pooled
+        and dataset_config.audio_feature_type == constants.AUDIO_TYPE_MERT
+    )
+    need_any_audio = need_accent or need_s2n or need_motif or need_pooled
+    fb_lag = dataset_config.active_motif_fallback_min_lag_beats
+    motif_cache_key = (
+        float(dataset_config.motif_min_lag_beats),
+        float(dataset_config.motif_min_sim),
+        int(motif_k),
+        float(fb_lag) if fb_lag is not None else None,
+        float(motif.DEFAULT_MOTIF_FALLBACK_MIN_SIM),
+    )
 
     total_steps = sum(c.n_steps for c in charts)
+    t_start = time.monotonic()
+    cache_dir = aux_disk_cache.resolve_cache_dir() if need_any_audio else None
+    cache_key = (
+        aux_disk_cache.build_cache_key(charts, dataset_config, motif_k=motif_k)
+        if cache_dir is not None
+        else None
+    )
+    core_hit = False
+    pooled_hit = not need_pooled
+    if cache_dir is not None and cache_key is not None:
+        core_hit, pooled_hit = aux_disk_cache.try_load_cached_aux(
+            cache_dir,
+            cache_key,
+            charts,
+            dataset_config,
+            motif_k=motif_k,
+            need_pooled=need_pooled,
+        )
+
+    if need_any_audio and core_hit and (not need_pooled or pooled_hit):
+        for chart in charts:
+            for mode in modes:
+                chart.get_mirrored_arrow_codes(mode)
+        if cache_key is not None:
+            elapsed = time.monotonic() - t_start
+            print(
+                f"[selection_aux] cache HIT (key={cache_key[:12]}, "
+                f"charts={len(charts)}, steps={total_steps}, "
+                f"pooled={need_pooled}, {elapsed:.2f}s)",
+                flush=True,
+            )
+    else:
+        groups_by_song: dict[str, list[chart_mod.SelectionChart]] = {}
+        for chart in charts:
+            groups_by_song.setdefault(chart.song_key, []).append(chart)
+        song_groups = list(groups_by_song.values())
+
+        if int(num_workers) > 0:
+            eff_workers = int(num_workers)
+        else:
+            eff_workers = min(
+                8,
+                max(1, os.cpu_count() or 1),
+                max(1, int(dataset_config.lazy_audio_cache_size) // 4),
+            )
+        eff_workers = min(eff_workers, len(song_groups))
+
+        def _warm_song_group(group: list[chart_mod.SelectionChart]) -> None:
+            omp_ctx = (
+                threadpoolctl.threadpool_limits(limits=1, user_api="openmp")
+                if (eff_workers > 1 and threadpoolctl is not None)
+                else contextlib.nullcontext()
+            )
+            with omp_ctx:
+                for chart in group:
+                    for mode in modes:
+                        chart.get_mirrored_arrow_codes(mode)
+                if not need_any_audio:
+                    return
+
+                first_chart: chart_mod.SelectionChart | None = None
+                first_audio: np.ndarray | None = None
+                song_frame_norms: np.ndarray | None = None
+                if need_accent:
+                    uncached_acc = [
+                        c
+                        for c in group
+                        if c._mert_accent_cache is None
+                        or c._mert_accent_cache[0] != r_cfg
+                    ]
+                    if uncached_acc:
+                        first_chart = uncached_acc[0]
+                        first_audio = first_chart.load_song_audio()
+                        song_frame_norms = _compute_group_frame_norms(
+                            first_audio, uncached_acc
+                        )
+
+                for chart in group:
+                    miss_acc = need_accent and (
+                        chart._mert_accent_cache is None
+                        or chart._mert_accent_cache[0] != r_cfg
+                    )
+                    miss_s2n = need_s2n and (
+                        chart._sustain_to_next_cache is None
+                        or chart._sustain_to_next_cache[0] != r_cfg
+                    )
+                    miss_motif = need_motif and (
+                        chart._motif_index_cache is None
+                        or chart._motif_index_cache[0] != motif_cache_key
+                    )
+                    miss_pooled = need_pooled and (
+                        chart._ddcl_mert_pooled_cache is None
+                        or chart._ddcl_mert_pooled_cache[0] != r_cfg
+                    )
+                    if not (miss_acc or miss_s2n or miss_motif or miss_pooled):
+                        continue
+
+                    song_audio = (
+                        first_audio
+                        if (first_audio is not None and chart is first_chart)
+                        else chart.load_song_audio()
+                    )
+                    pre: np.ndarray | None = None
+                    post: np.ndarray | None = None
+
+                    if miss_acc:
+                        norms = song_frame_norms if song_audio is first_audio else None
+                        acc, pre, post = motif_audio.compute_mert_accent_with_means(
+                            song_audio,
+                            chart.times_sec,
+                            radius=r_cfg,
+                            precomputed_frame_norms=norms,
+                        )
+                        acc.setflags(write=False)
+                        chart._mert_accent_cache = (r_cfg, acc)
+
+                    if miss_s2n:
+                        s2n = motif_audio.compute_sustain_to_next_features(
+                            song_audio,
+                            chart.times_sec,
+                            chart.delta_beat_prev,
+                            chart.delta_beat_next,
+                            radius=r_cfg,
+                            precomputed_post=post,
+                        )
+                        s2n.setflags(write=False)
+                        chart._sustain_to_next_cache = (r_cfg, s2n)
+
+                    if miss_motif:
+                        idx = motif.compute_causal_motif_index(
+                            song_audio,
+                            chart.times_sec,
+                            chart.beats,
+                            chart.beat_phase,
+                            chart.delta_beat_prev,
+                            chart.delta_beat_next,
+                            chart.bpm,
+                            min_lag_beats=motif_cache_key[0],
+                            min_sim=motif_cache_key[1],
+                            top_k=motif_cache_key[2],
+                            fallback_min_lag_beats=motif_cache_key[3],
+                            fallback_min_sim=motif_cache_key[4],
+                        )
+                        chart._motif_index_cache = (motif_cache_key, idx)
+
+                    if miss_pooled:
+                        if (
+                            pre is not None
+                            and post is not None
+                            and r_cfg >= 1
+                            and song_audio is not None
+                            and song_audio.shape[0] > 0
+                        ):
+                            pooled = audio.ddcl_mert_pooled_from_means(
+                                song_audio,
+                                chart.times_sec,
+                                pre,
+                                post,
+                                radius=r_cfg,
+                            )
+                        else:
+                            assert song_audio is not None
+                            pooled = audio.gather_ddcl_mert_pooled_windows(
+                                song_audio, chart.times_sec, radius=r_cfg
+                            )
+                        pooled.setflags(write=False)
+                        chart._ddcl_mert_pooled_cache = (r_cfg, pooled)
+
+        if eff_workers > 1:
+            blas_ctx = (
+                threadpoolctl.threadpool_limits(limits=1)
+                if threadpoolctl is not None
+                else contextlib.nullcontext()
+            )
+            with (
+                blas_ctx,
+                concurrent.futures.ThreadPoolExecutor(max_workers=eff_workers) as pool,
+            ):
+                list(pool.map(_warm_song_group, song_groups))
+        else:
+            for grp in song_groups:
+                _warm_song_group(grp)
+
+        if cache_dir is not None and cache_key is not None:
+            core_saved, pooled_saved = aux_disk_cache.save_cached_aux(
+                cache_dir,
+                cache_key,
+                charts,
+                dataset_config,
+                motif_k=motif_k,
+                need_pooled=need_pooled,
+            )
+            elapsed = time.monotonic() - t_start
+            print(
+                f"[selection_aux] cache MISS (key={cache_key[:12]}, "
+                f"charts={len(charts)}, steps={total_steps}, "
+                f"core_saved={core_saved}, pooled_saved={pooled_saved}, "
+                f"{elapsed:.2f}s)",
+                flush=True,
+            )
+
     cap_bytes = max(0, int(max_aux_cache_bytes))
     bytes_per_mode = total_steps * dataset_config.aux_dim * 4
     if bytes_per_mode * len(modes) <= cap_bytes:

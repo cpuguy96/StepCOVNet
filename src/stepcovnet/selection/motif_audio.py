@@ -63,7 +63,53 @@ def _circular_phase_diff(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.minimum(diff, 1.0 - diff)
 
 
-def compute_mert_accent_features(
+def compute_song_frame_norms(
+    song_audio: np.ndarray,
+    *,
+    indices: np.ndarray | None = None,
+    chunk_frames: int = 2048,
+) -> np.ndarray:
+    """Compute per-frame float32 L2 norms for ``song_audio`` in bounded memory.
+
+    Args:
+        song_audio: 100 Hz feature array ``(F, D)`` or ``(F, L, D)``.
+        indices: Optional 1D integer frame indices to populate; when ``None``
+            (or covering ``>= 60%`` of frames), computes all ``F`` frames
+            sequentially in L3-sized chunks.
+        chunk_frames: Maximum frames cast to ``float32`` per chunk.
+
+    Returns:
+        Float32 array of shape ``(F,)`` containing exact frame L2 norms at
+        all requested frame indices.
+    """
+    n_frames = int(song_audio.shape[0])
+    norms = np.empty((n_frames,), dtype=np.float32)
+    if n_frames == 0:
+        return norms
+    step = max(1, int(chunk_frames))
+    if indices is not None:
+        u_idx = np.unique(np.asarray(indices, dtype=np.int64).reshape(-1))
+        if u_idx.size == 0:
+            return norms
+        if u_idx.size < int(0.6 * n_frames):
+            for start in range(0, int(u_idx.size), step):
+                end = min(int(u_idx.size), start + step)
+                sel = u_idx[start:end]
+                chunk = np.asarray(song_audio[sel], dtype=np.float32).reshape(
+                    end - start, -1
+                )
+                norms[sel] = np.linalg.norm(chunk, axis=-1)
+            return norms
+    for start in range(0, n_frames, step):
+        end = min(n_frames, start + step)
+        chunk = np.asarray(song_audio[start:end], dtype=np.float32).reshape(
+            end - start, -1
+        )
+        norms[start:end] = np.linalg.norm(chunk, axis=-1)
+    return norms
+
+
+def compute_mert_accent_with_means(
     song_audio: np.ndarray | None,
     times_sec: np.ndarray,
     *,
@@ -71,16 +117,9 @@ def compute_mert_accent_features(
     hop_sec: float = constants.MEL_HOP_SEC,
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
-) -> np.ndarray:
-    """Compute 6 song-relative MERT-native norm, attack, and sustain scalars.
-
-    Preserves magnitude and contrast cues removed by per-step RMS normalization:
-      0. ``norm_z``: song-z-scored ``||mean_mert[t]||``
-      1. ``norm_contrast_2s_z``: ``||mean_mert[t]|| - mean(||mert[t-2s..t-0.1s]||)``
-      2. ``attack_diff_z``: ``||post_mert[t] - pre_mert[t]||``
-      3. ``attack_1mcos_z``: ``1 - cos(pre_mert[t], post_mert[t])``
-      4. ``sustain_norm_ratio_z``: ``||mert[t+150..350ms]|| / ||post_mert[t]||``
-      5. ``sustain_cos_z``: ``cos(post_mert[t], mert[t+150..350ms])``
+    precomputed_frame_norms: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
+    """Compute 6 MERT-native accent scalars alongside ``(pre, post)`` window means.
 
     Args:
         song_audio: 100 Hz MERT feature array ``(F, D)`` or ``(F, L, D)``, or
@@ -90,9 +129,13 @@ def compute_mert_accent_features(
         hop_sec: Frame hop in seconds (default ``0.01`` = 100 Hz).
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         corruption_seed: Deterministic RNG seed when ``audio_corruption="shuffle"``.
+        precomputed_frame_norms: Optional ``(F,)`` float32 frame L2 norms
+            precomputed once per song to skip redundant ``2s`` baseline norming.
 
     Returns:
-        Float32 array of shape ``(N, MERT_ACCENT_DIM)`` bounded in ``[-1, 1]``.
+        Tuple ``(accent, pre, post)`` where ``accent`` has shape
+        ``(N, MERT_ACCENT_DIM)`` and ``pre``/``post`` are ``(N, D_flat)``
+        float32 means (or ``None`` when ``accent`` is trivially zeroed).
 
     Raises:
         ValueError: If ``audio_corruption`` is invalid.
@@ -111,9 +154,10 @@ def compute_mert_accent_features(
         or song_audio.shape[0] == 0
         or mode == constants.GROUNDING_ZEROS
     ):
-        return np.zeros((n_steps, MERT_ACCENT_DIM), dtype=np.float32)
+        return np.zeros((n_steps, MERT_ACCENT_DIM), dtype=np.float32), None, None
 
     n_frames = int(song_audio.shape[0])
+    feat_dim = int(np.prod(song_audio.shape[1:])) if song_audio.ndim > 1 else 1
 
     center_idx = np.clip(
         np.rint(times / float(hop_sec)).astype(np.int64),
@@ -125,14 +169,20 @@ def compute_mert_accent_features(
     win_grid = np.clip(
         center_idx[:, np.newaxis] + offsets[np.newaxis, :], 0, n_frames - 1
     )
-    # Gather only the frames needed for steps rather than casting the full song.
-    wins = np.asarray(song_audio[win_grid], dtype=np.float32).reshape(
-        n_steps, 2 * r + 1, -1
-    )
-
-    pre = wins[:, : r + 1, :].mean(axis=1)
-    post = wins[:, r:, :].mean(axis=1)
-    mid = wins.mean(axis=1)
+    # Gather & cast in L3-resident step chunks rather than full-chart/song float32.
+    pre = np.empty((n_steps, feat_dim), dtype=np.float32)
+    post = np.empty((n_steps, feat_dim), dtype=np.float32)
+    mid = np.empty((n_steps, feat_dim), dtype=np.float32)
+    step_chunk = 64
+    win_len = 2 * r + 1
+    for start in range(0, n_steps, step_chunk):
+        end = min(n_steps, start + step_chunk)
+        wins = np.asarray(song_audio[win_grid[start:end]], dtype=np.float32).reshape(
+            end - start, win_len, feat_dim
+        )
+        pre[start:end] = wins[:, : r + 1, :].mean(axis=1)
+        post[start:end] = wins[:, r:, :].mean(axis=1)
+        mid[start:end] = wins.mean(axis=1)
 
     norm_mid = np.linalg.norm(mid, axis=-1)
     norm_pre = np.linalg.norm(pre, axis=-1)
@@ -146,25 +196,33 @@ def compute_mert_accent_features(
     pre2s_grid = np.clip(
         center_idx[:, np.newaxis] + pre2s_off[np.newaxis, :], 0, n_frames - 1
     )
-    u_pre2s, inv_pre2s = np.unique(pre2s_grid, return_inverse=True)
-    u_pre2s_flat = np.asarray(song_audio[u_pre2s], dtype=np.float32).reshape(
-        int(u_pre2s.shape[0]), -1
-    )
-    u_pre2s_norms = np.linalg.norm(u_pre2s_flat, axis=-1)
-    norm_contrast_2s = norm_mid - u_pre2s_norms[inv_pre2s].reshape(
-        n_steps, len(pre2s_off)
-    ).mean(axis=1)
+    if precomputed_frame_norms is not None:
+        pre2s_norms = precomputed_frame_norms[pre2s_grid]
+        norm_contrast_2s = norm_mid - pre2s_norms.mean(axis=1)
+    else:
+        u_pre2s, inv_pre2s = np.unique(pre2s_grid, return_inverse=True)
+        u_pre2s_flat = np.asarray(song_audio[u_pre2s], dtype=np.float32).reshape(
+            int(u_pre2s.shape[0]), -1
+        )
+        u_pre2s_norms = np.linalg.norm(u_pre2s_flat, axis=-1)
+        norm_contrast_2s = norm_mid - u_pre2s_norms[inv_pre2s].reshape(
+            n_steps, len(pre2s_off)
+        ).mean(axis=1)
 
     # Post-onset sustain window (+150..+350 ms, sampled every 40 ms).
     sus_off = np.arange(15, 36, 4, dtype=np.int64)
     sus_grid = np.clip(
         center_idx[:, np.newaxis] + sus_off[np.newaxis, :], 0, n_frames - 1
     )
-    sus = (
-        np.asarray(song_audio[sus_grid], dtype=np.float32)
-        .reshape(n_steps, len(sus_off), -1)
-        .mean(axis=1)
-    )
+    sus = np.empty((n_steps, feat_dim), dtype=np.float32)
+    sus_chunk = 128
+    for start in range(0, n_steps, sus_chunk):
+        end = min(n_steps, start + sus_chunk)
+        sus[start:end] = (
+            np.asarray(song_audio[sus_grid[start:end]], dtype=np.float32)
+            .reshape(end - start, len(sus_off), feat_dim)
+            .mean(axis=1)
+        )
     norm_sus = np.linalg.norm(sus, axis=-1)
     sustain_norm_ratio = norm_sus / np.maximum(norm_post, 1e-6)
     sustain_cos = np.sum(post * sus, axis=-1) / np.maximum(norm_post * norm_sus, 1e-6)
@@ -184,6 +242,55 @@ def compute_mert_accent_features(
     if mode == constants.GROUNDING_SHUFFLE and n_steps > 1:
         rng = np.random.default_rng(int(corruption_seed))
         out = out[rng.permutation(n_steps)].copy()
+    return out, pre, post
+
+
+def compute_mert_accent_features(
+    song_audio: np.ndarray | None,
+    times_sec: np.ndarray,
+    *,
+    radius: int = constants.DDCL_AUDIO_RADIUS,
+    hop_sec: float = constants.MEL_HOP_SEC,
+    audio_corruption: str = constants.GROUNDING_NONE,
+    corruption_seed: int = 0,
+    precomputed_frame_norms: np.ndarray | None = None,
+) -> np.ndarray:
+    """Compute 6 song-relative MERT-native norm, attack, and sustain scalars.
+
+    Preserves magnitude and contrast cues removed by per-step RMS normalization:
+      0. ``norm_z``: song-z-scored ``||mean_mert[t]||``
+      1. ``norm_contrast_2s_z``: ``||mean_mert[t]|| - mean(||mert[t-2s..t-0.1s]||)``
+      2. ``attack_diff_z``: ``||post_mert[t] - pre_mert[t]||``
+      3. ``attack_1mcos_z``: ``1 - cos(pre_mert[t], post_mert[t])``
+      4. ``sustain_norm_ratio_z``: ``||mert[t+150..350ms]|| / ||post_mert[t]||``
+      5. ``sustain_cos_z``: ``cos(post_mert[t], mert[t+150..350ms])``
+
+    Args:
+        song_audio: 100 Hz MERT feature array ``(F, D)`` or ``(F, L, D)``, or
+            ``None`` (returns zeros).
+        times_sec: Sorted step timestamps in seconds, shape ``(N,)``.
+        radius: Frame radius around each step for pre/post attack windows.
+        hop_sec: Frame hop in seconds (default ``0.01`` = 100 Hz).
+        audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
+        corruption_seed: Deterministic RNG seed when ``audio_corruption="shuffle"``.
+        precomputed_frame_norms: Optional ``(F,)`` float32 frame L2 norms
+            precomputed once per song.
+
+    Returns:
+        Float32 array of shape ``(N, MERT_ACCENT_DIM)`` bounded in ``[-1, 1]``.
+
+    Raises:
+        ValueError: If ``audio_corruption`` is invalid.
+    """
+    out, _, _ = compute_mert_accent_with_means(
+        song_audio,
+        times_sec,
+        radius=radius,
+        hop_sec=hop_sec,
+        audio_corruption=audio_corruption,
+        corruption_seed=corruption_seed,
+        precomputed_frame_norms=precomputed_frame_norms,
+    )
     return out
 
 
@@ -197,6 +304,7 @@ def compute_sustain_to_next_features(
     hop_sec: float = constants.MEL_HOP_SEC,
     audio_corruption: str = constants.GROUNDING_NONE,
     corruption_seed: int = 0,
+    precomputed_post: np.ndarray | None = None,
 ) -> np.ndarray:
     """Compute 6 causal-safe sustain-to-next-step and multi-horizon rhythm scalars.
 
@@ -218,6 +326,8 @@ def compute_sustain_to_next_features(
         hop_sec: Frame hop in seconds (default ``0.01`` = 100 Hz).
         audio_corruption: ``"none"``, ``"shuffle"``, or ``"zeros"``.
         corruption_seed: Deterministic RNG seed when ``audio_corruption="shuffle"``.
+        precomputed_post: Optional ``(N, D_flat)`` or ``(N - 1, D_flat)``
+            float32 post-onset MERT means precomputed at matching ``radius``.
 
     Returns:
         Float32 array of shape ``(N, constants.SUSTAIN_TO_NEXT_DIM)``.
@@ -257,21 +367,34 @@ def compute_sustain_to_next_features(
     ):
         return out
 
-    sa = np.asarray(song_audio, dtype=np.float32)
-    n_frames = int(sa.shape[0])
-    flat_frames = sa.reshape(n_frames, -1)
+    n_frames = int(song_audio.shape[0])
+    feat_dim = int(np.prod(song_audio.shape[1:])) if song_audio.ndim > 1 else 1
+    n_gaps = n_steps - 1
+    step_chunk = 128
 
-    center_idx = np.clip(
-        np.rint(times[:-1] / float(hop_sec)).astype(np.int64),
-        0,
-        n_frames - 1,
-    )
-    r = max(1, int(radius))
-    post_off = np.arange(0, r + 1, dtype=np.int64)
-    post_grid = np.clip(
-        center_idx[:, np.newaxis] + post_off[np.newaxis, :], 0, n_frames - 1
-    )
-    post_vec = flat_frames[post_grid].mean(axis=1)
+    if precomputed_post is not None:
+        post_vec = np.asarray(precomputed_post[:n_gaps], dtype=np.float32).reshape(
+            n_gaps, feat_dim
+        )
+    else:
+        center_idx = np.clip(
+            np.rint(times[:-1] / float(hop_sec)).astype(np.int64),
+            0,
+            n_frames - 1,
+        )
+        r = max(1, int(radius))
+        post_off = np.arange(0, r + 1, dtype=np.int64)
+        post_grid = np.clip(
+            center_idx[:, np.newaxis] + post_off[np.newaxis, :], 0, n_frames - 1
+        )
+        post_vec = np.empty((n_gaps, feat_dim), dtype=np.float32)
+        for start in range(0, n_gaps, step_chunk):
+            end = min(n_gaps, start + step_chunk)
+            post_vec[start:end] = (
+                np.asarray(song_audio[post_grid[start:end]], dtype=np.float32)
+                .reshape(end - start, len(post_off), feat_dim)
+                .mean(axis=1)
+            )
 
     mid_times = 0.5 * (times[:-1] + times[1:])
     mid_idx = np.clip(
@@ -281,7 +404,14 @@ def compute_sustain_to_next_features(
     )
     mid_off = np.arange(-2, 3, dtype=np.int64)
     mid_grid = np.clip(mid_idx[:, np.newaxis] + mid_off[np.newaxis, :], 0, n_frames - 1)
-    mid_vec = flat_frames[mid_grid].mean(axis=1)
+    mid_vec = np.empty((n_gaps, feat_dim), dtype=np.float32)
+    for start in range(0, n_gaps, step_chunk):
+        end = min(n_gaps, start + step_chunk)
+        mid_vec[start:end] = (
+            np.asarray(song_audio[mid_grid[start:end]], dtype=np.float32)
+            .reshape(end - start, len(mid_off), feat_dim)
+            .mean(axis=1)
+        )
 
     norm_post = np.linalg.norm(post_vec, axis=-1)
     norm_mid = np.linalg.norm(mid_vec, axis=-1)
@@ -394,5 +524,7 @@ __all__ = [
     "SUSTAIN_TO_NEXT_DIM",
     "compute_future_rhythm_lookahead_features",
     "compute_mert_accent_features",
+    "compute_mert_accent_with_means",
+    "compute_song_frame_norms",
     "compute_sustain_to_next_features",
 ]

@@ -141,6 +141,63 @@ def gather_ddcl_mert_pooled_windows(
     return np.stack([pre, post], axis=1).astype(out_dtype, copy=False)
 
 
+def ddcl_mert_pooled_from_means(
+    song_audio: np.ndarray,
+    times_sec: np.ndarray,
+    pre: np.ndarray,
+    post: np.ndarray,
+    *,
+    radius: int,
+    hop_sec: float = constants.MEL_HOP_SEC,
+) -> np.ndarray:
+    """Assemble ``(N, 2, *D)`` DDCL MERT pooled windows from precomputed means.
+
+    Reuses in-bounds ``(pre, post)`` means computed at the same ``radius >= 1``
+    and delegates only zero-padded boundary steps (if any) to
+    :func:`gather_ddcl_mert_pooled_windows` for bit-exact boundary parity.
+
+    Args:
+        song_audio: 100 Hz MERT feature array ``(F, ...)``.
+        times_sec: Step timestamps in seconds, shape ``(N,)``.
+        pre: Precomputed float32 pre-onset means ``(N, D_flat)``.
+        post: Precomputed float32 post-onset means ``(N, D_flat)``.
+        radius: Frame radius around each step (must be ``>= 1``).
+        hop_sec: Frame hop in seconds (default ``0.01`` = 100 Hz).
+
+    Returns:
+        Array of shape ``(N, 2, *song_audio.shape[1:])`` preserving floating
+        ``song_audio.dtype``.
+    """
+    out_dtype = (
+        song_audio.dtype if np.issubdtype(song_audio.dtype, np.floating) else np.float32
+    )
+    tail_shape = song_audio.shape[1:]
+    times = np.asarray(times_sec, dtype=np.float64).reshape(-1)
+    n_steps = int(times.shape[0])
+    if n_steps == 0:
+        return np.zeros((0, 2, *tail_shape), dtype=out_dtype)
+
+    r = int(radius)
+    if r < 1:
+        return gather_ddcl_mert_pooled_windows(
+            song_audio, times, radius=r, hop_sec=hop_sec
+        )
+
+    n_frames = int(song_audio.shape[0])
+    center_idx = np.rint(times / float(hop_sec)).astype(np.int64)
+    oob = (center_idx - r < 0) | (center_idx + r >= n_frames)
+    pooled = (
+        np.stack([pre, post], axis=1)
+        .reshape(n_steps, 2, *tail_shape)
+        .astype(out_dtype, copy=False)
+    )
+    if np.any(oob):
+        pooled[oob] = gather_ddcl_mert_pooled_windows(
+            song_audio, times[oob], radius=r, hop_sec=hop_sec
+        )
+    return pooled
+
+
 def corrupt_step_audio(
     step_audio: np.ndarray,
     mode: str,
