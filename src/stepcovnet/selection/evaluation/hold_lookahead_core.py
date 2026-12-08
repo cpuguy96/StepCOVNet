@@ -240,8 +240,10 @@ def _precompute_chart_step_logprobs(
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     note_kind_temperature: float,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
 ) -> np.ndarray:
     """Vectorized static step bias + log-softmax over ``(N, 256)`` logits."""
+    guard = sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
     arr = np.asarray(logits, dtype=np.float64).copy()
     n = int(arr.shape[0])
     if hold_start_bias != 0.0:
@@ -255,7 +257,14 @@ def _precompute_chart_step_logprobs(
                 center=s1_hold_prior_center,
             )
             if bias != 0.0:
-                arr[t, constants.IS_HOLD_START_CLASS] += bias
+                if guard == "none":
+                    arr[t, constants.IS_HOLD_START_CLASS] += bias
+                else:
+                    arr[t] = sampling.apply_s1_hold_prior_with_jump_guard(
+                        arr[t],
+                        bias,
+                        jump_guard=guard,
+                    )
     finite = np.isfinite(arr) & (arr > -1e8)
     safe = np.where(finite, arr, -1e9)
     max_v = np.max(safe, axis=-1, keepdims=True)
@@ -285,6 +294,7 @@ def decode_logits_constrained_hold_mbr(
     s1_hold_start_probs: np.ndarray | None = None,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     repetition_penalty_base: float = 1.0,
     hold_chain_penalty: float = 0.0,
     crossover_penalty: float = 0.0,
@@ -316,6 +326,9 @@ def decode_logits_constrained_hold_mbr(
         s1_hold_start_probs: Optional ``(N,)`` Stage-1 hold-start probabilities.
         s1_hold_prior_alpha: Stage-1 hold-start prior weight.
         s1_hold_prior_center: Stage-1 hold-start prior center.
+        s1_hold_prior_jump_guard: Jump-protection mode for positive Stage-1
+            hold-start prior (``"none"``, ``"scale_non_jump"``, ``"gate_jump"``,
+            or ``"preserve_jump_odds"``).
         repetition_penalty_base: N-gram repetition penalty base (``<= 1`` disables).
         hold_chain_penalty: Short alternating hold-chain penalty (``<= 0`` disables).
         crossover_penalty: Signed crossover logit penalty (``0.0`` disables;
@@ -334,6 +347,7 @@ def decode_logits_constrained_hold_mbr(
         hold_lookahead_margin=margin_gate,
         mbr_mode="mbr" if use_marginal else "map",
     )
+    jump_guard = sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
     arr = np.asarray(logits, dtype=np.float32)
     if arr.ndim != 2 or int(arr.shape[1]) != constants.N_ARROW_CLASSES:
         raise ValueError(
@@ -360,6 +374,7 @@ def decode_logits_constrained_hold_mbr(
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
             note_kind_temperature=note_kind_temperature,
+            s1_hold_prior_jump_guard=jump_guard,
         )
     )
     mask_lut = hold_state._VALID_ACTION_MASK_LUT
@@ -383,7 +398,7 @@ def decode_logits_constrained_hold_mbr(
         if base_lps is not None:
             row_lp = np.where(legal, base_lps[step_idx], -1e9)
             return row_lp, legal
-        bias = float(hold_start_bias) + sampling.compute_s1_hold_prior_bias(
+        s1_bias = sampling.compute_s1_hold_prior_bias(
             s1_hold_start_probs,
             step_idx,
             alpha=s1_hold_prior_alpha,
@@ -395,7 +410,9 @@ def decode_logits_constrained_hold_mbr(
             generated=gen_hist,
             holding=h_arr,
             is_last_step=is_last,
-            hold_start_bias=bias,
+            hold_start_bias=float(hold_start_bias),
+            s1_hold_prior_bias=s1_bias,
+            s1_hold_prior_jump_guard=jump_guard,
             enforce_validity=enforce_validity,
             repetition_penalty_base=repetition_penalty_base,
             beats=beats,

@@ -395,6 +395,7 @@ def sample_step_and_advance_state(
     doublestep_penalty: float,
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     note_kind_temperature: float = 1.0,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
     forced_choices: Mapping[int, int] | None = None,
@@ -450,11 +451,17 @@ def sample_step_and_advance_state(
                 if rd is not None
                 else s1_hold_prior_center
             )
+            row_s1_jump_guard = (
+                str(rd.get("s1_hold_prior_jump_guard", s1_hold_prior_jump_guard))
+                if rd is not None
+                else s1_hold_prior_jump_guard
+            )
             row_hold_bias = (
                 float(rd.get("hold_start_bias", hold_start_bias))
                 if rd is not None
                 else hold_start_bias
-            ) + sampling.compute_s1_hold_prior_bias(
+            )
+            row_s1_prior_bias = sampling.compute_s1_hold_prior_bias(
                 ch.s1_hold_start_probs,
                 t,
                 alpha=row_s1_alpha,
@@ -510,6 +517,8 @@ def sample_step_and_advance_state(
                 if row_crossover != 0.0
                 else None,
                 note_kind_temperature=row_nk_temp,
+                s1_hold_prior_bias=row_s1_prior_bias,
+                s1_hold_prior_jump_guard=row_s1_jump_guard,
             )
         generated_lists[b].append(code)
         prev_tok_np[b, 0] = code

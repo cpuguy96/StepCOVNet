@@ -497,6 +497,11 @@ _SINGLE_HOLD_START_CLASS: np.ndarray = (
 )
 
 
+_NON_JUMP_HOLD_START_CLASS: np.ndarray = (
+    constants.IS_HOLD_START_CLASS & ~constants.IS_JUMP_CLASS
+)
+
+
 _PRESS_DIGITS_MASK: np.ndarray = (constants.ARROW_TO_DIGITS == 1) | (
     constants.ARROW_TO_DIGITS == 2
 )
@@ -1180,7 +1185,35 @@ class NoteKindRateController:
 
 DEFAULT_S1_HOLD_PRIOR_ALPHA: float = 1.0
 DEFAULT_S1_HOLD_PRIOR_CENTER: float = 0.25
+DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD: str = "none"
+VALID_S1_HOLD_PRIOR_JUMP_GUARDS: tuple[str, ...] = (
+    "none",
+    "scale_non_jump",
+    "gate_jump",
+    "preserve_jump_odds",
+)
 DEFAULT_S1_SLOT_PROB_GATE_WIDTH: float = 0.15
+
+
+def validate_s1_hold_prior_jump_guard(jump_guard: str) -> str:
+    """Validate Stage-1 hold-prior jump-guard mode.
+
+    Args:
+        jump_guard: Jump-protection mode for positive Stage-1 hold prior.
+
+    Returns:
+        Normalized jump-guard mode string.
+
+    Raises:
+        ValueError: If ``jump_guard`` is not in ``VALID_S1_HOLD_PRIOR_JUMP_GUARDS``.
+    """
+    norm = str(jump_guard).strip().lower()
+    if norm not in VALID_S1_HOLD_PRIOR_JUMP_GUARDS:
+        raise ValueError(
+            "s1_hold_prior_jump_guard must be one of "
+            f"{VALID_S1_HOLD_PRIOR_JUMP_GUARDS}, got {jump_guard!r}"
+        )
+    return norm
 
 
 DEFAULT_S1_HOLD_PRIOR_BY_DIFFICULTY: dict[str, tuple[float, float]] = {
@@ -1320,6 +1353,70 @@ def compute_s1_hold_prior_bias(
     return alpha_f * (p_eff - float(center))
 
 
+def apply_s1_hold_prior_with_jump_guard(
+    logits: np.ndarray,
+    delta: float,
+    *,
+    jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
+    valid_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Apply Stage-1 hold-start prior ``delta`` with optional jump protection.
+
+    Args:
+        logits: 1D array of pre-prior Stage-2 class logits of shape ``(256,)``.
+        delta: Signed Stage-1 hold-start prior logit bias.
+        jump_guard: Jump-protection mode (``"none"``, ``"scale_non_jump"``,
+            ``"gate_jump"``, or ``"preserve_jump_odds"``).
+        valid_mask: Optional boolean legality mask restricting the pre-prior
+            softmax probability calculation.
+
+    Returns:
+        Logit array with the guarded Stage-1 hold prior applied.
+    """
+    guard = validate_s1_hold_prior_jump_guard(jump_guard)
+    delta_f = float(delta)
+    if delta_f == 0.0 or not math.isfinite(delta_f):
+        return logits
+    if guard == "none" or delta_f < 0.0:
+        out = logits.copy()
+        out[constants.IS_HOLD_START_CLASS] += delta_f
+        return out
+    probs = _compute_raw_probs(logits, valid_mask=valid_mask)
+    if probs is None:
+        return logits
+    if guard == "scale_non_jump":
+        p_jump = float(probs[constants.IS_JUMP_CLASS].sum())
+        eff_delta = delta_f * min(max(1.0 - p_jump, 0.0), 1.0)
+        if eff_delta == 0.0:
+            return logits
+        out = logits.copy()
+        out[constants.IS_HOLD_START_CLASS] += eff_delta
+        return out
+    if guard == "gate_jump":
+        p_jump = float(probs[constants.IS_JUMP_CLASS].sum())
+        p_hold_start = float(probs[constants.IS_HOLD_START_CLASS].sum())
+        if p_jump > p_hold_start:
+            return logits
+        out = logits.copy()
+        out[constants.IS_HOLD_START_CLASS] += delta_f
+        return out
+    p_non_jump = float(probs[~constants.IS_JUMP_CLASS].sum())
+    p_hold = float(probs[_NON_JUMP_HOLD_START_CLASS].sum())
+    if p_hold <= 0.0 or p_non_jump <= 0.0:
+        return logits
+    frac = min(max(p_hold / p_non_jump, 0.0), 1.0)
+    jump_shift = (
+        delta_f + math.log(frac)
+        if delta_f > 500.0
+        else math.log1p(math.expm1(delta_f) * frac)
+    )
+    out = logits.copy()
+    out[_NON_JUMP_HOLD_START_CLASS] += delta_f
+    if jump_shift != 0.0:
+        out[constants.IS_JUMP_CLASS] += jump_shift
+    return out
+
+
 VALID_MBR_MODES: tuple[str, ...] = ("mbr", "map")
 
 
@@ -1386,14 +1483,39 @@ def score_step_logits(
     s1_slot_gate: float = 0.0,
     s1_slot_gate_width: float = DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     s1_slot_penalty: float = 0.0,
+    s1_hold_prior_bias: float = 0.0,
+    s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
 ) -> np.ndarray:
     """Apply repetition, hold, playability penalties, and validity mask to step logits."""
+    guard = validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
     logits_v = apply_itgpt_repetition_penalty(
         raw_logits, generated, base=repetition_penalty_base
     )
-    if hold_start_bias != 0.0:
-        logits_v = logits_v.copy()
-        logits_v[constants.IS_HOLD_START_CLASS] += float(hold_start_bias)
+    legal_mask: np.ndarray | None = (
+        (
+            precomputed_legal_mask
+            if precomputed_legal_mask is not None
+            else hold_state.valid_action_mask(holding, is_last_step=is_last_step)
+        )
+        if (enforce_validity or float(crossover_penalty) < 0.0)
+        else None
+    )
+    if guard == "none":
+        total_hold_bias = float(hold_start_bias) + float(s1_hold_prior_bias)
+        if total_hold_bias != 0.0:
+            logits_v = logits_v.copy()
+            logits_v[constants.IS_HOLD_START_CLASS] += total_hold_bias
+    else:
+        if hold_start_bias != 0.0:
+            logits_v = logits_v.copy()
+            logits_v[constants.IS_HOLD_START_CLASS] += float(hold_start_bias)
+        if float(s1_hold_prior_bias) != 0.0:
+            logits_v = apply_s1_hold_prior_with_jump_guard(
+                logits_v,
+                float(s1_hold_prior_bias),
+                jump_guard=guard,
+                valid_mask=legal_mask if enforce_validity else None,
+            )
     if (
         s1_slot_prob is not None
         and float(s1_slot_gate) > 0.0
@@ -1419,15 +1541,6 @@ def score_step_logits(
     )
     logits_v = apply_same_panel_streak_guard(
         logits_v, generated, penalty=streak_penalty
-    )
-    legal_mask: np.ndarray | None = (
-        (
-            precomputed_legal_mask
-            if precomputed_legal_mask is not None
-            else hold_state.valid_action_mask(holding, is_last_step=is_last_step)
-        )
-        if (enforce_validity or float(crossover_penalty) < 0.0)
-        else None
     )
     if float(crossover_penalty) != 0.0 and foot_state is not None:
         step_beat = (
@@ -1490,6 +1603,8 @@ def finalize_step_choice(
     s1_slot_gate: float = 0.0,
     s1_slot_gate_width: float = DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     s1_slot_penalty: float = 0.0,
+    s1_hold_prior_bias: float = 0.0,
+    s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
 ) -> int:
     """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
     logits_v = score_step_logits(
@@ -1514,6 +1629,8 @@ def finalize_step_choice(
         s1_slot_gate=s1_slot_gate,
         s1_slot_gate_width=s1_slot_gate_width,
         s1_slot_penalty=s1_slot_penalty,
+        s1_hold_prior_bias=s1_hold_prior_bias,
+        s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
     )
     return sample_from_logits(
         logits_v,
@@ -1625,12 +1742,16 @@ __all__ = [
     "DEFAULT_PAD_HOLD_TAP_CAPS",
     "DEFAULT_S1_HOLD_PRIOR_ALPHA",
     "DEFAULT_S1_HOLD_PRIOR_CENTER",
+    "DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD",
+    "VALID_S1_HOLD_PRIOR_JUMP_GUARDS",
     "DEFAULT_S1_SLOT_PROB_GATE_WIDTH",
     "DEFAULT_S1_HOLD_PRIOR_BY_DIFFICULTY",
+    "validate_s1_hold_prior_jump_guard",
     "resolve_s1_hold_prior_params",
     "compute_s1_slot_confidence_gate",
     "calibrate_s1_hold_start_probs",
     "compute_s1_hold_prior_bias",
+    "apply_s1_hold_prior_with_jump_guard",
     "DEFAULT_CROSSOVER_MIN_RAW_PROB",
     "DEFAULT_PAD_CROSSOVER_BANDS",
     "resolve_pad_crossover_band",

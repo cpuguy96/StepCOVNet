@@ -68,6 +68,7 @@ def decode_arrows_for_onsets(
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
+    selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -125,6 +126,7 @@ def decode_arrows_for_onsets(
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     sampling.validate_crossover_deadband(selection_crossover_deadband)
     sampling.validate_rate_control_bands(selection_rate_control_bands)
+    sampling.validate_s1_hold_prior_jump_guard(selection_s1_hold_prior_jump_guard)
     sampling.validate_s1_hold_rate_control(selection_s1_hold_rate_control)
     sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     sampling.validate_hold_lookahead_options(
@@ -182,6 +184,7 @@ def decode_arrows_for_onsets(
             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
             s1_hold_prior_center=selection_s1_hold_prior_center,
             s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
+            s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
             s1_slot_prob_gate=selection_s1_slot_prob_gate,
             s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
             rate_control_bands=selection_rate_control_bands,
@@ -224,6 +227,7 @@ def decode_arrows_for_onsets(
         s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
         s1_hold_prior_center=selection_s1_hold_prior_center,
         s1_hold_prior_per_diff=selection_s1_hold_prior_per_diff,
+        s1_hold_prior_jump_guard=selection_s1_hold_prior_jump_guard,
         s1_slot_prob_gate=selection_s1_slot_prob_gate,
         s1_slot_prob_gate_width=selection_s1_slot_prob_gate_width,
         rate_control_bands=selection_rate_control_bands,
@@ -269,6 +273,7 @@ def decode_pack_arrows_for_onsets(
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     selection_s1_hold_prior_per_diff: bool = False,
+    selection_s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     selection_s1_slot_prob_gate: float = 0.0,
     selection_s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     selection_rate_control_bands: str = "v4",
@@ -344,6 +349,9 @@ def decode_pack_arrows_for_onsets(
     sampling.validate_note_kind_temperature(selection_note_kind_temperature)
     sampling.validate_crossover_deadband(selection_crossover_deadband)
     default_bands = sampling.validate_rate_control_bands(selection_rate_control_bands)
+    default_jump_guard = sampling.validate_s1_hold_prior_jump_guard(
+        selection_s1_hold_prior_jump_guard
+    )
     sampling.validate_s1_hold_rate_control(selection_s1_hold_rate_control)
     sampling.validate_s1_hold_rc_gate(selection_s1_hold_rc_gate)
     h_la, k_la, margin_la, mode_la = sampling.validate_hold_lookahead_options(
@@ -419,6 +427,10 @@ def decode_pack_arrows_for_onsets(
         rd = per_chart_decoding[idx] if per_chart_decoding is not None else None
         if rd is not None and "note_kind_temperature" in rd:
             sampling.validate_note_kind_temperature(float(rd["note_kind_temperature"]))
+        if rd is not None and "s1_hold_prior_jump_guard" in rd:
+            sampling.validate_s1_hold_prior_jump_guard(
+                str(rd["s1_hold_prior_jump_guard"])
+            )
         band_i = (
             sampling.validate_rate_control_bands(str(rd["rate_control_bands"]))
             if (rd is not None and "rate_control_bands" in rd)
@@ -621,6 +633,7 @@ def decode_pack_arrows_for_onsets(
                             doublestep_penalty=selection_doublestep_penalty,
                             s1_hold_prior_alpha=selection_s1_hold_prior_alpha,
                             s1_hold_prior_center=selection_s1_hold_prior_center,
+                            s1_hold_prior_jump_guard=default_jump_guard,
                             s1_hold_rate_control=selection_s1_hold_rate_control,
                             s1_hold_rc_gate=selection_s1_hold_rc_gate,
                             note_kind_rate_control=selection_rate_control,
@@ -750,6 +763,12 @@ def decode_pack_arrows_for_onsets(
                                     selection_s1_hold_prior_center,
                                 )
                             ),
+                            s1_hold_prior_jump_guard=str(
+                                ovr.get(
+                                    "s1_hold_prior_jump_guard",
+                                    default_jump_guard,
+                                )
+                            ),
                             s1_hold_rate_control=float(
                                 ovr.get(
                                     "s1_hold_rate_control",
@@ -825,6 +844,12 @@ def decode_pack_arrows_for_onsets(
                         s1_hold_prior_center=float(
                             ovr.get(
                                 "s1_hold_prior_center", selection_s1_hold_prior_center
+                            )
+                        ),
+                        s1_hold_prior_jump_guard=str(
+                            ovr.get(
+                                "s1_hold_prior_jump_guard",
+                                default_jump_guard,
                             )
                         ),
                         s1_hold_rate_control=float(

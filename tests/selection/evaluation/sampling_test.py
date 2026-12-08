@@ -1005,6 +1005,220 @@ class SamplingTest(unittest.TestCase):
             out = ctrl.apply(logits, holding=holding, delta_beat_next=1.0)
             self.assertLess(float(out[128] - logits[128]), -0.5)
 
+    def test_s1_hold_prior_jump_guard_modes(self) -> None:
+        def _softmax(x: np.ndarray) -> np.ndarray:
+            y = x.astype(np.float64) - float(np.max(x))
+            e = np.exp(y)
+            return e / float(np.sum(e))
+
+        with self.assertRaises(ValueError):
+            sampling.validate_s1_hold_prior_jump_guard("bad_mode")
+
+        tap_code = 64  # single tap "1000"
+        hold_code = 128  # single hold-start "2000"
+        hold_end_code = 192  # hold-end "3000"
+        jump_code = 80  # pure jump "1100"
+        holding = np.zeros(constants.N_PANELS, dtype=bool)
+
+        # Controlled pre-prior logits: P(tap)=0.35, P(hold_start)=0.15, P(hold_end)=0.10, P(jump)=0.40.
+        logits = np.full(constants.N_ARROW_CLASSES, -1e9, dtype=np.float32)
+        logits[tap_code] = float(math.log(0.35))
+        logits[hold_code] = float(math.log(0.15))
+        logits[hold_end_code] = float(math.log(0.10))
+        logits[jump_code] = float(math.log(0.40))
+
+        delta = 1.2
+        neg_delta = -0.8
+
+        # 1. "none" matches legacy additive bias exactly for positive and negative delta.
+        none_pos = sampling.apply_s1_hold_prior_with_jump_guard(
+            logits, delta, jump_guard="none"
+        )
+        legacy_pos = sampling.score_step_logits(
+            logits,
+            generated=[],
+            holding=holding,
+            is_last_step=False,
+            hold_start_bias=delta,
+            enforce_validity=False,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+        )
+        np.testing.assert_array_equal(none_pos, legacy_pos)
+        scored_none = sampling.score_step_logits(
+            logits,
+            generated=[],
+            holding=holding,
+            is_last_step=False,
+            hold_start_bias=0.2,
+            s1_hold_prior_bias=neg_delta,
+            s1_hold_prior_jump_guard="none",
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+        )
+        scored_legacy = sampling.score_step_logits(
+            logits,
+            generated=[],
+            holding=holding,
+            is_last_step=False,
+            hold_start_bias=0.2 + neg_delta,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+        )
+        np.testing.assert_array_equal(scored_none, scored_legacy)
+
+        # 2. "scale_non_jump": positive delta scaled by (1 - p_jump), negative unchanged.
+        scaled = sampling.apply_s1_hold_prior_with_jump_guard(
+            logits, delta, jump_guard="scale_non_jump"
+        )
+        self.assertAlmostEqual(
+            float(scaled[hold_code] - logits[hold_code]),
+            delta * (1.0 - 0.40),
+            places=5,
+        )
+        self.assertAlmostEqual(float(scaled[jump_code] - logits[jump_code]), 0.0)
+        scaled_neg = sampling.apply_s1_hold_prior_with_jump_guard(
+            logits, neg_delta, jump_guard="scale_non_jump"
+        )
+        self.assertAlmostEqual(
+            float(scaled_neg[hold_code] - logits[hold_code]), neg_delta, places=5
+        )
+
+        # 3. "gate_jump": positive delta zeroed when p_jump > p_hold_start, applied otherwise.
+        gated = sampling.apply_s1_hold_prior_with_jump_guard(
+            logits, delta, jump_guard="gate_jump"
+        )
+        np.testing.assert_array_equal(gated, logits)
+        gated_neg = sampling.apply_s1_hold_prior_with_jump_guard(
+            logits, neg_delta, jump_guard="gate_jump"
+        )
+        self.assertAlmostEqual(
+            float(gated_neg[hold_code] - logits[hold_code]), neg_delta, places=5
+        )
+        logits_hs_dom = logits.copy()
+        logits_hs_dom[hold_code] = float(math.log(0.55))
+        logits_hs_dom[jump_code] = float(math.log(0.20))
+        ungated = sampling.apply_s1_hold_prior_with_jump_guard(
+            logits_hs_dom, delta, jump_guard="gate_jump"
+        )
+        self.assertAlmostEqual(
+            float(ungated[hold_code] - logits_hs_dom[hold_code]), delta, places=5
+        )
+
+        # 4. "preserve_jump_odds": P(jump) strictly invariant while P(hold_start) boosts from tap.
+        p_before = _softmax(logits)
+        pres = sampling.apply_s1_hold_prior_with_jump_guard(
+            logits, delta, jump_guard="preserve_jump_odds"
+        )
+        p_after = _softmax(pres)
+        self.assertLess(
+            abs(
+                float(p_after[constants.IS_JUMP_CLASS].sum())
+                - float(p_before[constants.IS_JUMP_CLASS].sum())
+            ),
+            1e-5,
+        )
+        self.assertGreater(
+            float(p_after[constants.IS_HOLD_START_CLASS].sum()),
+            float(p_before[constants.IS_HOLD_START_CLASS].sum()) + 0.05,
+        )
+        self.assertLess(float(p_after[tap_code]), float(p_before[tap_code]))
+
+        # Random dense 256-class logits with enforce_validity=True also preserves P(jump).
+        rng = np.random.default_rng(7)
+        dense_logits = rng.standard_normal(constants.N_ARROW_CLASSES).astype(np.float32)
+        base_scored = sampling.score_step_logits(
+            dense_logits,
+            generated=[],
+            holding=holding,
+            is_last_step=False,
+            hold_start_bias=0.0,
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+        )
+        pres_scored = sampling.score_step_logits(
+            dense_logits,
+            generated=[],
+            holding=holding,
+            is_last_step=False,
+            hold_start_bias=0.0,
+            s1_hold_prior_bias=1.5,
+            s1_hold_prior_jump_guard="preserve_jump_odds",
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+        )
+        p_dense_before = _softmax(base_scored)
+        p_dense_after = _softmax(pres_scored)
+        self.assertLess(
+            abs(
+                float(p_dense_after[constants.IS_JUMP_CLASS].sum())
+                - float(p_dense_before[constants.IS_JUMP_CLASS].sum())
+            ),
+            1e-5,
+        )
+        self.assertGreater(
+            float(p_dense_after[constants.IS_HOLD_START_CLASS].sum()),
+            float(p_dense_before[constants.IS_HOLD_START_CLASS].sum()) + 0.01,
+        )
+
+        # Jump-dominant slot where legacy "none" flips jump -> hold_start, while guard keeps jump.
+        logits_flip = np.full(constants.N_ARROW_CLASSES, -1e9, dtype=np.float32)
+        logits_flip[jump_code] = 2.0
+        logits_flip[hold_code] = 1.6
+        logits_flip[tap_code] = 0.5
+        s1_probs = np.array([0.90], dtype=np.float32)
+        bias_hi = sampling.compute_s1_hold_prior_bias(
+            s1_probs, 0, alpha=1.0, center=0.25
+        )
+        picked_legacy = sampling.finalize_step_choice(
+            logits_flip,
+            generated=[],
+            holding=holding,
+            is_last_step=False,
+            rng=np.random.default_rng(0),
+            greedy=True,
+            temperature=1.0,
+            top_p=0.95,
+            kind_preserving_top_p=True,
+            hold_start_bias=0.0,
+            s1_hold_prior_bias=bias_hi,
+            s1_hold_prior_jump_guard="none",
+            enforce_validity=True,
+            repetition_penalty_base=1.0,
+            hold_chain_penalty=0.0,
+            streak_penalty=0.0,
+        )
+        self.assertEqual(picked_legacy, hold_code)
+        for guard_mode in ("scale_non_jump", "gate_jump", "preserve_jump_odds"):
+            picked_guarded = sampling.finalize_step_choice(
+                logits_flip,
+                generated=[],
+                holding=holding,
+                is_last_step=False,
+                rng=np.random.default_rng(0),
+                greedy=True,
+                temperature=1.0,
+                top_p=0.95,
+                kind_preserving_top_p=True,
+                hold_start_bias=0.0,
+                s1_hold_prior_bias=bias_hi,
+                s1_hold_prior_jump_guard=guard_mode,
+                enforce_validity=True,
+                repetition_penalty_base=1.0,
+                hold_chain_penalty=0.0,
+                streak_penalty=0.0,
+            )
+            self.assertEqual(picked_guarded, jump_code)
+
 
 if __name__ == "__main__":
     unittest.main()

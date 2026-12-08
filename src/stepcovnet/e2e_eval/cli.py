@@ -313,6 +313,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         selection_s1_hold_prior_alpha=float(args.selection_s1_hold_prior_alpha),
         selection_s1_hold_prior_center=float(args.selection_s1_hold_prior_center),
         selection_s1_hold_prior_per_diff=bool(args.selection_s1_hold_prior_per_diff),
+        selection_s1_hold_prior_jump_guard=str(args.selection_s1_hold_prior_jump_guard),
         selection_s1_slot_prob_gate=float(args.selection_s1_slot_prob_gate),
         selection_s1_slot_prob_gate_width=float(args.selection_s1_slot_prob_gate_width),
         selection_rate_control_bands=str(args.selection_rate_control_bands),

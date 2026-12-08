@@ -40,18 +40,20 @@ def _align_and_calibrate_s1_handoff(
     s1_hold_prior_alpha: float,
     s1_hold_prior_center: float,
     s1_hold_prior_per_diff: bool,
+    s1_hold_prior_jump_guard: str,
     s1_slot_prob_gate: float,
     s1_slot_prob_gate_width: float,
     note_kind_temperature: float,
     rate_control_bands: str,
     s1_hold_rate_control: float = 0.0,
     s1_hold_rc_gate: float = 0.0,
-) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, float, float, str]:
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, float, float, str, str]:
     """Validate decoding knobs and align Stage-1 hold/slot priors with sorted onsets."""
     sampling.validate_note_kind_temperature(note_kind_temperature)
     sampling.validate_s1_hold_rate_control(s1_hold_rate_control)
     sampling.validate_s1_hold_rc_gate(s1_hold_rc_gate)
     band_mode = sampling.validate_rate_control_bands(rate_control_bands)
+    jump_guard = sampling.validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
     raw_onsets = np.asarray(onsets, dtype=np.float64).reshape(-1)
     order = np.argsort(raw_onsets, kind="mergesort")
     sorted_onsets = raw_onsets[order]
@@ -87,7 +89,15 @@ def _align_and_calibrate_s1_handoff(
         center=s1_hold_prior_center,
         per_difficulty=s1_hold_prior_per_diff,
     )
-    return sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode
+    return (
+        sorted_onsets,
+        eff_hp,
+        aligned_sp,
+        eff_alpha,
+        eff_center,
+        band_mode,
+        jump_guard,
+    )
 
 
 def predict_selection_arrow_codes_for_onsets(
@@ -117,6 +127,7 @@ def predict_selection_arrow_codes_for_onsets(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_per_diff: bool = False,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
@@ -141,7 +152,7 @@ def predict_selection_arrow_codes_for_onsets(
         mbr_mode=mbr_mode,
     )
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
-    sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode = (
+    sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode, jump_guard = (
         _align_and_calibrate_s1_handoff(
             onsets,
             difficulty=difficulty,
@@ -150,6 +161,7 @@ def predict_selection_arrow_codes_for_onsets(
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
             s1_hold_prior_per_diff=s1_hold_prior_per_diff,
+            s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
             s1_slot_prob_gate=s1_slot_prob_gate,
             s1_slot_prob_gate_width=s1_slot_prob_gate_width,
             note_kind_temperature=note_kind_temperature,
@@ -194,6 +206,7 @@ def predict_selection_arrow_codes_for_onsets(
                 doublestep_penalty=doublestep_penalty,
                 s1_hold_prior_alpha=eff_alpha,
                 s1_hold_prior_center=eff_center,
+                s1_hold_prior_jump_guard=jump_guard,
                 s1_hold_rate_control=s1_hold_rate_control,
                 s1_hold_rc_gate=s1_hold_rc_gate,
                 note_kind_rate_control=note_kind_rate_control,
@@ -224,6 +237,7 @@ def predict_selection_arrow_codes_for_onsets(
                 doublestep_penalty=doublestep_penalty,
                 s1_hold_prior_alpha=eff_alpha,
                 s1_hold_prior_center=eff_center,
+                s1_hold_prior_jump_guard=jump_guard,
                 s1_hold_rate_control=s1_hold_rate_control,
                 s1_hold_rc_gate=s1_hold_rc_gate,
                 note_kind_rate_control=note_kind_rate_control,
@@ -262,6 +276,7 @@ def predict_selection_arrows_for_onsets(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_per_diff: bool = False,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
@@ -338,6 +353,7 @@ def predict_selection_arrows_for_onsets(
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
         s1_hold_prior_per_diff=s1_hold_prior_per_diff,
+        s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
         s1_slot_prob_gate=s1_slot_prob_gate,
         s1_slot_prob_gate_width=s1_slot_prob_gate_width,
         rate_control_bands=rate_control_bands,
@@ -381,6 +397,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_per_diff: bool = False,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
@@ -404,7 +421,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
         mbr_mode=mbr_mode,
     )
     cd_val = sampling.validate_crossover_deadband(crossover_deadband)
-    sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode = (
+    sorted_onsets, eff_hp, aligned_sp, eff_alpha, eff_center, band_mode, jump_guard = (
         _align_and_calibrate_s1_handoff(
             onsets,
             difficulty=difficulty,
@@ -413,6 +430,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             s1_hold_prior_alpha=s1_hold_prior_alpha,
             s1_hold_prior_center=s1_hold_prior_center,
             s1_hold_prior_per_diff=s1_hold_prior_per_diff,
+            s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
             s1_slot_prob_gate=s1_slot_prob_gate,
             s1_slot_prob_gate_width=s1_slot_prob_gate_width,
             note_kind_temperature=note_kind_temperature,
@@ -462,6 +480,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             doublestep_penalty=doublestep_penalty,
             s1_hold_prior_alpha=eff_alpha,
             s1_hold_prior_center=eff_center,
+            s1_hold_prior_jump_guard=jump_guard,
             s1_hold_rate_control=s1_hold_rate_control,
             s1_hold_rc_gate=s1_hold_rc_gate,
             note_kind_rate_control=note_kind_rate_control,
@@ -505,6 +524,7 @@ def predict_selection_ensemble_arrows_for_onsets(
     s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,
     s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER,
     s1_hold_prior_per_diff: bool = False,
+    s1_hold_prior_jump_guard: str = sampling.DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_slot_prob_gate: float = 0.0,
     s1_slot_prob_gate_width: float = sampling.DEFAULT_S1_SLOT_PROB_GATE_WIDTH,
     rate_control_bands: str = "v4",
@@ -545,6 +565,7 @@ def predict_selection_ensemble_arrows_for_onsets(
         s1_hold_prior_alpha=s1_hold_prior_alpha,
         s1_hold_prior_center=s1_hold_prior_center,
         s1_hold_prior_per_diff=s1_hold_prior_per_diff,
+        s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
         s1_slot_prob_gate=s1_slot_prob_gate,
         s1_slot_prob_gate_width=s1_slot_prob_gate_width,
         rate_control_bands=rate_control_bands,
