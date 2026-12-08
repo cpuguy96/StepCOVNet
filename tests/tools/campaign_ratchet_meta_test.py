@@ -418,10 +418,13 @@ class CampaignRatchetMetaTest(unittest.TestCase):
                 self.assertIn("[META-WARN: immutable_anchor_violated]", out_s)
 
             ticks_persist = [
-                _tick(),
-                _tick(verdict="REGRESSION", ood=0.84),
-                _tick(verdict="REGRESSION", ood=0.84),
-                {**_tick(ood=0.85), "ceiling_broken": ["ev_f1_20ms"]},
+                _tick(disk_counts={"allpad_e2e": 1}),
+                _tick(verdict="REGRESSION", ood=0.84, disk_counts={"allpad_e2e": 2}),
+                _tick(verdict="REGRESSION", ood=0.84, disk_counts={"allpad_e2e": 3}),
+                {
+                    **_tick(ood=0.85, disk_counts={"allpad_e2e": 4}),
+                    "ceiling_broken": ["ev_f1_20ms"],
+                },
             ]
             res_p = campaign_ratchet.evaluate_meta_harness_health(ticks_persist)
             self.assertEqual(
@@ -432,7 +435,10 @@ class CampaignRatchetMetaTest(unittest.TestCase):
                 {"roi_miscalibrated", "blind_spot_detected"},
             )
 
-            ticks_noisy = [_tick(stale=["gpu_s"]) for _ in range(4)]
+            ticks_noisy = [
+                _tick(stale=["gpu_s"], disk_counts={"allpad_e2e": i + 1})
+                for i in range(4)
+            ]
             self.assertEqual(
                 {
                     t["code"]

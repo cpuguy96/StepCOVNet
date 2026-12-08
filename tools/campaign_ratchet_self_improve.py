@@ -83,15 +83,77 @@ def _nums_close(a: float | None, b: float | None, tol: float = 1e-9) -> bool:
     return abs(a - b) <= tol
 
 
+def _axis_cohort_bucket(axis: str) -> str | None:
+    """Return the ``disk_counts`` cohort key for ``axis``, or ``None`` for burn axes.
+
+    Args:
+        axis: Metric axis identifier.
+
+    Returns:
+        Cohort key in ``disk_counts`` (``"ood_e2e"``, ``"train_gpu"``,
+        ``"train_tpu"``, ``"allpad_e2e"``) or ``None`` for ``burn_*`` axes.
+    """
+    if axis.startswith("burn_"):
+        return None
+    if axis.startswith("ood_"):
+        return "ood_e2e"
+    if axis.startswith("train_gpu_") or axis == "gpu_util_pct":
+        return "train_gpu"
+    if axis.startswith("train_tpu_"):
+        return "train_tpu"
+    return "allpad_e2e"
+
+
 def _has_eval_progress(prev: dict[str, Any], cur: dict[str, Any]) -> bool:
+    """Return True if disk run counts or non-burn metric values changed between ticks.
+
+    Args:
+        prev: Previous snapshot tick.
+        cur: Current snapshot tick.
+
+    Returns:
+        Whether any cohort run count changed or any non-burn metric moved.
+    """
     prev_counts = _extract_disk_counts(prev)
     cur_counts = _extract_disk_counts(cur)
-    if prev_counts is None or cur_counts is None or prev_counts != cur_counts:
+    if prev_counts is not None and cur_counts is not None and prev_counts != cur_counts:
         return True
     if not _maps_close(_non_burn_axis_latest(prev), _non_burn_axis_latest(cur)):
         return True
     return not _nums_close(
         _as_num(prev.get("ood_e2e_score")), _as_num(cur.get("ood_e2e_score"))
+    )
+
+
+def _axis_cohort_advanced(
+    axis: str, prev_t: dict[str, Any], cur_t: dict[str, Any]
+) -> bool:
+    """Return True if ``axis``'s cohort disk count increased or its metric value moved.
+
+    Args:
+        axis: Metric axis identifier.
+        prev_t: Previous event tick.
+        cur_t: Current event tick.
+
+    Returns:
+        Whether ``axis`` experienced an actual evaluation or metric update.
+    """
+    bucket = _axis_cohort_bucket(axis)
+    if bucket is not None:
+        prev_counts = _extract_disk_counts(prev_t)
+        cur_counts = _extract_disk_counts(cur_t)
+        if (
+            prev_counts is not None
+            and cur_counts is not None
+            and bucket in prev_counts
+            and bucket in cur_counts
+            and cur_counts[bucket] > prev_counts[bucket]
+        ):
+            return True
+    prev_val = _as_num_map(prev_t.get("axis_latest")).get(axis)
+    cur_val = _as_num_map(cur_t.get("axis_latest")).get(axis)
+    return (
+        prev_val is not None and cur_val is not None and abs(cur_val - prev_val) > 1e-9
     )
 
 
@@ -117,7 +179,15 @@ def _collapse_event_ticks(
 def _score_alert_episodes(
     ticks: collections.abc.Sequence[dict[str, Any]],
 ) -> tuple[float, float, float | None, int]:
-    open_ep: dict[tuple[str, str], tuple[int, float | None, bool]] = {}
+    """Score alert resolution rate, cohort-scoped false alarms, and MTTR across ticks.
+
+    Args:
+        ticks: Chronological event-deduplicated snapshot ticks.
+
+    Returns:
+        Tuple of ``(alert_resolution_rate, false_alarm_rate, mttr, persisted_unmoved)``.
+    """
+    open_ep: dict[tuple[str, str], tuple[int, float | None, bool, int]] = {}
     resolved_durations: list[int] = []
     persisted_unmoved = 0
 
@@ -128,27 +198,33 @@ def _score_alert_episodes(
         } | {("meta", code) for code in _as_str_list(tick.get("meta_warnings"))}
         for key in list(open_ep):
             if key not in active:
-                start_idx, _, _ = open_ep.pop(key)
+                start_idx, _, _, _ = open_ep.pop(key)
                 resolved_durations.append(idx - start_idx)
         for key in active:
             kind, name = key
             cur_val = latest_map.get(name) if kind == "stale" else None
             if key not in open_ep:
-                open_ep[key] = (idx, cur_val, False)
+                open_ep[key] = (idx, cur_val, False, 1)
             else:
-                start_idx, init_val, moved = open_ep[key]
-                if (
-                    kind == "stale"
-                    and init_val is not None
-                    and cur_val is not None
-                    and abs(cur_val - init_val) > 1e-6
-                ):
-                    moved = True
-                open_ep[key] = (start_idx, init_val, moved)
+                start_idx, init_val, moved, cohort_ticks = open_ep[key]
+                if kind == "meta":
+                    cohort_ticks += 1
+                else:
+                    if (
+                        init_val is not None
+                        and cur_val is not None
+                        and abs(cur_val - init_val) > 1e-6
+                    ):
+                        moved = True
+                    if idx > 0 and _axis_cohort_advanced(name, ticks[idx - 1], tick):
+                        cohort_ticks += 1
+                open_ep[key] = (start_idx, init_val, moved, cohort_ticks)
 
     last_idx = len(ticks) - 1
-    for (kind, _), (start_idx, _, moved) in open_ep.items():
-        if (last_idx - start_idx) + 1 >= 4 and (kind == "meta" or not moved):
+    for (kind, _), (start_idx, _, moved, cohort_ticks) in open_ep.items():
+        if (kind == "stale" and cohort_ticks >= 4 and not moved) or (
+            kind == "meta" and (last_idx - start_idx) + 1 >= 4
+        ):
             persisted_unmoved += 1
 
     denom = len(resolved_durations) + persisted_unmoved
@@ -216,7 +292,13 @@ def evaluate_meta_harness_health(
             top3 = _as_str_list(prev_t.get("top3_roi_axes"))
             prev_vals = _as_num_map(prev_t.get("axis_latest"))
             cur_vals = _as_num_map(cur_t.get("axis_latest"))
-            comparable = [ax for ax in top3 if ax in prev_vals and ax in cur_vals]
+            comparable = [
+                ax
+                for ax in top3
+                if ax in prev_vals
+                and ax in cur_vals
+                and _axis_cohort_advanced(ax, prev_t, cur_t)
+            ]
             if comparable:
                 roi_evals += 1
                 for ax in comparable:
