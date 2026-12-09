@@ -11,6 +11,7 @@ import shutil
 import numpy as np
 
 from stepcovnet import beat_tracking
+from stepcovnet.generator import media
 
 SM_TICKS_PER_MEASURE = 192
 SM_MEASURE_DIVISORS = (4, 8, 12, 16, 24, 32, 48, 64, 192)
@@ -115,6 +116,10 @@ class OutputData:
     artist: str = ""
     genre: str = ""
     jacket_filename: str = ""
+    banner_filename: str = ""
+    background_filename: str = ""
+    cdtitle_filename: str = ""
+    bgchanges: str = ""
     cover_art_bytes: bytes | None = None
     cover_art_ext: str = ""
 
@@ -139,6 +144,11 @@ class OutputData:
         music_filename: str = "",
         meter: int = 10,
         jacket_filename: str | None = None,
+        banner_filename: str | None = None,
+        background_filename: str | None = None,
+        cdtitle_filename: str | None = None,
+        bgchanges: str | None = None,
+        sibling_media: media.SiblingMedia | None = None,
     ) -> str:
         """Generate a StepMania ``.sm`` simfile aligned to tracked downbeats.
 
@@ -212,9 +222,40 @@ class OutputData:
         subtitle_tag = sanitize_sm_tag(self.subtitle)
         artist_tag = sanitize_sm_tag(self.artist)
         genre_tag = sanitize_sm_tag(self.genre)
-        jacket_tag = sanitize_sm_tag(
+        jacket_raw = (
             jacket_filename if jacket_filename is not None else self.jacket_filename
         )
+        if not jacket_raw and sibling_media is not None and sibling_media.jacket:
+            jacket_raw = sibling_media.jacket.name
+        banner_raw = (
+            banner_filename if banner_filename is not None else self.banner_filename
+        )
+        if not banner_raw and sibling_media is not None and sibling_media.banner:
+            banner_raw = sibling_media.banner.name
+        bg_raw = (
+            background_filename
+            if background_filename is not None
+            else self.background_filename
+        )
+        if not bg_raw and sibling_media is not None and sibling_media.background:
+            bg_raw = sibling_media.background.name
+        cdtitle_raw = (
+            cdtitle_filename if cdtitle_filename is not None else self.cdtitle_filename
+        )
+        if not cdtitle_raw and sibling_media is not None and sibling_media.cdtitle:
+            cdtitle_raw = sibling_media.cdtitle.name
+        bgchanges_raw = bgchanges if bgchanges is not None else self.bgchanges
+        if not bgchanges_raw and sibling_media is not None:
+            bgchanges_raw = media.format_bgchanges(
+                sibling_media,
+                target_offset=shared_offset,
+                target_bpm=bpm_segments[0][1],
+            )
+
+        jacket_tag = sanitize_sm_tag(jacket_raw)
+        banner_tag = sanitize_sm_tag(banner_raw)
+        bg_tag = sanitize_sm_tag(bg_raw)
+        cdtitle_tag = sanitize_sm_tag(cdtitle_raw)
         music_tag = sanitize_sm_tag(music_filename)
 
         header_lines = [
@@ -225,8 +266,14 @@ class OutputData:
         if genre_tag:
             header_lines.append(f"#GENRE:{genre_tag};")
         header_lines.append("#CREDIT:StepCOVNet;")
+        if banner_tag:
+            header_lines.append(f"#BANNER:{banner_tag};")
+        if bg_tag:
+            header_lines.append(f"#BACKGROUND:{bg_tag};")
         if jacket_tag:
             header_lines.append(f"#JACKET:{jacket_tag};")
+        if cdtitle_tag:
+            header_lines.append(f"#CDTITLE:{cdtitle_tag};")
         header_lines.extend(
             [
                 f"#MUSIC:{music_tag};",
@@ -239,6 +286,8 @@ class OutputData:
                 "#STOPS:;",
             ]
         )
+        if bgchanges_raw.strip():
+            header_lines.append(f"#BGCHANGES:{bgchanges_raw.strip()};")
         header = "\n".join(header_lines) + "\n"
         note_blocks: list[str] = []
         for difficulty, rows in self.notes.items():
@@ -297,6 +346,7 @@ class StepManiaFolderExport:
     sm_path: pathlib.Path
     audio_path: pathlib.Path
     jacket_path: pathlib.Path | None = None
+    copied_media: tuple[pathlib.Path, ...] = ()
 
 
 def export_stepmania_song_folder(
@@ -307,6 +357,7 @@ def export_stepmania_song_folder(
     song_folder_name: str | None = None,
     meter: int = 10,
     copy_audio: bool = True,
+    copy_media: bool = True,
 ) -> StepManiaFolderExport:
     """Export a ready-to-play StepMania song folder containing ``.sm`` + audio.
 
@@ -351,9 +402,17 @@ def export_stepmania_song_folder(
     if copy_audio and src_audio.resolve() != dest_audio.resolve():
         shutil.copy2(src_audio, dest_audio)
 
+    discovered = media.discover_sibling_media(src_audio) if copy_media else None
+    copied_media = (
+        media.copy_sibling_media(discovered, song_dir) if discovered is not None else ()
+    )
+
     jacket_path: pathlib.Path | None = None
     jacket_name = output_data.jacket_filename
-    if output_data.cover_art_bytes and output_data.cover_art_ext:
+    if discovered is not None and discovered.jacket is not None:
+        jacket_path = song_dir / discovered.jacket.name
+        jacket_name = jacket_path.name
+    elif output_data.cover_art_bytes and output_data.cover_art_ext:
         jacket_path = song_dir / f"jacket{output_data.cover_art_ext}"
         jacket_path.write_bytes(output_data.cover_art_bytes)
         jacket_name = jacket_path.name
@@ -363,6 +422,7 @@ def export_stepmania_song_folder(
         music_filename=dest_audio.name,
         meter=meter,
         jacket_filename=jacket_name,
+        sibling_media=discovered,
     )
     sm_path.write_text(sm_content, encoding="utf-8")
     return StepManiaFolderExport(
@@ -370,6 +430,7 @@ def export_stepmania_song_folder(
         sm_path=sm_path,
         audio_path=dest_audio,
         jacket_path=jacket_path,
+        copied_media=copied_media,
     )
 
 

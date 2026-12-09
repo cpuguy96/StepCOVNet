@@ -7,6 +7,7 @@ import math
 import pathlib
 
 from stepcovnet import beat_tracking, generator, pretrained, runtime, wsl_gpu
+from stepcovnet.generator import media as generator_media
 from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection.evaluation import sampling
 
@@ -692,14 +693,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.output_file:
         out_path = pathlib.Path(args.output_file)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         if out_path.suffix.lower() == ".sm":
+            discovered = generator_media.discover_sibling_media(args.audio_path)
+            generator_media.copy_sibling_media(discovered, out_path.parent)
             content = output_data.generate_sm_output(
                 music_filename=pathlib.Path(args.audio_path).name,
                 meter=args.meter,
+                sibling_media=discovered,
             )
         else:
             content = output_data.generate_txt_output()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
         with out_path.open("w", encoding="utf-8") as f:
             f.write(content)
         print(f"Successfully generated step chart at {args.output_file}")
