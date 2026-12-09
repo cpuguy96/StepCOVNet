@@ -146,14 +146,6 @@ DASHBOARD_JS = """
       dirEl.textContent = m.invert ? "↓ Lower is better" : "↑ Higher is better";
 
       const badge = document.getElementById("scaleBadge");
-      if (chartScaleMode === "honest") {
-        badge.className = "badge b-run";
-        badge.textContent = m.invert ? `True 0–${m.max}s Scale` : "True 0–100% Scale";
-      } else {
-        badge.className = "badge b-stale";
-        badge.textContent = "⚠ Zoomed Y-Axis (Not Zero-Based)";
-      }
-
       const idPts = (state.id_runs || []).map(r => ({ ts: getTs(r), y: r[m.key], r, suite: "ID" }));
       const oodPts = (state.ood_runs || []).map(r => ({ ts: getTs(r), y: r[m.key], r, suite: "OOD" }));
       const allPts = [...idPts, ...oodPts];
@@ -168,11 +160,15 @@ DASHBOARD_JS = """
       if (chartScaleMode === "honest") {
         lo = 0.0;
         hi = Math.max(m.max, Math.max(...allY) * 1.05);
+        badge.className = "badge b-run";
+        badge.textContent = m.invert ? `True 0–${hi.toFixed(1)}s Scale` : "True 0–100% Scale";
       } else {
         const minY = Math.min(...allY), maxY = Math.max(...allY);
         const padY = Math.max((maxY - minY) * 0.16, 0.002);
         lo = Math.max(0.0, minY - padY);
         hi = m.invert ? maxY + padY : Math.min(1.0, maxY + padY);
+        badge.className = "badge b-stale";
+        badge.textContent = "⚠ Zoomed Y-Axis (Not Zero-Based)";
       }
 
       const W = 1140, H = 285, ml = 62, mr = 64, mt = 24, mb = 40;
@@ -364,7 +360,10 @@ DASHBOARD_JS = """
       ).join("");
 
       let rows = [];
-      if (activeTable !== "id") rows.push(...(state.ood_runs || []).map(r => ({ ...r, suite: "OOD" })));
+      if (activeTable !== "id") {
+        rows.push(...(state.ood_runs || []).map(r => ({ ...r, suite: "OOD" })));
+        rows.push(...(state.extra_ood_runs || []).map(r => ({ ...r, suite: "OOD-2" })));
+      }
       if (activeTable !== "ood") rows.push(...(state.id_runs || []).map(r => ({ ...r, suite: "ID" })));
       rows.sort((a, b) => getTs(b) - getTs(a));
 

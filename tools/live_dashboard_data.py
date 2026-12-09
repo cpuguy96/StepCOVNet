@@ -170,6 +170,7 @@ def extract_run_record(eval_path: pathlib.Path) -> dict[str, Any] | None:
     n_songs = int(e2e.get("n_songs", raw.get("n_songs", 0)) or 0)
     n_charts = int(e2e.get("n_charts", raw.get("n_charts", 0)) or 0)
     is_ood = name.startswith("ood_")
+    is_extra_ood = is_ood and not name.startswith("ood_fraxtil_cute_")
     if not is_ood and n_songs < 35:
         return None
     if is_ood and n_songs < 10:
@@ -183,6 +184,7 @@ def extract_run_record(eval_path: pathlib.Path) -> dict[str, Any] | None:
         "title": human_wave_title(name),
         "label": short_wave_label(name),
         "is_ood": is_ood,
+        "is_extra_ood": is_extra_ood,
         "started_utc": started,
         "mtime": mtime,
         "n_songs": n_songs,
@@ -209,18 +211,21 @@ def extract_run_record(eval_path: pathlib.Path) -> dict[str, Any] | None:
 
 def load_e2e_runs(
     repo_root: pathlib.Path,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Scan ``experiments/e2e/*/eval_e2e.json`` and return ``(id_runs, ood_runs)``."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Scan ``experiments/e2e/*/eval_e2e.json`` -> ``(id_runs, ood_runs, extra_ood_runs)``."""
     e2e_root = repo_root / "experiments" / "e2e"
     id_runs: list[dict[str, Any]] = []
     ood_runs: list[dict[str, Any]] = []
+    extra_ood_runs: list[dict[str, Any]] = []
     if not e2e_root.is_dir():
-        return id_runs, ood_runs
+        return id_runs, ood_runs, extra_ood_runs
     for eval_path in e2e_root.glob("*/eval_e2e.json"):
         rec = extract_run_record(eval_path)
         if rec is None:
             continue
-        if rec["is_ood"]:
+        if rec["is_extra_ood"]:
+            extra_ood_runs.append(rec)
+        elif rec["is_ood"]:
             ood_runs.append(rec)
         else:
             id_runs.append(rec)
@@ -230,7 +235,8 @@ def load_e2e_runs(
 
     id_runs.sort(key=_sort_key)
     ood_runs.sort(key=_sort_key)
-    return id_runs, ood_runs
+    extra_ood_runs.sort(key=_sort_key)
+    return id_runs, ood_runs, extra_ood_runs
 
 
 def load_burn(repo_root: pathlib.Path) -> dict[str, Any]:
@@ -392,7 +398,7 @@ def build_state_payload(
     lanes_updated_utc: str = "",
 ) -> dict[str, Any]:
     """Assemble live JSON payload from disk artifacts and Colab probe snapshot."""
-    id_runs, ood_runs = load_e2e_runs(repo_root)
+    id_runs, ood_runs, extra_ood_runs = load_e2e_runs(repo_root)
     id_base = next(
         (r for r in id_runs if r["name"] == ID_BASELINE_NAME),
         id_runs[0] if id_runs else None,
@@ -489,6 +495,7 @@ def build_state_payload(
         "ood_latest": ood_latest,
         "id_runs": id_runs,
         "ood_runs": ood_runs,
+        "extra_ood_runs": extra_ood_runs,
         "milestones": milestones,
         "burn": burn,
         "meta": {

@@ -90,9 +90,19 @@ LOG: /content/runs/k4_ddcl_mert_3072u_expbias_evalss_kdv12_s777_l4/train.log (ag
             assert rec is not None
             self.assertEqual(rec["title"], "W4 · Session Baseline")
 
+            extra_ood_dir = e2e_dir / "ood_sweet_arrows_v3_wave24_closeout_champion"
+            extra_ood_dir.mkdir(parents=True)
+            (extra_ood_dir / "eval_e2e.json").write_text(
+                json.dumps(ood_payload), encoding="utf-8"
+            )
+
             state = build_state_payload(root, deadline_iso="2026-12-08T21:28:00-06:00")
             self.assertEqual(len(state["id_runs"]), 1)
             self.assertEqual(len(state["ood_runs"]), 1)
+            self.assertEqual(len(state["extra_ood_runs"]), 1)
+            self.assertEqual(
+                state["ood_latest"]["name"], "ood_fraxtil_cute_v4_baseline"
+            )
             self.assertEqual(len(state["milestones"]), 2)
             self.assertIn("Beat-HMM", human_wave_title("wave23b_pivot4b_beathmm_t050"))
             self.assertIn("DDCL 3072u", human_lane_title("k4_ddcl_mert_3072u_kdv12"))
