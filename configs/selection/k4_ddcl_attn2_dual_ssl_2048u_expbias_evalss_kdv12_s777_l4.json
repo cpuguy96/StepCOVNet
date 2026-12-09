@@ -13,7 +13,7 @@
     "mert_file_suffix": ".mert_l2_6_10_16.npy",
     "secondary_mert_file_suffix": ".muq.npy",
     "audio_radius": 7,
-    "context_len": 512,
+    "context_len": 384,
     "mirror_augment": true,
     "mirror_modes": [
       0
@@ -55,7 +55,7 @@
     "use_foot_stance_input": true,
     "use_sustain_to_next_input": true,
     "use_future_rhythm_lookahead": true,
-    "ddcl_audio_steps": 16,
+    "ddcl_audio_steps": 12,
     "ddcl_steps_per_chart": 2,
     "ddcl_target_steps": 8,
     "max_train_songs": -1,
