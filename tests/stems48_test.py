@@ -77,3 +77,26 @@ def test_compute_beat_synced_stems48_features_layout(
     assert float(np.max(aligned[:, :, 18:24])) > 0.0
     # Stem ratio ch5 for drums (~2/3) > vocals (~1/3)
     assert float(np.mean(aligned[:, :, 5])) > float(np.mean(aligned[:, :, 23]))
+
+
+def test_stems48_lazy_torchaudio_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(stems48, "_HDEMUCS_CACHE", {})
+    monkeypatch.setattr(stems48, "_optional_torchaudio", lambda: None)
+    with pytest.raises(ImportError, match="torchaudio"):
+        stems48._load_hdemucs(torch.device("cpu"))
+
+    monkeypatch.setattr(stems48, "_load_hdemucs", lambda dev: _DummySeparator().to(dev))
+    sr = 22050
+    t = np.arange(sr * 2, dtype=np.float32) / float(sr)
+    y = 0.25 * np.sin(2.0 * np.pi * 440.0 * t)
+    y[int(0.5 * sr)] += 0.8
+    beat_times = np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float64)
+    aligned = stems48.compute_beat_synced_stems48_features(
+        "unused.wav", beat_times, y=y, y_sr=sr, device="cpu"
+    )
+    assert aligned.shape == (3, 48, 24)
+    assert aligned.dtype == np.float16
+    assert np.all(np.isfinite(aligned))
+    assert float(np.max(aligned[:, :, 0:6])) > 0.0

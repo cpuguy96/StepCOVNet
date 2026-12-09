@@ -9,12 +9,12 @@ tensors from ``torchaudio.pipelines.HDEMUCS_HIGH_MUSDB_PLUS`` separated stems
 from __future__ import annotations
 
 import os
+from typing import Any
 
 import librosa
 import numpy as np
 import soundfile as sf
 import torch
-import torchaudio
 from torch.nn import functional as nn_func
 
 from stepcovnet.ddcl import spectral48
@@ -40,12 +40,43 @@ _IMPULSE_CHANNEL_INDICES = tuple(
 _HDEMUCS_CACHE: dict[str, torch.nn.Module] = {}
 
 
+def _optional_torchaudio() -> Any | None:
+    """Import optional ``torchaudio`` lazily so CI environments without it stay green."""
+    try:
+        import torchaudio  # noqa: PLC0415  # pyright: ignore[reportMissingImports]
+    except ImportError:
+        return None
+    return torchaudio
+
+
+def _resample_tensor(wav_t: torch.Tensor, orig_sr: int, target_sr: int) -> torch.Tensor:
+    """Resample ``(..., N)`` waveform tensor via torchaudio or librosa fallback."""
+    src_sr = int(orig_sr)
+    dst_sr = int(target_sr)
+    if src_sr == dst_sr or int(wav_t.shape[-1]) == 0:
+        return wav_t
+    ta = _optional_torchaudio()
+    if ta is not None:
+        return ta.functional.resample(wav_t, src_sr, dst_sr)
+    arr = wav_t.detach().cpu().numpy().astype(np.float32, copy=False)
+    res = librosa.resample(arr, orig_sr=src_sr, target_sr=dst_sr, axis=-1)
+    return torch.from_numpy(np.ascontiguousarray(res, dtype=np.float32)).to(
+        device=wav_t.device, dtype=wav_t.dtype
+    )
+
+
 def _load_hdemucs(device: torch.device) -> torch.nn.Module:
     """Return cached ``HDEMUCS_HIGH_MUSDB_PLUS`` model on ``device``."""
     key = str(device)
     model = _HDEMUCS_CACHE.get(key)
     if model is None:
-        bundle = torchaudio.pipelines.HDEMUCS_HIGH_MUSDB_PLUS
+        ta = _optional_torchaudio()
+        if ta is None:
+            raise ImportError(
+                "torchaudio is required for HDemucs 4-stem separation; "
+                "install torchaudio to extract or infer stems48 features."
+            )
+        bundle = ta.pipelines.HDEMUCS_HIGH_MUSDB_PLUS
         model = bundle.get_model().to(device=device).eval()
         for param in model.parameters():
             param.requires_grad_(False)
@@ -72,7 +103,7 @@ def _load_stereo_44k(audio_path: str | os.PathLike[str]) -> np.ndarray:
         stereo = stereo[:2]
     if src_sr != STEMS48_SEP_SR and stereo.shape[1] > 0:
         wav_t = torch.from_numpy(np.ascontiguousarray(stereo))
-        wav_t = torchaudio.functional.resample(wav_t, src_sr, STEMS48_SEP_SR)
+        wav_t = _resample_tensor(wav_t, src_sr, STEMS48_SEP_SR)
         stereo = wav_t.numpy()
     return np.ascontiguousarray(stereo, dtype=np.float32)
 
@@ -93,7 +124,7 @@ def _to_stereo_44k(y: np.ndarray, sr: int) -> np.ndarray:
         raise ValueError(f"Expected 1D or 2D waveform, got shape {arr.shape}")
     if int(sr) != STEMS48_SEP_SR and arr.shape[1] > 0:
         wav_t = torch.from_numpy(np.ascontiguousarray(arr))
-        wav_t = torchaudio.functional.resample(wav_t, int(sr), STEMS48_SEP_SR)
+        wav_t = _resample_tensor(wav_t, int(sr), STEMS48_SEP_SR)
         arr = wav_t.numpy()
     return np.ascontiguousarray(arr, dtype=np.float32)
 
@@ -321,8 +352,8 @@ def extract_stems48_frame_features(
     wav_44k_t = torch.from_numpy(stereo_44k).to(device=target_dev, dtype=torch.float32)
     stems_44k = separate_four_stems(wav_44k_t, target_dev, batch_size=int(batch_chunks))
     if actual_sr != STEMS48_SEP_SR:
-        stems_sr = torchaudio.functional.resample(stems_44k, STEMS48_SEP_SR, actual_sr)
-        mix_sr = torchaudio.functional.resample(
+        stems_sr = _resample_tensor(stems_44k, STEMS48_SEP_SR, actual_sr)
+        mix_sr = _resample_tensor(
             wav_44k_t.mean(dim=0, keepdim=True), STEMS48_SEP_SR, actual_sr
         ).squeeze(0)
     else:
