@@ -8,10 +8,10 @@ trigger: glob
 
 When you add or modify code under `src/`, `tools/`, `scripts/`, or `tests/`:
 
-1. **Update tests** in `tests/` (one test file per module: `stepcovnet/foo.py` -> `tests/foo_test.py`; `tools/bar.py` -> `tests/tools/bar_test.py`). When splitting a monolith into a package (`stepcovnet/<pkg>/<subpkg>/<mod>.py`), immediately mirror its layout (`tests/<pkg>/<subpkg>/<mod>_test.py`) in the same change with direct per-submodule tests for newly isolated branches — never lump submodules into 1–2 flat files or defer per-submodule tests to later.
+1. **Update tests** in `tests/` (one test file per module: `stepcovnet/foo.py` -> `tests/foo_test.py`; `tools/bar.py` -> `tests/tools/bar_test.py`). Whenever you split a file — into a subpackage (`stepcovnet/<pkg>/<subpkg>/<mod>.py`) **or** sibling modules (`stepcovnet/<pkg>/<mod>_core.py`, `<mod>_helpers.py`, facade `<mod>.py`) — immediately mirror `tests/<pkg>/.../<mod>_test.py` for **every** new module in the same change with direct public-API unit tests for promoted functions and newly isolated branches. Never leave sibling-module tests lumped inside the facade's `*_test.py` (`__all__`/re-export loops are insufficient) or defer per-module tests.
 2. **Delta coverage** — aim for **100%** of changed/new code via **public API** tests; high 90s only as last resort. Do not test private helpers solely for coverage.
 3. **Lint & type checks:** Run Ruff, pydoclint, and pyright per [python-style.md](python-style.md) (`pyproject.toml` — import order, Google docstrings, pathlib, types).
-4. **Verify** from repo root using the project venv (see [python-env.md](python-env.md)) with fast targeted runs (`--no-cov -q`) during iteration, reserving full `pre_submit.py --skip-install --skip-nbmake --no-cov` (or `--cov`) for final parity checks. Keep single-file runs serial to avoid worker startup overhead, and ALWAYS run directory or multi-file targeted runs in parallel (`-n auto --dist=worksteal`, or via `pre_submit.py --tests`, which auto-enables RAM-capped `xdist` for directories/multi-file targets):
+4. **Verify** from repo root via the project venv ([python-env.md](python-env.md)): fast targeted runs (`--no-cov -q`) while iterating; full `pre_submit.py --skip-install --skip-nbmake --no-cov` (or `--cov`) for final parity. Keep single-file runs serial (no worker startup overhead); ALWAYS run directory/multi-file targets in parallel (`-n auto --dist=worksteal`, or `pre_submit.py --tests`, which auto-enables RAM-capped `xdist`):
 
 ```text
 python pre_submit.py --tests tests/<module>_test.py --no-cov
@@ -39,9 +39,9 @@ Examples: `tools/audit_agent_brain.py` -> `tests/tools/audit_agent_brain_test.py
 - **`patch.object` / `@patch`:** pass `autospec=True` for callables; patch where imported, not dotted strings. Skip `autospec` only for plain-value attrs (`sys.argv`, env, `Path` flags) or `create=True` on missing attrs (`sys.frozen`). `patch.dict`: no autospec.
 - **Opaque handles** (torch models, Tk events): `create_autospec` when typed, else `mock.Mock(spec=[...])` or `SimpleNamespace`.
 
-**Schedules and knobs:** test that the knob **changes behavior**, not just that its schedule computes the right number. A ramp helper covered only by arithmetic assertions can be green while the value it produces is ignored at run time.
+**Schedules and knobs:** test that the knob **changes behavior**, not just its arithmetic — a ramp test can pass while its value is ignored at runtime.
 
-**Values mutated mid-training:** when schedules or callbacks mutate training state (e.g., scheduled sampling `p`, loss weights, EMA shadow parameters), assert that the compiled or eager training step actually observes the updated value by running one step first, changing the state, and verifying the next step's output changes.
+**Values mutated mid-training:** when schedules/callbacks mutate state (scheduled sampling `p`, loss weights, EMA), run one step first, change state, and assert the next step's output changes.
 
 **Temp files:** `tempfile.TemporaryDirectory()` or `NamedTemporaryFile` inside `with` (`delete=True`); never `delete=False` + manual unlink.
 
@@ -51,4 +51,4 @@ Examples: `tools/audit_agent_brain.py` -> `tests/tools/audit_agent_brain_test.py
 
 **Test module docstrings:** omit unless documenting non-obvious setup (enforced mechanically by `tests/import_hygiene_test.py`).
 
-**Test speed & CPU CI budget:** keep each test under a few seconds on CPU; use tiny toy dims (e.g. `d_model <= 32`, `seq_len <= 32`, `chunk_size <= 64`) and parametrize slow multi-case loops instead of serial `subTest` loops so `pytest-xdist` can distribute them; never loop `torch.compile` across multiple architectures in one test.
+**Test speed & CPU CI budget:** keep each test under a few seconds on CPU (if `--no-cov` runtime jumps >60s, audit slowest tests first); use tiny toy dims (e.g. `d_model <= 32`, `seq_len <= 32`, `chunk_size <= 64`) and parametrize slow multi-case loops instead of serial `subTest` loops so `pytest-xdist` can distribute them; never loop `torch.compile` across multiple architectures in one test.

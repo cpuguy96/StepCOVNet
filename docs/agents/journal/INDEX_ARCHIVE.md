@@ -1,11 +1,17 @@
 # Agent self-journal archive
 
-Historical index of **127** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **133** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261207-01](2026-12-07/JRN-20261207-01.md) | 2026-12-07 00:40:30 | convention | Switch perf-watch to 15-min cron and mandate immediate coordinator action |
+| [JRN-20261206-23](2026-12-06/JRN-20261206-23.md) | 2026-12-06 23:11:30 | mistake | Enforce atomic same-turn replacement for standing Turn-1 swarm roles |
+| [JRN-20261206-22](2026-12-06/JRN-20261206-22.md) | 2026-12-06 22:57:56 | mistake | Enforce immediate monitor [stall] triage and live mid-swarm hotfix propagation |
+| [JRN-20261206-21](2026-12-06/JRN-20261206-21.md) | 2026-12-06 22:48:50 | mistake | Execute clear low-risk RSI fixes without asking and split GPU vs CPU locks |
+| [JRN-20261206-20](2026-12-06/JRN-20261206-20.md) | 2026-12-06 22:40:40 | convention | Run perf-watch on hybrid 30-min silent-on-PASS cron plus Ep-3 event pings |
+| [JRN-20261206-19](2026-12-06/JRN-20261206-19.md) | 2026-12-06 22:15:38 | convention | Enforce TPU `V5E1`-only policy and mechanically disable `V6E1` |
 | [JRN-20261206-18](2026-12-06/JRN-20261206-18.md) | 2026-12-06 22:15:38 | mistake | Mandate pre-GREEN cold-start contradiction and adjacent-role audit in `agent-maintenance` |
 | [JRN-20261206-17](2026-12-06/JRN-20261206-17.md) | 2026-12-06 22:05:27 | mistake | Codify Turn-1 vs. On-Demand swarm startup schedule including immediate perf agents |
 | [JRN-20261206-16](2026-12-06/JRN-20261206-16.md) | 2026-12-06 21:47:24 | convention | Enforce proactive `perf-watch` and `coder-perf` performance agents in swarm setup and tiering |
