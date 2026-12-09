@@ -7,14 +7,21 @@ import unittest
 import numpy as np
 import soundfile as sf
 
-from stepcovnet.beat_tracking import beat_grid, lattice, onset_envelope
+from stepcovnet.beat_tracking import (
+    beat_grid,
+    lattice,
+    lattice_core,
+    lattice_halftime,
+    onset_envelope,
+)
 
 
 class LatticeTest(unittest.TestCase):
     def test_public_only_all_exports(self) -> None:
-        self.assertTrue(all(not s.startswith("_") for s in lattice.__all__))
-        for sym in lattice.__all__:
-            self.assertTrue(hasattr(lattice, sym), sym)
+        for mod in (lattice, lattice_core, lattice_halftime):
+            self.assertTrue(all(not s.startswith("_") for s in mod.__all__))
+            for sym in mod.__all__:
+                self.assertTrue(hasattr(mod, sym), sym)
 
     def test_ibi_folding_comb_and_snap(self) -> None:
         self.assertAlmostEqual(
@@ -509,6 +516,162 @@ class LatticeTest(unittest.TestCase):
         boundary = 0.5 * (float(sec1_bt[-1]) + float(sec2_bt[0]))
         out_sec2 = out.beat_times[out.beat_times >= boundary]
         self.assertEqual(out_sec2.size, 2 * sec2_bt.size - 1)
+
+    def test_refine_recovers_shattered_multioctave_grid_and_tail(self) -> None:
+        rng = np.random.default_rng(11)
+        dur = 120.0
+        dt = 0.005
+        env_times = np.arange(0.0, dur, dt, dtype=np.float64)
+        ibi_250 = 60.0 / 250.0
+        ibi_16th = ibi_250 / 4.0
+        dist_b = np.abs(((env_times - 0.005 + 0.5 * ibi_250) % ibi_250) - 0.5 * ibi_250)
+        dist_16 = np.abs(
+            ((env_times - 0.005 + 0.5 * ibi_16th) % ibi_16th) - 0.5 * ibi_16th
+        )
+        env = (
+            0.25
+            + 1.6 * np.exp(-((dist_b / 0.006) ** 2))
+            + 0.4 * np.exp(-((dist_16 / 0.005) ** 2))
+        )
+
+        # Construct shattered 3-octave BeatGrid (120/240/480ms + break-gaps) ending at 110s.
+        bt_list = [0.05]
+        cur = 0.05
+        pattern = [0.120, 0.240, 0.480, 0.240, 0.120, 0.480]
+        idx = 0
+        while cur < 110.0:
+            step = 1.2 if idx % 29 == 14 else pattern[idx % len(pattern)]
+            cur += step + float(rng.uniform(-0.004, 0.004))
+            if cur <= 110.0:
+                bt_list.append(cur)
+            idx += 1
+        bt = np.asarray(bt_list, dtype=np.float64)
+        shattered = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=127.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+
+        refined = lattice.refine_constant_bpm_from_onset_envelope(
+            shattered, env, env_times
+        )
+        self.assertAlmostEqual(float(refined.bpm), 250.0, delta=0.1)
+        self.assertGreater(float(refined.beat_times[-1]), 119.0)
+
+    def test_refine_preserves_multitempo_grid_with_unaligned_quarters(self) -> None:
+        dur = 80.0
+        dt = 0.005
+        env_times = np.arange(0.0, dur, dt, dtype=np.float64)
+        ibi1 = 60.0 / 108.0
+        ibi2 = 60.0 / 170.4
+        bt1 = np.arange(0.1, 40.0, ibi1, dtype=np.float64)
+        bt2 = np.arange(float(bt1[-1]) + ibi2, 78.0, ibi2, dtype=np.float64)
+        bt = np.concatenate([bt1, bt2])
+        env = np.full_like(env_times, 0.1)
+        for t in bt:
+            env += 2.0 * np.exp(-0.5 * ((env_times - t) / 0.005) ** 2)
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=170.4,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        out = lattice.refine_constant_bpm_from_onset_envelope(grid, env, env_times)
+        self.assertIs(out, grid)
+
+    def test_should_double_halftime_high_symmetry_companion(self) -> None:
+        sr = 22050
+        ibi_98_5 = 60.0 / 98.5
+        ibi_197 = 60.0 / 197.0
+        dur = 36.0
+        n_samp = int(round(dur * sr))
+        bt = 0.1 + np.arange(int((dur - 0.5) / ibi_98_5), dtype=np.float64) * ibi_98_5
+        grid = beat_grid.BeatGrid(
+            beat_times=bt,
+            downbeat_times=bt[::4],
+            bpm=98.5,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        tk = np.arange(800, dtype=np.float32) / float(sr)
+        th = np.arange(400, dtype=np.float32) / float(sr)
+
+        # Lead-heavy 197 BPM track: beat-0 has extra high-band lead so h_bh/h_max sits
+        # near 0.70 (below 0.78), while full_ratio >= 0.65 and 2-beat symmetry >= 0.90.
+        y_sym = np.zeros(n_samp, dtype=np.float32)
+        for t in bt:
+            i0 = int(round(t * sr))
+            if i0 + 800 < n_samp:
+                y_sym[i0 : i0 + 800] += (
+                    0.9 * np.sin(2.0 * np.pi * 80.0 * tk) * np.exp(-tk / 0.02)
+                )
+            if i0 + 400 < n_samp:
+                y_sym[i0 : i0 + 400] += (
+                    0.65 * np.sin(2.0 * np.pi * 4500.0 * th) * np.exp(-th / 0.006)
+                )
+        for t in bt[:-1]:
+            ih = int(round((t + ibi_197) * sr))
+            if ih + 800 < n_samp:
+                y_sym[ih : ih + 800] += (
+                    0.45 * np.sin(2.0 * np.pi * 80.0 * tk) * np.exp(-tk / 0.02)
+                )
+            if ih + 400 < n_samp:
+                y_sym[ih : ih + 400] += (
+                    0.26 * np.sin(2.0 * np.pi * 4500.0 * th) * np.exp(-th / 0.006)
+                )
+        env_s, t_s = onset_envelope.compute_attack_onset_envelope(y_sym, sr)
+        ehi_s, thi_s = onset_envelope.compute_highband_onset_envelope(y_sym, sr)
+        acc_s, _ = lattice.onset_comb_profile(env_s, t_s, float(t_s[1] - t_s[0]), 98.5)
+        b0 = int(np.argmax(acc_s))
+        acc_hi, _ = lattice.onset_comb_profile(
+            ehi_s, thi_s, float(thi_s[1] - thi_s[0]), 98.5
+        )
+        bh_hi = (int(round(b0 * acc_hi.size / acc_s.size)) + acc_hi.size // 2) % (
+            acc_hi.size
+        )
+        h_bh = max(float(acc_hi[(bh_hi + d) % acc_hi.size]) for d in (-2, -1, 0, 1, 2))
+        h_ratio = h_bh / float(np.max(acc_hi))
+        self.assertGreaterEqual(h_ratio, 0.64)
+        self.assertLess(h_ratio, 0.78)
+        doubled = lattice.maybe_double_halftime_from_onset_envelope(
+            grid, env_s, t_s, y=y_sym, sr=sr
+        )
+        self.assertAlmostEqual(float(doubled.bpm), 197.0, delta=0.5)
+
+        # Genuine 100 BPM 4/4 kick/snare with h_bh/h_max ~ 0.72 and broken 2-beat
+        # bar symmetry (sym < 0.90) must NOT double.
+        ibi_100 = 60.0 / 100.0
+        ibi_200 = 60.0 / 200.0
+        bt100 = 0.1 + np.arange(int((dur - 0.5) / ibi_100), dtype=np.float64) * ibi_100
+        grid100 = beat_grid.BeatGrid(
+            beat_times=bt100,
+            downbeat_times=bt100[::4],
+            bpm=100.0,
+            tracker=beat_grid.TRACKER_BEAT_THIS,
+        )
+        y_asym = np.zeros(n_samp, dtype=np.float32)
+        for idx, t in enumerate(bt100):
+            i0 = int(round(t * sr))
+            if i0 + 800 < n_samp:
+                y_asym[i0 : i0 + 800] += (
+                    0.9 * np.sin(2.0 * np.pi * 80.0 * tk) * np.exp(-tk / 0.02)
+                )
+            amp_hi = 0.25 if idx % 2 == 0 else 0.75
+            if i0 + 400 < n_samp:
+                y_asym[i0 : i0 + 400] += (
+                    amp_hi * np.sin(2.0 * np.pi * 4500.0 * th) * np.exp(-th / 0.006)
+                )
+        for t in bt100[:-1]:
+            ih = int(round((t + ibi_200) * sr))
+            if ih + 400 < n_samp:
+                y_asym[ih : ih + 400] += (
+                    0.30 * np.sin(2.0 * np.pi * 5500.0 * th) * np.exp(-th / 0.005)
+                )
+        env_a, t_a = onset_envelope.compute_attack_onset_envelope(y_asym, sr)
+        unchanged = lattice.maybe_double_halftime_from_onset_envelope(
+            grid100, env_a, t_a, y=y_asym, sr=sr
+        )
+        self.assertIs(unchanged, grid100)
 
 
 if __name__ == "__main__":
