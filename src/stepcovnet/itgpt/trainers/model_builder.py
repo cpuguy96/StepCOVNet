@@ -185,6 +185,10 @@ def build_model(
         "beat_cardinality_head": bool(m_cfg.beat_cardinality_head),
         "beat_transition_head": bool(m_cfg.beat_transition_head),
     }
+    if int(m_cfg.transient_dim) != 32:
+        arch_common_kwargs["transient_dim"] = int(m_cfg.transient_dim)
+    if bool(m_cfg.use_hold_duration_head):
+        arch_common_kwargs["use_hold_duration_head"] = True
     arch = str(m_cfg.model_arch)
     if (
         float(m_cfg.self_cond_prob) > 0.0 or float(m_cfg.self_cond_mask_top_ratio) > 0.0

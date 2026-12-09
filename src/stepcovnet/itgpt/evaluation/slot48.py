@@ -10,10 +10,31 @@ import numpy as np
 import torch
 from torch import nn
 
-from stepcovnet import slot48_eval
+from stepcovnet import hold_duration, slot48_eval
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import constants
 from stepcovnet.itgpt.evaluation import predict, types
+
+
+def _binary_auroc(scores: np.ndarray, labels: np.ndarray) -> float:
+    """Compute tie-aware Mann-Whitney U AUROC (``NaN`` if single-class)."""
+    y = np.asarray(labels, dtype=np.bool_).reshape(-1)
+    s = np.asarray(scores, dtype=np.float64).reshape(-1)
+    n_pos = int(np.count_nonzero(y))
+    n_neg = int(y.size - n_pos)
+    if n_pos == 0 or n_neg == 0:
+        return float("nan")
+    order = np.argsort(s, kind="mergesort")
+    s_sorted = s[order]
+    ranks = np.empty(s.size, dtype=np.float64)
+    diff_idx = np.flatnonzero(np.diff(s_sorted) != 0) + 1
+    starts = np.concatenate(([0], diff_idx))
+    ends = np.concatenate((diff_idx, [s.size]))
+    for lo, hi in zip(starts, ends, strict=True):
+        ranks[lo:hi] = 0.5 * float(lo + hi + 1)
+    rank_sum_pos = float(np.sum(ranks[y[order]]))
+    u_pos = rank_sum_pos - 0.5 * float(n_pos * (n_pos + 1))
+    return float(u_pos / float(n_pos * n_neg))
 
 
 def score_hold_event_predictions(
@@ -22,10 +43,15 @@ def score_hold_event_predictions(
     charts: typing.Sequence[ddcl_datasets.DdclChart],
     *,
     threshold: float = constants.THRESHOLD_05,
+    hold_dur_preds: typing.Sequence[np.ndarray] | None = None,
 ) -> dict[str, float]:
-    """Compute pooled ``hold_start`` / ``hold_end`` precision/recall/F1 metrics."""
+    """Compute pooled ``hold_start`` / ``hold_end`` F1, AUROC, and hold-dur metrics."""
     hs_tgts: list[np.ndarray] = []
     he_tgts: list[np.ndarray] = []
+    active_tgts: list[np.ndarray] = []
+    jump_tgts: list[np.ndarray] = []
+    slot_tgts: list[np.ndarray] = []
+    hdur_tgts: list[np.ndarray] = []
     for pred, chart in zip(hs_preds, charts, strict=True):
         n_beats = int(pred.shape[0])
         hs_tgts.append(
@@ -38,10 +64,33 @@ def score_hold_event_predictions(
             if chart.hold_end_slots is not None
             else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
         )
+        active_slots = getattr(chart, "active_hold_slots", None)
+        active_tgts.append(
+            active_slots[:n_beats]
+            if active_slots is not None
+            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+        )
+        jump_slots = getattr(chart, "jump_slots", None)
+        jump_tgts.append(
+            jump_slots[:n_beats]
+            if jump_slots is not None
+            else np.zeros((n_beats, constants.N_SLOTS), dtype=np.float32)
+        )
+        slot_tgts.append(chart.slots[:n_beats])
+        if hold_dur_preds is not None:
+            hd = getattr(chart, "hold_dur_slots", None)
+            hdur_tgts.append(
+                hd[:n_beats]
+                if hd is not None
+                else np.full((n_beats, constants.N_SLOTS), -100, dtype=np.int64)
+            )
     hs_arr = np.concatenate(hs_preds, axis=0)
     hs_tgt_arr = np.concatenate(hs_tgts, axis=0)
     he_arr = np.concatenate(he_preds, axis=0)
     he_tgt_arr = np.concatenate(he_tgts, axis=0)
+    active_arr = np.concatenate(active_tgts, axis=0)
+    jump_arr = np.concatenate(jump_tgts, axis=0)
+    slot_arr = np.concatenate(slot_tgts, axis=0)
     hs_counts = types.counts_at_threshold(hs_arr, hs_tgt_arr, threshold)
     he_counts = types.counts_at_threshold(he_arr, he_tgt_arr, threshold)
 
@@ -62,7 +111,15 @@ def score_hold_event_predictions(
     hs_ref = hs_counts.true_positives + hs_counts.false_negatives
     he_pred = he_counts.true_positives + he_counts.false_positives
     he_ref = he_counts.true_positives + he_counts.false_negatives
-    return {
+
+    hs_pos_mask = hs_tgt_arr > 0.5
+    he_pos_mask = he_tgt_arr > 0.5
+    jump_mask = jump_arr > 0.5
+    tap_mask = (slot_arr > 0.5) & (~hs_pos_mask) & (~jump_mask)
+    active_or_end_mask = (active_arr > 0.5) | he_pos_mask
+    jh_mask = hs_pos_mask | jump_mask
+
+    metrics: dict[str, float] = {
         "hold_start_f1": hs_counts.f_score,
         "hold_start_f1_max": hs_f1_max,
         "hold_start_best_threshold": hs_best_th,
@@ -75,6 +132,7 @@ def score_hold_event_predictions(
         "hold_start_tp": float(hs_counts.true_positives),
         "hold_start_fp": float(hs_counts.false_positives),
         "hold_start_fn": float(hs_counts.false_negatives),
+        "hold_start_auroc": _binary_auroc(hs_arr, hs_pos_mask),
         "hold_end_f1": he_counts.f_score,
         "hold_end_f1_max": he_f1_max,
         "hold_end_best_threshold": he_best_th,
@@ -87,7 +145,44 @@ def score_hold_event_predictions(
         "hold_end_tp": float(he_counts.true_positives),
         "hold_end_fp": float(he_counts.false_positives),
         "hold_end_fn": float(he_counts.false_negatives),
+        "hold_end_auroc": _binary_auroc(he_arr, he_pos_mask),
+        "hold_end_active_auroc": _binary_auroc(
+            he_arr[active_or_end_mask], he_pos_mask[active_or_end_mask]
+        )
+        if np.any(active_or_end_mask)
+        else float("nan"),
+        "jump_vs_hold_start_auroc": _binary_auroc(hs_arr[jh_mask], hs_pos_mask[jh_mask])
+        if np.any(jh_mask)
+        else float("nan"),
+        "hold_prob_mean_on_hs": (
+            float(np.mean(hs_arr[hs_pos_mask])) if np.any(hs_pos_mask) else float("nan")
+        ),
+        "hold_prob_mean_on_jump": (
+            float(np.mean(hs_arr[jump_mask])) if np.any(jump_mask) else float("nan")
+        ),
+        "hold_prob_mean_on_tap": (
+            float(np.mean(hs_arr[tap_mask])) if np.any(tap_mask) else float("nan")
+        ),
     }
+    if hold_dur_preds is not None and hdur_tgts:
+        hd_logits = np.concatenate(hold_dur_preds, axis=0).astype(np.float64)
+        hd_tgt = np.concatenate(hdur_tgts, axis=0).astype(np.int64)
+        valid_hd = hd_tgt >= 0
+        if np.any(valid_hd):
+            v_logits = hd_logits[valid_hd]
+            v_tgt = hd_tgt[valid_hd]
+            pred_cls = np.argmax(v_logits, axis=-1)
+            metrics["hold_dur_top1_acc"] = float(np.mean(pred_cls == v_tgt))
+            shifted = v_logits - np.max(v_logits, axis=-1, keepdims=True)
+            exp_l = np.exp(shifted)
+            probs = exp_l / np.sum(exp_l, axis=-1, keepdims=True)
+            centers = np.asarray(hold_duration.HOLD_DUR_CENTERS_BEATS, dtype=np.float64)
+            pred_beats = probs @ centers
+            tgt_beats = centers[v_tgt]
+            metrics["hold_dur_mae_beats"] = float(
+                np.mean(np.abs(pred_beats - tgt_beats))
+            )
+    return metrics
 
 
 def evaluate_slot48(
@@ -195,6 +290,15 @@ def evaluate_slot48_and_holds(
         ValueError: If ``charts`` is empty.
     """
     types.validate_eval_charts(charts)
+    unwrapped = getattr(model, "_orig_mod", model)
+    pred_aux: dict[str, list[np.ndarray]] | None = (
+        {}
+        if (
+            getattr(unwrapped, "use_hold_duration_head", False)
+            or getattr(unwrapped, "hold_dur_head", None) is not None
+        )
+        else None
+    )
     pred_parts, hs_preds, he_preds = predict.predict_charts_slots_and_holds(
         model,
         charts,
@@ -206,6 +310,7 @@ def evaluate_slot48_and_holds(
         pad_buckets=pad_buckets,
         include_hold_probs=True,
         hold_forward_fn=hold_forward_fn,
+        out_aux=pred_aux,
     )
     tgt_parts = [
         chart.slots[: int(pred.shape[0])]
@@ -221,8 +326,15 @@ def evaluate_slot48_and_holds(
         published_f1_at_05=constants.PUBLISHED_F1_AT_05_EXPANDED,
         published_f1_max=constants.PUBLISHED_F1_MAX_EXPANDED,
     )
+    hdur_preds = pred_aux.get("hold_dur_logits") if pred_aux is not None else None
     hold_metrics = (
-        score_hold_event_predictions(hs_preds, he_preds, charts, threshold=threshold)
+        score_hold_event_predictions(
+            hs_preds,
+            he_preds,
+            charts,
+            threshold=threshold,
+            hold_dur_preds=hdur_preds,
+        )
         if hs_preds is not None and he_preds is not None
         else {}
     )

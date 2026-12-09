@@ -85,6 +85,9 @@ def evaluate_loaded_model(
     corpus_breakdown: bool,
     corpora: Sequence[str] | None = None,
     freerun_model: torch.nn.Module | None = None,
+    freerun_hold_chain_penalty: float = 3.0,
+    freerun_streak_penalty: float = 1.5,
+    freerun_hold_dur_decode_weight: float = 0.0,
 ) -> dict[str, Any]:
     """Run requested eval passes once on ``model`` + ``charts``."""
     report: dict[str, Any] = {
@@ -226,6 +229,9 @@ def evaluate_loaded_model(
                         greedy=freerun_greedy,
                         enforce_validity=False,
                         repetition_penalty_base=freerun_rep_penalty,
+                        hold_chain_penalty=freerun_hold_chain_penalty,
+                        streak_penalty=freerun_streak_penalty,
+                        hold_dur_decode_weight=freerun_hold_dur_decode_weight,
                         seed=seed,
                         precision=precision,
                     )
@@ -242,6 +248,9 @@ def evaluate_loaded_model(
                         greedy=freerun_greedy,
                         enforce_validity=True,
                         repetition_penalty_base=freerun_rep_penalty,
+                        hold_chain_penalty=freerun_hold_chain_penalty,
+                        streak_penalty=freerun_streak_penalty,
+                        hold_dur_decode_weight=freerun_hold_dur_decode_weight,
                         seed=seed,
                         precision=precision,
                     )
@@ -257,6 +266,9 @@ def evaluate_loaded_model(
                 greedy=freerun_greedy,
                 enforce_validity=False,
                 repetition_penalty_base=freerun_rep_penalty,
+                hold_chain_penalty=freerun_hold_chain_penalty,
+                streak_penalty=freerun_streak_penalty,
+                hold_dur_decode_weight=freerun_hold_dur_decode_weight,
                 seed=seed,
                 precision=precision,
             )
@@ -269,6 +281,9 @@ def evaluate_loaded_model(
                 greedy=freerun_greedy,
                 enforce_validity=True,
                 repetition_penalty_base=freerun_rep_penalty,
+                hold_chain_penalty=freerun_hold_chain_penalty,
+                streak_penalty=freerun_streak_penalty,
+                hold_dur_decode_weight=freerun_hold_dur_decode_weight,
                 seed=seed,
                 precision=precision,
             )

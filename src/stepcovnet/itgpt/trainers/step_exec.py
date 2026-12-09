@@ -88,6 +88,7 @@ def compute_batch_loss(
     self_cond_rng: random.Random,
     forward_and_loss_holder: list[Any],
     subslot_offsets: torch.Tensor | None = None,
+    hold_dur_targets: torch.Tensor | None = None,
     training: bool = True,
 ) -> torch.Tensor:
     """Compute scalar step loss (supporting R-Drop, self-conditioning, and fused TPU)."""
@@ -116,6 +117,8 @@ def compute_batch_loss(
     loss_kw = dict(loss_step.tpu_loss_kwargs(target_device, buffers))
     if subslot_offsets is not None:
         loss_kw["batch_subslot_offsets"] = subslot_offsets
+    if hold_dur_targets is not None:
+        loss_kw["batch_hold_dur_targets"] = hold_dur_targets
     if flags.use_low_density_pos_boost and "difficulty" in inputs:
         loss_kw["batch_chart_density"] = inputs["difficulty"]
     draft_fn = common.resolve_facade_hook(
@@ -366,6 +369,7 @@ def run_train_epoch(
             raw_teacher_probs = raw_inputs.pop("_teacher_probs", None)
             raw_teacher_mask = raw_inputs.pop("_teacher_mask", None)
             raw_subslot_offsets = raw_inputs.pop("_subslot_offsets", None)
+            raw_hold_dur_targets = raw_inputs.pop("_hold_dur_targets", None)
             if silence_neg_prob > 0.0:
                 real_beat_counts = [int(v) for v in raw_mask.sum(dim=1).tolist()]
                 raw_inputs, raw_slots, raw_hold_slots, raw_teacher_probs = aug_fn(
@@ -378,6 +382,15 @@ def run_train_epoch(
                     real_beat_counts=real_beat_counts,
                     teacher_probs=raw_teacher_probs,
                 )
+                if raw_hold_dur_targets is not None:
+                    raw_audio = raw_inputs["audio"]
+                    silent_beats = (
+                        raw_audio.abs().amax(dim=tuple(range(2, raw_audio.ndim))) == 0
+                    )
+                    if bool(silent_beats.any()):
+                        raw_hold_dur_targets = raw_hold_dur_targets.masked_fill(
+                            silent_beats.unsqueeze(-1), -100
+                        )
             aug_batch = (
                 (raw_inputs, raw_slots, raw_mask, raw_hold_slots)
                 if raw_hold_slots is not None
@@ -406,6 +419,13 @@ def run_train_epoch(
                 if raw_subslot_offsets is not None
                 else None
             )
+            hold_dur_targets = (
+                raw_hold_dur_targets.to(
+                    target_device, non_blocking=non_blocking_kd
+                ).long()
+                if raw_hold_dur_targets is not None
+                else None
+            )
             if not is_tpu:
                 for key in (
                     "audio",
@@ -423,6 +443,7 @@ def run_train_epoch(
                 runtime.mark_dynamic_dims(teacher_probs, (0, 1))
                 runtime.mark_dynamic_dims(teacher_mask, (0, 1))
                 runtime.mark_dynamic_dims(subslot_offsets, (0, 1))
+                runtime.mark_dynamic_dims(hold_dur_targets, (0, 1))
 
             loss = compute_batch_loss(
                 inputs=inputs,
@@ -440,6 +461,7 @@ def run_train_epoch(
                 self_cond_rng=self_cond_rng,
                 forward_and_loss_holder=forward_and_loss_holder,
                 subslot_offsets=subslot_offsets,
+                hold_dur_targets=hold_dur_targets,
                 training=raw_model.training,
             )
 

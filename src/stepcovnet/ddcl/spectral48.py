@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import os
+from collections.abc import Sequence
 
 import librosa
 import numpy as np
@@ -269,6 +270,7 @@ def align_spectral48_features_to_beats(
     beat_times: np.ndarray,
     *,
     n_slots_per_beat: int = SPECTRAL48_N_SLOTS,
+    impulse_channels: Sequence[int] | None = None,
 ) -> np.ndarray:
     """Sample multi-res STFT features at exact 48-slot beat timestamps.
 
@@ -278,13 +280,16 @@ def align_spectral48_features_to_beats(
     fall inside a slot window.
 
     Args:
-        frame_features: Frame features ``(T_stft, 32)``.
+        frame_features: Frame features ``(T_stft, C)``.
         frame_times: STFT frame center timestamps ``(T_stft,)`` in seconds.
         beat_times: Beat start times ``(n_beats + 1,)`` including final end.
         n_slots_per_beat: Beat-phase-synced slots per beat (default 48).
+        impulse_channels: Channel indices that receive interval max-pooling
+            instead of pure center interpolation (defaults to spectral48
+            impulse channels).
 
     Returns:
-        Float16 array of shape ``(n_beats, n_slots_per_beat, 32)``.
+        Float16 array of shape ``(n_beats, n_slots_per_beat, C)``.
 
     Raises:
         ValueError: If ``beat_times`` has fewer than 2 entries.
@@ -333,12 +338,17 @@ def align_spectral48_features_to_beats(
     left = np.searchsorted(frame_times, bin_starts, side="left")
     right = np.searchsorted(frame_times, bin_ends, side="left")
     nonempty = right > left
-    if np.any(nonempty):
+    imp_tuple = (
+        tuple(int(c) for c in impulse_channels)
+        if impulse_channels is not None
+        else _IMPULSE_CHANNEL_INDICES
+    )
+    if np.any(nonempty) and imp_tuple:
         ne_idx = np.flatnonzero(nonempty)
         l_ne = left[ne_idx]
         r_ne = right[ne_idx]
         max_w = int(np.max(r_ne - l_ne))
-        imp_idx = np.asarray(_IMPULSE_CHANNEL_INDICES, dtype=np.int64)
+        imp_idx = np.asarray(imp_tuple, dtype=np.int64)
         if max_w <= 64:
             offs = np.arange(max_w, dtype=np.int64)[None, :]
             g_idx = np.minimum(l_ne[:, None] + offs, r_ne[:, None] - 1)
@@ -347,7 +357,7 @@ def align_spectral48_features_to_beats(
                 aligned[np.ix_(ne_idx, imp_idx)], imp_max
             )
         else:
-            for ch in _IMPULSE_CHANNEL_INDICES:
+            for ch in imp_tuple:
                 col = frame_features[:, ch]
                 peaks = aligned[ne_idx, ch]
                 for pos, (lo, hi) in enumerate(

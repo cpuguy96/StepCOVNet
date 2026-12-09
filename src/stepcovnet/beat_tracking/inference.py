@@ -833,6 +833,7 @@ def _prepare_member_inputs(
     aligned_by_nf: collections.abc.Mapping[int, np.ndarray],
     fallback_beat_mert: np.ndarray,
     beat_transient: np.ndarray | None,
+    beat_transient_56: np.ndarray | None = None,
     aligned_act_by_nf: collections.abc.Mapping[int, np.ndarray],
     fallback_beat_act: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
@@ -848,11 +849,12 @@ def _prepare_member_inputs(
         fallback_beat_mert=fallback_beat_mert,
         member_nf=member_nf,
     )
-    member_transient = (
-        beat_transient
-        if onset_models.single_needs_spectral48_transient(member)
-        else None
-    )
+    if onset_models.single_needs_stems48_transient(member):
+        member_transient = beat_transient_56
+    elif onset_models.single_needs_spectral48_transient(member):
+        member_transient = beat_transient
+    else:
+        member_transient = None
     member_beat_act = (
         aligned_act_by_nf.get(member_nf, fallback_beat_act)
         if onset_models.single_needs_beat_this_activations(member)
@@ -1106,6 +1108,7 @@ def predict_itgpt_onsets_for_mert(
     | None = onset_models.SLOTS_16TH_24TH,
     align_downbeat: bool = True,
     beat_transient: np.ndarray | None = None,
+    beat_transient_56: np.ndarray | None = None,
     beat_act: np.ndarray | None = None,
     beat_act_by_n_frames: collections.abc.Mapping[int, np.ndarray] | None = None,
     beat_mert_by_n_frames: dict[int, np.ndarray] | None = None,
@@ -1258,6 +1261,10 @@ def predict_itgpt_onsets_for_mert(
             beat_transient = apply_beat_trim_or_pad(
                 beat_transient, trim_start=trim_start, left_pad=left_pad
             )
+        if beat_transient_56 is not None:
+            beat_transient_56 = apply_beat_trim_or_pad(
+                beat_transient_56, trim_start=trim_start, left_pad=left_pad
+            )
         if beat_act is not None:
             beat_act = apply_beat_trim_or_pad(
                 beat_act, trim_start=trim_start, left_pad=left_pad
@@ -1388,6 +1395,7 @@ def predict_itgpt_onsets_for_mert(
                 aligned_by_nf=aligned_by_nf,
                 fallback_beat_mert=beat_mert,
                 beat_transient=beat_transient,
+                beat_transient_56=beat_transient_56,
                 aligned_act_by_nf=aligned_act_by_nf,
                 fallback_beat_act=beat_act,
             )
@@ -1498,8 +1506,13 @@ def predict_itgpt_onsets_for_mert(
             if onset_models.single_needs_beat_this_activations(itgpt_model)
             else None
         )
+        single_tr = (
+            beat_transient_56
+            if onset_models.single_needs_stems48_transient(itgpt_model)
+            else beat_transient
+        )
         probs, hs_grid, he_grid, offset_grid = _predict_single_member(
-            itgpt_model, beat_mert, beat_transient, single_beat_act
+            itgpt_model, beat_mert, single_tr, single_beat_act
         )
         if onset_models.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
             he_grid = None
@@ -1763,6 +1776,14 @@ def predict_itgpt_onsets_from_audio(
     beat_transient = onset_models.extract_optional_spectral48(
         audio_path, grid, itgpt_model, device=target_device
     )
+    beat_stems48 = onset_models.extract_optional_stems48(
+        audio_path, grid, itgpt_model, device=target_device
+    )
+    beat_transient_56 = (
+        np.concatenate([beat_transient, beat_stems48], axis=-1)
+        if beat_transient is not None and beat_stems48 is not None
+        else None
+    )
     beat_act_by_nf = onset_models.extract_optional_beat_this_act(
         audio_path, grid, itgpt_model, device=target_device
     )
@@ -1776,6 +1797,7 @@ def predict_itgpt_onsets_from_audio(
         "device": target_device,
         "allowed_slots": allowed_slots,
         "beat_transient": beat_transient,
+        "beat_transient_56": beat_transient_56,
         "beat_mert_by_n_frames": beat_mert_by_nf,
         "beat_mert_by_suffix_n_frames": beat_mert_by_suffix_nf,
         "default_mert_cache_suffix": mert_cache_suffix,
@@ -1971,6 +1993,9 @@ def predict_itgpt_pack_from_audio(
     beat_transient = onset_models.extract_optional_spectral48(
         audio_path, grid, itgpt_model, device=target_device
     )
+    beat_stems48 = onset_models.extract_optional_stems48(
+        audio_path, grid, itgpt_model, device=target_device
+    )
     beat_act_by_nf = onset_models.extract_optional_beat_this_act(
         audio_path, grid, itgpt_model, device=target_device
     )
@@ -1999,6 +2024,16 @@ def predict_itgpt_pack_from_audio(
     adj_transient = (
         apply_beat_trim_or_pad(beat_transient, trim_start=trim_start, left_pad=left_pad)
         if beat_transient is not None
+        else None
+    )
+    adj_stems48 = (
+        apply_beat_trim_or_pad(beat_stems48, trim_start=trim_start, left_pad=left_pad)
+        if beat_stems48 is not None
+        else None
+    )
+    adj_transient_56 = (
+        np.concatenate([adj_transient, adj_stems48], axis=-1)
+        if adj_transient is not None and adj_stems48 is not None
         else None
     )
     aligned_act_by_nf = (
@@ -2144,6 +2179,7 @@ def predict_itgpt_pack_from_audio(
                 aligned_by_nf=aligned_by_nf,
                 fallback_beat_mert=adj_beat_mert,
                 beat_transient=adj_transient,
+                beat_transient_56=adj_transient_56,
                 aligned_act_by_nf=aligned_act_by_nf,
             )
             member_hmm_aux: dict[str, list[np.ndarray]] | None = (
@@ -2289,9 +2325,14 @@ def predict_itgpt_pack_from_audio(
             if onset_models.single_needs_beat_this_activations(itgpt_model)
             else None
         )
+        single_adj_tr = (
+            adj_transient_56
+            if onset_models.single_needs_stems48_transient(itgpt_model)
+            else adj_transient
+        )
         probs_per_preset, hs_per_preset, he_per_preset, offset_per_preset = (
             _predict_member_pack(
-                itgpt_model, adj_beat_mert, adj_transient, single_beat_act
+                itgpt_model, adj_beat_mert, single_adj_tr, single_beat_act
             )
         )
         if onset_models.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:

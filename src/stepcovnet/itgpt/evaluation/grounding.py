@@ -98,28 +98,32 @@ def evaluate_audio_grounding(
                     np.asarray(arr, dtype=np.float32) for arr in none_predictions
                 ]
             else:
-                corrupted = [
-                    types.corrupt_chart_audio(chart, kind, seed=seed + idx)
-                    for idx, chart in enumerate(charts)
-                ]
-                preds_by_kind[kind], _, _ = predict.predict_charts_slots_and_holds(
-                    model,
-                    corrupted,
-                    max_beats=max_beats,
-                    device=device,
-                    amp_dtype=amp_dtype,
-                    beat_vocab_blend_weight=beat_vocab_blend_weight,
-                    beat_vocab_temp=beat_vocab_temp,
-                    beat_hmm_alpha=beat_hmm_alpha,
-                    beat_hmm_gamma=beat_hmm_gamma,
-                    beat_hmm_params=beat_hmm_params,
-                    beat_hmm_gamma_min=beat_hmm_gamma_min,
-                    beat_hmm_gamma_max=beat_hmm_gamma_max,
-                    beat_card_weight=beat_card_weight,
-                    self_cond_passes=sc_passes,
-                    self_cond_mask_ratio=sc_mask_ratio,
-                    self_cond_blend=sc_blend,
-                )
+                kind_preds: list[np.ndarray] = []
+                for idx, chart in enumerate(charts):
+                    corrupted_chart = types.corrupt_chart_audio(
+                        chart, kind, seed=seed + idx
+                    )
+                    pred_one, _, _ = predict.predict_charts_slots_and_holds(
+                        model,
+                        [corrupted_chart],
+                        max_beats=max_beats,
+                        batch_size=1,
+                        device=device,
+                        amp_dtype=amp_dtype,
+                        beat_vocab_blend_weight=beat_vocab_blend_weight,
+                        beat_vocab_temp=beat_vocab_temp,
+                        beat_hmm_alpha=beat_hmm_alpha,
+                        beat_hmm_gamma=beat_hmm_gamma,
+                        beat_hmm_params=beat_hmm_params,
+                        beat_hmm_gamma_min=beat_hmm_gamma_min,
+                        beat_hmm_gamma_max=beat_hmm_gamma_max,
+                        beat_card_weight=beat_card_weight,
+                        self_cond_passes=sc_passes,
+                        self_cond_mask_ratio=sc_mask_ratio,
+                        self_cond_blend=sc_blend,
+                    )
+                    kind_preds.extend(pred_one)
+                preds_by_kind[kind] = kind_preds
     else:
         predictor = predict.as_predictor(model, device=device, amp_dtype=amp_dtype)
         for kind in types.CORRUPTION_KINDS:

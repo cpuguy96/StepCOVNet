@@ -302,6 +302,7 @@ class DdclChart:
     hold_end_slots: np.ndarray | None = None
     active_hold_slots: np.ndarray | None = None
     jump_slots: np.ndarray | None = None
+    hold_dur_slots: np.ndarray | None = None
     _beat_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,
@@ -670,19 +671,23 @@ def make_lazy_song_loader(
 def load_transient_features_array(
     audio_path: str | pathlib.Path,
     cache_suffix: str,
+    *,
+    expected_dim: int | None = constants.TRANSIENT_FEATURE_DIM,
 ) -> np.ndarray:
-    """Load precomputed ``(n_beats, 24, 32)`` transient sidecar features.
+    """Load precomputed ``.npy`` transient/stems sidecar features aligned with beat audio.
 
     Args:
         audio_path: Song audio path used to resolve sibling sidecar filename.
         cache_suffix: Sibling ``.npy`` suffix (e.g. ``.transient_24f.npy``).
+        expected_dim: Expected trailing channel width, or ``None`` to accept any
+            positive channel width.
 
     Returns:
-        Array of shape ``(n_beats, 24, 32)``.
+        Array of shape ``(n_beats, 24, C)``.
 
     Raises:
         FileNotFoundError: If the transient cache file does not exist.
-        ValueError: If the loaded array does not match ``(n_beats, 24, 32)``.
+        ValueError: If the loaded array shape is invalid.
     """
     sidecar_path = pathlib.Path(audio_path).with_suffix(cache_suffix)
     if not sidecar_path.is_file():
@@ -694,12 +699,18 @@ def load_transient_features_array(
     if (
         arr.ndim != 3
         or arr.shape[1] != constants.TRANSIENT_FRAMES_PER_BEAT
-        or arr.shape[2] != constants.TRANSIENT_FEATURE_DIM
+        or (expected_dim is not None and arr.shape[2] != int(expected_dim))
+        or arr.shape[2] <= 0
     ):
+        dim_desc = (
+            str(expected_dim)
+            if expected_dim is not None
+            else str(constants.TRANSIENT_FEATURE_DIM)
+        )
         raise ValueError(
             f"Transient sidecar {sidecar_path} expected shape "
             f"(n_beats, {constants.TRANSIENT_FRAMES_PER_BEAT}, "
-            f"{constants.TRANSIENT_FEATURE_DIM}), got {arr.shape}"
+            f"{dim_desc}), got {arr.shape}"
         )
     return arr
 

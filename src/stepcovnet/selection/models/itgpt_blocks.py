@@ -238,16 +238,37 @@ class _FiLMTransformerBlock(nn.Module):
             None if torch.compiler.is_compiling() else self._pos_cache.get(cache_key)
         )
         if cached is None:
-            pos = torch.arange(pos_len, device=x.device)
-            rel_pos = pos[None, :] - pos[:, None]
-            buckets = self._relative_position_bucket(rel_pos)
-            causal_mask: torch.Tensor | None = None
-            if self.is_causal:
-                causal_mask = torch.triu(
-                    torch.ones((pos_len, pos_len), device=x.device, dtype=torch.bool),
-                    diagonal=1,
-                ).view(1, 1, pos_len, pos_len)
-            if not torch.compiler.is_compiling():
+            if torch.compiler.is_compiling():
+                pos = torch.arange(pos_len, device=x.device)
+                rel_pos = pos[None, :] - pos[:, None]
+                buckets = self._relative_position_bucket(rel_pos)
+                causal_mask = (
+                    torch.triu(
+                        torch.ones(
+                            (pos_len, pos_len), device=x.device, dtype=torch.bool
+                        ),
+                        diagonal=1,
+                    ).view(1, 1, pos_len, pos_len)
+                    if self.is_causal
+                    else None
+                )
+            else:
+                # Exit outer inference_mode() so cached index/mask tensors never
+                # crash subsequent eager backward passes after val epochs.
+                with torch.inference_mode(False), torch.no_grad():
+                    pos = torch.arange(pos_len, device=x.device)
+                    rel_pos = pos[None, :] - pos[:, None]
+                    buckets = self._relative_position_bucket(rel_pos)
+                    causal_mask = (
+                        torch.triu(
+                            torch.ones(
+                                (pos_len, pos_len), device=x.device, dtype=torch.bool
+                            ),
+                            diagonal=1,
+                        ).view(1, 1, pos_len, pos_len)
+                        if self.is_causal
+                        else None
+                    )
                 if len(self._pos_cache) >= 2:
                     self._pos_cache.clear()
                 self._pos_cache[cache_key] = (buckets, causal_mask)

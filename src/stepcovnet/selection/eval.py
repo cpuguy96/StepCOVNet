@@ -127,6 +127,24 @@ def build_eval_parser() -> argparse.ArgumentParser:
         help="ITGPT n-gram repetition penalty base for free-run (1.0 disables).",
     )
     parser.add_argument(
+        "--freerun_hold_chain_penalty",
+        type=float,
+        default=3.0,
+        help="Short hold-chain guard penalty for free-run (0.0 disables).",
+    )
+    parser.add_argument(
+        "--freerun_streak_penalty",
+        type=float,
+        default=1.5,
+        help="Same-panel streak guard penalty for free-run (0.0 disables).",
+    )
+    parser.add_argument(
+        "--freerun_hold_dur_decode_weight",
+        type=float,
+        default=0.0,
+        help="Hold-duration release log-odds weight for free-run (0.0 disables).",
+    )
+    parser.add_argument(
         "--k4_tta",
         action="store_true",
         default=False,
@@ -230,6 +248,9 @@ def main(argv: list[str] | None = None) -> int:
             freerun_batch_size=args.freerun_batch_size,
             freerun_greedy=bool(args.freerun_greedy),
             freerun_rep_penalty=args.freerun_rep_penalty,
+            freerun_hold_chain_penalty=float(args.freerun_hold_chain_penalty),
+            freerun_streak_penalty=float(args.freerun_streak_penalty),
+            freerun_hold_dur_decode_weight=float(args.freerun_hold_dur_decode_weight),
             k4_tta=bool(args.k4_tta),
             k4_tta_blend_mode=args.k4_tta_blend_mode,
             k4_tta_keep_step0=bool(args.k4_tta_keep_step0),
@@ -345,6 +366,11 @@ def main(argv: list[str] | None = None) -> int:
                     freerun_batch_size=args.freerun_batch_size,
                     freerun_greedy=bool(args.freerun_greedy),
                     freerun_rep_penalty=args.freerun_rep_penalty,
+                    freerun_hold_chain_penalty=float(args.freerun_hold_chain_penalty),
+                    freerun_streak_penalty=float(args.freerun_streak_penalty),
+                    freerun_hold_dur_decode_weight=float(
+                        args.freerun_hold_dur_decode_weight
+                    ),
                     k4_tta=bool(args.k4_tta),
                     k4_tta_blend_mode=args.k4_tta_blend_mode,
                     k4_tta_keep_step0=bool(args.k4_tta_keep_step0),

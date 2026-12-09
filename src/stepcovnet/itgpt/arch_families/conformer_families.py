@@ -57,6 +57,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         self_cond_dropout: float = 0.40,
         self_cond_mask_top_ratio: float = 0.0,
         use_transient_stream: bool = False,
+        transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
         use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
@@ -66,6 +67,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
+        use_hold_duration_head: bool = False,
         preserve_primary_layers: bool = False,
     ) -> None:
         if d_model < 4 or n_heads < 1 or d_model % n_heads != 0:
@@ -118,6 +120,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
             use_transient_stream=use_transient_stream,
+            transient_dim=transient_dim,
             use_acoustic_novelty=use_acoustic_novelty,
             cond_dim=cond_dim,
             beat_vocab_size=beat_vocab_size,
@@ -127,6 +130,7 @@ class BaseConformerFamily(base_model.BaseStage1PlacementModel):
             tertiary_feature_dim=tertiary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
             subslot_offset_head=subslot_offset_head,
+            use_hold_duration_head=use_hold_duration_head,
             preserve_primary_layers=preserve_primary_layers,
         )
 
@@ -379,6 +383,7 @@ class Stage1Conformer(BaseConformerFamily):
         hold_event_temporal_conv: bool = False,
         use_audio_context: bool = True,
         use_transient_stream: bool = False,
+        transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
         use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
@@ -391,6 +396,7 @@ class Stage1Conformer(BaseConformerFamily):
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
+        use_hold_duration_head: bool = False,
         preserve_primary_layers: bool = False,
     ) -> None:
         super().__init__()
@@ -422,6 +428,7 @@ class Stage1Conformer(BaseConformerFamily):
             hold_event_temporal_conv=hold_event_temporal_conv,
             use_audio_context=use_audio_context,
             use_transient_stream=use_transient_stream,
+            transient_dim=transient_dim,
             use_acoustic_novelty=use_acoustic_novelty,
             use_subbeat_skip=use_subbeat_skip,
             subbeat_skip_multiscale=subbeat_skip_multiscale,
@@ -434,6 +441,7 @@ class Stage1Conformer(BaseConformerFamily):
             tertiary_feature_dim=tertiary_feature_dim,
             use_frame_ssl_attention=use_frame_ssl_attention,
             subslot_offset_head=subslot_offset_head,
+            use_hold_duration_head=use_hold_duration_head,
             preserve_primary_layers=preserve_primary_layers,
         )
 

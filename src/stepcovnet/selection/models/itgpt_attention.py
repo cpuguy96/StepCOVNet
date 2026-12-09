@@ -303,15 +303,27 @@ class _CrossAttentionBlock(nn.Module):
                 else self._pos_cache.get(cache_key)
             )
             if buckets is None:
-                q_pos = torch.arange(q_len, device=queries.device)
-                k_pos = torch.arange(kv_len, device=memory.device)
-                rel_pos = k_pos[None, :] - q_pos[:, None]
-                buckets = _t5_relative_position_bucket(
-                    rel_pos,
-                    num_buckets=self.num_buckets,
-                    max_distance=self.max_distance,
-                )
-                if not torch.compiler.is_compiling():
+                if torch.compiler.is_compiling():
+                    q_pos = torch.arange(q_len, device=queries.device)
+                    k_pos = torch.arange(kv_len, device=memory.device)
+                    rel_pos = k_pos[None, :] - q_pos[:, None]
+                    buckets = _t5_relative_position_bucket(
+                        rel_pos,
+                        num_buckets=self.num_buckets,
+                        max_distance=self.max_distance,
+                    )
+                else:
+                    # Exit outer inference_mode() so cached index tensors never
+                    # crash subsequent eager backward passes after val epochs.
+                    with torch.inference_mode(False), torch.no_grad():
+                        q_pos = torch.arange(q_len, device=queries.device)
+                        k_pos = torch.arange(kv_len, device=memory.device)
+                        rel_pos = k_pos[None, :] - q_pos[:, None]
+                        buckets = _t5_relative_position_bucket(
+                            rel_pos,
+                            num_buckets=self.num_buckets,
+                            max_distance=self.max_distance,
+                        )
                     if len(self._pos_cache) >= 2:
                         self._pos_cache.clear()
                     self._pos_cache[cache_key] = buckets

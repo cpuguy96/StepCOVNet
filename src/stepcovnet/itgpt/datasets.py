@@ -145,6 +145,7 @@ def _pack_charts_numpy(
     include_hold_targets: bool = False,
     include_hold_context_targets: bool = False,
     include_subslot_offsets: bool = False,
+    include_hold_dur_targets: bool = False,
     teacher_probs: Sequence[np.ndarray | None] | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into padded NumPy batch arrays.
@@ -223,6 +224,11 @@ def _pack_charts_numpy(
         if include_subslot_offsets
         else None
     )
+    hold_dur_targets: np.ndarray | None = (
+        np.full((batch_size, padded, constants.N_SLOTS), -100, dtype=np.int64)
+        if include_hold_dur_targets
+        else None
+    )
     teacher_arr: np.ndarray | None = (
         np.zeros((batch_size, padded, constants.N_SLOTS), dtype=np.float16)
         if teacher_probs is not None
@@ -278,6 +284,11 @@ def _pack_charts_numpy(
             subslot_offsets[idx, :usable] = compute_subslot_offset_targets(
                 chart, usable_beats=usable
             )
+        if hold_dur_targets is not None and usable > 0:
+            chart_hdur = getattr(chart, "hold_dur_slots", None)
+            if chart_hdur is not None and int(chart_hdur.shape[0]) > 0:
+                n_hd = min(usable, int(chart_hdur.shape[0]))
+                hold_dur_targets[idx, :n_hd] = chart_hdur[:n_hd]
         if (
             teacher_arr is not None
             and teacher_mask is not None
@@ -302,6 +313,8 @@ def _pack_charts_numpy(
         inputs["beat_act"] = beat_act
     if transient is not None:
         inputs["transient"] = transient
+    if hold_dur_targets is not None:
+        inputs["_hold_dur_targets"] = hold_dur_targets
     if subslot_offsets is not None:
         inputs["_subslot_offsets"] = subslot_offsets
     if teacher_arr is not None and teacher_mask is not None:
@@ -320,6 +333,7 @@ def pack_chart(
     include_hold_targets: bool = False,
     include_hold_context_targets: bool = False,
     include_subslot_offsets: bool = False,
+    include_hold_dur_targets: bool = False,
     pad_buckets: Sequence[int] | None = None,
     padded_beats: int | None = None,
 ) -> tuple[Any, ...]:
@@ -359,26 +373,30 @@ def pack_chart(
         include_hold_targets=include_hold_targets,
         include_hold_context_targets=include_hold_context_targets,
         include_subslot_offsets=include_subslot_offsets,
+        include_hold_dur_targets=include_hold_dur_targets,
     )
 
 
 def _load_transient_or_spectral48_array(
     audio_path: str | pathlib.Path,
     cache_suffix: str,
+    *,
+    expected_dim: int | None = ddcl_constants.TRANSIENT_FEATURE_DIM,
 ) -> np.ndarray:
-    """Load precomputed 24-frame transient or 48-slot spectral sidecar features.
+    """Load precomputed 24-frame transient, 48-slot spectral, or stems sidecar features.
 
     Args:
         audio_path: Song audio path used to resolve sibling sidecar filename.
-        cache_suffix: Sibling ``.npy`` suffix (e.g. ``.transient_24f.npy`` or
-            ``.spectral48.npy``).
+        cache_suffix: Sibling ``.npy`` suffix (e.g. ``.transient_24f.npy``,
+            ``.spectral48.npy``, or ``.stems48.npy``).
+        expected_dim: Expected channel dimension, or ``None`` to accept any positive dim.
 
     Returns:
-        Array of shape ``(n_beats, 24, 32)`` or ``(n_beats, 48, 32)``.
+        Array of shape ``(n_beats, 24|48, C)``.
 
     Raises:
         FileNotFoundError: If the sidecar cache file does not exist.
-        ValueError: If the loaded array does not match ``(n_beats, 24|48, 32)``.
+        ValueError: If the loaded array shape is invalid.
     """
     sidecar_path = pathlib.Path(audio_path).with_suffix(cache_suffix)
     if not sidecar_path.is_file():
@@ -392,12 +410,17 @@ def _load_transient_or_spectral48_array(
     if (
         arr.ndim != 3
         or arr.shape[1] not in valid_frames
-        or arr.shape[2] != ddcl_constants.TRANSIENT_FEATURE_DIM
+        or (expected_dim is not None and arr.shape[2] != int(expected_dim))
+        or arr.shape[2] <= 0
     ):
+        dim_desc = (
+            str(expected_dim)
+            if expected_dim is not None
+            else str(ddcl_constants.TRANSIENT_FEATURE_DIM)
+        )
         raise ValueError(
             f"Transient/spectral sidecar {sidecar_path} expected shape "
-            f"(n_beats, 24|48, {ddcl_constants.TRANSIENT_FEATURE_DIM}), "
-            f"got {arr.shape}"
+            f"(n_beats, 24|48, {dim_desc}), got {arr.shape}"
         )
     return arr
 
@@ -673,9 +696,10 @@ def load_split_charts(
         transient_cache_suffix=dataset_config.transient_cache_suffix,
     )
     has_transient = bool(dataset_config.transient_cache_suffix)
+    has_stems = bool(dataset_config.stems_cache_suffix)
     has_secondary = bool(dataset_config.secondary_mert_cache_suffix)
     has_tertiary = bool(dataset_config.tertiary_mert_cache_suffix)
-    if not has_transient and not has_secondary:
+    if not has_transient and not has_stems and not has_secondary:
         return ddcl_datasets.load_split_charts(ddcl_dataset, split)
 
     ddcl_base = dataclasses.replace(ddcl_dataset, transient_cache_suffix="")
@@ -726,15 +750,50 @@ def load_split_charts(
                 )
             group_charts = charts[chart_idx : chart_idx + len(group)]
 
-            if has_transient:
-                shared_tr = _load_transient_or_spectral48_array(
-                    audio_key, dataset_config.transient_cache_suffix
-                )
-                shared_tr.setflags(write=False)
-                for c in group_charts:
-                    c.transient_features = ddcl_datasets._slice_or_pad_transient(
-                        shared_tr, c.n_beats
+            if has_transient or has_stems:
+                shared_tr = (
+                    _load_transient_or_spectral48_array(
+                        audio_key, dataset_config.transient_cache_suffix
                     )
+                    if has_transient
+                    else None
+                )
+                shared_stems = (
+                    _load_transient_or_spectral48_array(
+                        audio_key,
+                        dataset_config.stems_cache_suffix,
+                        expected_dim=24,
+                    )
+                    if has_stems
+                    else None
+                )
+                if shared_tr is not None and shared_stems is not None:
+                    max_group_beats = max((c.n_beats for c in group_charts), default=0)
+                    tr_pad = ddcl_datasets._slice_or_pad_transient(
+                        shared_tr, max_group_beats
+                    )
+                    stems_pad = ddcl_datasets._slice_or_pad_transient(
+                        shared_stems, max_group_beats
+                    ).astype(tr_pad.dtype, copy=False)
+                    if tr_pad.shape[1] != stems_pad.shape[1]:
+                        raise ValueError(
+                            f"Transient/stems frame mismatch for {audio_key}: "
+                            f"{tr_pad.shape} vs {stems_pad.shape}"
+                        )
+                    shared_combined = np.concatenate([tr_pad, stems_pad], axis=-1)
+                    shared_combined.setflags(write=False)
+                    for c in group_charts:
+                        c.transient_features = shared_combined[: c.n_beats]
+                else:
+                    only_tr = shared_tr if shared_tr is not None else shared_stems
+                    if only_tr is not None:
+                        only_tr.setflags(write=False)
+                        for c in group_charts:
+                            c.transient_features = (
+                                ddcl_datasets._slice_or_pad_transient(
+                                    only_tr, c.n_beats
+                                )
+                            )
 
             if has_secondary:
                 timing_subgroups: dict[
@@ -973,6 +1032,7 @@ def pack_charts_tensors(
     include_hold_targets: bool = False,
     include_hold_context_targets: bool = False,
     include_subslot_offsets: bool = False,
+    include_hold_dur_targets: bool = False,
     teacher_probs: Sequence[np.ndarray | None] | None = None,
 ) -> tuple[Any, ...]:
     """Pack one or more charts into PyTorch tensors with leading batch axis ``B``.
@@ -1009,6 +1069,7 @@ def pack_charts_tensors(
         include_hold_targets=include_hold_targets,
         include_hold_context_targets=include_hold_context_targets,
         include_subslot_offsets=include_subslot_offsets,
+        include_hold_dur_targets=include_hold_dur_targets,
         teacher_probs=teacher_probs,
     )
     inputs_np = packed[0]
@@ -1031,6 +1092,7 @@ def pack_chart_tensors(
     include_hold_targets: bool = False,
     include_hold_context_targets: bool = False,
     include_subslot_offsets: bool = False,
+    include_hold_dur_targets: bool = False,
     pad_buckets: Sequence[int] | None = None,
     padded_beats: int | None = None,
     teacher_probs: np.ndarray | None = None,
@@ -1068,6 +1130,7 @@ def pack_chart_tensors(
         include_hold_targets=include_hold_targets,
         include_hold_context_targets=include_hold_context_targets,
         include_subslot_offsets=include_subslot_offsets,
+        include_hold_dur_targets=include_hold_dur_targets,
         teacher_probs=[teacher_probs] if teacher_probs is not None else None,
     )
 
@@ -1223,6 +1286,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         include_hold_targets: bool = False,
         include_hold_context_targets: bool = False,
         include_subslot_offsets: bool = False,
+        include_hold_dur_targets: bool = False,
         pad_buckets: Sequence[int] | None = None,
         teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
         song_locality_songs: int = 0,
@@ -1257,6 +1321,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
         self.include_hold_targets = bool(include_hold_targets)
         self.include_hold_context_targets = bool(include_hold_context_targets)
         self.include_subslot_offsets = bool(include_subslot_offsets)
+        self.include_hold_dur_targets = bool(include_hold_dur_targets)
         self.pad_buckets = tuple(int(b) for b in pad_buckets) if pad_buckets else None
         self.teacher_probs_per_chart = (
             list(teacher_probs_per_chart)
@@ -1362,6 +1427,7 @@ class ItgptRandomChartDataset(data.IterableDataset[tuple[Any, ...]]):
             include_hold_targets=self.include_hold_targets,
             include_hold_context_targets=self.include_hold_context_targets,
             include_subslot_offsets=self.include_subslot_offsets,
+            include_hold_dur_targets=self.include_hold_dur_targets,
             pad_buckets=self.pad_buckets if padded_beats is None else None,
             teacher_probs=t_probs,
         )
@@ -1730,6 +1796,7 @@ def build_dataloader(
     include_hold_targets: bool = False,
     include_hold_context_targets: bool = False,
     include_subslot_offsets: bool = False,
+    include_hold_dur_targets: bool = False,
     pad_buckets: Sequence[int] | None = None,
     teacher_probs_per_chart: Sequence[np.ndarray | None] | None = None,
     song_locality_songs: int = 0,
@@ -1780,6 +1847,7 @@ def build_dataloader(
         include_hold_targets=include_hold_targets,
         include_hold_context_targets=include_hold_context_targets,
         include_subslot_offsets=include_subslot_offsets,
+        include_hold_dur_targets=include_hold_dur_targets,
         pad_buckets=pad_buckets,
         teacher_probs_per_chart=teacher_probs_per_chart,
         song_locality_songs=song_locality_songs,

@@ -407,11 +407,13 @@ def _decode_logits_and_aux_to_numpy(
     want_trans_probs: bool,
     want_subslot_offsets: bool,
     want_card_logits: bool,
+    want_hold_dur_logits: bool = False,
     blend_w: float,
     blend_temp: float,
     vocab_patterns: torch.Tensor | None,
 ) -> tuple[
     np.ndarray,
+    np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
@@ -463,6 +465,11 @@ def _decode_logits_and_aux_to_numpy(
         if want_card_logits and aux is not None and "beat_card_logits" in aux
         else None
     )
+    hdur_t = (
+        aux["hold_dur_logits"].float()
+        if want_hold_dur_logits and aux is not None and "hold_dur_logits" in aux
+        else None
+    )
     return (
         probs.detach().float().cpu().numpy(),
         hs_probs.detach().float().cpu().numpy() if hs_probs is not None else None,
@@ -472,6 +479,7 @@ def _decode_logits_and_aux_to_numpy(
         else None,
         subslot_t.detach().float().cpu().numpy() if subslot_t is not None else None,
         card_t.detach().float().cpu().numpy() if card_t is not None else None,
+        hdur_t.detach().float().cpu().numpy() if hdur_t is not None else None,
     )
 
 
@@ -488,6 +496,7 @@ def _score_shared_prefix_charts(
     want_trans_probs: bool,
     want_subslot_offsets: bool,
     want_card_logits: bool,
+    want_hold_dur_logits: bool,
     blend_w: float,
     blend_temp: float,
     vocab_patterns: torch.Tensor | None,
@@ -508,6 +517,7 @@ def _score_shared_prefix_charts(
         int,
         torch.Tensor,
         np.ndarray,
+        np.ndarray | None,
         np.ndarray | None,
         np.ndarray | None,
         np.ndarray | None,
@@ -612,7 +622,7 @@ def _score_shared_prefix_charts(
                 )
             else:
                 logits, aux = _prefix_aux_fn({})
-        probs_np, hs_np, he_np, trans_np, subslot_np, card_np = (
+        probs_np, hs_np, he_np, trans_np, subslot_np, card_np, hdur_np = (
             _decode_logits_and_aux_to_numpy(
                 logits,
                 aux,
@@ -621,6 +631,7 @@ def _score_shared_prefix_charts(
                 want_trans_probs=want_trans_probs,
                 want_subslot_offsets=want_subslot_offsets,
                 want_card_logits=want_card_logits,
+                want_hold_dur_logits=want_hold_dur_logits,
                 blend_w=blend_w,
                 blend_temp=blend_temp,
                 vocab_patterns=vocab_patterns,
@@ -637,6 +648,7 @@ def _score_shared_prefix_charts(
             trans_np,
             subslot_np,
             card_np,
+            hdur_np,
         )
 
 
@@ -656,6 +668,7 @@ def _score_bucket_chunk(
     want_trans_probs: bool,
     want_subslot_offsets: bool,
     want_card_logits: bool,
+    want_hold_dur_logits: bool,
     blend_w: float,
     blend_temp: float,
     vocab_patterns: torch.Tensor | None,
@@ -665,6 +678,7 @@ def _score_bucket_chunk(
 ) -> tuple[
     torch.Tensor,
     np.ndarray,
+    np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
     np.ndarray | None,
@@ -733,7 +747,7 @@ def _score_bucket_chunk(
                 )
             else:
                 logits, aux = _prefix_aux_fn({})
-        probs_np, hs_np, he_np, trans_np, subslot_np, card_np = (
+        probs_np, hs_np, he_np, trans_np, subslot_np, card_np, hdur_np = (
             _decode_logits_and_aux_to_numpy(
                 logits,
                 aux,
@@ -742,6 +756,7 @@ def _score_bucket_chunk(
                 want_trans_probs=want_trans_probs,
                 want_subslot_offsets=want_subslot_offsets,
                 want_card_logits=want_card_logits,
+                want_hold_dur_logits=want_hold_dur_logits,
                 blend_w=blend_w,
                 blend_temp=blend_temp,
                 vocab_patterns=vocab_patterns,
@@ -755,6 +770,7 @@ def _score_bucket_chunk(
             trans_np,
             subslot_np,
             card_np,
+            hdur_np,
         )
 
     inputs_t, _, mask_t = datasets.pack_charts_tensors(
@@ -776,7 +792,7 @@ def _score_bucket_chunk(
             )
             audio_t = tensor_inputs["audio"]
             audio_nz_t = audio_t.abs().amax(dim=tuple(range(2, audio_t.ndim))) > 0
-            probs_np, hs_np, he_np, trans_np, subslot_np, card_np = (
+            probs_np, hs_np, he_np, trans_np, subslot_np, card_np, hdur_np = (
                 _decode_logits_and_aux_to_numpy(
                     logits,
                     aux,
@@ -785,12 +801,22 @@ def _score_bucket_chunk(
                     want_trans_probs=want_trans_probs,
                     want_subslot_offsets=want_subslot_offsets,
                     want_card_logits=want_card_logits,
+                    want_hold_dur_logits=want_hold_dur_logits,
                     blend_w=blend_w,
                     blend_temp=blend_temp,
                     vocab_patterns=vocab_patterns,
                 )
             )
-            return mask_t, probs_np, hs_np, he_np, trans_np, subslot_np, card_np
+            return (
+                mask_t,
+                probs_np,
+                hs_np,
+                he_np,
+                trans_np,
+                subslot_np,
+                card_np,
+                hdur_np,
+            )
         if has_hold and resolved_hold_fn is not None:
             probs, hs_probs, he_probs = typing.cast(
                 tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None],
@@ -804,7 +830,7 @@ def _score_bucket_chunk(
     probs_np = probs.detach().float().cpu().numpy()
     hs_np = hs_probs.detach().float().cpu().numpy() if hs_probs is not None else None
     he_np = he_probs.detach().float().cpu().numpy() if he_probs is not None else None
-    return mask_t, probs_np, hs_np, he_np, None, None, None
+    return mask_t, probs_np, hs_np, he_np, None, None, None, None
 
 
 def predict_charts_slots_and_holds(
@@ -965,11 +991,17 @@ def predict_charts_slots_and_holds(
     want_card_aux = bool(
         has_card_head and ((hmm_alpha > 0.0 and card_w > 0.0) or out_aux is not None)
     )
+    has_hold_dur_head = bool(
+        getattr(unwrapped, "use_hold_duration_head", False)
+        or getattr(unwrapped, "hold_dur_head", None) is not None
+    )
+    want_hold_dur_aux = bool(has_hold_dur_head and out_aux is not None)
     need_aux = bool(
         blend_w > 0.0
         or want_trans_aux
         or want_subslot_aux
         or want_card_aux
+        or want_hold_dur_aux
         or sc_passes > 1
     )
     forward_aux_fn = getattr(unwrapped, "forward_with_aux", None) if need_aux else None
@@ -1034,6 +1066,11 @@ def predict_charts_slots_and_holds(
     card_out: list[np.ndarray | None] | None = (
         typing.cast(list[np.ndarray | None], [None] * n_charts)
         if want_card_aux and callable(forward_aux_fn)
+        else None
+    )
+    hdur_out: list[np.ndarray | None] | None = (
+        typing.cast(list[np.ndarray | None], [None] * n_charts)
+        if want_hold_dur_aux and callable(forward_aux_fn)
         else None
     )
 
@@ -1117,8 +1154,15 @@ def predict_charts_slots_and_holds(
                             trans_np: np.ndarray | None,
                             subslot_np: np.ndarray | None,
                             card_np: np.ndarray | None,
+                            hdur_np: np.ndarray | None = None,
                         ) -> None:
-                            nonlocal hs_out, he_out, trans_out, subslot_out, card_out
+                            nonlocal \
+                                hs_out, \
+                                he_out, \
+                                trans_out, \
+                                subslot_out, \
+                                card_out, \
+                                hdur_out
                             if hs_np is None or he_np is None:
                                 hs_out = None
                                 he_out = None
@@ -1128,6 +1172,8 @@ def predict_charts_slots_and_holds(
                                 subslot_out = None
                             if card_np is None:
                                 card_out = None
+                            if hdur_np is None:
+                                hdur_out = None
                             for row_idx, chart_idx in enumerate(chunk_indices):
                                 n_real = int(mask_t[row_idx].sum().item())
                                 onset_out[chart_idx] = probs_np[row_idx, :n_real]
@@ -1143,6 +1189,8 @@ def predict_charts_slots_and_holds(
                                     ]
                                 if card_out is not None and card_np is not None:
                                     card_out[chart_idx] = card_np[row_idx, :n_real]
+                                if hdur_out is not None and hdur_np is not None:
+                                    hdur_out[chart_idx] = hdur_np[row_idx, :n_real]
 
                         if shares_prefix:
                             suffix_bs = (
@@ -1160,6 +1208,7 @@ def predict_charts_slots_and_holds(
                                 trans_np,
                                 subslot_np,
                                 card_np,
+                                hdur_np,
                             ) in _score_shared_prefix_charts(
                                 model,
                                 sub_charts_all,
@@ -1172,6 +1221,7 @@ def predict_charts_slots_and_holds(
                                 want_trans_probs=trans_out is not None,
                                 want_subslot_offsets=subslot_out is not None,
                                 want_card_logits=card_out is not None,
+                                want_hold_dur_logits=hdur_out is not None,
                                 blend_w=blend_w,
                                 blend_temp=blend_temp,
                                 vocab_patterns=vocab_patterns,
@@ -1190,6 +1240,7 @@ def predict_charts_slots_and_holds(
                                     trans_np,
                                     subslot_np,
                                     card_np,
+                                    hdur_np,
                                 )
                             continue
 
@@ -1208,6 +1259,7 @@ def predict_charts_slots_and_holds(
                                 trans_np,
                                 subslot_np,
                                 card_np,
+                                hdur_np,
                             ) = _score_bucket_chunk(
                                 model,
                                 chunk_charts,
@@ -1223,6 +1275,7 @@ def predict_charts_slots_and_holds(
                                 want_trans_probs=trans_out is not None,
                                 want_subslot_offsets=subslot_out is not None,
                                 want_card_logits=card_out is not None,
+                                want_hold_dur_logits=hdur_out is not None,
                                 blend_w=blend_w,
                                 blend_temp=blend_temp,
                                 vocab_patterns=vocab_patterns,
@@ -1239,6 +1292,7 @@ def predict_charts_slots_and_holds(
                                 trans_np,
                                 subslot_np,
                                 card_np,
+                                hdur_np,
                             )
                 if target_device.type != "xla":
                     ddcl_dataset_cache.advise_charts_dontneed(
@@ -1268,6 +1322,11 @@ def predict_charts_slots_and_holds(
         if card_out is not None and all(arr is not None for arr in card_out)
         else None
     )
+    final_hdur = (
+        [typing.cast(np.ndarray, arr) for arr in hdur_out]
+        if hdur_out is not None and all(arr is not None for arr in hdur_out)
+        else None
+    )
     if out_aux is not None:
         if final_trans is not None:
             out_aux["beat_transition_probs"] = final_trans
@@ -1275,6 +1334,8 @@ def predict_charts_slots_and_holds(
             out_aux["subslot_offset"] = final_subslot
         if final_card is not None:
             out_aux["beat_card_logits"] = final_card
+        if final_hdur is not None:
+            out_aux["hold_dur_logits"] = final_hdur
     if hmm_alpha > 0.0 and beat_hmm_params is not None:
         final_onset = beat_hmm.blend_chart_prob_predictions(
             charts,

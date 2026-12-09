@@ -8,6 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import hold_duration
 from stepcovnet.ddcl import constants as ddcl_constants
 from stepcovnet.itgpt import (
     audio_context,
@@ -29,6 +30,7 @@ class BaseStage1PlacementModel(nn.Module):
     song_progress_proj: nn.Linear | None
     beat_aux: encoders.ItgptBeatAuxHead | None
     hold_event: encoders.ItgptHoldEventHead | None
+    hold_dur_head: nn.Linear | None
     vocab_head: nn.Linear | None
     card_head: nn.Linear | None
     trans_head: nn.Linear | None
@@ -286,6 +288,7 @@ class BaseStage1PlacementModel(nn.Module):
         use_audio_context: bool,
         cond_dim: int,
         use_transient_stream: bool = False,
+        transient_dim: int = ddcl_constants.TRANSIENT_FEATURE_DIM,
         use_acoustic_novelty: bool = False,
         beat_vocab_size: int = 0,
         beat_cardinality_head: bool = False,
@@ -294,6 +297,7 @@ class BaseStage1PlacementModel(nn.Module):
         tertiary_feature_dim: int = 0,
         use_frame_ssl_attention: bool = False,
         subslot_offset_head: bool = False,
+        use_hold_duration_head: bool = False,
         preserve_primary_layers: bool = False,
     ) -> None:
         """Validate common placement arguments and build shared submodules.
@@ -380,12 +384,14 @@ class BaseStage1PlacementModel(nn.Module):
         self.hold_event_temporal_conv = bool(hold_event_temporal_conv)
         self.use_audio_context = bool(use_audio_context)
         self.use_transient_stream = bool(use_transient_stream)
+        self.transient_dim = int(transient_dim)
         self.use_acoustic_novelty = bool(use_acoustic_novelty)
         self.cond_dim = int(cond_dim)
         self.secondary_feature_dim = int(secondary_feature_dim)
         self.tertiary_feature_dim = int(tertiary_feature_dim)
         self.use_frame_ssl_attention = bool(use_frame_ssl_attention)
         self.subslot_offset_head = bool(subslot_offset_head)
+        self.use_hold_duration_head = bool(use_hold_duration_head)
         self.preserve_primary_layers = bool(preserve_primary_layers)
         self.subbeat_frames_out = (
             self.n_frames_per_beat
@@ -433,7 +439,9 @@ class BaseStage1PlacementModel(nn.Module):
             nn.init.zeros_(self.beat_ctx_proj.bias)
 
         self.transient_stem: subbeat_encoder.TransientSubBeatEncoder | None = (
-            subbeat_encoder.TransientSubBeatEncoder(sub_width)
+            subbeat_encoder.TransientSubBeatEncoder(
+                sub_width, transient_dim=self.transient_dim
+            )
             if self.use_transient_stream
             else None
         )
@@ -510,6 +518,15 @@ class BaseStage1PlacementModel(nn.Module):
             nn.init.zeros_(self.offset_head.weight)
             if self.offset_head.bias is not None:
                 nn.init.zeros_(self.offset_head.bias)
+        self.hold_dur_head = None
+        if self.use_hold_duration_head:
+            self.hold_dur_head = nn.Linear(
+                beat_width,
+                constants.N_SLOTS * hold_duration.HOLD_DUR_NUM_BUCKETS,
+            )
+            nn.init.zeros_(self.hold_dur_head.weight)
+            if self.hold_dur_head.bias is not None:
+                nn.init.zeros_(self.hold_dur_head.bias)
         self.draft_proj = None
         self.self_cond_prob = 0.0
         self.self_cond_dropout = 0.40
@@ -776,6 +793,10 @@ class BaseStage1PlacementModel(nn.Module):
             cfg["use_frame_ssl_attention"] = self.use_frame_ssl_attention
         if self.subslot_offset_head:
             cfg["subslot_offset_head"] = self.subslot_offset_head
+        if self.transient_dim != ddcl_constants.TRANSIENT_FEATURE_DIM:
+            cfg["transient_dim"] = self.transient_dim
+        if self.use_hold_duration_head:
+            cfg["use_hold_duration_head"] = self.use_hold_duration_head
         if self.preserve_primary_layers:
             cfg["preserve_primary_layers"] = self.preserve_primary_layers
         return cfg
@@ -896,6 +917,16 @@ class BaseStage1PlacementModel(nn.Module):
                 if aux is None:
                     aux = {}
                 aux["subslot_offset"] = 0.5 * torch.tanh(self.offset_head(h_fp32))
+            if self.hold_dur_head is not None:
+                if aux is None:
+                    aux = {}
+                bsz, n_beats, _ = h_fp32.shape
+                aux["hold_dur_logits"] = self.hold_dur_head(h_fp32).view(
+                    bsz,
+                    n_beats,
+                    constants.N_SLOTS,
+                    hold_duration.HOLD_DUR_NUM_BUCKETS,
+                )
         return logits_fp32, aux
 
     def model_config(self) -> dict[str, object]:

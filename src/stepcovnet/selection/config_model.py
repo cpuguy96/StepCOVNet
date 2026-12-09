@@ -209,6 +209,7 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
     k4_gla_cross_every: int = 0
     ddcl_attn_layers: int = 0
     ddcl_attn_heads: int = 8
+    use_hold_duration_head: bool = False
 
     def __post_init__(self) -> None:
         self.model_type = str(self.model_type).strip().lower()
@@ -227,6 +228,7 @@ class SelectionModelConfig(_serde.DataclassConfigMixin):
         self.use_ddc_step_mert = bool(self.use_ddc_step_mert)
         self.use_causal_song_memory = bool(self.use_causal_song_memory)
         self.use_k4_equivariant_head = bool(self.use_k4_equivariant_head)
+        self.use_hold_duration_head = bool(self.use_hold_duration_head)
         coerce_and_check_bounds(
             self,
             int,

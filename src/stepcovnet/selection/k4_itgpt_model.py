@@ -16,7 +16,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import runtime
+from stepcovnet import hold_duration, runtime
 from stepcovnet.selection import (
     constants,
     gla_model,
@@ -110,6 +110,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
         biaudio_layers: int = 2,
         use_causal_song_memory: bool = False,
         causal_song_memory_dim: int = 64,
+        use_hold_duration_head: bool = False,
     ) -> None:
         super().__init__()
         d_model_i = int(d_model)
@@ -126,6 +127,7 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
         self.prophetnet_horizons = max(1, int(prophetnet_horizons))
         self.use_factored_step_input = bool(use_factored_step_input)
         self.use_k4_equivariant_head = True
+        self.use_hold_duration_head = bool(use_hold_duration_head)
 
         self._init_shared_audio_and_heads(
             aux_dim=aux_dim,
@@ -301,6 +303,15 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
                 gla_model.K4EquivariantHead(self.stream_dim)
                 for _ in range(self.prophetnet_horizons)
             ]
+        )
+        self.hold_dur_head: nn.Module | None = (
+            nn.Sequential(
+                nn.Linear(self.stream_dim, self.stream_dim),
+                nn.GELU(),
+                nn.Linear(self.stream_dim, hold_duration.HOLD_DUR_NUM_BUCKETS),
+            )
+            if self.use_hold_duration_head
+            else None
         )
 
     def forward(
@@ -502,11 +513,14 @@ class K4StreamItgptSelectionModel(gla_model._BaseGlaSelectionModel):
             motif_cand_targets=motif_cand_targets,
             motif_cand_valid=motif_cand_valid,
         )
-        return {
+        out: dict[str, Any] = {
             "logits": logits,
             "future_logits": future_logits,
             "vq_loss": vq_loss,
         }
+        if self.hold_dur_head is not None:
+            out["hold_dur_logits"] = self.hold_dur_head(h.mean(dim=-2).float())
+        return out
 
     def init_freerun_cache(
         self,

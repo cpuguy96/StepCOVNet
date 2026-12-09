@@ -350,6 +350,33 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--selection_hold_chain_penalty",
+        type=float,
+        default=sampling.DEFAULT_HOLD_CHAIN_PENALTY,
+        help=(
+            "Logit penalty curbing <=0.5-beat alternating hold-chain loops "
+            f"(default {sampling.DEFAULT_HOLD_CHAIN_PENALTY}; 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_streak_penalty",
+        type=float,
+        default=sampling.DEFAULT_STREAK_PENALTY,
+        help=(
+            "Per-step penalty on consecutive same-panel streaks >=5 "
+            f"(default {sampling.DEFAULT_STREAK_PENALTY}; 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
+        "--selection_hold_dur_decode_weight",
+        type=float,
+        default=0.0,
+        help=(
+            "Release log-odds weight from Stage-2 joint hold_dur_head during "
+            "free-run decoding (default 0.0 disables)."
+        ),
+    )
+    parser.add_argument(
         "--selection_s1_hold_prior_alpha",
         type=float,
         default=sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA,

@@ -425,6 +425,7 @@ def sample_step_and_advance_state(
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     note_kind_temperature: float = 1.0,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
     forced_choices: Mapping[int, int] | None = None,
 ) -> None:
@@ -462,6 +463,7 @@ def sample_step_and_advance_state(
         s1_hold_end_alpha=s1_hold_end_alpha,
         s1_hold_end_center=s1_hold_end_center,
         note_kind_temperature=note_kind_temperature,
+        streak_penalty=streak_penalty,
         row_decoding=row_decoding,
         forced_choices=forced_choices,
     )

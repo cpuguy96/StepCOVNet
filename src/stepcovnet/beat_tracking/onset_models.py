@@ -16,7 +16,7 @@ import torch
 from stepcovnet import beat_this_model, pretrained, runtime, ssl_features
 from stepcovnet.beat_tracking import beat_grid as beat_grid_mod
 from stepcovnet.ddcl import features as ddcl_features
-from stepcovnet.ddcl import spectral48
+from stepcovnet.ddcl import spectral48, stems48
 from stepcovnet.itgpt import arch_families as itgpt_arch_families
 from stepcovnet.itgpt import constants as itgpt_constants
 from stepcovnet.itgpt import trainers as itgpt_trainers
@@ -723,11 +723,30 @@ DEFAULT_DIFFICULTY_PACK: tuple[DifficultyPreset, ...] = (
 
 
 def single_needs_spectral48_transient(model: Any) -> bool:
-    """Return True if a single Stage-1 model uses 32-ch spectral48 transients."""
+    """Return True if a single Stage-1 model uses 32-ch (or 56-ch) spectral48 transients."""
+    return bool(getattr(model, "use_transient_stream", False)) and getattr(
+        getattr(model, "transient_stem", None), "transient_dim", 32
+    ) in (32, 56)
+
+
+def single_needs_stems48_transient(model: Any) -> bool:
+    """Return True if a single Stage-1 model requires 24-ch stems48 sidecars (dim=56)."""
     return (
         bool(getattr(model, "use_transient_stream", False))
-        and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 32
+        and getattr(getattr(model, "transient_stem", None), "transient_dim", 32) == 56
     )
+
+
+def needs_stems48_transient(itgpt_model: Any) -> bool:
+    """Return True if ``itgpt_model`` (or an ensemble member) needs stems48."""
+    if single_needs_stems48_transient(itgpt_model):
+        return True
+    members = getattr(itgpt_model, "models", ())
+    if isinstance(members, collections.abc.Iterable) and not isinstance(
+        members, (str, bytes, dict)
+    ):
+        return any(single_needs_stems48_transient(m) for m in members)
+    return False
 
 
 def needs_spectral48_transient(itgpt_model: Any) -> bool:
@@ -777,6 +796,7 @@ def song_phase1_cache_scope() -> collections.abc.Iterator[None]:
         "rms_env": {},
         "raw_ssl": {},
         "spectral48_frames": {},
+        "stems48_frames": {},
         "beat_this_act": {},
     }
     token = _ACTIVE_PHASE1_AUDIO_CACHE.set(cache_state)
@@ -835,6 +855,45 @@ def extract_optional_spectral48(
             grid.beat_times_with_end,
             sr=int(actual_sr),
             y=y,
+            device=device,
+        ).astype(np.float32)
+    return fn(audio_path, grid.beat_times_with_end).astype(np.float32)
+
+
+def extract_optional_stems48(
+    audio_path: str,
+    grid: beat_grid_mod.BeatGrid,
+    itgpt_model: Any,
+    *,
+    device: torch.device | str | None = None,
+) -> np.ndarray | None:
+    """Compute beat-synced 24-ch stems48 features iff ``itgpt_model`` requires them."""
+    if not beat_grid_mod.resolve_facade_hook(
+        "_needs_stems48_transient", needs_stems48_transient
+    )(itgpt_model):
+        return None
+    fn = stems48.compute_beat_synced_stems48_features
+    if (
+        getattr(fn, "__module__", "") == stems48.__name__
+        and pathlib.Path(audio_path).is_file()
+    ):
+        phase1_cache = _ACTIVE_PHASE1_AUDIO_CACHE.get()
+        if phase1_cache is not None:
+            st_cache = phase1_cache.setdefault("stems48_frames", {})
+            cached_frames = st_cache.get(str(audio_path))
+            if cached_frames is None:
+                cached_frames = stems48.extract_stems48_frame_features(
+                    audio_path,
+                    device=device,
+                )
+                st_cache[str(audio_path)] = cached_frames
+            feats, f_times = cached_frames
+            return stems48.align_stems48_features_to_beats(
+                feats, f_times, grid.beat_times_with_end
+            ).astype(np.float32)
+        return fn(
+            audio_path,
+            grid.beat_times_with_end,
             device=device,
         ).astype(np.float32)
     return fn(audio_path, grid.beat_times_with_end).astype(np.float32)

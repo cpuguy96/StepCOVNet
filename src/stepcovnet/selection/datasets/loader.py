@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from stepcovnet import _placement_common as pc
-from stepcovnet import ssl_features
+from stepcovnet import hold_duration, ssl_features
 from stepcovnet.dataset_prep import constants as prep_constants
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
@@ -375,6 +375,9 @@ def load_selection_split(
 
         span_beats = max(1.0, float(beats[-1] - beats[0])) if beats.size > 1 else 1.0
         density = float(codes.size) / span_beats
+        hold_dur_targets = hold_duration.compute_hold_duration_targets_from_codes(
+            codes, beats
+        )
         audio_path = (
             src_root / pack.normalized_bundle / pack.normalized_id / pack.audio_filename
         )
@@ -408,6 +411,7 @@ def load_selection_split(
                 audio_path=str(audio_path),
                 panel_recency=panel_recency,
                 foot_stance=foot_stance,
+                hold_dur_targets=hold_dur_targets,
                 _song_audio_loader=loader_cache[cache_key],
             )
         )

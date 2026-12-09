@@ -10,7 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
-from stepcovnet import runtime
+from stepcovnet import hold_duration, runtime
 from stepcovnet.selection import config, constants, datasets, hold_state, motif
 from stepcovnet.selection.evaluation import eval_common, sampling
 
@@ -37,6 +37,18 @@ class FreeRunChartState:
     cand_valid_hist: np.ndarray | None
     ddcl_future_rhythm: np.ndarray | None = None
     rate_ctrl: sampling.NoteKindRateController | None = None
+    active_hold_start_beats: np.ndarray = dataclasses.field(
+        default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=np.float64)
+    )
+    active_hold_dur_probs: np.ndarray = dataclasses.field(
+        default_factory=lambda: np.zeros(
+            (constants.N_PANELS, hold_duration.HOLD_DUR_NUM_BUCKETS),
+            dtype=np.float32,
+        )
+    )
+    active_hold_dur_valid: np.ndarray = dataclasses.field(
+        default_factory=lambda: np.zeros((constants.N_PANELS,), dtype=bool)
+    )
 
 
 def prepare_freerun_chart_state(
@@ -200,8 +212,27 @@ def step_freerun_aux_and_cands(
     return row
 
 
-def advance_freerun_state(st: FreeRunChartState, code: int, t_idx: int) -> None:
+def advance_freerun_state(
+    st: FreeRunChartState,
+    code: int,
+    t_idx: int,
+    *,
+    hold_dur_probs_row: np.ndarray | None = None,
+) -> None:
     """Append generated ``code`` and update causal hold/recency/stance state."""
+    digits = constants.ARROW_TO_DIGITS[int(code)]
+    cur_beat = float(st.chart.beats[t_idx])
+    for p_idx in range(constants.N_PANELS):
+        d = int(digits[p_idx])
+        if d == 3:
+            st.active_hold_dur_valid[p_idx] = False
+        elif d == 2:
+            st.active_hold_start_beats[p_idx] = cur_beat
+            if hold_dur_probs_row is not None:
+                st.active_hold_dur_probs[p_idx] = hold_dur_probs_row
+                st.active_hold_dur_valid[p_idx] = True
+            else:
+                st.active_hold_dur_valid[p_idx] = False
     st.generated.append(code)
     st.holding = hold_state.update_hold_state(st.holding, code)
     st.last_active_beat, st.has_active = hold_state.update_panel_recency_state(
@@ -270,6 +301,9 @@ def commit_freerun_step_choices(
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     note_kind_temperature: float = 1.0,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    hold_dur_decode_weight: float = 0.0,
+    hold_dur_probs_np: np.ndarray | None = None,
     prev_hist: np.ndarray | None = None,
     prev_tokens: np.ndarray | None = None,
 ) -> None:
@@ -303,6 +337,24 @@ def commit_freerun_step_choices(
                     else None
                 ),
             )
+        hd_bias: np.ndarray | None = None
+        if (
+            float(hold_dur_decode_weight) > 0.0
+            and bool(np.any(st.holding > 0.5))
+            and bool(np.any(st.active_hold_dur_valid))
+        ):
+            hd_bias = np.zeros((constants.N_PANELS,), dtype=np.float32)
+            cur_beat = float(st.chart.beats[t_idx])
+            for p_idx in range(constants.N_PANELS):
+                if float(st.holding[p_idx]) > 0.5 and bool(
+                    st.active_hold_dur_valid[p_idx]
+                ):
+                    elapsed = cur_beat - float(st.active_hold_start_beats[p_idx])
+                    hd_bias[p_idx] = float(
+                        hold_dur_decode_weight
+                    ) * hold_duration.compute_hold_release_log_odds(
+                        st.active_hold_dur_probs[p_idx], elapsed
+                    )
         code = sampling.finalize_step_choice(
             step_logits,
             generated=st.generated,
@@ -323,7 +375,9 @@ def commit_freerun_step_choices(
             times_sec=st.chart.times_sec,
             crossover_penalty=crossover_penalty,
             doublestep_penalty=doublestep_penalty,
+            streak_penalty=streak_penalty,
             note_kind_temperature=note_kind_temperature,
+            hold_dur_release_bias=hd_bias,
             s1_hold_prior_bias=sampling.compute_s1_hold_prior_bias(
                 st.chart.s1_hold_start_probs,
                 t_idx,
@@ -339,7 +393,14 @@ def commit_freerun_step_choices(
                 center=s1_hold_end_center,
             ),
         )
-        advance_freerun_state(st, code, t_idx)
+        advance_freerun_state(
+            st,
+            code,
+            t_idx,
+            hold_dur_probs_row=(
+                hold_dur_probs_np[b] if hold_dur_probs_np is not None else None
+            ),
+        )
         if prev_hist is not None:
             prev_hist[b, t_idx + 1] = code
         if prev_tokens is not None:

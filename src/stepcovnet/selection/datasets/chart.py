@@ -58,6 +58,7 @@ class SelectionChart:
     s1_hold_start_probs: np.ndarray | None = None
     s1_hold_end_probs: np.ndarray | None = None
     s1_slot_probs: np.ndarray | None = None
+    hold_dur_targets: np.ndarray | None = None
     _song_audio_loader: Callable[[], np.ndarray] | None = dataclasses.field(
         default=None,
         repr=False,

@@ -9,6 +9,7 @@ import torch
 from torch import nn
 from torch.nn import functional as nn_func
 
+from stepcovnet import hold_duration
 from stepcovnet.itgpt import config, constants, losses, models
 from stepcovnet.itgpt.trainers import augmentation, common
 
@@ -61,6 +62,8 @@ class LossFlags:
     beat_grid_jitter_max_frames: int = 0
     timing_local_ce_weight: float = 0.0
     use_low_density_pos_boost: bool = False
+    hold_dur_loss_weight: float = 0.0
+    use_hold_dur: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -139,6 +142,8 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
     use_subslot_offset = bool(
         m_cfg.subslot_offset_head and subslot_offset_loss_weight > 0.0
     )
+    hold_dur_loss_weight = float(r_cfg.hold_dur_loss_weight)
+    use_hold_dur = bool(m_cfg.use_hold_duration_head and hold_dur_loss_weight > 0.0)
     hold_end_slot_pos_weight = float(r_cfg.hold_end_slot_pos_weight)
     inside_hold_fp_neg_weight = float(r_cfg.inside_hold_fp_neg_weight)
     hold_event_jump_neg_weight = float(r_cfg.hold_event_jump_neg_weight)
@@ -162,6 +167,7 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
         or use_beat_trans
         or use_global_song_style_loss
         or use_subslot_offset
+        or use_hold_dur
     )
     return LossFlags(
         beat_aux_weight=beat_aux_weight,
@@ -212,6 +218,8 @@ def compute_loss_flags(experiment: config.ItgptExperimentConfig) -> LossFlags:
             and experiment.dataset.difficulty_source
             == constants.DIFFICULTY_SOURCE_DENSITY
         ),
+        hold_dur_loss_weight=hold_dur_loss_weight,
+        use_hold_dur=use_hold_dur,
     )
 
 
@@ -300,6 +308,7 @@ def build_step_callables(
         ece_centers_2d: torch.Tensor | None = None,
         vocab_patterns: torch.Tensor | None = None,
         batch_subslot_offsets: torch.Tensor | None = None,
+        batch_hold_dur_targets: torch.Tensor | None = None,
         batch_chart_density: torch.Tensor | None = None,
     ) -> torch.Tensor:
         eff_grid_w = grid_w_3d if grid_w_3d is not None else grid_w_3d_buf
@@ -507,6 +516,23 @@ def build_step_callables(
                     batch_mask,
                 )
             )
+        if (
+            flags.use_hold_dur
+            and aux_x is not None
+            and "hold_dur_logits" in aux_x
+            and batch_hold_dur_targets is not None
+        ):
+            hd_targets = torch.where(
+                batch_mask.bool().unsqueeze(-1),
+                batch_hold_dur_targets,
+                batch_hold_dur_targets.new_full((), -100),
+            )
+            step_loss = step_loss + flags.hold_dur_loss_weight * (
+                hold_duration.hold_duration_ce_loss(
+                    aux_x["hold_dur_logits"],
+                    hd_targets,
+                )
+            )
         return step_loss
 
     def _rdrop_step_tail(
@@ -544,6 +570,7 @@ def build_step_callables(
         ece_centers_2d: torch.Tensor | None = None,
         vocab_patterns: torch.Tensor | None = None,
         batch_subslot_offsets: torch.Tensor | None = None,
+        batch_hold_dur_targets: torch.Tensor | None = None,
         batch_chart_density: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if flags.use_aux_forward:
@@ -574,6 +601,7 @@ def build_step_callables(
             ece_centers_2d=ece_centers_2d,
             vocab_patterns=vocab_patterns,
             batch_subslot_offsets=batch_subslot_offsets,
+            batch_hold_dur_targets=batch_hold_dur_targets,
             batch_chart_density=batch_chart_density,
         )
 

@@ -13,6 +13,19 @@ from stepcovnet.selection import config, constants, models
 from stepcovnet.selection.evaluation import eval_common, freerun_state, sampling
 
 
+def _extract_hold_dur_probs_np(
+    out: dict[str, Any], hold_dur_decode_weight: float
+) -> np.ndarray | None:
+    """Return softmaxed ``(B, 8)`` hold-duration probs when decoding uses them."""
+    if float(hold_dur_decode_weight) <= 0.0:
+        return None
+    hd_logits = out.get("hold_dur_logits")
+    if hd_logits is None:
+        return None
+    t_hd = hd_logits[:, -1] if hd_logits.ndim == 3 else hd_logits
+    return torch.softmax(t_hd.float(), dim=-1).detach().cpu().numpy()
+
+
 def decode_freerun_ddc_batch(
     model: nn.Module,
     mb: list[freerun_state.FreeRunChartState],
@@ -39,6 +52,8 @@ def decode_freerun_ddc_batch(
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     note_kind_temperature: float = 1.0,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    hold_dur_decode_weight: float = 0.0,
     freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of DDC charts autoregressively."""
@@ -151,6 +166,9 @@ def decode_freerun_ddc_batch(
             s1_hold_end_alpha=s1_hold_end_alpha,
             s1_hold_end_center=s1_hold_end_center,
             note_kind_temperature=note_kind_temperature,
+            streak_penalty=streak_penalty,
+            hold_dur_decode_weight=hold_dur_decode_weight,
+            hold_dur_probs_np=_extract_hold_dur_probs_np(out, hold_dur_decode_weight),
             prev_tokens=prev_tokens,
         )
 
@@ -180,6 +198,8 @@ def decode_freerun_ddcl_batch(
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     note_kind_temperature: float = 1.0,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    hold_dur_decode_weight: float = 0.0,
     freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of DDCL charts autoregressively."""
@@ -299,6 +319,11 @@ def decode_freerun_ddcl_batch(
                 s1_hold_end_alpha=s1_hold_end_alpha,
                 s1_hold_end_center=s1_hold_end_center,
                 note_kind_temperature=note_kind_temperature,
+                streak_penalty=streak_penalty,
+                hold_dur_decode_weight=hold_dur_decode_weight,
+                hold_dur_probs_np=_extract_hold_dur_probs_np(
+                    out, hold_dur_decode_weight
+                ),
                 prev_hist=prev_hist,
             )
         return
@@ -404,6 +429,9 @@ def decode_freerun_ddcl_batch(
             s1_hold_end_alpha=s1_hold_end_alpha,
             s1_hold_end_center=s1_hold_end_center,
             note_kind_temperature=note_kind_temperature,
+            streak_penalty=streak_penalty,
+            hold_dur_decode_weight=hold_dur_decode_weight,
+            hold_dur_probs_np=_extract_hold_dur_probs_np(out, hold_dur_decode_weight),
             prev_hist=prev_hist,
         )
 
@@ -434,6 +462,8 @@ def decode_freerun_itgpt_batch(
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     note_kind_temperature: float = 1.0,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    hold_dur_decode_weight: float = 0.0,
     freerun_cache_mode: str = "auto",
 ) -> None:
     """Decode one descending-length mini-batch of ITGPT charts autoregressively."""
@@ -535,6 +565,11 @@ def decode_freerun_itgpt_batch(
                 s1_hold_end_alpha=s1_hold_end_alpha,
                 s1_hold_end_center=s1_hold_end_center,
                 note_kind_temperature=note_kind_temperature,
+                streak_penalty=streak_penalty,
+                hold_dur_decode_weight=hold_dur_decode_weight,
+                hold_dur_probs_np=_extract_hold_dur_probs_np(
+                    out, hold_dur_decode_weight
+                ),
                 prev_hist=prev_hist,
             )
         return
@@ -670,6 +705,9 @@ def decode_freerun_itgpt_batch(
             s1_hold_end_alpha=s1_hold_end_alpha,
             s1_hold_end_center=s1_hold_end_center,
             note_kind_temperature=note_kind_temperature,
+            streak_penalty=streak_penalty,
+            hold_dur_decode_weight=hold_dur_decode_weight,
+            hold_dur_probs_np=_extract_hold_dur_probs_np(out, hold_dur_decode_weight),
             prev_hist=prev_hist,
         )
 

@@ -352,6 +352,7 @@ def train_selection(
                 tpu_bf16_audio=bool(is_tpu and amp_dtype == torch.bfloat16),
                 tpu_bf16_cand=bool(is_tpu and amp_dtype == torch.bfloat16),
                 stage1_dt_jitter_sec=float(run_cfg.stage1_dt_jitter_sec),
+                include_hold_dur_targets=bool(mc_cfg.use_hold_duration_head),
             )
             data_s = 0.0
             gpu_s = 0.0
@@ -468,6 +469,11 @@ def train_selection(
                         )
                         else None
                     )
+                    hold_dur_targets_t = (
+                        batch["hold_dur_targets"].to(target_device, non_blocking=True)
+                        if "hold_dur_targets" in batch
+                        else None
+                    )
 
                     optimizer.zero_grad(set_to_none=True)
                     with runtime.autocast_context(target_device, amp_dtype):
@@ -499,6 +505,7 @@ def train_selection(
                             eff_ss_p=eff_ss_p,
                             hold_state_slice=ds_cfg.hold_state_slice,
                             apply_history_dropout=True,
+                            hold_dur_targets_t=hold_dur_targets_t,
                         )
 
                     if use_scaler:

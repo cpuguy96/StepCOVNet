@@ -95,6 +95,7 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
     beat_this_cache_suffix: str = ddcl_constants.BEAT_THIS_ACT_CACHE_SUFFIX
     beat_this_channels: str = constants.BEAT_THIS_CHANNELS_BOTH
     transient_cache_suffix: str = ""
+    stems_cache_suffix: str = ""
 
     def __post_init__(self) -> None:
         """Validate dataset hyperparameters.
@@ -152,6 +153,8 @@ class ItgptDatasetConfig(_DataclassConfigMixin):
             _serde.require_npy_suffix(
                 "transient_cache_suffix", self.transient_cache_suffix
             )
+        if self.stems_cache_suffix:
+            _serde.require_npy_suffix("stems_cache_suffix", self.stems_cache_suffix)
         _serde.require_choice(
             "beat_this_channels",
             self.beat_this_channels,
@@ -305,6 +308,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     model_arch: str = constants.MODEL_ARCH_ITGPT
     use_audio_context: bool = False
     use_transient_stream: bool = False
+    transient_dim: int = 32
     use_acoustic_novelty: bool = False
     use_subbeat_skip: bool = True
     drop_path_rate: float = 0.0
@@ -329,6 +333,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
     beat_cardinality_head: bool = False
     beat_transition_head: bool = False
     use_global_song_style: bool = False
+    use_hold_duration_head: bool = False
     use_frame_ssl_attention: bool = False
     subslot_offset_head: bool = False
 
@@ -341,6 +346,7 @@ class ItgptModelConfig(_DataclassConfigMixin):
         """
         _serde.require_choice("model_arch", self.model_arch, constants.MODEL_ARCHES)
         _serde.require_ge("d_model", self.d_model, 1)
+        _serde.require_ge("transient_dim", self.transient_dim, 1)
         if self.n_heads < 1 or self.d_model % self.n_heads != 0:
             raise ValueError(
                 f"n_heads must divide d_model, got {self.n_heads} and {self.d_model}"
@@ -698,6 +704,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
     relative_density_loss_weight: float = 0.0
     low_density_pos_boost: float = 0.0
     density_subdiv_chart_sampling: bool = False
+    hold_dur_loss_weight: float = 0.0
 
     def __post_init__(self) -> None:
         """Validate run hyperparameters.
@@ -743,6 +750,7 @@ class ItgptRunConfig(_DataclassConfigMixin):
             raise ValueError(f"ema_momentum must be in (0, 1), got {self.ema_momentum}")
         _serde.require_ge("beat_aux_loss_weight", self.beat_aux_loss_weight, 0.0)
         _serde.require_ge("hold_event_loss_weight", self.hold_event_loss_weight, 0.0)
+        _serde.require_ge("hold_dur_loss_weight", self.hold_dur_loss_weight, 0.0)
         _serde.require_gt("hold_event_pos_weight", self.hold_event_pos_weight, 0.0)
         _serde.require_ge("hold_event_dice_weight", self.hold_event_dice_weight, 0.0)
         _serde.require_gt("hold_event_lr_mult", self.hold_event_lr_mult, 0.0)

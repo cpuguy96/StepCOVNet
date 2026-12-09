@@ -380,6 +380,8 @@ def train_placement(
         "pad_buckets": tpu_pad_buckets,
         "teacher_probs_per_chart": teacher_probs_per_chart,
     }
+    if flags.use_hold_dur:
+        train_loader_kwargs["include_hold_dur_targets"] = True
     if flags.include_hold_context_targets:
         train_loader_kwargs["include_hold_context_targets"] = True
     if train_locality_songs > 0:

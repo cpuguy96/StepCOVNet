@@ -331,7 +331,11 @@ def forward_k4_itgpt_step(
         "post_states": next_post_states,
         "memory_state": next_mem_state,
     }
-    return {"logits": logits}, next_cache
+    out_step: dict[str, Any] = {"logits": logits}
+    hd_head = getattr(model, "hold_dur_head", None)
+    if hd_head is not None:
+        out_step["hold_dur_logits"] = hd_head(h.mean(dim=-2).float())
+    return out_step, next_cache
 
 
 __all__ = [

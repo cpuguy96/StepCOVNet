@@ -247,6 +247,7 @@ def sample_step_and_advance_state_batched(
     s1_hold_end_alpha: float = sampling.DEFAULT_S1_HOLD_END_ALPHA,
     s1_hold_end_center: float = sampling.DEFAULT_S1_HOLD_END_CENTER,
     note_kind_temperature: float = 1.0,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     row_decoding: Sequence[dict[str, Any] | None] | None = None,
     forced_choices: Mapping[int, int] | None = None,
     tracker: BatchStepTracker | None = None,
@@ -275,6 +276,7 @@ def sample_step_and_advance_state_batched(
             "hold_start_bias": hold_start_bias,
             "repetition_penalty_base": repetition_penalty_base,
             "hold_chain_penalty": hold_chain_penalty,
+            "streak_penalty": streak_penalty,
             "crossover_penalty": crossover_penalty,
             "doublestep_penalty": doublestep_penalty,
             "s1_hold_prior_alpha": s1_hold_prior_alpha,
@@ -326,6 +328,7 @@ def sample_step_and_advance_state_batched(
             s1_hold_end_alpha=cfg["s1_hold_end_alpha"][sample_rows],
             s1_hold_end_center=cfg["s1_hold_end_center"][sample_rows],
             tracker=tracker,
+            streak_penalty=cfg["streak_penalty"][sample_rows],
         )
         sampled = sample_from_logits_batched(
             scored,

@@ -65,6 +65,7 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
     "hold_start_bias",
     "repetition_penalty_base",
     "hold_chain_penalty",
+    "streak_penalty",
     "crossover_penalty",
     "doublestep_penalty",
     "s1_hold_prior_alpha",
@@ -73,6 +74,9 @@ _FLOAT_DECODING_FIELDS: tuple[str, ...] = (
     "s1_hold_end_center",
     "note_kind_temperature",
 )
+_FLOAT_DECODING_FALLBACKS: dict[str, float] = {
+    "streak_penalty": float(sampling.DEFAULT_STREAK_PENALTY),
+}
 _BOOL_DECODING_FIELDS: tuple[str, ...] = ("greedy", "kind_preserving_top_p")
 
 
@@ -328,10 +332,14 @@ def resolve_batch_decoding_arrays(
     if tracker.cached_row_cfg is not None and tracker.cached_row_cfg[0] == sig:
         return tracker.cached_row_cfg[1]
 
+    float_defaults = {
+        k: float(defaults[k] if k in defaults else _FLOAT_DECODING_FALLBACKS[k])
+        for k in _FLOAT_DECODING_FIELDS
+    }
     cfg: dict[str, Any] = {}
     if row_decoding is None:
-        for k in _FLOAT_DECODING_FIELDS:
-            cfg[k] = np.full((real_b_cnt,), float(defaults[k]), dtype=np.float64)
+        for k, dflt in float_defaults.items():
+            cfg[k] = np.full((real_b_cnt,), dflt, dtype=np.float64)
         for k in _BOOL_DECODING_FIELDS:
             cfg[k] = np.full((real_b_cnt,), bool(defaults[k]), dtype=bool)
         cfg["s1_hold_prior_jump_guard"] = [
@@ -339,8 +347,7 @@ def resolve_batch_decoding_arrays(
         ] * real_b_cnt
     else:
         rds = [row_decoding[b] for b in range(real_b_cnt)]
-        for k in _FLOAT_DECODING_FIELDS:
-            dflt = float(defaults[k])
+        for k, dflt in float_defaults.items():
             cfg[k] = np.array(
                 [float(rd.get(k, dflt)) if rd is not None else dflt for rd in rds],
                 dtype=np.float64,

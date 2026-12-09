@@ -43,6 +43,7 @@ def generate_chart_ensemble_autoregressive(
     enforce_validity: bool = True,
     repetition_penalty_base: float = 1.07,
     hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
     crossover_penalty: float = 0.0,
     crossover_deadband: float = 0.0,
     doublestep_penalty: float = 0.0,
@@ -168,6 +169,7 @@ def generate_chart_ensemble_autoregressive(
             enforce_validity=enforce_validity,
             repetition_penalty_base=repetition_penalty_base,
             hold_chain_penalty=hold_chain_penalty,
+            streak_penalty=streak_penalty,
             crossover_penalty=crossover_penalty,
             crossover_deadband=cd_val,
             doublestep_penalty=doublestep_penalty,
@@ -348,6 +350,7 @@ def generate_chart_ensemble_autoregressive(
                     beats=ref_chart.beats,
                     t_idx=t,
                     hold_chain_penalty=hold_chain_penalty,
+                    streak_penalty=streak_penalty,
                     foot_state=foot_state,
                     times_sec=ref_chart.times_sec,
                     crossover_penalty=crossover_penalty,
@@ -407,6 +410,7 @@ def run_serial_fallback(
     enforce_validity: bool,
     repetition_penalty_base: float,
     hold_chain_penalty: float,
+    streak_penalty: float,
     crossover_penalty: float,
     cd_default: float,
     doublestep_penalty: float,
@@ -467,6 +471,11 @@ def run_serial_fallback(
                 float(rd.get("hold_chain_penalty", hold_chain_penalty))
                 if rd is not None
                 else hold_chain_penalty
+            ),
+            streak_penalty=(
+                float(rd.get("streak_penalty", streak_penalty))
+                if rd is not None
+                else streak_penalty
             ),
             crossover_penalty=(
                 float(rd.get("crossover_penalty", crossover_penalty))

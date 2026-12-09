@@ -65,6 +65,9 @@ def decode_arrows_for_onsets(
     selection_crossover_penalty: float = 0.0,
     selection_crossover_deadband: float = 0.0,
     selection_doublestep_penalty: float = 3.0,
+    selection_hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
+    selection_streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    selection_hold_dur_decode_weight: float = 0.0,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_hold_end_probs: np.ndarray | None = None,
     s1_slot_probs: np.ndarray | None = None,
@@ -153,6 +156,8 @@ def decode_arrows_for_onsets(
             crossover_penalty=selection_crossover_penalty,
             crossover_deadband=selection_crossover_deadband,
             doublestep_penalty=selection_doublestep_penalty,
+            hold_chain_penalty=selection_hold_chain_penalty,
+            streak_penalty=selection_streak_penalty,
             s1_hold_start_probs=aligned_hp,
             s1_hold_end_probs=aligned_he,
             s1_slot_probs=aligned_sp,
@@ -201,6 +206,9 @@ def decode_arrows_for_onsets(
         crossover_penalty=selection_crossover_penalty,
         crossover_deadband=selection_crossover_deadband,
         doublestep_penalty=selection_doublestep_penalty,
+        hold_chain_penalty=selection_hold_chain_penalty,
+        streak_penalty=selection_streak_penalty,
+        hold_dur_decode_weight=selection_hold_dur_decode_weight,
         s1_hold_start_probs=aligned_hp,
         s1_hold_end_probs=aligned_he,
         s1_slot_probs=aligned_sp,
@@ -258,6 +266,9 @@ def decode_pack_solo_chunks(
     selection_crossover_penalty: float,
     selection_crossover_deadband: float,
     selection_doublestep_penalty: float,
+    selection_hold_chain_penalty: float,
+    selection_streak_penalty: float,
+    selection_hold_dur_decode_weight: float,
     selection_s1_hold_prior_alpha: float,
     selection_s1_hold_prior_center: float,
     default_jump_guard: str,
@@ -365,6 +376,14 @@ def decode_pack_solo_chunks(
                                     "doublestep_penalty", selection_doublestep_penalty
                                 )
                             ),
+                            hold_chain_penalty=float(
+                                ovr.get(
+                                    "hold_chain_penalty", selection_hold_chain_penalty
+                                )
+                            ),
+                            streak_penalty=float(
+                                ovr.get("streak_penalty", selection_streak_penalty)
+                            ),
                             s1_hold_prior_alpha=float(
                                 ovr.get(
                                     "s1_hold_prior_alpha", selection_s1_hold_prior_alpha
@@ -455,6 +474,18 @@ def decode_pack_solo_chunks(
                         ),
                         doublestep_penalty=float(
                             ovr.get("doublestep_penalty", selection_doublestep_penalty)
+                        ),
+                        hold_chain_penalty=float(
+                            ovr.get("hold_chain_penalty", selection_hold_chain_penalty)
+                        ),
+                        streak_penalty=float(
+                            ovr.get("streak_penalty", selection_streak_penalty)
+                        ),
+                        hold_dur_decode_weight=float(
+                            ovr.get(
+                                "hold_dur_decode_weight",
+                                selection_hold_dur_decode_weight,
+                            )
                         ),
                         s1_hold_prior_alpha=float(
                             ovr.get(

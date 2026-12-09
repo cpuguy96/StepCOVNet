@@ -272,13 +272,21 @@ def main(argv: list[str] | None = None) -> int:
         if hmm_alpha > 0.0
         else None
     )
-    pred_aux: dict[str, list[np.ndarray]] | None = {} if args.save_val_probs else None
+    unwrapped_model = getattr(model, "_orig_mod", model)
+    has_hold_head = bool(getattr(unwrapped_model, "hold_event_head", False))
+    has_hdur_head = bool(
+        getattr(unwrapped_model, "use_hold_duration_head", False)
+        or getattr(unwrapped_model, "hold_dur_head", None) is not None
+    )
+    pred_aux: dict[str, list[np.ndarray]] | None = (
+        {} if (args.save_val_probs or has_hdur_head) else None
+    )
     none_preds, hs_preds, he_preds = evaluation.predict_charts_slots_and_holds(
         model,
         charts,
         max_beats=experiment.dataset.max_beats,
         batch_size=eval_batch_size,
-        include_hold_probs=bool(args.save_val_probs),
+        include_hold_probs=bool(args.save_val_probs or has_hold_head),
         beat_vocab_blend_weight=blend_weight,
         beat_vocab_temp=vocab_temp,
         beat_hmm_alpha=hmm_alpha,
@@ -291,6 +299,18 @@ def main(argv: list[str] | None = None) -> int:
         self_cond_mask_ratio=self_cond_mask_ratio,
         self_cond_blend=self_cond_blend,
         out_aux=pred_aux,
+    )
+    hdur_preds = pred_aux.get("hold_dur_logits") if pred_aux is not None else None
+    hold_metrics = (
+        evaluation.score_hold_event_predictions(
+            hs_preds,
+            he_preds,
+            charts,
+            threshold=args.threshold,
+            hold_dur_preds=hdur_preds,
+        )
+        if hs_preds is not None and he_preds is not None
+        else {}
     )
     if args.save_val_probs:
         trans_preds = (
@@ -330,6 +350,8 @@ def main(argv: list[str] | None = None) -> int:
         payload["model_path"] = model_path
         payload["config_path"] = args.config
         payload["framework"] = "pytorch"
+        if hold_metrics:
+            payload["hold_metrics"] = hold_metrics
         default_filename = "eval_val_grounding.json"
         output = args.output or str(
             pathlib.Path(experiment.run.model_output_dir) / default_filename
@@ -385,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
             batch_size=eval_batch_size,
         )
         payload = evaluation.report_as_dict(report, weights="eval")
+        if hold_metrics:
+            payload["hold_metrics"] = hold_metrics
         default_filename = "eval_val_slot48.json"
         output = args.output or str(
             pathlib.Path(experiment.run.model_output_dir) / default_filename

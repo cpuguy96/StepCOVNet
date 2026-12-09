@@ -173,6 +173,7 @@ class SelectionRunConfig(_serde.DataclassConfigMixin):
     hold_legal_loss_weight: float = 0.0
     hold_end_active_loss_weight: float = 0.0
     hold_end_pos_weight: float = 1.0
+    hold_dur_loss_weight: float = 0.0
 
     def __post_init__(self) -> None:
         self.lr_schedule = str(self.lr_schedule).strip().lower()

@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 import numpy as np
 
+from stepcovnet import hold_duration
 from stepcovnet.dataset_prep import models as prep_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.ddcl import config, constants, dataset_cache, features, slots
@@ -62,6 +63,32 @@ def _compute_active_hold_slots(
                         active_flat[start:end] = 1.0
                     open_start[panel] = None
     return active_flat.reshape((beats_count, n_slots))
+
+
+def _compute_hold_dur_slots(
+    *,
+    arrow_codes: np.ndarray,
+    times_sec: np.ndarray,
+    offset_sec: float,
+    chart_timing: slots.TimingLadder,
+    n_beats: int,
+) -> np.ndarray:
+    """Build ``(n_beats, 48)`` hold-duration bucket targets (``-100`` elsewhere)."""
+    beats_count = max(0, int(n_beats))
+    out = np.full((beats_count, constants.N_SLOTS), -100, dtype=np.int64)
+    if beats_count == 0 or times_sec.size == 0 or arrow_codes.size != times_sec.size:
+        return out
+    beats = slots.times_to_beats_array(times_sec, offset_sec, chart_timing)
+    row_targets = hold_duration.compute_hold_duration_targets_from_codes(
+        arrow_codes, beats
+    )
+    for idx in np.flatnonzero(row_targets >= 0):
+        beat_f = float(beats[idx])
+        beat_idx = int(np.floor(beat_f + 1e-9))
+        if 0 <= beat_idx < beats_count:
+            slot_idx = slots.slot_index(beat_f, n_slots=constants.N_SLOTS)
+            out[beat_idx, slot_idx] = int(row_targets[idx])
+    return out
 
 
 def load_ddcl_chart(
@@ -228,6 +255,7 @@ def load_ddcl_chart(
     hold_end_slots: np.ndarray | None = None
     active_hold_slots: np.ndarray | None = None
     jump_slots: np.ndarray | None = None
+    hold_dur_slots: np.ndarray | None = None
     arrow_rows = getattr(chart_block, "arrow_rows", ())
     if len(arrow_rows) == times.size and times.size > 0:
         row_strs = [str(row) for row in arrow_rows]
@@ -276,6 +304,14 @@ def load_ddcl_chart(
             chart_timing=chart_timing,
             n_beats=n_beats,
         )
+        arrow_codes = hold_duration.arrow_rows_to_codes(row_strs)
+        hold_dur_slots = _compute_hold_dur_slots(
+            arrow_codes=arrow_codes,
+            times_sec=times,
+            offset_sec=pack.metadata.offset_sec,
+            chart_timing=chart_timing,
+            n_beats=n_beats,
+        )
     return dataset_cache.DdclChart(
         song_key=training_index.song_key(
             entry.normalized_bundle,
@@ -299,6 +335,7 @@ def load_ddcl_chart(
         hold_end_slots=hold_end_slots,
         active_hold_slots=active_hold_slots,
         jump_slots=jump_slots,
+        hold_dur_slots=hold_dur_slots,
         _beat_audio_loader=beat_audio_loader,
     )
 

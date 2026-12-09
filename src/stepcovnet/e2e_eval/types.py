@@ -213,6 +213,9 @@ class E2eDecodingConfig:
     selection_crossover_penalty: float = 0.0
     selection_crossover_deadband: float = 0.0
     selection_doublestep_penalty: float = 3.0
+    selection_hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY
+    selection_streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY
+    selection_hold_dur_decode_weight: float = 0.0
     selection_s1_hold_prior_alpha: float = sampling.DEFAULT_S1_HOLD_PRIOR_ALPHA
     selection_s1_hold_prior_center: float = sampling.DEFAULT_S1_HOLD_PRIOR_CENTER
     selection_s1_hold_prior_per_diff: bool = False

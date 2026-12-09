@@ -216,6 +216,7 @@ def build_selection_model(
             biaudio_layers=mc.biaudio_layers,
             use_causal_song_memory=mc.use_causal_song_memory,
             causal_song_memory_dim=mc.causal_song_memory_dim,
+            use_hold_duration_head=mc.use_hold_duration_head,
         )
     if mc.model_type in (
         constants.MODEL_TYPE_GLA,

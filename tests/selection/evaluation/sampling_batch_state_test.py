@@ -145,13 +145,21 @@ class SamplingBatchStateTest(unittest.TestCase):
         )
         self.assertIs(cfg1, cfg2)
         np.testing.assert_allclose(cfg1["note_kind_temperature"], [0.30, 0.30, 0.30])
+        np.testing.assert_allclose(
+            cfg1["streak_penalty"],
+            [sampling.DEFAULT_STREAK_PENALTY] * 3,
+        )
 
-        rd = [{"greedy": True}, None, {"temperature": 0.8}]
+        rd = [{"greedy": True, "streak_penalty": 0.0}, None, {"temperature": 0.8}]
         cfg3 = sampling_batch_state.resolve_batch_decoding_arrays(
             3, tracker=tracker, row_decoding=rd, defaults=defaults
         )
         self.assertEqual(cfg3["greedy"].tolist(), [True, False, False])
         np.testing.assert_allclose(cfg3["temperature"], [0.97, 0.97, 0.8])
+        np.testing.assert_allclose(
+            cfg3["streak_penalty"],
+            [0.0, sampling.DEFAULT_STREAK_PENALTY, sampling.DEFAULT_STREAK_PENALTY],
+        )
 
 
 if __name__ == "__main__":

@@ -32,6 +32,9 @@ _IS_HOLD_END_AND_START_MASK: np.ndarray = (
     constants.IS_HOLD_END_CLASS & constants.IS_HOLD_START_CLASS
 )
 _NOT_RELEASE_MASKS: np.ndarray = (constants.ARROW_TO_DIGITS != 3).T.astype(np.float32)
+_PANEL_RELEASE_MASKS: tuple[np.ndarray, ...] = tuple(
+    constants.ARROW_TO_DIGITS[:, p] == 3 for p in range(constants.N_PANELS)
+)
 
 
 def apply_rep_penalty_row_inplace(
@@ -311,7 +314,8 @@ def score_step_logits_batched(
     s1_hold_end_alpha: np.ndarray,
     s1_hold_end_center: np.ndarray,
     tracker: sampling_batch_state.BatchStepTracker,
-    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    streak_penalty: float | np.ndarray = sampling.DEFAULT_STREAK_PENALTY,
+    hold_dur_release_bias: np.ndarray | None = None,
 ) -> np.ndarray:
     """Vectorize rate-control and ``score_step_logits`` across active batch rows."""
     b_s = int(row_indices.shape[0])
@@ -414,6 +418,16 @@ def score_step_logits_batched(
             np.float32
         )
 
+    if hold_dur_release_bias is not None:
+        for i, b in enumerate(rows_list):
+            if int(tracker.hold_bits[b]) != 0:
+                for p_idx in range(constants.N_PANELS):
+                    if float(holding_mat[b, p_idx]) > 0.5:
+                        b_p = float(hold_dur_release_bias[i, p_idx])
+                        if math.isfinite(b_p) and abs(b_p) > 1e-6:
+                            logits_v[i, _PANEL_RELEASE_MASKS[p_idx]] += np.float32(b_p)
+
+    streak_arr = np.broadcast_to(np.asarray(streak_penalty, dtype=np.float64), (b_s,))
     for i, b in enumerate(rows_list):
         hc_pen = float(hold_chain_penalty[i])
         if hc_pen > 0.0 and t > 0 and generated_lists[b]:
@@ -440,13 +454,13 @@ def score_step_logits_batched(
                         holding_mat[b],
                         penalty=hc_pen,
                     )
-        if streak_penalty > 0.0 and int(tracker.streak_len[b]) >= 5:
+        sp_pen_val = float(streak_arr[i])
+        if sp_pen_val > 0.0 and int(tracker.streak_len[b]) >= 5:
             sp_i, sl_i = int(tracker.streak_panel[b]), int(tracker.streak_len[b])
             step_pen = (
                 sampling._STREAK_HARD_PENALTY
                 if sl_i >= sampling.DEFAULT_STREAK_HARD_CAP
-                else float(streak_penalty)
-                * float(sl_i - sampling.DEFAULT_STREAK_SOFT_START + 1)
+                else sp_pen_val * float(sl_i - sampling.DEFAULT_STREAK_SOFT_START + 1)
             )
             logits_v[i, sampling_batch_state.PANEL_SINGLE_STEP_MASKS[sp_i]] -= step_pen
 

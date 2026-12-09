@@ -53,6 +53,8 @@ def generate_charts_autoregressive_batched(
     freerun_cache_mode: str = "auto",
     note_kind_rate_control: bool = False,
     note_kind_temperature: float = 1.0,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    hold_dur_decode_weight: float = 0.0,
     weight_int8: bool = False,
 ) -> list[np.ndarray]:
     """Autoregressively decode a batch of charts in length-grouped mini-batches.
@@ -197,6 +199,8 @@ def generate_charts_autoregressive_batched(
             "s1_hold_end_alpha": he_alpha_val,
             "s1_hold_end_center": he_center_val,
             "note_kind_temperature": note_kind_temperature,
+            "streak_penalty": streak_penalty,
+            "hold_dur_decode_weight": hold_dur_decode_weight,
             "freerun_cache_mode": cache_mode,
         }
         nonempty.sort(key=lambda s: s.n_steps, reverse=True)
@@ -277,6 +281,8 @@ def generate_chart_autoregressive(
     freerun_cache_mode: str = "auto",
     note_kind_rate_control: bool = False,
     note_kind_temperature: float = 1.0,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    hold_dur_decode_weight: float = 0.0,
     weight_int8: bool = False,
 ) -> np.ndarray:
     """Autoregressively generate a full arrow sequence for ``chart`` timings.
@@ -362,6 +368,8 @@ def generate_chart_autoregressive(
         freerun_cache_mode=freerun_cache_mode,
         note_kind_rate_control=note_kind_rate_control,
         note_kind_temperature=note_kind_temperature,
+        streak_penalty=streak_penalty,
+        hold_dur_decode_weight=hold_dur_decode_weight,
         weight_int8=weight_int8,
     )[0]
 
@@ -385,6 +393,9 @@ def evaluate_freerun_charts(
     precision: str | None = None,
     freerun_cache_mode: str = "auto",
     note_kind_temperature: float = 1.0,
+    hold_chain_penalty: float = sampling.DEFAULT_HOLD_CHAIN_PENALTY,
+    streak_penalty: float = sampling.DEFAULT_STREAK_PENALTY,
+    hold_dur_decode_weight: float = 0.0,
 ) -> dict[str, float]:
     """Evaluate free-running autoregressive generation validity and ergonomics.
 
@@ -451,6 +462,9 @@ def evaluate_freerun_charts(
             precision=precision,
             freerun_cache_mode=cache_mode,
             note_kind_temperature=note_kind_temperature,
+            hold_chain_penalty=hold_chain_penalty,
+            streak_penalty=streak_penalty,
+            hold_dur_decode_weight=hold_dur_decode_weight,
         )
         for chart, pred_codes in zip(charts, all_pred_codes, strict=True):
             if pred_codes.size == 0:

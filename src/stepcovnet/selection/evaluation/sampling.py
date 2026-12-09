@@ -599,6 +599,10 @@ _SINGLE_TAP_CODE_BY_PANEL: tuple[int, ...] = (64, 16, 4, 1)
 
 _PIN_ALIVE_MASK: np.ndarray = (constants.ARROW_TO_DIGITS != 3) & (~_PRESS_DIGITS_MASK)
 
+_PANEL_RELEASE_MASKS: tuple[np.ndarray, ...] = tuple(
+    constants.ARROW_TO_DIGITS[:, p] == 3 for p in range(constants.N_PANELS)
+)
+
 
 DEFAULT_CROSSOVER_MIN_RAW_PROB: float = 0.04
 
@@ -1546,6 +1550,7 @@ def score_step_logits(
     s1_hold_prior_bias: float = 0.0,
     s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_bias: float = 0.0,
+    hold_dur_release_bias: np.ndarray | None = None,
 ) -> np.ndarray:
     """Apply repetition, hold, playability penalties, and validity mask to step logits."""
     guard = validate_s1_hold_prior_jump_guard(s1_hold_prior_jump_guard)
@@ -1595,6 +1600,16 @@ def score_step_logits(
         if bool(np.any(he_mask[constants.IS_HOLD_END_CLASS])):
             logits_v = logits_v.copy()
             logits_v[constants.IS_HOLD_END_CLASS] += he_bias
+    if hold_dur_release_bias is not None and bool(np.any(np.asarray(holding) > 0.5)):
+        hd_arr = np.asarray(hold_dur_release_bias, dtype=np.float32).reshape(-1)
+        if hd_arr.shape[0] == constants.N_PANELS:
+            for p_idx in range(constants.N_PANELS):
+                if float(holding[p_idx]) > 0.5:
+                    b_p = float(hd_arr[p_idx])
+                    if math.isfinite(b_p) and abs(b_p) > 1e-6:
+                        if logits_v is raw_logits:
+                            logits_v = logits_v.copy()
+                        logits_v[_PANEL_RELEASE_MASKS[p_idx]] += b_p
     if (
         s1_slot_prob is not None
         and float(s1_slot_gate) > 0.0
@@ -1685,6 +1700,7 @@ def finalize_step_choice(
     s1_hold_prior_bias: float = 0.0,
     s1_hold_prior_jump_guard: str = DEFAULT_S1_HOLD_PRIOR_JUMP_GUARD,
     s1_hold_end_bias: float = 0.0,
+    hold_dur_release_bias: np.ndarray | None = None,
 ) -> int:
     """Apply repetition penalty, hold/playability penalties, legality mask, and sample one token."""
     logits_v = score_step_logits(
@@ -1712,6 +1728,7 @@ def finalize_step_choice(
         s1_hold_prior_bias=s1_hold_prior_bias,
         s1_hold_prior_jump_guard=s1_hold_prior_jump_guard,
         s1_hold_end_bias=s1_hold_end_bias,
+        hold_dur_release_bias=hold_dur_release_bias,
     )
     return sample_from_logits(
         logits_v,
