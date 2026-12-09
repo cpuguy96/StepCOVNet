@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 import pathlib
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 import numpy as np
 import torch
@@ -164,6 +166,35 @@ class PlacementCommonTest(unittest.TestCase):
             amp_dtype=None,
         )
         self.assertGreaterEqual(loss, 0.0)
+
+    def test_save_checkpoint_uses_pid_unique_tmp_path(self) -> None:
+        seen_paths: list[pathlib.Path] = []
+        orig_save = torch.save
+
+        def _spy_save(obj: object, f: object, *args: object, **kwargs: object) -> None:
+            if isinstance(f, pathlib.Path):
+                seen_paths.append(f)
+            orig_save(obj, f, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            model = _DummyWrappedModel()
+            with mock.patch("torch.save", side_effect=_spy_save):
+                ckpt = pc.save_checkpoint(model, root / "best_slot_f1.pt")
+            self.assertTrue(ckpt.is_file())
+            self.assertEqual(len(seen_paths), 1)
+            self.assertIn(f".{os.getpid()}.tmp", seen_paths[0].name)
+            self.assertFalse(seen_paths[0].exists())
+
+    def test_colab_run_remote_guards_against_duplicate_launch(self) -> None:
+        script_path = (
+            pathlib.Path(__file__).resolve().parents[1]
+            / "scripts"
+            / "colab_run_remote.sh"
+        )
+        text = script_path.read_text(encoding="utf-8")
+        self.assertIn('pid_file = run_dir / "train.pid"', text)
+        self.assertIn("skipping duplicate launch", text)
 
 
 if __name__ == "__main__":

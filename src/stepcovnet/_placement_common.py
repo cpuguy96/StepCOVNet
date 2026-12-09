@@ -349,7 +349,7 @@ def save_checkpoint(
     }
     if extra:
         payload.update(extra)
-    tmp_path = target.with_suffix(target.suffix + ".tmp")
+    tmp_path = target.parent / f".{target.name}.{os.getpid()}.tmp"
     torch.save(payload, tmp_path)
     tmp_path.replace(target)
     return target

@@ -832,6 +832,23 @@ if extra_args.strip():
     cmd.extend(shlex.split(extra_args))
 
 gpu = accel or "CPU"
+pid_file = run_dir / "train.pid"
+done_file = run_dir / "train.done"
+if pid_file.exists() and not done_file.exists():
+    try:
+        existing_pid = int(pid_file.read_text().strip())
+        os.kill(existing_pid, 0)
+        cmdline = pathlib.Path(f"/proc/{existing_pid}/cmdline").read_bytes()
+        if b"_runner.py" in cmdline or run_name.encode("utf-8") in cmdline:
+            print(
+                f"[remote] Detached training already running (pid={existing_pid}); "
+                f"skipping duplicate launch | GPU: {gpu}",
+                flush=True,
+            )
+            sys.exit(0)
+    except Exception:
+        pass
+
 meta = {
     "run_name": run_name,
     "command": " ".join(shlex.quote(c) for c in cmd),
