@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import multiprocessing
 import os
 import pathlib
 import time
@@ -333,13 +334,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     skipped_corrupt = 0
     extracted = 0
     workers = max(1, int(args.workers))
-    if workers > 1 and len(pending) > 1:
-        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-            results = list(pool.map(_process_one_song, pending))
-    else:
-        results = [_process_one_song(job) for job in pending]
 
-    for idx, (audio_path, shape, dt, err, was_skipped) in enumerate(results, start=1):
+    def _log_result(
+        idx: int,
+        audio_path: str,
+        shape: tuple[int, ...] | None,
+        dt: float,
+        err: str | None,
+        was_skipped: bool,
+    ) -> None:
+        nonlocal skipped_corrupt, extracted
         try:
             label = os.path.relpath(audio_path, data_root)
         except ValueError:
@@ -353,6 +357,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"[{idx}/{len(pending)}] ok {label} shape={shape} ({dt:.2f}s)",
                 flush=True,
             )
+
+    if workers > 1 and len(pending) > 1:
+        # Use spawn so native audio/math libraries are never forked across threads.
+        mp_ctx = multiprocessing.get_context("spawn")
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=workers, mp_context=mp_ctx
+        ) as pool:
+            futures = {pool.submit(_process_one_song, job): job[0] for job in pending}
+            for idx, fut in enumerate(
+                concurrent.futures.as_completed(futures), start=1
+            ):
+                audio_path, shape, dt, err, was_skipped = fut.result()
+                _log_result(idx, audio_path, shape, dt, err, was_skipped)
+    else:
+        for idx, job in enumerate(pending, start=1):
+            audio_path, shape, dt, err, was_skipped = _process_one_song(job)
+            _log_result(idx, audio_path, shape, dt, err, was_skipped)
 
     elapsed = time.perf_counter() - started
     print(
