@@ -100,3 +100,37 @@ def test_stems48_lazy_torchaudio_fallback(
     assert aligned.dtype == np.float16
     assert np.all(np.isfinite(aligned))
     assert float(np.max(aligned[:, :, 0:6])) > 0.0
+
+
+def test_resample_tensor_skips_torchaudio_on_coprime_rates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[int, int]] = []
+
+    class _FakeFunctional:
+        @staticmethod
+        def resample(wav_t: torch.Tensor, orig_sr: int, target_sr: int) -> torch.Tensor:
+            calls.append((orig_sr, target_sr))
+            if orig_sr == 44099:
+                raise AssertionError(
+                    "torchaudio.resample must not run on coprime 44099->44100"
+                )
+            new_len = int(round(wav_t.shape[-1] * float(target_sr) / float(orig_sr)))
+            return torch.zeros((wav_t.shape[0], new_len), dtype=wav_t.dtype)
+
+    class _FakeTorchaudio:
+        functional = _FakeFunctional()
+
+    monkeypatch.setattr(stems48, "_optional_torchaudio", lambda: _FakeTorchaudio())
+
+    wav_coprime = torch.zeros((2, 4410), dtype=torch.float32)
+    out_coprime = stems48._resample_tensor(wav_coprime, 44099, 44100)
+    assert out_coprime.shape[0] == 2
+    assert abs(out_coprime.shape[1] - 4410) <= 1
+    assert out_coprime.dtype == torch.float32
+    assert calls == []
+
+    wav_std = torch.zeros((2, 4800), dtype=torch.float32)
+    out_std = stems48._resample_tensor(wav_std, 48000, 44100)
+    assert out_std.shape == (2, 4410)
+    assert calls == [(48000, 44100)]

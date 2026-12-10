@@ -8,6 +8,7 @@ tensors from ``torchaudio.pipelines.HDEMUCS_HIGH_MUSDB_PLUS`` separated stems
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Any
 
@@ -38,6 +39,7 @@ _IMPULSE_CHANNEL_INDICES = tuple(
 )
 
 _HDEMUCS_CACHE: dict[str, torch.nn.Module] = {}
+_TORCHAUDIO_MAX_RESAMPLE_RATIO = 512
 
 
 def _optional_torchaudio() -> Any | None:
@@ -56,7 +58,10 @@ def _resample_tensor(wav_t: torch.Tensor, orig_sr: int, target_sr: int) -> torch
     if src_sr == dst_sr or int(wav_t.shape[-1]) == 0:
         return wav_t
     ta = _optional_torchaudio()
-    if ta is not None:
+    # Coprime / high-ratio sample rates (e.g., 44099 -> 44100 Hz, gcd=1) make
+    # torchaudio.functional.resample allocate a huge polyphase filterbank (>12 GiB).
+    max_ratio = max(src_sr, dst_sr) // math.gcd(src_sr, dst_sr)
+    if ta is not None and max_ratio <= _TORCHAUDIO_MAX_RESAMPLE_RATIO:
         return ta.functional.resample(wav_t, src_sr, dst_sr)
     arr = wav_t.detach().cpu().numpy().astype(np.float32, copy=False)
     res = librosa.resample(arr, orig_sr=src_sr, target_sr=dst_sr, axis=-1)
