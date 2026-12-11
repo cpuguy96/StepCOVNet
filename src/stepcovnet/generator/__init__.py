@@ -22,6 +22,13 @@ from stepcovnet.generator.intro_holds import (
     DEFAULT_RELEASE_MARGIN_BEATS,
     prepend_intro_holds_to_rows,
 )
+from stepcovnet.generator.intro_notes import (
+    DEFAULT_INTRO_MIN_EMPTY_BEATS,
+    DEFAULT_INTRO_NOTES_MARGIN_BEATS,
+    DEFAULT_INTRO_NOTES_MIN_REL_DB,
+    detect_intro_onset_times,
+    prepend_intro_onsets_to_pack,
+)
 from stepcovnet.generator.pack_decode import (
     decode_arrows_for_onsets,
     decode_pack_arrows_for_onsets,
@@ -92,6 +99,9 @@ _unpack_selection_arrow_model = unpack_selection_arrow_model
 
 __all__ = [
     "DEFAULT_INTRO_HOLD_MIN_REL_DB",
+    "DEFAULT_INTRO_MIN_EMPTY_BEATS",
+    "DEFAULT_INTRO_NOTES_MARGIN_BEATS",
+    "DEFAULT_INTRO_NOTES_MIN_REL_DB",
     "DEFAULT_MAX_HOLD_BEATS",
     "DEFAULT_MIN_EMPTY_BEATS",
     "DEFAULT_MIN_HOLD_BEATS",
@@ -108,6 +118,7 @@ __all__ = [
     "codes_to_note_rows",
     "decode_arrows_for_onsets",
     "decode_pack_arrows_for_onsets",
+    "detect_intro_onset_times",
     "export_stepmania_song_folder",
     "filter_nonzero_arrow_codes",
     "format_sm_measures",
@@ -121,6 +132,7 @@ __all__ = [
     "model_device",
     "predict_notes_for_onsets",
     "prepend_intro_holds_to_rows",
+    "prepend_intro_onsets_to_pack",
     "predict_selection_arrow_codes_for_onsets",
     "predict_selection_arrows_for_onsets",
     "predict_selection_ensemble_arrow_codes_for_onsets",

@@ -265,6 +265,15 @@ PARSER.add_argument(
     help=("Local RMS half-window in seconds for --s1_quiet_rel_db (default: 0.25)."),
 )
 PARSER.add_argument(
+    "--s1_riff_boost",
+    type=float,
+    default=0.0,
+    help=(
+        "Opt-in Stage-1 dual-density riff-contrast boost strength in [0.0, 2.0] "
+        "(default: 0.0, disabled; e.g. 1.0 recovers fast 16th and breakdown riffs)."
+    ),
+)
+PARSER.add_argument(
     "--all_difficulties",
     action="store_true",
     help=(
@@ -514,6 +523,16 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--intro_notes",
+    action="store_true",
+    default=False,
+    help=(
+        "Opt-in acoustic onset detection inside empty audible song intros "
+        "(>= 6 leading beats) stepped through Stage-2 alongside the main chart; "
+        "disabled by default."
+    ),
+)
+PARSER.add_argument(
     "--seed",
     type=int,
     default=42,
@@ -667,6 +686,7 @@ def main(argv: list[str] | None = None) -> int:
         s1_gap4_nms_prob_cap=args.s1_gap4_nms_prob_cap,
         s1_quiet_rel_db=args.s1_quiet_rel_db,
         s1_quiet_window_sec=args.s1_quiet_window_sec,
+        s1_riff_boost=args.s1_riff_boost,
         all_difficulties=args.all_difficulties,
         use_mert_cache=args.mert_cache,
         selection_greedy=args.selection_greedy,
@@ -699,6 +719,7 @@ def main(argv: list[str] | None = None) -> int:
             args.selection_hold_lookahead_diverse_hold_states
         ),
         intro_holds=args.intro_holds,
+        intro_notes=args.intro_notes,
         seed=args.seed,
     )
 

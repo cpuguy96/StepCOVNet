@@ -19,7 +19,7 @@ _CARDINAL_PANEL_CYCLE: tuple[int, ...] = (0, 3, 1, 2)  # L, R, D, U
 _HALF_BAR_DIFFS = frozenset({"medium", "hard", "challenge"})
 
 
-def _beat_to_time_sec(beat: float, beat_grid: beat_tracking.BeatGrid) -> float:
+def beat_to_time_sec(beat: float, beat_grid: beat_tracking.BeatGrid) -> float:
     """Invert :meth:`beat_tracking.BeatGrid.times_to_beats` for a beat offset."""
     bt = np.asarray(beat_grid.beat_times, dtype=np.float64).reshape(-1)
     idx_grid = np.arange(bt.size, dtype=np.float64)
@@ -39,7 +39,7 @@ def _beat_to_time_sec(beat: float, beat_grid: beat_tracking.BeatGrid) -> float:
     return float(np.interp(target_idx, idx_grid, bt))
 
 
-def _window_rel_db(
+def window_rel_db(
     rms_env: tuple[np.ndarray, np.ndarray, float],
     t0: float,
     t1: float,
@@ -92,8 +92,8 @@ def _select_intro_start_beats(
     starts: list[float] = []
     b = 0.0
     while b <= max_start_beat + 1e-6:
-        t_b = _beat_to_time_sec(b, beat_grid)
-        if _window_rel_db(rms_env, t_b, t_b + 0.35) >= float(min_rel_db):
+        t_b = beat_to_time_sec(b, beat_grid)
+        if window_rel_db(rms_env, t_b, t_b + 0.35) >= float(min_rel_db):
             starts.append(float(b))
         b += float(downbeat_stride)
 
@@ -101,9 +101,9 @@ def _select_intro_start_beats(
         half_b = 2.0
         while half_b <= max_start_beat + 1e-6:
             if all(abs(half_b - s) >= float(min_hold_beats) + 0.5 for s in starts):
-                t_b = _beat_to_time_sec(half_b, beat_grid)
-                cur_db = _window_rel_db(rms_env, t_b, t_b + 0.30)
-                pre_db = _window_rel_db(rms_env, t_b - 0.35, t_b - 0.02)
+                t_b = beat_to_time_sec(half_b, beat_grid)
+                cur_db = window_rel_db(rms_env, t_b, t_b + 0.30)
+                pre_db = window_rel_db(rms_env, t_b - 0.35, t_b - 0.02)
                 if cur_db >= float(min_rel_db) and (cur_db - pre_db) >= 3.0:
                     starts.append(float(half_b))
             half_b += 4.0
@@ -126,8 +126,8 @@ def _choose_hold_end_beat(
     chosen = float(b_start) + float(min_hold_beats)
     b_probe = chosen + 0.5
     while b_probe <= float(b_cap) + 1e-6:
-        t_probe = _beat_to_time_sec(b_probe, beat_grid)
-        if _window_rel_db(rms_env, t_probe - 0.15, t_probe + 0.15) >= sustain_floor:
+        t_probe = beat_to_time_sec(b_probe, beat_grid)
+        if window_rel_db(rms_env, t_probe - 0.15, t_probe + 0.15) >= sustain_floor:
             chosen = b_probe
             b_probe += 0.5
         else:
@@ -241,8 +241,8 @@ def prepend_intro_holds_to_rows(
     panels = _choose_intro_panels(len(hold_spans), forbidden_last)
     intro_rows: list[tuple[str, str]] = []
     for (b_start, b_end), panel in zip(hold_spans, panels, strict=True):
-        t_start = _beat_to_time_sec(b_start, beat_grid)
-        t_end = _beat_to_time_sec(b_end, beat_grid)
+        t_start = beat_to_time_sec(b_start, beat_grid)
+        t_end = beat_to_time_sec(b_end, beat_grid)
         if t_end >= first_time_sec - 1e-4 or t_end <= t_start + 1e-4:
             continue
         intro_rows.append((f"{t_start:.6f}", _format_single_panel_row(panel, "2")))

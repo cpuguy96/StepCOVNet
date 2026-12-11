@@ -16,6 +16,7 @@ from stepcovnet.beat_tracking import (
     onset_envelope,
     onset_models,
     regularize,
+    riff_boost,
 )
 from stepcovnet.ddcl import datasets as ddcl_datasets
 from stepcovnet.itgpt import beat_hmm
@@ -1132,6 +1133,7 @@ def predict_itgpt_onsets_for_mert(
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
     rms_env: tuple[np.ndarray, np.ndarray, float] | None = None,
+    s1_riff_boost: float = 0.0,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -1214,6 +1216,7 @@ def predict_itgpt_onsets_for_mert(
     quiet_rel_db, quiet_win = validate_s1_quiet_gate(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
+    riff_boost_strength = riff_boost.validate_s1_riff_boost(s1_riff_boost)
     resolved_hmm_params = (
         hmm_params.resolve_stage1_beat_hmm_params(
             itgpt_model,
@@ -1290,6 +1293,23 @@ def predict_itgpt_onsets_for_mert(
     flat_slots = dummy_slots.reshape(-1)
     flat_slots[: min(target_n_steps, flat_slots.size)] = 1.0
 
+    riff_probe = (
+        riff_boost.resolve_riff_probe_density_and_meter(target_density, meter)
+        if riff_boost_strength > 0.0
+        else None
+    )
+    preset_specs: list[tuple[str, int, np.ndarray, np.ndarray]] = [
+        (difficulty, int(meter), stream, dummy_slots)
+    ]
+    if riff_probe is not None:
+        hi_density, hi_meter = riff_probe
+        hi_stream = stream.copy()
+        hi_stream[:, 0] = float(hi_meter)
+        hi_slots = np.zeros((n_beats, itgpt_constants.N_SLOTS), dtype=np.float32)
+        hi_steps = max(1, int(round(hi_density * float(min(orig_n_beats, n_beats)))))
+        hi_slots.reshape(-1)[: min(hi_steps, hi_slots.size)] = 1.0
+        preset_specs.append((f"{difficulty}__riff", hi_meter, hi_stream, hi_slots))
+
     hold_sentinel = out_hold_probs if out_hold_probs is not None else out_hold_end_probs
 
     def _predict_single_member(
@@ -1305,11 +1325,16 @@ def predict_itgpt_onsets_for_mert(
         run_member_hmm: bool = True,
         run_member_vocab_blend: bool = True,
         out_hmm_aux: dict[str, list[np.ndarray]] | None = None,
-    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    ) -> tuple[
+        list[np.ndarray],
+        np.ndarray | None,
+        np.ndarray | None,
+        np.ndarray | None,
+    ]:
         probs_list, hs_list, he_list, off_list = _predict_member_presets(
             member_model,
             song_key=song_key,
-            preset_specs=[(difficulty, int(meter), stream, dummy_slots)],
+            preset_specs=preset_specs,
             member_mert=member_mert,
             member_transient=member_transient,
             member_beat_act=member_beat_act,
@@ -1333,7 +1358,7 @@ def predict_itgpt_onsets_for_mert(
             out_hmm_aux=out_hmm_aux,
         )
         return (
-            probs_list[0],
+            probs_list,
             (hs_list[0] if hs_list is not None else None),
             (he_list[0] if he_list is not None else None),
             (off_list[0] if off_list is not None else None),
@@ -1344,16 +1369,16 @@ def predict_itgpt_onsets_for_mert(
     offset_grid: np.ndarray | None = None
     if isinstance(itgpt_model, onset_models.OnsetEnsembleModelWrapper):
         ens_weights, ens_hold_weights = _resolve_ensemble_member_weights(itgpt_model)
-        probs_acc: np.ndarray | None = None
+        probs_acc_list: list[np.ndarray] | None = None
         hs_acc: np.ndarray | None = None
         hs_weight_sum = 0.0
         he_acc: np.ndarray | None = None
         he_weight_sum = 0.0
         offset_acc: np.ndarray | None = None
         offset_weight_sum = 0.0
-        card_acc: np.ndarray | None = None
+        card_acc_list: list[np.ndarray] | None = None
         card_weight_sum = 0.0
-        trans_acc: np.ndarray | None = None
+        trans_acc_list: list[np.ndarray] | None = None
         trans_weight_sum = 0.0
         he_pool_flags = _hold_end_pool_member_flags(
             itgpt_model.models, ens_hold_weights
@@ -1402,7 +1427,7 @@ def predict_itgpt_onsets_for_mert(
             member_hmm_aux: dict[str, list[np.ndarray]] | None = (
                 {} if defer_hmm_to_ensemble and w_slot > 0.0 else None
             )
-            raw_probs, raw_hs, raw_he, raw_off = _predict_single_member(
+            raw_probs_list, raw_hs, raw_he, raw_off = _predict_single_member(
                 member,
                 member_mert,
                 member_transient,
@@ -1418,27 +1443,40 @@ def predict_itgpt_onsets_for_mert(
                 out_hmm_aux=member_hmm_aux,
             )
             if w_slot > 0.0:
-                member_probs = np.asarray(raw_probs, dtype=np.float64)
-                if probs_acc is None:
-                    probs_acc = w_slot * member_probs
+                if probs_acc_list is None:
+                    probs_acc_list = [
+                        w_slot * np.asarray(mp, dtype=np.float64)
+                        for mp in raw_probs_list
+                    ]
                 else:
-                    probs_acc += w_slot * member_probs
+                    for idx, mp in enumerate(raw_probs_list):
+                        probs_acc_list[idx] += w_slot * np.asarray(mp, dtype=np.float64)
                 if member_hmm_aux is not None:
                     card_list = member_hmm_aux.get("beat_card_logits")
                     if card_list:
-                        member_card = np.asarray(card_list[0], dtype=np.float64)
-                        if card_acc is None:
-                            card_acc = w_slot * member_card
+                        if card_acc_list is None:
+                            card_acc_list = [
+                                w_slot * np.asarray(mc, dtype=np.float64)
+                                for mc in card_list
+                            ]
                         else:
-                            card_acc += w_slot * member_card
+                            for idx, mc in enumerate(card_list):
+                                card_acc_list[idx] += w_slot * np.asarray(
+                                    mc, dtype=np.float64
+                                )
                         card_weight_sum += w_slot
                     trans_list = member_hmm_aux.get("beat_transition_probs")
                     if trans_list:
-                        member_trans = np.asarray(trans_list[0], dtype=np.float64)
-                        if trans_acc is None:
-                            trans_acc = w_slot * member_trans
+                        if trans_acc_list is None:
+                            trans_acc_list = [
+                                w_slot * np.asarray(mt, dtype=np.float64)
+                                for mt in trans_list
+                            ]
                         else:
-                            trans_acc += w_slot * member_trans
+                            for idx, mt in enumerate(trans_list):
+                                trans_acc_list[idx] += w_slot * np.asarray(
+                                    mt, dtype=np.float64
+                                )
                         trans_weight_sum += w_slot
             if raw_hs is not None and need_hs:
                 member_hs = np.asarray(raw_hs, dtype=np.float64)
@@ -1461,35 +1499,41 @@ def predict_itgpt_onsets_for_mert(
                 else:
                     offset_acc += w_slot * member_off
                 offset_weight_sum += w_slot
-        if probs_acc is None:
+        if probs_acc_list is None:
             raise ValueError(
                 "OnsetEnsembleModelWrapper must have at least one positive weight"
             )
-        probs = probs_acc.astype(np.float32)
+        probs_per_spec = [acc.astype(np.float32) for acc in probs_acc_list]
         if defer_hmm_to_ensemble and ens_hmm_params is not None:
-            ens_card = (
-                (card_acc / card_weight_sum)
-                if card_acc is not None and card_weight_sum > 0.0
-                else None
-            )
-            ens_trans = (
-                (trans_acc / trans_weight_sum)
-                if trans_acc is not None and trans_weight_sum > 0.0
-                else None
-            )
             audio_nz = (
                 np.max(np.abs(beat_mert), axis=tuple(range(1, beat_mert.ndim))) > 0.0
                 if n_beats > 0
                 else np.empty((0,), dtype=bool)
             )
-            probs = beat_hmm.blend_prob_array(
-                probs,
-                *ens_hmm_params,
-                alpha=hmm_alpha,
-                audio_nonzero=audio_nz,
-                same_pattern_probs=ens_trans,
-                beat_card_logits=ens_card,
-                beat_card_weight=card_w,
+            probs_per_spec = [
+                beat_hmm.blend_prob_array(
+                    p_arr,
+                    *ens_hmm_params,
+                    alpha=hmm_alpha,
+                    audio_nonzero=audio_nz,
+                    same_pattern_probs=(
+                        (trans_acc_list[idx] / trans_weight_sum)
+                        if trans_acc_list is not None and trans_weight_sum > 0.0
+                        else None
+                    ),
+                    beat_card_logits=(
+                        (card_acc_list[idx] / card_weight_sum)
+                        if card_acc_list is not None and card_weight_sum > 0.0
+                        else None
+                    ),
+                    beat_card_weight=card_w,
+                )
+                for idx, p_arr in enumerate(probs_per_spec)
+            ]
+        probs = probs_per_spec[0]
+        if len(probs_per_spec) > 1 and riff_boost_strength > 0.0:
+            probs = riff_boost.apply_riff_boost_to_slot_probs(
+                probs, probs_per_spec[1], strength=riff_boost_strength
             )
         if hs_acc is not None and hs_weight_sum > 0.0:
             hs_grid = (hs_acc / hs_weight_sum).astype(np.float32)
@@ -1511,9 +1555,14 @@ def predict_itgpt_onsets_for_mert(
             if onset_models.single_needs_stems48_transient(itgpt_model)
             else beat_transient
         )
-        probs, hs_grid, he_grid, offset_grid = _predict_single_member(
+        raw_probs_list, hs_grid, he_grid, offset_grid = _predict_single_member(
             itgpt_model, beat_mert, single_tr, single_beat_act
         )
+        probs = raw_probs_list[0]
+        if len(raw_probs_list) > 1 and riff_boost_strength > 0.0:
+            probs = riff_boost.apply_riff_boost_to_slot_probs(
+                probs, raw_probs_list[1], strength=riff_boost_strength
+            )
         if onset_models.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
             he_grid = None
     onset_times = _decode_probs_with_fallback(
@@ -1689,6 +1738,7 @@ def predict_itgpt_onsets_from_audio(
     s1_gap4_nms_prob_cap: float = 0.0,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
+    s1_riff_boost: float = 0.0,
 ) -> tuple[np.ndarray, beat_grid_mod.BeatGrid]:
     """Run Beat This! + MERT + ITGPT-MERT onset placement on raw audio.
 
@@ -1734,6 +1784,7 @@ def predict_itgpt_onsets_from_audio(
     quiet_rel_db, quiet_win = validate_s1_quiet_gate(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
+    riff_boost_strength = riff_boost.validate_s1_riff_boost(s1_riff_boost)
     resolved_hmm_params = (
         hmm_params.resolve_stage1_beat_hmm_params(
             itgpt_model,
@@ -1839,6 +1890,8 @@ def predict_itgpt_onsets_from_audio(
     if quiet_rel_db is not None:
         predict_fn_kw["s1_quiet_rel_db"] = quiet_rel_db
         predict_fn_kw["s1_quiet_window_sec"] = quiet_win
+    if riff_boost_strength > 0.0:
+        predict_fn_kw["s1_riff_boost"] = riff_boost_strength
     onset_times = beat_grid_mod.resolve_facade_hook(
         "_predict_itgpt_onsets_for_mert", predict_itgpt_onsets_for_mert
     )(
@@ -1895,6 +1948,7 @@ def predict_itgpt_pack_from_audio(
     s1_gap4_nms_prob_cap: float = 0.0,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
+    s1_riff_boost: float = 0.0,
 ) -> tuple[dict[str, np.ndarray], beat_grid_mod.BeatGrid]:
     """Run Beat This! and MERT once and decode onsets for a full difficulty pack.
 
@@ -1937,6 +1991,7 @@ def predict_itgpt_pack_from_audio(
     quiet_rel_db, quiet_win = validate_s1_quiet_gate(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
+    riff_boost_strength = riff_boost.validate_s1_riff_boost(s1_riff_boost)
     resolved_hmm_params = (
         hmm_params.resolve_stage1_beat_hmm_params(
             itgpt_model,
@@ -2069,6 +2124,27 @@ def predict_itgpt_pack_from_audio(
         (preset.name, int(preset.meter), streams[p_idx], dummy_slots_list[p_idx])
         for p_idx, preset in enumerate(difficulties)
     ]
+    extra_riff_idx: dict[int, int] = {}
+    if riff_boost_strength > 0.0:
+        for p_idx, preset in enumerate(difficulties):
+            eff_density = preset.resolve_target_density(adj_grid.bpm)
+            probe = riff_boost.resolve_riff_probe_density_and_meter(
+                eff_density, preset.meter
+            )
+            if probe is None:
+                continue
+            hi_density, hi_meter = probe
+            hi_stream = streams[p_idx].copy()
+            hi_stream[:, 0] = float(hi_meter)
+            hi_slots = np.zeros((n_beats, itgpt_constants.N_SLOTS), dtype=np.float32)
+            hi_steps = max(
+                1, int(round(hi_density * float(min(orig_n_beats, n_beats))))
+            )
+            hi_slots.reshape(-1)[: min(hi_steps, hi_slots.size)] = 1.0
+            extra_riff_idx[p_idx] = len(pack_preset_specs)
+            pack_preset_specs.append(
+                (f"{preset.name}__riff", hi_meter, hi_stream, hi_slots)
+            )
     shared_inputs_cache: (
         dict[
             tuple[Any, ...],
@@ -2337,6 +2413,16 @@ def predict_itgpt_pack_from_audio(
         )
         if onset_models.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
             he_per_preset = None
+
+    if extra_riff_idx:
+        boosted_probs = list(probs_per_preset[: len(difficulties)])
+        for p_idx, hi_idx in extra_riff_idx.items():
+            boosted_probs[p_idx] = riff_boost.apply_riff_boost_to_slot_probs(
+                probs_per_preset[p_idx],
+                probs_per_preset[hi_idx],
+                strength=riff_boost_strength,
+            )
+        probs_per_preset = boosted_probs
 
     onsets_by_difficulty: dict[str, np.ndarray] = {}
     for p_idx, preset in enumerate(difficulties):

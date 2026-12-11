@@ -114,6 +114,18 @@ from stepcovnet.beat_tracking.regularize import (
     harmonic_ibi_fraction,
     regularize_beat_grid,
 )
+from stepcovnet.beat_tracking.riff_boost import (
+    DEFAULT_RIFF_HIGH_DENSITY_ADD,
+    DEFAULT_RIFF_HIGH_DENSITY_MAX,
+    DEFAULT_RIFF_HIGH_DENSITY_SCALE,
+    DEFAULT_RIFF_HIGH_PROB_FLOOR,
+    DEFAULT_RIFF_MID_BASE_FLOOR,
+    DEFAULT_RIFF_MID_HIGH_FLOOR,
+    DEFAULT_RIFF_MIN_BASE_DENSITY,
+    apply_riff_boost_to_slot_probs,
+    resolve_riff_probe_density_and_meter,
+    validate_s1_riff_boost,
+)
 from stepcovnet.ddcl import spectral48  # noqa: F401
 from stepcovnet.itgpt import evaluation as itgpt_eval  # noqa: F401
 from stepcovnet.itgpt import trainers as itgpt_trainers  # noqa: F401
@@ -251,8 +263,18 @@ __all__ = [
     "resolve_stage1_beat_hmm_params",
     "resolve_stage1_dataset_config",
     "resolve_stage1_vocab_patterns",
+    "DEFAULT_RIFF_HIGH_DENSITY_ADD",
+    "DEFAULT_RIFF_HIGH_DENSITY_MAX",
+    "DEFAULT_RIFF_HIGH_DENSITY_SCALE",
+    "DEFAULT_RIFF_HIGH_PROB_FLOOR",
+    "DEFAULT_RIFF_MID_BASE_FLOOR",
+    "DEFAULT_RIFF_MID_HIGH_FLOOR",
+    "DEFAULT_RIFF_MIN_BASE_DENSITY",
+    "apply_riff_boost_to_slot_probs",
+    "resolve_riff_probe_density_and_meter",
     "sample_hold_probs_at_times",
     "validate_s1_beat_card_weight",
     "validate_s1_density_clamp_and_nms",
     "validate_s1_quiet_gate",
+    "validate_s1_riff_boost",
 ]

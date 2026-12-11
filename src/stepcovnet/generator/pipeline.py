@@ -19,6 +19,7 @@ from stepcovnet.generator import (
     sm_format,
 )
 from stepcovnet.generator import intro_holds as intro_holds_mod
+from stepcovnet.generator import intro_notes as intro_notes_mod
 from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection.evaluation import sampling
@@ -202,6 +203,7 @@ def generate_output_data(
     s1_gap4_nms_prob_cap: float = 0.0,
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
+    s1_riff_boost: float = 0.0,
     all_difficulties: bool = False,
     difficulties: collections.abc.Sequence[beat_tracking.DifficultyPreset]
     | None = None,
@@ -236,6 +238,7 @@ def generate_output_data(
     selection_hold_lookahead_margin: float = 0.0,
     selection_hold_lookahead_diverse_hold_states: bool = False,
     intro_holds: bool = False,
+    intro_notes: bool = False,
     seed: int = 42,
 ) -> sm_format.OutputData:
     """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
@@ -437,6 +440,9 @@ def generate_output_data(
         if quiet_rel_db is not None:
             pack_kw["s1_quiet_rel_db"] = quiet_rel_db
             pack_kw["s1_quiet_window_sec"] = quiet_win
+        riff_boost_strength = beat_tracking.validate_s1_riff_boost(s1_riff_boost)
+        if riff_boost_strength > 0.0:
+            pack_kw["s1_riff_boost"] = riff_boost_strength
         onsets_by_diff, beat_grid = bt_mod.predict_itgpt_pack_from_audio(
             audio_path,
             onset_model,
@@ -450,6 +456,16 @@ def generate_output_data(
         )
         if bpm is None:
             bpm = max(1, min(9999, int(round(beat_grid.bpm))))
+
+        if intro_notes:
+            intro_notes_mod.prepend_intro_onsets_to_pack(
+                audio_path,
+                beat_grid=beat_grid,
+                onsets_by_diff=onsets_by_diff,
+                hold_probs_by_diff=hold_probs_by_diff,
+                hold_end_probs_by_diff=hold_end_probs_by_diff,
+                slot_probs_by_diff=slot_probs_by_diff,
+            )
 
         preloaded = preload_fn(audio_path, arrow_model, use_mert_cache=use_mert_cache)
         notes_by_diff: dict[str, list[tuple[str, str]]] = {}
@@ -754,6 +770,9 @@ def generate_output_data(
     if quiet_rel_db is not None:
         single_kw["s1_quiet_rel_db"] = quiet_rel_db
         single_kw["s1_quiet_window_sec"] = quiet_win
+    riff_boost_strength = beat_tracking.validate_s1_riff_boost(s1_riff_boost)
+    if riff_boost_strength > 0.0:
+        single_kw["s1_riff_boost"] = riff_boost_strength
     onsets, beat_grid = bt_mod.predict_itgpt_onsets_from_audio(
         audio_path,
         onset_model,
@@ -768,6 +787,39 @@ def generate_output_data(
     )
     if bpm is None:
         bpm = max(1, min(9999, int(round(beat_grid.bpm))))
+
+    if intro_notes and onsets.shape[0] > 0:
+        s_onsets: dict[str, np.ndarray] = {"Challenge": onsets}
+        s_hs: dict[str, np.ndarray] = (
+            {"Challenge": single_hold_probs["hold_start_probs"]}
+            if "hold_start_probs" in single_hold_probs
+            else {}
+        )
+        s_he: dict[str, np.ndarray] = (
+            {"Challenge": single_hold_probs["hold_end_probs"]}
+            if "hold_end_probs" in single_hold_probs
+            else {}
+        )
+        s_sp: dict[str, np.ndarray] = (
+            {"Challenge": single_slot_probs["slot_probs"]}
+            if "slot_probs" in single_slot_probs
+            else {}
+        )
+        intro_notes_mod.prepend_intro_onsets_to_pack(
+            audio_path,
+            beat_grid=beat_grid,
+            onsets_by_diff=s_onsets,
+            hold_probs_by_diff=s_hs,
+            hold_end_probs_by_diff=s_he,
+            slot_probs_by_diff=s_sp,
+        )
+        onsets = s_onsets["Challenge"]
+        if "Challenge" in s_hs:
+            single_hold_probs["hold_start_probs"] = s_hs["Challenge"]
+        if "Challenge" in s_he:
+            single_hold_probs["hold_end_probs"] = s_he["Challenge"]
+        if "Challenge" in s_sp:
+            single_slot_probs["slot_probs"] = s_sp["Challenge"]
 
     if not onsets.shape[0]:
         raise ValueError("Failed to predict any onsets for the audio file.")
