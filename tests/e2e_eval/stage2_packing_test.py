@@ -39,3 +39,109 @@ def test_resolve_stage2_batch_size_supports_bucket_24() -> None:
         assert stage2_packing.resolve_stage2_batch_size(0, "cuda", 20) == 24
         assert stage2_packing.resolve_stage2_batch_size(0, "cuda", 24) == 24
         assert stage2_packing.resolve_stage2_batch_size(0, "cuda", 25) == 32
+
+
+def _mk_phase2_item(
+    key: str, n_charts: int, n_onsets: int
+) -> tuple[object, dict[str, object], dict[str, list[object]]]:
+    import numpy as np
+
+    from stepcovnet import beat_tracking
+    from stepcovnet.e2e_eval import types
+
+    t_seq = np.linspace(1.0, 20.0, n_onsets, dtype=np.float64)
+    bt = np.arange(0.0, 21.0, 0.5, dtype=np.float64)
+    grid = beat_tracking.BeatGrid(
+        beat_times=bt, downbeat_times=bt[::4], bpm=120.0, tracker="oracle"
+    )
+    charts = tuple(
+        types.E2eChartGroundTruth(
+            song_key=key,
+            normalized_id=key,
+            difficulty=f"d{i}",
+            meter=5 + i,
+            gt_times_sec=t_seq,
+            gt_arrow_codes=np.ones(n_onsets, dtype=np.int64),
+            n_gt_beats=max(1, int(bt.size - 1)),
+            target_density=float(n_onsets) / float(max(1, int(bt.size - 1))),
+            gt_beats=np.zeros(n_onsets, dtype=np.float64),
+        )
+        for i in range(n_charts)
+    )
+    song = types.E2eSongGroup(
+        song_key=key,
+        normalized_id=key,
+        audio_path=f"{key}.ogg",
+        oracle_grid=grid,
+        gt_bpm=120.0,
+        charts=charts,
+    )
+    return (song, {"e2e": grid}, {"e2e": [t_seq for _ in charts]})
+
+
+def test_group_phase2_superbatches_coalesces_sweet3_and_orders_for_warm_reuse() -> None:
+    """CUDA coalescing merges singleton 1536/2048 bins into 3072 and backfills free slots."""
+    items = [
+        *[_mk_phase2_item(f"s1024_{i:02d}", 1, 600 + 18 * i) for i in range(20)],
+        *[_mk_phase2_item(f"s1536_{i:02d}", 1, 1100 + 40 * i) for i in range(9)],
+        _mk_phase2_item("s2048_00", 1, 1904),
+        _mk_phase2_item("s3072_00", 2, 2613),
+    ]
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(
+            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+        ),
+    ):
+        groups = stage2_packing.group_phase2_superbatches(
+            items,  # type: ignore[arg-type]
+            modes=("e2e",),
+            n_seeds=1,
+            stage2_batch_size=0,
+            device=torch.device("cuda"),
+        )
+    # 4 singleton buckets (20@1024, 9@1536, 1@2048, 2@3072) coalesce into
+    # 2 full 16-chart superbatches ordered [3072, 1024] for warm graph reuse.
+    assert len(groups) == 2
+    assert [g[0] for g in groups] == [3072, 1024]
+    counts = [sum(len(s.charts) for s, _g, _o in g[2]) for g in groups]
+    assert counts == [16, 16]
+    # Shortest 16 songs remain in the L=1024 bin while longest 4 moved into L=3072.
+    max_n_short = max(len(arr) for _s, _g, o in groups[1][2] for arr in o["e2e"])
+    assert max_n_short == 600 + 18 * 15
+
+
+def test_group_phase2_superbatches_coalesces_cute_and_keeps_cpu_unmerged() -> None:
+    """Cute-like 15@1024 + 15@1536 coalesces to 30@1536 on CUDA, stays separate on CPU."""
+    items = [
+        *[_mk_phase2_item(f"c1024_{i:02d}", 5, 650 + 20 * i) for i in range(15)],
+        *[_mk_phase2_item(f"c1536_{i:02d}", 5, 1300 + 50 * i) for i in range(3)],
+    ]
+    with (
+        mock.patch.object(torch.cuda, "is_available", return_value=True),
+        mock.patch.object(
+            torch.cuda, "mem_get_info", return_value=(7 * 1024**3, 8 * 1024**3)
+        ),
+    ):
+        cuda_groups = stage2_packing.group_phase2_superbatches(
+            items,  # type: ignore[arg-type]
+            modes=("e2e",),
+            n_seeds=1,
+            stage2_batch_size=0,
+            device=torch.device("cuda"),
+        )
+    assert [g[0] for g in cuda_groups] == [1536, 1024, 1024]
+    assert [sum(len(s.charts) for s, _g, _o in g[2]) for g in cuda_groups] == [
+        30,
+        30,
+        30,
+    ]
+
+    cpu_groups = stage2_packing.group_phase2_superbatches(
+        items,  # type: ignore[arg-type]
+        modes=("e2e",),
+        n_seeds=1,
+        stage2_batch_size=32,
+        device=torch.device("cpu"),
+    )
+    assert [g[0] for g in cpu_groups] == [1024, 1024, 1024, 1536]

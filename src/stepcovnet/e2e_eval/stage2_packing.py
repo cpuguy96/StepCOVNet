@@ -128,6 +128,167 @@ def resolve_stage2_batch_size(
     return 16
 
 
+def _padded_batch_bucket(n_flat: int) -> int:
+    """Mirror ``ensemble_prepare.resolve_warm_bucket_dims`` static batch padding."""
+    if n_flat <= 16:
+        return 16
+    if n_flat <= 24:
+        return 24
+    if n_flat <= 32:
+        return 32
+    return ((n_flat + 15) // 16) * 16
+
+
+def _estimate_bin_step_cost(cur_flat: int, max_onsets: int, bucket_len: int) -> float:
+    """Estimate relative GPU decode step cost for one packed Stage-2 superbatch."""
+    if cur_flat <= 0 or max_onsets <= 0:
+        return 0.0
+    bb = _padded_batch_bucket(cur_flat)
+    b_factor = 1.0 + 0.45 * float(max(0, bb - 16)) / 16.0
+    l_factor = 1.0 + 0.35 * float(max(0, int(bucket_len) - 1024)) / 1024.0
+    return float(max_onsets) * b_factor * l_factor
+
+
+def _coalesce_packable_bins(
+    bins: list[list[Any]],
+) -> list[list[Any]]:
+    """Coalesce under-filled shorter bins into longer bins when serial step cost drops.
+
+    Each entry is ``[bucket_len, bucket_cap, cur_flat, items]`` where each item is
+    ``(song_flat, max_onsets, orig_idx, phase2_item)``.
+
+    Pass 1 merges whole shorter bins into under-filled longer bins when total
+    estimated step cost strictly drops. Pass 2 backfills remaining free slots
+    within a longer bin's current padded ``batch_bucket`` using the longest items
+    from shorter bins whenever removing them strictly lowers the shorter bin's
+    estimated step cost (adding zero cost to the longer bin).
+    """
+    if len(bins) <= 1:
+        return bins
+
+    # Pass 1: whole-bin upward merge whenever total step cost strictly drops.
+    changed = True
+    while changed:
+        changed = False
+        best_gain = 0.0
+        best_pair: tuple[int, int] | None = None
+        for hi_i, hi in enumerate(bins):
+            hi_len, hi_cap, hi_flat, hi_items = hi
+            if hi_flat <= 0 or hi_flat >= hi_cap:
+                continue
+            hi_max = max(it[1] for it in hi_items)
+            hi_cost = _estimate_bin_step_cost(hi_flat, hi_max, hi_len)
+            for lo_i, lo in enumerate(bins):
+                if lo_i == hi_i:
+                    continue
+                lo_len, _lo_cap, lo_flat, lo_items = lo
+                if lo_flat <= 0 or lo_len >= hi_len:
+                    continue
+                merged_flat = hi_flat + lo_flat
+                if merged_flat > hi_cap:
+                    continue
+                lo_max = max(it[1] for it in lo_items)
+                cost_before = hi_cost + _estimate_bin_step_cost(lo_flat, lo_max, lo_len)
+                cost_after = _estimate_bin_step_cost(
+                    merged_flat, max(hi_max, lo_max), hi_len
+                )
+                gain = cost_before - cost_after
+                if gain > best_gain:
+                    best_gain = gain
+                    best_pair = (hi_i, lo_i)
+        if best_pair is not None:
+            hi_i, lo_i = best_pair
+            bins[hi_i][2] += bins[lo_i][2]
+            bins[hi_i][3].extend(bins[lo_i][3])
+            bins.pop(lo_i)
+            changed = True
+
+    # Pass 2: backfill free slots within a longer bin's current batch_bucket.
+    by_len_desc = sorted(
+        range(len(bins)), key=lambda i: (-int(bins[i][0]), -int(bins[i][2]))
+    )
+    for hi_i in by_len_desc:
+        hi = bins[hi_i]
+        hi_len, hi_cap, hi_flat, hi_items = hi
+        if hi_flat <= 0:
+            continue
+        target_bb = min(hi_cap, _padded_batch_bucket(hi_flat))
+        free_slots = target_bb - hi_flat
+        if free_slots <= 0:
+            continue
+        hi_max = max(it[1] for it in hi_items)
+        while free_slots > 0:
+            best_move: tuple[float, int, int, int] | None = None
+            for lo_i, lo in enumerate(bins):
+                if lo_i == hi_i:
+                    continue
+                lo_len, _lo_cap, lo_flat, lo_items = lo
+                if lo_flat <= 0 or lo_len >= hi_len:
+                    continue
+                lo_max = max(it[1] for it in lo_items)
+                lo_cost_before = _estimate_bin_step_cost(lo_flat, lo_max, lo_len)
+                for item_i, (s_flat, s_max, _orig_i, _p2) in enumerate(lo_items):
+                    if s_flat > free_slots or s_max > hi_max:
+                        continue
+                    rem_flat = lo_flat - s_flat
+                    if rem_flat == 0:
+                        lo_cost_after = 0.0
+                    else:
+                        rem_max = max(
+                            it[1] for j, it in enumerate(lo_items) if j != item_i
+                        )
+                        lo_cost_after = _estimate_bin_step_cost(
+                            rem_flat, rem_max, lo_len
+                        )
+                    gain = lo_cost_before - lo_cost_after
+                    if gain > 0.0 and (
+                        best_move is None
+                        or (gain, s_max) > (best_move[0], best_move[1])
+                    ):
+                        best_move = (gain, s_max, lo_i, item_i)
+            if best_move is None:
+                break
+            _, _, lo_i, item_i = best_move
+            moved = bins[lo_i][3].pop(item_i)
+            bins[lo_i][2] -= moved[0]
+            hi[2] += moved[0]
+            hi[3].append(moved)
+            free_slots -= moved[0]
+
+    return [b for b in bins if b[2] > 0]
+
+
+def _maybe_order_for_warm_graph_reuse(
+    groups: list[tuple[int, int, int, int, list[types.Phase2Item]]],
+    *,
+    has_oversize: bool,
+) -> list[tuple[int, int, int, int, list[types.Phase2Item]]]:
+    """Order small non-Inductor multi-bucket runs descending so shorter bins reuse one warm graph.
+
+    Each entry is ``(bucket_len, bucket_cap, cur_flat, max_onsets, items)``.
+    Large runs (``> 4`` superbatches) or runs with Inductor-scale buckets keep
+    ascending order so dense ``L=1024`` batches stay compiled at minimal ``L``.
+    """
+    if has_oversize or not (2 <= len(groups) <= 4):
+        return groups
+    distinct_lens = {g[0] for g in groups}
+    if len(distinct_lens) < 2:
+        return groups
+    max_len = max(distinct_lens)
+    if max_len > 3072:
+        return groups
+    # Skip descending reuse if any bucket would trigger TorchInductor on its own.
+    steps_by_len: collections.Counter[int] = collections.Counter()
+    for bl, _cap, _flat, max_n, _items in groups:
+        steps_by_len[bl] += max_n
+    if any(st >= DEFAULT_INDUCTOR_MIN_TOTAL_STEPS for st in steps_by_len.values()):
+        return groups
+    max_len_bb = max(_padded_batch_bucket(g[2]) for g in groups if g[0] == max_len)
+    if all(g[2] <= max_len_bb for g in groups):
+        return sorted(groups, key=lambda g: (-g[0], -g[2], -g[3]))
+    return groups
+
+
 def group_phase2_superbatches(
     sorted_phase2: collections.abc.Sequence[types.Phase2Item],
     *,
@@ -137,7 +298,7 @@ def group_phase2_superbatches(
     device: Any,
     n_variants: int = 1,
 ) -> list[tuple[int, int, list[types.Phase2Item]]]:
-    """Pack same-bucket songs into tight Stage-2 super-batches using Best-Fit Decreasing."""
+    """Pack songs into tight Stage-2 super-batches with cross-bucket coalescing."""
     eff_variants = max(1, int(n_variants))
     n_total_flat = sum(
         len(s.charts) * len(modes) * n_seeds * eff_variants
@@ -158,7 +319,8 @@ def group_phase2_superbatches(
         )
         by_bucket[(bucket_len, bucket_cap)].append((orig_idx, max_onsets, item))
 
-    groups: list[tuple[int, int, list[types.Phase2Item]]] = []
+    all_packable_bins: list[list[Any]] = []
+    oversize_groups: list[tuple[int, int, list[types.Phase2Item]]] = []
     for bucket_len, bucket_cap in sorted(by_bucket.keys()):
         entries = by_bucket[(bucket_len, bucket_cap)]
         oversize: list[tuple[int, types.Phase2Item]] = []
@@ -171,7 +333,7 @@ def group_phase2_superbatches(
                 packable.append((song_flat, orig_idx, max_onsets, item))
 
         packable.sort(key=lambda t: (-t[0], t[2], t[1]))
-        bins: list[tuple[int, list[tuple[int, int, types.Phase2Item]]]] = []
+        bins: list[tuple[int, list[tuple[int, int, int, types.Phase2Item]]]] = []
         for song_flat, orig_idx, max_onsets, item in packable:
             best_bin_idx = -1
             best_slack = bucket_cap + 1
@@ -184,18 +346,62 @@ def group_phase2_superbatches(
                         break
             if best_bin_idx >= 0:
                 prev_flat, bin_items = bins[best_bin_idx]
-                bin_items.append((max_onsets, orig_idx, item))
+                bin_items.append((song_flat, max_onsets, orig_idx, item))
                 bins[best_bin_idx] = (prev_flat + song_flat, bin_items)
             else:
-                bins.append((song_flat, [(max_onsets, orig_idx, item)]))
+                bins.append((song_flat, [(song_flat, max_onsets, orig_idx, item)]))
 
-        bins.sort(key=lambda b: (-b[0], min(t[0] for t in b[1])))
-        for _cur_flat, bin_items in bins:
-            bin_items.sort(key=lambda t: (t[0], t[1]))
-            groups.append((bucket_len, bucket_cap, [t[2] for t in bin_items]))
+        for cur_flat, bin_items in bins:
+            all_packable_bins.append([bucket_len, bucket_cap, cur_flat, bin_items])
         for _orig_idx, item in oversize:
-            groups.append((bucket_len, bucket_cap, [item]))
-    return groups
+            oversize_groups.append((bucket_len, bucket_cap, [item]))
+
+    dev_obj = runtime.resolve_device(device) if isinstance(device, str) else device
+    is_cuda = getattr(dev_obj, "type", None) == "cuda"
+    coalesced_bins = (
+        _coalesce_packable_bins(all_packable_bins) if is_cuda else all_packable_bins
+    )
+
+    pack_groups: list[tuple[int, int, int, int, list[types.Phase2Item]]] = []
+    for bucket_len, bucket_cap, cur_flat, bin_items in coalesced_bins:
+        bin_items.sort(key=lambda t: (t[1], t[2]))
+        max_n = max(t[1] for t in bin_items)
+        pack_groups.append(
+            (bucket_len, bucket_cap, cur_flat, max_n, [t[3] for t in bin_items])
+        )
+
+    pack_groups.sort(
+        key=lambda g: (
+            g[0],
+            -g[2],
+            min(song_stage2_sort_key(it[0], it[2])[1] for it in g[4]),
+        )
+    )
+    if is_cuda:
+        pack_groups = _maybe_order_for_warm_graph_reuse(
+            pack_groups, has_oversize=bool(oversize_groups)
+        )
+
+    if not oversize_groups:
+        return [(g[0], g[1], g[4]) for g in pack_groups]
+
+    # Interleave oversize groups back in ascending bucket_len order.
+    combined: list[tuple[int, int, list[types.Phase2Item]]] = []
+    ov_by_len: dict[int, list[tuple[int, int, list[types.Phase2Item]]]] = (
+        collections.defaultdict(list)
+    )
+    for bl, cap, items_l in oversize_groups:
+        ov_by_len[bl].append((bl, cap, items_l))
+    emitted_ov: set[int] = set()
+    all_lens = sorted({g[0] for g in pack_groups} | set(ov_by_len.keys()))
+    for bl in all_lens:
+        for g in pack_groups:
+            if g[0] == bl:
+                combined.append((g[0], g[1], g[4]))
+        if bl in ov_by_len and bl not in emitted_ov:
+            combined.extend(ov_by_len[bl])
+            emitted_ov.add(bl)
+    return combined
 
 
 def resolve_arrow_ensemble_size(arrow_model: Any) -> int:

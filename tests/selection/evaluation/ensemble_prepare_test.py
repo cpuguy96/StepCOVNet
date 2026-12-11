@@ -232,3 +232,52 @@ def test_resolve_warm_bucket_dims_includes_batch_bucket_24() -> None:
             device=dev,
         )
         assert w_b == expected_b
+
+
+def test_resolve_warm_bucket_dims_reuses_l3072_for_l1024_on_cuda() -> None:
+    """Warm (16, 3072) fused runner is reused for smaller (16, 1024) batch on CUDA."""
+    exp = config.SelectionExperimentConfig(
+        dataset=config.SelectionDatasetConfig(
+            training_index_path="idx.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=6,
+        ),
+        model=config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_DDC,
+            lstm_units=8,
+            lstm_layers=1,
+        ),
+        run=config.SelectionRunConfig(),
+    )
+    m1 = models.build_selection_model(exp).eval()
+    m2 = models.build_selection_model(exp).eval()
+    loaded = [(m1, exp), (m2, exp)]
+    fake_key = (
+        16,
+        3072,
+        (id(m1), id(m2)),
+        0,
+        (0.5, 0.5),
+        "probs",
+        torch.float16,
+        (16,),
+        (),
+        (0, 0),
+        (None, None),
+        False,
+        False,
+    )
+    static_runners.FUSED_ENSEMBLE_RUNNER_CACHE[fake_key] = object()
+    try:
+        w_b, w_len = ensemble_prepare.resolve_warm_bucket_dims(
+            loaded,
+            b_raw=16,
+            max_n=857,
+            compile_step=True,
+            compile_step_inductor=False,
+            device=torch.device("cuda"),
+            weight_int8=False,
+        )
+        assert (w_b, w_len) == (16, 3072)
+    finally:
+        static_runners.FUSED_ENSEMBLE_RUNNER_CACHE.pop(fake_key, None)

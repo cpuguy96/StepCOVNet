@@ -87,7 +87,7 @@ def resolve_warm_bucket_dims(
     if not (compile_step and device.type == "cuda"):
         return batch_bucket, bucket_len
 
-    max_warm_len = max(2048, 2 * bucket_len)
+    max_warm_len = max(3072, 2 * bucket_len)
     max_warm_b = max(32, 2 * batch_bucket)
     model_ids_t = tuple(id(m) for m, _ in loaded_models)
     fused_warm = [
