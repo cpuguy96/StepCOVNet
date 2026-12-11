@@ -44,6 +44,7 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261210-03](journal/2026-12-10/JRN-20261210-03.md) | 2026-12-10 22:52:20 | mistake | Enforce E2E crossover/candle guardrails, scoreboard columns, and mandatory post-shift decode reset |
 | [JRN-20261210-02](journal/2026-12-10/JRN-20261210-02.md) | 2026-12-10 15:54:50 | mistake | Auto-enable CUDA `--compile` on Colab GPU launches and ban cloning stale `jit_compile: false` templates |
 | [JRN-20261210-01](journal/2026-12-10/JRN-20261210-01.md) | 2026-12-10 11:47:18 | mistake | Never permanently retire `TPU V5E1` after transient fallback and prune orphaned TPU endpoints |
 | [JRN-20261209-02](journal/2026-12-09/JRN-20261209-02.md) | 2026-12-09 15:13:00 | mistake | Require mirrored per-module test files for sibling-module splits |
@@ -63,5 +64,4 @@ Create `docs/agents/journal/YYYY-MM-DD/JRN-YYYYMMDD-NN.md` (title `# JRN-YYYYMMD
 | [JRN-20261207-07](journal/2026-12-07/JRN-20261207-07.md) | 2026-12-07 18:46:15 | mistake | Switch burn thresholds to role-tiered policy and add Meta-RSI Loop Audit |
 | [JRN-20261207-06](journal/2026-12-07/JRN-20261207-06.md) | 2026-12-07 18:03:35 | mistake | Enforce proactive Self-Initiated Friction-to-Fix Gate and promote 3 self-discovered fixes |
 | [JRN-20261207-05](journal/2026-12-07/JRN-20261207-05.md) | 2026-12-07 16:34:06 | mistake | Enforce proactive Worst-Song Coverage Gate at every wave boundary |
-| [JRN-20261207-04](journal/2026-12-07/JRN-20261207-04.md) | 2026-12-07 08:35:15 | mistake | Enforce same-turn `[WARN]` board receipts, 2-tick escalation cap, and post-compaction coordinator model audit |
 *(Older entries archived in [journal/INDEX_ARCHIVE.md](journal/INDEX_ARCHIVE.md).)*

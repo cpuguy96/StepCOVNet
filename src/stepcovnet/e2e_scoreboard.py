@@ -61,6 +61,9 @@ class E2eScoreboardRow:
         started_utc: ISO-8601 UTC timestamp string when recorded.
         eval_perf_status: Eval wall-clock profiler status (``"PASS"`` or ``"WARN"``).
         sm_tick_collisions: Total StepMania 192-tick quantization collisions.
+        gt_crossover_rate: Mean ground-truth crossover rate across charts.
+        candle_rate: Mean candle transition rate across charts.
+        gt_candle_rate: Mean ground-truth candle rate across charts.
     """
 
     run_name: str
@@ -93,6 +96,9 @@ class E2eScoreboardRow:
     started_utc: str = ""
     eval_perf_status: str = "PASS"
     sm_tick_collisions: int = 0
+    gt_crossover_rate: float = 0.0
+    candle_rate: float = 0.0
+    gt_candle_rate: float = 0.0
 
     def as_dict(self) -> dict[str, object]:
         """Serialize scoreboard row to a JSON-compatible dictionary."""
@@ -197,6 +203,9 @@ def load_e2e_report_row(
         started_utc=str(data.get("started_utc") or ""),
         eval_perf_status=perf_status,
         sm_tick_collisions=int(m.get("sm_tick_collisions", 0)),
+        gt_crossover_rate=float(m.get("gt_crossover_rate", 0.0)),
+        candle_rate=float(m.get("candle_rate", 0.0)),
+        gt_candle_rate=float(m.get("gt_candle_rate", 0.0)),
     )
 
 
@@ -425,11 +434,11 @@ def format_markdown_table(
 
     header = (
         "| Run | Mode | E2E | Δe2e | evF1@20 | KindAcc | K4Acc | ArrowJSD | "
-        "Style | Dens | Viol | Dbl | Jack | s/song | Guardrails | Bottleneck |"
+        "Style | Dens | Viol | Dbl | Jack | XO | Candle | s/song | Guardrails | Bottleneck |"
     )
     sep = (
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
-        "---: | ---: | ---: | ---: | ---: | --- | --- |"
+        "---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |"
     )
     lines.extend([header, sep])
     for r in visible:
@@ -450,7 +459,8 @@ def format_markdown_table(
             f"`{r.matched_k4_arrow_acc:.4f}` | `{r.arrow_dist_match:.4f}` | "
             f"`{r.style_match:.4f}` | `{r.density_ratio:.3f}` | "
             f"`{r.n_violations}` | `{r.doublestep_rate:.4f}` | "
-            f"`{r.fast_jack_rate:.4f}` | `{r.sec_per_song:.1f}` | "
+            f"`{r.fast_jack_rate:.4f}` | `{r.crossover_rate:.3f}` | "
+            f"`{r.candle_rate:.4f}` | `{r.sec_per_song:.1f}` | "
             f"`{guard}` | `{r.primary_bottleneck}` |"
         )
     if pareto_names:
@@ -584,6 +594,8 @@ def format_before_after_table(
         f"| **`.sm` Tick Collisions** | `{before_row.sm_tick_collisions}` | `{after_row.sm_tick_collisions}` | `{after_row.sm_tick_collisions - before_row.sm_tick_collisions:+d}` |",
         f"| **Doublestep Rate** | `{before_row.doublestep_rate:.5f}` | `{after_row.doublestep_rate:.5f}` | `{after_row.doublestep_rate - before_row.doublestep_rate:+.5f}` |",
         f"| **Fast-Jack Rate** | `{before_row.fast_jack_rate:.5f}` | `{after_row.fast_jack_rate:.5f}` | `{after_row.fast_jack_rate - before_row.fast_jack_rate:+.5f}` |",
+        f"| **Crossover Rate (GT {after_row.gt_crossover_rate:.3f})** | `{before_row.crossover_rate:.4f}` | `{after_row.crossover_rate:.4f}` | `{after_row.crossover_rate - before_row.crossover_rate:+.4f}` |",
+        f"| **Candle Rate (GT {after_row.gt_candle_rate:.4f})** | `{before_row.candle_rate:.5f}` | `{after_row.candle_rate:.5f}` | `{after_row.candle_rate - before_row.candle_rate:+.5f}` |",
         f"| **Latency (`s/song`)** | `{before_row.sec_per_song:.2f}s` | `{after_row.sec_per_song:.2f}s` | `{after_row.sec_per_song - before_row.sec_per_song:+.2f}s` |",
         f"| **Eval Perf Audit** | `{before_row.eval_perf_status}` | `{after_row.eval_perf_status}` | - |",
         f"| **Guardrails** | `{'PASS' if before_row.guardrails_pass else 'FAIL'}` | `{'PASS' if after_row.guardrails_pass else 'FAIL'}` | - |",

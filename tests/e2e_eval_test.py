@@ -115,6 +115,8 @@ def test_compute_pack_monotonicity() -> None:
         ({"n_violations": 2}, "violations"),
         ({"doublestep_rate": 0.05, "gt_doublestep_rate": 0.002}, "doublestep"),
         ({"fast_jack_rate": 0.12, "gt_fast_jack_rate": 0.01}, "fast_jack"),
+        ({"crossover_rate": 0.28, "gt_crossover_rate": 0.18}, "crossover"),
+        ({"candle_rate": 0.025, "gt_candle_rate": 0.010}, "candle"),
         ({"arrow_dist_match": 0.80}, "arrow_dist"),
         ({"panel_entropy": 0.60}, "panel_entropy"),
         ({"max_same_panel_streak": 8}, "streak"),
@@ -148,6 +150,26 @@ def test_compute_e2e_score_streak_respects_gt_anchor() -> None:
     bad = e2e_eval.compute_e2e_score(anchored)
     assert bad["guardrails_pass"] is False
     assert "streak" in bad["guardrail_failures"]
+
+
+def test_compute_e2e_score_crossover_and_candle_gt_anchors() -> None:
+    anchored = dict(_healthy_summary())
+    anchored["gt_crossover_rate"] = 0.183
+    anchored["crossover_rate"] = 0.210  # 1.15x GT <= 1.45x
+    anchored["gt_candle_rate"] = 0.0107
+    anchored["candle_rate"] = 0.0180  # 1.68x GT <= 2.0x
+    ok = e2e_eval.compute_e2e_score(anchored)
+    assert ok["guardrails_pass"] is True
+
+    bad_xo = dict(anchored, crossover_rate=0.275)  # 1.50x GT > 1.45x
+    res_xo = e2e_eval.compute_e2e_score(bad_xo)
+    assert res_xo["guardrails_pass"] is False
+    assert "crossover" in res_xo["guardrail_failures"]
+
+    bad_candle = dict(anchored, candle_rate=0.0234)  # 2.19x GT > 2.0x
+    res_c = e2e_eval.compute_e2e_score(bad_candle)
+    assert res_c["guardrails_pass"] is False
+    assert "candle" in res_c["guardrail_failures"]
 
 
 @pytest.mark.parametrize(

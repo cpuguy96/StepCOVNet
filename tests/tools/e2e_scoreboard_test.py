@@ -43,8 +43,11 @@ def _write_e2e_report(
                 "n_violations": 0 if guardrails_pass else 3,
                 "doublestep_rate": 0.001,
                 "crossover_rate": 0.06,
+                "gt_crossover_rate": 0.06,
                 "jack_rate": 0.005,
                 "fast_jack_rate": 0.002,
+                "candle_rate": 0.004,
+                "gt_candle_rate": 0.004,
                 "panel_entropy": 1.95,
                 "max_same_panel_streak": 3,
                 "pack_monotonicity_rate": 1.0,
@@ -145,6 +148,11 @@ def test_detect_plateau_and_markdown_rendering() -> None:
         )
         assert "PLATEAU WARNING" in md
         assert "`run_0*`" in md
+        assert "| XO | Candle |" in md
+        assert "`0.060` | `0.0040`" in md
+        assert rows[0].gt_crossover_rate == pytest.approx(0.06)
+        assert rows[0].candle_rate == pytest.approx(0.004)
+        assert rows[0].gt_candle_rate == pytest.approx(0.004)
 
 
 def test_e2e_scoreboard_cli_and_before_after(
@@ -182,6 +190,8 @@ def test_e2e_scoreboard_cli_and_before_after(
         captured = capsys.readouterr().out
         assert "+4.50 pp" in captured
         assert "arm4v2" in captured
+        assert "Crossover Rate (GT 0.060)" in captured
+        assert "Candle Rate (GT 0.0040)" in captured
         assert out_md.is_file()
 
         rc_json = e2e_sb_script.main(["--roots", str(root), "--format", "json"])

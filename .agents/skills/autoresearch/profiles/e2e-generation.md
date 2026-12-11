@@ -10,7 +10,7 @@ Use when optimizing **end-to-end chart quality and latency** across stages inste
 - **Tier-2 Full 94v Gate (3 modes × 2 seeds + silence):** `--training_index_paths data/literature_fraxtil_orig/training_index_standard.json data/final_data/training_index.json --modes e2e oracle_grid oracle_onsets --seeds 42 123 --check_silence_fp`
 - **Blind OOD Generalization Audit (read-only — never tune on it):** Compare baseline vs. champion on untouched `fraxtil_s_cute_charts` (`data/literature_fraxtil_exp/training_index_standard.json`, excluding trained/val bundles) at mid-campaign sanity check and final closeout.
 - **Scoreboard & Compare:** `python scripts/e2e_scoreboard.py --roots experiments/e2e` (and `--compare-before ... --compare-after ... --include-swarm-telemetry`).
-- **Hard stop gates:** promote only if all 9 guardrails pass (`guardrails_pass`), `perf_profile.status == PASS` (fix `eval_total>300s`, `gen_sec_per_song>30s`, or `overhead>30pct` before continuing), and `colab --auth=oauth2 sessions` reports `0` active VMs at handoff.
+- **Hard stop gates:** promote only if all 11 guardrails pass (`guardrails_pass`, including `crossover` and `candle`), `perf_profile.status == PASS` (fix `eval_total>300s`, `gen_sec_per_song>30s`, or `overhead>30pct` before continuing), and `colab --auth=oauth2 sessions` reports `0` active VMs at handoff.
 
 ## Success criteria & pinned E2E promotion gates
 
@@ -21,7 +21,7 @@ Use when optimizing **end-to-end chart quality and latency** across stages inste
 - **Playability & Human-Likeness:** `arrow_dist_match` (`1 - JSD`), `style_match` (ergonomic L1 distance vs human GT across hold/jump/crossover/jack/doublestep rates + panel entropy), `n_violations`, `sm_tick_collisions`, `max_same_panel_streak`
 - **Latency & Eval Perf:** `sec_per_song`, `perf_profile.status` (`PASS` / `WARN`)
 
-**Mandatory hard guardrails (every promoted run must pass all nine checks; default decoding uses batched `decode_pack_arrows_for_onsets` with `--selection_doublestep_penalty 3.0` and `--selection_precision auto`):**
+**Mandatory hard guardrails (every promoted run must pass all eleven checks; default decoding uses batched `decode_pack_arrows_for_onsets` with `--selection_doublestep_penalty 3.0` and `--selection_precision auto`):**
 
 | Gate | Requirement | Why |
 | ---- | ----------- | --- |
@@ -30,6 +30,8 @@ Use when optimizing **end-to-end chart quality and latency** across stages inste
 | **Silence hallucinations (`silence_fp`)** | `silence_n_pred == 0` (`--check_silence_fp` on Tier-2 gate) | Blocks Stage-1 silence false positives on zeroed audio |
 | **Doublestep ceiling (`doublestep`)** | `doublestep_rate <= max(0.015, 2.0 * gt_doublestep_rate)` | Blocks unplayable same-foot transitions |
 | **Fast-jack ceiling (`fast_jack`)** | `fast_jack_rate <= max(0.05, 2.5 * gt_fast_jack_rate)` | Blocks autoregressive jack-loop lock-in |
+| **Crossover ceiling (`crossover`)** | `crossover_rate <= max(0.08, 1.45 * gt_crossover_rate)` | Blocks legacy crossover boosts from over-twisting Stage-2 transitions vs human GT |
+| **Candle ceiling (`candle`)** | `candle_rate <= max(0.015, 2.0 * gt_candle_rate)` | Blocks excessive 180° candle switches (`L↔R` across `U`/`D`) disguised by high `e2e_score` |
 | **Arrow distribution (`arrow_dist`)** | `arrow_dist_match >= 0.92` | Blocks mode collapse to trivial patterns |
 | **Panel balance (`panel_entropy`)** | `panel_entropy >= 0.90` | Blocks single-panel / bias collapse (normalized `[0, 1]`) |
 | **Streak ceiling (`streak`)** | `max_same_panel_streak <= max(6, gt_max_same_panel_streak)` | Blocks repetitive single-panel runs |
@@ -64,12 +66,13 @@ Do **not** relax guardrails or alter evaluation splits mid-campaign.
      --run_name <run_name> \
      --output experiments/e2e/<run_name>/eval_e2e.json
    ```
-   A run is promoted only when it passes all guardrails (including `sm_tick_collisions == 0` and `silence_n_pred == 0`), shows positive paired per-song `evF1@20ms` win rate via `e2e_scoreboard.py --compare-before ... --compare-after ...`, **and** either improves `e2e_score` (`> +0.0020`) or establishes a new Pareto-optimal `(e2e_score, sec_per_song)` point.
+   A run is promoted only when it passes all 11 guardrails (including `crossover`, `candle`, `sm_tick_collisions == 0`, and `silence_n_pred == 0`), shows positive paired per-song `evF1@20ms` win rate via `e2e_scoreboard.py --compare-before ... --compare-after ...`, **and** either improves `e2e_score` (`> +0.0020`) or establishes a new Pareto-optimal `(e2e_score, sec_per_song)` point.
 
-3. **Generalization & Anti-Val-Overfitting Protocol (Mandatory):**
+3. **Generalization, Post-Shift Decode Reset & Anti-Val-Overfitting Protocol (Mandatory):**
+   - **Mandatory Post-Distribution-Shift Decode Reset & Ergonomic Audit:** Whenever Stage-1 or Stage-2 undergoes a major corpus, loss, or ensemble upgrade, you **must** run one coarse decode reset + ergonomic audit on `AllPAD` before crowning a champion: explicitly test resetting legacy decode priors (`--selection_crossover_penalty 0.0 --selection_crossover_deadband 0.0`, `s1_hold_prior_*`) alongside the prior recipe, and audit `XO` (`crossover_rate` vs `gt_crossover_rate`), `Candle` (`candle_rate` vs `gt_candle_rate`), `hold_start_rate`, and `jump_rate` in `e2e_scoreboard.py` and `EXP` reports. Never crown a record `e2e_score` while ergonomic rates drift above the `1.45x` `crossover` or `2.0x` `candle` ceilings.
    - **Legitimate E2E work includes BOTH training-time AND structural inference wins (never over-correct into training-only):**
      - *Training-time:* Stage-1/Stage-2 model architectures, SSL fusion, structural losses (e.g., hold-structure loss), distillation.
-     - *Structural inference / DSP / cross-stage:* beat-tracking lattice/octave fixes, physical acoustic silence/quiet-gap gates, Stage-1→Stage-2 probability handoff (`hs`/`he`), algorithmic decoding (constrained MBR, playability/streak guards), plus **at most 1 coarse decode calibration pass** immediately after a major model/ensemble upgrade shifts global probability scale or ergonomic bias (`density_ratio`, `crossover_rate`, `hold_start_rate`).
+     - *Structural inference / DSP / cross-stage:* beat-tracking lattice/octave fixes, physical acoustic silence/quiet-gap gates, Stage-1→Stage-2 probability handoff (`hs`/`he`), algorithmic decoding (constrained MBR, playability/streak guards), plus **at most 1 coarse decode calibration pass** immediately after a major model/ensemble upgrade shifts global probability scale or ergonomic bias (`density_ratio`, `crossover_rate`, `candle_rate`, `hold_start_rate`).
    - **Banned val-overfitting traps:** Forbid repeated scalar decode micro-tuning sweeps (`threshold` ±0.002, `nkT` ±0.05, rate-control band nudges) chasing `< +20 bps` (`+0.0020`) on the 40-song `AllPAD val` set; reject any pack- or difficulty-specific heuristic whose effect flips sign across packs (e.g., helping `tsunamix_iii` while hurting `fraxtil_beast`); never stash val sweeps under `_tmp/` to bypass `e2e_scoreboard.py` plateau tracking.
    - **Read-only Blind OOD Holdout Audit:** At mid-campaign sanity check and final Tier-2 closeout, evaluate baseline vs. champion **read-only** on untouched OOD packs (`data/literature_fraxtil_exp/training_index_standard.json` filtered to `fraxtil_s_cute_charts`, or unseen `output/` packs). **Never tune decode knobs, fit SLSQP weights, or train MetaStackers on the OOD pack.** Require verified OOD transfer over baseline before claiming real-world generalization to new music.
 
@@ -125,7 +128,7 @@ Follow the shared swarm protocol in [SKILL.md § Swarm mode](../SKILL.md#swarm-m
 - **Attribution-driven lane dispatch:**
   - **CPU / Zero-GPU lane:** `eval_e2e_charts.py` cached screens, structural `beat_tracking.py`/DSP/cross-stage inference fixes, at most 1 coarse post-model calibration pass, read-only blind OOD audits, and worst-song `.sm` forensics (never filler scalar decode micro-sweeps on val).
   - **`L4` / `T4` / `TPU` training lanes (`workspace:"share"`):** Dispatched to whichever stage (`stage1_placement`, `stage1_to_stage2_handoff`, or `stage2_or_post_decoding`) owns the top `score_loss` in `attribution.ranked_bottlenecks`.
-- **Mandatory board report fields per finished E2E run:** `e2e_score`, `ev_f1_20ms`, `ev_f1_50ms`, `matched_note_kind_acc`, `matched_k4_arrow_acc`, `arrow_dist_match`, `style_match`, `density_ratio`, `n_violations`, `pack_monotonicity_rate`, `sec_per_song`, `guardrails_pass`, `primary_bottleneck`, report JSON path, and commit hash.
+- **Mandatory board report fields per finished E2E run:** `e2e_score`, `ev_f1_20ms`, `ev_f1_50ms`, `matched_note_kind_acc`, `matched_k4_arrow_acc`, `arrow_dist_match`, `style_match`, `crossover_rate` (vs GT / `XO`), `candle_rate` (vs GT / `Candle`), `density_ratio`, `n_violations`, `pack_monotonicity_rate`, `sec_per_song`, `guardrails_pass`, `primary_bottleneck`, report JSON path, and commit hash.
 
 ## Keep / Discard git discipline (Tier C)
 
@@ -156,3 +159,4 @@ python scripts/e2e_scoreboard.py \
 | **Comparing Stage-1 proxy wins that hurt E2E** | Never promote a Stage-1 or Stage-2 checkpoint on proxy metrics alone when `e2e_score` or any E2E guardrail regresses |
 | **Comparing fast `max_songs` screen against full `94v` gate** | Always pass `--min-charts` on `scripts/e2e_scoreboard.py` or separate screen vs full JSONs so 12-song screens aren't ranked against 94-song runs |
 | **Chasing `0` crossovers or `0` holds as "safer"** | `style_match` and `arrow_dist_match` penalize under-expressive collapse just as much as excessive jacks/doublesteps |
+| **Carrying legacy `-1.75 / deadband 2.5` across Stage-2 upgrades** | A `1,859`-song Stage-2 already has native ITG crossovers; always benchmark `--selection_crossover_penalty 0.0 --selection_crossover_deadband 0.0` before promoting |

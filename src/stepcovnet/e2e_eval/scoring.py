@@ -418,6 +418,22 @@ def compute_e2e_score(summary: collections.abc.Mapping[str, Any]) -> dict[str, A
     if fast_jack_rate > max(types.MAX_FAST_JACK_RATE_FLOOR, 2.5 * gt_fast_jack_rate):
         failures.append("fast_jack")
 
+    crossover_rate = float(summary.get("crossover_rate", 0.0))
+    gt_crossover_rate = float(summary.get("gt_crossover_rate", 0.0))
+    if crossover_rate > max(
+        types.MAX_CROSSOVER_RATE_FLOOR,
+        types.MAX_CROSSOVER_GT_RATIO * gt_crossover_rate,
+    ):
+        failures.append("crossover")
+
+    candle_rate = float(summary.get("candle_rate", 0.0))
+    gt_candle_rate = float(summary.get("gt_candle_rate", 0.0))
+    if candle_rate > max(
+        types.MAX_CANDLE_RATE_FLOOR,
+        types.MAX_CANDLE_GT_RATIO * gt_candle_rate,
+    ):
+        failures.append("candle")
+
     if arrow_dist < types.MIN_ARROW_DIST_MATCH:
         failures.append("arrow_dist")
 
