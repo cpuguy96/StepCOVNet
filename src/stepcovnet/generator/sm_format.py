@@ -219,9 +219,18 @@ class OutputData:
         sample_length = max(1.0, float(self.sample_length))
 
         title_tag = sanitize_sm_tag(self.title)
-        subtitle_tag = sanitize_sm_tag(self.subtitle)
-        artist_tag = sanitize_sm_tag(self.artist)
-        genre_tag = sanitize_sm_tag(self.genre)
+        subtitle_raw = self.subtitle
+        if not subtitle_raw and sibling_media is not None and sibling_media.subtitle:
+            subtitle_raw = sibling_media.subtitle
+        artist_raw = self.artist
+        if not artist_raw and sibling_media is not None and sibling_media.artist:
+            artist_raw = sibling_media.artist
+        genre_raw = self.genre
+        if not genre_raw and sibling_media is not None and sibling_media.genre:
+            genre_raw = sibling_media.genre
+        subtitle_tag = sanitize_sm_tag(subtitle_raw)
+        artist_tag = sanitize_sm_tag(artist_raw)
+        genre_tag = sanitize_sm_tag(genre_raw)
         jacket_raw = (
             jacket_filename if jacket_filename is not None else self.jacket_filename
         )

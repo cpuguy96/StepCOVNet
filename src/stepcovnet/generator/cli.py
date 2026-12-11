@@ -504,6 +504,16 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--intro_holds",
+    action="store_true",
+    default=False,
+    help=(
+        "Opt-in soft acoustic holds strictly inside long empty audible song "
+        "intros (>= 8 leading beats before the first predicted step); disabled "
+        "by default."
+    ),
+)
+PARSER.add_argument(
     "--seed",
     type=int,
     default=42,
@@ -688,6 +698,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_hold_lookahead_diverse_hold_states=(
             args.selection_hold_lookahead_diverse_hold_states
         ),
+        intro_holds=args.intro_holds,
         seed=args.seed,
     )
 

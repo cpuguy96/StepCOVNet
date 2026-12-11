@@ -11,12 +11,14 @@ import numpy as np
 import torch
 
 from stepcovnet import audio_metadata, beat_tracking
+from stepcovnet.beat_tracking import onset_envelope
 from stepcovnet.generator import (
     arrow_models,
     selection_audio,
     selection_decode,
     sm_format,
 )
+from stepcovnet.generator import intro_holds as intro_holds_mod
 from stepcovnet.selection import config as selection_config
 from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection.evaluation import sampling
@@ -233,6 +235,7 @@ def generate_output_data(
     selection_mbr_mode: str = "mbr",
     selection_hold_lookahead_margin: float = 0.0,
     selection_hold_lookahead_diverse_hold_states: bool = False,
+    intro_holds: bool = False,
     seed: int = 42,
 ) -> sm_format.OutputData:
     """Generate step chart data for an audio file using ITGPT placement + Stage-2 selection.
@@ -261,6 +264,9 @@ def generate_output_data(
         all_difficulties: When True, generate a full 5-difficulty pack
             (``Beginner`` through ``Challenge``) in a single beat-tracking and
             MERT pass.
+        intro_holds: When True, synthesize opt-in soft acoustic holds strictly
+            inside long empty audible intros (``>= 8`` leading beats) without
+            altering body/outro rows.
         difficulties: Optional custom sequence of
             :class:`stepcovnet.beat_tracking.DifficultyPreset` overrides (implies
             multi-difficulty pack generation).
@@ -688,6 +694,16 @@ def generate_output_data(
                     charts[p_idx].times_sec, codes_list[p_idx]
                 )
 
+        if intro_holds:
+            rms_env = onset_envelope.load_audio_rms_envelope(audio_path)
+            for diff_name in list(notes_by_diff.keys()):
+                notes_by_diff[diff_name] = intro_holds_mod.prepend_intro_holds_to_rows(
+                    notes_by_diff[diff_name],
+                    beat_grid=beat_grid,
+                    difficulty=diff_name,
+                    rms_env=rms_env,
+                )
+
         sample_start, sample_length = sample_preview_fn(audio_path, beat_grid)
         return sm_format.OutputData(
             title=resolved_title,
@@ -805,6 +821,15 @@ def generate_output_data(
         ),
         seed=int(seed),
     )
+
+    if intro_holds:
+        rms_env = onset_envelope.load_audio_rms_envelope(audio_path)
+        challenge_notes = intro_holds_mod.prepend_intro_holds_to_rows(
+            challenge_notes,
+            beat_grid=beat_grid,
+            difficulty="Challenge",
+            rms_env=rms_env,
+        )
 
     sample_start, sample_length = sample_preview_fn(audio_path, beat_grid)
     return sm_format.OutputData(

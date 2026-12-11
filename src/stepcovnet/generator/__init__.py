@@ -14,6 +14,14 @@ from stepcovnet.generator.arrow_models import (
     unpack_selection_arrow_ensemble,
     unpack_selection_arrow_model,
 )
+from stepcovnet.generator.intro_holds import (
+    DEFAULT_INTRO_HOLD_MIN_REL_DB,
+    DEFAULT_MAX_HOLD_BEATS,
+    DEFAULT_MIN_EMPTY_BEATS,
+    DEFAULT_MIN_HOLD_BEATS,
+    DEFAULT_RELEASE_MARGIN_BEATS,
+    prepend_intro_holds_to_rows,
+)
 from stepcovnet.generator.pack_decode import (
     decode_arrows_for_onsets,
     decode_pack_arrows_for_onsets,
@@ -83,6 +91,11 @@ _unpack_selection_arrow_ensemble = unpack_selection_arrow_ensemble
 _unpack_selection_arrow_model = unpack_selection_arrow_model
 
 __all__ = [
+    "DEFAULT_INTRO_HOLD_MIN_REL_DB",
+    "DEFAULT_MAX_HOLD_BEATS",
+    "DEFAULT_MIN_EMPTY_BEATS",
+    "DEFAULT_MIN_HOLD_BEATS",
+    "DEFAULT_RELEASE_MARGIN_BEATS",
     "OutputData",
     "PreloadedSelectionAudio",
     "SM_MEASURE_DIVISORS",
@@ -107,6 +120,7 @@ __all__ = [
     "load_selection_song_audio_map",
     "model_device",
     "predict_notes_for_onsets",
+    "prepend_intro_holds_to_rows",
     "predict_selection_arrow_codes_for_onsets",
     "predict_selection_arrows_for_onsets",
     "predict_selection_ensemble_arrow_codes_for_onsets",

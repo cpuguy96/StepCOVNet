@@ -41,6 +41,9 @@ class SiblingMedia:
     ref_offset: float | None = None
     ref_bpms: tuple[tuple[float, float], ...] = ()
     ref_bgchanges: tuple[BgChangeEvent, ...] = ()
+    artist: str = ""
+    subtitle: str = ""
+    genre: str = ""
 
     def all_files(self) -> tuple[pathlib.Path, ...]:
         """Return unique discovered media file paths in deterministic order."""
@@ -231,6 +234,9 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
     ref_offset: float | None = None
     ref_bpms: tuple[tuple[float, float], ...] = ()
     ref_bgchanges: tuple[BgChangeEvent, ...] = ()
+    artist = ""
+    subtitle = ""
+    genre = ""
 
     ref_sm = _find_reference_simfile(folder, src_audio.name)
     if ref_sm is not None:
@@ -239,6 +245,9 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
         except OSError:
             txt = ""
         if txt:
+            artist = _extract_sm_tag(txt, "ARTIST")
+            subtitle = _extract_sm_tag(txt, "SUBTITLE")
+            genre = _extract_sm_tag(txt, "GENRE")
             banner = _resolve_local_file(folder, _extract_sm_tag(txt, "BANNER"))
             background = _resolve_local_file(folder, _extract_sm_tag(txt, "BACKGROUND"))
             jacket = _resolve_local_file(folder, _extract_sm_tag(txt, "JACKET"))
@@ -292,6 +301,9 @@ def discover_sibling_media(audio_path: str | pathlib.Path) -> SiblingMedia:
         ref_offset=ref_offset,
         ref_bpms=ref_bpms,
         ref_bgchanges=ref_bgchanges,
+        artist=artist,
+        subtitle=subtitle,
+        genre=genre,
     )
 
 

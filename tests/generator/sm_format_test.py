@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 
 from stepcovnet import beat_tracking, generator
-from stepcovnet.generator import sm_format
+from stepcovnet.generator import media, sm_format
 
 
 class SmFormatTest(unittest.TestCase):
@@ -57,3 +57,38 @@ class SmFormatTest(unittest.TestCase):
             )
             self.assertTrue(res.sm_path.is_file())
             self.assertTrue(res.audio_path.is_file())
+
+    def test_sibling_artist_inheritance_and_explicit_override(self) -> None:
+        grid = beat_tracking.BeatGrid(
+            beat_times=np.array([0.0, 0.5, 1.0, 1.5, 2.0], dtype=np.float64),
+            downbeat_times=np.array([0.0, 2.0], dtype=np.float64),
+            bpm=120.0,
+            tracker="oracle",
+        )
+        sib = media.SiblingMedia(
+            artist="ATOLS feat. Hatsune Miku",
+            subtitle="Remix",
+            genre="Electronic",
+        )
+        inherited = sm_format.OutputData(
+            title="Zombie Maker",
+            bpm=120,
+            notes={"Challenge": [("0.5", "0001")]},
+            beat_grid=grid,
+        ).generate_sm_output(music_filename="Zombie Maker.ogg", sibling_media=sib)
+        self.assertIn("#ARTIST:ATOLS feat. Hatsune Miku;", inherited)
+        self.assertIn("#SUBTITLE:Remix;", inherited)
+        self.assertIn("#GENRE:Electronic;", inherited)
+
+        explicit = sm_format.OutputData(
+            title="Zombie Maker",
+            artist="Custom Artist",
+            subtitle="Custom Sub",
+            genre="Custom Genre",
+            bpm=120,
+            notes={"Challenge": [("0.5", "0001")]},
+            beat_grid=grid,
+        ).generate_sm_output(music_filename="Zombie Maker.ogg", sibling_media=sib)
+        self.assertIn("#ARTIST:Custom Artist;", explicit)
+        self.assertIn("#SUBTITLE:Custom Sub;", explicit)
+        self.assertIn("#GENRE:Custom Genre;", explicit)

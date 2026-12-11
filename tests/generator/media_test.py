@@ -24,6 +24,9 @@ class GeneratorMediaTest(unittest.TestCase):
             (src_dir / "cdtitle.png").write_bytes(b"PNG-CD")
             (src_dir / "Common World Domination.sm").write_text(
                 "#TITLE:Common World Domination;\n"
+                "#SUBTITLE:(SynthV Cover);\n"
+                "#ARTIST:PinocchioP;\n"
+                "#GENRE:Vocaloid;\n"
                 "#BANNER:common world domination bn.png;\n"
                 "#BACKGROUND:common world domination bg.png;\n"
                 "#CDTITLE:cdtitle.png;\n"
@@ -63,6 +66,9 @@ class GeneratorMediaTest(unittest.TestCase):
             self.assertEqual(len(exp.copied_media), 4)
 
             sm_txt = exp.sm_path.read_text(encoding="utf-8")
+            self.assertIn("#ARTIST:PinocchioP;", sm_txt)
+            self.assertIn("#SUBTITLE:(SynthV Cover);", sm_txt)
+            self.assertIn("#GENRE:Vocaloid;", sm_txt)
             self.assertIn("#BANNER:common world domination bn.png;", sm_txt)
             self.assertIn("#BACKGROUND:common world domination bg.png;", sm_txt)
             self.assertIn("#CDTITLE:cdtitle.png;", sm_txt)
