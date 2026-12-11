@@ -126,6 +126,14 @@ from stepcovnet.beat_tracking.riff_boost import (
     resolve_riff_probe_density_and_meter,
     validate_s1_riff_boost,
 )
+from stepcovnet.beat_tracking.vocal_boost import (
+    DEFAULT_VOCAL_MIN_BASE_DENSITY,
+    HALF_TIME_VOCAL_MAX_BPM,
+    SLOTS_16TH_24TH_32ND,
+    apply_vocal_boost_to_slot_probs,
+    compute_vocal_onset_scores,
+    validate_s1_vocal_boost,
+)
 from stepcovnet.ddcl import spectral48  # noqa: F401
 from stepcovnet.itgpt import evaluation as itgpt_eval  # noqa: F401
 from stepcovnet.itgpt import trainers as itgpt_trainers  # noqa: F401
@@ -276,5 +284,11 @@ __all__ = [
     "validate_s1_beat_card_weight",
     "validate_s1_density_clamp_and_nms",
     "validate_s1_quiet_gate",
+    "DEFAULT_VOCAL_MIN_BASE_DENSITY",
+    "HALF_TIME_VOCAL_MAX_BPM",
+    "SLOTS_16TH_24TH_32ND",
+    "apply_vocal_boost_to_slot_probs",
+    "compute_vocal_onset_scores",
     "validate_s1_riff_boost",
+    "validate_s1_vocal_boost",
 ]

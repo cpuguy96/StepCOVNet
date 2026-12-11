@@ -152,6 +152,14 @@ from stepcovnet.selection.evaluation.metrics_eval import (
     evaluate_selection_charts_k4_and_m0,
     evaluate_selection_charts_with_ema,
 )
+from stepcovnet.selection.evaluation.motif_prior import (
+    DEFAULT_MOTIF_PRIOR_MIN_LAG_BEATS,
+    DEFAULT_MOTIF_PRIOR_MIN_SIM,
+    DEFAULT_MOTIF_PRIOR_TOP_K,
+    apply_motif_prior_row_inplace,
+    compute_motif_step_bonus,
+    validate_motif_prior_alpha,
+)
 from stepcovnet.selection.evaluation.sampling import (
     DEFAULT_CROSSOVER_MIN_RAW_PROB,
     DEFAULT_HOLD_CHAIN_PENALTY,
@@ -452,6 +460,12 @@ __all__ = [
     "evict_stale_fused_runners",
     "alloc_pinned_host_pair",
     "FusedEnsembleStepRunner",
+    "DEFAULT_MOTIF_PRIOR_MIN_LAG_BEATS",
+    "DEFAULT_MOTIF_PRIOR_MIN_SIM",
+    "DEFAULT_MOTIF_PRIOR_TOP_K",
+    "apply_motif_prior_row_inplace",
+    "compute_motif_step_bonus",
+    "validate_motif_prior_alpha",
     "guard_cuda_vram_headroom",
     "init_member_cache_padded",
     "max_identical_run",

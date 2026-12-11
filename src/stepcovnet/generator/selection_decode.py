@@ -72,6 +72,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
     hold_lookahead_margin: float = 0.0,
     hold_lookahead_top_m: int = 0,
     diverse_hold_states: bool = False,
+    motif_prior_alpha: float = 0.0,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 ensemble decoding and return ``(times_sec, codes)``."""
@@ -126,6 +127,7 @@ def predict_selection_ensemble_arrow_codes_for_onsets(
             ],
             s1_hold_start_probs=eff_hp,
             s1_hold_end_probs=aligned_he,
+            motif_prior_alpha=float(motif_prior_alpha),
         )
         ch.s1_slot_probs = aligned_sp
         charts.append(ch)
@@ -223,6 +225,7 @@ def predict_selection_ensemble_arrows_for_onsets(
     hold_lookahead_margin: float = 0.0,
     hold_lookahead_top_m: int = 0,
     diverse_hold_states: bool = False,
+    motif_prior_alpha: float = 0.0,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 ensemble autoregressive decoding and format note rows."""
@@ -271,6 +274,7 @@ def predict_selection_ensemble_arrows_for_onsets(
         hold_lookahead_margin=hold_lookahead_margin,
         hold_lookahead_top_m=hold_lookahead_top_m,
         diverse_hold_states=diverse_hold_states,
+        motif_prior_alpha=motif_prior_alpha,
         seed=seed,
     )
     return selection_audio.codes_to_note_rows(times_sec, codes)

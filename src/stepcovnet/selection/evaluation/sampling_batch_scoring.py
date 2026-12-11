@@ -8,7 +8,11 @@ from collections.abc import Sequence
 import numpy as np
 
 from stepcovnet.selection import constants, datasets, hold_state
-from stepcovnet.selection.evaluation import sampling, sampling_batch_state
+from stepcovnet.selection.evaluation import (
+    motif_prior,
+    sampling,
+    sampling_batch_state,
+)
 
 _SINGLE_TAP_IDX: np.ndarray = np.flatnonzero(constants.IS_SINGLE_TAP_CLASS)
 _SINGLE_TAP_MASK: np.ndarray = constants.IS_SINGLE_TAP_CLASS
@@ -356,6 +360,16 @@ def score_step_logits_batched(
         eff_legal = sampling_batch_state.VALID_ACTION_MASK_LUT[
             tracker.hold_bits[row_indices], is_last_arr[row_indices].astype(np.int64), 0
         ]
+
+    for i, b in enumerate(rows_list):
+        if getattr(ref_charts[b], "motif_prior_alpha", 0.0) > 0.0:
+            motif_prior.apply_motif_prior_row_inplace(
+                logits_v[i],
+                t_idx=t,
+                generated=generated_lists[b],
+                legal_mask=eff_legal[i],
+                chart=ref_charts[b],
+            )
 
     s1_he_bias = np.zeros((b_s,), dtype=np.float64)
     has_prior_alpha = bool(np.any(s1_hold_prior_alpha != 0.0))

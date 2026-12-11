@@ -274,6 +274,15 @@ PARSER.add_argument(
     ),
 )
 PARSER.add_argument(
+    "--s1_vocal_boost",
+    type=float,
+    default=0.0,
+    help=(
+        "Opt-in Stage-1 HDemucs vocal-syllable boost strength in [0.0, 2.0] "
+        "(default: 0.0, disabled; also unlocks half-time vocal 32nd slots)."
+    ),
+)
+PARSER.add_argument(
     "--all_difficulties",
     action="store_true",
     help=(
@@ -337,6 +346,15 @@ PARSER.add_argument(
     type=float,
     default=1.07,
     help="ITGPT n-gram repetition penalty base for Stage-2 selection (1.0 disables).",
+)
+PARSER.add_argument(
+    "--selection_motif_alpha",
+    type=float,
+    default=0.0,
+    help=(
+        "Opt-in Stage-2 Klein-4 audio-motif wave prior strength in [0.0, 6.0] "
+        "(default: 0.0, disabled; e.g. 1.5 encourages repeating/mirrored waves)."
+    ),
 )
 PARSER.add_argument(
     "--selection_rate_control",
@@ -687,6 +705,7 @@ def main(argv: list[str] | None = None) -> int:
         s1_quiet_rel_db=args.s1_quiet_rel_db,
         s1_quiet_window_sec=args.s1_quiet_window_sec,
         s1_riff_boost=args.s1_riff_boost,
+        s1_vocal_boost=args.s1_vocal_boost,
         all_difficulties=args.all_difficulties,
         use_mert_cache=args.mert_cache,
         selection_greedy=args.selection_greedy,
@@ -695,6 +714,7 @@ def main(argv: list[str] | None = None) -> int:
         selection_kind_preserving_top_p=args.selection_kind_preserving_top_p,
         selection_hold_bias=args.selection_hold_bias,
         selection_rep_penalty=args.selection_rep_penalty,
+        selection_motif_alpha=args.selection_motif_alpha,
         selection_rate_control=args.selection_rate_control,
         selection_crossover_penalty=args.selection_crossover_penalty,
         selection_crossover_deadband=args.selection_crossover_deadband,

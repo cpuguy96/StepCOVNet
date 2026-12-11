@@ -171,6 +171,7 @@ def predict_selection_arrow_codes_for_onsets(
     mbr_mode: str = "mbr",
     hold_lookahead_margin: float = 0.0,
     diverse_hold_states: bool = False,
+    motif_prior_alpha: float = 0.0,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Run constrained Stage-2 decoding and return ``(times_sec, codes)``."""
@@ -221,6 +222,7 @@ def predict_selection_arrow_codes_for_onsets(
         song_audio=song_audio,
         s1_hold_start_probs=eff_hp,
         s1_hold_end_probs=aligned_he,
+        motif_prior_alpha=float(motif_prior_alpha),
     )
     chart.s1_slot_probs = aligned_sp
     sel_dev = arrow_models.model_device(selection_model)
@@ -347,6 +349,7 @@ def predict_selection_arrows_for_onsets(
     mbr_mode: str = "mbr",
     hold_lookahead_margin: float = 0.0,
     diverse_hold_states: bool = False,
+    motif_prior_alpha: float = 0.0,
     seed: int,
 ) -> list[tuple[str, str]]:
     """Run constrained Stage-2 autoregressive decoding and format note rows."""
@@ -396,6 +399,7 @@ def predict_selection_arrows_for_onsets(
         mbr_mode=mbr_mode,
         hold_lookahead_margin=hold_lookahead_margin,
         diverse_hold_states=diverse_hold_states,
+        motif_prior_alpha=motif_prior_alpha,
         seed=seed,
     )
     return selection_audio.codes_to_note_rows(times_sec, codes)

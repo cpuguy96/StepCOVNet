@@ -17,8 +17,10 @@ from stepcovnet.beat_tracking import (
     onset_models,
     regularize,
     riff_boost,
+    vocal_boost,
 )
 from stepcovnet.ddcl import datasets as ddcl_datasets
+from stepcovnet.ddcl import stems48 as stems48_mod
 from stepcovnet.itgpt import beat_hmm
 from stepcovnet.itgpt import constants as itgpt_constants
 from stepcovnet.itgpt import evaluation as itgpt_eval
@@ -1134,6 +1136,8 @@ def predict_itgpt_onsets_for_mert(
     s1_quiet_window_sec: float = 0.25,
     rms_env: tuple[np.ndarray, np.ndarray, float] | None = None,
     s1_riff_boost: float = 0.0,
+    s1_vocal_boost: float = 0.0,
+    beat_stems48: np.ndarray | None = None,
 ) -> np.ndarray:
     """Run ITGPT slot prediction and timestamp decoding on precomputed beat MERT.
 
@@ -1217,6 +1221,7 @@ def predict_itgpt_onsets_for_mert(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
     riff_boost_strength = riff_boost.validate_s1_riff_boost(s1_riff_boost)
+    vocal_boost_strength = vocal_boost.validate_s1_vocal_boost(s1_vocal_boost)
     resolved_hmm_params = (
         hmm_params.resolve_stage1_beat_hmm_params(
             itgpt_model,
@@ -1267,6 +1272,10 @@ def predict_itgpt_onsets_for_mert(
         if beat_transient_56 is not None:
             beat_transient_56 = apply_beat_trim_or_pad(
                 beat_transient_56, trim_start=trim_start, left_pad=left_pad
+            )
+        if beat_stems48 is not None:
+            beat_stems48 = apply_beat_trim_or_pad(
+                beat_stems48, trim_start=trim_start, left_pad=left_pad
             )
         if beat_act is not None:
             beat_act = apply_beat_trim_or_pad(
@@ -1565,11 +1574,21 @@ def predict_itgpt_onsets_for_mert(
             )
         if onset_models.resolve_member_hold_end_active_loss_weight(itgpt_model) <= 0.0:
             he_grid = None
+    eff_allowed_slots = allowed_slots
+    if vocal_boost_strength > 0.0 and beat_stems48 is not None:
+        probs, eff_allowed_slots = vocal_boost.apply_vocal_boost_to_slot_probs(
+            probs,
+            beat_stems48,
+            strength=vocal_boost_strength,
+            target_density=target_density,
+            bpm=float(grid.bpm),
+            allowed_slots=eff_allowed_slots,
+        )
     onset_times = _decode_probs_with_fallback(
         probs,
         grid,
         threshold=threshold,
-        allowed_slots=allowed_slots,
+        allowed_slots=eff_allowed_slots,
         min_time_sec=min_time_sec,
         fallback_top_k=fallback_top_k,
         target_n_steps=target_n_steps,
@@ -1739,6 +1758,7 @@ def predict_itgpt_onsets_from_audio(
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
     s1_riff_boost: float = 0.0,
+    s1_vocal_boost: float = 0.0,
 ) -> tuple[np.ndarray, beat_grid_mod.BeatGrid]:
     """Run Beat This! + MERT + ITGPT-MERT onset placement on raw audio.
 
@@ -1785,6 +1805,7 @@ def predict_itgpt_onsets_from_audio(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
     riff_boost_strength = riff_boost.validate_s1_riff_boost(s1_riff_boost)
+    vocal_boost_strength = vocal_boost.validate_s1_vocal_boost(s1_vocal_boost)
     resolved_hmm_params = (
         hmm_params.resolve_stage1_beat_hmm_params(
             itgpt_model,
@@ -1830,6 +1851,14 @@ def predict_itgpt_onsets_from_audio(
     beat_stems48 = onset_models.extract_optional_stems48(
         audio_path, grid, itgpt_model, device=target_device
     )
+    if (
+        vocal_boost_strength > 0.0
+        and beat_stems48 is None
+        and pathlib.Path(audio_path).is_file()
+    ):
+        beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
+            audio_path, grid.beat_times_with_end, device=target_device
+        ).astype(np.float32)
     beat_transient_56 = (
         np.concatenate([beat_transient, beat_stems48], axis=-1)
         if beat_transient is not None and beat_stems48 is not None
@@ -1892,6 +1921,9 @@ def predict_itgpt_onsets_from_audio(
         predict_fn_kw["s1_quiet_window_sec"] = quiet_win
     if riff_boost_strength > 0.0:
         predict_fn_kw["s1_riff_boost"] = riff_boost_strength
+    if vocal_boost_strength > 0.0 and beat_stems48 is not None:
+        predict_fn_kw["s1_vocal_boost"] = vocal_boost_strength
+        predict_fn_kw["beat_stems48"] = beat_stems48
     onset_times = beat_grid_mod.resolve_facade_hook(
         "_predict_itgpt_onsets_for_mert", predict_itgpt_onsets_for_mert
     )(
@@ -1949,6 +1981,7 @@ def predict_itgpt_pack_from_audio(
     s1_quiet_rel_db: float | None = None,
     s1_quiet_window_sec: float = 0.25,
     s1_riff_boost: float = 0.0,
+    s1_vocal_boost: float = 0.0,
 ) -> tuple[dict[str, np.ndarray], beat_grid_mod.BeatGrid]:
     """Run Beat This! and MERT once and decode onsets for a full difficulty pack.
 
@@ -1992,6 +2025,7 @@ def predict_itgpt_pack_from_audio(
         s1_quiet_rel_db, s1_quiet_window_sec
     )
     riff_boost_strength = riff_boost.validate_s1_riff_boost(s1_riff_boost)
+    vocal_boost_strength = vocal_boost.validate_s1_vocal_boost(s1_vocal_boost)
     resolved_hmm_params = (
         hmm_params.resolve_stage1_beat_hmm_params(
             itgpt_model,
@@ -2051,6 +2085,14 @@ def predict_itgpt_pack_from_audio(
     beat_stems48 = onset_models.extract_optional_stems48(
         audio_path, grid, itgpt_model, device=target_device
     )
+    if (
+        vocal_boost_strength > 0.0
+        and beat_stems48 is None
+        and pathlib.Path(audio_path).is_file()
+    ):
+        beat_stems48 = stems48_mod.compute_beat_synced_stems48_features(
+            audio_path, grid.beat_times_with_end, device=target_device
+        ).astype(np.float32)
     beat_act_by_nf = onset_models.extract_optional_beat_this_act(
         audio_path, grid, itgpt_model, device=target_device
     )
@@ -2437,6 +2479,17 @@ def predict_itgpt_pack_from_audio(
             )
         else:
             probs = probs_per_preset[p_idx]
+            eff_allowed_slots = preset.allowed_slots
+            if vocal_boost_strength > 0.0 and adj_stems48 is not None:
+                probs, eff_allowed_slots = vocal_boost.apply_vocal_boost_to_slot_probs(
+                    probs,
+                    adj_stems48,
+                    strength=vocal_boost_strength,
+                    target_density=preset.resolve_target_density(adj_grid.bpm),
+                    bpm=float(adj_grid.bpm),
+                    allowed_slots=eff_allowed_slots,
+                )
+                probs_per_preset[p_idx] = probs
             preset_offsets = (
                 offset_per_preset[p_idx] if offset_per_preset is not None else None
             )
@@ -2444,7 +2497,7 @@ def predict_itgpt_pack_from_audio(
                 probs,
                 adj_grid,
                 threshold=threshold,
-                allowed_slots=preset.allowed_slots,
+                allowed_slots=eff_allowed_slots,
                 min_time_sec=min_time_sec,
                 fallback_top_k=True,
                 target_n_steps=target_n_steps_list[p_idx],

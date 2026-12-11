@@ -11,7 +11,11 @@ import torch
 from torch import nn
 
 from stepcovnet.selection import config, constants, hold_state
-from stepcovnet.selection.evaluation import hold_lookahead_core, sampling
+from stepcovnet.selection.evaluation import (
+    hold_lookahead_core,
+    motif_prior,
+    sampling,
+)
 
 _NON_BATCH_CACHE_KEYS: frozenset[str] = frozenset(
     {
@@ -407,6 +411,14 @@ def score_chart_step_logprobs(
         if crossover_penalty != 0.0
         else None,
     )
+    if getattr(chart, "motif_prior_alpha", 0.0) > 0.0:
+        motif_prior.apply_motif_prior_row_inplace(
+            lv,
+            t_idx=t_idx,
+            generated=generated,
+            legal_mask=legal if enforce_validity else None,
+            chart=chart,
+        )
     return (
         hold_lookahead_core.log_softmax_legal(
             lv, legal, note_kind_temperature=note_kind_temperature

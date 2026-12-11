@@ -113,6 +113,7 @@ def build_selection_chart_for_onsets(
     song_audio: np.ndarray | None,
     s1_hold_start_probs: np.ndarray | None = None,
     s1_hold_end_probs: np.ndarray | None = None,
+    motif_prior_alpha: float = 0.0,
 ) -> selection_datasets.SelectionChart:
     """Construct a :class:`SelectionChart` from placed onset timestamps.
 
@@ -187,6 +188,7 @@ def build_selection_chart_for_onsets(
         panel_recency=np.ones((n, selection_constants.N_PANELS), dtype=np.float32),
         s1_hold_start_probs=aligned_s1_holds,
         s1_hold_end_probs=aligned_s1_hold_ends,
+        motif_prior_alpha=float(motif_prior_alpha),
         _song_audio_loader=(lambda: song_audio) if song_audio is not None else None,
     )
 
