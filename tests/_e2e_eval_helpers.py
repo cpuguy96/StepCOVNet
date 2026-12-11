@@ -1,8 +1,13 @@
 """Shared synthetic song-pack, manifest, and wrapper helpers for E2E eval tests."""
 
 import dataclasses
+import functools
+import io
 import json
 import pathlib
+
+import numpy as np
+import soundfile as sf
 
 from stepcovnet import generator
 from stepcovnet.dataset_prep import models as prep_models
@@ -64,6 +69,16 @@ def _make_chart_pack(
     )
 
 
+@functools.lru_cache(maxsize=1)
+def _tiny_valid_ogg_bytes() -> bytes:
+    """Return a minimal valid Ogg Vorbis payload so soundfile decodes without audioread fallback."""
+    buf = io.BytesIO()
+    sf.write(
+        buf, np.zeros(1024, dtype=np.float32), 22050, format="OGG", subtype="VORBIS"
+    )
+    return buf.getvalue()
+
+
 def _write_temp_manifest(
     root: pathlib.Path,
     *,
@@ -71,12 +86,13 @@ def _write_temp_manifest(
     songs: list[tuple[str, str, list[tuple[str, int, list[float], list[str]]]]],
 ) -> pathlib.Path:
     entries: list[training_index.TrainingIndexEntry] = []
+    ogg_bytes = _tiny_valid_ogg_bytes()
     for bundle, song_id, charts_spec in songs:
         song_dir = root / bundle / song_id
         song_dir.mkdir(parents=True, exist_ok=True)
         audio_rel = f"{bundle}/{song_id}/{song_id}.ogg"
         chart_rel = f"{bundle}/{song_id}/{song_id}.chart.json"
-        (root / audio_rel).write_bytes(b"OggS")
+        (root / audio_rel).write_bytes(ogg_bytes)
         pack = _make_chart_pack(bundle=bundle, song_id=song_id, charts_spec=charts_spec)
         (root / chart_rel).write_text(
             json.dumps(pack.as_dict(), indent=2), encoding="utf-8"

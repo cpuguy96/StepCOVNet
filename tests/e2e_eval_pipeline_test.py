@@ -1,6 +1,7 @@
 import pathlib
 import tempfile
 import time
+import warnings
 from unittest import mock
 
 import numpy as np
@@ -297,6 +298,7 @@ def test_evaluate_e2e_two_phase_and_bucket_sort_ordering() -> None:
             return out
 
         with (
+            warnings.catch_warnings(record=True) as caught_warnings,
             mock.patch.object(
                 beat_tracking, "estimate_beats", return_value=grid, autospec=True
             ),
@@ -313,6 +315,7 @@ def test_evaluate_e2e_two_phase_and_bucket_sort_ordering() -> None:
                 autospec=True,
             ),
         ):
+            warnings.simplefilter("always", FutureWarning)
             report = e2e_eval.evaluate_e2e_pipeline(
                 groups,
                 onset_model=object(),
@@ -322,6 +325,9 @@ def test_evaluate_e2e_two_phase_and_bucket_sort_ordering() -> None:
                 check_silence_fp=False,
                 cache_dir=None,
             )
+            assert not [
+                w for w in caught_warnings if issubclass(w.category, FutureWarning)
+            ]
             assert report["n_songs"] == 2
             assert events == [
                 ("s1", "song_long"),
