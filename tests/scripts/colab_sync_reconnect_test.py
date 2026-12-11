@@ -132,6 +132,13 @@ if args[:2] == ["config", "reconnect"]:
     server.shutdown()
     server.server_close()
     print("NOTICE: Got code", flush=True)
+    if os.environ.get("MOCK_POST_OAUTH_PROMPT", "0") == "1":
+        # rclone v1.76+ prompts for post-auth options (e.g. Shared Drive) even with --auto-confirm.
+        if sys.stdin.readline() == "":
+            print(
+                "CRITICAL: Failed to read line: EOF", file=sys.stderr, flush=True
+            )
+            raise SystemExit(1)
     raise SystemExit(0)
 
 raise SystemExit(f"unexpected mock rclone call: {{args}}")
@@ -422,3 +429,38 @@ class ColabSyncReconnectTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, msg=proc.stdout + proc.stderr)
             self.assertIn("invalid_grant", proc.stderr)
             self.assertIn("bash scripts/colab_sync.sh reconnect", proc.stderr)
+
+    @unittest.skipIf(
+        sys.platform == "win32"
+        or shutil.which("bash") is None
+        or shutil.which("curl") is None,
+        "POSIX bash and curl required",
+    )
+    def test_reconnect_feeds_default_newlines_for_post_oauth_prompts(self) -> None:
+        """Feed default newlines so post-OAuth prompts do not fail with EOF."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_dir = tmp / "bin"
+            state_dir = tmp / "state"
+            bin_dir.mkdir()
+            state_dir.mkdir()
+            _make_fake_rclone(bin_dir, state_dir)
+            _make_mock_windows_tools(bin_dir, state_dir)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["MOCK_RECONNECT_MODE"] = "auto"
+            env["MOCK_POST_OAUTH_PROMPT"] = "1"
+
+            proc = subprocess.run(
+                ["bash", str(_SYNC_SCRIPT), "reconnect"],
+                cwd=_REPO_ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+            self.assertIn("OK: remote 'gdrive:' is ready", proc.stdout)

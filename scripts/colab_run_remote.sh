@@ -12,7 +12,7 @@
 #     [--extra-args "--epochs=2 --steps_per_epoch=10"] \
 #     [--eval-cmd "python scripts/eval_itgpt_placement.py --config={CONFIG} --model_dir={RUN_DIR}"] \
 #     [--archive-models best|all|none] \
-#     [--provision-timeout SEC] [--standard-mem] [--fallback-standard-mem] [--live-tb] [--reuse-session] [--keep] [--idle-timeout MIN] [--download-all]
+#     [--provision-timeout SEC] [--standard-mem] [--fallback-standard-mem] [--no-compile] [--live-tb] [--reuse-session] [--keep] [--idle-timeout MIN] [--download-all]
 #
 # Notes:
 #   - Code (~1 MB) is uploaded directly from the local working tree via `colab upload` (zero GitHub).
@@ -71,6 +71,7 @@ HIGH_MEM="${COLAB_HIGH_MEM:-1}"
 HIGH_MEM_EXPLICIT="0"
 FALLBACK_STANDARD_MEM="${COLAB_FALLBACK_STANDARD_MEM:-0}"
 LIVE_TB="${COLAB_LIVE_TB:-0}"
+NO_COMPILE="${COLAB_NO_COMPILE:-0}"
 COLAB_STATE_CONFIG=""
 POLL_INTERVAL="20"
 ATTACH_ONLY="0"
@@ -86,6 +87,7 @@ while [[ $# -gt 0 ]]; do
     --high-mem) HIGH_MEM="1"; HIGH_MEM_EXPLICIT="1"; shift ;;
     --standard-mem) HIGH_MEM="0"; shift ;;
     --fallback-standard-mem) FALLBACK_STANDARD_MEM="1"; shift ;;
+    --no-compile) NO_COMPILE="1"; shift ;;
     --live-tb) LIVE_TB="1"; shift ;;
     --run-name) RUN_NAME="$2"; shift 2 ;;
     --script) TRAIN_SCRIPT="$2"; shift 2 ;;
@@ -151,6 +153,16 @@ esac
 if [[ "$ATTACH_ONLY" == "0" && ! -f "$REPO_ROOT/$CONFIG_PATH" ]]; then
   echo "ERROR: config not found: $REPO_ROOT/$CONFIG_PATH" >&2
   exit 1
+fi
+
+if [[ "$ATTACH_ONLY" == "0" && -z "$TPU" && "$NO_COMPILE" == "0" ]]; then
+  train_script_base="$(basename "$TRAIN_SCRIPT")"
+  if [[ "$train_script_base" == "train_itgpt_placement.py" || "$train_script_base" == "train_selection.py" ]]; then
+    if [[ ! " $EXTRA_ARGS " =~ [[:space:]]--compile([[:space:]]|$) ]]; then
+      EXTRA_ARGS="${EXTRA_ARGS:+${EXTRA_ARGS} }--compile"
+      echo "[colab-remote] Auto-enabling --compile on Colab GPU (pass --no-compile to opt out)."
+    fi
+  fi
 fi
 
 if [[ -z "${DISPLAY:-}" && -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
@@ -384,8 +396,20 @@ tar -czf "$CODE_TAR" -C "$REPO_ROOT" \
 timeout 60 "$COLAB" "${COLAB_GLOBAL[@]}" upload -s "$SESSION" "$CODE_TAR" /content/code.tar.gz
 
 # 3. Resolve dataset archive IDs (overlapping with VM setup above) & bootstrap + launch in 1 exec
+read_rclone_access_token() {
+  python3 - "$REMOTE" <<'PYEOF'
+import configparser, json, pathlib, sys
+remote = sys.argv[1]
+conf = pathlib.Path.home() / ".config" / "rclone" / "rclone.conf"
+c = configparser.ConfigParser()
+c.read(conf)
+tok = json.loads(c[remote]["token"])
+print(tok["access_token"], end="")
+PYEOF
+}
 ACCESS_TOKEN=""
 ARCHIVE_SPECS="[]"
+BOOTSTRAP_HARD_TIMEOUT="780"
 if [[ -n "$DATASETS" ]]; then
   local lsjson_rc=0
   wait "$LSJSON_PID" || lsjson_rc=$?
@@ -398,16 +422,7 @@ if [[ -n "$DATASETS" ]]; then
     exit "$lsjson_rc"
   fi
   DRIVE_JSON="$(cat "$LSJSON_OUT")"
-  ACCESS_TOKEN="$(python3 - "$REMOTE" <<'PYEOF'
-import configparser, json, pathlib, sys
-remote = sys.argv[1]
-conf = pathlib.Path.home() / ".config" / "rclone" / "rclone.conf"
-c = configparser.ConfigParser()
-c.read(conf)
-tok = json.loads(c[remote]["token"])
-print(tok["access_token"], end="")
-PYEOF
-)"
+  ACCESS_TOKEN="$(read_rclone_access_token)"
 
   ARCHIVE_SPECS="$(python3 - "$DATASETS" "$DRIVE_JSON" <<'PYEOF'
 import json, sys
@@ -455,6 +470,14 @@ for name in wanted:
         "mtime": str(it.get("ModTime") or ""),
     })
 print(json.dumps(out))
+PYEOF
+)"
+  BOOTSTRAP_HARD_TIMEOUT="$(python3 - "$ARCHIVE_SPECS" <<'PYEOF'
+import json, sys
+specs = json.loads(sys.argv[1])
+total_bytes = sum(max(0, int(it.get("size") or 0)) for it in specs)
+est = int(total_bytes / (15 * 1024 * 1024)) + 600
+print(max(780, min(7200, est)))
 PYEOF
 )"
 fi
@@ -641,9 +664,33 @@ if specs:
     data_dir = work / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     range_threshold = 64 * 1024 * 1024
-    range_chunk = 16 * 1024 * 1024
-    max_workers = 4
-    max_inflight = 6
+    range_chunk = 32 * 1024 * 1024
+    max_workers = max(1, int(os.environ.get("COLAB_RANGE_WORKERS", "8")))
+    max_inflight = max(max_workers, int(os.environ.get("COLAB_RANGE_INFLIGHT", "12")))
+
+    def _maybe_log_stream_progress(
+        name: str,
+        total: int,
+        size: int,
+        t_start: float,
+        last_log: float,
+        interval_s: float = 30.0,
+    ) -> float:
+        now = time.monotonic()
+        if now - last_log < interval_s:
+            return last_log
+        mb = total / (1024 * 1024)
+        rate = mb / max(now - t_start, 0.1)
+        if size > 0:
+            size_mb = size / (1024 * 1024)
+            pct = min(100.0, 100.0 * total / size)
+            print(
+                f"[remote]   ... {name}: {mb:.0f}/{size_mb:.0f} MiB ({pct:.0f}%, {rate:.1f} MiB/s)",
+                flush=True,
+            )
+        else:
+            print(f"[remote]   ... {name}: {mb:.0f} MiB ({rate:.1f} MiB/s)", flush=True)
+        return now
 
     def _download_range(url: str, start: int, end: int) -> tuple[int, bytes]:
         req = urllib.request.Request(
@@ -658,10 +705,14 @@ if specs:
                 raise RuntimeError(f"Expected HTTP 206 for Range request, got {getattr(resp, 'status', None)}")
             return start, resp.read()
 
-    def _stream_single_to_tar(url: str, tar_proc: subprocess.Popen[bytes]) -> int:
+    def _stream_single_to_tar(
+        url: str, tar_proc: subprocess.Popen[bytes], name: str = "", size: int = -1
+    ) -> int:
         assert tar_proc.stdin is not None
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
         total = 0
+        t_start = time.monotonic()
+        last_log = t_start
         with urllib.request.urlopen(req) as resp:
             while True:
                 chunk = resp.read(4 * 1024 * 1024)
@@ -669,12 +720,17 @@ if specs:
                     break
                 tar_proc.stdin.write(chunk)
                 total += len(chunk)
+                last_log = _maybe_log_stream_progress(name, total, size, t_start, last_log)
         return total
 
-    def _stream_range_to_tar(url: str, size: int, tar_proc: subprocess.Popen[bytes]) -> int:
+    def _stream_range_to_tar(
+        url: str, size: int, tar_proc: subprocess.Popen[bytes], name: str = ""
+    ) -> int:
         assert tar_proc.stdin is not None
         ranges = [(off, min(off + range_chunk - 1, size - 1)) for off in range(0, size, range_chunk)]
         total = 0
+        t_start = time.monotonic()
+        last_log = t_start
         next_submit = 0
         next_write = 0
         in_flight: dict[int, concurrent.futures.Future[tuple[int, bytes]]] = {}
@@ -692,6 +748,7 @@ if specs:
                     next_submit += 1
                 tar_proc.stdin.write(data)
                 total += len(data)
+                last_log = _maybe_log_stream_progress(name, total, size, t_start, last_log)
                 next_write += 1
         return total
 
@@ -786,18 +843,18 @@ if specs:
                 proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
                 assert proc.stdin is not None
                 try:
-                    total = _stream_range_to_tar(url, size, proc)
+                    total = _stream_range_to_tar(url, size, proc, name=name)
                 except Exception as exc:  # noqa: BLE001
                     print(f"[remote] Parallel Range fetch fallback for {name}: {exc}", flush=True)
                     proc.kill()
                     proc.wait()
                     proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-                    total = _stream_single_to_tar(url, proc)
+                    total = _stream_single_to_tar(url, proc, name=name, size=size)
                 proc.stdin.close()
                 rc = proc.wait()
             else:
                 proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-                total = _stream_single_to_tar(url, proc)
+                total = _stream_single_to_tar(url, proc, name=name, size=size)
                 assert proc.stdin is not None
                 proc.stdin.close()
                 rc = proc.wait()
@@ -946,19 +1003,38 @@ proc = subprocess.Popen(
 print(f"[remote] Detached training launched (pid={proc.pid}) | GPU: {gpu}", flush=True)
 PYEOF
 
-echo "[colab-remote] Bootstrapping code, datasets & detached training on '$SESSION'..."
+echo "[colab-remote] Bootstrapping code, datasets & detached training on '$SESSION' (timeout=${BOOTSTRAP_HARD_TIMEOUT}s)..."
 if [[ -n "$DATASETS" ]]; then
-  colab_exec_retry 3 780 --timeout 720 \
-    --env "GDRIVE_ACCESS_TOKEN=${ACCESS_TOKEN}" \
-    --env "STEPCOVNET_ARCHIVE_SPECS=${ARCHIVE_SPECS}" \
-    --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \
-    --env "STEPCOVNET_TRAIN_SCRIPT=${TRAIN_SCRIPT}" \
-    --env "STEPCOVNET_CONFIG_PATH=${CONFIG_PATH}" \
-    --env "STEPCOVNET_EXTRA_ARGS=${EXTRA_ARGS}" \
-    --env "STEPCOVNET_EVAL_CMD=${EVAL_CMD}" \
-    --env "STEPCOVNET_DOWNLOAD_ALL=${DOWNLOAD_ALL}" \
-    --env "STEPCOVNET_REUSE_SESSION=${SESSION_REUSED}" \
-    -f "$TMPD/bootstrap_and_start.py"
+  boot_rc=0
+  for boot_attempt in 1 2 3; do
+    if (( boot_attempt > 1 )); then
+      echo "[colab-remote] Retrying bootstrap (${boot_attempt}/3) with refreshed Drive OAuth token..." >&2
+      "$RCLONE" lsd "${REMOTE}:" >/dev/null 2>&1 || true
+      ACCESS_TOKEN="$(read_rclone_access_token)"
+    fi
+    boot_rc=0
+    colab_exec_retry 1 "$BOOTSTRAP_HARD_TIMEOUT" --timeout 720 \
+      --env "GDRIVE_ACCESS_TOKEN=${ACCESS_TOKEN}" \
+      --env "STEPCOVNET_ARCHIVE_SPECS=${ARCHIVE_SPECS}" \
+      --env "STEPCOVNET_RUN_NAME=${RUN_NAME}" \
+      --env "STEPCOVNET_TRAIN_SCRIPT=${TRAIN_SCRIPT}" \
+      --env "STEPCOVNET_CONFIG_PATH=${CONFIG_PATH}" \
+      --env "STEPCOVNET_EXTRA_ARGS=${EXTRA_ARGS}" \
+      --env "STEPCOVNET_EVAL_CMD=${EVAL_CMD}" \
+      --env "STEPCOVNET_DOWNLOAD_ALL=${DOWNLOAD_ALL}" \
+      --env "STEPCOVNET_REUSE_SESSION=${SESSION_REUSED}" \
+      -f "$TMPD/bootstrap_and_start.py" || boot_rc=$?
+    if [[ "$boot_rc" -eq 0 ]]; then
+      break
+    fi
+    if (( boot_attempt < 3 )); then
+      sleep 5
+    fi
+  done
+  if [[ "$boot_rc" -ne 0 ]]; then
+    echo "[colab-remote] ERROR: bootstrap failed after 3 attempts (rc=${boot_rc})." >&2
+    exit "$boot_rc"
+  fi
 else
   colab_exec_retry 3 240 --timeout 180 \
     --env "STEPCOVNET_ARCHIVE_SPECS=${ARCHIVE_SPECS}" \

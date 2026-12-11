@@ -1014,3 +1014,347 @@ class ColabRunRemoteTests(unittest.TestCase):
                 [item["name"] for item in pending],  # type: ignore[index]
                 ["final_data", "final_data__meta"],
             )
+
+    def test_bootstrap_stream_progress_helper(self) -> None:
+        """Emit periodic [remote] progress heartbeats only once interval_s elapses."""
+        remote_text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        fn_match = re.search(
+            r"(    def _maybe_log_stream_progress\(.*?\n        return now\n)",
+            remote_text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(fn_match, msg="_maybe_log_stream_progress helper missing")
+        assert fn_match is not None
+        fn_src = "\n".join(
+            line[4:] if line.startswith("    ") else line
+            for line in fn_match.group(1).splitlines()
+        )
+        self.assertIn("_maybe_log_stream_progress(", remote_text)
+        import contextlib
+        import io
+        import time as time_mod
+
+        ns: dict[str, object] = {"time": time_mod}
+        exec(fn_src, ns)
+        log_fn = ns["_maybe_log_stream_progress"]
+        assert callable(log_fn)
+
+        now = time_mod.monotonic()
+        buf_skip = io.StringIO()
+        with contextlib.redirect_stdout(buf_skip):
+            ret_skip = log_fn(
+                "pad_expansion__muq",
+                512 * 1024 * 1024,
+                1024 * 1024 * 1024,
+                now - 5.0,
+                now - 5.0,
+                30.0,
+            )
+        self.assertEqual(buf_skip.getvalue(), "")
+        self.assertEqual(ret_skip, now - 5.0)
+
+        buf_hit = io.StringIO()
+        with contextlib.redirect_stdout(buf_hit):
+            ret_hit = log_fn(
+                "pad_expansion__muq",
+                512 * 1024 * 1024,
+                1024 * 1024 * 1024,
+                now - 35.0,
+                now - 35.0,
+                30.0,
+            )
+        self.assertIn(
+            "[remote]   ... pad_expansion__muq: 512/1024 MiB (50%", buf_hit.getvalue()
+        )
+        self.assertGreaterEqual(ret_hit, now - 1.0)
+
+    def test_dynamic_bootstrap_timeout_and_retry_token_refresh(self) -> None:
+        """Scale bootstrap timeout for large archives and refresh OAuth token on retry."""
+        if shutil.which("bash") is None or shutil.which("timeout") is None:
+            self.skipTest("bash/timeout unavailable")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            fake_home = tmp / "home"
+            rclone_dir = fake_home / ".config" / "rclone"
+            rclone_dir.mkdir(parents=True)
+            rclone_conf = rclone_dir / "rclone.conf"
+            exec_log = tmp / "exec_log.txt"
+            run_name = f"test-boot-retry-{os.getpid()}"
+
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'cmd="${1:-}"\n'
+                "shift || true\n"
+                'case "$cmd" in\n'
+                '  status) echo "not found"; exit 1 ;;\n'
+                "  new|upload|stop) exit 0 ;;\n"
+                "  download) exit 9 ;;\n"
+                "  exec)\n"
+                '    printf "%s\\n" "$*" >> "$TEST_EXEC_LOG"\n'
+                '    if [[ "$*" == *bootstrap_and_start.py* ]]; then\n'
+                '      count="$(grep -c bootstrap_and_start.py "$TEST_EXEC_LOG" || true)"\n'
+                '      if [[ "$count" -eq 1 ]]; then\n'
+                "        exit 1\n"
+                "      fi\n"
+                "      exit 0\n"
+                "    fi\n"
+                '    echo \'__POLL_HEADER__{"state":"done","rc":0,"offset":0,"tb":0}\'\n'
+                "    exit 0\n"
+                "    ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(
+                bin_dir / "rclone",
+                "#!/usr/bin/env bash\n"
+                'if [[ "${1:-}" == "lsjson" ]]; then\n'
+                '  if [[ "${TEST_BIG_ARCHIVE:-0}" == "1" ]]; then\n'
+                '    echo \'[{"Name":"big_a.tar","ID":"id_a","Size":40568616960},{"Name":"big_b.tar","ID":"id_b","Size":40568576000}]\'\n'
+                "  else\n"
+                '    echo \'[{"Name":"tiny.tar","ID":"id_t","Size":1048576}]\'\n'
+                "  fi\n"
+                "  exit 0\n"
+                'elif [[ "${1:-}" == "lsd" ]]; then\n'
+                '  printf "[gdrive]\\ntype = drive\\ntoken = {\\"access_token\\":\\"tok_refreshed\\"}\\n" > "$TEST_RCLONE_CONF"\n'
+                "  exit 0\n"
+                "fi\n"
+                "exit 0\n",
+            )
+
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["TEST_EXEC_LOG"] = str(exec_log)
+            env["TEST_RCLONE_CONF"] = str(rclone_conf)
+
+            try:
+                rclone_conf.write_text(
+                    '[gdrive]\ntype = drive\ntoken = {"access_token":"tok_old"}\n',
+                    encoding="utf-8",
+                )
+                env["TEST_BIG_ARCHIVE"] = "1"
+                res_big = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-big",
+                        "--run-name",
+                        run_name,
+                        "--config",
+                        _SAMPLE_CONFIG,
+                        "--datasets",
+                        "big_a,big_b",
+                        "--archive-models",
+                        "none",
+                        "--poll-interval",
+                        "0",
+                        "--keep",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_big.returncode, 9, msg=res_big.stderr)
+                expected_big = int(81137192960 / (15 * 1024 * 1024)) + 600
+                self.assertIn(f"(timeout={expected_big}s)", res_big.stdout)
+                self.assertIn(
+                    "Retrying bootstrap (2/3) with refreshed Drive OAuth token",
+                    res_big.stderr,
+                )
+                boot_lines = [
+                    ln
+                    for ln in exec_log.read_text(encoding="utf-8").splitlines()
+                    if "bootstrap_and_start.py" in ln
+                ]
+                self.assertEqual(len(boot_lines), 2)
+                self.assertIn("GDRIVE_ACCESS_TOKEN=tok_old", boot_lines[0])
+                self.assertIn("GDRIVE_ACCESS_TOKEN=tok_refreshed", boot_lines[1])
+
+                exec_log.unlink()
+                rclone_conf.write_text(
+                    '[gdrive]\ntype = drive\ntoken = {"access_token":"tok_old"}\n',
+                    encoding="utf-8",
+                )
+                env["TEST_BIG_ARCHIVE"] = "0"
+                res_tiny = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-tiny",
+                        "--run-name",
+                        run_name,
+                        "--config",
+                        _SAMPLE_CONFIG,
+                        "--datasets",
+                        "tiny",
+                        "--archive-models",
+                        "none",
+                        "--poll-interval",
+                        "0",
+                        "--keep",
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res_tiny.returncode, 9, msg=res_tiny.stderr)
+                self.assertIn("(timeout=780s)", res_tiny.stdout)
+            finally:
+                shutil.rmtree(
+                    _REPO_ROOT / "experiments" / "colab" / run_name, ignore_errors=True
+                )
+
+    @unittest.skipIf(
+        sys.platform == "win32" or shutil.which("bash") is None,
+        "POSIX bash required",
+    )
+    def test_auto_compile_flag_for_colab_gpu_training(self) -> None:
+        """Auto-enable --compile on GPU training scripts unless --no-compile or TPU."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            bin_dir = tmp / "bin"
+            bin_dir.mkdir()
+            fake_home = tmp / "home"
+            fake_home.mkdir()
+            exec_log = tmp / "exec_log.txt"
+            run_name = f"test-auto-compile-{os.getpid()}"
+
+            _write_executable(
+                bin_dir / "colab",
+                "#!/usr/bin/env bash\n"
+                "while [[ $# -gt 0 ]]; do\n"
+                '  case "$1" in\n'
+                "    --auth|--config) shift 2 ;;\n"
+                "    *) break ;;\n"
+                "  esac\n"
+                "done\n"
+                'cmd="${1:-}"\n'
+                "shift || true\n"
+                'case "$cmd" in\n'
+                '  status) echo "not found"; exit 1 ;;\n'
+                "  new|upload|stop) exit 0 ;;\n"
+                "  download) exit 9 ;;\n"
+                "  exec)\n"
+                '    printf "%s\\n" "$*" >> "$TEST_EXEC_LOG"\n'
+                '    if [[ "$*" == *bootstrap_and_start.py* ]]; then\n'
+                "      exit 0\n"
+                "    fi\n"
+                '    echo \'__POLL_HEADER__{"state":"done","rc":0,"offset":0,"tb":0}\'\n'
+                "    exit 0\n"
+                "    ;;\n"
+                "  *) exit 0 ;;\n"
+                "esac\n",
+            )
+            _write_executable(bin_dir / "rclone", "#!/usr/bin/env bash\nexit 0\n")
+
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            env["TEST_EXEC_LOG"] = str(exec_log)
+
+            def _run_case(
+                extra_cli: list[str],
+            ) -> tuple[subprocess.CompletedProcess[str], str]:
+                exec_log.unlink(missing_ok=True)
+                res = subprocess.run(
+                    [
+                        "bash",
+                        str(_SCRIPT_PATH),
+                        "--session",
+                        "test-comp",
+                        "--run-name",
+                        run_name,
+                        "--config",
+                        _SAMPLE_CONFIG,
+                        "--archive-models",
+                        "none",
+                        "--poll-interval",
+                        "0",
+                        "--keep",
+                        *extra_cli,
+                    ],
+                    cwd=_REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 9, msg=res.stderr)
+                boot = [
+                    ln
+                    for ln in exec_log.read_text(encoding="utf-8").splitlines()
+                    if "bootstrap_and_start.py" in ln
+                ]
+                self.assertEqual(len(boot), 1)
+                return res, boot[0]
+
+            try:
+                res_s1, boot_s1 = _run_case(
+                    ["--gpu", "L4", "--script", "scripts/train_itgpt_placement.py"]
+                )
+                self.assertIn("Auto-enabling --compile on Colab GPU", res_s1.stdout)
+                self.assertIn("STEPCOVNET_EXTRA_ARGS=--compile", boot_s1)
+
+                res_s2, boot_s2 = _run_case(
+                    [
+                        "--gpu",
+                        "L4",
+                        "--script",
+                        "scripts/train_selection.py",
+                        "--extra-args",
+                        "--epochs=5",
+                    ]
+                )
+                self.assertIn("Auto-enabling --compile on Colab GPU", res_s2.stdout)
+                self.assertIn("STEPCOVNET_EXTRA_ARGS=--epochs=5 --compile", boot_s2)
+
+                res_optout, boot_optout = _run_case(
+                    [
+                        "--gpu",
+                        "L4",
+                        "--script",
+                        "scripts/train_itgpt_placement.py",
+                        "--no-compile",
+                    ]
+                )
+                self.assertNotIn("Auto-enabling --compile", res_optout.stdout)
+                self.assertIn("STEPCOVNET_EXTRA_ARGS= ", boot_optout + " ")
+
+                res_tpu, boot_tpu = _run_case(
+                    [
+                        "--tpu",
+                        "V5E1",
+                        "--script",
+                        "scripts/train_selection.py",
+                        "--extra-args",
+                        "--device tpu",
+                    ]
+                )
+                self.assertNotIn("Auto-enabling --compile", res_tpu.stdout)
+                self.assertNotIn("--compile", boot_tpu)
+
+                res_eval, boot_eval = _run_case(
+                    ["--gpu", "L4", "--script", "scripts/eval_itgpt_placement.py"]
+                )
+                self.assertNotIn("Auto-enabling --compile", res_eval.stdout)
+                self.assertNotIn("--compile", boot_eval)
+            finally:
+                shutil.rmtree(
+                    _REPO_ROOT / "experiments" / "colab" / run_name, ignore_errors=True
+                )

@@ -129,9 +129,11 @@ cmd_reconnect() {
 
   echo "Starting rclone OAuth reconnect for '${REMOTE}:'..."
   if [[ "$use_auto_confirm" == "1" ]]; then
-    "$RCLONE" config reconnect "${REMOTE}:" --auto-confirm </dev/null >"$_RECONNECT_LOG" 2>&1 &
+    # Provide default newlines so post-OAuth prompts (e.g., Shared Drive in rclone v1.76+)
+    # accept defaults instead of exiting with "CRITICAL: Failed to read line: EOF".
+    "$RCLONE" config reconnect "${REMOTE}:" --auto-confirm <<< $'\n\n\n\n' >"$_RECONNECT_LOG" 2>&1 &
   else
-    "$RCLONE" config reconnect "${REMOTE}:" <<< $'y\ny' >"$_RECONNECT_LOG" 2>&1 &
+    "$RCLONE" config reconnect "${REMOTE}:" <<< $'y\ny\n\n\n\n' >"$_RECONNECT_LOG" 2>&1 &
   fi
   _RECONNECT_PID=$!
 

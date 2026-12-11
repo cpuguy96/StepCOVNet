@@ -621,6 +621,29 @@ class ArchFamiliesTest(unittest.TestCase):
                         break
                 self.assertTrue(saw_shifted)
 
+    def test_stage1_bigla_and_deltanet_conformer_transient_dim_56(self) -> None:
+        """Both BiGLA-Conformer and DeltaNet-Conformer forward transient_dim=56."""
+        for arch in (
+            arch_families.ARCH_BIGLA_CONFORMER,
+            arch_families.ARCH_DELTANET_CONFORMER,
+        ):
+            with self.subTest(arch=arch):
+                kwargs = _small_model_kwargs(
+                    arch,
+                    use_transient_stream=True,
+                    transient_dim=56,
+                )
+                model = arch_families.build_arch_model(arch, **kwargs).eval()
+                cfg = model.model_config()
+                self.assertEqual(cfg["transient_dim"], 56)
+
+                inputs = _make_inputs(batch_size=1, n_beats=16, feature_dim=16)
+                inputs["transient"] = torch.randn(1, 16, constants.CNN_FRAMES_OUT, 56)
+                with torch.no_grad():
+                    logits, _ = model.forward_with_aux(inputs)
+                self.assertEqual(tuple(logits.shape), (1, 16, constants.N_SLOTS))
+                self.assertTrue(torch.isfinite(logits).all())
+
 
 if __name__ == "__main__":
     unittest.main()
