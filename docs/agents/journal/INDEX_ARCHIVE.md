@@ -1,11 +1,12 @@
 # Agent self-journal archive
 
-Historical index of **136** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **137** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261207-05](2026-12-07/JRN-20261207-05.md) | 2026-12-07 16:34:06 | mistake | Enforce proactive Worst-Song Coverage Gate at every wave boundary |
 | [JRN-20261207-04](2026-12-07/JRN-20261207-04.md) | 2026-12-07 08:35:15 | mistake | Enforce same-turn `[WARN]` board receipts, 2-tick escalation cap, and post-compaction coordinator model audit |
 | [JRN-20261207-03](2026-12-07/JRN-20261207-03.md) | 2026-12-07 07:49:30 | mistake | Capture question-form steering pushbacks and reconcile standing swarm roles post-compaction |
 | [JRN-20261207-02](2026-12-07/JRN-20261207-02.md) | 2026-12-07 07:49:30 | mistake | Always post 15m telemetry tagging `@coordinator` instead of staying silent when healthy |
