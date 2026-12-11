@@ -51,7 +51,7 @@ dev = [
     "pre-commit",
     "psutil",
 ]
-ssl = ["transformers"]
+ssl = ["transformers", "muq", "omar-rq"]
 ssl-dev = ["stepcovnet[dev,ssl]"]
 
 [project.scripts]
