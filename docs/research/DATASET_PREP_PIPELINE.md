@@ -1017,7 +1017,7 @@ Current experimental status and training runs: see [EXPERIMENT_LOG.md](EXPERIMEN
 pip install -e .
 ```
 
-Optional post-prep audio feature extraction (`scripts/extract_mert_features.py`) uses the `ssl` extra (`transformers>=4.40,<5` in `pyproject.toml`):
+Optional post-prep audio feature extraction (`scripts/extract_mert_features.py`) uses the `ssl` extra (`transformers` in `pyproject.toml`):
 
 ```bash
 pip install -e ".[ssl]"

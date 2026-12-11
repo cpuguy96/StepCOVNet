@@ -51,7 +51,7 @@ dev = [
     "pre-commit",
     "psutil",
 ]
-ssl = ["transformers>=4.40,<5"]
+ssl = ["transformers"]
 ssl-dev = ["stepcovnet[dev,ssl]"]
 
 [project.scripts]
