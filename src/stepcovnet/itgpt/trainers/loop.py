@@ -16,7 +16,7 @@ from torch import nn
 from stepcovnet import _placement_common as pc
 from stepcovnet import runtime
 from stepcovnet.ddcl import constants as ddcl_constants
-from stepcovnet.itgpt import config, datasets, losses, models
+from stepcovnet.itgpt import beat_hmm, config, datasets, losses, models
 from stepcovnet.itgpt.trainers import (
     checkpoints,
     common,
@@ -192,6 +192,21 @@ def train_placement(
                 f"from {len(train_charts)} train charts",
                 flush=True,
             )
+
+    if getattr(raw_model, "beat_hmm_params", None) is None and any(
+        getattr(c, "slots", None) is not None and len(c.slots) > 0 for c in train_charts
+    ):
+        vocab_buf = getattr(raw_model, "beat_vocab_patterns", None)
+        vocab_arg = (
+            vocab_buf
+            if isinstance(vocab_buf, torch.Tensor)
+            and vocab_buf.numel() > 0
+            and float(vocab_buf.abs().sum().item()) > 0.0
+            else None
+        )
+        raw_model.beat_hmm_params = beat_hmm.mine_beat_vocab_transitions(  # type: ignore[attr-defined]
+            train_charts, vocab_patterns=vocab_arg
+        )
 
     flags = loss_step.compute_loss_flags(experiment)
 

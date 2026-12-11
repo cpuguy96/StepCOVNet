@@ -23,9 +23,11 @@ from stepcovnet.itgpt.trainers.augmentation import (
 from stepcovnet.itgpt.trainers.checkpoints import (
     OPTIONAL_WARMSTART_PREFIXES,
     RETIRED_MODEL_CONFIG_KEYS,
+    deserialize_beat_hmm_params,
     load_init_weights,
     load_placement_model,
     save_checkpoint,
+    serialize_beat_hmm_params,
     tensorboard_run_log_dir,
 )
 from stepcovnet.itgpt.trainers.common import (
@@ -127,6 +129,7 @@ __all__ = [
     "compile_tpu_callable",
     "compute_batch_loss",
     "compute_loss_flags",
+    "deserialize_beat_hmm_params",
     "evaluate_and_save_slot_f1",
     "evaluate_final_checkpoints",
     "learning_rate_for_step",
@@ -140,6 +143,7 @@ __all__ = [
     "run_train_epoch",
     "run_val_loss_pass",
     "save_checkpoint",
+    "serialize_beat_hmm_params",
     "set_optimizer_lr",
     "should_tpu_sync_step",
     "tensorboard_run_log_dir",

@@ -269,6 +269,16 @@ def soup_itgpt_checkpoints(
     soup_model.eval()
 
     extra_meta: dict[str, Any] = dict(ref_extra)
+    if "beat_hmm_params" not in extra_meta:
+        for extra_i in source_extras:
+            cand_hmm = trainers.deserialize_beat_hmm_params(
+                extra_i.get("beat_hmm_params")
+            )
+            if cand_hmm is not None:
+                extra_meta["beat_hmm_params"] = trainers.serialize_beat_hmm_params(
+                    cand_hmm
+                )
+                break
     if "epoch" in ref_extra:
         extra_meta["ref_epoch"] = ref_extra["epoch"]
     source_epochs = [extra_i.get("epoch") for extra_i in source_extras]

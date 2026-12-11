@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import collections.abc
 import pathlib
 from typing import Any
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -52,6 +54,77 @@ OPTIONAL_WARMSTART_PREFIXES = (
 )
 
 
+def serialize_beat_hmm_params(
+    params: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> dict[str, torch.Tensor]:
+    """Serialize ``(vocab_patterns, log_uni, log_trans)`` to plain CPU tensors.
+
+    Stored as pure tensors so checkpoints stay compatible with both
+    ``weights_only=False`` and ``weights_only=True``.
+    """
+    vocab, log_uni, log_trans = params
+    return {
+        "vocab_patterns": torch.as_tensor(np.asarray(vocab, dtype=np.float32))
+        .contiguous()
+        .cpu(),
+        "log_uni": torch.as_tensor(np.asarray(log_uni, dtype=np.float64))
+        .contiguous()
+        .cpu(),
+        "log_trans": torch.as_tensor(np.asarray(log_trans, dtype=np.float64))
+        .contiguous()
+        .cpu(),
+    }
+
+
+def deserialize_beat_hmm_params(
+    raw: Any,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Restore ``(vocab_patterns, log_uni, log_trans)`` as float64 arrays if valid."""
+    if raw is None:
+        return None
+    if isinstance(raw, tuple) and len(raw) == 3:
+        vocab_raw, uni_raw, trans_raw = raw
+    elif isinstance(raw, collections.abc.Mapping):
+        vocab_raw = raw.get("vocab_patterns")
+        uni_raw = raw.get("log_uni")
+        trans_raw = raw.get("log_trans")
+    else:
+        return None
+    if vocab_raw is None or uni_raw is None or trans_raw is None:
+        return None
+    try:
+        vocab_np = np.asarray(
+            vocab_raw.detach().cpu().numpy()
+            if isinstance(vocab_raw, torch.Tensor)
+            else vocab_raw,
+            dtype=np.float64,
+        )
+        uni_np = np.asarray(
+            uni_raw.detach().cpu().numpy()
+            if isinstance(uni_raw, torch.Tensor)
+            else uni_raw,
+            dtype=np.float64,
+        )
+        trans_np = np.asarray(
+            trans_raw.detach().cpu().numpy()
+            if isinstance(trans_raw, torch.Tensor)
+            else trans_raw,
+            dtype=np.float64,
+        )
+    except (TypeError, ValueError):
+        return None
+    if (
+        vocab_np.ndim != 2
+        or vocab_np.shape[0] < 1
+        or vocab_np.shape[1] != constants.N_SLOTS
+    ):
+        return None
+    k_states = int(vocab_np.shape[0])
+    if uni_np.shape != (k_states,) or trans_np.shape != (k_states, k_states):
+        return None
+    return vocab_np, uni_np, trans_np
+
+
 def save_checkpoint(
     model: nn.Module,
     path: str | pathlib.Path,
@@ -68,7 +141,20 @@ def save_checkpoint(
     Returns:
         Saved :class:`pathlib.Path`.
     """
-    return pc.save_checkpoint(model, path, extra=extra)
+    save_extra = dict(extra) if extra else {}
+    if "beat_hmm_params" not in save_extra:
+        attached = deserialize_beat_hmm_params(
+            getattr(pc.unwrap_model(model), "beat_hmm_params", None)
+        )
+        if attached is not None:
+            save_extra["beat_hmm_params"] = serialize_beat_hmm_params(attached)
+    else:
+        parsed_extra = deserialize_beat_hmm_params(save_extra["beat_hmm_params"])
+        if parsed_extra is not None:
+            save_extra["beat_hmm_params"] = serialize_beat_hmm_params(parsed_extra)
+        else:
+            save_extra.pop("beat_hmm_params", None)
+    return pc.save_checkpoint(model, path, extra=save_extra or None)
 
 
 def load_placement_model(
@@ -128,6 +214,9 @@ def load_placement_model(
         model.soup_sources = tuple(  # type: ignore[attr-defined]
             str(src) for src in checkpoint["soup_sources"]
         )
+    embedded_hmm = deserialize_beat_hmm_params(checkpoint.get("beat_hmm_params"))
+    if embedded_hmm is not None:
+        model.beat_hmm_params = embedded_hmm  # type: ignore[attr-defined]
     model.to(target_device)
     model.eval()
     return model
@@ -192,8 +281,10 @@ def tensorboard_run_log_dir(callback_root_dir: str, model_name: str) -> pathlib.
 __all__ = [
     "OPTIONAL_WARMSTART_PREFIXES",
     "RETIRED_MODEL_CONFIG_KEYS",
+    "deserialize_beat_hmm_params",
     "load_init_weights",
     "load_placement_model",
     "save_checkpoint",
+    "serialize_beat_hmm_params",
     "tensorboard_run_log_dir",
 ]

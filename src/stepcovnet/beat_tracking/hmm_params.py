@@ -7,20 +7,80 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import os
 import pathlib
 from typing import Any
 
 import numpy as np
 import torch
 
+from stepcovnet import _placement_common as pc
 from stepcovnet.beat_tracking import onset_models
 from stepcovnet.dataset_prep import training_index
 from stepcovnet.itgpt import beat_hmm
 from stepcovnet.itgpt import config as itgpt_config
+from stepcovnet.itgpt.trainers import checkpoints as itgpt_checkpoints
 
 type BeatHmmParams = tuple[np.ndarray, np.ndarray, np.ndarray]
 
 _BEAT_HMM_PARAMS_CACHE: dict[tuple[str, str, int], BeatHmmParams] = {}
+
+
+def _resolve_disk_cache_dir() -> pathlib.Path:
+    override = os.environ.get("STEPCOVNET_BEAT_HMM_CACHE_DIR", "").strip()
+    if override:
+        return pathlib.Path(override)
+    xdg_cache = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = pathlib.Path(xdg_cache) if xdg_cache else (pathlib.Path.home() / ".cache")
+    return base / "stepcovnet" / "beat_hmm_cache"
+
+
+def _disk_cache_path(cache_key: tuple[str, str, int]) -> pathlib.Path:
+    digest = hashlib.sha256(f"{cache_key[0]}:{cache_key[1]}".encode()).hexdigest()[:32]
+    return _resolve_disk_cache_dir() / f"{digest}.npz"
+
+
+def _is_unmocked_miner() -> bool:
+    fn = beat_hmm.mine_transitions_for_split
+    return (
+        callable(fn)
+        and getattr(fn, "__module__", "") == beat_hmm.__name__
+        and not hasattr(fn, "assert_called")
+    )
+
+
+def _load_disk_cache(cache_key: tuple[str, str, int]) -> BeatHmmParams | None:
+    path = _disk_cache_path(cache_key)
+    if not path.is_file():
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as data:
+            return itgpt_checkpoints.deserialize_beat_hmm_params(
+                {
+                    "vocab_patterns": data["vocab_patterns"],
+                    "log_uni": data["log_uni"],
+                    "log_trans": data["log_trans"],
+                }
+            )
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _save_disk_cache(cache_key: tuple[str, str, int], params: BeatHmmParams) -> None:
+    path = _disk_cache_path(cache_key)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp.npz"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(
+            tmp_path,
+            vocab_patterns=np.asarray(params[0], dtype=np.float32),
+            log_uni=np.asarray(params[1], dtype=np.float64),
+            log_trans=np.asarray(params[2], dtype=np.float64),
+        )
+        tmp_path.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
 
 
 def clear_beat_hmm_params_cache() -> None:
@@ -279,21 +339,79 @@ def resolve_stage1_beat_hmm_params(
     if cached is not None:
         return cached
 
+    use_disk_cache = _is_unmocked_miner()
+    if use_disk_cache:
+        disk_cached = _load_disk_cache(cache_key)
+        if disk_cached is not None:
+            _BEAT_HMM_PARAMS_CACHE[cache_key] = disk_cached
+            return disk_cached
+
     split_name = training_index.SPLIT_TRAIN
     assert split_name == training_index.SPLIT_TRAIN
-    mined = beat_hmm.mine_transitions_for_split(
-        dataset_cfg,
-        split=split_name,
-        vocab_patterns=vocab_patterns,
-    )
+    try:
+        mined = beat_hmm.mine_transitions_for_split(
+            dataset_cfg,
+            split=split_name,
+            vocab_patterns=vocab_patterns,
+        )
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        print(
+            "[WARN] Stage-1 beat_hmm_params not embedded in checkpoint and "
+            f"train corpus unavailable ({exc}); disabling Beat-HMM.",
+            flush=True,
+        )
+        return None
     _BEAT_HMM_PARAMS_CACHE[cache_key] = mined
+    if use_disk_cache:
+        _save_disk_cache(cache_key, mined)
     return mined
+
+
+def embed_beat_hmm_params_in_checkpoint(
+    checkpoint_path: str | pathlib.Path,
+    params: BeatHmmParams | None = None,
+    *,
+    overwrite: bool = False,
+) -> bool:
+    """Atomically embed ``beat_hmm_params`` into an existing Stage-1 ``.pt`` file.
+
+    Returns ``True`` when the checkpoint was updated, or ``False`` when valid
+    embedded ``beat_hmm_params`` already existed and ``overwrite=False``.
+    """
+    path = pathlib.Path(checkpoint_path)
+    payload = pc.load_state_payload(path)
+    if not overwrite:
+        existing = itgpt_checkpoints.deserialize_beat_hmm_params(
+            payload.get("beat_hmm_params")
+        )
+        if existing is not None:
+            return False
+
+    resolved = params
+    if resolved is None:
+        model = onset_models.load_onset_model_auto(path, device="cpu")
+        resolved = resolve_stage1_beat_hmm_params(
+            model,
+            s1_beat_hmm_alpha=1.0,
+            checkpoint_paths=(path,),
+        )
+    if resolved is None:
+        raise RuntimeError(
+            f"Could not resolve Stage-1 beat_hmm_params for checkpoint: {path}"
+        )
+
+    payload["beat_hmm_params"] = itgpt_checkpoints.serialize_beat_hmm_params(resolved)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    torch.save(payload, tmp_path)
+    tmp_path.replace(path)
+    return True
 
 
 __all__ = [
     "BeatHmmParams",
     "attach_stage1_beat_hmm_params",
     "clear_beat_hmm_params_cache",
+    "embed_beat_hmm_params_in_checkpoint",
     "resolve_stage1_beat_hmm_params",
     "resolve_stage1_dataset_config",
     "resolve_stage1_vocab_patterns",

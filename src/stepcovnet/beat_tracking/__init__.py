@@ -31,6 +31,7 @@ from stepcovnet.beat_tracking.beat_grid import (
 from stepcovnet.beat_tracking.hmm_params import (
     attach_stage1_beat_hmm_params,
     clear_beat_hmm_params_cache,
+    embed_beat_hmm_params_in_checkpoint,
     resolve_stage1_beat_hmm_params,
     resolve_stage1_dataset_config,
     resolve_stage1_vocab_patterns,
@@ -246,6 +247,7 @@ __all__ = [
     "predict_itgpt_pack_from_audio",
     "attach_stage1_beat_hmm_params",
     "clear_beat_hmm_params_cache",
+    "embed_beat_hmm_params_in_checkpoint",
     "resolve_stage1_beat_hmm_params",
     "resolve_stage1_dataset_config",
     "resolve_stage1_vocab_patterns",
