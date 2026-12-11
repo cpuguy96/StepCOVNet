@@ -1,11 +1,13 @@
 # Agent self-journal archive
 
-Historical index of **133** older `JRN-…` receipts stored under `docs/agents/journal/`.
+Historical index of **135** older `JRN-…` receipts stored under `docs/agents/journal/`.
 
 Back to [self-journal.md](../self-journal.md).
 
 | ID | Timestamp | Category | Title |
 | -- | --------- | -------- | ----- |
+| [JRN-20261207-03](2026-12-07/JRN-20261207-03.md) | 2026-12-07 07:49:30 | mistake | Capture question-form steering pushbacks and reconcile standing swarm roles post-compaction |
+| [JRN-20261207-02](2026-12-07/JRN-20261207-02.md) | 2026-12-07 07:49:30 | mistake | Always post 15m telemetry tagging `@coordinator` instead of staying silent when healthy |
 | [JRN-20261207-01](2026-12-07/JRN-20261207-01.md) | 2026-12-07 00:40:30 | convention | Switch perf-watch to 15-min cron and mandate immediate coordinator action |
 | [JRN-20261206-23](2026-12-06/JRN-20261206-23.md) | 2026-12-06 23:11:30 | mistake | Enforce atomic same-turn replacement for standing Turn-1 swarm roles |
 | [JRN-20261206-22](2026-12-06/JRN-20261206-22.md) | 2026-12-06 22:57:56 | mistake | Enforce immediate monitor [stall] triage and live mid-swarm hotfix propagation |
