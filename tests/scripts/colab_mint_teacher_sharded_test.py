@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
+import tempfile
 import unittest
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -13,23 +15,36 @@ class ColabMintTeacherShardedTests(unittest.TestCase):
     """Contract checks for sharded KD minting flags and concurrent archive streaming."""
 
     def test_bash_syntax_and_keep_reuse_flags_supported(self) -> None:
-        syntax = subprocess.run(
-            ["bash", "-n", str(_MINT_SCRIPT)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(syntax.returncode, 0, msg=syntax.stderr)
+        with tempfile.TemporaryDirectory() as empty_home:
+            # Mirror CI runners where neither colab nor rclone is installed.
+            clean_env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": empty_home,
+                "LC_ALL": os.environ.get("LC_ALL", "C"),
+            }
+            for script_path in (_MINT_SCRIPT, _REMOTE_SCRIPT):
+                syntax = subprocess.run(
+                    ["bash", "-n", str(script_path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(syntax.returncode, 0, msg=syntax.stderr)
 
-        help_proc = subprocess.run(
-            ["bash", str(_MINT_SCRIPT), "--help"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(help_proc.returncode, 0, msg=help_proc.stderr)
-        self.assertIn("--keep", help_proc.stdout)
-        self.assertIn("--reuse-session", help_proc.stdout)
+                help_proc = subprocess.run(
+                    ["bash", str(script_path), "--help"],
+                    capture_output=True,
+                    text=True,
+                    env=clean_env,
+                    check=False,
+                )
+                self.assertEqual(
+                    help_proc.returncode,
+                    0,
+                    msg=f"{script_path.name}: {help_proc.stderr}",
+                )
+                self.assertIn("--keep", help_proc.stdout, msg=script_path.name)
+                self.assertIn("--reuse-session", help_proc.stdout, msg=script_path.name)
 
     def test_both_colab_scripts_stream_non_meta_archives_concurrently_before_meta(
         self,

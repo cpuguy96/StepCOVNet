@@ -46,8 +46,6 @@ find_bin() {
   fi
 }
 
-COLAB="$(find_bin colab)"
-RCLONE="$(find_bin rclone)"
 REMOTE="${COLAB_RCLONE_REMOTE:-gdrive}"
 DRIVE_ROOT="${COLAB_DRIVE_ROOT:-StepCOVNet}"
 LOCAL_RUNS_DIR="${COLAB_LOCAL_RUNS_DIR:-$REPO_ROOT/experiments/colab}"
@@ -168,6 +166,9 @@ fi
 if [[ -z "${DISPLAY:-}" && -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
   export PYTHON_KEYRING_BACKEND="${PYTHON_KEYRING_BACKEND:-keyrings.alt.file.PlaintextKeyring}"
 fi
+
+COLAB="$(find_bin colab)"
+RCLONE="$(find_bin rclone)"
 
 COLAB_GLOBAL=(--auth "${COLAB_AUTH:-oauth2}")
 if [[ -n "$COLAB_STATE_CONFIG" ]]; then

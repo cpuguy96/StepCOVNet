@@ -19,9 +19,6 @@ find_bin() {
   fi
 }
 
-COLAB="$(find_bin colab)"
-RCLONE="$(find_bin rclone)"
-
 PYTHON_BIN="python3"
 if [[ -x "/home/cpuguy/stepcovnet-venv-wsl/bin/python" ]]; then
   PYTHON_BIN="/home/cpuguy/stepcovnet-venv-wsl/bin/python"
@@ -99,6 +96,8 @@ if [[ ! -f "$MANIFEST" ]]; then
   echo "ERROR: manifest not found: $MANIFEST" >&2
   exit 1
 fi
+COLAB="$(find_bin colab)"
+RCLONE="$(find_bin rclone)"
 if [[ -n "$LOG_DIR" ]]; then
   mkdir -p "$LOG_DIR"
 fi
