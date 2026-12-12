@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "name": "fast",
+  "version": "2026.12.12-solo-kdv13",
+  "description": "Fast 1m+1m Roll-enabled solo preset (s1_unet_deltanet_kdv10 + k4_deltanet_kdv13, low VRAM).",
+  "stage1": {
+    "models": [
+      {
+        "path": "experiments/colab/s1_unet_deltanet_omar_muq_48f_kdv10_padexp_l4/best_slot_f1.pt",
+        "weight": 1.0,
+        "sha256": "2a357c1af8e96eec39082be91f50b72b8a74b68616ce648e91bba47ffdd6b267"
+      }
+    ],
+    "threshold": 0.5,
+    "s1_quiet_rel_db": -18.0,
+    "s1_quiet_window_sec": 0.25,
+    "extra_kwargs": {
+      "beat_tracker": "auto",
+      "snap_beats": true
+    }
+  },
+  "stage2": {
+    "models": [
+      {
+        "path": "experiments/colab/k4_deltanet_muq_512d12l_hdur_kdv13_padexp_l4/best_ema.pt",
+        "weight": 1.0,
+        "sha256": "b6e2ba39b3eca16f586d3c92be2e086ea2781c819e798c99b556a82e0c5d8091"
+      }
+    ],
+    "blend_mode": "probs",
+    "meta_stacker_path": null,
+    "decoding": {
+      "selection_note_kind_temperature": 0.3,
+      "selection_top_p": 0.95,
+      "selection_kind_preserving_top_p": true,
+      "selection_hold_bias": 0.0,
+      "selection_rep_penalty": 1.07,
+      "selection_rate_control": true,
+      "selection_rate_control_bands": "cp0_hihold2",
+      "selection_crossover_penalty": 0.25,
+      "selection_crossover_deadband": 0.0,
+      "selection_doublestep_penalty": 3.0,
+      "selection_s1_hold_prior_alpha": 1.0,
+      "selection_s1_hold_prior_center": 0.25,
+      "selection_s1_hold_prior_per_diff": true,
+      "selection_s1_hold_prior_jump_guard": "none",
+      "selection_roll_threshold": 0.5
+    }
+  }
+}

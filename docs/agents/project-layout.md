@@ -22,6 +22,7 @@ Commands assume **repository root** as the working directory. See [python-env.md
 | `src/stepcovnet/slot48_eval.py` | Shared ``M-slot48`` scoring, threshold sweep, null baseline, and audio-corruption helpers |
 | `src/stepcovnet/e2e_eval/` | End-to-end audio-to-chart evaluation, Stage-1 caching, guardrails, and stage-blame attribution |
 | `src/stepcovnet/e2e_scoreboard.py` | Machine-readable E2E scoreboard, Pareto frontier, and plateau detection |
+| `src/stepcovnet/generator/` | Chart generation pipeline, CLI (`cli.py`), Tkinter UI (`ui_app.py`, `ui_runner.py`), and versioned bundle presets (`presets.py`) |
 | `src/stepcovnet/beat_this_model.py` | Self-contained pure-PyTorch Beat This! neural beat/downbeat tracker (`foscarin2024beatthis`, MIT) |
 | `src/stepcovnet/beat_tracking/` | `BeatGrid`, Beat This! / `librosa` backends, offline fallback, transient snapping, ITGPT raw-audio inference |
 | `src/stepcovnet/onset_events/` | Shared onset timing matching and F1 metrics (`charts.py`, `matching.py`, `metrics.py`) |
@@ -48,8 +49,10 @@ See [PIPELINE_ARCHITECTURE.md](../research/PIPELINE_ARCHITECTURE.md) for the ful
 | `scripts/extract_beat_this_features.py` | Extract 50 Hz `*.beat_this_act.npy` Beat This! activations beside audio |
 | `scripts/eval_e2e_charts.py` | End-to-end audio-to-StepMania benchmark & stage-blame attribution CLI |
 | `scripts/e2e_scoreboard.py` | Ranked E2E scoreboard, Pareto frontier, and Before-vs-After diff CLI |
+| `scripts/promote_champion.py` | Stamp/update versioned generation presets under `configs/generation/` (`tools/promote_champion.py`) |
 | `configs/` | JSON experiment configs — see [configs/README.md](../../configs/README.md) |
 | `configs/ddc/` | Placement baselines (`DDC`, `DDCL`, `ITGPT`) and ladder/full configs |
+| `configs/generation/` | Versioned generation model presets (`default.json`, `champion.json`, `fast.json`) |
 | `configs/selection/` | Stage-2 step selection configs (`DDC`, `DDCL`, `ITGPT`) |
 
 **Common entry points → skill:**

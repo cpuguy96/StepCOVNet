@@ -50,12 +50,13 @@ pip install .             # Development extras: pip install .[dev]
 
 ```bash
 python scripts/generate.py \
+  --preset champion \
   --audio_path "path/to/song.mp3" \
   --all_difficulties \
   --output_dir "output/StepMania_Songs"
 ```
 
-Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder. Default models download and cache automatically on first run.
+Pass `--preset fast` for the lightweight `1m + 1m` solo bundle, `--list_presets` to inspect local bundles under `configs/generation/`, or omit `--preset` to auto-download default single models. Pass `--output_file song.sm` (or `.txt` for [`SMDataTools`](https://github.com/jhaco/SMDataTools)) for a single file instead of a folder. Promote a verified E2E run into a preset with `python scripts/promote_champion.py --from_e2e_json <eval_e2e.json> --name champion --set_default`.
 
 **Desktop GUI / Windows Executable:**
 
@@ -75,6 +76,9 @@ Or download the pre-built Windows app: [generate_ui.zip (Google Drive)](https://
 | `--output_file` | Write a single chart file (`.sm` or `.txt`); required unless `--output_dir` is set |
 | `--song_title` | Override song title (defaults to embedded audio title tag or filename) |
 | `--bpm` | Override song BPM (estimated automatically when omitted) |
+| `--preset` | Generation model bundle preset (`default`, `champion`, `fast`, or path to a preset JSON under `configs/generation/`); explicit CLI flags override preset defaults |
+| `--list_presets` | Print available generation presets and active default, then exit |
+| `--verify_preset_hashes` | Verify SHA-256 checksums of all checkpoints referenced by `--preset` |
 | `--onset_model_path` | Path to a Stage-1 placement checkpoint (`.pt`); auto-downloads if omitted |
 | `--arrow_model_path` | Path to a Stage-2 selection/arrow checkpoint (`.pt`); auto-downloads if omitted |
 | `--all_difficulties` | Generate a 5-difficulty pack (`Beginner`–`Challenge`) in a single pass |

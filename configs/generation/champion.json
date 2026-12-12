@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "name": "champion",
+  "version": "2026.12.12-top8-kdv13",
+  "description": "Locked EXP-20261212-02 11/11-PASS Roll-enabled joint champion (8m S1 + top8_kdv13 S2 + MetaStacker, xo=0.25/db=0.0).",
+  "stage1": {
+    "models": [
+      {
+        "path": "experiments/colab/s1_unet_deltanet_omar_muq_48f_kdv10_padexp_l4/best_slot_f1.pt",
+        "weight": 0.1654,
+        "hold_weight": 0.0,
+        "sha256": "2a357c1af8e96eec39082be91f50b72b8a74b68616ce648e91bba47ffdd6b267"
+      },
+      {
+        "path": "models_wsl/ddc/s1_conformer_dual_ssl_48f_stems48_padexp_fresh/best_slot_f1.pt",
+        "weight": 0.1505,
+        "hold_weight": 0.09,
+        "sha256": "6354188c0608f175ea3534700012d0c38fc07784b91bae0f638a5ce885aad714"
+      },
+      {
+        "path": "experiments/colab/s1_axial2d_omar_muq_48f_kdv10_padexp_l4/best_slot_f1.pt",
+        "weight": 0.1618,
+        "hold_weight": 0.26,
+        "sha256": "5cf2a3b4fae6c8799f818deca280c7bee957b6e2b596331629cf107a3137e2ca"
+      },
+      {
+        "path": "models_wsl/ddc/s1_conformer_omar_muq_48f_padexp_fresh/best_slot_f1.pt",
+        "weight": 0.1653,
+        "hold_weight": 0.11,
+        "sha256": "f2f0e338cfa31677dc1f28298fe0649d67900d05d9ee5f18ca420330425a39f0"
+      },
+      {
+        "path": "models_wsl/ddc/s1_conformer_dual_ssl_48f_stems48_kdv10_padexp/best_slot_f1.pt",
+        "weight": 0.0433,
+        "hold_weight": 0.0,
+        "sha256": "40aefe2a13cf5c22175d3732ce84635da5a726723494ccbaaef4f2d8ac20359c"
+      },
+      {
+        "path": "models_wsl/ddc/s1_unet_deltanet_omar_muq_48f_padexp_fresh/best_slot_f1.pt",
+        "weight": 0.139,
+        "hold_weight": 0.12,
+        "sha256": "a5c90d85cc79d4e5623d0d58e3c677cd231673b777ac456b0e3e92a1637ba649"
+      },
+      {
+        "path": "experiments/colab/s1_axial2d_omar_muq_48f_padexp_fresh/best_slot_f1.pt",
+        "weight": 0.1053,
+        "hold_weight": 0.22,
+        "sha256": "30acf593a417731796e1ff5f4f8d1b8f43c79231b381f5f346c4da8dfe9fa8c3"
+      },
+      {
+        "path": "experiments/colab/s1_bigla_conformer_omar_muq_48f_stems48_padexp_fresh/best_slot_f1.pt",
+        "weight": 0.0694,
+        "hold_weight": 0.2,
+        "sha256": "1f389bff736a6017e2b3495a7f253666b5e94abea7f5f50e9b28108b6ea26b5d"
+      }
+    ],
+    "threshold": 0.5,
+    "s1_quiet_rel_db": -18.0,
+    "s1_quiet_window_sec": 0.25,
+    "extra_kwargs": {
+      "beat_tracker": "auto",
+      "snap_beats": true,
+      "s1_bar_phase_tta": false,
+      "s1_beat_vocab_blend_weight": 0.0,
+      "s1_beat_hmm_alpha": 0.0,
+      "s1_beat_card_weight": 0.0,
+      "s1_density_clamp_band": 0.0,
+      "s1_density_clamp_max_shift": 0.8,
+      "s1_gap4_nms_prob_cap": 0.0
+    }
+  },
+  "stage2": {
+    "models": [
+      {
+        "path": "experiments/colab/k4_itgpt_muq_512d12l_cross4_hdur_kdv13_padexp_tpu/best.pt",
+        "weight": 0.222724,
+        "sha256": "453604541b5bd399b9f8dbbff4448f27c8ce3070bf96b89a7342781fbcc04aa0"
+      },
+      {
+        "path": "experiments/colab/k4_gla_cross4_muq_512d12l_hdur_s123_padexp_fresh_a100/best_ema.pt",
+        "weight": 0.147428,
+        "sha256": "99d08cb022865e3a6f222b93b6b93a082231fff5d27cdacad223857ae814a6fb"
+      },
+      {
+        "path": "experiments/colab/k4_deltanet_muq_512d12l_hdur_kdv13_padexp_l4/best_ema.pt",
+        "weight": 0.149531,
+        "sha256": "b6e2ba39b3eca16f586d3c92be2e086ea2781c819e798c99b556a82e0c5d8091"
+      },
+      {
+        "path": "experiments/colab/k4_deltanet_muq_512d12l_hdur_padexp_fresh_l4/best_ema.pt",
+        "weight": 0.122867,
+        "sha256": "c50dda7028463c3ce77dd47f9be98dc9ee161d8dbb99eb6cf9777821e6ad239c"
+      },
+      {
+        "path": "experiments/colab/k4_itgpt_muq_512d12l_cross4_hdur_padexp_fresh_a100/best_acc.pt",
+        "weight": 0.123294,
+        "sha256": "6e6d67986b416d69528ff414d18fcd45bacc8d881be5e008e387411297b783e5"
+      },
+      {
+        "path": "experiments/colab/k4_ddcl_attn2_2048u_muq_hdur_kdv13_padexp_a100/best_ema.pt",
+        "weight": 0.10019,
+        "sha256": "bde33d7ceec340e36a194c74ea92a10c04045b6900b26b7aee8d145f6a0e8a15"
+      },
+      {
+        "path": "experiments/colab/k4_ddcl_attn2_2048u_muq_hdur_padexp_fresh_a100/best_ema.pt",
+        "weight": 0.069343,
+        "sha256": "9b8cf94e5caa13db2c15127a43ebb50c5b4b96e7a5af6c1583077c3d585ea912"
+      },
+      {
+        "path": "experiments/colab/k4_ddcl_mert_2048u_hdur_padexp_fresh_l4/best_ema.pt",
+        "weight": 0.064622,
+        "sha256": "1e26594e5c862a6c4f42738d2509e97bb6388a48ec79e07889b1d1e8371bd590"
+      }
+    ],
+    "blend_mode": "probs",
+    "meta_stacker_path": "models/selection/meta_stacker_padexp_kdv13_top8_nll.pt",
+    "decoding": {
+      "s1_hold_end_alpha": 0.0,
+      "s1_hold_end_center": 0.68,
+      "selection_crossover_deadband": 0.0,
+      "selection_crossover_penalty": 0.25,
+      "selection_doublestep_penalty": 3.0,
+      "selection_greedy": false,
+      "selection_hold_bias": 0.0,
+      "selection_hold_lookahead": 0,
+      "selection_hold_lookahead_diverse_hold_states": false,
+      "selection_hold_lookahead_margin": 0.0,
+      "selection_kind_preserving_top_p": true,
+      "selection_mbr_beam": 4,
+      "selection_mbr_mode": "mbr",
+      "selection_note_kind_temperature": 0.3,
+      "selection_rate_control": true,
+      "selection_rate_control_bands": "cp0_hihold2",
+      "selection_rep_penalty": 1.07,
+      "selection_s1_hold_prior_alpha": 1.0,
+      "selection_s1_hold_prior_center": 0.25,
+      "selection_s1_hold_prior_jump_guard": "none",
+      "selection_s1_hold_prior_per_diff": true,
+      "selection_s1_hold_rate_control": 0.0,
+      "selection_s1_hold_rc_gate": 0.0,
+      "selection_s1_slot_prob_gate": 0.0,
+      "selection_s1_slot_prob_gate_width": 0.15,
+      "selection_temperature": 1.0,
+      "selection_top_p": 0.95,
+      "selection_roll_threshold": 0.5
+    },
+    "meta_stacker_sha256": "e4467f6b4dcec3480630cf08646532e003e1e82f8cc3ec2232f0ed79c9bdaa07"
+  }
+}

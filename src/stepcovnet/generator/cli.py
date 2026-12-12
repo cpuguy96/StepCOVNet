@@ -5,9 +5,12 @@ from __future__ import annotations
 import argparse
 import math
 import pathlib
+import sys
 
 from stepcovnet import beat_tracking, generator, pretrained, runtime, wsl_gpu
 from stepcovnet.generator import media as generator_media
+from stepcovnet.generator import preset_loading
+from stepcovnet.generator import presets as generator_presets
 from stepcovnet.selection import evaluation as selection_eval
 from stepcovnet.selection.evaluation import sampling
 
@@ -34,6 +37,28 @@ PARSER.add_argument(
     type=int,
     default=None,
     help="BPM of the song. Optional; if omitted, estimated from the audio.",
+)
+PARSER.add_argument(
+    "--preset",
+    type=str,
+    default=None,
+    help=(
+        "Generation model bundle preset name ('default', 'champion', 'fast') "
+        "or path to a preset JSON manifest under configs/generation/. "
+        "Explicit CLI flags override preset defaults."
+    ),
+)
+PARSER.add_argument(
+    "--list_presets",
+    action="store_true",
+    default=False,
+    help="List available generation model presets under configs/generation/ and exit.",
+)
+PARSER.add_argument(
+    "--verify_preset_hashes",
+    action="store_true",
+    default=False,
+    help="Verify SHA-256 digests of every checkpoint referenced by --preset.",
 )
 PARSER.add_argument(
     "--onset_model_path",
@@ -593,6 +618,28 @@ def _load_onset_model_auto(onset_path: str, *, device: object) -> object:
     return beat_tracking.load_onset_model_auto(onset_path, device=device)  # type: ignore[arg-type]
 
 
+def _print_available_presets() -> None:
+    """Print available generation presets and active default to stdout."""
+    default_name = generator_presets.get_default_preset_name()
+    names = generator_presets.list_presets()
+    if not names:
+        print(
+            f"No generation presets found under "
+            f"{generator_presets.get_default_presets_dir()}."
+        )
+        return
+    for name in names:
+        loaded = generator_presets.load_preset(name)
+        marker = " [default]" if name == default_name else ""
+        avail = (
+            "ready"
+            if preset_loading.preset_checkpoints_available(name)
+            else "missing checkpoints"
+        )
+        summary = preset_loading.format_preset_summary(loaded)
+        print(f"  {name}{marker}: {summary} [{avail}] — {loaded.description}")
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for chart generation from audio.
 
@@ -602,7 +649,26 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         Process exit code (``0`` on success).
     """
-    args = PARSER.parse_args(argv)
+    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+    if "--list_presets" in raw_argv:
+        _print_available_presets()
+        return 0
+
+    args = PARSER.parse_args(raw_argv)
+    if args.preset:
+        try:
+            loaded_preset = generator_presets.load_preset(args.preset)
+            if args.verify_preset_hashes:
+                preset_loading.verify_preset_hashes(loaded_preset)
+            preset_loading.apply_preset_to_cli_args(
+                args,
+                loaded_preset,
+                parser=PARSER,
+                argv=raw_argv,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            PARSER.error(str(exc))
+
     if not args.output_file and not args.output_dir:
         PARSER.error("Provide --output_file and/or --output_dir.")
 

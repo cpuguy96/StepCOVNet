@@ -178,6 +178,7 @@ configs/**
 !configs/**/
 !configs/README.md
 !configs/ddc/**
+!configs/generation/**
 !configs/selection/**
 !configs/dense/**
 !configs/event/**
@@ -208,6 +209,7 @@ scripts/*
 !scripts/generate.py
 !scripts/generate_ui.py
 !scripts/generate_ui.spec
+!scripts/promote_champion.py
 !scripts/hyperparameter_search_arrow.py
 !scripts/investigate_bad_val_cases.py
 !scripts/build_training_index.py

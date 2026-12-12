@@ -6,7 +6,9 @@ import pathlib
 import queue
 from typing import Any
 
-from stepcovnet import beat_tracking, generator, pretrained
+from stepcovnet import beat_tracking, generator, pretrained, runtime
+from stepcovnet.generator import preset_loading
+from stepcovnet.generator import presets as generator_presets
 
 
 def validate_inputs(
@@ -129,30 +131,68 @@ def run_generation(
     roll_threshold: float = 0.5,
     all_difficulties: bool = False,
     export_song_folder: bool = False,
+    preset: str | None = None,
+    verify_preset_hashes: bool = False,
     pretrained_mod: Any = pretrained,
     beat_tracking_mod: Any = beat_tracking,
     generator_mod: Any = generator,
+    presets_mod: Any = generator_presets,
+    preset_loading_mod: Any = preset_loading,
 ) -> None:
     """Load models, run generation, write output, and push result onto ``result_queue``."""
     try:
-        onset_path = pretrained_mod.resolve_onset_model_path(onset_model_path)
-        arrow_path = pretrained_mod.resolve_arrow_model_path(arrow_model_path)
-        onset_model = beat_tracking_mod.load_onset_model_auto(onset_path)
-        arrow_model = generator_mod.load_arrow_model_auto(arrow_path)
-        output_data = generator_mod.generate_output_data(
-            audio_path=audio_path,
-            song_title=song_title,
-            bpm=bpm,
-            onset_model=onset_model,
-            arrow_model=arrow_model,
-            use_post_processing=use_post_processing,
-            beat_tracker=beat_tracker,
-            snap_beats=snap_beats,
-            target_density=target_density,
-            threshold=threshold,
-            selection_roll_threshold=roll_threshold,
-            all_difficulties=all_difficulties,
+        gen_kwargs: dict[str, Any] = {}
+        active_preset = (preset or "").strip()
+        use_preset = bool(
+            active_preset and active_preset != presets_mod.CUSTOM_PRESET_NAME
         )
+        if use_preset:
+            loaded_preset = presets_mod.load_preset(active_preset)
+            gen_kwargs = preset_loading_mod.preset_generate_kwargs(loaded_preset)
+            device = runtime.resolve_device("auto")
+            if onset_model_path:
+                onset_path = pretrained_mod.resolve_onset_model_path(onset_model_path)
+                onset_model = beat_tracking_mod.load_onset_model_auto(onset_path)
+            else:
+                onset_model = preset_loading_mod.load_preset_stage1_model(
+                    loaded_preset,
+                    device=device,
+                    beat_tracking_mod=beat_tracking_mod,
+                    verify_sha256=verify_preset_hashes,
+                )
+            if arrow_model_path:
+                arrow_path = pretrained_mod.resolve_arrow_model_path(arrow_model_path)
+                arrow_model = generator_mod.load_arrow_model_auto(arrow_path)
+            else:
+                arrow_model = preset_loading_mod.load_preset_stage2_model(
+                    loaded_preset,
+                    device=device,
+                    generator_mod=generator_mod,
+                    verify_sha256=verify_preset_hashes,
+                )
+        else:
+            onset_path = pretrained_mod.resolve_onset_model_path(onset_model_path)
+            arrow_path = pretrained_mod.resolve_arrow_model_path(arrow_model_path)
+            onset_model = beat_tracking_mod.load_onset_model_auto(onset_path)
+            arrow_model = generator_mod.load_arrow_model_auto(arrow_path)
+
+        gen_kwargs.update(
+            {
+                "audio_path": audio_path,
+                "song_title": song_title,
+                "bpm": bpm,
+                "onset_model": onset_model,
+                "arrow_model": arrow_model,
+                "use_post_processing": use_post_processing,
+                "beat_tracker": beat_tracker,
+                "snap_beats": snap_beats,
+                "target_density": target_density,
+                "threshold": threshold,
+                "selection_roll_threshold": roll_threshold,
+                "all_difficulties": all_difficulties,
+            }
+        )
+        output_data = generator_mod.generate_output_data(**gen_kwargs)
         out_path = pathlib.Path(output_path)
         if export_song_folder:
             base_dir = out_path.parent if out_path.suffix else out_path

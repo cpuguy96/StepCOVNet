@@ -1,0 +1,345 @@
+from __future__ import annotations
+
+import json
+import pathlib
+import queue
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from stepcovnet import beat_tracking, generator
+from stepcovnet.generator import cli as gen_cli
+from stepcovnet.generator import preset_loading, presets, ui_runner
+
+
+def _write_dummy_ckpt(
+    directory: pathlib.Path, name: str, payload: bytes
+) -> pathlib.Path:
+    path = directory / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+    return path
+
+
+def _make_sample_preset(
+    base_dir: pathlib.Path,
+    *,
+    multi_stage1: bool = True,
+    multi_stage2: bool = True,
+    with_meta_stacker: bool = True,
+    with_hashes: bool = True,
+) -> presets.GenerationPreset:
+    s1_a = _write_dummy_ckpt(base_dir, "s1_a.pt", b"stage1-a")
+    s1_models = [
+        presets.ModelSpec(
+            path=str(s1_a.relative_to(base_dir)),
+            weight=0.6 if multi_stage1 else 1.0,
+            hold_weight=0.2 if multi_stage1 else None,
+            sha256=preset_loading.compute_file_sha256(s1_a) if with_hashes else "",
+        )
+    ]
+    if multi_stage1:
+        s1_b = _write_dummy_ckpt(base_dir, "s1_b.pt", b"stage1-b")
+        s1_models.append(
+            presets.ModelSpec(
+                path=str(s1_b.relative_to(base_dir)),
+                weight=0.4,
+                hold_weight=0.8,
+                sha256=preset_loading.compute_file_sha256(s1_b) if with_hashes else "",
+            )
+        )
+
+    s2_a = _write_dummy_ckpt(base_dir, "s2_a.pt", b"stage2-a")
+    s2_models = [
+        presets.ModelSpec(
+            path=str(s2_a.relative_to(base_dir)),
+            weight=0.7 if multi_stage2 else 1.0,
+            sha256=preset_loading.compute_file_sha256(s2_a) if with_hashes else "",
+        )
+    ]
+    ms_path: str | None = None
+    ms_sha = ""
+    if multi_stage2:
+        s2_b = _write_dummy_ckpt(base_dir, "s2_b.pt", b"stage2-b")
+        s2_models.append(
+            presets.ModelSpec(
+                path=str(s2_b.relative_to(base_dir)),
+                weight=0.3,
+                sha256=preset_loading.compute_file_sha256(s2_b) if with_hashes else "",
+            )
+        )
+        if with_meta_stacker:
+            ms_file = _write_dummy_ckpt(base_dir, "meta.pt", b"meta-stacker")
+            ms_path = str(ms_file.relative_to(base_dir))
+            ms_sha = preset_loading.compute_file_sha256(ms_file) if with_hashes else ""
+
+    return presets.GenerationPreset(
+        schema_version=presets.SCHEMA_VERSION,
+        name="sample",
+        version="2026.12.12-test",
+        description="Test preset bundle",
+        stage1=presets.Stage1Spec(
+            models=tuple(s1_models),
+            threshold=0.48,
+            s1_quiet_rel_db=-18.0,
+            s1_quiet_window_sec=0.25,
+            extra_kwargs={"beat_tracker": "auto", "snap_beats": True},
+        ),
+        stage2=presets.Stage2Spec(
+            models=tuple(s2_models),
+            blend_mode="probs",
+            meta_stacker_path=ms_path,
+            meta_stacker_sha256=ms_sha,
+            decoding={
+                "selection_note_kind_temperature": 0.3,
+                "selection_crossover_penalty": 0.25,
+                "selection_crossover_deadband": 0.0,
+                "selection_rate_control_bands": "cp0_hihold2",
+                "selection_s1_hold_prior_per_diff": True,
+                "selection_roll_threshold": 0.45,
+            },
+        ),
+    )
+
+
+class PresetLoadingTest(unittest.TestCase):
+    def test_verify_hashes_and_availability_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            pdir = root / "configs" / "generation"
+            preset = _make_sample_preset(root, with_hashes=True)
+            presets.save_preset(preset, pdir / "sample.json")
+
+            self.assertTrue(
+                preset_loading.preset_checkpoints_available(
+                    "sample", presets_dir=pdir, base_dir=root
+                )
+            )
+            self.assertIn(
+                "2m S1 + 2m+meta S2", preset_loading.format_preset_summary(preset)
+            )
+            preset_loading.verify_preset_hashes(preset, base_dir=root)
+
+            (root / "s2_a.pt").write_bytes(b"corrupted")
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+                preset_loading.verify_preset_hashes(preset, base_dir=root)
+
+            bad_file = pdir / "missing.json"
+            bad_file.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "stage1": {"models": [{"path": "no_such_s1.pt"}]},
+                        "stage2": {"models": [{"path": "no_such_s2.pt"}]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertFalse(
+                preset_loading.preset_checkpoints_available(bad_file, base_dir=root)
+            )
+
+    def test_load_preset_models_dispatches_single_and_ensemble(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            solo = _make_sample_preset(
+                root, multi_stage1=False, multi_stage2=False, with_meta_stacker=False
+            )
+            bt_mod = SimpleNamespace(
+                load_onset_model_auto=mock.Mock(return_value="s1_solo"),
+                load_onset_models_auto=mock.Mock(return_value="s1_ens"),
+            )
+            gen_mod = SimpleNamespace(
+                load_arrow_model_auto=mock.Mock(return_value="s2_solo"),
+                load_arrow_models_auto=mock.Mock(return_value="s2_ens"),
+            )
+            self.assertEqual(
+                preset_loading.load_preset_stage1_model(
+                    solo,
+                    device="cpu",
+                    beat_tracking_mod=bt_mod,
+                    base_dir=root,
+                    verify_sha256=True,
+                ),
+                "s1_solo",
+            )
+            self.assertEqual(
+                preset_loading.load_preset_stage2_model(
+                    solo,
+                    device="cpu",
+                    generator_mod=gen_mod,
+                    base_dir=root,
+                    verify_sha256=True,
+                ),
+                "s2_solo",
+            )
+            bt_mod.load_onset_model_auto.assert_called_once()
+            gen_mod.load_arrow_model_auto.assert_called_once()
+
+            ens = _make_sample_preset(root, multi_stage1=True, multi_stage2=True)
+            self.assertEqual(
+                preset_loading.load_preset_stage1_model(
+                    ens,
+                    device="cpu",
+                    beat_tracking_mod=bt_mod,
+                    base_dir=root,
+                    verify_sha256=True,
+                ),
+                "s1_ens",
+            )
+            self.assertEqual(
+                preset_loading.load_preset_stage2_model(
+                    ens,
+                    device="cpu",
+                    generator_mod=gen_mod,
+                    base_dir=root,
+                    verify_sha256=True,
+                ),
+                "s2_ens",
+            )
+            bt_mod.load_onset_models_auto.assert_called_once()
+            self.assertEqual(
+                bt_mod.load_onset_models_auto.call_args.kwargs["hold_weights"],
+                [0.2, 0.8],
+            )
+            gen_mod.load_arrow_models_auto.assert_called_once()
+            self.assertTrue(
+                gen_mod.load_arrow_models_auto.call_args.kwargs[
+                    "meta_stacker_path"
+                ].endswith("meta.pt")
+            )
+
+    def test_apply_preset_to_cli_args_respects_explicit_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            preset = _make_sample_preset(root)
+            argv = [
+                "--audio_path",
+                "song.ogg",
+                "--output_file",
+                "out.sm",
+                "--selection_crossover_penalty",
+                "0.75",
+                "--onset_model_path",
+                "custom_s1.pt",
+            ]
+            args = gen_cli.PARSER.parse_args(argv)
+            preset_loading.apply_preset_to_cli_args(
+                args, preset, parser=gen_cli.PARSER, argv=argv, base_dir=root
+            )
+            self.assertEqual(args.selection_crossover_penalty, 0.75)
+            self.assertEqual(args.onset_model_path, "custom_s1.pt")
+            self.assertIsNone(args.onset_model_paths)
+            self.assertEqual(len(args.arrow_model_paths), 2)
+            self.assertTrue(args.arrow_meta_stacker_path.endswith("meta.pt"))
+            self.assertAlmostEqual(args.selection_note_kind_temperature, 0.3)
+            self.assertAlmostEqual(args.selection_roll_threshold, 0.45)
+            self.assertEqual(args.selection_rate_control_bands, "cp0_hihold2")
+            self.assertEqual(args.s1_quiet_rel_db, -18.0)
+
+    def test_cli_list_presets_and_preset_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            preset = _make_sample_preset(root)
+            manifest = presets.save_preset(preset, root / "sample.json")
+            out_sm = root / "out.sm"
+
+            fake_output = SimpleNamespace(
+                generate_sm_output=mock.Mock(return_value="#TITLE:Test;\n")
+            )
+            with (
+                mock.patch.object(
+                    presets, "repo_root", return_value=root, autospec=True
+                ),
+                mock.patch.object(
+                    beat_tracking,
+                    "load_onset_models_auto",
+                    return_value="s1_m",
+                    autospec=True,
+                ) as m_s1,
+                mock.patch.object(
+                    generator,
+                    "load_arrow_models_auto",
+                    return_value="s2_m",
+                    autospec=True,
+                ) as m_s2,
+                mock.patch.object(
+                    generator,
+                    "generate_output_data",
+                    return_value=fake_output,
+                    autospec=True,
+                ) as m_gen,
+            ):
+                rc = gen_cli.main(
+                    [
+                        "--preset",
+                        str(manifest),
+                        "--verify_preset_hashes",
+                        "--audio_path",
+                        str(root / "song.ogg"),
+                        "--output_file",
+                        str(out_sm),
+                        "--selection_roll_threshold",
+                        "0.8",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_sm.is_file())
+            m_s1.assert_called_once()
+            m_s2.assert_called_once()
+            self.assertAlmostEqual(
+                m_gen.call_args.kwargs["selection_crossover_penalty"], 0.25
+            )
+            self.assertAlmostEqual(
+                m_gen.call_args.kwargs["selection_roll_threshold"], 0.8
+            )
+
+        self.assertEqual(gen_cli.main(["--list_presets"]), 0)
+
+    def test_ui_runner_loads_preset_ensemble_and_decoding_kwargs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            preset = _make_sample_preset(root)
+            manifest = presets.save_preset(preset, root / "sample.json")
+            out_sm = root / "ui_out.sm"
+            rq: queue.Queue = queue.Queue()
+
+            fake_out = SimpleNamespace(
+                generate_sm_output=mock.Mock(return_value="#TITLE:UI;\n")
+            )
+            bt_mod = SimpleNamespace(
+                load_onset_model_auto=mock.Mock(return_value="s1_solo"),
+                load_onset_models_auto=mock.Mock(return_value="s1_ens"),
+            )
+            gen_mod = SimpleNamespace(
+                load_arrow_model_auto=mock.Mock(return_value="s2_solo"),
+                load_arrow_models_auto=mock.Mock(return_value="s2_ens"),
+                generate_output_data=mock.Mock(return_value=fake_out),
+            )
+            with mock.patch.object(
+                presets, "repo_root", return_value=root, autospec=True
+            ):
+                ui_runner.run_generation(
+                    audio_path=str(root / "song.ogg"),
+                    song_title="UI",
+                    bpm=None,
+                    onset_model_path=None,
+                    arrow_model_path=None,
+                    output_path=str(out_sm),
+                    use_post_processing=False,
+                    result_queue=rq,
+                    preset=str(manifest),
+                    verify_preset_hashes=True,
+                    beat_tracking_mod=bt_mod,
+                    generator_mod=gen_mod,
+                )
+            src, ok, val = rq.get_nowait()
+            self.assertEqual((src, ok), ("generation", True))
+            self.assertEqual(val, str(out_sm))
+            bt_mod.load_onset_models_auto.assert_called_once()
+            gen_mod.load_arrow_models_auto.assert_called_once()
+            gen_kw = gen_mod.generate_output_data.call_args.kwargs
+            self.assertAlmostEqual(gen_kw["selection_crossover_penalty"], 0.25)
+            self.assertEqual(gen_kw["selection_rate_control_bands"], "cp0_hihold2")
+            self.assertEqual(gen_kw["s1_quiet_rel_db"], -18.0)

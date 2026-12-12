@@ -16,7 +16,8 @@ import typing
 from tkinter import filedialog, messagebox
 
 from stepcovnet import audio_metadata, beat_tracking, generator, pretrained
-from stepcovnet.generator import ui_runner
+from stepcovnet.generator import preset_loading, ui_runner
+from stepcovnet.generator import presets as generator_presets
 
 __all__ = [
     "AUDIO_TYPES",
@@ -60,6 +61,7 @@ def _run_generation(
     roll_threshold: float = 0.5,
     all_difficulties: bool = False,
     export_song_folder: bool = False,
+    preset: str | None = None,
 ) -> None:
     """Load models, run generator, and write output onto ``result_queue``.
 
@@ -76,8 +78,11 @@ def _run_generation(
         snap_beats: Whether to align beats to audio transients.
         target_density: Target steps per beat for ITGPT placement.
         threshold: Onset probability cutoff.
+        roll_threshold: Roll promotion probability threshold in ``[0, 1]``
+            (or ``> 1`` to disable rolls).
         all_difficulties: Whether to generate a full 5-difficulty pack.
         export_song_folder: Whether to copy audio alongside a ``.sm`` folder.
+        preset: Optional generation preset name or manifest JSON path.
     """
     ui_runner.run_generation(
         audio_path,
@@ -95,6 +100,7 @@ def _run_generation(
         roll_threshold=roll_threshold,
         all_difficulties=all_difficulties,
         export_song_folder=export_song_folder,
+        preset=preset,
         pretrained_mod=pretrained,
         beat_tracking_mod=beat_tracking,
         generator_mod=generator,
@@ -110,6 +116,8 @@ class _GeneratorApp:
         audio_path_var: StringVar for the audio file path.
         song_title_var: StringVar for the song title.
         bpm_var: StringVar for BPM (optional).
+        preset_var: StringVar for selected generation model preset name.
+        preset_summary_var: StringVar displaying the active preset summary.
         onset_model_var: StringVar for onset model path.
         arrow_model_var: StringVar for arrow model path.
         output_path_var: StringVar for output .txt or .sm path.
@@ -141,6 +149,20 @@ class _GeneratorApp:
         self.audio_path_var = tk.StringVar()
         self.song_title_var = tk.StringVar()
         self.bpm_var = tk.StringVar()
+        available_presets = generator_presets.list_presets()
+        default_preset = generator_presets.get_default_preset_name()
+        initial_preset = (
+            default_preset
+            if default_preset in available_presets
+            and preset_loading.preset_checkpoints_available(default_preset)
+            else generator_presets.CUSTOM_PRESET_NAME
+        )
+        self._preset_options = [
+            generator_presets.CUSTOM_PRESET_NAME,
+            *available_presets,
+        ]
+        self.preset_var = tk.StringVar(value=initial_preset)
+        self.preset_summary_var = tk.StringVar(value="")
         self.onset_model_var = tk.StringVar()
         self.arrow_model_var = tk.StringVar()
         self.output_path_var = tk.StringVar()
@@ -201,6 +223,28 @@ class _GeneratorApp:
         self._add_row("Audio file:", self.audio_path_var, self.browse_audio)
         self._add_row("Song title:", self.song_title_var)
         self._add_row("BPM (optional; leave blank to detect from audio):", self.bpm_var)
+        preset_row = tk.Frame(main_frame)
+        preset_row.grid(row=self._row, column=0, sticky=tk.W, pady=(6, 4))
+        self._row += 1
+        tk.Label(preset_row, text="Model preset:", anchor=tk.W).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        tk.OptionMenu(
+            preset_row,
+            self.preset_var,
+            *self._preset_options,
+        ).pack(side=tk.LEFT)
+        self.preset_var.trace_add(
+            "write",
+            lambda *_args: self._on_preset_changed(self.preset_var.get()),
+        )
+        tk.Label(
+            preset_row,
+            textvariable=self.preset_summary_var,
+            anchor=tk.W,
+            fg="gray",
+        ).pack(side=tk.LEFT, padx=(8, 0))
+        self._on_preset_changed(self.preset_var.get())
         self._add_row(
             "Onset model (.pt, optional):", self.onset_model_var, self.browse_onset
         )
@@ -283,6 +327,17 @@ class _GeneratorApp:
 
         self.run_btn.pack(side=tk.LEFT)
         self.status_label.pack(side=tk.LEFT, padx=(16, 0), fill=tk.X, expand=True)
+
+    def _on_preset_changed(self, selected: str) -> None:
+        """Refresh the preset summary label when ``preset_var`` changes."""
+        if not selected or selected == generator_presets.CUSTOM_PRESET_NAME:
+            self.preset_summary_var.set("Custom .pt or default cached single models")
+            return
+        try:
+            loaded = generator_presets.load_preset(selected)
+            self.preset_summary_var.set(preset_loading.format_preset_summary(loaded))
+        except (FileNotFoundError, ValueError):
+            self.preset_summary_var.set("Preset unavailable")
 
     def _on_canvas_configure(self, event: tk.Event) -> None:
         self.canvas.itemconfig(self._canvas_window, width=event.width)
@@ -408,6 +463,7 @@ class _GeneratorApp:
             return
         assert isinstance(roll_result, float)
         roll_threshold = roll_result
+        selected_preset = self.preset_var.get().strip() or None
         snap_beats = bool(self.snap_beats_var.get())
         all_difficulties = bool(self.all_difficulties_var.get())
         export_song_folder = bool(self.export_song_folder_var.get())
@@ -433,6 +489,7 @@ class _GeneratorApp:
                 roll_threshold=roll_threshold,
                 all_difficulties=all_difficulties,
                 export_song_folder=export_song_folder,
+                preset=selected_preset,
             )
 
         thread = threading.Thread(target=worker, daemon=True)
