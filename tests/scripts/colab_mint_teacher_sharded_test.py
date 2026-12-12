@@ -1,5 +1,3 @@
-"""Tests for scripts/colab_mint_teacher_sharded.sh parallel streaming and session reuse."""
-
 from __future__ import annotations
 
 import pathlib
