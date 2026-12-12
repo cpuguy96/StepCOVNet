@@ -234,18 +234,20 @@ class RollHeadTests(unittest.TestCase):
                 self.assertTrue(exp2.model.use_roll_head)
                 self.assertTrue(roll_predict.model_has_roll_head(mdl2))
 
-                # Verify post-decode parallel roll probability prediction.
+                # Verify post-decode parallel roll probability prediction (including n > ctx sliding windows).
+                long_codes = codes * 3  # 18 > ctx=8
+                long_chart = _make_synthetic_chart(long_codes)
                 probs = roll_predict.predict_chart_roll_probs(
                     [(mdl2, exp2)],
-                    [chart],
+                    [long_chart],
                     [1.0],
-                    np.asarray(codes, dtype=np.int64),
+                    np.asarray(long_codes, dtype=np.int64),
                     device=torch.device("cpu"),
                     precision="fp32",
                 )
                 self.assertIsNotNone(probs)
                 assert probs is not None
-                self.assertEqual(probs.shape, (len(codes), 4))
+                self.assertEqual(probs.shape, (len(long_codes), 4))
                 self.assertTrue(np.all((probs >= 0.0) & (probs <= 1.0)))
 
     def test_codes_to_note_rows_and_sm_output_emit_valid_roll_4_notes(self) -> None:

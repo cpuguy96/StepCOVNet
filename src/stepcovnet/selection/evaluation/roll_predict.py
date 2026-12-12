@@ -105,9 +105,13 @@ def _predict_single_model_roll_probs(
     model.eval()
     try:
         with torch.no_grad():
-            for w_start, w_end, keep_from in windows:
-                prev_t = torch.from_numpy(prev_seq[w_start:w_end][None, :]).to(device)
-                aux_t = torch.from_numpy(aux_seq[w_start:w_end][None, :, :]).to(device)
+            for w_start, w_end, write_from in windows:
+                prev_t = torch.from_numpy(
+                    np.array(prev_seq[w_start:w_end], copy=True)[None, :]
+                ).to(device)
+                aux_t = torch.from_numpy(
+                    np.array(aux_seq[w_start:w_end], copy=True)[None, :, :]
+                ).to(device)
                 call_kw: dict[str, Any] = {
                     "step_aux": aux_t,
                     "return_future": False,
@@ -118,13 +122,13 @@ def _predict_single_model_roll_probs(
                     )
                 if cf_seq is not None and ct_seq is not None and cv_seq is not None:
                     call_kw["motif_cand_feats"] = torch.from_numpy(
-                        cf_seq[w_start:w_end][None, ...]
+                        np.array(cf_seq[w_start:w_end], copy=True)[None, ...]
                     ).to(device)
                     call_kw["motif_cand_targets"] = torch.from_numpy(
-                        ct_seq[w_start:w_end][None, ...]
+                        np.array(ct_seq[w_start:w_end], copy=True)[None, ...]
                     ).to(device)
                     call_kw["motif_cand_valid"] = torch.from_numpy(
-                        cv_seq[w_start:w_end][None, ...]
+                        np.array(cv_seq[w_start:w_end], copy=True)[None, ...]
                     ).to(device)
                 with runtime.autocast_context(device, amp_dtype):
                     out = model(prev_t, aux_t, **call_kw)
@@ -132,8 +136,7 @@ def _predict_single_model_roll_probs(
                 if roll_logits is None:
                     return None
                 probs_w = torch.sigmoid(roll_logits[0].float()).detach().cpu().numpy()
-                rel_start = keep_from - w_start
-                out_probs[keep_from:w_end] = probs_w[rel_start:]
+                out_probs[w_start + write_from : w_end] = probs_w[write_from:]
     finally:
         if was_training:
             model.train()
