@@ -12,6 +12,7 @@ except ImportError:  # pragma: no cover - optional dependency guard
     scipy_optimize = None  # type: ignore[assignment]
 
 from stepcovnet.selection.ensemble import common, runner
+from stepcovnet.selection.evaluation import roll_predict
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -444,6 +445,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Device ('auto', 'cpu', or 'cuda') for --top16_cand_seq_neural.",
     )
     parser.add_argument(
+        "--roll_head_only",
+        action="store_true",
+        default=False,
+        help=(
+            "Evaluate and calibrate the weighted roll-head ensemble across "
+            "roll-capable --checkpoints and exit."
+        ),
+    )
+    parser.add_argument(
         "--output_json",
         default="",
         help="Optional path to write the ensemble report JSON.",
@@ -461,6 +471,16 @@ def main(argv: list[str] | None = None) -> int:
         Process exit code.
     """
     args = build_parser().parse_args(argv)
+    if args.roll_head_only:
+        roll_predict.run_roll_head_ensemble_cli(
+            args.checkpoints,
+            weights=args.weights,
+            split=args.split,
+            device=args.device,
+            max_charts=args.max_charts,
+            output_json=args.output_json,
+        )
+        return 0
     report = runner.evaluate_selection_ensemble(
         args.checkpoints,
         weights=args.weights,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pathlib
 import tempfile
 import unittest
@@ -341,6 +342,105 @@ class RollHeadTests(unittest.TestCase):
         self.assertEqual(ui_runner.validate_roll_threshold("1.5"), (True, 1.5))
         self.assertFalse(ui_runner.validate_roll_threshold("-0.1")[0])
         self.assertFalse(ui_runner.validate_roll_threshold("abc")[0])
+
+    def test_evaluate_roll_head_ensemble_skips_non_roll_and_blends_weighted(
+        self,
+    ) -> None:
+        from unittest import mock  # noqa: PLC0415
+
+        from stepcovnet.selection.ensemble import cli as ensemble_cli  # noqa: PLC0415
+
+        ch = _make_synthetic_chart([128, 192, 130, 195, 64])
+        ch.roll_targets = np.array(
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ],
+            dtype=np.float32,
+        )
+        ds = config.SelectionDatasetConfig(
+            training_index_path="dummy.json",
+            audio_feature_type=constants.AUDIO_TYPE_NONE,
+            context_len=8,
+            batch_size=2,
+            use_motif_input=False,
+            use_mert_accent_input=False,
+            use_sustain_to_next_input=False,
+            use_foot_stance_input=True,
+        )
+        mc_roll = config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_K4_ITGPT,
+            d_model=64,
+            n_heads=4,
+            n_layers=2,
+            n_pre_cross_layers=1,
+            n_cross_layers=0,
+            n_post_cross_layers=1,
+            use_rvq=False,
+            use_roll_head=True,
+        )
+        mc_plain = config.SelectionModelConfig(
+            model_type=constants.MODEL_TYPE_K4_ITGPT,
+            d_model=64,
+            n_heads=4,
+            n_layers=2,
+            n_pre_cross_layers=1,
+            n_cross_layers=0,
+            n_post_cross_layers=1,
+            use_rvq=False,
+            use_roll_head=False,
+        )
+        exp_roll = config.SelectionExperimentConfig(
+            dataset=ds, model=mc_roll, run=config.SelectionRunConfig()
+        )
+        exp_plain = config.SelectionExperimentConfig(
+            dataset=ds, model=mc_plain, run=config.SelectionRunConfig()
+        )
+        m1 = models.build_selection_model(exp_roll).eval()
+        m2 = models.build_selection_model(exp_roll).eval()
+        m_plain = models.build_selection_model(exp_plain).eval()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = pathlib.Path(tmp) / "m1.pt"
+            p2 = pathlib.Path(tmp) / "m2.pt"
+            p3 = pathlib.Path(tmp) / "m_plain.pt"
+            out_json = pathlib.Path(tmp) / "roll_ens.json"
+            models.save_selection_checkpoint(m1, exp_roll, p1)
+            models.save_selection_checkpoint(m2, exp_roll, p2)
+            models.save_selection_checkpoint(m_plain, exp_plain, p3)
+
+            with mock.patch.object(datasets, "load_selection_split", return_value=[ch]):
+                rc = ensemble_cli.main(
+                    [
+                        "--checkpoints",
+                        str(p1),
+                        str(p2),
+                        str(p3),
+                        "--weights",
+                        "0.3",
+                        "0.7",
+                        "0.5",
+                        "--device",
+                        "cpu",
+                        "--roll_head_only",
+                        "--output_json",
+                        str(out_json),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            rep = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(rep["n_roll_members"], 2)
+            self.assertEqual(rep["ensemble"]["n_sustain_panels"], 3)
+            self.assertEqual(rep["ensemble"]["n_roll_panels"], 2)
+            self.assertAlmostEqual(
+                rep["members"][0]["normalized_weight"], 0.3, places=6
+            )
+            self.assertAlmostEqual(
+                rep["members"][1]["normalized_weight"], 0.7, places=6
+            )
 
 
 if __name__ == "__main__":

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import gc
+import json
+import pathlib
 from collections.abc import Sequence
 from typing import Any
 
@@ -10,7 +13,7 @@ import torch
 from torch import nn
 
 from stepcovnet import runtime
-from stepcovnet.selection import config, constants, datasets, hold_state
+from stepcovnet.selection import config, constants, datasets, hold_state, models
 from stepcovnet.selection.evaluation import eval_common, itgpt_eval
 
 DEFAULT_ROLL_THRESHOLD = 0.5
@@ -226,15 +229,8 @@ def apply_rolls_to_arrow_rows(
     return out
 
 
-DEFAULT_ROLL_CALIBRATION_THRESHOLDS: tuple[float, ...] = (
-    0.2,
-    0.3,
-    0.4,
-    0.5,
-    0.6,
-    0.7,
-    0.8,
-    0.9,
+DEFAULT_ROLL_CALIBRATION_THRESHOLDS: tuple[float, ...] = tuple(
+    round(0.20 + 0.05 * i, 2) for i in range(15)
 )
 
 
@@ -393,12 +389,212 @@ def evaluate_roll_head(
     )
 
 
+def evaluate_roll_head_ensemble(
+    checkpoint_paths: Sequence[str | pathlib.Path],
+    weights: Sequence[float] | None = None,
+    *,
+    split: str = "val",
+    device: str | torch.device = "auto",
+    precision: str | None = "auto",
+    max_charts: int | None = None,
+    thresholds: Sequence[float] = DEFAULT_ROLL_CALIBRATION_THRESHOLDS,
+) -> dict[str, Any]:
+    """Evaluate and calibrate a weighted multi-checkpoint roll-head ensemble.
+
+    Loads each roll-capable checkpoint sequentially so arbitrarily large
+    ensembles fit comfortably inside a single GPU, skipping members trained
+    without ``use_roll_head``.
+    """
+    paths = [pathlib.Path(p) for p in checkpoint_paths]
+    if not paths:
+        raise ValueError("checkpoint_paths must not be empty")
+    raw_weights = (
+        [float(w) for w in weights]
+        if weights is not None
+        else [1.0 / float(len(paths))] * len(paths)
+    )
+    if len(raw_weights) != len(paths):
+        raise ValueError(
+            f"weights length {len(raw_weights)} != checkpoints length {len(paths)}"
+        )
+
+    dev = (
+        device
+        if isinstance(device, torch.device)
+        else torch.device(runtime.resolve_device(str(device)))
+    )
+    y_true_ref: np.ndarray | None = None
+    member_reports: list[dict[str, Any]] = []
+    member_probs: list[np.ndarray] = []
+    member_weights: list[float] = []
+    n_charts_eval = 0
+
+    for ckpt_path, raw_w in zip(paths, raw_weights, strict=True):
+        mdl, exp, _meta = models.load_selection_checkpoint(ckpt_path, device=dev)
+        try:
+            if not model_has_roll_head(mdl):
+                continue
+            ds_cfg = exp.dataset
+            ds_cfg.lazy_audio_cache_size = max(
+                1, min(int(ds_cfg.lazy_audio_cache_size), 64)
+            )
+            charts = datasets.load_selection_split(ds_cfg, split=split)
+            if max_charts is not None:
+                charts = charts[: int(max_charts)]
+            n_charts_eval = len(charts)
+
+            y_true_parts: list[np.ndarray] = []
+            y_prob_parts: list[np.ndarray] = []
+            for ch in charts:
+                if ch.n_steps == 0:
+                    continue
+                digits = constants.ARROW_TO_DIGITS[np.clip(ch.arrow_codes, 0, 255)]
+                sustain_mask = digits == 2
+                if not np.any(sustain_mask):
+                    continue
+                probs = predict_chart_roll_probs(
+                    [(mdl, exp)],
+                    [ch],
+                    [1.0],
+                    ch.arrow_codes,
+                    device=dev,
+                    precision=precision,
+                )
+                if probs is None:
+                    continue
+                r_true = (
+                    ch.roll_targets
+                    if ch.roll_targets is not None
+                    else np.zeros((ch.n_steps, constants.N_PANELS), dtype=np.float32)
+                )
+                y_true_parts.append(r_true[sustain_mask])
+                y_prob_parts.append(probs[sustain_mask])
+            y_true_m = (
+                np.concatenate(y_true_parts, axis=0).astype(np.float64)
+                if y_true_parts
+                else np.zeros((0,), dtype=np.float64)
+            )
+            y_prob_m = (
+                np.concatenate(y_prob_parts, axis=0).astype(np.float64)
+                if y_prob_parts
+                else np.zeros((0,), dtype=np.float64)
+            )
+            if y_true_ref is None:
+                y_true_ref = y_true_m
+            elif y_true_m.shape != y_true_ref.shape:
+                raise ValueError(
+                    f"Roll target count mismatch for {ckpt_path}: "
+                    f"{y_true_m.shape} != {y_true_ref.shape}"
+                )
+            eff_w = max(0.0, float(raw_w)) or 1.0
+            solo = compute_roll_metrics(y_true_m, y_prob_m, thresholds=thresholds)
+            member_reports.append(
+                {
+                    "checkpoint": str(ckpt_path),
+                    "model_type": exp.model.model_type,
+                    "raw_weight": float(raw_w),
+                    "effective_weight": eff_w,
+                    "metrics": solo,
+                }
+            )
+            member_probs.append(y_prob_m)
+            member_weights.append(eff_w)
+        finally:
+            del mdl
+            gc.collect()
+            if dev.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    if not member_probs or y_true_ref is None:
+        return {
+            "split": split,
+            "n_charts": n_charts_eval,
+            "n_roll_members": 0,
+            "members": [],
+            "ensemble": None,
+        }
+
+    w_arr = np.asarray(member_weights, dtype=np.float64)
+    w_norm = w_arr / float(np.sum(w_arr))
+    for rep, wn in zip(member_reports, w_norm, strict=True):
+        rep["normalized_weight"] = float(wn)
+
+    blend_prob = np.zeros_like(member_probs[0], dtype=np.float64)
+    for wn, probs_m in zip(w_norm, member_probs, strict=True):
+        blend_prob += float(wn) * probs_m
+
+    return {
+        "split": split,
+        "n_charts": n_charts_eval,
+        "n_roll_members": len(member_reports),
+        "members": member_reports,
+        "ensemble": compute_roll_metrics(y_true_ref, blend_prob, thresholds=thresholds),
+    }
+
+
+def run_roll_head_ensemble_cli(
+    checkpoint_paths: Sequence[str | pathlib.Path],
+    *,
+    weights: Sequence[float] | None = None,
+    split: str = "val",
+    device: str | torch.device = "auto",
+    max_charts: int | None = None,
+    output_json: str = "",
+) -> dict[str, Any]:
+    """Run roll-head ensemble evaluation, print summary, and write optional JSON."""
+    roll_report = evaluate_roll_head_ensemble(
+        checkpoint_paths,
+        weights=weights,
+        split=split,
+        device=device,
+        max_charts=max_charts,
+    )
+    print(
+        f"[selection roll ensemble] split={roll_report['split']} "
+        f"charts={roll_report['n_charts']} "
+        f"roll_members={roll_report['n_roll_members']}",
+        flush=True,
+    )
+    for mem in roll_report["members"]:
+        mm = mem["metrics"]
+        print(
+            f"  MEMBER w={mem['normalized_weight']:.3f} ({mem['model_type']}): "
+            f"PR-AUC={mm['pr_auc']:.4f} ROC-AUC={mm['roc_auc']:.4f} "
+            f"bce={mm['bce']:.4f} best_thr={mm['best_threshold']:.2f} "
+            f"F1={mm['best_f1']:.4f} | {mem['checkpoint']}",
+            flush=True,
+        )
+    ens = roll_report.get("ensemble")
+    if ens is not None:
+        at5 = ens["at_0_5"]
+        print(
+            f"  ENSEMBLE: sustains={ens['n_sustain_panels']} "
+            f"rolls={ens['n_roll_panels']} ({100.0 * ens['roll_rate']:.2f}%) "
+            f"PR-AUC={ens['pr_auc']:.4f} ROC-AUC={ens['roc_auc']:.4f} "
+            f"bce={ens['bce']:.4f} | best_thr={ens['best_threshold']:.2f} "
+            f"F1={ens['best_f1']:.4f} (P={ens['best_precision']:.4f} "
+            f"R={ens['best_recall']:.4f}) | @0.50 F1={at5['f1']:.4f} "
+            f"(P={at5['precision']:.4f} R={at5['recall']:.4f} "
+            f"rate={100.0 * at5['pred_rate']:.2f}%)",
+            flush=True,
+        )
+    if output_json:
+        out_path = pathlib.Path(output_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("w", encoding="utf-8") as handle:
+            json.dump(roll_report, handle, indent=2)
+            handle.write("\n")
+    return roll_report
+
+
 __all__ = [
     "DEFAULT_ROLL_CALIBRATION_THRESHOLDS",
     "DEFAULT_ROLL_THRESHOLD",
     "apply_rolls_to_arrow_rows",
     "compute_roll_metrics",
     "evaluate_roll_head",
+    "evaluate_roll_head_ensemble",
     "model_has_roll_head",
     "predict_chart_roll_probs",
+    "run_roll_head_ensemble_cli",
 ]
