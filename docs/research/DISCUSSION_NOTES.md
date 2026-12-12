@@ -1,13 +1,14 @@
 # Discussion notes
 
-**Hot index** (`< 15 KB`). Full notes live one per file in `docs/research/notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md`; complete history (159 notes) is in [notes/INDEX_ARCHIVE.md](notes/INDEX_ARCHIVE.md).
+**Hot index** (`< 15 KB`). Full notes live one per file in `docs/research/notes/YYYY-MM-DD/NOTE-YYYYMMDD-NN.md`; complete history (160 notes) is in [notes/INDEX_ARCHIVE.md](notes/INDEX_ARCHIVE.md).
 
 **Related:** [experiment log](EXPERIMENT_LOG.md) · [paper ledger](PAPER_LEDGER.md) · [paper outline](PAPER_OUTLINE.md) · [pipeline architecture](PIPELINE_ARCHITECTURE.md) · [AR onset design (archived)](archive/AR_ONSET_DESIGN.md) · [decisions checklist (archived)](archive/DECISIONS_CHECKLIST.md)
 
-## Recent notes (20)
+## Recent notes (21)
 
 | ID | Timestamp | Topic |
 | -- | --------- | ----- |
+| [NOTE-20261212-01](notes/2026-12-12/NOTE-20261212-01.md) | 2026-12-12 14:52:52 | **Stage-1 `meter`, `target_density`, and Halftime `eff_td` Conditioning Audit (`AllPAD 94v+2` + `D-padexp`):** Zero `src/` bugs — all `8/8` champion Stage-1 checkpoints use `difficulty_source="density"` (`0` `meter` leakage; `0/104` `AllPAD` & `6/5,548` [`0.11%`] `D-padexp` `meter<=1` anomalies); sole octave-shifted track (`vampire_s_territory`, `ibi_r=2.000`) scales cleanly unclipped (`+286 bps` over `oracle_grid`); beat-span length ratio (`r=0.6723`) explains benign `+1.92%` `dr_e2e/dr_og` shift (`1.0059` vs `0.9873`) |
 | [NOTE-20261211-02](notes/2026-12-11/NOTE-20261211-02.md) | 2026-12-11 15:31:17 | **Locked `6,468`-Chart `7m` Stage-2 (`0.736167` MetaStacker) Error Anatomy & Round-2 KD Go/No-Go:** `NLL 0.7444 = 0.1093 kind (14.7%) + 0.6351 arrow\|kind (85.3%)`, `hold_start+jump` = `12.5%` steps / `63.8%` `NLL_k`; `matched_note_kind_acc` drives `86.5–92.1%` of Stage-2 `e2e_score` loss (`cold-start` `NLL_k` `2.4–3.1×` continuation explains `-38.1 pp` free-run `HoldF1`/`JumpF1` cliff); **STRONG GO on Stage-2 R2 KD** (`-580.7 bps` MetaStacker headroom, `1,091–2,732 bps` `KL(7m\|\|solo)` on `hold_start`/`jump`, `48.1%` recoverable kind errors -> `Oracle-of-7 KindAcc 98.03%`) + cheap `s1_hold_prior`/`hdur` decode sweep (`100%` of `Sweet3 HoldF1` `0.2923->0.2374` drop traced to `padexp` S1 hold-prior shift) |
 | [NOTE-20261211-01](notes/2026-12-11/NOTE-20261211-01.md) | 2026-12-11 14:05:30 | **Locked `1,859`-Song `8m` Stage-1 Error Anatomy (`AllPAD 94v` + Blind OOD `Cute`/`Sweet3`):** `4th/8th/16th` = `90.4%` of errors & Bayes-calibrated (`0.98–1.01×`), `89.6%` isolated stylistic/section choices (`60.0%` 8-model unanimous, `+8.4 bps` per-diff thr, `-38.9 bps` per-chart Top-K); explains `e2e > oracle_grid` (`+79 bps`, ITL/Vocaloid gimmick `#STOPS`/`#WARPS`), falsifies `lattice.py` constant-BPM flattening (`changed=False` on all 4 Sweet3 tracks), & isolates `Sweet3 Hard=0.6051` `meter` collisions (`name_of_oath m=1`) |
 | [NOTE-20261204-01](notes/2026-12-04/NOTE-20261204-01.md) | 2026-12-04 06:30:00 | **Stage-1 `AllPAD 94v` 12-Hour Campaign Synthesis (Waves 1–20):** **`1×` `0.8100` raw / `0.8133` Cal (`+1.38 pp` vs Arm 1)**, **`62P_ORA 0.9158` (`6,928` Err)**, **`8C 0.8151` / `Stage-1.5 v4d 0.8160` (`v6b gated 0.8147`)**, cross-family KD vs self-distillation, cross-seed soup failure (`0.14–0.53`), live `spectral48` E2E wiring (`b52e11f`, `0` viol), & pivot to raw-audio beat alignment + Stage-2 Selection |
