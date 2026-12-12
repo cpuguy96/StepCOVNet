@@ -320,6 +320,7 @@ class HoldLookaheadTest(unittest.TestCase):
     def test_ensemble_batched_default_off_parity_and_per_chart_and_metastacker(
         self,
     ) -> None:
+        torch.manual_seed(0)
         dev = torch.device("cpu")
         exp1 = _tiny_exp(constants.MODEL_TYPE_K4_ITGPT)
         exp2 = _tiny_exp(constants.MODEL_TYPE_K4_GLA)
@@ -340,6 +341,8 @@ class HoldLookaheadTest(unittest.TestCase):
             greedy=True,
             meta_stacker=ms,
             seeds=[42, 43],
+            crossover_penalty=1.5,
+            doublestep_penalty=3.0,
         )
         base_b = ensemble_generate.generate_charts_ensemble_autoregressive_batched(
             [(m1, exp1), (m2, exp2)],
@@ -351,6 +354,8 @@ class HoldLookaheadTest(unittest.TestCase):
             seeds=[42, 43],
             hold_lookahead=0,
             mbr_beam=4,
+            crossover_penalty=1.5,
+            doublestep_penalty=3.0,
         )
         for a, b in zip(base_a, base_b, strict=True):
             np.testing.assert_array_equal(a, b)
