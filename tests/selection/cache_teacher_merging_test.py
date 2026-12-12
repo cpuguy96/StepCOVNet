@@ -603,6 +603,87 @@ class TeacherCacheMergingTest(unittest.TestCase):
             1,
         )
 
+    def test_cache_selection_teacher_logits_evicts_aux_cache_on_radius_switch_and_skips_ddcl_pooled_for_non_ddcl(
+        self,
+    ) -> None:
+        torch.manual_seed(909)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            idx_path = _write_synthetic_selection_dataset(
+                root, with_mel=False, with_mert=True, mert_dim=_SMALL_MERT_DIM
+            )
+            base_itgpt = _make_experiment(
+                idx_path, root, constants.MODEL_TYPE_K4_ITGPT, ctx=8
+            )
+            base_ddcl = _make_experiment(
+                idx_path, root, constants.MODEL_TYPE_K4_DDCL, ctx=8
+            )
+            exp_r5 = dataclasses.replace(
+                base_itgpt,
+                dataset=dataclasses.replace(base_itgpt.dataset, audio_radius=5),
+            )
+            exp_r7 = dataclasses.replace(
+                base_ddcl,
+                dataset=dataclasses.replace(base_ddcl.dataset, audio_radius=7),
+            )
+            ckpt_r5 = root / "m_itgpt_r5.pt"
+            ckpt_r7 = root / "m_ddcl_r7.pt"
+            models.save_selection_checkpoint(
+                models.build_selection_model(exp_r5), exp_r5, ckpt_r5
+            )
+            models.save_selection_checkpoint(
+                models.build_selection_model(exp_r7), exp_r7, ckpt_r7
+            )
+
+            precompute_calls: list[tuple[int, int, int, bool]] = []
+            orig_precompute = datasets.precompute_selection_aux
+
+            def _spy_precompute(charts, ds_cfg, **kwargs):
+                aux_before = sum(len(ch._aux_cache) for ch in charts if ch.n_steps > 0)
+                v3_before = sum(
+                    len(ch._motif_v3_cand_cache) for ch in charts if ch.n_steps > 0
+                )
+                precompute_calls.append(
+                    (
+                        int(ds_cfg.audio_radius),
+                        aux_before,
+                        v3_before,
+                        bool(kwargs.get("include_ddcl_mert_pooled", False)),
+                    )
+                )
+                out = orig_precompute(charts, ds_cfg, **kwargs)
+                for ch in charts:
+                    if ch.n_steps > 0:
+                        ch._motif_v3_cand_cache[("dummy", int(ds_cfg.audio_radius))] = (
+                            np.zeros((1,), dtype=np.float32),
+                            np.zeros((1,), dtype=np.int64),
+                            np.zeros((1,), dtype=np.bool_),
+                        )
+                return out
+
+            with (
+                mock.patch.object(teacher_cache, "is_low_ram_host", return_value=False),
+                mock.patch.object(
+                    datasets, "precompute_selection_aux", side_effect=_spy_precompute
+                ),
+            ):
+                summary = teacher_cache_cli.cache_selection_teacher_logits(
+                    [ckpt_r5, ckpt_r7],
+                    weights=[0.6, 0.4],
+                    split="val",
+                    top_k=32,
+                    device="cpu",
+                    use_amp=False,
+                    max_charts=2,
+                    output_path=root / "evict_test.npz",
+                )
+
+            self.assertEqual(summary["n_charts"], 1)
+            # First call (radius=5, non-DDCL) skips ddcl_mert_pooled; second call
+            # (radius=7, DDCL) sees aux_before == 0 and v3_before == 0 because all
+            # stale r5 caches were evicted before precomputing r7.
+            self.assertEqual(precompute_calls, [(5, 0, 0, False), (7, 0, 0, True)])
+
 
 if __name__ == "__main__":
     unittest.main()

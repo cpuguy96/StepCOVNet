@@ -205,44 +205,70 @@ colab_exec_retry() {
   local attempt=1
   while true; do
     local rc=0
-    python3 - "$hard_timeout" "$COLAB" "${COLAB_GLOBAL[@]}" exec -s "$SESSION" "$@" <<'PYEOF' || rc=$?
+    local suppress_err="0"
+    if [[ "$attempt" -lt "$max_attempts" ]]; then
+      suppress_err="1"
+    fi
+    python3 - "$hard_timeout" "$suppress_err" "$COLAB" "${COLAB_GLOBAL[@]}" exec -s "$SESSION" "$@" <<'PYEOF' || rc=$?
 import os, select, subprocess, sys, time
 
 hard_timeout = float(sys.argv[1])
-cmd = sys.argv[2:]
+suppress_transient = sys.argv[2] == "1"
+cmd = sys.argv[3:]
 proc = subprocess.Popen(
     cmd,
     stdout=subprocess.PIPE,
-    stderr=subprocess.STDOUT,
+    stderr=subprocess.PIPE,
     bufsize=0,
 )
-assert proc.stdout is not None
-fd = proc.stdout.fileno()
+assert proc.stdout is not None and proc.stderr is not None
+out_fd = proc.stdout.fileno()
+err_fd = proc.stderr.fileno()
+open_fds = {out_fd, err_fd}
 deadline = time.monotonic() + hard_timeout
-buf = b""
+out_tail = b""
+err_chunks: list[bytes] = []
 lost = False
-while True:
+while open_fds:
     left = deadline - time.monotonic()
     if left <= 0:
         proc.kill()
         proc.wait()
+        if err_chunks:
+            sys.stderr.buffer.write(b"".join(err_chunks))
+            sys.stderr.buffer.flush()
         sys.exit(124)
-    r, _, _ = select.select([fd], [], [], min(left, 1.0))
-    if r:
+    r, _, _ = select.select(list(open_fds), [], [], min(left, 1.0))
+    if not r:
+        if proc.poll() is not None:
+            break
+        continue
+    for fd in r:
         chunk = os.read(fd, 4096)
         if not chunk:
-            break
-        sys.stdout.buffer.write(chunk)
-        sys.stdout.buffer.flush()
-        buf = (buf + chunk)[-2048:]
-        if b"Connection was lost." in buf:
-            lost = True
-            proc.kill()
-            proc.wait()
-            sys.exit(125)
-    elif proc.poll() is not None:
-        break
+            open_fds.discard(fd)
+            continue
+        if fd == out_fd:
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            out_tail = (out_tail + chunk)[-2048:]
+            if b"Connection was lost." in out_tail:
+                lost = True
+        else:
+            err_chunks.append(chunk)
+            if b"Connection was lost." in b"".join(err_chunks)[-4096:]:
+                lost = True
+    if lost:
+        proc.kill()
+        proc.wait()
+        if not suppress_transient and err_chunks:
+            sys.stderr.buffer.write(b"".join(err_chunks))
+            sys.stderr.buffer.flush()
+        sys.exit(125)
 rc = proc.wait()
+if err_chunks and not (lost and suppress_transient):
+    sys.stderr.buffer.write(b"".join(err_chunks))
+    sys.stderr.buffer.flush()
 sys.exit(125 if lost else rc)
 PYEOF
     if [[ "$rc" -eq 0 ]]; then
@@ -252,7 +278,11 @@ PYEOF
       echo "[colab-remote] ERROR: colab exec failed after ${max_attempts} attempts (rc=${rc})." >&2
       return "$rc"
     fi
-    echo "[colab-remote] Transient colab exec error (rc=${rc}); retrying (${attempt}/${max_attempts}) in 5s..." >&2
+    if [[ "$rc" -eq 125 ]]; then
+      echo "[colab-remote] WebSocket disconnected (attempt ${attempt}/${max_attempts}); reconnecting in 5s..."
+    else
+      echo "[colab-remote] Transient colab exec error (rc=${rc}); retrying (${attempt}/${max_attempts}) in 5s..."
+    fi
     sleep 5
     attempt=$((attempt + 1))
   done
@@ -724,9 +754,15 @@ if specs:
         return total
 
     def _stream_range_to_tar(
-        url: str, size: int, tar_proc: subprocess.Popen[bytes], name: str = ""
+        url: str,
+        size: int,
+        tar_proc: subprocess.Popen[bytes],
+        name: str = "",
+        workers: int | None = None,
     ) -> int:
         assert tar_proc.stdin is not None
+        eff_workers = max(1, int(workers or max_workers))
+        eff_inflight = max(eff_workers, min(max_inflight, eff_workers + 2))
         ranges = [(off, min(off + range_chunk - 1, size - 1)) for off in range(0, size, range_chunk)]
         total = 0
         t_start = time.monotonic()
@@ -734,15 +770,15 @@ if specs:
         next_submit = 0
         next_write = 0
         in_flight: dict[int, concurrent.futures.Future[tuple[int, bytes]]] = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-            while next_submit < len(ranges) and len(in_flight) < max_inflight:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=eff_workers) as pool:
+            while next_submit < len(ranges) and len(in_flight) < eff_inflight:
                 s, e = ranges[next_submit]
                 in_flight[next_submit] = pool.submit(_download_range, url, s, e)
                 next_submit += 1
             while next_write < len(ranges):
                 fut = in_flight.pop(next_write)
                 _, data = fut.result()
-                while next_submit < len(ranges) and len(in_flight) < max_inflight:
+                while next_submit < len(ranges) and len(in_flight) < eff_inflight:
                     s, e = ranges[next_submit]
                     in_flight[next_submit] = pool.submit(_download_range, url, s, e)
                     next_submit += 1
@@ -823,47 +859,67 @@ if specs:
         for it in small_items:
             small_futs[str(it["name"])] = small_pool.submit(_fetch_small_bytes, it)
 
-    try:
-        for item in pending:
-            name = str(item["name"])
-            fid = str(item["id"])
-            size = int(item.get("size", -1))
-            marker = data_dir / f".unpacked_{name}"
-            t0 = time.time()
-            url = f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media"
-            print(f"[remote] Streaming {name}.tar from Google Drive -> {data_dir} ...", flush=True)
-            if name in small_futs:
-                raw = small_futs[name].result()
-                total = len(raw)
-                proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-                assert proc.stdin is not None
-                proc.communicate(input=raw)
-                rc = proc.returncode
-            elif size >= range_threshold:
-                proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-                assert proc.stdin is not None
-                try:
-                    total = _stream_range_to_tar(url, size, proc, name=name)
-                except Exception as exc:  # noqa: BLE001
-                    print(f"[remote] Parallel Range fetch fallback for {name}: {exc}", flush=True)
-                    proc.kill()
-                    proc.wait()
-                    proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
-                    total = _stream_single_to_tar(url, proc, name=name, size=size)
-                proc.stdin.close()
-                rc = proc.wait()
-            else:
+    archive_workers = max(1, int(os.environ.get("COLAB_ARCHIVE_WORKERS", "3")))
+
+    def _unpack_one(item: dict[str, object], range_w: int) -> None:
+        name = str(item["name"])
+        fid = str(item["id"])
+        size = int(item.get("size", -1))
+        marker = data_dir / f".unpacked_{name}"
+        t0 = time.time()
+        url = f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media"
+        print(f"[remote] Streaming {name}.tar from Google Drive -> {data_dir} ...", flush=True)
+        if name in small_futs:
+            raw = small_futs[name].result()
+            total = len(raw)
+            proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+            assert proc.stdin is not None
+            proc.communicate(input=raw)
+            rc = proc.returncode
+        elif size >= range_threshold:
+            proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+            assert proc.stdin is not None
+            try:
+                total = _stream_range_to_tar(url, size, proc, name=name, workers=range_w)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[remote] Parallel Range fetch fallback for {name}: {exc}", flush=True)
+                proc.kill()
+                proc.wait()
                 proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
                 total = _stream_single_to_tar(url, proc, name=name, size=size)
-                assert proc.stdin is not None
-                proc.stdin.close()
-                rc = proc.wait()
-            if rc != 0:
-                raise RuntimeError(f"tar extraction failed for {name} (exit {rc})")
-            marker.write_text(_archive_sig(item) + "\n", encoding="utf-8")
-            dt = time.time() - t0
-            mb = total / (1024 * 1024)
-            print(f"[remote] Unpacked {name} ({mb:.1f} MiB in {dt:.1f}s = {mb / max(dt, 0.1):.1f} MiB/s)", flush=True)
+            proc.stdin.close()
+            rc = proc.wait()
+        else:
+            proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+            total = _stream_single_to_tar(url, proc, name=name, size=size)
+            assert proc.stdin is not None
+            proc.stdin.close()
+            rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"tar extraction failed for {name} (exit {rc})")
+        marker.write_text(_archive_sig(item) + "\n", encoding="utf-8")
+        dt = time.time() - t0
+        mb = total / (1024 * 1024)
+        print(f"[remote] Unpacked {name} ({mb:.1f} MiB in {dt:.1f}s = {mb / max(dt, 0.1):.1f} MiB/s)", flush=True)
+
+    try:
+        # Stream disjoint non-meta archives in parallel (bypasses Drive's ~130-170 MiB/s
+        # per-file-ID cap), then unpack __meta overlays afterward so metadata always wins.
+        wave_non_meta = [it for it in pending if not str(it["name"]).endswith("__meta")]
+        wave_meta = [it for it in pending if str(it["name"]).endswith("__meta")]
+        for wave in (wave_non_meta, wave_meta):
+            if not wave:
+                continue
+            par = min(archive_workers, len(wave))
+            if par <= 1:
+                for item in wave:
+                    _unpack_one(item, max_workers)
+            else:
+                per_arch_w = max(3, max_workers // par)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=par) as arch_pool:
+                    futs = [arch_pool.submit(_unpack_one, item, per_arch_w) for item in wave]
+                    for fut in futs:
+                        fut.result()
     finally:
         if small_pool is not None:
             small_pool.shutdown(wait=False)

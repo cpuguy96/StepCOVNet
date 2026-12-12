@@ -1358,3 +1358,77 @@ class ColabRunRemoteTests(unittest.TestCase):
                 shutil.rmtree(
                     _REPO_ROOT / "experiments" / "colab" / run_name, ignore_errors=True
                 )
+
+    def test_colab_exec_retry_suppresses_transient_connection_lost_traceback(
+        self,
+    ) -> None:
+        """Suppress scary Connection-was-lost tracebacks on safe retries, keep terminal stderr."""
+        script_text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        m = re.search(
+            r"(colab_exec_retry\(\) \{.*?\n\})\n",
+            script_text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m)
+        assert m is not None
+        fn_src = m.group(1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            counter = tmp / "attempt.txt"
+            fake_colab = tmp / "fake_colab"
+            fake_colab.write_text(
+                "#!/usr/bin/env python3\n"
+                "import pathlib, sys, time\n"
+                f"p = pathlib.Path({str(counter)!r})\n"
+                "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+                "p.write_text(str(n))\n"
+                "if n == 1:\n"
+                "    sys.stderr.write('Traceback\\nRuntimeError: Connection was lost.\\n')\n"
+                "    sys.stderr.flush()\n"
+                "    time.sleep(30)\n"
+                "print('[remote] recovered ok')\n",
+                encoding="utf-8",
+            )
+            fake_colab.chmod(0o755)
+            wrapper = (
+                f"set -euo pipefail\n"
+                f"COLAB={str(fake_colab)!r}\n"
+                f"COLAB_GLOBAL=()\n"
+                f"SESSION=s1\n"
+                f"{fn_src}\n"
+                f"colab_exec_retry 2 20 -f dummy.py\n"
+            )
+            res = subprocess.run(
+                ["bash", "-c", wrapper],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("[remote] recovered ok", res.stdout)
+            self.assertIn("WebSocket disconnected", res.stdout)
+            self.assertNotIn("Traceback", res.stdout)
+            self.assertNotIn("Traceback", res.stderr)
+            self.assertNotIn("RuntimeError: Connection was lost.", res.stderr)
+
+            # Terminal failure (max_attempts=1) must still surface full stderr.
+            counter.unlink()
+            wrapper_fail = (
+                f"set -euo pipefail\n"
+                f"COLAB={str(fake_colab)!r}\n"
+                f"COLAB_GLOBAL=()\n"
+                f"SESSION=s1\n"
+                f"{fn_src}\n"
+                f"colab_exec_retry 1 20 -f dummy.py\n"
+            )
+            res_fail = subprocess.run(
+                ["bash", "-c", wrapper_fail],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(res_fail.returncode, 125)
+            self.assertIn("RuntimeError: Connection was lost.", res_fail.stderr)

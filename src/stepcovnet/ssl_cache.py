@@ -45,6 +45,11 @@ class BoundedArrayLruCache:
         with self._lock:
             return len(self._cache)
 
+    def clear(self) -> None:
+        """Drop all resident song arrays from the LRU cache."""
+        with self._lock:
+            self._cache.clear()
+
     def get_or_load(
         self,
         song_key: str,

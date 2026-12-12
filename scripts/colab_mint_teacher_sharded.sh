@@ -43,6 +43,8 @@ DDCL_TARGET_STEPS="0"
 TOP_K="64"
 SESSION_PREFIX="kdshard"
 LOG_DIR=""
+KEEP_SESSIONS="0"
+REUSE_SESSIONS="0"
 REMOTE="${COLAB_RCLONE_REMOTE:-gdrive}"
 DRIVE_ROOT="${COLAB_DRIVE_ROOT:-StepCOVNet}"
 
@@ -55,7 +57,8 @@ Usage:
     [--output-json <summary.json>] \
     [--lanes L4,T4] \
     [--batch-size 32] [--ddcl-batch-size 1024] [--ddcl-target-steps 0] \
-    [--top-k 64] [--session-prefix kdshard] [--log-dir <dir>]
+    [--top-k 64] [--session-prefix kdshard] [--log-dir <dir>] \
+    [--keep] [--reuse-session]
 
 Manifest JSON schema:
   {
@@ -80,6 +83,8 @@ while [[ $# -gt 0 ]]; do
     --top-k) TOP_K="$2"; shift 2 ;;
     --session-prefix) SESSION_PREFIX="$2"; shift 2 ;;
     --log-dir) LOG_DIR="$2"; shift 2 ;;
+    --keep) KEEP_SESSIONS="1"; shift ;;
+    --reuse-session) REUSE_SESSIONS="1"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown option '$1'" >&2; usage; exit 1 ;;
   esac
@@ -113,19 +118,25 @@ cleanup_root() {
       wait "$pid" 2>/dev/null || true
     fi
   done
-  for cfg in /tmp/colab_${SESSION_PREFIX}-*.json; do
-    [[ -f "$cfg" ]] || continue
-    sess="${cfg##*/colab_}"
-    sess="${sess%.json}"
-    "$COLAB" --auth oauth2 --config "$cfg" stop -s "$sess" >/dev/null 2>&1 || true
-    rm -f "$cfg"
-  done
+  if [[ "$KEEP_SESSIONS" != "1" ]]; then
+    for cfg in /tmp/colab_${SESSION_PREFIX}-*.json; do
+      [[ -f "$cfg" ]] || continue
+      sess="${cfg##*/colab_}"
+      sess="${sess%.json}"
+      "$COLAB" --auth oauth2 --config "$cfg" stop -s "$sess" >/dev/null 2>&1 || true
+      rm -f "$cfg"
+    done
+  fi
   rm -rf "$TMPD"
 }
 trap cleanup_root EXIT INT TERM
 
-"$RCLONE" lsd "${REMOTE}:${DRIVE_ROOT}" >/dev/null
-ACCESS_TOKEN="$("$RCLONE" config dump | "$PYTHON_BIN" -c "import json,sys; d=json.load(sys.stdin)['${REMOTE}']; print(json.loads(d['token'])['access_token'])")"
+refresh_access_token() {
+  "$RCLONE" lsd "${REMOTE}:${DRIVE_ROOT}" >/dev/null
+  "$RCLONE" config dump | "$PYTHON_BIN" -c "import json,sys; d=json.load(sys.stdin)['${REMOTE}']; print(json.loads(d['token'])['access_token'])"
+}
+
+ACCESS_TOKEN="$(refresh_access_token)"
 
 DATA_JSON="$TMPD/data_archives.json"
 RUNS_JSON="$TMPD/runs_pt.json"
@@ -159,7 +170,12 @@ data_items = {x["Name"]: x for x in json.load(open(sys.argv[3], encoding="utf-8"
 runs_items = {x["Path"]: x for x in json.load(open(sys.argv[4], encoding="utf-8"))}
 
 archives = [
-    {"name": a, "id": data_items[a]["ID"], "size": int(data_items[a]["Size"])}
+    {
+        "name": a,
+        "id": data_items[a]["ID"],
+        "size": int(data_items[a]["Size"]),
+        "mtime": str(data_items[a].get("ModTime", "")),
+    }
     for a in manifest["archives"]
 ]
 
@@ -210,8 +226,15 @@ run_lane_shard() {
   local lane_manifest="$TMPD/manifest_${shard_idx}.json"
 
   cleanup_lane() {
-    "${colab_cmd[@]}" stop -s "$session" >/dev/null 2>&1 || true
-    rm -f "$state_cfg"
+    local rc=$?
+    trap - EXIT INT TERM
+    if [[ "$KEEP_SESSIONS" != "1" ]]; then
+      "${colab_cmd[@]}" stop -s "$session" >/dev/null 2>&1 || true
+      rm -f "$state_cfg"
+    else
+      echo "[sharded-kd][$lane] Keeping warm session '$session' (--keep; reuse with --reuse-session or stop with: $COLAB --auth oauth2 --config $state_cfg stop -s $session)"
+    fi
+    exit "$rc"
   }
   trap cleanup_lane EXIT INT TERM
 
@@ -240,28 +263,32 @@ PYEOF
   if [[ "$lane" == "T4" ]]; then
     new_args+=(--high-mem)
   fi
-  echo "[sharded-kd][$lane] Provisioning '$session'..."
-  local prov_ok=0
-  local attempt
-  for attempt in 1 2; do
-    if timeout 240 "${colab_cmd[@]}" "${new_args[@]}"; then
-      prov_ok=1
-      break
+  if [[ "$REUSE_SESSIONS" == "1" ]]; then
+    echo "[sharded-kd][$lane] Reusing existing warm session '$session' (--reuse-session)..."
+  else
+    echo "[sharded-kd][$lane] Provisioning '$session'..."
+    local prov_ok=0
+    local attempt
+    for attempt in 1 2; do
+      if timeout 240 "${colab_cmd[@]}" "${new_args[@]}"; then
+        prov_ok=1
+        break
+      fi
+      if [[ "$attempt" -lt 2 ]]; then
+        echo "[sharded-kd][$lane] Provisioning attempt $attempt/2 failed; retrying in 20s..." >&2
+        sleep 20
+      fi
+    done
+    if [[ "$prov_ok" -ne 1 ]]; then
+      return 1
     fi
-    if [[ "$attempt" -lt 2 ]]; then
-      echo "[sharded-kd][$lane] Provisioning attempt $attempt/2 failed; retrying in 20s..." >&2
-      sleep 20
-    fi
-  done
-  if [[ "$prov_ok" -ne 1 ]]; then
-    return 1
   fi
   timeout 120 "${colab_cmd[@]}" upload -s "$session" "$CODE_TAR" /content/code.tar.gz
   timeout 60 "${colab_cmd[@]}" upload -s "$session" "$lane_manifest" /content/manifest.json
 
   local setup_py="$TMPD/setup_${shard_idx}.py"
   cat > "$setup_py" <<'PYEOF'
-import concurrent.futures, json, os, pathlib, shlex, shutil, subprocess
+import concurrent.futures, json, os, pathlib, shlex, shutil, subprocess, time, urllib.request
 
 work = pathlib.Path("/content/StepCOVNet")
 work.mkdir(parents=True, exist_ok=True)
@@ -280,19 +307,141 @@ data_dir.mkdir(parents=True, exist_ok=True)
 runs_dir = pathlib.Path("/content/runs")
 runs_dir.mkdir(parents=True, exist_ok=True)
 
-for item in manifest["archives"]:
+range_threshold = 64 * 1024 * 1024
+range_chunk = 32 * 1024 * 1024
+max_workers = max(1, int(os.environ.get("COLAB_RANGE_WORKERS", "8")))
+max_inflight = max(max_workers, int(os.environ.get("COLAB_RANGE_INFLIGHT", "12")))
+
+def _maybe_log(name, total, size, t_start, last_log, interval_s=30.0):
+    now = time.monotonic()
+    if now - last_log < interval_s:
+        return last_log
+    mb = total / (1024 * 1024)
+    rate = mb / max(now - t_start, 0.1)
+    if size > 0:
+        pct = min(100.0, 100.0 * total / size)
+        print(f"[remote]   ... {name}: {mb:.0f}/{size/(1024*1024):.0f} MiB ({pct:.0f}%, {rate:.1f} MiB/s)", flush=True)
+    else:
+        print(f"[remote]   ... {name}: {mb:.0f} MiB ({rate:.1f} MiB/s)", flush=True)
+    return now
+
+def _download_range(url, start, end):
+    last_err = None
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"Authorization": f"Bearer {token}", "Range": f"bytes={start}-{end}"},
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                if getattr(resp, "status", 206) != 206:
+                    raise RuntimeError(f"Expected 206, got {getattr(resp, 'status', None)}")
+                return start, resp.read()
+        except Exception as exc:
+            last_err = exc
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"Range {start}-{end} failed: {last_err}")
+
+def _stream_single(url, tar_proc, name, size):
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    total = 0
+    t0 = time.monotonic()
+    last_log = t0
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        while True:
+            chunk = resp.read(4 * 1024 * 1024)
+            if not chunk:
+                break
+            tar_proc.stdin.write(chunk)
+            total += len(chunk)
+            last_log = _maybe_log(name, total, size, t0, last_log)
+    return total
+
+def _stream_range(url, size, tar_proc, name, workers=None):
+    eff_w = max(1, int(workers or max_workers))
+    eff_in = max(eff_w, min(max_inflight, eff_w + 2))
+    ranges = [(off, min(off + range_chunk - 1, size - 1)) for off in range(0, size, range_chunk)]
+    total = 0
+    t0 = time.monotonic()
+    last_log = t0
+    next_submit = 0
+    next_write = 0
+    in_flight = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=eff_w) as pool:
+        while next_submit < len(ranges) and len(in_flight) < eff_in:
+            s, e = ranges[next_submit]
+            in_flight[next_submit] = pool.submit(_download_range, url, s, e)
+            next_submit += 1
+        while next_write < len(ranges):
+            _, data = in_flight.pop(next_write).result()
+            while next_submit < len(ranges) and len(in_flight) < eff_in:
+                s, e = ranges[next_submit]
+                in_flight[next_submit] = pool.submit(_download_range, url, s, e)
+                next_submit += 1
+            tar_proc.stdin.write(data)
+            total += len(data)
+            last_log = _maybe_log(name, total, size, t0, last_log)
+            next_write += 1
+    return total
+
+archive_workers = max(1, int(os.environ.get("COLAB_ARCHIVE_WORKERS", "3")))
+
+def _archive_sig(item):
+    fid = str(item.get("id", ""))
+    size = int(item.get("size", -1))
+    mtime = str(item.get("mtime", ""))
+    return f"{fid}:{size}:{mtime}" if mtime else f"{fid}:{size}"
+
+def _unpack_one(item, range_w):
+    name = str(item["name"])
+    stem = name[:-4] if name.endswith(".tar") else name
+    size = int(item.get("size", -1))
+    sig = _archive_sig(item)
+    mrk = data_dir / f".unpacked_{stem}"
+    if mrk.is_file() and mrk.read_text(encoding="utf-8").strip() in {sig, str(size)}:
+        print(f"[remote] Archive {stem} already unpacked on SSD.", flush=True)
+        return
     url = f"https://www.googleapis.com/drive/v3/files/{item['id']}?alt=media"
-    p1 = subprocess.Popen(
-        ["curl", "-fsSL", "--retry", "5", "--retry-delay", "3", "-H", f"Authorization: Bearer {token}", url],
-        stdout=subprocess.PIPE,
-    )
-    p2 = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=p1.stdout)
-    assert p1.stdout is not None
-    p1.stdout.close()
-    rc2 = p2.wait()
-    rc1 = p1.wait()
-    if rc1 != 0 or rc2 != 0:
-        raise RuntimeError(f"Failed archive {item['name']}: curl={rc1}, tar={rc2}")
+    t0 = time.monotonic()
+    print(f"[remote] Streaming {name} ({size/(1024*1024):.1f} MiB)...", flush=True)
+    proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+    assert proc.stdin is not None
+    if size >= range_threshold:
+        try:
+            total = _stream_range(url, size, proc, name, workers=range_w)
+        except Exception as exc:
+            print(f"[remote] Range stream failed for {name} ({exc}); falling back to single stream...", flush=True)
+            proc.stdin.close()
+            proc.wait()
+            proc = subprocess.Popen(["tar", "-xf", "-", "-C", str(data_dir)], stdin=subprocess.PIPE)
+            assert proc.stdin is not None
+            total = _stream_single(url, proc, name, size)
+    else:
+        total = _stream_single(url, proc, name, size)
+    proc.stdin.close()
+    rc = proc.wait()
+    if rc != 0:
+        raise RuntimeError(f"Failed archive {name}: tar={rc}")
+    mrk.write_text(sig + "\n", encoding="utf-8")
+    dt = time.monotonic() - t0
+    mb = total / (1024 * 1024)
+    print(f"[remote] Unpacked {name} ({mb:.1f} MiB in {dt:.1f}s = {mb/max(dt,0.1):.1f} MiB/s)", flush=True)
+
+arch_list = list(manifest["archives"])
+wave_non_meta = [it for it in arch_list if not str(it["name"]).replace(".tar", "").endswith("__meta")]
+wave_meta = [it for it in arch_list if str(it["name"]).replace(".tar", "").endswith("__meta")]
+for wave in (wave_non_meta, wave_meta):
+    if not wave:
+        continue
+    par = min(archive_workers, len(wave))
+    if par <= 1:
+        for item in wave:
+            _unpack_one(item, max_workers)
+    else:
+        per_w = max(3, max_workers // par)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=par) as arch_pool:
+            for fut in [arch_pool.submit(_unpack_one, item, per_w) for item in wave]:
+                fut.result()
 
 def fetch_ckpt(item):
     dst = runs_dir / item["rel_path"]
@@ -321,6 +470,7 @@ cmd = [
     "--batch_size", "__BATCH_SIZE__",
     "--ddcl_batch_size", "__DDCL_BATCH_SIZE__",
     "--ddcl_target_steps", "__DDCL_TARGET_STEPS__",
+    "--lazy_audio_cache_size", "64",
     "--dataset_config", manifest["dataset_config"],
     "--output", "/content/shard.npz",
     "--output_json", "/content/shard.json",
@@ -339,8 +489,92 @@ PYEOF
     -e "s/__SHARD_TOP_K__/${SHARD_TOP_K}/g" \
     "$setup_py"
 
-  timeout 900 "${colab_cmd[@]}" exec -s "$session" --timeout 600 \
-    --env "GDRIVE_ACCESS_TOKEN=${ACCESS_TOKEN}" -f "$setup_py"
+  local setup_ok=0
+  local setup_try
+  local lane_token="$ACCESS_TOKEN"
+  for setup_try in 1 2 3; do
+    if [[ "$setup_try" -gt 1 ]]; then
+      lane_token="$(refresh_access_token)"
+    fi
+    local setup_rc=0
+    local suppress_err="0"
+    if [[ "$setup_try" -lt 3 ]]; then
+      suppress_err="1"
+    fi
+    "$PYTHON_BIN" - 1800 "$suppress_err" "${colab_cmd[@]}" exec -s "$session" --timeout 900 \
+      --env "GDRIVE_ACCESS_TOKEN=${lane_token}" -f "$setup_py" <<'PYEOF' || setup_rc=$?
+import os, select, subprocess, sys, time
+
+hard_timeout = float(sys.argv[1])
+suppress_transient = sys.argv[2] == "1"
+cmd = sys.argv[3:]
+proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+assert proc.stdout is not None and proc.stderr is not None
+out_fd, err_fd = proc.stdout.fileno(), proc.stderr.fileno()
+open_fds = {out_fd, err_fd}
+deadline = time.monotonic() + hard_timeout
+out_tail = b""
+err_chunks = []
+lost = False
+while open_fds:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        proc.kill()
+        proc.wait()
+        if err_chunks:
+            sys.stderr.buffer.write(b"".join(err_chunks))
+            sys.stderr.buffer.flush()
+        sys.exit(124)
+    r, _, _ = select.select(list(open_fds), [], [], min(left, 1.0))
+    if not r:
+        if proc.poll() is not None:
+            break
+        continue
+    for fd in r:
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            open_fds.discard(fd)
+            continue
+        if fd == out_fd:
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            out_tail = (out_tail + chunk)[-2048:]
+            if b"Connection was lost." in out_tail:
+                lost = True
+        else:
+            err_chunks.append(chunk)
+            if b"Connection was lost." in b"".join(err_chunks)[-4096:]:
+                lost = True
+    if lost:
+        proc.kill()
+        proc.wait()
+        if not suppress_transient and err_chunks:
+            sys.stderr.buffer.write(b"".join(err_chunks))
+            sys.stderr.buffer.flush()
+        sys.exit(125)
+rc = proc.wait()
+if err_chunks and not (lost and suppress_transient):
+    sys.stderr.buffer.write(b"".join(err_chunks))
+    sys.stderr.buffer.flush()
+sys.exit(125 if lost else rc)
+PYEOF
+    if [[ "$setup_rc" -eq 0 ]]; then
+      setup_ok=1
+      break
+    fi
+    if [[ "$setup_try" -lt 3 ]]; then
+      if [[ "$setup_rc" -eq 125 ]]; then
+        echo "[sharded-kd][$lane] WebSocket disconnected during setup (${setup_try}/3); reconnecting in 12s..."
+      else
+        echo "[sharded-kd][$lane] Setup attempt ${setup_try}/3 exited ${setup_rc}; refreshing token and retrying in 12s..."
+      fi
+      sleep 12
+    fi
+  done
+  if [[ "$setup_ok" -ne 1 ]]; then
+    echo "[sharded-kd][$lane] ERROR: setup exec failed after 3 attempts." >&2
+    return 1
+  fi
   t_setup_end="$(date +%s)"
   echo "[sharded-kd][$lane] Provision+setup done in $((t_setup_end - t_lane_start))s"
 
@@ -371,10 +605,25 @@ else:
     print("\n__STATUS__:RUNNING" if alive else "\n__STATUS__:DEAD_NO_RC", flush=True)
 PYEOF
 
+  local consec_poll_err=0
+  local poll_err="$TMPD/poll_err_${shard_idx}.log"
   while true; do
     sleep 25
-    local out
-    out="$(timeout 120 "${colab_cmd[@]}" exec -s "$session" --timeout 90 -f "$poll_py" || true)"
+    local out=""
+    local poll_rc=0
+    out="$(timeout --kill-after=5 45 "${colab_cmd[@]}" exec -s "$session" --timeout 30 -f "$poll_py" 2>"$poll_err")" || poll_rc=$?
+    if [[ "$poll_rc" -ne 0 && -z "$out" ]]; then
+      consec_poll_err=$((consec_poll_err + 1))
+      if [[ "$consec_poll_err" -eq 3 ]]; then
+        echo "[sharded-kd][$lane] Poll WebSocket hiccup (${consec_poll_err} consecutive); still reconnecting..."
+      elif [[ "$consec_poll_err" -ge 8 ]]; then
+        echo "[sharded-kd][$lane] ERROR: ${consec_poll_err} consecutive poll failures:" >&2
+        cat "$poll_err" >&2 || true
+        return 1
+      fi
+      continue
+    fi
+    consec_poll_err=0
     local filtered
     filtered="$(printf '%s\n' "$out" | grep -v '^__STATUS__:' || true)"
     if [[ -n "$filtered" ]]; then
@@ -394,7 +643,7 @@ PYEOF
   done
   t_compute_end="$(date +%s)"
 
-  timeout 360 "${colab_cmd[@]}" download -s "$session" /content/shard.npz "$TMPD/shard_${shard_idx}.npz"
+  timeout 900 "${colab_cmd[@]}" download -s "$session" /content/shard.npz "$TMPD/shard_${shard_idx}.npz"
   timeout 60 "${colab_cmd[@]}" download -s "$session" /content/shard.json "$TMPD/shard_${shard_idx}.json"
   t_dl_end="$(date +%s)"
   echo "[sharded-kd][$lane] Timing: setup=$((t_setup_end - t_lane_start))s, compute=$((t_compute_end - t_setup_end))s, download=$((t_dl_end - t_compute_end))s, total=$((t_dl_end - t_lane_start))s"
@@ -422,9 +671,16 @@ PYEOF
   PIDS+=("$!")
 done
 
+FAIL_COUNT=0
 for pid in "${PIDS[@]}"; do
-  wait "$pid"
+  if ! wait "$pid"; then
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+  fi
 done
+if [[ "$FAIL_COUNT" -gt 0 ]]; then
+  echo "[sharded-kd] ERROR: ${FAIL_COUNT}/${N_SHARDS} shard(s) failed; aborting before copy/merge." >&2
+  exit 1
+fi
 
 mkdir -p "$(dirname "$OUTPUT")"
 if [[ -n "$OUTPUT_JSON" ]]; then

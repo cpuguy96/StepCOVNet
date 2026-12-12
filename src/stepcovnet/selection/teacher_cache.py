@@ -46,15 +46,24 @@ class _CheckpointMetaUnpickler(pickle.Unpickler):
         return super().find_class(module_name, global_name)
 
 
-def peek_checkpoint_audio_radius(ckpt_path: str | pathlib.Path) -> int:
-    """Read ``dataset.audio_radius`` from a zip checkpoint without loading weights."""
+def _peek_checkpoint_meta(
+    ckpt_path: str | pathlib.Path,
+) -> tuple[str, int, str]:
+    """Read ``(mert_file_suffix, audio_radius, model_type)`` without loading weights."""
     try:
         with zipfile.ZipFile(pathlib.Path(ckpt_path), "r") as zf:
             pkl_name = next(
                 n for n in zf.namelist() if n.endswith("/data.pkl") or n == "data.pkl"
             )
             obj = _CheckpointMetaUnpickler(io.BytesIO(zf.read(pkl_name))).load()
-        return int(obj["experiment"]["dataset"]["audio_radius"])
+        exp_d = obj["experiment"]
+        ds_d = exp_d["dataset"]
+        m_d = exp_d.get("model", {})
+        return (
+            str(ds_d.get("mert_file_suffix", "")),
+            int(ds_d["audio_radius"]),
+            str(m_d.get("model_type", "")),
+        )
     except (
         OSError,
         zipfile.BadZipFile,
@@ -66,7 +75,12 @@ def peek_checkpoint_audio_radius(ckpt_path: str | pathlib.Path) -> int:
         AttributeError,
         EOFError,
     ):
-        return -1
+        return ("", -1, "")
+
+
+def peek_checkpoint_audio_radius(ckpt_path: str | pathlib.Path) -> int:
+    """Read ``dataset.audio_radius`` from a zip checkpoint without loading weights."""
+    return _peek_checkpoint_meta(ckpt_path)[1]
 
 
 def is_low_ram_host(*, os_mod: Any = os) -> bool:
@@ -137,23 +151,52 @@ def dataset_cache_key(
 
 
 def _validate_aligned_charts(
-    ref_charts: Sequence[datasets.SelectionChart],
+    ref_meta: Sequence[tuple[str, str, int, np.ndarray]],
     cur_charts: Sequence[datasets.SelectionChart],
     model_idx: int,
 ) -> None:
-    if len(cur_charts) != len(ref_charts):
+    if len(cur_charts) != len(ref_meta):
         raise ValueError(
             f"Checkpoint {model_idx} loaded {len(cur_charts)} charts vs "
-            f"checkpoint 0's {len(ref_charts)}"
+            f"checkpoint 0's {len(ref_meta)}"
         )
-    for c_idx, (c_ref, c_cur) in enumerate(zip(ref_charts, cur_charts, strict=True)):
-        if c_ref.n_steps != c_cur.n_steps or not np.array_equal(
-            c_ref.arrow_codes, c_cur.arrow_codes
+    for c_idx, ((ref_song, _ref_diff, ref_steps, ref_codes), c_cur) in enumerate(
+        zip(ref_meta, cur_charts, strict=True)
+    ):
+        if c_cur.n_steps != ref_steps or not np.array_equal(
+            ref_codes, c_cur.arrow_codes
         ):
             raise ValueError(
                 f"Chart mismatch at index {c_idx} between checkpoint 0 "
-                f"({c_ref.song_key}) and checkpoint {model_idx} ({c_cur.song_key})"
+                f"({ref_song}) and checkpoint {model_idx} ({c_cur.song_key})"
             )
+
+
+def _clear_charts_aux_cache(charts: Sequence[datasets.SelectionChart]) -> None:
+    """Release all per-chart precomputed audio/motif buffers to cap peak host RAM."""
+    seen_caches: set[int] = set()
+    for ch in charts:
+        ch._aux_cache.clear()
+        ch._motif_v3_cand_cache.clear()
+        ch._motif_index_cache = None
+        ch._ddcl_mert_pooled_cache = None
+        ch._mert_accent_cache = None
+        ch._sustain_to_next_cache = None
+        ch._mirrored_codes_cache.clear()
+        ch._mirrored_prev_cache.clear()
+        loader = ch._song_audio_loader
+        closure = getattr(loader, "__closure__", None)
+        if closure:
+            for cell in closure:
+                try:
+                    obj = cell.cell_contents
+                except ValueError:
+                    continue
+                if hasattr(obj, "clear") and hasattr(obj, "cached_song_count"):
+                    oid = id(obj)
+                    if oid not in seen_caches:
+                        seen_caches.add(oid)
+                        obj.clear()
 
 
 def cache_selection_teacher_logits(
@@ -218,14 +261,22 @@ def cache_selection_teacher_logits(
 
     chart_cache: dict[tuple[Any, ...], list[datasets.SelectionChart]] = {}
     last_prewarmed_radius: dict[tuple[Any, ...], int] = {}
-    ref_charts: list[datasets.SelectionChart] = []
+    ref_meta: list[tuple[str, str, int, np.ndarray]] = []
     accum: list[np.ndarray] = []
     n_models = len(checkpoint_paths)
     t_all = time.monotonic()
 
+    peeked_meta = [_peek_checkpoint_meta(p) for p in checkpoint_paths]
+    peeked_radii = [peek_checkpoint_audio_radius(p) for p in checkpoint_paths]
     exec_order = list(range(n_models))
     if n_models > 2:
-        exec_order.sort(key=lambda i: peek_checkpoint_audio_radius(checkpoint_paths[i]))
+        exec_order.sort(key=lambda i: (peeked_meta[i][0], peeked_radii[i]))
+
+    group_needs_ddcl: dict[tuple[str, int], bool] = {}
+    for suffix_i, radius_i, mtype_i in peeked_meta:
+        gkey = (suffix_i, radius_i)
+        is_ddcl_or_unknown = (not mtype_i) or ("ddcl" in mtype_i.lower())
+        group_needs_ddcl[gkey] = group_needs_ddcl.get(gkey, False) or is_ddcl_or_unknown
 
     for step_pos, m_idx in enumerate(exec_order):
         ckpt_path = checkpoint_paths[m_idx]
@@ -242,6 +293,13 @@ def cache_selection_teacher_logits(
         )
         cache_key = dataset_cache_key(eff_ds, split)
         if cache_key not in chart_cache:
+            # Evict stale feature backbones (e.g. MuQ -> MERT) before loading a new split.
+            if chart_cache:
+                for old_charts in chart_cache.values():
+                    _clear_charts_aux_cache(old_charts)
+                chart_cache.clear()
+                last_prewarmed_radius.clear()
+                gc.collect()
             loaded_charts = datasets.load_selection_split(eff_ds, split=split)
             if max_charts is not None and max_charts > 0:
                 loaded_charts = loaded_charts[: int(max_charts)]
@@ -249,9 +307,16 @@ def cache_selection_teacher_logits(
         m_charts = chart_cache[cache_key]
 
         if step_pos == 0:
-            ref_charts = m_charts
             seen_keys: set[tuple[str, str]] = set()
-            for ch in ref_charts:
+            for ch in m_charts:
+                ref_meta.append(
+                    (
+                        ch.song_key,
+                        ch.difficulty,
+                        int(ch.n_steps),
+                        np.asarray(ch.arrow_codes, dtype=np.int64).copy(),
+                    )
+                )
                 if ch.n_steps == 0:
                     accum.append(
                         np.zeros((0, constants.N_ARROW_CLASSES), dtype=np.float32)
@@ -267,17 +332,24 @@ def cache_selection_teacher_logits(
                     np.zeros((ch.n_steps, constants.N_ARROW_CLASSES), dtype=np.float32)
                 )
         else:
-            _validate_aligned_charts(ref_charts, m_charts, m_idx)
+            _validate_aligned_charts(ref_meta, m_charts, m_idx)
 
         if (
             eff_ds.audio_feature_type == constants.AUDIO_TYPE_MERT
             and last_prewarmed_radius.get(cache_key) != int(eff_ds.audio_radius)
         ):
+            # Evict previous radius's _aux_cache so multi-radius runs never stack 2x RAM.
+            if cache_key in last_prewarmed_radius:
+                _clear_charts_aux_cache(m_charts)
+                gc.collect()
+            need_ddcl_pooled = group_needs_ddcl.get(
+                (str(eff_ds.mert_file_suffix), int(eff_ds.audio_radius)), True
+            ) or ("ddcl" in str(exp.model.model_type).lower())
             datasets.precompute_selection_aux(
                 m_charts,
                 eff_ds,
                 max_aux_cache_bytes=0,
-                include_ddcl_mert_pooled=True,
+                include_ddcl_mert_pooled=need_ddcl_pooled,
                 num_workers=int(prewarm_workers),
             )
             last_prewarmed_radius[cache_key] = int(eff_ds.audio_radius)
@@ -330,6 +402,12 @@ def cache_selection_teacher_logits(
             flush=True,
         )
 
+    if low_ram_check():
+        for old_charts in chart_cache.values():
+            _clear_charts_aux_cache(old_charts)
+    chart_cache.clear()
+    gc.collect()
+
     entries: list[tuple[str, str, np.ndarray | None, np.ndarray]] = []
     totals = {
         "n_steps": 0.0,
@@ -340,21 +418,21 @@ def cache_selection_teacher_logits(
         "hold_hits": 0.0,
     }
 
-    for c_idx, ref_chart in enumerate(ref_charts):
-        if ref_chart.n_steps == 0:
+    for c_idx, (ref_song, ref_diff, ref_steps, ref_codes) in enumerate(ref_meta):
+        if ref_steps == 0:
             continue
         blended_logits = (
             np.log(np.clip(accum[c_idx], 1e-12, None)).astype(np.float32)
             if blend_mode == "probs"
             else accum[c_idx]
         )
-        scores = evaluation.score_chart_logits(blended_logits, ref_chart.arrow_codes)
+        scores = evaluation.score_chart_logits(blended_logits, ref_codes)
         for key in totals:
             totals[key] += scores[key]
 
         probs = logits_to_probs(blended_logits, temperature=temp)
         top_idx, top_probs = pack_chart_distribution(probs, top_k=k_val)
-        entries.append((ref_chart.song_key, ref_chart.difficulty, top_idx, top_probs))
+        entries.append((ref_song, ref_diff, top_idx, top_probs))
 
     out_p = pathlib.Path(output_path)
     write_teacher_bundle(
