@@ -133,8 +133,57 @@ cleanup_root() {
 trap cleanup_root EXIT INT TERM
 
 refresh_access_token() {
+  local min_ttl_sec="${COLAB_MIN_TOKEN_TTL_SEC:-1800}"
   "$RCLONE" lsd "${REMOTE}:${DRIVE_ROOT}" >/dev/null
-  "$RCLONE" config dump | "$PYTHON_BIN" -c "import json,sys; d=json.load(sys.stdin)['${REMOTE}']; print(json.loads(d['token'])['access_token'])"
+  "$PYTHON_BIN" - "$REMOTE" "$RCLONE" "$TMPD" "$min_ttl_sec" <<'PYEOF'
+import configparser, datetime, json, os, pathlib, subprocess, sys
+remote, rclone_bin, tmpd, min_ttl_sec = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+conf = pathlib.Path.home() / ".config" / "rclone" / "rclone.conf"
+if not conf.is_file():
+    dump = subprocess.check_output([rclone_bin, "config", "dump"], text=True)
+    print(json.loads(json.loads(dump)[remote]["token"])["access_token"], end="")
+    sys.exit(0)
+c = configparser.ConfigParser()
+c.read(conf)
+tok = json.loads(c[remote]["token"])
+access_token = str(tok.get("access_token", ""))
+expiry_raw = str(tok.get("expiry", "")).strip()
+needs_refresh = False
+if expiry_raw:
+    try:
+        exp_dt = datetime.datetime.fromisoformat(expiry_raw.replace("Z", "+00:00"))
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+        remaining = (exp_dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        if remaining < min_ttl_sec:
+            needs_refresh = True
+    except ValueError:
+        pass
+if needs_refresh:
+    tmp_conf = pathlib.Path(tmpd) / "rclone_refresh.conf"
+    tok_expired = dict(tok)
+    tok_expired["expiry"] = "2000-01-01T00:00:00Z"
+    c[remote]["token"] = json.dumps(tok_expired)
+    with tmp_conf.open("w", encoding="utf-8") as handle:
+        c.write(handle)
+    os.chmod(tmp_conf, 0o600)
+    try:
+        res = subprocess.run(
+            [rclone_bin, "--config", str(tmp_conf), "lsd", f"{remote}:"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if res.returncode == 0:
+            c2 = configparser.ConfigParser()
+            c2.read(tmp_conf)
+            refreshed = str(json.loads(c2[remote]["token"]).get("access_token", ""))
+            if refreshed:
+                access_token = refreshed
+    except OSError:
+        pass
+print(access_token, end="")
+PYEOF
 }
 
 ACCESS_TOKEN="$(refresh_access_token)"

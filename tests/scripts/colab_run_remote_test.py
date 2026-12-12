@@ -1432,3 +1432,87 @@ class ColabRunRemoteTests(unittest.TestCase):
             )
             self.assertEqual(res_fail.returncode, 125)
             self.assertIn("RuntimeError: Connection was lost.", res_fail.stderr)
+
+    def test_read_rclone_access_token_proactively_refreshes_expiring_token(
+        self,
+    ) -> None:
+        """Proactively refresh tokens expiring within 30 min using a temp rclone.conf."""
+        if shutil.which("bash") is None:
+            self.skipTest("bash unavailable")
+        import datetime  # noqa: PLC0415
+
+        script_text = _SCRIPT_PATH.read_text(encoding="utf-8")
+        m = re.search(
+            r"read_rclone_access_token\(\) \{.*?\n\}", script_text, flags=re.DOTALL
+        )
+        self.assertIsNotNone(m)
+        assert m is not None
+        fn_src = m.group(0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            fake_home = tmp / "home"
+            rclone_dir = fake_home / ".config" / "rclone"
+            rclone_dir.mkdir(parents=True)
+            rclone_conf = rclone_dir / "rclone.conf"
+            rclone_log = tmp / "rclone.log"
+            fake_rclone = tmp / "fake_rclone"
+            _write_executable(
+                fake_rclone,
+                "#!/usr/bin/env bash\n"
+                'printf "%s\\n" "$*" >> "$TEST_RCLONE_LOG"\n'
+                'if [[ "${1:-}" == "--config" ]]; then\n'
+                '  cfg="$2"\n'
+                '  printf "[gdrive]\\ntype = drive\\ntoken = {\\"access_token\\":\\"tok_refreshed\\",\\"expiry\\":\\"2099-01-01T00:00:00Z\\"}\\n" > "$cfg"\n'
+                "fi\n"
+                "exit 0\n",
+            )
+
+            now = datetime.datetime.now(datetime.UTC)
+            fresh_exp = (now + datetime.timedelta(minutes=50)).isoformat()
+            soon_exp = (now + datetime.timedelta(minutes=5)).isoformat()
+
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            env["TEST_RCLONE_LOG"] = str(rclone_log)
+
+            # Case 1: >= 30 min TTL -> returns existing token without calling rclone.
+            rclone_conf.write_text(
+                f'[gdrive]\ntype = drive\ntoken = {{"access_token":"tok_fresh","expiry":"{fresh_exp}"}}\n',
+                encoding="utf-8",
+            )
+            wrapper = (
+                f"set -euo pipefail\n"
+                f"REMOTE=gdrive\n"
+                f"RCLONE={str(fake_rclone)!r}\n"
+                f"TMPD={str(tmp)!r}\n"
+                f"{fn_src}\n"
+                f"read_rclone_access_token\n"
+            )
+            res_fresh = subprocess.run(
+                ["bash", "-c", wrapper],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(res_fresh.returncode, 0, msg=res_fresh.stderr)
+            self.assertEqual(res_fresh.stdout, "tok_fresh")
+            self.assertFalse(rclone_log.exists())
+
+            # Case 2: < 30 min TTL -> refreshes via temp config without mutating user rclone.conf.
+            orig_text = f'[gdrive]\ntype = drive\ntoken = {{"access_token":"tok_expiring","expiry":"{soon_exp}"}}\n'
+            rclone_conf.write_text(orig_text, encoding="utf-8")
+            res_soon = subprocess.run(
+                ["bash", "-c", wrapper],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(res_soon.returncode, 0, msg=res_soon.stderr)
+            self.assertEqual(res_soon.stdout, "tok_refreshed")
+            self.assertIn("--config", rclone_log.read_text(encoding="utf-8"))
+            self.assertEqual(rclone_conf.read_text(encoding="utf-8"), orig_text)
